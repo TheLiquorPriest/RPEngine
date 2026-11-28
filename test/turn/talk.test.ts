@@ -5,8 +5,6 @@
 // name is invented.
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdir, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
 import type { ApiRoutes } from "../../src/shared/api";
 import { replyProblems } from "../app/call";
 import { inventedWorld } from "../store/fixtures";
@@ -21,27 +19,10 @@ type Talk = ApiRoutes["POST /api/v1/talks"]["reply"];
 type Read = ApiRoutes["GET /api/v1/talks/:talk"]["reply"];
 type Listed = ApiRoutes["GET /api/v1/talks"]["reply"];
 
-/** The agent the threads talk with: the views the shipped Assistant is given, the tools to find and call one, and the world's write. */
-const TALKER = `---
-name: talker
-description: Talks with the player outside the story.
-model: default
-effort: low
-tools: [tool_search, tool_use, world_apply]
-given:
-  - talk:gate
-  - world:scene(full, map)
-  - story:brief
----
-Answer the player.
-`;
-
+/** A bed whose threads talk with the shipped Assistant (`guidance/.agents/assistant.md`), the agent the setting `assistant.agent` names as shipped. */
 async function bed(): Promise<TurnBed> {
-  const b = await openTurnBed({ answers: [], off: ["rules/unsourced"], global: "assistant:\n  agent: talker\n" });
+  const b = await openTurnBed({ answers: [], off: ["rules/unsourced"] });
   beds.push(b);
-  const agents = join(dirname(b.app.paths.globalConfig), ".agents");
-  await mkdir(agents, { recursive: true });
-  await writeFile(join(agents, "talker.md"), TALKER, "utf8");
   await playsWorld(b, inventedWorld());
   return b;
 }
@@ -64,7 +45,7 @@ describe("the Assistant's threads", () => {
     const opened = await b.page<Talk>("POST", "/api/v1/talks", { chat: CHAT, message: "Which chats do I have?", gate: false });
     expect(opened.status).toBe(200);
     expect(replyProblems(b.app, "POST /api/v1/talks", opened.body)).toEqual([]);
-    expect(opened.body.talk).toMatchObject({ chat: CHAT, agent: "talker", state: "open", first: "Which chats do I have?" });
+    expect(opened.body.talk).toMatchObject({ chat: CHAT, agent: "assistant", state: "open", first: "Which chats do I have?" });
     expect(opened.body.talk.id).toStartWith("talk-");
     const ofChat = await answered(b, opened.body.talk.id, "You have one chat.");
     expect(replyProblems(b.app, "GET /api/v1/talks/:talk", ofChat)).toEqual([]);
@@ -78,7 +59,7 @@ describe("the Assistant's threads", () => {
     const before = b.model.requests.length;
     b.model.add({ pieces: [{ text: "Nothing of a chat here." }], end: "stop" });
     const none = await b.page<Talk>("POST", "/api/v1/talks", { chat: null, message: "Build me a world.", gate: true });
-    expect(none.body.talk).toMatchObject({ chat: null, agent: "talker", state: "open" });
+    expect(none.body.talk).toMatchObject({ chat: null, agent: "assistant", state: "open" });
     await answered(b, none.body.talk.id, "Nothing of a chat here.");
     expect(sent(b, before)).toContain("He has opened spoilers in this chat");
     expect(sent(b, before)).toContain("This thread belongs to no chat, so there is no world:scene(full, map) to give.");
@@ -114,6 +95,10 @@ describe("the Assistant's threads", () => {
     const stop = await b.page<ApiRoutes["POST /api/v1/talks/:talk/stop"]["reply"]>("POST", `/api/v1/talks/${id}/stop`);
     expect(replyProblems(b.app, "POST /api/v1/talks/:talk/stop", stop.body)).toEqual([]);
     expect(stop.body).toMatchObject({ stopped: true, talk: { run: null } });
+    // The message its run was stopped before answering stays, marked unanswered: the thread's next run takes it up.
+    const afterStop = (await b.page<Read>("GET", `/api/v1/talks/${id}`)).body.entries;
+    expect(replyProblems(b.app, "GET /api/v1/talks/:talk", { talk: stop.body.talk, entries: afterStop, before: null })).toEqual([]);
+    expect(afterStop.find((e) => e.kind === "user" && e.text === "Three.")).toMatchObject({ unanswered: true });
 
     // Closed, then opened again by the next message.
     const closed = await b.page<Talk>("POST", `/api/v1/talks/${id}/close`);

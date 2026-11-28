@@ -24,9 +24,9 @@ const talkShape = shape.named(
 
 const entryShape = shape.named(
   "TalkEntryShown",
-  "One entry of a thread, oldest first: his message (`steer` or `followUp` where it joined the agent's work), the agent's answer with its thinking (`error` where it failed or was stopped), or one of its tool calls with its arguments, its answer (empty while it runs), `error` where it failed, and the ids of the store's changes it made, which Undo takes.",
+  "One entry of a thread, oldest first: his message (`steer` or `followUp` where it joined the agent's work; `unanswered` where no run took it, stopped before its run took it or with the run failed or cut off first, so the thread's next run takes it first), the agent's answer with its thinking (`error` where it failed or was stopped), or one of its tool calls with its arguments, its answer (empty while it runs), `error` where it failed, and the ids of the store's changes it made, which Undo takes.",
   shape.union(
-    shape.object({ kind: shape.literal("user"), id: T, at: N, text: T, steer: opt(shape.literal(true)), followUp: opt(shape.literal(true)) }),
+    shape.object({ kind: shape.literal("user"), id: T, at: N, text: T, steer: opt(shape.literal(true)), followUp: opt(shape.literal(true)), unanswered: opt(shape.literal(true)) }),
     shape.object({ kind: shape.literal("agent"), id: T, at: N, agent: agentRef, text: T, thinking: opt(T), error: opt(shape.literal(true)) }),
     shape.object({ kind: shape.literal("tool"), id: T, at: N, agent: agentRef, call: T, tool: T, arguments: shape.json(), answer: T, error: opt(shape.literal(true)), changes: shape.list(N) }),
   ),

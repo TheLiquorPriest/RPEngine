@@ -144,6 +144,9 @@ export function joinedWords(entry: Extract<TalkEntryShown, { kind: "user" }>): s
   return null;
 }
 
+/** What the page says under a message no run took (stopped before its run took it, or the run failed or was cut off first). */
+export const UNANSWERED_WORDS = "Not answered: your next message takes it up.";
+
 /** Whether a thread is at work now: a run of it goes on. */
 export function atWork(talk: TalkShown): boolean {
   return talk.run !== null;

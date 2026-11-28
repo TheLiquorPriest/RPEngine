@@ -27,6 +27,7 @@ const ENTRIES: TalkEntryShown[] = [
   { kind: "agent", id: "e2", at: 1_100, agent: AGENT, text: "I will start with **the docks**.", thinking: "He wants a town by the sea." },
   { kind: "tool", id: "e3", at: 1_200, agent: AGENT, call: "c1", tool: "world_create", arguments: { name: "Saltmere" }, answer: 'Made the world Saltmere.{"receipt":{"changed":["world Saltmere"],"changes":[7,8]}}', changes: [7, 8] },
   { kind: "user", id: "e4", at: 1_300, text: "Add a lighthouse too", steer: true },
+  { kind: "user", id: "e4b", at: 1_350, text: "And a breakwater", unanswered: true },
 ];
 
 function view(shown: AssistantShown, over: Partial<AssistantViewProps> = {}) {
@@ -125,6 +126,9 @@ describe("the Assistant page", () => {
     expect(text).toContain("world_create");
     expect(text).toContain("It changed: world Saltmere.");
     expect(text).toContain("Given while it worked: it took this into the work it was doing.");
+    // A message no run took says so, and that the next one takes it up.
+    expect(elements(tree).filter((e) => e.props["data-unanswered"] === "true").map((e) => e.props["data-entry"])).toEqual(["e4b"]);
+    expect(text).toContain("Not answered: your next message takes it up.");
     expect(elements(tree).filter((e) => e.type === "button" && textOf(e.props.children) === "Undo")).toHaveLength(2);
     // With spoilers shut, its thinking and what a tool was asked wait behind the gate; what changed and its Undo do not.
     const shut = view(t.now(), { gateOpen: false });
