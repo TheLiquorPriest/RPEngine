@@ -115,6 +115,7 @@ export function useKeptEditor(chat: string, limits: Limits, parts: readonly GmRe
       else if (result.pending === true) app.toast(text);
     },
     send: app.send,
+    need: page.need,
   };
   const shown = notice !== null && noticeStands(notice, page.gm) ? notice : null;
   return { editor, gm, notice: shown ? <EditNoticeBar notice={shown} busy={busy} onUndo={() => undo(shown.undo)} onDismiss={() => setNotice(null)} /> : null, page };

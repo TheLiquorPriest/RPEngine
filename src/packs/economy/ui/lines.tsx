@@ -2,13 +2,14 @@
 // Money's one filter bar, and the GM's edit of an entity's declared fields (on a page of their own,
 // each field one edit with its own Undo, as the World page's entity page edits them).
 
-import { useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import { isCorrection, OWNER_ROLE_LABELS, OWNER_ROLES, ROLE_RIGHTS, type JournalLine, type OwnerLine } from "../../../shared/finance";
 import { formatMoney, type WorldCurrency } from "../../../shared/world";
 import { Badge, Button, Empty, List, ListRow, Section, Seg } from "../../../frontend/components";
 import { humanize } from "../../../frontend/format";
 import type { IconName } from "../../../ui/icons";
 import { FieldRow } from "../../../frontend/gm/entity";
+import { thinEntity } from "../../../frontend/gm/parts";
 import { ActionRows } from "../../../frontend/gm/ui";
 import { SelectField, type Choice } from "./forms";
 import type { GmControls, HubControls } from "./hub";
@@ -99,11 +100,15 @@ export function TxnRows(props: { lines: readonly JournalLine[]; max: number; cur
 
 /**
  * The GM's ✎ on an entity's declared fields, as the World page's entity page edits them (typed by the
- * kind's definitions, each save one edit). `only` keeps the listed fields, in that order.
+ * kind's definitions, each save one edit). `only` keeps the listed fields, in that order. Where the GM
+ * view holds the entity slim (the roster), its full entry is asked for while this shows.
  */
 export function EntityFields(props: { controls: GmControls; entity: string; only?: readonly string[] }) {
+  const need = props.controls.need;
+  useEffect(() => need?.({ entities: [props.entity] }), [props.entity, need === undefined]);
   const entity = props.controls.gm.entities.find((e) => e.id === props.entity);
   if (!entity) return <Empty icon="info">Not in the world.</Empty>;
+  if (need !== undefined && thinEntity(entity)) return <Empty icon="hourglass">{`Reading ${entity.name}'s fields…`}</Empty>;
   const fields = props.only ? props.only.flatMap((id) => entity.fields.filter((f) => f.id === id)) : entity.fields;
   if (fields.length === 0) return <Empty icon="info">It declares no fields.</Empty>;
   return (

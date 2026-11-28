@@ -10,6 +10,7 @@ import type { ResultBodies } from "../../shared/protocol";
 import type { EditOp } from "../../shared/edit-ops";
 import type { GmEntity, GmView } from "../../shared/state-view";
 import type { WorldCurrency } from "../../shared/world";
+import type { GmSectionProps } from "../registry";
 import type { GmNeed } from "./parts";
 
 export interface Editor {
@@ -44,6 +45,22 @@ export interface BulkEditor extends Editor {
    * effect's cleanup); until one lands, its entity is slim.
    */
   need(want: GmNeed): () => void;
+}
+
+/**
+ * What a GM page section's body gets, as the kept GM view gives it (`src/ui/kept/gm/section.ts`, `GmSectionView`, whose shape this
+ * is): the chat, the editor over the section's parts, a pack's GM props over the same editor, the id the page's address names in
+ * the section, and the ways to move the address. A body that draws the packs' views lives here, beside the editor, since the kept
+ * sections reach the packs only through the frontend.
+ */
+export interface GmSectionBody {
+  chat: string;
+  editor: BulkEditor;
+  gm: GmSectionProps;
+  id: string | null;
+  open(id: string | null): void;
+  go(section: string, id?: string | null): void;
+  page(route: { page: string; chat?: string | null; at?: readonly string[] }): void;
 }
 
 type Edit = GmView["edits"][number];

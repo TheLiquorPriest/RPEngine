@@ -432,6 +432,8 @@ src/frontend/gm/feed.tsx	removed	PlanSwap-9	ui	GM mode's old views, folded into 
 src/frontend/gm/gate.ts	kept	things
 src/frontend/gm/live.tsx	removed	PlanSwap-9	ui
 src/frontend/gm/mode.tsx	removed	PlanSwap-9	ui	GM mode's old views, folded into World, Cast, Story and Turn (§14 l.1539)
+src/frontend/gm/money.tsx	kept	things		GM → Money's body (src/ui/kept/gm/money.tsx), over the economy pack's GM hub
+src/frontend/gm/orgs.tsx	kept	things		GM → Orgs' body (src/ui/kept/gm/orgs.tsx), over the orgs pack's page and its GM tabs
 src/frontend/gm/parts.ts	kept	things
 src/frontend/gm/pins.tsx	removed	PlanSwap-9	ui	GM mode's old views, folded into World, Cast, Story and Turn (§14 l.1539)
 src/frontend/gm/pins.tsx	piece	PlanChatUI-B4	src/frontend/build/upgrade.tsx	the upgrade part

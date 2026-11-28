@@ -8,14 +8,15 @@
 // the player character may see the organization, opened on the tab its route
 // names (`orgRoute`), else on Overview. The header's overflow holds Rename where you may govern it
 // and Leave where you're a member of your own (each done at once, off screen, with Undo: DESIGN §11)
-// and Open in GM, which opens RPE's World page at it, behind the spoiler gate.
+// and Open in GM, which opens RPE's GM page at it (its Orgs section), behind the spoiler gate. Given the GM view's props (`gm`, GM →
+// Orgs), each pack's tab draws its GM form (`OrgTabDef.gm`) where it has one, with the GM's edits.
 
 import type { ComponentChildren } from "preact";
 import { useId, useState } from "preact/hooks";
 import { orgRoute, orgRouteOf, useApp, type App, type SheetRoute } from "../../../frontend/app";
 import { OverflowMenu, type MenuItem } from "../../../frontend/build/chrome";
 import { Banner, Button, Empty, Field, IdText, PageHeader, Section, Tabs, tabPanel, useBusy } from "../../../frontend/components";
-import type { OrgShellTab, OrgTabDef, Send, SheetProps } from "../../../frontend/registry";
+import type { GmSectionProps, OrgShellTab, OrgTabDef, Send, SheetProps } from "../../../frontend/registry";
 import type { ChatId } from "../../../shared/ids";
 import type { JsonObject } from "../../../shared/json";
 import { ORG_ACTIONS } from "../../../shared/org";
@@ -72,6 +73,8 @@ export interface OrgPageProps {
   act?: PartyAct;
   /** Another organization as the reader holds it, for the Chart's ownership tree (Play's summaries, `orgs.summary`; GM → Orgs' every page); absent, only this one. */
   pageOf?(id: string): ChartPage | null;
+  /** The GM view's props (GM → Orgs): each pack's tab then draws its GM form (`OrgTabDef.gm`) where it has one, else its own. */
+  gm?: GmSectionProps;
 }
 
 /** What the header's overflow does, as the sheet wires it. */
@@ -130,7 +133,10 @@ export function OrgPage(props: OrgPageProps) {
   // A tab the page no longer shows (its section went with a change in powers) reads as Overview.
   const current = tabs.some((t) => t.id === props.tab) ? props.tab : "overview";
   const def = tabs.find((t) => t.id === current)?.def ?? null;
-  const draw = (d: OrgTabDef) => <d.component chatId={props.chatId} org={org} section={org.sections[d.section] ?? null} state={props.state} send={props.send} open={props.open} />;
+  const draw = (d: OrgTabDef) => {
+    const tab = { chatId: props.chatId, org, section: org.sections[d.section] ?? null, state: props.state, send: props.send, open: props.open };
+    return props.gm && d.gm ? <d.gm {...tab} gm={props.gm} /> : <d.component {...tab} />;
+  };
   const ownership = tabs.find((t) => t.def?.section === "ownership")?.id;
   // Where another page's Ownership forms are: the tab drawing the economy's `ownership` section, while that page holds it (a summary says
   // so by `stakes`, which also holds that the reader manages its stakes there).
@@ -219,7 +225,7 @@ export function OrgSheet(props: SheetProps) {
   const menu = orgMenu(org, {
     rename: () => setRenaming(true),
     leave: () => void app.host.confirm("Leave", `Leave ${org.name}? ${OFFSTAGE_NOTE}`, "danger", "Leave").then((yes) => (yes ? act(ORG_ACTIONS.leave, { org: org.id }) : undefined)),
-    openInGm: () => app.open?.({ page: "world", chat: props.chatId, at: [`entity:${org.id}`] }),
+    openInGm: () => app.open?.({ page: "gm", chat: props.chatId, at: ["orgs", org.id] }),
   });
   const above = renaming ? <OrgRenameForm name={org.name} busy={busy} onSave={(name) => act(ORG_ACTIONS.rename, { org: org.id, name }, () => setRenaming(false))} onCancel={() => setRenaming(false)} /> : null;
   // The other organizations the Chart's ownership tree walks, each read once a render.

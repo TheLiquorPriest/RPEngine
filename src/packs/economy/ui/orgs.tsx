@@ -21,8 +21,9 @@ import type { OrgView } from "../../../shared/org-view";
 import type { RevenueStreamView } from "../../../shared/revenue";
 import type { PaletteEntry, PaletteView } from "../../../shared/state-view";
 import { DEFAULT_CURRENCY, formatMoney, type WorldCurrency } from "../../../shared/world";
-import { useApp, useChatWorld, type SheetRoute } from "../../../frontend/app";
+import { orgRoute, useApp, useChatWorld, type SheetRoute } from "../../../frontend/app";
 import { Button, Empty, JsonView, List, ListRow } from "../../../frontend/components";
+import { thinEntity } from "../../../frontend/gm/parts";
 import type { GmSectionProps, OrgGmTabProps, OrgTabProps } from "../../../frontend/registry";
 import { paletteRequest } from "../../../frontend/requests";
 import { decodeFinanceView, decodePayroll, type PayrollSection } from "./decode";
@@ -164,14 +165,20 @@ export function OrgMoneyTab(props: OrgTabProps) {
   );
 }
 
-/** Money in GM → Orgs: the organization's money as GM → Money draws a party, with the GM's edits, its pages stacked in the page; then its revenue streams in the economy's editor. */
+/**
+ * Money in GM → Orgs: the organization's money as GM → Money draws a party, with the GM's edits, its pages stacked in the page; then
+ * its revenue streams in the economy's editor. Where the GM view holds parties slim, the organization's own money and its streams'
+ * full entries are asked for while it shows; a way out of money to another organization opens that one's page here.
+ */
 export function GmOrgMoneyTab(props: OrgGmTabProps) {
   const { gm } = props;
+  const need = gm.need;
+  useEffect(() => need?.({ money: [props.org.id] }), [props.org.id, need === undefined]);
   const view = gm.gm.money.find((m) => m.party === props.org.id) ?? decodeFinanceView(props.section);
   if (!view) return <JsonView value={props.section} />;
   return (
     <>
-      <GmHub key={view.party} view={view} controls={{ mode: "gm", busy: gm.busy, currency: gm.currency, edit: gm.edit, gm: gm.gm }} />
+      <GmHub key={view.party} view={view} controls={{ mode: "gm", busy: gm.busy, currency: gm.currency, edit: gm.edit, gm: gm.gm, ...(need ? { need } : {}) }} onElsewhere={(to) => ("org" in to && to.org !== null ? props.open(orgRoute(to.org, to.tab)) : undefined)} />
       <GmOrgRevenue org={props.org} streams={view.streams ?? []} gm={gm} />
     </>
   );
@@ -181,12 +188,17 @@ export function GmOrgMoneyTab(props: OrgGmTabProps) {
  * The organization's revenue streams in GM → Orgs → Money: the economy's editor over the streams its
  * money view lists, each as the GM view holds it, previewed on the chat's world; a new one is
  * spawned, a change set, and Remove takes it out of the world, each one GM edit with its Undo. Until
- * the world is read, the streams as Play lists them.
+ * the world is read, and while any stream's full entry is still being read, the streams as Play lists
+ * them, so no change starts from a stream's slim entry.
  */
 function GmOrgRevenue(props: { org: OrgView; streams: readonly RevenueStreamView[]; gm: GmSectionProps }) {
   const { gm, streams } = props;
+  const need = gm.need;
+  const ids = streams.map((s) => s.id);
+  useEffect(() => (ids.length > 0 ? need?.({ entities: ids }) : undefined), [ids.join("\u0000"), need === undefined]);
   const world = useChatWorld(gm.send);
-  if (!world) return <RevenueStreams streams={streams} currency={gm.currency} />;
+  const slim = gm.gm.entities.some((e) => ids.includes(e.id) && thinEntity(e));
+  if (!world || slim) return <RevenueStreams streams={streams} currency={gm.currency} />;
   return (
     <RevenueEditor
       world={world}

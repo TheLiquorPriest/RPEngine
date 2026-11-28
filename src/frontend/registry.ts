@@ -14,6 +14,7 @@ import type { WorldCollection } from "../shared/world";
 import type { OrgView } from "../shared/org-view";
 import type { ChipKind, Chip, GmView, StateView } from "../shared/state-view";
 import type { FieldDef, WorldCurrency, WorldDoc } from "../shared/world";
+import type { GmNeed } from "./gm/parts";
 
 /** Requests without the envelope fields; `send` adds `lre` and `reqId`. */
 export type RequestBody = FrontendToBackend extends infer R ? (R extends FrontendToBackend ? Omit<R, "lre" | "reqId"> : never) : never;
@@ -171,6 +172,12 @@ export interface GmSectionProps {
    */
   changed(text: string, result: { pending?: boolean; undo?: string | null }): Promise<void>;
   send: Send;
+  /**
+   * Asks for the full entries of entities and the money of parties the view holds only slim (the roster), while a tab shows
+   * them: loaded now and with every reload until the release it returns is called (an effect's cleanup). Absent where the view
+   * holds them whole already.
+   */
+  need?(want: GmNeed): () => void;
 }
 
 /** The tabs the orgs pack's own page draws (ORG-SPEC §4.3): a pack's part may join one of them. */
