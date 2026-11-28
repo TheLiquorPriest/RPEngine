@@ -14,12 +14,7 @@ import { CHATS_FOLDER, JOBS_FOLDER, SESSIONS_FOLDER } from "./layout";
 import { safeId } from "./view";
 
 /** A root session's database, by its name in the session's folder. */
-export const SESSION_DATABASE = "rph.sqlite";
-
-/** Whether a file of a session's folder is its database or one of the files SQLite keeps beside it. */
-export function isSessionDatabase(name: string): boolean {
-  return name === SESSION_DATABASE || name === `${SESSION_DATABASE}-wal` || name === `${SESSION_DATABASE}-shm`;
-}
+const SESSION_DATABASE = "rph.sqlite";
 
 export interface SessionDatabaseDeps {
   /** The tree's folder: the global level. */

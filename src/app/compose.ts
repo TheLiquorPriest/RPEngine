@@ -239,8 +239,8 @@ export function compose(options: ComposeOptions = {}): Composition {
     await made().harness.definitions.apply({ user, chat, session: open.id });
     return { session: open.id };
   };
-  // The sessions of a chat that are open now: a prune of the chat's files leaves them.
-  const openSessions = async (user: string, chat: string): Promise<string[]> => (await sessionsOf(user, chat)).filter((s) => s.state === "open").map((s) => s.id);
+  // The sessions of a chat a prune of its files leaves: those open now, and those closed whose root session's database has work going on (a kept agent, a job).
+  const heldSessions = async (user: string, chat: string): Promise<string[]> => (await sessionsOf(user, chat)).filter((s) => s.state === "open" || s.live === true).map((s) => s.id);
 
   const areas: Area[] = [
     // The engine's lines of words, first of all: the shipped ones as the area mounts, before any other runs the engine, and the user's own in force once the turn lane can read the files.
@@ -321,7 +321,7 @@ export function compose(options: ComposeOptions = {}): Composition {
       },
       apply,
       place,
-      openSessions,
+      heldSessions,
       // A deleted chat's turns, changes and snapshots go the store's own way: kept where a branch reads them.
       // The snapshots of a living chat's folds are derived: the fold makes them again when next due, every answer the same.
       // The vectors of search by meaning and the state search's tokens are derived too: kept in the index file, made again from their sources when next searched.

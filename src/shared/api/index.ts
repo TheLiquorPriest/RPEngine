@@ -7004,7 +7004,7 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
-  /** Prunes on request, asked first: without `plan` it answers which places would go (a chat's old turn folders, its closed sessions' files, a deleted chat's other files, or the backup or copy of the database named), how many files and bytes, and a plan standing for exactly that; with the plan it takes exactly that, or nothing if the tree has changed since. Never a turn going on, never an open session's files. */
+  /** Prunes on request, asked first: without `plan` it answers which places would go (a chat's old turn folders, its closed sessions' folders whole, their databases with them, a deleted chat's other files, or the backup or copy of the database named), how many files and bytes, and a plan standing for exactly that; with the plan it takes exactly that, or nothing if the tree has changed since. Never a turn going on, never the files of a session open or of one whose database has work going on. */
   "POST /api/v1/storage-prune": {
     params: Record<string, never>;
     query: Record<string, never>;
