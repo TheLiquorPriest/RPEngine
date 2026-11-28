@@ -4,7 +4,7 @@
 
 import type { FileKind, GuidanceKind, PartPreview, RuleView, StackPart } from "rp-harness/contract";
 import { agentRef, type Exactly, type Holds, hookEvent, type Infer, layerLevel, shape } from "../app";
-import type { TreeFileEntry } from "./catalog";
+import type { TreeFileEntry, TreeFileProblem } from "./catalog";
 import type { DiffLine } from "./defaults";
 import type { Listed, ListedPage } from "./listing";
 import type { StorageKind } from "./kinds";
@@ -26,6 +26,9 @@ type KindMirrored = Holds<Exactly<Infer<typeof fileKind>, FileKind>>;
 export const chatQuery = opt(T, "The chat whose view of the tree is read; left out, the shipped level and the user's own.");
 
 // ---------------------------------------------------------------- files
+
+const fileProblem = shape.named("TreeFileProblem", "One thing RPH found wrong with a file, in its own words: the line it is on where it names one, and what it says.", shape.object({ line: opt(N, "The line it is on, from 1; absent for a problem of the file as a whole."), message: T }));
+type ProblemMirrored = Holds<Exactly<Infer<typeof fileProblem>, TreeFileProblem>>;
 
 const treeFileRow = shape.named(
   "TreeFileRow",
@@ -49,7 +52,7 @@ const treeFileRow = shape.named(
     placeable: opt(shape.list(layerLevel), "The levels where a file of its kind and name has a place that the user may write: \"save as\" offers only those."),
     editedOn: opt(nullable(T), "For a generated file, the page where what it shows is edited, if one is; null otherwise."),
     held: opt(nullable(shape.oneOf("needs", "broken")), "Why RPH leaves it out though it is the nearest of its name and not switched off: what its `needs:` names is not in force, or its header does not parse; null when nothing does."),
-    problems: opt(shape.list(T), "What RPH found wrong with it, in its own words, line by line."),
+    problems: opt(shape.list(fileProblem), "What RPH found wrong with it, in its own words, each with the line it is on where RPH names one."),
     joins: opt(shape.list(T), "The agents whose stacks it joins: a file `stack.instructions` names or an agent reads."),
     hooks: opt(
       shape.list(
@@ -88,12 +91,13 @@ export const treeListingReply = shape.named("TreeListingReply", "Every file of t
 
 export const treeFileReply = shape.named(
   "TreeFileReply",
-  "One file of the tree, as text: the whole of a short one, and of a long one the lines or bytes asked for (the page's setting `files.readLines` of its lines when none is asked), with its size and its count of lines.",
+  "One file of the tree, as text: the whole of a short one, and of a long one the lines or bytes asked for (the page's setting `files.readLines` of its lines when none is asked), with its size, its count of lines and the hash of the whole file, which a write names to be made only if the file is still as it was read.",
   shape.object({
     path: T,
     level: layerLevel,
     kind: fileKind,
     bytes: field(N, "The file's size in bytes."),
+    hash: field(T, "The SHA-256 of the whole file, not of the part read, lower-case hex: send it as a write's `expect`."),
     editable: shape.yesNo(),
     text: field(T, "The part read, whole lines or the bytes asked for."),
     lines: opt(N, "The file's lines in all."),
@@ -126,7 +130,12 @@ export type TreeFileDiff = Infer<typeof treeDiffReply>;
 export const fileWriteBody = shape.named(
   "FileWriteAsk",
   "The whole text of a file, written as the user at a level (for a file of another level, the user's own file of its name there); a chat's level names the chat.",
-  shape.object({ level: layerLevel, chat: opt(nullable(T)), text: T }),
+  shape.object({
+    level: layerLevel,
+    chat: opt(nullable(T)),
+    text: T,
+    expect: opt(T, "The `hash` a read of the file gave. The write is made only if the file is still as that read found it; if it has changed since (or is gone), nothing is written and the answer is 409 with `hash`, the file's hash now (null where it is gone). Left out, the file is written whatever it holds."),
+  }),
 );
 export const fileSwitchBody = shape.named(
   "FileSwitchAsk",
@@ -370,4 +379,4 @@ export const partPreviewReply = shape.named(
 type PreviewMirrored = Holds<Exactly<Infer<typeof partPreview>, PartPreview>>;
 
 /** The checks above hold, and are read by no one. */
-export type Mirrors = [KindMirrored, GuidanceMirrored, EntryMirrored, ListedMirrored, ListedPageMirrored, DiffMirrored, StateMirrored, SuggestionMirrored, ChatStorageMirrored, StorageMirrored, KindMirrored2, PruneItemMirrored, NoteMirrored, NotesMirrored, PrunedMirrored, StackMirrored, PreviewMirrored, RuleMirrored];
+export type Mirrors = [KindMirrored, GuidanceMirrored, ProblemMirrored, EntryMirrored, ListedMirrored, ListedPageMirrored, DiffMirrored, StateMirrored, SuggestionMirrored, ChatStorageMirrored, StorageMirrored, KindMirrored2, PruneItemMirrored, NoteMirrored, NotesMirrored, PrunedMirrored, StackMirrored, PreviewMirrored, RuleMirrored];

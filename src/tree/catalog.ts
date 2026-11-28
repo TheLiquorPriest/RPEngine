@@ -17,6 +17,12 @@ import { walk } from "./files";
 import { CHARACTER_FOLDERS, FILE_KEYS } from "./layout";
 import { type ChatLocation, kindOf, levelBase, locate, treeLayers, viewPath } from "./view";
 
+/** One thing RPH found wrong with a file, in its own words: the line it is on where it names one, and what it says. */
+export interface TreeFileProblem {
+  line?: number;
+  message: string;
+}
+
 /** One file of the tree as the Files page lists it. */
 export interface TreeFileEntry {
   /** Its path in the chat's view, as the file routes take it: `@shipped/…`, `@global/…`, `@character/…`, or below the chat's folder. */
@@ -53,7 +59,7 @@ export interface TreeFileEntry {
   /** Why RPH leaves it out of force, in RPH's own terms, though it is the nearest of its name and not switched off: its `needs:` is not in force, or its header does not parse; null when nothing does. Absent where RPH was not asked. */
   held?: "needs" | "broken" | null;
   /** What RPH found wrong with it, in its own words, line by line. Absent where RPH was not asked. */
-  problems?: string[];
+  problems?: TreeFileProblem[];
   /** The agents whose stacks it joins (a file `stack.instructions` names, or one they read), by definition name. Absent where RPH was not asked. */
   joins?: string[];
   /** For a level's hooks file (`hooks.yml` in its hooks folder): each hook it names, as RPH's hook reader takes it. Absent for any other file. */

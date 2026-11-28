@@ -6,7 +6,7 @@
 import type { DiffRow, LayerLevel, TreeFileRow } from "../../../shared/api";
 import { Badge, Banner, Button, Pre } from "../../../frontend/components";
 import { Written } from "../../markdown";
-import { bytesWords, counted, LEVEL_WORDS, when } from "../../words";
+import { bytesWords, counted, LEVEL_WORDS, problemWords, when } from "../../words";
 import type { FilesShown, OpenFile, WriteLevel } from "./model";
 import { writeLevels } from "./model";
 import { PinPanel } from "./pins";
@@ -145,7 +145,7 @@ export function OpenPanel(props: OpenActions & { chat: string | null; shown: Fil
       {entry?.problems === undefined || entry.problems.length === 0 ? null : (
         <ul class="rpe-reports" data-problems>
           {entry.problems.map((problem, i) => (
-            <li key={i}>{problem}</li>
+            <li key={i}>{problemWords(problem)}</li>
           ))}
         </ul>
       )}

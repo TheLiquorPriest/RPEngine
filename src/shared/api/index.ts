@@ -1111,6 +1111,8 @@ export interface FileWriteAsk {
   level: LayerLevel;
   chat?: string | null;
   text: string;
+  /** The `hash` a read of the file gave. The write is made only if the file is still as that read found it; if it has changed since (or is gone), nothing is written and the answer is 409 with `hash`, the file's hash now (null where it is gone). Left out, the file is written whatever it holds. */
+  expect?: string;
 }
 
 /** What writing a file or switching its name answers: the file as the listing now shows it. */
@@ -3975,13 +3977,22 @@ export interface TreeDiffReply {
 /** What a file of the tree is: one the user writes, a note an agent keeps, or one RPE makes again. */
 export type TreeFileKind = "yours" | "notes" | "generated";
 
-/** One file of the tree, as text: the whole of a short one, and of a long one the lines or bytes asked for (the page's setting `files.readLines` of its lines when none is asked), with its size and its count of lines. */
+/** One thing RPH found wrong with a file, in its own words: the line it is on where it names one, and what it says. */
+export interface TreeFileProblem {
+  /** The line it is on, from 1; absent for a problem of the file as a whole. */
+  line?: number;
+  message: string;
+}
+
+/** One file of the tree, as text: the whole of a short one, and of a long one the lines or bytes asked for (the page's setting `files.readLines` of its lines when none is asked), with its size, its count of lines and the hash of the whole file, which a write names to be made only if the file is still as it was read. */
 export interface TreeFileReply {
   path: string;
   level: LayerLevel;
   kind: TreeFileKind;
   /** The file's size in bytes. */
   bytes: number;
+  /** The SHA-256 of the whole file, not of the part read, lower-case hex: send it as a write's `expect`. */
+  hash: string;
   editable: boolean;
   /** The part read, whole lines or the bytes asked for. */
   text: string;
@@ -4030,8 +4041,8 @@ export interface TreeFileRow {
   editedOn?: string | null;
   /** Why RPH leaves it out though it is the nearest of its name and not switched off: what its `needs:` names is not in force, or its header does not parse; null when nothing does. */
   held?: "needs" | "broken" | null;
-  /** What RPH found wrong with it, in its own words, line by line. */
-  problems?: string[];
+  /** What RPH found wrong with it, in its own words, each with the line it is on where RPH names one. */
+  problems?: TreeFileProblem[];
   /** The agents whose stacks it joins: a file `stack.instructions` names or an agent reads. */
   joins?: string[];
   /** For a level's hooks file (`hooks.yml` in its hooks folder): each hook it names, as RPH's hook reader takes it. */
@@ -6533,7 +6544,7 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
-  /** One file of the tree, as text: a short file whole, a long one the lines (`line`, `lines`) or the bytes (`offset`, `length`) asked for, `files.readLines` lines when it asks for none; with the file's size and its count of lines, and whether it goes on. */
+  /** One file of the tree, as text: a short file whole, a long one the lines (`line`, `lines`) or the bytes (`offset`, `length`) asked for, `files.readLines` lines when it asks for none; with the file's size, its count of lines, the hash of the whole file (a write's `expect`) and whether it goes on. */
   "GET /api/v1/files/*": {
     params: { "*": string };
     query: { chat?: string; line?: number; lines?: number; offset?: number; length?: number };
@@ -6543,7 +6554,7 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
-  /** Writes a file's whole text as the user at a level (for a file of another level, the user's own file of its name there); says the file as the listing now shows it. */
+  /** Writes a file's whole text as the user at a level (for a file of another level, the user's own file of its name there); says the file as the listing now shows it. With `expect`, the hash a read of the file gave, it writes only if the file is still as that read found it: a file that has changed since, or is gone, is answered 409 with its `hash` now (null where it is gone) and nothing is written. */
   "PUT /api/v1/files/*": {
     params: { "*": string };
     query: Record<string, never>;

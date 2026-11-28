@@ -645,13 +645,17 @@ export type RouteReply<T> = T extends DeclaredRoute<any, any, any, any, infer R,
 /** The body a JSON route takes, for a client. */
 export type RouteBody<T> = T extends DeclaredRoute<any, any, any, infer B, any, any> ? (B extends AnyShape ? Infer<B> : undefined) : never;
 
-/** A refusal a route's handler throws: its status and the words the caller is shown. */
+/**
+ * A refusal a route's handler throws: its status and the words the caller is shown. `fields` are what its answer carries beside the
+ * words (`{ error, ...fields }`), for a refusal a page acts on: a write refused because its file changed names the file's hash now.
+ */
 export class RouteError extends Error {
   override name = "RouteError";
 
   constructor(
     readonly status: number,
     message: string,
+    readonly fields: Readonly<Record<string, JsonValue>> = {},
   ) {
     super(message);
   }

@@ -51,10 +51,10 @@ async function readFound(loc: ChatLocation, at: FoundFile, ask: { line?: number;
   if (ask.offset !== undefined) {
     if (ask.length === undefined) throw new RouteError(400, "A read by bytes names `offset` and `length`.");
     const part = await readBytes(at.disk, ask.offset, ask.length);
-    return { ...file, bytes: part.bytes, text: part.text, lines: part.lines, from: part.offset, to: part.offset + part.length, more: part.offset + part.length < part.bytes };
+    return { ...file, bytes: part.bytes, hash: part.hash, text: part.text, lines: part.lines, from: part.offset, to: part.offset + part.length, more: part.offset + part.length < part.bytes };
   }
   const part = await readLines(at.disk, ask.line ?? 1, ask.lines ?? (await treeSettingsOf(loc)).readLines);
-  return { ...file, bytes: part.bytes, text: part.text, lines: part.lines, from: part.from, to: part.to, more: part.to < part.lines };
+  return { ...file, bytes: part.bytes, hash: part.hash, text: part.text, lines: part.lines, from: part.from, to: part.to, more: part.to < part.lines };
 }
 
 /**
@@ -199,7 +199,7 @@ export function fileRoutes(kit: RouteKit) {
       path: FILE_PATH,
       access: "page",
       group: "files",
-      does: "One file of the tree, as text: a short file whole, a long one the lines (`line`, `lines`) or the bytes (`offset`, `length`) asked for, `files.readLines` lines when it asks for none; with the file's size and its count of lines, and whether it goes on.",
+      does: "One file of the tree, as text: a short file whole, a long one the lines (`line`, `lines`) or the bytes (`offset`, `length`) asked for, `files.readLines` lines when it asks for none; with the file's size, its count of lines, the hash of the whole file (a write's `expect`) and whether it goes on.",
       query: READ_QUERY,
       reply: treeFileReply,
       handle: async ({ user, params, query }) => {
@@ -229,14 +229,14 @@ export function fileRoutes(kit: RouteKit) {
       path: FILE_PATH,
       access: "page",
       group: "files",
-      does: "Writes a file's whole text as the user at a level (for a file of another level, the user's own file of its name there); says the file as the listing now shows it.",
+      does: "Writes a file's whole text as the user at a level (for a file of another level, the user's own file of its name there); says the file as the listing now shows it. With `expect`, the hash a read of the file gave, it writes only if the file is still as that read found it: a file that has changed since, or is gone, is answered 409 with its `hash` now (null where it is gone) and nothing is written.",
       body: fileWriteBody,
       reply: fileWrittenReply,
       handle: async ({ user, params, body }) => {
         const chat = chatOf(body.chat);
         const loc = await own.locationFor(user, chat);
         const level = levelOf(body.level, LEVELS, chat);
-        const written = await own.writeAsUser(user, loc, viewPathOf(params["*"]), level, body.text);
+        const written = await own.writeAsUser(user, loc, viewPathOf(params["*"]), level, body.text, body.expect);
         await kit.written(user, chat, written, level);
         return { file: await shown(user, chat, loc, written) };
       },

@@ -19,6 +19,7 @@ import { LayoutRefused, valuesAt, withKeyAt } from "../app/yaml";
 import { kindAt, nameList, OFF_KEY, PINS_KEY, pinPath, pinRecords, placeAt, userMayWrite, writtenItem, writtenKey } from "./catalog";
 import type { ChatFolders, TreeChats, TreeWrites } from "./chats";
 import { recordWritten } from "./defaults";
+import { hashOf } from "./ranged";
 import { type ChatLocation, type Located, locate, treeLayers, viewPath } from "./view";
 
 export interface OwnFilesDeps {
@@ -72,9 +73,11 @@ export class OwnFiles {
 
   /**
    * Writes `text` as the user at `level`, for the file at `path`: there itself, or the user's own file of its name at that level
-   * (where the level has a place for it). The path written. RPE keeps that the user wrote it now.
+   * (where the level has a place for it). The path written. RPE keeps that the user wrote it now. With `expect`, the hash a read of
+   * the file at `path` gave, the write is made only if that file is still as the read found it: when it has changed since, or is
+   * gone, nothing is written and the refusal is a 409 that names the file's hash now (null where it is gone). Without it, as ever.
    */
-  async writeAsUser(user: string, loc: ChatLocation, path: string, level: LayerLevel, text: string): Promise<string> {
+  async writeAsUser(user: string, loc: ChatLocation, path: string, level: LayerLevel, text: string, expect?: string): Promise<string> {
     const from = await this.found(loc, path);
     const place = placeAt(from.level, from.rest, level);
     if (place === null) throw new RouteError(400, `The ${level} level has no place for ${from.path}.`);
@@ -82,6 +85,10 @@ export class OwnFiles {
     if (at.is === "folder") throw new RouteError(409, `${at.path} is a folder.`);
     if (!userMayWrite(at.level, at.rest, at.kind)) throw new RouteError(403, at.level === "shipped" ? "The shipped files are read-only: write your own at the global, character or chat level." : `${at.path} is not a file you write: RPE makes it again.`);
     await oneFileAtATime(at.disk, async () => {
+      if (expect !== undefined) {
+        const now = await hashOf(from.disk);
+        if (now !== expect) throw new RouteError(409, `${from.path} ${now === null ? "is gone" : "has changed"} since it was read: nothing was written.`, { hash: now });
+      }
       await mkdir(dirname(at.disk), { recursive: true });
       await writeWhole(at.disk, text);
     });

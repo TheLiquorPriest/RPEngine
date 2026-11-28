@@ -364,6 +364,16 @@ describe("which road the drawer's client takes", () => {
     expect((error as RpeError).status).toBe(404);
     expect((error as RpeError).message).toBe("RPE has no turn turn-99 in this chat.");
   });
+
+  test("what a refusal carries beside its words reaches the page, as a write refused for a changed file gives that file's hash", async () => {
+    const channel = new Channel(() => ({ status: 409, body: { error: "rules/a.md has changed since it was read: nothing was written.", hash: "abc123" } }));
+    const client = track(createClient(extensionConnector(channel, browser(refused).deps)));
+    const error = await client.call("PUT /api/v1/files/*", { "*": "rules/a.md" }, { body: { level: "chat", chat: CHAT, text: "x", expect: "old" } }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(RpeError);
+    expect((error as RpeError).status).toBe(409);
+    expect((error as RpeError).message).toBe("rules/a.md has changed since it was read: nothing was written.");
+    expect((error as RpeError).fields).toEqual({ hash: "abc123" });
+  });
 });
 
 describe("a chat's live updates", () => {
