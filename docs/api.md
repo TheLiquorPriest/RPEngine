@@ -2750,6 +2750,19 @@ The fixed list of tools an agent's requests carry in a chat, as declared and cou
 | Body | none |
 | Reply | [`AgentToolsReply`](#agenttoolsreply) |
 
+### `GET /api/v1/agents/skills`
+
+How each skill in force stands before each definition's agents in a chat, for the Agents page's grid: the mode in force and what says so (a setting at a level, the definition's header, or the default), the rules that put it before an agent, each skill's description, level and size in tokens, and whether each definition can load skills.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | none |
+| Query | `chat` (may be left out): `string`, The chat whose stack of definitions is read; left out, the shipped level and the user's own |
+| Body | none |
+| Reply | [`AgentSkillsReply`](#agentskillsreply) |
+
 ### `GET /api/v1/chats/:chat/given`
 
 What each agent definition in force for a chat is given by name, each name's kind and whether it resolves at the chat's newest turn as the turn would give it, and the names nothing provides.
@@ -4425,6 +4438,19 @@ export interface AgentShown {
 }
 ```
 
+### `AgentSkillsReply`
+
+How each skill in force stands before each definition's agents in a chat (or for none: the shipped and global levels a new chat takes), for the Agents page's grid: each skill with its description, the level of its file, and its whole text's size in tokens at the chat's characters to a token (what `always` adds to every call of an agent); each definition with whether it can load skills (it holds `skill_load` or `tool_use`); and a cell for each definition and skill, as RPH reads it.
+
+```ts
+export interface AgentSkillsReply {
+  chat: string | null;
+  skills: { name: string; description: string; level: LayerLevel; tokens: number }[];
+  definitions: { name: string; loads: boolean }[];
+  cells: DefinitionSkill[];
+}
+```
+
 ### `AgentsReply`
 
 Every definition in force for a chat, or for none: the shipped and global levels as a new chat takes them.
@@ -5663,6 +5689,20 @@ export interface DefinitionRun {
   effort: Effort | null;
   sent: Effort | null;
   limits?: DefinitionLimitsView;
+}
+```
+
+### `DefinitionSkill`
+
+How one skill stands before one definition's agents, as a run reads it: its mode; what says so, the first that names it (the setting `agents.<definition>.skills`'s entry for it at a level, the definition's `skills:` entry for it, the setting's `*`, the header's `*`; else the default, `listed`), with the entry (the skill's name or `*`) and the file that decides it; and the rules in force for the definition that put the skill before it when they fire.
+
+```ts
+export interface DefinitionSkill {
+  definition: string;
+  skill: string;
+  mode: SkillMode;
+  from: { by: "setting"; entry: string; level: LayerLevel; path: string } | { by: "header"; entry: string; level: LayerLevel; path: string } | { by: "default" };
+  rules: ({ name: string; path: string; level: LayerLevel; trigger: "always" | "pattern" | "question" | "moment" | "command" | "interval" })[];
 }
 ```
 
@@ -9539,6 +9579,14 @@ export interface SignInState {
   flow: string | null;
   ended: string | null;
 }
+```
+
+### `SkillMode`
+
+How a skill stands before an agent: not shown and not loaded (`off`), in its list of skills (`listed`), its whole text in the agent's opening (`always`), or loaded by name or put before it by a rule (`when`).
+
+```ts
+export type SkillMode = "off" | "listed" | "always" | "when";
 ```
 
 ### `SliceKind`

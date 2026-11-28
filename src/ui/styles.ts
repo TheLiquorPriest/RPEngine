@@ -117,6 +117,9 @@ const OWN_CSS = `
 .rpe-gauge-reserve{background:var(--lre-hairline)}
 .rpe-window[data-full=yes] .rpe-gauge-held{background:var(--lre-warn)}
 .rpe-open-session{min-width:0}
+.rpe-skills-table td{vertical-align:top}
+.rpe-skill-cell{min-width:10em;max-width:16em}
+.rpe-skills-table th[scope=row]{min-width:12em;max-width:20em}
 .rpe-talk>li{min-width:0}
 .rpe-talk-user{border-left:3px solid var(--lre-accent);padding-left:var(--lre-s2)}
 .rpe-talk-user .rpe-pre{background:none;padding:0;margin:0}
