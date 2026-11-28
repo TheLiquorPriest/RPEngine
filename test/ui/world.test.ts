@@ -222,8 +222,8 @@ describe("the World page as the web app draws it", () => {
         expect(errors.map(String)).toEqual([]);
         expect(root.querySelectorAll("h2").map((e) => e.textContent)).toEqual(["World"]);
         expect(root.querySelectorAll("h3").filter((e) => e.textContent === "For this chat")).toHaveLength(1);
-        // What it says of this chat is drawn whole: its three controls (the levels' preset line beside them), or that it plays no world.
-        expect(root.querySelectorAll("[data-own]").map((e) => e.getAttribute("data-own")).filter((name) => name !== "preset")).toEqual(own.world ? ["levels", "claims", "checks"] : ["no-world"]);
+        // What it says of this chat is drawn whole: its four controls (the levels' preset line beside them; the rule set last), or that it plays no world.
+        expect(root.querySelectorAll("[data-own]").map((e) => e.getAttribute("data-own")).filter((name) => name !== "preset")).toEqual(own.world ? ["levels", "claims", "checks", "rules"] : ["no-world"]);
         await act(() => render(null, root as unknown as HTMLElement));
         expect(root.childNodes).toHaveLength(0);
         expect(root.textContent).toBe("");
