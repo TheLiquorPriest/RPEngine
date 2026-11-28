@@ -72,3 +72,9 @@ export function importedTarget(path: string): string | null {
   const target = rest === "GUIDANCE.md" ? "AGENTS.md" : folder === undefined || below.length === 0 ? rest : [folder, ...below].join("/");
   return `${path.slice(0, top)}${target}`;
 }
+
+/** The words that find a turn's folder on the Files page, by its name `turn-<n>-<id8>`: the id's part of a path, which a search by name matches and the text of a file seldom holds. */
+export function turnFolderWords(turn: string): string {
+  const kept = turn.replace(/[^A-Za-z0-9]/g, "").toLowerCase().slice(0, 8);
+  return `-${kept === "" ? "0" : kept}/`;
+}

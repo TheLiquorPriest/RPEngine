@@ -22,6 +22,8 @@ export type Shell = "web" | "drawer";
  * lead to it, in order. A page that needs a chat has one; one that can show a chat's own levels has the
  * chat the shell is on or null; the rest have none. A page with no inner place has an empty `at`.
  */
+import type { LeaveGuard } from "./guard";
+
 export interface Route {
   readonly page: string;
   readonly chat?: string | null;
@@ -41,6 +43,8 @@ export interface UiApp {
   /** The sheets (the map, the actions sheet, the World sheet) the chat's own surfaces open for `chat`, asked at each opening: in the drawer, the ones the composer's entries open, while `chat` is the one Lumiverse has open; null where the shell has none for it (the web shell has no chat to adorn), and a view opens its own. */
   chatSheets?(chat: string): Overlays | null;
   go(route: Route): void;
+  /** What asks before a page that holds unsaved work is left (the Files page's editor); absent where the shell has none. */
+  readonly guard?: LeaveGuard;
 }
 
 export const AppContext = createContext<UiApp | null>(null);

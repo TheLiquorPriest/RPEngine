@@ -3,9 +3,9 @@
 // config, or of the chat's with one open; RPE refuses a path its view does not hold in its words.
 
 import type { LayerLevel, TreeFileRow } from "../../../shared/api";
-import { Button } from "../../../frontend/components";
+import { Badge, Banner, Button } from "../../../frontend/components";
 import { LEVEL_WORDS } from "../../words";
-import type { FilesShown } from "./model";
+import type { FilesShown, PinsShown } from "./model";
 
 type PinLevel = "global" | "chat";
 
@@ -81,6 +81,73 @@ export function PinPanel(props: PinActions & { entry: TreeFileRow; chat: string 
         </ul>
       )}
       <PinForm path={props.entry.path} chat={props.chat} agents={props.agents} taken={pins.map((p) => p.agent)} busy={props.busy} pinning={props.pinning} onPin={props.onPin} onPinning={props.onPinning} />
+    </div>
+  );
+}
+
+type PinRow = NonNullable<PinsShown["list"]>[number];
+
+/** Whether a pin stands: its file is in the view and a definition names its agent (not told where the agents are not read: a pin at the global level with no chat). */
+export function pinStanding(pin: PinRow): { words: string; tone: "pos" | "warn" } {
+  if (!pin.fileFound) return { words: "its file is gone", tone: "warn" };
+  if (pin.agentNamed === false) return { words: "no agent definition names it", tone: "warn" };
+  return { words: pin.agentNamed === null ? "stands; its agent is not checked here" : "stands", tone: "pos" };
+}
+
+export interface PinsActions {
+  onReadPins(): void;
+  onOpen(path: string): void;
+  onPin(path: string, level: PinLevel, agent: string, pinned: boolean): void;
+}
+
+/** The pins of every level, each with whether it stands: a pin of a file that is gone, or of an agent no definition names, is listed as such, never dropped. */
+export function PinsSection(props: PinsActions & { pins: PinsShown | null; busy: boolean }) {
+  const { pins } = props;
+  return (
+    <div class="lre-stack" data-pins-all>
+      {pins === null ? <p class="lre-muted rpe-line">Reading the pins…</p> : null}
+      {pins?.problem == null ? null : (
+        <Banner tone="neg" icon="alert" title="The pins could not be read">
+          <span>{pins.problem}</span>
+        </Banner>
+      )}
+      {pins?.list == null ? null : pins.list.length === 0 ? (
+        <p class="rpe-meta">No file is pinned for any agent.</p>
+      ) : (
+        <ul class="rpe-plain lre-stack">
+          {pins.list.map((pin) => {
+            const standing = pinStanding(pin);
+            return (
+              <li key={`${pin.level}:${pin.agent}:${pin.file}`} class="rpe-entry" data-pin={`${pin.level}:${pin.agent}:${pin.file}`}>
+                <div class="lre-spread">
+                  <span class="lre-stack">
+                    <span class="lre-inline rpe-wrap">
+                      <code class="lre-id">{pin.file}</code>
+                      <Badge tone={standing.tone}>{standing.words}</Badge>
+                    </span>
+                    <span class="rpe-meta">{`Pinned for ${pin.agent}, in the config of ${pinLevelWords(pin.level)}`}</span>
+                  </span>
+                  <span class="lre-inline rpe-wrap">
+                    {pin.fileFound ? (
+                      <Button size="sm" variant="ghost" onClick={() => props.onOpen(pin.file)}>
+                        Open it
+                      </Button>
+                    ) : null}
+                    {pin.level === "global" || pin.level === "chat" ? (
+                      <Button size="sm" variant="ghost" busy={props.busy} onClick={() => props.onPin(pin.file, pin.level as PinLevel, pin.agent, false)}>
+                        Unpin
+                      </Button>
+                    ) : null}
+                  </span>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <Button size="sm" variant="ghost" onClick={props.onReadPins}>
+        Read them again
+      </Button>
     </div>
   );
 }

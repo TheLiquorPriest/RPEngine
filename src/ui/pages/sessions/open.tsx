@@ -239,6 +239,9 @@ export function SessionOpen(props: SessionOpenProps) {
       )}
       {isOpen ? null : <p class="rpe-line" data-closing>{closingWords(session)}</p>}
       <div class="lre-inline rpe-wrap" data-session-actions>
+        <Button size="sm" variant="ghost" onClick={() => app.go({ page: "files", chat, at: [`sessions/${session.id}/`] })}>
+          Its files
+        </Button>
         {session.kind === "scene" && isOpen ? (
           <Button busy={busy === "close"} onClick={close}>
             Close this scene

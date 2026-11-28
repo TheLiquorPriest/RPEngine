@@ -25,6 +25,7 @@ import { type JobsReader, type JobsShown, JobsView, NO_JOBS, readJobs } from "..
 import { callsOf } from "../run-usage";
 import { useRead } from "../../reading";
 import { readFolder } from "./folder";
+import { turnFolderWords } from "../files/kinds";
 import { laterWords, LaterRuns } from "./later";
 import { type ReviewShown, useReview } from "./review";
 import { CarriedRecord, ENGINE_WORDS } from "./sections/carried";
@@ -466,6 +467,7 @@ export interface TurnViewProps {
   onLive(): void;
   onRead(): void;
   onOpenFile(name: string): void;
+  onOpenFolder?(): void;
   /** The notices file's words, for the records of a run's trace that are notices. */
   notices?: NoticeLines;
   /** The lead's first request, rebuilt as it was sent, read once the spoiler gate is open; null until read. */
@@ -503,7 +505,7 @@ export function TurnView(props: TurnViewProps) {
   const reached = head?.stoppedBy != null && "limit" in head.stoppedBy ? head.stoppedBy.limit : undefined;
   const failure = kind === "settle" && (head?.status ?? turn.status) === "no-reply" ? null : whyEnded(error, head?.status ?? turn.status, reached);
   const later = answering === undefined ? [] : turn.runs.filter((r) => r.nth > answering.nth);
-  const parts: TurnParts = { turn, runs: props.runs, now: props.now, folder: props.folder, notices: props.notices, lead: props.lead, loreRows: props.loreRows, stage: props.stage, review: props.review, use: props.use, onOpenQuest: props.onOpenQuest, onOpenSetting: props.onOpenSetting, onOpenFile: props.onOpenFile, onOpenRequest: props.onOpenRequest, onCloseFile: props.onCloseFile };
+  const parts: TurnParts = { turn, runs: props.runs, now: props.now, folder: props.folder, notices: props.notices, lead: props.lead, loreRows: props.loreRows, stage: props.stage, review: props.review, use: props.use, onOpenQuest: props.onOpenQuest, onOpenSetting: props.onOpenSetting, onOpenFile: props.onOpenFile, onOpenFolder: props.onOpenFolder, onOpenRequest: props.onOpenRequest, onCloseFile: props.onCloseFile };
   return (
     <div class="lre-stack rpe-page" data-page="turn" data-turn={turn.id}>
       <PageHeader
@@ -673,6 +675,7 @@ export function TurnPage(props: { chat: string; turn: string }) {
       onLive={() => app.go({ page: "live", chat })}
       onRead={() => setReads((n) => n + 1)}
       onOpenFile={(name) => reader.current?.open(name)}
+      onOpenFolder={() => app.go({ page: "files", chat, at: [`?${turnFolderWords(turn)}`] })}
       onOpenRequest={(name, held) => reader.current?.openRequest(name, held)}
       onCloseFile={() => reader.current?.close()}
       settle={

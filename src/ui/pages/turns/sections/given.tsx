@@ -77,7 +77,7 @@ export const section: TurnSection = {
   order: 50,
   title: "What the Author was given",
   spoiler: true,
-  body: ({ turn, runs, folder, lead, loreRows, onOpenFile, onOpenRequest, onCloseFile }) => (
+  body: ({ turn, runs, folder, lead, loreRows, onOpenFile, onOpenFolder, onOpenRequest, onCloseFile }) => (
     <div class="lre-stack">
       <PromptBySlice prompt={turn.prompt} lead={lead} />
       <LoreMapRows rows={loreRows} />
@@ -93,7 +93,7 @@ export const section: TurnSection = {
         )}
       />
       <TurnLore lore={turn.lore} />
-      <Folder folder={folder} onOpenFile={onOpenFile} onCloseFile={onCloseFile} />
+      <Folder folder={folder} onOpenFile={onOpenFile} onCloseFile={onCloseFile} onOpenFolder={onOpenFolder} />
     </div>
   ),
 };

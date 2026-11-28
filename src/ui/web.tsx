@@ -19,6 +19,7 @@ import { PAGES } from "./page-list";
 import { once } from "./kept/host-file";
 import { webHost } from "./kept/host";
 import { createGate } from "./gate";
+import { createGuard } from "./guard";
 import { browserDeps, type RoadDeps } from "./roads";
 import { createSessions, type Sessions } from "./web-signin";
 import { errorWords } from "./words";
@@ -258,6 +259,7 @@ export function startWeb(root: HTMLElement, options: WebOptions): () => void {
   void sessions.resume().finally(() => client.connect());
   const gate = createGate();
   const route = createStore<Route>(routeOfHash(location.hash));
+  const guard = createGuard();
   const onHash = (): void => {
     const next = routeOfHash(location.hash);
     // The spoiler gate holds for the chat the player is on, and shuts when they leave it.
@@ -279,7 +281,9 @@ export function startWeb(root: HTMLElement, options: WebOptions): () => void {
       }),
     // The kept views are split off this page's script by the build and fetched when one is first shown.
     kept: once(() => import("./kept/chunk")),
+    guard,
     go(next) {
+      if (!guard.allows(next, route.get())) return;
       const hash = hashOf(next);
       if (location.hash === hash) onHash();
       else location.hash = hash;
