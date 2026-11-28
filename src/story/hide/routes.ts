@@ -46,6 +46,16 @@ export const historyUnhideReply = shape.named(
   shape.object({ shown: field(N, "Messages shown again."), calls: field(N, "Calls made of Lumiverse's bulk-hide.") }),
 );
 
+/** Unhide all for a chat: what the hide did, or the refusal in words (503 where RPE is not set up for a Lumiverse, 502 where Lumiverse refused or did not answer): the one way the page and the Assistant both do it. */
+export async function unhidden(hide: HistoryHide, user: string, chat: string) {
+  try {
+    return await hide.unhideAll(user, chat);
+  } catch (error) {
+    const words = error instanceof Error ? error.message : String(error);
+    throw new RouteError(error instanceof HideUnavailable ? 503 : 502, words);
+  }
+}
+
 export function hideRoutes(hide: HistoryHide) {
   return [
     route({
@@ -64,14 +74,7 @@ export function hideRoutes(hide: HistoryHide) {
       group: "story",
       does: "Unhide all: every message RPE hid in Lumiverse and still holds as its own shown again, in the paced batches `history.hide.batch` and `history.hide.pauseMs` give, its rows gone; one he showed again himself stays released. A message he hid himself after RPE hid it cannot be told apart, and is shown too. 503 where RPE is not set up for a Lumiverse; 502 where Lumiverse refused or did not answer, what it had shown by then gone from the record.",
       reply: historyUnhideReply,
-      handle: async ({ user, params }) => {
-        try {
-          return await hide.unhideAll(user, params.chat);
-        } catch (error) {
-          const words = error instanceof Error ? error.message : String(error);
-          throw new RouteError(error instanceof HideUnavailable ? 503 : 502, words);
-        }
-      },
+      handle: ({ user, params }) => unhidden(hide, user, params.chat),
     }),
   ];
 }
