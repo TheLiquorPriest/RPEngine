@@ -28,6 +28,7 @@ import type { WorldService } from "../worlds/service";
 import { castArea } from "../cast/area";
 import { installHistoryLines, isHistoryFile, shippedTexts } from "../iface";
 import { ifaceArea } from "../iface/area";
+import { assistantArea } from "../assistant/area";
 import { loreArea } from "../lore/area";
 import { EntryNumbers, type LoreBooks, loreLines, LoreProposals, type LoreWorldWrites, worldEntryWrites } from "../lore";
 import { LORE_PROPOSAL_SETTING_DEFS } from "../lore/settings";
@@ -288,6 +289,8 @@ export function compose(options: ComposeOptions = {}): Composition {
       projection: made().projection,
     })),
     ifaceArea(() => ({ store: made().store })),
+    // The Assistant's settings; its tools are the turn lane's to offer a talk.
+    assistantArea(),
     migrateArea({
       identifier: EXTENSION_IDENTIFIER,
       // His own file at the global level of the tree, written as he writes one on the Files page: `path` below the level's folder (`.agents/x.md`).

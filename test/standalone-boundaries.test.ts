@@ -57,7 +57,9 @@ const RULES: Record<Zone, Rule> = {
   story: { zones: ["app", "store", "iface", "cast"], carried: PURE, harness: true },
   // The migration's database is whole: the story's writes count the lore's overlays, so it lays the lore's tables too. It reads Lumiverse through the adapter's door alone (R-2).
   migrate: { zones: ["app", "adapter", "store", "cast", "story", "build", "lore", "worlds"], carried: [...PURE, "backend"], helpers: true },
-  turn: { zones: ["app", "adapter", "store", "tree", "lore", "iface", "cast", "story"], carried: PURE, harness: true },
+  turn: { zones: ["app", "adapter", "store", "tree", "lore", "iface", "cast", "story", "assistant"], carried: PURE, harness: true },
+  // The Assistant's tools are the services the pages' routes call, whichever area holds them; the turn lane offers them to a talk.
+  assistant: { zones: ["app", "adapter", "store", "tree", "lore", "iface", "cast", "story", "turn", "worlds", "build", "play", "secrecy"], carried: PURE, harness: true },
   ui: { zones: [], carried: ["shared", "frontend"], sandboxed: true },
   ext: { zones: ["adapter", "secrecy"], carried: ["shared", "backend"], sandboxed: true },
   // Build's model jobs hold the world family's reads (iface); its lore tools read the secret marks of his books (secrecy).

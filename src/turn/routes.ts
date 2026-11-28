@@ -27,6 +27,7 @@ import { toldOf, toldRows } from "./events";
 import { TURN_FILES } from "./folder";
 import { jobRowOf, jobsOfTurns } from "./jobs";
 import type { Turns } from "./lane";
+import { listChats } from "./chats";
 import { turnRecordFields } from "./record";
 import { CARRIED_SESSION, playedUnder, type RunRecord } from "./runs";
 import { turnSettings } from "./settings";
@@ -416,26 +417,8 @@ export function turnRoutes(deps: TurnRoutesDeps) {
       group: "chats",
       does: "The chats RPE played, the most recently played first, then the chats its store holds that it has not played (one a migration carried, one a world was attached to, one where something of it was kept before its first turn: a change, a setting, a job), by name. A chat a page only read is not among them.",
       reply: chatsReply,
-      handle: async ({ user }) => {
-        // The chats played on RPE, newest first; then each chat the store holds that RPE has played no turn of (one a migration imported,
-        // one taken on when something of it was kept before its first turn; a read takes no chat on), by name. Played is the store's one
-        // test (`playedIn`): a chat whose only run of RPE's was a Settle now on a carried turn is not.
-        // Each says whether it was played, and whether the store has a world for it, so a page offers a world's panels only there.
-        const store = turns.store.user(user);
-        const played = turns.runs.chats(user).filter((c) => store.playedIn(c.chat));
-        const ran = new Set(played.map((c) => c.chat));
-        const row = async (chat: string, last: number | null) => ({
-          id: chat,
-          name: (await deps.chatName(chat)) ?? "",
-          lastTurnAt: last,
-          running: turns.runs.ofChat(user, chat).length > 0,
-          played: last !== null,
-          world: (store.chat(chat)?.world ?? null) !== null,
-        });
-        const unplayed = await Promise.all(store.chats().flatMap((c) => (ran.has(c.id) ? [] : [row(c.id, null)])));
-        unplayed.sort((a, b) => a.name.localeCompare(b.name) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-        return { chats: [...(await Promise.all(played.map((c) => row(c.chat, c.last)))), ...unplayed] };
-      },
+      // The one list of chats, which the Assistant's `chats_list` reads too (`chats.ts`).
+      handle: async ({ user }) => ({ chats: await listChats(turns, user, deps.chatName) }),
     }),
     route({
       method: "GET",

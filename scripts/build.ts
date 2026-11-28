@@ -47,6 +47,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import pkg from "../package.json";
 import { statedHash, STATEMENT_FILE, statementOf, statementText } from "../src/app/build-statement";
 import { installScan } from "./install-scan";
+import { writeFamilyList } from "./assistant/families";
 import { writeCallList } from "./ui/calls";
 import { writeGmSectionList } from "./ui/gm-sections";
 import { writePageList } from "./ui/pages";
@@ -228,6 +229,8 @@ async function main(argv: readonly string[]): Promise<number> {
 
     // Bun's metafile names each input by its path from here.
     process.chdir(ROOT);
+    // The Assistant's families are the files of their folder, so their list is made from the folder first.
+    writeFamilyList();
     // The shells offer the pages the folders hold, so the list of them is made from the folders first.
     if (pages) {
       writePageList();

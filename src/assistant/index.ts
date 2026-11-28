@@ -1,0 +1,22 @@
+// The Assistant (DESIGN-agents item 3): the user's own agent outside the story, in threads that persist (talks), with a tool for what
+// each page lets him do. This is the one maker of its tools for a talk, which the turn lane offers beside its own for a talk of a chat,
+// and beside the no-chat hook's for a talk of no chat. The families are the files of `tools/`, listed in `tools/list.ts`; how to write
+// one is in `kit.ts`. Its settings are registered by `area.ts`.
+
+import type { FilesPort, HostTool, RunScope } from "rp-harness/contract";
+import { portTexts, readConfig } from "../app/config-read";
+import { guidanceTexts } from "../turn/texts";
+import { type AssistantDeps, familyTools } from "./kit";
+import { ASSISTANT_AGENT, ASSISTANT_SETTINGS, type AssistantSettings, DOCS_SETTING_DEFS } from "./settings";
+import { FAMILIES } from "./tools/list";
+
+export { type AssistantDeps, isTalk, TALK_SESSION } from "./kit";
+export { ASSISTANT_SETTINGS } from "./settings";
+
+/** The Assistant's tools for a talk, every family's, worded and set at the thread's levels: a chat's, or the user's own for a talk of no chat. */
+export async function assistantTools(deps: AssistantDeps, scope: RunScope, files: FilesPort): Promise<HostTool[]> {
+  const at = scope.chat === undefined ? { user: scope.user } : scope;
+  const read = readConfig(await portTexts(files, at), deps.app.log, ASSISTANT_SETTINGS);
+  const settings: AssistantSettings = { agent: String(read.value(ASSISTANT_AGENT)), ...read.numbers(DOCS_SETTING_DEFS) };
+  return await familyTools(FAMILIES, deps, guidanceTexts(files, at, deps.app.log), settings);
+}

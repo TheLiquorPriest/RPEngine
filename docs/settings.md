@@ -175,6 +175,20 @@ What each agent thinks at and may spend, its tools, and how its sessions are kep
 | `usage.weights.cacheWriteLong` | `2` | RPE-global.yml | at its next use | beyond Appendix D.1, for the owner's approval | Weight of a token written to the cache for its long lifetime: What a token written to the provider's cache by a call that asked its long lifetime counts in the weighted figure the Usage page and a turn's use show beside the tokens, a token sent fresh counting 1. Shipped as the terms of one provider: another's differ, and a connection can have its own (connections.<connection>.usage.weights.cacheWriteLong). The figure is worked out as a page reads it, so a change shows at once, for every row kept. |
 | `usage.weights.output` | `5` | RPE-global.yml | at its next use | beyond Appendix D.1, for the owner's approval | Weight of a token the model wrote: What a token the model wrote (its reasoning is among them) counts in the weighted figure the Usage page and a turn's use show beside the tokens, a token sent fresh counting 1. Shipped as the terms of one provider: another's differ, and a connection can have its own (connections.<connection>.usage.weights.output). The figure is worked out as a page reads it, so a change shows at once, for every row kept. |
 
+### The Assistant
+
+| Setting | Default | Where | In force | Appendix D.1 | What it does |
+|---|---|---|---|---|---|
+| `assistant.agent` | `assistant` | RPE-global.yml or a chat's RPE.yml | at its next use | beyond Appendix D.1, for the owner's approval | The Assistant's definition: The agent definition the Assistant page talks with, by its name: the shipped assistant, or a definition of your own. |
+
+### The docs the Assistant reads
+
+| Setting | Default | Where | In force | Appendix D.1 | What it does |
+|---|---|---|---|---|---|
+| `docs.searchHits` | `8` | RPE-global.yml or a chat's RPE.yml | at its next use | beyond Appendix D.1, for the owner's approval | Sections a docs search gives: The most sections one docs_search answers with, best first; how many more matched is said. |
+| `docs.readLines` | `400` lines | RPE-global.yml or a chat's RPE.yml | at its next use | beyond Appendix D.1, for the owner's approval | Lines of a doc read at once: The most lines of a doc one docs_read answers with; the rest is read on from where it stops. |
+| `docs.lumiverseRecheckMinutes` | `10` minutes | RPE-global.yml or a chat's RPE.yml | at its next use | beyond Appendix D.1, for the owner's approval | Minutes Lumiverse's list of docs is kept: How long the list of the running Lumiverse's own docs is kept before it is read again; at 0 it is read at every search. |
+
 ## Turns and replies
 
 What a turn reads and tells the Author, how the reply is written and shown, and what is kept of a turn.
