@@ -123,10 +123,10 @@ What you pick does not play by itself. It waits for your next message, and the A
 
 ### RPE's pages
 
-RPE's pages are in a tab of Lumiverse's drawer called **RPE**, for the chat Lumiverse has open. Its bar holds **Live**, **Turns**, **World**, **GM** and **Play**, and **More** holds the rest. The same pages are in RPE's web app, where the **Chats** page lists the chats RPE plays, the latest played first, and you pick one ([the web app](install.md#the-web-app-and-its-key)).
+RPE's pages are in a tab of Lumiverse's drawer called **RPE**, for the chat Lumiverse has open. Its bar holds **Assistant**, **Live**, **Turns**, **World**, **GM** and **Play**, and **More** holds the rest. The same pages are in RPE's web app, where the **Chats** page lists the chats RPE plays, the latest played first, and you pick one ([the web app](install.md#the-web-app-and-its-key)).
 
 - For one chat: **Live**, **Turns**, **Sessions**, **World**, **GM**, **Cast**, **Prompt**, **Story**, **Places**, **Quests**, **Lore** and **Play**.
-- For everything: **Jobs**, **Usage**, **Agents**, **Rules**, **Build**, **Files**, **Connections**, **Settings**, **Runtime**, **Storage** and **Migration**.
+- For everything: **Assistant**, **Jobs**, **Usage**, **Agents**, **Rules**, **Build**, **Files**, **Connections**, **Settings**, **Runtime**, **Storage** and **Migration**.
 
 At the top, a line says how the page reaches RPE: **Direct**, or **Through Lumiverse** (by way of the extension). Where the extension does not hold RPE's registration or lacks a permission, a banner says so, with **Check again**. Where RPE refuses something, the page shows it in RPE's own words.
 
@@ -139,6 +139,18 @@ At the top, a line says how the page reaches RPE: **Direct**, or **Through Lumiv
 - **Pause** holds a turn before its next model call (the call in flight finishes), and **Resume** lets it go on.
 - **Say something to the Author** sends a line the Author hears at its next call.
 - With nothing running, Live shows the last runs as they ended. With no chat open, it shows your jobs of no chat.
+
+### The Assistant
+
+**Assistant** is where you talk with your own agent outside the story. It reads every part of RPE and its documents, and on your word does what a page would: build or change a world, take on a chat with a past, change how the agents behave, read what a turn cost. It says what each change did, asks before anything that destroys, and never writes the story's reply. It is the agent the setting `assistant.agent` names, `assistant` unless you change it.
+
+- **Threads.** The page lists the threads of the chat that is open and the threads of no chat, which is where you work on a world before any chat plays it. Each shows its first line, when it was last at work, and whether it is **at work** now or **closed**. **New thread** starts one: in a chat, choose **Of this chat** or **Of no chat**. With no thread yet, the page says what the Assistant is for and offers a few things to ask it.
+- **A thread** reads as a conversation: your messages, its answers as they are written, its thinking as it comes (folded once its words begin), and each tool it called, with what it was asked, its answer, what it changed, and an **Undo** for each change, which says what it undid. An answer that failed or was stopped says so.
+- **Writing.** Enter sends, Shift-Enter starts a new line. The box stays open while it works: what you send then joins that work, and the thread marks how (taken into the work going on, or taken up once that work is done, as the setting `talk.whileBusy` says). **Stop** ends its work; what it changed stays, with its Undo. **Close thread** closes it; it stays listed, and a message opens it again. What you were writing waits while you look at another page.
+- **Your word.** Where a lane's writes wait for your word ([Write permission](#who-may-write-what) set to `confirm`), the question shows in the thread with **Go ahead** and **No**, and then your answer.
+- **Spoilers.** The page carries the chat's spoiler gate, and each message tells the Assistant how it stands: shut, it keeps back what your character does not know and says that opening the gate lets it tell you. Its thinking and what its tools were asked and answered show with the gate open. Threads of no chat have one gate of their own, as your jobs of no chat do.
+- In the drawer the list of threads and a thread are two levels, with **Back**; in the web app at full width they sit side by side. A thread that was at work when RPE restarted is listed again, and shows at work again once its work goes on.
+- The GM assistant threads you had in the previous build are not carried here; they are kept in the migration's backup.
 
 ## The Play page
 
@@ -844,10 +856,9 @@ Where a real run could not carry a chat that holds records of the previous build
 
 ## What is not in this build
 
-Two things come with a later build:
+One thing comes with a later build:
 
 - **The `lumirpengine` command line and MCP server**, through which your own agent (Claude Code, Codex, Cursor…) or your shell manages your worlds. Until then a command that reads or changes worlds and chats says that it returns with a later build, and you edit worlds in **Build**. [MCP.md](MCP.md), [RECIPES.md](RECIPES.md) and [AGENT-GUIDE.md](AGENT-GUIDE.md) describe it and the world format it works on.
-- **Talk, the GM assistant chat.** The assistant's definition ships, and nothing starts it yet. The GM assistant threads you had in the previous build are kept in the migration's backup.
 
 ## When something is wrong
 
