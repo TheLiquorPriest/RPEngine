@@ -1,4 +1,4 @@
-// The kept chunk (plan §4.3, §14): Build, the Play view, the things browser and the chat's three sheets, the
+// The kept chunk (plan §4.3, §14): Build, the Play view, the things browser, the GM view, a character's money and the chat's three sheets, the
 // part of the UI that carries the previous build's panels, packs and engine code, and so is loaded when one
 // of them is first shown, not with the page. In the web shell the build splits it off the page's script
 // (`import("./kept/chunk")`); in Lumiverse it is `dist/widget.js`, the second file Lumiverse serves
@@ -8,6 +8,8 @@ import { createOverlays } from "../../frontend/overlays";
 import { mountBuild } from "./build";
 import { CATALOG } from "./catalog";
 import type { KeptChunk } from "./chunk-api";
+import { mountGm } from "./gm/mount";
+import { mountMoney } from "./money";
 import { mountPlay } from "./play/mount";
 import { PLAY_CSS } from "./play/styles";
 import { mountThings } from "./things";
@@ -25,5 +27,5 @@ const createSheets: KeptChunk["createSheets"] = (app, host) => {
   };
 };
 
-export { createSheets, mountBuild, mountPlay, mountThings };
+export { createSheets, mountBuild, mountGm, mountMoney, mountPlay, mountThings };
 export { setupWidget } from "./widget";

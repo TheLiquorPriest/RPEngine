@@ -15,6 +15,7 @@ import type { GmView, PaletteView } from "../../../shared/state-view";
 import { formatMoney, type WorldCurrency } from "../../../shared/world";
 import { Badge, Banner, Button, Empty, List, ListRow, Section, Stat, Tabs, tabPanel } from "../../../frontend/components";
 import { humanize } from "../../../frontend/format";
+import type { GmSectionProps } from "../../../frontend/registry";
 import { AccountsSegment } from "./accounts";
 import { AssetsSegment } from "./assets";
 import { CreditSegment } from "./credit";
@@ -34,7 +35,7 @@ import { BooksSegment } from "./work";
  */
 export type HubControls =
   | { mode: "player"; busy: boolean; currency: WorldCurrency; act(body: ActionBody, tell?: boolean): Promise<boolean>; palette: PaletteView | null }
-  | { mode: "gm"; busy: boolean; currency: WorldCurrency; edit(ops: EditOp[]): Promise<boolean>; gm: GmView }
+  | { mode: "gm"; busy: boolean; currency: WorldCurrency; edit(ops: EditOp[]): Promise<boolean>; gm: GmView; need?: GmSectionProps["need"] }
   | { mode: "read"; busy: false; currency: WorldCurrency };
 
 /** The GM's controls, when the money is the GM's to edit. */

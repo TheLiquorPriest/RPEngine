@@ -48,6 +48,7 @@ import pkg from "../package.json";
 import { statedHash, STATEMENT_FILE, statementOf, statementText } from "../src/app/build-statement";
 import { installScan } from "./install-scan";
 import { writeCallList } from "./ui/calls";
+import { writeGmSectionList } from "./ui/gm-sections";
 import { writePageList } from "./ui/pages";
 import { writeSurfaceList } from "./ui/surfaces";
 
@@ -105,7 +106,7 @@ const APPLICATION = /^(?:src\/(?:app|store|turn|tree|iface|cast|story|lore|migra
 /**
  * What the extension's first file may not hold, by its path from the repository's root: the previous build's packs and engine code, Build's own, and the kept views the second file carries (`src/ui/kept/chunk.ts`).
  */
-const LIGHT_REFUSES = /^src\/(?:packs\/|engine\/|frontend\/(?:build|gm|things)\/|frontend\/play\/(?!activity\.)|frontend\/(?:packs|palette|overlays)\.|ui\/kept\/(?:build|catalog|chunk|things)\.|ui\/kept\/play\/mount\.)/;
+const LIGHT_REFUSES = /^src\/(?:packs\/|engine\/|frontend\/(?:build|gm|things)\/|frontend\/play\/(?!activity\.)|frontend\/(?:packs|palette|overlays)\.|ui\/kept\/(?:build|catalog|chunk|editor|money|things)\.|ui\/kept\/gm\/|ui\/kept\/play\/mount\.)/;
 
 /** Builds everything but the pages. */
 const NO_PAGES = "--no-pages";
@@ -231,6 +232,7 @@ async function main(argv: readonly string[]): Promise<number> {
     if (pages) {
       writePageList();
       writeCallList();
+      writeGmSectionList();
       writeSurfaceList();
     }
     const seconds = Math.floor(Date.now() / 1000);

@@ -24,10 +24,11 @@ export type GmEngineTab = "world" | "places" | "things" | "story" | "chat";
  * What each of the engine's tabs reads, `edits` besides: World's list the roster, with what its
  * pages, Spawn, the Fight and Change selected pick from and name; Places the places, named with the
  * roster; Things the roster, the kinds and places, and the relation types a thing's Advanced edits;
- * Story the tracks; This chat the edits and the writes refused or held.
+ * Story the tracks; This chat the edits and the writes refused or held. None reads `minds`: RPE keeps
+ * the characters' minds in the cast record, and the GM view's part of them is refused.
  */
 export const GM_TAB_PARTS: Readonly<Record<GmEngineTab, readonly GmReadPart[]>> = Object.freeze({
-  world: [GM_ROSTER, "kinds", "tiers", "lifeStates", "domains", "classifications", "places", "relationTypes", "minds", "encounter", "routineRoles"],
+  world: [GM_ROSTER, "kinds", "tiers", "lifeStates", "domains", "classifications", "places", "relationTypes", "encounter", "routineRoles"],
   places: ["places", GM_ROSTER],
   things: [GM_ROSTER, "kinds", "places", "relationTypes"],
   story: ["tracks"],

@@ -123,9 +123,9 @@ What you pick does not play by itself. It waits for your next message, and the A
 
 ### RPE's pages
 
-RPE's pages are in a tab of Lumiverse's drawer called **RPE**, for the chat Lumiverse has open. Its bar holds **Live**, **Turns**, **World** and **Play**, and **More** holds the rest. The same pages are in RPE's web app, where the **Chats** page lists the chats RPE plays, the latest played first, and you pick one ([the web app](install.md#the-web-app-and-its-key)).
+RPE's pages are in a tab of Lumiverse's drawer called **RPE**, for the chat Lumiverse has open. Its bar holds **Live**, **Turns**, **World**, **GM** and **Play**, and **More** holds the rest. The same pages are in RPE's web app, where the **Chats** page lists the chats RPE plays, the latest played first, and you pick one ([the web app](install.md#the-web-app-and-its-key)).
 
-- For one chat: **Live**, **Turns**, **Sessions**, **World**, **Cast**, **Prompt**, **Story**, **Places**, **Quests**, **Lore** and **Play**.
+- For one chat: **Live**, **Turns**, **Sessions**, **World**, **GM**, **Cast**, **Prompt**, **Story**, **Places**, **Quests**, **Lore** and **Play**.
 - For everything: **Jobs**, **Usage**, **Agents**, **Rules**, **Build**, **Files**, **Connections**, **Settings**, **Runtime**, **Storage** and **Migration**.
 
 At the top, a line says how the page reaches RPE: **Direct**, or **Through Lumiverse** (by way of the extension). Where the extension does not hold RPE's registration or lacks a permission, a banner says so, with **Check again**. Where RPE refuses something, the page shows it in RPE's own words.

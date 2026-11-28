@@ -57,11 +57,12 @@ function usePageStack() {
 }
 
 /**
- * One party's money on the World page: what goes above it (Whose money, on the Money tab), its segments, and
- * the pages opened over them, all in the page. An organization is opened in GM → Orgs; nothing
- * here leaves for a panel of Play.
+ * One party's money in a GM view: what goes above it, its segments, and the pages opened over them, all in
+ * the page. Where it leaves money (an organization, a panel of Play), `onElsewhere` takes it, as the page
+ * hosting it routes (the GM page's Orgs section); absent, an organization is asked for as a GM section of
+ * the UI state (`gmOpen`), and a panel is not opened.
  */
-export function GmHub(props: { view: FinanceView; controls: GmControls; above?: ComponentChildren; below?: ComponentChildren }) {
+export function GmHub(props: { view: FinanceView; controls: GmControls; above?: ComponentChildren; below?: ComponentChildren; onElsewhere?(to: Elsewhere): void }) {
   const { view, controls } = props;
   const app = useApp();
   const now = useView()?.hud?.clock.minutes ?? null;
@@ -72,7 +73,8 @@ export function GmHub(props: { view: FinanceView; controls: GmControls; above?: 
   const label = `${possessive(view.name, view.partyKind === "household")} money`;
   const top = pages.stack.length;
   const elsewhere = (to: Elsewhere) => {
-    if ("org" in to) app.ui.update((ui) => (to.org === null ? { ...ui, gm: { ...ui.gm, section: GM_ORGS } } : gmOpen(ui, GM_ORGS, to.org)));
+    if (props.onElsewhere) props.onElsewhere(to);
+    else if ("org" in to) app.ui.update((ui) => (to.org === null ? { ...ui, gm: { ...ui.gm, section: GM_ORGS } } : gmOpen(ui, GM_ORGS, to.org)));
   };
   const navAt = (level: number): HubNav => {
     const under = level >= 2 ? pages.stack[level - 2] : undefined;
