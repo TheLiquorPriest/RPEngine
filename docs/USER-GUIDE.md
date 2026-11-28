@@ -4,7 +4,7 @@ This guide is for two kinds of people: players, who want to chat in a world that
 
 - [How RPE works](#how-rpe-works)
 - **Playing:** [Playing in a chat](#playing-in-a-chat) · [The Play page](#the-play-page) · [Time, needs and routines](#time-needs-and-routines) · [Realism](#realism) · [How checks are decided](#how-checks-are-decided) · [Swipes, edits, deletes and branches](#swipes-edits-deletes-and-branches)
-- **The story and what feeds it:** [The world's record, and who may see what](#the-worlds-record-and-who-may-see-what) · [Lore](#lore) · [The prompt and its map](#the-prompt-and-its-map)
+- **The story and what feeds it:** [The world's record, and who may see what](#the-worlds-record-and-who-may-see-what) · [The GM page](#the-gm-page) · [Lore](#lore) · [The prompt and its map](#the-prompt-and-its-map)
 - **The agents:** [Files, agents, rules and skills](#files-agents-rules-and-skills) · [Models and connections](#models-and-connections) · [Jobs and sessions](#jobs-and-sessions)
 - **Building:** [Authoring](#authoring)
 - **Running RPE:** [Settings, storage and the runtime](#settings-storage-and-the-runtime) · [What is not in this build](#what-is-not-in-this-build) · [When something is wrong](#when-something-is-wrong)
@@ -221,6 +221,8 @@ Each page opens over the page with a back button. A control's page has you fill 
 
 A person's sheet shows where they are, or **Last seen** (from Cast life 2); their **Next** commitment; **Today**, a 24-hour timeline of where their routine and commitments put them, with **Why this plan?**; **Their usual day**, where each block comes from as far as you may know (a private block reads **Busy**); **How they see you**; **What they're after**, their public agendas; their **Organizations**; and **Known as**. Their day is what they would usually do. What the story establishes comes first, and nobody moves by their routine until an agent records it (see [Time, needs and routines](#time-needs-and-routines)). With the tabletop rules on, someone standing where you are, or in the fight, has **Their sheet** too, laid out as yours, with no ✎; their hit points are told as the fight tells them, the numbers where the world's rules show them, else how hurt they look.
 
+**Money between you.** Where your own money holds something with them, a section at the foot of their sheet lists it: the accounts you share with them, each with its balance and the part each of you holds in it, and the payments that run between you (a wage, rent, a debt, any standing payment), each with who pays whom, its amount, how often and when next. It is drawn from your own money, so it shows only what you hold, and nothing of what they keep apart from you. A shared account opens your page for it, and a payment its page in [Your money](#your-money). Where nothing is shared or paid between you, there is no such section.
+
 **Where are they?** corrects where someone is, as ✎ on your own place does: search a place by any word of its name or browse from the top, among the places you may know. It is done at once, with Undo.
 
 ### Orgs
@@ -407,9 +409,17 @@ What the records hold can give away what comes next: secrets, the Author's plans
 
 ### World
 
-**World** shows the chat's world as one tree, at the chat's newest turn or as it stood at any turn: the world, its places, the people and things in them, their groups. Open any level to any depth (**Fewer levels**, **More levels**, **Up a level**, **The whole world**). Each value says where it comes from (its own, inherited from a level above, or kept by a game system) and which change last wrote it; facts recorded on the same key stand beside it and never overwrite it. The tree is behind the spoiler gate.
+**World** shows the chat's world in five views, chosen on a bar under its header: **Overview**, **Browse**, **Tree**, **As given** and **Between**. It opens on the Overview. Every view is behind the spoiler gate. **As it stood** picks the turn a view shows the world at, the chat's newest or any turn RPE played, and the choice is kept as you move from view to view; Between has two of its own. Until a turn has been played on RPE, the page says so and shows the world as it stands.
 
-**For this chat**, above the tree and outside the gate, is what this chat plays by on its own: **How closely life is worked out** (each part of life's level, and **Caps for each kind of person**), **When you add something the world doesn't have** (the claims policy) and **How checks are decided**. Each says whether **This chat follows its world** or **This chat sets this for itself**. A change is your own edit from now on, over nothing already recorded, with **Undo**; the claims and the check rules have **Follow the world again** (see [Realism](#realism) and [How checks are decided](#how-checks-are-decided)).
+- **Overview** is what stands in the world now, as the Author is given it, drawn as a page and not as the briefing's text. At the top are the clock and sky and where the scene is. Then come **Here** (who is at hand and what they hold, with what is around), **Above**, **Due ahead**, **Fell due**, **Open**, **Changed last turn** and **Unsettled**, and **The rest of the world, in outline**, closed. A line says which turn it is of, how many tokens the sections after Here took of the number they may take, and how many edits of yours were made since. A line opens the level in the Tree, the thing in Browse, or the quest on its page. The number they may take is **Tokens of the World page's Overview** (`pages.worldOverviewTokens`, 16,000 as shipped); the Author is given the chat's own **World state: everything else** (`worldState.tokens`, 4,000 as shipped), so the page can show more than the Author gets, and at that number it shows what the Author would get. Where no turn has been played, or the world state's layout is switched off for the chat, the Overview says so.
+- **Browse** is the world a sort at a time: **People**, **Places**, **Things**, **Groups**, **Records** and **Quests**, each a page at a time. **Filters** narrow a list: **Only what is in the scene's place**, **Within a level**, **Held by**, **Tier** and **Gone**. The search box asks the world's own search, the one the Author's `world_search` runs, for a name, a word of a description or a fact, among **Any sort** or one. A row opens the thing's detail: its level as the Tree holds it, each value with where it comes from and the change that wrote it, the facts recorded beside it, what it holds, **Systems**, and **History** of each value turn by turn. The ways on are **In Tree**, **On the Places page**, **On the Cast page**, **Edit in GM → People** (see [The GM page](#the-gm-page)) and, for a quest, which is no level of the tree, **On the Quests page**.
+- **Tree** shows the world as one tree: the world, its places, the people and things in them, their groups. Open any level to any depth (**Fewer levels**, **More levels**, **Up a level**, **The whole world**). Each value says where it comes from (its own, inherited from a level above, or kept by a game system) and which change last wrote it; facts recorded on the same key stand beside it and never overwrite it.
+- **As given** shows the world state exactly as the Author was given it at the start of a turn, as the text kept in that turn's folder. A turn whose folder was pruned no longer holds it, and the view says so.
+- **Between** shows what changed along the chat's path **From** one turn **To** another, or to the chat's head with your edits since. The changes are grouped by the level of the world each is about, each worded by its kind, with its turn, its lane and who made it; **yours** marks your own edit and **not applied** a change that does not apply at the later turn; for each part a change wrote there is a way into that part's history. A level opens in the Tree.
+
+In the Tree, **For this chat**, above the tree and outside the gate, is what this chat plays by on its own: **How closely life is worked out** (each part of life's level, and **Caps for each kind of person**), **When you add something the world doesn't have** (the claims policy) and **How checks are decided**. Each says whether **This chat follows its world** or **This chat sets this for itself**. A change is your own edit from now on, over nothing already recorded, with **Undo**; the claims and the check rules have **Follow the world again** (see [Realism](#realism) and [How checks are decided](#how-checks-are-decided)).
+
+In the Tree too:
 
 - **History** reads a value's changes turn by turn.
 - **Change** and **Remove** change a value as your own edit, with **How exact** and **Tell the Author at the next turn**, and **Undo**. **Add a value or fact** adds one to a level.
@@ -434,6 +444,7 @@ What the records hold can give away what comes next: secrets, the Author's plans
 - **Relationships** (trust, warmth, respect, fear), **Knowledge**, and **History** with its beats.
 - **Perceptions**: what reached each character of each moment it was on stage for. Every principal and supporting character on stage gets one; extras do not. A character's memories and beliefs are built from them, by its own agent. As shipped, the rule `perceptions` says who gets one and what goes in it, and the rules `perceptions-owed` and `perceptions-missing` remind the Author of one that is missing.
 - **Game side**: the world's person it is; **Away**: while a principal is off stage, where it is and what it means to do; and the mind files the migration carried from the previous build.
+- **Money**: the money of the world's person it is, as **GM → Money** shows it, with the GM's controls (see [The GM page](#the-gm-page)). Where the character is none of the world's people yet, the section says so and asks you to name the person above.
 
 **What waits for its own agent** says how many perceptions a character holds that its agent has not made memories of, and about how many tokens they are. **Have its agent take them in now** starts a job of yours in which its agent does; above the list, **Have their agents take them in now** starts one job for each principal that holds any, and says which were started. While a job of a character's own agent is at work, what it was given is in its hands: the page does not count it as waiting, and the press starts no second job for that character, naming the job at work instead. A backlog is never handed to one agent whole: past the size of one batch (**A batch of what a character takes in**, `cast.takeInTokens`, 30,000 tokens as shipped), its agent is given the batches by name, hands each to an instance of itself, and settles the character's mind and relationships once from what the instances report. As shipped, the Author starts memory work the same way, and its reminders say how large what waits is.
 
@@ -468,6 +479,60 @@ A character holds a secret once the story gives it to them (told, found out, sho
 Each lane's writes go ahead, wait for your word, or are left out, by the **Write permission** settings: **the story lane** (`permissions.story`), **the engine lane** (`permissions.engine`), and **tools that reach outside RPE** (`permissions.external`: the web, a command, an MCP server). Each is `auto` (go ahead) as shipped; `confirm` makes each write wait for your word; `never` leaves it out.
 
 A write that waits shows under its turn's reply with **Go ahead** and **No**, and on the turn's page under **The review card**: each change by lane, told in words (what changed, who made it and how sure it is, what it reported, what **Undo it** does and what it would leave as it is), with **The record as written** closed under it for whoever is finding a fault, and **Questions asked on it** with **Let it go ahead** and **Do not**.
+
+## The GM page
+
+**GM** shows the chat as the GM sees it, secrets included, and holds the controls that change it. It is in the bar beside Live, Turns, World and Play, for the chat that is open. All of it can give away what comes next, so the whole page stays behind the [spoiler gate](#rpes-pages) until you press **Show them for this chat**. A bar of sections runs along the top: **People**, **Money**, **Orgs**, **Story**, **Routines**, **Edits** and **Time**. Where you are, a section and the person, party or track open in it, is the page's address, so Back and a reload bring you to it again. A link in one section to a person, a party's money or an organization opens it in the section that keeps it.
+
+Every change you make here is your own edit, from now on: it is recorded at once, a notice says what it did, and **Undo** takes it back. **Edits** lists what you changed that is still in force.
+
+### GM → People
+
+**People** lists everyone and everything in the chat's world, secrets and the removed included. **Show** picks **People**, **Things** or **Everyone and everything**; **Search by name** and **Kind** narrow the list. A row says what it is, its tier and where it is or who holds it, with badges for its state.
+
+- **Spawn someone or something**, closed until you open it, makes a new one: its **Kind**, **Name**, **Tier** (how deeply the engine simulates it), **Where it starts** (type to narrow the places, then pick one) and whether it **Lives its own day** (agendas and plans of its own). **Spawn** adds it, and the list then shows it by name.
+- **Claimed by the player** appears while something the player said they had, which was made real for their actions, is still in the world. Open one to remove it.
+- **A form for each one.** Open a row for its **Fields** as its kind types them (a locked field is marked, and **Add to a value** adds to a number), the sheet the world designs for it, **Where it is** (at a place or inside something; **Move to a place**; where it has a balance, **Correct the balance**), **Relations** (add one or end one), **Simulation** (its tier, **Lives their own day**, and how closely each domain is worked out for it), **Life** (its life state, who knows it, and **Also tell**, who is told of a change besides everyone with them) and **Classes and tags**. **Remove from the world** takes it out and unlinks its relations; a removed one shows **Restore**. Each save is one edit, with its own Undo.
+
+### GM → Money
+
+**Whose money** lists everyone the economy keeps money for (people, businesses, trusts, households and groups), found by name, your character first. Open one for its money as the economy shows it at that party's own level, with the GM's controls: money in and out, an account's status, autopay, card states, standing payments, jobs, prices and every declared field, each its own edit with Undo. A way out of the money to an organization opens it in **GM → Orgs**. Where the world plays without the economy, or the engine keeps none of that party's money in this chat, the page says so.
+
+### GM → Orgs
+
+**Organizations** lists every organization of the world, found by name, with those winding up or dissolved marked. Open one for its page as [Orgs](#orgs) draws it, every member named, with the GM's controls on the tabs that have them: **Money**, **Payroll** (under People), **Ownership**, **Taxes**, **Decisions**, **Plan**, **Projects** and **Property**. Below it, **Who may do what here** lists each person who holds a power there and how many. Opened, each reads "May …, as" what the power rests on, with the chain it comes through, and **Open** takes you to the person in People. What a tab opens lands where this page keeps it: another organization here, a person, an account or a thing in People, a party's money in Money, a place or a quest on its own page.
+
+### GM → Story
+
+**Quests and tracks** lists every quest, secret, puzzle and agenda of the world, secrets included, found by name and, where there is more than one kind, by **Kind**. Each shows its stages from top to bottom, the one in force marked **In force**, and what is true behind each stage as **The truth**. **Move here** on another stage moves the track there, as one edit with Undo. A track standing at a stage the world no longer has says so, and offers the stages to move it to.
+
+### GM → Routines
+
+**Everyone's routine** lists the people of the world but your own character, found by name, those the chat has changed first, marked **Changed**, with who changed them (you, the story or a message of the player's) and the role set for this chat. Open someone for how their routine binds them in this chat, and why:
+
+- **How they follow it in this chat**: **Their routine** (**Follows their routine**, **Follows it, no invitations** or **No routine**), **Their role** (**Informative**, **Enforced** or **Off**), **How the story bends it** (**Story first**, **Balanced** or **Routine first**) and **A time skip**, each beside what the world sets and a note on what it does. **Save** keeps them; **Back to the world's way** takes them off again.
+- **Their day**: the blocks of a day, each with where it is and why it is there; **Day before** and **Day after** move through the days.
+- **Their routine's blocks** and **Their schedules**: a block or a schedule can be switched off for them in this chat, or this chat's change to it dropped; a schedule can be given their own version for this chat, over the world's.
+- **What the story established**, where they are or what they do that their routine yields to, **Changed by the story**, and their **Invitations**.
+
+Each change is an edit for this chat alone; the world's own routines are written in [Routines in Build](#routines-in-build).
+
+### GM → Edits
+
+**Your edits in force** lists what you changed in this chat, newest first, each worded in full, with **Undo**, which takes one back and leaves what came after it as it is. An edit that is no longer on the latest reply reads **Not undoable now**. **Refresh** reads the list again. **Writes held for a turn** lists changes made while a turn was under way, each with what it waits on: the engine to finish planning the turn, the reply to start, or the reply to be written. **Writes refused** lists changes held during a reply that did not apply when it finished, with the reason.
+
+### GM → Time
+
+**The clock** shows the chat's time, with its scale beside it where the scale is not 1, and **Paused** while it is. **Pause clock** and **Resume clock** are the same as the other places that hold them (see [Time, needs and routines](#time-needs-and-routines)); **Timelapse, on Play** opens Play, where the actions sheet holds the timelapse, and **World, for this chat** opens World, where realism, claims and the check rules are set. Each control below is one edit from now on: a press says what it did and offers **Undo** and **Dismiss**, and one that would change nothing says so. A number is typed and set with **Set**, with the range RPE keeps it in beside it as advice.
+
+- **Pace**: **Time scale**, how fast the clock runs against what happens, 1 being the usual pace and 2 twice as fast.
+- **Minutes a turn takes**, by kind of scene: a turn in that scene moves the clock this many minutes, times the scale. The scene the chat is in is marked.
+- **What stops a time skip**: for each kind of thing that comes due during a skip, whether it **Stops it**, **Notes it** and the skip goes on, or **Ignores it**.
+- **Speed through**: for each kind of long activity, **Offer a skip** or **Skip on its own**, and **Past how many minutes** it applies.
+- **How a skip is told**: **Key moments**, **A day at a time** or **A week at a time**.
+- **How much a skip works out**: the most one skip works out, in **People-days** of everyone's days and in **Changes** it records.
+
+A chat that plays no world has no clock, and the section says so.
 
 ## Lore
 
@@ -529,7 +594,11 @@ A file at a nearer level replaces the file of the same name at a farther one (on
 - **The agents' suggestions.** The agents read your files and never write them. When an agent thinks one should change, it files a suggestion: what it would change and why. **Accept**, **Edit, then accept**, or **Dismiss**.
 - **An agent's stack**: every part an agent is given, in order, each with its file. **Apply now** starts the open session's opening block afresh, so a change to an agent's tools or what it is given holds at once; otherwise it holds from the next session.
 
-The agents keep their own notes in the chat's `persistent-workspace/` folder, their lasting working files in its `workspace/` folder, and their working files in the turn's folder; a job, which has no turn, keeps its working files in its session's `scratch/` folder, where the pieces of a job split among instances share their notes. Notes follow the turn: a swipe or a deleted turn takes back that turn's notes. The workspace does not: `workspace/shared/` is for every agent of the chat and `workspace/agents/<definition>/` for one definition's own, and what is written there stays through swipes, deleted turns and sessions until you delete it.
+What the agents write in a chat's folder lasts for different times:
+
+- **`persistent-workspace/`** holds the chat's notes (`story/`, `engine/`, `prose/` and `notes/`). Notes follow the turn: a swipe or a deleted turn takes back that turn's notes, and your own edits to notes are kept.
+- **`workspace/`** holds the chat's lasting working files. **`shared/`** is for every agent of the chat, and **`agents/<definition>/`** for one agent definition's own: the guidance asks each agent to write in its own and leave the others'. Nothing here follows the turn: what is written stays through swipes, deleted turns and sessions, and a file there is yours to change as any file of the chat's folder is.
+- **The turn's folder** holds a turn's working files, and a job, which has no turn, keeps its working files in its session's `scratch/` folder, where the pieces of a job split among instances share their notes. They last no longer than their turn or session.
 
 ### The Agents page
 
@@ -615,6 +684,8 @@ RPE keeps a row for each model call as it ends, for good unless **Rows of model 
 A **job** is work that need not finish before your next message: summarizing a stretch of the past, mapping the prompt, indexing lore, what happened meanwhile in the wider world. The Author starts one when its turn can leave the work for later; you start one from a page (**Index now**, **Map again**, a bootstrap, Build's model jobs) or by hand. A job runs as an agent of its own, beside the chat, and what it records is placed before the next turn that begins after it ends. The next briefing tells the Author what a finished job changed.
 
 **Jobs** lists every job of every chat, or of the open chat (**This chat's**, **Every chat's**), newest started first, filtered by **Where it stands**. Each shows its agent and what it was asked, who started it and when, what it spent, the limit it ended at, who ended it where someone did ("You cancelled it.", the agent that cancelled it with its run, or RPE and why: "RPE ended it: the turn that started it left the chat's path.", "RPE found it cut off by a restart. You can resume it."), and its report. One opened shows its work step by step, as Live draws a run (behind the spoiler gate), with its calls against its limit and each agent's window, and **What it wrote**. By where it stands: **Cancel**, **Start again**, **Pause** and **Resume**, **Hold** and **Let it go**, **Carry it on with more** at a limit, and **A word to its lead**, which it gets at its next call as yours. A job that asks you a question waits for your answer there.
+
+**What it changed.** Below its work, behind the same gate, a job opened lists each change it recorded, in the order recorded: what it did, whether it was **applied** or **held**, its lane, who decided it, where it came from, what it reported, and **undone** where a change of yours undid it. **Undo this**, on a change that applied and was not undone, takes it back as your own: the changes that reverse it are recorded at the chat's head, citing it. **Undo all** takes back every change that was not undone yet, the newest first. A press says how many changes were recorded to reverse what it took, and what was left, in RPE's words. **What it was told** lists the gap checks, consents and rules that fired for it as it went.
 
 - **Start a job** by hand: **The agent that does it**, **What it is started for** where its definition names purposes, **What it is to do**, **What it is given**, and limits of its own, which hold only where tighter than the limits of every job. Under the agent stands **What it would be handed**: each name of its list, with its size here now. It starts at once, or waits for the jobs running to end. An opened job says what it was started for.
 - **All jobs**: switch jobs off (no job starts, by an agent's call or from a page; those waiting keep waiting), or hold them (those running stop at their agent's next call, and none starts, until you let them go). Beside them, **Limits on jobs**, each with what it is held against: the jobs running now, the jobs started in the last 24 hours "of the … you allow", the tokens used in the last 24 hours.
