@@ -389,7 +389,7 @@ const DEFS = {
     perConnection: false,
     name: "Hide old messages in Lumiverse",
     about:
-      "After a turn's reply has landed, RPE hides the chat's older messages in Lumiverse: off (as shipped), past a number of messages since the latest (messages), or past a number of tokens of their text (tokens). A hidden message leaves Lumiverse's prompt and its own chat memory, and anything else of yours that skips hidden messages; its text stays readable to RPE's agents, and the story so far stands in for it. RPE never hides the chat's history anchor or anything after it, and never hides again a message you showed again yourself. Turning this off shows nothing again: the Story page's Unhide all does.",
+      "After a turn's reply has landed, RPE hides the chat's older messages in Lumiverse: off (as shipped), past a number of messages since the latest (messages), or past a number of tokens of their text (tokens). A hidden message leaves Lumiverse's prompt and its own chat memory, and anything else of yours that skips hidden messages; its text stays readable to RPE's agents, and the story so far stands in for it. RPE never hides the chat's history anchor or anything after it, and never hides again a message you showed again yourself; an anchor you set on a message RPE has already hidden protects nothing in Lumiverse. With Lumiverse's own chat memory set to vectorize, a first hide of a long chat may make Lumiverse cut the chat's shown messages into chunks and embed them again once for each call, through your embedding provider (an inference from Lumiverse's code, not measured): fewer, larger calls mean fewer. Turning this off shows nothing again: the Story page's Unhide all does.",
     effect: "turn",
   },
   hideKeep: {
@@ -425,10 +425,12 @@ const DEFS = {
     key: "history.hide.batch",
     default: TURN_DEFAULTS.hide.batch,
     takes: { type: "whole", least: 1, most: 500 },
-    advice: [{ above: 200, says: "Lumiverse tells every message it hides to each of your open pages and to RPE at once; past a few hundred long messages a call, a page or RPE's event socket may be closed as too slow (it opens again)." }],
+    advice: [
+      { above: 100, says: "Lumiverse tells every message it hides, swipes and all, to each of your open pages and to RPE at once, and closes one with more than 8 MiB waiting (it opens again). The heaviest 100 messages in a row measured came to about 4 MB; where messages carry many long swipes (past about 80 KB each), 100 a call can pass it, and fewer is safer." },
+    ],
     perConnection: false,
     name: "Messages hidden a call",
-    about: "How many messages RPE asks Lumiverse to hide or show again in one call; Lumiverse takes at most 500.",
+    about: "How many messages RPE asks Lumiverse to hide or show again in one call; Lumiverse takes at most 500. Each call makes Lumiverse cut the chat into chunks again from the earliest message it changed, so fewer, larger calls do less of that, where your messages are light enough for them.",
     effect: "use",
   },
   hidePause: {

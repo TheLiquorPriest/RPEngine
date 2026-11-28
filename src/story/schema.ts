@@ -39,6 +39,7 @@ CREATE TABLE story_hidden (
   message TEXT NOT NULL,
   hidden_at INTEGER NOT NULL,
   turn TEXT,
+  landed_at INTEGER,
   released_at INTEGER,
   PRIMARY KEY (user, chat, message)
 );

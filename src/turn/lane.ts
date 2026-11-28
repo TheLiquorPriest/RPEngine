@@ -449,9 +449,11 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       return {
         path: async (chat, fresh) => {
           if (fresh) reads.dropChat(chat);
-          return await reads.path(chat);
+          return (await reads.path(chat))?.map((s) => ({ id: s.id, hidden: s.hidden, user: s.role === "user" })) ?? null;
         },
+        // Read anew each time (before each batch too): an anchor he set a moment ago must be seen.
         anchor: async (chat) => {
+          reads.dropChat(chat);
           const anchor = (await reads.chat(chat))?.metadata.context_history_anchor_message_id;
           return typeof anchor === "string" && anchor !== "" ? anchor : null;
         },
@@ -464,7 +466,10 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       return { hide: s.hide, charsPerToken: s.charsPerToken };
     },
     covered: (user, chat) => (store.user(user).chat(chat) === null ? new Set() : storyCoverage({ store, user, chat, turn: null }).covered),
-    running: (user, chat) => runs.ofChat(user, chat).length > 0,
+    // A turn of the chat going on as far as RPE can know it (a run, an intake, a generation Lumiverse told begun), and an edit of his
+    // heard that no turn has been told yet: the hide waits for both.
+    running: (user, chat) => lane.busy(user, chat),
+    paused: (user, chat) => store.user(user).editsHeard(chat),
   });
   // `web_search` over the provider he sets on the Connections page; off until he sets one. Where none is set the tool only answers so, and nothing leaves the machine, so no question is put to him for it.
   const web = webSearcher({ secrets: app.secrets, config: () => globalConfig(app.paths.files, app.log) });

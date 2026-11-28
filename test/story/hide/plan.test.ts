@@ -80,3 +80,21 @@ describe("the plan of what RPE hides", () => {
     expect(plan(path(4), { by: "messages", keep: 4 }, { held: new Set(["deleted-1", "m0"]) }).gone).toEqual(["deleted-1"]);
   });
 });
+
+describe("what the review found, in the plan", () => {
+  test("the cut never splits two of the player's messages Lumiverse joins: it steps back to the first of them, a hidden one between passed over", () => {
+    const p = path(10).map((m, i) => (i === 5 || i === 6 ? { ...m, user: true } : m));
+    expect(plan(p, { by: "messages", keep: 4 }).hide).toEqual(ids(0, 5));
+    const between = path(10, [6]).map((m, i) => (i === 5 || i === 7 ? { ...m, user: true } : m));
+    expect(plan(between, { by: "messages", keep: 3 }).hide).toEqual(ids(0, 5));
+  });
+
+  test("a row whose call had no answer is settled by the path: hidden, it is RPE's and landed; shown, its row goes and it is planned again; never released", () => {
+    const p = path(10, [0, 1]);
+    const settled = plan(p, { by: "messages", keep: 4 }, { unlanded: new Set(["m0", "m1", "m2", "m3"]) });
+    expect(settled.confirm).toEqual(["m0", "m1"]);
+    expect(settled.retry).toEqual(["m2", "m3"]);
+    expect(settled.release).toEqual([]);
+    expect(settled.hide).toEqual(["m2", "m3", "m4", "m5"]);
+  });
+});

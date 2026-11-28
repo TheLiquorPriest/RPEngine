@@ -119,17 +119,32 @@ export function historyWindow(messages: readonly WindowMessage[], settings: Wind
  * prompt, whether the window cut it or it is hidden. Agents may read a hidden message where the chat lets them read those the user hid
  * (`readable`), and always one RPE hid ("rpe"), whose text is the story's. Where agents may read any of the hidden messages that come
  * at and after `kept`, before the first that is not hidden, the edge is that first message: the whole run of hidden ones is history out
- * of the prompt. Else (none of them readable, or every one after `kept` hidden) `kept` as it is. The briefing's story so far, the Story
- * page, the window's marker and the story's facts all take the edge from here.
+ * of the prompt. Else (none of them readable, or every one after `kept` hidden) `kept` as it is. And the edge always passes the last
+ * message RPE hid at or after `kept` (where a message follows it): a span RPE hid behind an older shown one (one the story does not
+ * cover yet, or one he showed again) is never left between the edge and the prompt, out of both; the few shown messages before it are
+ * then in the prompt and in the story so far both, the lesser fault. The briefing's story so far, the Story page, the window's marker and
+ * the story's facts all take the edge from here.
  */
 export function firstHeld(messages: readonly { hidden?: boolean | "rpe" }[], kept: number, readable: boolean): number {
+  const from = Math.max(0, kept);
+  let edge = kept;
   let read = false;
-  for (let i = Math.max(0, kept); i < messages.length; i++) {
+  for (let i = from; i < messages.length; i++) {
     const hidden = messages[i]?.hidden;
-    if (!hidden) return read ? i : kept;
+    if (!hidden) {
+      if (read) edge = i;
+      break;
+    }
     if (readable || hidden === "rpe") read = true;
   }
-  return kept;
+  let lastRpe = -1;
+  for (let i = messages.length - 1; i >= from; i--) {
+    if (messages[i]?.hidden === "rpe") {
+      lastRpe = i;
+      break;
+    }
+  }
+  return lastRpe >= 0 && lastRpe + 1 < messages.length ? Math.max(edge, lastRpe + 1) : edge;
 }
 
 /**
