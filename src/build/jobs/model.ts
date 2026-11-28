@@ -5,6 +5,9 @@
 // through `world_propose`, beside the world family's reads, which are Build's tools for a job of no chat (the `jobTools` hook). Each call
 // of `world_propose` is checked by the kind and kept with the job at once, and the job ends with what its agent proposed when RPH's job
 // ends, done or at one of its limits. A cancel in Build cancels RPH's job. Nothing here writes to a world: he reviews and applies.
+// What a job's kind checked of its calls lives in this process alone, so a restart that cuts a job off leaves it interrupted in Build
+// ("run it again"), and its RPH job is started never to go on by itself after a restart (`afterRestart`), so it spends no call whose
+// proposals nothing would keep.
 
 import type { AgentRef, FilesPort, HostTool, JobRefusal, JobsApi, JobState, JobView, Log, ToolCtx, ToolResult, UserSessionScope } from "rp-harness/contract";
 import type { ViewHook } from "../../app";
@@ -198,7 +201,7 @@ export class ModelJobs {
       this.#starting.set(job.user, pending);
       let started: JobView | JobRefusal;
       try {
-        started = await rph.jobs.start({ user: job.user }, { agent: MODEL_KINDS[kind].agent, brief, attach: [`${BUILD_GIVEN}:${job.id}`] });
+        started = await rph.jobs.start({ user: job.user }, { agent: MODEL_KINDS[kind].agent, brief, attach: [`${BUILD_GIVEN}:${job.id}`], afterRestart: "interrupted" });
         if (!("refused" in started)) this.#live.set(started.id, live);
       } catch (error) {
         const words = error instanceof Error ? error.message : String(error);

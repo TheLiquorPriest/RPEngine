@@ -86,6 +86,8 @@ export interface TurnBedOptions {
   contextWindow?: number;
   /** What the agents run on: the one scripted model (the default), or RPH's own model layer, on the connections made through RPE's routes. */
   models?: "scripted" | "layer";
+  /** The RPE the bed starts first runs as a build before RPH's seat did, keeping each session in its file; every RPE started after a restart runs on the seat. */
+  earlierBuild?: true;
 }
 
 /** The Author's answer in one call: its intent record, then its reply. */
@@ -168,10 +170,10 @@ export async function openTurnBed(options: TurnBedOptions): Promise<TurnBed> {
     };
 
     /** An RPE on the bed's data folder: listening, registered with the extension, and the connection in Lumiverse pointing at it. */
-    const startRpe = async () => {
+    const startRpe = async (seat: boolean) => {
       // Each agent starts on the effort its definition names, as the model layer gives it: `auto` and `inherit` are the connection's own, which the one scripted model has none of.
       const scripted: Pick<CreateHarnessOptions, "models"> = { models: { agentModel: async (choice) => model.agentModel(choice.effort === undefined || choice.effort === "inherit" || choice.effort === "auto" ? "off" : choice.effort) } };
-      const composition = compose({ fetch: server.fetch, open: server.open, ...(options.models === "layer" ? {} : { harness: scripted }) });
+      const composition = compose({ fetch: server.fetch, open: server.open, ...(options.models === "layer" ? {} : { harness: scripted }), ...(seat ? {} : { seat: false as const }) });
       const app = await openApp({ paths, config, version: "build-9", areas: [...composition.areas, ...(options.areas?.(composition) ?? [])], ui: null, log: recordingLog(logged) });
       cleanups.push(() => app.close());
       const turns = composition.turns();
@@ -201,7 +203,7 @@ export async function openTurnBed(options: TurnBedOptions): Promise<TurnBed> {
       host.connections.set(CONNECTION, { id: CONNECTION, base: `${listening.url}/v1`, key: providerKey, model: "rpe" });
       return { app, listening, composition, turns, pageToken };
     };
-    let rpe = await startRpe();
+    let rpe = await startRpe(options.earlierBuild !== true);
 
     // Lumiverse's side: a preset, and the chat as the character's greeting leaves it.
     host.presets.set(PRESET, { id: PRESET, name: "Lamp", blocks: [{ id: "b-main", name: "Main", role: "system", content: "You narrate a lighthouse on Gannet Rock, one scene at a time." }, { id: "b-history", name: "Chat History", role: "system", content: "", marker: "chat_history" }] });
@@ -219,7 +221,7 @@ export async function openTurnBed(options: TurnBedOptions): Promise<TurnBed> {
       // Its door stops, so it hears nothing more from Lumiverse, and its server closes every connection. Its runs are not stopped.
       await before.composition.door.area.stopping?.(before.app);
       await before.listening.stop();
-      rpe = await startRpe();
+      rpe = await startRpe(true);
     };
     return {
       get app() {

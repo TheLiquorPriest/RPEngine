@@ -55,8 +55,8 @@ export interface TreeRoutesDeps {
   backups: string;
   /** How many of those copies are kept (`database.copiesKept`). */
   copiesKept: number;
-  /** The ids of the chat's sessions that are open now: a prune leaves their files. */
-  openSessions(user: string, chat: string): Promise<string[]>;
+  /** The ids of the chat's sessions that are open now, or closed with work going on in their database: a prune leaves their files. */
+  heldSessions(user: string, chat: string): Promise<string[]>;
   /** The owners' means of dropping a living chat's derived rows; none given, there is nothing to drop. */
   derived?: readonly DerivedMeans[];
   /** The store's own removal of a deleted chat's turns, changes and snapshots (which keeps them while a branch reads them: `kept`), before the rest of its rows go. */

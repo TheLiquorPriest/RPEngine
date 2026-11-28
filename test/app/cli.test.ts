@@ -128,6 +128,35 @@ describe("rpe", () => {
     expect((await rpe(["backup"])).out).toContain(join(bed.paths.backups, "rpe-backup-20261113T120000Z.tar"));
   });
 
+  test("backup copies a session's database held open with its log beside it whole, in its own name, and leaves its log and shared-memory file out", async () => {
+    await serving();
+    const folder = join(bed.paths.files, "chats", "a-chat", "sessions", "s-1");
+    await mkdir(folder, { recursive: true });
+    // As RPH keeps it while the session works: a log of what is not yet written into the file itself.
+    const held = new Database(join(folder, "rph.sqlite"));
+    try {
+      held.run("PRAGMA journal_mode = WAL");
+      held.run("PRAGMA wal_autocheckpoint = 0");
+      held.run("CREATE TABLE entry (text TEXT)");
+      held.run("INSERT INTO entry VALUES ('The tide turned at dusk.')");
+      expect(existsSync(join(folder, "rph.sqlite-wal"))).toBe(true);
+      const out = join(bed.root, "held.tar");
+      expect((await rpe(["backup", "--out", out])).code).toBe(0);
+      const files = await new Bun.Archive(await readFile(out)).files();
+      expect([...files.keys()].filter((k) => k.includes("/sessions/"))).toEqual(["files/chats/a-chat/sessions/s-1/rph.sqlite"]);
+      const copied = join(bed.root, "session.db");
+      await Bun.write(copied, (await files.get("files/chats/a-chat/sessions/s-1/rph.sqlite")?.bytes()) ?? new Uint8Array());
+      const db = new Database(copied, { readonly: true });
+      try {
+        expect(db.query("SELECT text FROM entry").all()).toEqual([{ text: "The tide turned at dusk." }]);
+      } finally {
+        db.close();
+      }
+    } finally {
+      held.close();
+    }
+  });
+
   test("status says where RPE listens, whether it answers, its keys and what waits to be switched on", async () => {
     expect((await rpe(["status"])).out).toContain("not answering");
     const { app } = await serving();

@@ -79,7 +79,7 @@ test("a turn stopped before its reply's first word is dropped, RPH is told it le
   expect(await b.until("the job to be cut off", async () => (await b.turns.harness.jobs.get(USER, running.id))?.state === "off-path")).toBe(true);
 });
 
-test("a job started in a chat RPE has not played yet makes the chat's folder first, and its session file is written; a chat Lumiverse does not have starts none", async () => {
+test("a job started in a chat RPE has not played yet makes the chat's folder first, and its session's database is written there; a chat Lumiverse does not have starts none", async () => {
   const b = await openTurnBed({ answers: [{ pieces: [{ text: "Three storm nights." }] }] });
   beds.push(b);
   expect(b.turns.chats.folders(USER, CHAT)).toBeNull();
@@ -93,7 +93,10 @@ test("a job started in a chat RPE has not played yet makes the chat's folder fir
   expect(ended.state).toBe("done");
   expect(b.turns.chats.folders(USER, CHAT)).not.toBeNull();
   const { session } = ended.scope;
-  expect((await b.turns.files.read({ user: USER, chat: CHAT, session }, `sessions/${session}/${session}.jsonl`)).status).toBe("read");
+  // Its session is kept in its own database, in its session's folder, as the Files page lists it, and RPH reads it back.
+  expect(await b.turns.harness.sessions.get({ user: USER, chat: CHAT, session })).toMatchObject({ id: session, kind: "job" });
+  const listed = await b.turns.files.find({ user: USER, chat: CHAT, session }, { by: "list", path: `sessions/${session}` });
+  expect(listed.status === "found" ? listed.hits.map((h) => h.path) : listed).toContain(`sessions/${session}/rph.sqlite`);
   expect(b.logged.filter((l) => /could not be (written|saved)/.test(l.message))).toEqual([]);
 
   const none = await b.page<{ error: string }>("POST", "/api/v1/chats/chat-nobody-has/jobs", { definition: "historian", brief: BRIEF });

@@ -1,9 +1,11 @@
-// What the Storage page prunes on request (plan §5.5, §14): a chat's old turn folders, the files of a chat's
-// closed sessions, the other files of a chat Lumiverse deleted, and a backup or a copy of the database he
-// names. Each is asked first: the plan says which places go, of what kind, how many files and how many
-// bytes, and a token that stands for exactly that; the prune is then asked with the token, and takes exactly
-// the plan, or, if the tree has changed since it was asked, takes nothing and says so. Never a turn going on,
-// never an open session's files, and a backup goes only when he names it.
+// What the Storage page prunes on request (plan §5.5, §14): a chat's old turn folders, the folders of a
+// chat's closed sessions (each whole, RPH's database of the session with it), the other files of a chat
+// Lumiverse deleted, and a backup or a copy of the database he names. Each is asked first: the plan says
+// which places go, of what kind, how many files and how many bytes, and a token that stands for exactly
+// that; the prune is then asked with the token, and takes exactly the plan, or, if the tree has changed
+// since it was asked, takes nothing and says so. Never a turn going on, never the files of a session
+// open or of one whose database has work going on (a kept agent, a job), and a backup goes only when he
+// names it.
 
 import { createHash } from "node:crypto";
 import type { Database } from "bun:sqlite";
@@ -33,8 +35,8 @@ export interface PruneDeps {
   now(): number;
   /** Whether a turn of the chat is going on: nothing of its files is pruned while one is. */
   turning(user: string, chat: string): boolean;
-  /** The ids of the chat's sessions that are open now: their files are never pruned. */
-  openSessions(user: string, chat: string): Promise<string[]>;
+  /** The ids of the chat's sessions that are open now, or closed with work going on in their database (RPH's `SessionView.live`): their files are never pruned. */
+  heldSessions(user: string, chat: string): Promise<string[]>;
   /** RPE's database, read at any time. */
   db: Database;
   suggestions: TreeSuggestions;
@@ -94,10 +96,10 @@ export async function planPrune(deps: PruneDeps, user: string, ask: PruneAsk): P
     const { loc, disk } = chatFolder(deps, user, chat);
     if (ask.what === "turns") planned = await planTurnPrune(loc, await retentionOf(loc), new Set(), deps.chats.turnsBegun(user, chat));
     else if (ask.what === "sessions") {
-      const open = new Set(await deps.openSessions(user, chat));
+      const held = new Set(await deps.heldSessions(user, chat));
       const sessions = join(disk, SESSIONS_FOLDER);
       for (const id of await folderNames(sessions)) {
-        if (open.has(id)) continue;
+        if (held.has(id)) continue;
         const taken = await measure(join(sessions, id));
         planned.push({ kind: "session", path: below(deps.files, join(sessions, id)), files: taken.files, bytes: taken.bytes, disks: [join(sessions, id)] });
       }

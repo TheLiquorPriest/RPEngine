@@ -105,6 +105,18 @@ What each agent thinks at and may spend, its tools, and how its sessions are kep
 | `sessions.maxUnwrittenMiB` | `64` MiB | RPE-global.yml | from the next turn | beyond Appendix D.1, for the owner's approval | Most session lines held unwritten: Mebibytes of session lines held in memory, every session's, while their files cannot be written (a full disk, a folder taken away, a host that refuses), to go out with the next write that lands. Past them, a turn or a job whose own session file cannot be written is stopped and ends failed, saying why; what is held stays held. |
 | `sessions.carry` | `continuing` | RPE-global.yml or a chat's RPE.yml | from the next turn | Appendix D.1: How context is carried in a session | Context carried in a session: What a session carries between turns: continuing, records or nothing. |
 
+### Agents' work kept through a restart
+
+| Setting | Default | Where | In force | Appendix D.1 | What it does |
+|---|---|---|---|---|---|
+| `durable.idleSeconds` | `600` seconds | RPE-global.yml | at its next use | beyond Appendix D.1, for the owner's approval | A session's database kept open: Seconds a session's database stays open after its last work ends, so its next turn opens nothing again. A session that is closed and has nothing at work is let go at once. None keeps every database open while RPH runs. |
+| `durable.restartLimit` | `5` | RPE-global.yml | at its next use | beyond Appendix D.1, for the owner's approval | Restarts a task may be cut off by: How many times in a row a piece of stored work (a run, a tool call, a job) may be cut off by RPH stopping before it ends as failed instead of going on. A job that stops RPH each time it goes on would otherwise keep RPH from ever starting. None never ends one for it. |
+| `durable.resumeJobs` | `true` | RPE-global.yml | at its next use | beyond Appendix D.1, for the owner's approval | Jobs go on after a restart: Whether a job at work when RPH stopped goes on by itself when RPH starts again. Off, it is listed as interrupted, with Resume. |
+| `durable.resumeTurns` | `false` | RPE-global.yml | at its next use | beyond Appendix D.1, for the owner's approval | Turns go on after a restart: Whether a turn at work when RPE stopped goes on when RPE starts again. RPE does not offer this yet: the reply it was streaming to Lumiverse is gone, so a turn RPE stopped during ends as interrupted, and its staged changes are taken back, whatever this says. |
+| `durable.progressMs` | `100` ms | RPE-global.yml | at its next use | beyond Appendix D.1, for the owner's approval | Pace of what is stored as it comes: Milliseconds between two stored pieces of an answer being written, or of a tool's output, as they come. |
+| `durable.persistWithinMs` | `1000` ms | RPE-global.yml | at its next use | beyond Appendix D.1, for the owner's approval | Longest an answer waits to be stored: Milliseconds a piece of an answer being written may wait in memory before it is stored: about this much of an answer is what a crash may lose. |
+| `durable.pageBytes` | `1024` bytes | RPE-global.yml | at its next use | beyond Appendix D.1, for the owner's approval | Page size of a new session's database: Bytes in each page of a session's database, set when the database is made; one made before keeps its own. A smaller page keeps a database that holds little small: every job has one of its own. SQLite takes a power of two from 512 to 65536. |
+
 ### Tools
 
 | Setting | Default | Where | In force | Appendix D.1 | What it does |
