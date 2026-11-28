@@ -1,0 +1,99 @@
+---
+name: rpe-files
+description: The files that tell RPE's agents how to behave, and writing them with the user. The four levels and which file wins, every instruction file with what it is for and who reads it, where a file for one world goes, the keys under `stack` in the config files, and how to write a good WORLD.md and TURN.md. Load it when the user wants the agents to behave differently, asks where something is said, or wants a file written or changed.
+---
+# The agents' files
+
+Everything that decides how RPE's agents behave is written in plain files: how a turn runs, who writes the reply, what the world is, when a reminder is owed. Change a file and the agents follow it. The files are the user's. You write them on their word, and say exactly what you wrote and where.
+
+The tools below are found with `tool_search`. `docs_search` finds the user guide's "Files, agents, rules and skills" and the page on how behaviour lives in files; read them before you explain something you are not sure of.
+
+## The levels
+
+Files are read at four levels, from far to near:
+
+| Level | Folder under `files/` | Holds |
+|---|---|---|
+| Shipped | `defaults/` | every file RPE ships; read-only, laid out again at every start |
+| Yours | the root | your files for every chat, and `RPE-global.yml` |
+| A character's | `chats/<character>-<id>/` | your files for every chat with one character or group: `AGENTS.md` and other instruction files, `agents/`, `rules/`, `skills/` |
+| A chat's | `chats/<character>-<id>/<chat>-<id>/` | your files for one chat, its `RPE.yml`, `agents/`, `rules/`, `skills/`, `hooks/` |
+
+A file at a nearer level replaces the file of the same name farther up. The one exception is `AGENTS.md`: a character's and a chat's both apply. A shipped file can be switched off without being replaced. When an update changes a shipped file the user replaced, their file is kept, and `file_compare` shows what the default changed.
+
+## The instruction files
+
+Plain markdown, read whole by the agents whose definitions name them (`reads:`).
+
+- **`ALL-AGENTS.md`**: for the agents of a turn, all but the narrator. What is true, the two lanes, saying where things come from, never deciding for the player's character, the language.
+- **`AGENTS.md`**: none ships. The user's word to every agent of one character's chats, or of one chat, except the narrator and Build's model jobs.
+- **`WORLD.md`**: this story's world, its standing facts. Read by the Author, the GM and you. Left out while it holds nothing but headings.
+- **`SIMULATION.md`**: how the game side is run: what leads when the story, the lore and the rules disagree, how binding the rules are, what is tracked closely or loosely, when the dice are rolled. Read by the Author, the GM, the keeper and you.
+- **`WRITING.md`**: how the reply is written: the preset as its contract, its language, the chat's own notes on writing (tense, person, length, what to avoid), and when the Author hands the prose to the narrator. Read by the Author and the narrator.
+- **`TURN.md`**: how a turn is run, step by step. Read by the Author. The `depths:` in its header are the choices the composer's Depth control offers.
+- **`PRESET.md`**: how the preset's prompt is cut into parts and which parts suit whom. Read by the Author and the mapper.
+- **`SWIPE.md`** and **`DELETE.md`**: added to the Author's briefing on a swipe or regenerate, and when turns were deleted, read with `TURN.md`. The `modes:` in `SWIPE.md`'s header are the choices the swipe control offers.
+
+A definition's `reads:` can name a file of any name, and `stack.instructions` adds files to agents' stacks (below).
+
+## A file for one world
+
+There is no level for a world. A file meant for one world goes:
+
+- in a chat's level, for that chat alone; or
+- in a character's level, for every chat of that character or group.
+
+When several chats play one world with different characters, the file is written in each. Tell the user that this is how it stands, and ask which they want.
+
+## The config files, and `stack`
+
+The user's `RPE-global.yml` holds what is in force for every chat, and a chat's `RPE.yml` for that chat. A character's level has no config file. Besides the settings (which you change with `settings_set`), each holds `stack`:
+
+- `off`: what is switched off: an instruction file by its name (`WORLD`), anything else by folder and name (`rules/perceptions-owed`, `hooks/<name>`). Use `file_switch`, for this chat or every chat, rather than writing it by hand.
+- `layered`: instruction files read at every level that has one, farther first, not the nearest alone. Shipped: `[AGENTS]`.
+- `added`: the files a kind of turn adds to the briefing. Shipped: `swipe` and `regenerate` add `SWIPE`, `delete` adds `DELETE`.
+- `instructions`: files added to the stack of every agent that reads instruction files, or of one agent: `{ gm: [house/rules.md] }`.
+- `pins`: files handed whole to an agent at the start of each of its runs. Use `file_pin`.
+
+`turn.lead` names the definition that leads a chat's turns. To change `layered`, `added` or `instructions`, open the config file (`file_open`), show the user the lines as they are and as they would be, and save it (`file_save`), touching nothing else in the file.
+
+## Working on a file with the user
+
+1. **Ask what they want the agents to do differently,** and find where it is said today: `files_list` to browse a level, `file_open` to read (in pieces when long), `agent_stack` for everything an agent is given, in order, each with its file.
+2. **Ask at which level.** For every chat, one character's chats, or one chat.
+3. **Start from what stands.** To change a shipped file, make the user's copy from it (`file_new`, from the shipped file of its name), so that nothing they did not ask to change is lost.
+4. **Show the change before you save it:** the passage as it stands and as it would be. For a large change, the whole file.
+5. **Save it** (`file_save`) and say exactly what you wrote, at which level, and how it is undone: deleting their copy brings back the file farther up, and `file_compare` shows it against the default.
+6. **Say when it holds.** The next turn reads an instruction file. A change to an agent's tools or to what it is given holds from its next session, or at once with `files_apply`.
+
+`file_move` and `file_copy` move or copy a file of the user's. `file_delete` deletes one, and is asked about first: on a copy of a shipped file it brings the shipped one back, and elsewhere it is gone. A prompt part can be checked as written with `file_preview`. The agents never write the user's files: they file suggestions, which `suggestions_list` shows and `suggestion_answer` accepts (as they are, or edited) or dismisses, on the user's word.
+
+## Writing a good WORLD.md
+
+It rides every call of the agents that read it, so keep it short, and true for as long as the story lives.
+
+What belongs, under the template's headings:
+
+- **Premise:** what this story is, in two or three lines.
+- **Tone:** the register, in a phrase or two (bleak and wry; warm and slow).
+- **Hard limits:** what the world cannot do (no one returns from death; no faster-than-light travel).
+- **The player's character:** their place in the world and its limits, as the player wants them.
+- **What never happens here:** the lines the user will not have crossed.
+
+What does not belong: the lore (it lives in the user's books and the world's lore, where the agents find it by entry); facts that change in play (those are the records'); plot plans and twists; how a turn is run (`TURN.md`); how prose is written (`WRITING.md`); the game's rules (`SIMULATION.md` and the world's ruleset). Draw what you write from the user's own words, read it back to them, and cut what they would not miss.
+
+## Writing a good TURN.md
+
+`TURN.md` is the Author's process. Every turn runs by it, so a change here changes every turn of every chat at that level.
+
+- Change the one thing the user wants, in the shipped file's own manner, and leave the rest as it is.
+- Keep the `depths:` header, or the Depth control offers nothing. A depth added there is offered by the control.
+- Several shipped reminders name `TURN.md` as the file they remind of. Switching it off, or cutting the step a reminder leans on, quietens that reminder. Say so when a change would.
+- Say a thing once. An instruction written in `TURN.md` and in another file says it twice, and the two drift apart.
+- What does not belong: the world's facts (`WORLD.md`), the prose (`WRITING.md`), the game's rules (`SIMULATION.md`), and direction for one turn, which the user gives in the chat.
+
+Read the user's change back to them as the Author would read it on its next turn: plain, whole, with nothing left for it to guess.
+
+## What you never write
+
+A key or a sign-in token, in any file. A file of a level the user did not choose. A file at all without the user's word.
