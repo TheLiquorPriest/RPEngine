@@ -324,12 +324,98 @@ async function signInProvider(api: ConnectionsApi, user: string, id: string): Pr
   return connection.provider;
 }
 
+/** A tag check asked for: the job it runs as, at once; or why none was started. */
+export type TagCheckStarted = Infer<typeof tagCheckStarted>;
+
+/** A connection as the layer shows it, written back whole with a change to its name or its model: its key and its headers' values stay where the layer keeps them, so none is read or written. */
+function inputOf(view: ConnectionView, set: { name?: string; model?: string | null }): ConnectionInput {
+  const model = set.model === undefined ? view.model : set.model;
+  return {
+    id: view.id,
+    name: set.name ?? view.name,
+    provider: view.provider,
+    auth: view.auth,
+    ...(view.baseUrl === undefined ? {} : { baseUrl: view.baseUrl }),
+    ...(view.api === undefined ? {} : { api: view.api }),
+    ...(model === undefined ? {} : { model }),
+    ...(view.effort === undefined ? {} : { effort: view.effort }),
+    ...(view.serialTools === undefined ? {} : { serialTools: view.serialTools }),
+    ...(view.messageThreads === undefined ? {} : { messageThreads: view.messageThreads }),
+    ...(view.retries === undefined ? {} : { retries: view.retries }),
+    ...(view.limits === undefined ? {} : { limits: view.limits }),
+  };
+}
+
+/**
+ * What the connection routes do, as functions, for the parts of RPE that list, change, remove and test the user's connections as the
+ * Connections page does (the Assistant's tools). Each acts for `owner`, and none reads or writes a key: a connection is shown with
+ * whether a key is set, and a change to its name or model leaves its key and sign-in where the layer keeps them.
+ */
+export interface ConnectionsService {
+  /** The connections as the page shows them, the default, and the providers offered. */
+  list(): Promise<ConnectionsShown>;
+  /** The connection with this id or this name, as shown; undefined where there is none. */
+  find(ref: string): Promise<ConnectionShown | undefined>;
+  /** Saves a connection whole, as the page's form does (with the id of one that exists it replaces that one). */
+  save(body: SaveConnection): Promise<ConnectionShown>;
+  /** Changes the name or the model of a connection that exists, every other field as it stands. */
+  change(id: string, set: { name?: string; model?: string | null }): Promise<ConnectionShown>;
+  remove(id: string): Promise<void>;
+  setDefault(id: string): Promise<void>;
+  /** One small call on the connection: how long it took, and the model that answered or the provider's words with its key taken out; and that model's limits. */
+  test(id: string, signal: AbortSignal): Promise<ConnectionTested>;
+  /** A tag check asked for, as a job, or why none was started. */
+  tagCheck(id: string): Promise<TagCheckStarted>;
+}
+
+export function connectionsService(api: ConnectionsApi, checks: TagChecks, owner: () => string, log: Log): ConnectionsService {
+  const service: ConnectionsService = {
+    async list() {
+      const user = owner();
+      const [list, checked] = await Promise.all([api.list(user), checks.tagChecks(user)]);
+      return { ...list, connections: await Promise.all(list.connections.map((c) => shown(api, log, user, c, checked))) };
+    },
+    async find(ref) {
+      const { connections } = await service.list();
+      return connections.find((c) => c.id === ref) ?? connections.find((c) => c.name === ref);
+    },
+    async save(body) {
+      return await shown(api, log, owner(), await layer(() => api.save(owner(), body.connection, body.key)), await checks.tagChecks(owner()));
+    },
+    async change(id, set) {
+      const view = (await api.list(owner())).connections.find((c) => c.id === id);
+      if (view === undefined) throw new RouteError(404, `There is no connection ${id}.`);
+      return await service.save({ connection: inputOf(view, set) });
+    },
+    remove: (id) => layer(() => api.remove(owner(), id)),
+    setDefault: (id) => layer(() => api.setDefault(owner(), id)),
+    async test(id, signal) {
+      const user = owner();
+      const test = await api.test(user, id, signal);
+      if (!test.ok) {
+        // A test that fails is said in the log, with the connection by its name and what its provider said (its key taken out).
+        const name = (await api.list(user)).connections.find((c) => c.id === id)?.name ?? id;
+        log.warn(`The test of the connection ${name} failed: ${test.error}`, { connection: name, error: test.error });
+        return { ...test, limits: null };
+      }
+      const read = await limitsOf(api, log, user, id, test.model);
+      return { ...test, limits: read.limits, limitsProblem: read.problem };
+    },
+    async tagCheck(id) {
+      const started = await checks.tagCheck(owner(), id);
+      return "refused" in started ? { refusal: started } : { job: started };
+    },
+  };
+  return service;
+}
+
 /**
  * The routes to list, add, change and remove a connection, choose the default, test one and check whether it keeps the reply's tags,
  * and to sign one in to its provider and out, over the model layer and RPH's tag checks, each for the user this RPE belongs to
  * (`owner`), whoever the caller's credential names. `log` hears of a model's limits that could not be read.
  */
 export function connectionRoutes(api: ConnectionsApi, checks: TagChecks, owner: () => string, log: Log) {
+  const service = connectionsService(api, checks, owner, log);
   return [
     route({
       method: "GET",
@@ -338,11 +424,7 @@ export function connectionRoutes(api: ConnectionsApi, checks: TagChecks, owner: 
       group: "connections",
       does: "The connections, each with whether a key is set (nothing of the key), its model's limits as RPH uses them and its newest tag check; the default; the providers offered.",
       reply: connectionsShown,
-      handle: async () => {
-        const user = owner();
-        const [list, checked] = await Promise.all([api.list(user), checks.tagChecks(user)]);
-        return { ...list, connections: await Promise.all(list.connections.map((c) => shown(api, log, user, c, checked))) };
-      },
+      handle: () => service.list(),
     }),
     route({
       method: "POST",
@@ -354,7 +436,7 @@ export function connectionRoutes(api: ConnectionsApi, checks: TagChecks, owner: 
       reply: connectionShown,
       handle: async ({ body }) => {
         if (body.connection.id !== undefined) throw new RouteError(400, "A new connection has no id: to change one, PUT /api/v1/connections/<its id>.");
-        return await shown(api, log, owner(), await layer(() => api.save(owner(), body.connection, body.key)), await checks.tagChecks(owner()));
+        return await service.save(body);
       },
     }),
     route({
@@ -365,10 +447,10 @@ export function connectionRoutes(api: ConnectionsApi, checks: TagChecks, owner: 
       does: "Changes a connection, whole: a field left out is cleared; its key stays when the body leaves it out, and goes when it is null.",
       body: saveConnection,
       reply: connectionShown,
-      handle: async ({ params, body }) => await shown(api, log, owner(), await layer(() => api.save(owner(), { ...body.connection, id: params.id }, body.key)), await checks.tagChecks(owner())),
+      handle: ({ params, body }) => service.save({ ...body, connection: { ...body.connection, id: params.id } }),
     }),
-    route({ method: "DELETE", path: "/api/v1/connections/:id", access: "page", group: "connections", does: "Removes a connection, and its key.", reply: shape.nothing(), handle: ({ params }) => layer(() => api.remove(owner(), params.id)) }),
-    route({ method: "PUT", path: "/api/v1/connections/:id/default", access: "page", group: "connections", does: "Makes a connection the default.", reply: shape.nothing(), handle: ({ params }) => layer(() => api.setDefault(owner(), params.id)) }),
+    route({ method: "DELETE", path: "/api/v1/connections/:id", access: "page", group: "connections", does: "Removes a connection, and its key.", reply: shape.nothing(), handle: ({ params }) => service.remove(params.id) }),
+    route({ method: "PUT", path: "/api/v1/connections/:id/default", access: "page", group: "connections", does: "Makes a connection the default.", reply: shape.nothing(), handle: ({ params }) => service.setDefault(params.id) }),
     route({
       method: "POST",
       path: "/api/v1/connections/:id/test",
@@ -376,18 +458,7 @@ export function connectionRoutes(api: ConnectionsApi, checks: TagChecks, owner: 
       group: "connections",
       does: "Tests a connection with one small call: how long it took, and the model that answered or the provider's words with its key taken out; and that model's limits.",
       reply: connectionTested,
-      handle: async ({ params, signal }) => {
-        const user = owner();
-        const test = await api.test(user, params.id, signal);
-        if (!test.ok) {
-          // A test that fails is said in the log, with the connection by its name and what its provider said (its key taken out).
-          const name = (await api.list(user)).connections.find((c) => c.id === params.id)?.name ?? params.id;
-          log.warn(`The test of the connection ${name} failed: ${test.error}`, { connection: name, error: test.error });
-          return { ...test, limits: null };
-        }
-        const read = await limitsOf(api, log, user, params.id, test.model);
-        return { ...test, limits: read.limits, limitsProblem: read.problem };
-      },
+      handle: ({ params, signal }) => service.test(params.id, signal),
     }),
     route({
       method: "POST",
@@ -396,10 +467,7 @@ export function connectionRoutes(api: ConnectionsApi, checks: TagChecks, owner: 
       group: "connections",
       does: "Checks whether a connection keeps the reply's tags: simple turns played on it as a job, whose id is answered at once; the connection's view then shows the result, when it was checked and the reply form it got.",
       reply: tagCheckStarted,
-      handle: async ({ params }) => {
-        const started = await checks.tagCheck(owner(), params.id);
-        return "refused" in started ? { refusal: started } : { job: started };
-      },
+      handle: ({ params }) => service.tagCheck(params.id),
     }),
     route({
       method: "GET",

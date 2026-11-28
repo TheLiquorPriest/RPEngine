@@ -11,7 +11,7 @@ import { installFacts, SERVER_SETTINGS } from "./config";
 import { PAGE_SETTINGS } from "./page-settings";
 import { serviceRoutes, type TurnsTimed } from "./service-routes";
 import { signinDeps, signinRoutes } from "./signin-routes";
-import { type SettingsDeps, settingsRoutes } from "./settings-routes";
+import { type SettingsDeps, type SettingsService, type SettingsWrite, settingsRoutes, settingsService } from "./settings-routes";
 import { switchesRoutes } from "./switches-routes";
 import type { SwitchesListing } from "./switches-listing";
 import { UPDATE_SETTINGS } from "./update";
@@ -34,11 +34,20 @@ export interface AppTakes {
 
 export function appArea(takes?: AppTakes): Area {
   const listing = takes?.listing;
+  // The Settings routes' own functions, made once every area is mounted, which the Assistant's settings tools call as those routes do.
+  let settings: SettingsService | null = null;
+  const service = (): SettingsService => {
+    if (settings === null) throw new Error("The settings were read before every area was mounted.");
+    return settings;
+  };
   return {
     name: "app",
     settings: [...UPDATE_SETTINGS, ...SERVER_SETTINGS, ...PAGE_SETTINGS],
-    // The app asks every area to look at the files before it reads the list of switches (the command line's, the page's).
-    ...(listing === undefined ? {} : { fills: { listFiles: () => listing.look() } }),
+    fills: {
+      // The app asks every area to look at the files before it reads the list of switches (the command line's, the page's).
+      ...(listing === undefined ? {} : { listFiles: () => listing.look() }),
+      ...(takes === undefined ? {} : { assistant: { settings: { read: (user: string, chat: string | null) => service().read(user, chat), write: (user: string, asked: SettingsWrite) => service().write(user, asked) } } }),
+    },
     ...(takes === undefined
       ? {}
       : {
@@ -50,7 +59,11 @@ export function appArea(takes?: AppTakes): Area {
             at.routes.add("signin", signinRoutes(signinDeps(at, takes.accounts ?? null)));
           },
           // Once every area is mounted: the levels and connections come from the tree and the turn lane.
-          mounted: (at: App) => at.routes.add("settings", settingsRoutes({ settings: at.settings, facts: () => installFacts(at.config, at.paths), ...takes.settings(at) })),
+          mounted: (at: App) => {
+            const deps: SettingsDeps = { settings: at.settings, facts: () => installFacts(at.config, at.paths), ...takes.settings(at) };
+            settings = settingsService(deps);
+            at.routes.add("settings", settingsRoutes(deps));
+          },
           // The server listens: what the user's files already name that runs a command or calls out is listed as waiting.
           started: async () => void (await listing?.look()),
         }),

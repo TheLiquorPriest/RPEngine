@@ -6,7 +6,7 @@
 
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
-import type { LayerLevel } from "rp-harness/contract";
+import type { LayerLevel, RuleView } from "rp-harness/contract";
 import { RouteError } from "../app";
 import { readText } from "../app/disk";
 import { inForceOf, kindAt, listingContext, namesInForce, placeAt, type TreeFileEntry, userMayWrite, writtenKey } from "./catalog";
@@ -15,7 +15,7 @@ import { CHATS_FOLDER, SHIPPED_FOLDER } from "./layout";
 import { listFolder, searchTree } from "./listing";
 import { OFF_LEVELS, type FoundFile } from "./own-files";
 import { readBytes, readLines } from "./ranged";
-import { LEVELS, levelOf, type RouteKit, viewPathOf } from "./route-kit";
+import { chatOf, LEVELS, levelOf, type RouteKit, viewPathOf } from "./route-kit";
 import { treeSettingsOf } from "./settings";
 import { rphStanding, withStanding } from "./standing";
 import type { TreeFileDiff } from "./shapes";
@@ -326,6 +326,25 @@ export function yourFiles(kit: RouteKit) {
       await own.switchOff(loc, level, name, ask.off);
       await kit.written(user, chat, listed.path, level);
       return { path: listed.path, level, file: await shown(user, chat, loc, listed.path) };
+    },
+
+    /** A rule switched on or off at a chat's level or the global one: its name goes into, or out of, the `stack.off` list of that level's config, the one list the Files page's switch writes; the rule as it then stands. */
+    async switchRule(user: string, name: string, ask: { on: boolean; level: "chat" | "global"; chat?: string | null }): Promise<RuleView> {
+      if (ask.level === "chat" && (ask.chat === undefined || ask.chat === null)) throw new RouteError(400, "A rule is switched at a chat's level for a chat: name it.");
+      const chat = chatOf(ask.chat);
+      const loc = await own.locationFor(user, chat);
+      // The rule of the name that is in the stack, not an example of it that stands beside one.
+      const rule = async (): Promise<RuleView> => {
+        const named = (await deps.guidance(user, chat).rules()).filter((r) => r.name === name);
+        const found = named.find((r) => r.why !== "example") ?? named[0];
+        if (found === undefined) throw new RouteError(404, `No rule is named ${name}.`);
+        return found;
+      };
+      const before = await rule();
+      if (before.why === "example") throw new RouteError(409, `${before.name} is an example, never in force: copy it into force to use it.`);
+      await own.switchOff(loc, ask.level, `rules/${before.name}`, !ask.on);
+      await kit.written(user, chat, before.path, ask.level);
+      return await rule();
     },
 
     /** A file pinned for an agent, or the pin taken away, in the `stack.pins` list of a level's config. */

@@ -21,7 +21,8 @@ export {
   type DataPaths,
   type Env,
 } from "./config";
-export { connectionRoutes, MODELS_KEY, modelsPort, type ConnectionShown, type ConnectionsApi, type ConnectionsShown, type ConnectionTested, type SaveConnection, type TagChecks } from "./connections";
+export { connectionRoutes, connectionsService, MODELS_KEY, modelsPort, type ConnectionShown, type ConnectionsApi, type ConnectionsService, type ConnectionsShown, type ConnectionTested, type SaveConnection, type TagCheckStarted, type TagChecks } from "./connections";
+export { type SettingsReply, type SettingsService, type SettingsWrite, type SettingView } from "./settings-routes";
 export { openDatabase, WriteQueue, WritesClosed, WriteWaited } from "./database";
 export { IndexFile, INDEXES, type ColumnKind, type ColumnValue, type IndexDoc, type IndexHit, type IndexName, type TableDef, type TableRow } from "./index-file/index-file";
 export { TaskFailed, TaskTimedOut, Workers } from "./workers/pool";
