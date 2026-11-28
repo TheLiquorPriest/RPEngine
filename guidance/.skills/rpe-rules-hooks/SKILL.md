@@ -1,6 +1,6 @@
 ---
 name: rpe-rules-hooks
-description: Writing rules and hooks with the user. A rule's header (whom it is for, always on or triggered, and its one trigger, which is a moment, a fact, a pattern, a question or a count of turns), the facts a trigger can test, trying a rule on a turn already played, switching it, and the log of what fired. Hooks, which are commands of the user's at a moment of a turn and stay off until the user allows them on the server. Load it when the user wants an agent reminded, stopped or told something at a moment, or wants a command run.
+description: Writing rules and hooks with the user. A rule's header (whom it is for, always on or triggered, and its one trigger, which is a moment, a fact, a pattern, a question or a count of turns), the facts a trigger can test, a rule that puts a skill before an agent, trying a rule on a turn already played, switching it, and the log of what fired. Hooks, which are commands of the user's at a moment of a turn and stay off until the user allows them on the server. Load it when the user wants an agent reminded, stopped, told something or given a skill at a moment, or wants a command run.
 ---
 # Rules and hooks
 
@@ -28,18 +28,28 @@ Ask the user what should happen, and when: "remind the Author to close the scene
 
 **At most one trigger:**
 
-- `at:` a moment: `turn-start`, `run-end`, `before-compaction`, or `after-message` (after each message of an agent that made tool calls, its text going in with the next call). It may carry `fact:` (it fires only while the fact's test holds) or `command:` (a command of the user's that answers yes or no).
+- `at:` a moment: `turn-start`; `run-start` (each run of an agent it names: the lead, a sub-agent, a piece of a task, a job's agent, the writer, and the Assistant at each message of a thread; its text goes in with the run's first call); `run-end`; `before-compaction`; or `after-message` (after each message of an agent that made tool calls, its text going in with the next call). It may carry `fact:` (it fires only while the fact's test holds) or `command:` (a command of the user's that answers yes or no).
 - `every:` a number of turns, with or without `fact:`.
 - `condition:` a regular expression, looked for in what `scope:` names as it is written: `text`, `thinking`, `reply`, or a tool's `arguments:<tool>` or `result:<tool>`. With it, `case: ignore`, and `interrupt:` (`always`, the default, stops the writing when it matches; `never` lets it finish and speaks after) and `hold: true` (on a tool's arguments, the call waits for the rule).
 - `question:` a yes-or-no question a judging model answers about `scope:`, with `judge:` (the connection it runs on; left out, the agent's own).
 
-A rule of a moment speaks to the agent whose moment it is, not to the instances or forks that agent starts. A rule that watches what is written holds for every agent its `agents:` names.
+A rule of a moment speaks to the agent whose moment it is, not to the instances or forks that agent starts; `run-start` is the one moment such an instance has of its own. A rule that watches what is written holds for every agent its `agents:` names.
 
 **The text** says what happened and what is wanted, in a line or two, to the agent it is for. It can show a fact by its name (`{{session.turns}}`), and a fact's names (`{{stage.unperceived.names}}`).
 
 ## The facts
 
 A fact is a plain count from the records, such as how many todos are open (`todo.open`), how many turns this session has run (`session.turns`), how many of an agent's calls or rounds are left under a limit the user set (`limits.left`), or who was on stage with no perception recorded (`stage.unperceived`). It takes no side. `rule_facts` lists every fact with its value for the open chat. Write a test against what it shows: `fact: session.turns >= 40`.
+
+## A rule that puts a skill before an agent
+
+A rule's `skills:` names skills (`skills: [combat]`). Whenever the rule gives its text, each skill's whole text follows it, whatever the skill's own standing for that agent. This is how a skill that an agent's definition gives `when` comes before it: `at: run-start` with a `fact:` puts it there while the fact holds (`fact: fight.open > 0`, `skills: [combat]`), and a `condition:` puts it there when the agent writes something. The shipped rule `fight-open` does the first for the GM.
+
+How each skill stands before an agent otherwise (`off`, `listed`, `always` or `when`) is its definition's `skills:` header, or the setting `agents.<definition>.skills` over it.
+
+- A skill that should stand before an agent on every call is `always` in its `skills:`, never a `run-start` rule: in a continuing session, and above all in the Assistant's threads, the rule's text is given again with each run and piles up in the work.
+- A `run-start` rule's `repeat:` counts as any rule's: `once per session` gives it with a session's first run alone.
+- A rule can be one definition's alone: `rules/<definition>/<name>.md` (`.rules/<definition>/` for every chat) stands in place of the rule of that name for that definition, whatever its `agents:` says.
 
 ## Where it goes
 
