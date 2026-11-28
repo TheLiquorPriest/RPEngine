@@ -2042,6 +2042,17 @@ Prunes a chat's old turn folders as the chat's retention setting says, never whi
 | Body | [`PruneAsk`](#pruneask) |
 | Reply | `{ pruned: PrunedShown }` |
 
+### `GET /api/v1/files-raw/*`
+
+One file of the tree whole, as it is on disk, for a download: its bytes with its name. `chat` (a query) names the chat whose view the path is of; with none, the shipped level and the user's own.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `*` (the rest of the path) |
+| Answers | the file's bytes, `application/octet-stream`, with its name in `content-disposition: attachment`; 404 for no such file |
+
 ### `GET /api/v1/files-stack`
 
 The exact stack an agent gets in a chat, part by part, each with the file it comes from and its text, and the briefing's parts with the situations that add them; then what the agent is handed whole at the start of each run, in the order it is handed (what its definition lists in `given:`, then each file pinned for it), each with why it is there. With no chat, the stack the shipped and global levels give.
@@ -2055,9 +2066,35 @@ The exact stack an agent gets in a chat, part by part, each with the file it com
 | Body | none |
 | Reply | [`StackReply`](#stackreply) |
 
+### `GET /api/v1/files-versions`
+
+The files of the chat's view that have earlier versions kept, each with how many there are, when the newest was kept and whether the file is gone: a file deleted without its versions has them listed here by its name. With no chat, the global level's.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | none |
+| Query | `chat` (may be left out): `string`, The chat whose view of the tree is read; left out, the shipped level and the user's own |
+| Body | none |
+| Reply | [`VersionedFilesReply`](#versionedfilesreply) |
+
+### `GET /api/v1/files-versions/*`
+
+The earlier versions kept of one of the user's own files (each save keeps the text before it, up to the `files.versionsKept` setting), the newest first, each with when it was kept, its size and its hash; with `at`, that version whole. A deleted file is asked for by the name it had, and answered `gone`.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `*` (the rest of the path) |
+| Query | `chat` (may be left out): `string`, The chat whose view of the tree is read; left out, the shipped level and the user's own<br>`at` (may be left out): `number`, The time of the version to read whole, as the list gives it (`at`) |
+| Body | none |
+| Reply | [`FileVersionsReply`](#fileversionsreply) |
+
 ### `GET /api/v1/files/*`
 
-One file of the tree, as text: a short file whole, a long one the lines (`line`, `lines`) or the bytes (`offset`, `length`) asked for, `files.readLines` lines when it asks for none; with the file's size and its count of lines, and whether it goes on.
+One file of the tree, as text: a short file whole, a long one the lines (`line`, `lines`) or the bytes (`offset`, `length`) asked for, `files.readLines` lines when it asks for none; with the file's size, its count of lines, the hash of the whole file (a write's `expect`) and whether it goes on.
 
 | | |
 |---|---|
@@ -2070,7 +2107,7 @@ One file of the tree, as text: a short file whole, a long one the lines (`line`,
 
 ### `PUT /api/v1/files/*`
 
-Writes a file's whole text as the user at a level (for a file of another level, the user's own file of its name there); says the file as the listing now shows it.
+Writes a file's whole text as the user at a level (for a file of another level, the user's own file of its name there); says the file as the listing now shows it. With `expect`, the hash a read of the file gave, it writes only if the file is still as that read found it: a file that has changed since, or is gone, is answered 409 with its `hash` now (null where it is gone) and nothing is written.
 
 | | |
 |---|---|
@@ -2083,14 +2120,14 @@ Writes a file's whole text as the user at a level (for a file of another level, 
 
 ### `DELETE /api/v1/files/*`
 
-Removes a file of the user's; for one in place of a default, that is resetting to the default. "Delete" on a shipped file writes its name in the `stack.off` list of the level named (the chat's when a chat is named, else the global level's), so the shipped file stays and is not in force. A folder of the user's goes when it is empty; one that holds anything is refused in words that say what it holds, until `contents` asks for it to go with all it holds.
+Removes a file of the user's; for one in place of a default, that is resetting to the default. The text it held is kept as its last earlier version, and its earlier versions stay, listed by its name (`/api/v1/files-versions`), unless `dropVersions` says they go with it. "Delete" on a shipped file writes its name in the `stack.off` list of the level named (the chat's when a chat is named, else the global level's), so the shipped file stays and is not in force. A folder of the user's goes when it is empty; one that holds anything is refused in words that say what it holds, until `contents` asks for it to go with all it holds.
 
 | | |
 |---|---|
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
 | Params | `*` (the rest of the path) |
-| Query | `chat` (may be left out): `string`, The chat whose view of the tree is read; left out, the shipped level and the user's own<br>`level` (may be left out): `"global" | "chat"`, For a shipped file, the level whose `stack.off` list takes its name; the chat's when a chat is named, else the global level's<br>`contents` (may be left out): `boolean`, For a folder that holds files or folders: true deletes it with all it holds; left out, it is refused and the answer says what it holds |
+| Query | `chat` (may be left out): `string`, The chat whose view of the tree is read; left out, the shipped level and the user's own<br>`level` (may be left out): `"global" | "chat"`, For a shipped file, the level whose `stack.off` list takes its name; the chat's when a chat is named, else the global level's<br>`contents` (may be left out): `boolean`, For a folder that holds files or folders: true deletes it with all it holds; left out, it is refused and the answer says what it holds<br>`dropVersions` (may be left out): `boolean`, True: the earlier versions kept of the file (of every file in the folder) go with it; left out, they are kept |
 | Body | none |
 | Reply | `{ removed: string; switchedOff?: LayerLevel }` |
 
@@ -5901,6 +5938,51 @@ export interface FileSwitchAsk {
 }
 ```
 
+### `FileVersionRow`
+
+One earlier version of a file of the user's: when it was kept, its size and its hash.
+
+```ts
+export interface FileVersionRow {
+  /** When it was kept, epoch milliseconds: the time of the save (or the delete) that replaced it. It names the version of this file, and `at` asks for it whole. */
+  at: number;
+  /** Its size in bytes. */
+  bytes: number;
+  /** Its SHA-256, lower-case hex, as a read of a file gives it. */
+  hash: string;
+}
+```
+
+### `FileVersionsReply`
+
+A file's earlier versions, the newest first, each with its time, size and hash; and, when one is asked for by its time, that version whole.
+
+```ts
+export interface FileVersionsReply {
+  /** The file's path in the chat's view. */
+  path: string;
+  /** Whether the file is not there now: it was deleted, and its versions were kept. */
+  gone: boolean;
+  versions: FileVersionRow[];
+  /** The version `at` asked for, whole; null when none was asked for. */
+  version: FileVersionText | null;
+}
+```
+
+### `FileVersionText`
+
+One earlier version of a file, whole.
+
+```ts
+export interface FileVersionText {
+  at: number;
+  bytes: number;
+  hash: string;
+  /** The file's text as it was. */
+  text: string;
+}
+```
+
 ### `FileWriteAsk`
 
 The whole text of a file, written as the user at a level (for a file of another level, the user's own file of its name there); a chat's level names the chat.
@@ -5910,6 +5992,8 @@ export interface FileWriteAsk {
   level: LayerLevel;
   chat?: string | null;
   text: string;
+  /** The `hash` a read of the file gave. The write is made only if the file is still as that read found it; if it has changed since (or is gone), nothing is written and the answer is 409 with `hash`, the file's hash now (null where it is gone). Left out, the file is written whatever it holds. */
+  expect?: string;
 }
 ```
 
@@ -10320,9 +10404,21 @@ What a file of the tree is: one the user writes, a note an agent keeps, or one R
 export type TreeFileKind = "yours" | "notes" | "generated";
 ```
 
+### `TreeFileProblem`
+
+One thing RPH found wrong with a file, in its own words: the line it is on where it names one, and what it says.
+
+```ts
+export interface TreeFileProblem {
+  /** The line it is on, from 1; absent for a problem of the file as a whole. */
+  line?: number;
+  message: string;
+}
+```
+
 ### `TreeFileReply`
 
-One file of the tree, as text: the whole of a short one, and of a long one the lines or bytes asked for (the page's setting `files.readLines` of its lines when none is asked), with its size and its count of lines.
+One file of the tree, as text: the whole of a short one, and of a long one the lines or bytes asked for (the page's setting `files.readLines` of its lines when none is asked), with its size, its count of lines and the hash of the whole file, which a write names to be made only if the file is still as it was read.
 
 ```ts
 export interface TreeFileReply {
@@ -10331,6 +10427,8 @@ export interface TreeFileReply {
   kind: TreeFileKind;
   /** The file's size in bytes. */
   bytes: number;
+  /** The SHA-256 of the whole file, not of the part read, lower-case hex: send it as a write's `expect`. */
+  hash: string;
   editable: boolean;
   /** The part read, whole lines or the bytes asked for. */
   text: string;
@@ -10384,8 +10482,8 @@ export interface TreeFileRow {
   editedOn?: string | null;
   /** Why RPH leaves it out though it is the nearest of its name and not switched off: what its `needs:` names is not in force, or its header does not parse; null when nothing does. */
   held?: "needs" | "broken" | null;
-  /** What RPH found wrong with it, in its own words, line by line. */
-  problems?: string[];
+  /** What RPH found wrong with it, in its own words, each with the line it is on where RPH names one. */
+  problems?: TreeFileProblem[];
   /** The agents whose stacks it joins: a file `stack.instructions` names or an agent reads. */
   joins?: string[];
   /** For a level's hooks file (`hooks.yml` in its hooks folder): each hook it names, as RPH's hook reader takes it. */
@@ -10940,6 +11038,16 @@ export interface ValueHistoryReply {
   part: string;
   items: ValueChangeShown[];
   next: string | null;
+}
+```
+
+### `VersionedFilesReply`
+
+The files of the chat's view that have earlier versions kept, by path, each with how many, when the newest was kept and whether the file is gone (deleted, its versions kept): where a deleted file's versions are found by its name.
+
+```ts
+export interface VersionedFilesReply {
+  files: { path: string; versions: number; last: number; gone: boolean }[];
 }
 ```
 

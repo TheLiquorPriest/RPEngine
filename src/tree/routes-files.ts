@@ -14,19 +14,12 @@
 // The page's shape asked for switching off at `/api/v1/files/*/off`; the route table takes a `*` only as
 // a path's last part, so it is `/api/v1/files-off/*`, and the difference is `/api/v1/files-diff/*`.
 
-import { stat } from "node:fs/promises";
-import { route, RouteError, shape } from "../app";
-import { readText } from "../app/disk";
-import { inForceOf, kindAt, listingContext, namesInForce, userMayWrite, writtenKey } from "./catalog";
-import { defaultStanding, defaultUpdateTexts, lineDiff, updatesSince } from "./defaults";
-import { listFolder, searchTree } from "./listing";
-import { OFF_LEVELS, type FoundFile } from "./own-files";
-import { readBytes, readLines } from "./ranged";
-import { chatOf, LEVELS, levelOf, type RouteKit, viewPathOf } from "./route-kit";
-import { treeSettingsOf } from "./settings";
-import { type ChatLocation, locate, treeLayers } from "./view";
-import { rphStanding, withStanding } from "./standing";
-import { applyBody, applyReply, chatQuery, fileMoveBody, fileMovedReply, fileRemovedReply, filePinBody, fileSwitchBody, fileWriteBody, fileWrittenReply, folderBody, folderMadeReply, partPreviewBody, partPreviewReply, pinsReply, ruleSwitchBody, ruleSwitchedReply, stackReply, treeDiffReply, treeFileReply, treeListedReply, treeListingReply, type TreeFileDiff } from "./shapes";
+import { route, RouteError, rawRoute, shape } from "../app";
+import { namesInForce } from "./catalog";
+import { chatOf, type RouteKit, viewPathOf } from "./route-kit";
+import type { YourFiles } from "./service";
+import { applyBody, applyReply, chatQuery, fileMoveBody, fileMovedReply, fileRemovedReply, filePinBody, fileSwitchBody, fileVersionsReply, fileWriteBody, fileWrittenReply, folderBody, folderMadeReply, partPreviewBody, partPreviewReply, pinsReply, ruleSwitchBody, ruleSwitchedReply, stackReply, treeDiffReply, treeFileReply, treeListedReply, treeListingReply, versionedFilesReply } from "./shapes";
+import { locate } from "./view";
 
 /** The routes that name a file: its path in the chat's view follows the route's own segments. */
 const FILE_PATH = "/api/v1/files/*";
@@ -34,6 +27,8 @@ const OFF_PATH = "/api/v1/files-off/*";
 const PIN_PATH = "/api/v1/files-pin/*";
 const DIFF_PATH = "/api/v1/files-diff/*";
 const IN_FORCE_PATH = "/api/v1/files-in-force/*";
+const VERSIONS_PATH = "/api/v1/files-versions/*";
+const RAW_PATH = "/api/v1/files-raw/*";
 
 /** How a read of one file names the part of it to read. */
 const READ_QUERY = {
@@ -44,43 +39,8 @@ const READ_QUERY = {
   length: shape.optional(shape.whole({ least: 0 }), "How many bytes to read from `offset`."),
 };
 
-/** A file found, read: a short file whole, a long one the lines or the bytes asked for, `files.readLines` lines when it asks for none. */
-async function readFound(loc: ChatLocation, at: FoundFile, ask: { line?: number; lines?: number; offset?: number; length?: number }) {
-  if (at.is !== "file") throw new RouteError(404, `The tree has no file ${at.path}.`);
-  const file = { path: at.path, level: at.level, kind: at.kind, editable: userMayWrite(at.level, at.rest, at.kind) };
-  if (ask.offset !== undefined) {
-    if (ask.length === undefined) throw new RouteError(400, "A read by bytes names `offset` and `length`.");
-    const part = await readBytes(at.disk, ask.offset, ask.length);
-    return { ...file, bytes: part.bytes, text: part.text, lines: part.lines, from: part.offset, to: part.offset + part.length, more: part.offset + part.length < part.bytes };
-  }
-  const part = await readLines(at.disk, ask.line ?? 1, ask.lines ?? (await treeSettingsOf(loc)).readLines);
-  return { ...file, bytes: part.bytes, text: part.text, lines: part.lines, from: part.from, to: part.to, more: part.to < part.lines };
-}
-
-/**
- * What an agent is handed whole at the start of each run, in the order RPH hands it: what its definition lists in `given:`, then each file
- * pinned for it, the farthest level's first. A pin shows the file as the view holds it now, or says there is none.
- */
-async function handedOf(loc: ChatLocation, agent: string, given: readonly string[]) {
-  const pins = (await namesInForce(loc)).pins.filter((p) => p.agent === agent);
-  const pinned = await Promise.all(
-    pins.map(async (p) => {
-      const found = await locate(loc, p.file);
-      const text = found.ok && found.at.is === "file" && found.at.disk !== null ? await readText(found.at.disk) : null;
-      if (!found.ok || text === null) return { from: "pin" as const, ref: p.file, pinnedAt: p.level, problem: "No file of this name is in the files now, so nothing is handed for it (a file of this name in a turn's own folder is found when the turn runs)." };
-      return { from: "pin" as const, ref: p.file, pinnedAt: p.level, path: found.at.path, level: found.at.level, text };
-    }),
-  );
-  return [...given.map((ref) => ({ from: "definition" as const, ref })), ...pinned];
-}
-
-export function fileRoutes(kit: RouteKit) {
+export function fileRoutes(kit: RouteKit, files: YourFiles) {
   const { deps, own } = kit;
-  /** A file as the listing shows it: with RPH's standing of it (held out, what it found wrong, whose stacks it joins), which an entry of the file alone does not have. */
-  const shown = async (user: string, chat: string | null, loc: ChatLocation, path: string) => {
-    const entry = await kit.entryOf(user, loc, path);
-    return entry === null || (entry.item === null && entry.hooks === undefined) ? entry : withStanding(entry, await rphStanding(deps.guidance(user, chat)));
-  };
   return [
     route({
       method: "GET",
@@ -90,12 +50,7 @@ export function fileRoutes(kit: RouteKit) {
       does: "The exact stack an agent gets in a chat, part by part, each with the file it comes from and its text, and the briefing's parts with the situations that add them; then what the agent is handed whole at the start of each run, in the order it is handed (what its definition lists in `given:`, then each file pinned for it), each with why it is there. With no chat, the stack the shipped and global levels give.",
       query: { chat: shape.optional(shape.text({ blank: false }), "The chat the agent runs in; left out, the shipped and global levels alone."), agent: shape.field(shape.text({ blank: false }), "The agent's definition.") },
       reply: stackReply,
-      handle: async ({ user, query }) => {
-        const chat = chatOf(query.chat);
-        const [parts, definitions] = await Promise.all([deps.stack(user, chat, query.agent), deps.guidance(user, chat).definitions()]);
-        const given = definitions.find((d) => d.name === query.agent)?.given ?? [];
-        return { agent: query.agent, parts, handed: await handedOf(own.locationOf(user, chat), query.agent, given) };
-      },
+      handle: async ({ user, query }) => await files.stack(user, { chat: chatOf(query.chat), agent: query.agent }),
     }),
     route({
       method: "POST",
@@ -105,19 +60,7 @@ export function fileRoutes(kit: RouteKit) {
       does: "A prompt part or a tool's description rendered as RPH renders it for a chat, as saved or as he drafts it, its fields filled from its last use there, with any problem in it; nothing is written.",
       body: partPreviewBody,
       reply: partPreviewReply,
-      handle: async ({ user, body }) => {
-        const chat = chatOf(body.chat);
-        const found = await locate(own.locationOf(user, chat), viewPathOf(body.path));
-        // A part is a `.md` file right in a level's folder of prompt parts or of tools' descriptions; its name is the file's.
-        const layer = found.ok ? treeLayers().find((l) => l.level === found.at.level) : undefined;
-        const [folder, file] = found.ok && found.at.rest.length === 2 ? found.at.rest : [];
-        const kind = layer === undefined || folder === undefined ? undefined : kindAt(layer, folder);
-        if ((kind !== "prompts" && kind !== "tools") || file === undefined || !file.endsWith(".md")) throw new RouteError(400, `${body.path} is not a prompt part or a tool's description: one is \`.prompts/<name>.md\` or \`.tools/<name>.md\` of a level.`);
-        const name = file.slice(0, -".md".length);
-        const partKind = kind === "prompts" ? ("prompt" as const) : ("tool" as const);
-        const { part, values } = await deps.preview(user, chat, partKind, name, body.text);
-        return { kind: partKind, name, values, ...part };
-      },
+      handle: async ({ user, body }) => await files.preview(user, { chat: chatOf(body.chat), path: body.path, text: body.text }),
     }),
     route({
       method: "GET",
@@ -148,19 +91,7 @@ export function fileRoutes(kit: RouteKit) {
         after: shape.optional(shape.text(), "Where the page starts after: the `next` of the page before."),
       },
       reply: treeListedReply,
-      handle: async ({ user, query }) => {
-        const chat = chatOf(query.chat);
-        const loc = await own.locationFor(user, chat).catch(() => own.locationOf(user, chat));
-        const settings = await treeSettingsOf(loc);
-        const ask = { limit: Math.min(query.limit ?? settings.listPage, settings.listMost), after: query.after };
-        const ctx = await listingContext(loc, defaultStanding(deps.db, user));
-        const wanted = query.search?.trim() ?? "";
-        const page = wanted === "" ? await listFolder(ctx, query.folder ?? "", ask) : await searchTree(ctx, wanted, ask, { grepBytes: settings.grepBytes, grepMs: settings.grepMs });
-        // RPH's own standing of the guidance files on the page: what it holds out and why, what it found wrong, whose stacks they join.
-        if (!page.items.some((i) => i.entry !== null && (i.entry.item !== null || i.entry.hooks !== undefined))) return page;
-        const standing = await rphStanding(deps.guidance(user, chat));
-        return { ...page, items: page.items.map((i) => (i.entry === null ? i : { ...i, entry: withStanding(i.entry, standing) })) };
-      },
+      handle: async ({ user, query }) => await files.list(user, { chat: chatOf(query.chat), folder: query.folder, search: query.search, limit: query.limit, after: query.after }),
     }),
     route({
       method: "GET",
@@ -170,42 +101,17 @@ export function fileRoutes(kit: RouteKit) {
       does: "A file's difference from the shipped file of its name, and what the updates that changed the shipped file since it was written changed of it, together and one by one.",
       query: { chat: chatQuery },
       reply: treeDiffReply,
-      handle: async ({ user, params, query }) => {
-        const loc = own.locationOf(user, chatOf(query.chat));
-        const at = await own.found(loc, viewPathOf(params["*"]));
-        const entry = await kit.entryOf(user, loc, at.path);
-        const text = entry === null ? null : await readText(at.disk);
-        if (entry === null || text === null) throw new RouteError(404, `The tree has no file ${at.path}.`);
-        const shipped = entry.shipped === null ? null : await readText((await own.found(loc, entry.shipped)).disk);
-        const { diffCells } = await treeSettingsOf(loc);
-        const diff: TreeFileDiff = { path: entry.path, shipped: entry.shipped, lines: shipped === null ? [] : lineDiff(shipped, text, diffCells), update: null, updates: [] };
-        if (entry.shipped === null || shipped === null) return diff;
-        // Every change updates made to the default since the user wrote this file: each one's text before it is the text after the one before.
-        const standing = defaultStanding(deps.db, user);
-        const since = new Set(updatesSince(standing.updates.get(entry.shipped) ?? [], standing.written.get(writtenKey(deps.files, at.disk)), (await stat(at.disk)).mtimeMs).map((u) => u.seq));
-        const texts = defaultUpdateTexts(deps.db, user, entry.shipped);
-        const changes = texts.flatMap((u, i) => (since.has(u.seq) && !u.removed ? [{ at: u.at, before: u.before, after: texts[i + 1]?.before ?? shipped }] : []));
-        const first = changes[0];
-        const last = changes.at(-1);
-        if (first !== undefined && last !== undefined) {
-          diff.update = { at: last.at, lines: lineDiff(first.before, shipped, diffCells) };
-          diff.updates = changes.map((c) => ({ at: c.at, lines: lineDiff(c.before, c.after, diffCells) }));
-        }
-        return diff;
-      },
+      handle: async ({ user, params, query }) => await files.diff(user, { chat: chatOf(query.chat), path: params["*"] }),
     }),
     route({
       method: "GET",
       path: FILE_PATH,
       access: "page",
       group: "files",
-      does: "One file of the tree, as text: a short file whole, a long one the lines (`line`, `lines`) or the bytes (`offset`, `length`) asked for, `files.readLines` lines when it asks for none; with the file's size and its count of lines, and whether it goes on.",
+      does: "One file of the tree, as text: a short file whole, a long one the lines (`line`, `lines`) or the bytes (`offset`, `length`) asked for, `files.readLines` lines when it asks for none; with the file's size, its count of lines, the hash of the whole file (a write's `expect`) and whether it goes on.",
       query: READ_QUERY,
       reply: treeFileReply,
-      handle: async ({ user, params, query }) => {
-        const loc = own.locationOf(user, chatOf(query.chat));
-        return await readFound(loc, await own.found(loc, viewPathOf(params["*"])), query);
-      },
+      handle: async ({ user, params, query }) => await files.read(user, { ...query, chat: chatOf(query.chat), path: params["*"] }),
     }),
     route({
       method: "GET",
@@ -215,30 +121,56 @@ export function fileRoutes(kit: RouteKit) {
       does: "The file a chat's agents are given by the name of the file at a path (a shipped file's, say), whether or not that file is there: the nearest level's file of that name, not switched off; read as one file of the tree is read. With no chat, of the shipped and global levels.",
       query: READ_QUERY,
       reply: treeFileReply,
-      handle: async ({ user, params, query }) => {
-        const loc = own.locationOf(user, chatOf(query.chat));
-        // The name alone is looked for: a chat with no folder yet reads as its defaults, the nearest of the shared levels' files.
-        const named = await own.located(loc, viewPathOf(params["*"]));
-        const path = await inForceOf(await listingContext(loc), named.level, named.rest);
-        if (path === null) throw new RouteError(404, `No file of the name of ${named.path} is in force for this chat: none is there, or its name is switched off.`);
-        return await readFound(loc, await own.found(loc, path), query);
-      },
+      handle: async ({ user, params, query }) => await files.inForce(user, { ...query, chat: chatOf(query.chat), path: params["*"] }),
     }),
     route({
       method: "PUT",
       path: FILE_PATH,
       access: "page",
       group: "files",
-      does: "Writes a file's whole text as the user at a level (for a file of another level, the user's own file of its name there); says the file as the listing now shows it.",
+      does: "Writes a file's whole text as the user at a level (for a file of another level, the user's own file of its name there); says the file as the listing now shows it. With `expect`, the hash a read of the file gave, it writes only if the file is still as that read found it: a file that has changed since, or is gone, is answered 409 with its `hash` now (null where it is gone) and nothing is written.",
       body: fileWriteBody,
       reply: fileWrittenReply,
       handle: async ({ user, params, body }) => {
-        const chat = chatOf(body.chat);
-        const loc = await own.locationFor(user, chat);
-        const level = levelOf(body.level, LEVELS, chat);
-        const written = await own.writeAsUser(user, loc, viewPathOf(params["*"]), level, body.text);
-        await kit.written(user, chat, written, level);
-        return { file: await shown(user, chat, loc, written) };
+        const { file } = await files.write(user, { chat: chatOf(body.chat), path: params["*"], level: body.level, text: body.text, expect: body.expect });
+        return { file };
+      },
+    }),
+    route({
+      method: "GET",
+      path: "/api/v1/files-versions",
+      access: "page",
+      group: "files",
+      does: "The files of the chat's view that have earlier versions kept, each with how many there are, when the newest was kept and whether the file is gone: a file deleted without its versions has them listed here by its name. With no chat, the global level's.",
+      query: { chat: chatQuery },
+      reply: versionedFilesReply,
+      handle: async ({ user, query }) => await files.versioned(user, chatOf(query.chat)),
+    }),
+    route({
+      method: "GET",
+      path: VERSIONS_PATH,
+      access: "page",
+      group: "files",
+      does: "The earlier versions kept of one of the user's own files (each save keeps the text before it, up to the `files.versionsKept` setting), the newest first, each with when it was kept, its size and its hash; with `at`, that version whole. A deleted file is asked for by the name it had, and answered `gone`.",
+      query: { chat: chatQuery, at: shape.optional(shape.whole({ least: 0 }), "The time of the version to read whole, as the list gives it (`at`).") },
+      reply: fileVersionsReply,
+      handle: async ({ user, params, query }) => await files.versionsOf(user, { chat: chatOf(query.chat), path: params["*"], at: query.at }),
+    }),
+    rawRoute({
+      method: "GET",
+      path: RAW_PATH,
+      access: "page",
+      group: "files",
+      does: "One file of the tree whole, as it is on disk, for a download: its bytes with its name. `chat` (a query) names the chat whose view the path is of; with none, the shipped level and the user's own.",
+      answers: "the file's bytes, `application/octet-stream`, with its name in `content-disposition: attachment`; 404 for no such file",
+      raw: async (request, { params, user }) => {
+        const loc = own.locationOf(user, chatOf(new URL(request.url).searchParams.get("chat")));
+        const at = await own.found(loc, viewPathOf(params["*"]));
+        if (at.is !== "file") throw new RouteError(404, `The tree has no file ${at.path}.`);
+        const name = at.rest.at(-1) ?? "file";
+        // The name for a browser that reads only ASCII in `filename`, and the whole name, as UTF-8, for one that reads `filename*`.
+        const plain = name.replace(/[^\x20-\x7e]|["\\]/g, "_");
+        return new Response(Bun.file(at.disk), { headers: { "content-type": "application/octet-stream", "content-disposition": `attachment; filename="${plain}"; filename*=UTF-8''${encodeURIComponent(name)}`, "cache-control": "no-store" } });
       },
     }),
     route({
@@ -246,35 +178,15 @@ export function fileRoutes(kit: RouteKit) {
       path: FILE_PATH,
       access: "page",
       group: "files",
-      does: "Removes a file of the user's; for one in place of a default, that is resetting to the default. \"Delete\" on a shipped file writes its name in the `stack.off` list of the level named (the chat's when a chat is named, else the global level's), so the shipped file stays and is not in force. A folder of the user's goes when it is empty; one that holds anything is refused in words that say what it holds, until `contents` asks for it to go with all it holds.",
+      does: "Removes a file of the user's; for one in place of a default, that is resetting to the default. The text it held is kept as its last earlier version, and its earlier versions stay, listed by its name (`/api/v1/files-versions`), unless `dropVersions` says they go with it. \"Delete\" on a shipped file writes its name in the `stack.off` list of the level named (the chat's when a chat is named, else the global level's), so the shipped file stays and is not in force. A folder of the user's goes when it is empty; one that holds anything is refused in words that say what it holds, until `contents` asks for it to go with all it holds.",
       query: {
         chat: chatQuery,
         level: shape.optional(shape.oneOf("global", "chat"), "For a shipped file, the level whose `stack.off` list takes its name; the chat's when a chat is named, else the global level's."),
         contents: shape.optional(shape.yesNo(), "For a folder that holds files or folders: true deletes it with all it holds; left out, it is refused and the answer says what it holds."),
+        dropVersions: shape.optional(shape.yesNo(), "True: the earlier versions kept of the file (of every file in the folder) go with it; left out, they are kept."),
       },
       reply: fileRemovedReply,
-      handle: async ({ user, params, query }) => {
-        const chat = chatOf(query.chat);
-        const loc = await own.locationFor(user, chat);
-        const at = await own.found(loc, viewPathOf(params["*"]));
-        if (at.is === "folder") {
-          await own.removeFolder(at, query.contents === true);
-          await kit.written(user, chat, at.path, at.level);
-          return { removed: at.path };
-        }
-        if (at.is !== "file") throw new RouteError(404, `The tree has no file or folder ${at.path}.`);
-        if (at.level !== "shipped") {
-          await own.remove(at);
-          await kit.written(user, chat, at.path, at.level);
-          return { removed: at.path };
-        }
-        const level = levelOf(query.level ?? (chat === null ? "global" : "chat"), OFF_LEVELS, chat);
-        const listed = await kit.entryOf(user, loc, at.path);
-        if (listed?.item === null || listed === null) throw new RouteError(400, `${at.path} is not a file RPH takes by its name, so no \`stack.off\` list can name it.`);
-        await own.switchOff(loc, level, listed.item, true);
-        await kit.written(user, chat, at.path, level);
-        return { removed: at.path, switchedOff: level };
-      },
+      handle: async ({ user, params, query }) => await files.remove(user, { chat: chatOf(query.chat), path: params["*"], level: query.level, contents: query.contents, dropVersions: query.dropVersions }),
     }),
     route({
       method: "PUT",
@@ -285,20 +197,8 @@ export function fileRoutes(kit: RouteKit) {
       body: fileSwitchBody,
       reply: fileWrittenReply,
       handle: async ({ user, params, body }) => {
-        const chat = chatOf(body.chat);
-        const level = levelOf(body.level, OFF_LEVELS, chat);
-        const loc = await own.locationFor(user, chat);
-        const path = viewPathOf(params["*"]);
-        const listed = await kit.entryOf(user, loc, (await own.found(loc, path)).path);
-        if (listed === null) throw new RouteError(404, `The tree has no file ${path}.`);
-        // A hooks file names its hooks, each switched off by its own name (`hooks/<name>`), as RPH reads them.
-        const hook = body.hook === undefined ? undefined : listed.hooks?.find((h) => h.name === body.hook);
-        if (body.hook !== undefined && hook === undefined) throw new RouteError(400, `${listed.path} names no hook ${body.hook}.`);
-        const name = hook === undefined ? listed.item : `hooks/${hook.name}`;
-        if (name === null) throw new RouteError(400, `${listed.path} is not a file RPH takes by its name, so no \`stack.off\` list can name it${listed.hooks === undefined ? "" : ": name one of its hooks"}.`);
-        await own.switchOff(loc, level, name, body.off);
-        await kit.written(user, chat, listed.path, level);
-        return { file: await shown(user, chat, loc, listed.path) };
+        const { file } = await files.switchName(user, { chat: chatOf(body.chat), path: params["*"], level: body.level, off: body.off, hook: body.hook });
+        return { file };
       },
     }),
     route({
@@ -310,12 +210,8 @@ export function fileRoutes(kit: RouteKit) {
       body: filePinBody,
       reply: fileWrittenReply,
       handle: async ({ user, params, body }) => {
-        const chat = chatOf(body.chat);
-        const level = levelOf(body.level, OFF_LEVELS, chat);
-        const loc = await own.locationFor(user, chat);
-        const path = await own.pin(loc, level, viewPathOf(params["*"]), body.agent, body.pinned);
-        await kit.written(user, chat, path, level);
-        return { file: await shown(user, chat, loc, path) };
+        const { file } = await files.pin(user, { chat: chatOf(body.chat), path: params["*"], level: body.level, agent: body.agent, pinned: body.pinned });
+        return { file };
       },
     }),
     route({
@@ -375,10 +271,7 @@ export function fileRoutes(kit: RouteKit) {
       does: "\"Apply now\": makes each lead's opening block of the chat's open session afresh from the files as they stand, there and then, and the next run of each takes it; says which session, or that none is open and the next one opens with the files as they stand. Nothing else carries it.",
       body: applyBody,
       reply: applyReply,
-      handle: async ({ user, body }) => {
-        const { session } = await deps.apply(user, body.chat);
-        return { session, note: session === null ? "No session of this chat is open, so the next one opens with the files as they stand." : `The opening block of session ${session} was made afresh from the files as they stand; the next run of each agent takes it.` };
-      },
+      handle: async ({ user, body }) => await files.apply(user, body.chat),
     }),
     route({
       method: "POST",
@@ -388,10 +281,7 @@ export function fileRoutes(kit: RouteKit) {
       does: "Makes a folder of the user's, and the folders above it, at a path of a chat's view (a never-played chat is placed first); never a shipped one, or one RPE makes again.",
       body: folderBody,
       reply: folderMadeReply,
-      handle: async ({ user, body }) => {
-        const loc = await own.locationFor(user, chatOf(body.chat));
-        return { path: (await own.makeFolder(loc, viewPathOf(body.path))).path };
-      },
+      handle: async ({ user, body }) => await files.makeFolder(user, { chat: chatOf(body.chat), path: body.path }),
     }),
     route({
       method: "POST",
@@ -401,13 +291,7 @@ export function fileRoutes(kit: RouteKit) {
       does: "Renames or moves a file or folder of the user's to a path nothing stands at; a file moved into a folder of guidance is a file of that kind, which the answer says. Never a shipped file or one RPE makes again.",
       body: fileMoveBody,
       reply: fileMovedReply,
-      handle: async ({ user, body }) => {
-        const chat = chatOf(body.chat);
-        const loc = await own.locationFor(user, chat);
-        const { at, guidance } = await own.relocate(user, loc, viewPathOf(body.from), viewPathOf(body.to), false);
-        await kit.written(user, chat, at.path, at.level);
-        return { path: at.path, file: await shown(user, chat, loc, at.path), guidance };
-      },
+      handle: async ({ user, body }) => await files.relocate(user, { chat: chatOf(body.chat), from: body.from, to: body.to, copy: false }),
     }),
     route({
       method: "POST",
@@ -417,13 +301,7 @@ export function fileRoutes(kit: RouteKit) {
       does: "Copies a file or folder to a path nothing stands at (the copy of a folder leaves its links out); a shipped file or folder is only read, and its copy is the user's own file; a file copied into a folder of guidance is a file of that kind, which the answer says. Never into the shipped level or a place RPE makes again.",
       body: fileMoveBody,
       reply: fileMovedReply,
-      handle: async ({ user, body }) => {
-        const chat = chatOf(body.chat);
-        const loc = await own.locationFor(user, chat);
-        const { at, guidance } = await own.relocate(user, loc, viewPathOf(body.from), viewPathOf(body.to), true);
-        await kit.written(user, chat, at.path, at.level);
-        return { path: at.path, file: await shown(user, chat, loc, at.path), guidance };
-      },
+      handle: async ({ user, body }) => await files.relocate(user, { chat: chatOf(body.chat), from: body.from, to: body.to, copy: true }),
     }),
   ] as const;
 }

@@ -4,7 +4,7 @@
 
 import type { FileKind, GuidanceKind, PartPreview, RuleView, StackPart } from "rp-harness/contract";
 import { agentRef, type Exactly, type Holds, hookEvent, type Infer, layerLevel, shape } from "../app";
-import type { TreeFileEntry } from "./catalog";
+import type { TreeFileEntry, TreeFileProblem } from "./catalog";
 import type { DiffLine } from "./defaults";
 import type { Listed, ListedPage } from "./listing";
 import type { StorageKind, StorageKinds } from "./kinds";
@@ -13,6 +13,7 @@ import type { TidyRun } from "./tidy";
 import type { Pruned } from "./retention";
 import type { ChatStorage, NoteFile, NoteFiles, TreeStorage } from "./storage";
 import type { SuggestionState, TreeSuggestion } from "./suggestions";
+import type { FileVersionRow } from "./versions";
 
 const T = shape.text();
 const N = shape.number();
@@ -27,6 +28,9 @@ type KindMirrored = Holds<Exactly<Infer<typeof fileKind>, FileKind>>;
 export const chatQuery = opt(T, "The chat whose view of the tree is read; left out, the shipped level and the user's own.");
 
 // ---------------------------------------------------------------- files
+
+const fileProblem = shape.named("TreeFileProblem", "One thing RPH found wrong with a file, in its own words: the line it is on where it names one, and what it says.", shape.object({ line: opt(N, "The line it is on, from 1; absent for a problem of the file as a whole."), message: T }));
+type ProblemMirrored = Holds<Exactly<Infer<typeof fileProblem>, TreeFileProblem>>;
 
 const treeFileRow = shape.named(
   "TreeFileRow",
@@ -50,7 +54,7 @@ const treeFileRow = shape.named(
     placeable: opt(shape.list(layerLevel), "The levels where a file of its kind and name has a place that the user may write: \"save as\" offers only those."),
     editedOn: opt(nullable(T), "For a generated file, the page where what it shows is edited, if one is; null otherwise."),
     held: opt(nullable(shape.oneOf("needs", "broken")), "Why RPH leaves it out though it is the nearest of its name and not switched off: what its `needs:` names is not in force, or its header does not parse; null when nothing does."),
-    problems: opt(shape.list(T), "What RPH found wrong with it, in its own words, line by line."),
+    problems: opt(shape.list(fileProblem), "What RPH found wrong with it, in its own words, each with the line it is on where RPH names one."),
     joins: opt(shape.list(T), "The agents whose stacks it joins: a file `stack.instructions` names or an agent reads."),
     hooks: opt(
       shape.list(
@@ -89,12 +93,13 @@ export const treeListingReply = shape.named("TreeListingReply", "Every file of t
 
 export const treeFileReply = shape.named(
   "TreeFileReply",
-  "One file of the tree, as text: the whole of a short one, and of a long one the lines or bytes asked for (the page's setting `files.readLines` of its lines when none is asked), with its size and its count of lines.",
+  "One file of the tree, as text: the whole of a short one, and of a long one the lines or bytes asked for (the page's setting `files.readLines` of its lines when none is asked), with its size, its count of lines and the hash of the whole file, which a write names to be made only if the file is still as it was read.",
   shape.object({
     path: T,
     level: layerLevel,
     kind: fileKind,
     bytes: field(N, "The file's size in bytes."),
+    hash: field(T, "The SHA-256 of the whole file, not of the part read, lower-case hex: send it as a write's `expect`."),
     editable: shape.yesNo(),
     text: field(T, "The part read, whole lines or the bytes asked for."),
     lines: opt(N, "The file's lines in all."),
@@ -127,7 +132,12 @@ export type TreeFileDiff = Infer<typeof treeDiffReply>;
 export const fileWriteBody = shape.named(
   "FileWriteAsk",
   "The whole text of a file, written as the user at a level (for a file of another level, the user's own file of its name there); a chat's level names the chat.",
-  shape.object({ level: layerLevel, chat: opt(nullable(T)), text: T }),
+  shape.object({
+    level: layerLevel,
+    chat: opt(nullable(T)),
+    text: T,
+    expect: opt(T, "The `hash` a read of the file gave. The write is made only if the file is still as that read found it; if it has changed since (or is gone), nothing is written and the answer is 409 with `hash`, the file's hash now (null where it is gone). Left out, the file is written whatever it holds."),
+  }),
 );
 export const fileSwitchBody = shape.named(
   "FileSwitchAsk",
@@ -159,6 +169,35 @@ export const fileRemovedReply = shape.object({
   removed: field(T, "The path of the file removed; for a shipped file, the path of the one switched off."),
   switchedOff: opt(layerLevel, "For a shipped file: the level whose `stack.off` list now names it. The file itself stays."),
 });
+
+const versionRow = shape.named(
+  "FileVersionRow",
+  "One earlier version of a file of the user's: when it was kept, its size and its hash.",
+  shape.object({
+    at: field(N, "When it was kept, epoch milliseconds: the time of the save (or the delete) that replaced it. It names the version of this file, and `at` asks for it whole."),
+    bytes: field(N, "Its size in bytes."),
+    hash: field(T, "Its SHA-256, lower-case hex, as a read of a file gives it."),
+  }),
+);
+type VersionMirrored = Holds<Exactly<Infer<typeof versionRow>, FileVersionRow>>;
+export const fileVersionsReply = shape.named(
+  "FileVersionsReply",
+  "A file's earlier versions, the newest first, each with its time, size and hash; and, when one is asked for by its time, that version whole.",
+  shape.object({
+    path: field(T, "The file's path in the chat's view."),
+    gone: field(shape.yesNo(), "Whether the file is not there now: it was deleted, and its versions were kept."),
+    versions: shape.list(versionRow),
+    version: field(
+      nullable(shape.named("FileVersionText", "One earlier version of a file, whole.", shape.object({ at: N, bytes: N, hash: T, text: field(T, "The file's text as it was.") }))),
+      "The version `at` asked for, whole; null when none was asked for.",
+    ),
+  }),
+);
+export const versionedFilesReply = shape.named(
+  "VersionedFilesReply",
+  "The files of the chat's view that have earlier versions kept, by path, each with how many, when the newest was kept and whether the file is gone (deleted, its versions kept): where a deleted file's versions are found by its name.",
+  shape.object({ files: shape.list(shape.object({ path: field(T, "The file's path in the chat's view."), versions: field(N, "How many versions are kept."), last: field(N, "When the newest was kept, epoch milliseconds."), gone: field(shape.yesNo(), "Whether the file is not there now.") })) }),
+);
 
 const ruleBase = shape.object({
   name: T,
@@ -399,4 +438,4 @@ export const partPreviewReply = shape.named(
 type PreviewMirrored = Holds<Exactly<Infer<typeof partPreview>, PartPreview>>;
 
 /** The checks above hold, and are read by no one. */
-export type Mirrors = [KindMirrored, GuidanceMirrored, EntryMirrored, ListedMirrored, ListedPageMirrored, DiffMirrored, StateMirrored, SuggestionMirrored, ChatStorageMirrored, StorageMirrored, KindMirrored2, PruneItemMirrored, NoteMirrored, NotesMirrored, PrunedMirrored, StackMirrored, PreviewMirrored, RuleMirrored];
+export type Mirrors = [KindMirrored, GuidanceMirrored, ProblemMirrored, VersionMirrored, EntryMirrored, ListedMirrored, ListedPageMirrored, DiffMirrored, StateMirrored, SuggestionMirrored, ChatStorageMirrored, StorageMirrored, KindMirrored2, PruneItemMirrored, NoteMirrored, NotesMirrored, PrunedMirrored, StackMirrored, PreviewMirrored, RuleMirrored];

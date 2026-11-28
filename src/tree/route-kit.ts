@@ -14,6 +14,7 @@ import type { ChatMeasurer } from "./storage";
 import type { GuidanceReads } from "./standing";
 import type { TreeSuggestions } from "./suggestions";
 import { type ChatLocation, locate } from "./view";
+import { FileVersions } from "./versions";
 
 /** An owner's means of letting go of a living chat's derived rows (its snapshots, search vectors, caches): what it keeps and its own way of dropping it, to be made again when next needed. */
 export interface DerivedMeans {
@@ -96,6 +97,8 @@ export function levelOf(value: unknown, allowed: readonly LayerLevel[], chat: st
 export interface RouteKit {
   deps: TreeRoutesDeps;
   own: OwnFiles;
+  /** The earlier versions kept of the user's own files (`versions.ts`). */
+  versions: FileVersions;
   /** The listing of a chat's view, with what updates changed of the shipped files and when the user wrote their own, as kept for `user`. */
   listingOf(user: string, loc: ChatLocation): Promise<TreeFileEntry[]>;
   /** The listing's entry of one path, as it stands. */
@@ -105,7 +108,8 @@ export interface RouteKit {
 }
 
 export function routeKit(deps: TreeRoutesDeps): RouteKit {
-  const own = new OwnFiles({ files: deps.files, chats: deps.chats, writes: deps.writes, now: deps.now, ...(deps.place === undefined ? {} : { place: deps.place }) });
+  const versions = new FileVersions({ db: deps.db, writes: deps.writes, now: deps.now });
+  const own = new OwnFiles({ files: deps.files, chats: deps.chats, writes: deps.writes, now: deps.now, versions, ...(deps.place === undefined ? {} : { place: deps.place }) });
   const listingOf = (user: string, loc: ChatLocation): Promise<TreeFileEntry[]> => treeListing(loc, defaultStanding(deps.db, user));
   const entryOf = async (user: string, loc: ChatLocation, path: string): Promise<TreeFileEntry | null> => {
     const lookup = await locate(loc, path);
@@ -113,5 +117,5 @@ export function routeKit(deps: TreeRoutesDeps): RouteKit {
     return await entryAt(await listingContext(loc, defaultStanding(deps.db, user)), lookup.at.level, lookup.at.rest, lookup.at.disk);
   };
   const written = async (user: string, chat: string | null, path: string, level: LayerLevel): Promise<void> => void (await deps.written?.({ user, chat, path, level }));
-  return { deps, own, listingOf, entryOf, written };
+  return { deps, own, versions, listingOf, entryOf, written };
 }

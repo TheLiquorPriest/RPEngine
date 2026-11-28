@@ -3,5 +3,6 @@
 
 import type { AssistantFamily } from "../kit";
 import { family as chatsFamily } from "./chats";
+import { family as yourfilesFamily } from "./yourfiles";
 
-export const FAMILIES: readonly AssistantFamily[] = [chatsFamily];
+export const FAMILIES: readonly AssistantFamily[] = [chatsFamily, yourfilesFamily];

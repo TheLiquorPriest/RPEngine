@@ -1121,11 +1121,43 @@ export interface FileSwitchAsk {
   hook?: string;
 }
 
+/** One earlier version of a file of the user's: when it was kept, its size and its hash. */
+export interface FileVersionRow {
+  /** When it was kept, epoch milliseconds: the time of the save (or the delete) that replaced it. It names the version of this file, and `at` asks for it whole. */
+  at: number;
+  /** Its size in bytes. */
+  bytes: number;
+  /** Its SHA-256, lower-case hex, as a read of a file gives it. */
+  hash: string;
+}
+
+/** A file's earlier versions, the newest first, each with its time, size and hash; and, when one is asked for by its time, that version whole. */
+export interface FileVersionsReply {
+  /** The file's path in the chat's view. */
+  path: string;
+  /** Whether the file is not there now: it was deleted, and its versions were kept. */
+  gone: boolean;
+  versions: FileVersionRow[];
+  /** The version `at` asked for, whole; null when none was asked for. */
+  version: FileVersionText | null;
+}
+
+/** One earlier version of a file, whole. */
+export interface FileVersionText {
+  at: number;
+  bytes: number;
+  hash: string;
+  /** The file's text as it was. */
+  text: string;
+}
+
 /** The whole text of a file, written as the user at a level (for a file of another level, the user's own file of its name there); a chat's level names the chat. */
 export interface FileWriteAsk {
   level: LayerLevel;
   chat?: string | null;
   text: string;
+  /** The `hash` a read of the file gave. The write is made only if the file is still as that read found it; if it has changed since (or is gone), nothing is written and the answer is 409 with `hash`, the file's hash now (null where it is gone). Left out, the file is written whatever it holds. */
+  expect?: string;
 }
 
 /** What writing a file or switching its name answers: the file as the listing now shows it. */
@@ -4010,13 +4042,22 @@ export interface TreeDiffReply {
 /** What a file of the tree is: one the user writes, a note an agent keeps, or one RPE makes again. */
 export type TreeFileKind = "yours" | "notes" | "generated";
 
-/** One file of the tree, as text: the whole of a short one, and of a long one the lines or bytes asked for (the page's setting `files.readLines` of its lines when none is asked), with its size and its count of lines. */
+/** One thing RPH found wrong with a file, in its own words: the line it is on where it names one, and what it says. */
+export interface TreeFileProblem {
+  /** The line it is on, from 1; absent for a problem of the file as a whole. */
+  line?: number;
+  message: string;
+}
+
+/** One file of the tree, as text: the whole of a short one, and of a long one the lines or bytes asked for (the page's setting `files.readLines` of its lines when none is asked), with its size, its count of lines and the hash of the whole file, which a write names to be made only if the file is still as it was read. */
 export interface TreeFileReply {
   path: string;
   level: LayerLevel;
   kind: TreeFileKind;
   /** The file's size in bytes. */
   bytes: number;
+  /** The SHA-256 of the whole file, not of the part read, lower-case hex: send it as a write's `expect`. */
+  hash: string;
   editable: boolean;
   /** The part read, whole lines or the bytes asked for. */
   text: string;
@@ -4065,8 +4106,8 @@ export interface TreeFileRow {
   editedOn?: string | null;
   /** Why RPH leaves it out though it is the nearest of its name and not switched off: what its `needs:` names is not in force, or its header does not parse; null when nothing does. */
   held?: "needs" | "broken" | null;
-  /** What RPH found wrong with it, in its own words, line by line. */
-  problems?: string[];
+  /** What RPH found wrong with it, in its own words, each with the line it is on where RPH names one. */
+  problems?: TreeFileProblem[];
   /** The agents whose stacks it joins: a file `stack.instructions` names or an agent reads. */
   joins?: string[];
   /** For a level's hooks file (`hooks.yml` in its hooks folder): each hook it names, as RPH's hook reader takes it. */
@@ -4461,6 +4502,11 @@ export interface ValueHistoryReply {
   part: string;
   items: ValueChangeShown[];
   next: string | null;
+}
+
+/** The files of the chat's view that have earlier versions kept, by path, each with how many, when the newest was kept and whether the file is gone (deleted, its versions kept): where a deleted file's versions are found by its name. */
+export interface VersionedFilesReply {
+  files: { path: string; versions: number; last: number; gone: boolean }[];
 }
 
 /** One thing waiting on the user, by what it is, each with its press and whether it is done: his GUIDANCE.md, his own agents (with the pins carried for each and the tools it names that no longer exist) and skills, a model choice with no match, a paused chat's question, a staged change, a chat's chips and rollback, the filing, a file no row names, a pin carried for the Author, a text set apart. */
@@ -6568,7 +6614,27 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
-  /** One file of the tree, as text: a short file whole, a long one the lines (`line`, `lines`) or the bytes (`offset`, `length`) asked for, `files.readLines` lines when it asks for none; with the file's size and its count of lines, and whether it goes on. */
+  /** The files of the chat's view that have earlier versions kept, each with how many there are, when the newest was kept and whether the file is gone: a file deleted without its versions has them listed here by its name. With no chat, the global level's. */
+  "GET /api/v1/files-versions": {
+    params: Record<string, never>;
+    query: { chat?: string };
+    body: undefined;
+    reply: VersionedFilesReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** The earlier versions kept of one of the user's own files (each save keeps the text before it, up to the `files.versionsKept` setting), the newest first, each with when it was kept, its size and its hash; with `at`, that version whole. A deleted file is asked for by the name it had, and answered `gone`. */
+  "GET /api/v1/files-versions/*": {
+    params: { "*": string };
+    query: { chat?: string; at?: number };
+    body: undefined;
+    reply: FileVersionsReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** One file of the tree, as text: a short file whole, a long one the lines (`line`, `lines`) or the bytes (`offset`, `length`) asked for, `files.readLines` lines when it asks for none; with the file's size, its count of lines, the hash of the whole file (a write's `expect`) and whether it goes on. */
   "GET /api/v1/files/*": {
     params: { "*": string };
     query: { chat?: string; line?: number; lines?: number; offset?: number; length?: number };
@@ -6578,7 +6644,7 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
-  /** Writes a file's whole text as the user at a level (for a file of another level, the user's own file of its name there); says the file as the listing now shows it. */
+  /** Writes a file's whole text as the user at a level (for a file of another level, the user's own file of its name there); says the file as the listing now shows it. With `expect`, the hash a read of the file gave, it writes only if the file is still as that read found it: a file that has changed since, or is gone, is answered 409 with its `hash` now (null where it is gone) and nothing is written. */
   "PUT /api/v1/files/*": {
     params: { "*": string };
     query: Record<string, never>;
@@ -6588,10 +6654,10 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
-  /** Removes a file of the user's; for one in place of a default, that is resetting to the default. "Delete" on a shipped file writes its name in the `stack.off` list of the level named (the chat's when a chat is named, else the global level's), so the shipped file stays and is not in force. A folder of the user's goes when it is empty; one that holds anything is refused in words that say what it holds, until `contents` asks for it to go with all it holds. */
+  /** Removes a file of the user's; for one in place of a default, that is resetting to the default. The text it held is kept as its last earlier version, and its earlier versions stay, listed by its name (`/api/v1/files-versions`), unless `dropVersions` says they go with it. "Delete" on a shipped file writes its name in the `stack.off` list of the level named (the chat's when a chat is named, else the global level's), so the shipped file stays and is not in force. A folder of the user's goes when it is empty; one that holds anything is refused in words that say what it holds, until `contents` asks for it to go with all it holds. */
   "DELETE /api/v1/files/*": {
     params: { "*": string };
-    query: { chat?: string; level?: "global" | "chat"; contents?: boolean };
+    query: { chat?: string; level?: "global" | "chat"; contents?: boolean; dropVersions?: boolean };
     body: undefined;
     reply: { removed: string; switchedOff?: LayerLevel };
     paged: false;
@@ -7740,6 +7806,12 @@ export interface RawRoutes {
   "POST /api/v1/ext/stopped": {
     params: Record<string, never>;
     answers: "JSON: `{ kept: true }`, or 400 for a record the extension does not send";
+    joined: false;
+  };
+  /** One file of the tree whole, as it is on disk, for a download: its bytes with its name. `chat` (a query) names the chat whose view the path is of; with none, the shipped level and the user's own. */
+  "GET /api/v1/files-raw/*": {
+    params: { "*": string };
+    answers: "the file's bytes, `application/octet-stream`, with its name in `content-disposition: attachment`; 404 for no such file";
     joined: false;
   };
   /** The live socket: a page follows chats on it (and ~jobs, ~user, or an address RPE gave it), and is sent each one's events in order (the live kinds), held to the token it opened with. */

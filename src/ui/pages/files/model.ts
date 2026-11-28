@@ -45,7 +45,8 @@ export interface FilesCalls {
   /** A piece of a file: `length` bytes from byte `offset`. */
   read(path: string, offset: number, length: number): Promise<TreeFileReply>;
   diff(path: string): Promise<TreeDiffReply>;
-  save(path: string, level: WriteLevel, text: string): Promise<FileWrittenReply>;
+  /** Saves `text` at `level`; with `expect`, the `hash` a read of `path` gave, only if the file is still as that read found it (else RPE answers 409 with the file's `hash` now, in the error's `fields`, and writes nothing). */
+  save(path: string, level: WriteLevel, text: string, expect?: string): Promise<FileWrittenReply>;
   remove(path: string, contents?: boolean): Promise<{ removed: string }>;
   switchName(path: string, level: FileSwitchAsk["level"], off: boolean): Promise<FileWrittenReply>;
   pin(path: string, level: FilePinAsk["level"], agent: string, pinned: boolean): Promise<FileWrittenReply>;
@@ -68,7 +69,7 @@ export function filesCalls(client: Pick<RpeClient, "call">, chat: string | null)
     folder: (folder, search, after, limit) => client.call("GET /api/v1/files-list", {}, { query: { ...query, ...(search === null ? { folder } : { search }), limit, ...(after === undefined ? {} : { after }) } }),
     read: (path, offset, length) => client.call("GET /api/v1/files/*", { "*": path }, { query: { ...query, offset, length } }),
     diff: (path) => client.call("GET /api/v1/files-diff/*", { "*": path }, { query }),
-    save: (path, level, text) => client.call("PUT /api/v1/files/*", { "*": path }, { body: { level, text, ...query } }),
+    save: (path, level, text, expect) => client.call("PUT /api/v1/files/*", { "*": path }, { body: { level, text, ...(expect === undefined ? {} : { expect }), ...query } }),
     remove: (path, contents) => client.call("DELETE /api/v1/files/*", { "*": path }, { query: contents === true ? { ...query, contents: true } : query }),
     switchName: (path, level, off) => client.call("PUT /api/v1/files-off/*", { "*": path }, { body: { level, off, ...query } }),
     pin: (path, level, agent, pinned) => client.call("PUT /api/v1/files-pin/*", { "*": path }, { body: { level, agent, pinned, ...query } }),
