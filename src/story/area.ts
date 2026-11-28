@@ -6,6 +6,7 @@ import { PLACES_DEFAULTS, PLACES_SETTINGS } from "../places/settings";
 import { questRoutes, type QuestRoutesDeps } from "../quests/routes";
 import { QUESTS_SETTINGS } from "../quests/settings";
 import { storyRoutes, type StoryRoutesDeps } from "./routes";
+import { HIDE_KIND } from "./hide";
 import { STORY_MIGRATIONS } from "./schema";
 import { STORY_SETTINGS } from "./settings";
 
@@ -19,6 +20,8 @@ export function storyArea(takes: () => StoryTakes): Area {
   return {
     name: "story",
     tables: [{ area: "story", migrations: STORY_MIGRATIONS }],
+    // How RPE's hide of a chat's old messages in Lumiverse ended (plan 3.2.1 item 11): its activity line shows a failure.
+    liveKinds: [HIDE_KIND],
     settings: [...STORY_SETTINGS, ...PLACES_SETTINGS, ...QUESTS_SETTINGS],
     mounted: (at) => {
       const taken = takes();

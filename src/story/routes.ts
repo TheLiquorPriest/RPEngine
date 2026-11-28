@@ -257,7 +257,10 @@ function timelinePage(r: Reading, after: string | undefined, limit: number): Sto
 export interface CoverageWindow {
   edge: string | null;
   hiddenReadable: boolean;
+  /** The messages the player hid, on the path the edge was found on; left out where none was read. */
   hidden?: readonly string[];
+  /** The messages RPE hid in Lumiverse past his threshold, on that path: their text is the story's, so one above the edge always counts. */
+  hiddenByRpe?: readonly string[];
 }
 
 /** What the record covers of the whole chat, with the prompt's window and the count above its edge. */
@@ -269,9 +272,11 @@ function coverageAnswer(r: Reading, chat: string, window: CoverageWindow): Story
   // Which messages are hidden: as the path the edge was found on has them, so the page tells of the same messages the edge was worked
   // from; where none was read, the store's marks from the last comparison.
   const read = window.hidden === undefined ? null : new Set(window.hidden);
-  const isHidden = (m: (typeof messages)[number]): boolean => (read === null ? m.hidden : read.has(m.message));
+  const byRpe = new Set(window.hiddenByRpe ?? []);
+  const isHidden = (m: (typeof messages)[number]): boolean => !byRpe.has(m.message) && (read === null ? m.hidden : read.has(m.message));
   const hidden = messages.flatMap((m, i) => (isHidden(m) ? [i] : []));
-  // Above the edge, a message the record does not cover is counted, a hidden one only where agents may read what the player hid.
+  const hiddenByRpe = messages.flatMap((m, i) => (byRpe.has(m.message) ? [i] : []));
+  // Above the edge, a message the record does not cover is counted, one the player hid only where agents may read what he hid, one RPE hid always.
   const above = edge === null ? 0 : messages.slice(0, edge).filter((m) => !coverage.covered.has(m.message) && (window.hiddenReadable || !isHidden(m))).length;
   const stretches = coverage.stretches.flatMap((s) => {
     const mark = { covered: s.covered, beats: s.beats, summarized: s.summarized };
@@ -282,7 +287,7 @@ function coverageAnswer(r: Reading, chat: string, window: CoverageWindow): Story
       { from: edge, to: s.to, ...mark, window: true },
     ];
   });
-  return { chat, messages: messages.length, edge, hiddenReadable: window.hiddenReadable, hidden, above, stretches };
+  return { chat, messages: messages.length, edge, hiddenReadable: window.hiddenReadable, hidden, hiddenByRpe, above, stretches };
 }
 
 /** An item as the page shows it, lying at `at` in the chat. */

@@ -18,6 +18,12 @@ test("where agents may read hidden messages, a hidden one the record does not co
   expect(windowShown(PATH, view(), true)).toEqual({ on: true, first: "m6", before: "m5", above: 6, uncovered: 4 });
 });
 
+test("a message RPE hid past his threshold is counted above the window whatever the chat lets agents read of what he hid", () => {
+  // m2 hidden by RPE, m4 by him: with his hidden ones not readable, m2 counts and m4 does not.
+  const path = PATH.map((m) => (m.id === "m2" ? { ...m, hidden: "rpe" as const } : m));
+  expect(windowShown(path, view(), false)).toEqual({ on: true, first: "m6", before: "m5", above: 5, uncovered: 3 });
+});
+
 test("the message the marker stands under is the last one counted above the first kept, whatever stands between them hidden", () => {
   // The first kept is m5, hidden messages m4 and m2 lie above it: m3 is the one the marker stands under.
   expect(windowShown(PATH, view({ first: { id: "m5", index: 6 } }), false)).toEqual({ on: true, first: "m5", before: "m3", above: 3, uncovered: 1 });

@@ -1,7 +1,8 @@
 // What the history window is now, for the chat's window marker (`GET /api/v1/chats/:chat/window`, STANDALONE-PLAN §4.2, §8.1; READINGS R-181): whether the window is on for the chat, the first history
 // message it keeps on the chat's current path (the step and the hold as the chat's settings set them), how many messages lie above it, and how many of those the story record does not cover yet.
 // The turn lane gives the window's facts (`WindowView`: the setting, the first message kept, what the record covers at the chat's head); the counts are made here from the chat's path as Lumiverse's rows
-// have it. A hidden message is counted only where the chat's setting lets agents read hidden messages (R-181, D-52), and is not otherwise above the window at all.
+// have it. A hidden message is counted only where the chat's setting lets agents read hidden messages (R-181, D-52), and is not otherwise above the window at all; one RPE hid (`hidden: "rpe"`, plan
+// 3.2.1 item 11) is always counted, as its text is the story's.
 
 import type { WindowStep } from "./answer";
 import type { KeepPoint } from "./wire";
@@ -14,7 +15,7 @@ export interface WindowView {
   on: boolean;
   /**
    * The first message the prompt holds on the path given: the window's first kept, with the step and the hold as set, or, where agents may
-   * read hidden messages, the first after it the user did not hide (`firstHeld` in `src/story/window`); null where nothing lies before it.
+   * read hidden messages, the first after it the user did not hide, and always past those RPE hid (`firstHeld` in `src/story/window`); null where nothing lies before it.
    */
   first: KeepPoint | null;
   /** The ids of the messages on the path the story record covers, read at the chat's head. */
@@ -37,11 +38,11 @@ export interface WindowShown {
   uncovered: number;
 }
 
-/** The marker's counts from the window's facts and the path: `readable` is the chat's setting that lets agents read hidden messages. */
-export function windowShown(path: readonly { id: string; index: number; hidden: boolean }[], view: WindowView, readable: boolean): WindowShown {
+/** The marker's counts from the window's facts and the path: `readable` is the chat's setting that lets agents read the messages the user hid. */
+export function windowShown(path: readonly { id: string; index: number; hidden: boolean | "rpe" }[], view: WindowView, readable: boolean): WindowShown {
   if (!view.on || view.first === null) return { on: view.on, first: null, before: null, above: 0, uncovered: 0 };
   const edge = view.first.index;
-  const above = path.filter((s) => s.index < edge && (readable || !s.hidden));
+  const above = path.filter((s) => s.index < edge && (readable || s.hidden !== true));
   return {
     on: true,
     first: view.first.id,

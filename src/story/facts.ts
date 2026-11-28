@@ -15,7 +15,7 @@
 import type { FactDef, FactValue, Scope } from "rp-harness/contract";
 import type { Store } from "../store";
 import { storyCoverage } from "./cover";
-import { promptStart, windowStart, type WindowSettings } from "./window/index";
+import { promptStart, windowStart, type WindowSettings, withRpeMarks } from "./window/index";
 
 /** Every fixed value of the story's facts, each a setting with this default. */
 export const STORY_FACT_DEFAULTS = Object.freeze({
@@ -43,8 +43,11 @@ export interface StoryFacts {
 
 export interface StoryFactsDeps {
   store: Store;
-  /** The chat's history window settings, as the prompt's window is cut by, and whether agents may read the messages the user hid. */
-  history(scope: Scope): Promise<{ window: WindowSettings; hiddenReadable: boolean }>;
+  /**
+   * The chat's history window settings, as the prompt's window is cut by, whether agents may read the messages the user hid, and the
+   * messages RPE hid in Lumiverse and holds as its own (none where not given), which agents read whatever that setting says.
+   */
+  history(scope: Scope): Promise<{ window: WindowSettings; hiddenReadable: boolean; rpeHidden?: ReadonlySet<string> }>;
   /** Settings over `STORY_FACT_DEFAULTS`. */
   settings?: Partial<StoryFactSettings>;
 }
@@ -67,12 +70,12 @@ export function storyFacts(deps: StoryFactsDeps): StoryFacts {
       // A chat RPE has not met yet has no messages on its path: every count is 0.
       const messages = user.chat(scope.chat) === null ? [] : user.path(scope.chat);
       const { covered, unsummarized } = messages.length === 0 ? { covered: new Set<string>(), unsummarized: new Set<string>() } : storyCoverage({ store: deps.store, user: scope.user, chat: scope.chat, turn: scope.turn ?? null });
-      const { window, hiddenReadable } = await deps.history(scope);
+      const { window, hiddenReadable, rpeHidden } = await deps.history(scope);
       const isCovered = (place: number): boolean => covered.has(messages[place]?.message ?? "");
       // The places the window counts: those the user did not hide. Where the prompt's history begins comes from `promptStart`.
       const places = messages.flatMap((m, i) => (m.hidden ? [] : [i]));
       const coveredAt = (n: number): boolean => isCovered(places[n] ?? messages.length);
-      const { kept, held: edge } = promptStart(messages.map((m) => ({ id: m.message, hidden: m.hidden, user: m.user })), window, covered, hiddenReadable);
+      const { kept, held: edge } = promptStart(withRpeMarks(messages.map((m) => ({ id: m.message, hidden: m.hidden, user: m.user })), rpeHidden ?? new Set()), window, covered, hiddenReadable);
       const now = kept === 0 ? 0 : places.indexOf(kept);
       const out: Record<string, FactValue> = {};
       if (names.includes(LEAVING)) {

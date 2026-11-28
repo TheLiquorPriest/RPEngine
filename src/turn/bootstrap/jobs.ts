@@ -212,7 +212,7 @@ export class BootstrapJobs {
   /** The six facts for a chat, at its head. */
   facts(user: string, chat: string): Promise<DoneEnough> {
     const turns = this.#deps.turns();
-    return doneEnough({ store: turns.store, loreIndex: turns.loreIndex, files: turns.files, chat: turns.env.chat, log: turns.env.log }, user, chat);
+    return doneEnough({ store: turns.store, loreIndex: turns.loreIndex, files: turns.files, chat: turns.env.chat, log: turns.env.log, rpeHidden: (u, c) => turns.hide.rpeHidden(u, c) }, user, chat);
   }
 
   /** The start as it stands for a chat: the skill and its relive words, the token limit and the caps in force. */

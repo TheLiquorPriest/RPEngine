@@ -66,6 +66,8 @@ export interface AdapterLanes {
   receiptSecrecy: ReceiptSecrecy;
   /** A chat's setting: agents may read the messages the user hid. */
   hiddenReadable(chat: string): Promise<boolean>;
+  /** The story lane: the messages of a chat RPE hid in Lumiverse and holds as its own (plan 3.2.1 item 11), whose text agents read whatever `hiddenReadable` says. */
+  rpeHidden(chat: string): Promise<ReadonlySet<string>>;
   /** The turn lane: a chat's setting `story.from`, whose messages are its story (R-176); the chat tools mark each message it leaves out. */
   storyFrom(chat: string): Promise<StoryFrom>;
   /** The story lane: the stretches a chat names (`scene`, since the scene opened), read along the line of the turn the work belongs to; at the chat's head for null. */
@@ -251,7 +253,7 @@ export function lumiverseDoor(lanes: AdapterLanes, deps: AdapterDeps): Lumiverse
     activations = new Activations(reads, log);
     feed = new IndexFeed({ index: at.index, reads, user, log });
     const fed = feed;
-    const chat = createChatReads({ reads, user, hiddenReadable: lanes.hiddenReadable, storyFrom: lanes.storyFrom, ranges: lanes.ranges, summarized: lanes.summarized, search: () => settings().search, feed: fed, meaning: lanes.meaning });
+    const chat = createChatReads({ reads, user, hiddenReadable: lanes.hiddenReadable, rpeHidden: lanes.rpeHidden, storyFrom: lanes.storyFrom, ranges: lanes.ranges, summarized: lanes.summarized, search: () => settings().search, feed: fed, meaning: lanes.meaning });
     const sockets = (): LumiverseSettings["socket"] => settings().socket;
     const events = new LumiverseSocket({ session, open: deps.open, clock: deps.clock, log: (m) => log(`event socket: ${m}`), settings: sockets });
     const relaySocket = new LumiverseSocket({ session, open: deps.open, clock: deps.clock, log: (m) => log(`relay socket: ${m}`), frontendSession: relaySession, settings: sockets });
@@ -416,9 +418,11 @@ export function lumiverseDoor(lanes: AdapterLanes, deps: AdapterDeps): Lumiverse
           handle: async ({ user, params }) => {
             if (handlers === null || parts === null) throw new RouteError(503, NOT_SET_UP);
             if (user !== handlers.user) throw new RouteError(403, "This RPE belongs to another Lumiverse user.");
-            const path = await parts.reads.path(params.chat);
-            if (path === null) throw new RouteError(404, "The signed-in user has no such chat.");
-            const [view, readable] = await Promise.all([lanes.windowView(params.chat, path.map((s) => ({ id: s.id, index: s.index, user: s.role === "user", hidden: s.hidden }))), lanes.hiddenReadable(params.chat)]);
+            const [found, rpe] = await Promise.all([parts.reads.path(params.chat), lanes.rpeHidden(params.chat)]);
+            if (found === null) throw new RouteError(404, "The signed-in user has no such chat.");
+            // A message RPE hid is told apart from one he hid: its text is the story's, so it counts above the window whatever his setting.
+            const path = found.map((s) => ({ id: s.id, index: s.index, user: s.role === "user", hidden: s.hidden && rpe.has(s.id) ? ("rpe" as const) : s.hidden }));
+            const [view, readable] = await Promise.all([lanes.windowView(params.chat, path), lanes.hiddenReadable(params.chat)]);
             return windowShown(path, view, readable);
           },
         }),

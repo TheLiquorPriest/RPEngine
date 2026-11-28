@@ -139,6 +139,7 @@ export const storyCoverageReply = shape.named(
     edge: field(nullable(N), "The number of the first message the prompt holds: the first the window keeps or, where agents may read the messages the player hid, the first one after it not hidden; null where nothing lies before it, or none is known."),
     hiddenReadable: field(shape.yesNo(), "The chat's setting: agents may read the messages the player hid, so an uncovered hidden message above the edge counts."),
     hidden: field(shape.list(N), "The numbers of the messages the player hid."),
+    hiddenByRpe: field(shape.list(N), "The numbers of the messages RPE hid in Lumiverse past the chat's `history.hide` threshold: out of the prompt, their text read by agents, so an uncovered one above the edge always counts."),
     above: field(N, "How many messages above the window's edge the record does not cover: the window marker's count."),
     stretches: shape.list(
       shape.object({

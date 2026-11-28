@@ -3,7 +3,9 @@
 // prompt; a search of its messages by their words; the chat's path listed without text; and one
 // message found by its id. A message the user hid from the prompt in Lumiverse is listed and marked,
 // and its text is left out, of a read and of a search, unless the chat's setting lets agents read
-// hidden messages (§4.2, "Hidden messages"). A message Lumiverse's own memory stands in for with a
+// hidden messages (§4.2, "Hidden messages"). A message RPE hid past his `history.hide` threshold (plan 3.2.1
+// item 11, RPE's own record of it) is marked hidden too, as Lumiverse holds it, and its text is always given:
+// it is the story's history out of the prompt, as a message the window cut is. A message Lumiverse's own memory stands in for with a
 // summary is marked as such (§4.2: "The turn's files mark a summary as a summary"). A message the chat's story choice (`story.from`,
 // R-176) leaves out of the story is marked `story: false`: with the replies alone as the story, every message that is not a reply (his
 // own, and a system message an extension added); as Lumiverse has it, the same while its Sovereign Hand is on, and none while it is off or unsaid.
@@ -75,6 +77,8 @@ export interface ChatDeps {
   user: string;
   /** The chat's setting: agents may read the messages the user hid from the prompt (off unless the user turns it on). */
   hiddenReadable(chat: string): Promise<boolean>;
+  /** The messages of the chat RPE hid in Lumiverse and holds as its own: their text is given whatever `hiddenReadable` says. */
+  rpeHidden(chat: string): Promise<ReadonlySet<string>>;
   /** The chat's setting `story.from` (the turn lane's): whose messages are its story. */
   storyFrom(chat: string): Promise<StoryFrom>;
   /**
@@ -114,12 +118,15 @@ export function createChatReads(deps: ChatDeps): ChatReads {
     return isRecord(hand) && hand.enabled === true;
   }
 
-  const shown = (m: LvMessage, index: number, readable: boolean, summarized: ReadonlySet<string>, outside: boolean): ChatMessage => ({
+  /** Whether agents may read a message's text: one not hidden, one hidden where the chat lets them read hidden messages, and one RPE hid. */
+  const readableOf = (m: { id: string; hidden: boolean }, readable: boolean, rpe: ReadonlySet<string>): boolean => !m.hidden || readable || rpe.has(m.id);
+
+  const shown = (m: LvMessage, index: number, readable: boolean, rpe: ReadonlySet<string>, summarized: ReadonlySet<string>, outside: boolean): ChatMessage => ({
     id: m.id,
     index,
     role: m.role,
     name: m.name,
-    ...(!m.hidden || readable ? { text: m.text } : {}),
+    ...(readableOf(m, readable, rpe) ? { text: m.text } : {}),
     ...(m.hidden ? { hidden: true as const } : {}),
     ...(summarized.has(m.id) ? { summarized: true as const } : {}),
     ...(outside && m.role !== "assistant" ? { story: false as const } : {}),
@@ -130,9 +137,9 @@ export function createChatReads(deps: ChatDeps): ChatReads {
    * Every message of the chat the embedding may be asked about, as it stands now: the path's messages less the hidden ones where agents may not read them. Read only when an embedding
    * connection is set. A message's revision is Lumiverse's own with the hash of the text showing, so an edit and a swipe flip both embed it again.
    */
-  async function meaningDocs(chat: string, path: readonly { id: string; hidden?: boolean }[], readable: boolean): Promise<MeaningDoc[]> {
+  async function meaningDocs(chat: string, path: readonly { id: string; hidden?: boolean }[], readable: boolean, rpe: ReadonlySet<string>): Promise<MeaningDoc[]> {
     const messages = await deps.reads.messages(chat, { from: 0, to: path.length });
-    return messages.filter((m) => readable || !m.hidden).map((m) => ({ id: m.id, revision: `${m.revision}:${m.shown.hash}`, text: m.text }));
+    return messages.filter((m) => readableOf(m, readable, rpe)).map((m) => ({ id: m.id, revision: `${m.revision}:${m.shown.hash}`, text: m.text }));
   }
 
   return {
@@ -146,8 +153,8 @@ export function createChatReads(deps: ChatDeps): ChatReads {
       const chat = own(scope);
       const from = Math.max(0, Math.floor(range.from));
       if (range.to <= from) return [];
-      const [messages, readable, summarized, outside] = await Promise.all([deps.reads.messages(chat, { from, to: range.to }), deps.hiddenReadable(chat), deps.summarized(chat), repliesAlone(chat)]);
-      return messages.map((m, i) => shown(m, from + i, readable, summarized, outside));
+      const [messages, readable, rpe, summarized, outside] = await Promise.all([deps.reads.messages(chat, { from, to: range.to }), deps.hiddenReadable(chat), deps.rpeHidden(chat), deps.summarized(chat), repliesAlone(chat)]);
+      return messages.map((m, i) => shown(m, from + i, readable, rpe, summarized, outside));
     },
     async search(scope, query: ChatQuery): Promise<ChatHit[]> {
       const chat = own(scope);
@@ -161,25 +168,25 @@ export function createChatReads(deps: ChatDeps): ChatReads {
       const from = Math.max(0, Math.floor(query.within?.from ?? 0));
       const to = Math.min(path.length, query.within?.to ?? path.length);
       if (to <= from) return [];
-      const readable = await deps.hiddenReadable(chat);
+      const [readable, rpe] = await Promise.all([deps.hiddenReadable(chat), deps.rpeHidden(chat)]);
       const places = new Map(path.map((s, i) => [s.id, i] as const));
       // The index says which messages hold the words; what is read of Lumiverse is the text of the hits alone, oldest first.
       const word = ids
         .flatMap((id) => {
           const i = places.get(id);
           const step = i === undefined ? undefined : path[i];
-          return i === undefined || step === undefined || i < from || i >= to || (step.hidden && !readable) ? [] : [{ id, i }];
+          return i === undefined || step === undefined || i < from || i >= to || !readableOf({ id, hidden: step.hidden }, readable, rpe) ? [] : [{ id, i }];
         })
         .sort((a, b) => a.i - b.i)
         .slice(0, limit);
       // Beyond the words' hits and within the limit: the messages nearest the query in meaning, where the lane has an embedding connection set (none: no word of the chat is sent anywhere).
-      const nearest = word.length >= limit || deps.meaning === undefined ? null : await deps.meaning(chat, query.text, to - from < path.length ? path.length : limit + word.length, () => meaningDocs(chat, path, readable));
+      const nearest = word.length >= limit || deps.meaning === undefined ? null : await deps.meaning(chat, query.text, to - from < path.length ? path.length : limit + word.length, () => meaningDocs(chat, path, readable, rpe));
       const taken = new Set(word.map((h) => h.id));
       const near = (nearest ?? [])
         .flatMap((id) => {
           const i = places.get(id);
           const step = i === undefined ? undefined : path[i];
-          return taken.has(id) || i === undefined || step === undefined || i < from || i >= to || (step.hidden && !readable) ? [] : [{ id, i }];
+          return taken.has(id) || i === undefined || step === undefined || i < from || i >= to || !readableOf({ id, hidden: step.hidden }, readable, rpe) ? [] : [{ id, i }];
         })
         .slice(0, limit - word.length);
       const hits = [...word.map((h) => ({ ...h, how: "words" as const })), ...near.map((h) => ({ ...h, how: "meaning" as const }))];
@@ -204,10 +211,10 @@ export function createChatReads(deps: ChatDeps): ChatReads {
     },
     async find(scope, id): Promise<ChatMessage | null> {
       const chat = own(scope);
-      const [path, found, readable, summarized, outside] = await Promise.all([deps.reads.path(chat), deps.reads.messagesById(chat, [id]), deps.hiddenReadable(chat), deps.summarized(chat), repliesAlone(chat)]);
+      const [path, found, readable, rpe, summarized, outside] = await Promise.all([deps.reads.path(chat), deps.reads.messagesById(chat, [id]), deps.hiddenReadable(chat), deps.rpeHidden(chat), deps.summarized(chat), repliesAlone(chat)]);
       const message = found[0];
       const index = path?.findIndex((s) => s.id === id) ?? -1;
-      return message === undefined || index < 0 ? null : shown(message, index, readable, summarized, outside);
+      return message === undefined || index < 0 ? null : shown(message, index, readable, rpe, summarized, outside);
     },
   };
 }

@@ -138,7 +138,7 @@ describe("the timeline's prose and what the record covers", () => {
   });
 
   test("a stretch left uncovered or with beats and no summary is listed, with its hidden messages; one covered and summarized is not", () => {
-    const coverage = { chat: CHAT, messages: 60, edge: 30, hiddenReadable: false, hidden: [12, 40], above: 4, stretches: [{ from: 0, to: 9, covered: true, beats: true, summarized: true, window: false }, { from: 10, to: 19, covered: false, beats: false, summarized: false, window: false }, { from: 20, to: 29, covered: true, beats: true, summarized: false, window: false }] };
+    const coverage = { chat: CHAT, messages: 60, edge: 30, hiddenReadable: false, hidden: [12, 40], hiddenByRpe: [], above: 4, stretches: [{ from: 0, to: 9, covered: true, beats: true, summarized: true, window: false }, { from: 10, to: 19, covered: false, beats: false, summarized: false, window: false }, { from: 20, to: 29, covered: true, beats: true, summarized: false, window: false }] };
     expect(coverage.stretches.map(needsEye)).toEqual([false, true, true]);
     expect(hiddenIn({ from: 10, to: 19 }, coverage.hidden)).toBe(1);
     const text = textOf(expand(h(CoverageView, { coverage, shownAtOnce: 30 })));

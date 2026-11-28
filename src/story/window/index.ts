@@ -142,3 +142,12 @@ export function promptStart(path: readonly { id: string; hidden?: boolean | "rpe
   const kept = historyWindow(path.map((m, index) => ({ ...m, index })), settings, covered).first?.index ?? 0;
   return { kept, held: firstHeld(path, kept, readable) };
 }
+
+/**
+ * The path's messages with the hidden marks RPE set told apart: one hidden whose id `rpe` holds (RPE's record of what it hid, not
+ * released) is marked "rpe"; every other mark as it is. For `firstHeld` and `promptStart`, which read a message RPE hid as readable
+ * whatever the chat lets agents read of what the player hid.
+ */
+export function withRpeMarks<T extends { id: string; hidden?: boolean | "rpe" }>(path: readonly T[], rpe: ReadonlySet<string>): (Omit<T, "hidden"> & { hidden?: boolean | "rpe" })[] {
+  return path.map((m) => (m.hidden && rpe.has(m.id) ? { ...m, hidden: "rpe" as const } : m));
+}

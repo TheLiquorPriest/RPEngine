@@ -119,6 +119,7 @@ export async function openDoor(options: DoorOptions): Promise<DoorBed> {
       },
       receiptSecrecy: async () => ({ disabled: [], enabled: [], mutated: [] }),
       hiddenReadable: async () => false,
+      rpeHidden: async () => new Set(),
       storyFrom: async () => "everyone",
       ranges: async () => ({}),
       summarized: async () => new Set(),
