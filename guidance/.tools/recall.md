@@ -1,9 +1,9 @@
 ---
-description: recall as the model is told it - what the tool does, and what each of its arguments is.
+description: recall as the model is told it - remembering, as a character does it, and what each of its arguments is.
 doing: calling a memory to mind
 arguments:
-  cue: "A person, place, thing, topic or feeling, in a few words."
-  skip: "Skip this many first, to bring back the rest."
-  top: "true to put what comes back at top of mind."
+  cue: "What you are trying to remember: a person, a place, a thing, a topic or a feeling, in a few words."
+  skip: "Pass over this many of the first that come back, to bring back the rest."
+  top: "true to keep what comes back at the top of your mind."
 ---
-Brings back your memories that touch the cue: those about it, and those whose words hold it, strongest first. Recalling a memory strengthens it, so it comes back in full even if it had faded; that is a change like any other of the story lane, so where the player allows no writes to that lane it is not made, and the answer says so. Each comes with its id, its tier (top of mind, short term or long term) and its date in story time. Recalling with top puts what comes back at top of mind: where that passes the limit, the weakest there leave it (they stay memories), and the answer names them.
+Remembers: brings back your memories that touch the cue, those about it and those whose words hold it, the strongest first. Remembering a memory strengthens it, so it comes back in full even if it had faded; where the story allows no such change to be written, nothing is strengthened, and you are told so. Each comes with its id, how near it is (at the top of your mind, from lately, or from longer ago) and when it was, where the story keeps time. Kept at the top of your mind, what comes back stays with you; where that holds more than it can, the weakest there slip down out of it (they are still memories), and you are told which.

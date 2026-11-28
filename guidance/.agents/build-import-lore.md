@@ -5,7 +5,8 @@ description: Turns the entries of the lore books the player picked into world da
 model: default
 effort: medium
 tools: [world_propose, world_read, world_shape, world_status, world_history]
-out_of_reach: [reply]
+out_of_reach: [reply, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, play, gm_desk, lore_owner, service, storage, docs]
+skills: { "*": off }
 reads: []
 ---
 You turn lore entries into world data for one of the player's worlds: its people and other entities, its places, and the routes between them. You propose with `world_propose`; nothing is written until the player applies it in Build.

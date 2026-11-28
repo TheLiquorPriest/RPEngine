@@ -6,7 +6,10 @@ description: Reads lore entries a batch at a time and writes one index line for 
 model: default
 effort: low
 tools: [lore_read, lore_index_write, window, task]
-out_of_reach: [reply]
+# The Assistant's families of tools are offered in a talk alone, and none of them is the indexer's work.
+out_of_reach: [reply, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, play, gm_desk, lore_owner, service, storage, docs]
+# It loads no skill: its body says how an entry is indexed.
+skills: { "*": off }
 # The agents it may start with task: instances of itself, each for a batch of the entries.
 starts: [indexer]
 reads: [ALL-AGENTS, rules, AGENTS]

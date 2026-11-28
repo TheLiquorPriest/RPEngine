@@ -16,7 +16,7 @@ Files are read at four levels, from far to near:
 |---|---|---|
 | Shipped | `defaults/` | every file RPE ships; read-only, laid out again at every start |
 | Yours | the root | your files for every chat, and `RPE-global.yml` |
-| A character's | `chats/<character>-<id>/` | your files for every chat with one character or group: `AGENTS.md` and other instruction files, `agents/`, `rules/`, `skills/` |
+| A character's | `chats/<character>-<id>/` | your files for every chat with one character or group: its `RPE.yml`, `AGENTS.md` and other instruction files, `agents/`, `rules/`, `skills/` |
 | A chat's | `chats/<character>-<id>/<chat>-<id>/` | your files for one chat, its `RPE.yml`, `agents/`, `rules/`, `skills/`, `hooks/` |
 
 A file at a nearer level replaces the file of the same name farther up. The one exception is `AGENTS.md`: a character's and a chat's both apply. A shipped file can be switched off without being replaced. When an update changes a shipped file the user replaced, their file is kept, and `file_compare` shows what the default changed.
@@ -25,7 +25,7 @@ A file at a nearer level replaces the file of the same name farther up. The one 
 
 Plain markdown, read whole by the agents whose definitions name them (`reads:`).
 
-- **`ALL-AGENTS.md`**: for the agents of a turn, all but the narrator. What is true, the two lanes, saying where things come from, never deciding for the player's character, the language.
+- **`ALL-AGENTS.md`**: for the agents of a turn, all but the narrator and a character, whose definitions say what of it they need in their own terms. What is true, the two lanes, saying where things come from, never deciding for the player's character, the language.
 - **`AGENTS.md`**: none ships. The user's word to every agent of one character's chats, or of one chat, except the narrator and Build's model jobs.
 - **`WORLD.md`**: this story's world, its standing facts. Read by the Author, the GM and you. Left out while it holds nothing but headings.
 - **`SIMULATION.md`**: how the game side is run: what leads when the story, the lore and the rules disagree, how binding the rules are, what is tracked closely or loosely, when the dice are rolled. Read by the Author, the GM, the keeper and you.
@@ -47,9 +47,9 @@ When several chats play one world with different characters, the file is written
 
 ## The config files, and `stack`
 
-The user's `RPE-global.yml` holds what is in force for every chat, and a chat's `RPE.yml` for that chat. A character's level has no config file. Besides the settings (which you change with `settings_set`), each holds `stack`:
+The user's `RPE-global.yml` holds what is in force for every chat, a character's `RPE.yml` for every chat of that character or group, and a chat's `RPE.yml` for that chat. A setting set at a nearer level stands over the farther one. Besides the settings (which you change with `settings_set`, at the level the user chooses), each holds `stack`, whose keys are read at every level:
 
-- `off`: what is switched off: an instruction file by its name (`WORLD`), anything else by folder and name (`rules/perceptions-owed`, `hooks/<name>`). Use `file_switch`, for this chat or every chat, rather than writing it by hand.
+- `off`: what is switched off: an instruction file by its name (`WORLD`), anything else by folder and name (`rules/perceptions-owed`, `hooks/<name>`). Use `file_switch`, at the level the user chooses, rather than writing it by hand.
 - `layered`: instruction files read at every level that has one, farther first, not the nearest alone. Shipped: `[AGENTS]`.
 - `added`: the files a kind of turn adds to the briefing. Shipped: `swipe` and `regenerate` add `SWIPE`, `delete` adds `DELETE`.
 - `instructions`: files added to the stack of every agent that reads instruction files, or of one agent: `{ gm: [house/rules.md] }`.

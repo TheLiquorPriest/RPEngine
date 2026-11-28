@@ -67,13 +67,16 @@ const APPENDIX_E: readonly string[] = [
   ...["reply-contract", "prompt-frame", "briefing", "world-state", "lore-map", "delegate-brief", "question", "compaction", "continue-after-rule", "carried", "progress", "notices", "judge", "engine-answers"].map((name) => `.prompts/${name}.md`),
 ];
 
-/** The rules in force at the shipped level (E.1, E.2, E.3): the two for the agents, and the reminders. */
-const IN_FORCE = ["consent", "perceptions", "perceptions-owed", "perceptions-missing", "memory-owed", "memory-late", "memory-scene-end", "dream-due", "unsourced", "engine-silent", "intent-owed", "intent-owed-end", "press-owed", "growth-waiting", "reply-missing", "history-leaving", "window-heavy", "save-before-compaction"];
+/** The rules in force at the shipped level (E.1, E.2, E.3): the two for the agents, the reminders, the two of build 3.2.1.3 that put a skill before an agent (combat before the GM in a fight, verse before the Author whose brief asks for it), and the consent rule as the Assistant and a character have it. */
+const IN_FORCE = ["consent", "perceptions", "perceptions-owed", "perceptions-missing", "memory-owed", "memory-late", "memory-scene-end", "dream-due", "unsourced", "engine-silent", "intent-owed", "intent-owed-end", "press-owed", "growth-waiting", "reply-missing", "history-leaving", "window-heavy", "save-before-compaction", "fight-open", "verse-in-brief", "assistant/consent", "character/consent"];
 
 /** The examples the build added beyond E.3's four, for the owner's approval: two on the Author's record of a turn, one on what is left of its limits. */
 const BUILD_EXAMPLES = [".rules/examples/intent-missing.md", ".rules/examples/turn-unrecorded.md", ".rules/examples/limits-left.md"];
 
 const EFFORTS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/** The definitions told what of `ALL-AGENTS.md` they need in their own body, in their own terms, and so not reading it: the Assistant (item 3), who serves the user outside the story, and a character (item 6), who is a person in it. */
+const OWN_TERMS = ["assistant", "character"];
 
 /**
  * The header fields of a prompt part or a tool file that something reads besides a template of the file's
@@ -136,7 +139,7 @@ async function reads(guidance: LoaderGuidance, texts: ReadonlyMap<string, string
     if (typeof definition.model !== "string" || definition.model === "") out.push(`model: ${path} names no model`);
     if (definition.effort === undefined || !EFFORTS.includes(definition.effort)) out.push(`effort: ${path} names no effort`);
     const holds = definition.tools.length > 0;
-    for (const file of ["ALL-AGENTS", "rules"]) if (definition.reads.includes(file) !== holds) out.push(`reads: ${path} ${holds ? "holds a tool and does not read" : "holds none and reads"} ${file}`);
+    for (const file of ["ALL-AGENTS", "rules"]) if (!(file === "ALL-AGENTS" && OWN_TERMS.includes(name)) && definition.reads.includes(file) !== holds) out.push(`reads: ${path} ${holds ? "holds a tool and does not read" : "holds none and reads"} ${file}`);
     // Only a definition that names a reply tool reaches the reply family; the GM's and the keeper's searches find no sub-agent either.
     const replies = definition.tools.some((tool) => tool === "write_reply" || tool === "reply_release");
     if (holds && !replies && !definition.outOfReach.includes("reply")) out.push(`reach: ${path} does not keep the reply family out of its reach`);
@@ -209,8 +212,8 @@ describe("the shipped set, as RPH's loader reads it, as RPE lays it", () => {
       const header = split(SHIPPED.get(reminder.file) ?? "").header;
       expect({ file: reminder.file, needs: header?.needs ?? null }).toEqual({ file: reminder.file, needs: reminder.needs });
     }
-    // The six reminders are the rules in force but the three that are no reminder: the two every agent reads, and the one before a compaction.
-    const reminding = IN_FORCE.filter((name) => !["consent", "perceptions", "save-before-compaction"].includes(name)).map((name) => `.rules/${name}.md`);
+    // The reminders are the rules in force but those that are no reminder: the two every agent reads, the one before a compaction, and the two that put a skill before an agent.
+    const reminding = IN_FORCE.filter((name) => !["consent", "perceptions", "save-before-compaction", "fight-open", "verse-in-brief", "assistant/consent", "character/consent"].includes(name)).map((name) => `.rules/${name}.md`);
     expect(reminding.sort()).toEqual(REMINDERS.map((reminder) => reminder.file).sort());
   });
 
@@ -221,11 +224,11 @@ describe("the shipped set, as RPH's loader reads it, as RPE lays it", () => {
     }
   });
 
-  test("every definition with a tool lists `ALL-AGENTS`, `rules` and `AGENTS` in `reads`; one with none lists none of them", async () => {
+  test("every definition with a tool lists `ALL-AGENTS`, `rules` and `AGENTS` in `reads` (those told it in their own terms all but `ALL-AGENTS`); one with none lists none of them", async () => {
     for (const name of AGENTS) {
       const definition = await guidance.definition(name);
       const holds = (definition?.tools.length ?? 0) > 0;
-      expect({ name, holds, all: definition?.reads.includes("ALL-AGENTS"), rules: definition?.reads.includes("rules"), agents: definition?.reads.includes("AGENTS") }).toEqual({ name, holds, all: holds, rules: holds, agents: holds });
+      expect({ name, holds, all: definition?.reads.includes("ALL-AGENTS"), rules: definition?.reads.includes("rules"), agents: definition?.reads.includes("AGENTS") }).toEqual({ name, holds, all: holds && !OWN_TERMS.includes(name), rules: holds, agents: holds });
     }
     expect((await guidance.definition("narrator"))?.tools).toEqual([]);
   });
@@ -284,8 +287,8 @@ describe("each check fails on a scratch copy of the set that breaks it", () => {
 
   test("a definition that releases no reply and does not keep the reply family out, and a GM that reaches the agents family", async () => {
     const gm = SHIPPED.get(".agents/gm.md") ?? "";
-    expect(await one(changed(SHIPPED, { ".agents/gm.md": gm.replace("out_of_reach: [reply, agents]", "out_of_reach: [agents]") }), "reach")).toEqual(["reach: .agents/gm.md does not keep the reply family out of its reach"]);
-    expect(await one(changed(SHIPPED, { ".agents/gm.md": gm.replace("out_of_reach: [reply, agents]", "out_of_reach: [reply]") }), "reach")).toEqual(["reach: .agents/gm.md does not keep the agents family out of its reach"]);
+    expect(await one(changed(SHIPPED, { ".agents/gm.md": gm.replace("out_of_reach: [reply, agents,", "out_of_reach: [agents,") }), "reach")).toEqual(["reach: .agents/gm.md does not keep the reply family out of its reach"]);
+    expect(await one(changed(SHIPPED, { ".agents/gm.md": gm.replace("out_of_reach: [reply, agents,", "out_of_reach: [reply,") }), "reach")).toEqual(["reach: .agents/gm.md does not keep the agents family out of its reach"]);
     const author = SHIPPED.get(".agents/author.md") ?? "";
     expect(await one(changed(SHIPPED, { ".agents/author.md": author.replace("reads: [", "out_of_reach: [reply]\nreads: [") }), "reach")).toEqual(["reach: .agents/author.md names a reply tool and keeps the family out"]);
   });

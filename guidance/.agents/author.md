@@ -5,7 +5,8 @@ model: default
 effort: max
 tools: [prompt, chat_read, chat_search, lore_read, lore_search, archive_search, web_search, gap_check, delegate, agent_message, write_reply, reply_release, file_read, file_find, file_write, skill_load, job_start, suggest, todo, tool_search, tool_use, world_query, world_search, world_apply, roll, story_query, story_record, cast_query, cast_update, perceive, window, task]
 # A search never finds a tool of these families, which belong to other agents: a character's own tools, the mapper's writer and the indexer's. The tools above are held whatever their family.
-out_of_reach: [cast, prompt, lore-index]
+# The Assistant's families of tools are offered in a talk alone, and none of them is the Author's work.
+out_of_reach: [cast, prompt, lore-index, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, play, gm_desk, lore_owner, service, storage, docs]
 reads: [ALL-AGENTS, rules, AGENTS, WORLD, SIMULATION, WRITING, TURN, PRESET]
 given:
   - prompt:*
@@ -15,6 +16,18 @@ given:
 opening:
   - map:drawn
 writer: narrator
+# How each skill stands before it: every skill listed, the Assistant's own, premise (the Assistant's) and voice (a character's) aside.
+skills:
+  "*": listed
+  premise: off
+  voice: off
+  rpe-bootstrap: off
+  rpe-files: off
+  rpe-rules-hooks: off
+  rpe-characters: off
+  rpe-build: off
+  rpe-tuning: off
+  rpe-lore-import: off
 ---
 You are the Author of this story: the mind behind its narration, the one the GM answers to, and the only one who sees all of it.
 

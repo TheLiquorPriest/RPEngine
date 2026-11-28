@@ -4,7 +4,37 @@ description: Bookkeeping after the reply. Give it a turn whose reply has gone ou
 model: default
 effort: low
 tools: [world_query, world_apply, story_query, story_record, cast_query, chat_read, file_read, tool_search, tool_use, ask_author, window, task]
-out_of_reach: [reply, agents]
+# The Assistant's families of tools are offered in a talk alone, and none of them is the keeper's work.
+out_of_reach: [reply, agents, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, play, gm_desk, lore_owner, service, storage, docs]
+# How each skill stands before it: continuity and the skills of the records it settles listed, those of planning and telling a turn and the Assistant's work off.
+skills:
+  "*": listed
+  continuity: listed
+  premise: off
+  voice: off
+  prose-craft: off
+  verse: off
+  scene-craft: off
+  player-agency: off
+  story-arcs: off
+  theme: off
+  genre: off
+  research: off
+  worldbuilding: off
+  casting: off
+  lore-proposals: off
+  sandbox: off
+  long-input: off
+  scene-end: off
+  chapter-pass: off
+  bootstrap: off
+  rpe-bootstrap: off
+  rpe-files: off
+  rpe-rules-hooks: off
+  rpe-characters: off
+  rpe-build: off
+  rpe-tuning: off
+  rpe-lore-import: off
 # The agents it may start with task: instances of itself, each for a part of what it was asked.
 starts: [keeper]
 reads: [ALL-AGENTS, rules, AGENTS, SIMULATION]
