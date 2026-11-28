@@ -173,7 +173,11 @@ export interface JobRoutesDeps {
   shared(): ConfigRead;
 }
 
-export function jobRoutes(deps: JobRoutesDeps) {
+/**
+ * What the Jobs page's routes do to the user's jobs, as functions, for the parts of RPE that list, start, answer, cancel and start again a
+ * job as the page does (the Assistant's tools): each does what its route did, in the same words of refusal, and the routes call them.
+ */
+export function jobOps(deps: JobRoutesDeps) {
   const { turns } = deps;
   const jobs = turns.harness.jobs;
 
@@ -199,6 +203,41 @@ export function jobRoutes(deps: JobRoutesDeps) {
 
   /** A control of RPH's jobs on one of his jobs: its answer, or its refusal as the route's. */
   const control = async (answer: Promise<JobView | JobRefusal>): Promise<{ job: JobView }> => ({ job: viewOrThrow(await answer, "Nothing was done") });
+
+  return {
+    jobOf,
+    start,
+    control,
+    /** His jobs a page at a time, of every chat or of one, in the states named (a comma between two) or in any, the newest started first, each by its row. */
+    async list(user: string, ask: { chat?: string | undefined; state?: string | undefined; limit: number; after?: string | undefined }) {
+      const shared = deps.shared();
+      const states = ask.state === undefined ? undefined : statesIn(ask.state);
+      const page = await jobs.list({
+        user,
+        ...(ask.chat !== undefined ? { chat: ask.chat } : {}),
+        ...(states !== undefined ? { states } : {}),
+        limit: ask.limit,
+        ...(ask.after !== undefined ? { cursor: ask.after } : {}),
+      });
+      return { items: page.jobs.map((job) => jobRowOf(job, shared)), next: page.next ?? null };
+    },
+    /** Cancels a job; one that has ended already is given as it ended. */
+    async cancel(user: string, id: string): Promise<{ job: JobView }> {
+      const job = await jobOf(user, id);
+      return { job: (await jobs.cancel(user, job.id)) ?? job };
+    },
+    /** Starts again a job that was interrupted by a restart, failed or was cancelled: a new job of his with the same agent, brief, attachments and limits, tied to no turn. */
+    again: (user: string, id: string) => control(jobs.again(user, id)),
+    /** Answers a job that asks whether to go on: it goes on in its own session, to the point it asks at next (none: it asks no more), or ends with what it has. */
+    answer: (user: string, id: string, word: { go: "on"; askAt?: number | undefined } | { go: "end" }) => control(jobs.answer(user, id, word)),
+  };
+}
+
+export function jobRoutes(deps: JobRoutesDeps) {
+  const { turns } = deps;
+  const jobs = turns.harness.jobs;
+  const ops = jobOps(deps);
+  const { jobOf, start, control } = ops;
 
   /** A control of the live view on a job's run (its run is the job's own id): the job as it stands after, or why nothing was done. */
   const onRun = async (user: string, id: string, done: (run: string) => boolean, why: string): Promise<{ job: JobView }> => {
@@ -242,18 +281,7 @@ export function jobRoutes(deps: JobRoutesDeps) {
       },
       reply: shape.page(jobRow),
       paged: { sizes: () => jobsPage(deps.shared()) },
-      handle: async ({ user, query }) => {
-        const shared = deps.shared();
-        const states = query.state === undefined ? undefined : statesIn(query.state);
-        const page = await jobs.list({
-          user,
-          ...(query.chat !== undefined ? { chat: query.chat } : {}),
-          ...(states !== undefined ? { states } : {}),
-          limit: query.limit,
-          ...(query.after !== undefined ? { cursor: query.after } : {}),
-        });
-        return { items: page.jobs.map((job) => jobRowOf(job, shared)), next: page.next ?? null };
-      },
+      handle: ({ user, query }) => ops.list(user, query),
     }),
     route({
       method: "POST",
@@ -408,10 +436,7 @@ export function jobRoutes(deps: JobRoutesDeps) {
       group: "jobs",
       does: "Cancels a job; one that has ended already is given as it ended.",
       reply: jobReply,
-      handle: async ({ user, params }) => {
-        const job = await jobOf(user, params.job);
-        return { job: (await jobs.cancel(user, job.id)) ?? job };
-      },
+      handle: ({ user, params }) => ops.cancel(user, params.job),
     }),
     route({
       method: "POST",
@@ -420,7 +445,7 @@ export function jobRoutes(deps: JobRoutesDeps) {
       group: "jobs",
       does: "Starts again a job that was interrupted by a restart, failed or was cancelled: a new job of his with the same agent, brief, attachments and limits, tied to no turn.",
       reply: jobReply,
-      handle: ({ user, params }) => control(jobs.again(user, params.job)),
+      handle: ({ user, params }) => ops.again(user, params.job),
     }),
     route({
       method: "POST",
@@ -490,7 +515,7 @@ export function jobRoutes(deps: JobRoutesDeps) {
       does: "Answers a job that asks whether to go on: it goes on in its own session, to the point it asks at next (none: it asks no more), or ends with what it has.",
       body: shape.union(shape.object({ go: shape.literal("on"), askAt: opt(WHOLE) }), shape.object({ go: shape.literal("end") })),
       reply: jobReply,
-      handle: ({ user, params, body }) => control(jobs.answer(user, params.job, body)),
+      handle: ({ user, params, body }) => ops.answer(user, params.job, body),
     }),
     ...ownerJobRoutes(turns),
   ] as const;

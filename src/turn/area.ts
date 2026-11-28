@@ -8,6 +8,7 @@
 // through the app's hook (`App.hooks.views`), not from one area's alone.
 
 import type { Clock, CreateHarnessOptions } from "rp-harness";
+import type { RunScope } from "rp-harness/contract";
 import { loadGuidance } from "../app/guidance";
 import { loreBooks } from "../adapter/lumiverse/books";
 import type { ChatChange } from "../adapter/lumiverse/events";
@@ -27,13 +28,13 @@ import { jobRoutes } from "./job-routes";
 import { JOB_KIND } from "./jobs";
 import { REQUESTS_KIND } from "./requests";
 import { TALK_KIND } from "./talk";
-import { turnRoutes } from "./routes";
+import { type TurnOps, turnOps, turnRoutes } from "./routes";
 import { sessionRoutes } from "./session-routes";
 import { globalConfig, passConnection, TURN_SETTINGS, turnSettings, usageWeights, weighedConnections } from "./settings";
 import { namedStretches } from "./stage";
 import { HARNESS_MIGRATIONS, PROMPT_MIGRATIONS } from "./tables";
 import { EMPTY_REPLY_KIND, leadConnection, NO_SESSION, type MigratedSource } from "./turns";
-import { usageRoutes } from "./usage-routes";
+import { type UsageOps, usageOps, usageRoutes } from "./usage-routes";
 import { WEB_SETTING_DEFS, webRoutes } from "./web";
 
 /** What the turn lane takes from the composition. */
@@ -57,6 +58,12 @@ export interface TurnTakes {
   seat?: false;
 }
 
+/** What the turn and usage routes read, as functions, once the routes are made: what the Assistant's tools of turns and usage call. */
+export interface TurnReads {
+  turns: TurnOps;
+  usage: UsageOps;
+}
+
 /** The turn area, and the lane it builds when it is mounted. */
 export interface TurnArea {
   readonly area: Area;
@@ -70,6 +77,8 @@ export function turnArea(takes: TurnTakes): TurnArea {
   let turns: Turns | null = null;
   /** The pass over the chats whose states this build cannot use yet, once mounted (`src/store/prepare.ts`). */
   let preparer: Preparer | null = null;
+  /** The routes' own reads, made when the routes are. */
+  let reads: TurnReads | null = null;
   const made = (): Turns => {
     if (turns === null) throw new Error("RPE's turn lane is not mounted yet.");
     return turns;
@@ -149,6 +158,13 @@ export function turnArea(takes: TurnTakes): TurnArea {
       },
       // How far it is, which a page whose read waits is told.
       chatPreparing: (user, chat) => preparer?.preparing(user, chat) ?? null,
+      // What the routes of a chat's turns and of the usage read, as functions, which the Assistant's tools of turns and usage call as the pages do.
+      assistant: {
+        turnReads: () => {
+          if (reads === null) throw new Error("The turn routes are not made yet.");
+          return reads;
+        },
+      },
       door: {
         // A generation in a chat RPE is making ready for this build waits for it, as a page's read does, and for the chat's changes told
         // before it and waiting with it, so it overtakes none; a generation stopped meanwhile waits no more, and its run ends at once
@@ -300,13 +316,13 @@ export function turnArea(takes: TurnTakes): TurnArea {
         });
         return usageWeights(read, listed.connections);
       };
-      at.routes.add("turn", turnRoutes({ turns, chatName: async (chat) => (await takes.lumiverse()?.reads.chat(chat))?.name ?? null, shared, weights }));
-      at.routes.add("jobs", jobRoutes({ turns, shared }));
+      const turnDeps = { turns, chatName: async (chat: string) => (await takes.lumiverse()?.reads.chat(chat))?.name ?? null, shared, weights };
       // What the models were used for, from the rows kept of each call: one turn's use, a span of his calls, and the reading in of what was played before the rows were kept.
-      at.routes.add(
-        "usage",
-        usageRoutes({ calls: turns.calls, runs, db: at.db, turn: (user, turn) => made().store.user(user).turn(turn), kept: (scope) => made().trace.kept(scope), shared, weights, log: at.log }),
-      );
+      const usageDeps = { calls: turns.calls, runs, db: at.db, turn: (user: string, turn: string) => made().store.user(user).turn(turn), kept: (scope: RunScope) => made().trace.kept(scope), shared, weights, log: at.log };
+      reads = { turns: turnOps(turnDeps), usage: usageOps(usageDeps) };
+      at.routes.add("turn", turnRoutes(turnDeps));
+      at.routes.add("jobs", jobRoutes({ turns, shared }));
+      at.routes.add("usage", usageRoutes(usageDeps));
       at.routes.add("sessions", sessionRoutes({ turns, writes: at.writes, files: at.paths.files, log: at.log }));
       at.routes.add("web", webRoutes(at.secrets));
       at.routes.add("maps", mapRoutes({ store: turns.store, writes: at.writes, live: at.live, config: async (chat) => (await chatSettings(chat)).map }));
