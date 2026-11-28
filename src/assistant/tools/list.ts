@@ -3,6 +3,7 @@
 
 import type { AssistantFamily } from "../kit";
 import { family as castDeskFamily } from "./cast-desk";
+import { family as chatRequestsFamily } from "./chat-requests";
 import { family as chatsFamily } from "./chats";
 import { family as connectionsFamily } from "./connections";
 import { family as definitionsFamily } from "./definitions";
@@ -20,4 +21,4 @@ import { family as turnsFamily } from "./turns";
 import { family as worldsFamily } from "./worlds";
 import { family as yourfilesFamily } from "./yourfiles";
 
-export const FAMILIES: readonly AssistantFamily[] = [castDeskFamily, chatsFamily, connectionsFamily, definitionsFamily, ownerJobsFamily, placesDeskFamily, playerFamily, promptMapFamily, questsDeskFamily, rulefilesFamily, runsFamily, sessionsFamily, settingsFamily, storyDeskFamily, turnsFamily, worldsFamily, yourfilesFamily];
+export const FAMILIES: readonly AssistantFamily[] = [castDeskFamily, chatRequestsFamily, chatsFamily, connectionsFamily, definitionsFamily, ownerJobsFamily, placesDeskFamily, playerFamily, promptMapFamily, questsDeskFamily, rulefilesFamily, runsFamily, sessionsFamily, settingsFamily, storyDeskFamily, turnsFamily, worldsFamily, yourfilesFamily];
