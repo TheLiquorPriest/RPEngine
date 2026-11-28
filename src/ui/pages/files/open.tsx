@@ -15,6 +15,7 @@ import { unsaved, writeLevels } from "./model";
 import { PinPanel } from "./pins";
 import { isPart, PartPreview } from "./preview";
 import { standingOf } from "./standing";
+import { ownWordingOf } from "./kinds";
 
 export const WRITE_WORDS: Readonly<Record<WriteLevel, string>> = { global: "Yours, for every chat", character: "This character's", chat: "This chat's" };
 export const KIND_WORDS: Readonly<Record<TreeFileRow["kind"], string>> = { yours: "guidance", notes: "agents' notes", generated: "generated" };
@@ -197,6 +198,8 @@ export function OpenPanel(props: OpenActions & { chat: string | null; shown: Fil
   const dirty = unsaved(open);
   const compare = open.compare?.text == null ? null : { text: open.compare.text, label: open.compare.label, ownLabel: open.compare.kind === "conflict" ? "Your text" : "Yours" };
   const conflict = open.conflict;
+  /** The definition this file is the own wording of, where it is one. */
+  const wordedFor = ownWordingOf(open.path);
   return (
     <div class="lre-stack rpe-open" data-open={open.path}>
       <div class="lre-spread">
@@ -374,6 +377,7 @@ export function OpenPanel(props: OpenActions & { chat: string | null; shown: Fil
           {standing === null || entry === undefined ? null : (
             <p class="lre-inline rpe-wrap" data-standing>
               <Badge tone={standing.tone}>{standing.words}</Badge>
+              {wordedFor === null ? null : <span class="rpe-meta" data-own-wording>for {wordedFor}: its agents read it in place of the general file of its name</span>}
               {entry.defaultChanged === null ? null : <Badge tone="warn">the default changed</Badge>}
               {entry.joins === undefined || entry.joins.length === 0 ? null : <span class="rpe-meta">in the stack of {entry.joins.join(", ")}</span>}
             </p>

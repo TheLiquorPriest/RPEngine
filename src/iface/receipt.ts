@@ -11,7 +11,7 @@
 // receipt: its lines tell the caller how to mend the call. Nothing is lost for a receipt: where no line in force names the file
 // (his own answers part has none), or the file could not be kept, the answer is given whole.
 
-import type { FilesPort, JsonValue, Log, Scope, ToolContent, ToolResult } from "rp-harness/contract";
+import type { AgentRef, FilesPort, JsonValue, Log, Places, Scope, ToolContent, ToolResult } from "rp-harness/contract";
 import type { PartKind, Reply } from "./kit";
 import type { Lines } from "./texts";
 
@@ -31,19 +31,31 @@ export const RECEIPT_LEFT = "receipt_left";
 export interface ReceiptKeeper {
   /** The most characters a receipt holds, its lines and reports among them and never cut: the user's `tools.receiptTokens` at the chat's characters to a token. */
   chars: number;
-  /** Keeps the whole of a call's answer in a file of its turn (its session's, for a run with no turn): the file's path as the file tool reads it, or undefined when it could not be kept. */
-  keep(scope: Scope, callId: string, text: string): Promise<string | undefined>;
+  /** Keeps the whole of a call's answer in a file of its turn (its session's, for a run with no turn) for `agent`, who called: the file's path as the file tool reads it, or undefined when it could not be kept, or when `agent`'s file tools do not reach it. */
+  keep(scope: Scope, callId: string, text: string, agent: AgentRef): Promise<string | undefined>;
 }
 
-/** A keeper over the host's files: each whole answer written as the harness, in the `cache/answers/` of its turn. One that cannot be kept is logged, and its answer is given whole. */
+/** Whether an agent's file tools reach a folder of the chat's level, by its places (`reads`, `unreached`). */
+function reached(places: Places, folder: string): boolean {
+  if (places.unreached?.some((out) => folder.startsWith(out)) === true) return false;
+  return places.reads === undefined || places.reads.some((into) => folder.startsWith(into));
+}
+
+/**
+ * A keeper over the host's files: each whole answer written as the harness, in the `cache/answers/` of its turn. One that cannot be
+ * kept is logged, and its answer is given whole; so is one whose caller's file tools do not reach that folder (a character's own agent
+ * reads only its own folder, item 10), so no receipt names a file its caller cannot open.
+ */
 export function receiptKeeper(files: Pick<FilesPort, "places" | "write">, chars: number, log: Pick<Log, "warn">): ReceiptKeeper {
   const failed = "The whole of a tool's answer could not be kept in the turn's folder; the answer was given whole, with no receipt.";
   return {
     chars,
-    async keep(scope, callId, text) {
+    async keep(scope, callId, text, agent) {
       try {
         const places = await files.places(scope);
-        const written = await files.write(scope, `${places.turn ?? places.session}${KEPT_ANSWERS}${callId.replace(/[^A-Za-z0-9._-]/g, "_")}.md`, { op: "write", text }, "harness");
+        const folder = `${places.turn ?? places.session}${KEPT_ANSWERS}`;
+        if (!reached(await files.places(scope, agent), folder)) return undefined;
+        const written = await files.write(scope, `${folder}${callId.replace(/[^A-Za-z0-9._-]/g, "_")}.md`, { op: "write", text }, "harness");
         if (written.status === "written") return written.path;
         log.warn(failed, { callId, path: written.path, status: written.status, reason: written.reason });
       } catch (error) {
@@ -137,14 +149,14 @@ function shortened(reply: Reply, room: number, cuts: boolean): Short | null {
  * The answer names the file as the one that holds it whole (`kept`), so that the harness keeps no second copy and what a session
  * carries of the answer into later turns names it too.
  */
-export async function receiptOf(reply: Reply, lines: Lines, keeper: ReceiptKeeper, call: { scope: Scope; callId: string; tool: string }): Promise<ToolResult> {
+export async function receiptOf(reply: Reply, lines: Lines, keeper: ReceiptKeeper, call: { scope: Scope; callId: string; tool: string; agent: AgentRef }): Promise<ToolResult> {
   const whole = reply.result();
   if (reply.failed || !lines.has(RECEIPT_KEPT)) return whole;
   const short = shortened(reply, keeper.chars, lines.has(RECEIPT_LEFT));
   if (short === null) return whole;
   // The whole as the gate keeps one: what the model would have read, its parts and then its reports, a line each.
   const text = [...whole.content.flatMap((part) => (part.type === "text" ? [part.text] : [])), ...reply.reports].join("\n");
-  const path = await keeper.keep(call.scope, call.callId, text);
+  const path = await keeper.keep(call.scope, call.callId, text, call.agent);
   if (path === undefined) return whole;
   const named = lines.line(RECEIPT_KEPT, { tool: call.tool, path, chars: text.length });
   if (named === undefined || named.trim() === "") return whole;

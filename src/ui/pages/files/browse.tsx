@@ -10,6 +10,7 @@ import { bytesWords, LEVEL_WORDS } from "../../words";
 import type { BrowseShown, FilesShown } from "./model";
 import { KIND_WORDS } from "./open";
 import { standingOf, unreadIn } from "./standing";
+import { ownWordingOf } from "./kinds";
 
 const LEVEL_OF: Readonly<Record<string, keyof typeof LEVEL_WORDS>> = { "@shipped": "shipped", "@global": "global", "@character": "character" };
 
@@ -233,6 +234,7 @@ function Entry(props: { item: TreeListed; unread: boolean; browser: BrowserProps
   const entry = item.entry;
   const database = sessionDatabaseOf(item.path);
   const standing = entry === null ? null : standingOf(entry, props.unread);
+  const wordingOf = ownWordingOf(item.path);
   return (
     <li class="rpe-file" data-file={item.path}>
       <div class="lre-inline rpe-wrap">
@@ -244,6 +246,7 @@ function Entry(props: { item: TreeListed; unread: boolean; browser: BrowserProps
           </Button>
         )}
         {entry === null ? null : <Badge>{kindWords(item.path, entry.kind)}</Badge>}
+        {wordingOf === null ? null : <Badge>for {wordingOf}</Badge>}
         {standing === null || database !== null ? null : <Badge tone={standing.tone}>{standing.words}</Badge>}
         {entry === null || entry.defaultChanged === null ? null : <Badge tone="warn">the default changed</Badge>}
         {entry === null ? null : <span class="rpe-meta">{bytesWords(entry.bytes)}</span>}

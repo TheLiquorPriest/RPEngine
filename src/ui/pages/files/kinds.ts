@@ -78,3 +78,16 @@ export function turnFolderWords(turn: string): string {
   const kept = turn.replace(/[^A-Za-z0-9]/g, "").toLowerCase().slice(0, 8);
   return `-${kept === "" ? "0" : kept}/`;
 }
+
+/** The folders whose files a definition may have its own of (`<folder>/<definition>/<name>.md`): prompt parts, tools' texts and rules, at a dot folder's level or a plain one's. */
+const WORDED_FOLDERS: Readonly<Record<string, true>> = { ".prompts": true, prompts: true, ".tools": true, tools: true, ".rules": true, rules: true };
+
+/**
+ * The definition a file is the own wording of (`.prompts/character/cast-answers.md` is the character's), as the page shows it ("for
+ * character"): its agents read it in place of the general file of its name. Null for any other file; `rules/examples/` holds examples.
+ */
+export function ownWordingOf(path: string): string | null {
+  const [folder = "", definition = "", file = "", ...more] = path.replace(/^@[a-z]+\//, "").split("/");
+  if (more.length > 0 || WORDED_FOLDERS[folder] !== true || definition === "" || definition === "examples" || !file.endsWith(".md")) return null;
+  return definition;
+}

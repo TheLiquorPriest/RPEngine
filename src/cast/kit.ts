@@ -219,18 +219,28 @@ export interface CastCall extends AreaCall {
 /** A cast tool as code holds it: everything but its words. */
 export type CastToolSpec = AreaSpec<CastCall>;
 
-/** The answers' lines in force for the chat; none when the part is switched off, so every answer is given with no words. */
-export async function castLines(files: GuidanceFiles): Promise<Lines> {
-  const text = await files.read("prompts", CAST_ANSWERS);
+/** The answers' lines in force for the chat, as an agent of `as` is answered in where it is given (its own lines over the general ones); none when the part is switched off, so every answer is given with no words. */
+export async function castLines(files: GuidanceFiles, as?: string): Promise<Lines> {
+  const text = await files.read("prompts", CAST_ANSWERS, as);
   return text === undefined ? Lines.none() : Lines.parse(text, `.prompts/${CAST_ANSWERS}.md`);
 }
 
-/** What the one builder of host tools is given for the cast's: its answers' part and lines, its call, and the throws it answers as the facts they are. */
+/** What the one builder of host tools is given for the cast's: its answers' part and lines (each calling agent answered in its definition's), its call, and the throws it answers as the facts they are. */
 export function castWords(deps: CastDeps, lines: Lines): AreaWords<CastCall> {
   const settings: CastSettings = { ...CAST_DEFAULTS, ...(deps.settings ?? {}) };
+  // Each definition's lines read once for these tools: a character's own agent is answered in the character's wording, the Author in the general one.
+  const byDefinition = new Map<string, Promise<Lines>>();
   return {
     part: CAST_ANSWERS,
     lines,
+    linesAs: (definition) => {
+      let read = byDefinition.get(definition);
+      if (read === undefined) {
+        read = castLines(deps.files, definition);
+        byDefinition.set(definition, read);
+      }
+      return read;
+    },
     ...(deps.lastUse !== undefined ? { lastUse: deps.lastUse } : {}),
     ...(deps.receipts !== undefined ? { receipts: deps.receipts } : {}),
     failed: (fault) => deps.store.env.failed?.(fault),

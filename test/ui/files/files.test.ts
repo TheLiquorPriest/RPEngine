@@ -6,7 +6,7 @@ import { describe, expect, test } from "bun:test";
 import type { TreeFileRow, TreeListed } from "../../../src/shared/api";
 import { NO_FILES, startOf, addressOf } from "../../../src/ui/pages/files";
 import { listed, openFile, row, view } from "./bed";
-import { importedTarget, KINDS, viewPathAt } from "../../../src/ui/pages/files/kinds";
+import { importedTarget, KINDS, ownWordingOf, viewPathAt } from "../../../src/ui/pages/files/kinds";
 import { filesControl, type FilesShown } from "../../../src/ui/pages/files/model";
 import { standingOf, unreadIn } from "../../../src/ui/pages/files/standing";
 import { askingClient, settle } from "../asking";
@@ -78,6 +78,18 @@ describe("the Files page", () => {
     expect(viewPathAt("global", rule?.at("engine-silent", "global") ?? "")).toBe("@global/.rules/engine-silent.md");
     expect(KINDS.find((k) => k.id === "agents-md")?.levels(null)).toEqual([]);
     expect(elements(page.tree).some((e) => e.props["data-open"] === "@global/imported/agents/x.md")).toBe(true);
+  });
+
+  test("a definition's own file says whose it is, in the folder and open; any other file says nothing of it", () => {
+    expect(ownWordingOf("@global/.prompts/character/cast-answers.md")).toBe("character");
+    expect(ownWordingOf("@shipped/.tools/character/task.md")).toBe("character");
+    expect(ownWordingOf("rules/gm/consent.md")).toBe("gm");
+    for (const other of ["@global/.prompts/cast-answers.md", "@global/.rules/examples/rule-fields.md", "@global/.skills/tides/SKILL.md", "persistent-workspace/story/threads.md", "@global/.prompts/character/deeper/cast.md"]) expect(ownWordingOf(other)).toBeNull();
+    const path = "@global/.prompts/character/cast-answers.md";
+    const opened = openFile(path, { level: "global" });
+    const page = view({ open: opened, browse: { ...NO_FILES.browse, loading: false, items: [listed(row(path, { item: "prompts/character/cast-answers" }))] } });
+    expect(page.text).toContain("for character: its agents read it in place of the general file of its name");
+    expect(page.text).toContain("for character");
   });
 
   test("a file says which agents it is pinned for, unpinning takes one away, and a pin is made for the agent chosen at the level chosen", () => {

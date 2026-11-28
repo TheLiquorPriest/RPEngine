@@ -7,7 +7,10 @@
 // stand-in Lumiverse on the scripted model, a continue sent as Lumiverse sends one. Every name is invented.
 
 import { afterEach, expect, test } from "bun:test";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import type { JsonObject } from "rp-harness/contract";
+import { SHIPPED_GUIDANCE } from "../../src/iface/texts";
 import { type Answer, gate } from "rp-harness/testing/rig";
 import { knowersOf } from "../../src/packs/minds/core/knowledge";
 import type { TurnRow } from "../../src/store";
@@ -80,6 +83,33 @@ test("the Author casts a character with cast_update, and the agent that plays he
   expect(sent[2]).not.toContain("Wren answers for herself.");
   expect(sent[2]).toContain("Seed: SEED-WREN She keeps the Gannet Rock light alone.");
   expect(sent[2]).toContain("SOUL-WREN The lamp must never go dark.");
+});
+
+test("the agent that plays her is given her base in the character's own layout where one is laid at a level, and the Author's requests hold no word of it", async () => {
+  const b = await openTurnBed({
+    off: ["rules/unsourced"],
+    answers: [
+      calling("cast_update", { operations: [{ op: "cast", who: "Wren Hale", as: "principal", line: "The keeper of the light." }, { op: "base", who: "Wren Hale", seed: "SEED-WREN She keeps the Gannet Rock light alone." }] }, "Wren answers for herself."),
+      { pieces: [{ call: "delegate", args: { agent: "character", brief: "The player asks whether the boat came.", plays: "Wren Hale" } }] },
+      { pieces: [{ text: "I look past him at the sea. It is late." }] },
+      { pieces: [{ text: "<reply>Wren looks past you at the sea. \"It's late.\"</reply>" }] },
+    ],
+  });
+  beds.push(b);
+  // The character's own layout of its base, at the global level: the shipped one with its heading in the character's words.
+  const shipped = await Bun.file(join(SHIPPED_GUIDANCE, ".prompts", "cast-base.md")).text();
+  await mkdir(join(b.app.paths.files, ".prompts", "character"), { recursive: true });
+  await writeFile(join(b.app.paths.files, ".prompts", "character", "cast-base.md"), shipped.replace("### {{name}}", "### VARIANT-WHO-YOU-ARE {{name}}"), "utf8");
+  b.host.send(CHAT, "I ask whether the boat came.");
+  const out = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+  expect(out.error).toBeNull();
+  await settledTurn(b, out.generationId!);
+
+  const sent = b.model.requests.map((r) => JSON.stringify(r.messages));
+  expect(sent).toHaveLength(4);
+  expect(sent[2]).toContain("### VARIANT-WHO-YOU-ARE Wren Hale");
+  expect(sent[2]).toContain("Seed: SEED-WREN She keeps the Gannet Rock light alone.");
+  for (const author of [sent[0], sent[1], sent[3]]) expect(author).not.toContain("VARIANT-WHO-YOU-ARE");
 });
 
 test("the cast's facts count who the open scene has on stage with no perception of the turn; a turn with no scene recorded counts nobody", async () => {

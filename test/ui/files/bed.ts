@@ -1,6 +1,6 @@
 // What the Files page's tests are built from: rows and files as RPE would answer them (every name invented), the page's view drawn with every
 // action recording its call, and the editor's mount stood in for by a small fake that records what the page gave it and lets a test type: the
-// test bed's page cannot run CodeMirror's view.
+// test bed's page cannot run CodeMirror's view. A prompt part's preview, which asks RPE for its reading, is stood in for too.
 
 import { h } from "preact";
 import type { TreeFileRow, TreeListed } from "../../../src/shared/api";
@@ -9,6 +9,7 @@ import type { CodeCompare, CodeEditor, CodeEditorProps, CodeLanguage, CodeProble
 import { FilesView, type FilesViewProps, NO_FILES } from "../../../src/ui/pages/files";
 import { EditorHost } from "../../../src/ui/pages/files/editor";
 import { NewFile, UploadFile } from "../../../src/ui/pages/files/make";
+import { PartPreview } from "../../../src/ui/pages/files/preview";
 import type { FilesShown, OpenFile } from "../../../src/ui/pages/files/model";
 import { expand, textOf } from "../vnodes";
 
@@ -31,6 +32,7 @@ export function openFile(path: string, over: Partial<OpenFile> & { text?: string
 const STAND = new Map<unknown, (props: Record<string, unknown>) => unknown>([
   [NewFile, () => h("div", { "data-stand": "new" })],
   [UploadFile, () => h("div", { "data-stand": "upload" })],
+  [PartPreview, (props) => h("div", { "data-stand": "preview", "data-path": props.path })],
   [EditorHost, (props) => h("div", { "data-editor": props.id, "data-readonly": String(props.readOnly), "data-language": String(props.language) }, String(props.text))],
 ]);
 
