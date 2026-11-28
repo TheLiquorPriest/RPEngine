@@ -1,8 +1,9 @@
 // Where the history window ends (plan §14, PlanChatUI-6 item 2): what RPE says of the window the Author
 // reads the chat through now: the history message just above the first it keeps, how many messages lie above
-// the window and how many of those the story does not cover yet. Read when the chat opens and again when
-// RPE says the chat's state changed (a turn ended, the story covered more), and kept while the chat stays
-// open. The route is the door's (`GET /api/v1/chats/:chat/window`).
+// the window and how many of those the story does not cover yet, and how many messages RPE hid in Lumiverse past the chat's
+// `history.hide` threshold. Read when the chat opens and again when RPE says the chat's state changed (a turn ended, the story
+// covered more) or a hide of its old messages ended, and kept while the chat stays open. The route is the door's
+// (`GET /api/v1/chats/:chat/window`).
 
 import type { ChatWindowReply } from "../../shared/api";
 import { createStore, type Readable } from "../store";
@@ -42,7 +43,7 @@ export function windowOf(env: FrameEnv): Readable<WindowState> {
   };
   const unfollow = env.client.follow(chat, {
     events: (events) => {
-      if (events.some((event) => event.kind === "state")) read();
+      if (events.some((event) => event.kind === "state" || event.kind === "history_hide")) read();
     },
     reset: read,
     refused: () => undefined,
@@ -65,9 +66,10 @@ export function releaseWindow(env: FrameEnv): void {
   made.get(env)?.stop();
 }
 
-/** What the marker says: how many messages lie above the window, and how many of them the story does not cover yet. */
+/** What the marker says: how many messages lie above the window, how many of them the story does not cover yet, and how many RPE hid in Lumiverse. */
 export function windowWords(shown: WindowShown): string {
-  if (shown.above === 0) return "The whole chat is in the window.";
+  const hid = shown.hiddenByRpe === 0 ? "" : ` ${shown.hiddenByRpe === 1 ? "1 message" : `${shown.hiddenByRpe} messages`} hidden in Lumiverse by RPE.`;
+  if (shown.above === 0) return `The whole chat is in the window.${hid}`;
   const above = shown.above === 1 ? "1 message above" : `${shown.above} messages above`;
-  return shown.uncovered === 0 ? `${above} the window, all covered by the story.` : `${above} the window, ${shown.uncovered} not covered by the story yet.`;
+  return (shown.uncovered === 0 ? `${above} the window, all covered by the story.` : `${above} the window, ${shown.uncovered} not covered by the story yet.`) + hid;
 }

@@ -36,11 +36,14 @@ export interface WindowShown {
   above: number;
   /** Of those, how many the story does not cover yet. */
   uncovered: number;
+  /** Messages of the chat RPE hid in Lumiverse past his `history.hide` threshold (plan 3.2.1 item 11), wherever they lie. */
+  hiddenByRpe: number;
 }
 
 /** The marker's counts from the window's facts and the path: `readable` is the chat's setting that lets agents read the messages the user hid. */
 export function windowShown(path: readonly { id: string; index: number; hidden: boolean | "rpe" }[], view: WindowView, readable: boolean): WindowShown {
-  if (!view.on || view.first === null) return { on: view.on, first: null, before: null, above: 0, uncovered: 0 };
+  const hiddenByRpe = path.filter((s) => s.hidden === "rpe").length;
+  if (!view.on || view.first === null) return { on: view.on, first: null, before: null, above: 0, uncovered: 0, hiddenByRpe };
   const edge = view.first.index;
   const above = path.filter((s) => s.index < edge && (readable || s.hidden !== true));
   return {
@@ -49,5 +52,6 @@ export function windowShown(path: readonly { id: string; index: number; hidden: 
     before: above.at(-1)?.id ?? null,
     above: above.length,
     uncovered: above.filter((s) => !view.covered.has(s.id)).length,
+    hiddenByRpe,
   };
 }

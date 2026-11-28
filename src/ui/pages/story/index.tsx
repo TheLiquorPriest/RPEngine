@@ -18,7 +18,7 @@ import type { CorrectAsk, StrikeAsk } from "../../records";
 import { useSelect } from "../../store";
 import { errorWords } from "../../words";
 import { type BootstrapReader, type BootstrapShown, BootstrapView, type BootstrapViewProps, NO_BOOTSTRAP, readBootstrap } from "../bootstrap";
-import { CoverageSection, SoFarSection } from "./coverage";
+import { CoverageSection, HiddenByRpeSection, SoFarSection } from "./coverage";
 import { correctItem, StoryItemCard, strikeItem } from "./item";
 import { TimelineSection } from "./timeline";
 
@@ -317,6 +317,7 @@ export function StoryPage(props: { chat: string }) {
         <>
           <TimelineSection chat={chat} current={current} stamp={stamp} />
           <CoverageSection chat={chat} stamp={stamp} />
+          <HiddenByRpeSection chat={chat} stamp={stamp} />
           <SoFarSection chat={chat} stamp={stamp} />
         </>
       }

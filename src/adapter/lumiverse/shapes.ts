@@ -65,6 +65,7 @@ export const chatWindowReply = shape.named(
     before: shape.field(shape.nullable(T), "Lumiverse's id of the history message just above `first`, the one the marker stands under; null where nothing is above it."),
     above: shape.field(shape.number(), "History messages above the window."),
     uncovered: shape.field(shape.number(), "Of those, how many the story record does not cover yet; a hidden message counts, among those above, only where the chat's setting lets agents read hidden messages."),
+    hiddenByRpe: shape.field(shape.number(), "Messages of the chat RPE hid in Lumiverse past its `history.hide` threshold, wherever they lie; they count among those above whatever the chat's setting on hidden messages."),
   }),
 );
 
