@@ -2,6 +2,9 @@
 // Every section of the GM page, in the order each declares.
 
 import type { GmPageSection } from "./section";
+import { section as editsSection } from "./edits";
 import { section as peopleSection } from "./people";
+import { section as storySection } from "./story";
+import { section as timeSection } from "./time";
 
-export const GM_SECTIONS: readonly GmPageSection[] = [peopleSection].sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
+export const GM_SECTIONS: readonly GmPageSection[] = [editsSection, peopleSection, storySection, timeSection].sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));

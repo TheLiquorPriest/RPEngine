@@ -921,7 +921,8 @@ export interface ResultBodies {
   "lre.sections": { sections: SectionPreview[]; budget: { sections: number; used: number; minds: number } };
   /** The chat's state view now, and its activity line (null when idle). */
   "lre.state.get": { view: StateView; activity: Activity | null };
-  "lre.marker": { pending: boolean; queued?: QueuedOn; preview?: MarkerPreview };
+  /** `undo`: the edit that takes a time control back (`POST /edits/:edit/undo`), null when the control changed nothing; absent for a request that is no time control. */
+  "lre.marker": { pending: boolean; queued?: QueuedOn; preview?: MarkerPreview; undo?: string | null };
   "lre.keep": { pending: boolean; queued?: QueuedOn };
   "lre.settings.get": SettingsResult;
   "lre.settings.set": SettingsResult;

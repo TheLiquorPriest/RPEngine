@@ -117,7 +117,7 @@ export const calls: CallFile = {
         if (request.kind !== "time") throw new Refusal("internal", "The play calls take the clock's time controls alone.");
         const reply = await ctx.client.call("POST /api/v1/chats/:chat/time", { chat: chatOf(request, ctx) }, { body: { control: request.control, scope: request.scope, to: request.to } });
         if (!reply.applied && reply.words !== "") throw new Refusal("bad_request", reply.words);
-        return { pending: false };
+        return { pending: false, undo: reply.undo };
       }
       default:
         throw new Refusal("internal", `The play calls do not take ${request.type}.`);

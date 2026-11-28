@@ -9,3 +9,5 @@ export const SPEED_DEFAULT: Readonly<{ mode: "offer" | "auto"; thresholdMinutes:
 export const SPEED_THRESHOLD_MINUTES = [1, 7 * 1440] as const;
 /** The farthest a timelapse reaches from now, 366 days in minutes (DESIGN §9.2): the engine's hard maximum, and the most a skip can run without asking. */
 export const TIMELAPSE_REACH_MINUTES = 366 * 1440;
+/** Bounds for time controls (DESIGN §9.2): minutes per tick, the time scale, the Speed-through threshold and the unit cap. What the engine clamps a control to and the controls show as advice. */
+export const TIME_BOUNDS = Object.freeze({ tick: [0, 1440], scale: [0.25, 10], thresholdMinutes: SPEED_THRESHOLD_MINUTES, agentDays: [1, 600], events: [1, 5000] } as const);
