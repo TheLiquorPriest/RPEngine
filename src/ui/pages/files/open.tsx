@@ -132,6 +132,8 @@ export interface OpenActions {
   onCompareOff(): void;
   onVersions(): void;
   onRestore(at: number): void;
+  /** Gives the file whole for download. */
+  onDownload(path: string): void;
   /** Whether long lines wrap in the editor (a choice of the page), and the choice. */
   wrap: boolean;
   onWrap(wrap: boolean): void;
@@ -351,6 +353,11 @@ export function OpenPanel(props: OpenActions & { chat: string | null; shown: Fil
                   </Button>
                 </>
               ) : null}
+              {file === null ? null : (
+                <Button size="sm" variant="ghost" onClick={() => props.onDownload(open.path)}>
+                  Download
+                </Button>
+              )}
               {entry?.editable === true && file !== null ? (
                 <Button size="sm" variant="ghost" current={open.versions !== null} onClick={props.onVersions}>
                   Earlier versions

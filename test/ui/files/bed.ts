@@ -8,6 +8,7 @@ import type { KeptChunk } from "../../../src/ui/kept/chunk-api";
 import type { CodeCompare, CodeEditor, CodeEditorProps, CodeLanguage, CodeProblem } from "../../../src/ui/kept/code-editor/types";
 import { FilesView, type FilesViewProps, NO_FILES } from "../../../src/ui/pages/files";
 import { EditorHost } from "../../../src/ui/pages/files/editor";
+import { NewFile, UploadFile } from "../../../src/ui/pages/files/make";
 import type { FilesShown, OpenFile } from "../../../src/ui/pages/files/model";
 import { expand, textOf } from "../vnodes";
 
@@ -27,7 +28,11 @@ export function openFile(path: string, over: Partial<OpenFile> & { text?: string
 }
 
 /** What a stand-in for the editor draws: its text, so a page's text can be read from what it was given. */
-const STAND = new Map<unknown, (props: Record<string, unknown>) => unknown>([[EditorHost, (props) => h("div", { "data-editor": props.id, "data-readonly": String(props.readOnly), "data-language": String(props.language) }, String(props.text))]]);
+const STAND = new Map<unknown, (props: Record<string, unknown>) => unknown>([
+  [NewFile, () => h("div", { "data-stand": "new" })],
+  [UploadFile, () => h("div", { "data-stand": "upload" })],
+  [EditorHost, (props) => h("div", { "data-editor": props.id, "data-readonly": String(props.readOnly), "data-language": String(props.language) }, String(props.text))],
+]);
 
 export function view(shown: Partial<FilesShown>, chat: string | null = "chat-calder") {
   const calls: string[] = [];
@@ -44,6 +49,18 @@ export function view(shown: Partial<FilesShown>, chat: string | null = "chat-cal
     onCloseTab: (p) => void calls.push(`close-tab:${p}`),
     onDiscard: noop("discard"),
     onKeepOpen: noop("keep-open"),
+    onExpand: (p) => void calls.push(`expand:${p}`),
+    onExpandMore: (p) => void calls.push(`expand-more:${p}`),
+    onAct: (a) => void calls.push(`act:${a === null ? "none" : `${a.path}:${a.deleting}`}`),
+    onRemoveFile: (p, v) => void calls.push(`remove-file:${p}:${v}`),
+    onDownload: (p) => void calls.push(`download:${p}`),
+    onUpload: (path, level) => void calls.push(`upload:${level}:${path}`),
+    onSessions: (id) => void calls.push(`sessions:${id}`),
+    onReadPins: noop("read-pins"),
+    onReadVersioned: noop("read-versioned"),
+    onOpenVersions: (p) => void calls.push(`open-versions:${p}`),
+    onReadVersion: (at) => void calls.push(`read-version:${at}`),
+    onRestoreVersion: (at) => void calls.push(`restore-version:${at}`),
     onClose: noop("close"),
     onPiece: noop("piece"),
     onMode: (m) => void calls.push(`mode:${m}`),

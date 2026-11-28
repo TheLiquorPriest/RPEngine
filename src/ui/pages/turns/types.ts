@@ -51,6 +51,8 @@ export interface TurnParts {
   /** Opens a setting on the Settings page, by its key. */
   onOpenSetting?: ((key: string) => void) | undefined;
   onOpenFile(name: string): void;
+  /** Opens the turn's folder on the Files page, where it is read only. */
+  onOpenFolder?(): void;
   onOpenRequest(name: string, held: string | null): void;
   onCloseFile(): void;
 }

@@ -16,14 +16,17 @@ import { Disclosure, PageHeader } from "../../../frontend/components";
 import type { PageEntry } from "../../page-entry";
 import { siteStorage, useUiSetting } from "../../ui-settings";
 import { Browser } from "./browse";
-import { type MakeActions, MovePanel, NewFile } from "./make";
+import { type MakeActions, MovePanel, NewFile, UploadFile } from "./make";
 import { type FilesControl, type FilesLimits, type FilesShown, entryOf, filesCalls, filesControl, folderOf, NO_FILES, unsaved } from "./model";
 import { type OpenActions, OpenPanel } from "./open";
+import { PinsSection } from "./pins";
 import { OpenTabs } from "./tabs";
 import { unreadIn } from "./standing";
 import { StackSection } from "./stack";
 import { type SuggestionActions, SuggestionsSection } from "./suggestions";
+import { VersionedSection } from "./versions";
 import { Waiting } from "./waiting";
+import { saveAs } from "./download";
 
 export type { FilesCalls, FilesShown, OpenFile } from "./model";
 export { filesCalls, filesControl, NO_FILES } from "./model";
@@ -42,6 +45,19 @@ export interface FilesViewProps extends OpenActions, SuggestionActions, MakeActi
   onOpen(path: string): void;
   onStack(agent: string): void;
   onApply(): void;
+  /** Opens or shuts a folder in place in the tree, and reads more of one; the panel of a row's actions; a row's own changes. */
+  onExpand(path: string): void;
+  onExpandMore(path: string): void;
+  onAct(acting: FilesShown["acting"]): void;
+  onRemoveFile(path: string, dropVersions: boolean): void;
+  /** A session's own page, by its id. */
+  onSessions(id: string): void;
+  /** The pins of every level, and the files with earlier versions, read when their sections are opened; and what is done with a version of a deleted file. */
+  onReadPins(): void;
+  onReadVersioned(): void;
+  onOpenVersions(path: string | null): void;
+  onReadVersion(at: number): void;
+  onRestoreVersion(at: number): void;
   /** What stands under the open file: what waits for the server, where it holds things that run (a hook file, a tool's manifest). */
   underOpen?: ComponentChildren;
 }
@@ -62,7 +78,29 @@ export function FilesView(props: FilesViewProps) {
       )}
       <OpenTabs tabs={shown.tabs} active={shown.active} closing={shown.closing} onSelect={props.onSelect} onClose={props.onCloseTab} onDiscard={props.onDiscard} onKeep={props.onKeepOpen} />
       <div class="rpe-files-split" data-open={open === null ? "no" : "yes"}>
-        <Browser browse={shown.browse} openPath={open?.path ?? null} deleting={shown.deleting} onFolder={props.onFolder} onSearch={props.onSearch} onMore={props.onMore} onOpen={props.onOpen} onRemoveFolder={props.onRemoveFolder} onKeepFolder={props.onKeepFolder} />
+        <Browser
+          chat={props.chat}
+          browse={shown.browse}
+          tree={shown.tree}
+          openPath={open?.path ?? null}
+          deleting={shown.deleting}
+          acting={shown.acting}
+          busy={shown.busy}
+          onFolder={props.onFolder}
+          onSearch={props.onSearch}
+          onMore={props.onMore}
+          onOpen={props.onOpen}
+          onExpand={props.onExpand}
+          onExpandMore={props.onExpandMore}
+          onAct={props.onAct}
+          onMove={props.onMove}
+          onCopy={props.onCopy}
+          onRemoveFile={props.onRemoveFile}
+          onDownload={props.onDownload}
+          onRemoveFolder={props.onRemoveFolder}
+          onKeepFolder={props.onKeepFolder}
+          onSessions={props.onSessions}
+        />
         {open === null ? null : (
           <div class="lre-stack rpe-files-open">
             <OpenPanel {...props} open={open} entry={entry} unread={unread.has(open.path)} />
@@ -72,24 +110,35 @@ export function FilesView(props: FilesViewProps) {
         )}
       </div>
       {open !== null ? null : (
-        <Disclosure summary="New file or folder">
-          <NewFile {...props} folder={shown.browse.folder} />
-        </Disclosure>
+        <>
+          <Disclosure summary="New file, folder or upload">
+            <NewFile {...props} folder={shown.browse.folder} />
+            <UploadFile {...props} folder={shown.browse.folder} known={shown.browse.items.map((item) => item.path)} />
+          </Disclosure>
+          <Disclosure summary="Pins of every level" onToggle={(opened) => opened && props.onReadPins()}>
+            <PinsSection pins={shown.pins} busy={shown.busy} onReadPins={props.onReadPins} onOpen={props.onOpen} onPin={props.onPin} />
+          </Disclosure>
+          <Disclosure summary="Earlier versions, deleted files among them" onToggle={(opened) => opened && props.onReadVersioned()}>
+            <VersionedSection versioned={shown.versioned} busy={shown.busy} onReadVersioned={props.onReadVersioned} onOpenVersions={props.onOpenVersions} onReadVersion={props.onReadVersion} onRestoreVersion={props.onRestoreVersion} onOpen={props.onOpen} />
+          </Disclosure>
+        </>
       )}
     </div>
   );
 }
 
-/** The folder and the file an address names: a folder ends in `/`, a file does not; none: the chat's top. */
-export function startOf(at: readonly string[] | undefined): { folder: string; file: string | null } {
+/** The folder and the file an address names: a folder ends in `/`, a file does not, and `?` and words is a search across every level (a link from the Turns page); none: the chat's top. */
+export function startOf(at: readonly string[] | undefined): { folder: string; file: string | null; search?: string } {
   const first = at?.[0];
   if (first === undefined || first === "") return { folder: "", file: null };
+  if (first.startsWith("?")) return { folder: "", file: null, search: first.slice(1) };
   return first.endsWith("/") ? { folder: first.slice(0, -1), file: null } : { folder: folderOf(first), file: first };
 }
 
-/** The address of a folder or a file, in the form `startOf` reads. */
-export function addressOf(folder: string | null, file: string | null): string[] {
+/** The address of a folder, a file or a search, in the form `startOf` reads. */
+export function addressOf(folder: string | null, file: string | null, search = ""): string[] {
   if (file !== null) return [file];
+  if (search !== "") return [`?${search}`];
   return folder === null || folder === "" ? [] : [`${folder}/`];
 }
 
@@ -146,12 +195,14 @@ export function FilesPage(props: { chat: string | null; at?: readonly string[] }
   // What the page reads at a time is read when it is used, so a setting changed meanwhile holds at once.
   const limits = useRef<FilesLimits>({ entries, bytes });
   limits.current = { entries, bytes };
+  const revoke = useRef(0);
+  revoke.current = useUiSetting("downloadRevokeMs");
   /** The address this page itself last set, so an address that came from elsewhere (a link) is told apart. */
   const own = useRef<string | null>(null);
   const address = (props.at ?? []).join("/");
   useEffect(() => {
     setShown(NO_FILES);
-    const made = filesControl(filesCalls(app.client, chat), () => limits.current, setShown, startOf(props.at));
+    const made = filesControl(filesCalls(app.client, chat), () => limits.current, setShown, startOf(props.at), (name, text) => saveAs(name, text, revoke.current));
     setControl(made);
     return () => made.stop();
   }, [chat]);
@@ -159,11 +210,12 @@ export function FilesPage(props: { chat: string | null; at?: readonly string[] }
     if (control === null || own.current === address) return;
     const to = startOf(props.at);
     if (to.file !== null) control.open(to.file);
+    else if (to.search !== undefined) control.search(to.search);
     else control.folder(to.folder);
   }, [address]);
   /** Keeps the address as the page stands: the folder shown, or the file open. */
   useEffect(() => {
-    const next = addressOf(shown.browse.search === "" ? shown.browse.folder : null, shown.open?.path ?? null);
+    const next = addressOf(shown.browse.search === "" ? shown.browse.folder : null, shown.open?.path ?? null, shown.browse.search);
     const joined = next.join("/");
     if (joined === address || shown.browse.loading) return;
     own.current = joined;
@@ -184,6 +236,18 @@ export function FilesPage(props: { chat: string | null; at?: readonly string[] }
       onCloseTab={(path) => control?.closeTab(path)}
       onDiscard={() => control?.discard()}
       onKeepOpen={() => control?.keepOpen()}
+      onExpand={(path) => control?.expand(path)}
+      onExpandMore={(path) => control?.expandMore(path)}
+      onAct={(acting) => control?.act(acting)}
+      onRemoveFile={(path, dropVersions) => control?.removeFile(path, dropVersions)}
+      onDownload={(path) => control?.download(path)}
+      onUpload={(path, level, text) => control?.upload(path, level, text)}
+      onSessions={(id) => app.go({ page: "sessions", chat, at: [id] })}
+      onReadPins={() => control?.readPins()}
+      onReadVersioned={() => control?.readVersioned()}
+      onOpenVersions={(path) => control?.openVersions(path)}
+      onReadVersion={(at) => control?.readVersion(at)}
+      onRestoreVersion={(at) => control?.restoreVersion(at)}
       onClose={() => control?.close()}
       onKeepMine={() => control?.keepMine()}
       onTakeTheirs={() => control?.takeTheirs()}

@@ -4,9 +4,9 @@
 // default), with the agents' suggestions and an agent's stack. The page shows what RPE answers, in its
 // words: what RPH does with a file is RPH's own list, never worked out here from names.
 
-import type { LayerLevel, ApplyNowReply, DiffRow, FilePinAsk, FileSwitchAsk, FileVersionRow, FileVersionsReply, FileWrittenReply, StackReply, SuggestionAcceptedReply, SuggestionDismissedReply, SuggestionsReply, SuggestionShown, TreeDiffReply, TreeFileReply, TreeFileRow, TreeListed, TreeListedReply } from "../../../shared/api";
+import type { LayerLevel, ApplyNowReply, DiffRow, FilePinAsk, FileSwitchAsk, FilePins, FileVersionRow, FileVersionsReply, FileWrittenReply, StackReply, SuggestionAcceptedReply, SuggestionDismissedReply, SuggestionsReply, SuggestionShown, TreeDiffReply, TreeFileReply, TreeFileRow, TreeListed, TreeListedReply, VersionedFilesReply } from "../../../shared/api";
 import { RpeError, type RpeClient } from "../../client";
-import { errorWords, when } from "../../words";
+import { bytesWords, errorWords, when } from "../../words";
 
 export type { DiffRow };
 
@@ -47,7 +47,8 @@ export interface FilesCalls {
   diff(path: string): Promise<TreeDiffReply>;
   /** Saves `text` at `level`; with `expect`, the `hash` a read of `path` gave, only if the file is still as that read found it (else RPE answers 409 with the file's `hash` now, in the error's `fields`, and writes nothing). */
   save(path: string, level: WriteLevel, text: string, expect?: string): Promise<FileWrittenReply>;
-  remove(path: string, contents?: boolean): Promise<{ removed: string }>;
+  /** Deletes a file or folder of his; `contents` lets a folder go with all it holds, `dropVersions` takes the file's earlier versions with it (else they are kept). */
+  remove(path: string, contents?: boolean, dropVersions?: boolean): Promise<{ removed: string }>;
   switchName(path: string, level: FileSwitchAsk["level"], off: boolean): Promise<FileWrittenReply>;
   pin(path: string, level: FilePinAsk["level"], agent: string, pinned: boolean): Promise<FileWrittenReply>;
   suggestions(): Promise<SuggestionsReply>;
@@ -62,10 +63,18 @@ export interface FilesCalls {
   versions(path: string): Promise<FileVersionsReply>;
   /** One of them whole, by when it was kept. */
   version(path: string, at: number): Promise<FileVersionsReply>;
+  /** Every file of the view that has earlier versions kept, those of deleted files among them. */
+  allVersions(): Promise<VersionedFilesReply>;
+  /** Every pin of every level, with whether its file and its agent are there. */
+  pins(): Promise<FilePins>;
+  /** A file as RPE gives it for a download, its text. */
+  raw(path: string): Promise<string>;
+  /** The most bytes a request RPE takes may carry (`server.maxBodyBytes`); null where RPE does not say. */
+  bodyLimit(): Promise<number | null>;
 }
 
 /** The calls for `chat` (null: the shipped level and yours alone). */
-export function filesCalls(client: Pick<RpeClient, "call">, chat: string | null): FilesCalls {
+export function filesCalls(client: Pick<RpeClient, "call"> & Partial<Pick<RpeClient, "raw">>, chat: string | null): FilesCalls {
   const query = chat === null ? {} : { chat };
   const body = chat === null ? {} : { chat };
   return {
@@ -74,7 +83,7 @@ export function filesCalls(client: Pick<RpeClient, "call">, chat: string | null)
     read: (path, offset, length) => client.call("GET /api/v1/files/*", { "*": path }, { query: { ...query, offset, length } }),
     diff: (path) => client.call("GET /api/v1/files-diff/*", { "*": path }, { query }),
     save: (path, level, text, expect) => client.call("PUT /api/v1/files/*", { "*": path }, { body: { level, text, ...(expect === undefined ? {} : { expect }), ...query } }),
-    remove: (path, contents) => client.call("DELETE /api/v1/files/*", { "*": path }, { query: contents === true ? { ...query, contents: true } : query }),
+    remove: (path, contents, dropVersions) => client.call("DELETE /api/v1/files/*", { "*": path }, { query: { ...query, ...(contents === true ? { contents: true } : {}), ...(dropVersions === true ? { dropVersions: true } : {}) } }),
     switchName: (path, level, off) => client.call("PUT /api/v1/files-off/*", { "*": path }, { body: { level, off, ...query } }),
     pin: (path, level, agent, pinned) => client.call("PUT /api/v1/files-pin/*", { "*": path }, { body: { level, agent, pinned, ...query } }),
     suggestions: () => client.call("GET /api/v1/suggestions", {}, { query: { ...query, state: "open" } }),
@@ -88,6 +97,14 @@ export function filesCalls(client: Pick<RpeClient, "call">, chat: string | null)
     copy: (from, to) => client.call("POST /api/v1/files-copy", {}, { body: { from, to, ...body } }),
     versions: (path) => client.call("GET /api/v1/files-versions/*", { "*": path }, { query }),
     version: (path, at) => client.call("GET /api/v1/files-versions/*", { "*": path }, { query: { ...query, at } }),
+    allVersions: () => client.call("GET /api/v1/files-versions", {}, { query }),
+    pins: () => client.call("GET /api/v1/files-pins", {}, { query }),
+    raw: (path) => (client.raw === undefined ? Promise.reject(new Error("This page cannot download a file.")) : client.raw(`/api/v1/files-raw/${path.split("/").map(encodeURIComponent).join("/")}${chat === null ? "" : `?chat=${encodeURIComponent(chat)}`}`)),
+    bodyLimit: () =>
+      client.call("GET /api/v1/settings/values", {}, { query: { under: "server.maxBodyBytes" } }).then(
+        (got) => (typeof got.values["server.maxBodyBytes"] === "number" ? got.values["server.maxBodyBytes"] : null),
+        () => null,
+      ),
   };
 }
 
@@ -107,6 +124,11 @@ export interface BrowseShown {
   levels: LayerLevel[];
   /** A search that ran out of its time. */
   stopped: "time" | null;
+}
+
+/** The bytes of the request that writes `text` at `level`, as the page sends it: the body is the text as JSON, with the level and the chat. */
+export function bodySize(level: WriteLevel, text: string, chat: string | null): number {
+  return new TextEncoder().encode(JSON.stringify({ level, text, ...(chat === null ? {} : { chat }) })).length;
 }
 
 /** A file's text read whole: its pieces, one after another, from the first. */
@@ -197,6 +219,27 @@ export interface ApplyShown {
   problem: string | null;
 }
 
+/** A folder opened in place in the tree: its entries as read so far, and where the next page starts. */
+export interface TreeFolder {
+  items: TreeListed[];
+  next: string | null;
+  loading: boolean;
+  problem: string | null;
+}
+
+/** Every pin of every level, once read. */
+export interface PinsShown {
+  list: FilePins["pins"] | null;
+  problem: string | null;
+}
+
+/** The files that have earlier versions kept, those of deleted files among them, once read; and the one whose versions are open, with the version read. */
+export interface VersionedShown {
+  files: VersionedFilesReply["files"] | null;
+  problem: string | null;
+  open: { path: string; list: FileVersionRow[] | null; gone: boolean; problem: string | null; read: { at: number; text: string } | null } | null;
+}
+
 export interface FilesShown {
   browse: BrowseShown;
   /** The files open, in the order they were opened. */
@@ -207,6 +250,16 @@ export interface FilesShown {
   open: OpenFile | null;
   /** A tab with unsaved text that is being closed, asked about before it goes. */
   closing: string | null;
+  /** The folders opened in place in the tree, by path. */
+  tree: Readonly<Record<string, TreeFolder>>;
+  /** The row whose panel of actions is open (move, copy, delete, download), and whether its delete asks. */
+  acting: { path: string; deleting: boolean } | null;
+  /** The pins of every level once asked for; null until then. */
+  pins: PinsShown | null;
+  /** The earlier versions of files once asked for; null until then. */
+  versioned: VersionedShown | null;
+  /** The most bytes one request may carry, as RPE says; null until read, and where it does not say. */
+  uploadLimit: number | null;
   suggestions: SuggestionsShown;
   /** The definitions the chat's view holds, by name; null until read. */
   agents: string[] | null;
@@ -222,7 +275,7 @@ export interface FilesShown {
 
 export const NO_BROWSE: BrowseShown = { folder: "", search: "", items: [], next: null, loading: true, problem: null, levels: [], stopped: null };
 export const NO_APPLY: ApplyShown = { busy: false, note: null, problem: null };
-export const NO_FILES: FilesShown = { browse: NO_BROWSE, tabs: [], active: null, open: null, closing: null, suggestions: { list: null, problem: null, editing: null, levels: {} }, agents: null, stack: null, apply: NO_APPLY, busy: false, refusal: null, deleting: null, pinning: { agent: "", level: null } };
+export const NO_FILES: FilesShown = { browse: NO_BROWSE, tabs: [], active: null, open: null, closing: null, tree: {}, acting: null, pins: null, versioned: null, uploadLimit: null, suggestions: { list: null, problem: null, editing: null, levels: {} }, agents: null, stack: null, apply: NO_APPLY, busy: false, refusal: null, deleting: null, pinning: { agent: "", level: null } };
 
 /** The entry the listing holds for a path, among those read. */
 export function entryOf(browse: BrowseShown, path: string): TreeFileRow | undefined {
@@ -296,6 +349,24 @@ export interface FilesControl {
   make(path: string, level: WriteLevel, shippedPath: string | null): void;
   move(from: string, to: string): void;
   copy(from: string, to: string): void;
+  /** Opens or shuts the panel of actions of a row. */
+  act(acting: FilesShown["acting"]): void;
+  /** Opens a folder in place in the tree, or shuts it; and reads the next page of one opened. */
+  expand(path: string): void;
+  expandMore(path: string): void;
+  /** Deletes a file of his by its row; its earlier versions are kept unless `dropVersions`. */
+  removeFile(path: string, dropVersions: boolean): void;
+  /** Saves a file read in the page at a level, if it fits in a request RPE takes, and opens it. */
+  upload(path: string, level: WriteLevel, text: string): void;
+  /** Gives the file whole for download. */
+  download(path: string): void;
+  /** Reads every level's pins. */
+  readPins(): void;
+  /** Reads the files that have earlier versions, and opens the versions of one (null shuts it), reads one, or restores a deleted file as it was at one. */
+  readVersioned(): void;
+  openVersions(path: string | null): void;
+  readVersion(at: number): void;
+  restoreVersion(at: number): void;
   /** Reads the folder and the suggestions again. */
   refresh(): void;
   stop(): void;
@@ -318,7 +389,7 @@ export function afterOf(lines: readonly DiffRow[]): string {
  * tab's answer that comes after it was closed is let go, and so is all that comes back once `stop()` is called (the page has
  * left, or moved to another chat).
  */
-export function filesControl(calls: FilesCalls, limits: () => FilesLimits, onChange: (shown: FilesShown) => void, start: { folder: string; file: string | null } = { folder: "", file: null }): FilesControl {
+export function filesControl(calls: FilesCalls, limits: () => FilesLimits, onChange: (shown: FilesShown) => void, start: { folder: string; file: string | null; search?: string } = { folder: "", file: null }, deliver: (name: string, text: string) => void = () => undefined): FilesControl {
   let shown = NO_FILES;
   let alive = true;
   /** The number of the tab opened last. */
@@ -372,9 +443,42 @@ export function filesControl(calls: FilesCalls, limits: () => FilesLimits, onCha
       show({ ...shown, agents: [...new Set(names)].sort() });
     });
   };
+  /** Reads a folder opened in place: its first page, or the page after `after`. What it held stays while it is read. */
+  const readTree = (path: string, after: string | undefined): void => {
+    const held = shown.tree[path];
+    show({ ...shown, tree: { ...shown.tree, [path]: { items: held?.items ?? [], next: held?.next ?? null, loading: true, problem: null } } });
+    calls.folder(path, null, after, limits().entries).then(
+      (got) => {
+        const now = shown.tree[path];
+        if (now === undefined) return;
+        show({ ...shown, tree: { ...shown.tree, [path]: { items: after === undefined ? got.items : [...now.items, ...got.items], next: got.next, loading: false, problem: null } } });
+      },
+      (error: unknown) => {
+        const now = shown.tree[path];
+        if (now !== undefined) show({ ...shown, tree: { ...shown.tree, [path]: { ...now, loading: false, problem: errorWords(error) } } });
+      },
+    );
+  };
+  const readPins = (): void => {
+    show({ ...shown, pins: { list: shown.pins?.list ?? null, problem: null } });
+    calls.pins().then(
+      (got) => show({ ...shown, pins: { list: got.pins, problem: null } }),
+      (error: unknown) => show({ ...shown, pins: { list: shown.pins?.list ?? null, problem: errorWords(error) } }),
+    );
+  };
+  const readVersioned = (): void => {
+    show({ ...shown, versioned: { files: shown.versioned?.files ?? null, problem: null, open: shown.versioned?.open ?? null } });
+    calls.allVersions().then(
+      (got) => show({ ...shown, versioned: { ...(shown.versioned ?? { open: null }), files: got.files, problem: null } }),
+      (error: unknown) => show({ ...shown, versioned: { ...(shown.versioned ?? { files: null, open: null }), problem: errorWords(error) } }),
+    );
+  };
   const refresh = (): void => {
     read(shown.browse.folder, shown.browse.search, undefined);
     readSuggestions();
+    for (const path of Object.keys(shown.tree)) readTree(path, undefined);
+    if (shown.pins !== null) readPins();
+    if (shown.versioned !== null) readVersioned();
   };
   /** Reads the next piece of the tab's file and puts it behind what is read; whether it was read. */
   const pieceOf = async (id: number): Promise<boolean> => {
@@ -476,9 +580,10 @@ export function filesControl(calls: FilesCalls, limits: () => FilesLimits, onCha
       (error: unknown) => settled({ kind, label, text: null, problem: errorWords(error) }),
     );
   };
-  read(start.folder, "", undefined);
+  read(start.search === undefined ? start.folder : "", start.search ?? "", undefined);
   readSuggestions();
   readAgents();
+  calls.bodyLimit().then((limit) => show({ ...shown, uploadLimit: limit }));
   if (start.file !== null) openFile(start.file, false);
   const active = (): OpenFile | null => shown.open;
   return {
@@ -681,6 +786,82 @@ export function filesControl(calls: FilesCalls, limits: () => FilesLimits, onCha
     },
     copy(from, to) {
       ask("make", () => calls.copy(from, to), () => undefined);
+    },
+    act: (acting) => show({ ...shown, acting }),
+    expand(path) {
+      if (shown.tree[path] !== undefined) {
+        const { [path]: _shut, ...rest } = shown.tree;
+        show({ ...shown, tree: rest });
+      } else readTree(path, undefined);
+    },
+    expandMore(path) {
+      const now = shown.tree[path];
+      if (now !== undefined && now.next !== null && !now.loading) readTree(path, now.next);
+    },
+    removeFile(path, dropVersions) {
+      ask("make", () => calls.remove(path, false, dropVersions), () => (shown.tabs.some((t) => t.path === path) ? drop(path) : undefined));
+    },
+    upload(path, level, text) {
+      // A file past what one request may carry is not sent: the size is the body's own (the text as JSON, as the page writes it).
+      const size = bodySize(level, text, calls.chat);
+      const limit = shown.uploadLimit;
+      if (limit !== null && size > limit) {
+        show({ ...shown, refusal: { at: "make", words: `${path} is ${bytesWords(size)} as RPE is sent it, more than the ${bytesWords(limit)} a request may carry (the setting server.maxBodyBytes). Nothing was uploaded.` } });
+        return;
+      }
+      ask("make", () => calls.save(path, level, text), (made) => openFile(made.file?.path ?? path, true));
+    },
+    download(path) {
+      calls.raw(path).then(
+        (text) => deliver(path.slice(path.lastIndexOf("/") + 1), text),
+        (error: unknown) => show({ ...shown, refusal: { at: "make", words: errorWords(error) } }),
+      );
+    },
+    readPins,
+    readVersioned,
+    openVersions(path) {
+      const held = shown.versioned ?? { files: null, problem: null, open: null };
+      if (path === null) {
+        show({ ...shown, versioned: { ...held, open: null } });
+        return;
+      }
+      show({ ...shown, versioned: { ...held, open: { path, list: null, gone: false, problem: null, read: null } } });
+      const settle = (next: Partial<NonNullable<VersionedShown["open"]>>): void => {
+        const now = shown.versioned;
+        if (now?.open?.path === path) show({ ...shown, versioned: { ...now, open: { ...now.open, ...next } } });
+      };
+      calls.versions(path).then(
+        (got) => settle({ list: got.versions, gone: got.gone }),
+        (error: unknown) => settle({ problem: errorWords(error) }),
+      );
+    },
+    readVersion(at) {
+      const path = shown.versioned?.open?.path;
+      if (path === undefined) return;
+      calls.version(path, at).then(
+        (got) => {
+          const now = shown.versioned;
+          if (now?.open?.path === path && got.version !== null) show({ ...shown, versioned: { ...now, open: { ...now.open, read: { at, text: got.version.text } } } });
+        },
+        (error: unknown) => {
+          const now = shown.versioned;
+          if (now?.open?.path === path) show({ ...shown, versioned: { ...now, open: { ...now.open, problem: errorWords(error) } } });
+        },
+      );
+    },
+    restoreVersion(at) {
+      const path = shown.versioned?.open?.path;
+      if (path === undefined) return;
+      // A deleted file comes back as the file it was at that time, its name and its level as they were.
+      ask(
+        "make",
+        async () => {
+          const got = await calls.version(path, at);
+          if (got.version === null) throw new Error("RPE no longer keeps that version.");
+          return calls.save(path, suggestedLevel(path), got.version.text);
+        },
+        (made) => openFile(made.file?.path ?? path, true),
+      );
     },
     refresh,
     stop() {

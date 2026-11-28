@@ -64,6 +64,7 @@ function heldClient(): RpeClient & { asked: Asked[]; listener(): LiveListener; c
       for (const w of waiting.filter((x) => x.n < asked.length)) w.resolve(asked[w.n] as Asked);
       return promise;
     },
+    raw: () => new Promise<never>(() => undefined),
     follow(_chat, l) {
       listener = l;
       return () => {
