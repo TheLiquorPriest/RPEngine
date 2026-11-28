@@ -60,7 +60,7 @@ const APPENDIX_E: readonly string[] = [
   // E.5
   ...["sandbox", "long-input", "scene-end", "chapter-pass", "bootstrap", "casting", "lore-proposals", "places-and-maps", "economy", "items-and-wardrobe", "vehicles", "ruleset-and-sheets", "combat", "quests", "time", "groups"].map((name) => `.skills/${name}/SKILL.md`),
   // The craft skills adapted from story-skills.
-  ...["scene-craft", "player-agency", "continuity", "story-arcs", "theme", "genre", "prose-craft", "voice"].map((name) => `.skills/${name}/SKILL.md`),
+  ...["scene-craft", "player-agency", "continuity", "story-arcs", "theme", "genre", "prose-craft", "voice", "verse", "research"].map((name) => `.skills/${name}/SKILL.md`),
   // E.6
   ...["reply-contract", "prompt-frame", "briefing", "world-state", "lore-map", "delegate-brief", "question", "compaction", "continue-after-rule", "carried", "progress", "notices", "judge", "engine-answers"].map((name) => `.prompts/${name}.md`),
 ];
