@@ -3,6 +3,7 @@
 
 import type { PageEntry } from "./page-entry";
 import { entry as agentsPage } from "./pages/agents";
+import { entry as assistantPage } from "./pages/assistant";
 import { entry as buildPage } from "./pages/build";
 import { entry as castPage } from "./pages/cast";
 import { entry as chatsPage } from "./pages/chats";
@@ -27,4 +28,4 @@ import { entry as turnsPage } from "./pages/turns";
 import { entry as usagePage } from "./pages/usage";
 import { entry as worldPage } from "./pages/world";
 
-export const PAGES: readonly PageEntry[] = [agentsPage, buildPage, castPage, chatsPage, connectionsPage, filesPage, gmPage, jobsPage, livePage, lorePage, migrationPage, placesPage, playPage, promptPage, questsPage, rulesPage, runtimePage, sessionsPage, settingsPage, storagePage, storyPage, turnsPage, usagePage, worldPage].sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
+export const PAGES: readonly PageEntry[] = [agentsPage, assistantPage, buildPage, castPage, chatsPage, connectionsPage, filesPage, gmPage, jobsPage, livePage, lorePage, migrationPage, placesPage, playPage, promptPage, questsPage, rulesPage, runtimePage, sessionsPage, settingsPage, storagePage, storyPage, turnsPage, usagePage, worldPage].sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));

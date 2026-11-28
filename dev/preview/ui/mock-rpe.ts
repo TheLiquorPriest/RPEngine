@@ -27,6 +27,7 @@ import { buildAnswer, buildControl } from "./mock-build";
 import { CHATS, CONTINUED, earlierTurn, EARLIER, RECORDED, RUN, summaryOf, T0, turnOf, worldAt } from "../../../test/ui/recorded";
 import { READ_IN, turnUse, usageSpan, withUse } from "../../../test/ui/usage-recorded";
 import { migrationAnswer, migrationControl } from "./mock-migration";
+import { talksAnswer } from "./mock-talks";
 import { playAnswer } from "./mock-play";
 import { recordsAnswer, recordsControl } from "./mock-records";
 import { settingsAnswer } from "./mock-settings";
@@ -69,6 +70,13 @@ let standing: ExtensionStatusReply = STANDINGS.well as ExtensionStatusReply;
 function publish(event: LiveEvent): void {
   const text = JSON.stringify({ type: "events", chat: event.chat, events: [event] });
   for (const ws of sockets) if (ws.data.follows.has(event.chat)) ws.send(text);
+}
+
+/** Sends an event of the Assistant's threads (mock-talks.ts) on a channel, numbered as the hub numbers it. */
+function sendOn(channel: string, event: Omit<LiveEvent, "chat" | "seq" | "at">): void {
+  const seq = (seqs.get(channel) ?? 0) + 1;
+  seqs.set(channel, seq);
+  publish({ ...event, chat: channel, seq, at: Date.now() } as LiveEvent);
 }
 
 /** Tells a chat's followers that its state changed, as RPE's hub does after a change made from a panel (mock-play.ts). */
@@ -305,6 +313,7 @@ export function rpeAnswer(request: Request, server: Server<PreviewSocket>): Resp
   if (!credential) return answer(401, { error: "This needs a page token or the web UI's token." });
   if (path === "/api/v1/status/extension") return answer(200, standing);
   if (path.startsWith("/api/v1/connections")) return connectionsAnswer(request, path);
+  if (path.startsWith("/api/v1/talks")) return talksAnswer(request, url, sendOn).then((got) => got ?? answer(404, { error: `RPE has no ${request.method} ${path}.` }));
   if (path.startsWith("/api/v1/files") || path.startsWith("/api/v1/suggestions") || path.startsWith("/api/v1/storage")) return treeAnswer(request, url).then((got) => got ?? answer(404, { error: `RPE has no ${request.method} ${path}.` }));
   if (path === "/api/v1/settings") return settingsAnswer(request, url);
   if (path === "/api/v1/migration") return migrationAnswer(request);

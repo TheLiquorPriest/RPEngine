@@ -61,7 +61,7 @@ const pagesOf = (shell: Shell): PageEntry[] => PAGES.filter((item) => item.shell
 describe("the bars of pages", () => {
   test("at the foot of the web shell at phone width, the chats and each chat's own pages stay in the bar, and every page is reached with a tap or two", async () => {
     const bar = await drawn("foot", "live");
-    expect(bar.bar()).toEqual(["Chats", "Live", "Turns", "World", "GM", "Play", "More"]);
+    expect(bar.bar()).toEqual(["Chats", "Assistant", "Live", "Turns", "World", "GM", "Play", "More"]);
     for (const item of pagesOf("web")) {
       await bar.tap(item.title);
       expect(bar.list()).toBeNull();
@@ -72,7 +72,7 @@ describe("the bars of pages", () => {
 
   test("atop the drawer, each chat's own pages stay in the bar, and every page of the drawer is reached with a tap or two", async () => {
     const bar = await drawn("drawer", "live");
-    expect(bar.bar()).toEqual(["Live", "Turns", "World", "GM", "Play", "More"]);
+    expect(bar.bar()).toEqual(["Assistant", "Live", "Turns", "World", "GM", "Play", "More"]);
     for (const item of pagesOf("drawer")) await bar.tap(item.title);
     expect(bar.gone).toEqual(pagesOf("drawer").map((item) => item.id));
     await bar.close();

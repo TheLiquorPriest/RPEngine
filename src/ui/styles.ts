@@ -105,6 +105,14 @@ const OWN_CSS = `
 .rpe-gauge-reserve{background:var(--lre-hairline)}
 .rpe-window[data-full=yes] .rpe-gauge-held{background:var(--lre-warn)}
 .rpe-open-session{min-width:0}
+.rpe-talk>li{min-width:0}
+.rpe-talk-user{border-left:3px solid var(--lre-accent);padding-left:var(--lre-s2)}
+.rpe-talk-user .rpe-pre{background:none;padding:0;margin:0}
+.rpe-talk-tool{padding:var(--lre-s2) var(--lre-s3);border:1px solid var(--lre-hairline);border-radius:var(--lre-r)}
+.rpe-talk-tool-name{font-family:var(--lre-mono);font-weight:600;overflow-wrap:anywhere}
+.rpe-talk-composer{position:sticky;bottom:0;padding:var(--lre-s2) 0;background:var(--lre-surface)}
+.rpe-talk-composer fieldset{border:0;margin:0;padding:0}
+.rpe-talk-composer textarea.lre-input{font-family:inherit;font-size:var(--lre-fs-md)}
 .rpe-measure{container-type:inline-size;min-width:0}
 .rpe-measure-modes{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--lre-s3);min-width:0}
 .rpe-measure-mode{min-width:0;padding:var(--lre-s3);border:1px solid var(--lre-hairline);border-radius:var(--lre-r-lg)}
