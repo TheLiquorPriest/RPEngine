@@ -6,6 +6,7 @@ import type { JsonObject, JsonValue } from "rp-harness/contract";
 import type { Reply } from "../iface/kit";
 import type { Fields } from "../iface/texts";
 import { isRecord } from "../shared/json";
+import { getAt, parsePointer } from "../shared/json-patch";
 
 /** What a value holds, as an outline shows it: how many members, items or characters; a number, true, false and null as they are. */
 export function held(value: JsonValue): JsonValue {
@@ -48,4 +49,27 @@ export function readingAnswer(reply: Reply, reading: Reading, lines: ReadingLine
   if (reading.kind === "whole") return reply.line(lines.whole, said).data({ ...base, value: reading.value });
   if (reading.kind === "outline") return reply.line(lines.outline, { ...said, size: reading.size }).data({ ...base, size: reading.size, outline: reading.outline });
   return reply.line(lines.piece, { ...said, from: reading.from, to: reading.to, size: reading.size }).data({ ...base, size: reading.size, offset: reading.from, next: reading.next, text: reading.text });
+}
+
+/** The lines a family reads a view at a pointer with: the three of a reading (`ReadingLines`), a pointer that cannot be read (it gets `at` and `why`) and one that points at nothing (`at`). */
+export interface PointerLines extends ReadingLines {
+  badPointer: string;
+  nothingAt: string;
+}
+
+/**
+ * A view read at a JSON pointer (`ask.at`, none for the whole) as one answer of `ask.chars` holds it (`readingAnswer`), or in pieces from `ask.offset`;
+ * a pointer that cannot be read, or points at nothing, is a failed answer in the family's lines. `said` and `base` are the line's fields and the data that go
+ * with every reading; the pointer is added to both.
+ */
+export function pointedAnswer(reply: Reply, view: JsonValue, ask: { at: string; offset: number | undefined; chars: number }, lines: PointerLines, said: Fields, base: JsonObject): Reply {
+  let tokens: string[];
+  try {
+    tokens = parsePointer(ask.at);
+  } catch (error) {
+    return reply.line(lines.badPointer, { at: ask.at, why: error instanceof Error ? error.message : String(error) }).fail();
+  }
+  const value = getAt(view, tokens);
+  if (value === undefined) return reply.line(lines.nothingAt, { at: ask.at }).fail();
+  return readingAnswer(reply, readOf(value, ask.chars, ask.offset), lines, { ...said, at: ask.at }, { ...base, at: ask.at });
 }

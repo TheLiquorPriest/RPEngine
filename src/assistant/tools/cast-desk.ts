@@ -13,9 +13,8 @@ import { CASTINGS, SOURCE_KINDS } from "../../cast/record";
 import type { CastOps } from "../../cast/routes";
 import { CHARACTER_LISTS, type CastBaseAsk, type CastPerceptionAsk, type CastSourceAsk, type CharacterList } from "../../cast/shapes";
 import { oneOf, type Reply, TEXT, TEXTS, WHOLE, YES_NO } from "../../iface/kit";
-import { getAt, parsePointer } from "../../shared/json-patch";
 import { type AssistantCall, type AssistantFamily, receipt } from "../kit";
-import { readingAnswer, readOf } from "../outline";
+import { pointedAnswer } from "../outline";
 import { plain } from "../plain";
 import { refusing } from "../refused";
 
@@ -81,19 +80,9 @@ export const family: AssistantFamily = {
           const part = listOf(args.part);
           const skip = whole(args.skip);
           const view = plain(list ?? (await cast.character(user, chat, who, { turn: asked, part, skip })));
-          const at = text(args.at);
-          let tokens: string[];
-          try {
-            tokens = parsePointer(at);
-          } catch (error) {
-            return call.reply().line("read_bad_pointer", { at, why: error instanceof Error ? error.message : String(error) }).fail();
-          }
-          const value = getAt(view, tokens);
-          if (value === undefined) return call.reply().line("read_nothing_at", { at }).fail();
           // What is longer than one answer holds is an outline to read further into, or its text read in pieces from `offset`.
-          const reading = readOf(value, call.settings.worldChars, whole(args.offset));
-          const base: JsonObject = { chat, ...(who === "" ? {} : { who }), ...(turn === "" ? {} : { turn }), at };
-          return readingAnswer(call.reply(), reading, { whole: who === "" ? "cast_read" : "character_read", outline: "read_outline", piece: "read_piece" }, { chat, who, at }, base);
+          const lines = { whole: who === "" ? "cast_read" : "character_read", outline: "read_outline", piece: "read_piece", badPointer: "read_bad_pointer", nothingAt: "read_nothing_at" };
+          return pointedAnswer(call.reply(), view, { at: text(args.at), offset: whole(args.offset), chars: call.settings.worldChars }, lines, { chat, who }, { chat, ...(who === "" ? {} : { who }), ...(turn === "" ? {} : { turn }) });
         });
       },
     },
