@@ -11,8 +11,8 @@ import { isRecord } from "../shared/json";
 
 /** The statement's file, beside the app file. */
 export const STATEMENT_FILE = "rpe.files.json";
-/** The app file and the folders it reads beside it, which the statement covers. */
-export const COVERED = ["rpe.js", "guidance", "guidance-harness", "ui"] as const;
+/** The app file and the folders it reads beside it, which the statement covers: the build's documents among them. */
+export const COVERED = ["rpe.js", "guidance", "guidance-harness", "ui", "docs", "docs-harness"] as const;
 
 export interface Statement {
   /** The build's id. */
