@@ -76,6 +76,7 @@ import { globalConfig, turnSettings, usageRowsKeptDays } from "./settings";
 import { SinceKept } from "./since";
 import { closedScenesAt, countedOn, scenesAcross, scenesOf, stagesAt } from "./stage";
 import { guidanceTexts } from "./texts";
+import { Talks } from "./talk";
 import { type TurnTrace, turnTrace } from "./trace";
 import { agentNaming, characterName, type MigratedSource, NO_SESSION, tokenCount, turnErrorWords, TurnLane } from "./turns";
 import { CallRows } from "./usage";
@@ -382,6 +383,8 @@ export interface Turns {
   castJobs: JobsOf;
   /** Old messages hidden in Lumiverse by RPE (plan 3.2.1 item 11): its record, the hide after a turn, Unhide all and the status, for the story's routes. */
   hide: HistoryHide;
+  /** The Assistant's threads (`talk.ts`): opened and sent to, their ids and chats, what their tools changed, for the talk routes. */
+  talks: Talks;
 }
 
 export function buildTurns(app: App, options: TurnsOptions): Turns {
@@ -705,11 +708,14 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     return into === null ? scope : { ...scope, turn: into };
   };
   const lorePorts = lorePort(lore, loreIndex);
+  // The Assistant's threads: their ids and chats, what their tools changed, the gate each message came with, given as `talk:gate`.
+  const talks = new Talks({ db: app.db, writes: app.writes, store, files, live: app.live, log: app.log, now: () => clock.now(), harness: () => harness, place });
   // A job's end is told through `events.job`, which records it; the lane, made below, brings the sessions of its turn up to date. Each
   // change of a job's state is told to every page that follows his jobs, by the job's row, its brief cut as the shared levels say now: a
   // page that has the job open reads it whole by its id. What tools an agent's definition holds is RPH's reading of the definition in
-  // force at the scope, the one the Agents page lists.
-  const eventsDeps: EventsDeps = { db: app.db, writes: app.writes, store, runs, files, sources, search: memorySearch, loreIndex, notes, suggestions, tools: async (scope, definition) => (await harness.definitions.list(scope)).find((d) => d.name === definition)?.tools ?? [], proposals: options.proposals, due, ...(options.views !== undefined ? { views: options.views } : {}), now: () => clock.now(), jobEnded: (user, chat, turn) => lane.sessionsAfter(user, chat, turn), jobTold: (job) => JOB_KIND.publish(app.live, LIVE_JOBS, { job: jobRowOf(job, globalConfig(app.paths.files, app.log)) }), kept: (user, chat, turn) => prompts.keptAt(user, chat, turn), log: app.log };
+  // force at the scope, the one the Agents page lists. A view given by name is a thread's own first (`talk:gate`), then a host's.
+  const views = async (scope: RunScope, agent: AgentRef, ref: string): Promise<string | null> => (await talks.view(scope, ref)) ?? (await options.views?.(scope, agent, ref)) ?? null;
+  const eventsDeps: EventsDeps = { db: app.db, writes: app.writes, store, runs, files, sources, search: memorySearch, loreIndex, notes, suggestions, tools: async (scope, definition) => (await harness.definitions.list(scope)).find((d) => d.name === definition)?.tools ?? [], proposals: options.proposals, due, views, now: () => clock.now(), jobEnded: (user, chat, turn) => lane.sessionsAfter(user, chat, turn), jobTold: (job) => JOB_KIND.publish(app.live, LIVE_JOBS, { job: jobRowOf(job, globalConfig(app.paths.files, app.log)) }), kept: (user, chat, turn) => prompts.keptAt(user, chat, turn), log: app.log };
   const events = turnEvents(eventsDeps);
   const env: Environment = {
     id: "rpe",
@@ -733,19 +739,25 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     // RPE's tools are a chat's: a job of no chat is given none of them. A call works at the turn its scope is joined to, and what it keeps
     // of its own (the whole of an answer given as a receipt) goes to its own turn's folder, where RPH keeps the rest of the call. A talk
     // (a thread of the Assistant) is given the Assistant's families besides: a talk of a chat beside the chat's tools, a talk of no chat
-    // beside what the no-chat hook gives.
+    // beside what the no-chat hook gives. Each tool call of a talk keeps what it changed with the thread, for the thread's Undo.
     tools: {
       all: async (scope) => {
         const talk = isTalk(scope) ? await assistantTools(assistant, scope, files) : [];
-        if (scope.chat === undefined) return [...((await options.jobTools?.(scope)) ?? []), ...talk];
-        const own: HostTool[] = (await hostTools(joined(scope))).map((tool) => ({
-          ...tool,
-          run: (args, ctx) => {
-            const at: AreaCtx = { ...ctx, scope: joined(ctx.scope), folders: ctx.scope };
-            return tool.run(args, at);
-          },
-        }));
-        return [...own, ...talk];
+        const tools: HostTool[] =
+          scope.chat === undefined
+            ? [...((await options.jobTools?.(scope)) ?? []), ...talk]
+            : [
+                ...(await hostTools(joined(scope))).map((tool): HostTool => ({
+                  ...tool,
+                  run: (args, ctx) => {
+                    const at: AreaCtx = { ...ctx, scope: joined(ctx.scope), folders: ctx.scope };
+                    return tool.run(args, at);
+                  },
+                })),
+                ...talk,
+              ];
+        if (!isTalk(scope)) return tools;
+        return tools.map((tool): HostTool => ({ ...tool, run: async (args, ctx) => await talks.made(ctx.scope, tool.name, ctx.callId, await tool.run(args, ctx)) }));
       },
     },
     // `gap_check`'s places beside the chat and the lore: the folded state and the story record, at the check's turn as it is joined.
@@ -884,6 +896,6 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       return new Map(here.map((e) => [e.id, { tokens: e.hash === null ? null : Math.ceil(e.chars / settings.charsPerToken), status: e.status === "gone" ? null : e.status, lead: did?.get(e.id) ?? null }] as const));
     },
   };
-  built = { lane, store, harness, env, facts, files, chats, take, place, prompts, loreTurns, runs, requests, approvals, writes: app.writes, marks, trace, calls, lore, secretSettings, secretMarks, loreIndex, notes, suggestions, projection, meaning, stateIndex, given, sources, placeSources, castKnowledge, castJobs, hide };
+  built = { lane, store, harness, env, facts, files, chats, take, place, prompts, loreTurns, runs, requests, approvals, writes: app.writes, marks, trace, calls, lore, secretSettings, secretMarks, loreIndex, notes, suggestions, projection, meaning, stateIndex, given, sources, placeSources, castKnowledge, castJobs, hide, talks };
   return built;
 }

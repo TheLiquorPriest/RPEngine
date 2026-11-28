@@ -12,7 +12,8 @@
 // (`turn_told`: suggestions, attachments asked for, drops, the release and the end), what the player asked for beside his words,
 // kept with the turn that answered it (`request`), what a comparison of a chat's path found (`since_found`), which of these a turn
 // was told (`since_told`), the marks each turn carries (`turn_mark`), each model call as a row of its own (`call`) and what each
-// agent was handed as it started (`agent_sent`). A job's whole record is one row of the store area's `job`.
+// agent was handed as it started (`agent_sent`), and the Assistant's threads with the chat each is of (`talk`) and the store's changes
+// their tool calls made (`talk_change`). A job's whole record is one row of the store area's `job`.
 
 export type TableStep = { readonly version: number; readonly name: string; readonly sql: string };
 
@@ -662,6 +663,32 @@ CREATE TABLE agent_sent (
 );
 CREATE INDEX agent_sent_started ON agent_sent (user, started);
 CREATE INDEX agent_sent_turn ON agent_sent (user, turn) WHERE turn IS NOT NULL;
+`,
+  },
+  {
+    version: 27,
+    name: "the Assistant's threads and what their tools changed",
+    // `talk` (`talk.ts`): each thread RPE opened for the Assistant, by the session id it minted, with the chat it is of (null for one
+    // of no chat, kept at the user's level) and when it opened: RPH keeps the thread itself by its chat and session, and a page names
+    // a thread by its id alone. `talk_change`: each change of the store a tool call in a thread made (its receipt's ids), with the tool
+    // and the call, so the thread's Undo undoes what that thread made and nothing else.
+    sql: `
+CREATE TABLE talk (
+  user TEXT NOT NULL,
+  id TEXT NOT NULL,
+  chat TEXT,
+  opened INTEGER NOT NULL,
+  PRIMARY KEY (user, id)
+);
+CREATE TABLE talk_change (
+  user TEXT NOT NULL,
+  talk TEXT NOT NULL,
+  change INTEGER NOT NULL,
+  tool TEXT NOT NULL,
+  call TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  PRIMARY KEY (user, talk, change)
+);
 `,
   },
 ];

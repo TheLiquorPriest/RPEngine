@@ -1698,7 +1698,7 @@ export interface LiveBatch {
 }
 
 /** One event as the live socket sends it: of a chat (or of ~jobs, ~user, or an address), numbered from 1 for each, of one of the kinds the socket carries, with that kind's data; an event of a kind declared with a key carries it. */
-export type LiveEvent = { chat: string; seq: number; kind: "trace"; at: number; data: TraceRecord } | { chat: string; seq: number; kind: "delta"; at: number; data: TraceDelta } | { chat: string; seq: number; kind: "reply"; at: number; data: ReplyPiece } | { chat: string; seq: number; kind: "released"; at: number; data: ReplyReleased } | { chat: string; seq: number; kind: "state"; key: "state"; at: number; data: Record<string, never> } | { chat: string; seq: number; kind: "handler_failed"; at: number; data: { op: string; error: string; turn: string; change: number | null } } | { chat: string; seq: number; kind: "requests"; at: number; data: { waiting: number } } | { chat: string; seq: number; kind: "folder"; at: number; data: { turn: string; path: string } } | { chat: string; seq: number; kind: "job"; at: number; data: { job: JobRow } } | { chat: string; seq: number; kind: "empty_reply"; at: number; data: { turn: string; message: string; off: boolean } } | { chat: string; seq: number; kind: "history_hide"; at: number; data: { state: "done" | "failed"; words?: string; hidden?: number; shown?: number } } | { chat: string; seq: number; kind: "world"; at: number; data: WorldChanged } | { chat: string; seq: number; kind: "build_job"; at: number; data: BuildJobChanged } | { chat: string; seq: number; kind: "extension"; at: number; data: ExtensionStatusReply };
+export type LiveEvent = { chat: string; seq: number; kind: "trace"; at: number; data: TraceRecord } | { chat: string; seq: number; kind: "delta"; at: number; data: TraceDelta } | { chat: string; seq: number; kind: "reply"; at: number; data: ReplyPiece } | { chat: string; seq: number; kind: "released"; at: number; data: ReplyReleased } | { chat: string; seq: number; kind: "state"; key: "state"; at: number; data: Record<string, never> } | { chat: string; seq: number; kind: "handler_failed"; at: number; data: { op: string; error: string; turn: string; change: number | null } } | { chat: string; seq: number; kind: "requests"; at: number; data: { waiting: number } } | { chat: string; seq: number; kind: "folder"; at: number; data: { turn: string; path: string } } | { chat: string; seq: number; kind: "job"; at: number; data: { job: JobRow } } | { chat: string; seq: number; kind: "empty_reply"; at: number; data: { turn: string; message: string; off: boolean } } | { chat: string; seq: number; kind: "talk"; at: number; data: { talk: string; say: "progress" | "thinking" | "content" | "finish" | "error"; text?: string; agent?: string; error?: JsonValue } } | { chat: string; seq: number; kind: "history_hide"; at: number; data: { state: "done" | "failed"; words?: string; hidden?: number; shown?: number } } | { chat: string; seq: number; kind: "world"; at: number; data: WorldChanged } | { chat: string; seq: number; kind: "build_job"; at: number; data: BuildJobChanged } | { chat: string; seq: number; kind: "extension"; at: number; data: ExtensionStatusReply };
 
 /** What the live socket sends a page: that following a chat (or a name) began, with the number of its last event then; its events in order, with the numbers of those the hub dropped before them for a page that fell behind; or why it did not take what the page sent. */
 export type LiveMessage = { type: "following"; chat: string; seq: number } | { type: "events"; chat: string; events: LiveEvent[]; missed?: LiveMissed } | { type: "refused"; message: string };
@@ -3004,7 +3004,7 @@ export interface RuleFiring {
   title?: string;
   path: string;
   level: LayerLevel;
-  moment: "stream" | "tool-call" | "tool-result" | "after-message" | "run-end" | "turn-start" | "before-compaction" | "interval";
+  moment: "stream" | "tool-call" | "tool-result" | "after-message" | "run-end" | "turn-start" | "run-start" | "before-compaction" | "interval";
   watched?: "text" | "thinking" | "reply" | "arguments" | "result";
   agent: AgentRef;
   callId?: string;
@@ -3076,6 +3076,8 @@ export interface RuleView {
   why?: "off" | "needs" | "example" | "broken" | "judge";
   judge?: "part" | "yes" | "connection";
   replaces: { level: LayerLevel; path: string }[];
+  /** The skills whose whole text follows the rule's own, by name; absent where it names none. */
+  skills?: string[];
 }
 
 /** How a run ended, whether a reply was released, the limit or the failure, and what every agent of it spent. */
@@ -3350,8 +3352,8 @@ export interface SettingsWrite {
   none?: boolean;
 }
 
-/** One of RPH's shapes of a value: a whole number, at least `least` and at most `most` where it has one; a number, at least `least` where it has one and at most `most` where it has one; one of `values`; yes or no; a line of text that is not blank; or a list of names. */
-export type SettingTakes = { type: "whole"; least: number; most?: number } | { type: "number"; least?: number; most?: number } | { type: "oneOf"; values: readonly string[] } | { type: "yesNo" } | { type: "text" } | { type: "texts" };
+/** One of RPH's shapes of a value: a whole number, at least `least` and at most `most` where it has one; a number, at least `least` where it has one and at most `most` where it has one; one of `values`; yes or no; a line of text that is not blank; a list of names; or a mapping of names, each to one of `values`. */
+export type SettingTakes = { type: "whole"; least: number; most?: number } | { type: "number"; least?: number; most?: number } | { type: "oneOf"; values: readonly string[] } | { type: "yesNo" } | { type: "text" } | { type: "texts" } | { type: "choices"; values: readonly string[] };
 
 /** A setting as the Settings page shows it. */
 export interface SettingView {
@@ -3939,6 +3941,52 @@ export interface TakenKeyAsk {
 
 /** What a level may set a setting to: one of RPH's shapes; a table of names, each to a value of `of` (with `whole`, such a value alone for every name); or a list of records, each holding every field. */
 export type Takes = SettingTakes | { type: "table"; of: SettingTakes; whole?: true } | { type: "records"; fields: readonly { name: string; takes: SettingTakes; about: string }[] };
+
+/** One entry of a thread, oldest first: his message (`steer` or `followUp` where it joined the agent's work), the agent's answer with its thinking (`error` where it failed or was stopped), or one of its tool calls with its arguments, its answer (empty while it runs), `error` where it failed, and the ids of the store's changes it made, which Undo takes. */
+export type TalkEntryShown = { kind: "user"; id: string; at: number; text: string; steer?: true; followUp?: true } | { kind: "agent"; id: string; at: number; agent: AgentRef; text: string; thinking?: string; error?: true } | { kind: "tool"; id: string; at: number; agent: AgentRef; call: string; tool: string; arguments: JsonValue; answer: string; error?: true; changes: number[] };
+
+/** A message to a thread, and whether spoilers are open in the chat as the page has its gate. */
+export interface TalkMessage {
+  message: string;
+  gate: boolean;
+}
+
+/** A new thread: the chat it is of (null: of no chat), his first message, and whether spoilers are open in the chat as the page has its gate. */
+export interface TalkOpen {
+  chat: string | null;
+  message: string;
+  gate: boolean;
+}
+
+/** A thread and a page of its entries, oldest first, ending before the entry `before` asked for; `before`, where the page before this one ends, while earlier entries are left. */
+export interface TalkRead {
+  talk: TalkShown;
+  entries: TalkEntryShown[];
+  before: string | null;
+}
+
+/** A thread as it stands. */
+export interface TalkReply {
+  talk: TalkShown;
+}
+
+/** One of his Assistant's threads: its id, the chat it is of (null: of no chat), the agent it talks with, when it opened and was last at work, whether it is closed (a message opens it again), the run going on in it now (null while it is idle; the page follows it on the live socket), and the first line of its first message. */
+export interface TalkShown {
+  id: string;
+  chat: string | null;
+  agent: string;
+  opened: number;
+  last: number;
+  state: "open" | "closed";
+  run: string | null;
+  first: string;
+}
+
+/** Whether a run of the thread was going on (or one a restart cut off had not been followed by another) and was stopped, and the thread as it stands. */
+export interface TalkStopped {
+  stopped: boolean;
+  talk: TalkShown;
+}
 
 /** A tap that manages, recorded at once as his own edit: one of the world's actions done at once (money, a group, gear, a vehicle); one ✎ form (a hint, the time, a thing, things with a label, or a field); the World page's edit of values and facts; or an edit of operations ("Make this a property"). */
 export type TapAsk = { kind: "action"; action: string; params: { [key: string]: JsonValue }; source: string; text?: string; now?: boolean; tell?: boolean } | { kind: "fix"; fix: { hint: string } | { time: string } | { thing: JsonValue } | { things: JsonValue[]; label: string } | { entity: string; field: string; value: JsonValue }; tell?: boolean } | { kind: "edit"; ops: EditOpAsk[]; tell?: boolean } | { kind: "ops"; ops: JsonValue[]; tell?: boolean };
@@ -7365,6 +7413,76 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
+  /** His Assistant's threads of one chat, or of no chat, the newest opened first, a page at a time: each with its agent, when it opened and was last at work, whether it is closed, its first line, and the run going on in it now. */
+  "GET /api/v1/talks": {
+    params: Record<string, never>;
+    query: { chat: string; limit?: number; cursor?: string };
+    body: undefined;
+    reply: { items: TalkShown[]; next: string | null };
+    paged: true;
+    long: false;
+    joined: false;
+  };
+  /** Opens a new thread with his Assistant (the agent `assistant.agent` names), of a chat or of no chat, and sends it his first message with the chat's spoiler gate as the page has it. Answers the thread at once; the agent's answer comes on the live socket as it is written. */
+  "POST /api/v1/talks": {
+    params: Record<string, never>;
+    query: Record<string, never>;
+    body: TalkOpen;
+    reply: TalkReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** One of his threads and a page of its entries, oldest first: the newest `talk.entriesPage` of them, or `limit`, ending before the entry `before` names. Each tool call comes with the ids of the store's changes it made. */
+  "GET /api/v1/talks/:talk": {
+    params: { talk: string };
+    query: { before?: string; limit?: number };
+    body: undefined;
+    reply: TalkRead;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Undoes one change a tool call of his thread made, as his own: the changes reversing it are recorded at the chat's head, citing it. Says what was recorded and what is left, as report codes and in the play answers' words. */
+  "POST /api/v1/talks/:talk/changes/:change/undo": {
+    params: { talk: string; change: string };
+    query: Record<string, never>;
+    body: undefined;
+    reply: UndoReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Closes one of his threads and its session, as his own close: it stays listed, and his next message to it opens it again. A run going on in it goes on. */
+  "POST /api/v1/talks/:talk/close": {
+    params: { talk: string };
+    query: Record<string, never>;
+    body: undefined;
+    reply: TalkReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Sends a message to one of his threads with the chat's spoiler gate as the page has it: a run of its own where the agent is idle (a closed thread opens again), or, where it is at work, a message into that work as `talk.whileBusy` says. Taken at once (202); the answer comes on the live socket. */
+  "POST /api/v1/talks/:talk/messages": {
+    params: { talk: string };
+    query: Record<string, never>;
+    body: TalkMessage;
+    reply: TalkReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Stops the run going on in one of his threads and waits for it to end; after a restart, the run the restart cut off. */
+  "POST /api/v1/talks/:talk/stop": {
+    params: { talk: string };
+    query: Record<string, never>;
+    body: undefined;
+    reply: TalkStopped;
+    paged: false;
+    long: false;
+    joined: false;
+  };
   /** "Update now": RPE restarts onto its new app file once no turn or job runs, whatever update.restart says, and answers where that stands. */
   "POST /api/v1/update": {
     params: Record<string, never>;
@@ -7863,6 +7981,8 @@ export interface LiveKinds {
   job: { job: JobRow };
   /** A turn ended before a word of its reply went out, and the empty reply Lumiverse kept for it stays in the chat, by its turn and message; `off` says the setting lumiverse.reply.removeEmpty is off (false: it is on, and taking the reply away failed). The page says what to do with it. */
   empty_reply: { turn: string; message: string; off: boolean };
+  /** What the agent of one of his Assistant's threads writes, as it writes it: a progress line, a piece of its thinking (with whose it is) or of its words, the end of its answer, or how it failed. The thread's run's trace comes beside it. */
+  talk: { talk: string; say: "progress" | "thinking" | "content" | "finish" | "error"; text?: string; agent?: string; error?: JsonValue };
   /** RPE's hide of old messages in Lumiverse for the chat ended: `done` with how many it hid (`hidden`) or showed again (`shown`), or `failed` with the words of why (the next turn tries again). The chat's activity line shows a failure. */
   history_hide: { state: "done" | "failed"; words?: string; hidden?: number; shown?: number };
   /** A world of his changed: the page reads what it shows of that world again. */

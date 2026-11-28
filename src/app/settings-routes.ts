@@ -45,7 +45,7 @@ const T = shape.text();
 const layerLevel = shape.named("LayerLevel", "A level of the agents' tree: what ships, the user's own, a character's, a chat's.", shape.oneOf("shipped", "global", "character", "chat"));
 const rphTakes = shape.named(
   "SettingTakes",
-  "One of RPH's shapes of a value: a whole number, at least `least` and at most `most` where it has one; a number, at least `least` where it has one and at most `most` where it has one; one of `values`; yes or no; a line of text that is not blank; or a list of names.",
+  "One of RPH's shapes of a value: a whole number, at least `least` and at most `most` where it has one; a number, at least `least` where it has one and at most `most` where it has one; one of `values`; yes or no; a line of text that is not blank; a list of names; or a mapping of names, each to one of `values`.",
   shape.union(
     shape.object({ type: shape.literal("whole"), least: shape.number(), most: shape.optional(shape.number()) }),
     shape.object({ type: shape.literal("number"), least: shape.optional(shape.number()), most: shape.optional(shape.number()) }),
@@ -53,6 +53,7 @@ const rphTakes = shape.named(
     shape.object({ type: shape.literal("yesNo") }),
     shape.object({ type: shape.literal("text") }),
     shape.object({ type: shape.literal("texts") }),
+    shape.object({ type: shape.literal("choices"), values: shape.list(T, { readonly: true }) }),
   ),
 );
 const takes = shape.named(

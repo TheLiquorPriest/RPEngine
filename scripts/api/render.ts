@@ -32,6 +32,7 @@ const HEADINGS: Readonly<Record<RouteGroup, string>> = {
   sessions: "Sessions",
   jobs: "Jobs",
   agents: "Agents",
+  talks: "The Assistant's threads",
   rules: "Rules",
   connections: "Connections",
   settings: "Settings",

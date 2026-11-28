@@ -26,6 +26,7 @@ import { FOLDER_KIND } from "./live-routes";
 import { jobRoutes } from "./job-routes";
 import { JOB_KIND } from "./jobs";
 import { REQUESTS_KIND } from "./requests";
+import { TALK_KIND } from "./talk";
 import { turnRoutes } from "./routes";
 import { sessionRoutes } from "./session-routes";
 import { globalConfig, passConnection, TURN_SETTINGS, turnSettings, usageWeights, weighedConnections } from "./settings";
@@ -135,7 +136,7 @@ export function turnArea(takes: TurnTakes): TurnArea {
       { area: "harness", migrations: HARNESS_MIGRATIONS },
     ],
     settings: [...harnessSettings(), ...TURN_SETTINGS, ...Object.values(WEB_SETTING_DEFS)],
-    liveKinds: [REQUESTS_KIND, FOLDER_KIND, JOB_KIND, EMPTY_REPLY_KIND],
+    liveKinds: [REQUESTS_KIND, FOLDER_KIND, JOB_KIND, EMPTY_REPLY_KIND, TALK_KIND],
     fills: {
       // A chat a route that keeps or changes something of it names is taken on before the route answers (`chatTaker`, `takesChat`): its
       // row and its folders, by what Lumiverse says of it.

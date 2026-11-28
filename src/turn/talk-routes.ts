@@ -1,0 +1,161 @@
+// The Assistant page's routes (DESIGN-agents item 3, "Routes (RPE)"): his threads of a chat or of no chat, a page at a time; a new
+// thread with its first message; a thread with a page of its entries (his messages, the agent's answers with their thinking, each
+// tool call with its arguments, its answer and the changes it made); a message to a thread, taken at once while the agent works on;
+// its Stop and its Close; and the Undo of a change a tool of the thread made. A thread is its user's alone: one of another's is not
+// there. The work is RPH's (`harness.talk`, `harness.talks`); what RPE keeps of it is `talk.ts`'s.
+
+import type { RunScope, TalkEntry, TalkView } from "rp-harness/contract";
+import { type Infer, route, RouteError, shape } from "../app";
+import { agentRef } from "../app/live";
+import type { Turns } from "./lane";
+import { undoAnswer, undoReply } from "./review";
+import { talkShown } from "./talk";
+
+const T = shape.text();
+const N = shape.number();
+const opt = shape.optional;
+const nullable = shape.nullable;
+
+const talkShape = shape.named(
+  "TalkShown",
+  "One of his Assistant's threads: its id, the chat it is of (null: of no chat), the agent it talks with, when it opened and was last at work, whether it is closed (a message opens it again), the run going on in it now (null while it is idle; the page follows it on the live socket), and the first line of its first message.",
+  shape.object({ id: T, chat: nullable(T), agent: T, opened: N, last: N, state: shape.oneOf("open", "closed"), run: nullable(T), first: T }),
+);
+
+const entryShape = shape.named(
+  "TalkEntryShown",
+  "One entry of a thread, oldest first: his message (`steer` or `followUp` where it joined the agent's work), the agent's answer with its thinking (`error` where it failed or was stopped), or one of its tool calls with its arguments, its answer (empty while it runs), `error` where it failed, and the ids of the store's changes it made, which Undo takes.",
+  shape.union(
+    shape.object({ kind: shape.literal("user"), id: T, at: N, text: T, steer: opt(shape.literal(true)), followUp: opt(shape.literal(true)) }),
+    shape.object({ kind: shape.literal("agent"), id: T, at: N, agent: agentRef, text: T, thinking: opt(T), error: opt(shape.literal(true)) }),
+    shape.object({ kind: shape.literal("tool"), id: T, at: N, agent: agentRef, call: T, tool: T, arguments: shape.json(), answer: T, error: opt(shape.literal(true)), changes: shape.list(N) }),
+  ),
+);
+
+const talkReply = shape.named("TalkReply", "A thread as it stands.", shape.object({ talk: talkShape }));
+const talkRead = shape.named("TalkRead", "A thread and a page of its entries, oldest first, ending before the entry `before` asked for; `before`, where the page before this one ends, while earlier entries are left.", shape.object({ talk: talkShape, entries: shape.list(entryShape), before: nullable(T) }));
+const opening = shape.named("TalkOpen", "A new thread: the chat it is of (null: of no chat), his first message, and whether spoilers are open in the chat as the page has its gate.", shape.object({ chat: nullable(T), message: shape.text({ blank: false }), gate: shape.yesNo() }));
+const message = shape.named("TalkMessage", "A message to a thread, and whether spoilers are open in the chat as the page has its gate.", shape.object({ message: shape.text({ blank: false }), gate: shape.yesNo() }));
+const stopped = shape.named("TalkStopped", "Whether a run of the thread was going on (or one a restart cut off had not been followed by another) and was stopped, and the thread as it stands.", shape.object({ stopped: shape.yesNo(), talk: talkShape }));
+
+/** An entry as the page is given it, a tool call's with the changes it made. */
+function entryShown(entry: TalkEntry, changes: ReadonlyMap<string, readonly number[]>): Infer<typeof entryShape> {
+  if (entry.kind === "tool") return { ...entry, changes: [...(changes.get(entry.call) ?? [])] };
+  return { ...entry };
+}
+
+export function talkRoutes(turns: Turns) {
+  /** RPH's talks; refused where the harness has none. */
+  const api = () => {
+    const talks = turns.harness.talks;
+    if (talks === undefined || turns.harness.talk === undefined) throw new RouteError(503, "This RPE's harness keeps no threads: the Assistant needs RPH's build 3.");
+    return talks;
+  };
+  /** The user's thread of that id and its view; another's, or one never opened, is not there. */
+  const thread = async (user: string, id: string): Promise<{ scope: RunScope; view: TalkView }> => {
+    const scope = turns.talks.scopeOf(user, id);
+    const view = scope === null ? undefined : await api().get(scope);
+    if (scope === null || view === undefined) throw new RouteError(404, `There is no thread ${id} of yours.`);
+    return { scope, view };
+  };
+
+  return [
+    route({
+      method: "GET",
+      path: "/api/v1/talks",
+      access: "page",
+      group: "talks",
+      does: "His Assistant's threads of one chat, or of no chat, the newest opened first, a page at a time: each with its agent, when it opened and was last at work, whether it is closed, its first line, and the run going on in it now.",
+      query: { chat: shape.field(T, "A chat's id, or `none` for the threads of no chat.") },
+      reply: shape.page(talkShape),
+      paged: {},
+      handle: async ({ user, query }) => {
+        const page = await api().list(user, { chat: query.chat === "none" ? null : query.chat }, { ...(query.after !== undefined ? { after: query.after } : {}), ...(query.limit !== undefined ? { limit: query.limit } : {}) });
+        return { items: page.talks.map(talkShown), next: page.next ?? null };
+      },
+    }),
+    route({
+      method: "POST",
+      path: "/api/v1/talks",
+      access: "page",
+      group: "talks",
+      does: "Opens a new thread with his Assistant (the agent `assistant.agent` names), of a chat or of no chat, and sends it his first message with the chat's spoiler gate as the page has it. Answers the thread at once; the agent's answer comes on the live socket as it is written.",
+      body: opening,
+      reply: talkReply,
+      handle: async ({ user, body }) => ({ talk: await turns.talks.open(user, body.chat, body.message, body.gate) }),
+    }),
+    route({
+      method: "GET",
+      path: "/api/v1/talks/:talk",
+      access: "page",
+      group: "talks",
+      does: "One of his threads and a page of its entries, oldest first: the newest `talk.entriesPage` of them, or `limit`, ending before the entry `before` names. Each tool call comes with the ids of the store's changes it made.",
+      query: {
+        before: opt(T, "An entry's id: the page ends before it; the newest entries when left out."),
+        limit: opt(shape.whole({ least: 1 }), "How many entries; `talk.entriesPage` when left out."),
+      },
+      reply: talkRead,
+      handle: async ({ user, params, query }) => {
+        const { scope, view } = await thread(user, params.talk);
+        const page = await api().read(scope, { ...(query.before !== undefined ? { before: query.before } : {}), ...(query.limit !== undefined ? { limit: query.limit } : {}) });
+        const changes = turns.talks.changes(user, params.talk);
+        return { talk: talkShown(view), entries: page.entries.map((e) => entryShown(e, changes)), before: page.before ?? null };
+      },
+    }),
+    route({
+      method: "POST",
+      path: "/api/v1/talks/:talk/messages",
+      access: "page",
+      group: "talks",
+      does: "Sends a message to one of his threads with the chat's spoiler gate as the page has it: a run of its own where the agent is idle (a closed thread opens again), or, where it is at work, a message into that work as `talk.whileBusy` says. Taken at once (202); the answer comes on the live socket.",
+      body: message,
+      reply: talkReply,
+      accepted: true,
+      handle: async ({ user, params, body }) => {
+        const { scope } = await thread(user, params.talk);
+        return { talk: await turns.talks.send(scope, body.message, body.gate) };
+      },
+    }),
+    route({
+      method: "POST",
+      path: "/api/v1/talks/:talk/stop",
+      access: "page",
+      group: "talks",
+      does: "Stops the run going on in one of his threads and waits for it to end; after a restart, the run the restart cut off.",
+      reply: stopped,
+      handle: async ({ user, params }) => {
+        const { scope } = await thread(user, params.talk);
+        const done = await api().stop(scope);
+        const now = await api().get(scope);
+        if (now === undefined) throw new RouteError(404, `There is no thread ${params.talk} of yours.`);
+        return { stopped: done, talk: talkShown(now) };
+      },
+    }),
+    route({
+      method: "POST",
+      path: "/api/v1/talks/:talk/close",
+      access: "page",
+      group: "talks",
+      does: "Closes one of his threads and its session, as his own close: it stays listed, and his next message to it opens it again. A run going on in it goes on.",
+      reply: talkReply,
+      handle: async ({ user, params }) => {
+        const { scope } = await thread(user, params.talk);
+        return { talk: talkShown(await api().close(scope)) };
+      },
+    }),
+    route({
+      method: "POST",
+      path: "/api/v1/talks/:talk/changes/:change/undo",
+      access: "page",
+      group: "talks",
+      does: "Undoes one change a tool call of his thread made, as his own: the changes reversing it are recorded at the chat's head, citing it. Says what was recorded and what is left, as report codes and in the play answers' words.",
+      reply: undoReply,
+      handle: async ({ user, params }) => {
+        await thread(user, params.talk);
+        const id = Number(params.change);
+        if (!Number.isInteger(id) || !turns.talks.madeIn(user, params.talk, id)) throw new RouteError(404, `No tool call of thread ${params.talk} made change ${params.change}.`);
+        return await undoAnswer(await turns.talks.undo(user, id));
+      },
+    }),
+  ] as const;
+}

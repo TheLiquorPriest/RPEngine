@@ -327,7 +327,7 @@ async function answerDeclared(route: DeclaredRoute<any, any, any, any, any, any>
     if ((route.reply as AnyShape).kind === "nothing") return new Response(null, { status: 204 });
     // A page's `next` is the place of its last item; the page is handed it sealed, as its cursor.
     const answered = route.paged !== undefined && isRecord(reply) && typeof reply.next === "string" ? { ...reply, next: cursorOf(cursorKey, at, asked.params, reply.next) } : reply;
-    return Response.json(answered, { headers: { "cache-control": "no-store" } });
+    return Response.json(answered, { status: route.accepted === true ? 202 : 200, headers: { "cache-control": "no-store" } });
   };
   // A GET, which only reads, has a fold too long for RPE's thread made on a worker thread and is asked again (`awayAgain`).
   const handled = async (signal: AbortSignal): Promise<unknown> => {

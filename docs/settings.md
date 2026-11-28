@@ -64,6 +64,12 @@ What each agent thinks at and may spend, its tools, and how its sessions are kep
 |---|---|---|---|---|---|
 | `agents.<definition>.cacheRetention` | none (as its connection's, else calls.cacheRetention) | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Prompt cache retention of an agent: How long a provider is asked to keep the prompts of this agent's calls (none, short, long or auto), in place of its connection's setting and calls.cacheRetention. Without it, those hold. |
 
+### Skills, for each agent
+
+| Setting | Default | Where | In force | Appendix D.1 | What it does |
+|---|---|---|---|---|---|
+| `agents.<definition>.skills` | none (as its definition says) | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Skills: How each skill stands before this agent, by the skill's name, * for every skill not named: off (not shown, not loaded), listed (in its list of skills), always (its whole text in the agent's opening) or when (loaded by name, or put before it by a rule). Each skill not set here is as its definition says. |
+
 ### Limits on a turn's work
 
 | Setting | Default | Where | In force | Appendix D.1 | What it does |
@@ -181,6 +187,9 @@ What each agent thinks at and may spend, its tools, and how its sessions are kep
 | Setting | Default | Where | In force | Appendix D.1 | What it does |
 |---|---|---|---|---|---|
 | `assistant.agent` | `assistant` | RPE-global.yml, or the RPE.yml of a character or a chat | at its next use | beyond Appendix D.1, for the owner's approval | The Assistant's definition: The agent definition the Assistant page talks with, by its name: the shipped assistant, or a definition of your own. |
+| `talk.whileBusy` | `steer` | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | A message while the agent works: How a message to a thread whose agent is at work joins its work. steer: it goes in with the agent's next call, so the agent reads it at once, in the middle of what it is doing. follow-up: it waits until the agent has finished what it was doing, then the agent goes on with it. |
+| `talk.page` | `50` | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Threads a page: Threads listed in one page of a list of talk threads when the page asks for no number. |
+| `talk.entriesPage` | `100` | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | A thread's entries a page: Entries of a talk thread (the user's messages, the agent's words and thinking, its tool calls) in one page of the thread when the page asks for no number. |
 
 ### The docs the Assistant reads
 
@@ -892,24 +901,6 @@ What the migration from the earlier build carries.
 | `migration.page` | `20` | RPE-global.yml | at its next use | beyond Appendix D.1, for the owner's approval | Carried turns per page: How many of a migrated chat's turns a page of its list of carried turns holds, each with what the old engine recorded of it. Above 1000: Over 1000 carried turns, each with what the old engine recorded, are read and drawn on one page. |
 | `migration.maxPage` | `200` | RPE-global.yml | at its next use | beyond Appendix D.1, for the owner's approval | Most carried turns a page may ask for: The most carried turns one request for a chat's list may ask for with `limit`; a larger ask is given this many. Above 5000: One request may ask for over 5000 carried turns, each read whole from the old records. |
 | `migration.previousBranch` | `before-standalone` | RPE-global.yml | at its next use | beyond Appendix D.1, for the owner's approval | The previous build's branch: The branch of the extension's repository the previous build is kept on: going back switches the installed extension to it, and rpe down, the Migration page and the migration's report name it. |
-
-## Other
-
-Settings no section names yet.
-
-### agents.skills
-
-| Setting | Default | Where | In force | Appendix D.1 | What it does |
-|---|---|---|---|---|---|
-| `agents.<definition>.skills` | none (as its definition says) | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Skills: How each skill stands before this agent, by the skill's name, * for every skill not named: off (not shown, not loaded), listed (in its list of skills), always (its whole text in the agent's opening) or when (loaded by name, or put before it by a rule). Each skill not set here is as its definition says. |
-
-### talk
-
-| Setting | Default | Where | In force | Appendix D.1 | What it does |
-|---|---|---|---|---|---|
-| `talk.whileBusy` | `steer` | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | A message while the agent works: How a message to a thread whose agent is at work joins its work. steer: it goes in with the agent's next call, so the agent reads it at once, in the middle of what it is doing. follow-up: it waits until the agent has finished what it was doing, then the agent goes on with it. |
-| `talk.page` | `50` | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Threads a page: Threads listed in one page of a list of talk threads when the page asks for no number. |
-| `talk.entriesPage` | `100` | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | A thread's entries a page: Entries of a talk thread (the user's messages, the agent's words and thinking, its tool calls) in one page of the thread when the page asks for no number. |
 
 ## The install: config.json
 
