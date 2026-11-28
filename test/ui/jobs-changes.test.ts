@@ -4,9 +4,11 @@
 
 import { describe, expect, test } from "bun:test";
 import type { JobChange, UndoReply } from "../../src/shared/api";
-import { changeWords, undoable, undoWords } from "../../src/ui/pages/jobs/changes";
+import { changeWords, stays, undoable, undoWords } from "../../src/ui/pages/jobs/changes";
 
-const change = (id: string, over: Partial<JobChange> = {}): JobChange => ({ id, lane: "story", op: "story.note", value: "Wren keeps the ferry log.", by: "historian", source: "the third message", standing: null, precision: null, cite: null, applied: true, reports: [], undoneBy: [], ...over });
+const change = (id: string, over: Partial<JobChange> = {}): JobChange => ({ id, lane: "story", op: "story.note", value: "Wren keeps the ferry log.", by: "historian", source: "the third message", standing: null, precision: null, cite: null, applied: true, reports: [], undoneBy: [], undo: { ops: ["story.unnote"], left: [], leftWords: [] }, ...over });
+/** RPE's words for a change whose turn a swipe took out of the chat's story. */
+const OFF = "A change to the cast's records stays as it is, because the turn it belongs to is no longer part of this chat's story.";
 
 describe("what a job changed", () => {
   test("a change reads as its operation and its value, a missing value as nothing", () => {
@@ -15,10 +17,18 @@ describe("what a job changed", () => {
     expect(changeWords(change("3", { op: "engine.set", value: { field: "mood", to: "calm" } }))).toBe('engine.set: {"field":"mood","to":"calm"}');
   });
 
-  test("Undo is offered for a change that applied and that nothing undid, and for no other", () => {
+  test("Undo is offered for a change that applied, that nothing undid and that an Undo would take back, and for no other", () => {
     expect(undoable(change("1"))).toBe(true);
     expect(undoable(change("2", { applied: false }))).toBe(false);
     expect(undoable(change("3", { undoneBy: ["9"] }))).toBe(false);
+    expect(stays(change("1"))).toBeNull();
+    expect(stays(change("3", { undoneBy: ["9"] }))).toBeNull();
+  });
+
+  test("a change whose turn left the chat's story offers no Undo, and says why in RPE's words", () => {
+    const gone = change("4", { op: "cast.write", undo: { ops: [], left: [{ code: "not_on_path", values: { change: 4, op: "cast.write" } }], leftWords: [OFF] } });
+    expect(undoable(gone)).toBe(false);
+    expect(stays(gone)).toBe(OFF);
   });
 });
 

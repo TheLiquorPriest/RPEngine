@@ -3676,6 +3676,19 @@ export class UserStore {
   }
 
   /**
+   * What undoing a change would record and leave now, as `undo` would find it, with nothing recorded: the operations reversing it, and
+   * what would be left, as report codes (a change no longer on its chat's path, one a later change wrote since, one still staged in an
+   * open turn). No operation: an Undo of it would take nothing back.
+   */
+  undoPreview(changeId: number): { ops: string[]; left: Report[] } {
+    const c = this.changeOrThrow(changeId);
+    const turn = c.chat === null ? this.turnOrThrow(c.turn) : null;
+    if (turn?.status === "open") return { ops: [], left: [{ code: "staged", values: { change: c.id, op: c.op } }] };
+    const { plan } = this.undoPlan(c, turn, turn === null ? this.ownerChanges(c.chat ?? "") : this.changes(turn.id));
+    return { ops: plan.inputs.map((i) => i.op), left: plan.left };
+  }
+
+  /**
    * What the review card shows of a turn (plan §6.8): its changes by lane, each with its undo — the
    * operations undoing it would record and what would be left — and the changes that already undid it.
    * A joined turn is refused, as every reading of one is, naming the turn it joined.

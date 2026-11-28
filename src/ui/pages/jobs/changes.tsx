@@ -24,9 +24,15 @@ export function changeWords(change: JobChange): string {
   return `${change.op}: ${valueWords(change.value)}`;
 }
 
-/** Whether Undo is offered for a change: it applied and nothing of his undid it yet. */
+/** Whether Undo is offered for a change: it applied, nothing of his undid it yet, and an Undo would take something back now. */
 export function undoable(change: JobChange): boolean {
-  return change.applied && change.undoneBy.length === 0;
+  return change.applied && change.undoneBy.length === 0 && change.undo.ops.length > 0;
+}
+
+/** Why a change that applied and stands can no longer be undone, in RPE's own words; null for one that can, or that did not apply or was undone. */
+export function stays(change: JobChange): string | null {
+  if (!change.applied || change.undoneBy.length > 0 || change.undo.ops.length > 0) return null;
+  return change.undo.leftWords.length > 0 ? change.undo.leftWords.join(" ") : "An Undo of it would take nothing back.";
 }
 
 function ChangeLine(props: { change: JobChange; busy: string | null; onUndo(change: string): void }) {
@@ -57,7 +63,9 @@ function ChangeLine(props: { change: JobChange; busy: string | null; onUndo(chan
             Undo this
           </Button>
         </div>
-      ) : null}
+      ) : stays(change) === null ? null : (
+        <p class="rpe-meta" data-stays>{`It can no longer be undone. ${stays(change)}`}</p>
+      )}
     </li>
   );
 }
@@ -67,7 +75,7 @@ export function JobChanges(props: { job: string; stamp: number }) {
   const app = useApp();
   const [nth, setNth] = useState(0);
   const [busy, setBusy] = useState<string | null>(null);
-  const [said, setSaid] = useState<string | null>(null);
+  const [said, setSaid] = useState<{ done: boolean; words: string } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const changes = useRead(() => app.client.call("GET /api/v1/jobs/:job/changes", { job: props.job }), [props.job, props.stamp, nth]);
   const told = useRead(() => app.client.call("GET /api/v1/jobs/:job/told", { job: props.job }), [props.job, props.stamp, nth]);
@@ -78,7 +86,7 @@ export function JobChanges(props: { job: string; stamp: number }) {
     go().then(
       (answer) => {
         setBusy(null);
-        setSaid(undoWords(answer, kind));
+        setSaid({ done: answer.recorded.length > 0, words: undoWords(answer, kind) });
         setNth((n) => n + 1);
       },
       (error: unknown) => {
@@ -93,8 +101,8 @@ export function JobChanges(props: { job: string; stamp: number }) {
   return (
     <div class="lre-stack" data-job-changes>
       {said === null ? null : (
-        <Banner tone="info" icon="check" title="Done">
-          <span data-said>{said}</span>
+        <Banner tone={said.done ? "info" : "warn"} icon={said.done ? "check" : "alert"} title={said.done ? "Done" : "Nothing was undone"}>
+          <span data-said>{said.words}</span>
         </Banner>
       )}
       {problem === null ? null : (
