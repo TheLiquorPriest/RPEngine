@@ -3,7 +3,7 @@ description: file_find as a character is told it - looking through what they kee
 doing: looking through what they keep
 arguments:
   by: How to look - list (what is in a place), glob (names that match a pattern such as **/*.md), or grep (lines that match a pattern).
-  path: "Where to look. Leave it out to look from the top: a list from there shows the way to your own place."
+  path: "Where to look: your own place, as the start of what you are given names it, or a place inside it. Left out, it looks from the top, and a list from there shows the way to your own place."
   pattern: For glob, the pattern the names must match; for grep, what the lines must match, as a regular expression unless literal is true.
   literal: For grep, the pattern is plain words.
   ignore_case: For grep, upper and lower case count as the same.
