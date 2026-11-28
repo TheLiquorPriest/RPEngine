@@ -21,6 +21,7 @@ import { isRecord } from "../../shared/json";
 import type { UpgradePicks } from "../../shared/ledger";
 import type { WorldService } from "../../worlds/service";
 import { type AssistantCall, type AssistantFamily, receipt } from "../kit";
+import { readOf } from "../outline";
 import { plain } from "../plain";
 import { refusing } from "../refused";
 
@@ -459,14 +460,12 @@ export const family: AssistantFamily = {
           }
           const value = getAt(plain(job), tokens);
           if (value === undefined) return call.reply().line("job_nothing_at", { at: text(args.at) }).fail();
-          const json = JSON.stringify(value);
           const base = { world, job: id, at: text(args.at) };
           // What is longer than one answer holds is an outline to read further into, or its text read in pieces from `offset`.
-          if (json.length <= call.settings.worldChars) return call.reply().line("job_read", { job: id, kind: job.kind, status: job.status }).data({ ...base, value });
-          if (args.offset === undefined) return call.reply().line("job_outline", { at: text(args.at), size: json.length }).data({ ...base, size: json.length, outline: isRecord(value) ? Object.fromEntries(Object.entries(value).map(([key, each]) => [key, held(each)])) : Array.isArray(value) ? { list: value.length } : { text: json.length } });
-          const from = Math.max(0, whole(args.offset) ?? 0);
-          const piece = json.slice(from, from + call.settings.worldChars);
-          return call.reply().line("job_piece", { from, to: from + piece.length, size: json.length }).data({ ...base, size: json.length, offset: from, next: from + piece.length < json.length ? from + piece.length : null, text: piece });
+          const reading = readOf(value, call.settings.worldChars, args.offset === undefined ? undefined : (whole(args.offset) ?? 0));
+          if (reading.kind === "whole") return call.reply().line("job_read", { job: id, kind: job.kind, status: job.status }).data({ ...base, value: reading.value });
+          if (reading.kind === "outline") return call.reply().line("job_outline", { at: text(args.at), size: reading.size }).data({ ...base, size: reading.size, outline: reading.outline });
+          return call.reply().line("job_piece", { from: reading.from, to: reading.to, size: reading.size }).data({ ...base, size: reading.size, offset: reading.from, next: reading.next, text: reading.text });
         });
       },
     },
@@ -538,14 +537,6 @@ export const family: AssistantFamily = {
     },
   ],
 };
-
-/** What a value holds, as an outline shows it: how many members, items or characters; a number, true, false and null as they are. */
-function held(value: JsonValue): JsonValue {
-  if (typeof value === "string") return { text: value.length };
-  if (Array.isArray(value)) return { list: value.length };
-  if (value !== null && typeof value === "object") return { object: Object.keys(value).length };
-  return value;
-}
 
 /** Runs a tool on Build's job home as the jobs routes do: the home's refusals come back as the route's words, which the answer says. */
 async function buildJobs(call: AssistantCall, work: (home: JobHome, user: string) => Promise<Reply>): Promise<Reply> {
