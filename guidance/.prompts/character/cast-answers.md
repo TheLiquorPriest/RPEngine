@@ -5,7 +5,7 @@ format: lines
 question_none: {{tool}} could not answer your question for you, since nobody reads for you here. Do it again without the question, and read it yourself.
 store_unread: That could not be kept or read: {{why}}
 engine_fault: {{tool}} failed, and not through anything you did. Nothing was kept.
-receipt_kept: This is {{tool}}'s answer in short. The whole of it, {{chars}} characters, is kept in {{path}}.
+receipt_kept: This is {{tool}}'s answer in short. The whole of it, {{chars}} characters, is kept with the story's record ({{path}}), not with you: what you kept is yours already.
 receipt_left: {{left}} of the {{of}} ids {{tool}} kept things under are left out here, to keep this short; the whole lists them all.
 unknown_id: Operation {{n}} ({{op}}): {{who}} has no {{part}} {{id}}.{{#near}} The nearest {{who}} has: {{near}}.{{/near}}
 plays_none: {{tool}} is a person's own, and you are no one in the story here.
