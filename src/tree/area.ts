@@ -7,6 +7,8 @@ import { SHIPPED_GUIDANCE } from "rp-harness/helpers";
 import { type Area, NO_OWNER } from "../app";
 import { TREE_TABLES } from "./chats";
 import { layDefaults } from "./defaults";
+import { type TreeFilesService, treeFilesService } from "./file-acts";
+import { routeKit } from "./route-kit";
 import { treeRoutes, type TreeRoutesDeps } from "./routes";
 import { treeSettingsOf, TREE_SETTINGS } from "./settings";
 import { RPE_GUIDANCE } from "./shipped";
@@ -22,8 +24,16 @@ export type TreeTakes = Omit<TreeRoutesDeps, "files" | "db" | "writes" | "now" |
 export function treeArea(takes: () => TreeTakes): Area {
   let measurer: ChatMeasurer | null = null;
   let timer: Timer | undefined;
+  // The Files routes' own acts over a route kit made when the tree is mounted, which the Assistant's tools call as those routes do.
+  let acts: TreeFilesService | null = null;
+  const held = (): TreeFilesService => {
+    if (acts === null) throw new Error("The tree's files were used before every area was mounted.");
+    return acts;
+  };
+  const given: TreeFilesService = { read: (user, ask) => held().read(user, ask), write: (user, ask) => held().write(user, ask), switchRule: (user, name, ask) => held().switchRule(user, name, ask) };
   return {
     name: "tree",
+    fills: { assistant: { definitionFiles: given } },
     tables: [TREE_TABLES],
     settings: TREE_SETTINGS,
     mount: async (at) => {
@@ -35,7 +45,9 @@ export function treeArea(takes: () => TreeTakes): Area {
     mounted: (at) => {
       const taken = takes();
       measurer = new ChatMeasurer({ files: at.paths.files, chats: taken.chats, now: at.now, failed: (chat, error) => at.log.warn("A chat's folder could not be measured for the Storage page.", { chat, error: error instanceof Error ? error.message : String(error) }) });
-      at.routes.add("tree", treeRoutes({ files: at.paths.files, db: at.db, writes: at.writes, now: at.now, backups: at.paths.backups, copiesKept: at.config.database.copiesKept, measurer, ...taken }));
+      const deps: TreeRoutesDeps = { files: at.paths.files, db: at.db, writes: at.writes, now: at.now, backups: at.paths.backups, copiesKept: at.config.database.copiesKept, measurer, ...taken };
+      acts = treeFilesService(routeKit(deps));
+      at.routes.add("tree", treeRoutes(deps));
     },
     started: async (at) => {
       const user = at.config.lumiverse.user;

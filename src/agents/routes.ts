@@ -96,7 +96,30 @@ export interface AgentsRoutesDeps {
 
 const chatQuery = opt(shape.text({ blank: false }), "The chat whose stack of definitions is read; left out, the shipped level and the user's own.");
 
+/** What an agent's requests carry as its fixed list for a chat, and every tool the registry holds there. */
+export type AgentTools = Infer<typeof toolsReply>;
+
+/** What the routes read, as functions: for the parts of RPE that read the definitions as the Agents page does (the Assistant's tools). A chat of none is the shipped and global levels a new chat takes. */
+export interface AgentsReads {
+  /** Every definition in force for a chat, as RPH lists it, with what each runs on. */
+  list(user: string, chat: string | null): Promise<ListedDefinition[]>;
+  /** The fixed list of tools an agent's requests carry in a chat, as declared and counted in tokens, and every tool the registry holds there. */
+  tools(user: string, chat: string | null, agent: string): Promise<AgentTools>;
+}
+
+export function agentsReads(deps: AgentsRoutesDeps): AgentsReads {
+  return {
+    list: (user, chat) => deps.definitions.list(deps.scope(user, chat)),
+    async tools(user, chat, agent) {
+      const at = deps.scope(user, chat);
+      const [declared, registered] = await Promise.all([deps.definitions.declared(at, agent), deps.definitions.tools(at)]);
+      return { agent, declared: declared.tools.map((t) => ({ name: t.name, description: t.description })), tokens: declared.tokens, most: declared.most, registered };
+    },
+  };
+}
+
 export function agentsRoutes(deps: AgentsRoutesDeps) {
+  const reads = agentsReads(deps);
   return [
     route({
       method: "GET",
@@ -106,7 +129,7 @@ export function agentsRoutes(deps: AgentsRoutesDeps) {
       does: "Every definition in force for a chat, or for none: its file, level, what it replaces, whether it is off, its effort and limits as its header says them, its tools, what it reads and is given, and what it runs on (its connection, its model, its effort and its limits, the settings for it standing over its header) as RPH resolves them.",
       query: { chat: chatQuery },
       reply: agentsReply,
-      handle: async ({ user, query }) => ({ chat: query.chat ?? null, agents: await deps.definitions.list(deps.scope(user, query.chat ?? null)) }),
+      handle: async ({ user, query }) => ({ chat: query.chat ?? null, agents: await reads.list(user, query.chat ?? null) }),
     }),
     route({
       method: "GET",
@@ -116,11 +139,7 @@ export function agentsRoutes(deps: AgentsRoutesDeps) {
       does: "The fixed list of tools an agent's requests carry in a chat, as declared and counted in tokens, and every tool the registry holds there, so one a definition lists and nobody registers can be told.",
       query: { chat: chatQuery },
       reply: toolsReply,
-      handle: async ({ user, params, query }) => {
-        const at = deps.scope(user, query.chat ?? null);
-        const [declared, registered] = await Promise.all([deps.definitions.declared(at, params.agent), deps.definitions.tools(at)]);
-        return { agent: params.agent, declared: declared.tools.map((t) => ({ name: t.name, description: t.description })), tokens: declared.tokens, most: declared.most, registered };
-      },
+      handle: ({ user, params, query }) => reads.tools(user, query.chat ?? null, params.agent),
     }),
   ];
 }

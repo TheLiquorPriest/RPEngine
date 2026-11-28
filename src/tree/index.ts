@@ -15,6 +15,7 @@ export { harnessReads, type PruneDeps } from "./prune";
 export { Tidy } from "./tidy";
 export { KEPT_IN_OLD_TURNS, type Pruned, pruneChat, pruneTurnFolders, type RetentionSettings, retentionOf } from "./retention";
 export { OwnFiles, type OwnFilesDeps } from "./own-files";
+export { type TreeFilesService, type WholeFile, type WrittenFile } from "./file-acts";
 export { treeRoutes, type TreeRoutesDeps } from "./routes";
 export { type TreeFileDiff, type TreeFileText, type TreeSuggestionView } from "./shapes";
 export { FILE_SETTINGS, levelFiles, levelTexts, sharedLevels, TREE_DEFAULTS, TREE_SETTING_DEFS, TREE_SETTINGS, type TreeReaderDeps, treeReader, type TreeSettings, treeSettingsOf } from "./settings";

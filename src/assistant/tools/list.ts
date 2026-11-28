@@ -4,6 +4,7 @@
 import type { AssistantFamily } from "../kit";
 import { family as chatsFamily } from "./chats";
 import { family as connectionsFamily } from "./connections";
+import { family as definitionsFamily } from "./definitions";
 import { family as settingsFamily } from "./settings";
 
-export const FAMILIES: readonly AssistantFamily[] = [chatsFamily, connectionsFamily, settingsFamily];
+export const FAMILIES: readonly AssistantFamily[] = [chatsFamily, connectionsFamily, definitionsFamily, settingsFamily];
