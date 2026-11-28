@@ -6,7 +6,8 @@
 import { describe, expect, test } from "bun:test";
 import { h, render } from "preact";
 import { act } from "preact/test-utils";
-import { takenValue, takesWords } from "../../../src/app/setting-list";
+import { harnessSettings, takenValue, takesWords } from "../../../src/app/setting-list";
+import { backWrites, cellWrite, SET_MODES } from "../../../src/ui/pages/agents/skills";
 import type { JsonValue, SettingView } from "../../../src/shared/api";
 import { SettingControl } from "../../../src/ui/pages/settings/controls";
 import { openPage, PageEvent, type PageElement } from "../kept/dom";
@@ -80,5 +81,17 @@ describe("a setting of choices", () => {
     const refused = takenValue(def, { tides: "sometimes" }, def.key, true);
     expect(refused.ok).toBe(false);
     expect(refused.ok ? "" : refused.why).toContain("tides");
+  });
+
+  test("the Agents page's skills grid writes the same shape the control writes, and every value it writes is taken by the registry's own setting", () => {
+    const def = harnessSettings().find((s) => s.key === "agents.<definition>.skills");
+    if (def === undefined) throw new Error("RPH gives no agents.<definition>.skills");
+    expect(def.takes).toEqual({ type: "choices", values: MODES });
+    for (const mode of SET_MODES) {
+      const { value } = cellWrite(SKILLS, "global", "harbour-lore", mode);
+      expect(value).toEqual({ "*": "listed", tides: "always", "harbour-lore": mode });
+      expect(takenValue(def, value, SKILLS.key, true)).toEqual({ ok: true, value });
+    }
+    for (const back of backWrites(SKILLS, "tides")) expect(back.value === null || takenValue(def, back.value, SKILLS.key, true).ok).toBe(true);
   });
 });

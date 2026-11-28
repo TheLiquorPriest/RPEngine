@@ -624,6 +624,17 @@ What the agents write in a chat's folder lasts for different times:
 
 **Agents** lists every agent definition in force for the open chat, or as a new chat takes them with none open, each with what it runs on. One opened shows **What it runs on** (the connection, model and effort it will really run with, or why no connection resolves for it; where its model has no level as high as the effort set, the level it is sent: "It is set to think at max; its model has no level so high, so it is sent high"), its effort, limits and sampling as settings (for every chat or this chat, with what its header says beside each and a way back to it), **Its tools** (with how many tokens their descriptions take against **Size of an agent's tool list**, marked where it is over: nothing is refused), **What it reads** (its stack, part by part), and **What it is given**: each name with what provides it and, for RPE's own views, its size in tokens in the open chat now, then, where its header names purposes, each purpose with the list a start for it is handed and that list's size. What RPH finds itself (files, messages, lore, the prompt) is measured at the run. **Change it** edits its header as fields (its model from your connections, its tools, what it reads, what it is given) and its text: **Save as mine** at a level, reset a shipped one to its default, or **Make a copy** as a new agent. **Open its file on Files** goes to its file.
 
+**Skills**, a button at the top of the page, shows how each skill stands before each agent: a grid of the skills down and the agents across (in the drawer, one agent at a time, chosen at the top, with its skills listed). Each skill shows its description and its size in tokens; a skill of your own (a folder of yours in `.skills/`) is marked **yours** and is in the grid like a shipped one. Each cell is one of:
+
+- **Off**: the agent is not shown the skill and cannot load it.
+- **Listed**: it is in the agent's list of skills, for an agent that loads skills.
+- **Always**: its whole text stands in the agent's opening, on every call: the cell says what that adds ("+1,800 tokens on every call").
+- **When a rule puts it**: it is not listed; a rule whose `skills:` names it puts it before the agent when the rule fires. The cell names those rules, each a link to it on the Rules page, and is changed there.
+
+An agent that holds no tool to load skills (the narrator, and others) is marked **cannot load skills**: Listed shows it nothing, and a skill reaches it only Always or put before it by a rule. What the grid shows is what the agents get, whatever the agent can load.
+
+Off, Listed and Always are changed in the cell. A change is your own choice for that agent and skill (`agents.<definition>.skills`), written for every chat, this character's chats or this chat, as the level control above the grid says; the cell then says where its choice comes from ("your choice for this chat"). **Back to the shipped choice** takes your choice for that cell away at every level that makes it, and the agent's definition decides again. A choice of yours for every skill at once (`"*"`) is changed on the Settings page.
+
 The shipped agents and their efforts are in [How RPE works](#how-rpe-works) and [Models and connections](#models-and-connections). Which agent leads a chat's turns is **The Author** (`turn.lead`).
 
 ### The Rules page
