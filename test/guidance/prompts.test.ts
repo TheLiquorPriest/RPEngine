@@ -37,6 +37,7 @@ const NOTICES: Record<string, Record<string, unknown>> = {
   job_cancelled: { job: "j-1", agent: "mapper", brief: "Map the harbour." },
   job_interrupted: { job: "j-1", agent: "mapper", brief: "Map the harbour." },
   job_off_path: { job: "j-1", agent: "mapper", brief: "Map the harbour." },
+  run_resumed: { run: "job", agents: "assistant-1" },
   panel_request: { what: "Add a quay", on: "the harbour", from: "palette", values: "name: Quay", action: "add-place", sent: true },
   player_edit: { is: { action: true }, what: "Pay, on Wren, 5 coin", changes: ["Wren's coin went from 3 to 5."], not_applied: ["A fact sealed."], unworded: 1 },
   player_inserted: { message: 7, new: "Wren walks in." },

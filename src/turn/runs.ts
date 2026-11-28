@@ -478,6 +478,11 @@ export class Runs {
     return [...new Set([...this.#running.values()].map((r) => r.chat))];
   }
 
+  /** Once every run going on now is over, its record kept and its turn's wrap-up done. */
+  async settled(): Promise<void> {
+    await Promise.allSettled([...this.#running.values()].map((r) => r.over));
+  }
+
   /** A turn's run began in RPH: the run of the turn going on now takes RPH's own id for it, from the run's `run_started` (a job's is none of RPE's runs). */
   started(record: TraceRecord): void {
     const turn = record.scope.turn;

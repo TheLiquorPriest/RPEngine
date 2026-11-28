@@ -542,9 +542,26 @@ export class TurnLane implements TurnPlayer, ChatChanges {
    * activated for it, heard after the request was taken in; the intake keeps it with the request's own.
    */
   readonly #lateLore = new Map<string, { generation: string; lore: TagLore[] }>();
+  /** RPE is going down (`stopping`): a run that ends stopped from now on was stopped by RPE's own stop, and says so. */
+  #stopping = false;
 
   constructor(deps: TurnLaneDeps) {
     this.#d = deps;
+  }
+
+  /**
+   * RPE is going down, before RPH stops its runs: each run it stops says, in the turn-errors part's words (`stopped_mid_run`), that RPE
+   * stopped while it went on, and no run's end starts a hide or a tidy after it. `wound()` then waits for every run's own wrap-up (its
+   * record, its turn's, its folder's prune), so it lands before RPE's writes and database close.
+   */
+  stopping(): void {
+    this.#stopping = true;
+  }
+
+  /** Once every run going on is over and its wrap-up landed, and every change heard is recorded. */
+  async wound(): Promise<void> {
+    await this.#d.runs.settled();
+    await this.settled();
   }
 
   /**
@@ -2311,6 +2328,8 @@ export class TurnLane implements TurnPlayer, ChatChanges {
         run.ended ??= clock.now();
         this.#runEnded(run, ending.errors);
         replied.resolve();
+        // RPE's own stop stopped it: the record says so, in the guidance's words, for the Turn page.
+        if (this.#stopping && run.status === "stopped" && (run.error === null || run.error.code === "stopped")) run.error = { code: "stopped", detail: await turnErrorWords(this.#d.files, run, "stopped_mid_run") };
         try {
           await this.#d.runs.save(run, "keeping a turn's run");
           // The turn's tokens are what all its runs spent: a continue adds to the runs before it (plan §10.10 "Continue"). Its timings
@@ -2344,8 +2363,8 @@ export class TurnLane implements TurnPlayer, ChatChanges {
         }
         // Once the reply has landed and no other run of the chat goes on (never during a run), the chat's old messages are hidden in Lumiverse
         // as his `history.hide` setting says; off as shipped. It never holds the next turn back, and stops at a batch's edge when one begins.
-        if (run.released !== null && this.#d.runs.ofChat(run.user, run.chat).every((r) => r === run)) void this.#d.hide.afterTurn(run.user, run.chat, run.turn);
-        if (run.released !== null) this.#d.tidy(run.user);
+        if (!this.#stopping && run.released !== null && this.#d.runs.ofChat(run.user, run.chat).every((r) => r === run)) void this.#d.hide.afterTurn(run.user, run.chat, run.turn);
+        if (!this.#stopping && run.released !== null) this.#d.tidy(run.user);
       });
     await replied.promise;
   }

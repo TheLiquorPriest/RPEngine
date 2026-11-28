@@ -13,7 +13,7 @@ import { useNoticeLines } from "../../notice-words";
 import { useRead } from "../../reading";
 import { useSelect } from "../../store";
 import { Written } from "../../markdown";
-import { AgentTree } from "../../trace-view";
+import { AgentTree, resumedWords } from "../../trace-view";
 import { counted, errorWords, limitCount, limitName, num, tokenWords, when } from "../../words";
 import { type AgentWindow, CallsLine, WindowGauge } from "../run-usage";
 import { BootstrapAsk } from "./bootstrap";
@@ -101,6 +101,11 @@ function JobShown(props: Omit<JobOpenProps, "id"> & { job: JobView }) {
   const post = (key: "restart" | "hold" | "release" | "resume" | "pause"): Promise<JobView> => app.client.call(`POST /api/v1/jobs/:job/${key}`, { job: job.id }).then((a) => a.job);
   const state = JOB_STATE_WORDS[job.state];
   const stopped = stoppedByWords(job);
+  // Each time it went on by itself after RPE started again, when, in the notices file's words.
+  const resumed = (run.value?.trace ?? []).flatMap((r) => {
+    const words = r.event.kind === "resumed" && "run" in r.event ? resumedWords(r.event, notices) : undefined;
+    return words === undefined ? [] : [{ at: r.at, words }];
+  });
   const windows: AgentWindow[] = (run.value?.windows ?? []).map((w) => ({ agent: w.agent.id, definition: w.agent.definition, connection: "", model: "", held: w.gauge.used, window: w.gauge.window, reserve: w.gauge.reserve, calls: 0, running }));
   const callLimit = job.limits?.calls ?? null;
   return (
@@ -136,6 +141,11 @@ function JobShown(props: Omit<JobOpenProps, "id"> & { job: JobView }) {
           {stopped}
         </p>
       )}
+      {resumed.map((r) => (
+        <p key={r.at} class="rpe-line" data-resumed>
+          {`${when(r.at)}: ${r.words}`}
+        </p>
+      ))}
       {job.missing === undefined || job.missing.length === 0 ? null : <p class="rpe-meta">Names it was given that nothing provides: {job.missing.join(", ")}.</p>}
       {job.asks === undefined ? null : (
         <p class="rpe-line" data-asks>
