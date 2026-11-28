@@ -1,5 +1,5 @@
 ---
-description: The sentences the Assistant's worlds tools answer with (worlds_list, starters_list, world_create, world_import, world_export, world_draft_read, world_draft_edit, world_check, world_changes, world_draft_commit, world_draft_discard, world_draft_restore, world_delete, world_chats, world_attach, chat_upgrade, chat_upgrade_undo and the build_job tools). A tool's answer is data from RPE and these lines, filled with that data. One line per name, a name, a colon, then its text. Change the words freely. Delete a line and that answer is given with no words.
+description: The sentences the Assistant's worlds tools answer with (worlds_list, starters_list, world_create, world_import, world_export, world_draft_read, world_draft_edit, world_check, world_changes, world_draft_commit, world_draft_discard, world_draft_restore, world_delete, world_chats, world_attach, chat_upgrade, chat_upgrade_undo the build_job tools, world_profile_apply, world_shipped_take, world_sheet_preview, world_updates, draft_things and draft_character). A tool's answer is data from RPE and these lines, filled with that data. One line per name, a name, a colon, then its text. Change the words freely. Delete a line and that answer is given with no words.
 format: lines
 ---
 worlds_listed: {{n}} {{#one}}world{{/one}}{{^one}}worlds{{/one}}, by name; the data gives each with its id, head and revisions.
@@ -48,5 +48,22 @@ proposals_none_left: {{#problems}}Every proposal of the job {{job}} has problems
 job_applied: {{n}} {{#one}}proposal{{/one}}{{^one}}proposals{{/one}} of the job {{job}} {{#one}}is{{/one}}{{^one}}are{{/one}} in the draft of {{world}}. It is not the head until it is committed. Its checks are in the data.
 job_cancelled: The job {{job}} is cancelled; what it proposed by then stays with it.
 job_dismissed: The job {{job}} is forgotten, with its result.
+profile_needed: Nothing was changed: give profile, the ruleset profile's id.
+profile_applied: The profile {{profile}} is brought into the draft of {{world}}, which now stands at version {{version}}. The data gives where the draft stands and its checks.
+tables_needed: Nothing was changed: give tables, the ids of the data tables to take.
+shipped_taken: The shipped version of {{n}} {{#one}}data table is{{/one}}{{^one}}data tables are{{/one}} taken into the draft of {{world}}, which now stands at version {{version}}.
+ruleset_needed: Nothing was read: give ruleset, the unsaved ruleset as an object.
+sheet_read: The sheet of {{world}}'s draft with that ruleset{{#at}} (at {{at}}){{/at}} is in the data; nothing was saved.
+updates_read: The data tables this build ships newer than {{world}}'s{{#at}} (at {{at}}){{/at}} are in the data.
+things_needs_words: Nothing was read: give words, the words to find.
+things_needs_entity: Nothing was read: give entity, the id of the {{of}}.
+things_of_unknown: Nothing was read: of is list, types, find, thing or person, not {{of}}.
+draft_things_read: The things of {{world}}'s draft ({{of}}){{#at}} (at {{at}}){{/at}} are in the data.
+character_needed: Nothing was read: give entity, the character's id.
+draft_character_read: The character {{entity}} of {{world}}'s draft{{#at}} (at {{at}}){{/at}} is in the data.
+read_outline: What is at {{#at}}{{at}}{{/at}}{{^at}}the top{{/at}} is {{size}} characters, more than one answer holds: the data gives its outline; read further into it with `at`, or in pieces with `offset`.
+read_piece: Characters {{from}} to {{to}} of {{size}}; the data gives where to read on.
+read_bad_pointer: The pointer {{at}} cannot be read: {{why}}
+read_nothing_at: The answer holds nothing at {{at}}.
 refused: RPE did not do it, and nothing was changed: {{why}}
 not_given: RPE gave no way to reach the worlds here, so nothing was done.
