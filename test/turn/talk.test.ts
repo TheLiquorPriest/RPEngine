@@ -54,7 +54,7 @@ describe("the Assistant's threads", () => {
     expect(call?.kind === "tool" && call.answer).toContain("1 chat, the most recently played first");
     // The gate shut, the scene of the chat given in full.
     expect(sent(b, 0)).toContain("Spoilers are shut in this chat");
-    expect(sent(b, 0)).not.toContain("This thread belongs to no chat");
+    expect(sent(b, 0)).not.toContain("There is no chat here");
 
     const before = b.model.requests.length;
     b.model.add({ pieces: [{ text: "Nothing of a chat here." }], end: "stop" });
@@ -62,7 +62,7 @@ describe("the Assistant's threads", () => {
     expect(none.body.talk).toMatchObject({ chat: null, agent: "assistant", state: "open" });
     await answered(b, none.body.talk.id, "Nothing of a chat here.");
     expect(sent(b, before)).toContain("He has opened spoilers in this chat");
-    expect(sent(b, before)).toContain("This thread belongs to no chat, so there is no world:scene(full, map) to give.");
+    expect(sent(b, before)).toContain("There is no chat here, so there is no world:scene(full, map) to give.");
 
     const ofThisChat = await b.page<Listed>("GET", `/api/v1/talks?chat=${CHAT}`);
     expect(replyProblems(b.app, "GET /api/v1/talks", ofThisChat.body)).toEqual([]);

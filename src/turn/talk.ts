@@ -167,11 +167,11 @@ export class Talks {
   }
 
   /**
-   * A view given by name to an agent of a thread (the turn lane's views hook): the gate's state, and in a thread of no chat a chat's
-   * own view, said to have no chat. Null for any other name, and for any run that is no thread's.
+   * A view given by name (the turn lane's views hook): the gate's state to any run that is given it, shut for a run no thread's message
+   * reached (a job that runs the Assistant's definition); and to a run of no chat, a thread's or a job's, a chat's own view, said to have
+   * no chat. Null for any other name.
    */
   async view(scope: RunScope, ref: string): Promise<string | null> {
-    if (!scope.session.startsWith(TALK_SESSION)) return null;
     const gate = ref === TALK_GATE;
     if (!gate && !(scope.chat === undefined && CHAT_VIEWS.test(ref))) return null;
     const text = await guidanceTexts(this.#d.files, scope.chat === undefined ? { user: scope.user } : scope, this.#d.log).read("prompts", TALK_GATE_PART);

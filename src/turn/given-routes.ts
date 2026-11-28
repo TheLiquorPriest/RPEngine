@@ -23,9 +23,10 @@ const RPH_KINDS: Readonly<Partial<Record<GivenKind, true>>> = { file: true, chat
 
 /**
  * The names RPH gives of its own turn, which the host is never asked for either: the lead's briefing and what its session carries,
- * and a thing of the window of the agent that starts another (a section of its briefing, the answer of a call of its own).
+ * the writer's brief, and a thing of the window of the agent that starts another (a section of its briefing, the answer of a call of
+ * its own).
  */
-const RPH_OWN = /^(?:briefing|session:carry|carry|briefing:.+|call:.+|work:.+\.\..+|given:.+)$/;
+const RPH_OWN = /^(?:briefing|brief|session:carry|carry|briefing:.+|call:.+|work:.+\.\..+|given:.+)$/;
 
 /** Whether RPH finds a name itself, at the run. */
 function rphFinds(name: string): boolean {

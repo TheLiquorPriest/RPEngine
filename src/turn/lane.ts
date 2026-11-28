@@ -717,8 +717,9 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
   // A job's end is told through `events.job`, which records it; the lane, made below, brings the sessions of its turn up to date. Each
   // change of a job's state is told to every page that follows his jobs, by the job's row, its brief cut as the shared levels say now: a
   // page that has the job open reads it whole by its id. What tools an agent's definition holds is RPH's reading of the definition in
-  // force at the scope, the one the Agents page lists. A view given by name is a thread's own first (`talk:gate`), then a host's.
-  const views = async (scope: RunScope, agent: AgentRef, ref: string): Promise<string | null> => (await talks.view(scope, ref)) ?? (await options.views?.(scope, agent, ref)) ?? null;
+  // force at the scope, the one the Agents page lists. A view given by name is a host's first, then the threads' (`talk:gate`, and a
+  // chat's view in a run of no chat, which no host gives).
+  const views = async (scope: RunScope, agent: AgentRef, ref: string): Promise<string | null> => (await options.views?.(scope, agent, ref)) ?? (await talks.view(scope, ref)) ?? null;
   const eventsDeps: EventsDeps = { db: app.db, writes: app.writes, store, runs, files, sources, search: memorySearch, loreIndex, notes, suggestions, tools: async (scope, definition) => (await harness.definitions.list(scope)).find((d) => d.name === definition)?.tools ?? [], proposals: options.proposals, due, views, now: () => clock.now(), jobEnded: (user, chat, turn) => lane.sessionsAfter(user, chat, turn), jobTold: (job) => JOB_KIND.publish(app.live, LIVE_JOBS, { job: jobRowOf(job, globalConfig(app.paths.files, app.log)) }), kept: (user, chat, turn) => prompts.keptAt(user, chat, turn), log: app.log };
   const events = turnEvents(eventsDeps);
   const env: Environment = {
