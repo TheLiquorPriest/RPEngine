@@ -123,6 +123,11 @@ const EMPTY: Readonly<Record<StoragePruneAsk["what"], string>> = {
   versions: "Nothing would go: no note version is past how far back they are kept.",
   rows: "Nothing would go: the deleted chat holds no rows.",
   derived: "Nothing would go: the chat holds no snapshots, vectors or caches.",
+  "closed-sessions": "Nothing would go: Closed sessions kept keeps them all, or no closed session is past the number kept.",
+  workspace: "Nothing would go: the workspace is kept for good, or no file in it is that old.",
+  "job-sessions": "Nothing would go: jobs' sessions are kept for good, or none ended that long ago.",
+  "empty-folders": "Nothing would go: no folder RPE drew is empty, or tidying them is off.",
+  tidy: "Nothing would go: every kind is within what its setting keeps.",
 };
 
 /** The unit a plan counts in: that of its places where they agree, else items. */

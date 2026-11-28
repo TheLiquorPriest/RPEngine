@@ -208,6 +208,20 @@ CREATE TABLE tree_size (
 ALTER TABLE tree_size ADD COLUMN workspace INTEGER NOT NULL DEFAULT 0;
 `,
   },
+  {
+    version: 12,
+    name: "the tidy's last run by itself",
+    // When the tidy last ran by itself (`tidy.ts`), and what it took by kind, as JSON, for the Storage page.
+    sql: `
+CREATE TABLE tree_tidy (
+  user TEXT PRIMARY KEY,
+  at INTEGER NOT NULL,
+  files INTEGER NOT NULL,
+  bytes INTEGER NOT NULL,
+  took TEXT NOT NULL
+);
+`,
+  },
 ];
 
 /** The tree's tables, under its one name among the migration areas: the application and the command line open them by this. */

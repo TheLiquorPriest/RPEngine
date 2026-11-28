@@ -52,7 +52,7 @@ import type { StoreFailure } from "../store/store";
 import type { FoldJob, StoreBrief } from "../store/away";
 import { STORY_FACT_SETTING_DEFS, storyCoverage, storyFacts, storyTools } from "../story";
 import { HistoryHide } from "../story/hide";
-import { type ChatFolders, chatPlacer, CHATS_FOLDER, GeneratedFiles, NO_CHAT, promptMapFields, pruneChat, retentionOf, sessionDatabases, TREE_SETTING_DEFS, TreeChats, type TreeFiles, treeFiles, TreeNotes, TreeSuggestions, turnFolderName } from "../tree";
+import { type ChatFolders, chatPlacer, CHATS_FOLDER, GeneratedFiles, harnessReads, NO_CHAT, promptMapFields, pruneChat, retentionOf, sessionDatabases, Tidy, TREE_SETTING_DEFS, TreeChats, type TreeFiles, treeFiles, TreeNotes, TreeSuggestions, turnFolderName } from "../tree";
 import { Approvals } from "./approvals";
 import { type EventsDeps, givenViews, toldRows, turnEvents } from "./events";
 import { FactsRegistry, turnFacts } from "./facts";
@@ -769,6 +769,8 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
   const harness = placingJobs(createHarness(env, { appName: "RPE", ...options.harness }), place);
   // What the harness keeps that can grow with play, each by its own name, in the Runtime page's list beside RPE's.
   app.kept.addAll(() => harness.kept());
+  // The tidy that runs by itself after a turn's reply has landed (item 10, `tree/tidy.ts`): off as shipped, and never of a chat with a turn going on.
+  const tidy = new Tidy({ files: app.paths.files, chats, backups: app.paths.backups, writes: app.writes, now: () => clock.now(), turning: (user, chat) => runs.ofChat(user, chat).length > 0, ...harnessReads(harness), db: app.db, suggestions, log: app.log });
   const lane = new TurnLane({
     store,
     writes: app.writes,
@@ -819,6 +821,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     stopGeneration: async (generation) => (await options.lumiverse()?.stopGeneration(generation)) ?? false,
     removeEmptyReply: async (user, chat, message, swipe) => (await options.lumiverse()?.removeEmptyReply?.(user, chat, message, swipe)) ?? null,
     hide,
+    tidy: (user) => void tidy.afterTurn(user),
     harness: () => harness,
     owner,
     clock,

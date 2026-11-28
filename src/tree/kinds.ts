@@ -18,6 +18,8 @@ import { emptyFolders, folderNames, KEPT_IN_OLD_TURNS } from "./retention";
 import { isSessionDatabase } from "./session-database";
 import { keepSettingsOf, RETENTION_SETTING_DEFS, TIDY_SETTING_DEFS, treeSettingsOf, versionsKeptOf } from "./settings";
 import { type ChatLocation, kindOf } from "./view";
+import type { PruneWhat } from "./prune";
+import { lastTidy, type TidyRun } from "./tidy";
 
 /** How long a kind is kept: for good, until the chat is deleted or he prunes it, or by a setting, which names its key and gives what it is now at his own level (null: none, all kept; a switch, on or off). */
 export type KeptFor = { by: "never" } | { by: "chat" } | { by: "setting"; setting: string; value: number | boolean | null };
@@ -52,6 +54,19 @@ const KIND_NOTES: Partial<Record<KindId, string>> = {
   imported: "Kept for good: a file here is in force only where you switch it on.",
 };
 
+/** The prune by its setting a kind's press asks for, of every chat (Storage page); a kind with none has no press. */
+const KIND_PRUNES: Partial<Record<KindId, PruneWhat>> = {
+  workspace: "workspace",
+  "note-versions": "versions",
+  suggestions: "suggestions",
+  "turn-folders": "turns",
+  "session-stores": "closed-sessions",
+  "session-files-earlier": "closed-sessions",
+  sessions: "closed-sessions",
+  "job-sessions": "job-sessions",
+  "empty-folders": "empty-folders",
+};
+
 export interface StorageKind {
   kind: string;
   /** What the page calls it. */
@@ -64,12 +79,16 @@ export interface StorageKind {
   kept: KeptFor;
   /** A word more on how it is kept, where its setting does not say it all. */
   note?: string;
+  /** What its press prunes by its setting (`storage-prune`'s `what`, of every chat); none for a kind no setting prunes. */
+  prune?: PruneWhat;
 }
 
 export interface StorageKinds {
   kinds: StorageKind[];
   /** When the user last pruned anything the page offers; null when never. */
   lastPrune: number | null;
+  /** The tidy's last run by itself and what it took; null where it never ran. */
+  lastTidy: TidyRun | null;
 }
 
 export interface KindsDeps {
@@ -210,7 +229,8 @@ export async function storageKinds(deps: KindsDeps, user: string): Promise<Stora
   const lastPrune = deps.db.query<{ at: number }, [string]>("SELECT at FROM tree_prune WHERE user = ?").get(user)?.at ?? null;
   const of = (kind: KindId, t: Tally, kept: KeptFor): StorageKind => {
     const note = KIND_NOTES[kind];
-    return { kind, name: KIND_NAMES[kind], ...t, kept, ...(note !== undefined ? { note } : {}) };
+    const prune = KIND_PRUNES[kind];
+    return { kind, name: KIND_NAMES[kind], ...t, kept, ...(note !== undefined ? { note } : {}), ...(prune !== undefined ? { prune } : {}) };
   };
   const closedSessions: KeptFor = { by: "setting", setting: RETENTION_SETTING_DEFS.closedSessions.key, value: keep.closedSessions };
   return {
@@ -235,5 +255,6 @@ export async function storageKinds(deps: KindsDeps, user: string): Promise<Stora
       of("archives", ofBackups("archive"), { by: "never" }),
     ],
     lastPrune,
+    lastTidy: lastTidy(deps.db, user),
   };
 }

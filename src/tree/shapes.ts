@@ -7,8 +7,9 @@ import { agentRef, type Exactly, type Holds, hookEvent, type Infer, layerLevel, 
 import type { TreeFileEntry } from "./catalog";
 import type { DiffLine } from "./defaults";
 import type { Listed, ListedPage } from "./listing";
-import type { StorageKind } from "./kinds";
-import type { PruneItem } from "./prune";
+import type { StorageKind, StorageKinds } from "./kinds";
+import type { PruneItem, PruneWhat } from "./prune";
+import type { TidyRun } from "./tidy";
 import type { Pruned } from "./retention";
 import type { ChatStorage, NoteFile, NoteFiles, TreeStorage } from "./storage";
 import type { SuggestionState, TreeSuggestion } from "./suggestions";
@@ -291,9 +292,17 @@ const keptFor = shape.named(
   "How long a kind is kept: for good, until the chat is deleted or he prunes it, or by a setting, which gives its key and what it is now (null: none, all kept; for a switch, on or off).",
   shape.union(shape.object({ by: shape.literal("never") }), shape.object({ by: shape.literal("chat") }), shape.object({ by: shape.literal("setting"), setting: T, value: nullable(shape.union(N, shape.yesNo())) })),
 );
+/** What a prune asks for: his presses of one chat, the prunes by a setting (of one chat or every chat), and Tidy now. */
+const pruneWhat = shape.named(
+  "PruneWhat",
+  "What a prune takes: a chat's old turn folders (turns), its closed sessions' files whatever is kept (sessions), a deleted chat's other files (chat), a backup (backup), decided suggestions (suggestions) and note versions (versions) past what is kept, a deleted chat's rows (rows), a chat's derived rows (derived); by its setting, closed sessions past Closed sessions kept (closed-sessions), workspace files past their days (workspace), jobs of no chat's sessions past their days (job-sessions), empty folders RPE drew (empty-folders); or every kind by its setting at once (tidy).",
+  shape.oneOf("turns", "sessions", "chat", "backup", "suggestions", "versions", "rows", "derived", "closed-sessions", "workspace", "job-sessions", "empty-folders", "tidy"),
+);
+type PruneWhatMirrored = Holds<Exactly<Infer<typeof pruneWhat>, PruneWhat>>;
+const pruneItemKind = shape.oneOf("turn-folder", "session", "chat", "suggestions", "note-versions", "chat-rows", "derived-rows", "workspace-file", "job-session", "empty-folder", "backup");
 const storageKindRow = shape.named(
   "StorageKindRow",
-  "One kind RPE keeps: its id, the name the page calls it, how many, how big, the oldest of it, how long it is kept, and a word more on that where its setting does not say it all.",
+  "One kind RPE keeps: its id, the name the page calls it, how many, how big, the oldest of it, how long it is kept, a word more on that where its setting does not say it all, and what its press prunes by that setting.",
   shape.object({
     kind: field(T, "Its id: notes, workspace, note-versions, suggestions, turn-folders, turn-folders-pruned, session-stores, session-files-earlier, sessions, job-sessions, empty-folders, yours, imported, shipped, database, migration-backups, database-copies or archives."),
     name: field(T, "What the page calls it."),
@@ -302,25 +311,37 @@ const storageKindRow = shape.named(
     oldest: field(nullable(N), "When the oldest of it was made, epoch milliseconds; null where there is none."),
     kept: keptFor,
     note: opt(T, "A word more on how it is kept, where its setting does not say it all."),
+    prune: opt(pruneWhat, "What its press prunes by its setting, of every chat; absent for a kind no setting prunes."),
   }),
 );
 type KindMirrored2 = Holds<Exactly<Infer<typeof storageKindRow>, StorageKind>>;
+const tidyRun = shape.named(
+  "TidyRun",
+  "The tidy's last run by itself: when, how many files and bytes it took, and what it took by kind of place (none, where nothing was due).",
+  shape.object({ at: N, files: N, bytes: N, took: shape.list(shape.object({ kind: pruneItemKind, places: N, files: N, bytes: N })) }),
+);
+type TidyMirrored = Holds<Exactly<Infer<typeof tidyRun>, TidyRun>>;
 export const storageKindsReply = shape.named(
   "StorageKindsReply",
-  "Each kind RPE keeps, with its count, size, oldest and how long it is kept, and when the user last pruned.",
-  shape.object({ kinds: shape.list(storageKindRow), lastPrune: field(nullable(N), "When the user last pruned anything the page offers, epoch milliseconds; null when never.") }),
+  "Each kind RPE keeps, with its count, size, oldest and how long it is kept, when the user last pruned, and the tidy's last run by itself.",
+  shape.object({
+    kinds: shape.list(storageKindRow),
+    lastPrune: field(nullable(N), "When the user last pruned anything the page offers, epoch milliseconds; null when never."),
+    lastTidy: field(nullable(tidyRun), "The tidy's last run by itself and what it took; null where it never ran."),
+  }),
 );
+type KindsMirrored = Holds<Exactly<Infer<typeof storageKindsReply>, StorageKinds>>;
 
 const pruneItem = shape.named(
   "PruneItem",
-  "One place a prune takes from: a turn folder's snapshots, a closed session, a deleted chat's folder, a chat's decided suggestions, old note versions, a deleted chat's rows or a living chat's derived rows, or a backup; its path below the tree's folder (a backup's, its name), and the files (or rows) and bytes that go.",
-  shape.object({ kind: shape.oneOf("turn-folder", "session", "chat", "suggestions", "note-versions", "chat-rows", "derived-rows", "backup"), path: T, files: N, bytes: N }),
+  "One place a prune takes from: a turn folder's snapshots, a closed session, a deleted chat's folder, a chat's decided suggestions, old note versions, a deleted chat's rows or a living chat's derived rows, a workspace file, a job of no chat's session, an empty folder, or a backup; its path below the tree's folder (a backup's, its name), and the files (or rows) and bytes that go.",
+  shape.object({ kind: pruneItemKind, path: T, files: N, bytes: N }),
 );
 type PruneItemMirrored = Holds<Exactly<Infer<typeof pruneItem>, PruneItem>>;
 export const storagePruneBody = shape.named(
   "StoragePruneAsk",
-  "What to prune: a chat's old turn folders, its closed sessions' files, a deleted chat's other files, the decided suggestions past what it keeps, the note versions past how far back they are kept, a deleted chat's database rows (not while a chat made from it reads its turns), a living chat's derived rows (its snapshots, vectors and caches, made again when next needed), or the backup or copy of the database named. Without `plan` it only says what would go; with the `plan` that answer gave, it takes exactly that.",
-  shape.object({ what: shape.oneOf("turns", "sessions", "chat", "backup", "suggestions", "versions", "rows", "derived"), chat: opt(nullable(T)), name: opt(nullable(T)), plan: opt(T) }),
+  "What to prune (`what`), of the chat named (a prune by a setting with no chat is of every chat with no turn going on; a backup's by its name). Without `plan` it only says what would go; with the `plan` that answer gave, it takes exactly that, or nothing if what there is to prune has changed since.",
+  shape.object({ what: pruneWhat, chat: opt(nullable(T)), name: opt(nullable(T)), plan: opt(T) }),
 );
 export const storagePruneReply = shape.named(
   "StoragePruneReply",

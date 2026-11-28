@@ -34,7 +34,7 @@ export function storageRoutes(kit: RouteKit) {
       path: "/api/v1/storage/kinds",
       access: "page",
       group: "files",
-      does: "Each kind RPE keeps (notes, versions of notes, suggestions, turn folders kept whole and pruned, session files, the user's files, the shipped level, the database, the migration's backups, copies of the database, archives) with how many, how big, the oldest, how long it is kept and by which setting, and when the user last pruned.",
+      does: "Each kind RPE keeps (notes, the lasting workspace, versions of notes, suggestions, turn folders kept whole and pruned, sessions' databases, session files of earlier builds, sessions' other files, sessions of jobs of no chat, empty folders, the user's files, what the migration carried, the shipped level, the database, the migration's backups, copies of the database, archives) with how many, how big, the oldest, how long it is kept and by which setting, what its press prunes by that setting, when the user last pruned, and the tidy's last run by itself with what it took.",
       reply: storageKindsReply,
       handle: ({ user }) => storageKinds(deps, user),
     }),
@@ -57,7 +57,7 @@ export function storageRoutes(kit: RouteKit) {
       path: "/api/v1/storage-prune",
       access: "page",
       group: "files",
-      does: "Prunes on request, asked first: without `plan` it answers which places would go (a chat's old turn folders, its closed sessions' folders whole, their databases with them, a deleted chat's other files, or the backup or copy of the database named), how many files and bytes, and a plan standing for exactly that; with the plan it takes exactly that, or nothing if the tree has changed since. Never a turn going on, never the files of a session open or of one whose database has work going on.",
+      does: "Prunes on request, asked first: without `plan` it answers which places would go (of a chat, or by a setting of every chat with no turn going on: old turn folders, closed sessions' folders whole with their databases, workspace files untouched for their days, jobs of no chat's sessions, empty folders RPE drew, decided suggestions and note versions past what is kept; Tidy now, every one of those by its setting; a deleted chat's other files; the backup or copy of the database named), how many files and bytes, and a plan standing for exactly that; with the plan it takes exactly that, or nothing if the tree has changed since. Never a turn going on, his own files, the notes, what the migration carried, a session open or at work, or the session the chat's newest scene is in.",
       body: storagePruneBody,
       reply: storagePruneReply,
       handle: async ({ user, body }) => {
@@ -66,7 +66,7 @@ export function storageRoutes(kit: RouteKit) {
         if (body.plan === undefined) return { plan, removed: false, files, bytes, items };
         if (body.plan !== plan) throw new RouteError(409, "What there is to prune has changed since you asked: ask again, and prune what that says.");
         await planned.take();
-        if (body.what !== "backup" && typeof body.chat === "string") deps.measurer.request(user, body.chat);
+        for (const chat of planned.chats) deps.measurer.request(user, chat);
         return { plan, removed: true, files, bytes, items };
       },
     }),

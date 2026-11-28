@@ -16,7 +16,6 @@
 // turn lane reads no migration: what one carried of a chat is handed to it from here.
 
 import type { Clock, CreateHarnessOptions } from "rp-harness";
-import type { SessionView } from "rp-harness/contract";
 import { doorArea } from "../adapter/lumiverse/area";
 import { loreBooks } from "../adapter/lumiverse/books";
 import { EXTENSION_IDENTIFIER } from "../adapter/lumiverse/pipe-wire";
@@ -41,7 +40,7 @@ import { playArea } from "../play/area";
 import { storeArea } from "../store/area";
 import { storyArea } from "../story/area";
 import { treeArea } from "../tree/area";
-import { levelFiles, MOUNTS, NO_CHAT, OwnFiles, RPE_GUIDANCE, treeReader } from "../tree";
+import { harnessReads, levelFiles, MOUNTS, NO_CHAT, OwnFiles, RPE_GUIDANCE, treeReader } from "../tree";
 import { GLOBAL_FOLDERS } from "../tree/layout";
 import { MACHINE_CLOCK, NO_SESSION, tokenCount, turnSettings, type Turns } from "../turn";
 import { turnArea } from "../turn/area";
@@ -221,16 +220,9 @@ export function compose(options: ComposeOptions = {}): Composition {
     const folders = chat === null ? null : make ? await place(owner, chat) : made().chats.folders(owner, chat);
     return levelFiles({ files: app().paths.files, character: folders?.character ?? null, chat: folders?.chat ?? null });
   };
-  // Every session of a chat, page by page.
-  const sessionsOf = async (user: string, chat: string): Promise<SessionView[]> => {
-    const all: SessionView[] = [];
-    for (let after: string | undefined; ; ) {
-      const page = await made().harness.sessions.list(user, chat, after === undefined ? undefined : { after });
-      all.push(...page.sessions);
-      if (page.next === undefined) return all;
-      after = page.next;
-    }
-  };
+  // Every session of a chat, and every job of no chat, page by page, as the prunes read them.
+  const harness = harnessReads({ sessions: { list: (user, chat, page) => made().harness.sessions.list(user, chat, page) }, jobs: { list: (filter) => made().harness.jobs.list(filter) } });
+  const sessionsOf = harness.sessions;
   // "Apply now" (R-119): the chat's open session starts its opening block afresh; none open, nothing to renew. A chat not placed yet is placed, as any write at its level places it.
   const apply = async (user: string, chat: string): Promise<{ session: string | null }> => {
     await place(user, chat);
@@ -239,8 +231,6 @@ export function compose(options: ComposeOptions = {}): Composition {
     await made().harness.definitions.apply({ user, chat, session: open.id });
     return { session: open.id };
   };
-  // The sessions of a chat a prune of its files leaves: those open now, and those closed whose root session's database has work going on (a kept agent, a job).
-  const heldSessions = async (user: string, chat: string): Promise<string[]> => (await sessionsOf(user, chat)).filter((s) => s.state === "open" || s.live === true).map((s) => s.id);
 
   const areas: Area[] = [
     // The engine's lines of words, first of all: the shipped ones as the area mounts, before any other runs the engine, and the user's own in force once the turn lane can read the files.
@@ -321,7 +311,7 @@ export function compose(options: ComposeOptions = {}): Composition {
       },
       apply,
       place,
-      heldSessions,
+      ...harness,
       // A deleted chat's turns, changes and snapshots go the store's own way: kept where a branch reads them.
       // The snapshots of a living chat's folds are derived: the fold makes them again when next due, every answer the same.
       // The vectors of search by meaning and the state search's tokens are derived too: kept in the index file, made again from their sources when next searched.

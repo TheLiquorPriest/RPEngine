@@ -11,6 +11,8 @@ export { cacheFileName, type CacheKept, type CacheKind, SessionCache, type Sessi
 export { type SessionDatabaseDeps, sessionDatabases } from "./session-database";
 export { CHAT_CONFIG, CHATS_FOLDER, FILE_KEYS, folderFor, GLOBAL_CONFIG, id8, MOUNTS, NO_CHAT, NOTE_FOLDERS, NOTES_FOLDER, SESSIONS_FOLDER, SHIPPED_FOLDER, slug, TURN_TRACE, TURN_TRANSCRIPTS, turnFolderName, TURNS_FOLDER, WORKSPACE_FOLDER, WORKSPACE_FOLDERS } from "./layout";
 export { type NotesAt, type NotesDeps, type NotesMoved, TreeNotes } from "./notes";
+export { harnessReads, type PruneDeps } from "./prune";
+export { Tidy } from "./tidy";
 export { KEPT_IN_OLD_TURNS, type Pruned, pruneChat, pruneTurnFolders, type RetentionSettings, retentionOf } from "./retention";
 export { OwnFiles, type OwnFilesDeps } from "./own-files";
 export { treeRoutes, type TreeRoutesDeps } from "./routes";

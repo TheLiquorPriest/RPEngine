@@ -11,7 +11,7 @@ import { mkdir, readdir, readFile, rm, symlink, utimes, writeFile } from "node:f
 import { dirname, join } from "node:path";
 import { YAML } from "bun";
 import { createHarness } from "rp-harness";
-import type { FileProblem, Harness, RuleView } from "rp-harness/contract";
+import type { FileProblem, Harness, RuleView, SessionView } from "rp-harness/contract";
 import { createFolderHost } from "rp-harness/hosts/folder";
 import { NO_SESSION } from "../../src/turn";
 import type { App, RunningServer } from "../../src/app";
@@ -64,6 +64,8 @@ describe("the Files page's routes", () => {
   let open: string | null = null;
   /** The chat's closed sessions whose database has work going on (RPH's `SessionView.live`), as a test sets them. */
   let live: string[] = [];
+  /** The chat's sessions as RPH would list them: the open one, and those closed with work going on. */
+  const listed = (): SessionView[] => [...(open === null ? [] : [{ id: open, state: "open" as const }]), ...live.map((id) => ({ id, state: "closed" as const, live: true as const }))].map((s) => ({ user: OWNER, chat: CHAT, kind: "scene", opened: 0, turns: 1, ...s }));
   const applied: string[] = [];
   /** What the routes told as written, in order. */
   const told: { user: string; chat: string | null; path: string; level: string }[] = [];
@@ -122,7 +124,7 @@ describe("the Files page's routes", () => {
             // A chat RPE has not played yet is placed by the names Lumiverse would give.
             const place = (user: string, chat: string) => chats.place(user, chat, GHOST);
             measurer = new ChatMeasurer({ files: a.paths.files, chats, now: a.now });
-            a.routes.add("tree", treeRoutes({ files: a.paths.files, chats, db: a.db, writes: a.writes, now: a.now, backups: a.paths.backups, copiesKept: 3, measurer, suggestions, turning: () => turning, stack, preview: async () => ({ part: { fields: [], missing: [], problems: [] }, values: null }), apply, place, heldSessions: async () => [...(open === null ? [] : [open]), ...live], guidance: (_user, chat) => ({ rules: async () => ruled ?? harness.rules.list(scopeOf(chat)), definitions: () => harness.definitions.list(scopeOf(chat)), stack: (agent) => harness.definitions.stack(scopeOf(chat), agent), external: async () => [], problems: async () => flagged ?? harness.problems(scopeOf(chat)) }), written: (saved) => void told.push(saved) }));
+            a.routes.add("tree", treeRoutes({ files: a.paths.files, chats, db: a.db, writes: a.writes, now: a.now, backups: a.paths.backups, copiesKept: 3, measurer, suggestions, turning: () => turning, stack, preview: async () => ({ part: { fields: [], missing: [], problems: [] }, values: null }), apply, place, sessions: async () => listed(), jobsOfNoChat: async () => [], guidance: (_user, chat) => ({ rules: async () => ruled ?? harness.rules.list(scopeOf(chat)), definitions: () => harness.definitions.list(scopeOf(chat)), stack: (agent) => harness.definitions.stack(scopeOf(chat), agent), external: async () => [], problems: async () => flagged ?? harness.problems(scopeOf(chat)) }), written: (saved) => void told.push(saved) }));
           },
         },
       ],

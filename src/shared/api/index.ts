@@ -2716,13 +2716,16 @@ export interface PrunedShown {
   bytes: number;
 }
 
-/** One place a prune takes from: a turn folder's snapshots, a closed session, a deleted chat's folder, a chat's decided suggestions, old note versions, a deleted chat's rows or a living chat's derived rows, or a backup; its path below the tree's folder (a backup's, its name), and the files (or rows) and bytes that go. */
+/** One place a prune takes from: a turn folder's snapshots, a closed session, a deleted chat's folder, a chat's decided suggestions, old note versions, a deleted chat's rows or a living chat's derived rows, a workspace file, a job of no chat's session, an empty folder, or a backup; its path below the tree's folder (a backup's, its name), and the files (or rows) and bytes that go. */
 export interface PruneItem {
-  kind: "turn-folder" | "session" | "chat" | "suggestions" | "note-versions" | "chat-rows" | "derived-rows" | "backup";
+  kind: "turn-folder" | "session" | "chat" | "suggestions" | "note-versions" | "chat-rows" | "derived-rows" | "workspace-file" | "job-session" | "empty-folder" | "backup";
   path: string;
   files: number;
   bytes: number;
 }
+
+/** What a prune takes: a chat's old turn folders (turns), its closed sessions' files whatever is kept (sessions), a deleted chat's other files (chat), a backup (backup), decided suggestions (suggestions) and note versions (versions) past what is kept, a deleted chat's rows (rows), a chat's derived rows (derived); by its setting, closed sessions past Closed sessions kept (closed-sessions), workspace files past their days (workspace), jobs of no chat's sessions past their days (job-sessions), empty folders RPE drew (empty-folders); or every kind by its setting at once (tidy). */
+export type PruneWhat = "turns" | "sessions" | "chat" | "backup" | "suggestions" | "versions" | "rows" | "derived" | "closed-sessions" | "workspace" | "job-sessions" | "empty-folders" | "tidy";
 
 /** How a quest closed: its outcome and the reason given. */
 export interface QuestClosedRow {
@@ -3501,7 +3504,7 @@ export interface StopReply {
   stopped: boolean;
 }
 
-/** One kind RPE keeps: its id, the name the page calls it, how many, how big, the oldest of it, how long it is kept, and a word more on that where its setting does not say it all. */
+/** One kind RPE keeps: its id, the name the page calls it, how many, how big, the oldest of it, how long it is kept, a word more on that where its setting does not say it all, and what its press prunes by that setting. */
 export interface StorageKindRow {
   /** Its id: notes, workspace, note-versions, suggestions, turn-folders, turn-folders-pruned, session-stores, session-files-earlier, sessions, job-sessions, empty-folders, yours, imported, shipped, database, migration-backups, database-copies or archives. */
   kind: string;
@@ -3515,18 +3518,22 @@ export interface StorageKindRow {
   kept: KeptFor;
   /** A word more on how it is kept, where its setting does not say it all. */
   note?: string;
+  /** What its press prunes by its setting, of every chat; absent for a kind no setting prunes. */
+  prune?: PruneWhat;
 }
 
-/** Each kind RPE keeps, with its count, size, oldest and how long it is kept, and when the user last pruned. */
+/** Each kind RPE keeps, with its count, size, oldest and how long it is kept, when the user last pruned, and the tidy's last run by itself. */
 export interface StorageKindsReply {
   kinds: StorageKindRow[];
   /** When the user last pruned anything the page offers, epoch milliseconds; null when never. */
   lastPrune: number | null;
+  /** The tidy's last run by itself and what it took; null where it never ran. */
+  lastTidy: TidyRun | null;
 }
 
-/** What to prune: a chat's old turn folders, its closed sessions' files, a deleted chat's other files, the decided suggestions past what it keeps, the note versions past how far back they are kept, a deleted chat's database rows (not while a chat made from it reads its turns), a living chat's derived rows (its snapshots, vectors and caches, made again when next needed), or the backup or copy of the database named. Without `plan` it only says what would go; with the `plan` that answer gave, it takes exactly that. */
+/** What to prune (`what`), of the chat named (a prune by a setting with no chat is of every chat with no turn going on; a backup's by its name). Without `plan` it only says what would go; with the `plan` that answer gave, it takes exactly that, or nothing if what there is to prune has changed since. */
 export interface StoragePruneAsk {
-  what: "turns" | "sessions" | "chat" | "backup" | "suggestions" | "versions" | "rows" | "derived";
+  what: PruneWhat;
   chat?: string | null;
   name?: string | null;
   plan?: string;
@@ -3899,6 +3906,14 @@ export interface TapReply {
   words: string;
   /** Held for his next message or played now; left out for a tap that manages, an Undo and a time control. */
   asked?: TapAsked;
+}
+
+/** The tidy's last run by itself: when, how many files and bytes it took, and what it took by kind of place (none, where nothing was due). */
+export interface TidyRun {
+  at: number;
+  files: number;
+  bytes: number;
+  took: ({ kind: "turn-folder" | "session" | "chat" | "suggestions" | "note-versions" | "chat-rows" | "derived-rows" | "workspace-file" | "job-session" | "empty-folder" | "backup"; places: number; files: number; bytes: number })[];
 }
 
 /** A tool call a model made: the model's id for it, the tool, its arguments, and when the model began writing it, where the provider gave it in pieces. */
@@ -7198,7 +7213,7 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
-  /** Prunes on request, asked first: without `plan` it answers which places would go (a chat's old turn folders, its closed sessions' folders whole, their databases with them, a deleted chat's other files, or the backup or copy of the database named), how many files and bytes, and a plan standing for exactly that; with the plan it takes exactly that, or nothing if the tree has changed since. Never a turn going on, never the files of a session open or of one whose database has work going on. */
+  /** Prunes on request, asked first: without `plan` it answers which places would go (of a chat, or by a setting of every chat with no turn going on: old turn folders, closed sessions' folders whole with their databases, workspace files untouched for their days, jobs of no chat's sessions, empty folders RPE drew, decided suggestions and note versions past what is kept; Tidy now, every one of those by its setting; a deleted chat's other files; the backup or copy of the database named), how many files and bytes, and a plan standing for exactly that; with the plan it takes exactly that, or nothing if the tree has changed since. Never a turn going on, his own files, the notes, what the migration carried, a session open or at work, or the session the chat's newest scene is in. */
   "POST /api/v1/storage-prune": {
     params: Record<string, never>;
     query: Record<string, never>;
@@ -7208,7 +7223,7 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
-  /** Each kind RPE keeps (notes, versions of notes, suggestions, turn folders kept whole and pruned, session files, the user's files, the shipped level, the database, the migration's backups, copies of the database, archives) with how many, how big, the oldest, how long it is kept and by which setting, and when the user last pruned. */
+  /** Each kind RPE keeps (notes, the lasting workspace, versions of notes, suggestions, turn folders kept whole and pruned, sessions' databases, session files of earlier builds, sessions' other files, sessions of jobs of no chat, empty folders, the user's files, what the migration carried, the shipped level, the database, the migration's backups, copies of the database, archives) with how many, how big, the oldest, how long it is kept and by which setting, what its press prunes by that setting, when the user last pruned, and the tidy's last run by itself with what it took. */
   "GET /api/v1/storage/kinds": {
     params: Record<string, never>;
     query: Record<string, never>;
