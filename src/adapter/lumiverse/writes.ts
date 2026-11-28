@@ -3,9 +3,11 @@
 // `chat_world_book_ids` of its metadata with every other key as it was, rewritten, detached and removed; a line of his appended to a chat as his
 // message, text only; and a generation started. Beyond the plan's table, and only where he switched `lumiverse.reply.removeEmpty` on (off as
 // shipped, `mount.ts` asks it): the empty reply a turn of RPE's left when it failed or was stopped before a word of its reply went out, taken
-// away as Lumiverse takes its own away (plan §10.10). Each is Lumiverse's own HTTP route asked as the signed-in user, so Lumiverse's own checks
-// and its events (`MESSAGE_SENT`, `MESSAGE_DELETED`, the generation's) go with it. Nothing is written into a message's or a chat's metadata
-// but that one key.
+// away as Lumiverse takes its own away (plan §10.10). And only where he set `history.hide.by` (off as shipped; `hide.ts`, plan 3.2.1
+// item 11): old messages of a chat hidden in Lumiverse by its `bulk-hide` route, in paced batches, never the chat's history anchor or
+// anything after it, and those RPE hid shown again on his word. Each is Lumiverse's own HTTP route asked as the signed-in user, so
+// Lumiverse's own checks and its events (`MESSAGE_SENT`, `MESSAGE_DELETED`, `MESSAGE_EDITED`, the generation's) go with it. Nothing
+// is written into a message's or a chat's metadata but that one key, and of a message's `extra` its `hidden` mark alone.
 //
 // The shapes the lore matches (`LoreBookWrites`, `ProjectionBooks`, `src/lore/`) are matched here: the adapter does not import lore.
 

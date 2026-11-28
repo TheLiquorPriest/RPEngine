@@ -38,6 +38,7 @@ import { CHAT_WINDOW_PATH, type WindowViewOf, windowShown } from "./window-view"
 import { CONFIRM_PATH, EXTENSION_IDENTIFIER, EXTENSION_STATUS_PATH, LIVE_PATH, readCheckStopped, readConfirmAsk, readLiveAsk, START_PATH, STOPPED_PATH, USER_HEADER, type Confirmed, type ExtensionStatus, type Registration, type StartFacts } from "./pipe-wire";
 import { type EndpointCall, modelsEndpoint, type OwnerPass, providerEndpoint, type TurnPlayer } from "./provider";
 import { preferDatabase, type LumiverseReads } from "./reads";
+import { createHide, type Hide } from "./hide";
 import { Relay } from "./relay";
 import { LumiverseSession, type Fetch, type StoredSignIn } from "./session";
 import { LumiverseSocket, newFrontendSession, type OpenSocket } from "./socket";
@@ -123,6 +124,8 @@ export interface Lumiverse {
   calls: LumiverseCalls;
   /** What RPE writes to Lumiverse, as the signed-in user: a lore entry with a revision check, the projection book, a message of his appended, a generation started. */
   writes: Writes;
+  /** Old messages hidden in Lumiverse, or shown again, as the signed-in user, in paced batches (`hide.ts`): asked only where `history.hide.by` is set, or on his word. */
+  hide: Hide;
   /**
    * Lumiverse's Stop (`routes/generate.routes.ts:45-65`) as RPE's user, for the generation named alone:
    * true when Lumiverse stopped it, false when it was not going (it ended, or it is another user's,
@@ -301,8 +304,9 @@ export function lumiverseDoor(lanes: AdapterLanes, deps: AdapterDeps): Lumiverse
     };
     const hints = new Hints({ reads, session, log, dryRunMs: () => settings().dryRunMs });
     const writes = createWrites({ session, reads, user });
+    const hide = createHide({ session, reads, user, sleep: deps.sleep });
     const removeEmptyReply = async (owner: string, chat: string, message: string, swipe: number | null): Promise<boolean | null> => (settings().removeEmptyReply ? await writes.dropEmptyReply(owner, chat, message, swipe) : null);
-    return { session, reads, chat, events, relaySocket, relay, database, stores, feed: fed, dropChat, hints, writes, calls: lumiverseCalls(session), stopGeneration, removeEmptyReply };
+    return { session, reads, chat, events, relaySocket, relay, database, stores, feed: fed, dropChat, hints, writes, hide, calls: lumiverseCalls(session), stopGeneration, removeEmptyReply };
   }
 
   /** The adapter's handlers, made once the area is mounted in an app set up for a Lumiverse user. */
