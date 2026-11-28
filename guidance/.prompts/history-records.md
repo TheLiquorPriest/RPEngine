@@ -8,6 +8,7 @@ keys:
   story_flag: the record line of a story flag set, on the GM's and the Author's side (a player's line says nothing of it) - name (in words), set (it is on), cleared (it is off), value (a value other than on or off)
   regard_*: what changed in someone's regard - by, whose, axis, to, moved, parts
   draft_*: what changed in a world draft - how, what, from, to, map, place
+  mark_*: what a change of his to how the chat plays did, as GM → Edits lists it - mark_time_* a time control (to, the value set; scene, what and activity, in words; minutes; days and events, a time skip's most), mark_realism_* a realism level (domain, level, band, name), mark_claims* what something he adds that the world doesn't have becomes, mark_checks* how checks are decided (each _world where the chat follows its world's again)
 ---
 ev_set: {{name}}: {{field}} {{#value}}is {{#atMost}}at most{{/atMost}}{{^atMost}}now{{/atMost}} {{value}}{{/value}}{{^value}}changed{{/value}}
 ev_add: {{name}}: {{field}} {{delta}}
@@ -76,3 +77,23 @@ draft_path: the path from {{from}} to {{to}}
 draft_map: the map {{map}}
 draft_place: the place {{place}}
 draft_change: In this chat's world: {{what}} {{how}}
+mark_time_paused: Paused the clock
+mark_time_resumed: Resumed the clock
+mark_time_scale: Set time's scale to {{to}}×
+mark_time_tick: A turn in {{scene}} now takes {{to}} minutes
+mark_time_interrupt_stop: {{what}} now stops a time skip
+mark_time_interrupt_note: {{what}} is now noted during a time skip, and the skip goes on
+mark_time_interrupt_ignore: {{what}} is now ignored during a time skip
+mark_time_speed_auto: A long {{activity}} now runs on its own, past {{minutes}} minutes
+mark_time_speed_offer: A long {{activity}} is now offered as a time skip, past {{minutes}} minutes
+mark_time_montage_key: A time skip is now told by its key moments
+mark_time_montage_day: A time skip is now told a day at a time
+mark_time_montage_week: A time skip is now told a week at a time
+mark_time_unit_cap: A time skip now works out at most {{days}} people-days and {{events}} changes
+mark_realism_all: Realism of {{domain}} is now {{level}} for everyone
+mark_realism_band: Realism of {{domain}} is now at most {{level}} for the {{band}} band
+mark_realism_one: Realism of {{domain}} is now {{level}} for {{name}}
+mark_claims: Changed what something you add that the world doesn't have becomes
+mark_claims_world: What something you add that the world doesn't have becomes follows the world again
+mark_checks: Changed when checks roll and when a failed try may be tried again
+mark_checks_world: Checks follow the world's rules again

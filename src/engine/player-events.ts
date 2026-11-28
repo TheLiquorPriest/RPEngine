@@ -9,7 +9,7 @@ import type { JsonValue } from "../shared/json";
 import { isRecord } from "../shared/json";
 import type { EntityId } from "../shared/ids";
 import { heldBy } from "../shared/finance";
-import type { LedgerEvent } from "../shared/ledger";
+import type { LedgerEvent, MarkerBody } from "../shared/ledger";
 import type { WorldDoc } from "../shared/world";
 import { formatMoney, formatTemperature } from "../shared/world";
 import { fieldNoun, possessive } from "../shared/words";
@@ -544,6 +544,61 @@ export function playerLines(reg: Registry, world: WorldDoc, state: Readonly<Worl
  */
 export function authorLines(reg: Registry, world: WorldDoc, state: Readonly<WorldState>, events: readonly LedgerEvent[], max: number): string[] {
   return wordedLines(reg, world, state, world.pov, events, max, false);
+}
+
+/** An id as words: its underscores spaces (`speed_through` → "speed through"), and with `first`, its first letter a capital. */
+const idWords = (id: string, first = false): string => {
+  const words = id.replace(/_/g, " ");
+  return first ? words.charAt(0).toUpperCase() + words.slice(1) : words;
+};
+
+/**
+ * What markers of his did, in order (a time control, a realism level, what something he adds becomes, how checks are decided), each in
+ * its record line (`mark_*`); none for a marker no line words (a retired control, an Upgrade, which its own card tells of).
+ */
+export function markerLines(state: Readonly<WorldState>, markers: readonly MarkerBody[]): string[] {
+  return markers.map((m) => markerLine(state, m)).filter((line) => line !== "");
+}
+
+function markerLine(state: Readonly<WorldState>, m: MarkerBody): string {
+  switch (m.kind) {
+    case "time": {
+      const scope = m.scope as Record<string, unknown>;
+      const to = m.to;
+      switch (m.control) {
+        case "pause":
+          return say(to === true ? "mark_time_paused" : "mark_time_resumed");
+        case "scale":
+          return say("mark_time_scale", { to });
+        case "tick":
+          return say("mark_time_tick", { scene: typeof scope.sceneType === "string" ? idWords(scope.sceneType) : "", to });
+        case "interrupt":
+          return typeof to === "string" ? say(`mark_time_interrupt_${to}`, { what: typeof scope.interrupt === "string" ? idWords(scope.interrupt, true) : "" }) : "";
+        case "speed_through": {
+          if (!isRecord(to)) return "";
+          return say(to.mode === "auto" ? "mark_time_speed_auto" : "mark_time_speed_offer", { activity: typeof scope.activity === "string" ? idWords(scope.activity) : "", minutes: to.thresholdMinutes });
+        }
+        case "montage":
+          return typeof to === "string" ? say(`mark_time_montage_${to}`) : "";
+        case "unit_cap":
+          return isRecord(to) ? say("mark_time_unit_cap", { days: to.agentDays, events: to.events }) : "";
+        default:
+          return "";
+      }
+    }
+    case "resolve": {
+      const fields = { domain: idWords(m.domain), level: m.to };
+      if ("all" in m.scope) return say("mark_realism_all", fields);
+      if ("tier" in m.scope) return say("mark_realism_band", { ...fields, band: m.scope.tier });
+      return say("mark_realism_one", { ...fields, name: state.entities[m.scope.entity]?.name ?? m.scope.entity });
+    }
+    case "claims":
+      return say(m.to === null ? "mark_claims_world" : "mark_claims");
+    case "adjudicate":
+      return say(m.to === null ? "mark_checks_world" : "mark_checks");
+    default:
+      return "";
+  }
 }
 
 /** Whose change an event is: the entity a field or relation changes on, the one spawned, the track whose stage moved; a pack event's `entity`, `agent` or `who`. */

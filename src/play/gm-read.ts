@@ -8,7 +8,7 @@
 
 import { route, RouteError, shape } from "../app";
 import { buildGmRoster, buildGmWorldPart, type GmPick, type GmWorldPart, gmWorldPartCount } from "../engine/gm-view";
-import { authorLines } from "../engine/player-events";
+import { authorLines, markerLines } from "../engine/player-events";
 import { withHistoryLines } from "../iface";
 import { readPass } from "../engine/read-pass";
 import type { ReadContext } from "../engine/registry";
@@ -18,11 +18,12 @@ import { personThings, thingPage, thingPicks, thingsList } from "../engine/thing
 import { routineChanges, routineGmView, routinePlayerView } from "../packs/castlife/core/view";
 import { GM_IDS_MAX, GM_IDS_PARTS, GM_KEYED_PARTS, GM_KIND_PARTS, GM_OUTLINE, GM_PARTS, GM_ROSTER, type GmOutline, type GmPartAnswer, type GmReadPart, keyedItem } from "../shared/gm-parts";
 import { isRecord, type JsonValue } from "../shared/json";
-import type { LedgerEvent } from "../shared/ledger";
+import type { LedgerEvent, MarkerBody } from "../shared/ledger";
 import type { GmView } from "../shared/state-view";
 import type { WorldDoc } from "../shared/world";
 import type { Store, UserStore } from "../store";
 import { eventOf } from "../store/fold";
+import { STORE_OPS } from "../store/types";
 import { pathEventsBefore } from "./path-events";
 import type { PlayDeps } from "./service";
 import { chatContext } from "./things";
@@ -53,30 +54,32 @@ export function pathEventsAtHead(s: UserStore, chat: string): PathEvent[] {
 }
 
 /**
- * His edits on the chat, newest first, as GM → This chat lists them: each edit's events worded, with the id that undoes it. An undone one
- * is left out: an Undo records the reversal of one change of each unit of the edit (the store takes the rest of the unit with it), citing
- * it, so one change of the edit cited by an Undo is the edit undone, by whichever road the Undo came.
+ * His edits on the chat, newest first, as GM → This chat lists them: each edit's events and markers worded, with the id that undoes it. An
+ * undone one is left out: an Undo records the reversal of one change of each unit of the edit (the store takes the rest of the unit with
+ * it), citing it, so one change of the edit cited by an Undo is the edit undone, by whichever road the Undo came.
  */
 function editsOf(s: UserStore, chat: string, ctx: ReadContext): GmView["edits"] {
   const undone = new Set<number>();
-  const edits = new Map<string, { message: string; events: LedgerEvent[]; ids: number[] }>();
+  const edits = new Map<string, { message: string; events: LedgerEvent[]; markers: MarkerBody[]; ids: number[] }>();
   const path = s.path(chat);
   const last = path.at(-1)?.message ?? "";
   for (const c of s.ownerChanges(chat)) {
     if (isRecord(c.cite) && typeof c.cite.undoes === "number") undone.add(c.cite.undoes);
     const tap = isRecord(c.cite) && typeof c.cite.tap === "string" ? c.cite.tap : null;
     if (tap === null) continue;
-    const edit = edits.get(tap) ?? { message: last, events: [], ids: [] };
+    const edit = edits.get(tap) ?? { message: last, events: [], markers: [], ids: [] };
+    // A time control, a realism level, what an addition becomes and how checks are decided are markers the store applies itself.
+    if (c.op === STORE_OPS.marker && isRecord(c.value)) edit.markers.push(c.value as unknown as MarkerBody);
     const event = eventOf(c.op, c.value);
     if (event !== null) edit.events.push(event);
     edit.ids.push(c.id);
     edits.set(tap, edit);
   }
   return [...edits.entries()]
-    .filter(([, e]) => !e.ids.some((id) => undone.has(id)) && e.events.length > 0)
+    .filter(([, e]) => !e.ids.some((id) => undone.has(id)) && (e.events.length > 0 || e.markers.length > 0))
     .reverse()
     .slice(0, GM_EDITS)
-    .map(([tap, e], i) => ({ messageId: e.message, seq: i, lines: authorLines(ctx.registry, ctx.world, ctx.state, e.events, 12), undo: tap }));
+    .map(([tap, e], i) => ({ messageId: e.message, seq: i, lines: [...markerLines(ctx.state, e.markers), ...authorLines(ctx.registry, ctx.world, ctx.state, e.events, 12)], undo: tap }));
 }
 
 /** What a page asks of one part, as `lre.gm.part` asks it. */

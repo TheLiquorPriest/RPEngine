@@ -1,6 +1,6 @@
 // GM → Edits, "Your edits in force" (`lre.gm.part` edits), on a chat that plays a starter world: an edit undone is no longer listed,
-// whichever road its Undo came by, even when the store took it back as one unit of several changes. Every chat, person and place here
-// is invented.
+// whichever road its Undo came by, even when the store took it back as one unit of several changes; and a time control is listed,
+// worded as what it did, with the Undo of that very control. Every chat, person and place here is invented.
 
 import { expect, test } from "bun:test";
 import { withHistoryLines } from "../../src/iface";
@@ -36,4 +36,26 @@ test("a money correction, one unit of several changes, leaves the list once undo
   expect(balance(r, "acct_marcus_shop")).toEqual(before);
   expect(await edits(r)).toEqual([]);
   expect((await r.undo(added.undo)).applied).toBe(false);
+});
+
+test("each time control is listed, newest first, worded as what it did, and Undo of the newest from the list takes back that control alone", async () => {
+  const r = await rig();
+  const all = { all: true };
+  const paused = await r.time({ control: "pause", scope: all, to: true });
+  const resumed = await r.time({ control: "pause", scope: all, to: false });
+  const scaled = await r.time({ control: "scale", scope: all, to: 2 });
+  expect([paused.applied, resumed.applied, scaled.applied]).toEqual([true, true, true]);
+  expect([r.world().time.paused, r.world().time.scale]).toEqual([false, 2]);
+
+  const listed = await edits(r);
+  expect(listed.map((e) => [e.undo, e.lines])).toEqual([
+    [scaled.undo, ["Set time's scale to 2×"]],
+    [resumed.undo, ["Resumed the clock"]],
+    [paused.undo, ["Paused the clock"]],
+  ]);
+
+  // The newest listed is the time scale, and its Undo is the one its own notice offers.
+  expect(await r.undo(listed[0]?.undo ?? null)).toMatchObject({ applied: true });
+  expect([r.world().time.paused, r.world().time.scale]).toEqual([false, 1]);
+  expect((await edits(r)).map((e) => e.undo)).toEqual([resumed.undo, paused.undo]);
 });
