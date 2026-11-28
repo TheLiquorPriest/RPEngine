@@ -15,7 +15,7 @@ import { askingClient, settle } from "./asking";
 import { CARRIED_FILE, CAST, CHAT, MARKUP, ODILE, ODILE_RECORD } from "./records-recorded";
 import { banners, elements, expand, press, textOf } from "./vnodes";
 
-function view(shown: Partial<CastShown>, gateOpen = false) {
+function view(shown: Partial<CastShown>, gateOpen = false, money?: (party: string) => string) {
   const pressed: unknown[] = [];
   const tree = expand(
     h(CastView, {
@@ -31,6 +31,7 @@ function view(shown: Partial<CastShown>, gateOpen = false) {
       onNewest: () => pressed.push("newest"),
       onDraft: (name, value) => pressed.push(["draft", name, value]),
       onTakeIn: (step, who) => pressed.push(who === undefined ? ["take in", step] : ["take in", step, who]),
+      ...(money === undefined ? {} : { money }),
     }),
   );
   return { tree, text: textOf(tree), pressed };
@@ -386,5 +387,21 @@ describe("the Cast page", () => {
     const cast = PAGES.find((n) => n.id === "cast");
     expect(cast).toMatchObject({ shells: ["web", "drawer"], needsChat: true, often: false });
     expect(routeOfHash(hashOf({ page: "cast", chat: CHAT }))).toEqual({ page: "cast", chat: CHAT });
+  });
+
+  test("a character's Money, behind the gate: the world's person's money where it is one, and a plain line where it is none", () => {
+    const asked: string[] = [];
+    const money = (party: string) => {
+      asked.push(party);
+      return `the money of ${party}`;
+    };
+    const none = view({ list: CAST, open: ODILE.id, character: { ...ODILE_RECORD, character: { ...ODILE_RECORD.character, person: null } } }, true, money);
+    expect(section(none.tree, "money")).toContain("is none of the world's people yet, so no money is kept for them");
+    expect(asked).toEqual([]);
+    const one = view({ list: CAST, open: ODILE.id, character: { ...ODILE_RECORD, character: { ...ODILE_RECORD.character, person: "odile_holt" } } }, true, money);
+    expect(section(one.tree, "money")).toBe("Moneythe money of odile_holt");
+    expect(asked).toEqual(["odile_holt"]);
+    // Shut, the gate shows none of it.
+    expect(view({ list: CAST, open: ODILE.id, character: ODILE_RECORD }, false, money).text).not.toContain("Money");
   });
 });

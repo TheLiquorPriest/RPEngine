@@ -1,7 +1,8 @@
 // The GM view's Money and Orgs sections, mounted from the kept chunk as the GM page mounts them, over RPE's own GM parts route run in
 // this process on a starter world with no turn yet (test/play/bed.ts): Whose money lists the parties and one opens its money with the
 // GM's controls, its money read by id; Orgs lists the organizations and one opens its page with the GM's tabs (Money drawing the same
-// hub) and who may do what there; leaving takes all of it away.
+// hub) and who may do what there; leaving takes all of it away. And Cast → Money, mounted as the Cast page mounts it: a character's
+// person's money with the GM's controls, and a plain line for a world that plays without the economy.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { act } from "preact/test-utils";
@@ -11,11 +12,13 @@ import { TAP_DEFAULTS } from "../../../src/play/settings";
 import { MAP_DEFAULTS } from "../../../src/shared/map-config";
 import { type RpeClient, RpeError } from "../../../src/ui/client";
 import { mountGm } from "../../../src/ui/kept/gm/mount";
+import { mountMoney } from "../../../src/ui/kept/money";
 import type { GmPlace } from "../../../src/ui/kept/gm/section";
 import { webHost } from "../../../src/ui/kept/host";
 import { createStore } from "../../../src/ui/store";
 import { callRoute } from "../../app/call";
 import { CHAT, makeBed, USER } from "../../play/bed";
+import type { WorldDoc } from "../../../src/shared/world";
 import { handTimers } from "./bed";
 import { openPage, type Page, type PageElement } from "./dom";
 import { until, words } from "./play/mount";
@@ -28,10 +31,16 @@ afterAll(() => page.close());
 
 const COMPANY = "alder_automotive_co";
 
-/** RPE as the GM view reaches it: the settings it bounds its edits by, the chat's state, and the GM's parts, each as the route answers. */
-async function gmRpe(): Promise<{ client: Pick<RpeClient, "call" | "follow">; asked: { key: string; query: unknown }[] }> {
+/** RPE as the GM view reaches it, and each call made of it. */
+interface GmRpe {
+  client: Pick<RpeClient, "call" | "follow">;
+  asked: { key: string; query: unknown }[];
+}
+
+/** RPE as the GM view reaches it: the settings it bounds its edits by, the chat's state, its world (as `world` makes it), and the GM's parts, each as the route answers. */
+async function gmRpe(world: (doc: WorldDoc) => WorldDoc = (doc) => doc): Promise<GmRpe> {
   const bed = makeBed();
-  await bed.plays("modern_slice_of_life");
+  const { doc } = await bed.plays("modern_slice_of_life");
   const parts = gmRoutes({ store: bed.store, settings: async () => ({ dueItems: 50, editOps: 64, taps: TAP_DEFAULTS, map: MAP_DEFAULTS }), texts: () => shippedTexts(), writeChatSetting: async () => {} }).find((r) => r.path === "/api/v1/chats/:chat/gm/parts/:part");
   if (parts === undefined) throw new Error("RPE serves no GM parts route");
   const asked: { key: string; query: unknown }[] = [];
@@ -41,6 +50,7 @@ async function gmRpe(): Promise<{ client: Pick<RpeClient, "call" | "follow">; as
     if (key === "GET /api/v1/chats/:chat/state") return JSON.parse(JSON.stringify(await bed.state({}, USER, params.chat)));
     if (key === "GET /api/v1/chats/:chat/gm/parts/:part") return JSON.parse(JSON.stringify(await callRoute(parts, { params, query: options?.query ?? {}, user: USER })));
     if (key === "GET /api/v1/chats/:chat/turns") return { turns: [], next: null };
+    if (key === "GET /api/v1/worlds/:world") return JSON.parse(JSON.stringify({ world: world(doc), packKinds: {} }));
     throw new RpeError(404, `No route ${key}.`);
   };
   // As the client does once following has begun: the first read.
@@ -90,6 +100,42 @@ describe("the GM view's Money and Orgs", () => {
 
     await act(() => stop());
     expect(root.children).toHaveLength(0);
+    root.remove();
+  });
+});
+
+/** Cast → Money for `party`, mounted in a fresh root as the Cast page's slot mounts it. */
+async function castMoney(rpe: GmRpe, party: string) {
+  const root = page.document.createElement("div");
+  page.document.body.append(root);
+  let stop = (): void => undefined;
+  await act(() => {
+    stop = mountMoney(root as unknown as HTMLElement, { client: rpe.client, chat: CHAT, party, host: webHost({ revokeMs: () => 1000 }), timers: handTimers(), settings: () => ({ toastsShown: 3, errorToastMs: 1000, toastMs: 1000 }), openBuild: () => undefined, open: () => undefined });
+  });
+  return { root, stop };
+}
+
+describe("Cast → Money", () => {
+  test("a character's person's money, read by id, with the GM's controls; leaving takes it away", async () => {
+    const rpe = await gmRpe();
+    const { root, stop } = await castMoney(rpe, "danny_okafor");
+    await until("Danny's money", () => root.querySelector('[data-lre-kept-money="danny_okafor"] [data-lre-gm-money="danny_okafor"]') !== null);
+    expect(rpe.asked.some((a) => a.key === "GET /api/v1/chats/:chat/gm/parts/:part" && (a.query as { ids?: string } | undefined)?.ids === "danny_okafor")).toBe(true);
+    expect(words(root)).toContain("Summary");
+    await act(() => stop());
+    expect(root.children).toHaveLength(0);
+    root.remove();
+  });
+
+  test("a world that plays without the economy says so in a plain line, with no frame of money", async () => {
+    const rpe = await gmRpe((doc) => {
+      const { economy: _economy, ...packs } = doc.packs;
+      return { ...doc, packs };
+    });
+    const { root, stop } = await castMoney(rpe, "danny_okafor");
+    await until("the line", () => root.querySelector('[data-lre-money-none="world"]') !== null);
+    expect(root.querySelector("[data-lre-gm-money]")).toBeNull();
+    await act(() => stop());
     root.remove();
   });
 });

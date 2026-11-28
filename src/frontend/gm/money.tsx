@@ -4,41 +4,54 @@
 // out, statuses, autopay, cards, flows, jobs, prices and fields, each one edit with its Undo. A way out of money to an organization
 // opens it in GM → Orgs.
 
+import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
+import { useApp, useChatWorld } from "../app";
 import { Banner, Button, Empty, List, ListRow, PageHeader, SearchField, Section } from "../components";
 import { humanize } from "../format";
-import { type GmSectionBody, nameOf } from "./editor";
+import { type BulkEditor, type GmSectionBody, nameOf } from "./editor";
 import { GmHub } from "../../packs/economy/ui/gm";
 import { gmParties, possessive } from "../../packs/economy/ui/layout";
 import type { Elsewhere } from "../../packs/economy/ui/nav";
-import { PARTY_KINDS } from "../../shared/finance";
+import { type FinanceView, PARTY_KINDS, type PartyKind } from "../../shared/finance";
 
-/** One party opened by the address: its money asked for while it shows, Reading… until it lands. */
-function Party(props: GmSectionBody & { party: string }) {
+/**
+ * One party's money with the GM's controls, over a GM editor (GM → Money, Cast → Money): its money asked for by id while it shows,
+ * Reading… until it lands; a plain line where there is none to show (a world that plays without the economy, a party the engine
+ * keeps no money detail for, one that is no party). `above` goes over its segments; `elsewhere` takes a way out of money (an
+ * organization, a panel of Play) where the host routes; `actions` stand beside the line that says it is no party.
+ */
+export function PartyMoney(props: { editor: BulkEditor; party: string; elsewhere(to: Elsewhere): void; above?(view: FinanceView, kind: PartyKind): ComponentChildren; actions?: ComponentChildren }) {
   const { editor } = props;
+  const app = useApp();
+  const world = useChatWorld(app.send);
   useEffect(() => editor.need({ money: [props.party] }), [props.party]);
   const party = gmParties(editor.gm, PARTY_KINDS).find((p) => p.id === props.party);
   if (party === undefined) {
     const known = editor.gm.entities.some((e) => e.id === props.party);
     return (
-      <Banner tone="warn" icon="alert" title="No money kept here" actions={<Button onClick={() => props.open(null)}>Back to Whose money</Button>}>
+      <Banner tone="warn" icon="alert" title="No money kept here" actions={props.actions}>
         <span>{known ? `${nameOf(editor.gm, props.party)} is no person, business, trust, household or group still in the world, so the economy keeps no money for it.` : `Nothing in this chat's world has the id ${props.party}.`}</span>
       </Banner>
     );
   }
+  if (world !== null && world.packs.economy === undefined) return <p class="lre-muted rpe-line" data-lre-money-none="world">This chat's world plays without the economy, so it keeps no one's money.</p>;
   const view = editor.gm.money.find((m) => m.party === props.party);
   if (view === undefined) return <Empty icon="hourglass">{`Reading ${possessive(party.name, party.kind === "household")} money…`}</Empty>;
-  const elsewhere = (to: Elsewhere): void => {
-    if ("org" in to) props.go("orgs", to.org);
-    else props.page({ page: "play", chat: props.chat });
-  };
+  if (view.level === 0) return <p class="lre-muted rpe-line" data-lre-money-none="level">{`The engine keeps none of ${possessive(view.name, view.partyKind === "household")} money in this chat: its detail for their money is 0.`}</p>;
+  return <GmHub key={view.party} view={view} controls={{ mode: "gm", busy: editor.busy, currency: editor.currency, edit: (ops) => editor.edit(ops), gm: editor.gm, need: editor.need }} onElsewhere={props.elsewhere} above={props.above?.(view, party.kind)} />;
+}
+
+/** One party opened by the address, with Back to Whose money. */
+function Party(props: GmSectionBody & { party: string }) {
+  const back = () => props.open(null);
   return (
-    <GmHub
-      key={view.party}
-      view={view}
-      controls={{ mode: "gm", busy: editor.busy, currency: editor.currency, edit: (ops) => editor.edit(ops), gm: editor.gm, need: editor.need }}
-      onElsewhere={elsewhere}
-      above={<PageHeader title={`${possessive(view.name, view.partyKind === "household")} money`} subtitle={humanize(party.kind)} onBack={() => props.open(null)} backLabel="Whose money" />}
+    <PartyMoney
+      editor={props.editor}
+      party={props.party}
+      elsewhere={(to) => ("org" in to ? props.go("orgs", to.org) : props.page({ page: "play", chat: props.chat }))}
+      above={(view, kind) => <PageHeader title={`${possessive(view.name, view.partyKind === "household")} money`} subtitle={humanize(kind)} onBack={back} backLabel="Whose money" />}
+      actions={<Button onClick={back}>Back to Whose money</Button>}
     />
   );
 }

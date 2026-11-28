@@ -4,7 +4,8 @@
 // yet or gone, who of the world's people it is, its castings, its mind by kind, its memories by tier (strength,
 // faint ones as their gist), relationships, knowledge, history with its beats, perceptions, the mind files a
 // migration carried word for word with whether each is filed, while a principal is away where it is and what it
-// means to do, and its game side by reference to the world's person. Every list is read a page at a time. A
+// means to do, its game side by reference to the world's person, and that person's money and economy with the GM's controls (the
+// kept chunk's `mountMoney`, `kept/money.tsx`). Every list is read a page at a time. A
 // record holds a character's secrets and the Author's plans for it, so the record opened, the Author's casting
 // line in the list, and what a strike let go sit behind the spoiler gate; the names, kinds of casting and counts
 // do not. Behind it everything is shown: struck entries are marked struck, and nothing is cut by what a
@@ -29,6 +30,8 @@ import { onChatChange } from "../live-watch";
 import { EntryCard, type EntryCardProps, type StrikeAsk, writeWords } from "../records";
 import { counted, errorWords, num } from "../words";
 import type { PageEntry } from "../page-entry";
+import { KeptSlot } from "../kept/slot";
+import { useUiSettings } from "../ui-settings";
 import { BASE_WORDS, BaseEditor, CastingEditor, type CastEdit, type Drafts, PerceptionWriter, PersonEditor, SourceBinder, SourceLine } from "./cast-edit";
 
 /** How many of the latest turns the page looks through for one a character was on stage in and has no perception of. */
@@ -548,6 +551,8 @@ export interface CastViewProps {
   onDraft(name: string, value: string | boolean): void;
   /** A step of the press that starts the jobs in which characters' own agents take in what waits: for the open character, or from the list for the characters named. */
   onTakeIn(step: TakeInStep, who?: readonly string[]): void;
+  /** The money of the world's person a character is (Cast → Money), drawn by the kept chunk; absent, the record shows no Money section. */
+  money?(party: string): ComponentChildren;
 }
 
 /** Why the record sits behind the gate. */
@@ -780,6 +785,11 @@ function CharacterView(props: CastViewProps & { character: CharacterReply }) {
           <GameSide game={c.game} />
         </Section>
       )}
+      {props.money === undefined ? null : (
+        <Section id="money" title="Money">
+          {c.character.person === null ? <p class="lre-muted rpe-line" data-lre-money-none="person">{`${c.character.name} is none of the world's people yet, so no money is kept for them. Name the world's person they are above, and their money shows here.`}</p> : props.money(c.character.person)}
+        </Section>
+      )}
       <Section id="mind" title={`Mind (${c.mind.total})`}>
         {c.mind.items.length === 0 ? (
           <p class="lre-muted rpe-line">None.</p>
@@ -939,6 +949,18 @@ export function CastView(props: CastViewProps) {
   );
 }
 
+/** A person's money from the kept chunk (`mountMoney`), mounted again when the chat or the person changes. */
+function KeptMoney(props: { chat: string; party: string }) {
+  const app = useApp();
+  const settings = useUiSettings();
+  const { chat, party } = props;
+  return (
+    <div class="rpe-play rpe-kept-money">
+      <KeptSlot class="rpe-kept-money-body" keys={[chat, party]} mount={(kept, root) => kept.mountMoney(root, { client: app.client, chat, party, host: app.keptHost(), timers: app.timers, settings: () => settings.values.get(), openBuild: () => app.go({ page: "build", chat }), open: app.go })} />
+    </div>
+  );
+}
+
 export function CastPage(props: { chat: string }) {
   const app = useApp();
   const { chat } = props;
@@ -970,6 +992,7 @@ export function CastPage(props: { chat: string }) {
       onNewest={() => reader.current?.newest()}
       onDraft={(name, value) => reader.current?.draft(name, value)}
       onTakeIn={(step, who) => reader.current?.takeIn(step, who)}
+      money={(party) => <KeptMoney chat={chat} party={party} />}
     />
   );
 }

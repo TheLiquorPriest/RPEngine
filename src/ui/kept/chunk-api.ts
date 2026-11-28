@@ -15,6 +15,7 @@ import type { LumiverseHost } from "../../frontend/host";
 import type { OverlaySet } from "../../frontend/overlays";
 import type { BuildMount } from "./build";
 import type { GmMount } from "./gm/mount";
+import type { MoneyMount } from "./money";
 import type { PlayMount } from "./play/mount";
 import type { ThingsMount } from "./things";
 
@@ -27,6 +28,8 @@ export interface KeptChunk {
   mountThings(root: HTMLElement, mount: ThingsMount): () => void;
   /** The GM view of a chat in `root` (the GM page's, behind its spoiler gate), at the section and id `mount.place` names. */
   mountGm(root: HTMLElement, mount: GmMount): () => void;
+  /** A character's money with the GM's controls in `root` (the Cast page's, behind its spoiler gate), for the world's person `mount.party`. */
+  mountMoney(root: HTMLElement, mount: MoneyMount): () => void;
   /** The chat's three sheets over the chat's App, opened one at a time as float widgets of `host`. */
   createSheets(app: App, host: LumiverseHost): OverlaySet;
 }

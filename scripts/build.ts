@@ -106,7 +106,7 @@ const APPLICATION = /^(?:src\/(?:app|store|turn|tree|iface|cast|story|lore|migra
 /**
  * What the extension's first file may not hold, by its path from the repository's root: the previous build's packs and engine code, Build's own, and the kept views the second file carries (`src/ui/kept/chunk.ts`).
  */
-const LIGHT_REFUSES = /^src\/(?:packs\/|engine\/|frontend\/(?:build|gm|things)\/|frontend\/play\/(?!activity\.)|frontend\/(?:packs|palette|overlays)\.|ui\/kept\/(?:build|catalog|chunk|editor|things)\.|ui\/kept\/gm\/|ui\/kept\/play\/mount\.)/;
+const LIGHT_REFUSES = /^src\/(?:packs\/|engine\/|frontend\/(?:build|gm|things)\/|frontend\/play\/(?!activity\.)|frontend\/(?:packs|palette|overlays)\.|ui\/kept\/(?:build|catalog|chunk|editor|money|things)\.|ui\/kept\/gm\/|ui\/kept\/play\/mount\.)/;
 
 /** Builds everything but the pages. */
 const NO_PAGES = "--no-pages";
