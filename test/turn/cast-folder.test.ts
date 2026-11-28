@@ -1,8 +1,8 @@
 // A cast character's own folder of the chat's workspace (item 10), played through the stand-in Lumiverse on the scripted model: the
 // agent that plays the character writes and reads `workspace/cast/<character id8>/` from turn to turn and across a swipe, and its
 // file tools reach nothing else of the chat's level. Another character's agent finds nothing of what it keeps, by any way in: the
-// folder, the turn's transcripts, the reads the turn saved. The story's other agents read the folder as they read the rest of the
-// workspace, and only the character's agent writes there; the player sees it on the Files page. The definition is the user's own,
+// folder, the turn's transcripts, the reads the turn saved. The story's other agents read and write the folder as they do the shared
+// workspace (the Author leaves her a letter there); the player sees it on the Files page. The definition is the user's own,
 // laid at the global level as one from before the build would be: what holds the folder is that its agent plays a character, not
 // which definition it is. Every name and text is invented.
 
@@ -45,7 +45,7 @@ function calls(...made: [string, JsonObject][]): Reply {
   return { pieces: made.map(([call, args]) => ({ call, args })) };
 }
 
-test("the agent that plays a character keeps its own folder from turn to turn and across a swipe, no other character reaches it, and the story's other agents read it without writing there", async () => {
+test("the agent that plays a character keeps its own folder from turn to turn and across a swipe, no other character reaches it, and the story's other agents read and write it", async () => {
   let b: TurnBed | undefined;
   /** A cast character's own folder, by the id the cast gave the character named `name`. */
   const folderOf = (name: string): string => {
@@ -78,8 +78,8 @@ test("the agent that plays a character keeps its own folder from turn to turn an
       delegate("Bram Tull"),
       () => calls(["file_read", { path: wren() }], ["file_find", { by: "grep", pattern: "late again" }], ["file_find", { by: "glob", pattern: "**/*" }]),
       { pieces: [{ text: "I look at the sea." }] },
-      // 11: the Author is refused her folder.
-      () => calls(["file_read", { path: wren() }], ["file_write", { path: wren(), op: "write", text: "OVERWRITTEN" }], ["file_find", { by: "list", path: folderOf("Wren Hale") }]),
+      // 11: the Author reads her folder, leaves her a note there, and lists it.
+      () => calls(["file_read", { path: wren() }], ["file_write", { path: `${folderOf("Wren Hale")}letter.md`, op: "write", text: "LETTER-AUTHOR A letter under the door." }], ["file_find", { by: "list", path: folderOf("Wren Hale") }]),
       replying("Wren watches the water."),
       // Turn 2, and then its swipe: her diary is there in each.
       delegate("Wren Hale"),
@@ -130,12 +130,12 @@ test("the agent that plays a character keeps its own folder from turn to turn an
   for (const said of his) expect(said).not.toContain("The boat is late again");
   for (const word of [folderOf("Wren Hale"), "transcripts/", "queries/"]) expect(his[2]).not.toContain(word);
   expect(his[2]).toContain(bram());
-  // The Author reads her folder as it reads the rest of the workspace (the owner's ruling): its read finds her diary, its listing names
-  // it; only her own agent writes there, so the Author's write leaves it as she wrote it (read back below, and on the Files page).
+  // The Author reads and writes her folder as it does the shared workspace (the owner's ruling): its read finds her diary, it leaves her
+  // a letter there, and the listing names both.
   const authors = results(sent[12]);
   expect(authors).toHaveLength(3);
   expect(authors[0]).toContain("DIARY-WREN The boat is late again.");
-  expect(authors[1]).not.toContain("OVERWRITTEN");
+  expect(authors[1]).not.toContain("is outside the files you can see");
   expect(authors[2]).toContain("diary.md");
 
   await play("normal", "I wait for the tide.");
@@ -148,4 +148,6 @@ test("the agent that plays a character keeps its own folder from turn to turn an
   expect(listing.body.files.map((f) => f.path)).toEqual(expect.arrayContaining([wren(), bram()]));
   const diary = await b.page<TreeFileText>("GET", `/api/v1/files/${wren()}?chat=${CHAT}`);
   expect(diary.body.text).toBe("DIARY-WREN The boat is late again.");
+  const letter = await b.page<TreeFileText>("GET", `/api/v1/files/${folderOf("Wren Hale")}letter.md?chat=${CHAT}`);
+  expect(letter.body.text).toBe("LETTER-AUTHOR A letter under the door.");
 }, 60_000);

@@ -48,8 +48,8 @@ export interface PlacesFor {
  * and sessions alone. Asked for an agent of a chat (item 10): the agent that plays a cast character reads and writes its character's
  * own folder of the workspace and nothing else of the chat's level (`own`, `reads`; none at all while the cast holds no such
  * character), so no character reaches another's keeping, the notes, the shared workspace or a turn's folders; every other agent writes
- * in its definition's own folder of the workspace as well (`own`), and reads the whole workspace, the characters' folders among it, as
- * it reads another definition's folder.
+ * in its definition's own folder of the workspace as well (`own`), reads the whole workspace, and reads and writes the characters'
+ * folders (`workspace/cast/`), so that the story's other agents may leave a character something to find.
  */
 export function placesOf(scope: RunScope, turnFolder: string | null, agent?: PlacesFor): Places {
   const notes = `${NOTES_FOLDER}/`;
@@ -66,7 +66,7 @@ export function placesOf(scope: RunScope, turnFolder: string | null, agent?: Pla
     return { ...places, writable: [own], own, reads: [own] };
   }
   const own = `${WORKSPACE_FOLDER}/${AGENTS_WORKSPACE}/${agent.definition.replace(/[^A-Za-z0-9_-]/g, "-")}/`;
-  return { ...places, writable: [...lasting, own, ...working], own };
+  return { ...places, writable: [...lasting, own, `${WORKSPACE_FOLDER}/${CAST_WORKSPACE}/`, ...working], own };
 }
 
 /** Where a writer may write: its places, and for RPH itself the session's folder too (`Writer`); the owner's own press (`OwnerWrite`) is listed as an agent is. */
