@@ -1,14 +1,19 @@
 // The `service` group's routes of the application's own (plan §4.4): how RPE's service stands. Those a page
 // reads and the status anyone may ask are the app's (`appRoutes`); here are the Runtime page's: how RPE runs and since when, where it
 // listens, a restart for what holds only at a restart, its own log lines, and how long turns and their parts take; and the owner's
-// command line's, answered on its socket alone, and the extension's.
+// command line's, answered on its socket alone, and the extension's. What the Runtime page's routes read is held in `serviceOps`
+// (how RPE runs, its log, its timings, and what the data folder and the database hold), which the Assistant's tools call as the routes do.
 
+import { stat } from "node:fs/promises";
+import { walk } from "./archive";
 import type { App } from "./app";
 import { buildsStatus, restartState } from "./app";
 import { COMMAND_PATHS } from "./command-routes";
-import { route, shape } from "./routes";
+import { appliedMigrations } from "./migrations";
+import { type Infer, route, shape } from "./routes";
 import { freeNow, memoryHeld } from "./service-memory";
 import { acrossTurns, type TurnTimes } from "./service-timings";
+import type { BuildsStatus } from "./update";
 
 /** Where the extension says a new app file has arrived (the extension's road, open to the extension's key alone). */
 export const ARRIVED_PATH = "/api/v1/ext/arrived";
@@ -82,9 +87,95 @@ const partTime = shape.object({
   latest: shape.field(N, "The newest turn's, in milliseconds."),
 });
 
-export function serviceRoutes(at: Pick<App, "builds" | "version" | "config" | "listening" | "serviceLog" | "now" | "workers" | "index" | "kept">, turns?: TurnsTimed) {
+const serviceLogReply = shape.named("ServiceLog", "RPE's own newest log lines.", shape.object({ lines: shape.list(logLine), kept: shape.field(N, "How many lines RPE keeps at most (`service.logLines`).") }));
+const serviceTimingsReply = shape.named("ServiceTimings", "Each part of a turn and how long it took across the latest turns.", shape.object({ turns: shape.field(N, "How many turns were taken in."), parts: shape.list(partTime) }));
+
+/** What narrows the log: a line must meet every one that is given; `level` is that level and the worse. */
+export interface ServiceLogAsk {
+  area?: string | undefined;
+  chat?: string | undefined;
+  turn?: string | undefined;
+  job?: string | undefined;
+  level?: "debug" | "info" | "warn" | "error" | undefined;
+  /** At most this many; every one kept when left out. */
+  limit?: number | undefined;
+}
+
+/** What the app's own files hold of how it stands, beyond how it runs: no route answers it whole (the command line's `rpe status` prints it). */
+export interface ServiceStanding {
+  /** What RPE's data folder holds, links not followed: how many files and how many bytes. */
+  data: { folder: string; files: number; bytes: number };
+  database: {
+    file: string;
+    /** The database file and its log, in bytes; 0 where it is not there. */
+    bytes: number;
+    /** Each area's tables, at the newest migration applied. */
+    tables: { area: string; version: number }[];
+    /** What the migrations did when RPE started, in order. */
+    ranAtStart: { area: string; version: number; name: string | null }[];
+    /** The copy of the database taken before them; null where none was needed. */
+    copy: string | null;
+  };
+  /** The Lumiverse and the user RPE is set to. */
+  lumiverse: { url: string | null; user: string | null };
+}
+
+/** How RPE runs, its log and its timings as the Runtime page's routes answer them, and what the app's folders hold of how it stands. */
+export interface ServiceOps {
+  how(): Promise<Infer<typeof howRuns>>;
+  log(ask: ServiceLogAsk): Infer<typeof serviceLogReply>;
+  timings(user: string, ask: { chat?: string | undefined; limit?: number | undefined }): Promise<Infer<typeof serviceTimingsReply>>;
+  /** The builds that meet at RPE as it knows them now: no file is read, so nothing is restarted onto. */
+  builds(): BuildsStatus;
+  standing(): Promise<ServiceStanding>;
+}
+
+export function serviceOps(at: Pick<App, "builds" | "version" | "config" | "listening" | "serviceLog" | "now" | "workers" | "index" | "kept" | "paths" | "db" | "migrated">, turns?: TurnsTimed): ServiceOps {
   const { builds } = at;
   const started = at.now() - process.uptime() * 1000;
+  const size = async (file: string): Promise<number> => await stat(file).then((s) => s.size, () => 0);
+  return {
+    async how() {
+      const runs = await builds.runs();
+      const listening = at.listening();
+      return {
+        runs: runs.service ? ("service" as const) : ("by hand" as const),
+        unit: runs.unit,
+        since: started,
+        listens: listening === null ? [] : [...new Set([listening.url, listening.loopback])],
+        build: at.version,
+        fellBack: runs.fellBack,
+        restart: builds.status().restart,
+        memory: await memoryHeld(at.workers.running + at.index.threads, runs.service, at.kept.read()),
+      };
+    },
+    log: (ask) => ({ lines: at.serviceLog.lines({ ...ask, limit: Math.min(ask.limit ?? at.config.service.logLines, at.config.service.logLines) }), kept: at.config.service.logLines }),
+    async timings(user, ask) {
+      const most = at.config.service.timingsTurns;
+      const taken = turns === undefined ? [] : await turns(user, ask.chat ?? null, Math.min(ask.limit ?? most, most));
+      return { turns: taken.length, parts: acrossTurns(taken) };
+    },
+    builds: () => builds.status(),
+    async standing() {
+      const found = await walk(at.paths.root);
+      const tables = [...appliedMigrations(at.db)].map(([area, versions]) => ({ area, version: Math.max(...versions) }));
+      return {
+        data: { folder: at.paths.root, files: found.length, bytes: found.reduce((n, f) => n + f.bytes, 0) },
+        database: {
+          file: at.paths.database,
+          bytes: (await size(at.paths.database)) + (await size(`${at.paths.database}-wal`)),
+          tables,
+          ranAtStart: at.migrated.applied.map((a) => ({ area: a.area, version: a.version, name: a.name })),
+          copy: at.migrated.backup,
+        },
+        lumiverse: { url: at.config.lumiverse.url, user: at.config.lumiverse.user },
+      };
+    },
+  };
+}
+
+export function serviceRoutes(at: Pick<App, "builds" | "version" | "config" | "listening" | "serviceLog" | "now" | "workers" | "index" | "kept" | "paths" | "db" | "migrated">, turns?: TurnsTimed, ops: ServiceOps = serviceOps(at, turns)) {
+  const { builds } = at;
   return [
     route({
       method: "POST",
@@ -112,20 +203,7 @@ export function serviceRoutes(at: Pick<App, "builds" | "version" | "config" | "l
       group: "service",
       does: "How RPE runs: under its service or by hand, since when, where it listens, its build, whether its service put the known-good copy back, and the memory it holds now against its service's limit.",
       reply: howRuns,
-      handle: async () => {
-        const runs = await builds.runs();
-        const listening = at.listening();
-        return {
-          runs: runs.service ? ("service" as const) : ("by hand" as const),
-          unit: runs.unit,
-          since: started,
-          listens: listening === null ? [] : [...new Set([listening.url, listening.loopback])],
-          build: at.version,
-          fellBack: runs.fellBack,
-          restart: builds.status().restart,
-          memory: await memoryHeld(at.workers.running + at.index.threads, runs.service, at.kept.read()),
-        };
-      },
+      handle: () => ops.how(),
     }),
     route({
       method: "POST",
@@ -159,8 +237,8 @@ export function serviceRoutes(at: Pick<App, "builds" | "version" | "config" | "l
         level: shape.optional(level, "Only this level and the worse."),
         limit: shape.optional(shape.whole({ least: 1 }), "At most this many; every one kept (`service.logLines`) when left out."),
       },
-      reply: shape.named("ServiceLog", "RPE's own newest log lines.", shape.object({ lines: shape.list(logLine), kept: shape.field(N, "How many lines RPE keeps at most (`service.logLines`).") })),
-      handle: ({ query }) => ({ lines: at.serviceLog.lines({ ...query, limit: Math.min(query.limit ?? at.config.service.logLines, at.config.service.logLines) }), kept: at.config.service.logLines }),
+      reply: serviceLogReply,
+      handle: ({ query }) => ops.log(query),
     }),
     route({
       method: "GET",
@@ -169,12 +247,8 @@ export function serviceRoutes(at: Pick<App, "builds" | "version" | "config" | "l
       group: "service",
       does: "How long the parts of a turn took across the latest turns of a chat, or of all chats: for each part, how many turns it was seen in, the middle time, the slowest and the latest.",
       query: { chat: shape.optional(T, "Only this chat's turns; every chat's when left out."), limit: shape.optional(shape.whole({ least: 1 }), "How many of the latest turns; `service.timingsTurns` when left out, and at most that.") },
-      reply: shape.named("ServiceTimings", "Each part of a turn and how long it took across the latest turns.", shape.object({ turns: shape.field(N, "How many turns were taken in."), parts: shape.list(partTime) })),
-      handle: async ({ user, query }) => {
-        const most = at.config.service.timingsTurns;
-        const taken = turns === undefined ? [] : await turns(user, query.chat ?? null, Math.min(query.limit ?? most, most));
-        return { turns: taken.length, parts: acrossTurns(taken) };
-      },
+      reply: serviceTimingsReply,
+      handle: ({ user, query }) => ops.timings(user, query),
     }),
   ] as const;
 }

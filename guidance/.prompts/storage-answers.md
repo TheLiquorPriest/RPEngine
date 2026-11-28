@@ -1,0 +1,21 @@
+---
+description: The sentences the Assistant's storage tools answer with (storage_read, storage_plan, storage_tidy, storage_prune, backups_list, backup_make). A tool's answer is data from RPE and these lines, filled with that data. One line per name, a name, a colon, then its text. Change the words freely. Delete a line and that answer is given with no words.
+format: lines
+---
+storage_kinds: {{n}} kinds RPE keeps, each with how many it holds, how big it is, the oldest, how long it is kept and by which setting, and what its press prunes by that setting. {{#pruned}}The user last pruned on {{pruned}}{{/pruned}}{{^pruned}}The user has not pruned yet{{/pruned}}; {{#tidied}}the tidy by itself last ran on {{tidied}}{{/tidied}}{{^tidied}}the tidy by itself has not run{{/tidied}}.
+storage_chats: {{n}} {{#one}}chat{{/one}}{{^one}}chats{{/one}}, each by its id (chats_list gives the names) with its folder by area and its rows of the database, then the user's own level, the shipped level and the database, in bytes{{#more}}; `next` is the id to give as `after` for the rest{{/more}}.
+storage_chats_none: RPE keeps nothing of any chat yet; the data gives the user's own level, the shipped level and the database, in bytes.
+storage_notes: Chat {{chat}}: its {{largest}} largest {{#oneLargest}}note{{/oneLargest}}{{^oneLargest}}notes{{/oneLargest}} and the {{rewritten}} {{#oneRewritten}}note{{/oneRewritten}}{{^oneRewritten}}notes{{/oneRewritten}} agents rewrote most, each with its size and how many times agents wrote it.
+storage_notes_none: Chat {{chat}} has no note.
+storage_chat_needed: Notes are a chat's: name the chat as `chat`, as chats_list gives its id. Nothing was read.
+storage_planned: Pruning {{what}} would take {{n}} {{#one}}place{{/one}}{{^one}}places{{/one}}: {{files}} {{#oneFile}}file{{/oneFile}}{{^oneFile}}files{{/oneFile}}, {{bytes}} bytes. Nothing was removed. The plan standing for exactly that is {{plan}}: the user is asked first, with these places before them, and the plan is given to {{#tidy}}storage_tidy{{/tidy}}{{^tidy}}storage_prune{{/tidy}}, which takes exactly these places and nothing if the tree has changed since.
+storage_planned_empty: Pruning {{what}} would take nothing now: nothing is past what is kept. Nothing was removed.
+storage_pruned: Pruned {{what}}: {{n}} {{#one}}place{{/one}}{{^one}}places{{/one}}, {{files}} {{#oneFile}}file{{/oneFile}}{{^oneFile}}files{{/oneFile}} and {{bytes}} bytes were taken, exactly what the plan said. This cannot be taken back.
+storage_tidied: Tidied: {{n}} {{#one}}place{{/one}}{{^one}}places{{/one}}, {{files}} {{#oneFile}}file{{/oneFile}}{{^oneFile}}files{{/oneFile}} and {{bytes}} bytes were taken, every kind by its setting, exactly what the plan said. This cannot be taken back.
+storage_plan_needed: A prune is taken only on a plan the user has seen. Call storage_plan for {{#tidy}}what: tidy{{/tidy}}{{^tidy}}what is to be pruned{{/tidy}}, tell the user what would go and ask, and call this again with the plan it gives. Nothing was removed.
+storage_what_needed: Say what is to be pruned, as `what`: one of {{whats}}. Nothing was planned or removed.
+backups_listed: {{n}} {{#one}}file{{/one}}{{^one}}files{{/one}} in the backups folder, newest first. A backup made now would be {{name}}: the database ({{database}} bytes) and {{files}} {{#oneFile}}file{{/oneFile}}{{^oneFile}}files{{/oneFile}} of the tree ({{bytes}} bytes){{#skipped}}, and it would leave out {{skipped}} (the data says each and why){{/skipped}}.
+backups_none: The backups folder holds no backup yet. A backup made now would be {{name}}: the database ({{database}} bytes) and {{files}} {{#oneFile}}file{{/oneFile}}{{^oneFile}}files{{/oneFile}} of the tree ({{bytes}} bytes){{#skipped}}, and it would leave out {{skipped}} (the data says each and why){{/skipped}}.
+backup_made: Backup {{name}} is made: {{bytes}} bytes, the database and {{files}} {{#oneFile}}file{{/oneFile}}{{^oneFile}}files{{/oneFile}} of the tree, in the backups folder{{#skipped}}; it left out {{skipped}} (the data says each and why){{/skipped}}.
+unavailable: RPE gave no way to read or change this here, so nothing was done.
+refused: RPE did not do it, and nothing was changed: {{why}}

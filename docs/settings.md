@@ -181,6 +181,7 @@ What each agent thinks at and may spend, its tools, and how its sessions are kep
 | Setting | Default | Where | In force | Appendix D.1 | What it does |
 |---|---|---|---|---|---|
 | `assistant.agent` | `assistant` | RPE-global.yml, or the RPE.yml of a character or a chat | at its next use | beyond Appendix D.1, for the owner's approval | The Assistant's definition: The agent definition the Assistant page talks with, by its name: the shipped assistant, or a definition of your own. |
+| `assistant.logLines` | `100` lines | RPE-global.yml, or the RPE.yml of a character or a chat | at its next use | beyond Appendix D.1, for the owner's approval | Log lines one read gives: The most lines of RPE's own log one service_log answers with, the newest first, when the call names no number; RPE keeps service.logLines of them. |
 
 ### The docs the Assistant reads
 

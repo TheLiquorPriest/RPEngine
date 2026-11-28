@@ -103,12 +103,33 @@ async function madeHere(paths: DataPaths, now: number, out: string | undefined, 
   }
 }
 
+export type BackupPlan = Infer<typeof backupPlan>;
+export type BackupsListed = { folder: string; items: BackupShown[] };
+
+/** What the backups folder and the backups do, as functions: the work of the routes below, which the Assistant's tools call as the routes do. A refusal is the `RouteError` a route answers with. */
+export interface BackupOps {
+  /** Every copy and backup the folder holds, newest first, and where the folder is. */
+  list(): Promise<BackupsListed>;
+  /** What a backup made now would hold. */
+  plan(): Promise<BackupPlan>;
+  /** Makes one in the backups folder. */
+  make(): Promise<BackupMadeReply>;
+}
+
+export function backupOps(paths: DataPaths, now: () => number, stores?: StoreCopier): BackupOps {
+  return {
+    list: async () => ({ folder: paths.backups, items: await listBackups(paths.backups) }),
+    plan: () => planBackup(paths, now(), stores),
+    make: () => madeHere(paths, now(), undefined, stores),
+  };
+}
+
 /**
  * The routes of the backups folder: what is in it, what a backup made now would hold, and making one (the same archive `rpe backup`
  * makes); and the command line's own, by which `rpe backup` beside the running app has the app make it. `stores` copies each session's
  * store through RPH, so a backup the app makes holds every one, open or not.
  */
-export function backupsRoutes(paths: DataPaths, now: () => number, stores?: StoreCopier) {
+export function backupsRoutes(paths: DataPaths, now: () => number, stores?: StoreCopier, ops: BackupOps = backupOps(paths, now, stores)) {
   return [
     route({
       method: "GET",
@@ -117,7 +138,7 @@ export function backupsRoutes(paths: DataPaths, now: () => number, stores?: Stor
       group: "service",
       does: "Every copy of the database taken before a migration, every archive rpe backup made in the data folder, and every backup the migration took, with its kind, size and date; RPE removes none but the copies past database.copiesKept.",
       reply: shape.named("BackupsReply", "The backups folder's files, newest first, and where the folder is.", shape.object({ folder: shape.text(), items: shape.list(backupShown) })),
-      handle: async () => ({ folder: paths.backups, items: await listBackups(paths.backups) }),
+      handle: () => ops.list(),
     }),
     route({
       method: "GET",
@@ -126,7 +147,7 @@ export function backupsRoutes(paths: DataPaths, now: () => number, stores?: Stor
       group: "service",
       does: "What a backup made now would hold, said first: its name, the database's size, how many files of the tree and how many bytes, and what it leaves out: a session's store another process holds alone now, and the links.",
       reply: backupPlan,
-      handle: () => planBackup(paths, now(), stores),
+      handle: () => ops.plan(),
     }),
     route({
       method: "POST",
@@ -135,7 +156,7 @@ export function backupsRoutes(paths: DataPaths, now: () => number, stores?: Stor
       group: "service",
       does: "Makes a backup now: the archive `rpe backup` makes, of the database (copied whole by SQLite while RPE runs), every session's store (copied whole by RPH, open or not) and the file tree, in the backups folder, readable by you alone and never written over another. Refused where the database is not there yet, or an archive of that second exists.",
       reply: backupMade,
-      handle: () => madeHere(paths, now(), undefined, stores),
+      handle: () => ops.make(),
     }),
     route({
       method: "POST",
