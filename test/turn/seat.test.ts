@@ -59,4 +59,31 @@ describe("RPE on RPH's seat", () => {
     const listed = await b.turns.harness.sessions.list(USER, CHAT);
     expect(listed.sessions.map((s) => ({ id: s.id, state: s.state, turns: s.turns }))).toEqual([{ id: session!, state: "open", turns: 2 }]);
   });
+
+  test("a turn RPE stopped during, inside a tool call that waits for his word, ends interrupted with its record whole, and the chat's next turn plays on the seat", async () => {
+    const b = await bed({
+      global: "permissions:\n  engine: confirm\n",
+      answers: [{ pieces: [{ text: "<intent>Two hours go by.</intent>" }, { call: "world_apply", args: { operations: [{ op: "pass_time", minutes: 120, source: { from: "prose" } }] } }] }, replying("The lamp turns over the dark sea.")],
+    });
+    b.host.send(CHAT, "I wait two hours.");
+    const cut = b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+    // The engine's write waits for his word: RPE stops there, inside the tool call.
+    const waiting = await b.until("the write to wait for his word", () => b.turns.approvals.waitingIn(USER, CHAT)[0]);
+    expect(waiting.tool).toBe("world_apply");
+    const turn = b.turns.runs.ofChat(USER, CHAT)[0]!.turn;
+    await b.restart();
+    expect((await cut).error).not.toBeNull();
+
+    // The turn it was in ended interrupted, its run failed and its record kept.
+    expect(b.turns.marks.ofTurn(USER, turn).map((m) => m.kind)).toContain("interrupted");
+    expect(b.turns.runs.ofTurn(USER, turn).map((r) => r.status)).toEqual(["failed"]);
+    expect(b.turns.store.user(USER).turn(turn)).not.toBeNull();
+
+    // The chat's next turn plays, on the same scene's database.
+    b.host.send(CHAT, "I look at the sea.");
+    const next = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+    expect(next.error).toBeNull();
+    expect(next.reply?.content).toBe("The lamp turns over the dark sea.");
+    expect(await settledTurn(b, next.generationId!)).toMatchObject({ status: "done" });
+  });
 });
