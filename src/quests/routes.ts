@@ -80,12 +80,58 @@ async function standingAt(deps: QuestRoutesDeps, user: string, chat: string, tur
   return { views: withTrails(questViews(tracks, slice, read), tracks, trails), open: new Set(openQuests(tracks, slice, standing).map((q) => q.id)), standing, tracks, trails, knows };
 }
 
-export function questRoutes(deps: QuestRoutesDeps) {
-  /** A page of quests holds the quests' own bound (`quests.page`) unless the caller asks for fewer; at most ten times that. */
-  const sizes = async ({ params, user }: { params: Readonly<Record<string, string>>; user: string | null }): Promise<{ default: number; most: number }> => {
-    const size = { ...QUESTS_DEFAULTS, ...(user === null || deps.quests === undefined ? {} : await deps.quests(user, params.chat ?? "")) }.page;
-    return { default: size, most: size * 10 };
+/**
+ * What the Quests page does, as functions, for the parts of RPE that read the player's journal and the chat's quests as the page does (the
+ * Assistant's tools): each does what its route did, in the story's own words of refusal, and the routes call them.
+ */
+export function questsOps(deps: QuestRoutesDeps) {
+  return {
+    /** The page of the quests a list asks for: the quests' own bound (`quests.page`) unless fewer are asked, at most ten times that. */
+    sizes: async (user: string | null, chat: string): Promise<{ default: number; most: number }> => {
+      const size = { ...QUESTS_DEFAULTS, ...(user === null || deps.quests === undefined ? {} : await deps.quests(user, chat)) }.page;
+      return { default: size, most: size * 10 };
+    },
+    /** The player's journal: each quest he may see, at the chat's newest turn or as it stood at one of its turns, with the stages he may see. */
+    journal: async (user: string, chat: string, turn: string | null): Promise<JournalAnswer> => {
+      const at = await standingAt(deps, user, chat, turn);
+      const quests = journalOf(at.views, at.standing, (v) => deps.knows?.(user, chat, v.id) ?? at.knows(v.id));
+      return { chat, turn, open: quests.filter((q) => at.open.has(q.id)).length, quests };
+    },
+    /** The chat's quests, the world's and those opened in play, in brief, a page at a time. */
+    list: async (user: string, chat: string, ask: { after?: string | undefined; limit: number }): Promise<QuestsPage> => {
+      const at = await standingAt(deps, user, chat, null);
+      const start = ask.after === undefined ? 0 : at.views.findIndex((q) => q.id === ask.after) + 1;
+      if (start === 0 && ask.after !== undefined) return refuse(deps, user, chat, 409, "quest_gone", { id: ask.after });
+      const page = at.views.slice(start, start + ask.limit);
+      const last = page.at(-1);
+      return { items: page.map((q) => recordOf(q, at.standing, at.open.has(q.id))), next: last !== undefined && start + page.length < at.views.length ? last.id : null };
+    },
+    /** One quest of the chat in full, by its id or its name: its record, and every write made to it in the order made. */
+    quest: async (user: string, chat: string, quest: string): Promise<QuestAnswer> => {
+      const at = await standingAt(deps, user, chat, null);
+      const state = deps.store.user(user).headState(chat).state;
+      const slice = questSliceOf(state);
+      const found = at.views.find((q) => q.id === quest) ?? at.views.find((q) => q.id === findQuest(slice, quest)?.id) ?? at.views.find((q) => q.name.toLowerCase() === quest.toLowerCase());
+      if (found === undefined) return refuse(deps, user, chat, 404, "no_quest", { id: quest });
+      const doc = slice.quests[found.id];
+      const rows = (doc?.rows ?? []).map((r) => ({ n: r.n, turn: r.turn === "" ? null : r.turn, by: r.by, op: r.op, value: r.value }));
+      // The turn its thread closed is in its history (R-169), where the thread is closed on this path.
+      const thread = doc?.thread == null ? undefined : storySliceOf(state).items[doc.thread];
+      const closed = thread === undefined ? null : threadClosedAt(thread);
+      const moved = movesAsHistory(at.trails[found.id] ?? []);
+      const history = [...rows, ...moved, ...(thread === undefined || closed === null ? [] : [{ n: closed.n, turn: closed.turn, by: null, op: "thread_closed", value: { thread: thread.id } }])].sort((a, b) => a.n - b.n).map(({ n: _n, ...r }) => r);
+      return { quest: recordOf(found, at.standing, at.open.has(found.id)), history };
+    },
   };
+}
+
+/** What the Quests page does (`questsOps`). */
+export type QuestsOps = ReturnType<typeof questsOps>;
+
+export function questRoutes(deps: QuestRoutesDeps) {
+  const ops = questsOps(deps);
+  /** A page of quests holds the quests' own bound (`quests.page`) unless the caller asks for fewer; at most ten times that. */
+  const sizes = ({ params, user }: { params: Readonly<Record<string, string>>; user: string | null }) => ops.sizes(user, params.chat ?? "");
   return [
     route({
       method: "GET",
@@ -96,12 +142,7 @@ export function questRoutes(deps: QuestRoutesDeps) {
       query: { turn: shape.optional(shape.turnId(), "A turn's id: the journal as it stood at that turn; left out, at the chat's newest.") },
       reply: journalReply,
       joined: true,
-      handle: async ({ user, params, query }): Promise<JournalAnswer> => {
-        const turn = query.turn ?? null;
-        const at = await standingAt(deps, user, params.chat, turn);
-        const quests = journalOf(at.views, at.standing, (v) => deps.knows?.(user, params.chat, v.id) ?? at.knows(v.id));
-        return { chat: params.chat, turn, open: quests.filter((q) => at.open.has(q.id)).length, quests };
-      },
+      handle: ({ user, params, query }) => ops.journal(user, params.chat, query.turn ?? null),
     }),
     route({
       method: "GET",
@@ -111,14 +152,7 @@ export function questRoutes(deps: QuestRoutesDeps) {
       does: "The chat's quests, the world's and those opened in play, in brief, a page at a time: each with what it is, its stages and what was called on them, who and where, its stakes, how it was shown to the player and whether it is open.",
       reply: questsReply,
       paged: { sizes },
-      handle: async ({ user, params, query }): Promise<QuestsPage> => {
-        const at = await standingAt(deps, user, params.chat, null);
-        const start = query.after === undefined ? 0 : at.views.findIndex((q) => q.id === query.after) + 1;
-        if (start === 0 && query.after !== undefined) return refuse(deps, user, params.chat, 409, "quest_gone", { id: query.after });
-        const page = at.views.slice(start, start + query.limit);
-        const last = page.at(-1);
-        return { items: page.map((q) => recordOf(q, at.standing, at.open.has(q.id))), next: last !== undefined && start + page.length < at.views.length ? last.id : null };
-      },
+      handle: ({ user, params, query }) => ops.list(user, params.chat, query),
     }),
     route({
       method: "GET",
@@ -127,21 +161,7 @@ export function questRoutes(deps: QuestRoutesDeps) {
       group: "quests",
       does: "One quest of the chat in full, by its id or its name: its record, and every write made to it in the order made.",
       reply: questReply,
-      handle: async ({ user, params }): Promise<QuestAnswer> => {
-        const at = await standingAt(deps, user, params.chat, null);
-        const state = deps.store.user(user).headState(params.chat).state;
-        const slice = questSliceOf(state);
-        const found = at.views.find((q) => q.id === params.quest) ?? at.views.find((q) => q.id === findQuest(slice, params.quest)?.id) ?? at.views.find((q) => q.name.toLowerCase() === params.quest.toLowerCase());
-        if (found === undefined) return refuse(deps, user, params.chat, 404, "no_quest", { id: params.quest });
-        const doc = slice.quests[found.id];
-        const rows = (doc?.rows ?? []).map((r) => ({ n: r.n, turn: r.turn === "" ? null : r.turn, by: r.by, op: r.op, value: r.value }));
-        // The turn its thread closed is in its history (R-169), where the thread is closed on this path.
-        const thread = doc?.thread == null ? undefined : storySliceOf(state).items[doc.thread];
-        const closed = thread === undefined ? null : threadClosedAt(thread);
-        const moved = movesAsHistory(at.trails[found.id] ?? []);
-        const history = [...rows, ...moved, ...(thread === undefined || closed === null ? [] : [{ n: closed.n, turn: closed.turn, by: null, op: "thread_closed", value: { thread: thread.id } }])].sort((a, b) => a.n - b.n).map(({ n: _n, ...r }) => r);
-        return { quest: recordOf(found, at.standing, at.open.has(found.id)), history };
-      },
+      handle: ({ user, params }) => ops.quest(user, params.chat, params.quest),
     }),
   ] as const;
 }

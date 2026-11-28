@@ -3,7 +3,7 @@
 import type { Area } from "../app";
 import { placesOps, type PlacesOps, placesRoutes, type PlacesRoutesDeps } from "../places/routes";
 import { PLACES_DEFAULTS, PLACES_SETTINGS } from "../places/settings";
-import { questRoutes, type QuestRoutesDeps } from "../quests/routes";
+import { questRoutes, type QuestRoutesDeps, questsOps, type QuestsOps } from "../quests/routes";
 import { QUESTS_SETTINGS } from "../quests/settings";
 import { storyOps, type StoryOps, storyRoutes, type StoryRoutesDeps } from "./routes";
 import { HIDE_KIND, type HistoryHide } from "./hide";
@@ -21,13 +21,14 @@ export function storyArea(takes: () => StoryTakes): Area {
   let ops: StoryOps | null = null;
   let hide: HistoryHide | null = null;
   let places: PlacesOps | null = null;
+  let quests: QuestsOps | null = null;
   return {
     name: "story",
     tables: [{ area: "story", migrations: STORY_MIGRATIONS }],
     // How RPE's hide of a chat's old messages in Lumiverse ended (plan 3.2.1 item 11): its activity line shows a failure.
     liveKinds: [HIDE_KIND],
     settings: [...STORY_SETTINGS, ...PLACES_SETTINGS, ...QUESTS_SETTINGS],
-    // What the Story page and the Places page do, and the hide the Story page shows, as the Assistant's tools of the story and the places call them once the routes are made: the same ones the routes stand on.
+    // What the Story, Places and Quests pages do, and the hide the Story page shows, as the Assistant's tools of the story, the places and the quests call them once the routes are made: the same ones the routes stand on.
     fills: {
       assistant: {
         story: () => {
@@ -42,6 +43,10 @@ export function storyArea(takes: () => StoryTakes): Area {
           if (places === null) throw new Error("The places are not mounted yet.");
           return places;
         },
+        quests: () => {
+          if (quests === null) throw new Error("The quests are not mounted yet.");
+          return quests;
+        },
       },
     },
     mounted: (at) => {
@@ -51,6 +56,7 @@ export function storyArea(takes: () => StoryTakes): Area {
       hide = taken.hide;
       at.routes.add("story", storyRoutes(deps));
       at.routes.add("history", hideRoutes(taken.hide));
+      quests = questsOps(taken);
       at.routes.add("quests", questRoutes(taken));
       const placesDeps: PlacesRoutesDeps = { store: taken.store, writes: at.writes, files: taken.files, settings: taken.places?.settings ?? (async () => PLACES_DEFAULTS), ...(taken.places?.sources !== undefined ? { sources: taken.places.sources } : {}), ...(taken.places?.cast !== undefined ? { cast: taken.places.cast } : {}) };
       places = placesOps(placesDeps);
