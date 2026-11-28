@@ -16,7 +16,7 @@ import { areaOf, MOUNTS, NO_CHAT } from "./layout";
 import { TREE_DEFAULTS, treeSettingsOf } from "./settings";
 import { scan } from "./ranged";
 import { linesOf, RunningFiles } from "./running";
-import { type ChatLocation, entriesOf, fileKey, kindOf, type Located, locate, type Lookup, ownerRefusalFor, placesOf, refusalFor, safeId, treeLayers, viewPath, writableFor } from "./view";
+import { type ChatLocation, entriesOf, fileKey, followsTurn, kindOf, type Located, locate, type Lookup, ownerRefusalFor, placesOf, refusalFor, safeId, treeLayers, viewPath, writableFor } from "./view";
 
 /** The levels every chat shares, which a scope that names only the user sees. */
 const SHARED: readonly LayerLevel[] = ["shipped", "global"];
@@ -142,7 +142,7 @@ function occurrences(text: string, old: string): number {
 async function apply(at: Located & { disk: string }, op: FileOp, running: RunningFiles): Promise<{ result: Written | Unapplied; old: string | null; after: string | null }> {
   if (at.is === "folder") return { result: { status: "unapplied", path: at.path, reason: "folder" }, old: null, after: null };
   // An append to a file whose texts nobody records costs the append alone: its hashes come from what is known of the file.
-  if (op.op === "append" && at.kind !== "notes") {
+  if (op.op === "append" && !followsTurn(at.level, at.rest)) {
     const info = at.is === "file" ? await stat(at.disk) : null;
     const was = info === null ? null : (running.valid(at.disk, info) ?? (await running.seed(at.disk)));
     await mkdir(dirname(at.disk), { recursive: true });
@@ -418,8 +418,9 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
         const { result, old, after } = await apply({ ...again.at, disk: again.at.disk }, op, running);
         if (result.status === "written" && again.at.level === "chat" && run !== undefined && namesChat(run)) await deps.chats.grew(run.user, run.chat, areaOf(again.at.rest), result.bytes - before);
         // A note written in a turn is recorded against it, with what the file held before and after, and stands in the chat's notes
-        // folder (`notes.ts`), so a swipe, a delete, a branch or the lead dropping a sub-agent's writes can put the notes back.
-        if (result.status === "written" && result.kind === "notes" && by !== "harness" && by !== "owner" && run !== undefined && namesChat(run) && run.turn !== undefined) {
+        // folder (`notes.ts`), so a swipe, a delete, a branch or the lead dropping a sub-agent's writes can put the notes back. A file
+        // of the workspace is of the notes kind too and is never recorded: it outlasts the turn that wrote it (`followsTurn`).
+        if (result.status === "written" && followsTurn(again.at.level, again.at.rest) && by !== "harness" && by !== "owner" && run !== undefined && namesChat(run) && run.turn !== undefined) {
           const { user, chat, turn } = run;
           await deps.writes.run((db) => {
             const row = db.run("INSERT INTO note_version (user, chat, turn, agent, path, before, after, text, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", [user, chat, turn, JSON.stringify(by), result.path, old, result.hash, after, deps.now()]);

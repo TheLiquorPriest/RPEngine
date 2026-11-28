@@ -16,7 +16,7 @@ import { lstat, readdir } from "node:fs/promises";
 import type { BigIntStats } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import type { FileKind, Layer, LayerLevel, OwnerWrite, Places, RefusalReason, RunScope, Writer } from "rp-harness/contract";
-import { CHARACTER_FOLDERS, CHAT_CONFIG, CHAT_FOLDERS, CHATS_FOLDER, GENERATED_FILES, GLOBAL_CONFIG, GLOBAL_FOLDERS, JOBS_FOLDER, MOUNTS, NOTES_FOLDER, SESSION_WRITABLE, SESSIONS_FOLDER, SHIPPED_FOLDER, TURN_WRITABLE, TURNS_FOLDER } from "./layout";
+import { CHARACTER_FOLDERS, CHAT_CONFIG, CHAT_FOLDERS, CHATS_FOLDER, GENERATED_FILES, GLOBAL_CONFIG, GLOBAL_FOLDERS, JOBS_FOLDER, MOUNTS, NOTES_FOLDER, SESSION_WRITABLE, SESSIONS_FOLDER, SHIPPED_FOLDER, TURN_WRITABLE, TURNS_FOLDER, WORKSPACE_FOLDER } from "./layout";
 
 /** The levels, farthest first, as every chat has them. */
 export function treeLayers(): Layer[] {
@@ -36,13 +36,14 @@ export function safeId(what: string, id: string): string {
   return id;
 }
 
-/** A scope's places, its turn's folder named `turnFolder`; with no turn (a job's), its notes and its session's own folders. A job of no chat's are under `jobs/`. */
+/** A scope's places, its turn's folder named `turnFolder`; with no turn (a job's), its notes and its session's own folders. A chat's agents may also write in its lasting workspace (item 10); a job of no chat's are under `jobs/`, which has its notes and sessions alone. */
 export function placesOf(scope: RunScope, turnFolder: string | null): Places {
   const notes = `${NOTES_FOLDER}/`;
   const session = `${SESSIONS_FOLDER}/${safeId("session", scope.session)}/`;
-  if (scope.turn === undefined || turnFolder === null) return { notes, session, writable: [notes, ...SESSION_WRITABLE.map((f) => `${session}${f}/`)] };
+  const lasting = "chat" in scope && typeof scope.chat === "string" ? [notes, `${WORKSPACE_FOLDER}/`] : [notes];
+  if (scope.turn === undefined || turnFolder === null) return { notes, session, writable: [...lasting, ...SESSION_WRITABLE.map((f) => `${session}${f}/`)] };
   const turn = `${session}${TURNS_FOLDER}/${turnFolder}/`;
-  return { notes, session, turn, writable: [notes, ...TURN_WRITABLE.map((f) => `${turn}${f}/`)] };
+  return { notes, session, turn, writable: [...lasting, ...TURN_WRITABLE.map((f) => `${turn}${f}/`)] };
 }
 
 /** Where a writer may write: its places, and for RPH itself the session's folder too (`Writer`); the owner's own press (`OwnerWrite`) is listed as an agent is. */
@@ -80,14 +81,19 @@ export interface Located {
 
 export type Lookup = { ok: true; at: Located } | { ok: false; path: string; reason: RefusalReason };
 
-/** A file's kind by its level and its segments below the level's folder (plan §5.1): the global level's notes folder holds notes too (R-175). */
+/** A file's kind by its level and its segments below the level's folder (plan §5.1): the global level's notes folder holds notes too (R-175), and a chat's workspace is of the notes kind (item 10) though it does not follow the turn (`followsTurn`). */
 export function kindOf(level: LayerLevel, rest: readonly string[]): FileKind {
   if (level === "global") return rest[0] === NOTES_FOLDER ? "notes" : "yours";
   if (level !== "chat") return "yours";
-  if (rest[0] === NOTES_FOLDER) return "notes";
+  if (rest[0] === NOTES_FOLDER || rest[0] === WORKSPACE_FOLDER) return "notes";
   if (rest[0] === SESSIONS_FOLDER) return "generated";
   if (rest.length === 1 && rest[0] !== undefined && GENERATED_FILES.includes(rest[0])) return "generated";
   return "yours";
+}
+
+/** Whether an agent's write to a file is taken back with its turn (a swipe, a deleted turn, a branch): the chat's notes alone. The workspace outlasts the turn, and a file of the user's own is his. */
+export function followsTurn(level: LayerLevel, rest: readonly string[]): boolean {
+  return level === "chat" && rest[0] === NOTES_FOLDER;
 }
 
 export function viewPath(level: LayerLevel, rest: readonly string[]): string {
@@ -149,7 +155,7 @@ export async function fileKey(files: string, disk: string): Promise<string> {
 }
 
 /** The names a chat's folder holds at its top that RPE gives: one not there yet is that name however it is spelt, on a disk that folds. */
-const CHAT_TOP: readonly string[] = [NOTES_FOLDER, SESSIONS_FOLDER, CHAT_CONFIG, ...GENERATED_FILES, ...Object.values(CHAT_FOLDERS)];
+const CHAT_TOP: readonly string[] = [NOTES_FOLDER, WORKSPACE_FOLDER, SESSIONS_FOLDER, CHAT_CONFIG, ...GENERATED_FILES, ...Object.values(CHAT_FOLDERS)];
 /** And the global level's. */
 const GLOBAL_TOP: readonly string[] = [NOTES_FOLDER, GLOBAL_CONFIG, ...Object.values(GLOBAL_FOLDERS)];
 

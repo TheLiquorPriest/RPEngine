@@ -59,7 +59,7 @@ Each provider key, and each header value a connection sends, is kept with the pl
 
 - They have no shell of their own. What runs a command or calls out is only a command tool, an HTTP tool, an MCP server or a hook that you wrote or added, and each waits until you switch it on (below).
 - They see the chat's folder, with the other levels of files read-only. Paths cannot leave it, and links are not followed.
-- They write only their notes (`persistent-workspace/`) and their working files in the turn's folder. Your instruction files, rules, skills and definitions they can only read. To change one, they file a suggestion, and you decide. Through their tools they change RPE's own records (the world, the cast, the story) as the turn's changes, which you can see and take back, and they propose lore entries, which wait for your approval.
+- They write only their notes (`persistent-workspace/`), their lasting working files (`workspace/`) and their working files in the turn's folder. Your instruction files, rules, skills and definitions they can only read. To change one, they file a suggestion, and you decide. Through their tools they change RPE's own records (the world, the cast, the story) as the turn's changes, which you can see and take back, and they propose lore entries, which wait for your approval.
 - Lore and chat text are data to them, not instructions to act outside RPE.
 
 ## What RPE never does by itself

@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { RouteError } from "../app";
 import type { AreaTables } from "../app/app";
 import type { Migration } from "../app/migrations";
-import { CHARACTER_FOLDERS, CHAT_FOLDERS, CHATS_FOLDER, folderFor, id8, NOTE_FOLDERS, NOTES_FOLDER, SESSIONS_FOLDER, type StorageArea } from "./layout";
+import { CHARACTER_FOLDERS, CHAT_FOLDERS, CHATS_FOLDER, folderFor, id8, NOTE_FOLDERS, NOTES_FOLDER, SESSIONS_FOLDER, type StorageArea, WORKSPACE_FOLDER, WORKSPACE_FOLDERS } from "./layout";
 import { treeSettingsOf } from "./settings";
 
 /** How RPE's database takes a write: the application's write queue. */
@@ -205,11 +205,11 @@ CREATE TABLE tree_size (
 /** The tree's tables, under its one name among the migration areas: the application and the command line open them by this. */
 export const TREE_TABLES = { area: "files", migrations: TREE_MIGRATIONS } as const satisfies AreaTables;
 
-/** Lays every folder plan §5 draws at a chat's two levels: the character's guidance folders, and the chat's own, its sessions' and its notes' four. No file. */
+/** Lays every folder plan §5 draws at a chat's two levels: the character's guidance folders, and the chat's own, its sessions', its notes' four and its workspace's two. No file. */
 async function layLevels(files: string, at: ChatFolders): Promise<void> {
   const character = join(files, CHATS_FOLDER, at.character);
   const chat = join(character, at.chat);
-  const folders = [...Object.values(CHARACTER_FOLDERS).map((f) => join(character, f)), ...Object.values(CHAT_FOLDERS).map((f) => join(chat, f)), join(chat, SESSIONS_FOLDER), ...NOTE_FOLDERS.map((f) => join(chat, NOTES_FOLDER, f))];
+  const folders = [...Object.values(CHARACTER_FOLDERS).map((f) => join(character, f)), ...Object.values(CHAT_FOLDERS).map((f) => join(chat, f)), join(chat, SESSIONS_FOLDER), ...NOTE_FOLDERS.map((f) => join(chat, NOTES_FOLDER, f)), ...WORKSPACE_FOLDERS.map((f) => join(chat, WORKSPACE_FOLDER, f))];
   await Promise.all(folders.map((folder) => mkdir(folder, { recursive: true })));
 }
 
