@@ -305,10 +305,11 @@ export function worldRoutes(turns: Turns) {
       paged: {},
       joined: true,
       handle: async ({ user, params, query }) => {
+        // The turn asked for is answered first (a joined one as the fact), then the sort.
+        const s = held(user, params.chat, query.turn);
         const tab = params.kind;
         if (!Object.hasOwn(KINDS, tab)) throw new RouteError(404, `Browse lists ${Object.keys(KINDS).join(", ")}; there is no ${tab}.`);
         const sort = KINDS[tab as KindTab];
-        const s = held(user, params.chat, query.turn);
         const folded = query.turn === undefined ? s.headState(params.chat) : s.stateAt(query.turn);
         const view = query.turn === undefined ? s.view(params.chat) : s.viewAt(query.turn);
         const world = folded.state.world;
