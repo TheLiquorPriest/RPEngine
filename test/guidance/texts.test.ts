@@ -218,6 +218,14 @@ describe("the Author's own files ask for no step and are true", () => {
     expect(all).toContain("the consent rule");
   });
 
+  test("ALL-AGENTS.md says, in its part on the agents' files, what each place is for and how long it lasts", () => {
+    const lines = linesOf(SHIPPED.get("ALL-AGENTS.md") ?? "");
+    const line = (start: string): string => lines.find((l) => l.startsWith(start)) ?? "";
+    expect(line("- **this turn's folder**")).toContain("these last as long as their turn or session and no longer");
+    expect(line("- **`persistent-workspace/`**")).toContain("they follow the turn: a swipe or a deleted turn takes back what that turn wrote there");
+    expect(line("- **`workspace/`**")).toContain("they outlast swipes, deleted turns and sessions");
+  });
+
   test("SIMULATION.md gives the dice their reason", () => {
     expect(linesOf(SHIPPED.get("SIMULATION.md") ?? "").find((line) => line.startsWith("the gm rolls"))).toContain(", so that");
   });
