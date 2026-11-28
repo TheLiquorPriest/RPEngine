@@ -20,7 +20,7 @@ export const VIEW_CHOICES: readonly SegOption<WorldViewId>[] = [
 ];
 
 /** The view the page opens on, when no address names a level (an address that does opens the tree there). */
-export const START_VIEW: WorldViewId = "tree";
+export const START_VIEW: WorldViewId = "overview";
 
 /** The bar of views, under the page's header: it wraps where the drawer is narrow. */
 export function ViewBar(props: { view: WorldViewId; onView(view: WorldViewId): void }) {

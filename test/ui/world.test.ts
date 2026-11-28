@@ -164,7 +164,7 @@ describe("the World page as it reads the chat's turns", () => {
         };
         const root = page.document.createElement("div") as PageElement;
         await act(() => {
-          render(h(AppContext.Provider, { value: { client, gate: openGate(), kept: () => new Promise(() => undefined) } as unknown as UiApp }, h(WorldPage, { chat: CHAT })), root as unknown as HTMLElement);
+          render(h(AppContext.Provider, { value: { client, gate: openGate(), kept: () => new Promise(() => undefined) } as unknown as UiApp }, h(WorldPage, { chat: CHAT, at: ["world"] })), root as unknown as HTMLElement);
         });
         // The reads begin once the page is drawn; their answers are drawn once they are in.
         await act(() => settle());
@@ -223,7 +223,7 @@ describe("the World page as the web app draws it", () => {
         const errors: unknown[] = [];
         const root = page.document.createElement("div") as PageElement;
         await act(() => {
-          render(h(AppContext.Provider, { value: { client, gate: opened, kept: () => new Promise(() => undefined) } as unknown as UiApp }, h(Caught, { into: errors }, h(WorldPage, { chat: CHAT }))), root as unknown as HTMLElement);
+          render(h(AppContext.Provider, { value: { client, gate: opened, kept: () => new Promise(() => undefined) } as unknown as UiApp }, h(Caught, { into: errors }, h(WorldPage, { chat: CHAT, at: ["world"] }))), root as unknown as HTMLElement);
         });
         await act(() => settle());
         expect(errors.map(String)).toEqual([]);
@@ -331,7 +331,7 @@ describe("the World page's Overview", () => {
 });
 
 describe("the World page's bar of views", () => {
-  test("it opens on the tree, the bar changes the view, and the turn chosen in the picker the views share is the one the Overview reads at", async () => {
+  test("it opens on the Overview, the bar changes the view, the turn chosen in the picker the views share is the one each reads at, and an address that names a level opens the tree there", async () => {
     const page = openPage();
     try {
       const asked: { key: string; query: unknown }[] = [];
@@ -350,15 +350,12 @@ describe("the World page's bar of views", () => {
       });
       await act(() => settle());
       const bar = () => root.querySelectorAll(".lre-seg").find((e) => e.getAttribute("aria-label") === "Views of the world")?.querySelectorAll("button") ?? [];
-      expect(bar().map((b) => [b.textContent, b.getAttribute("aria-pressed")])).toEqual([["Overview", "false"], ["Browse", "false"], ["Tree", "true"], ["As given", "false"], ["Between", "false"]]);
-      expect(root.textContent).toContain("Calder Point");
-      expect(asked.some((a) => a.key.endsWith("/state/overview"))).toBe(false);
-      await act(() => bar()[0]?.click());
-      await act(() => settle());
+      expect(bar().map((b) => [b.textContent, b.getAttribute("aria-pressed")])).toEqual([["Overview", "true"], ["Browse", "false"], ["Tree", "false"], ["As given", "false"], ["Between", "false"]]);
       expect(root.querySelectorAll('[data-view="overview"]')).toHaveLength(1);
       expect(root.textContent).toContain("The failing lamp");
       expect(root.querySelectorAll("h2").map((e) => e.textContent)).toEqual(["World"]);
       expect(asked.filter((a) => a.key.endsWith("/state/overview")).map((a) => a.query)).toEqual([{}]);
+      expect(asked.some((a) => a.key === "GET /api/v1/chats/:chat/world")).toBe(false);
       // The picker is the page's, and the Overview is read again at the turn it names.
       const picker = root.querySelector("select");
       if (picker === null) throw new Error("no picker");
@@ -372,6 +369,15 @@ describe("the World page's bar of views", () => {
       await act(() => bar()[2]?.click());
       await act(() => settle());
       expect(asked.filter((a) => a.key === "GET /api/v1/chats/:chat/world").map((a) => a.query).at(-1)).toMatchObject({ turn: "turn-30" });
+      await act(() => render(null, root as unknown as HTMLElement));
+      expect(root.childNodes).toHaveLength(0);
+      // A link that carries an address of a level lands in the tree, at that level.
+      await act(() => {
+        render(h(AppContext.Provider, { value: { client, gate: openGate(), kept: () => new Promise(() => undefined) } as unknown as UiApp }, h(WorldPage, { chat: CHAT, at: ["world"] })), root as unknown as HTMLElement);
+      });
+      await act(() => settle());
+      expect(bar().map((b) => b.getAttribute("aria-pressed"))).toEqual(["false", "false", "true", "false", "false"]);
+      expect(root.textContent).toContain("Calder Point");
       await act(() => render(null, root as unknown as HTMLElement));
       expect(root.childNodes).toHaveLength(0);
     } finally {
