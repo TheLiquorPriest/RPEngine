@@ -254,7 +254,7 @@ const DEFS = {
     takes: { type: "yesNo" },
     perConnection: false,
     name: "Hidden messages readable",
-    about: "Agents may read the messages you hid from the prompt.",
+    about: "Agents may read the messages you hid from the prompt. Then what you hid before the first message the prompt holds counts as history out of the prompt: the story so far stands in for it, and the Story page and the window's marker count it.",
     effect: "turn",
     row: "Hidden messages readable by agents",
   },

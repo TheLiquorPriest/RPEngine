@@ -106,6 +106,30 @@ test("a start is refused in words for a chat Lumiverse does not hold, and goes a
   expect(await boot.call("POST", BOOTSTRAP_CHAT_PATH, { chat: CHAT }, { relive: 3 })).toEqual({ status: 400, body: { error: expect.stringContaining("does not take this body") } });
 });
 
+test("the start carries each relive word with the skill's own line for it, and the skill's line for no choice, as the user's edit of the skill has them", async () => {
+  const boot = await openBootBed({ answers: [] });
+  beds.push(boot);
+  const shipped = await boot.jobs.startShown(USER, CHAT);
+  expect(shipped.relive).toEqual(["outline", "key moments", "all"]);
+  expect(shipped.means.map((m) => m.word)).toEqual(["outline", "key moments", "all"]);
+  expect(shipped.means[0]?.line).toContain("in outline");
+  expect(shipped.noChoice).toContain("Done enough");
+
+  // His own copy of the skill words them his way, and leaves one word out of its list: that word has no line, and no choice none.
+  const own = join(boot.b.app.paths.files, ".skills", "bootstrap");
+  await mkdir(own, { recursive: true });
+  const body = ["# Reading the past", "", "## Reliving", "", "- **`outline`:** Each of them hears the past told once.", "- **all:** Each of them lives every evening of it again.", "", "## Limits", "", "- **No choice:** not this list's."];
+  await writeFile(join(own, "SKILL.md"), `---\nname: bootstrap\ndescription: The past, his way.\n---\n${body.join("\n")}\n`, "utf8");
+  const edited = await boot.jobs.startShown(USER, CHAT);
+  expect([edited.means, edited.noChoice]).toEqual([
+    [
+      { word: "outline", line: "Each of them hears the past told once." },
+      { word: "all", line: "Each of them lives every evening of it again." },
+    ],
+    null,
+  ]);
+});
+
 // A second start begins a second job beside the first (e578d7aa3).
 test("the bootstrap reads its jobs as its user's", async () => {
   const boot = await openBootBed({ answers: [{ pieces: [{ hold: gate() }, { text: "Read the last two scenes." }] }] });

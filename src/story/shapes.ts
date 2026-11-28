@@ -136,7 +136,7 @@ export const storyCoverageReply = shape.named(
   shape.object({
     chat: T,
     messages: field(N, "How many messages the chat's path holds."),
-    edge: field(nullable(N), "The number of the first message the prompt's window keeps; null where it keeps them all, or none is known."),
+    edge: field(nullable(N), "The number of the first message the prompt holds: the first the window keeps or, where agents may read the messages the player hid, the first one after it not hidden; null where nothing lies before it, or none is known."),
     hiddenReadable: field(shape.yesNo(), "The chat's setting: agents may read the messages the player hid, so an uncovered hidden message above the edge counts."),
     hidden: field(shape.list(N), "The numbers of the messages the player hid."),
     above: field(N, "How many messages above the window's edge the record does not cover: the window marker's count."),
@@ -158,7 +158,7 @@ export const storySoFarReply = shape.named(
   "StorySoFarReply",
   "The story so far as the next briefing gives it to the Author, worked out at the chat's head: its text, its size against its budget, and what it left out.",
   shape.object({
-    text: field(T, "The block as laid out; empty when the window leaves nothing out or the record holds nothing for it."),
+    text: field(T, "The block as laid out; empty when no history lies before the first message the prompt holds, or the record holds nothing for it."),
     tokens: field(N, "Its size in tokens."),
     budget: field(N, "The most tokens it may fill."),
     leftOut: field(shape.list(shape.object({ from: N, to: N, chapters: N, scenes: N, beats: N })), "Each stretch it had no room for, with what of the record it holds."),

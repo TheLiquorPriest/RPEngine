@@ -51,8 +51,14 @@ async function tenMessages(): Promise<Table> {
 
 const settings = (over: Partial<WindowSettings>): WindowSettings => ({ ...WINDOW_DEFAULTS, ...over });
 
-async function factsAt(t: Table, window: WindowSettings): Promise<Record<string, FactValue>> {
-  return storyFacts({ store: t.store, window: async () => window }).read(SCOPE, NAMES);
+async function factsAt(t: Table, window: WindowSettings, hiddenReadable = false): Promise<Record<string, FactValue>> {
+  return storyFacts({ store: t.store, history: async () => ({ window, hiddenReadable }) }).read(SCOPE, NAMES);
+}
+
+/** Hides the messages named, as the player hides them in Lumiverse. */
+async function hide(t: Table, ids: readonly string[]): Promise<void> {
+  for (const m of t.shown) if (ids.includes(m.id)) m.hidden = true;
+  await t.writes.run(() => t.s.sync(CHAT, t.shown));
 }
 
 const range = (from: number, to: number) => ({ range: { ".": [from, to], from, to } });
@@ -62,14 +68,27 @@ describe("what the story record covers", () => {
     const t = await tenMessages();
     const point = { store: t.store, user: USER, chat: CHAT, turn: null };
     const now = storyCoverage(point);
-    expect([...now.covered].sort()).toEqual(["m3", "m4", "m5", "m6", "m7"]);
-    expect([...now.unsummarized]).toEqual(["m3"]);
+    expect([...now.covered].sort()).toEqual(["m2", "m3", "m4", "m5", "m6", "m7"]);
+    expect([...now.unsummarized].sort()).toEqual(["m2", "m3"]);
 
     // Told from the records on the path: deleting the turn that summarized the scene takes its covering with it.
     await t.remove(4);
     const after = storyCoverage(point);
-    expect([...after.covered].sort()).toEqual(["m3", "m5"]);
-    expect([...after.unsummarized].sort()).toEqual(["m3", "m5"]);
+    expect([...after.covered].sort()).toEqual(["m2", "m3", "m4", "m5"]);
+    expect([...after.unsummarized].sort()).toEqual(["m2", "m3", "m4", "m5"]);
+  });
+
+  test("the player's message takes the marks of the covered reply after it; one whose reply is not covered, and the newest with no reply, are not covered", async () => {
+    const t = await tenMessages();
+    await t.begin();
+    const { stretches } = storyCoverage({ store: t.store, user: USER, chat: CHAT, turn: null });
+    expect(stretches.map((s) => [s.from, s.to, s.covered, s.beats, s.summarized])).toEqual([
+      [0, 1, false, false, false],
+      [2, 3, true, true, false],
+      [4, 5, true, true, true],
+      [6, 7, true, false, true],
+      [8, 10, false, false, false],
+    ]);
   });
 
   test("history.leaving.uncovered counts what is about to leave the prompt uncovered, and history.unsummarized what has left with beats and no summary, each with its range", async () => {
@@ -79,20 +98,38 @@ describe("what the story record covers", () => {
       ["history.unsummarized", ["range"]],
     ]);
 
-    // The latest 9 in the prompt: 1 to 9. One exchange on, the latest 9 are 3 to 11, so 1 and 2 leave, neither covered.
+    // The latest 9 in the prompt: 1 to 9. One exchange on, the latest 9 are 3 to 11, so 1 and 2 leave; 2 is covered by its reply's beat.
     expect(await factsAt(t, settings({ size: 9 }))).toEqual({
-      "history.leaving.uncovered": { count: 2, fields: range(1, 2) },
+      "history.leaving.uncovered": { count: 1, fields: range(1, 1) },
       "history.unsummarized": { count: 0 },
     });
-    // The latest 6: 4 to 9 in the prompt; 0 to 3 left out, of which 3 has a beat and no summary. 4 and 5 leave next, covered.
+    // The latest 6: 4 to 9 in the prompt; 0 to 3 left out, of which 2 and 3 have a beat and no summary. 4 and 5 leave next, covered.
     expect(await factsAt(t, settings({ size: 6 }))).toEqual({
       "history.leaving.uncovered": { count: 0 },
-      "history.unsummarized": { count: 1, fields: range(3, 3) },
+      "history.unsummarized": { count: 2, fields: range(2, 3) },
     });
     // With a step, nothing leaves while the window holds the size and the step, both ends (R-95): twelve messages under 7 and a step
-    // of 5 stay whole; under 6 and a step of 5 the twelfth cuts it back to six, and six leave at once.
+    // of 5 stay whole; under 6 and a step of 5 the twelfth cuts it back to six, and six leave at once, 0 and 1 uncovered.
     expect((await factsAt(t, settings({ size: 7, step: 5 })))["history.leaving.uncovered"]).toEqual({ count: 0 });
-    expect((await factsAt(t, settings({ size: 6, step: 5 })))["history.leaving.uncovered"]).toEqual({ count: 3, fields: range(0, 2) });
+    expect((await factsAt(t, settings({ size: 6, step: 5 })))["history.leaving.uncovered"]).toEqual({ count: 2, fields: range(0, 1) });
+  });
+
+  test("a hidden message never counts toward the window's size; where agents may read hidden messages, what was hidden before the first message the prompt holds is out of it", async () => {
+    const t = await tenMessages();
+    // 8 hidden: nine count, all of them under 9, so the prompt holds them all. One exchange on, eleven count: 0 and 1 leave, neither covered.
+    await hide(t, ["m8"]);
+    expect(await factsAt(t, settings({ size: 9 }))).toEqual({
+      "history.leaving.uncovered": { count: 2, fields: range(0, 1) },
+      "history.unsummarized": { count: 0 },
+    });
+    // 0 to 5 hidden as well: three count, and the window of 6 cuts nothing. Where agents may read hidden messages, the prompt holds 6
+    // first, so 2 and 3 (beats, no summary) are out of it; where they may not, nothing is.
+    await hide(t, ["m0", "m1", "m2", "m3", "m4", "m5"]);
+    expect(await factsAt(t, settings({ size: 6 }), true)).toEqual({
+      "history.leaving.uncovered": { count: 0 },
+      "history.unsummarized": { count: 2, fields: range(2, 3) },
+    });
+    expect((await factsAt(t, settings({ size: 6 }), false))["history.unsummarized"]).toEqual({ count: 0 });
   });
 
   test("the window's hold keeps what the record does not cover, up to its cap, and what passes the cap is counted as leaving", async () => {
@@ -105,9 +142,9 @@ describe("what the story record covers", () => {
     expect(historyWindow(path, held, covered).first).toBeNull();
     expect(await factsAt(t, held)).toEqual({ "history.leaving.uncovered": { count: 0 }, "history.unsummarized": { count: 0 } });
 
-    // Held back at most 2 more: the prompt keeps 2 to 9. One exchange on, 4 and 5 are covered and let go, and 2 passes the cap.
-    const capped = settings({ size: 6, hold: { on: true, cap: 2 } });
-    expect(historyWindow(path, capped, covered).first).toEqual({ id: "m2", index: 2 });
-    expect((await factsAt(t, capped))["history.leaving.uncovered"]).toEqual({ count: 1, fields: range(2, 2) });
+    // Held back at most 3 more: the prompt keeps 1 to 9. One exchange on, 2 to 5 are covered and let go, and 1 passes the cap.
+    const capped = settings({ size: 6, hold: { on: true, cap: 3 } });
+    expect(historyWindow(path, capped, covered).first).toEqual({ id: "m1", index: 1 });
+    expect((await factsAt(t, capped))["history.leaving.uncovered"]).toEqual({ count: 1, fields: range(1, 1) });
   });
 });

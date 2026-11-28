@@ -12,7 +12,10 @@ export const CHAT_WINDOW_PATH = "/api/v1/chats/:chat/window";
 export interface WindowView {
   /** The chat's window is on: its setting keeps a number of messages. */
   on: boolean;
-  /** The first message the window keeps on the path given, with the step and the hold as set; null where it keeps them all. */
+  /**
+   * The first message the prompt holds on the path given: the window's first kept, with the step and the hold as set, or, where agents may
+   * read hidden messages, the first after it the user did not hide (`firstHeld` in `src/story/window`); null where nothing lies before it.
+   */
   first: KeepPoint | null;
   /** The ids of the messages on the path the story record covers, read at the chat's head. */
   covered: ReadonlySet<string>;

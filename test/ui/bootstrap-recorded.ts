@@ -33,6 +33,12 @@ export const BOOT: BootstrapChatReply = {
   start: {
     skill: true,
     relive: ["outline", "key moments", "all"],
+    means: [
+      { word: "outline", line: "Everyone knows the past in broad strokes." },
+      { word: "key moments", line: "The turning points are lived again." },
+      { word: "all", line: "Every stretch is lived again." },
+    ],
+    noChoice: "Only what the next turns need.",
     tokenLimit: 200_000,
     cachedWeight: 0.1,
     caps: [

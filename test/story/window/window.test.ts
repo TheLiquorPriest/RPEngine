@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { historyWindow, WINDOW_DEFAULTS, type WindowMessage, type WindowSettings } from "../../../src/story/window/index";
+import { firstHeld, historyWindow, WINDOW_DEFAULTS, type WindowMessage, type WindowSettings } from "../../../src/story/window/index";
 
 /** An invented chat's path: `count` messages, ids `m0`, `m1`, … at their own places. */
 function chat(count: number): WindowMessage[] {
@@ -127,6 +127,20 @@ describe("the history window", () => {
     // With the step and the hold, the same: they count only what is not hidden (five of eight with a step of two: m4 on).
     expect(historyWindow(messages, settings({ size: 4, step: 2 }), NOTHING).first).toEqual({ id: "m4", index: 4 });
     expect(historyWindow(messages, settings({ size: 5, hold: { on: true, cap: 2 } }), new Set(["m4", "m5", "m6", "m8", "m9"])).first).toEqual({ id: "m1", index: 1 });
+  });
+
+  test("where agents may read hidden messages, the first message the prompt holds is the first not hidden at or after the window's cut", () => {
+    // m0 to m6 hidden, as another extension may hide a long past: the window of 5 counts four and cuts nothing.
+    const messages = chat(11).map((m, i) => (i <= 6 || i === 8 ? { ...m, hidden: true } : m));
+    expect(historyWindow(messages, settings({ size: 5 }), NOTHING).first).toBeNull();
+    // Readable: the prompt holds m7 first, and everything before it is out of the prompt; not readable, the window's own cut.
+    expect(firstHeld(messages, 0, true)).toBe(7);
+    expect(firstHeld(messages, 0, false)).toBe(0);
+    // From a cut that falls on a hidden message, the next one not hidden; a cut on a shown one stays where it is.
+    expect(firstHeld(messages, 8, true)).toBe(9);
+    expect(firstHeld(messages, 9, true)).toBe(9);
+    // Every message from the cut on hidden: the cut as it is.
+    expect(firstHeld(chat(3).map((m) => ({ ...m, hidden: true })), 1, true)).toBe(1);
   });
 
   test("refuses a setting it cannot carry out", () => {

@@ -59,8 +59,16 @@ export const bootstrapJob = shape.named(
 
 const startShown = shape.named(
   "BootstrapStartShown",
-  "The start as it stands for the chat, before any press: whether the bootstrap skill is in force; the relive words its header offers (none while it is off); the token limit at which a job asks him whether to go on, counted as tokens sent and written by every agent of the job with a cached token at `cachedWeight`; and each cap that ends a bootstrap job's run, as in force for the chat (null: none).",
-  shape.object({ skill: shape.yesNo(), relive: shape.list(T), tokenLimit: N, cachedWeight: N, caps: shape.list(shape.object({ key: T, value: shape.nullable(N) })) }),
+  "The start as it stands for the chat, before any press: whether the bootstrap skill is in force; the relive words its header offers (none while it is off); what each means, as the skill's Reliving section says it (only the words it has a line for), and what a start with no word means there (null: no such line); the token limit at which a job asks him whether to go on, counted as tokens sent and written by every agent of the job with a cached token at `cachedWeight`; and each cap that ends a bootstrap job's run, as in force for the chat (null: none).",
+  shape.object({
+    skill: shape.yesNo(),
+    relive: shape.list(T),
+    means: shape.field(shape.list(shape.object({ word: T, line: T })), "Each relive word the skill's Reliving section has a line for, with that line as written."),
+    noChoice: shape.field(shape.nullable(T), "The skill's Reliving line for a start with no word; null where it has none."),
+    tokenLimit: N,
+    cachedWeight: N,
+    caps: shape.list(shape.object({ key: T, value: shape.nullable(N) })),
+  }),
 );
 
 const question = shape.named(

@@ -45,7 +45,10 @@ export function CoverageView(props: { coverage: StoryCoverage; shownAtOnce: numb
   return (
     <div class="lre-stack" data-coverage>
       <p class="rpe-line" data-edge>
-        {counted(c.messages, "message")} on the chat's path. {c.edge === null ? "The prompt's window keeps them all." : `The prompt's window keeps messages from ${c.edge} on.`}
+        {counted(c.messages, "message")} on the chat's path.{" "}
+        {c.edge === null
+          ? "The prompt's window keeps them all."
+          : `The prompt holds messages from ${c.edge} on: ${c.hidden.some((n) => n < (c.edge ?? 0)) ? "what lies before them, the window cut or you hid." : "the window cut what lies before them."}`}
       </p>
       <p class="rpe-line" data-above>
         {c.above === 0 ? "The record covers everything above the window's edge." : `${counted(c.above, "message")} above the window's edge ${c.above === 1 ? "is" : "are"} not covered by the record.`}{" "}
@@ -100,7 +103,7 @@ export function SoFarSection(props: { chat: string; stamp: number }) {
           <p class="rpe-meta">
             {num(so.tokens)} of at most {num(so.budget)} tokens.
           </p>
-          {so.text === "" ? <p class="lre-muted rpe-line">Nothing: the window leaves nothing out, or the record holds nothing for it.</p> : <Pre text={so.text} mono={false} />}
+          {so.text === "" ? <p class="lre-muted rpe-line">Nothing: no history lies before the first message the prompt holds, or the record holds nothing for it.</p> : <Pre text={so.text} mono={false} />}
           {so.leftOut.length === 0 ? null : (
             <div class="lre-stack" data-left-out>
               <span class="rpe-caption">Had no room for</span>

@@ -47,6 +47,7 @@ import { aboutOf } from "../store/fold";
 import { type SceneSession, sceneSession, storyBrief, storyCoverage, storyRecordParts } from "../story";
 import { storyAt } from "../story/path";
 import { type StorySoFar, storySoFar } from "../story/sofar";
+import { firstHeld } from "../story/window";
 import { type ChatFolders, mergeTurnRecord, type Pruned, RPE_GUIDANCE, type TreeChats, type TreeFiles, type TreeNotes, turnFolderName, type TurnRecordMessage, type TurnRecordTokens } from "../tree";
 import { changeSaid } from "./card-words";
 import { type Attempt, type AttemptFeedback, type CastFolder, type FolderAsk, type FolderLore, writeAlongside } from "./folder";
@@ -807,7 +808,11 @@ export class TurnLane implements TurnPlayer, ChatChanges {
         lap("briefing");
         const sampling = samplingOf(tagged.parameters);
         const maxTokens = maxTokensOf(tagged.parameters);
-        const firstKept = keptFirst(tagged.cut, steps);
+        // The first history message the prompt holds: past what the model's own window trimmed and, where agents may read hidden messages, past the hidden ones after it (`firstHeld`).
+        const trimmedTo = keptFirst(tagged.cut, steps);
+        const keptAt = trimmedTo === null ? 0 : steps.findIndex((s) => s.id === trimmedTo.id);
+        const heldAt = keptAt < 0 ? keptAt : firstHeld(steps, keptAt, settings.hiddenReadable);
+        const firstKept = heldAt === keptAt ? trimmedTo : (steps[heldAt] ?? null);
         request = {
           scope,
           // RPE keeps a tree, so a turn always says what it follows: null, for a chat's first turn and a swipe of it, is no earlier turn.
@@ -816,8 +821,8 @@ export class TurnLane implements TurnPlayer, ChatChanges {
           ...(tag.speaker.name !== null ? { speaker: tag.speaker.name } : {}),
           lead: settings.lead,
           prompt: messages,
-          // Each stretch the window left out, with the oldest history the model's own window trimmed after it, and whether the story
-          // record covers each, read at this turn along its own line.
+          // Each stretch before the first message the prompt holds, and whether the story record covers each, read at this turn along its
+          // own line.
           leftOut: leftOutOf(firstKept, steps.map((s) => s.id), firstKept === null ? new Set() : storyCoverage({ store: this.#d.store, user, chat, turn: begun.id }).covered),
           briefing,
           carry: settings.carry,
@@ -1091,25 +1096,28 @@ export class TurnLane implements TurnPlayer, ChatChanges {
   }
 
   /**
-   * The prompt's window for the chat as its latest prompt put it (the Story page's coverage): the first history message it kept, past
-   * what the model's own window trimmed (null where it kept them all, or no prompt was made yet), and whether agents may read the
-   * messages he hid.
+   * The prompt's window for the chat as its latest prompt put it (the Story page's coverage): the first history message it held, past
+   * what the model's own window trimmed and, where agents may read the messages he hid, past the hidden ones after it (`firstHeld`; null
+   * where nothing lies before it), and whether agents may read the messages he hid.
    */
   async windowOf(user: string, chat: string): Promise<{ edge: string | null; hiddenReadable: boolean }> {
     const { hiddenReadable } = await turnSettings(this.#d.files, { user, chat, session: NO_SESSION }, this.#d.log);
     const cut = this.#d.prompts.latestCut(user, chat);
-    if (!isRecord(cut)) return { edge: null, hiddenReadable };
-    const keep = isRecord(cut.keep) && typeof cut.keep.id === "string" ? cut.keep.id : null;
+    const keep = isRecord(cut) && isRecord(cut.keep) && typeof cut.keep.id === "string" ? cut.keep.id : null;
+    const trimmed = isRecord(cut) && isRecord(cut.trimmed);
     const reads = this.#d.reads();
-    if (!isRecord(cut.trimmed) || reads === null) return { edge: keep, hiddenReadable };
-    const steps = await reads.path(chat);
-    return { edge: steps === null ? keep : (keptFirst(cut as unknown as TaggedTurn["cut"], steps)?.id ?? null), hiddenReadable };
+    const steps = reads === null || (!trimmed && !hiddenReadable) ? null : await reads.path(chat);
+    if (steps === null) return { edge: keep, hiddenReadable };
+    const first = trimmed ? (keptFirst(cut as unknown as TaggedTurn["cut"], steps)?.id ?? null) : keep;
+    const kept = first === null ? 0 : steps.findIndex((s) => s.id === first);
+    const at = kept < 0 ? kept : firstHeld(steps, kept, hiddenReadable);
+    return { edge: at === kept ? first : (steps[at]?.id ?? null), hiddenReadable };
   }
 
   /**
-   * The story so far at the chat's head, as the next briefing lays it out (the Story page's route): for the history the latest prompt's
-   * window left out, by the part `story-so-far` in force for the chat, within the size its setting gives it. Empty where the window left
-   * nothing out, the part is off, or RPE is not set up for a Lumiverse to read the chat's path from.
+   * The story so far at the chat's head, as the next briefing lays it out (the Story page's route): for the history before the first
+   * message the latest prompt held (`windowOf`), by the part `story-so-far` in force for the chat, within the size its setting gives it.
+   * Empty where nothing lies before it, the part is off, or RPE is not set up for a Lumiverse to read the chat's path from.
    */
   async soFarAt(user: string, chat: string): Promise<StorySoFar> {
     const scope = { user, chat, session: NO_SESSION };
@@ -1704,13 +1712,15 @@ export class TurnLane implements TurnPlayer, ChatChanges {
         failed.push({ what: "on-stage", error: words(error) });
       }
     }
-    // The story so far, for the history the window left out of the prompt, and the story brief (plan §8.1): drawn from the story
-    // record as this turn's path holds it, each laid out by its part.
+    // The story so far, for the history before the first message the prompt holds (the window cut it, or, where agents may read hidden
+    // messages, he hid it: `firstHeld`), and the story brief (plan §8.1): drawn from the story record as this turn's path holds it, each
+    // laid out by its part.
     const point = { store: this.#d.store, user: scope.user, chat: scope.chat, turn: scope.turn };
     const [soFarPart, briefPart] = await Promise.all([guidance.part(PARTS.storySoFar), guidance.part(PARTS.storyBrief)]);
     if (soFarPart?.format === "template") {
-      const kept = at.keep === null ? -1 : steps.findIndex((s) => s.id === at.keep);
-      const keptFrom = kept > 0 ? kept : null;
+      const kept = at.keep === null ? 0 : steps.findIndex((s) => s.id === at.keep);
+      const held = kept < 0 ? kept : firstHeld(steps, kept, settings.hiddenReadable);
+      const keptFrom = held > 0 ? held : null;
       const soFar =
         keptFrom === null
           ? null

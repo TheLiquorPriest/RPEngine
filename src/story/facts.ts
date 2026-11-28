@@ -2,17 +2,20 @@
 // way the cast's are (`FactSource` in `src/turn/facts.ts`):
 //   history.leaving.uncovered  messages the prompt holds now that the history window leaves out once
 //                              the chat has grown by one exchange, and the record does not cover
-//   history.unsummarized       messages the window has left out of the prompt that have beats
-//                              recorded and lie in no scene with its summary
+//   history.unsummarized       messages already out of the prompt that have beats recorded and lie
+//                              in no scene with its summary
 // Each counts, and gives the first and last of what it counts as the chat numbers them (`range`:
 // both as its own value, and each as `from` and `to`), so a rule's text can name the stretch. The
-// window is worked out exactly as the prompt's is, on the user's settings for the chat. Code decides
-// nothing with these: the rule that names one says what matters.
+// window is the prompt's own (`historyWindow`, on the user's settings for the chat): a message the user
+// hid is never counted toward its size and never leaves it. What lies before the first message the
+// prompt holds (`firstHeld`: the window's cut, or, where agents may read hidden messages, past the
+// hidden ones after it) is out of the prompt. Code decides nothing with these: the rule that names
+// one says what matters.
 
 import type { FactDef, FactValue, Scope } from "rp-harness/contract";
 import type { Store } from "../store";
 import { storyCoverage } from "./cover";
-import { windowStart, type WindowSettings } from "./window/index";
+import { firstHeld, historyWindow, windowStart, type WindowSettings } from "./window/index";
 
 /** Every fixed value of the story's facts, each a setting with this default. */
 export const STORY_FACT_DEFAULTS = Object.freeze({
@@ -40,8 +43,8 @@ export interface StoryFacts {
 
 export interface StoryFactsDeps {
   store: Store;
-  /** The history window's settings for the scope's chat, as the prompt's window is cut by. */
-  window(scope: Scope): Promise<WindowSettings>;
+  /** The chat's history window settings, as the prompt's window is cut by, and whether agents may read the messages the user hid. */
+  history(scope: Scope): Promise<{ window: WindowSettings; hiddenReadable: boolean }>;
   /** Settings over `STORY_FACT_DEFAULTS`. */
   settings?: Partial<StoryFactSettings>;
 }
@@ -64,19 +67,24 @@ export function storyFacts(deps: StoryFactsDeps): StoryFacts {
       // A chat RPE has not met yet has no messages on its path: every count is 0.
       const messages = user.chat(scope.chat) === null ? [] : user.path(scope.chat);
       const { covered, unsummarized } = messages.length === 0 ? { covered: new Set<string>(), unsummarized: new Set<string>() } : storyCoverage({ store: deps.store, user: scope.user, chat: scope.chat, turn: scope.turn ?? null });
-      const settings = await deps.window(scope);
+      const { window, hiddenReadable } = await deps.history(scope);
       const isCovered = (place: number): boolean => covered.has(messages[place]?.message ?? "");
-      const now = windowStart(messages.length, settings, isCovered);
+      // The path as the prompt's window reads it, each message by its place; the window counts only those the user did not hide.
+      const path = messages.map((m, index) => ({ id: m.message, index, hidden: m.hidden, user: m.user }));
+      const places = path.flatMap((m) => (m.hidden ? [] : [m.index]));
+      const coveredAt = (n: number): boolean => isCovered(places[n] ?? messages.length);
+      const cut = historyWindow(path, window, covered).first;
+      const now = cut === null ? 0 : places.indexOf(cut.index);
+      const edge = firstHeld(messages, cut?.index ?? 0, hiddenReadable);
       const out: Record<string, FactValue> = {};
       if (names.includes(LEAVING)) {
-        const next = Math.min(messages.length, windowStart(messages.length + ahead, settings, isCovered));
-        const leaving: number[] = [];
-        for (let i = now; i < next; i++) if (!isCovered(i)) leaving.push(i);
+        const next = Math.min(places.length, windowStart(places.length + ahead, window, coveredAt));
+        const leaving = places.slice(now, next).filter((place) => !isCovered(place));
         out[LEAVING] = counted(leaving);
       }
       if (names.includes(UNSUMMARIZED)) {
         const left: number[] = [];
-        for (let i = 0; i < now; i++) if (unsummarized.has(messages[i]?.message ?? "")) left.push(i);
+        for (let i = 0; i < edge; i++) if (unsummarized.has(messages[i]?.message ?? "")) left.push(i);
         out[UNSUMMARIZED] = counted(left);
       }
       return out;
