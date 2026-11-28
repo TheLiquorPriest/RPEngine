@@ -166,6 +166,7 @@ carried_unknown: Turn {{turn}}'s old record has no part {{part}}.{{#near}} Near:
 carried_cut: {{part}} goes on past {{to}} of {{of}} characters: send from {{to}} to read on.
 worlds_none: {{tool}} works on the player's worlds, and none can be reached from this run, so nothing was read or written.
 world_not_named: No world is named, and this chat plays none: name one with world.
+world_no_chat: {{tool}} read with source playing works on a chat's play, and this run belongs to no chat: read the draft or a revision of the world you name instead, or talk in a chat.
 world_not_found: {{why}}
 world_conflict: {{why}} The draft is as it now stands in the answer's data; write again on it.
 world_validation: {{why}} The world's own checks refused it, so the draft stands as it was.

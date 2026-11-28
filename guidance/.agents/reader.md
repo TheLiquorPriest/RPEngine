@@ -9,7 +9,7 @@ tools: []
 starts: []
 reads: []
 # The Assistant's families are named for a definition of your own made from this one.
-out_of_reach: [chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, play, gm_desk, lore_owner, service, storage, docs]
+out_of_reach: [chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, player, gm_desk, lore_owner, service, storage, docs]
 skills: { "*": off }
 given: []
 ---

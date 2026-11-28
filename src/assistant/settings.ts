@@ -3,6 +3,7 @@
 // Read at the levels of the call's thread: a chat's for a thread of a chat, the user's own for a thread of no chat.
 
 import type { NumberSettings, Setting } from "../app/setting-list";
+import { IFACE_DEFAULTS } from "../iface/kit";
 
 export const ASSISTANT_DEFAULTS = Object.freeze({
   /** The definition the Assistant page talks with, by its name. */
@@ -13,6 +14,9 @@ export const ASSISTANT_DEFAULTS = Object.freeze({
   readLines: 400,
   /** Minutes the running Lumiverse's list of its own docs is kept before it is read again. */
   lumiverseRecheckMinutes: 10,
+  /** The engine's own limits on what one answer gives of a world: the characters of its document, and the items of a list about it. */
+  worldChars: IFACE_DEFAULTS.worldChars,
+  worldListed: IFACE_DEFAULTS.worldListed,
 });
 
 /** The settings the Assistant's tools read, as they stand for a call. */
@@ -21,6 +25,10 @@ export interface AssistantSettings {
   searchHits: number;
   readLines: number;
   lumiverseRecheckMinutes: number;
+  /** The engine's own `engine.worldChars`: how many characters of a world's document one answer gives. */
+  worldChars: number;
+  /** The engine's own `engine.worldListItems`: how many items of a list about a world (a lint's issues) one answer gives. */
+  worldListed: number;
 }
 
 /** The definition the page talks with. */

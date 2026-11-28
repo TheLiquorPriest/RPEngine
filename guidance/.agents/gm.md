@@ -5,7 +5,7 @@ model: default
 effort: high
 tools: [world_query, world_search, world_apply, roll, map_lay, map_edit, map_place, map_view, map_measure, map_door, cast_query, cast_update, perceive, prompt, lore_read, lore_search, chat_read, chat_search, archive_search, story_query, gap_check, file_read, skill_load, todo, tool_search, tool_use, ask_author, window, ruleset_read, task]
 # The Assistant's families of tools are offered in a talk alone, and none of them is the GM's work.
-out_of_reach: [reply, agents, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, play, gm_desk, lore_owner, service, storage, docs]
+out_of_reach: [reply, agents, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, player, gm_desk, lore_owner, service, storage, docs]
 # How each skill stands before it: the skills of the engine lane listed, and those of the story's telling, the Author's turn and the Assistant's work off. While a fight is under way the rule fight-open puts combat before it at the start of each run.
 skills:
   "*": listed

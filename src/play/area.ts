@@ -26,20 +26,25 @@ export type PlayTakes = Pick<PlayDeps, "store" | "turning" | "guidance" | "texts
 /** `takes` is asked once the turn lane is mounted, whose store the panels read: the routes are made then. */
 export function playArea(takes: () => PlayTakes): Area {
   let desk: GmDesk | null = null;
+  let play: PlayService | null = null;
   return {
     name: "play",
-    // The GM page's work as functions, once the routes are made: what the Assistant's tools of the GM desk call.
+    // The GM page's work as functions and the panels' service, once the routes are made: what the Assistant's tools of the GM desk and of play call, the same the routes stand on.
     fills: {
       assistant: {
         gmdesk: () => {
           if (desk === null) throw new Error("The play routes are not made yet.");
           return desk;
         },
+        play: () => {
+          if (play === null) throw new Error("The play panels are not mounted yet.");
+          return play;
+        },
       },
     },
     mounted: (at) => {
       const taken = takes();
-      const play = new PlayService({ writes: at.writes, live: at.live, log: at.log, db: at.db, ...taken });
+      play = new PlayService({ writes: at.writes, live: at.live, log: at.log, db: at.db, ...taken });
       const own = new OwnService({ store: taken.store, writes: at.writes, live: at.live, guidance: taken.guidance });
       desk = gmDesk(taken, play, own);
       at.routes.add("play", playRoutes(play));

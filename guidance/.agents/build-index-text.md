@@ -5,7 +5,7 @@ description: Writes lore entries for one of the player's worlds from a text the 
 model: default
 effort: low
 tools: [world_propose, world_read, world_shape]
-out_of_reach: [reply, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, play, gm_desk, lore_owner, service, storage, docs]
+out_of_reach: [reply, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, player, gm_desk, lore_owner, service, storage, docs]
 skills: { "*": off }
 reads: []
 ---

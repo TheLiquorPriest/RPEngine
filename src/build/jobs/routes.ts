@@ -17,7 +17,8 @@ export const JOB_KIND_NAMES = ["import_lore", "refine", "describe_map", "propose
 
 const STATUS = { not_found: 404, bad_request: 400, unavailable: 503 } as const;
 
-async function guarded<A>(work: () => Promise<A>): Promise<A> {
+/** Runs the job home's work, a refusal of its own answered as a route's. */
+export async function guarded<A>(work: () => Promise<A>): Promise<A> {
   try {
     return await work();
   } catch (error) {

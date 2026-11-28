@@ -6,6 +6,7 @@
 // it, Build's when a page did. Every route answers only for the user this RPE belongs to.
 
 import { type CallAuth, route, RouteError, shape } from "../app";
+import type { LintIssue } from "../shared/lint";
 import type { WorldCollection, WorldPart } from "../shared/world";
 import type { WorldService } from "../worlds/service";
 import { DraftMoved, type EditorResult, WorldError } from "../worlds/worlds";
@@ -135,7 +136,8 @@ export function refusalOf(error: unknown): never {
   throw new RouteError(STATUS[error.code], found.length === 0 ? error.message : `${error.message}: ${found.map((i) => i.message).join("; ")}`);
 }
 
-async function guarded<A>(work: () => Promise<A>): Promise<A> {
+/** Runs the world service's work, a refusal of its own answered as a route's. */
+export async function guarded<A>(work: () => Promise<A>): Promise<A> {
   try {
     return await work();
   } catch (error) {
@@ -144,11 +146,27 @@ async function guarded<A>(work: () => Promise<A>): Promise<A> {
 }
 
 /** A draft write's answer: the draft as it stands, or where the write found it moved, the draft as it now stands. */
-async function drafted(work: () => Promise<EditorResult>): Promise<EditorResult & { moved: boolean }> {
+export async function drafted(work: () => Promise<EditorResult>): Promise<EditorResult & { moved: boolean }> {
   try {
     return { ...(await work()), moved: false };
   } catch (error) {
     if (error instanceof DraftMoved) return { ...error.current, moved: true };
+    return refusalOf(error);
+  }
+}
+
+/**
+ * The draft as the world's next revision, as the route answers it: the new revision, or, where the world's errors block it, no
+ * revision and what blocks (a fault of the draft, not a failure). A draft or a head that moved on is refused.
+ */
+export async function commitDraft(service: WorldService, user: string, world: string, by: { base: string | null; source: "build" | "agent"; note?: string | undefined; version?: number | undefined }): Promise<{ revision: string | null; lint: LintIssue[]; message: string | null }> {
+  try {
+    const made = await service.commit(user, world, { base: by.base, source: by.source, ...(by.note !== undefined ? { note: by.note } : {}), ...(by.version !== undefined ? { version: by.version } : {}) });
+    return { revision: made.revision, lint: made.lint, message: null };
+  } catch (error) {
+    // The world's errors block it: the answer says what blocks, as a fault of the draft and not as a failure.
+    if (error instanceof WorldError && error.code === "validation" && error.lint.length > 0) return { revision: null, lint: error.lint, message: error.message };
+    if (error instanceof DraftMoved) throw new RouteError(409, error.message);
     return refusalOf(error);
   }
 }
@@ -275,15 +293,8 @@ export function worldsRoutes(service: WorldService, bodyBytes: number) {
       body: shape.object({ base: field(shape.nullable(T), "The revision the draft began from; null to skip the check."), note: opt(T, "The note the history keeps."), version: opt(N, "The draft version the writer read.") }),
       reply: committed,
       handle: async ({ params, body, user, auth }) => {
-        try {
-          const made = await service.commit(user, params.world, { base: body.base, source: sourceOf(auth), ...(body.note !== undefined ? { note: body.note } : {}), ...(body.version !== undefined ? { version: body.version } : {}) });
-          return { revision: made.revision, lint: made.lint as never, message: null };
-        } catch (error) {
-          // The world's errors block it: the answer says what blocks, as a fault of the draft and not as a failure.
-          if (error instanceof WorldError && error.code === "validation" && error.lint.length > 0) return { revision: null, lint: error.lint as never, message: error.message };
-          if (error instanceof DraftMoved) throw new RouteError(409, error.message);
-          return refusalOf(error);
-        }
+        const made = await commitDraft(service, user, params.world, { base: body.base, source: sourceOf(auth), note: body.note, version: body.version });
+        return { ...made, lint: made.lint as never };
       },
     }),
     // ---------------------------------------------------------------- the history

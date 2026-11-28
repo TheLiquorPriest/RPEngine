@@ -50,7 +50,7 @@ Each change can be taken back on its own with `owner_job_change_undo`. The chang
 
 Read the records the job wrote, and check them against the chat where the user's memory is sharpest:
 
-- **The cast** (`cast_query`): everyone the story needs is listed, each cast as the part they play (principal, supporting or extra); each principal's base drawn from its sources; memories for its important moments. A casting the user disagrees with can be set (`cast_update`, `cast`) or pinned (`cast_pin`), so that it stands over the Author's.
+- **The cast** (`cast_query`): everyone the story needs is listed, each cast as the part they play (principal, supporting or extra); each principal's base drawn from its sources; memories for its important moments. A casting the user disagrees with can be set (`cast_update`, `cast`) or pinned on the Cast page, so that it stands over the Author's.
 - **The story** (`story_query`): a premise the user recognizes, a timeline that covers the past with summaries, the open threads, an arc for each principal, a first read of the player.
 - **The horizon:** the time, the place, who is on stage and what they have, each marked established or assumed.
 
