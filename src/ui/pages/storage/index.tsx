@@ -14,6 +14,7 @@ import { bytesWords, counted, when } from "../../words";
 import { type MakingBackup, NO_STORAGE, type PruneShown, type StorageControl, storageCalls, storageControl, type StorageShown } from "./model";
 import { valueWords } from "../settings/model";
 import { useSettingMap } from "../settings/names";
+import { skippedWords } from "../../../shared/backup-words";
 
 export { NO_STORAGE, storageCalls, storageControl } from "./model";
 export type { StorageShown } from "./model";
@@ -178,18 +179,24 @@ function PruneQuestion(props: { prune: PruneShown; onConfirm(): void; onDismiss(
   );
 }
 
-/** What a backup made now would hold, said before it is made, and what it made once it is. */
+/** What a backup made now would hold, said before it is made, and what it made once it is; what it does not hold, first. */
 function BackupQuestion(props: { making: MakingBackup; onMake(): void; onDismiss(): void }) {
   const { making } = props;
   const { plan, made } = making;
-  const links = (skipped: readonly string[]): string => (skipped.length === 0 ? "" : ` Left out, being links: ${skipped.join(", ")}.`);
+  const left = skippedWords((made ?? plan)?.skipped ?? []);
+  const held = ((made ?? plan)?.skipped ?? []).some((s) => s.cause === "held");
   return (
-    <Banner tone="info" icon={made === null ? "info" : "check"} title={made === null ? "Make a backup now" : "Backup made"}>
+    <Banner tone={held ? "warn" : "info"} icon={held ? "alert" : made === null ? "info" : "check"} title={made === null ? "Make a backup now" : "Backup made"}>
       <div class="lre-stack" data-making-backup>
         {making.problem === null ? null : <span data-backup-problem>{making.problem}</span>}
+        {left.map((line) => (
+          <strong key={line} data-backup-left-out>
+            {line}
+          </strong>
+        ))}
         {made !== null ? (
           <span>
-            Made {made.name} in the backups folder: {bytesWords(made.bytes)}, the database and {counted(made.files, "file")} of the tree.{links(made.skipped)}
+            Made {made.name} in the backups folder: {bytesWords(made.bytes)}, the database and {counted(made.files, "file")} of the tree.
           </span>
         ) : plan === null ? (
           making.busy ? (
@@ -197,7 +204,7 @@ function BackupQuestion(props: { making: MakingBackup; onMake(): void; onDismiss
           ) : null
         ) : (
           <span>
-            This would make one archive, {plan.name}, in the backups folder: the database (up to {bytesWords(plan.database)}) and {counted(plan.files, "file")} of the tree, {bytesWords(plan.bytes)}.{links(plan.skipped)}
+            This would make one archive, {plan.name}, in the backups folder: the database (up to {bytesWords(plan.database)}) and {counted(plan.files, "file")} of the tree, {bytesWords(plan.bytes)}.
           </span>
         )}
         <div class="lre-inline">

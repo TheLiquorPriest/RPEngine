@@ -5,7 +5,7 @@
 // Lumiverse's requests to RPE (the extension's road, the connection's calls) go over the real network to
 // that port, and RPE reads Lumiverse's rows from the database file. Every name is invented.
 
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CreateHarnessOptions } from "rp-harness";
@@ -141,7 +141,7 @@ export async function openTurnBed(options: TurnBedOptions): Promise<TurnBed> {
     cleanups.push(() => host.spindle.disable(ADMIN, id));
 
     // RPE signed in as `rpe lumiverse` leaves it: the session's token in RPE's secrets.
-    const paths = dataPaths(join(root, "rpe"));
+    let paths = dataPaths(join(root, "rpe"));
     await prepareDataFolder(paths);
     const signIn = await new LumiverseSession({ base: server.base, fetch: server.fetch, signIn: null, save: async () => undefined, owner: () => USER, clock: REAL_CLOCK, log: () => undefined }).signIn("marlow", PASSWORD);
     await new SecretsFile(paths.secrets).write("lumiverse", { ...signIn });
@@ -214,6 +214,7 @@ export async function openTurnBed(options: TurnBedOptions): Promise<TurnBed> {
       const res = await fetch(`${rpe.listening.url}${path}`, { method, headers: { authorization: `Bearer ${rpe.pageToken}` }, ...sent });
       return { status: res.status, body: (await res.json()) as T };
     };
+    let restarts = 0;
     const restart = async (): Promise<void> => {
       const before = rpe;
       // Nothing it does from now on is recorded, as a process that has ended records nothing: each write it asks for fails.
@@ -221,6 +222,11 @@ export async function openTurnBed(options: TurnBedOptions): Promise<TurnBed> {
       // Its door stops, so it hears nothing more from Lumiverse, and its server closes every connection. Its runs are not stopped.
       await before.composition.door.area.stopping?.(before.app);
       await before.listening.stop();
+      // The RPE after it starts on the data folder as the stopped one left it on disk, as a killed process leaves it: a copy, since
+      // the stopped one still holds its sessions' databases alone in this process (RPH's seat), as no ended process would.
+      const after = join(root, `rpe-${++restarts}`);
+      await cp(paths.root, after, { recursive: true });
+      paths = dataPaths(after);
       rpe = await startRpe(true);
     };
     return {

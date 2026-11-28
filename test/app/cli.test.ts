@@ -157,6 +157,32 @@ describe("rpe", () => {
     }
   });
 
+  test("backup leaves out a session's store the running app holds alone, says so first with the session and why, and holds every other store", async () => {
+    await serving();
+    const sessions = join(bed.paths.files, "chats", "a-chat", "sessions");
+    await mkdir(join(sessions, "s-held"), { recursive: true });
+    await mkdir(join(sessions, "s-closed"), { recursive: true });
+    const closed = new Database(join(sessions, "s-closed", "rph.sqlite"));
+    closed.run("CREATE TABLE entry (text TEXT)");
+    closed.close();
+    // As RPH's seat holds a session's store while it is open: alone, so no other connection reads it.
+    const held = new Database(join(sessions, "s-held", "rph.sqlite"));
+    try {
+      held.run("PRAGMA journal_mode = WAL");
+      held.run("PRAGMA locking_mode = EXCLUSIVE");
+      held.run("CREATE TABLE entry (text TEXT)");
+      held.run("INSERT INTO entry VALUES ('The scene being played.')");
+      const out = join(bed.root, "beside.tar");
+      const made = await rpe(["backup", "--out", out]);
+      expect(made.code).toBe(0);
+      expect(made.out.split("\n")[0]).toBe("This backup does NOT hold the session s-held: its store is open in the running app, which holds it alone. Stop RPE, then make the backup, to hold it too.");
+      const files = await new Bun.Archive(await readFile(out)).files();
+      expect([...files.keys()].filter((k) => k.includes("/sessions/"))).toEqual(["files/chats/a-chat/sessions/s-closed/rph.sqlite"]);
+    } finally {
+      held.close();
+    }
+  });
+
   test("status says where RPE listens, whether it answers, its keys and what waits to be switched on", async () => {
     expect((await rpe(["status"])).out).toContain("not answering");
     const { app } = await serving();

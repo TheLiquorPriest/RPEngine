@@ -3781,7 +3781,7 @@ Every copy of the database taken before a migration, every archive rpe backup ma
 
 ### `POST /api/v1/backups`
 
-Makes a backup now: the archive `rpe backup` makes, of the database (copied whole by SQLite while RPE runs) and the file tree, in the backups folder, readable by you alone and never written over another. Refused where the database is not there yet, or an archive of that second exists.
+Makes a backup now: the archive `rpe backup` makes, of the database (copied whole by SQLite while RPE runs) and the file tree, in the backups folder, readable by you alone and never written over another. A session's store the running app holds open is left out and named, and the backup goes on. Refused where the database is not there yet, or an archive of that second exists.
 
 | | |
 |---|---|
@@ -3794,7 +3794,7 @@ Makes a backup now: the archive `rpe backup` makes, of the database (copied whol
 
 ### `GET /api/v1/backups/next`
 
-What a backup made now would hold, said first: its name, the database's size, how many files of the tree and how many bytes, and the links it leaves out.
+What a backup made now would hold, said first: its name, the database's size, how many files of the tree and how many bytes, and what it leaves out: the sessions whose store the running app holds open now, and the links.
 
 | | |
 |---|---|
@@ -4385,7 +4385,7 @@ export interface Arrived {
 
 ### `BackupMadeReply`
 
-A backup made: its name in the backups folder, its size, how many files of the tree it holds beside the database, its sha256 and the links in the tree it left out.
+A backup made: its name in the backups folder, its size, how many files of the tree it holds beside the database, its sha256, and what it left out, each with its cause: the sessions whose store the running app held open, and the links in the tree.
 
 ```ts
 export interface BackupMadeReply {
@@ -4393,13 +4393,13 @@ export interface BackupMadeReply {
   bytes: number;
   files: number;
   sha256: string;
-  skipped: string[];
+  skipped: BackupSkip[];
 }
 ```
 
 ### `BackupPlan`
 
-What a backup made now would hold, said before it is made: the name it would have, the database's size as its file stands now, how many files of the tree and how many bytes they take, and the links in the tree it leaves out (a backup holds what is in the folder, not what a link points to).
+What a backup made now would hold, said before it is made: the name it would have, the database's size as its file stands now, how many files of the tree and how many bytes they take, and what it leaves out, each with its cause: the sessions whose store the running app holds open now, and the links in the tree.
 
 ```ts
 export interface BackupPlan {
@@ -4407,7 +4407,7 @@ export interface BackupPlan {
   database: number;
   files: number;
   bytes: number;
-  skipped: string[];
+  skipped: BackupSkip[];
 }
 ```
 
@@ -4421,6 +4421,19 @@ export interface BackupShown {
   kind: "copy" | "migration" | "archive";
   bytes: number;
   at: number;
+}
+```
+
+### `BackupSkip`
+
+What a backup leaves out: a link in the tree (cause link: a backup holds what is in the folder, not what a link points to), or a session's store the running app holds open (cause held: nothing else can read it while it does), with the session it is the store of. Its path is its name in the archive.
+
+```ts
+export interface BackupSkip {
+  path: string;
+  cause: "link" | "held";
+  /** The session whose store it is. */
+  session?: string;
 }
 ```
 

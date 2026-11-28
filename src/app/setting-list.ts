@@ -121,19 +121,14 @@ const HARNESS_ROWS: Readonly<Record<string, string>> = Object.freeze({
 export const HARNESS_ROW_KEYS: readonly string[] = Object.keys(HARNESS_ROWS);
 
 /**
- * RPE's own words for a setting of RPH's whose words RPH must keep for any host: whose thinking goes into Lumiverse's thinking
- * block, named by RPE's own agents and what RPE's pages do with it (the owner's word of 18 Nov: nothing runs silent); and that RPE
- * does not go on with a turn after a restart yet, whatever RPH's setting for it says.
+ * RPE's own words for a setting of RPH's whose words RPH must keep for any host: here, whose thinking goes into Lumiverse's
+ * thinking block, named by RPE's own agents and what RPE's pages do with it (the owner's word of 18 Nov: nothing runs silent).
  */
 const HARNESS_WORDS: Readonly<Record<string, { readonly name: string; readonly about: string }>> = {
   "progress.thinking": {
     name: "Thinking in the chat",
     about:
       "Whose thinking goes into the chat's thinking block as it is written, between the progress lines: lines, the progress lines alone; lead, the Author's thinking; all, as shipped so that nothing runs silent, every agent's of the turn, each stretch under its name (the Author, the GM, a character by its name, the narrator). The engine's agents can think about what the story has not shown you yet, which RPE's own pages keep behind the spoiler gate, and Lumiverse keeps the thinking with the message.",
-  },
-  "durable.resumeTurns": {
-    name: "Turns go on after a restart",
-    about: "Whether a turn at work when RPE stopped goes on when RPE starts again. RPE does not offer this yet: the reply it was streaming to Lumiverse is gone, so a turn RPE stopped during ends as interrupted, and its staged changes are taken back, whatever this says.",
   },
 };
 

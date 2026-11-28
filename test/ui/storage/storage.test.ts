@@ -105,4 +105,25 @@ describe("the Storage page", () => {
     expect(view({ making: last.making }).text).toContain("Made rpe-backup-20261117T120000Z.tar in the backups folder");
     control.stop();
   });
+
+  test("a backup that would leave out a session held open in the running app says so first, before what it would make, and again once made", async () => {
+    const { client, asked } = askingClient();
+    let last: StorageShown = NO_STORAGE;
+    const control = storageControl(storageCalls(client), () => 50, (s) => (last = s));
+    control.askBackup();
+    const skipped = [{ path: "files/chats/w/c/sessions/s-9/rph.sqlite", cause: "held" as const, session: "s-9" }];
+    asked.find((a) => a.key === "GET /api/v1/backups/next")?.answer({ name: "rpe-backup-20261117T120000Z.tar", database: 5_000_000, files: 40, bytes: 120_000, skipped });
+    await settle();
+    const words = "This backup does NOT hold the session s-9: its store is open in the running app, which holds it alone.";
+    const plan = view({ making: last.making }).text;
+    expect(plan.indexOf(words)).toBeGreaterThan(-1);
+    expect(plan.indexOf(words)).toBeLessThan(plan.indexOf("This would make one archive"));
+    control.makeBackup();
+    asked.find((a) => a.key === "POST /api/v1/backups")?.answer({ name: "rpe-backup-20261117T120000Z.tar", bytes: 4_000_000, files: 39, sha256: "ab", skipped });
+    await settle();
+    const made = view({ making: last.making }).text;
+    expect(made.indexOf(words)).toBeGreaterThan(-1);
+    expect(made.indexOf(words)).toBeLessThan(made.indexOf("Made rpe-backup"));
+    control.stop();
+  });
 });

@@ -31,15 +31,20 @@ describe("RPE on RPH's seat", () => {
     const first = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
     expect(first.error).toBeNull();
     await settledTurn(b, first.generationId!);
-    const folders = b.turns.chats.folders(USER, CHAT)!;
-    const sessions = join(b.app.paths.files, "chats", folders.character, folders.chat, "sessions");
+    const sessionsOf = () => {
+      const folders = b.turns.chats.folders(USER, CHAT)!;
+      return join(b.app.paths.files, "chats", folders.character, folders.chat, "sessions");
+    };
+    let sessions = sessionsOf();
     const [session] = await readdir(sessions);
-    const file = join(sessions, session!, `${session}.jsonl`);
+    let file = join(sessions, session!, `${session}.jsonl`);
     const before = await readFile(file);
     expect(await filesUnder(join(sessions, session!))).not.toContain("rph.sqlite");
 
     // RPE starts again as this build: the scene's next turn plays on the seat.
     await b.restart();
+    sessions = sessionsOf();
+    file = join(sessions, session!, `${session}.jsonl`);
     b.host.send(CHAT, "I ask about the birds.");
     const second = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
     expect(second.error).toBeNull();
