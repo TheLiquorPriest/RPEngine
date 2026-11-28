@@ -437,6 +437,7 @@ src/frontend/gm/pins.tsx	removed	PlanSwap-9	ui	GM mode's old views, folded into 
 src/frontend/gm/pins.tsx	piece	PlanChatUI-B4	src/frontend/build/upgrade.tsx	the upgrade part
 src/frontend/gm/section-preview.tsx	removed	PlanSwap-9	ui	GM mode's old views, folded into World, Cast, Story and Turn (§14 l.1539)
 src/frontend/gm/sections.tsx	removed	PlanSwap-9	ui	GM mode's old views, folded into World, Cast, Story and Turn (§14 l.1539)
+src/frontend/gm/spawn.tsx	kept	things		GM → People's Spawn form (src/ui/kept/gm/people.tsx)
 src/frontend/gm/things.tsx	kept	things		GM mode's things browser, kept by PlanSwap-9 for PlanChatUI-P6, which mounts it on World behind the gate
 src/frontend/gm/ui.tsx	moved	PlanSwap-9	src/ui/	ActionRow and ActionRows, which Build's lore files and the packs' GM panels import
 src/frontend/gm/use-gm-parts.ts	kept	things		the World page's things browser (src/ui/kept/things.tsx) reads the GM parts through it; found kept at the removal
@@ -1449,6 +1450,7 @@ scripts/perf/memory.ts	kept	tools	PlanSwap-14	builds, measures or previews what 
 scripts/testbed/road.ts	kept	tools	PlanSwap-14	builds, measures or previews what is kept
 scripts/ui/calls.ts	kept	tools	PlanSwap-14	builds, measures or previews what is kept
 scripts/ui/surfaces.ts	kept	tools	PlanSwap-14	builds, measures or previews what is kept
+scripts/ui/gm-sections.ts	kept	tools	PlanSwap-14	writes the list of the GM page's sections
 src/engine/action-lines.ts	kept	engine
 src/engine/holidays.ts	kept	engine
 src/shared/lines.ts	kept	under

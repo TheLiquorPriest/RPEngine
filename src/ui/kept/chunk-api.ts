@@ -1,4 +1,4 @@
-// What the kept views are loaded as (plan §4.3, §14): Build, the Play view, the things browser and the chat's
+// What the kept views are loaded as (plan §4.3, §14): Build, the Play view, the things browser, the GM view and the chat's
 // three sheets (the map, the actions palette, the World sheet) are one chunk of the UI that the page loads
 // when one is first shown, so the light part that is there from the first visit (the loader, the shell,
 // every page but these, and the chat's surfaces) carries none of the previous build's panels, packs or
@@ -14,6 +14,7 @@ import type { App } from "../../frontend/app";
 import type { LumiverseHost } from "../../frontend/host";
 import type { OverlaySet } from "../../frontend/overlays";
 import type { BuildMount } from "./build";
+import type { GmMount } from "./gm/mount";
 import type { PlayMount } from "./play/mount";
 import type { ThingsMount } from "./things";
 
@@ -24,6 +25,8 @@ export interface KeptChunk {
   mountBuild(root: HTMLElement, mount: BuildMount): () => void;
   /** The things browser of a chat in `root` (the World page's, behind its spoiler gate). */
   mountThings(root: HTMLElement, mount: ThingsMount): () => void;
+  /** The GM view of a chat in `root` (the GM page's, behind its spoiler gate), at the section and id `mount.place` names. */
+  mountGm(root: HTMLElement, mount: GmMount): () => void;
   /** The chat's three sheets over the chat's App, opened one at a time as float widgets of `host`. */
   createSheets(app: App, host: LumiverseHost): OverlaySet;
 }

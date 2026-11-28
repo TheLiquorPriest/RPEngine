@@ -1,5 +1,5 @@
-// GM → World → one entity (DESIGN §7, §8) that is neither a person (their character sheet) nor a
-// thing (GM → Things' thing page, ITEMS-SPEC §10.2): its fields as its kind types them (references
+// GM → People → one entity (DESIGN §7, §8), a person or a thing as the GM edits it whole (a thing's own
+// page is the World page's things browser, ITEMS-SPEC §10.2): its fields as its kind types them (references
 // picked by name, bounds, locks, worked-out values read-only), its designed sheet, where it is and
 // what holds it, its relations, how deeply it is simulated, its life state and who knows it, its
 // classes (hidden facets too) and tags, and Remove or Restore. Each Save is one edit with its own
@@ -580,7 +580,7 @@ export function EntityPage(props: { entity: GmEntity; editor: Editor; onBack(): 
           <IdText id={entity.id} />
         </>
       }
-      backLabel="World"
+      backLabel="People"
       onBack={props.onBack}
     >
       <div class="lre-gm-entity" data-lre-gm-entity={entity.id}>

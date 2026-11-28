@@ -1,0 +1,7 @@
+// Written by `bun scripts/ui/gm-sections.ts` from the sections in this folder, and again by the build: never by hand.
+// Every section of the GM page, in the order each declares.
+
+import type { GmPageSection } from "./section";
+import { section as peopleSection } from "./people";
+
+export const GM_SECTIONS: readonly GmPageSection[] = [peopleSection].sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
