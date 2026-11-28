@@ -50,7 +50,7 @@ import { type ChatRow, openStore, STATE_SEARCH_SETTING_DEFS, StateIndex, type St
 import type { StoreFailure } from "../store/store";
 import type { FoldJob, StoreBrief } from "../store/away";
 import { STORY_FACT_SETTING_DEFS, storyFacts, storyTools } from "../story";
-import { type ChatFolders, chatPlacer, CHATS_FOLDER, GeneratedFiles, NO_CHAT, promptMapFields, pruneChat, retentionOf, TREE_SETTING_DEFS, TreeChats, type TreeFiles, treeFiles, TreeNotes, TreeSuggestions, turnFolderName } from "../tree";
+import { type ChatFolders, chatPlacer, CHATS_FOLDER, GeneratedFiles, NO_CHAT, promptMapFields, pruneChat, retentionOf, sessionDatabases, TREE_SETTING_DEFS, TreeChats, type TreeFiles, treeFiles, TreeNotes, TreeSuggestions, turnFolderName } from "../tree";
 import { Approvals } from "./approvals";
 import { type EventsDeps, givenViews, toldRows, turnEvents } from "./events";
 import { FactsRegistry, turnFacts } from "./facts";
@@ -313,6 +313,8 @@ export interface TurnsOptions {
   jobTools?: (scope: UserSessionScope) => Promise<HostTool[]>;
   /** In tests: the models agents run on, in place of the model layer's, and RPH's ids. */
   harness?: Pick<CreateHarnessOptions, "models" | "ids">;
+  /** In tests: RPE as a build before RPH's seat ran, with no database for RPH's root sessions (`Environment.durable`). */
+  seat?: false;
   clock?: Clock;
   /** A migrated turn's record as the old engine kept it, which the agents read (supplied by the composition from the migration's records). */
   carried?: CarriedPort;
@@ -716,6 +718,8 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       job: async (scope, job) => events.job?.(joined(scope), job),
     },
     clock,
+    // Each root session's database (RPH build 2, on pi durable) in that session's own folder: a scene's, a talk thread's, a job's.
+    ...(options.seat === false ? {} : { durable: sessionDatabases({ files: app.paths.files, place }) }),
     // RPE's own setting keys, as its list declares them: they share sections with RPH's (`turn.*`, `limits.*`, `tools.*`), and RPH
     // passes them over where it logs a key in its sections that none of its settings names.
     settingKeys: app.settings.filter((s) => !RPH_SETTINGS.some((rph) => rph.key === s.key)).map((s) => s.key),

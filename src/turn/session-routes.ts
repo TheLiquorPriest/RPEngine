@@ -40,6 +40,7 @@ const sessionFields = {
   closedAt: opt(N),
   closedHow: opt(shape.oneOf("user", "turn", "host", "run", "job")),
   from: opt(shape.object({ chat: T, session: T, turn: T })),
+  live: opt(shape.literal(true)),
   turns: N,
   compactAsked: opt(shape.literal(true)),
   held: opt(shape.object({ hook: T, reason: T })),

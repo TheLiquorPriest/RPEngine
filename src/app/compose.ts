@@ -64,6 +64,8 @@ export interface ComposeOptions {
   clock?: Clock;
   /** Tests only: the models agents run on, in place of the model layer's, and RPH's ids. */
   harness?: Pick<CreateHarnessOptions, "models" | "ids">;
+  /** Tests only: RPE as a build before RPH's seat ran, with no database for RPH's root sessions, so each session is kept in its file. */
+  seat?: false;
 }
 
 export interface Composition {
@@ -116,6 +118,7 @@ export function compose(options: ComposeOptions = {}): Composition {
     },
     ...(options.clock !== undefined ? { clock: options.clock } : {}),
     ...(options.harness !== undefined ? { harness: options.harness } : {}),
+    ...(options.seat === false ? { seat: false as const } : {}),
   });
   const made = (): Turns => {
     const turns = turn.turns();

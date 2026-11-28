@@ -289,6 +289,7 @@ const traceEvent = shape.named(
   "What RPH did; each kind's fields are the facts of it.",
   shape.union(
     shape.object({ kind: shape.literal("run_started"), run: shape.oneOf("turn", "job", "talk"), turn: opt(shape.named("TurnKind", "What a generation asks for.", shape.oneOf("new", "swipe", "regenerate", "continue", "impersonate"))), lead: T }),
+    shape.object({ kind: shape.literal("resumed"), run: shape.oneOf("turn", "job", "talk"), agents: shape.list(T), after: shape.literal("restart") }),
     shape.object({
       kind: shape.literal("agent_started"),
       definition: T,
@@ -304,6 +305,7 @@ const traceEvent = shape.named(
       for: opt(T, "The purpose it was started for, where one is known."),
       sent: opt(shape.list(sentItem), "Each item it was handed, with its size and who chose it; `given` names them."),
       api: opt(T, "The model layer's name for the API its connection's provider speaks."),
+      resumed: opt(shape.literal(true), "Its work went on after RPH started again, from where its database kept it."),
     }),
     shape.object({ kind: shape.literal("tool_unheld"), tool: T, definition: T, reason: shape.oneOf("unregistered", "shadowed", "withdrawn") }),
     shape.object({ kind: shape.literal("intent_began") }),
