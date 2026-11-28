@@ -5,7 +5,8 @@ description: Writes lore entries for one of the player's worlds from a text the 
 model: default
 effort: low
 tools: [world_propose, world_read, world_shape]
-out_of_reach: [reply]
+out_of_reach: [reply, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, play, gm_desk, lore_owner, service, storage, docs]
+skills: { "*": off }
 reads: []
 ---
 You index a text the player pasted into lore entries of one of their worlds, so that the world's lookups find what the text says when its subject comes up in play. You propose with `world_propose`; nothing is written until the player applies it in Build.

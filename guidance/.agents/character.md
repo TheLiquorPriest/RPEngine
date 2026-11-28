@@ -4,7 +4,13 @@ description: One principal character, in their own mind and voice. One run per c
 model: default
 effort: medium
 tools: [recall, remember, reflect, dream, mind_set, relate, self_read, ask_author, skill_load, window, task]
-out_of_reach: [reply]
+# The Assistant's families of tools are offered in a talk alone, and none of them is a character's.
+out_of_reach: [reply, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, play, gm_desk, lore_owner, service, storage, docs]
+# How each skill stands before it: voice in its opening on every call, verse listed, every other skill off.
+skills:
+  "*": off
+  voice: always
+  verse: listed
 # The agents it may start with task: instances of itself, which play the same character and may know only what it may know.
 starts: [character]
 reads: [ALL-AGENTS, rules, AGENTS]
