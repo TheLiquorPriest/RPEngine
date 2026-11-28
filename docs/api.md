@@ -6290,7 +6290,7 @@ export interface InstallFact {
 
 ### `JobChange`
 
-One change a job recorded: its id, its lane and operation, its value, who decided it, where it came from, how sure it is, what it cites, whether it applied, its reports, and the changes of his that undid it.
+One change a job recorded: its id, its lane and operation, its value, who decided it, where it came from, how sure it is, what it cites, whether it applied, its reports, the changes of his that undid it, and what undoing it would do now: the operations it would record (none: an Undo would take nothing back) and what would be left, as report codes and, each part one sentence, in the play answers' words, its kind, what it was done to and why it stays (a change applied and not undone; for any other, nothing).
 
 ```ts
 export interface JobChange {
@@ -6306,6 +6306,7 @@ export interface JobChange {
   applied: boolean;
   reports: ReportShown[];
   undoneBy: string[];
+  undo: { ops: string[]; left: ReportShown[]; leftWords: string[] };
 }
 ```
 

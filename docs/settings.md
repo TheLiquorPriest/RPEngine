@@ -893,6 +893,24 @@ What the migration from the earlier build carries.
 | `migration.maxPage` | `200` | RPE-global.yml | at its next use | beyond Appendix D.1, for the owner's approval | Most carried turns a page may ask for: The most carried turns one request for a chat's list may ask for with `limit`; a larger ask is given this many. Above 5000: One request may ask for over 5000 carried turns, each read whole from the old records. |
 | `migration.previousBranch` | `before-standalone` | RPE-global.yml | at its next use | beyond Appendix D.1, for the owner's approval | The previous build's branch: The branch of the extension's repository the previous build is kept on: going back switches the installed extension to it, and rpe down, the Migration page and the migration's report name it. |
 
+## Other
+
+Settings no section names yet.
+
+### agents.skills
+
+| Setting | Default | Where | In force | Appendix D.1 | What it does |
+|---|---|---|---|---|---|
+| `agents.<definition>.skills` | none (as its definition says) | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Skills: How each skill stands before this agent, by the skill's name, * for every skill not named: off (not shown, not loaded), listed (in its list of skills), always (its whole text in the agent's opening) or when (loaded by name, or put before it by a rule). Each skill not set here is as its definition says. |
+
+### talk
+
+| Setting | Default | Where | In force | Appendix D.1 | What it does |
+|---|---|---|---|---|---|
+| `talk.whileBusy` | `steer` | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | A message while the agent works: How a message to a thread whose agent is at work joins its work. steer: it goes in with the agent's next call, so the agent reads it at once, in the middle of what it is doing. follow-up: it waits until the agent has finished what it was doing, then the agent goes on with it. |
+| `talk.page` | `50` | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Threads a page: Threads listed in one page of a list of talk threads when the page asks for no number. |
+| `talk.entriesPage` | `100` | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | A thread's entries a page: Entries of a talk thread (the user's messages, the agent's words and thinking, its tool calls) in one page of the thread when the page asks for no number. |
+
 ## The install: config.json
 
 `config.json` in RPE's data folder holds the install's facts, not settings: which Lumiverse RPE serves and as which user, its database file, the port RPE's connection in Lumiverse points at, and that connection with its models. The command line writes them (`rpe up`, `rpe lumiverse`); the Settings page lists them and never writes them. `RPE_PORT`, `RPE_LUMIVERSE_URL` and `RPE_LUMIVERSE_USER` in the environment win over `port`, `lumiverse.url` and `lumiverse.user`. A `config.json` of an earlier build that still holds limits has them moved into `RPE-global.yml` at RPE's first start, each value kept.

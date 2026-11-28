@@ -6,7 +6,8 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { installedRoots, versionOf } from "../../../../scripts/proof/lib/pi";
 import { LINES_30 } from "../../../../scripts/testbed/floor-fixture";
 import { LEADS, partOf, SERVED } from "../../floor/replay";
 import { CONTRACT, playLoop, tagsTrace, TAGS_GATE, type LoopSpec } from "./replay";
@@ -106,7 +107,9 @@ describe("pi's loop, told before wave 1", () => {
     const told = played.printed.join("");
     expect(told).toContain("NOTICE FOR THE OWNER: pi's loop falls short in three places, and the loop is built around it unless you rule otherwise");
     for (const title of ["A stop is not carried through by pi's own abort", "pi still reads follow-ups after a batch that ended the run", "pi-ai applies sampling per request only on OpenAI-compatible connections"]) expect(told).toContain(`${title}: still reads now as Phase 0 found it`);
-    expect(told).toContain("pi 1.5.2 / pi-ai 1.5.2");
+    // The versions as the play reads them, from the packages installed.
+    const roots = installedRoots(resolve(import.meta.dir, "..", "..", "..", ".."));
+    expect(told).toContain(`pi ${versionOf(roots.core)} / pi-ai ${versionOf(roots.ai)}`);
     expect(told).toContain("dist/agent-loop.js:");
     expect(told).toContain("RPH around it:");
     expect(told).toContain("1. Fix around pi, as RPH does now and the plan builds");

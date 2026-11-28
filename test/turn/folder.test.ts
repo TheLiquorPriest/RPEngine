@@ -4,6 +4,9 @@
 // from the request RPE gives it. Every name is invented.
 
 import { afterEach, describe, expect, test } from "bun:test";
+import { existsSync } from "node:fs";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import type { FileRead, Scope } from "rp-harness/contract";
 import { KIT_AGENT } from "rp-harness/testing/kit";
 import { TURN_FILES } from "../../src/turn/folder";
@@ -157,5 +160,35 @@ describe("the turn's folder", () => {
     expect(file.startsWith(cache)).toBe(true);
     expect(await text(b, scope, file)).toBe(content);
     expect(lore).not.toContain(content);
+  });
+});
+
+describe("a chat's folders, whichever layout placed it", () => {
+  test("a chat placed by an earlier layout, with no lasting workspace, has it from its next turn, and from a Files page read; nothing of its own moves, and a write into each folder lands", async () => {
+    const b = await bed({ answers: [replying("The lamp turns."), replying("Wren points at the stairs.")] });
+    await settledTurn(b, await play(b, "normal", "I climb the stairs."));
+    const folders = b.turns.chats.folders(USER, CHAT)!;
+    const chatDir = join(b.app.paths.files, "chats", folders.character, folders.chat);
+    // As the layout before the lasting workspace left the chat: its folders and its notes, no workspace/.
+    await rm(join(chatDir, "workspace"), { recursive: true });
+    await mkdir(join(chatDir, "persistent-workspace", "notes"), { recursive: true });
+    await writeFile(join(chatDir, "persistent-workspace", "notes", "tide.md"), "High water at dusk.\n");
+
+    const turn = await settledTurn(b, await play(b, "normal", "I ask where the oil is kept."));
+    expect([existsSync(join(chatDir, "workspace", "shared")), existsSync(join(chatDir, "workspace", "agents"))]).toEqual([true, true]);
+    expect(await readFile(join(chatDir, "persistent-workspace", "notes", "tide.md"), "utf8")).toBe("High water at dusk.\n");
+
+    // The Files page's read of the chat lays it too, should it have gone.
+    await rm(join(chatDir, "workspace"), { recursive: true });
+    const listed = await b.page<{ items: { name: string }[] }>("GET", `/api/v1/files-list?chat=${CHAT}`);
+    expect(listed.status).toBe(200);
+    expect(existsSync(join(chatDir, "workspace", "shared"))).toBe(true);
+
+    // An agent's writes into the shared workspace, its own folder of it and the notes land, and read back.
+    const { scope } = await folderOf(b, turn.id);
+    for (const path of ["workspace/shared/chart.md", `workspace/agents/${KIT_AGENT.definition}/draft.md`, "persistent-workspace/notes/oil.md"]) {
+      expect(await b.turns.files.write(scope, path, { op: "write", text: `Kept in ${path}.\n` }, KIT_AGENT)).toMatchObject({ status: "written" });
+      expect(await text(b, scope, path)).toBe(`Kept in ${path}.\n`);
+    }
   });
 });

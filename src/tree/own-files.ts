@@ -55,9 +55,13 @@ export class OwnFiles {
     return { files: this.#d.files, character: folders?.character ?? null, chat: folders?.chat ?? null };
   }
 
-  /** The chat's view for a write: a chat RPE has not played yet is placed first, so its levels have folders. */
+  /**
+   * The chat's view for a write, and for the Files page's read of a chat: a chat RPE has not played yet is placed first, so its levels
+   * have folders, and a chat placed already, by this build or an earlier one, has every folder its levels hold laid where it is missing
+   * (`chatPlacer`): only RPE's own empty folders, made where they are not, in a chat RPE has already taken on.
+   */
   async locationFor(user: string, chat: string | null): Promise<ChatLocation> {
-    if (chat !== null && this.#d.chats.folders(user, chat) === null && this.#d.place !== undefined) await this.#d.place(user, chat);
+    if (chat !== null && this.#d.place !== undefined) await this.#d.place(user, chat);
     return this.locationOf(user, chat);
   }
 

@@ -272,14 +272,17 @@ export interface ChatNamesRead {
 
 /**
  * The one way a chat RPE knows by Lumiverse's id gets its folders (plan §5): placed by Lumiverse's own names for it and its character,
- * by whatever needs them first (its first turn, a job started in it, a file or a setting written at its level or its character's),
- * laid with every folder its levels hold and no file. A chat placed already is as it was placed. A chat Lumiverse does not have gets
- * none, and neither does any while RPE cannot reach Lumiverse to read its names: both are refused in words.
+ * by whatever needs them first (its first turn, a job started in it, a file or a setting written at its level or its character's, the
+ * Files page's read of it), laid with every folder its levels hold and no file. A chat placed already keeps the folders it was placed
+ * in, and every folder its levels hold now is laid there again where it is missing: one an earlier layout did not draw (the lasting
+ * workspace) or one that went. Each is made where it is not, by its path alone, so nothing of the chat's is walked, moved or written,
+ * and Lumiverse is not asked. A chat Lumiverse does not have gets none, and neither does any while RPE cannot reach Lumiverse to read
+ * its names: both are refused in words.
  */
 export function chatPlacer(chats: TreeChats, reads: () => ChatNamesRead | null): (user: string, chat: string) => Promise<ChatFolders> {
   return async (user, chat) => {
     const known = chats.folders(user, chat);
-    if (known !== null) return known;
+    if (known !== null) return await chats.laid(known);
     const at = reads();
     if (at === null) throw new RouteError(503, "RPE is not connected to Lumiverse, so it cannot make that chat's folder yet: try again once it is.");
     const lv = await at.chat(chat);
@@ -366,6 +369,12 @@ export class TreeChats {
     }, "keeping what a chat's folder takes");
   }
 
+  /** A placed chat's folders, with every folder its levels hold laid where it is missing (`chatPlacer`). */
+  async laid(at: ChatFolders): Promise<ChatFolders> {
+    await layLevels(this.files, at);
+    return at;
+  }
+
   /**
    * The chat's folders, chosen the first time it is placed, and laid with every folder its levels hold (again at each placing,
    * should one have gone). A character's level is chosen once and kept, so its chats sit together after a rename; a chat with no
@@ -374,10 +383,7 @@ export class TreeChats {
    */
   async place(user: string, chat: string, names: ChatNames): Promise<ChatFolders> {
     const known = this.folders(user, chat);
-    if (known !== null) {
-      await layLevels(this.files, known);
-      return known;
-    }
+    if (known !== null) return await this.laid(known);
     const level = names.character ?? { id: chat, name: names.chat.name };
     const owner = names.character === null ? `chat:${chat}` : `character:${names.character.id}`;
     const chosen = await this.writes.run((db) => {
