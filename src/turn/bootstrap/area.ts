@@ -21,8 +21,8 @@ export function bootstrapArea(takes: BootstrapTakes): Area {
   return {
     name: "bootstrap",
     settings: BOOTSTRAP_SETTINGS,
-    // A bootstrap job's views are a chat's: a job of no chat is given none of them.
-    fills: { views: (scope, agent, ref) => (scope.chat === undefined ? Promise.resolve(null) : jobs.view(scope, agent, ref)) },
+    // A bootstrap job's views are a chat's: a job of no chat is given none of them. The bootstrap's own start and answer are what the Assistant's tools call.
+    fills: { views: (scope, agent, ref) => (scope.chat === undefined ? Promise.resolve(null) : jobs.view(scope, agent, ref)), assistant: { bootstrap: jobs } },
     mounted: (at) =>
       at.routes.add(
         "bootstrap",
