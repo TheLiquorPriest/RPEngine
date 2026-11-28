@@ -232,3 +232,62 @@ test("play_map_display sets how the chat's map shows as its own setting, and not
   expect(said(b).map((m) => m.role)).toEqual(["assistant"]);
   expect(linesOf(await offer.call("play_map_display", { display: "shadow" }))).toEqual(["The map shows as knowledge or fog, not shadow. Nothing was changed."]);
 });
+
+test("play_journal, play_due, play_org and play_thing_use read what the Play page reads, as the player's character may see it", async () => {
+  const b = await bed();
+  const offer = await talkOffer(b, TALK_OF_CHAT);
+  for (const name of ["play_journal", "play_due", "play_org", "play_thing_use", "play_hold"]) expect({ name, family: offer.family(name) }).toEqual({ name, family: "player" });
+  const entry = (await view(b)).palette.entries.find((e) => e.action === "look_at_pontoon");
+  const option = (entry as unknown as { options: { params: JsonObject }[] }).options[0];
+  await offer.call("play_action", { action: "look_at_pontoon", params: option?.params ?? {} });
+  await b.until("the reply to be written", () => (said(b).at(-1)?.content === "The lake goes quiet." ? true : null));
+
+  const notes = (await b.page<{ notes: JsonValue[] }>("GET", `/api/v1/chats/${CHAT}/state/journal`)).body.notes;
+  const journal = await offer.call("play_journal", {});
+  expect(journal?.error).toBeUndefined();
+  expect(held(journal)).toEqual({ chat: CHAT, at: "", value: { chat: CHAT, notes } as never });
+  expect(linesOf(journal)).toEqual([`The Journal's notes of the chat ${CHAT} are in the data.`]);
+  expect(held(await offer.call("play_journal", { at: "/notes" })).value).toEqual(notes);
+
+  const due = await offer.call("play_due", {});
+  expect(due?.error).toBeUndefined();
+  expect(held(due)).toEqual({ chat: CHAT, at: "", value: (await b.page("GET", `/api/v1/chats/${CHAT}/state/due`)).body as never });
+  expect(linesOf(await offer.call("play_due", { turn: "turn-nowhere" }))[0]).toStartWith("RPE did not do it, and nothing was changed:");
+
+  // The starter world has no organization: the page answers none, and so does the tool.
+  expect((await b.page("GET", `/api/v1/chats/${CHAT}/state/orgs/no-such-org`)).body).toEqual({ page: null } as never);
+  const org = await offer.call("play_org", { org: "no-such-org" });
+  expect(linesOf(org)).toEqual([`The player's character knows of no organization no-such-org in the chat ${CHAT}, or the chat plays no world.`]);
+  expect(held(org)).toEqual({ chat: CHAT, org: "no-such-org", page: null });
+  expect(linesOf(await offer.call("play_org", {}))).toEqual(["Nothing was read: give org, the organization's id."]);
+
+  const use = await offer.call("play_thing_use", { thing: "pov_phone" });
+  expect(use?.error).toBeUndefined();
+  expect(held(use)).toEqual({ chat: CHAT, thing: "pov_phone", use: (await b.page<{ use: JsonValue }>("GET", `/api/v1/chats/${CHAT}/state/things/pov_phone/use`)).body.use as never });
+  expect(linesOf(await offer.call("play_thing_use", {}))).toEqual(["Nothing was read: give thing, the thing's id."]);
+}, 30_000);
+
+test("play_hold holds a panel's press for the next message, and the same press again takes it back", async () => {
+  const b = await bed();
+  const offer = await talkOffer(b, TALK_OF_CHAT);
+  const entry = (await view(b)).palette.entries.find((e) => e.action === "look_at_pontoon");
+  const option = (entry as unknown as { options: { params: JsonObject }[] }).options[0];
+  const params = option?.params ?? {};
+  const waiting = async () => (await b.page<{ requests: { kind: string; asked: { action: string } }[] }>("GET", `/api/v1/chats/${CHAT}/requests`)).body.requests;
+
+  const held1 = await offer.call("play_hold", { action: "look_at_pontoon", params, from: "map" });
+  expect(held1?.error).toBeUndefined();
+  expect(linesOf(held1)).toEqual(["The press look_at_pontoon is held for the user's next message; nothing was played now."]);
+  expect(receiptOf(held1)).toEqual({ changed: [`chat:${CHAT}:requests`], changes: [] });
+  expect((await waiting()).map((r) => [r.kind, r.asked.action])).toEqual([["panel", "look_at_pontoon"]]);
+  expect(said(b).map((m) => m.role)).toEqual(["assistant"]);
+
+  const again = await offer.call("play_hold", { action: "look_at_pontoon", params, from: "map" });
+  expect(linesOf(again)).toEqual(["The press look_at_pontoon was held already, so it is taken back; nothing waits for it now."]);
+  expect(await waiting()).toEqual([]);
+
+  const unknown = await offer.call("play_hold", { action: "no-such-action" });
+  expect(unknown?.error).toBe(true);
+  expect(linesOf(unknown)[0]).toStartWith("RPE did not do it, and nothing was changed:");
+  expect(linesOf(await offer.call("play_hold", {}))).toEqual(["Nothing was held: give action, one of the world's actions by its id."]);
+}, 30_000);
