@@ -121,3 +121,14 @@ export function firstHeld(messages: readonly { hidden?: boolean }[], kept: numbe
   for (let i = Math.max(0, kept); i < messages.length; i++) if (messages[i]?.hidden !== true) return i;
   return kept;
 }
+
+/**
+ * Where the prompt's history begins on a path (`path`: the chat's messages, oldest first, each with its hidden mark and whether it is
+ * the player's), by place on it: `kept`, the first message the prompt's own window keeps (`historyWindow`; 0 where it keeps them all),
+ * and `held`, the first message the prompt holds (`firstHeld`). Everything before `held` is out of the prompt. For a reader that has the
+ * path and the settings but no cut the prompt made: the story's facts and the bootstrap's.
+ */
+export function promptStart(path: readonly { id: string; hidden?: boolean; user?: boolean }[], settings: WindowSettings, covered: ReadonlySet<string>, readable: boolean): { kept: number; held: number } {
+  const kept = historyWindow(path.map((m, index) => ({ ...m, index })), settings, covered).first?.index ?? 0;
+  return { kept, held: firstHeld(path, kept, readable) };
+}

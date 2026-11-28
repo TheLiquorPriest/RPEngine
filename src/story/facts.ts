@@ -8,14 +8,14 @@
 // both as its own value, and each as `from` and `to`), so a rule's text can name the stretch. The
 // window is the prompt's own (`historyWindow`, on the user's settings for the chat): a message the user
 // hid is never counted toward its size and never leaves it. What lies before the first message the
-// prompt holds (`firstHeld`: the window's cut, or, where agents may read hidden messages, past the
+// prompt holds (`promptStart`: the window's cut, or, where agents may read hidden messages, past the
 // hidden ones after it) is out of the prompt. Code decides nothing with these: the rule that names
 // one says what matters.
 
 import type { FactDef, FactValue, Scope } from "rp-harness/contract";
 import type { Store } from "../store";
 import { storyCoverage } from "./cover";
-import { firstHeld, historyWindow, windowStart, type WindowSettings } from "./window/index";
+import { promptStart, windowStart, type WindowSettings } from "./window/index";
 
 /** Every fixed value of the story's facts, each a setting with this default. */
 export const STORY_FACT_DEFAULTS = Object.freeze({
@@ -69,13 +69,11 @@ export function storyFacts(deps: StoryFactsDeps): StoryFacts {
       const { covered, unsummarized } = messages.length === 0 ? { covered: new Set<string>(), unsummarized: new Set<string>() } : storyCoverage({ store: deps.store, user: scope.user, chat: scope.chat, turn: scope.turn ?? null });
       const { window, hiddenReadable } = await deps.history(scope);
       const isCovered = (place: number): boolean => covered.has(messages[place]?.message ?? "");
-      // The path as the prompt's window reads it, each message by its place; the window counts only those the user did not hide.
-      const path = messages.map((m, index) => ({ id: m.message, index, hidden: m.hidden, user: m.user }));
-      const places = path.flatMap((m) => (m.hidden ? [] : [m.index]));
+      // The places the window counts: those the user did not hide. Where the prompt's history begins comes from `promptStart`.
+      const places = messages.flatMap((m, i) => (m.hidden ? [] : [i]));
       const coveredAt = (n: number): boolean => isCovered(places[n] ?? messages.length);
-      const cut = historyWindow(path, window, covered).first;
-      const now = cut === null ? 0 : places.indexOf(cut.index);
-      const edge = firstHeld(messages, cut?.index ?? 0, hiddenReadable);
+      const { kept, held: edge } = promptStart(messages.map((m) => ({ id: m.message, hidden: m.hidden, user: m.user })), window, covered, hiddenReadable);
+      const now = kept === 0 ? 0 : places.indexOf(kept);
       const out: Record<string, FactValue> = {};
       if (names.includes(LEAVING)) {
         const next = Math.min(places.length, windowStart(places.length + ahead, window, coveredAt));

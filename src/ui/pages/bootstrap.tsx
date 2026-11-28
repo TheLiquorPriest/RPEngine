@@ -140,7 +140,7 @@ function factLines(facts: DoneEnoughShown): { id: keyof DoneEnoughShown; title: 
       lines: () =>
         history.known
           ? [
-              `${num(history.messages)} messages; the window leaves out ${num(history.leftOut)}, of which the record covers ${num(history.covered)}`,
+              `${num(history.messages)} messages; ${num(history.leftOut)} lie before the first message the prompt holds, of which the record covers ${num(history.covered)}`,
               `${counted(history.stretches, "covered stretch", "covered stretches")}, ${num(history.summarized)} with their summary`,
               `Nearest not covered: ${stretch(history.nearestUncovered)}; nearest with beats and no summary: ${stretch(history.nearestUnsummarized)}`,
             ]

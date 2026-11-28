@@ -124,6 +124,23 @@ test("each fact's counts change exactly when its own records are written, and ne
   expect(Object.values(page.body.facts).some((f) => "holds" in f)).toBe(false);
 });
 
+test("the history out of the prompt is everything before the first message the prompt holds: the window counts no hidden message, and the hidden past is out of the prompt where agents may read it", async () => {
+  // Five messages of the past, the first four hidden; the window keeps the latest four, and agents may read hidden messages.
+  const past = ["m-1", "m-2", "m-3", "m-4", "m-5"].map((id, i) => ({ id, role: i % 2 === 0 ? ("assistant" as const) : ("user" as const), content: `Line ${i + 1} of the past.`, ...(i < 4 ? { hidden: true as const } : {}) }));
+  const boot = await openBootBed({ global: "history:\n  window: 4\n  hiddenReadable: true\n", answers: [replying("Wren trims the wick and waits.")], messages: past });
+  beds.push(boot);
+  const { b, jobs } = boot;
+  // Before the store has met the chat, from Lumiverse's messages: one counts, the window cuts nothing, and the prompt holds m-5 first.
+  expect((await jobs.facts(USER, CHAT)).history).toMatchObject({ known: true, messages: 5, leftOut: 4 });
+  await playsWorld(b, world());
+  b.host.send(CHAT, "I climb the stair to the lamp room.");
+  const out = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+  expect(out.error).toBeNull();
+  await settledTurn(b, out.generationId!);
+  // After a turn, from the store's path: seven messages, three of them counted, still under four; the four hidden ones are out of the prompt.
+  expect((await jobs.facts(USER, CHAT)).history).toMatchObject({ known: true, messages: 7, leftOut: 4 });
+});
+
 test("a chat the store has not met reads its history from Lumiverse; a fact that cannot be read is given as a code, without the error's words", async () => {
   const boot = await openBootBed({ global: "history:\n  window: 2\n", answers: [], messages: ["m-1", "m-2", "m-3", "m-4", "m-5"].map((id, i) => ({ id, role: i % 2 === 0 ? ("assistant" as const) : ("user" as const), content: `Line ${i + 1} of the past.` })) });
   beds.push(boot);
