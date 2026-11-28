@@ -1293,6 +1293,7 @@ dev/preview/ui/mock-play.ts	kept	tools	PlanChatUI-P5	the Play page's preview rou
 dev/preview/ui/mock-records.ts	kept	tools	PlanPages-2	the new pages' preview
 dev/preview/ui/mock-rpe.ts	kept	tools	PlanApp-2	the stand-in RPE of the new pages' preview
 dev/preview/ui/mock-settings.ts	kept	tools	PlanPages-2	the new pages' preview
+dev/preview/ui/mock-talks.ts	kept	tools	PlanPages-2	the Assistant's threads in the new pages' preview
 dev/preview/ui/mock-tree.ts	kept	tools	PlanPages-2	the new pages' preview
 dev/preview/ui/pipe.ts	kept	tools	PlanPages-2	the new pages' preview
 scripts/api/generate.ts	kept	tools	PlanApp-2	generates the API reference
