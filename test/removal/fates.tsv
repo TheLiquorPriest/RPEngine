@@ -1455,6 +1455,7 @@ scripts/testbed/road.ts	kept	tools	PlanSwap-14	builds, measures or previews what
 scripts/ui/calls.ts	kept	tools	PlanSwap-14	builds, measures or previews what is kept
 scripts/ui/surfaces.ts	kept	tools	PlanSwap-14	builds, measures or previews what is kept
 scripts/ui/gm-sections.ts	kept	tools	PlanSwap-14	writes the list of the GM page's sections
+scripts/assistant/families.ts	kept	tools	PlanAssistant-A0	writes the list of the Assistant's tool families
 src/engine/action-lines.ts	kept	engine
 src/engine/holidays.ts	kept	engine
 src/shared/lines.ts	kept	under

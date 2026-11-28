@@ -13,7 +13,7 @@ import type { NamedNow } from "./switches";
 /** A view an agent is given by name, beyond the turn's own: its text; null for a name that is none of the area's own. A job of no chat asks it too. */
 export type ViewHook = (scope: RunScope, agent: AgentRef, ref: string) => Promise<string | null>;
 
-/** The host's tools for a job of no chat (C-23: Build's model jobs). */
+/** The host's tools for a run of no chat: a job's (C-23: Build's model jobs) and a talk's, a thread of the Assistant kept at the user's level. */
 export type JobToolsHook = (scope: UserSessionScope) => Promise<HostTool[]>;
 
 /**
@@ -23,6 +23,14 @@ export type JobToolsHook = (scope: UserSessionScope) => Promise<HostTool[]>;
  */
 // biome-ignore lint/suspicious/noEmptyInterface: each lane is added by the door's file, which owns its types
 export interface DoorFills {}
+
+/**
+ * What an area gives the Assistant's tool families (`src/assistant/`): a service the area holds once it is mounted, which a family
+ * calls as that area's own routes call it. A family's file names each entry, by adding it here (`declare module`), so this file names
+ * none of their types; an entry no area fills is absent, and the family's tool says so. Only one area fills an entry.
+ */
+// biome-ignore lint/suspicious/noEmptyInterface: each entry is added by the family file that reads it, which owns its types
+export interface AssistantServices {}
 
 /** Lists what the user's files name that runs a command or calls out, as the files stand now, so that the registry holds each as waiting before anything reads it; says what the files name now, null where that is not known. */
 export type ListFilesHook = () => Promise<NamedNow | null>;
@@ -40,7 +48,7 @@ export type ChatPreparingHook = (user: string, chat: string) => ChatPreparing | 
 export interface Fills {
   /** A view given to an agent by name, which the turn lane's `views` hook asks of every area in turn. */
   readonly views?: ViewHook;
-  /** Tools a job of no chat is given, which the turn lane gathers from every area. */
+  /** Tools a run of no chat (a job's, a talk's) is given, which the turn lane gathers from every area. */
   readonly jobTools?: JobToolsHook;
   /** Looks at the files for what runs a command or calls out, which the app asks before it reads the list of switches. */
   readonly listFiles?: ListFilesHook;
@@ -52,13 +60,15 @@ export interface Fills {
   readonly chatPreparing?: ChatPreparingHook;
   /** The door's lanes this area fills. */
   readonly door?: DoorFills;
+  /** What this area gives the Assistant's tool families. */
+  readonly assistant?: Partial<AssistantServices>;
 }
 
 /** The hooks as the app holds them, gathered from every area's `fills`. */
 export interface Hooks {
   /** Asks each area's view in the order of the areas; the first text is the answer, null where none of them has the name. */
   readonly views: ViewHook;
-  /** Every area's tools for a job of no chat, in the order of the areas. */
+  /** Every area's tools for a run of no chat (a job's, a talk's), in the order of the areas. */
   readonly jobTools: JobToolsHook;
   /** Every area's look at the files, once each, as the files stand now. */
   readonly listFiles: ListFilesHook;
@@ -70,6 +80,8 @@ export interface Hooks {
   readonly chatPreparing?: ChatPreparingHook;
   /** The door's lanes, each as the one area that fills it gave it; a lane no area fills is absent. */
   readonly door: Readonly<DoorFills>;
+  /** What the areas give the Assistant's tool families, each entry as the one area that fills it gave it; an entry no area fills is absent. */
+  readonly assistant: Readonly<Partial<AssistantServices>>;
 }
 
 /** What gathering reads of an area. */
@@ -79,13 +91,15 @@ interface Giving {
   readonly settings?: readonly Setting[];
 }
 
-/** Every area's fills as one set of hooks; a lane of the door, or the taking on of a chat, that two areas fill is an error that names both. */
+/** Every area's fills as one set of hooks; a lane of the door, an Assistant's service, or the taking on of a chat, that two areas fill is an error that names both. */
 export function gatherHooks(areas: readonly Giving[]): Hooks {
   const views: ViewHook[] = [];
   const tools: JobToolsHook[] = [];
   const listers: ListFilesHook[] = [];
   const door: Record<string, unknown> = {};
   const filledBy = new Map<string, string>();
+  const assistant: Record<string, unknown> = {};
+  const givenBy = new Map<string, string>();
   let chatNamed: { by: string; hook: ChatNamedHook } | null = null;
   let chatReady: { by: string; hook: ChatReadyHook } | null = null;
   let chatPreparing: { by: string; hook: ChatPreparingHook } | null = null;
@@ -112,6 +126,13 @@ export function gatherHooks(areas: readonly Giving[]): Hooks {
       filledBy.set(lane, area.name);
       door[lane] = fill;
     }
+    for (const [entry, service] of Object.entries(area.fills?.assistant ?? {})) {
+      if (service === undefined) continue;
+      const first = givenBy.get(entry);
+      if (first !== undefined) throw new Error(`The Assistant's ${entry} is given by two areas, ${first} and ${area.name}: one area gives it.`);
+      givenBy.set(entry, area.name);
+      assistant[entry] = service;
+    }
   }
   return {
     views: async (scope, agent, ref) => {
@@ -133,6 +154,7 @@ export function gatherHooks(areas: readonly Giving[]): Hooks {
     ...(chatReady === null ? {} : { chatReady: chatReady.hook }),
     ...(chatPreparing === null ? {} : { chatPreparing: chatPreparing.hook }),
     door: door as DoorFills,
+    assistant: assistant as Partial<AssistantServices>,
   };
 }
 

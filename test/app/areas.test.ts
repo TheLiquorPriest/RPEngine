@@ -32,6 +32,7 @@ import { JOB_SETTINGS } from "../../src/build/jobs/limits";
 import { PREVIOUS_BRANCH_SETTING } from "../../src/migrate/going-back";
 import { WORLD_SETTINGS } from "../../src/worlds/limits";
 import { WEB_SETTING_DEFS } from "../../src/turn/web";
+import { ASSISTANT_SETTINGS } from "../../src/assistant/settings";
 import { CHAT, openTurnBed, USER, type TurnBed } from "../turn/bed";
 import { makeBed, type Bed } from "./helpers";
 
@@ -56,6 +57,7 @@ const OWN: Readonly<Record<string, { file: string; settings: readonly Setting[] 
   agents: { file: "agents/area.ts", settings: [] },
   worlds: { file: "worlds/area.ts", settings: WORLD_SETTINGS },
   "going-back": { file: "migrate/engine-book.ts", settings: [PREVIOUS_BRANCH_SETTING] },
+  assistant: { file: "assistant/area.ts", settings: ASSISTANT_SETTINGS },
 };
 
 /** Lumiverse's network refused, as the API generator composes: an area that reached for it while it mounted would stop here. */
@@ -175,6 +177,7 @@ function namedTimes(source: string): Record<string, number> {
     agents: times(/\bagentsArea\(/g),
     worlds: times(/\bworldsArea\(/g),
     "going-back": times(/\bgoingBackArea\(/g),
+    assistant: times(/\bassistantArea\(/g),
   };
 }
 
