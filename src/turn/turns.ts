@@ -2321,6 +2321,9 @@ export class TurnLane implements TurnPlayer, ChatChanges {
         } finally {
           over.resolve();
         }
+        // Once the reply has landed and no other run of the chat goes on (never during a run), the chat's old messages are hidden in Lumiverse
+        // as his `history.hide` setting says; off as shipped. It never holds the next turn back, and stops at a batch's edge when one begins.
+        if (run.released !== null && this.#d.runs.ofChat(run.user, run.chat).every((r) => r === run)) void this.#d.hide.afterTurn(run.user, run.chat, run.turn);
       });
     await replied.promise;
   }

@@ -100,6 +100,9 @@ const words = (error: unknown): string => (error instanceof Error ? error.messag
 /** A run of the chat began while its hide went on: the hide stops before its next call, and is no failure. */
 class RunBegan extends Error {}
 
+/** RPE is not set up for a Lumiverse: nothing can be hidden or shown again. */
+export class HideUnavailable extends Error {}
+
 export class HistoryHide {
   readonly #d: HistoryHideDeps;
   /** The work going on for each chat (a hide or an unhide), so two never overlap: by user and chat. */
@@ -236,7 +239,7 @@ export class HistoryHide {
   async unhideAll(user: string, chat: string): Promise<{ shown: number; calls: number }> {
     return await this.#after(user, chat, async () => {
       const door = this.#d.door();
-      if (door === null) throw new Error("RPE is not set up for a Lumiverse, so it cannot show the messages it hid.");
+      if (door === null) throw new HideUnavailable("RPE is not set up for a Lumiverse, so it cannot show the messages it hid.");
       const { hide } = await this.#d.settings(user, chat);
       const path = await door.path(chat, true);
       const { held } = hiddenSets(this.#d.db, user, chat);

@@ -46,6 +46,7 @@ function bed(count: number, over: Partial<HideSettings> = {}): Bed {
     texts: async (_chat, n) => path.slice(0, n).map(() => "x".repeat(400)),
     setHidden: async (_user, _chat, ids, hidden, pace, steps) => {
       let sent = 0;
+      let made = 0;
       for (let at = 0; at < ids.length; at += pace.batch) {
         const batch = ids.slice(at, at + pace.batch);
         await steps.before?.(batch);
@@ -54,11 +55,12 @@ function bed(count: number, over: Partial<HideSettings> = {}): Bed {
           throw new Error("Lumiverse answered 404: Chat not found.");
         }
         calls.push({ ids: [...batch], hidden });
+        made++;
         for (const m of path) if (batch.includes(m.id)) m.hidden = hidden;
         sent += batch.length;
         await steps.landed?.(batch);
       }
-      return { calls: calls.length, sent, updated: sent };
+      return { calls: made, sent, updated: sent };
     },
   };
   const log: Log = { debug: () => undefined, info: (m) => void logged.push(m), warn: (m) => void logged.push(m), error: (m) => void logged.push(m) };
@@ -97,4 +99,117 @@ test("what Lumiverse tells keeps RPE's record true: a message he showed again is
   await hide.heard(USER, { kind: "chat-deleted", chat: CHAT });
   expect(hiddenRows(db, USER, CHAT)).toEqual([]);
   expect(hiddenRows(db, USER, "chat-fork")).toHaveLength(2);
+});
+
+test("after a turn, by messages: the shown messages before the latest kept go in batches, recorded as RPE's before Lumiverse is asked; never the anchor or after it", async () => {
+  const b = bed(12, { by: "messages", keep: 4, batch: 3 });
+  b.door.anchor = "m6";
+  await b.hide.afterTurn(USER, CHAT, "turn-9");
+  // The cut is m8; the anchor m6 stops it sooner: m0-m5 go, three a call.
+  expect(b.calls).toEqual([
+    { ids: ["m0", "m1", "m2"], hidden: true },
+    { ids: ["m3", "m4", "m5"], hidden: true },
+  ]);
+  expect(hiddenRows(b.db, USER, CHAT).map((r) => [r.message, r.turn])).toEqual(["m0", "m1", "m2", "m3", "m4", "m5"].map((m) => [m, "turn-9"]));
+  expect(b.told).toEqual([{ kind: "history_hide", data: { state: "done", hidden: 6 } }]);
+  // The next turn finds nothing more to hide before the anchor.
+  await b.hide.afterTurn(USER, CHAT, "turn-10");
+  expect(b.calls).toHaveLength(2);
+});
+
+test("off, as shipped, nothing is read or asked; by tokens, what fits the tokens kept stays shown", async () => {
+  const off = bed(50);
+  await off.hide.afterTurn(USER, CHAT, "turn-1");
+  expect(off.calls).toEqual([]);
+  expect(hiddenRows(off.db, USER, CHAT)).toEqual([]);
+  // 400 characters a message at 4 a token: 100 tokens each; 350 kept holds three.
+  const tokens = bed(10, { by: "tokens", keepTokens: 350, batch: 100 });
+  await tokens.hide.afterTurn(USER, CHAT, "turn-1");
+  expect(tokens.calls.flatMap((c) => c.ids)).toEqual(["m0", "m1", "m2", "m3", "m4", "m5", "m6"]);
+});
+
+test("a message he showed again himself is released at the next turn, whatever Lumiverse told, and never hidden again", async () => {
+  const b = bed(10, { by: "messages", keep: 4 });
+  await b.hide.afterTurn(USER, CHAT, "turn-1");
+  expect([...b.hide.rpeHidden(USER, CHAT)]).toEqual(["m0", "m1", "m2", "m3", "m4", "m5"]);
+  // He shows m2 again in Lumiverse, and its event never reaches RPE.
+  b.path[2]!.hidden = false;
+  await b.hide.afterTurn(USER, CHAT, "turn-2");
+  expect(b.calls).toHaveLength(1);
+  expect(b.hide.rpeHidden(USER, CHAT).has("m2")).toBe(false);
+  expect(hiddenRows(b.db, USER, CHAT).find((r) => r.message === "m2")?.releasedAt).toBe(1_000);
+  // Later turns keep it shown, however old it grows.
+  b.path.push({ id: "m10", hidden: false }, { id: "m11", hidden: false });
+  await b.hide.afterTurn(USER, CHAT, "turn-3");
+  expect(b.calls.at(-1)?.ids).toEqual(["m6", "m7"]);
+  expect(b.path[2]?.hidden).toBe(false);
+});
+
+test("a refused call takes its batch's rows back, is told as the chat's failure, and the next turn tries again", async () => {
+  const b = bed(10, { by: "messages", keep: 4, batch: 2 });
+  b.door.refuseAt = 1;
+  await b.hide.afterTurn(USER, CHAT, "turn-1");
+  // The first batch landed; the second was refused, and its rows went with it; the third was never asked.
+  expect([...b.hide.rpeHidden(USER, CHAT)]).toEqual(["m0", "m1"]);
+  expect(b.told).toEqual([{ kind: "history_hide", data: { state: "failed", words: "RPE could not hide the chat's old messages in Lumiverse: Lumiverse answered 404: Chat not found. The next turn tries again." } }]);
+  expect((await b.hide.status(USER, CHAT)).failed).toEqual({ at: 1_000, words: "RPE could not hide the chat's old messages in Lumiverse: Lumiverse answered 404: Chat not found." });
+  b.door.refuseAt = null;
+  await b.hide.afterTurn(USER, CHAT, "turn-2");
+  expect([...b.hide.rpeHidden(USER, CHAT)]).toEqual(["m0", "m1", "m2", "m3", "m4", "m5"]);
+  expect((await b.hide.status(USER, CHAT)).failed).toBeNull();
+});
+
+test("a hide stops at a batch's edge when a turn of the chat begins, and is no failure: the next turn's end hides the rest", async () => {
+  const b = bed(10, { by: "messages", keep: 4, batch: 2 });
+  // A turn of the chat begins once Lumiverse has taken the first batch.
+  const push = b.calls.push.bind(b.calls);
+  b.calls.push = (...calls) => {
+    if (b.calls.length === 0) b.door.running = true;
+    return push(...calls);
+  };
+  await b.hide.afterTurn(USER, CHAT, "turn-1");
+  expect(b.calls.map((c) => c.ids)).toEqual([["m0", "m1"]]);
+  expect([...b.hide.rpeHidden(USER, CHAT)]).toEqual(["m0", "m1"]);
+  expect(b.told).toEqual([]);
+  expect(b.logged.some((m) => m.includes("as a turn of it began"))).toBe(true);
+  expect((await b.hide.status(USER, CHAT)).failed).toBeNull();
+  b.door.running = false;
+  await b.hide.afterTurn(USER, CHAT, "turn-2");
+  expect([...b.hide.rpeHidden(USER, CHAT)]).toEqual(["m0", "m1", "m2", "m3", "m4", "m5"]);
+});
+
+test("Unhide all shows again every message RPE holds as hidden, drops their rows, and leaves a message he showed again himself released", async () => {
+  const b = bed(10, { by: "messages", keep: 4, batch: 4 });
+  await b.hide.afterTurn(USER, CHAT, "turn-1");
+  b.path[1]!.hidden = false;
+  // One he hid himself: not RPE's, and left hidden.
+  b.path[8]!.hidden = true;
+  const done = await b.hide.unhideAll(USER, CHAT);
+  expect(done).toEqual({ shown: 5, calls: 2 });
+  expect(b.calls.slice(-2)).toEqual([
+    { ids: ["m0", "m2", "m3", "m4"], hidden: false },
+    { ids: ["m5"], hidden: false },
+  ]);
+  expect(b.path.filter((m) => m.hidden).map((m) => m.id)).toEqual(["m8"]);
+  expect(hiddenRows(b.db, USER, CHAT).map((r) => [r.message, r.releasedAt])).toEqual([["m1", 1_000]]);
+  const status = await b.hide.status(USER, CHAT);
+  expect(status).toMatchObject({ count: 0, first: null, last: null, released: 1, on: true, by: "messages", keep: 4, running: false, failed: null });
+});
+
+test("the status names what RPE holds as hidden by its place on the path, and the setting in force", async () => {
+  const b = bed(10, { by: "messages", keep: 4 });
+  await b.hide.afterTurn(USER, CHAT, "turn-1");
+  expect(await b.hide.status(USER, CHAT)).toEqual({
+    count: 6,
+    first: { id: "m0", index: 0 },
+    last: { id: "m5", index: 5 },
+    released: 0,
+    on: true,
+    by: "messages",
+    keep: 4,
+    keepTokens: HIDE_DEFAULTS.keepTokens,
+    coveredOnly: true,
+    running: false,
+    failed: null,
+  });
 });

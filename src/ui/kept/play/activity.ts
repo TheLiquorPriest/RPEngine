@@ -6,7 +6,8 @@
 // Lumiverse kept for it stays in the chat, what to do with that reply. A page that was not following when
 // these were told (opened while a turn runs, or after one ended) folds the same from the chat's newest
 // turn as the Live view reads it (`toldOfTurn`): its trace, its newest progress line, and the empty reply
-// it left standing. Nothing is read on a timer.
+// it left standing. A failure of RPE's hide of the chat's old messages in Lumiverse after a turn (`history_hide`, plan 3.2.1 item 11)
+// is the line while no run goes on, until a hide ends well or the next run begins. Nothing is read on a timer.
 
 import type { Activity } from "../../../shared/turn-activity";
 import type { LiveEvent, TurnReply, TurnRow, TurnState } from "../../../shared/api";
@@ -23,6 +24,8 @@ export interface RunLine {
   empty?: { turn: string; words: string };
   run?: string;
   agents?: Readonly<Record<string, string>>;
+  /** The line is a failure of RPE's hide of the chat's old messages: a hide that ends well clears it. */
+  hide?: true;
 }
 
 export const NO_RUN: RunLine = { activity: null, held: false };
@@ -79,6 +82,12 @@ export function foldRun(chat: string, before: RunLine, events: readonly LiveEven
     if (event.kind === "reply") {
       const piece = event.data;
       if ("progress" in piece && line.activity?.state === "running") line = { ...line, activity: { ...line.activity, label: piece.progress } };
+      continue;
+    }
+    if (event.kind === "history_hide") {
+      const told = event.data;
+      if (told.state === "failed" && line.activity?.state !== "running") line = { held: false, hide: true, activity: { chatId: chat, turn: null, state: "failed", label: told.words ?? "RPE could not hide the chat's old messages in Lumiverse.", since: event.at } };
+      else if (told.state === "done" && line.hide === true) line = NO_RUN;
       continue;
     }
     if (event.kind === "empty_reply") {

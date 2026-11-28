@@ -371,6 +371,8 @@ export function compose(options: ComposeOptions = {}): Composition {
       // The history window the last prompt kept and the story so far at the head, as the next briefing works them out.
       window: (user, chat) => made().lane.windowOf(user, chat),
       soFar: (user, chat) => made().lane.soFarAt(user, chat),
+      // Old messages hidden in Lumiverse by RPE: its status and Unhide all, on the Story page.
+      hide: made().hide,
       // The places' settings for the chat, and the lore a place is bound to, each entry as Lumiverse holds it now.
       places: { settings: async (user, chat) => (await settings(user, chat)).places, sources: made().placeSources, cast: (user, chat, turn) => made().castKnowledge(user, chat, turn) },
       // The quests' settings for the chat: how many records a page of them holds.
