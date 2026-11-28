@@ -27,6 +27,7 @@ export const COMMAND_PATHS = Object.freeze({
   lumiverse: "/api/v1/command/lumiverse",
   status: "/api/v1/command/status",
   busy: "/api/v1/command/busy",
+  backup: "/api/v1/command/backup",
 });
 
 const T = shape.text();

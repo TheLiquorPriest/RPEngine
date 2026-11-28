@@ -11,7 +11,7 @@ import { mkdir, readdir, readFile, rm, symlink, utimes, writeFile } from "node:f
 import { dirname, join } from "node:path";
 import { YAML } from "bun";
 import { createHarness } from "rp-harness";
-import type { FileProblem, Harness, RuleView } from "rp-harness/contract";
+import type { FileProblem, Harness, RuleView, SessionView } from "rp-harness/contract";
 import { createFolderHost } from "rp-harness/hosts/folder";
 import { NO_SESSION } from "../../src/turn";
 import type { App, RunningServer } from "../../src/app";
@@ -62,6 +62,10 @@ describe("the Files page's routes", () => {
   let turning = false;
   /** The chat's open session, if one is, and the chats whose opening block "Apply now" started afresh. */
   let open: string | null = null;
+  /** The chat's closed sessions whose database has work going on (RPH's `SessionView.live`), as a test sets them. */
+  let live: string[] = [];
+  /** The chat's sessions as RPH would list them: the open one, and those closed with work going on. */
+  const listed = (): SessionView[] => [...(open === null ? [] : [{ id: open, state: "open" as const }]), ...live.map((id) => ({ id, state: "closed" as const, live: true as const }))].map((s) => ({ user: OWNER, chat: CHAT, kind: "scene", opened: 0, turns: 1, ...s }));
   const applied: string[] = [];
   /** What the routes told as written, in order. */
   const told: { user: string; chat: string | null; path: string; level: string }[] = [];
@@ -120,7 +124,7 @@ describe("the Files page's routes", () => {
             // A chat RPE has not played yet is placed by the names Lumiverse would give.
             const place = (user: string, chat: string) => chats.place(user, chat, GHOST);
             measurer = new ChatMeasurer({ files: a.paths.files, chats, now: a.now });
-            a.routes.add("tree", treeRoutes({ files: a.paths.files, chats, db: a.db, writes: a.writes, now: a.now, backups: a.paths.backups, copiesKept: 3, measurer, suggestions, turning: () => turning, stack, preview: async () => ({ part: { fields: [], missing: [], problems: [] }, values: null }), apply, place, openSessions: async () => (open === null ? [] : [open]), guidance: (_user, chat) => ({ rules: async () => ruled ?? harness.rules.list(scopeOf(chat)), definitions: () => harness.definitions.list(scopeOf(chat)), stack: (agent) => harness.definitions.stack(scopeOf(chat), agent), external: async () => [], problems: async () => flagged ?? harness.problems(scopeOf(chat)) }), written: (saved) => void told.push(saved) }));
+            a.routes.add("tree", treeRoutes({ files: a.paths.files, chats, db: a.db, writes: a.writes, now: a.now, backups: a.paths.backups, copiesKept: 3, measurer, suggestions, turning: () => turning, stack, preview: async () => ({ part: { fields: [], missing: [], problems: [] }, values: null }), apply, place, sessions: async () => listed(), jobsOfNoChat: async () => [], guidance: (_user, chat) => ({ rules: async () => ruled ?? harness.rules.list(scopeOf(chat)), definitions: () => harness.definitions.list(scopeOf(chat)), stack: (agent) => harness.definitions.stack(scopeOf(chat), agent), external: async () => [], problems: async () => flagged ?? harness.problems(scopeOf(chat)) }), written: (saved) => void told.push(saved) }));
           },
         },
       ],
@@ -601,29 +605,32 @@ describe("the Files page's routes", () => {
 
   test("the Storage page lists each kind with its count, size and how long it is kept, and a prune says first what goes, then takes exactly that: closed sessions' files, a deleted chat's other files, a backup he names", async () => {
     const kinds = (await call<{ kinds: { kind: string; name: string; count: number; bytes: number; kept: { by: string; setting?: string; value?: number | null } }[]; lastPrune: number | null }>("GET", "/api/v1/storage/kinds")).body;
-    expect(kinds.kinds.map((k) => k.kind)).toEqual(["notes", "note-versions", "suggestions", "turn-folders", "turn-folders-pruned", "sessions", "yours", "shipped", "database", "migration-backups", "database-copies", "archives"]);
-    expect(kinds.kinds.map((k) => k.name)).toEqual(["Agents' notes", "Versions of notes", "Suggestions", "Turn folders kept whole", "Turn folders pruned to what stays", "Session files", "Your own files", "The shipped level", "The database", "The migration's backups", "Copies of the database taken before a migration", "Archives rpe backup made"]);
+    expect(kinds.kinds.map((k) => k.kind)).toEqual(["notes", "workspace", "note-versions", "suggestions", "turn-folders", "turn-folders-pruned", "session-stores", "session-files-earlier", "sessions", "job-sessions", "empty-folders", "yours", "imported", "shipped", "database", "migration-backups", "database-copies", "archives"]);
+    expect(kinds.kinds.map((k) => k.name)).toEqual(["Agents' notes", "The lasting workspace", "Versions of notes", "Suggestions", "Turn folders kept whole", "Turn folders pruned to what stays", "Sessions' databases", "Session files of earlier builds", "Sessions' other files", "Sessions of jobs of no chat", "Empty folders", "Your own files", "What the migration carried", "The shipped level", "The database", "The migration's backups", "Copies of the database taken before a migration", "Archives rpe backup made"]);
     expect(kinds.kinds.find((k) => k.kind === "database-copies")?.kept).toEqual({ by: "setting", setting: "database.copiesKept", value: 3 });
     expect(kinds.kinds.find((k) => k.kind === "shipped")?.count).toBeGreaterThan(3);
     expect(kinds.lastPrune).toBeNull();
 
-    // Closed sessions: asked first; the open one's files stay; the plan taken exactly.
-    for (const [id, text] of [["s-1", "open"], ["s-2", "closed"]] as const) {
+    // Closed sessions: asked first; the open one's files stay, and so do those of one closed whose database has work going on; each
+    // closed one's folder goes whole, its database, log and shared-memory file with it; the plan taken exactly.
+    for (const [id, text] of [["s-1", "open"], ["s-2", "closed"], ["s-3", "kept at work"]] as const) {
       await mkdir(join(chatFolder, "sessions", id, "turns", "turn-1-abc1"), { recursive: true });
-      await writeFile(join(chatFolder, "sessions", id, `${id}.jsonl`), `${text}\n`);
+      for (const name of ["rph.sqlite", "rph.sqlite-wal", "rph.sqlite-shm"]) await writeFile(join(chatFolder, "sessions", id, name), `${text}\n`);
       await writeFile(join(chatFolder, "sessions", id, "turns", "turn-1-abc1", "turn.json"), "{}\n");
     }
     open = "s-1";
+    live = ["s-3"];
     type Asked = { plan: string; removed: boolean; files: number; bytes: number; items: { kind: string; path: string; files: number }[] };
     const asked = await call<Asked>("POST", "/api/v1/storage-prune", { what: "sessions", chat: CHAT });
-    expect(asked.body).toMatchObject({ removed: false, files: 2, items: [{ kind: "session", files: 2 }] });
+    expect(asked.body).toMatchObject({ removed: false, files: 4, items: [{ kind: "session", files: 4 }] });
     expect(asked.body.items[0]?.path.endsWith("sessions/s-2")).toBe(true);
     expect((await call("POST", "/api/v1/storage-prune", { what: "sessions", chat: CHAT, plan: "not-the-plan" })).status).toBe(409);
     turning = true;
     expect((await call("POST", "/api/v1/storage-prune", { what: "sessions", chat: CHAT })).status).toBe(409);
     turning = false;
-    expect((await call<Asked>("POST", "/api/v1/storage-prune", { what: "sessions", chat: CHAT, plan: asked.body.plan })).body).toMatchObject({ removed: true, files: 2 });
-    expect((await readdir(join(chatFolder, "sessions"))).sort()).toEqual(["s-1"]);
+    expect((await call<Asked>("POST", "/api/v1/storage-prune", { what: "sessions", chat: CHAT, plan: asked.body.plan })).body).toMatchObject({ removed: true, files: 4 });
+    expect((await readdir(join(chatFolder, "sessions"))).sort()).toEqual(["s-1", "s-3"]);
+    live = [];
     expect((await call<{ lastPrune: number | null }>("GET", "/api/v1/storage/kinds")).body.lastPrune).toBeGreaterThan(0);
 
     // A backup goes only when he names it, after the same question.
@@ -654,7 +661,9 @@ describe("the Files page's routes", () => {
     expect((await port.write(scope, "persistent-workspace/long.md", { op: "write", text: "x".repeat(5_000) }, author)).status).toBe("written");
     await mkdir(join(chatFolder, "sessions", "s-1", "turns", "turn-1-t1"), { recursive: true });
     await writeFile(join(chatFolder, "sessions", "s-1", "turns", "turn-1-t1", "briefing.md"), "b".repeat(300));
-    await writeFile(join(chatFolder, "sessions", "s-1", "s-1.jsonl"), "s".repeat(40));
+    // A session's own files beside its turns: an earlier build's file, and RPH's database with its log and shared-memory file.
+    await writeFile(join(chatFolder, "sessions", "s-1", "s-1.jsonl"), "s".repeat(10));
+    for (const [name, bytes] of [["rph.sqlite", 20], ["rph.sqlite-wal", 6], ["rph.sqlite-shm", 4]] as const) await writeFile(join(chatFolder, "sessions", "s-1", name), "d".repeat(bytes));
     await writeFile(join(chatFolder, "WORLD.md"), "w".repeat(20));
 
     // Not measured yet: the page answers at once with nothing for the chat, which is measured meanwhile.

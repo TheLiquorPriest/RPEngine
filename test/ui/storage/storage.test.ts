@@ -6,10 +6,10 @@ import { h } from "preact";
 import type { SettingView, StorageKindsReply, StoragePruneReply, StorageReply } from "../../../src/shared/api";
 import { NO_STORAGE, StorageView, type StorageViewProps, storageCalls, storageControl, type StorageShown } from "../../../src/ui/pages/storage";
 import { askingClient, settle } from "../asking";
-import { expand, press, textOf } from "../vnodes";
+import { elements, expand, press, textOf } from "../vnodes";
 
-const KINDS: StorageKindsReply = { kinds: [{ kind: "turn-folders", name: "Turn folders kept whole", count: 50, bytes: 4_000_000, oldest: Date.UTC(2026, 9, 1), kept: { by: "setting", setting: "retention.turnFolders", value: 50 } }, { kind: "notes", name: "Agents' notes", count: 3, bytes: 900, oldest: null, kept: { by: "chat" } }], lastPrune: null };
-const CHATS = (names: string[], next: string | null): StorageReply => ({ chats: names.map((n) => ({ chat: n, folder: `${n}-f`, bytes: 1000, areas: { notes: 1, turns: 2, sessions: 3, files: 4 }, rows: 500, measured: 1 })), next, global: 10, globalNotes: 1, shipped: 20, database: 30, rest: 5 });
+const KINDS: StorageKindsReply = { kinds: [{ kind: "turn-folders", name: "Turn folders kept whole", count: 50, bytes: 4_000_000, oldest: Date.UTC(2026, 9, 1), kept: { by: "setting", setting: "retention.turnFolders", value: 50 } }, { kind: "notes", name: "Agents' notes", count: 3, bytes: 900, oldest: null, kept: { by: "chat" } }], lastPrune: null, lastTidy: null };
+const CHATS = (names: string[], next: string | null): StorageReply => ({ chats: names.map((n) => ({ chat: n, folder: `${n}-f`, bytes: 1000, areas: { notes: 1, workspace: 0, turns: 2, sessions: 3, files: 4 }, rows: 500, measured: 1 })), next, global: 10, globalNotes: 1, shipped: 20, database: 30, rest: 5 });
 const PLAN: StoragePruneReply = { plan: "plan-1", removed: false, files: 12, bytes: 3_000_000, items: [{ kind: "turn-folder", path: "turns/0001", files: 12, bytes: 3_000_000 }] };
 
 /** The two settings the kinds name, as the Settings page's route gives them: a name, and what no value means. */
@@ -33,9 +33,9 @@ describe("the Storage page", () => {
     expect(page.text).toContain("kept as Turn folders kept whole says: 50");
     press(page.tree, "Turn folders kept whole");
     expect(page.calls).toEqual(["setting:retention.turnFolders"]);
-    const versions = view({ kinds: { kinds: [{ kind: "note-versions", name: "Versions of notes", count: 4, bytes: 90, oldest: null, kept: { by: "setting", setting: "notes.versionsKept", value: null } }], lastPrune: null } });
+    const versions = view({ kinds: { kinds: [{ kind: "note-versions", name: "Versions of notes", count: 4, bytes: 90, oldest: null, kept: { by: "setting", setting: "notes.versionsKept", value: null } }], lastPrune: null, lastTidy: null } });
     expect(versions.text).toContain("kept as Turns back note versions are kept says: all of them");
-    expect(view({ kinds: { kinds: [{ kind: "note-versions", name: "Versions of notes", count: 4, bytes: 90, oldest: null, kept: { by: "setting", setting: "notes.versionsKept", value: 2 } }], lastPrune: null } }).text).toContain("says: 2");
+    expect(view({ kinds: { kinds: [{ kind: "note-versions", name: "Versions of notes", count: 4, bytes: 90, oldest: null, kept: { by: "setting", setting: "notes.versionsKept", value: 2 } }], lastPrune: null, lastTidy: null } }).text).toContain("says: 2");
   });
 
   test("chats are read a page at a time, each with what it takes in the database", async () => {
@@ -100,9 +100,72 @@ describe("the Storage page", () => {
     expect(view({ making: last.making }).text).toContain("This would make one archive, rpe-backup-20261117T120000Z.tar, in the backups folder: the database (up to");
     expect(view({ making: last.making }).text).toContain("40 files of the tree");
     control.makeBackup();
-    asked.find((a) => a.key === "POST /api/v1/backups")?.answer({ name: "rpe-backup-20261117T120000Z.tar", bytes: 4_000_000, files: 40, sha256: "ab", skipped: [] });
+    asked.find((a) => a.key === "POST /api/v1/backups")?.answer({ name: "rpe-backup-20261117T120000Z.tar", path: "/data/backups/rpe-backup-20261117T120000Z.tar", bytes: 4_000_000, files: 40, sha256: "ab", skipped: [] });
     await settle();
     expect(view({ making: last.making }).text).toContain("Made rpe-backup-20261117T120000Z.tar in the backups folder");
+    control.stop();
+  });
+
+  test("each kind its setting prunes has a press that asks for that prune over every chat, and Tidy now asks for every kind; the chat line shows its workspace", () => {
+    const kinds: StorageKindsReply = {
+      kinds: [
+        { kind: "sessions-closed", name: "Closed sessions", count: 4, bytes: 9_000, oldest: Date.UTC(2026, 9, 2), kept: { by: "setting", setting: "retention.closedSessions", value: null }, prune: "closed-sessions" },
+        { kind: "empty-folders", name: "Empty folders RPE drew", count: 2, bytes: 0, oldest: null, kept: { by: "setting", setting: "storage.tidy.emptyFolders", value: true }, note: "Only inside sessions' folders.", prune: "empty-folders" },
+        { kind: "notes", name: "Agents' notes", count: 3, bytes: 900, oldest: null, kept: { by: "chat" } },
+      ],
+      lastPrune: null,
+      lastTidy: null,
+    };
+    const page = view({ kinds, chats: CHATS(["a"], null) });
+    expect(page.text).toContain("Only inside sessions' folders.");
+    expect(page.text).toContain("The tidy by itself has never run.");
+    expect(page.text).toContain("workspace 0 bytes");
+    press(page.tree, "Tidy now");
+    const prunes = elements(page.tree).filter((e) => e.type === "button" && textOf(e.props.children) === "Prune by its setting");
+    expect(prunes).toHaveLength(2);
+    for (const b of prunes) (b.props.onClick as () => void)();
+    expect(page.calls).toEqual(["prune:tidy", "prune:closed-sessions", "prune:empty-folders"]);
+  });
+
+  test("the tidy by itself's last run says when and what it took, kind by kind; a plan of empty folders counts the folders", async () => {
+    const page = view({ kinds: { ...KINDS, lastTidy: { at: Date.UTC(2026, 10, 3, 9), files: 14, bytes: 3_145_728, took: [{ kind: "session", places: 2, files: 12, bytes: 3_000_000 }, { kind: "empty-folder", places: 3, files: 0, bytes: 0 }, { kind: "workspace-file", places: 2, files: 2, bytes: 145_728 }] } } });
+    expect(page.text).toContain("took 14 files, 3.0 MB: 2 closed sessions, 3 empty folders, 2 workspace files.");
+    const { client, asked } = askingClient();
+    let last: StorageShown = NO_STORAGE;
+    const control = storageControl(storageCalls(client), () => 50, (s) => (last = s));
+    control.ask({ what: "empty-folders" }, "Empty folders RPE drew past what is kept");
+    const dry = asked.filter((a) => a.key === "POST /api/v1/storage-prune").at(-1);
+    expect(dry?.body).toEqual({ what: "empty-folders" });
+    dry?.answer({ plan: "p-3", removed: false, files: 0, bytes: 0, items: [{ kind: "empty-folder", path: "chats/w/c/sessions/s-1/scratch", files: 0, bytes: 0 }] });
+    await settle();
+    const question = view({ prune: last.prune }).text;
+    expect(question).toContain("This would take 1 empty folder, 0 bytes");
+    expect(question).toContain("chats/w/c/sessions/s-1/scratch · empty");
+    control.ask({ what: "tidy" }, "Every kind, as its setting keeps it");
+    asked.filter((a) => a.key === "POST /api/v1/storage-prune").at(-1)?.answer({ plan: "p-4", removed: false, files: 0, bytes: 0, items: [] });
+    await settle();
+    expect(view({ prune: last.prune }).text).toContain("Nothing would go: every kind is within what its setting keeps.");
+    control.stop();
+  });
+
+  test("a backup that would leave out a session another running RPE holds alone says so first, before what it would make, and again once made", async () => {
+    const { client, asked } = askingClient();
+    let last: StorageShown = NO_STORAGE;
+    const control = storageControl(storageCalls(client), () => 50, (s) => (last = s));
+    control.askBackup();
+    const skipped = [{ path: "files/chats/w/c/sessions/s-9/rph.sqlite", cause: "held" as const, session: "s-9" }];
+    asked.find((a) => a.key === "GET /api/v1/backups/next")?.answer({ name: "rpe-backup-20261117T120000Z.tar", database: 5_000_000, files: 40, bytes: 120_000, skipped });
+    await settle();
+    const words = "This backup does NOT hold the session s-9: its store is open in another running RPE, which holds it alone.";
+    const plan = view({ making: last.making }).text;
+    expect(plan.indexOf(words)).toBeGreaterThan(-1);
+    expect(plan.indexOf(words)).toBeLessThan(plan.indexOf("This would make one archive"));
+    control.makeBackup();
+    asked.find((a) => a.key === "POST /api/v1/backups")?.answer({ name: "rpe-backup-20261117T120000Z.tar", path: "/data/backups/rpe-backup-20261117T120000Z.tar", bytes: 4_000_000, files: 39, sha256: "ab", skipped });
+    await settle();
+    const made = view({ making: last.making }).text;
+    expect(made.indexOf(words)).toBeGreaterThan(-1);
+    expect(made.indexOf(words)).toBeLessThan(made.indexOf("Made rpe-backup"));
     control.stop();
   });
 });

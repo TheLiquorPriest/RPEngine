@@ -2,11 +2,11 @@
   "name": "lumi-rp-engine",
   "version": "3.2.1",
   "devDependencies": {
-    "@earendil-works/pi-ai": "1.5.2",
+    "@earendil-works/pi-ai": "1.7.0",
     "bun-types": "^1.4.2",
     "lumiverse-spindle-types": "0.6.81",
     "preact": "11.0.1",
-    "rp-harness": "git+https://github.com/TheLiquorPriest/RPHarness.git#762b94400ee7c5fe8101dffded92a918a3a60447",
+    "rp-harness": "git+https://github.com/TheLiquorPriest/RPHarness.git#469b9dde27a4bf7601040abb15e2955df0cc47b0",
     "typescript": "7.0.2"
   },
   "exports": {

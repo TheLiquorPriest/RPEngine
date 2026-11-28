@@ -178,8 +178,107 @@ export const NOTE_VERSIONS = {
   effect: "use",
 } as const satisfies Setting;
 
+/** The levels every chat shares: what spans chats, or the tree's folders of no chat, is set there alone. */
+const SHARED = ["shipped", "global"] as const;
+
+/**
+ * What is kept of the tree beyond its turn folders (item 10): closed sessions, files of the lasting workspace, and the sessions of jobs
+ * of no chat. Each keeps everything as shipped (none); a number is what a prune by the setting, Tidy now and the tidy by itself keep.
+ */
+export const RETENTION_SETTING_DEFS = {
+  closedSessions: {
+    key: "retention.closedSessions",
+    default: null,
+    takes: { type: "whole", least: 0 },
+    orNone: true,
+    none: "all of them",
+    perConnection: false,
+    name: "Closed sessions kept",
+    about:
+      "How many of a chat's closed sessions are kept, the newest closed first; a prune by it removes each older one's folder whole (its database, its cache, its scratch, its turn folders, or an earlier build's session file). Never an open session, one still at work, the one the chat's newest scene is in, nor any while a turn of the chat goes on. Empty keeps them all.",
+    effect: "use",
+  },
+  workspaceDays: {
+    key: "retention.workspaceDays",
+    default: null,
+    takes: { type: "whole", least: 1 },
+    orNone: true,
+    none: "kept for good",
+    perConnection: false,
+    name: "Days a workspace file is kept untouched",
+    about: "Files of a chat's lasting workspace (workspace/) that nobody has written for this many days are listed and go at a prune by it. The notes (persistent-workspace/) are never pruned. Empty keeps every workspace file for good.",
+    effect: "use",
+  },
+  jobSessionsDays: {
+    key: "retention.jobSessionsDays",
+    default: null,
+    takes: { type: "whole", least: 0 },
+    orNone: true,
+    none: "kept for good",
+    perConnection: false,
+    levels: SHARED,
+    name: "Days the sessions of jobs of no chat are kept",
+    about: "The session folders of your jobs of no chat (files/jobs/sessions/: Build's model jobs and others), each with its database, go at a prune by it once their job ended this many days ago. Never one whose job is waiting, running or asking. Their notes are never pruned. Empty keeps them for good.",
+    effect: "use",
+  },
+} as const satisfies Readonly<Record<string, Setting>>;
+
+/** The tidy of the tree (item 10): every kind pruned by its own setting in one plan, on his press, or by itself where he switched it on. */
+export const TIDY_SETTING_DEFS = {
+  auto: {
+    key: "storage.tidy.auto",
+    default: false,
+    takes: { type: "yesNo" },
+    perConnection: false,
+    levels: SHARED,
+    name: "Tidy by itself",
+    about: "Whether RPE tidies the tree by itself after a turn's reply has landed, once Hours between tidies have passed: every kind as its setting keeps it, exactly as Tidy now on the Storage page would, never a chat with a turn going on. Off as shipped: nothing is removed but on your press.",
+    effect: "use",
+  },
+  everyHours: {
+    key: "storage.tidy.everyHours",
+    default: 24,
+    takes: { type: "whole", least: 0 },
+    perConnection: false,
+    levels: SHARED,
+    name: "Hours between tidies",
+    about: "Hours the tidy by itself waits after its last run before it runs again at a turn's end; 0 tidies after every turn.",
+    effect: "use",
+  },
+  emptyFolders: {
+    key: "storage.tidy.emptyFolders",
+    default: true,
+    takes: { type: "yesNo" },
+    perConnection: false,
+    levels: SHARED,
+    name: "Tidy removes empty folders",
+    about: "Whether a tidy removes the empty folders RPE does not draw: a pruned turn's working folders, an emptied session's or turn's folder. Never a folder the layout makes with a chat or the tree, nor any of a session open or at work.",
+    effect: "use",
+  },
+} as const satisfies Readonly<Record<string, Setting>>;
+
 /** Every setting the tree declares, as a config file writes it. */
-export const TREE_SETTINGS: readonly Setting[] = [...Object.values(TREE_SETTING_DEFS), ...FILE_SETTINGS, NOTE_VERSIONS];
+export const TREE_SETTINGS: readonly Setting[] = [...Object.values(TREE_SETTING_DEFS), ...FILE_SETTINGS, NOTE_VERSIONS, ...Object.values(RETENTION_SETTING_DEFS), ...Object.values(TIDY_SETTING_DEFS)];
+
+/** What the tree keeps beyond its turn folders, and how it tidies, as one level's view reads them: a number, or null for none (all kept). */
+export interface KeepSettings {
+  closedSessions: number | null;
+  workspaceDays: number | null;
+  jobSessionsDays: number | null;
+  tidy: { auto: boolean; everyHours: number; emptyFolders: boolean };
+}
+
+/** The keep settings as a chat's levels set them (the shared levels' alone, for a location of no chat). */
+export async function keepSettingsOf(loc: ChatLocation, log: Log | null = null): Promise<KeepSettings> {
+  const read = readConfig(await levelTexts(loc), log, TREE_SETTINGS);
+  const n = (def: Setting): number | null => read.value(def) as number | null;
+  return {
+    closedSessions: n(RETENTION_SETTING_DEFS.closedSessions),
+    workspaceDays: n(RETENTION_SETTING_DEFS.workspaceDays),
+    jobSessionsDays: n(RETENTION_SETTING_DEFS.jobSessionsDays),
+    tidy: { auto: read.value(TIDY_SETTING_DEFS.auto) === true, everyHours: read.value(TIDY_SETTING_DEFS.everyHours) as number, emptyFolders: read.value(TIDY_SETTING_DEFS.emptyFolders) === true },
+  };
+}
 
 /** Where the config files of a chat's levels are on disk, farthest first; a level the chat has no folder for yet is left out. */
 export function levelFiles(loc: ChatLocation): LevelFile[] {

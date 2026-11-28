@@ -34,8 +34,8 @@ export interface Pruned {
 
 /** What a prune would take of one place: its path below the tree's folder, the files and bytes of what goes, and the paths on disk that go. */
 export interface Planned {
-  /** What goes: a turn folder's snapshots, a session, a chat's folder, a chat's decided suggestions or old note versions. */
-  kind: "turn-folder" | "session" | "chat" | "suggestions" | "note-versions" | "chat-rows" | "derived-rows";
+  /** What goes: a turn folder's snapshots, a session, a chat's folder, a chat's decided suggestions or old note versions, a chat's rows, a workspace file, a job of no chat's session, an empty folder. */
+  kind: "turn-folder" | "session" | "chat" | "suggestions" | "note-versions" | "chat-rows" | "derived-rows" | "workspace-file" | "job-session" | "empty-folder";
   /** The place it goes from, below the tree's folder, "/" between names; for what is kept in the database, what it is of. */
   path: string;
   files: number;
@@ -71,6 +71,34 @@ export async function measure(disk: string): Promise<{ files: number; bytes: num
     bytes += below.bytes;
   }
   return { files, bytes };
+}
+
+/**
+ * The folders below `disk` (never `disk` itself) that hold no file at any depth, each named once, by the topmost such folder: removing
+ * it takes the empty ones below it. A link counts as a file, and is never followed.
+ */
+export async function emptyFolders(disk: string): Promise<string[]> {
+  const found: string[] = [];
+  // Whether `dir` holds no file at any depth; the empty folders of one that holds some are found as it is read.
+  const bare = async (dir: string): Promise<boolean> => {
+    let entries;
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch {
+      return false;
+    }
+    const empty: string[] = [];
+    let holds = false;
+    for (const e of entries) {
+      const at = join(dir, e.name);
+      if (e.isDirectory() && !e.isSymbolicLink() && (await bare(at))) empty.push(at);
+      else holds = true;
+    }
+    if (holds) found.push(...empty);
+    return !holds;
+  };
+  for (const name of await folderNames(disk)) if (await bare(join(disk, name))) found.push(join(disk, name));
+  return found;
 }
 
 /** A place on disk as the tree's folder names it: below it, "/" between names. */

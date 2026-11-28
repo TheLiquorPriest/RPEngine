@@ -10,8 +10,8 @@ import { AUTHOR, CHAT, GM, T0 } from "./recorded";
 /** What the tree takes: the lighthouse chat and an older one, with the levels apart and the database. */
 export const STORAGE: StorageReply = {
   chats: [
-    { chat: CHAT, folder: "moira-calder-point-0f3a9c21", bytes: 3_412_330, areas: { notes: 41_200, turns: 3_190_420, sessions: 176_510, files: 4_200 } },
-    { chat: "chat-harbour", folder: "harbour-night-7b21e4d0", bytes: 902_114, areas: { notes: 2_048, turns: 880_066, sessions: 20_000, files: 0 } },
+    { chat: CHAT, folder: "moira-calder-point-0f3a9c21", bytes: 3_412_330, areas: { notes: 41_200, workspace: 0, turns: 3_190_420, sessions: 176_510, files: 4_200 } },
+    { chat: "chat-harbour", folder: "harbour-night-7b21e4d0", bytes: 902_114, areas: { notes: 2_048, workspace: 0, turns: 880_066, sessions: 20_000, files: 0 } },
   ],
   global: 18_220,
   globalNotes: 0,

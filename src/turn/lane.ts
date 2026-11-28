@@ -52,7 +52,7 @@ import type { StoreFailure } from "../store/store";
 import type { FoldJob, StoreBrief } from "../store/away";
 import { STORY_FACT_SETTING_DEFS, storyCoverage, storyFacts, storyTools } from "../story";
 import { HistoryHide } from "../story/hide";
-import { type ChatFolders, chatPlacer, CHATS_FOLDER, GeneratedFiles, NO_CHAT, promptMapFields, pruneChat, retentionOf, TREE_SETTING_DEFS, TreeChats, type TreeFiles, treeFiles, TreeNotes, TreeSuggestions, turnFolderName } from "../tree";
+import { type ChatFolders, chatPlacer, CHATS_FOLDER, GeneratedFiles, harnessReads, NO_CHAT, promptMapFields, pruneChat, retentionOf, sessionDatabases, Tidy, TREE_SETTING_DEFS, TreeChats, type TreeFiles, treeFiles, TreeNotes, TreeSuggestions, turnFolderName } from "../tree";
 import { Approvals } from "./approvals";
 import { type EventsDeps, givenViews, toldRows, turnEvents } from "./events";
 import { FactsRegistry, turnFacts } from "./facts";
@@ -315,6 +315,8 @@ export interface TurnsOptions {
   jobTools?: (scope: UserSessionScope) => Promise<HostTool[]>;
   /** In tests: the models agents run on, in place of the model layer's, and RPH's ids. */
   harness?: Pick<CreateHarnessOptions, "models" | "ids">;
+  /** In tests: RPE as a build before RPH's seat ran, with no database for RPH's root sessions (`Environment.durable`). */
+  seat?: false;
   clock?: Clock;
   /** A migrated turn's record as the old engine kept it, which the agents read (supplied by the composition from the migration's records). */
   carried?: CarriedPort;
@@ -757,6 +759,8 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       job: async (scope, job) => events.job?.(joined(scope), job),
     },
     clock,
+    // Each root session's database (RPH build 2, on pi durable) in that session's own folder: a scene's, a talk thread's, a job's.
+    ...(options.seat === false ? {} : { durable: sessionDatabases({ files: app.paths.files, folders: (user, chat) => chats.folders(user, chat) }) }),
     // RPE's own setting keys, as its list declares them: they share sections with RPH's (`turn.*`, `limits.*`, `tools.*`), and RPH
     // passes them over where it logs a key in its sections that none of its settings names.
     settingKeys: app.settings.filter((s) => !RPH_SETTINGS.some((rph) => rph.key === s.key)).map((s) => s.key),
@@ -765,6 +769,8 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
   const harness = placingJobs(createHarness(env, { appName: "RPE", ...options.harness }), place);
   // What the harness keeps that can grow with play, each by its own name, in the Runtime page's list beside RPE's.
   app.kept.addAll(() => harness.kept());
+  // The tidy that runs by itself after a turn's reply has landed (item 10, `tree/tidy.ts`): off as shipped, and never of a chat with a turn going on.
+  const tidy = new Tidy({ files: app.paths.files, chats, backups: app.paths.backups, writes: app.writes, now: () => clock.now(), turning: (user, chat) => runs.ofChat(user, chat).length > 0, ...harnessReads(harness), db: app.db, suggestions, log: app.log });
   const lane = new TurnLane({
     store,
     writes: app.writes,
@@ -815,6 +821,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     stopGeneration: async (generation) => (await options.lumiverse()?.stopGeneration(generation)) ?? false,
     removeEmptyReply: async (user, chat, message, swipe) => (await options.lumiverse()?.removeEmptyReply?.(user, chat, message, swipe)) ?? null,
     hide,
+    tidy: (user) => void tidy.afterTurn(user),
     harness: () => harness,
     owner,
     clock,
@@ -830,9 +837,11 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       if (!(error instanceof WritesClosed)) app.log.warn("A chat's newest state could not be stored after its turn; a restart works it out from the stored state before it.", { error: error instanceof Error ? error.message : String(error) });
     },
   );
-  // A job a restart cut off is kept as interrupted, and told, on its user's first call of the jobs (§13.5): each user the store holds is
-  // listed once now that the harness and the lane its end is told to are made, so his are shown as interrupted at once, before he calls.
-  // A list that fails is logged, and the start goes on.
+  // A job a restart cut off goes on where its root session's database keeps it, listed as running again with `resumed` in its trace,
+  // when `durable.resumeJobs` is on (as shipped); else, or for a job of an earlier build, it is kept as interrupted, with Resume, and
+  // told (§13.5). Either is RPH's, on its user's first call of the jobs: each user the store holds is listed once now that the harness
+  // and the lane its end is told to are made, so his jobs go on or are shown as interrupted at once, before he calls. A list that
+  // fails is logged, and the start goes on.
   for (const user of storeUsers(app.db)) {
     harness.jobs.list({ user, limit: 1 }).catch((error: unknown) => app.log.error("the jobs a restart cut off could not be listed at RPE's start", { user, error: error instanceof Error ? error.message : String(error) }));
   }

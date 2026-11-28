@@ -9,6 +9,7 @@ import { entryAt, listingContext, type TreeFileEntry, treeListing } from "./cata
 import type { ChatFolders, TreeChats, TreeWrites } from "./chats";
 import { defaultStanding } from "./defaults";
 import { OwnFiles } from "./own-files";
+import type { PruneDeps } from "./prune";
 import type { ChatMeasurer } from "./storage";
 import type { GuidanceReads } from "./standing";
 import type { TreeSuggestions } from "./suggestions";
@@ -55,8 +56,9 @@ export interface TreeRoutesDeps {
   backups: string;
   /** How many of those copies are kept (`database.copiesKept`). */
   copiesKept: number;
-  /** The ids of the chat's sessions that are open now: a prune leaves their files. */
-  openSessions(user: string, chat: string): Promise<string[]>;
+  /** Every session of a chat as RPH lists them (open or closed, at work or not), and every job of no chat: what a prune leaves or takes by them. */
+  sessions: PruneDeps["sessions"];
+  jobsOfNoChat: PruneDeps["jobsOfNoChat"];
   /** The owners' means of dropping a living chat's derived rows; none given, there is nothing to drop. */
   derived?: readonly DerivedMeans[];
   /** The store's own removal of a deleted chat's turns, changes and snapshots (which keeps them while a branch reads them: `kept`), before the rest of its rows go. */

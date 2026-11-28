@@ -186,6 +186,7 @@ export const jobView = shape.named(
     asks: opt(shape.object({ at: N, tokens: N }), "For a job that asks: the ask point it reached, and the tokens it had spent when it did."),
     more: opt(jobLimits, "What the owner gave it beyond its limits by carrying it on, added up over every time he did."),
     check: opt(shape.object({ connection: T }), "For a tag check: the connection it measures, by id."),
+    afterRestart: opt(shape.literal("interrupted"), "What its start said becomes of it after a restart that cuts it off: never taken up again, listed as interrupted."),
   }),
 );
 /**
@@ -289,6 +290,7 @@ const traceEvent = shape.named(
   "What RPH did; each kind's fields are the facts of it.",
   shape.union(
     shape.object({ kind: shape.literal("run_started"), run: shape.oneOf("turn", "job", "talk"), turn: opt(shape.named("TurnKind", "What a generation asks for.", shape.oneOf("new", "swipe", "regenerate", "continue", "impersonate"))), lead: T }),
+    shape.object({ kind: shape.literal("resumed"), run: shape.oneOf("turn", "job", "talk"), agents: shape.list(T), after: shape.literal("restart") }),
     shape.object({
       kind: shape.literal("agent_started"),
       definition: T,
@@ -304,6 +306,7 @@ const traceEvent = shape.named(
       for: opt(T, "The purpose it was started for, where one is known."),
       sent: opt(shape.list(sentItem), "Each item it was handed, with its size and who chose it; `given` names them."),
       api: opt(T, "The model layer's name for the API its connection's provider speaks."),
+      resumed: opt(shape.literal(true), "Its work went on after RPH started again, from where its database kept it."),
     }),
     shape.object({ kind: shape.literal("tool_unheld"), tool: T, definition: T, reason: shape.oneOf("unregistered", "shadowed", "withdrawn") }),
     shape.object({ kind: shape.literal("intent_began") }),

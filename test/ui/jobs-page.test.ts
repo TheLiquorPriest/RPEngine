@@ -28,6 +28,13 @@ describe("what he may do with a job where it stands", () => {
     expect(controlsOf(job("a", "failed", "c1", { limit: { limit: "calls", per: "job", value: 3, max: 3 } as never }))).toMatchObject({ carryOn: true, restart: true });
     expect(controlsOf(job("a", "interrupted"))).toMatchObject({ resume: true, restart: true });
   });
+
+  test("a job its start kept from going on after a restart (Build's model jobs) is started again where it was started: no Start again, Carry on or Resume here, though it may still be cancelled", () => {
+    const build = { afterRestart: "interrupted" as const, attach: ["build:job:job1"] };
+    expect(controlsOf(job("a", "interrupted", null, build))).toMatchObject({ resume: false, restart: false });
+    expect(controlsOf(job("a", "done", null, { ...build, limit: { limit: "calls", per: "job", value: 3, max: 3 } as never }))).toMatchObject({ carryOn: false });
+    expect(controlsOf(job("a", "running", null, build))).toMatchObject({ cancel: true, pause: true });
+  });
 });
 
 describe("the limits he types", () => {

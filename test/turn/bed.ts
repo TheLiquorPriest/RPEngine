@@ -5,7 +5,7 @@
 // Lumiverse's requests to RPE (the extension's road, the connection's calls) go over the real network to
 // that port, and RPE reads Lumiverse's rows from the database file. Every name is invented.
 
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CreateHarnessOptions } from "rp-harness";
@@ -86,6 +86,8 @@ export interface TurnBedOptions {
   contextWindow?: number;
   /** What the agents run on: the one scripted model (the default), or RPH's own model layer, on the connections made through RPE's routes. */
   models?: "scripted" | "layer";
+  /** The RPE the bed starts first runs as a build before RPH's seat did, keeping each session in its file; every RPE started after a restart runs on the seat. */
+  earlierBuild?: true;
 }
 
 /** The Author's answer in one call: its intent record, then its reply. */
@@ -139,7 +141,7 @@ export async function openTurnBed(options: TurnBedOptions): Promise<TurnBed> {
     cleanups.push(() => host.spindle.disable(ADMIN, id));
 
     // RPE signed in as `rpe lumiverse` leaves it: the session's token in RPE's secrets.
-    const paths = dataPaths(join(root, "rpe"));
+    let paths = dataPaths(join(root, "rpe"));
     await prepareDataFolder(paths);
     const signIn = await new LumiverseSession({ base: server.base, fetch: server.fetch, signIn: null, save: async () => undefined, owner: () => USER, clock: REAL_CLOCK, log: () => undefined }).signIn("marlow", PASSWORD);
     await new SecretsFile(paths.secrets).write("lumiverse", { ...signIn });
@@ -168,10 +170,10 @@ export async function openTurnBed(options: TurnBedOptions): Promise<TurnBed> {
     };
 
     /** An RPE on the bed's data folder: listening, registered with the extension, and the connection in Lumiverse pointing at it. */
-    const startRpe = async () => {
+    const startRpe = async (seat: boolean) => {
       // Each agent starts on the effort its definition names, as the model layer gives it: `auto` and `inherit` are the connection's own, which the one scripted model has none of.
       const scripted: Pick<CreateHarnessOptions, "models"> = { models: { agentModel: async (choice) => model.agentModel(choice.effort === undefined || choice.effort === "inherit" || choice.effort === "auto" ? "off" : choice.effort) } };
-      const composition = compose({ fetch: server.fetch, open: server.open, ...(options.models === "layer" ? {} : { harness: scripted }) });
+      const composition = compose({ fetch: server.fetch, open: server.open, ...(options.models === "layer" ? {} : { harness: scripted }), ...(seat ? {} : { seat: false as const }) });
       const app = await openApp({ paths, config, version: "build-9", areas: [...composition.areas, ...(options.areas?.(composition) ?? [])], ui: null, log: recordingLog(logged) });
       cleanups.push(() => app.close());
       const turns = composition.turns();
@@ -201,7 +203,7 @@ export async function openTurnBed(options: TurnBedOptions): Promise<TurnBed> {
       host.connections.set(CONNECTION, { id: CONNECTION, base: `${listening.url}/v1`, key: providerKey, model: "rpe" });
       return { app, listening, composition, turns, pageToken };
     };
-    let rpe = await startRpe();
+    let rpe = await startRpe(options.earlierBuild !== true);
 
     // Lumiverse's side: a preset, and the chat as the character's greeting leaves it.
     host.presets.set(PRESET, { id: PRESET, name: "Lamp", blocks: [{ id: "b-main", name: "Main", role: "system", content: "You narrate a lighthouse on Gannet Rock, one scene at a time." }, { id: "b-history", name: "Chat History", role: "system", content: "", marker: "chat_history" }] });
@@ -212,6 +214,7 @@ export async function openTurnBed(options: TurnBedOptions): Promise<TurnBed> {
       const res = await fetch(`${rpe.listening.url}${path}`, { method, headers: { authorization: `Bearer ${rpe.pageToken}` }, ...sent });
       return { status: res.status, body: (await res.json()) as T };
     };
+    let restarts = 0;
     const restart = async (): Promise<void> => {
       const before = rpe;
       // Nothing it does from now on is recorded, as a process that has ended records nothing: each write it asks for fails.
@@ -219,7 +222,12 @@ export async function openTurnBed(options: TurnBedOptions): Promise<TurnBed> {
       // Its door stops, so it hears nothing more from Lumiverse, and its server closes every connection. Its runs are not stopped.
       await before.composition.door.area.stopping?.(before.app);
       await before.listening.stop();
-      rpe = await startRpe();
+      // The RPE after it starts on the data folder as the stopped one left it on disk, as a killed process leaves it: a copy, since
+      // the stopped one still holds its sessions' databases alone in this process (RPH's seat), as no ended process would.
+      const after = join(root, `rpe-${++restarts}`);
+      await cp(paths.root, after, { recursive: true });
+      paths = dataPaths(after);
+      rpe = await startRpe(true);
     };
     return {
       get app() {

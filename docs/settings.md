@@ -105,6 +105,20 @@ What each agent thinks at and may spend, its tools, and how its sessions are kep
 | `sessions.maxUnwrittenMiB` | `64` MiB | RPE-global.yml | from the next turn | beyond Appendix D.1, for the owner's approval | Most session lines held unwritten: Mebibytes of session lines held in memory, every session's, while their files cannot be written (a full disk, a folder taken away, a host that refuses), to go out with the next write that lands. Past them, a turn or a job whose own session file cannot be written is stopped and ends failed, saying why; what is held stays held. |
 | `sessions.carry` | `continuing` | RPE-global.yml or a chat's RPE.yml | from the next turn | Appendix D.1: How context is carried in a session | Context carried in a session: What a session carries between turns: continuing, records or nothing. |
 
+### Agents' work kept through a restart
+
+| Setting | Default | Where | In force | Appendix D.1 | What it does |
+|---|---|---|---|---|---|
+| `durable.idleSeconds` | `600` seconds | RPE-global.yml | at its next use | beyond Appendix D.1, for the owner's approval | A session's database kept open: Seconds a session's database stays open after its last work ends, so its next turn opens nothing again. A session that is closed and has nothing at work is let go at once. None keeps every database open while RPH runs. |
+| `durable.restartLimit` | `5` | RPE-global.yml | at its next use | beyond Appendix D.1, for the owner's approval | Restarts a task may be cut off by: How many times in a row a piece of stored work (a run, a tool call, a job) may be cut off by RPH stopping before it ends as failed instead of going on. A job that stops RPH each time it goes on would otherwise keep RPH from ever starting. None never ends one for it. |
+| `durable.resumeJobs` | `true` | RPE-global.yml | at its next use | beyond Appendix D.1, for the owner's approval | Jobs go on after a restart: Whether a job at work when RPH stopped goes on by itself when RPH starts again. Off, it is listed as interrupted, with Resume. |
+| `durable.synchronous` | `normal` | RPE-global.yml | at its next use | beyond Appendix D.1, for the owner's approval | How safely each change is written: normal: what RPH writes survives RPH stopping or crashing, but a power loss or a crash of the machine may lose the last few changes, which may already have been shown. full: nothing is lost to those either, and every change waits on the disk, which is slower. |
+| `durable.busyTimeoutMs` | `5000` ms | RPE-global.yml | at its next use | beyond Appendix D.1, for the owner's approval | Wait for a database's lock: Milliseconds a write waits on a session's database while other work of RPH's has it, before it fails. RPH holds each database alone, so a wait is short. None waits for as long as it takes. |
+| `durable.checkpointPages` | `1000` | RPE-global.yml | at its next use | beyond Appendix D.1, for the owner's approval | How much a database's log grows: Pages (of durable.pageBytes each) a session database's log grows to before it is folded into the database. More means fewer, longer folds and a larger log file beside the database meanwhile. None folds it only when the database closes. |
+| `durable.progressMs` | `100` ms | RPE-global.yml | at its next use | beyond Appendix D.1, for the owner's approval | Pace of what is stored as it comes: Milliseconds between two stored pieces of an answer being written, or of a tool's output, as they come. |
+| `durable.persistWithinMs` | `1000` ms | RPE-global.yml | at its next use | beyond Appendix D.1, for the owner's approval | Longest an answer waits to be stored: Milliseconds a piece of an answer being written may wait in memory before it is stored: about this much of an answer is what a crash may lose. |
+| `durable.pageBytes` | `1024` bytes | RPE-global.yml | at its next use | beyond Appendix D.1, for the owner's approval | Page size of a new session's database: Bytes in each page of a session's database, set when the database is made; one made before keeps its own. A smaller page keeps a database that holds little small: every job has one of its own. SQLite takes a power of two from 512 to 65536. |
+
 ### Tools
 
 | Setting | Default | Where | In force | Appendix D.1 | What it does |
@@ -605,11 +619,14 @@ Build's jobs and the worlds it edits.
 
 The agents' files, which are in force, notes, suggestions and what is kept on disk.
 
-### Turn folders
+### What is kept
 
 | Setting | Default | Where | In force | Appendix D.1 | What it does |
 |---|---|---|---|---|---|
 | `retention.turnFolders` | `50` | RPE-global.yml or a chat's RPE.yml | at its next use | Appendix D.1: Turn folders kept whole | Turn folders kept whole: How many of a chat's newest turn folders keep everything; each older one keeps its turn.json, output, transcripts and trace.jsonl. The next turn's prompt is compared over the folders kept. |
+| `retention.closedSessions` | none (all of them) | RPE-global.yml or a chat's RPE.yml | at its next use | beyond Appendix D.1, for the owner's approval | Closed sessions kept: How many of a chat's closed sessions are kept, the newest closed first; a prune by it removes each older one's folder whole (its database, its cache, its scratch, its turn folders, or an earlier build's session file). Never an open session, one still at work, the one the chat's newest scene is in, nor any while a turn of the chat goes on. Empty keeps them all. |
+| `retention.workspaceDays` | none (kept for good) | RPE-global.yml or a chat's RPE.yml | at its next use | beyond Appendix D.1, for the owner's approval | Days a workspace file is kept untouched: Files of a chat's lasting workspace (workspace/) that nobody has written for this many days are listed and go at a prune by it. The notes (persistent-workspace/) are never pruned. Empty keeps every workspace file for good. |
+| `retention.jobSessionsDays` | none (kept for good) | RPE-global.yml | at its next use | beyond Appendix D.1, for the owner's approval | Days the sessions of jobs of no chat are kept: The session folders of your jobs of no chat (files/jobs/sessions/: Build's model jobs and others), each with its database, go at a prune by it once their job ended this many days ago. Never one whose job is waiting, running or asking. Their notes are never pruned. Empty keeps them for good. |
 
 ### The agents' files
 
@@ -657,6 +674,14 @@ The agents' files, which are in force, notes, suggestions and what is kept on di
 |---|---|---|---|---|---|
 | `storage.page` | `50` | RPE-global.yml or a chat's RPE.yml | at its next use | beyond Appendix D.1, for the owner's approval | Chats a Storage page lists: Chats the Storage page lists in one page, with what each takes on the disk and in the database. |
 | `storage.recheckHours` | `6` hours | RPE-global.yml or a chat's RPE.yml | at its next use | beyond Appendix D.1, for the owner's approval | Hours between checks of the kept sizes: How often what each chat's folder takes, as RPE keeps it, is checked against the disk in the background, so an edit made in your own editor shows. |
+
+### Tidying the files
+
+| Setting | Default | Where | In force | Appendix D.1 | What it does |
+|---|---|---|---|---|---|
+| `storage.tidy.auto` | `false` | RPE-global.yml | at its next use | beyond Appendix D.1, for the owner's approval | Tidy by itself: Whether RPE tidies the tree by itself after a turn's reply has landed, once Hours between tidies have passed: every kind as its setting keeps it, exactly as Tidy now on the Storage page would, never a chat with a turn going on. Off as shipped: nothing is removed but on your press. |
+| `storage.tidy.everyHours` | `24` hours | RPE-global.yml | at its next use | beyond Appendix D.1, for the owner's approval | Hours between tidies: Hours the tidy by itself waits after its last run before it runs again at a turn's end; 0 tidies after every turn. |
+| `storage.tidy.emptyFolders` | `true` | RPE-global.yml | at its next use | beyond Appendix D.1, for the owner's approval | Tidy removes empty folders: Whether a tidy removes the empty folders RPE does not draw: a pruned turn's working folders, an emptied session's or turn's folder. Never a folder the layout makes with a chat or the tree, nor any of a session open or at work. |
 
 ## Pages
 

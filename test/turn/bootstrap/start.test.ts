@@ -170,3 +170,25 @@ test("the job asks the player at the token limit he set: it holds with what it h
   expect(ended.view?.stoppedBy).toBeDefined();
   expect(b.model.requests).toHaveLength(1);
 });
+
+test("a job asking the player at his token limit when RPE stops still asks after the restart: it makes no call until he answers, and ends with what it has when he says no", async () => {
+  const boot = await openBootBed({
+    global: "bootstrap:\n  askAtTokens: 1000\n",
+    answers: [
+      { pieces: [{ text: "Recorded the premise." }, { call: "chat_read", args: { from: 0, to: 1 } }], usage: { input: 800, output: 300 } },
+      { pieces: [{ text: "Read on past the limit." }] },
+    ],
+  });
+  beds.push(boot);
+  const { b, call } = boot;
+  const started = await call<JobView>("POST", BOOTSTRAP_CHAT_PATH, { chat: CHAT }, {});
+  expect(started.status).toBe(200);
+  await b.until("the job to ask", async () => (await boot.jobs.jobs(USER, CHAT, 50)).items[0]?.view?.state === "asking");
+  await b.restart();
+  // RPE's start lists his jobs; the job goes on waiting for his word (a job taken up again is queued or running at once), and nothing of it calls the model.
+  const again = await b.until("the job to be found after the restart", async () => (await b.turns.harness.jobs.list({ user: USER })).jobs.find((j) => j.id === started.body.id));
+  expect([again.state, again.asks, b.model.requests.length]).toEqual(["asking", { at: 1000, tokens: 1100 }, 1]);
+  expect((await call("POST", `${BOOTSTRAP_CHAT_PATH}/:job/answer`, { chat: CHAT, job: started.body.id }, { go: "end" })).status).toBe(200);
+  await b.until("the job to end", async () => (await b.turns.harness.jobs.get(USER, started.body.id))?.ended !== undefined);
+  expect(b.model.requests).toHaveLength(1);
+});

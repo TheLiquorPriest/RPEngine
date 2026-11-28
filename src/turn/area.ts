@@ -52,6 +52,8 @@ export interface TurnTakes {
   worlds?: (app: App) => NonNullable<EngineDeps["worlds"]>;
   /** Tests only: the models agents run on, in place of the model layer's, and RPH's ids. */
   harness?: Pick<CreateHarnessOptions, "models" | "ids">;
+  /** Tests only: RPE as a build before RPH's seat ran, with no database for RPH's root sessions. */
+  seat?: false;
 }
 
 /** The turn area, and the lane it builds when it is mounted. */
@@ -278,6 +280,7 @@ export function turnArea(takes: TurnTakes): TurnArea {
         proposals: takes.proposals,
         projectionBooks: takes.projectionBooks,
         ...(takes.harness !== undefined ? { harness: takes.harness } : {}),
+        ...(takes.seat === false ? { seat: false as const } : {}),
         ...(takes.carried !== undefined ? { carried: takes.carried(at) } : {}),
         ...(takes.worlds !== undefined ? { worlds: takes.worlds(at) } : {}),
       });

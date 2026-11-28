@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { App, RunningServer } from "../../src/app";
 import { connectionRoutes, rawRoute } from "../../src/app";
+import { backupsRoutes } from "../../src/app/backups-route";
 import { invokedAs, runLine } from "../../src/app/commands/run-line";
 import { dataPaths, defaultDataFolder } from "../../src/app/config";
 import { runCli, USAGE } from "../../src/app/cli";
@@ -46,6 +47,8 @@ describe("rpe", () => {
           name: "probe",
           mount(a) {
             a.routes.add("probe", [rawRoute({ method: "POST", path: "/v1/chat/completions", access: "provider", group: "provider", does: "A test's provider endpoint.", answers: "a chat completion", raw: () => Response.json({ object: "chat.completion" }) }), ...connectionRoutes(testModelLayer(a.models), NO_TAG_CHECKS, () => OWNER, a.log)]);
+            // The backups' routes, the command line's among them, as the app's own area mounts them in RPE.
+            a.routes.add("backups", backupsRoutes(a.paths, a.now));
           },
         },
       ],
@@ -126,6 +129,61 @@ describe("rpe", () => {
     const again = await rpe(["backup", "--out", out]);
     expect(again.code).toBe(1);
     expect((await rpe(["backup"])).out).toContain(join(bed.paths.backups, "rpe-backup-20261113T120000Z.tar"));
+  });
+
+  test("backup copies a session's database held open with its log beside it whole, in its own name, and leaves its log and shared-memory file out", async () => {
+    await serving();
+    const folder = join(bed.paths.files, "chats", "a-chat", "sessions", "s-1");
+    await mkdir(folder, { recursive: true });
+    // As RPH keeps it while the session works: a log of what is not yet written into the file itself.
+    const held = new Database(join(folder, "rph.sqlite"));
+    try {
+      held.run("PRAGMA journal_mode = WAL");
+      held.run("PRAGMA wal_autocheckpoint = 0");
+      held.run("CREATE TABLE entry (text TEXT)");
+      held.run("INSERT INTO entry VALUES ('The tide turned at dusk.')");
+      expect(existsSync(join(folder, "rph.sqlite-wal"))).toBe(true);
+      const out = join(bed.root, "held.tar");
+      expect((await rpe(["backup", "--out", out])).code).toBe(0);
+      const files = await new Bun.Archive(await readFile(out)).files();
+      expect([...files.keys()].filter((k) => k.includes("/sessions/"))).toEqual(["files/chats/a-chat/sessions/s-1/rph.sqlite"]);
+      const copied = join(bed.root, "session.db");
+      await Bun.write(copied, (await files.get("files/chats/a-chat/sessions/s-1/rph.sqlite")?.bytes()) ?? new Uint8Array());
+      const db = new Database(copied, { readonly: true });
+      try {
+        expect(db.query("SELECT text FROM entry").all()).toEqual([{ text: "The tide turned at dusk." }]);
+      } finally {
+        db.close();
+      }
+    } finally {
+      held.close();
+    }
+  });
+
+  test("backup leaves out a session's store another process holds alone, says so first with the session and why, and holds every other store", async () => {
+    await serving();
+    const sessions = join(bed.paths.files, "chats", "a-chat", "sessions");
+    await mkdir(join(sessions, "s-held"), { recursive: true });
+    await mkdir(join(sessions, "s-closed"), { recursive: true });
+    const closed = new Database(join(sessions, "s-closed", "rph.sqlite"));
+    closed.run("CREATE TABLE entry (text TEXT)");
+    closed.close();
+    // As another running RPE's seat holds a session's store while it is open: alone, so no other connection reads it.
+    const held = new Database(join(sessions, "s-held", "rph.sqlite"));
+    try {
+      held.run("PRAGMA journal_mode = WAL");
+      held.run("PRAGMA locking_mode = EXCLUSIVE");
+      held.run("CREATE TABLE entry (text TEXT)");
+      held.run("INSERT INTO entry VALUES ('The scene being played.')");
+      const out = join(bed.root, "beside.tar");
+      const made = await rpe(["backup", "--out", out]);
+      expect(made.code).toBe(0);
+      expect(made.out.split("\n")[0]).toBe("This backup does NOT hold the session s-held: its store is open in another running RPE, which holds it alone. Make the backup there (Storage's Make a backup now), or stop it first, to hold it too.");
+      const files = await new Bun.Archive(await readFile(out)).files();
+      expect([...files.keys()].filter((k) => k.includes("/sessions/"))).toEqual(["files/chats/a-chat/sessions/s-closed/rph.sqlite"]);
+    } finally {
+      held.close();
+    }
   });
 
   test("status says where RPE listens, whether it answers, its keys and what waits to be switched on", async () => {

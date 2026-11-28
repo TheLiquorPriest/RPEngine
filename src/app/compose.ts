@@ -16,7 +16,6 @@
 // turn lane reads no migration: what one carried of a chat is handed to it from here.
 
 import type { Clock, CreateHarnessOptions } from "rp-harness";
-import type { SessionView } from "rp-harness/contract";
 import { doorArea } from "../adapter/lumiverse/area";
 import { loreBooks } from "../adapter/lumiverse/books";
 import { EXTENSION_IDENTIFIER } from "../adapter/lumiverse/pipe-wire";
@@ -41,7 +40,7 @@ import { playArea } from "../play/area";
 import { storeArea } from "../store/area";
 import { storyArea } from "../story/area";
 import { treeArea } from "../tree/area";
-import { levelFiles, MOUNTS, NO_CHAT, OwnFiles, RPE_GUIDANCE, treeReader } from "../tree";
+import { harnessReads, levelFiles, MOUNTS, NO_CHAT, OwnFiles, RPE_GUIDANCE, storeOwner, treeReader } from "../tree";
 import { GLOBAL_FOLDERS } from "../tree/layout";
 import { MACHINE_CLOCK, NO_SESSION, tokenCount, turnSettings, type Turns } from "../turn";
 import { turnArea } from "../turn/area";
@@ -64,6 +63,8 @@ export interface ComposeOptions {
   clock?: Clock;
   /** Tests only: the models agents run on, in place of the model layer's, and RPH's ids. */
   harness?: Pick<CreateHarnessOptions, "models" | "ids">;
+  /** Tests only: RPE as a build before RPH's seat ran, with no database for RPH's root sessions, so each session is kept in its file. */
+  seat?: false;
 }
 
 export interface Composition {
@@ -116,6 +117,7 @@ export function compose(options: ComposeOptions = {}): Composition {
     },
     ...(options.clock !== undefined ? { clock: options.clock } : {}),
     ...(options.harness !== undefined ? { harness: options.harness } : {}),
+    ...(options.seat === false ? { seat: false as const } : {}),
   });
   const made = (): Turns => {
     const turns = turn.turns();
@@ -218,15 +220,13 @@ export function compose(options: ComposeOptions = {}): Composition {
     const folders = chat === null ? null : make ? await place(owner, chat) : made().chats.folders(owner, chat);
     return levelFiles({ files: app().paths.files, character: folders?.character ?? null, chat: folders?.chat ?? null });
   };
-  // Every session of a chat, page by page.
-  const sessionsOf = async (user: string, chat: string): Promise<SessionView[]> => {
-    const all: SessionView[] = [];
-    for (let after: string | undefined; ; ) {
-      const page = await made().harness.sessions.list(user, chat, after === undefined ? undefined : { after });
-      all.push(...page.sessions);
-      if (page.next === undefined) return all;
-      after = page.next;
-    }
+  // Every session of a chat, and every job of no chat, page by page, as the prunes read them.
+  const harness = harnessReads({ sessions: { list: (user, chat, page) => made().harness.sessions.list(user, chat, page) }, jobs: { list: (filter) => made().harness.jobs.list(filter) } });
+  const sessionsOf = harness.sessions;
+  // The root session a store of the tree is the database of, for the install's user.
+  const storeOf = (path: string) => {
+    const owner = app().config.lumiverse.user ?? "";
+    return storeOwner(path, owner, made().chats.placed(owner));
   };
   // "Apply now" (R-119): the chat's open session starts its opening block afresh; none open, nothing to renew. A chat not placed yet is placed, as any write at its level places it.
   const apply = async (user: string, chat: string): Promise<{ session: string | null }> => {
@@ -236,8 +236,6 @@ export function compose(options: ComposeOptions = {}): Composition {
     await made().harness.definitions.apply({ user, chat, session: open.id });
     return { session: open.id };
   };
-  // The sessions of a chat that are open now: a prune of the chat's files leaves them.
-  const openSessions = async (user: string, chat: string): Promise<string[]> => (await sessionsOf(user, chat)).filter((s) => s.state === "open").map((s) => s.id);
 
   const areas: Area[] = [
     // The engine's lines of words, first of all: the shipped ones as the area mounts, before any other runs the engine, and the user's own in force once the turn lane can read the files.
@@ -259,6 +257,14 @@ export function compose(options: ComposeOptions = {}): Composition {
       },
       // The web app's sign-in with a Lumiverse account asks Lumiverse through the door.
       accounts: door.accounts,
+      // Every session's store in a backup the app makes, copied through RPH: through the connection that holds it open where one does.
+      stores: {
+        owns: (path) => storeOf(path) !== null,
+        copy: async (path, to) => {
+          const owner = storeOf(path);
+          return owner !== null && (await made().harness.sessions.copyStore(owner, to)).copied;
+        },
+      },
       // The Runtime page's timings: the latest turns' moments, as the turn lane keeps them, of one chat or the newest across chats.
       turns: async (user, chat, limit) => {
         const runs = made().runs;
@@ -318,7 +324,7 @@ export function compose(options: ComposeOptions = {}): Composition {
       },
       apply,
       place,
-      openSessions,
+      ...harness,
       // A deleted chat's turns, changes and snapshots go the store's own way: kept where a branch reads them.
       // The snapshots of a living chat's folds are derived: the fold makes them again when next due, every answer the same.
       // The vectors of search by meaning and the state search's tokens are derived too: kept in the index file, made again from their sources when next searched.

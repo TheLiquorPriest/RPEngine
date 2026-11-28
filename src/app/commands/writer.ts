@@ -11,6 +11,7 @@ import { STATUS_PATH } from "../app";
 import type { CliIO } from "../cli";
 import type { CommandOps, CommandSink } from "../command-routes";
 import { COMMAND_PATHS, commandOps, CommandRefused, commandStatus, keyMade, switched } from "../command-routes";
+import { backupMade, type BackupMadeReply } from "../backups-route";
 import type { AppConfig, DataPaths } from "../config";
 import { prepareDataFolder } from "../config";
 import { commandSocketPath, DataFolderBusy, type FolderLock, type LockHolder, takeFolderLock } from "../data-folder";
@@ -42,8 +43,8 @@ function readAs<S extends AnyShape>(of: S, value: unknown, what: string): Infer<
   return checked;
 }
 
-/** Calls on the running server's socket, which only the owner's account can open: every route of the API answers there as the owner. */
-function socketApi(paths: DataPaths, config: AppConfig, io: CliIO): Api {
+/** Calls on the running server's socket, which only the owner's account can open: every route of the API answers there as the owner. Each waits `commandLine.waitMs`, or, `untimed`, as long as the work takes. */
+function socketApi(paths: DataPaths, config: AppConfig, io: CliIO, untimed = false): Api {
   const socket = commandSocketPath(paths.root);
   return (method, path, body) =>
     io.fetch(`http://rpe.local${path}`, {
@@ -51,7 +52,7 @@ function socketApi(paths: DataPaths, config: AppConfig, io: CliIO): Api {
       unix: socket,
       headers: body === undefined ? {} : { "content-type": "application/json" },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      signal: AbortSignal.timeout(config.commandLine.waitMs),
+      ...(untimed ? {} : { signal: AbortSignal.timeout(config.commandLine.waitMs) }),
     });
 }
 
@@ -84,6 +85,16 @@ async function serverRuns(api: Api, paths: DataPaths): Promise<boolean> {
 export async function runningServer(paths: DataPaths, config: AppConfig, io: CliIO): Promise<{ api: Api; ops: CommandOps } | null> {
   const api = socketApi(paths, config, io);
   return (await serverRuns(api, paths)) ? { api, ops: socketOps(socketCall(api)) } : null;
+}
+
+/**
+ * The backup the running server makes where one answers, at `out` (absolute) or in its backups folder: it holds every session's store,
+ * open or not, which only the process holding one can copy. Waits as long as the backup takes. Null where RPE does not run.
+ */
+export async function backupByServer(paths: DataPaths, config: AppConfig, io: CliIO, out: string | undefined): Promise<BackupMadeReply | null> {
+  if (!(await serverRuns(socketApi(paths, config, io), paths))) return null;
+  const call = socketCall(socketApi(paths, config, io, true));
+  return readAs(backupMade, await call("POST", COMMAND_PATHS.backup, out === undefined ? {} : { out }), "the backup");
 }
 
 /** The command line's changes, asked of the running server. */

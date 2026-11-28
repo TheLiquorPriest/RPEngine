@@ -142,7 +142,8 @@ export function harnessSettings(list: readonly SettingDef[] = RPH_SETTINGS): Set
   return list.map((def) => {
     const row = HARNESS_ROWS[def.key];
     const words = HARNESS_WORDS[def.key];
-    return { ...def, name: words?.name ?? def.name ?? def.key, about: words?.about ?? def.about ?? "", effect: def.key.startsWith("jobs.") ? "use" : "turn", ...(row !== undefined ? { row } : {}) };
+    // A job's settings, and how RPH keeps agents' work through a restart (read as a session's database is opened or a job goes on), hold at their next use.
+    return { ...def, name: words?.name ?? def.name ?? def.key, about: words?.about ?? def.about ?? "", effect: def.key.startsWith("jobs.") || def.key.startsWith("durable.") ? "use" : "turn", ...(row !== undefined ? { row } : {}) };
   });
 }
 
@@ -181,6 +182,7 @@ const GROUPS: Readonly<Record<string, readonly [group: string, section: string]>
   limits: ["Limits on a turn's work", "Agents"],
   compaction: ["Compaction", "Agents"],
   sessions: ["Sessions", "Agents"],
+  durable: ["Agents' work kept through a restart", "Agents"],
   tools: ["Tools", "Agents"],
   results: ["Tools", "Agents"],
   mcp: ["MCP servers", "Agents"],
@@ -232,12 +234,13 @@ const GROUPS: Readonly<Record<string, readonly [group: string, section: string]>
   things: ["Things", "The world and play"],
   build: ["Build's jobs", "Build"],
   worlds: ["Worlds", "Build"],
-  retention: ["Turn folders", "Files and storage"],
+  retention: ["What is kept", "Files and storage"],
   files: ["The agents' files", "Files and storage"],
   notes: ["Notes", "Files and storage"],
   stack: ["The files in force", "Files and storage"],
   suggestions: ["Suggestions", "Files and storage"],
   storage: ["Storage", "Files and storage"],
+  "storage.tidy": ["Tidying the files", "Files and storage"],
   pages: ["The pages", "Pages"],
   lumiverse: ["The door to Lumiverse", "Lumiverse"],
   update: ["Updates", "Server and service"],

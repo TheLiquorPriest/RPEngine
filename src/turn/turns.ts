@@ -333,6 +333,8 @@ export interface TurnLaneDeps {
    * tells of the chat, which keeps that record true; and the hide after a turn's reply has landed, never during a run.
    */
   hide: Pick<HistoryHide, "rpeHidden" | "heard" | "afterTurn">;
+  /** The tidy of the tree that runs by itself (item 10), asked after each turn's reply has landed: it decides by his settings whether it is due, and never holds the turn back. */
+  tidy(user: string): void;
   /** The harness, once built. */
   harness(): Harness;
   /** The Lumiverse user this RPE plays for; null before one is set. */
@@ -2343,6 +2345,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
         // Once the reply has landed and no other run of the chat goes on (never during a run), the chat's old messages are hidden in Lumiverse
         // as his `history.hide` setting says; off as shipped. It never holds the next turn back, and stops at a batch's edge when one begins.
         if (run.released !== null && this.#d.runs.ofChat(run.user, run.chat).every((r) => r === run)) void this.#d.hide.afterTurn(run.user, run.chat, run.turn);
+        if (run.released !== null) this.#d.tidy(run.user);
       });
     await replied.promise;
   }

@@ -48,6 +48,8 @@ export const WORKSPACE_FOLDERS = ["shared", "agents"] as const;
 export const SESSIONS_FOLDER = "sessions";
 /** Where the owner's jobs of no chat keep their notes and sessions (C-23), under the tree's folder: in such a job's view its notes folder and `sessions/` stand at the root, and nothing else of a chat's level. RPE serves one user, so it is one folder. */
 export const JOBS_FOLDER = "jobs";
+/** What the migration carried of the user's own files (agents, skills, edited texts), under the tree's folder as `src/migrate/own-files.ts` names it: in force only where he switches a file on, and never removed by RPE. */
+export const IMPORTED_FOLDER = "imported";
 /** A session's turn folders. */
 export const TURNS_FOLDER = "turns";
 /** The folders of a turn agents may write in (plan §5.1). */
@@ -99,12 +101,13 @@ export function turnFolderName(n: number, turn: string): string {
   return `turn-${n}-${id8(turn)}`;
 }
 
-/** What a chat's folder takes is told by area (the Storage page): its notes, its turn folders, its sessions' own files, and the rest of its files. */
-export type StorageArea = "notes" | "turns" | "sessions" | "files";
+/** What a chat's folder takes is told by area (the Storage page): its notes, its lasting workspace, its turn folders, its sessions' own files, and the rest of its files. */
+export type StorageArea = "notes" | "workspace" | "turns" | "sessions" | "files";
 
 /** The area of a file of a chat by its segments below the chat's folder. */
 export function areaOf(rest: readonly string[]): StorageArea {
   if (rest[0] === NOTES_FOLDER) return "notes";
+  if (rest[0] === WORKSPACE_FOLDER) return "workspace";
   if (rest[0] === SESSIONS_FOLDER) return rest[2] === TURNS_FOLDER ? "turns" : "sessions";
   return "files";
 }
