@@ -428,6 +428,11 @@ function NoteHead(props: { icon: IconName; title: string; children?: ComponentCh
   );
 }
 
+/** A run that went on after RPE started again (`resumed`), in the notices file's words (`run_resumed`); undefined where the file holds no line for it. */
+export function resumedWords(event: Extract<TraceRecord["event"], { kind: "resumed"; run: unknown }>, notices: NoticeLines): string | undefined {
+  return noticeLine(notices, "run_resumed", { run: RUN_WORDS[event.run].toLowerCase(), ...(event.agents.length === 0 ? {} : { agents: event.agents.join(", ") }) });
+}
+
 function NoteView(props: { step: NoteStep; notices: NoticeLines }) {
   const record: TraceRecord = props.step.record;
   const { notices } = props;
@@ -561,6 +566,12 @@ function NoteView(props: { step: NoteStep; notices: NoticeLines }) {
           {event.job.report === undefined ? null : <Written text={event.job.report} />}
         </div>
       );
+    }
+    case "resumed": {
+      // A run that went on after RPE started again: the notices file's words, or the event as it came where the file holds no line for it.
+      const words = "run" in event ? resumedWords(event, notices) : undefined;
+      if (words === undefined) return <NoteHead icon="code" title={`${event.kind}: ${json(event)}`} />;
+      return <NoteHead icon="route" title={words} />;
     }
     case "agent_ended":
       return <NoteHead icon="check" title={`Ended: ${AGENT_WORDS[event.status].words}${event.limit === undefined ? "" : ` (at its limit on ${limitName(event.limit)}: ${limitCount(event.limit)})`}, ${counted(event.usage.calls, "call")}, ${tokenWords(event.usage)}`} />;
