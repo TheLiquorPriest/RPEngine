@@ -442,6 +442,11 @@ export function turnOps(deps: TurnRoutesDeps) {
       const files: TurnFileEntry[] = listed.map((e) => (e.folder ? { ...e, bytes: listed.filter((f) => !f.folder && f.name.startsWith(`${e.name}/`)).reduce((n, f) => n + f.bytes, 0) } : e));
       return { files, ...(found.status === "found" && found.stopped !== undefined ? { stopped: found.stopped } : {}) };
     },
+    /** Stops a turn going on now; says whether it was running. */
+    async stop(user: string, chat: string, turn: string) {
+      turnOf(user, chat, turn);
+      return { stopped: await turns.lane.stop(user, turn) };
+    },
   };
 }
 
@@ -518,10 +523,7 @@ export function turnRoutes(deps: TurnRoutesDeps) {
       does: "Stops a turn going on now; says whether it was running.",
       reply: stopReply,
       joined: true,
-      handle: async ({ user, params }) => {
-        turnOf(user, params.chat, params.turn);
-        return { stopped: await turns.lane.stop(user, params.turn) };
-      },
+      handle: ({ user, params }) => ops.stop(user, params.chat, params.turn),
     }),
     route({
       method: "POST",

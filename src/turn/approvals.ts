@@ -152,6 +152,14 @@ export class Approvals implements ApprovalsPort {
       .map(rowOf);
   }
 
+  /** The questions that wait for his word now, in every chat. */
+  waitingOf(user: string): ApprovalRow[] {
+    return this.deps.db
+      .query<ApprovalDb, [string]>("SELECT id, chat, turn, job, agent, call, tool, lane, args, asked, state, answer, answered FROM approval WHERE user = ?1 AND state = 'waiting' ORDER BY asked, id")
+      .all(user)
+      .map(rowOf);
+  }
+
   /** The cards, chips and approvals the earlier engine kept for a turn carried in, as they were (the `chip` table, source `import`). */
   chipsOf(user: string, chat: string, turn: string): { id: string; kind: string; at: number; data: JsonValue }[] {
     return this.deps.db

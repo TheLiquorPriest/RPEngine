@@ -153,6 +153,17 @@ export function reviewOps(turns: Turns) {
       const undone = await turns.writes.run(() => s.undo(id), "undoing a change from the turn's card");
       return await undoAnswer(undone);
     },
+    /** The user's word on a question a lane set to Confirm is waiting on: go ahead (`go` true), or not, with a reason the agent is given. Says whether it reached a question that was waiting. */
+    async answer(user: string, approval: string, body: unknown) {
+      const word = answerOf(body);
+      if (word === null) throw new RouteError(400, "Your word is go, true or false, and with false a reason.");
+      const done = await turns.approvals.answer(user, approval, word);
+      return done.ok ? { answered: true, state: "answered" as const } : { answered: false, state: done.why };
+    },
+    /** The questions that wait for the user's word now, in whichever chat or talk they were asked, each with the chat and the turn it was asked in (none for work tied to no turn). */
+    waiting(user: string) {
+      return turns.approvals.waitingOf(user).map((row) => ({ ...questionOf(row), chat: row.chat, turn: row.turn }));
+    },
   };
 }
 
@@ -188,12 +199,7 @@ export function reviewRoutes(turns: Turns) {
       does: "His word on a question a lane set to Confirm is waiting on: go ahead, or not with a reason the agent is given. Says whether it reached a question that was waiting.",
       body: answerBody,
       reply: answerReply,
-      handle: async ({ user, params, body }) => {
-        const word = answerOf(body);
-        if (word === null) throw new RouteError(400, "Your word is go, true or false, and with false a reason.");
-        const done = await turns.approvals.answer(user, params.approval, word);
-        return done.ok ? { answered: true, state: "answered" as const } : { answered: false, state: done.why };
-      },
+      handle: ({ user, params, body }) => ops.answer(user, params.approval, body),
     }),
   ] as const;
 }
