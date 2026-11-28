@@ -131,10 +131,13 @@ test("turn_usage and usage_read give where the tokens went and what a span spent
     expect(held(span)).toEqual({ usage: some.body as never });
     expect(linesOf(span)).toEqual([`What ${some.body.total.calls} model calls spent, over the newest ${some.body.turns} turns, in tokens, in all and by definition, operation, part, chat and day. Never money.`]);
   }
-  const ofChat = await page(b, `/api/v1/usage?chat=${CHAT}&from=0&to=${Date.now() + 60_000}&offset=-300`);
-  const timed = await offer.call("usage_read", { chat: CHAT, from: 0, to: Date.now() + 60_000, offset: -300 });
-  expect(held(timed).usage).toMatchObject({ turns: null });
-  expect((held(timed).usage as JsonObject).total).toEqual((ofChat.body as { total: JsonValue }).total);
+  const to = Date.now() + 60_000;
+  const ofChat = await page<{ total: JsonValue }>(b, `/api/v1/usage?chat=${CHAT}&from=0&to=${to}&offset=-300`);
+  const timed = await offer.call("usage_read", { chat: CHAT, from: 0, to, offset: -300 });
+  const usage = held(timed).usage;
+  if (!isObject(usage)) throw new Error("the answer carried no usage");
+  expect(usage).toMatchObject({ turns: null });
+  expect(usage.total).toEqual(ofChat.body.total);
   expect(first).not.toBe(second);
 
   const unknown = await offer.call("turn_usage", { turn: "no-such-turn" });
