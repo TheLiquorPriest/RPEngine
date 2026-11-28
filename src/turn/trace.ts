@@ -232,7 +232,11 @@ export function turnTrace(deps: TraceDeps): TurnTrace {
     event(record) {
       deps.runs.record(record);
       deps.calls.record(record);
-      const { scope } = record;
+      const { scope, event } = record;
+      // A run RPH took up again after RPE started: told once in RPE's log, with whose it is.
+      if (event.kind === "resumed" && "run" in event) {
+        deps.log.info(`A ${event.run} goes on after a restart, from where its record kept it; nothing it had already done is done again.`, { [event.run]: record.run, chat: scope.chat ?? null, turn: scope.turn ?? null, agent: record.agent?.definition ?? null, agents: event.agents });
+      }
       const to = scope.chat ?? LIVE_JOBS;
       const key = keyOf(scope);
       let at = open.get(key);
