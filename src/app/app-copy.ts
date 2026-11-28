@@ -5,7 +5,7 @@
 // the copy it replaces as known-good; a unit's pre-start step, written here once and never replaced by
 // an update, puts the known-good copy back when a swapped-in build does not come up.
 //
-//   <data>/app/current/      the copy the service runs: rpe.js, guidance/, guidance-harness/, ui/
+//   <data>/app/current/      the copy the service runs: rpe.js, guidance/, guidance-harness/, ui/, docs/, docs-harness/
 //   <data>/app/known-good/   the copy the last swap replaced
 //   <data>/app/next/         a build being checked; gone once it is swapped in or refused
 //   <data>/app/source.json   the file updates come from: { file, recorded }
@@ -21,9 +21,9 @@ import { statedHash, STATEMENT_FILE, verifyBuild } from "./build-statement";
 import { ownerOnlyFolder, readText, writeWhole } from "./disk";
 import type { CopyUpdate } from "./update";
 
-/** The app file in a build's folder, and the folders the app reads beside it. */
+/** The app file in a build's folder, and the folders the app reads beside it. The documents (RPE's and RPH's) are the build's own and not needed to run it: copied where they are there. */
 export const APP_FILE = "rpe.js";
-export const BESIDE_APP = ["guidance", "guidance-harness", "ui"] as const;
+export const BESIDE_APP = ["guidance", "guidance-harness", "ui", "docs", "docs-harness"] as const;
 /** The folders without which a build cannot run. */
 const REQUIRED = ["guidance", "guidance-harness"] as const;
 
