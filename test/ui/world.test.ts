@@ -6,15 +6,17 @@
 import { describe, expect, test } from "bun:test";
 import { Component, type ComponentChildren, h, render } from "preact";
 import { act } from "preact/test-utils";
-import type { OwnValues, WorldReply } from "../../src/shared/api";
+import type { OwnValues, WorldOverviewReply, WorldReply, WorldStateLine } from "../../src/shared/api";
 import { AppContext, type UiApp } from "../../src/ui/app";
 import type { RpeClient } from "../../src/ui/client";
 import { createGate } from "../../src/ui/gate";
 import { readWorld, WORLD_START, WorldPage, type WorldQuery, type WorldResult, WorldView, type WorldViewProps } from "../../src/ui/pages/world";
+import { MISSING_WORDS, OverviewView, type OverviewViewProps } from "../../src/ui/pages/world/overview";
 import { settle } from "./asking";
-import { openPage, type PageElement } from "./kept/dom";
+import { openPage, PageEvent, type PageElement } from "./kept/dom";
 import { CHAT, EARLIER, worldAt } from "./recorded";
-import { elements, expand, press, textOf } from "./vnodes";
+import { banners, elements, expand, press, textOf } from "./vnodes";
+import { OVERVIEW } from "./world-state-recorded";
 
 /** A gate with this chat's spoilers shown. */
 function openGate() {
@@ -232,4 +234,141 @@ describe("the World page as the web app draws it", () => {
       }
     });
   }
+});
+
+describe("the World page's Overview", () => {
+  function overview(read: WorldOverviewReply | null, over: Partial<OverviewViewProps> = {}) {
+    const calls: string[] = [];
+    const props: OverviewViewProps = { read, loading: false, problem: null, onLevel: (ref) => calls.push(`level ${ref}`), onName: (name) => calls.push(`name ${name}`), onQuest: (id) => calls.push(`quest ${id}`), ...over };
+    const tree = expand(h(OverviewView, props));
+    return { tree, text: textOf(tree), calls };
+  }
+  const line = (tree: unknown, kind: string, mark = "data-line") => elements(tree).filter((e) => e.props[mark] === kind);
+  const said = (tree: unknown, kind: string) => line(tree, kind).map((e) => textOf(e.props.children));
+
+  test("the sections are drawn as rows of their kinds, in order, with the clock and the scene above them and the edits since the newest turn counted", () => {
+    const { tree, text } = overview(OVERVIEW);
+    expect(text).toContain("At the chat's head, after turn 31.");
+    expect(text).toContain("The sections after Here took 412 of the 16,000 tokens they may.");
+    expect(elements(tree).find((e) => "data-since-edits" in e.props && textOf(e.props.children).includes("2 edits of yours since turn 31"))).toBeDefined();
+    expect(elements(tree).filter((e) => typeof e.props["data-section"] === "string").map((e) => e.props["data-section"])).toEqual(["now", "here", "above", "due", "passed", "open", "changed", "unsettled", "outline"]);
+    // The clock and the sky, and the scene's place, found in the lines.
+    expect(textOf(elements(tree).find((e) => e.props["data-now"] === "time")?.props.children)).toBe("Sat 14 Sep 1912, 9:40 PM · the clock is paused for this scene");
+    expect(textOf(elements(tree).find((e) => e.props["data-now"] === "weather")?.props.children)).toBe("Weather: north wind, sleet");
+    expect(textOf(elements(tree).find((e) => e.props["data-now"] === "scene")?.props.children)).toBe("Scene: The Lamp RoomIn Tree");
+    // Here: who is at hand, what they do and what they hold, each value with where it comes from.
+    const here = textOf(elements(tree).find((e) => e.props["data-section"] === "here")?.props.children);
+    expect(here).toContain("2 people (Ash, Moira Vell) · 1 thing · 1 due, the soonest in 30 minutes (arrival)");
+    expect(here).toContain("No since is recorded.");
+    expect(here).toContain("time: Sat 14 Sep 1912, 9:40 PM (kept by the calendar system, from Calder Point; the clock is paused for this scene)");
+    expect(here).toContain("keeper: Moira Vell (from Calder Point; exact, proposed, by the GM, turn 31)");
+    expect(here).toContain("Moira VellCharacter");
+    expect(here).toContain("doing: trimming the wick");
+    expect(here).toContain("Brass lanternItemequipped");
+    expect(here).toContain("“the long fog” is on the horizon in the Author's own words");
+    expect(here).toContain("Beside it");
+    expect(here).toContain("Tam is on the way to The Lamp Room, arriving in 25 minutes.");
+    expect(said(tree, "due")).toEqual(["arrival Ash is due on the stairs (in 30 minutes · at The Lamp Room · Ash)", "tide The tide turns (Sun 15 Sep 1912, 8:00 AM)"]);
+    expect(said(tree, "due_scene")).toEqual(["In the scene"]);
+    expect(said(tree, "fell_left")).toEqual(["1 of the 2 that fell due has no change recorded for it:"]);
+    expect(said(tree, "fell_due")).toEqual(["visit The supply boat came in (1 hour 30 minutes ago · Tam)"]);
+    expect(said(tree, "quest")[0]).toContain("quest The failing lamp: Asked, Moira Vell's (exact, by the GM, turn 31)");
+    expect(said(tree, "quest")[0]).toContain("What moves it on to Found has happened: nothing moves it but a call.");
+    expect(said(tree, "thread")).toEqual(["mystery The wreck's cargo hot (open · Calder Point)"]);
+    expect(said(tree, "changed")).toEqual(["story lane: 2 changes (set, move), to Moira Vell, Calder Point, by author"]);
+    expect(said(tree, "changed_his")).toEqual(["yours engine lane: 1 change of your own, to The Lamp Room; 1 did not apply"]);
+    expect(said(tree, "changed_none")).toEqual(["engine lane: nothing changed."]);
+    expect(said(tree, "unsettled_fact")).toEqual(["fact Moira Vell: age: “about sixty” (vague, assumed, unsourced, turn 30)"]);
+    expect(said(tree, "unsettled_value")).toEqual(["value The Lamp Room: glass: cracked (approximate, proposed, unsourced, turn 31)"]);
+    expect(said(tree, "unsettled_change")).toEqual(["change set (between turns, by player, about Moira Vell, not applied): unknown_entity — {}"]);
+    expect(said(tree, "unsettled_stopped")).toEqual(["no longer applies move (turn 30, about Tam): gone — {}"]);
+    expect(said(tree, "unsettled_hold")).toEqual(["held_twice Brass lantern; the tidy would move Brass lantern to The Lamp Room"]);
+    expect(said(tree, "realism")).toEqual(["Realism: story · money 2 · gear 1"]);
+  });
+
+  test("a level opens in the tree, a name a line gives opens by its name, and a quest opens on the Quests page", () => {
+    const { tree, calls } = overview(OVERVIEW);
+    const level = line(tree, "level_entity").find((e) => e.props["data-ref"] === "entity:moira");
+    const inTree = elements(level?.props.children).find((e) => e.type === "button" && textOf(e.props.children) === "In Tree");
+    (inTree?.props.onClick as () => void)();
+    const names = elements(line(tree, "changed")[0]?.props.children).filter((e) => e.type === "button");
+    expect(names.map((e) => textOf(e.props.children))).toEqual(["Moira Vell", "Calder Point"]);
+    (names[1]?.props.onClick as () => void)();
+    const quest = elements(line(tree, "quest")[0]?.props.children).find((e) => e.type === "button");
+    (quest?.props.onClick as () => void)();
+    expect(calls).toEqual(["level entity:moira", "name Calder Point", "quest lamp-fault"]);
+  });
+
+  test("a kind of line the page has no row for is drawn plainly from its fields, and no line of any section is left out", () => {
+    const { tree } = overview(OVERVIEW);
+    const unknown = line(tree, "ember_count");
+    expect(unknown.filter((e) => "data-plain" in e.props).map((e) => textOf(e.props.children))).toEqual(["ember count n: 3 · where: The Hall · lit: north, south"]);
+    const drawn = new Set(elements(tree).flatMap((e) => (typeof e.props["data-row"] === "string" ? [e.props["data-row"]] : [])));
+    const kinds = (Object.values(OVERVIEW.sections) as WorldStateLine[][]).flatMap((lines) => lines.map((l) => l.kind));
+    expect(kinds.filter((kind) => !drawn.has(kind))).toEqual([]);
+  });
+
+  test("a section the layout places that holds nothing says so, one it does not place is left out, and why there is nothing to show is said in words", () => {
+    const sparse = overview({ ...OVERVIEW, sinceEdits: 0, head: false, sections: { horizon: [], due: [], open: [] } });
+    expect(elements(sparse.tree).filter((e) => typeof e.props["data-section"] === "string").map((e) => e.props["data-section"])).toEqual(["here", "due", "open"]);
+    expect(sparse.text).toContain("Nothing is at hand.");
+    expect(sparse.text).toContain("Nothing is due in the time ahead.");
+    expect(sparse.text).toContain("As it stood after turn 31.");
+    expect(sparse.text).not.toContain("of yours since");
+    const none = overview({ ...OVERVIEW, turn: null, n: 0, sections: {}, tokens: 0, missing: "no_turn" });
+    expect(none.text).toBe(MISSING_WORDS.no_turn);
+    expect(overview({ ...OVERVIEW, sections: {}, missing: "no_layout" }).text).toContain("layout is switched off for this chat");
+    expect(overview(null, { loading: true }).text).toContain("Reading the world state…");
+    expect(banners(overview(null, { problem: "Chat chat-calder has no turn turn-9." }).tree)).toMatchObject([{ title: "The world state could not be read", text: expect.stringContaining("Chat chat-calder has no turn turn-9.") }]);
+  });
+});
+
+describe("the World page's bar of views", () => {
+  test("it opens on the tree, the bar changes the view, and the turn chosen in the picker the views share is the one the Overview reads at", async () => {
+    const page = openPage();
+    try {
+      const asked: { key: string; query: unknown }[] = [];
+      const client = {
+        call: ((key: string, _params: unknown, options?: { query?: unknown }) => {
+          asked.push({ key, query: options?.query });
+          if (key === "GET /api/v1/chats/:chat/turns") return Promise.resolve({ turns: EARLIER, more: false });
+          if (key === "GET /api/v1/chats/:chat/world") return Promise.resolve(worldAt("world", 1));
+          if (key === "GET /api/v1/chats/:chat/state/overview") return Promise.resolve(OVERVIEW);
+          return Promise.reject(new Error("not read here"));
+        }) as RpeClient["call"],
+      };
+      const root = page.document.createElement("div") as PageElement;
+      await act(() => {
+        render(h(AppContext.Provider, { value: { client, gate: openGate(), kept: () => new Promise(() => undefined) } as unknown as UiApp }, h(WorldPage, { chat: CHAT })), root as unknown as HTMLElement);
+      });
+      await act(() => settle());
+      const bar = () => root.querySelectorAll(".lre-seg").find((e) => e.getAttribute("aria-label") === "Views of the world")?.querySelectorAll("button") ?? [];
+      expect(bar().map((b) => [b.textContent, b.getAttribute("aria-pressed")])).toEqual([["Overview", "false"], ["Tree", "true"]]);
+      expect(root.textContent).toContain("Calder Point");
+      expect(asked.some((a) => a.key.endsWith("/state/overview"))).toBe(false);
+      await act(() => bar()[0]?.click());
+      await act(() => settle());
+      expect(root.querySelectorAll('[data-view="overview"]')).toHaveLength(1);
+      expect(root.textContent).toContain("The failing lamp");
+      expect(root.querySelectorAll("h2").map((e) => e.textContent)).toEqual(["World"]);
+      expect(asked.filter((a) => a.key.endsWith("/state/overview")).map((a) => a.query)).toEqual([{}]);
+      // The picker is the page's, and the Overview is read again at the turn it names.
+      const picker = root.querySelector("select");
+      if (picker === null) throw new Error("no picker");
+      picker.value = "turn-30";
+      await act(() => {
+        picker.dispatchEvent(new PageEvent("change"));
+      });
+      await act(() => settle());
+      expect(asked.filter((a) => a.key.endsWith("/state/overview")).map((a) => a.query)).toEqual([{}, { turn: "turn-30" }]);
+      // Back to the tree: it reads at that turn too.
+      await act(() => bar()[1]?.click());
+      await act(() => settle());
+      expect(asked.filter((a) => a.key === "GET /api/v1/chats/:chat/world").map((a) => a.query).at(-1)).toMatchObject({ turn: "turn-30" });
+      await act(() => render(null, root as unknown as HTMLElement));
+      expect(root.childNodes).toHaveLength(0);
+    } finally {
+      page.close();
+    }
+  });
 });

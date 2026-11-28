@@ -1,8 +1,8 @@
 // What the World page reads and sends: the tree at a level, a value's history, a level's typed systems,
-// what a turn's time brought due, what no longer applies on another swipe, what the chat plays by on its own,
-// and the owner's own edit.
+// what a turn's time brought due, what no longer applies on another swipe, the world state as the Author is
+// given it, what the world's search finds, what the chat plays by on its own, and the owner's own edit.
 
-import type { ApiRoutes, ChatUpgradeUndone, DueReply, EditOpAsk, NotAppliedReply, OwnAnswer, OwnAsk, OwnValues, RulesAnswer, RulesAsk, SystemsReply, TapReply, TurnId, ValueChangeShown, WorldReply } from "../../../shared/api";
+import type { ApiRoutes, ChatUpgradeUndone, DueReply, EditOpAsk, NotAppliedReply, OwnAnswer, OwnAsk, OwnValues, RulesAnswer, RulesAsk, SystemsReply, TapReply, TurnId, ValueChangeShown, WorldOverviewReply, WorldReply, WorldSearchReply } from "../../../shared/api";
 import { replyOf, type RpeClient } from "../../client";
 import type { PageOf } from "../../reading";
 import { errorWords } from "../../words";
@@ -60,6 +60,19 @@ export function readDue(client: Pick<RpeClient, "call">, chat: string, turn: Tur
 /** What no longer applies on the swipe an earlier reply now shows. */
 export function readNotApplied(client: Pick<RpeClient, "call">, chat: string): Promise<NotAppliedReply> {
   return client.call("GET /api/v1/chats/:chat/state/not-applied", { chat }).then(replyOf);
+}
+
+/** The world state of the chat as data (what the Author is given, its sections as lines), at a turn or, with none, at the chat's head with the edits of his since. */
+export function readOverview(client: Pick<RpeClient, "call">, chat: string, turn: TurnId | null): Promise<WorldOverviewReply> {
+  return client.call("GET /api/v1/chats/:chat/state/overview", { chat }, { query: turn === null ? {} : { turn } }).then(replyOf);
+}
+
+/** The sorts of thing the world's search finds. */
+export type SearchKind = NonNullable<ApiRoutes["GET /api/v1/chats/:chat/world/search"]["query"]["kind"]>;
+
+/** What the world's search finds for words, best first: of one sort when `kind` is given, at most `limit` (the chat's own count when none), as it stood at a turn or at the head. */
+export function readSearch(client: Pick<RpeClient, "call">, chat: string, words: string, kind: SearchKind | undefined, limit: number | undefined, turn: TurnId | null): Promise<WorldSearchReply> {
+  return client.call("GET /api/v1/chats/:chat/world/search", { chat }, { query: { words, ...(kind === undefined ? {} : { kind }), ...(limit === undefined ? {} : { limit }), ...(turn === null ? {} : { turn }) } }).then(replyOf);
 }
 
 /** The owner's own edit of a value or a fact: recorded as his change (source `player`), told to the Author at the next turn when `tell`. */
