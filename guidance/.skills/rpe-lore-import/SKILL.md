@@ -18,8 +18,8 @@ The tools below are found with `tool_search`. `lore_read` and `lore_search` read
 Import from lore turns entries of the user's books into data for one of their worlds: people and other entities, places, and the routes between them. It is one of Build's model jobs.
 
 1. Ask which world, and which books. Read what the world's draft already holds, so that you can say what the import would add (an import only adds; something the world has already is left as it is).
-2. Start it with `build_job_start`, the kind `import_lore`, with the books the user chose. Follow it with `build_jobs`.
-3. It proposes and writes nothing. It proposes only what the entries state, never the player's character, and each proposal names the entry it comes from. The user reviews the proposals in Build, ticks those they want, and applies them to the draft. Then the draft is committed, and a chat playing the world is moved on to the new revision. Tell the user each of these steps as it comes.
+2. Start it with `build_job_start`, the kind `import_lore`, with the books the user chose. Follow it with `build_jobs_list`.
+3. It proposes and writes nothing. It proposes only what the entries state, never the player's character, and each proposal names the entry it comes from. Read the proposals with `build_job_read` and tell the user what each adds, in plain words, with the ones that have problems named. The user chooses which they want: the page's review is theirs too, and applying is the user's call. On their word, apply the ones they chose to the draft with `build_job_apply`. Then the draft is committed, and a chat playing the world is moved on to the new revision. Tell the user each of these steps as it comes.
 
 To make lore entries from text the user pastes, the job is Index this text (the kind `index_text`).
 

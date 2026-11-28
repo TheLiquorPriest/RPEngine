@@ -45,6 +45,7 @@ export interface BuildTakes {
 
 /** `takes` is asked once the turn lane is mounted, whose store Build serves over: the routes are made then. */
 export function buildArea(takes: () => BuildTakes): Area {
+  let service: WorldService | null = null;
   let jobs: JobHome | null = null;
   let models: ModelJobs | null = null;
   return {
@@ -56,9 +57,21 @@ export function buildArea(takes: () => BuildTakes): Area {
     fills: {
       views: async (scope, agent, ref) => (models === null ? null : await models.views(scope, agent, ref)),
       jobTools: async (scope) => (models === null ? [] : await models.tools(scope)),
+      // His worlds and Build's jobs, as the Assistant's tools of the worlds call them: the same service and job home the routes use.
+      assistant: {
+        worlds: () => {
+          if (service === null) throw new Error("Build is not mounted yet.");
+          return service;
+        },
+        buildJobs: () => {
+          if (jobs === null) throw new Error("Build's jobs are not mounted yet.");
+          return jobs;
+        },
+      },
     },
     mounted: async (at) => {
       const { lore, rph, ...deps } = takes();
+      service = deps.worlds;
       at.routes.add("worlds", [...worldsRoutes(deps.worlds, (await worldLimitsOf(at)).bodyBytes), ...chatsRoutes(deps.worlds)]);
       at.routes.add("lore", loreRoutes(new BuildLore({ ...lore, worlds: deps.worlds, store: deps.store, db: at.db, queue: at.writes, log: at.log }), new IndexEntries({ db: at.db, queue: at.writes, worlds: deps.worlds, books: lore.books, writes: lore.writes, index: lore.index })));
       models = new ModelJobs({ rph, worlds: deps.worlds, books: lore.books, log: at.log, limits: () => jobLimitsOf(at) });

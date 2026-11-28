@@ -53,6 +53,11 @@ interface Target {
   service: NonNullable<Call["deps"]["worlds"]>;
 }
 
+/** A call of no chat (a Build job's, a talk's) is made with no chat id: it works on a stored world its arguments name, and reads nothing of a chat's play. */
+function ofNoChat(call: Call): boolean {
+  return call.scope.chat === "";
+}
+
 function targetOf(call: Call, reply: Reply, args: JsonObject): Target | null {
   const service = call.deps.worlds;
   if (service === undefined) {
@@ -60,7 +65,7 @@ function targetOf(call: Call, reply: Reply, args: JsonObject): Target | null {
     return null;
   }
   const named = textArg(args, "world");
-  const world = named ?? call.deps.store.chat(call.scope.chat)?.world ?? null;
+  const world = named ?? (ofNoChat(call) ? null : (call.deps.store.chat(call.scope.chat)?.world ?? null));
   if (world === null) {
     reply.line("world_not_named", {}).fail();
     return null;
@@ -146,6 +151,7 @@ const read: ToolSpec = {
       // The draft as it stands, what the chat plays now, or a revision as it was kept.
       let doc: JsonValue;
       if (source === "playing") {
+        if (ofNoChat(call)) return reply.line("world_no_chat", { tool: call.tool }).fail();
         const playing = Reading.of(call);
         if (!(playing instanceof Reading)) return saysUnreadable(reply, playing);
         doc = playing.doc as unknown as JsonValue;

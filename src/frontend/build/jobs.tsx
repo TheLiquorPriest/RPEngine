@@ -13,7 +13,8 @@
 import { useEffect, useId, useMemo, useState } from "preact/hooks";
 import { hasOwn, isRecord } from "../../shared/json";
 import type { JsonObject, JsonValue } from "../../shared/json";
-import { addToLoreIndex, loreIndexJson, loreSourceOf } from "../../shared/lore";
+import { reviewedValue } from "../../shared/job-apply";
+import { addToLoreIndex, loreIndexJson } from "../../shared/lore";
 import type { JobKind, JobProposal, JobResult, JobSummary } from "../../shared/jobs";
 import type { LoreBookView } from "../../shared/lore-views";
 import type { LoreIndex } from "../../shared/world";
@@ -83,11 +84,7 @@ export function keptJobs(all: Readonly<Record<string, JobState>>, worldId: strin
  */
 export function proposalWrites(worldId: string, proposals: readonly JobProposal[], accepted: ReadonlySet<string>, index?: LoreIndex): Req<"lre.editor">[] {
   const chosen = proposals.filter((p) => accepted.has(p.id));
-  const puts = chosen.map((p): Req<"lre.editor"> => {
-    const value = p.value;
-    const reviewed = p.collection === "lore" && typeof value === "object" && value !== null && !Array.isArray(value) && loreSourceOf(value.source).kind === "ai" ? { ...value, source: { kind: "ai", status: "accepted" } } : value;
-    return { type: "lre.editor", worldId, base: null, op: "put", collection: p.collection, id: p.key, value: reviewed };
-  });
+  const puts = chosen.map((p): Req<"lre.editor"> => ({ type: "lre.editor", worldId, base: null, op: "put", collection: p.collection, id: p.key, value: reviewedValue(p) }));
   const filed = chosen.filter((p) => p.collection === "lore" && p.index !== undefined && (p.index.terms.length > 0 || p.index.topics.length > 0));
   if (!index || filed.length === 0) return puts;
   const merged = filed.reduce((acc, p) => (p.index ? addToLoreIndex(acc, p.key, p.index) : acc), index);

@@ -7,10 +7,9 @@
 // makes it the head.
 
 import type { JsonObject, JsonValue } from "../shared/json";
-import { hasOwn, isRecord } from "../shared/json";
-import { pointerOf } from "../shared/json-patch";
-import { addToLoreIndex, loreIndexJson, loreSourceOf } from "../shared/lore";
-import type { JobKind, JobProposal, JobSummary } from "../shared/jobs";
+import { hasOwn } from "../shared/json";
+import { chosenProposals, proposalPatch } from "../shared/job-apply";
+import type { JobKind, JobSummary } from "../shared/jobs";
 import type { Args } from "./args";
 import { intArg, neededText, textArg, textsArg, ToolError } from "./args";
 import { editTool } from "./live";
@@ -97,12 +96,6 @@ async function jobOf(ctx: ToolContext, worldId: string, jobId: string): Promise<
   throw new ToolError(`World ${worldId} keeps no job ${jobId}. Its jobs: ${jobs.map((j) => `${j.jobId} (${j.kind}, ${j.status})`).join(", ") || "none"}. A job that ended is kept with the last few; one dismissed is gone.`);
 }
 
-/** The value a proposal writes: an AI-written lore entry counts as reviewed once applied, as Build's Apply has it. */
-function reviewed(p: JobProposal): JsonValue {
-  const value = p.value;
-  return p.collection === "lore" && isRecord(value) && loreSourceOf(value.source).kind === "ai" ? { ...value, source: { kind: "ai", status: "accepted" } } : value;
-}
-
 async function applyTool(args: Args, ctx: ToolContext): Promise<ToolResult> {
   const worldId = worldIdOf(args);
   const jobId = neededText(args, "jobId", "the job's id (lre_jobs lists them)");
@@ -115,22 +108,12 @@ async function applyTool(args: Args, ctx: ToolContext): Promise<ToolResult> {
   const unknown = (picked ?? []).filter((id) => !proposals.some((p) => p.id === id));
   if (unknown.length > 0) throw new ToolError(`Job ${jobId} has no proposal ${unknown.join(", ")}. Its proposals: ${clip(proposals.map((p) => p.id).join(", "), 2000)}.`);
   // By default what Build's review starts ticked on its checks: a proposal with problems is applied only when named.
-  const chosen = picked === undefined ? proposals.filter((p) => (p.problems?.length ?? 0) === 0) : proposals.filter((p) => picked.includes(p.id));
+  const chosen = chosenProposals(proposals, picked);
   if (chosen.length === 0) throw new ToolError(picked === undefined && proposals.length > 0 ? `Every proposal of job ${jobId} has problems (lre_job lists them): name the ones you accept anyway with proposals.` : `Job ${jobId} has no proposals left to apply.`);
   if (chosen.length > 450) throw new ToolError(`That is ${chosen.length} proposals; apply at most 450 at once (name them with proposals).`);
   const draft = await ctx.live().draft(worldId);
   if (expected !== undefined && draft.version !== expected) throw new ToolError(`Nothing applied: the draft of ${worldId} is at version ${draft.version}, not ${expected}. It was written since you read it (by the user in Build, or another agent). Read it again (lre_draft), then apply against version ${draft.version}.`);
-  const doc = draft.draft as unknown as Record<string, unknown>;
-  const ops: JsonObject[] = [];
-  // A collection the draft doesn't have yet (no maps, say) is made first, so each item can go into it.
-  for (const collection of new Set(chosen.map((p) => p.collection))) if (!isRecord(doc[collection])) ops.push({ op: "add", path: pointerOf([collection]), value: {} });
-  for (const p of chosen) ops.push({ op: "add", path: pointerOf([p.collection, p.key]), value: reviewed(p) });
-  // The lookup terms and topics accepted lore entries join, merged into the draft's table in the same write.
-  const filed = chosen.filter((p) => p.collection === "lore" && p.index !== undefined && (p.index.terms.length > 0 || p.index.topics.length > 0));
-  if (filed.length > 0) {
-    const merged = filed.reduce((index, p) => (p.index ? addToLoreIndex(index, p.key, p.index) : index), draft.draft.loreIndex);
-    ops.push({ op: "add", path: "/loreIndex", value: loreIndexJson(merged) });
-  }
+  const ops = proposalPatch(draft.draft, chosen);
   // One patch at the version read: all of it lands or none, and a write in between is refused, not overwritten.
   const edit = await editTool(ctx.live(), { worldId, ops, expectVersion: draft.version }, ctx.serialize);
   if (edit.isError) return edit;

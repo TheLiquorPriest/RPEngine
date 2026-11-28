@@ -6,7 +6,7 @@
 import type { UpgradePicks } from "../shared/ledger";
 import { route, shape } from "../app";
 import type { WorldService } from "../worlds/service";
-import { refusalOf } from "./worlds-routes";
+import { guarded } from "./worlds-routes";
 
 const T = shape.text();
 const field = shape.field;
@@ -29,14 +29,6 @@ const worldChat = shape.named(
     reason: opt(T, "Why the chat cannot be moved on."),
   }),
 );
-
-async function guarded<A>(work: () => Promise<A>): Promise<A> {
-  try {
-    return await work();
-  } catch (error) {
-    return refusalOf(error);
-  }
-}
 
 export function chatsRoutes(service: WorldService) {
   return [

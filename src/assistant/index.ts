@@ -5,10 +5,15 @@
 
 import type { FilesPort, HostTool, RunScope } from "rp-harness/contract";
 import { portTexts, readConfig } from "../app/config-read";
+import type { NumberSettings } from "../app/setting-list";
+import { IFACE_SETTING_DEFS } from "../iface/kit";
 import { guidanceTexts } from "../turn/texts";
 import { type AssistantDeps, familyTools } from "./kit";
 import { ASSISTANT_AGENT, ASSISTANT_SETTINGS, type AssistantSettings, DOCS_SETTING_DEFS } from "./settings";
 import { FAMILIES } from "./tools/list";
+
+/** What the Assistant's tools of worlds read of the engine's own settings, as the engine's world tools read them. */
+const WORLD_DEFS = { worldChars: IFACE_SETTING_DEFS.worldChars, worldListed: IFACE_SETTING_DEFS.worldListed } as const satisfies NumberSettings<"worldChars" | "worldListed">;
 
 export { type AssistantDeps, isTalk, TALK_SESSION } from "./kit";
 export { ASSISTANT_SETTINGS } from "./settings";
@@ -16,7 +21,7 @@ export { ASSISTANT_SETTINGS } from "./settings";
 /** The Assistant's tools for a talk, every family's, worded and set at the thread's levels: a chat's, or the user's own for a talk of no chat. */
 export async function assistantTools(deps: AssistantDeps, scope: RunScope, files: FilesPort): Promise<HostTool[]> {
   const at = scope.chat === undefined ? { user: scope.user } : scope;
-  const read = readConfig(await portTexts(files, at), deps.app.log, ASSISTANT_SETTINGS);
-  const settings: AssistantSettings = { agent: String(read.value(ASSISTANT_AGENT)), ...read.numbers(DOCS_SETTING_DEFS) };
+  const read = readConfig(await portTexts(files, at), deps.app.log, [...ASSISTANT_SETTINGS, ...Object.values(WORLD_DEFS)]);
+  const settings: AssistantSettings = { agent: String(read.value(ASSISTANT_AGENT)), ...read.numbers(DOCS_SETTING_DEFS), ...read.numbers(WORLD_DEFS) };
   return await familyTools(FAMILIES, deps, guidanceTexts(files, at, deps.app.log), settings);
 }

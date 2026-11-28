@@ -1,0 +1,8 @@
+---
+description: How the Assistant's worlds tools are called - worlds_list, starters_list, world_create, world_import, world_export, world_draft_read, world_draft_edit, world_check, world_changes, world_draft_commit, world_draft_discard, world_draft_restore, world_delete, world_chats, world_attach, chat_upgrade, chat_upgrade_undo and the build_job tools. It says how to call them, not when. Delete this file and an agent that finds them by search is given no such guide.
+---
+The worlds family is the user's stored worlds and Build, as the Build pages do them, each on the user's word. A world is named by its id, from worlds_list; left out, it is the world this thread's chat plays, and a thread of no chat must name it. world_draft_read gives where the draft stands and its version: name that version in a write (world_draft_edit, world_draft_commit, world_draft_discard, world_draft_restore, build_job_apply), and a draft that has moved on since is never overwritten. The document itself is read with the world tools' reads: world_read (source draft or revision) at a JSON pointer, world_shape, world_status and world_history, which serve a stored world a thread of no chat names; what a chat plays now (source playing) needs the chat. Build's jobs propose and write nothing into the world until build_job_apply; a commit makes the draft the head, and chat_upgrade moves a chat on to it.
+
+    tool_use {"name": "worlds_list", "args": {}}
+    tool_use {"name": "world_draft_read", "args": {"world": "w_a-world"}}
+    tool_use {"name": "world_draft_edit", "args": {"world": "w_a-world", "ops": [{"op": "replace", "path": "/entities/bram/name", "value": "Bram Coyle"}], "version": 4}}
