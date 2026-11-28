@@ -52,7 +52,11 @@ export function pathEventsAtHead(s: UserStore, chat: string): PathEvent[] {
   return out;
 }
 
-/** His edits on the chat, newest first, as GM → This chat lists them: each edit's events worded, with the id that undoes it; an undone one is left out. */
+/**
+ * His edits on the chat, newest first, as GM → This chat lists them: each edit's events worded, with the id that undoes it. An undone one
+ * is left out: an Undo records the reversal of one change of each unit of the edit (the store takes the rest of the unit with it), citing
+ * it, so one change of the edit cited by an Undo is the edit undone, by whichever road the Undo came.
+ */
 function editsOf(s: UserStore, chat: string, ctx: ReadContext): GmView["edits"] {
   const undone = new Set<number>();
   const edits = new Map<string, { message: string; events: LedgerEvent[]; ids: number[] }>();
@@ -69,7 +73,7 @@ function editsOf(s: UserStore, chat: string, ctx: ReadContext): GmView["edits"] 
     edits.set(tap, edit);
   }
   return [...edits.entries()]
-    .filter(([, e]) => !e.ids.every((id) => undone.has(id)) && e.events.length > 0)
+    .filter(([, e]) => !e.ids.some((id) => undone.has(id)) && e.events.length > 0)
     .reverse()
     .slice(0, GM_EDITS)
     .map(([tap, e], i) => ({ messageId: e.message, seq: i, lines: authorLines(ctx.registry, ctx.world, ctx.state, e.events, 12), undo: tap }));
