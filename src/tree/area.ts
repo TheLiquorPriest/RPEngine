@@ -33,7 +33,7 @@ export function treeArea(takes: () => TreeTakes): Area {
   const given: TreeFilesService = { read: (user, ask) => held().read(user, ask), write: (user, ask) => held().write(user, ask), switchRule: (user, name, ask) => held().switchRule(user, name, ask) };
   return {
     name: "tree",
-    fills: { assistant: { definitionFiles: given } },
+    fills: { assistant: { definitionFiles: given, ruleSwitch: given } },
     tables: [TREE_TABLES],
     settings: TREE_SETTINGS,
     mount: async (at) => {
