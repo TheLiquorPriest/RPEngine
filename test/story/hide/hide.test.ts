@@ -4,13 +4,13 @@
 // Every user, chat and message is invented.
 
 import { Database } from "bun:sqlite";
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import type { Log } from "rp-harness/contract";
 import type { LiveHub } from "../../../src/app";
 import { Migrations, migrate } from "../../../src/app/migrations";
 import { type HideDoor, HistoryHide } from "../../../src/story/hide";
 import { HIDE_DEFAULTS, type HideSettings } from "../../../src/story/hide/plan";
-import { hiddenRows, keepHidden } from "../../../src/story/hide/record";
+import { hiddenRows, keepHidden, landHidden } from "../../../src/story/hide/record";
 import { STORY_MIGRATIONS } from "../../../src/story/schema";
 
 const USER = "user-wren";
@@ -20,13 +20,22 @@ interface Bed {
   db: Database;
   hide: HistoryHide;
   /** The chat's path as the stand-in Lumiverse holds it. */
-  path: { id: string; hidden: boolean }[];
+  path: { id: string; hidden: boolean; user?: boolean }[];
   /** Each call made of the stand-in's `bulk-hide`: its ids and whether it hid them. */
   calls: { ids: string[]; hidden: boolean }[];
   told: unknown[];
   logged: string[];
   settings: HideSettings;
-  door: { anchor: string | null; refuseAt: number | null; running: boolean };
+  door: {
+    anchor: string | null;
+    refuseAt: number | null;
+    /** The call whose answer is lost: Lumiverse did what it was asked ("applied") or nothing ("unapplied"), and RPE hears no answer. */
+    lost: { at: number; applied: boolean } | null;
+    running: boolean;
+    paused: boolean;
+    /** Done before each call is made, after RPE's `before` step: what he does in Lumiverse meanwhile. */
+    during?: (call: number) => Promise<void> | void;
+  };
 }
 
 function bed(count: number, over: Partial<HideSettings> = {}): Bed {
@@ -34,25 +43,32 @@ function bed(count: number, over: Partial<HideSettings> = {}): Bed {
   const migrations = new Migrations();
   migrations.add("story", STORY_MIGRATIONS);
   migrate(db, migrations, { user: USER, version: "1.0.0", backups: "unused", now: () => 0 });
-  const path = Array.from({ length: count }, (_, i) => ({ id: `m${i}`, hidden: false }));
+  const path: Bed["path"] = Array.from({ length: count }, (_, i) => ({ id: `m${i}`, hidden: false }));
   const calls: Bed["calls"] = [];
   const told: unknown[] = [];
   const logged: string[] = [];
   const settings: HideSettings = { ...HIDE_DEFAULTS, ...over };
-  const state: Bed["door"] = { anchor: null, refuseAt: null, running: false };
+  const state: Bed["door"] = { anchor: null, refuseAt: null, lost: null, running: false, paused: false };
+  let tried = 0;
   const door: HideDoor = {
-    path: async () => path,
+    path: async () => path.map((m) => ({ ...m })),
     anchor: async () => state.anchor,
     texts: async (_chat, n) => path.slice(0, n).map(() => "x".repeat(400)),
     setHidden: async (_user, _chat, ids, hidden, pace, steps) => {
       let sent = 0;
       let made = 0;
       for (let at = 0; at < ids.length; at += pace.batch) {
-        const batch = ids.slice(at, at + pace.batch);
-        await steps.before?.(batch);
-        if (state.refuseAt === calls.length) {
+        const batch = (await steps.before?.(ids.slice(at, at + pace.batch))) ?? ids.slice(at, at + pace.batch);
+        if (batch.length === 0) continue;
+        const call = tried++;
+        await state.during?.(call);
+        if (state.refuseAt === call) {
           await steps.refused?.(batch);
           throw new Error("Lumiverse answered 404: Chat not found.");
+        }
+        if (state.lost?.at === call) {
+          if (state.lost.applied) for (const m of path) if (batch.includes(m.id)) m.hidden = hidden;
+          throw new Error("Lumiverse at http://lumiverse.invalid cannot be reached: the connection was reset.");
         }
         calls.push({ ids: [...batch], hidden });
         made++;
@@ -75,6 +91,7 @@ function bed(count: number, over: Partial<HideSettings> = {}): Bed {
     settings: async () => ({ hide: settings, charsPerToken: 4 }),
     covered: () => new Set(path.map((m) => m.id)),
     running: () => state.running,
+    paused: () => state.paused,
   });
   return { db, hide, path, calls, told, logged, settings, door: state };
 }
@@ -82,6 +99,7 @@ function bed(count: number, over: Partial<HideSettings> = {}): Bed {
 test("what Lumiverse tells keeps RPE's record true: a message he showed again is released, a deleted one's row goes, a fork copies, a deleted chat's rows go", async () => {
   const { db, hide } = bed(4);
   keepHidden(db, USER, CHAT, ["m0", "m1", "m2"], 10, "turn-1");
+  landHidden(db, USER, CHAT, ["m0", "m1", "m2"], 10);
   expect([...hide.rpeHidden(USER, CHAT)]).toEqual(["m0", "m1", "m2"]);
   // A hidden mark set again (RPE's own call told back) changes nothing; one taken off by him releases the row.
   await hide.heard(USER, { kind: "message-edited", chat: CHAT, message: "m0", hidden: true });
@@ -211,5 +229,91 @@ test("the status names what RPE holds as hidden by its place on the path, and th
     coveredOnly: true,
     running: false,
     failed: null,
+  });
+});
+
+describe("what the review found", () => {
+  test("a call whose answer is lost and that hid nothing is planned again at the next turn, never read as his unhide", async () => {
+    const b = bed(10, { by: "messages", keep: 4, batch: 3 });
+    b.door.lost = { at: 0, applied: false };
+    await b.hide.afterTurn(USER, CHAT, "turn-1");
+    expect(b.path.filter((m) => m.hidden)).toEqual([]);
+    expect(await b.hide.status(USER, CHAT)).toMatchObject({ count: 0, released: 0 });
+    b.door.lost = null;
+    await b.hide.afterTurn(USER, CHAT, "turn-2");
+    expect(b.path.filter((m) => m.hidden).map((m) => m.id)).toEqual(["m0", "m1", "m2", "m3", "m4", "m5"]);
+    expect(await b.hide.status(USER, CHAT)).toMatchObject({ count: 6, released: 0 });
+    expect(hiddenRows(b.db, USER, CHAT).every((r) => r.landedAt !== null && r.releasedAt === null)).toBe(true);
+  });
+
+  test("a call whose answer is lost but that hid them is RPE's at the next turn: landed, and counted", async () => {
+    const b = bed(10, { by: "messages", keep: 4, batch: 3 });
+    b.door.lost = { at: 1, applied: true };
+    await b.hide.afterTurn(USER, CHAT, "turn-1");
+    // The first batch landed; the second hid m3-m5 with no answer: neither counted nor released yet.
+    expect(await b.hide.status(USER, CHAT)).toMatchObject({ count: 3, released: 0 });
+    b.door.lost = null;
+    await b.hide.afterTurn(USER, CHAT, "turn-2");
+    expect(await b.hide.status(USER, CHAT)).toMatchObject({ count: 6, released: 0 });
+    expect(b.calls).toHaveLength(1);
+  });
+
+  test("rows RPE wrote before it stopped, with no call made, are planned again, never released", async () => {
+    const b = bed(10, { by: "messages", keep: 4 });
+    keepHidden(b.db, USER, CHAT, ["m0", "m1", "m2"], 10, "turn-1");
+    await b.hide.afterTurn(USER, CHAT, "turn-2");
+    expect(b.path.filter((m) => m.hidden).map((m) => m.id)).toEqual(["m0", "m1", "m2", "m3", "m4", "m5"]);
+    expect(await b.hide.status(USER, CHAT)).toMatchObject({ count: 6, released: 0 });
+  });
+
+  test("an Unhide all batch whose answer is lost is never read as his unhide: with the setting on, the next turn hides them again", async () => {
+    const b = bed(10, { by: "messages", keep: 4, batch: 6 });
+    await b.hide.afterTurn(USER, CHAT, "turn-1");
+    b.door.lost = { at: 1, applied: true };
+    await expect(b.hide.unhideAll(USER, CHAT)).rejects.toThrow("cannot be reached");
+    expect(b.path.filter((m) => m.hidden)).toEqual([]);
+    expect(await b.hide.status(USER, CHAT)).toMatchObject({ count: 0, released: 0 });
+    // His word arrives late, as Lumiverse's event: it releases nothing whose unhide was RPE's own.
+    await b.hide.heard(USER, { kind: "message-edited", chat: CHAT, message: "m0", hidden: false });
+    expect(hiddenRows(b.db, USER, CHAT).some((r) => r.releasedAt !== null)).toBe(false);
+    b.door.lost = null;
+    await b.hide.afterTurn(USER, CHAT, "turn-2");
+    expect(await b.hide.status(USER, CHAT)).toMatchObject({ count: 6, released: 0 });
+  });
+
+  test("an edit heard while a call is out releases nothing that Lumiverse then hides", async () => {
+    const b = bed(10, { by: "messages", keep: 4, batch: 3 });
+    let heard: Promise<void> | null = null;
+    b.door.during = (call) => {
+      // Lumiverse tells of m3 as shown (his edit of it, before RPE's second call lands).
+      if (call === 1) heard = b.hide.heard(USER, { kind: "message-edited", chat: CHAT, message: "m3", hidden: false });
+    };
+    await b.hide.afterTurn(USER, CHAT, "turn-1");
+    await heard;
+    expect(b.path.find((m) => m.id === "m3")?.hidden).toBe(true);
+    expect(b.hide.rpeHidden(USER, CHAT).has("m3")).toBe(true);
+    expect(await b.hide.status(USER, CHAT)).toMatchObject({ count: 6, released: 0 });
+  });
+
+  test("an anchor he sets while the batches go on keeps itself and everything after it shown", async () => {
+    const b = bed(10, { by: "messages", keep: 4, batch: 3 });
+    b.door.during = (call) => {
+      if (call === 0) b.door.anchor = "m4";
+    };
+    await b.hide.afterTurn(USER, CHAT, "turn-1");
+    expect(b.calls.map((c) => c.ids)).toEqual([["m0", "m1", "m2"], ["m3"]]);
+    expect(b.path.filter((m) => m.hidden).map((m) => m.id)).toEqual(["m0", "m1", "m2", "m3"]);
+    expect(hiddenRows(b.db, USER, CHAT).map((r) => r.message)).toEqual(["m0", "m1", "m2", "m3"]);
+  });
+
+  test("while the chat waits on an edit of his to be told, nothing is hidden; once it is told, the next turn's end hides", async () => {
+    const b = bed(10, { by: "messages", keep: 4 });
+    b.door.paused = true;
+    await b.hide.afterTurn(USER, CHAT, "turn-1");
+    expect(b.calls).toEqual([]);
+    expect(b.logged.some((m) => m.includes("while an edit of his waits"))).toBe(true);
+    b.door.paused = false;
+    await b.hide.afterTurn(USER, CHAT, "turn-2");
+    expect(b.calls).toHaveLength(1);
   });
 });

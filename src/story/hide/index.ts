@@ -1,21 +1,26 @@
-// Old messages hidden in Lumiverse by RPE (plan 3.2.1 item 11), as a chat's work: after a turn's reply has landed, never during a run,
+// Old messages hidden in Lumiverse by RPE (plan 3.2.1 item 11), as a chat's work: after a turn's reply has landed, never while a turn of
+// the chat goes on (a run, an intake, a generation Lumiverse told begun) and never while an edit RPE heard waits to be told to a turn,
 // the plan of what to hide (`plan.ts`) is made from the chat's path as Lumiverse holds it now, RPE's own record (`record.ts`) and his
-// settings, and carried out through the door's `bulk-hide` in paced batches, each batch's rows written before Lumiverse is asked and
-// taken back where it refused. A failure is logged and told to the chat's pages as its activity line, and the next turn tries again:
-// nothing is kept waiting, and nothing runs on a timer. With `history.hide.by` off (as shipped) nothing is read or written; turning it
-// off shows nothing again by itself. On his word alone, Unhide all shows again every message RPE hid and still holds as its own, and its
-// rows go; a message he showed again himself stays released, so it is never hidden again.
+// settings, and carried out through the door's `bulk-hide` in paced batches. Each batch's rows are written before Lumiverse is asked,
+// landed when it answers, and taken back where it refused; before each batch the chat's history anchor is read again, and what lies at
+// or after it is left out, so his anchor is never hidden and never cleared. A failure is logged and told to the chat's pages as its
+// activity line, and the next turn tries again: nothing is kept waiting, and nothing runs on a timer. With `history.hide.by` off (as
+// shipped) nothing is read or written; turning it off shows nothing again by itself. On his word alone, Unhide all shows again every
+// message RPE hid and still holds as its own, and its rows go; a message he showed again himself stays released, so it is never hidden
+// again.
 //
-// What Lumiverse tells of the chat keeps the record true between turns: a message RPE hid shown again (he unhid it) is released, a
-// message deleted drops its row, a chat deleted drops its rows, and a fork copies them. Those events are never needed for RPE's own
-// marks: each turn's plan reads the path afresh and releases what it finds shown that RPE holds as hidden.
+// What Lumiverse tells of the chat keeps the record true between turns: a message RPE hid that Lumiverse says is shown again is
+// released, but only in the chat's own queue of hide work, after a fresh read of the path shows it shown, and only where its hide had
+// landed; a message deleted drops its row, a chat deleted drops its rows, and a fork copies them. Those events are never needed for RPE's
+// own marks: each turn's plan reads the path afresh, releases what it finds shown that Lumiverse had answered RPE hid, and settles a row
+// whose call had no answer by what the path shows.
 
 import type { Database } from "bun:sqlite";
 import type { Log } from "rp-harness/contract";
 import { type LiveHub, liveKind, shape } from "../../app";
 import type { Writes } from "../../iface/kit";
-import { type HideSettings, hidePlan } from "./plan";
-import { dropChatHidden, dropHidden, forkHidden, hiddenRows, hiddenSets, keepHidden, releaseHidden } from "./record";
+import { type HidePlan, type HideSettings, hidePlan } from "./plan";
+import { dropChatHidden, dropHidden, forkHidden, hiddenRows, hiddenSets, keepHidden, landHidden, releaseHidden, unlandHidden } from "./record";
 
 /** How RPE's hide of a chat last ended, told to its pages: `failed` with the words of why, or `done` with how many messages it hid or showed again. */
 export const HIDE_KIND = liveKind("history_hide", {
@@ -26,8 +31,8 @@ export const HIDE_KIND = liveKind("history_hide", {
 /** What the hide asks of the door to Lumiverse. */
 export interface HideDoor {
   /** The chat's path as Lumiverse holds it, oldest first (`fresh`: what the door held of it let go of first, so it is read anew); null for no such chat. */
-  path(chat: string, fresh: boolean): Promise<readonly { id: string; hidden: boolean }[] | null>;
-  /** The chat's history anchor (`context_history_anchor_message_id`); null where it has none. */
+  path(chat: string, fresh: boolean): Promise<readonly { id: string; hidden: boolean; user?: boolean }[] | null>;
+  /** The chat's history anchor (`context_history_anchor_message_id`) as Lumiverse holds it now, read anew each time; null where it has none. */
   anchor(chat: string): Promise<string | null>;
   /** The text of each message of the path, in order, `count` of them from the first. */
   texts(chat: string, count: number): Promise<readonly string[]>;
@@ -37,7 +42,7 @@ export interface HideDoor {
     ids: readonly string[],
     hidden: boolean,
     pace: { batch: number; pauseMs: number },
-    steps: { before?(ids: readonly string[]): Promise<void>; landed?(ids: readonly string[]): Promise<void>; refused?(ids: readonly string[]): Promise<void> },
+    steps: { before?(ids: readonly string[]): Promise<readonly string[] | void>; landed?(ids: readonly string[]): Promise<void>; refused?(ids: readonly string[]): Promise<void> },
   ): Promise<{ calls: number; sent: number; updated: number }>;
 }
 
@@ -54,8 +59,13 @@ export interface HistoryHideDeps {
   settings(user: string, chat: string): Promise<{ hide: HideSettings; charsPerToken: number }>;
   /** The messages the story record covers at the chat's head. */
   covered(user: string, chat: string): ReadonlySet<string>;
-  /** Whether a run of the chat goes on now: a hide stops at the next batch's edge when one begins, and the next turn's hide takes the rest. */
+  /**
+   * Whether a turn of the chat goes on now, as far as RPE can know it: a run held, an intake that has no run yet, or a generation Lumiverse
+   * told begun and not ended that is no run's that ended. A hide stops at the next batch's edge when one begins; the next turn's takes the rest.
+   */
   running(user: string, chat: string): boolean;
+  /** Whether the chat waits on something of his to be settled first (an edit RPE heard that no turn has been told yet): the hide does nothing until it is. */
+  paused(user: string, chat: string): boolean;
 }
 
 /** What Lumiverse told of a chat that the record follows (the door's changes; others pass by). */
@@ -107,6 +117,8 @@ export class HistoryHide {
   readonly #d: HistoryHideDeps;
   /** The work going on for each chat (a hide or an unhide), so two never overlap: by user and chat. */
   readonly #going = new Map<string, Promise<unknown>>();
+  /** How many hides or unhides of each chat go on or wait in its queue. */
+  readonly #hiding = new Map<string, number>();
   /** The last failure of each chat's hide, while no later one ended well. */
   readonly #failed = new Map<string, { at: number; words: string }>();
 
@@ -114,18 +126,35 @@ export class HistoryHide {
     this.#d = deps;
   }
 
-  /** The messages of the chat RPE hid and holds as its own: their text is the story's, readable to agents whatever the chat's setting on hidden messages. */
+  /**
+   * The messages of the chat RPE hid and holds as its own (landed, or with Lumiverse's answer not known): their text is the story's,
+   * readable to agents whatever the chat's setting on hidden messages. The readers mark one as RPE's only where Lumiverse holds it hidden.
+   */
   rpeHidden(user: string, chat: string): Set<string> {
-    return hiddenSets(this.#d.db, user, chat).held;
+    const { landed, unlanded } = hiddenSets(this.#d.db, user, chat);
+    return new Set([...landed, ...unlanded]);
   }
 
-  /** Lumiverse's change, as the record follows it. */
+  /**
+   * Lumiverse's change, as the record follows it. A message shown again is released only in the chat's queue of hide work, behind any
+   * hide going on, once a fresh read of the path shows it shown and its hide had landed: an edit heard while a call is out never releases
+   * a row whose message Lumiverse then hides.
+   */
   async heard(user: string, change: HideHeard): Promise<void> {
     const { db } = this.#d;
     if (change.kind === "message-edited" && change.hidden === false && change.message !== undefined) {
       const message = change.message;
-      if (!hiddenSets(db, user, change.chat).held.has(message)) return;
-      await this.#d.writes.run((w) => releaseHidden(w, user, change.chat, [message], this.#d.now()), "releasing a message he showed again");
+      const chat = change.chat;
+      const sets = hiddenSets(db, user, chat);
+      if (!sets.landed.has(message) && !sets.unlanded.has(message)) return;
+      const door = this.#d.door();
+      if (door === null) return;
+      await this.#after(user, chat, false, async () => {
+        if (!hiddenSets(db, user, chat).landed.has(message)) return;
+        const now = (await door.path(chat, true))?.find((m) => m.id === message);
+        if (now === undefined || now.hidden) return;
+        await this.#d.writes.run((w) => releaseHidden(w, user, chat, [message], this.#d.now()), "releasing a message he showed again");
+      });
     } else if (change.kind === "message-deleted" && change.message !== undefined) {
       const message = change.message;
       await this.#d.writes.run((w) => dropHidden(w, user, change.chat, [message]), "dropping a deleted message's hidden row");
@@ -138,16 +167,24 @@ export class HistoryHide {
     }
   }
 
-  /** One piece of work of a chat after any going on for it. */
-  #after<T>(user: string, chat: string, work: () => Promise<T>): Promise<T> {
+  /**
+   * One piece of work of a chat after any going on for it. `hide`: a hide or an unhide, which the chat's next turn end leaves to finish and
+   * the status names as going on; else a note of what Lumiverse told, kept in the same order.
+   */
+  #after<T>(user: string, chat: string, hide: boolean, work: () => Promise<T>): Promise<T> {
     const key = `${user}\n${chat}`;
     const before = this.#going.get(key) ?? Promise.resolve();
+    if (hide) this.#hiding.set(key, (this.#hiding.get(key) ?? 0) + 1);
     const mine = before.catch(() => undefined).then(work);
     this.#going.set(key, mine);
     void mine
       .catch(() => undefined)
       .finally(() => {
         if (this.#going.get(key) === mine) this.#going.delete(key);
+        if (!hide) return;
+        const left = (this.#hiding.get(key) ?? 1) - 1;
+        if (left > 0) this.#hiding.set(key, left);
+        else this.#hiding.delete(key);
       });
     return mine;
   }
@@ -168,9 +205,20 @@ export class HistoryHide {
     }
   }
 
+  /** The record's rows settled against the path: what he showed again released, what had no answer landed or dropped, what is gone dropped. */
+  async #settle(user: string, chat: string, plan: Pick<HidePlan, "release" | "confirm" | "retry" | "gone">): Promise<void> {
+    if (plan.release.length + plan.confirm.length + plan.retry.length + plan.gone.length === 0) return;
+    await this.#d.writes.run((w) => {
+      releaseHidden(w, user, chat, plan.release, this.#d.now());
+      landHidden(w, user, chat, plan.confirm, this.#d.now());
+      dropHidden(w, user, chat, [...plan.retry, ...plan.gone]);
+    }, "settling the messages RPE hid against the chat as Lumiverse holds it");
+  }
+
   /**
    * After a turn's reply has landed (`turn`: the turn it ended): the chat's old messages hidden as his settings say, what he showed again
-   * released. A failure is logged and told; it never throws. Off, nothing is read.
+   * released. A failure is logged and told; it never throws. Off, nothing is read; while a turn of the chat goes on, or the chat waits on
+   * an edit of his to be told, nothing is done.
    */
   async afterTurn(user: string, chat: string, turn: string | null): Promise<void> {
     let read: { hide: HideSettings; charsPerToken: number };
@@ -185,37 +233,45 @@ export class HistoryHide {
     const door = this.#d.door();
     if (door === null) return;
     // A hide of the chat still going on (its pauses can be long) is left to finish: the next turn's plan takes what it left.
-    if (this.#going.has(`${user}\n${chat}`)) return;
-    await this.#after(user, chat, async () => {
+    if (this.#hiding.has(`${user}\n${chat}`)) return;
+    await this.#after(user, chat, true, async () => {
       try {
+        if (this.#d.paused(user, chat)) {
+          this.#d.log.info("RPE hides none of the chat's old messages in Lumiverse while an edit of his waits to be told to a turn; the next turn's end hides them.", { chat });
+          return;
+        }
+        if (this.#d.running(user, chat)) throw new RunBegan("a turn of the chat began");
         const path = await door.path(chat, true);
         if (path === null) return;
-        const { held, released } = hiddenSets(this.#d.db, user, chat);
+        const { landed, unlanded, released } = hiddenSets(this.#d.db, user, chat);
         const texts = hide.by === "tokens" ? await door.texts(chat, path.length) : [];
         const plan = hidePlan({
           path,
           settings: hide,
           anchor: await door.anchor(chat),
           covered: this.#d.covered(user, chat),
-          held,
+          held: landed,
+          unlanded,
           released,
           tokens: (place) => Math.ceil((texts[place] ?? "").length / charsPerToken),
         });
-        if (plan.release.length > 0 || plan.gone.length > 0) {
-          await this.#d.writes.run((w) => {
-            releaseHidden(w, user, chat, plan.release, this.#d.now());
-            dropHidden(w, user, chat, plan.gone);
-          }, "keeping what he showed again of the messages RPE hid");
-        }
+        await this.#settle(user, chat, plan);
         if (plan.hide.length === 0) {
           this.#failed.delete(`${user}\n${chat}`);
           return;
         }
+        const places = new Map(path.map((m, i) => [m.id, i] as const));
         const done = await door.setHidden(user, chat, plan.hide, true, hide, {
           before: async (ids) => {
             if (this.#d.running(user, chat)) throw new RunBegan("a turn of the chat began");
-            await this.#d.writes.run((w) => keepHidden(w, user, chat, ids, this.#d.now(), turn), "keeping the messages RPE hides");
+            // His anchor as Lumiverse holds it now: one he set since the plan keeps itself and everything after it shown.
+            const anchor = await door.anchor(chat);
+            const anchorAt = anchor === null ? undefined : places.get(anchor);
+            const going = anchorAt === undefined ? ids : ids.filter((id) => (places.get(id) ?? Number.MAX_SAFE_INTEGER) < anchorAt);
+            if (going.length > 0) await this.#d.writes.run((w) => keepHidden(w, user, chat, going, this.#d.now(), turn), "keeping the messages RPE hides");
+            return going;
           },
+          landed: (ids) => this.#d.writes.run((w) => landHidden(w, user, chat, ids, this.#d.now()), "keeping that Lumiverse hid the messages"),
           refused: (ids) => this.#d.writes.run((w) => dropHidden(w, user, chat, ids), "taking back the messages Lumiverse did not hide"),
         });
         this.#failed.delete(`${user}\n${chat}`);
@@ -232,23 +288,26 @@ export class HistoryHide {
   }
 
   /**
-   * Every message RPE hid and holds as its own shown again in Lumiverse, on his word; each batch's rows go once Lumiverse answered it. One
-   * the path shows already (he showed it again himself) is released first, and stays so. What was shown again; throws where a call failed,
-   * the rows of what it had shown gone.
+   * Every message RPE hid and holds as its own shown again in Lumiverse, on his word. One the path shows already is settled first: released
+   * where Lumiverse had answered RPE hid it (he showed it again himself, and it stays so), its row dropped where no answer had come. Each
+   * batch's rows are unlanded before Lumiverse is asked, dropped once it answered, and landed again where it refused, so a lost answer is
+   * settled by the next plan and never read as his unhide. What was shown again; throws where a call failed.
    */
   async unhideAll(user: string, chat: string): Promise<{ shown: number; calls: number }> {
-    return await this.#after(user, chat, async () => {
+    return await this.#after(user, chat, true, async () => {
       const door = this.#d.door();
       if (door === null) throw new HideUnavailable("RPE is not set up for a Lumiverse, so it cannot show the messages it hid.");
       const { hide } = await this.#d.settings(user, chat);
       const path = await door.path(chat, true);
-      const { held } = hiddenSets(this.#d.db, user, chat);
-      const shownAlready = path === null ? [] : path.flatMap((m) => (held.has(m.id) && !m.hidden ? [m.id] : []));
-      if (shownAlready.length > 0) await this.#d.writes.run((w) => releaseHidden(w, user, chat, shownAlready, this.#d.now()), "keeping what he showed again of the messages RPE hid");
-      const ids = [...held].filter((id) => !shownAlready.includes(id));
+      const { landed, unlanded } = hiddenSets(this.#d.db, user, chat);
+      const shown = new Set((path ?? []).flatMap((m) => (m.hidden ? [] : [m.id])));
+      await this.#settle(user, chat, { release: [...landed].filter((id) => shown.has(id)), confirm: [], retry: [...unlanded].filter((id) => shown.has(id)), gone: [] });
+      const ids = [...landed, ...unlanded].filter((id) => !shown.has(id));
       try {
         const done = await door.setHidden(user, chat, ids, false, hide, {
+          before: (batch) => this.#d.writes.run((w) => unlandHidden(w, user, chat, batch), "keeping that RPE asks Lumiverse to show the messages again"),
           landed: (batch) => this.#d.writes.run((w) => dropHidden(w, user, chat, batch), "dropping the rows of the messages RPE showed again"),
+          refused: (batch) => this.#d.writes.run((w) => landHidden(w, user, chat, batch, this.#d.now()), "keeping the messages Lumiverse did not show again"),
         });
         this.#failed.delete(`${user}\n${chat}`);
         if (done.sent > 0) this.#tell(chat, { state: "done", shown: done.sent });
@@ -260,26 +319,29 @@ export class HistoryHide {
     });
   }
 
-  /** The hide of the chat as it stands: what RPE holds as hidden, along the path where it is set up for a Lumiverse, and the setting. */
+  /**
+   * The hide of the chat as it stands: what RPE holds as hidden (only what Lumiverse answered it hid; a row whose answer never came is
+   * neither hidden nor shown again until the next plan settles it), along the path where it is set up for a Lumiverse, and the setting.
+   */
   async status(user: string, chat: string): Promise<HideStatus> {
     const { hide } = await this.#d.settings(user, chat);
-    const rows = hiddenRows(this.#d.db, user, chat);
-    const held = rows.filter((r) => r.releasedAt === null).map((r) => r.message);
+    const { landed, released } = hiddenSets(this.#d.db, user, chat);
+    const held = [...landed];
     const path = held.length === 0 ? null : await this.#d.door()?.path(chat, false);
     const places = new Map((path ?? []).map((m, i) => [m.id, i] as const));
-    const along = [...held].sort((a, b) => (places.get(a) ?? Number.MAX_SAFE_INTEGER) - (places.get(b) ?? Number.MAX_SAFE_INTEGER));
+    const along = held.sort((a, b) => (places.get(a) ?? Number.MAX_SAFE_INTEGER) - (places.get(b) ?? Number.MAX_SAFE_INTEGER));
     const at = (id: string | undefined): HiddenAt | null => (id === undefined ? null : { id, index: places.get(id) ?? null });
     return {
       count: held.length,
       first: at(along[0]),
       last: at(along.at(-1)),
-      released: rows.length - held.length,
+      released: released.size,
       on: hide.by !== "off",
       by: hide.by,
       keep: hide.keep,
       keepTokens: hide.keepTokens,
       coveredOnly: hide.coveredOnly,
-      running: this.#going.has(`${user}\n${chat}`),
+      running: this.#hiding.has(`${user}\n${chat}`),
       failed: this.#failed.get(`${user}\n${chat}`) ?? null,
     };
   }

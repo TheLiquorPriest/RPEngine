@@ -2031,6 +2031,16 @@ export class UserStore {
   }
 
   /**
+   * Whether an edit of one of the chat's replies was heard (`heardEdit`) that no comparison has taken yet, so the next turn is still to
+   * be told it; false for a chat the store does not know. A read: it changes nothing.
+   */
+  editsHeard(chat: string): boolean {
+    const row = this.chatDb(chat);
+    if (row === null) return false;
+    return Object.values(JSON.parse(row.heard) as Heard).some((entry) => entry.edits !== undefined && Object.keys(entry.edits).length > 0);
+  }
+
+  /**
    * A message hidden from the prompt, or shown again, as heard between comparisons (plan §4.2, R-21): kept with the chat by message
    * id, whether the message is on RPE's path yet or not, and laid on by the question's answer (`turnStart`), until a comparison takes
    * the marks the chat shows, which it does whether this was heard or not. A mark the last comparison took is no news: it leaves no

@@ -1112,6 +1112,17 @@ export class TurnLane implements TurnPlayer, ChatChanges {
     return this.#taking.size;
   }
 
+  /**
+   * Whether a turn of the chat goes on now, as far as RPE can know it: a run held, an intake that has not held its run yet, or a generation
+   * Lumiverse told begun and not yet ended that is no ended run's (the generation of a reply that has just landed ends a moment after its
+   * run). For the hide of old messages, which never goes on beside a turn.
+   */
+  busy(user: string, chat: string): boolean {
+    const key = `${user}\u0000${chat}`;
+    if (this.#d.runs.ofChat(user, chat).length > 0 || this.#intakes.has(key)) return true;
+    return [...(this.#generating.get(key) ?? [])].some((generation) => this.#d.runs.byGeneration(user, generation) === null);
+  }
+
   /** How many runs of the turn before `turn` it stopped at the wait's limit as it began, for the fact `previous.run.stopped`; 0 once RPE restarted. */
   stoppedAt(user: string, turn: string): number {
     return this.#stoppedAt.get(`${user}\n${turn}`) ?? 0;

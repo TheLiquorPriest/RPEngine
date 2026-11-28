@@ -27,8 +27,11 @@ export interface HidePace {
 
 /** What the caller does around each call: its own record of the marks is written before Lumiverse is asked, and taken back where Lumiverse refused. */
 export interface HideSteps {
-  /** Before a call, the ids it names. */
-  before?(ids: readonly string[]): Promise<void>;
+  /**
+   * Before a call, the ids it would name. It may give back the ids the call is to name instead (fewer of them: the caller learned
+   * since the plan that some must not go, as a history anchor he set meanwhile); none left, no call is made.
+   */
+  before?(ids: readonly string[]): Promise<readonly string[] | void>;
   /** Lumiverse answered the call and changed those of its messages it found: the ids it named. */
   landed?(ids: readonly string[]): Promise<void>;
   /** Lumiverse refused the call and changed nothing (it answered 4xx, or RPE's session refused it before it was asked): the ids it named. */
@@ -100,8 +103,9 @@ export function createHide(deps: HideDeps): Hide {
       const what = hidden ? "hide" : "show again";
       for (let at = 0; at < ids.length; at += size) {
         if (at > 0 && pause > 0) await deps.sleep(pause);
-        const batch = ids.slice(at, at + size);
-        await steps.before?.(batch);
+        const planned = ids.slice(at, at + size);
+        const batch = (await steps.before?.(planned)) ?? planned;
+        if (batch.length === 0) continue;
         let status: number;
         let text: string;
         try {

@@ -39,11 +39,26 @@ test("off as shipped a turn's end asks nothing; with hiding by messages on, it h
   expect((await b.page<{ on: boolean; count: number }>("GET", `/api/v1/chats/${CHAT}/history/hidden`)).body).toMatchObject({ on: false, count: 0 });
   expect(bulkCalls(b)).toEqual([]);
 
+  // "Never during a turn", as far as RPE can know it: the reply that landed counts for nothing once its run ended, but a generation
+  // Lumiverse told begun that is no run's of RPE's does, until it ends.
+  expect(b.turns.lane.busy(USER, CHAT)).toBe(false);
+  b.turns.lane.changed({ kind: "generation-started", chat: CHAT, generation: "gen-elsewhere", model: null });
+  expect(b.turns.lane.busy(USER, CHAT)).toBe(true);
+  b.turns.lane.changed({ kind: "generation-ended", chat: CHAT, generation: "gen-elsewhere", message: null });
+  await b.turns.lane.settled();
+  expect(b.turns.lane.busy(USER, CHAT)).toBe(false);
+
   await set(b, "history.hide.by", "messages");
   await set(b, "history.hide.keep", 4);
   await set(b, "history.hide.coveredOnly", false);
   await set(b, "history.hide.batch", 3);
   await set(b, "history.hide.pauseMs", 0);
+  // He edits the reply the first turn played: until a turn is told the edit, the hide does nothing.
+  const reply = b.host.chats.get(CHAT)!.messages.findLast((m) => m.role === "assistant")!;
+  b.host.editMessage(CHAT, reply.id, "The lamp turns, and the keeper waves.");
+  await b.until("the edit heard", () => b.turns.store.user(USER).editsHeard(CHAT));
+  await b.turns.hide.afterTurn(USER, CHAT, null);
+  expect(bulkCalls(b)).toEqual([]);
   await playOne(b);
   // Fifteen messages now: the latest four stay shown, the eleven before them go, three a call.
   const old = EARLIER.map((m) => m.id);

@@ -8,7 +8,7 @@ import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Migrations, migrate } from "../../../src/app/migrations";
-import { dropChatHidden, dropHidden, forkHidden, hiddenRows, hiddenSets, keepHidden, releaseHidden } from "../../../src/story/hide/record";
+import { dropChatHidden, dropHidden, forkHidden, hiddenRows, hiddenSets, keepHidden, landHidden, releaseHidden, unlandHidden } from "../../../src/story/hide/record";
 import { STORY_MIGRATIONS } from "../../../src/story/schema";
 
 const USER = "user-wren";
@@ -47,17 +47,25 @@ test("the story's second step makes the table after a copy of the file, and rows
     ["m4", 20, "turn-2"],
   ]);
 
+  // A row whose call had no answer is never released: only one Lumiverse answered it hid.
+  expect(releaseHidden(db, USER, "chat-a", ["m2"], 25)).toBe(0);
+  landHidden(db, USER, "chat-a", ["m1", "m2", "m3"], 22);
   expect(releaseHidden(db, USER, "chat-a", ["m2", "m9"], 30)).toBe(1);
   // Released once is released: a second word of it changes nothing.
   expect(releaseHidden(db, USER, "chat-a", ["m2"], 40)).toBe(0);
   const sets = hiddenSets(db, USER, "chat-a");
-  expect([...sets.held]).toEqual(["m1", "m3", "m4"]);
+  expect([...sets.landed]).toEqual(["m1", "m3"]);
+  expect([...sets.unlanded]).toEqual(["m4"]);
   expect([...sets.released]).toEqual(["m2"]);
+  // An unhide asked: the row says nothing of Lumiverse until it answers.
+  unlandHidden(db, USER, "chat-a", ["m3"]);
+  expect([...hiddenSets(db, USER, "chat-a").unlanded]).toEqual(["m3", "m4"]);
+  landHidden(db, USER, "chat-a", ["m3"], 45);
 
   forkHidden(db, USER, "chat-a", "chat-b", { m1: "n1", m2: "n2" });
-  expect(hiddenRows(db, USER, "chat-b").map((r) => [r.message, r.hiddenAt, r.releasedAt])).toEqual([
-    ["n1", 10, null],
-    ["n2", 10, 30],
+  expect(hiddenRows(db, USER, "chat-b").map((r) => [r.message, r.hiddenAt, r.landedAt, r.releasedAt])).toEqual([
+    ["n1", 10, 22, null],
+    ["n2", 10, 22, 30],
   ]);
 
   dropHidden(db, USER, "chat-a", ["m1", "m2"]);
