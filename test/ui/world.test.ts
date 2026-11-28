@@ -6,15 +6,22 @@
 import { describe, expect, test } from "bun:test";
 import { Component, type ComponentChildren, h, render } from "preact";
 import { act } from "preact/test-utils";
-import type { OwnValues, WorldReply } from "../../src/shared/api";
+import type { OwnValues, WorldBetweenReply, WorldOverviewReply, WorldReply, WorldStateLine } from "../../src/shared/api";
 import { AppContext, type UiApp } from "../../src/ui/app";
-import type { RpeClient } from "../../src/ui/client";
+import { RpeError, type RpeClient } from "../../src/ui/client";
 import { createGate } from "../../src/ui/gate";
 import { readWorld, WORLD_START, WorldPage, type WorldQuery, type WorldResult, WorldView, type WorldViewProps } from "../../src/ui/pages/world";
+import { BrowseView, type BrowseViewProps } from "../../src/ui/pages/world/browse";
+import { BetweenView, type BetweenViewProps, changeWords } from "../../src/ui/pages/world/between";
+import { type DetailActions, DetailView, type DetailViewProps } from "../../src/ui/pages/world/detail";
+import { GivenView, NOT_KEPT, readGivenOf } from "../../src/ui/pages/world/given";
+import { MISSING_WORDS, OverviewView, type OverviewViewProps } from "../../src/ui/pages/world/overview";
+import { NO_FILTER } from "../../src/ui/pages/world/read";
 import { settle } from "./asking";
-import { openPage, type PageElement } from "./kept/dom";
+import { openPage, PageEvent, type PageElement } from "./kept/dom";
 import { CHAT, EARLIER, worldAt } from "./recorded";
-import { elements, expand, press, textOf } from "./vnodes";
+import { banners, elements, expand, press, textOf } from "./vnodes";
+import { FOUND, NO_PEOPLE, OVERVIEW, PEOPLE_FIRST, PEOPLE_LAST, QUESTS } from "./world-state-recorded";
 
 /** A gate with this chat's spoilers shown. */
 function openGate() {
@@ -157,7 +164,7 @@ describe("the World page as it reads the chat's turns", () => {
         };
         const root = page.document.createElement("div") as PageElement;
         await act(() => {
-          render(h(AppContext.Provider, { value: { client, gate: openGate(), kept: () => new Promise(() => undefined) } as unknown as UiApp }, h(WorldPage, { chat: CHAT })), root as unknown as HTMLElement);
+          render(h(AppContext.Provider, { value: { client, gate: openGate(), kept: () => new Promise(() => undefined) } as unknown as UiApp }, h(WorldPage, { chat: CHAT, at: ["world"] })), root as unknown as HTMLElement);
         });
         // The reads begin once the page is drawn; their answers are drawn once they are in.
         await act(() => settle());
@@ -216,14 +223,14 @@ describe("the World page as the web app draws it", () => {
         const errors: unknown[] = [];
         const root = page.document.createElement("div") as PageElement;
         await act(() => {
-          render(h(AppContext.Provider, { value: { client, gate: opened, kept: () => new Promise(() => undefined) } as unknown as UiApp }, h(Caught, { into: errors }, h(WorldPage, { chat: CHAT }))), root as unknown as HTMLElement);
+          render(h(AppContext.Provider, { value: { client, gate: opened, kept: () => new Promise(() => undefined) } as unknown as UiApp }, h(Caught, { into: errors }, h(WorldPage, { chat: CHAT, at: ["world"] }))), root as unknown as HTMLElement);
         });
         await act(() => settle());
         expect(errors.map(String)).toEqual([]);
         expect(root.querySelectorAll("h2").map((e) => e.textContent)).toEqual(["World"]);
         expect(root.querySelectorAll("h3").filter((e) => e.textContent === "For this chat")).toHaveLength(1);
-        // What it says of this chat is drawn whole: its three controls (the levels' preset line beside them), or that it plays no world.
-        expect(root.querySelectorAll("[data-own]").map((e) => e.getAttribute("data-own")).filter((name) => name !== "preset")).toEqual(own.world ? ["levels", "claims", "checks"] : ["no-world"]);
+        // What it says of this chat is drawn whole: its four controls (the levels' preset line beside them; the rule set last), or that it plays no world.
+        expect(root.querySelectorAll("[data-own]").map((e) => e.getAttribute("data-own")).filter((name) => name !== "preset")).toEqual(own.world ? ["levels", "claims", "checks", "rules"] : ["no-world"]);
         await act(() => render(null, root as unknown as HTMLElement));
         expect(root.childNodes).toHaveLength(0);
         expect(root.textContent).toBe("");
@@ -232,4 +239,410 @@ describe("the World page as the web app draws it", () => {
       }
     });
   }
+});
+
+describe("the World page's Overview", () => {
+  function overview(read: WorldOverviewReply | null, over: Partial<OverviewViewProps> = {}) {
+    const calls: string[] = [];
+    const props: OverviewViewProps = { read, loading: false, problem: null, onLevel: (ref) => calls.push(`level ${ref}`), onName: (name) => calls.push(`name ${name}`), onDetails: (ref) => calls.push(`details ${ref}`), onQuest: (id) => calls.push(`quest ${id}`), ...over };
+    const tree = expand(h(OverviewView, props));
+    return { tree, text: textOf(tree), calls };
+  }
+  const line = (tree: unknown, kind: string, mark = "data-line") => elements(tree).filter((e) => e.props[mark] === kind);
+  const said = (tree: unknown, kind: string) => line(tree, kind).map((e) => textOf(e.props.children));
+
+  test("the sections are drawn as rows of their kinds, in order, with the clock and the scene above them and the edits since the newest turn counted", () => {
+    const { tree, text } = overview(OVERVIEW);
+    expect(text).toContain("At the chat's head, after turn 31.");
+    expect(text).toContain("The sections after Here took 412 of the 16,000 tokens they may.");
+    expect(elements(tree).find((e) => "data-since-edits" in e.props && textOf(e.props.children).includes("2 edits of yours since turn 31"))).toBeDefined();
+    expect(elements(tree).filter((e) => typeof e.props["data-section"] === "string").map((e) => e.props["data-section"])).toEqual(["now", "here", "above", "due", "passed", "open", "changed", "unsettled", "outline"]);
+    // The clock and the sky, and the scene's place, found in the lines.
+    expect(textOf(elements(tree).find((e) => e.props["data-now"] === "time")?.props.children)).toBe("Sat 14 Sep 1912, 9:40 PM · the clock is paused for this scene");
+    expect(textOf(elements(tree).find((e) => e.props["data-now"] === "weather")?.props.children)).toBe("Weather: north wind, sleet");
+    expect(textOf(elements(tree).find((e) => e.props["data-now"] === "scene")?.props.children)).toBe("Scene: The Lamp RoomIn Tree");
+    // Here: who is at hand, what they do and what they hold, each value with where it comes from.
+    const here = textOf(elements(tree).find((e) => e.props["data-section"] === "here")?.props.children);
+    expect(here).toContain("2 people (Ash, Moira Vell) · 1 thing · 1 due, the soonest in 30 minutes (arrival)");
+    expect(here).toContain("No since is recorded.");
+    expect(here).toContain("time: Sat 14 Sep 1912, 9:40 PM (kept by the calendar system, from Calder Point; the clock is paused for this scene)");
+    expect(here).toContain("keeper: Moira Vell (from Calder Point; exact, proposed, by the GM, turn 31)");
+    expect(here).toContain("Moira VellCharacter");
+    expect(here).toContain("doing: trimming the wick");
+    expect(here).toContain("Brass lanternItemequipped");
+    expect(here).toContain("“the long fog” is on the horizon in the Author's own words");
+    expect(here).toContain("Beside it");
+    expect(here).toContain("Tam is on the way to The Lamp Room, arriving in 25 minutes.");
+    expect(said(tree, "due")).toEqual(["arrival Ash is due on the stairs (in 30 minutes · at The Lamp Room · Ash)", "tide The tide turns (Sun 15 Sep 1912, 8:00 AM)"]);
+    expect(said(tree, "due_scene")).toEqual(["In the scene"]);
+    expect(said(tree, "fell_left")).toEqual(["1 of the 2 that fell due has no change recorded for it:"]);
+    expect(said(tree, "fell_due")).toEqual(["visit The supply boat came in (1 hour 30 minutes ago · Tam)"]);
+    expect(said(tree, "quest")[0]).toContain("quest The failing lamp: Asked, Moira Vell's (exact, by the GM, turn 31)");
+    expect(said(tree, "quest")[0]).toContain("What moves it on to Found has happened: nothing moves it but a call.");
+    expect(said(tree, "thread")).toEqual(["mystery The wreck's cargo hot (open · Calder Point)"]);
+    expect(said(tree, "changed")).toEqual(["story lane: 2 changes (set, move), to Moira Vell, Calder Point, by author"]);
+    expect(said(tree, "changed_his")).toEqual(["yours engine lane: 1 change of your own, to The Lamp Room; 1 did not apply"]);
+    expect(said(tree, "changed_none")).toEqual(["engine lane: nothing changed."]);
+    expect(said(tree, "unsettled_fact")).toEqual(["fact Moira Vell: age: “about sixty” (vague, assumed, unsourced, turn 30)"]);
+    expect(said(tree, "unsettled_value")).toEqual(["value The Lamp Room: glass: cracked (approximate, proposed, unsourced, turn 31)"]);
+    expect(said(tree, "unsettled_change")).toEqual(["change set (between turns, by player, about Moira Vell, not applied): unknown_entity — {}"]);
+    expect(said(tree, "unsettled_stopped")).toEqual(["no longer applies move (turn 30, about Tam): gone — {}"]);
+    expect(said(tree, "unsettled_hold")).toEqual(["held_twice Brass lantern; the tidy would move Brass lantern to The Lamp Room"]);
+    expect(said(tree, "realism")).toEqual(["Realism: story · money 2 · gear 1"]);
+  });
+
+  test("a level opens in the tree or in its detail, a name a line gives opens by its name, and a quest opens on the Quests page", () => {
+    const { tree, calls } = overview(OVERVIEW);
+    const level = line(tree, "level_entity").find((e) => e.props["data-ref"] === "entity:moira");
+    const inTree = elements(level?.props.children).find((e) => e.type === "button" && textOf(e.props.children) === "In Tree");
+    (inTree?.props.onClick as () => void)();
+    const details = elements(level?.props.children).find((e) => e.type === "button" && textOf(e.props.children) === "Details");
+    (details?.props.onClick as () => void)();
+    const names = elements(line(tree, "changed")[0]?.props.children).filter((e) => e.type === "button");
+    expect(names.map((e) => textOf(e.props.children))).toEqual(["Moira Vell", "Calder Point"]);
+    (names[1]?.props.onClick as () => void)();
+    const quest = elements(line(tree, "quest")[0]?.props.children).find((e) => e.type === "button");
+    (quest?.props.onClick as () => void)();
+    expect(calls).toEqual(["level entity:moira", "details entity:moira", "name Calder Point", "quest lamp-fault"]);
+  });
+
+  test("a kind of line the page has no row for is drawn plainly from its fields, and no line of any section is left out", () => {
+    const { tree } = overview(OVERVIEW);
+    const unknown = line(tree, "ember_count");
+    expect(unknown.filter((e) => "data-plain" in e.props).map((e) => textOf(e.props.children))).toEqual(["ember count n: 3 · where: The Hall · lit: north, south"]);
+    const drawn = new Set(elements(tree).flatMap((e) => (typeof e.props["data-row"] === "string" ? [e.props["data-row"]] : [])));
+    const kinds = (Object.values(OVERVIEW.sections) as WorldStateLine[][]).flatMap((lines) => lines.map((l) => l.kind));
+    expect(kinds.filter((kind) => !drawn.has(kind))).toEqual([]);
+  });
+
+  test("a section the layout places that holds nothing says so, one it does not place is left out, and why there is nothing to show is said in words", () => {
+    const sparse = overview({ ...OVERVIEW, sinceEdits: 0, head: false, sections: { horizon: [], due: [], open: [] } });
+    expect(elements(sparse.tree).filter((e) => typeof e.props["data-section"] === "string").map((e) => e.props["data-section"])).toEqual(["here", "due", "open"]);
+    expect(sparse.text).toContain("Nothing is at hand.");
+    expect(sparse.text).toContain("Nothing is due in the time ahead.");
+    expect(sparse.text).toContain("As it stood after turn 31.");
+    expect(sparse.text).not.toContain("of yours since");
+    const none = overview({ ...OVERVIEW, turn: null, n: 0, sections: {}, tokens: 0, missing: "no_turn" });
+    expect(none.text).toBe(MISSING_WORDS.no_turn);
+    expect(overview({ ...OVERVIEW, sections: {}, missing: "no_layout" }).text).toContain("layout is switched off for this chat");
+    expect(overview(null, { loading: true }).text).toContain("Reading the world state…");
+    expect(banners(overview(null, { problem: "Chat chat-calder has no turn turn-9." }).tree)).toMatchObject([{ title: "The world state could not be read", text: expect.stringContaining("Chat chat-calder has no turn turn-9.") }]);
+  });
+});
+
+describe("the World page's bar of views", () => {
+  test("it opens on the Overview, the bar changes the view, the turn chosen in the picker the views share is the one each reads at, and an address that names a level opens the tree there", async () => {
+    const page = openPage();
+    try {
+      const asked: { key: string; query: unknown }[] = [];
+      const client = {
+        call: ((key: string, _params: unknown, options?: { query?: unknown }) => {
+          asked.push({ key, query: options?.query });
+          if (key === "GET /api/v1/chats/:chat/turns") return Promise.resolve({ turns: EARLIER, more: false });
+          if (key === "GET /api/v1/chats/:chat/world") return Promise.resolve(worldAt("world", 1));
+          if (key === "GET /api/v1/chats/:chat/state/overview") return Promise.resolve(OVERVIEW);
+          return Promise.reject(new Error("not read here"));
+        }) as RpeClient["call"],
+      };
+      const root = page.document.createElement("div") as PageElement;
+      await act(() => {
+        render(h(AppContext.Provider, { value: { client, gate: openGate(), kept: () => new Promise(() => undefined) } as unknown as UiApp }, h(WorldPage, { chat: CHAT })), root as unknown as HTMLElement);
+      });
+      await act(() => settle());
+      const bar = () => root.querySelectorAll(".lre-seg").find((e) => e.getAttribute("aria-label") === "Views of the world")?.querySelectorAll("button") ?? [];
+      expect(bar().map((b) => [b.textContent, b.getAttribute("aria-pressed")])).toEqual([["Overview", "true"], ["Browse", "false"], ["Tree", "false"], ["As given", "false"], ["Between", "false"]]);
+      expect(root.querySelectorAll('[data-view="overview"]')).toHaveLength(1);
+      expect(root.textContent).toContain("The failing lamp");
+      expect(root.querySelectorAll("h2").map((e) => e.textContent)).toEqual(["World"]);
+      expect(asked.filter((a) => a.key.endsWith("/state/overview")).map((a) => a.query)).toEqual([{}]);
+      expect(asked.some((a) => a.key === "GET /api/v1/chats/:chat/world")).toBe(false);
+      // The picker is the page's, and the Overview is read again at the turn it names.
+      const picker = root.querySelector("select");
+      if (picker === null) throw new Error("no picker");
+      picker.value = "turn-30";
+      await act(() => {
+        picker.dispatchEvent(new PageEvent("change"));
+      });
+      await act(() => settle());
+      expect(asked.filter((a) => a.key.endsWith("/state/overview")).map((a) => a.query)).toEqual([{}, { turn: "turn-30" }]);
+      // Back to the tree: it reads at that turn too.
+      await act(() => bar()[2]?.click());
+      await act(() => settle());
+      expect(asked.filter((a) => a.key === "GET /api/v1/chats/:chat/world").map((a) => a.query).at(-1)).toMatchObject({ turn: "turn-30" });
+      await act(() => render(null, root as unknown as HTMLElement));
+      expect(root.childNodes).toHaveLength(0);
+      // A link that carries an address of a level lands in the tree, at that level.
+      await act(() => {
+        render(h(AppContext.Provider, { value: { client, gate: openGate(), kept: () => new Promise(() => undefined) } as unknown as UiApp }, h(WorldPage, { chat: CHAT, at: ["world"] })), root as unknown as HTMLElement);
+      });
+      await act(() => settle());
+      expect(bar().map((b) => b.getAttribute("aria-pressed"))).toEqual(["false", "false", "true", "false", "false"]);
+      expect(root.textContent).toContain("Calder Point");
+      await act(() => render(null, root as unknown as HTMLElement));
+      expect(root.childNodes).toHaveLength(0);
+    } finally {
+      page.close();
+    }
+  });
+});
+
+describe("the World page's Browse and the detail of a thing", () => {
+  function browse(over: Partial<BrowseViewProps> = {}) {
+    const calls: string[] = [];
+    const props: BrowseViewProps = {
+      kind: "people",
+      onKind: (k) => calls.push(`kind ${k}`),
+      filter: NO_FILTER,
+      onFilter: (f) => calls.push(`filter ${JSON.stringify(f)}`),
+      draft: "",
+      onDraft: (w) => calls.push(`draft ${w}`),
+      words: "",
+      onSearch: () => calls.push("search"),
+      onClear: () => calls.push("clear"),
+      searchKind: "any",
+      onSearchKind: (k) => calls.push(`searching ${k}`),
+      list: { items: PEOPLE_FIRST.items, total: 3, more: true, loading: false, problem: null, onMore: () => calls.push("more") },
+      found: { reply: null, loading: false, problem: null, onAll: () => calls.push("all") },
+      onDetail: (t) => calls.push(`detail ${t.ref} ${t.kind}`),
+      onTree: (r) => calls.push(`tree ${r}`),
+      ...over,
+    };
+    const tree = expand(h(BrowseView, props));
+    return { tree, text: textOf(tree), calls };
+  }
+  const inRow = (tree: unknown, ref: string, text: string) => elements(elements(tree).find((e) => e.type === "li" && e.props["data-ref"] === ref)?.props.children).find((e) => e.type === "button" && textOf(e.props.children) === text)?.props.onClick as (() => void) | undefined;
+
+  test("a sort's rows show what each is, its tier, where it sits and whether it is gone, a page at a time, each opening its detail or its level", () => {
+    const { tree, text, calls } = browse();
+    expect(elements(tree).filter((e) => e.type === "li").map((e) => e.props["data-ref"])).toEqual(["entity:moira", "entity:ash"]);
+    expect(text).toContain("2 of 3 people");
+    expect(text).toContain("Moira Vell");
+    expect(text).toContain("principal");
+    expect(text).toContain("in The lamp room");
+    press(tree, "More");
+    inRow(tree, "entity:moira", "Details")?.();
+    inRow(tree, "entity:moira", "In Tree")?.();
+    expect(calls).toEqual(["more", "detail entity:moira people", "tree entity:moira"]);
+    const last = browse({ list: { items: PEOPLE_LAST.items, total: 3, more: false, loading: false, problem: null, onMore: () => undefined } });
+    expect(last.text).toContain("gone");
+    expect(last.text).toContain("in The skiff, at The quay");
+    expect(last.text).not.toContain("More");
+    const quests = browse({ kind: "quests", list: { items: QUESTS.items, total: 1, more: false, loading: false, problem: null, onMore: () => undefined } });
+    expect(quests.text).toContain("1 quest");
+    expect(quests.text).toContain("open");
+    expect(quests.text).toContain("stage: Asked");
+    expect(inRow(quests.tree, "quest:lamp-fault", "In Tree")).toBeUndefined();
+    expect(browse({ list: { items: [], total: 0, more: false, loading: false, problem: null, onMore: () => undefined } }).text).toContain("The world holds no people.");
+    expect(browse({ filter: { ...NO_FILTER, here: true }, list: { items: NO_PEOPLE.items, total: 0, more: false, loading: false, problem: null, onMore: () => undefined } }).text).toContain("None of the people fits the filters.");
+  });
+
+  test("the filters narrow a list by what is here, a level, who holds it, a tier and whether it is gone, and offer only what applies to the sort", () => {
+    const shown = browse({ filter: { ...NO_FILTER, here: true, gone: "also" } });
+    expect(shown.text).toContain("Filters (2)");
+    expect(elements(shown.tree).filter((e) => typeof e.props["data-filter"] === "string").map((e) => e.props["data-filter"])).toEqual(["here", "at", "held", "tier"]);
+    const at = elements(elements(shown.tree).find((e) => e.props["data-filter"] === "at")?.props.children).find((e) => e.type === "input");
+    (at?.props.onChange as (event: unknown) => void)({ currentTarget: { value: "place:quay" } });
+    press(shown.tree, "Only gone");
+    press(shown.tree, "Clear the filters");
+    expect(shown.calls).toEqual([`filter ${JSON.stringify({ ...NO_FILTER, here: true, gone: "also", at: "place:quay" })}`, `filter ${JSON.stringify({ ...NO_FILTER, here: true, gone: "only" })}`, `filter ${JSON.stringify(NO_FILTER)}`]);
+    const quests = browse({ kind: "quests" });
+    expect(elements(quests.tree).filter((e) => typeof e.props["data-filter"] === "string").map((e) => e.props["data-filter"])).toEqual(["here", "at"]);
+  });
+
+  test("a search lists what the world's search found, best first, each opening its detail, with the matches it did not give offered", () => {
+    const { tree, text, calls } = browse({ draft: "lamp", words: "lamp", found: { reply: FOUND, loading: false, problem: null, onAll: () => calls.push("all") } });
+    expect(text).toContain("3 matches for “lamp”, best first.");
+    expect(text).toContain("matched name · in Calder Point");
+    expect(text).toContain("matched objective");
+    expect(elements(tree).filter((e) => e.type === "li").map((e) => e.props["data-ref"])).toEqual(["place:lamp-room", "quest:lamp-fault"]);
+    press(tree, "Show the 1 more match");
+    inRow(tree, "place:lamp-room", "Details")?.();
+    inRow(tree, "quest:lamp-fault", "Details")?.();
+    expect(inRow(tree, "quest:lamp-fault", "In Tree")).toBeUndefined();
+    const form = elements(tree).find((e) => e.props["data-search"] !== undefined);
+    (form?.props.onSubmit as (event: { preventDefault(): void }) => void)({ preventDefault: () => undefined });
+    press(tree, "Clear");
+    expect(calls).toEqual(["all", "detail place:lamp-room places", "detail quest:lamp-fault quests", "search", "clear"]);
+    expect(browse({ words: "zzz", found: { reply: { words: "zzz", hits: [], more: 0 }, loading: false, problem: null, onAll: () => undefined } }).text).toContain("Nothing in the world matches “zzz”.");
+  });
+
+  function detail(over: Partial<DetailViewProps> = {}) {
+    const calls: string[] = [];
+    const actions: DetailActions = { onLevel: (ref) => calls.push(`level ${ref}`), onQuest: (id) => calls.push(`quest ${id}`), onPlace: (id) => calls.push(`place ${id}`), onCast: () => calls.push("cast"), onEdit: (id) => calls.push(`edit ${id}`) };
+    const room = worldAt("place:lamp-room", 1);
+    const props: DetailViewProps = {
+      target: { ref: "place:lamp-room", name: "The lamp room", kind: "places", row: null },
+      kind: "places",
+      node: room?.nodes[0] ?? null,
+      held: room?.nodes.slice(1) ?? [],
+      loading: false,
+      problem: null,
+      actions,
+      onBack: () => calls.push("back"),
+      onOpen: (t) => calls.push(`open ${t.ref}`),
+      slots: { value: (_node, line) => h("span", { "data-history": line.key }, "History"), fact: (_node, fact) => h("span", { "data-history": fact.key }, "History"), systems: h("span", { "data-systems": "yes" }, "Systems") },
+      ...over,
+    };
+    const tree = expand(h(DetailView, props));
+    return { tree, text: textOf(tree), calls };
+  }
+
+  test("a place's detail shows every value with where it comes from and its mark, its facts, what is in it and its systems, each value with its history, and the ways to its page", () => {
+    const { tree, text, calls } = detail();
+    expect(text).toContain("The lamp room");
+    expect(text).toContain("keeperinherited from Calder PointMoira Vell");
+    expect(text).toContain("weatherkept by the weather systemnorth wind, sleet");
+    expect(text).toContain("lampits own; exact, proposed, by the GM, turn 31dark");
+    expect(text).toContain("fact lamp: the chimney glass cracked in the cold");
+    expect(text).toContain("smell: paraffin and cold brass");
+    expect(elements(tree).filter((e) => e.props["data-history"] !== undefined).map((e) => e.props["data-history"])).toEqual(["weather", "keeper", "lamp", "lamp", "smell"]);
+    expect(elements(tree).some((e) => e.props["data-systems"] === "yes")).toBe(true);
+    expect(elements(tree).filter((e) => e.type === "li").map((e) => e.props["data-ref"])).toEqual(["entity:moira", "entity:logbook"]);
+    press(tree, "On the Places page");
+    press(tree, "In Tree");
+    press(tree, "All places");
+    press(tree, "In place:calder-point");
+    const holds = elements(elements(tree).find((e) => e.props["data-ref"] === "entity:moira")?.props.children).find((e) => e.type === "button");
+    (holds?.props.onClick as () => void)();
+    expect(calls).toEqual(["place lamp-room", "level place:lamp-room", "back", "open place:calder-point", "open entity:moira"]);
+  });
+
+  test("a person's detail goes to the Cast page and to the GM page to edit, and a quest's, which is no level of the tree, names its stage and goes to the Quests page", () => {
+    const moira = worldAt("entity:moira", 1);
+    const person = detail({ target: { ref: "entity:moira", name: "Moira Vell", kind: "people", row: null }, kind: "people", node: moira?.nodes[0] ?? null, held: [] });
+    press(person.tree, "On the Cast page");
+    press(person.tree, "Edit in GM → People");
+    expect(person.calls).toEqual(["cast", "edit moira"]);
+    expect(person.text).toContain("holdingits ownthe logbook");
+    const row = QUESTS.items[0] ?? null;
+    const quest = detail({ target: { ref: "quest:lamp-fault", name: "The failing lamp", kind: "quests", row }, kind: "quests", node: null, held: [] });
+    expect(quest.text).toContain("The failing lamp");
+    expect(quest.text).toContain("Stands at Asked.");
+    expect(quest.text).toContain("A quest's record is kept on the Quests page");
+    expect(elements(quest.tree).some((e) => e.props["data-section"] === "values")).toBe(false);
+    press(quest.tree, "On the Quests page");
+    expect(quest.calls).toEqual(["quest lamp-fault"]);
+    expect(banners(detail({ node: null, held: [], problem: "Nothing in the world is called place:x." }).tree)).toMatchObject([{ title: "It could not be read" }]);
+  });
+
+  test("the page's Browse reads a sort a page at a time by the route's cursor, searches the world, and opens a detail from the tree's own read", async () => {
+    const page = openPage();
+    try {
+      const asked: { key: string; params: Readonly<Record<string, string>>; query: Record<string, unknown> }[] = [];
+      const client = {
+        call: ((key: string, params: Readonly<Record<string, string>>, options?: { query?: Record<string, unknown> }) => {
+          const query = options?.query ?? {};
+          asked.push({ key, params, query });
+          if (key === "GET /api/v1/chats/:chat/turns") return Promise.resolve({ turns: EARLIER, more: false });
+          if (key === "GET /api/v1/chats/:chat/world/kinds/:kind") return Promise.resolve(query.cursor === undefined ? PEOPLE_FIRST : PEOPLE_LAST);
+          if (key === "GET /api/v1/chats/:chat/world/search") return Promise.resolve(FOUND);
+          if (key === "GET /api/v1/chats/:chat/world") return Promise.resolve(worldAt(String(query.at), 1));
+          return Promise.reject(new Error("not read here"));
+        }) as RpeClient["call"],
+      };
+      const root = page.document.createElement("div") as PageElement;
+      await act(() => {
+        render(h(AppContext.Provider, { value: { client, gate: openGate(), kept: () => new Promise(() => undefined) } as unknown as UiApp }, h(WorldPage, { chat: CHAT })), root as unknown as HTMLElement);
+      });
+      await act(() => settle());
+      const button = (words: string) => root.querySelectorAll("button").find((b) => b.textContent === words);
+      await act(() => button("Browse")?.click());
+      await act(() => settle());
+      expect(asked.filter((a) => a.key.includes("/kinds/")).map((a) => [a.params.kind, a.query])).toEqual([["people", { limit: 30 }]]);
+      expect(root.textContent).toContain("Moira Vell");
+      expect(root.textContent).toContain("2 of 3 people");
+      await act(() => button("More")?.click());
+      await act(() => settle());
+      expect(asked.filter((a) => a.key.includes("/kinds/")).map((a) => a.query.cursor)).toEqual([undefined, "entity:ash"]);
+      expect(root.textContent).toContain("Tam");
+      const box = root.querySelector('input[type="search"]');
+      if (box === null) throw new Error("no search box");
+      box.value = "lamp";
+      await act(() => {
+        box.dispatchEvent(new PageEvent("input"));
+      });
+      await act(() => {
+        root.querySelector("form")?.dispatchEvent(new PageEvent("submit"));
+      });
+      await act(() => settle());
+      expect(asked.filter((a) => a.key.endsWith("/world/search")).map((a) => a.query)).toEqual([{ words: "lamp" }]);
+      expect(root.textContent).toContain("3 matches for “lamp”, best first.");
+      await act(() => root.querySelector("li button")?.click());
+      await act(() => settle());
+      expect(asked.filter((a) => a.key === "GET /api/v1/chats/:chat/world").map((a) => a.query)).toContainEqual({ at: "place:lamp-room", depth: 1, values: "all" });
+      expect(root.textContent).toContain("Values and relations");
+      expect(root.querySelectorAll("[data-detail]")).toHaveLength(1);
+      await act(() => render(null, root as unknown as HTMLElement));
+      expect(root.childNodes).toHaveLength(0);
+    } finally {
+      page.close();
+    }
+  });
+});
+
+describe("the World page's As given", () => {
+  test("it shows the turn's world state as the text kept in its folder, and for a turn whose folder was pruned says it is not kept", async () => {
+    const kept = textOf(expand(h(GivenView, { turn: "turn-30", noTurns: false, read: { kept: true, text: "### At hand\n\nThe lamp room [lamp-room] (place)" }, loading: false, problem: null })));
+    expect(kept).toContain("### At hand");
+    expect(kept).toContain("The lamp room [lamp-room] (place)");
+    const pruned = expand(h(GivenView, { turn: "turn-28", noTurns: false, read: { kept: false }, loading: false, problem: null }));
+    expect(textOf(pruned)).toBe("not kept: turn folders past `retention.turnFolders`");
+    expect(textOf(pruned)).toBe(NOT_KEPT);
+    // The read asks for the turn's own file, and a refusal that the folder has no such file is "not kept"; any other is the page's problem.
+    const asked: unknown[] = [];
+    const answering = (answer: () => Promise<unknown>) => ({ call: ((key: string, params: unknown) => (asked.push([key, params]), answer())) as RpeClient["call"] });
+    expect(await readGivenOf(answering(() => Promise.resolve({ name: "world-state.md", text: "the state" })), CHAT, "turn-30")).toEqual({ kept: true, text: "the state" });
+    expect(asked).toEqual([["GET /api/v1/chats/:chat/turns/:turn/files/*", { chat: CHAT, turn: "turn-30", "*": "world-state.md" }]]);
+    expect(await readGivenOf(answering(() => Promise.reject(new RpeError(404, "Turn turn-28's folder has no file world-state.md."))), CHAT, "turn-28")).toEqual({ kept: false });
+    await expect(readGivenOf(answering(() => Promise.reject(new RpeError(500, "broke"))), CHAT, "turn-28")).rejects.toThrow("broke");
+  });
+});
+
+describe("the World page's Between", () => {
+  const BETWEEN: WorldBetweenReply = {
+    from: { turn: "turn-28", n: 28 },
+    to: { turn: "turn-31", n: 31, head: true },
+    rows: [
+      {
+        ref: "place:lamp-room",
+        name: "The lamp room",
+        changes: [
+          { id: "11", turn: "turn-30", n: 30, placed: false, his: false, lane: "story", op: "store.value", words: "store.value", by: "author", value: { at: "place:lamp-room", key: "lamp", value: "dark" }, applied: true, parts: ["lamp"] },
+          { id: "12", turn: "", n: 32, placed: true, his: true, lane: "engine", op: "store.fact", words: "store.fact", by: "player", value: { about: "place:lamp-room", key: "glass", value: "cracked" }, applied: false, parts: ["glass"] },
+        ],
+      },
+      { ref: "world", name: "The Calder coast", changes: [{ id: "13", turn: "turn-31", n: 31, placed: true, his: false, lane: "engine", op: "clock", words: "clock", by: null, value: { to: 120 }, applied: true, parts: [] }] },
+    ],
+  };
+  function between(over: Partial<BetweenViewProps> = {}) {
+    const calls: string[] = [];
+    const props: BetweenViewProps = { read: BETWEEN, loading: false, problem: null, turns: EARLIER.filter((t) => t.onPath), from: "turn-28", to: null, onFrom: (t) => calls.push(`from ${t}`), onTo: (t) => calls.push(`to ${t}`), onLevel: (ref) => calls.push(`level ${ref}`), history: (level, part, turn) => h("span", { "data-history": `${level} ${part} ${turn}` }, "History"), ...over };
+    const tree = expand(h(BetweenView, props));
+    return { tree, text: textOf(tree), calls };
+  }
+
+  test("the changes are grouped by level, each worded by its kind with its turn and maker, each part opening its value's history and each level opening in the tree", () => {
+    const { tree, text, calls } = between();
+    expect(text).toContain("From turn 28 to the chat's head, after turn 31.");
+    expect(elements(tree).filter((e) => typeof e.props["data-level"] === "string").map((e) => e.props["data-level"])).toEqual(["place:lamp-room", "world"]);
+    expect(elements(tree).filter((e) => typeof e.props["data-change"] === "string").map((e) => textOf(e.props.children))).toEqual([
+      "set lamp to darkturn 30 · story lane · by authorHistory",
+      "yours recorded a fact on glass: “cracked”not appliedsince the newest turn · engine lane · by playerHistory",
+      "clock: to: 120before turn 31 · engine lane",
+    ]);
+    expect(elements(tree).filter((e) => typeof e.props["data-history"] === "string").map((e) => e.props["data-history"])).toEqual(["place:lamp-room lamp null", "place:lamp-room glass null"]);
+    const levels = elements(tree).filter((e) => e.type === "button" && textOf(e.props.children) === "In Tree");
+    (levels[1]?.props.onClick as () => void)();
+    expect(calls).toEqual(["level world"]);
+    expect(changeWords({ op: "store.note", value: { at: "world", text: "the bell is cracked" }, parts: [] })).toBe("wrote a note: the bell is cracked");
+    // A change of a kind the page has no words for is worded by its operation's name and what it carried.
+    expect(changeWords({ op: "castlife.plan", value: { who: "tam" }, parts: [] })).toBe("castlife.plan: who: tam");
+  });
+
+  test("it says when nothing changed, when no turn was played, and how a read was refused", () => {
+    expect(between({ read: { ...BETWEEN, rows: [] } }).text).toContain("Nothing changed between them.");
+    expect(between({ read: null, turns: [] }).text).toContain("nothing to compare");
+    expect(banners(between({ read: null, problem: "Turn turn-9 is not on the path chat chat-calder shows now." }).tree)).toMatchObject([{ title: "The changes could not be read" }]);
+    expect(between({ read: null, loading: true }).text).toContain("Reading the changes…");
+  });
 });

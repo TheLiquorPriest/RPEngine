@@ -154,6 +154,18 @@ export interface NodeView {
   parent: string | null;
 }
 
+/** A level as a list of one sort of them gives it (`TreeView.levelsOf`). */
+export interface LevelListed {
+  ref: string;
+  id: string;
+  name: string | null;
+  /** An entity's kind, by its label; null for a place. */
+  what: string | null;
+  /** The level it sits in. */
+  parent: string | null;
+  gone: boolean;
+}
+
 /** Which values a level's lines carry: none, its own (with what systems keep), or all (with what it inherits). */
 export type ValuesShown = "none" | "own" | "all";
 
@@ -800,6 +812,23 @@ export class TreeView {
   /** A level's name in the data: null for the two levels the tree adds, a world with no name, and nothing called `ref`. */
   nameOf(ref: string): string | null {
     return this.nodes.get(ref)?.name ?? null;
+  }
+
+  /**
+   * Every level of one sort in the tree's order, the world down (a level before what is in it): the places (`place`), or the entities of
+   * a category (people, groups, things, records). Each with its ref and id, its name, its kind's label, the level it sits in, and
+   * whether it is gone. What the World page's Browse lists.
+   */
+  levelsOf(sort: "place" | Category): LevelListed[] {
+    const out: LevelListed[] = [];
+    const walk = (ref: string): void => {
+      const node = this.nodes.get(ref);
+      if (node === undefined) return;
+      if (sort === "place" ? node.kind === "place" : node.category === sort) out.push({ ref: node.ref, id: node.id, name: node.name, what: node.what, parent: node.parent, gone: node.gone });
+      for (const child of node.children) walk(child);
+    };
+    walk("world");
+    return out;
   }
 
   private reflectionOf(node: Node): Reflection {

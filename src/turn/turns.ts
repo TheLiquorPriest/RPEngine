@@ -42,7 +42,7 @@ import { tidyHolds } from "../play/path-events";
 import type { ActivatedRead, TurnLoreMap } from "../lore/indexing";
 import { isRecord, type JsonValue } from "../shared/json";
 import { playAnswers } from "../play/service";
-import { type ChangeRow, clockRecorded, type DueSource, type MapText, type PathReport, type Report, type ShownMessage, type Store, type TreeView, type TurnRow, type UserStore, worldState, worldStateFolds } from "../store";
+import { type ChangeRow, clockRecorded, type DueSource, type MapText, type PathReport, type Report, type ShownMessage, type Store, type StoreState, type TreeView, type TurnRow, type UserStore, worldState, type WorldStateInput, worldStateFolds } from "../store";
 import { aboutOf } from "../store/fold";
 import { type SceneSession, sceneSession, storyBrief, storyCoverage, storyRecordParts } from "../story";
 import { storyAt } from "../story/path";
@@ -137,6 +137,15 @@ export function drawnLayer(store: Store, scope: Scope, map: MapText): { grid: st
   const doc = store.env.worlds(state.world.revision);
   const place = doc === undefined ? null : placeOfEntity(state.world, doc.pov);
   return place === null ? null : map.text({ state, env: store.env, place, layer: "drawn" });
+}
+
+/**
+ * What the briefing's world state carries beside the store's own lines at `turn` (or in `given`, a state read after it: the chat's head):
+ * the host's record of each place it shows in full (`src/places`), and, with the chat's tidy-up on, the holds that cannot be, each with
+ * the fix the tidy-up would make, listed and never applied (R-173). The turn's briefing and the World page's Overview both take them.
+ */
+export function worldStateBeside(store: Store, user: string, chat: string, turn: string, settings: Pick<TurnSettings, "places" | "map" | "taps">, given?: StoreState): Required<Pick<WorldStateInput, "placeLines" | "holds">> {
+  return { placeLines: placeLinesAt(store.user(user), store.env, chat, turn, settings.places, settings.map, given), holds: tidyHolds(store, user, turn, settings.taps.tidy, given) };
 }
 
 /** The first `count` words of a text, joined by single spaces. */
@@ -1681,10 +1690,9 @@ export class TurnLane implements TurnPlayer, ChatChanges {
         const u = this.#d.store.user(scope.user);
         // The states it reads are folded first where a long fold of one runs on a worker thread, so the world state finds them held.
         await this.#d.store.afar(() => worldStateFolds(u, scope.turn));
-        // A place shown in full carries its base's lines (`src/places`): its features, access and what the story changed of it.
-        const placeLines = placeLinesAt(u, this.#d.store.env, scope.chat, scope.turn, settings.places, settings.map);
-        // With the chat's tidy-up on, the holds that cannot be, each with the fix the tidy-up would make: listed, never applied (R-173).
-        const holds = tidyHolds(this.#d.store, scope.user, scope.turn, settings.taps.tidy);
+        // A place shown in full carries its base's lines (`src/places`): its features, access and what the story changed of it; with the
+        // chat's tidy-up on, the holds that cannot be, each with the fix the tidy-up would make: listed, never applied (R-173).
+        const { placeLines, holds } = worldStateBeside(this.#d.store, scope.user, scope.chat, scope.turn, settings);
         // The values the layout was rendered with are kept as the part's last fields (the Prompts preview reads them there).
         const rendered = (fields: JsonObject): void => void this.#d.harness().parts.keep(scope, "prompt", PARTS.worldState, fields).catch((error: unknown) => this.#d.log.warn("The world state's rendered values could not be kept.", { turn: scope.turn, error: words(error) }));
         const state = await this.#d.store.offThread(() => worldState(u, { chat: scope.chat, turn: scope.turn, layout: layout.text, map: maps, drawnGiven, placeLines, holds, due: this.#d.due, settings: settings.worldState, charsPerToken: settings.charsPerToken, rendered }));

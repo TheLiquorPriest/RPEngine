@@ -31,7 +31,7 @@ import { BLANK_REVISION, clockRecorded } from "./blank";
 import { answers } from "./due";
 import { standing } from "./facts";
 import { aboutOf, type FoldEnv } from "./fold";
-import type { UserStore } from "./store";
+import type { HeadRead, UserStore } from "./store";
 import { LANES, STORE_OPS, StoreInputError, type ChangeRow, type Mark, type StoreState, type UnsettledChange } from "./types";
 import { factFields, HORIZON, markFields, type TreeView, type ViewReading } from "./view";
 import { readPart, wordLine, type Part, type ViewLine } from "./words";
@@ -180,6 +180,13 @@ export interface WorldStateInput {
    * its features, its access): they stand with the place's own values, before its map and what is in it.
    */
   placeLines?(ref: string, lines: readonly ViewLine[]): ViewLine[];
+  /**
+   * Read at the chat's head (the World page; a briefing never sets it): `turn` is then the newest turn on the chat's path, and the
+   * world state is the one the turn after it will start from (`UserStore.afterHead`), his edits since it and the jobs ended since on
+   * it. That turn stands as the turn before (its changes are what changed, its start is what fell due since), and what stands after
+   * it is what is placed before.
+   */
+  head?: HeadRead;
 }
 
 export interface WorldStateBlock {
@@ -226,8 +233,9 @@ export function worldState(store: UserStore, input: WorldStateInput): WorldState
   if (!turn || turn.chat !== input.chat) throw new StoreInputError(`no turn ${input.turn} in chat ${input.chat}`);
   const part = typeof input.layout === "string" ? readPart(input.layout, "world-state") : input.layout;
   const settings: WorldStateSettings = { ...WORLD_STATE_DEFAULTS, ...input.settings };
-  const folded = store.stateAt(turn.id);
-  const view = store.viewAt(turn.id);
+  const head = input.head;
+  const folded = head === undefined ? store.stateAt(turn.id) : head.state;
+  const view = head === undefined ? store.viewAt(turn.id) : head.view;
   const state = view.state;
   const placed = new Set(part.body.fields);
   const want = (s: WorldStateSection): boolean => placed.has(s);
@@ -281,7 +289,7 @@ export function worldState(store: UserStore, input: WorldStateInput): WorldState
   // The places beside the scene's place: around it, and the due list's middle list.
   const beside = around(view, scenePlace, new Set([...within, ...chain]));
   if (want("around")) sections.around = [...beside.flatMap((ref) => view.level(ref, 0, "none", reading) ?? []), ...onTheWay(view, scenePlace === null ? [] : [scenePlace, ...beside], input.due, settings.dueAhead, budget, nameOf)];
-  const before = turn.parent === null ? null : store.turn(turn.parent);
+  const before = head !== undefined ? turn : turn.parent === null ? null : store.turn(turn.parent);
   const lastRows = before === null ? [] : store.changes(before.id);
   // How many more a section's span holds than its lines list (null: more, uncounted); its cut counts them with what it leaves out.
   const beyond: Partial<Record<WorldStateSection, number | null>> = {};
@@ -362,7 +370,7 @@ export function worldState(store: UserStore, input: WorldStateInput): WorldState
   }
   // What changed since the turn before began: its own changes (a job's written on it count where they take effect) and what is
   // placed before this turn (a job's that took effect, his own).
-  if (want("changed")) sections.changed = changedLines(view, [...lastRows.filter((c) => c.job === null).map((change) => ({ change, applied: change.applied })), ...store.changesBefore(turn.id)], nameOf);
+  if (want("changed")) sections.changed = changedLines(view, [...lastRows.filter((c) => c.job === null).map((change) => ({ change, applied: change.applied })), ...(head === undefined ? store.changesBefore(turn.id) : head.placed)], nameOf);
   if (want("unsettled")) {
     const lines: ViewLine[] = [];
     for (const ref of [...within, ...chain]) {
@@ -379,7 +387,7 @@ export function worldState(store: UserStore, input: WorldStateInput): WorldState
     // Every change of the turn before, and every change placed since (a job's, his own), that carries a report, did not apply, names
     // no source, or is an invention with no gap check or consent: wherever in the world it is.
     const listed = new Set<number>();
-    for (const u of store.unsettledOf(input.chat, before?.id ?? null, turn.id)) {
+    for (const u of store.unsettledOf(input.chat, before?.id ?? null, head === undefined ? turn.id : undefined)) {
       listed.add(u.change.id);
       lines.push(unsettledChange(u, before !== null && u.turn === before.id ? before.depth + 1 : null, nameOf, view));
     }

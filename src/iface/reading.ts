@@ -16,7 +16,7 @@ import { isGone, kindDef, kindIs } from "../engine/scope";
 import { resolveThing as resolveThingWords } from "../engine/thing-resolve";
 import { holdsOf, isThing } from "../engine/things";
 import { findStage } from "../quests/read";
-import { questSliceOf, questViews } from "../quests/record";
+import { openQuests, questSliceOf, questViews } from "../quests/record";
 import type { TreeView } from "../store/view";
 import { JoinedTurnError, type StoreState, type TurnRow } from "../store/types";
 import type { Call, EngineDeps, IfaceSettings, Reply } from "./kit";
@@ -94,6 +94,19 @@ const POINTS: Readonly<Record<string, string>> = { world: "world", groups: "grou
 
 /** What a reading needs of a call: its scope and agent, the answers' lines, the store and what it folds with, and how near a near match is. A call of an engine tool fits it, and so does what another area makes to read the world by the same names. */
 export type ReadingCall = Pick<Call, "scope" | "agent" | "lines"> & { deps: Pick<EngineDeps, "store" | "env">; settings: Pick<IfaceSettings, "nearMatches" | "nearDistance"> };
+
+/** A quest as a reading lists them (`Reading.quests`). */
+export interface QuestListed {
+  id: string;
+  ref: string;
+  name: string;
+  kind: string;
+  /** The people, places and things it names, as it names them. */
+  names: string[];
+  open: boolean;
+  /** The stage a world's quest stands on, by its label; null for a quest the story opened. */
+  stage: string | null;
+}
 
 export class Reading {
   private tree: TreeView | null = null;
@@ -182,6 +195,22 @@ export class Reading {
   /** The name an id is shown by: an entity's, a place's, or the id itself. */
   nameOf(id: string): string {
     return own(this.state.world.entities, id)?.name ?? own(this.world.places, id)?.name ?? id;
+  }
+
+  /**
+   * The chat's quests at this reading, the world's then the story's (as a name finds them): each with its ref, name and kind, the people,
+   * places and things it names, whether it is open (`openQuests`), and the stage a world's quest stands on, by its label (null for a quest
+   * the story opened). What the World page's Browse lists.
+   */
+  quests(): QuestListed[] {
+    const tracks = this.doc.tracks;
+    const slice = questSliceOf(this.state);
+    const standing = Object.fromEntries(Object.entries(this.state.world.tracks).map(([id, t]) => [id, t.stage]));
+    const open = new Set(openQuests(tracks, slice, standing).map((q) => q.id));
+    return questViews(tracks, slice).map((q) => {
+      const at = q.world ? standing[q.id] : undefined;
+      return { id: q.id, ref: `quest:${q.id}`, name: q.name, kind: q.kind, names: [...q.who, ...q.where, ...q.things], open: open.has(q.id), stage: at === undefined ? null : (own(tracks, q.id)?.stages[at]?.label ?? at) };
+    });
   }
 
   private candidates(want: Want, gone: boolean): Candidate[] {

@@ -35,7 +35,7 @@ import { castViews, type MemorySearch, type SourceReader, TAKE_IN_PART, TAKE_IN_
 import { SELF_READ } from "../cast/self-read";
 import { mapView, mapWording, noMapWords, rulesetData, rulesetParts, rulesetPlayed } from "../iface";
 import { LORE_BATCH, LORE_KNOWN, LORE_PLAN, type LoreIndex, type LoreProposals, loreBatchBlock, loreBatchNumber, loreKnownBlock, loreLines, loreNumberedBlock, lorePlanBlock } from "../lore";
-import { type DueSource, type Lane, type Part, readPart, type Store, type ViewLine, wordLine, worldState, type WorldStateBlock, worldStateFolds } from "../store";
+import { type DueSource, type Lane, type Store, type ViewLine, wordLine } from "../store";
 import { sceneDigest, storyBrief } from "../story";
 import { storyAt } from "../story/path";
 import { StoryRecord } from "../story/record";
@@ -46,6 +46,7 @@ import { turnSettings } from "./settings";
 import { namedIn, namedStretches, SCENE_WINDOW, scenesAcross, stageAt, stageCues } from "./stage";
 import { guidanceTexts } from "./texts";
 import { castLayouts, DRAWN_MAP, drawnLayer, PARTS, tokenCount } from "./turns";
+import { type Compiled, compiledWorld } from "./world-overview";
 
 export interface EventsDeps {
   db: Database;
@@ -108,34 +109,6 @@ function sceneOf(ref: string): { maps: boolean } | null {
   const words = WORLD_SCENE.exec(ref)?.[1]?.split(",").map((word) => word.trim());
   if (words === undefined || !words.includes("full") || words.some((word) => word !== "full" && word !== "map")) return null;
   return { maps: words.includes("map") };
-}
-
-/** The world state as the briefing compiles it, and the layout it is laid out by. */
-interface Compiled {
-  part: Part;
-  state: WorldStateBlock;
-  /** The minutes of story time ahead that the due section lists, as the chat's settings have them. */
-  ahead: number;
-}
-
-/**
- * The world state (plan §6.9) at the scope's turn, or at the chat's head for a scope of no turn, compiled as the briefing's is on the
- * chat's settings, with each place's map where `maps`; null where the chat has no turn or its layout is switched off.
- */
-async function compiledWorld(deps: EventsDeps, scope: Scope, guidance: Guidance, maps: boolean): Promise<Compiled | null> {
-  const store = deps.store.user(scope.user);
-  const turn = scope.turn ?? store.path(scope.chat).findLast((e) => e.turn !== null)?.turn ?? null;
-  const statePart = await guidance.part(PARTS.worldState);
-  if (turn === null || statePart === undefined) return null;
-  const layout = await deps.files.read(scope, statePart.source.path);
-  if (layout.status !== "read") return null;
-  const part = readPart(layout.text, "world-state");
-  const settings = await turnSettings(deps.files, scope, deps.log);
-  const map = maps ? mapView(await mapWording(guidanceTexts(deps.files, scope, deps.log)), settings.map) : undefined;
-  // The states it reads are folded first where a long fold of one runs on a worker thread, so the world state finds them held.
-  await deps.store.afar(() => worldStateFolds(store, turn));
-  const state = await deps.store.offThread(() => worldState(store, { chat: scope.chat, turn, layout: part, ...(map !== undefined ? { map } : {}), due: deps.due, settings: settings.worldState, charsPerToken: settings.charsPerToken }));
-  return { part, ahead: settings.worldState.dueAhead, state };
 }
 
 /**

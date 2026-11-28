@@ -225,7 +225,7 @@ export function RowTools(props: { chat: string; level: string; part: string; as:
 }
 
 /** A level's typed systems as each system keeps them, read when asked for, each named as the source of what it shows. */
-function Systems(props: { chat: string; level: string; turn: TurnId | null; onClose(): void }) {
+export function Systems(props: { chat: string; level: string; turn: TurnId | null; onClose(): void }) {
   const app = useApp();
   const read = useRead(() => readSystems(app.client, props.chat, props.level, props.turn), [props.chat, props.level, props.turn]);
   const systems = read.value?.systems ?? [];
