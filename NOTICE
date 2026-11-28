@@ -141,5 +141,9 @@ Third-party code in the built bundles:
     along: among them the Anthropic SDK (MIT), the OpenAI SDK (Apache-2.0), and Google's Gen AI SDK
     and auth libraries (Apache-2.0).
   - dist/frontend.js also contains Preact (MIT).
+  - dist/widget.js, the extension's second file, and the web app's chunk in dist/ui/ that holds the
+    kept views contain CodeMirror 6 (https://codemirror.net, MIT, by Marijn Haverbeke and others):
+    the Files page's text editor, with the Lezer parser packages, style-mod, w3c-keyname, crelt and
+    find-cluster-break it brings (MIT).
 
 Each package, its version, copyright notice and licence text are in THIRD-PARTY-NOTICES.md.

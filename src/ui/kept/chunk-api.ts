@@ -14,6 +14,7 @@ import type { App } from "../../frontend/app";
 import type { LumiverseHost } from "../../frontend/host";
 import type { OverlaySet } from "../../frontend/overlays";
 import type { BuildMount } from "./build";
+import type { CodeEditor, CodeEditorProps } from "./code-editor/types";
 import type { GmMount } from "./gm/mount";
 import type { MoneyMount } from "./money";
 import type { PlayMount } from "./play/mount";
@@ -30,6 +31,8 @@ export interface KeptChunk {
   mountGm(root: HTMLElement, mount: GmMount): () => void;
   /** A character's money with the GM's controls in `root` (the Cast page's, behind its spoiler gate), for the world's person `mount.party`. */
   mountMoney(root: HTMLElement, mount: MoneyMount): () => void;
+  /** The Files page's text editor in `root` (emptied first), showing `props`; what it gives back changes what it shows and takes it away (`code-editor/types.ts`). */
+  mountEditor(root: HTMLElement, props: CodeEditorProps): CodeEditor;
   /** The chat's three sheets over the chat's App, opened one at a time as float widgets of `host`. */
   createSheets(app: App, host: LumiverseHost): OverlaySet;
 }
