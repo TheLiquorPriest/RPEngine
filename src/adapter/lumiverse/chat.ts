@@ -4,8 +4,8 @@
 // message found by its id. A message the user hid from the prompt in Lumiverse is listed and marked,
 // and its text is left out, of a read and of a search, unless the chat's setting lets agents read
 // hidden messages (§4.2, "Hidden messages"). A message RPE hid past his `history.hide` threshold (plan 3.2.1
-// item 11, RPE's own record of it) is marked hidden too, as Lumiverse holds it, and its text is always given:
-// it is the story's history out of the prompt, as a message the window cut is. A message Lumiverse's own memory stands in for with a
+// item 11, RPE's own record of it) is ordinary history to the story: it is read, found, searched and listed as
+// any other message, with its text and with no hidden mark, as a message the window cut is; only RPE's own window inputs and its record know it is hidden on Lumiverse's side. A message Lumiverse's own memory stands in for with a
 // summary is marked as such (§4.2: "The turn's files mark a summary as a summary"). A message the chat's story choice (`story.from`,
 // R-176) leaves out of the story is marked `story: false`: with the replies alone as the story, every message that is not a reply (his
 // own, and a system message an extension added); as Lumiverse has it, the same while its Sovereign Hand is on, and none while it is off or unsaid.
@@ -77,7 +77,7 @@ export interface ChatDeps {
   user: string;
   /** The chat's setting: agents may read the messages the user hid from the prompt (off unless the user turns it on). */
   hiddenReadable(chat: string): Promise<boolean>;
-  /** The messages of the chat RPE hid in Lumiverse and holds as its own: their text is given whatever `hiddenReadable` says. */
+  /** The messages of the chat RPE hid in Lumiverse and holds as its own: given as ordinary history, their text whatever `hiddenReadable` says, with no hidden mark. */
   rpeHidden(chat: string): Promise<ReadonlySet<string>>;
   /** The chat's setting `story.from` (the turn lane's): whose messages are its story. */
   storyFrom(chat: string): Promise<StoryFrom>;
@@ -127,7 +127,7 @@ export function createChatReads(deps: ChatDeps): ChatReads {
     role: m.role,
     name: m.name,
     ...(readableOf(m, readable, rpe) ? { text: m.text } : {}),
-    ...(m.hidden ? { hidden: true as const } : {}),
+    ...(m.hidden && !rpe.has(m.id) ? { hidden: true as const } : {}),
     ...(summarized.has(m.id) ? { summarized: true as const } : {}),
     ...(outside && m.role !== "assistant" ? { story: false as const } : {}),
     at: m.sentAt,
@@ -205,9 +205,9 @@ export function createChatReads(deps: ChatDeps): ChatReads {
     },
     async list(scope): Promise<ChatStep[]> {
       const chat = own(scope);
-      const [path, summarized] = await Promise.all([deps.reads.path(chat), deps.summarized(chat)]);
+      const [path, summarized, rpe] = await Promise.all([deps.reads.path(chat), deps.summarized(chat), deps.rpeHidden(chat)]);
       if (path === null) throw new NoSuchChat(chat);
-      return path.map((s, index) => ({ id: s.id, index, role: s.role, swipe: s.swipe, swipes: s.swipes, ...(s.hidden ? { hidden: true as const } : {}), ...(summarized.has(s.id) ? { summarized: true as const } : {}) }));
+      return path.map((s, index) => ({ id: s.id, index, role: s.role, swipe: s.swipe, swipes: s.swipes, ...(s.hidden && !rpe.has(s.id) ? { hidden: true as const } : {}), ...(summarized.has(s.id) ? { summarized: true as const } : {}) }));
     },
     async find(scope, id): Promise<ChatMessage | null> {
       const chat = own(scope);

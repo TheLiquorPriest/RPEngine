@@ -166,8 +166,10 @@ async function historyFact(deps: DoneEnoughDeps, scope: Scope): Promise<HistoryF
   const messages = store.path(scope.chat);
   if (messages.length === 0) {
     const { length } = await deps.chat.info(scope);
-    const path = (await deps.chat.read(scope, { from: 0, to: length })).map((m) => ({ id: m.id, hidden: m.hidden === true, user: m.role === "user" }));
-    const leftOut = promptStart(withRpeMarks(path, deps.rpeHidden(scope.user, scope.chat)), window, new Set(), hiddenReadable).held;
+    // The chat port gives a message RPE hid as ordinary history, with no hidden mark: RPE's record tells the window it is out of the prompt.
+    const rpe = deps.rpeHidden(scope.user, scope.chat);
+    const path = (await deps.chat.read(scope, { from: 0, to: length })).map((m) => ({ id: m.id, hidden: m.hidden === true ? true : rpe.has(m.id) ? ("rpe" as const) : false, user: m.role === "user" }));
+    const leftOut = promptStart(path, window, new Set(), hiddenReadable).held;
     return { messages: length, leftOut, covered: 0, stretches: 0, summarized: 0, nearestUncovered: runs(leftOut, () => true).at(-1) ?? null, nearestUnsummarized: null };
   }
   const { covered, unsummarized } = storyCoverage({ store: deps.store, user: scope.user, chat: scope.chat, turn: null });
