@@ -12,6 +12,7 @@ import { loreRoutes } from "./routes";
 import { LORE_MIGRATIONS } from "./schema";
 import { LORE_SETTINGS } from "./settings";
 import type { LoreTurns } from "./sources";
+import { type LoreProposalOwner, proposalOwner } from "./owner";
 import { proposalRoutes } from "./proposal-routes";
 import type { LoreProposals } from "./proposals";
 import type { LoreProjection } from "./projection";
@@ -37,6 +38,8 @@ export interface LoreTakes {
 
 /** `takes` is asked once the turn lane is mounted: the routes are made then, and the secrecy lane answers from it; with none the area lists its tables and settings and adds no route. */
 export function loreArea(takes?: () => LoreTakes): Area {
+  // His proposals and the writes made to his lore as functions, once the routes are made: what the Assistant's tools of his lore call.
+  let owner: LoreProposalOwner | null = null;
   return {
     name: "lore",
     tables: [{ area: "lore", migrations: LORE_MIGRATIONS }],
@@ -59,13 +62,19 @@ export function loreArea(takes?: () => LoreTakes): Area {
                 return secrecyOnReceipt({ store, ...secrecy })(ask, signal);
               },
             },
+            assistant: {
+              loreproposals: () => {
+                if (owner === null) throw new Error("The lore's proposals are not ready yet.");
+                return owner;
+              },
+            },
           },
           mounted: (at) => {
             const { store, turns, indexing, proposals, projection } = takes();
             at.routes.add("lore", [
               ...loreRoutes({ store, turns, numbers: new EntryNumbers(at.db, at.writes) }),
               ...(indexing === undefined ? [] : loreIndexRoutes(indexing)),
-              ...(proposals === undefined ? [] : proposalRoutes(proposals)),
+              ...(proposals === undefined ? [] : proposalRoutes((owner = proposalOwner(proposals)))),
               ...(projection === undefined ? [] : projectionRoutes(projection)),
             ]);
           },
