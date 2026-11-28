@@ -2,7 +2,7 @@
 // what a turn's time brought due, what no longer applies on another swipe, the world state as the Author is
 // given it, what the world's search finds, what the chat plays by on its own, and the owner's own edit.
 
-import type { ApiRoutes, ChatUpgradeUndone, DueReply, EditOpAsk, NotAppliedReply, OwnAnswer, OwnAsk, OwnValues, RulesAnswer, RulesAsk, SystemsReply, TapReply, TurnId, ValueChangeShown, WorldOverviewReply, WorldReply, WorldSearchReply } from "../../../shared/api";
+import type { ApiRoutes, ChatUpgradeUndone, DueReply, EditOpAsk, NotAppliedReply, OwnAnswer, OwnAsk, OwnValues, RulesAnswer, RulesAsk, SystemsReply, TapReply, TurnId, ValueChangeShown, WorldKindsReply, WorldOverviewReply, WorldReply, WorldSearchReply } from "../../../shared/api";
 import { replyOf, type RpeClient } from "../../client";
 import type { PageOf } from "../../reading";
 import { errorWords } from "../../words";
@@ -73,6 +73,35 @@ export type SearchKind = NonNullable<ApiRoutes["GET /api/v1/chats/:chat/world/se
 /** What the world's search finds for words, best first: of one sort when `kind` is given, at most `limit` (the chat's own count when none), as it stood at a turn or at the head. */
 export function readSearch(client: Pick<RpeClient, "call">, chat: string, words: string, kind: SearchKind | undefined, limit: number | undefined, turn: TurnId | null): Promise<WorldSearchReply> {
   return client.call("GET /api/v1/chats/:chat/world/search", { chat }, { query: { words, ...(kind === undefined ? {} : { kind }), ...(limit === undefined ? {} : { limit }), ...(turn === null ? {} : { turn }) } }).then(replyOf);
+}
+
+/** The sorts of thing Browse lists. */
+export type KindTab = WorldKindsReply["kind"];
+
+/** Which of Browse's sorts a thing the search found is of. */
+export const KIND_OF_FOUND: Readonly<Record<SearchKind, KindTab>> = { person: "people", place: "places", thing: "things", group: "groups", quest: "quests" };
+
+/** What Browse leaves out of a sort's list: what is gone (not listed, only that, or listed with the rest). */
+export type GoneShown = NonNullable<ApiRoutes["GET /api/v1/chats/:chat/world/kinds/:kind"]["query"]["gone"]>;
+
+/** What Browse narrows a sort's list by, as typed: within a level, held straight by one, in the scene's place, of a tier, and by whether it is gone. Blank is no narrowing. */
+export interface KindsFilter {
+  at: string;
+  held: string;
+  here: boolean;
+  tier: string;
+  gone: GoneShown;
+}
+
+export const NO_FILTER: KindsFilter = { at: "", held: "", here: false, tier: "", gone: "no" };
+
+/** One page of a sort of the world: `limit` rows from `cursor` on, narrowed by `filter`, as it stood at a turn or at the head. */
+export function readKinds(client: Pick<RpeClient, "call">, chat: string, kind: KindTab, filter: KindsFilter, turn: TurnId | null, limit: number, cursor: string | undefined): Promise<WorldKindsReply> {
+  const at = filter.at.trim();
+  const held = filter.held.trim();
+  const tier = filter.tier.trim();
+  const query = { limit, ...(turn === null ? {} : { turn }), ...(at === "" ? {} : { at }), ...(held === "" ? {} : { held }), ...(filter.here ? { here: true } : {}), ...(tier === "" ? {} : { tier }), ...(filter.gone === "no" ? {} : { gone: filter.gone }), ...(cursor === undefined ? {} : { cursor }) };
+  return client.call("GET /api/v1/chats/:chat/world/kinds/:kind", { chat, kind }, { query }).then(replyOf);
 }
 
 /** The owner's own edit of a value or a fact: recorded as his change (source `player`), told to the Author at the next turn when `tell`. */

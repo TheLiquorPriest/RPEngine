@@ -25,6 +25,8 @@ import type { NotAppliedReply } from "../../../shared/api";
 import { counted } from "../../words";
 import { readTurns } from "../turns";
 import { START_VIEW, TurnPicker, ViewBar, type WorldViewId } from "./bar";
+import { BrowsePane } from "./browse";
+import type { DetailActions, DetailTarget } from "./detail";
 import { OverviewPane } from "./overview";
 import { OwnValuesSection } from "./own";
 import { NodeTree, type WorldSlots } from "./parts";
@@ -199,6 +201,7 @@ export function WorldFrame(props: { subtitle: string; bar: ComponentChildren; ga
 
 const VIEW_SUBTITLES: Readonly<Record<Exclude<WorldViewId, "tree">, string>> = {
   overview: "What stands in this chat's world now, as the Author is given it.",
+  browse: "Its people, places, things, groups, records and quests: look one up, or open it.",
 };
 
 /** The World page of a chat: the bar of views, the turn they share, and the view chosen, read again whenever where it looks changes, once the spoiler gate is open. */
@@ -210,6 +213,8 @@ export function WorldPage(props: { chat: string; at?: readonly string[] }) {
   const turnsAtATime = useUiSetting("turnsAtATime");
   const gateOpen = useSelect(app.gate, (opened) => opened.has(chat));
   const [view, setView] = useState<WorldViewId>(props.at === undefined ? START_VIEW : "tree");
+  // The thing Browse has open (from its list, or from a line of the Overview).
+  const [detail, setDetail] = useState<DetailTarget | null>(null);
   const [rest, setRest] = useState<Omit<WorldQuery, "at">>({ depth: WORLD_START.depth, values: WORLD_START.values, turn: WORLD_START.turn });
   const query: WorldQuery = { at: level, ...rest };
   const [shown, setShown] = useState<{ answer: WorldReply | null; loading: boolean; problem: string | null }>({ answer: null, loading: true, problem: null });
@@ -225,6 +230,7 @@ export function WorldPage(props: { chat: string; at?: readonly string[] }) {
   useEffect(() => {
     setView(props.at === undefined ? START_VIEW : "tree");
     setRest({ depth: WORLD_START.depth, values: WORLD_START.values, turn: WORLD_START.turn });
+    setDetail(null);
     setShown({ answer: null, loading: true, problem: null });
     setTurns(null);
     setMore(false);
@@ -259,7 +265,15 @@ export function WorldPage(props: { chat: string; at?: readonly string[] }) {
     value: (node, line) => <RowTools key={line.key} chat={chat} level={node.ref} part={line.key} as="value" current={line.value} turn={rest.turn} startOpen={node.ref === level && line.key === focus} onChanged={onChanged} />,
     fact: (node, fact) => <RowTools key={fact.id} chat={chat} level={node.ref} part={fact.key} as="fact" current={fact.value} turn={rest.turn} startOpen={false} onChanged={onChanged} />,
   };
-  const bar = <ViewBar view={view} onView={setView} />;
+  const bar = (
+    <ViewBar
+      view={view}
+      onView={(next) => {
+        setDetail(null);
+        setView(next);
+      }}
+    />
+  );
   const onOpenGate = (): void => app.gate.open(chat);
   const onCloseGate = (): void => app.gate.close(chat);
   if (tree) {
@@ -289,11 +303,31 @@ export function WorldPage(props: { chat: string; at?: readonly string[] }) {
     setView("tree");
     app.go({ page: "world", chat, at: key === undefined ? [ref] : [ref, key] });
   };
+  const actions: DetailActions = {
+    onLevel: openLevel,
+    onQuest: (id) => app.go({ page: "quests", chat, at: [id] }),
+    onPlace: (id) => app.go({ page: "places", chat, at: [id] }),
+    onCast: () => app.go({ page: "cast", chat }),
+    onEdit: (id) => app.go({ page: "gm", chat, at: ["people", id] }),
+  };
   const picker = <TurnPicker turn={rest.turn} turns={turns} more={{ more, onMore: () => reader.current?.more() }} onTurn={(turn) => setRest((held) => ({ ...held, turn }))} />;
   return (
     <WorldFrame subtitle={VIEW_SUBTITLES[view as Exclude<WorldViewId, "tree">]} bar={bar} gateOpen={gateOpen} onOpenGate={onOpenGate} onCloseGate={onCloseGate}>
       {picker}
-      <OverviewPane chat={chat} turn={rest.turn} onLevel={openLevel} onQuest={(id) => app.go({ page: "quests", chat, at: [id] })} />
+      {view === "overview" ? (
+        <OverviewPane
+          chat={chat}
+          turn={rest.turn}
+          onLevel={openLevel}
+          onQuest={actions.onQuest}
+          onDetails={(ref) => {
+            setDetail({ ref, name: null, kind: null, row: null });
+            setView("browse");
+          }}
+        />
+      ) : (
+        <BrowsePane chat={chat} turn={rest.turn} detail={detail} onDetail={setDetail} {...actions} />
+      )}
     </WorldFrame>
   );
 }

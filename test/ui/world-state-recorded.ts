@@ -2,7 +2,7 @@
 // `recorded.ts`, as RPE would answer them (every name invented): the world state as the Overview reads it, with a
 // line of a kind the page has no row for, a page of Browse's rows, the search, and the changes between two turns.
 
-import type { WorldOverviewReply, WorldStateLine } from "../../src/shared/api";
+import type { WorldKindRow, WorldKindsReply, WorldOverviewReply, WorldSearchReply, WorldStateLine } from "../../src/shared/api";
 
 const line = (kind: string, depth: number, fields: WorldStateLine["fields"]): WorldStateLine => ({ kind, depth, fields });
 
@@ -61,4 +61,32 @@ export const OVERVIEW: WorldOverviewReply = {
     ],
     outline: [line("realism", 0, { preset: "story", money: 2, gear: 1 }), line("level_place", 0, { ref: "place:calder-point", id: "calder-point", name: "Calder Point" }), line("level_place", 1, { ref: "place:lamp-room", id: "lamp-room", name: "The Lamp Room" })],
   },
+};
+
+const person = (id: string, name: string, over: Partial<WorldKindRow> = {}): WorldKindRow => ({ ref: `entity:${id}`, id, name, what: "person", where: "place:lamp-room", whereName: "The lamp room", place: "place:lamp-room", placeName: "The lamp room", tier: "principal", gone: false, open: null, stage: null, ...over });
+
+/** The first page of the people, of three: a page of two, and where the next starts. */
+export const PEOPLE_FIRST: WorldKindsReply = { kind: "people", total: 3, next: "entity:ash", items: [person("moira", "Moira Vell"), person("ash", "Ash")] };
+
+/** The last page of them: one who is gone, in a place beside the lamp room's, held by a boat (not a place), a level above it. */
+export const PEOPLE_LAST: WorldKindsReply = { kind: "people", total: 3, next: null, items: [person("tam", "Tam", { tier: "background", gone: true, where: "entity:skiff", whereName: "The skiff", place: "place:quay", placeName: "The quay" })] };
+
+export const NO_PEOPLE: WorldKindsReply = { kind: "people", total: 0, next: null, items: [] };
+
+/** The quests: the world's one, open at its first stage. */
+export const QUESTS: WorldKindsReply = {
+  kind: "quests",
+  total: 1,
+  next: null,
+  items: [{ ref: "quest:lamp-fault", id: "lamp-fault", name: "The failing lamp", what: "quest", where: null, whereName: null, place: null, placeName: null, tier: null, gone: false, open: true, stage: "Asked" }],
+};
+
+/** What the search finds for "lamp": a place and a quest, best first, with one more than it gives. */
+export const FOUND: WorldSearchReply = {
+  words: "lamp",
+  hits: [
+    { ref: "place:lamp-room", kind: "place", name: "The lamp room", what: "place", where: "place:calder-point", whereName: "Calder Point", matched: "name" },
+    { ref: "quest:lamp-fault", kind: "quest", name: "The failing lamp", what: "quest", where: null, whereName: null, matched: "objective" },
+  ],
+  more: 1,
 };

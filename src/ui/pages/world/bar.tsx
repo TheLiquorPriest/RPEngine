@@ -7,12 +7,13 @@ import { Button, Seg, type SegOption } from "../../../frontend/components";
 import { TURN_KIND_WORDS } from "../../trace-view";
 import { when } from "../../words";
 
-/** The views of the World page: what stands now, and the tree. */
-export type WorldViewId = "overview" | "tree";
+/** The views of the World page: what stands now, the world a sort at a time, and the tree. */
+export type WorldViewId = "overview" | "browse" | "tree";
 
 /** The bar's choices, in its order. */
 export const VIEW_CHOICES: readonly SegOption<WorldViewId>[] = [
   { value: "overview", label: "Overview" },
+  { value: "browse", label: "Browse" },
   { value: "tree", label: "Tree" },
 ];
 

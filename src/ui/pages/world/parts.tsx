@@ -48,7 +48,7 @@ export function FactLine(props: { fact: LevelFact; below?: ComponentChildren }) 
 }
 
 /** A value, with where it comes from, and the facts recorded beside it under the same key. */
-function ValueRow(props: { node: LevelNode; line: LevelValue; facts: readonly LevelFact[]; slots: WorldSlots }) {
+export function ValueRow(props: { node: LevelNode; line: LevelValue; facts: readonly LevelFact[]; slots: WorldSlots }) {
   const { node, line, slots } = props;
   return (
     <div class="rpe-value" data-key={line.key}>
@@ -62,7 +62,7 @@ function ValueRow(props: { node: LevelNode; line: LevelValue; facts: readonly Le
 }
 
 /** What is beneath a level, as recorded. */
-function ReflectionLine(props: { node: LevelNode }) {
+export function ReflectionLine(props: { node: LevelNode }) {
   const r = props.node.reflection;
   const counts = [
     [r.people, counted(r.people, "person", "people")],

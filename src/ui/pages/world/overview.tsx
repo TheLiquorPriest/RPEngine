@@ -154,6 +154,8 @@ export interface OverviewActions {
   onLevel(ref: string): void;
   /** Opens a level that a line names only by its name (what changed names the levels, not their refs). */
   onName(name: string): void;
+  /** Opens a level's detail, by its ref. */
+  onDetails(ref: string): void;
   /** Opens a quest, by its id. */
   onQuest(id: string): void;
 }
@@ -450,9 +452,14 @@ function LevelHead(props: { line: WorldStateLine; actions: OverviewActions }) {
           {on(f, "gone") ? <Badge tone="warn">gone</Badge> : null}
         </span>
         {ref === null ? null : (
-          <Button size="sm" variant="ghost" onClick={() => actions.onLevel(ref)}>
-            In Tree
-          </Button>
+          <span class="lre-inline rpe-wrap">
+            <Button size="sm" variant="ghost" onClick={() => actions.onDetails(ref)}>
+              Details
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => actions.onLevel(ref)}>
+              In Tree
+            </Button>
+          </span>
         )}
       </div>
       {beneath.length === 0 ? null : <p class="rpe-meta">{beneath.join(" · ")}</p>}
@@ -601,7 +608,7 @@ export interface OverviewViewProps extends OverviewActions {
 /** The Overview as drawn from one read of the world state. */
 export function OverviewView(props: OverviewViewProps) {
   const { read } = props;
-  const actions: OverviewActions = { onLevel: props.onLevel, onName: props.onName, onQuest: props.onQuest };
+  const actions: OverviewActions = { onLevel: props.onLevel, onName: props.onName, onDetails: props.onDetails, onQuest: props.onQuest };
   const sections = read?.sections ?? {};
   const now = read === null ? null : nowOf(sections);
   return (
@@ -653,7 +660,7 @@ export function OverviewView(props: OverviewViewProps) {
 }
 
 /** The Overview of a chat: its world state read at the chosen turn (the chat's head when none), again whenever either changes. */
-export function OverviewPane(props: { chat: string; turn: TurnId | null; onLevel(ref: string): void; onQuest(id: string): void }) {
+export function OverviewPane(props: { chat: string; turn: TurnId | null; onLevel(ref: string): void; onDetails(ref: string): void; onQuest(id: string): void }) {
   const app = useApp();
   const read = useRead(() => readOverview(app.client, props.chat, props.turn), [props.chat, props.turn]);
   const [note, setNote] = useState<string | null>(null);
@@ -669,5 +676,5 @@ export function OverviewPane(props: { chat: string; turn: TurnId | null; onLevel
       (error: unknown) => setNote(errorWords(error)),
     );
   };
-  return <OverviewView read={read.value} loading={read.loading} problem={read.problem} note={note} onLevel={props.onLevel} onName={openName} onQuest={props.onQuest} />;
+  return <OverviewView read={read.value} loading={read.loading} problem={read.problem} note={note} onLevel={props.onLevel} onName={openName} onDetails={props.onDetails} onQuest={props.onQuest} />;
 }
