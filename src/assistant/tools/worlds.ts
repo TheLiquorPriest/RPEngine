@@ -21,7 +21,7 @@ import { isRecord } from "../../shared/json";
 import type { UpgradePicks } from "../../shared/ledger";
 import type { WorldService } from "../../worlds/service";
 import { type AssistantCall, type AssistantFamily, receipt } from "../kit";
-import { readOf } from "../outline";
+import { pointedAnswer, readOf } from "../outline";
 import { plain } from "../plain";
 import { refusing } from "../refused";
 
@@ -535,8 +535,119 @@ export const family: AssistantFamily = {
         });
       },
     },
+    {
+      name: "world_profile_apply",
+      tier: "write",
+      properties: { world: TEXT, profile: TEXT, choices: OBJECT, version: WHOLE, base: TEXT },
+      required: ["profile"],
+      example: { world: "w_a-world", profile: "a-profile-id", choices: { checks: "profile" }, version: 4 },
+      async run(args, call) {
+        return await onWorld(call, args, async (service, user, world) => {
+          const profile = text(args.profile);
+          if (profile === "") return call.reply().line("profile_needed").fail();
+          // For each part both the author's draft and the profile have, whose to keep: `mine` or `profile`.
+          const choices: Record<string, "mine" | "profile"> = {};
+          for (const [part, choice] of Object.entries(isRecord(args.choices) ? args.choices : {})) if (choice === "mine" || choice === "profile") choices[part] = choice;
+          const version = whole(args.version);
+          const base = text(args.base);
+          const done = await drafted(() => service.draft(user, world, { op: "profile", profile, choices }, { base: base === "" ? null : base, ...(version === undefined ? {} : { version }) }));
+          return wrote(call, world, done, "profile_applied", { profile });
+        });
+      },
+    },
+    {
+      name: "world_shipped_take",
+      tier: "write",
+      properties: { world: TEXT, tables: TEXTS, version: WHOLE, base: TEXT },
+      required: ["tables"],
+      example: { world: "w_a-world", tables: ["a-table-id"], version: 4 },
+      async run(args, call) {
+        return await onWorld(call, args, async (service, user, world) => {
+          const tables = Array.isArray(args.tables) ? args.tables.flatMap((t) => (typeof t === "string" && t.trim() !== "" ? [t.trim()] : [])) : [];
+          if (tables.length === 0) return call.reply().line("tables_needed").fail();
+          const version = whole(args.version);
+          const base = text(args.base);
+          const done = await drafted(() => service.draft(user, world, { op: "shipped", tables }, { base: base === "" ? null : base, ...(version === undefined ? {} : { version }) }));
+          return wrote(call, world, done, "shipped_taken", { n: tables.length, one: tables.length === 1 });
+        });
+      },
+    },
+    {
+      name: "world_sheet_preview",
+      tier: "read",
+      properties: { world: TEXT, ruleset: OBJECT, entity: TEXT, at: TEXT, offset: WHOLE },
+      required: ["ruleset"],
+      example: { world: "w_a-world", ruleset: {} },
+      async run(args, call) {
+        return await onWorld(call, args, async (service, user, world) => {
+          if (!isRecord(args.ruleset)) return call.reply().line("ruleset_needed").fail();
+          const entity = text(args.entity);
+          // The draft with an unsaved ruleset in place of its own, read on the entity as a new chat would start; nothing is saved.
+          const previewed = await service.sheet(user, world, args.ruleset, entity === "" ? undefined : entity);
+          return seen(call, "sheet_read", plain({ sheet: previewed.sheet ?? null }), args, { world });
+        });
+      },
+    },
+    {
+      name: "world_updates",
+      tier: "read",
+      properties: { world: TEXT, revision: TEXT, at: TEXT, offset: WHOLE },
+      required: [],
+      example: { world: "w_a-world" },
+      async run(args, call) {
+        return await onWorld(call, args, async (service, user, world) => {
+          const revision = text(args.revision);
+          const updates = plain({ updates: await service.updates(user, world, revision === "" ? undefined : revision) });
+          return seen(call, "updates_read", updates, args, { world, ...(revision === "" ? {} : { revision }) });
+        });
+      },
+    },
+    {
+      name: "draft_things",
+      tier: "read",
+      properties: { world: TEXT, of: oneOf(["list", "types", "find", "thing", "person"]), words: TEXT, entity: TEXT, at: TEXT, offset: WHOLE },
+      required: ["of"],
+      example: { world: "w_a-world", of: "thing", entity: "a-thing-id" },
+      async run(args, call) {
+        return await onWorld(call, args, async (service, user, world) => {
+          const of = text(args.of);
+          const words = text(args.words);
+          const entity = text(args.entity);
+          let read: Parameters<WorldService["things"]>[2];
+          if (of === "list" || of === "types") read = { op: of };
+          else if (of === "find") {
+            if (words === "") return call.reply().line("things_needs_words").fail();
+            read = { op: "find", words };
+          } else if (of === "thing" || of === "person") {
+            if (entity === "") return call.reply().line("things_needs_entity", { of }).fail();
+            read = { op: of, entity };
+          } else return call.reply().line("things_of_unknown", { of }).fail();
+          return seen(call, "draft_things_read", plain(await service.things(user, world, read)), args, { world, of });
+        });
+      },
+    },
+    {
+      name: "draft_character",
+      tier: "read",
+      properties: { world: TEXT, entity: TEXT, at: TEXT, offset: WHOLE },
+      required: ["entity"],
+      example: { world: "w_a-world", entity: "a-person-id" },
+      async run(args, call) {
+        return await onWorld(call, args, async (service, user, world) => {
+          const entity = text(args.entity);
+          if (entity === "") return call.reply().line("character_needed").fail();
+          return seen(call, "draft_character_read", plain(await service.character(user, world, entity)), args, { world, entity });
+        });
+      },
+    },
   ],
 };
+
+/** A view of a world read at a pointer, as one answer holds it, in the family's lines. */
+function seen(call: AssistantCall, line: string, view: JsonValue, args: JsonObject, base: JsonObject): Reply {
+  const lines = { whole: line, outline: "read_outline", piece: "read_piece", badPointer: "read_bad_pointer", nothingAt: "read_nothing_at" };
+  return pointedAnswer(call.reply(), view, { at: text(args.at), offset: whole(args.offset), chars: call.settings.worldChars }, lines, base, base);
+}
 
 /** Runs a tool on Build's job home as the jobs routes do: the home's refusals come back as the route's words, which the answer says. */
 async function buildJobs(call: AssistantCall, work: (home: JobHome, user: string) => Promise<Reply>): Promise<Reply> {
