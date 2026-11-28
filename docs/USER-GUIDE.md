@@ -529,7 +529,7 @@ A file at a nearer level replaces the file of the same name at a farther one (on
 - **The agents' suggestions.** The agents read your files and never write them. When an agent thinks one should change, it files a suggestion: what it would change and why. **Accept**, **Edit, then accept**, or **Dismiss**.
 - **An agent's stack**: every part an agent is given, in order, each with its file. **Apply now** starts the open session's opening block afresh, so a change to an agent's tools or what it is given holds at once; otherwise it holds from the next session.
 
-The agents keep their own notes in the chat's `persistent-workspace/` folder, and their working files in the turn's folder; a job, which has no turn, keeps its working files in its session's `scratch/` folder, where the pieces of a job split among instances share their notes. Notes follow the turn: a swipe or a deleted turn takes back that turn's notes.
+The agents keep their own notes in the chat's `persistent-workspace/` folder, their lasting working files in its `workspace/` folder, and their working files in the turn's folder; a job, which has no turn, keeps its working files in its session's `scratch/` folder, where the pieces of a job split among instances share their notes. Notes follow the turn: a swipe or a deleted turn takes back that turn's notes. The workspace does not: `workspace/shared/` is for every agent of the chat and `workspace/agents/<definition>/` for one definition's own, and what is written there stays through swipes, deleted turns and sessions until you delete it.
 
 ### The Agents page
 

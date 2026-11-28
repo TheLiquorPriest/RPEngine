@@ -151,4 +151,44 @@ describe("notes that follow the turn", () => {
     expect(await at(["t1", "t2", "t3"])).toEqual({ undone: 0, redone: 0, kept: [], started: 0 });
     expect(await story()).toEqual({ "ada.md": "Ada distrusts the guard.\n", "plan.md": "The lead's plan.\n" });
   });
+
+  test("a file of the workspace is writable and stays when its turn is swiped or deleted, while a note of the same turn is taken back", async () => {
+    const chatFolder = join(folderOf(CHAT), "..");
+    const scope = (turn: string) => ({ user: USER, chat: CHAT, session: "s-1", turn });
+    const wrote = (turn: string, path: string, op: FileOp, by: AgentRef = LEAD) => tree.port.write(scope(turn), path, op, by);
+    /** The workspace on disk, by path below it. */
+    const workspace = async (): Promise<Record<string, string>> => {
+      const folder = join(chatFolder, "workspace");
+      const found = await readdir(folder, { recursive: true, withFileTypes: true });
+      const out: Record<string, string> = {};
+      for (const d of found.filter((d) => d.isFile()).sort((a, b) => (a.name < b.name ? -1 : 1))) out[relative(folder, join(d.parentPath, d.name))] = await readFile(join(d.parentPath, d.name), "utf8");
+      return out;
+    };
+
+    // Made with the chat's level, and given to agents as writable; a job of no chat has no workspace.
+    expect((await readdir(join(chatFolder, "workspace"))).sort()).toEqual(["agents", "shared"]);
+    expect((await tree.port.places(scope("t1"))).writable).toContain("workspace/");
+    expect(await tree.port.write({ user: USER, session: "s-1" }, "workspace/shared/map.md", write("Nowhere.\n"), LEAD)).toMatchObject({ status: "refused" });
+
+    await at(["t1"]);
+    await at(["t1", "t2"]);
+    await agentWrites("t2", "fog.md", write("The fog came.\n"));
+    expect(await wrote("t2", "workspace/shared/map.md", write("The harbour, drawn.\n"))).toMatchObject({ status: "written", path: "workspace/shared/map.md", kind: "notes" });
+    expect(await wrote("t2", "workspace/shared/map.md", { op: "append", text: "A pier.\n" })).toMatchObject({ status: "written" });
+    expect(await wrote("t2", "workspace/agents/gm/plan.md", write("The GM's plan.\n"), SUB)).toMatchObject({ status: "written" });
+    const lasting = { "agents/gm/plan.md": "The GM's plan.\n", "shared/map.md": "The harbour, drawn.\nA pier.\n" };
+    expect(await workspace()).toEqual(lasting);
+
+    // Turn 2 swiped: its note is taken back, the workspace is not.
+    expect(await at(["t1", "t2b"])).toEqual({ undone: 1, redone: 0, kept: [], started: 0 });
+    expect(await story()).toEqual({});
+    expect(await workspace()).toEqual(lasting);
+
+    // The swipe's own turn writes both, then is deleted: the same.
+    await agentWrites("t2b", "rain.md", write("Rain on the sea.\n"));
+    expect(await wrote("t2b", "workspace/shared/rain.md", write("Rain, as the Author saw it.\n"))).toMatchObject({ status: "written" });
+    expect(await at(["t1", "t3"])).toEqual({ undone: 1, redone: 0, kept: [], started: 0 });
+    expect(await story()).toEqual({});
+    expect(await workspace()).toEqual({ ...lasting, "shared/rain.md": "Rain, as the Author saw it.\n" });
+  });
 });

@@ -9,12 +9,14 @@
 //   files/defaults/             every shipped file: RPH's own, with RPE's laid over them
 //   files/chats/<c>/            AGENTS.md, agents/, rules/, skills/ of a character
 //   files/chats/<c>/<chat>/     RPE.yml, the chat's files, rules/ skills/ agents/ hooks/,
-//                               persistent-workspace/{story,engine,prose,notes}/, sessions/
+//                               persistent-workspace/{story,engine,prose,notes}/,
+//                               workspace/{shared,agents/<definition>}/, sessions/
 //
 // Every folder the plan draws is made with its level: the global level's at every start, a character's
 // and a chat's when the chat is first placed (and again at each placing, should one have gone); no file
-// is made. The folder names of a chat are chosen once, when RPE first meets the chat, and kept
-// (`chats.ts`): a character or chat renamed in Lumiverse keeps its folder.
+// is made, and the folders of `workspace/agents/` are made by the first write in each. The folder names
+// of a chat are chosen once, when RPE first meets the chat, and kept (`chats.ts`): a character or chat
+// renamed in Lumiverse keeps its folder.
 
 import type { GuidanceKind, LayerLevel } from "rp-harness/contract";
 import { GLOBAL_CONFIG_FILE, SHIPPED_FOLDER } from "../app/config";
@@ -38,6 +40,10 @@ export const NO_CHAT = "~no-chat";
 export const NOTES_FOLDER = "persistent-workspace";
 /** The folders of a chat's notes (plan §5 `story/ engine/ prose/ notes/`), each of the notes kind. */
 export const NOTE_FOLDERS = ["story", "engine", "prose", "notes"] as const;
+/** The chat's lasting workspace (item 10): working files agents keep across swipes, turns and sessions. Never taken back with a turn (`followsTurn` in `view.ts`): only the notes are. */
+export const WORKSPACE_FOLDER = "workspace";
+/** The folders of a chat's workspace made with it: `shared/` for every agent of the chat, and `agents/`, whose `<definition>/` folders are each one agent definition's own. */
+export const WORKSPACE_FOLDERS = ["shared", "agents"] as const;
 /** The chat's sessions (plan §5 `sessions/<session-id>/`), each with its turns' folders. */
 export const SESSIONS_FOLDER = "sessions";
 /** Where the owner's jobs of no chat keep their notes and sessions (C-23), under the tree's folder: in such a job's view its notes folder and `sessions/` stand at the root, and nothing else of a chat's level. RPE serves one user, so it is one folder. */
