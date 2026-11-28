@@ -25,8 +25,10 @@ import type { NotAppliedReply } from "../../../shared/api";
 import { counted } from "../../words";
 import { readTurns } from "../turns";
 import { START_VIEW, TurnPicker, ViewBar, type WorldViewId } from "./bar";
+import { BetweenPane } from "./between";
 import { BrowsePane } from "./browse";
 import type { DetailActions, DetailTarget } from "./detail";
+import { GivenPane } from "./given";
 import { OverviewPane } from "./overview";
 import { OwnValuesSection } from "./own";
 import { NodeTree, type WorldSlots } from "./parts";
@@ -202,6 +204,8 @@ export function WorldFrame(props: { subtitle: string; bar: ComponentChildren; ga
 const VIEW_SUBTITLES: Readonly<Record<Exclude<WorldViewId, "tree">, string>> = {
   overview: "What stands in this chat's world now, as the Author is given it.",
   browse: "Its people, places, things, groups, records and quests: look one up, or open it.",
+  given: "The world state as the Author was given it at the start of a turn, as text.",
+  between: "What changed in the world between two turns.",
 };
 
 /** The World page of a chat: the bar of views, the turn they share, and the view chosen, read again whenever where it looks changes, once the spoiler gate is open. */
@@ -313,8 +317,12 @@ export function WorldPage(props: { chat: string; at?: readonly string[] }) {
   const picker = <TurnPicker turn={rest.turn} turns={turns} more={{ more, onMore: () => reader.current?.more() }} onTurn={(turn) => setRest((held) => ({ ...held, turn }))} />;
   return (
     <WorldFrame subtitle={VIEW_SUBTITLES[view as Exclude<WorldViewId, "tree">]} bar={bar} gateOpen={gateOpen} onOpenGate={onOpenGate} onCloseGate={onCloseGate}>
-      {picker}
-      {view === "overview" ? (
+      {view === "between" ? null : picker}
+      {view === "between" ? (
+        <BetweenPane chat={chat} turns={turns} onLevel={openLevel} />
+      ) : view === "given" ? (
+        <GivenPane chat={chat} turn={rest.turn} turns={turns} />
+      ) : view === "overview" ? (
         <OverviewPane
           chat={chat}
           turn={rest.turn}

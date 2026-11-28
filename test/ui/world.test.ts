@@ -6,13 +6,15 @@
 import { describe, expect, test } from "bun:test";
 import { Component, type ComponentChildren, h, render } from "preact";
 import { act } from "preact/test-utils";
-import type { OwnValues, WorldOverviewReply, WorldReply, WorldStateLine } from "../../src/shared/api";
+import type { OwnValues, WorldBetweenReply, WorldOverviewReply, WorldReply, WorldStateLine } from "../../src/shared/api";
 import { AppContext, type UiApp } from "../../src/ui/app";
-import type { RpeClient } from "../../src/ui/client";
+import { RpeError, type RpeClient } from "../../src/ui/client";
 import { createGate } from "../../src/ui/gate";
 import { readWorld, WORLD_START, WorldPage, type WorldQuery, type WorldResult, WorldView, type WorldViewProps } from "../../src/ui/pages/world";
 import { BrowseView, type BrowseViewProps } from "../../src/ui/pages/world/browse";
+import { BetweenView, type BetweenViewProps, changeWords } from "../../src/ui/pages/world/between";
 import { type DetailActions, DetailView, type DetailViewProps } from "../../src/ui/pages/world/detail";
+import { GivenView, NOT_KEPT, readGivenOf } from "../../src/ui/pages/world/given";
 import { MISSING_WORDS, OverviewView, type OverviewViewProps } from "../../src/ui/pages/world/overview";
 import { NO_FILTER } from "../../src/ui/pages/world/read";
 import { settle } from "./asking";
@@ -348,7 +350,7 @@ describe("the World page's bar of views", () => {
       });
       await act(() => settle());
       const bar = () => root.querySelectorAll(".lre-seg").find((e) => e.getAttribute("aria-label") === "Views of the world")?.querySelectorAll("button") ?? [];
-      expect(bar().map((b) => [b.textContent, b.getAttribute("aria-pressed")])).toEqual([["Overview", "false"], ["Browse", "false"], ["Tree", "true"]]);
+      expect(bar().map((b) => [b.textContent, b.getAttribute("aria-pressed")])).toEqual([["Overview", "false"], ["Browse", "false"], ["Tree", "true"], ["As given", "false"], ["Between", "false"]]);
       expect(root.textContent).toContain("Calder Point");
       expect(asked.some((a) => a.key.endsWith("/state/overview"))).toBe(false);
       await act(() => bar()[0]?.click());
@@ -569,5 +571,72 @@ describe("the World page's Browse and the detail of a thing", () => {
     } finally {
       page.close();
     }
+  });
+});
+
+describe("the World page's As given", () => {
+  test("it shows the turn's world state as the text kept in its folder, and for a turn whose folder was pruned says it is not kept", async () => {
+    const kept = textOf(expand(h(GivenView, { turn: "turn-30", noTurns: false, read: { kept: true, text: "### At hand\n\nThe lamp room [lamp-room] (place)" }, loading: false, problem: null })));
+    expect(kept).toContain("### At hand");
+    expect(kept).toContain("The lamp room [lamp-room] (place)");
+    const pruned = expand(h(GivenView, { turn: "turn-28", noTurns: false, read: { kept: false }, loading: false, problem: null }));
+    expect(textOf(pruned)).toBe("not kept: turn folders past `retention.turnFolders`");
+    expect(textOf(pruned)).toBe(NOT_KEPT);
+    // The read asks for the turn's own file, and a refusal that the folder has no such file is "not kept"; any other is the page's problem.
+    const asked: unknown[] = [];
+    const answering = (answer: () => Promise<unknown>) => ({ call: ((key: string, params: unknown) => (asked.push([key, params]), answer())) as RpeClient["call"] });
+    expect(await readGivenOf(answering(() => Promise.resolve({ name: "world-state.md", text: "the state" })), CHAT, "turn-30")).toEqual({ kept: true, text: "the state" });
+    expect(asked).toEqual([["GET /api/v1/chats/:chat/turns/:turn/files/*", { chat: CHAT, turn: "turn-30", "*": "world-state.md" }]]);
+    expect(await readGivenOf(answering(() => Promise.reject(new RpeError(404, "Turn turn-28's folder has no file world-state.md."))), CHAT, "turn-28")).toEqual({ kept: false });
+    await expect(readGivenOf(answering(() => Promise.reject(new RpeError(500, "broke"))), CHAT, "turn-28")).rejects.toThrow("broke");
+  });
+});
+
+describe("the World page's Between", () => {
+  const BETWEEN: WorldBetweenReply = {
+    from: { turn: "turn-28", n: 28 },
+    to: { turn: "turn-31", n: 31, head: true },
+    rows: [
+      {
+        ref: "place:lamp-room",
+        name: "The lamp room",
+        changes: [
+          { id: "11", turn: "turn-30", n: 30, placed: false, his: false, lane: "story", op: "store.value", words: "store.value", by: "author", value: { at: "place:lamp-room", key: "lamp", value: "dark" }, applied: true, parts: ["lamp"] },
+          { id: "12", turn: "", n: 32, placed: true, his: true, lane: "engine", op: "store.fact", words: "store.fact", by: "player", value: { about: "place:lamp-room", key: "glass", value: "cracked" }, applied: false, parts: ["glass"] },
+        ],
+      },
+      { ref: "world", name: "The Calder coast", changes: [{ id: "13", turn: "turn-31", n: 31, placed: true, his: false, lane: "engine", op: "clock", words: "clock", by: null, value: { to: 120 }, applied: true, parts: [] }] },
+    ],
+  };
+  function between(over: Partial<BetweenViewProps> = {}) {
+    const calls: string[] = [];
+    const props: BetweenViewProps = { read: BETWEEN, loading: false, problem: null, turns: EARLIER.filter((t) => t.onPath), from: "turn-28", to: null, onFrom: (t) => calls.push(`from ${t}`), onTo: (t) => calls.push(`to ${t}`), onLevel: (ref) => calls.push(`level ${ref}`), history: (level, part, turn) => h("span", { "data-history": `${level} ${part} ${turn}` }, "History"), ...over };
+    const tree = expand(h(BetweenView, props));
+    return { tree, text: textOf(tree), calls };
+  }
+
+  test("the changes are grouped by level, each worded by its kind with its turn and maker, each part opening its value's history and each level opening in the tree", () => {
+    const { tree, text, calls } = between();
+    expect(text).toContain("From turn 28 to the chat's head, after turn 31.");
+    expect(elements(tree).filter((e) => typeof e.props["data-level"] === "string").map((e) => e.props["data-level"])).toEqual(["place:lamp-room", "world"]);
+    expect(elements(tree).filter((e) => typeof e.props["data-change"] === "string").map((e) => textOf(e.props.children))).toEqual([
+      "set lamp to darkturn 30 · story lane · by authorHistory",
+      "yours recorded a fact on glass: “cracked”not appliedsince the newest turn · engine lane · by playerHistory",
+      "clock: to: 120before turn 31 · engine lane",
+    ]);
+    expect(elements(tree).filter((e) => typeof e.props["data-history"] === "string").map((e) => e.props["data-history"])).toEqual(["place:lamp-room lamp null", "place:lamp-room glass null"]);
+    const levels = elements(tree).filter((e) => e.type === "button" && textOf(e.props.children) === "In Tree");
+    (levels[1]?.props.onClick as () => void)();
+    expect(calls).toEqual(["level world"]);
+    expect(changeWords({ op: "store.note", value: { at: "world", text: "the bell is cracked" }, parts: [] })).toBe("wrote a note: the bell is cracked");
+    // A change of a kind the page has no words for is worded by its operation's name and what it carried.
+    expect(changeWords({ op: "castlife.plan", value: { who: "tam" }, parts: [] })).toBe("castlife.plan: who: tam");
+  });
+
+  test("it says when nothing changed, when no turn was played, and how a read was refused", () => {
+    expect(between({ read: { ...BETWEEN, rows: [] } }).text).toContain("Nothing changed between them.");
+    expect(between({ read: null, turns: [] }).text).toContain("nothing to compare");
+    expect(banners(between({ read: null, problem: "Turn turn-9 is not on the path chat chat-calder shows now." }).tree)).toMatchObject([{ title: "The changes could not be read" }]);
+    expect(between({ read: null, loading: true }).text).toContain("Reading the changes…");
   });
 });

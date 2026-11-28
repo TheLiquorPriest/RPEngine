@@ -2,7 +2,7 @@
 // what a turn's time brought due, what no longer applies on another swipe, the world state as the Author is
 // given it, what the world's search finds, what the chat plays by on its own, and the owner's own edit.
 
-import type { ApiRoutes, ChatUpgradeUndone, DueReply, EditOpAsk, NotAppliedReply, OwnAnswer, OwnAsk, OwnValues, RulesAnswer, RulesAsk, SystemsReply, TapReply, TurnId, ValueChangeShown, WorldKindsReply, WorldOverviewReply, WorldReply, WorldSearchReply } from "../../../shared/api";
+import type { ApiRoutes, ChatUpgradeUndone, DueReply, EditOpAsk, FileReply, NotAppliedReply, OwnAnswer, OwnAsk, OwnValues, RulesAnswer, RulesAsk, SystemsReply, TapReply, TurnId, ValueChangeShown, WorldBetweenReply, WorldKindsReply, WorldOverviewReply, WorldReply, WorldSearchReply } from "../../../shared/api";
 import { replyOf, type RpeClient } from "../../client";
 import type { PageOf } from "../../reading";
 import { errorWords } from "../../words";
@@ -65,6 +65,16 @@ export function readNotApplied(client: Pick<RpeClient, "call">, chat: string): P
 /** The world state of the chat as data (what the Author is given, its sections as lines), at a turn or, with none, at the chat's head with the edits of his since. */
 export function readOverview(client: Pick<RpeClient, "call">, chat: string, turn: TurnId | null): Promise<WorldOverviewReply> {
   return client.call("GET /api/v1/chats/:chat/state/overview", { chat }, { query: turn === null ? {} : { turn } }).then(replyOf);
+}
+
+/** The turn's `world-state.md`, as the Author was given it. */
+export function readGiven(client: Pick<RpeClient, "call">, chat: string, turn: TurnId): Promise<FileReply> {
+  return client.call("GET /api/v1/chats/:chat/turns/:turn/files/*", { chat, turn, "*": "world-state.md" }).then(replyOf);
+}
+
+/** The changes along the chat's path from one turn to another (the chat's head, with his edits since, when `to` is null). */
+export function readBetween(client: Pick<RpeClient, "call">, chat: string, from: TurnId, to: TurnId | null): Promise<WorldBetweenReply> {
+  return client.call("GET /api/v1/chats/:chat/state/between", { chat }, { query: { from, ...(to === null ? {} : { to }) } }).then(replyOf);
 }
 
 /** The sorts of thing the world's search finds. */
