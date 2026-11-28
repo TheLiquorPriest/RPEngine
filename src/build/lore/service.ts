@@ -86,6 +86,13 @@ export class BuildLore {
     return (await this.deps.books.entries(user, book)).map(entryView);
   }
 
+  /** One entry whole: its text, title and keys beside what the book's list shows of it (its fields, marks and the revision a write must name); refused when the book has no such entry. */
+  async entryRead(user: UserId, book: string, id: string): Promise<{ view: LoreBookEntryView; title: string; text: string; keys: string[] }> {
+    const entry = await this.deps.books.entry(user, id, book);
+    if (!entry || entry.book !== book) throw new LoreError("not_found", "that book has no such entry");
+    return { view: entryView(entry), title: entry.comment, text: entry.content, keys: entry.keys };
+  }
+
   /** Every pin of a world's draft (Build), or of the revision a chat plays (the GM view), read now. */
   async pins(user: UserId, at: { world: WorldId } | { chat: ChatId }): Promise<LorePinsView> {
     const said = (message: string): void => this.deps.log.warn(`[LumiRPEngine] ${message}`);

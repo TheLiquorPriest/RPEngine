@@ -216,7 +216,7 @@ function played(events: LedgerEvent[]): Resolved {
 }
 
 /** The unit a recorded change is undone with, as the store takes it: its group's, or its own when it has none. */
-function unitOf(c: ChangeRow): string {
+export function unitOf(c: ChangeRow): string {
   return isRecord(c.value) && typeof c.value.group === "string" ? `group:${c.value.group}` : `change:${c.id}`;
 }
 

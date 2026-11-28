@@ -164,6 +164,8 @@ export function turnArea(takes: TurnTakes): TurnArea {
           if (reads === null) throw new Error("The turn routes are not made yet.");
           return reads;
         },
+        // A thread's spoiler gate, as its newest message came with it: the Assistant's gated reads answer by it.
+        talkGate: (scope) => made().talks.gate(scope),
       },
       door: {
         // A generation in a chat RPE is making ready for this build waits for it, as a page's read does, and for the chat's changes told

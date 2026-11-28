@@ -161,6 +161,11 @@ export class Talks {
     };
   }
 
+  /** Whether the spoiler gate is open in a thread, as its newest message came with it; shut for a thread no message reached since RPE started, and for any run that is no thread's. */
+  gate(scope: RunScope): boolean {
+    return scope.session.startsWith(TALK_SESSION) && this.#gates.get(`${scope.user}\u0000${scope.session}`) === true;
+  }
+
   /**
    * A view given by name to an agent of a thread (the turn lane's views hook): the gate's state, and in a thread of no chat a chat's
    * own view, said to have no chat. Null for any other name, and for any run that is no thread's.
@@ -171,8 +176,7 @@ export class Talks {
     if (!gate && !(scope.chat === undefined && CHAT_VIEWS.test(ref))) return null;
     const text = await guidanceTexts(this.#d.files, scope.chat === undefined ? { user: scope.user } : scope, this.#d.log).read("prompts", TALK_GATE_PART);
     const lines = text === undefined ? Lines.none() : Lines.parse(text, `.prompts/${TALK_GATE_PART}.md`);
-    const open = this.#gates.get(`${scope.user}\u0000${scope.session}`) === true;
-    return (gate ? lines.line(open ? "gate_open" : "gate_shut") : lines.line("no_chat", { view: ref })) ?? null;
+    return (gate ? lines.line(this.gate(scope) ? "gate_open" : "gate_shut") : lines.line("no_chat", { view: ref })) ?? null;
   }
 
   /**

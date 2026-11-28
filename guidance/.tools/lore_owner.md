@@ -1,0 +1,8 @@
+---
+description: How the Assistant's tools of the user's lore are called - lore_books_list, lore_entries_list, lore_entry_read, lore_fields_set, lore_index_read, lore_pins_read, lore_save, lore_proposals_list, lore_proposal_answer. It says how to call them, not when. Delete this file and an agent that finds them by search is given no such guide.
+---
+These tools do what Build → Lore and the chat's lore pages let the user do with his own lore. The reads: lore_books_list gives his World Info books, lore_entries_list a book's entries, lore_entry_read one entry whole (with the revision a write names), lore_index_read a world's lore index, lore_pins_read the pins of a world's draft or of the revision a chat plays, and lore_proposals_list what the turn's agents proposed for his books. The writes: lore_fields_set sets RPE's own fields on an entry (visibility, links, aliases) and nothing else of it; lore_save saves a passage of the chat as a new lore entry in the world's draft; lore_proposal_answer accepts a proposal (as it is, or edited) or dismisses it. RPE writes the user's lore only on his word: before any write, tell him what will be written and where, with the text before him, and call the tool once he has said yes. Every write is kept with what it replaced, so that he can put it back from the Lore page.
+
+    tool_use {"name": "lore_entry_read", "args": {"book": "b-notes", "entry": "e-1"}}
+    tool_use {"name": "lore_fields_set", "args": {"book": "b-notes", "entry": "e-1", "fields": {"visibility": "known_by", "links": ["danny_okafor"]}, "revision": 3}}
+    tool_use {"name": "lore_proposal_answer", "args": {"id": 4, "answer": "dismiss"}}

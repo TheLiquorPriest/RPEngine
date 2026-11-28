@@ -34,6 +34,13 @@ import { type GuidanceFiles, Lines, toolText, type ToolText } from "../iface/tex
 import type { Turns } from "../turn/lane";
 import type { AssistantSettings } from "./settings";
 
+declare module "../app/hooks" {
+  interface AssistantServices {
+    /** Whether the spoiler gate is open in a thread (its scope), as the page's gate stood when the thread's newest message came: the area that keeps the threads fills it. An entry no area fills leaves every gate shut. */
+    talkGate: (scope: RunScope) => boolean;
+  }
+}
+
 /** How RPE names a talk's session (`talk-<uuid>`): only a talk is offered the Assistant's families. */
 export const TALK_SESSION = "talk-";
 
@@ -67,6 +74,8 @@ export interface AssistantCall {
   chat: string | null;
   /** For a tool `at` a level: its `level` argument, else the chat's level where a chat is known and the global one where none is; null for any other tool. */
   level: LayerLevel | null;
+  /** Whether the thread's spoiler gate is open, as the page's gate stood when its newest message came (`services.talkGate`); shut where no area gives it. A tool whose answer holds what the player is not meant to know gives it only when this is true, and says so when it is not. */
+  gate: boolean;
   agent: AgentRef;
   callId: string;
   signal: AbortSignal;
@@ -154,7 +163,7 @@ function assistantTool(spec: AssistantSpec, text: ToolText, made: Making): HostT
       const level: LayerLevel | null = spec.at !== "level" ? null : (LEVELS as readonly JsonValue[]).includes(asked ?? null) ? (asked as LayerLevel) : chat !== null ? "chat" : "global";
       // A tool that needs a chat, in a thread of no chat that named none: said in the kit's words, nothing read or written.
       if (chat === null && (spec.at === "chat" || level === "character" || level === "chat")) return new Reply(made.kit).line("needs_chat", { tool: spec.name }).fail().result();
-      const call: AssistantCall = { scope: ctx.scope, chat, level, agent: ctx.agent, callId: ctx.callId, signal: ctx.signal, tool: spec.name, lines: made.lines, reply: () => new Reply(made.lines), deps: made.deps, settings: made.settings };
+      const call: AssistantCall = { scope: ctx.scope, chat, level, gate: made.deps.services.talkGate?.(ctx.scope) === true, agent: ctx.agent, callId: ctx.callId, signal: ctx.signal, tool: spec.name, lines: made.lines, reply: () => new Reply(made.lines), deps: made.deps, settings: made.settings };
       try {
         return (await spec.run(spec.at === undefined ? given : own, call)).result();
       } catch (error) {
