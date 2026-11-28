@@ -2,7 +2,9 @@
 // an outline of what it holds to read further into, or, where the call names where to begin, its JSON text from there, a piece at a time.
 // What fits is the engine's own `engine.worldChars`, which the call's settings carry.
 
-import type { JsonValue } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { Reply } from "../iface/kit";
+import type { Fields } from "../iface/texts";
 import { isRecord } from "../shared/json";
 
 /** What a value holds, as an outline shows it: how many members, items or characters; a number, true, false and null as they are. */
@@ -32,4 +34,18 @@ export function readOf(value: JsonValue, chars: number, offset?: number): Readin
   if (json.length <= chars) return { size: json.length, kind: "whole", value };
   const outline = isRecord(value) ? Object.fromEntries(Object.entries(value).map(([key, each]) => [key, held(each)])) : Array.isArray(value) ? { list: value.length } : { text: json.length };
   return { size: json.length, kind: "outline", outline };
+}
+
+/** The lines a family answers a reading with: the whole value, its outline, a piece of its text. Each is a line of the family's answers; the outline's gets `size`, the piece's `from`, `to` and `size`. */
+export interface ReadingLines {
+  whole: string;
+  outline: string;
+  piece: string;
+}
+
+/** A reading as the answer a tool gives: its line, and its data (`base` first, then the value, its outline, or the piece with where to read on). */
+export function readingAnswer(reply: Reply, reading: Reading, lines: ReadingLines, said: Fields, base: JsonObject): Reply {
+  if (reading.kind === "whole") return reply.line(lines.whole, said).data({ ...base, value: reading.value });
+  if (reading.kind === "outline") return reply.line(lines.outline, { ...said, size: reading.size }).data({ ...base, size: reading.size, outline: reading.outline });
+  return reply.line(lines.piece, { ...said, from: reading.from, to: reading.to, size: reading.size }).data({ ...base, size: reading.size, offset: reading.from, next: reading.next, text: reading.text });
 }

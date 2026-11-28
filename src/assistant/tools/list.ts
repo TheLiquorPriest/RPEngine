@@ -2,6 +2,7 @@
 // Every family of the Assistant's tools, in name order.
 
 import type { AssistantFamily } from "../kit";
+import { family as castDeskFamily } from "./cast-desk";
 import { family as chatsFamily } from "./chats";
 import { family as connectionsFamily } from "./connections";
 import { family as definitionsFamily } from "./definitions";
@@ -16,4 +17,4 @@ import { family as turnsFamily } from "./turns";
 import { family as worldsFamily } from "./worlds";
 import { family as yourfilesFamily } from "./yourfiles";
 
-export const FAMILIES: readonly AssistantFamily[] = [chatsFamily, connectionsFamily, definitionsFamily, ownerJobsFamily, playerFamily, promptMapFamily, rulefilesFamily, runsFamily, sessionsFamily, settingsFamily, turnsFamily, worldsFamily, yourfilesFamily];
+export const FAMILIES: readonly AssistantFamily[] = [castDeskFamily, chatsFamily, connectionsFamily, definitionsFamily, ownerJobsFamily, playerFamily, promptMapFamily, rulefilesFamily, runsFamily, sessionsFamily, settingsFamily, turnsFamily, worldsFamily, yourfilesFamily];
