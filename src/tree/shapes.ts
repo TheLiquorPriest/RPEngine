@@ -12,6 +12,7 @@ import type { PruneItem } from "./prune";
 import type { Pruned } from "./retention";
 import type { ChatStorage, NoteFile, NoteFiles, TreeStorage } from "./storage";
 import type { SuggestionState, TreeSuggestion } from "./suggestions";
+import type { FileVersionRow } from "./versions";
 
 const T = shape.text();
 const N = shape.number();
@@ -167,6 +168,35 @@ export const fileRemovedReply = shape.object({
   removed: field(T, "The path of the file removed; for a shipped file, the path of the one switched off."),
   switchedOff: opt(layerLevel, "For a shipped file: the level whose `stack.off` list now names it. The file itself stays."),
 });
+
+const versionRow = shape.named(
+  "FileVersionRow",
+  "One earlier version of a file of the user's: when it was kept, its size and its hash.",
+  shape.object({
+    at: field(N, "When it was kept, epoch milliseconds: the time of the save (or the delete) that replaced it. It names the version of this file, and `at` asks for it whole."),
+    bytes: field(N, "Its size in bytes."),
+    hash: field(T, "Its SHA-256, lower-case hex, as a read of a file gives it."),
+  }),
+);
+type VersionMirrored = Holds<Exactly<Infer<typeof versionRow>, FileVersionRow>>;
+export const fileVersionsReply = shape.named(
+  "FileVersionsReply",
+  "A file's earlier versions, the newest first, each with its time, size and hash; and, when one is asked for by its time, that version whole.",
+  shape.object({
+    path: field(T, "The file's path in the chat's view."),
+    gone: field(shape.yesNo(), "Whether the file is not there now: it was deleted, and its versions were kept."),
+    versions: shape.list(versionRow),
+    version: field(
+      nullable(shape.named("FileVersionText", "One earlier version of a file, whole.", shape.object({ at: N, bytes: N, hash: T, text: field(T, "The file's text as it was.") }))),
+      "The version `at` asked for, whole; null when none was asked for.",
+    ),
+  }),
+);
+export const versionedFilesReply = shape.named(
+  "VersionedFilesReply",
+  "The files of the chat's view that have earlier versions kept, by path, each with how many, when the newest was kept and whether the file is gone (deleted, its versions kept): where a deleted file's versions are found by its name.",
+  shape.object({ files: shape.list(shape.object({ path: field(T, "The file's path in the chat's view."), versions: field(N, "How many versions are kept."), last: field(N, "When the newest was kept, epoch milliseconds."), gone: field(shape.yesNo(), "Whether the file is not there now.") })) }),
+);
 
 const ruleBase = shape.object({
   name: T,
@@ -379,4 +409,4 @@ export const partPreviewReply = shape.named(
 type PreviewMirrored = Holds<Exactly<Infer<typeof partPreview>, PartPreview>>;
 
 /** The checks above hold, and are read by no one. */
-export type Mirrors = [KindMirrored, GuidanceMirrored, ProblemMirrored, EntryMirrored, ListedMirrored, ListedPageMirrored, DiffMirrored, StateMirrored, SuggestionMirrored, ChatStorageMirrored, StorageMirrored, KindMirrored2, PruneItemMirrored, NoteMirrored, NotesMirrored, PrunedMirrored, StackMirrored, PreviewMirrored, RuleMirrored];
+export type Mirrors = [KindMirrored, GuidanceMirrored, ProblemMirrored, VersionMirrored, EntryMirrored, ListedMirrored, ListedPageMirrored, DiffMirrored, StateMirrored, SuggestionMirrored, ChatStorageMirrored, StorageMirrored, KindMirrored2, PruneItemMirrored, NoteMirrored, NotesMirrored, PrunedMirrored, StackMirrored, PreviewMirrored, RuleMirrored];
