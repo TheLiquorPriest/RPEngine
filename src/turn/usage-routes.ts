@@ -307,6 +307,31 @@ export function usageOps(deps: UsageRoutesDeps) {
       const sums = calls.sums(user, { ...(chat !== undefined ? { chat } : {}), ...(from !== undefined ? { from } : {}), ...(to !== undefined ? { to } : {}) }, offset, weights);
       return { from: from ?? null, to: to ?? null, turns: null, ...sums, ...beside };
     },
+    /** On his press, reads in what was played before each model call was kept as a row: every turn folder of his whose runs have no row yet, and the own trace of every job that ended with none. */
+    async readIn(user: string) {
+      const read = { turns: 0, jobs: 0, unread: 0, calls: 0, sent: 0, withoutParts: 0 };
+      /** Reads one kept trace in; one that cannot be read is counted and logged, and the next press tries it again. */
+      const take = async (what: "turns" | "jobs", of: Record<string, string>, records: () => Promise<TraceRecord[]>): Promise<void> => {
+        try {
+          const added = await calls.readIn(await records());
+          read[what]++;
+          read.calls += added.calls;
+          read.sent += added.sent;
+          read.withoutParts += added.withoutParts;
+        } catch (error) {
+          read.unread++;
+          deps.log.error("A kept trace could not be read in as rows of its model calls; the next reading in tries it again.", { ...of, error: error instanceof Error ? error.message : String(error) });
+        }
+      };
+      // The turns' own runs, each in the folder it played in.
+      for (const folder of runs.playedFolders(user)) {
+        if (runs.running(user, folder.turn) !== undefined || calls.hasOfTurn(user, folder.turn)) continue;
+        await take("turns", { chat: folder.chat, turn: folder.turn }, () => deps.kept({ user, chat: folder.chat, session: folder.session, turn: folder.turn }));
+      }
+      // The jobs, each under its own session: its run's records are those that name it.
+      for (const job of jobsWithoutCalls(deps.db, user)) await take("jobs", { job: job.id }, async () => (await deps.kept(job.scope)).filter((record) => record.run === job.id));
+      return read;
+    },
   };
 }
 
@@ -314,7 +339,6 @@ export function usageOps(deps: UsageRoutesDeps) {
 export type UsageOps = ReturnType<typeof usageOps>;
 
 export function usageRoutes(deps: UsageRoutesDeps) {
-  const { calls, runs } = deps;
   const ops = usageOps(deps);
 
   return [
@@ -352,30 +376,7 @@ export function usageRoutes(deps: UsageRoutesDeps) {
       does: "On his press, reads in what was played before each model call was kept as a row: every turn folder of his whose runs have no row yet, and the own trace of every job that ended with none, each read from the trace it keeps, and each call found added with its totals. A trace kept before RPH told a request by part gives no parts, and the answer says how many calls were added without them. A row kept as its call ran is never written over, and a turn or a job going on now is left to its own records.",
       reply: readInReply,
       long: true,
-      handle: async ({ user }) => {
-        const read = { turns: 0, jobs: 0, unread: 0, calls: 0, sent: 0, withoutParts: 0 };
-        /** Reads one kept trace in; one that cannot be read is counted and logged, and the next press tries it again. */
-        const take = async (what: "turns" | "jobs", of: Record<string, string>, records: () => Promise<TraceRecord[]>): Promise<void> => {
-          try {
-            const added = await calls.readIn(await records());
-            read[what]++;
-            read.calls += added.calls;
-            read.sent += added.sent;
-            read.withoutParts += added.withoutParts;
-          } catch (error) {
-            read.unread++;
-            deps.log.error("A kept trace could not be read in as rows of its model calls; the next reading in tries it again.", { ...of, error: error instanceof Error ? error.message : String(error) });
-          }
-        };
-        // The turns' own runs, each in the folder it played in.
-        for (const folder of runs.playedFolders(user)) {
-          if (runs.running(user, folder.turn) !== undefined || calls.hasOfTurn(user, folder.turn)) continue;
-          await take("turns", { chat: folder.chat, turn: folder.turn }, () => deps.kept({ user, chat: folder.chat, session: folder.session, turn: folder.turn }));
-        }
-        // The jobs, each under its own session: its run's records are those that name it.
-        for (const job of jobsWithoutCalls(deps.db, user)) await take("jobs", { job: job.id }, async () => (await deps.kept(job.scope)).filter((record) => record.run === job.id));
-        return read;
-      },
+      handle: ({ user }) => ops.readIn(user),
     }),
   ] as const;
 }

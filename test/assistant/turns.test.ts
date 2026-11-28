@@ -174,3 +174,50 @@ test("turn_change_undo undoes one change of a turn as the user's own, refuses wh
     expect({ name, error: joined?.error, lines: linesOf(joined) }).toEqual({ name, error: true, lines: [`Turn ${first} was joined to turn turn-elsewhere: ask for turn turn-elsewhere instead.`] });
   }
 }, 30_000);
+
+test("turn_file_read reads a file of a turn's folder as the page does, in pieces where it is long, turn_request_read gives a model call's request, and usage_read_in reads in the rows", async () => {
+  const b = await bed();
+  const turn = await play(b, "I light the lamp.");
+  const offer = await talkOffer(b, TALK_OF_CHAT);
+  for (const name of ["turn_file_read", "turn_request_read", "usage_read_in"]) expect({ name, family: offer.family(name) }).toEqual({ name, family: "turns" });
+
+  const record = await page<{ runs: { requests: { file: string }[] }[] }>(b, `/api/v1/chats/${CHAT}/turns/${turn}`);
+  const file = record.body.runs[0]?.requests[0]?.file ?? "";
+  expect(file).toStartWith("transcripts/");
+  const viaPage = await page<{ name: string; text: string }>(b, `/api/v1/chats/${CHAT}/turns/${turn}/files/${file}`);
+  const small = await offer.call("turn_file_read", { turn, path: "turn.json" });
+  expect(small?.error).toBeUndefined();
+  expect(held(small)).toMatchObject({ chat: CHAT, turn, name: "turn.json" });
+  expect(held(small).text).toBe((await page<{ text: string }>(b, `/api/v1/chats/${CHAT}/turns/${turn}/files/turn.json`)).body.text);
+  expect(linesOf(small)).toEqual([`The file turn.json of the turn ${turn} is in the data.`]);
+
+  // The model call's file is longer than the 6,000 characters one answer holds: its first piece, where to read on, and its last piece.
+  const first = await offer.call("turn_file_read", { turn, path: file });
+  expect(first?.error).toBeUndefined();
+  const piece = held(first);
+  expect(piece).toMatchObject({ chat: CHAT, turn, name: file, size: viaPage.body.text.length, offset: 0, next: 6_000 });
+  expect(piece.text).toBe(viaPage.body.text.slice(0, 6_000));
+  expect(linesOf(first)).toEqual([`Characters 0 to 6000 of the ${viaPage.body.text.length} of ${file}, turn ${turn}; the data gives where to read on.`]);
+  const last = held(await offer.call("turn_file_read", { turn, path: file, offset: viaPage.body.text.length - 100 }));
+  expect(last).toMatchObject({ next: null, text: viaPage.body.text.slice(-100) });
+
+  const nowhere = await offer.call("turn_file_read", { turn, path: "nothing.md" });
+  expect(nowhere?.error).toBe(true);
+  expect(linesOf(nowhere)).toEqual([`RPE did not do it, and nothing was changed: Turn ${turn}'s folder has no file nothing.md.`]);
+  const escaped = await offer.call("turn_file_read", { turn, path: "../chat.yml" });
+  expect(escaped?.error).toBe(true);
+  expect(linesOf(await offer.call("turn_file_read", { turn }))).toEqual(["Nothing was read: give turn, the turn's id, and path, the file's path below its folder."]);
+
+  const request = await offer.call("turn_request_read", { turn, path: file, at: "/same" });
+  expect(request?.error).toBeUndefined();
+  const rebuilt = await page<{ name: string; same: boolean }>(b, `/api/v1/chats/${CHAT}/turns/${turn}/requests/${file}`);
+  expect(held(request)).toEqual({ chat: CHAT, turn, path: file, at: "/same", value: rebuilt.body.same });
+  expect(linesOf(await offer.call("turn_request_read", { turn, path: "transcripts/none.json" }))[0]).toBe(`RPE did not do it, and nothing was changed: Turn ${turn}'s folder has no request transcripts/none.json.`);
+
+  // Every turn already has its rows: nothing is added, and the answer says so.
+  const readIn = await offer.call("usage_read_in", {});
+  expect(readIn?.error).toBeUndefined();
+  expect(held(readIn).read).toEqual({ turns: 0, jobs: 0, unread: 0, calls: 0, sent: 0, withoutParts: 0 });
+  expect(linesOf(readIn)).toEqual(["0 turns and 0 jobs are read in: 0 calls are added as rows."]);
+  expect(receiptOf(readIn)).toEqual({ changed: ["usage"], changes: [] });
+}, 30_000);

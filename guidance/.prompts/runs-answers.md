@@ -1,5 +1,5 @@
 ---
-description: The sentences the Assistant's runs tools answer with (runs_list, run_stop, run_pause, run_say, approval_answer). A tool's answer is data from RPE and these lines, filled with that data. One line per name, a name, a colon, then its text. Change the words freely. Delete a line and that answer is given with no words.
+description: The sentences the Assistant's runs tools answer with (runs_list, run_stop, run_pause, run_say, approval_answer, chat_settle). A tool's answer is data from RPE and these lines, filled with that data. One line per name, a name, a colon, then its text. Change the words freely. Delete a line and that answer is given with no words.
 format: lines
 ---
 runs_listed: {{n}} {{#one}}run{{/one}}{{^one}}runs{{/one}} at work{{#anyHeld}}, {{held}} held by the user's pause{{/anyHeld}}; {{waiting}} {{#oneQuestion}}question waits{{/oneQuestion}}{{^oneQuestion}}questions wait{{/oneQuestion}} for the user's word.
@@ -15,6 +15,7 @@ approval_yes: The user's yes reaches the question {{approval}}; the write goes a
 approval_no: The user's no reaches the question {{approval}}; the agent is told it was refused.
 approval_settled: The question {{approval}} was answered already, so nothing was done.
 approval_unknown: No question {{approval}} waits, so nothing was done.
+settle_begun: Settle now is begun on the chat's newest turn {{turn}}: the run {{run}} writes nothing into the chat.
 turn_joined: Turn {{turn}} was joined to turn {{joined}}: ask for turn {{joined}} instead.
 refused: RPE did not do it, and nothing was changed: {{why}}
 not_given: RPE gave no way to stop a turn here, so nothing was done.
