@@ -20,6 +20,8 @@ describe("the GM page's sections", () => {
     expect(GM_SECTIONS.map((s) => s.order)).toEqual([...GM_SECTIONS.map((s) => s.order)].sort((a, b) => a - b));
     expect(new Set(GM_SECTIONS.map((s) => s.id)).size).toBe(GM_SECTIONS.length);
     expect(GM_SECTIONS[0]?.id).toBe("people");
+    const placed = (ids: readonly string[]) => GM_SECTIONS.filter((s) => ids.includes(s.id)).map((s) => `${s.id}:${s.order}`);
+    expect(placed(["story", "routines", "edits", "time"])).toEqual(["story:40", "routines:50", "edits:60", "time:70"]);
   });
 
   test("an address that names no section, or one there is not, opens the first", () => {

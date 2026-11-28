@@ -5,7 +5,8 @@
 
 import { afterEach, describe, expect, test } from "bun:test";
 import { decodeJournal, decodeLedger, encodeLedger } from "../../src/migrate/today/ledger-io";
-import { TIME_BOUNDS, validMarkerBody } from "../../src/engine/events";
+import { validMarkerBody } from "../../src/engine/events";
+import { TIME_BOUNDS } from "../../src/shared/time-reach";
 import { markersHash } from "../../src/engine/ledger/path";
 import type { JsonObject } from "../../src/shared/json";
 import { hasOwn } from "../../src/shared/json";
