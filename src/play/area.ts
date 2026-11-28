@@ -2,7 +2,7 @@
 // tables: they read and write the chat's state through the store.
 
 import type { Area } from "../app";
-import { gmRoutes } from "./gm-read";
+import { gmRoutes, gmThingsOps, type GmThingsOps } from "./gm-read";
 import { mapTravelRoutes } from "./map-travel";
 import { mapWalkRoutes } from "./map-walk";
 import { OwnService, ownRoutes } from "./own";
@@ -25,14 +25,19 @@ export type PlayTakes = Pick<PlayDeps, "store" | "turning" | "guidance" | "texts
 /** `takes` is asked once the turn lane is mounted, whose store the panels read: the routes are made then. */
 export function playArea(takes: () => PlayTakes): Area {
   let play: PlayService | null = null;
+  let gmThings: GmThingsOps | null = null;
   return {
     name: "play",
-    // The panels' service, as the Assistant's tools of play call it once the routes are made: the same one the routes stand on.
+    // The panels' service and the GM's reads of things, as the Assistant's tools of play call them once the routes are made: the same ones the routes stand on.
     fills: {
       assistant: {
         play: () => {
           if (play === null) throw new Error("The play panels are not mounted yet.");
           return play;
+        },
+        gmthings: () => {
+          if (gmThings === null) throw new Error("The play routes are not made yet.");
+          return gmThings;
         },
       },
     },
@@ -45,6 +50,7 @@ export function playArea(takes: () => PlayTakes): Area {
       at.routes.add("play-things", thingsRoutes(taken.store));
       at.routes.add("play-map-walk", mapWalkRoutes(taken.store));
       at.routes.add("play-map-travel", mapTravelRoutes(taken.store));
+      gmThings = gmThingsOps(taken);
       at.routes.add("play-gm", gmRoutes(taken));
     },
   };
