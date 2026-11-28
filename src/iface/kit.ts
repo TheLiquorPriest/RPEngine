@@ -475,6 +475,8 @@ export interface AreaWords<C extends AreaCall> {
   /** The prompt part the lines are read from, as the Prompts preview names it. */
   part: string;
   lines: Lines;
+  /** The lines as an agent of `definition` is answered in, where the area words its answers by definition (`GuidanceFiles.read`'s `as`); none: every agent is answered in `lines`. */
+  linesAs?(definition: string): Promise<Lines>;
   lastUse?: LastUseKeeper;
   /** Where a fault in the area's own code is told (the store's `failed`), for the log and the live view. */
   failed?: FoldEnv["failed"];
@@ -531,9 +533,11 @@ export function hostTool<C extends AreaCall>(spec: AreaSpec<C>, text: ToolText, 
       const given: JsonObject = !takes ? all : asks === undefined ? rest : { ...rest, ...(Object.hasOwn(spec.properties, "how") && rest.how === undefined ? { how: "whole" } : {}) };
       // A job of no chat has no chat's records to work on: said in the answers' words, nothing read or written.
       const { scope } = ctx;
-      if (scope.chat === undefined) return new Reply(area.lines).line("no_chat_run", { tool: spec.name }).fail().result();
+      // The answers' lines as this agent's definition words them.
+      const worded = area.linesAs === undefined ? area.lines : await area.linesAs(ctx.agent.definition);
+      if (scope.chat === undefined) return new Reply(worded).line("no_chat_run", { tool: spec.name }).fail().result();
       // Each line the call says is told to the chat's keeper as the answers part's last use there, once the call is over.
-      const use = lastUse(area.lines, area.lastUse, scope, area.part);
+      const use = lastUse(worded, area.lastUse, scope, area.part);
       const lines = use.lines;
       const call = area.call({ scope, agent: ctx.agent, callId: ctx.callId, signal: ctx.signal, tool: spec.name, lines, reply: () => new Reply(lines) });
       try {

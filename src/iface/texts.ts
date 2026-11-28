@@ -22,14 +22,17 @@ export type TextKind = "tools" | "prompts";
 
 /**
  * Where the engine's tools read their files: the text of the file of a name in force for a chat
- * (the nearest level that has it and has not switched it off), or undefined when none is. The turn
- * lane gives one over the chat's file tree; `shippedTexts` reads the shipped level alone.
+ * (the nearest level that has it and has not switched it off), or undefined when none is. With
+ * `as`, the file as that definition's agents are worded by (RPH's `Guidance.as`): its own file of the
+ * name (`.prompts/<definition>/<name>.md`) at any level over the general file at any level, a part of
+ * lines being the general part with its own lines over it, a template its own whole. The turn lane
+ * gives one over the chat's file tree; `shippedTexts` reads the shipped level alone.
  */
 export interface GuidanceFiles {
-  read(kind: TextKind, name: string): Promise<string | undefined>;
+  read(kind: TextKind, name: string, as?: string): Promise<string | undefined>;
 }
 
-/** The shipped level only: `<root>/.tools/<name>.md` and `<root>/.prompts/<name>.md`. */
+/** The shipped level only: `<root>/.tools/<name>.md` and `<root>/.prompts/<name>.md`, the general file of the name; a definition's own wording is a chat's file tree's to give (`guidanceTexts`), and nothing that reads this one names one. */
 export function shippedTexts(root: string = SHIPPED_GUIDANCE): GuidanceFiles {
   return {
     async read(kind, name) {

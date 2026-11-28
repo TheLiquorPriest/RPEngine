@@ -307,7 +307,9 @@ async function castNamed(deps: EventsDeps, scope: Scope, agent: AgentRef, ref: s
   if (said?.[2] === undefined || named === undefined || named === "") return null;
   const character = named === SELF ? agent.plays : named;
   const names = viewNames(said[2]);
-  const guidance = loadGuidance(deps.files, scope);
+  // A character's own views are laid out as its agent's definition words them (`.prompts/<definition>/cast-base.md`, …); anyone else's in the general wording.
+  const itsOwn = agent.plays !== undefined && ownTo(agent.plays, ref);
+  const guidance = itsOwn ? loadGuidance(deps.files, scope).as(agent.definition) : loadGuidance(deps.files, scope);
   const [layouts, settings, plan] = await Promise.all([castLayouts(guidance, names), turnSettings(deps.files, scope, deps.log), names.includes(TAKE_IN_VIEW) ? guidance.part(TAKE_IN_PART) : undefined]);
   const none = (fields: Fields): string | null => {
     const words = names.flatMap((name) => {

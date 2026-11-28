@@ -5,9 +5,11 @@
 // fields the outermost, as every shipped part is; a part whose header says `format: lines` holds one `name: text` template per line.
 // A file that cannot be read whole is no part, as RPH reads it: what it holds is not used. It is the application's, so every area
 // that lays out its texts by the chat's guidance (the turn, the lore, the cast, the story, the operations, the tree) reads through it.
+// Read as a definition (`as`), a part is worded as RPH words that definition's agents, by the rule RPH exports for a host
+// (`ownName`, `wordingOf`, `mergedLineSet`): this reader finds the files, and the rule is RPH's alone.
 
 import type { FilesPort, GuidanceKind, JsonObject, JsonValue, Layer, LayerLevel, Scope, UserScope } from "rp-harness/contract";
-import { renderTemplate } from "rp-harness/helpers";
+import { mergedLineSet, ownName, renderTemplate, wordingOf } from "rp-harness/helpers";
 
 /** A value a template is filled with. */
 export type Field = JsonValue;
@@ -63,6 +65,10 @@ export interface LinesPart extends PartBase {
   names: string[];
   /** The lines as written (the file's body): what a keeper of text made from them compares, with the header, to know the lines changed. */
   text: string;
+  /** Each line's template as written, by its name. */
+  lines: ReadonlyMap<string, string>;
+  /** For a definition's own lines merged over the general part of its name: the general file. */
+  over?: PartBase["source"];
   /** One line filled in; undefined when the file holds no line of that name, which means it is not shown. */
   line(name: string, fields?: Fields): string | undefined;
 }
@@ -86,6 +92,8 @@ export interface Guidance {
   /** A tool's description in force (`.tools/<name>.md`), as a part. */
   tool(name: string): Promise<PromptPart | undefined>;
   skill(name: string): Promise<Skill | undefined>;
+  /** The same files, each part and tool's text as `definition`'s agents are worded by (RPH's rule, `rp-harness/helpers`): its own file of the name at any level over the general file at any level. */
+  as(definition: string): Guidance;
 }
 
 /** A line of a `format: lines` part: a name of letters, digits, `_` and `-`, a colon, and its text. */
@@ -115,7 +123,7 @@ function partOf(text: string, name: string, kind: "prompts" | "tools", source: P
       const m = LINE.exec(line);
       if (m?.[1] !== undefined && !lines.has(m[1])) lines.set(m[1], (m[2] ?? "").trimEnd());
     }
-    return { ...base, format: "lines", names: [...lines.keys()], text: split.body, line: (line, fields) => {
+    return { ...base, format: "lines", names: [...lines.keys()], lines, text: split.body, line: (line, fields) => {
       const said = lines.get(line);
       return said === undefined ? undefined : (filled(said, header, fields, source.path)?.text ?? undefined);
     } };
@@ -189,10 +197,20 @@ export function loadGuidance(files: Pick<FilesPort, "layers" | "read">, scope: S
     const found = await nearest(kind, name);
     return found === undefined ? undefined : partOf(found.text, name, kind, { path: found.path, level: found.level });
   };
-  return {
+  /** A part as `as`'s agents are worded by, by RPH's own rule (`wordingOf`): its own file of the name (`ownName`) over the general one, its own lines merged over general lines. */
+  const worded = async (kind: "prompts" | "tools", name: string, as: string | undefined): Promise<PromptPart | undefined> => {
+    const general = await part(kind, name);
+    if (as === undefined) return general;
+    const own = await part(kind, ownName(as, name));
+    const wording = wordingOf(general, own);
+    if (wording === "general" || own === undefined) return general;
+    if (wording === "merged" && general?.format === "lines" && own.format === "lines") return mergedOver(general, own);
+    return { ...own, name };
+  };
+  const read = (as: string | undefined): Guidance => ({
     scope,
-    part: (name) => part("prompts", name),
-    tool: (name) => part("tools", name),
+    part: (name) => worded("prompts", name, as),
+    tool: (name) => worded("tools", name, as),
     async skill(name) {
       const found = await nearest("skills", name);
       if (found === undefined) return undefined;
@@ -203,5 +221,26 @@ export function loadGuidance(files: Pick<FilesPort, "layers" | "read">, scope: S
         return undefined;
       }
     },
+    as: (definition) => read(definition),
+  });
+  return read(undefined);
+}
+
+/**
+ * A definition's own part of lines over the general part of its name, as RPH merges them (`mergedLineSet`): each line its own file
+ * has, each other the general file's, the general lines first; each line filled with its own file's header. The part is its own file,
+ * as the pages show it, with the general one it stands over (`over`); its text is the merged lines, under both headers' fields.
+ */
+function mergedOver(general: LinesPart, own: LinesPart): LinesPart {
+  const { names, lines } = mergedLineSet(general, own);
+  return {
+    ...own,
+    name: general.name,
+    header: { ...general.header, ...own.header },
+    names,
+    lines,
+    text: names.map((name) => `${name}: ${lines.get(name) ?? ""}`).join("\n"),
+    over: general.source,
+    line: (name, fields) => (own.lines.has(name) ? own.line(name, fields) : general.line(name, fields)),
   };
 }
