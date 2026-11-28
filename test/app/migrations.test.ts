@@ -15,6 +15,7 @@ import { secretHash } from "../../src/app/auth";
 import { APP_MIGRATIONS } from "../../src/app/schema";
 import { STORE_MIGRATIONS } from "../../src/store";
 import { TREE_MIGRATIONS } from "../../src/tree";
+import { FILE_VERSIONS_MIGRATION } from "../../src/tree/versions";
 import { type Bed, makeBed, OWNER } from "./helpers";
 
 /** The app area's own steps, as the runner records them: they run first. */
@@ -198,6 +199,39 @@ describe("migrations", () => {
     const copy = new Database(join(bed.paths.backups, copies[0] ?? ""), { readonly: true });
     try {
       expect(copy.query<{ name: string }, []>("SELECT name FROM pragma_table_info('migration')").all().map((c) => c.name)).not.toContain("user");
+    } finally {
+      copy.close();
+    }
+  });
+
+  test("a database the build before left gets the table of his files' earlier versions in one step after a copy of it, and what it held stays", async () => {
+    const before = TREE_MIGRATIONS.filter((m) => m !== FILE_VERSIONS_MIGRATION);
+    const tablesOf = (db: Database): string[] => db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name);
+    await run("1.0.0", [{ name: "tree", tables: [{ area: "files", migrations: before }] }]);
+    const older = new Database(bed.paths.database);
+    try {
+      expect(tablesOf(older)).not.toContain("file_version");
+      older.run("INSERT INTO tree_written (user, file, seen, at) VALUES (?, 'rules/a.md', 0, 1)", [OWNER]);
+    } finally {
+      older.close();
+    }
+    const app = await run("1.1.0", [{ name: "tree", tables: [{ area: "files", migrations: TREE_MIGRATIONS }] }]);
+    expect(app.migrated.applied.map((m) => `${m.area} ${m.version}`)).toEqual([`files ${FILE_VERSIONS_MIGRATION.version}`]);
+    expect(app.migrated.backup).not.toBeNull();
+    const db = new Database(bed.paths.database);
+    try {
+      expect(tablesOf(db)).toContain("file_version");
+      expect(db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('file_version')").all().map((c) => c.name)).toEqual(["user", "file", "at", "hash", "bytes", "text"]);
+      expect(db.query("SELECT user, file FROM tree_written").all()).toEqual([{ user: OWNER, file: "rules/a.md" }]);
+    } finally {
+      db.close();
+    }
+    // The copy taken first is the file as the build before left it.
+    const copies = await readdir(bed.paths.backups);
+    expect(copies).toHaveLength(1);
+    const copy = new Database(join(bed.paths.backups, copies[0] ?? ""), { readonly: true });
+    try {
+      expect(tablesOf(copy)).not.toContain("file_version");
     } finally {
       copy.close();
     }

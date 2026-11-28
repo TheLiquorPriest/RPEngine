@@ -11,6 +11,11 @@ export function num(n: number): string {
   return NUMBER.format(n);
 }
 
+/** What RPH found wrong with a file, as a page says it: its own words, with the line where it names one ("Line 3: …"). */
+export function problemWords(problem: { line?: number; message: string }): string {
+  return problem.line === undefined ? problem.message : `Line ${problem.line}: ${problem.message}`;
+}
+
 /** "1 call", "3 calls". */
 export function counted(n: number, one: string, many = `${one}s`): string {
   return `${num(n)} ${n === 1 ? one : many}`;

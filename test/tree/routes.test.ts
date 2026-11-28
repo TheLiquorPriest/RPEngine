@@ -7,6 +7,7 @@
 // name and text is invented.
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { YAML } from "bun";
@@ -15,6 +16,7 @@ import type { FileProblem, Harness, RuleView, SessionView } from "rp-harness/con
 import { createFolderHost } from "rp-harness/hosts/folder";
 import { NO_SESSION } from "../../src/turn";
 import type { App, RunningServer } from "../../src/app";
+import type { FileVersionsReply, VersionedFilesReply } from "../../src/shared/api";
 import { CHATS_FOLDER, ChatMeasurer, type DefaultsDeps, layDefaults, NO_CHAT, type NoteFiles, TREE_MIGRATIONS, TreeChats, type TreeFileDiff, type TreeFileEntry, type TreeFiles, type TreeFileText, treeFiles, treeRoutes, type TreeStorage, type SuggestionFiled, type TreeSuggestionView, TreeSuggestions } from "../../src/tree/index";
 import { answeredProblems } from "../app/call";
 import { bearer, type Bed, makeBed, makeKey, OWNER } from "../app/helpers";
@@ -334,11 +336,116 @@ describe("the Files page's routes", () => {
   });
 
   test("a write answers the file as the listing will show it: held out and with what RPH found wrong, in its words", async () => {
-    flagged = [{ path: "rules/blank.md", message: "A rule starts with a header between two `---` lines." }];
+    flagged = [
+      { path: "rules/blank.md", message: "A rule starts with a header between two `---` lines." },
+      { path: "rules/blank.md", line: 3, message: "agents: names no agent." },
+    ];
     const written = await call<{ file: TreeFileEntry }>("PUT", "/api/v1/files/rules/blank.md", { level: "chat", chat: CHAT, text: "" });
-    expect(written.body.file).toMatchObject({ path: "rules/blank.md", item: "rules/blank", applies: false, held: "broken", problems: ["A rule starts with a header between two `---` lines."] });
+    expect(written.body.file).toMatchObject({ path: "rules/blank.md", item: "rules/blank", applies: false, held: "broken" });
+    // A problem keeps its line apart from its words where RPH names one, and has none where it does not.
+    expect(written.body.file?.problems).toEqual([{ message: "A rule starts with a header between two `---` lines." }, { line: 3, message: "agents: names no agent." }]);
     flagged = [];
     expect((await call<{ file: TreeFileEntry }>("PUT", "/api/v1/files/rules/blank.md", { level: "chat", chat: CHAT, text: "---\ndescription: Be kind.\nagents: all\n---\nBe kind.\n" })).body.file).toMatchObject({ applies: true, held: null, problems: [] });
+  });
+
+  test("a read carries the hash of the whole file; a write that names a stale hash answers 409 with the file's hash now and writes nothing, one that names the right hash writes, and one that names none writes as ever", async () => {
+    const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+    const disk = join(chatFolder, "rules", "hashed.md");
+    const read = async () => (await call<TreeFileText>("GET", `/api/v1/files/rules/hashed.md?chat=${CHAT}`)).body;
+    const first = "---\ndescription: One.\nagents: all\n---\nOne.\nTwo.\n";
+    await call("PUT", "/api/v1/files/rules/hashed.md", { level: "chat", chat: CHAT, text: first });
+    const opened = await read();
+    expect(opened).toMatchObject({ hash: sha(first), text: first });
+    // A part of the file carries the hash of all of it: by lines, and by bytes.
+    expect((await call<TreeFileText>("GET", `/api/v1/files/rules/hashed.md?chat=${CHAT}&line=5&lines=1`)).body).toMatchObject({ hash: sha(first), text: "One.\n", more: true });
+    expect((await call<TreeFileText>("GET", `/api/v1/files/rules/hashed.md?chat=${CHAT}&offset=0&length=4`)).body).toMatchObject({ hash: sha(first), text: "---\n" });
+
+    // The right hash writes.
+    const second = "---\ndescription: Two.\nagents: all\n---\nTwo.\n";
+    expect((await call("PUT", "/api/v1/files/rules/hashed.md", { level: "chat", chat: CHAT, text: second, expect: opened.hash })).status).toBe(200);
+    expect(await readFile(disk, "utf8")).toBe(second);
+
+    // The same hash again is stale now: 409, the file's hash as it is, and the text is as it was.
+    const stale = await call<{ error: string; hash: string | null }>("PUT", "/api/v1/files/rules/hashed.md", { level: "chat", chat: CHAT, text: "---\ndescription: Lost.\nagents: all\n---\nLost.\n", expect: opened.hash });
+    expect(stale.status).toBe(409);
+    expect(stale.body.hash).toBe(sha(second));
+    expect(stale.body.error).toContain("has changed since it was read");
+    expect(await readFile(disk, "utf8")).toBe(second);
+    expect((await read()).hash).toBe(sha(second));
+
+    // A write that names no hash is as ever.
+    const third = "---\ndescription: Three.\nagents: all\n---\nThree.\n";
+    expect((await call("PUT", "/api/v1/files/rules/hashed.md", { level: "chat", chat: CHAT, text: third })).status).toBe(200);
+    expect(await readFile(disk, "utf8")).toBe(third);
+
+    // A file gone since the read: 409 with no hash, and nothing is made.
+    await call("DELETE", `/api/v1/files/rules/hashed.md?chat=${CHAT}`);
+    const gone = await call<{ error: string; hash: string | null }>("PUT", "/api/v1/files/rules/hashed.md", { level: "chat", chat: CHAT, text: "Back.\n", expect: sha(third) });
+    expect(gone).toMatchObject({ status: 409, body: { hash: null } });
+    expect(await readFile(disk, "utf8").catch(() => null)).toBeNull();
+  });
+
+  test("each save of his own file keeps the text before it, up to files.versionsKept, newest first and read back whole; a delete keeps the last text, and a deleted file's versions are listed by its name unless the delete says they go", async () => {
+    const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+    const put = (path: string, text: string) => call("PUT", `/api/v1/files/${path}`, { level: "chat", chat: CHAT, text });
+    const versions = async (path: string, at?: number) => (await call<FileVersionsReply>("GET", `/api/v1/files-versions/${path}?chat=${CHAT}${at === undefined ? "" : `&at=${at}`}`)).body;
+    const hashes = async (path: string) => (await versions(path)).versions.map((v) => v.hash);
+
+    // A new file has nothing before it, and a save that changes nothing keeps nothing.
+    await put("rules/kept.md", "one\n");
+    expect(await versions("rules/kept.md")).toEqual({ path: "rules/kept.md", gone: false, versions: [], version: null });
+    await put("rules/kept.md", "two\n");
+    await put("rules/kept.md", "three\n");
+    await put("rules/kept.md", "three\n");
+    expect(await hashes("rules/kept.md")).toEqual([sha("two\n"), sha("one\n")]);
+
+    // Each version has its time, size and hash, and is read whole by its time; a time that names none is a 404.
+    const [newest, oldest] = (await versions("rules/kept.md")).versions;
+    if (newest === undefined || oldest === undefined) throw new Error("two versions are kept");
+    expect(newest).toEqual({ at: newest.at, bytes: 4, hash: sha("two\n") });
+    expect(newest.at).toBeGreaterThan(oldest.at);
+    expect((await versions("rules/kept.md", oldest.at)).version).toEqual({ at: oldest.at, bytes: 4, hash: sha("one\n"), text: "one\n" });
+    expect((await call("GET", `/api/v1/files-versions/rules/kept.md?chat=${CHAT}&at=1`)).status).toBe(404);
+
+    // The setting, which a chat's level may hold: only the newest two are kept from now on.
+    await writeFile(join(chatFolder, "RPE.yml"), "files:\n  versionsKept: 2\n");
+    await put("rules/kept.md", "four\n");
+    await put("rules/kept.md", "five\n");
+    expect(await hashes("rules/kept.md")).toEqual([sha("four\n"), sha("three\n")]);
+
+    // A delete keeps the file's last text as its newest version, and the file is listed by its name as gone.
+    await call("DELETE", `/api/v1/files/rules/kept.md?chat=${CHAT}`);
+    expect(await versions("rules/kept.md")).toMatchObject({ gone: true, version: null, versions: [{ hash: sha("five\n") }, { hash: sha("four\n") }] });
+    const listed = await call<VersionedFilesReply>("GET", `/api/v1/files-versions?chat=${CHAT}`);
+    expect(listed.body.files).toEqual([{ path: "rules/kept.md", versions: 2, last: expect.any(Number), gone: true }]);
+
+    // A delete that says the versions go takes them with it, and nothing is listed for the file.
+    await put("rules/dropped.md", "a\n");
+    await put("rules/dropped.md", "b\n");
+    expect((await hashes("rules/dropped.md")).length).toBe(1);
+    await call("DELETE", `/api/v1/files/rules/dropped.md?chat=${CHAT}&dropVersions=true`);
+    expect(await versions("rules/dropped.md")).toMatchObject({ gone: true, versions: [] });
+    expect((await call<VersionedFilesReply>("GET", `/api/v1/files-versions?chat=${CHAT}`)).body.files.map((f) => f.path)).toEqual(["rules/kept.md"]);
+
+    // With none kept (0), a save keeps nothing and lets go of what there was; with `~`, every one is kept.
+    await put("rules/zero.md", "a\n");
+    await writeFile(join(chatFolder, "RPE.yml"), "files:\n  versionsKept: 0\n");
+    await put("rules/zero.md", "b\n");
+    expect(await hashes("rules/zero.md")).toEqual([]);
+    await writeFile(join(chatFolder, "RPE.yml"), "files:\n  versionsKept: ~\n");
+    for (const text of ["c\n", "d\n", "e\n", "f\n"]) await put("rules/zero.md", text);
+    expect(await hashes("rules/zero.md")).toEqual([sha("e\n"), sha("d\n"), sha("c\n"), sha("b\n")]);
+  });
+
+  test("a file is given whole for a download, with its name; one that is not there is a 404", async () => {
+    await call("PUT", "/api/v1/files/rules/caf%C3%A9.md", { level: "chat", chat: CHAT, text: "caf\u00e9 is open.\n" });
+    const got = await fetch(`${server.url}/api/v1/files-raw/rules/caf%C3%A9.md?chat=${CHAT}`, { headers: page });
+    expect(got.status).toBe(200);
+    expect(got.headers.get("content-type")).toBe("application/octet-stream");
+    expect(got.headers.get("content-disposition")).toBe(`attachment; filename="caf_.md"; filename*=UTF-8''caf%C3%A9.md`);
+    expect(await got.text()).toBe("caf\u00e9 is open.\n");
+    expect((await fetch(`${server.url}/api/v1/files-raw/rules/nothing.md?chat=${CHAT}`, { headers: page })).status).toBe(404);
+    expect((await fetch(`${server.url}/api/v1/files-raw/rules/caf%C3%A9.md?chat=${CHAT}`)).status).toBe(401);
   });
 
   test("the Rules page's switch writes the one list the Files page writes, and a config holding that list under two forms of its key reads as both and is written back as one", async () => {

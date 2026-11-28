@@ -7,7 +7,7 @@ import { useApp } from "../../app";
 import { Badge, Pre, Section } from "../../../frontend/components";
 import { useUiSetting } from "../../ui-settings";
 import type { PartPreviewReply } from "../../../shared/api";
-import { errorWords } from "../../words";
+import { errorWords, problemWords } from "../../words";
 
 /** Whether a path is a prompt part or a tool's description, the two things RPH renders: the part's folder is in its path. */
 export function isPart(path: string): boolean {
@@ -27,10 +27,7 @@ export function PreviewView(props: { reply: PartPreviewReply | null; problem: st
           {reply.problems.length === 0 ? null : (
             <ul class="rpe-reports" data-problems>
               {reply.problems.map((p, i) => (
-                <li key={i}>
-                  {p.line === undefined ? "" : `Line ${p.line}: `}
-                  {p.message}
-                </li>
+                <li key={i}>{problemWords(p)}</li>
               ))}
             </ul>
           )}

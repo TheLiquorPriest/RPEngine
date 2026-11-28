@@ -84,12 +84,12 @@ describe("the Files page", () => {
     control.open("@global/TURN.md");
     const read = asked.find((a) => a.key === "GET /api/v1/files/*");
     expect(read).toMatchObject({ query: { offset: 0, length: 10 } });
-    read?.answer({ path: "@global/TURN.md", level: "global", kind: "yours", bytes: 25, editable: true, text: "0123456789", from: 0, to: 10, more: true });
+    read?.answer({ path: "@global/TURN.md", level: "global", kind: "yours", bytes: 25, hash: "h1", editable: true, text: "0123456789", from: 0, to: 10, more: true });
     await settle();
     control.piece();
     const next = asked.filter((a) => a.key === "GET /api/v1/files/*").at(-1);
     expect(next).toMatchObject({ query: { offset: 10, length: 10 } });
-    next?.answer({ path: "@global/TURN.md", level: "global", kind: "yours", bytes: 25, editable: true, text: "abcdefghij", from: 10, to: 20, more: true });
+    next?.answer({ path: "@global/TURN.md", level: "global", kind: "yours", bytes: 25, hash: "h1", editable: true, text: "abcdefghij", from: 10, to: 20, more: true });
     await settle();
     expect(last.open?.file?.text).toBe("0123456789abcdefghij");
     control.stop();
@@ -97,7 +97,7 @@ describe("the Files page", () => {
 
   test("each file says in RPH's words what it does with it: held out, an example, read by no agent, a config", () => {
     expect(standingOf(row("@global/rules/a.md", { item: "rules/a", applies: false, held: "needs" }), false).words).toContain("held out: a file its needs: names is not in force");
-    expect(standingOf(row("@global/rules/b.md", { item: "rules/b", applies: false, held: "broken", problems: ["no agents"] }), false).words).toContain("its header does not parse");
+    expect(standingOf(row("@global/rules/b.md", { item: "rules/b", applies: false, held: "broken", problems: [{ message: "no agents" }] }), false).words).toContain("its header does not parse");
     expect(standingOf(row("@shipped/rules/examples/c.md", { level: "shipped", item: "rules/c", applies: false }), false).words).toBe("an example, never in force");
     expect(standingOf(row("@global/imported/GUIDANCE.md"), true).words).toBe("kept, read by no agent");
     expect(standingOf(row("@global/RPE-global.yml", { isConfig: true }), false).words).toBe("a level's config file");
@@ -110,7 +110,7 @@ describe("the Files page", () => {
     expect(importedTarget("imported/GUIDANCE.md")).toBe("AGENTS.md");
     expect(importedTarget("@global/imported/.prompts/p.md")).toBe("@global/.prompts/p.md");
     expect(importedTarget("@global/rules/x.md")).toBeNull();
-    const opened = { path: "@global/imported/agents/x.md", file: { path: "@global/imported/agents/x.md", level: "global" as const, kind: "yours" as const, bytes: 3, editable: true, text: "abc" }, piece: false, problem: null, mode: "read" as const, draft: { text: "abc", level: "global" as const }, diff: null };
+    const opened = { path: "@global/imported/agents/x.md", file: { path: "@global/imported/agents/x.md", level: "global" as const, kind: "yours" as const, bytes: 3, hash: "h1", editable: true, text: "abc" }, piece: false, problem: null, mode: "read" as const, draft: { text: "abc", level: "global" as const }, diff: null };
     const entry = row("@global/imported/agents/x.md");
     const page = view({ open: opened, browse: { ...NO_FILES.browse, loading: false, items: [listed(entry)] } });
     press(page.tree, "Move it to where its kind is read from");
@@ -124,7 +124,7 @@ describe("the Files page", () => {
   });
 
   test("a file says which agents it is pinned for, unpinning takes one away, and a pin is made for the agent chosen at the level chosen", () => {
-    const opened = { path: "persistent-workspace/tide-table.md", file: { path: "persistent-workspace/tide-table.md", level: "chat" as const, kind: "notes" as const, bytes: 3, editable: true, text: "abc" }, piece: false, problem: null, mode: "read" as const, draft: { text: "abc", level: "chat" as const }, diff: null };
+    const opened = { path: "persistent-workspace/tide-table.md", file: { path: "persistent-workspace/tide-table.md", level: "chat" as const, kind: "notes" as const, bytes: 3, hash: "h1", editable: true, text: "abc" }, piece: false, problem: null, mode: "read" as const, draft: { text: "abc", level: "chat" as const }, diff: null };
     const entry = row("persistent-workspace/tide-table.md", { pinnedFor: [{ agent: "gm", level: "chat" }] });
     const page = view({ open: opened, agents: ["gm", "keeper"], pinning: { agent: "keeper", level: "global" }, browse: { ...NO_FILES.browse, loading: false, items: [listed(entry)] } });
     expect(page.text).toContain("Pinned for gm, in the config of this chat's");
@@ -136,7 +136,7 @@ describe("the Files page", () => {
   test("a folder of his is deleted from its row: at once where it is empty; where it holds anything the page asks, in what RPE says it holds, and sends it again with contents", async () => {
     const folder: TreeListed = { name: "walk", path: "skills/walk", folder: true, level: "chat", entry: null };
     // A file is open, so the page does not show the form for a new file, which this test does not render.
-    const opened = { path: "WORLD.md", file: { path: "WORLD.md", level: "chat" as const, kind: "yours" as const, bytes: 3, editable: true, text: "abc" }, piece: false, problem: null, mode: "read" as const, draft: { text: "abc", level: "chat" as const }, diff: null };
+    const opened = { path: "WORLD.md", file: { path: "WORLD.md", level: "chat" as const, kind: "yours" as const, bytes: 3, hash: "h1", editable: true, text: "abc" }, piece: false, problem: null, mode: "read" as const, draft: { text: "abc", level: "chat" as const }, diff: null };
     const page = view({ open: opened, browse: { ...NO_FILES.browse, loading: false, items: [folder, { ...folder, name: "x", path: "@shipped/.skills/x", level: "shipped" }, { ...folder, name: "@global", path: "@global", level: "global" }] } });
     press(page.tree, "Delete");
     expect(page.calls).toEqual(["remove-folder:skills/walk:false"]);
