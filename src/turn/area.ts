@@ -316,7 +316,10 @@ export function turnArea(takes: TurnTakes): TurnArea {
     started: () => preparer?.start(),
     stopping: async () => {
       await preparer?.stop();
+      // RPE's own stop: the runs RPH stops say so, and their wrap-up lands before the app closes its writes and its database.
+      turns?.lane.stopping();
       await turns?.harness.close();
+      await turns?.lane.wound();
     },
   };
   return { area, turns: () => turns };
