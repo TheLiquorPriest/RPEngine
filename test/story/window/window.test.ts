@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { firstHeld, historyWindow, WINDOW_DEFAULTS, type WindowMessage, type WindowSettings } from "../../../src/story/window/index";
+import { firstHeld, historyWindow, promptStart, WINDOW_DEFAULTS, type WindowMessage, type WindowSettings } from "../../../src/story/window/index";
 
 /** An invented chat's path: `count` messages, ids `m0`, `m1`, … at their own places. */
 function chat(count: number): WindowMessage[] {
@@ -163,5 +163,19 @@ describe("the history window", () => {
     expect(() => historyWindow(chat(10), settings({ size: 0 }), NOTHING)).toThrow(RangeError);
     expect(() => historyWindow(chat(10), settings({ size: 4, step: 2.5 }), NOTHING)).toThrow(RangeError);
     expect(() => historyWindow(chat(10), settings({ hold: { on: true, cap: -1 } }), NOTHING)).toThrow(RangeError);
+  });
+});
+
+describe("the edge and what RPE hid, as the review found it", () => {
+  test("where the window keeps every shown message, the edge passes the last message RPE hid, so no hidden span is left between it and the prompt", () => {
+    // RPE hid 0-4 and 6-995; he showed 5 again; the window keeps all: the edge is 996, not 5.
+    const long: WindowMessage[] = chat(1000).map((m, i) => (i < 5 || (i > 5 && i < 996) ? { ...m, hidden: "rpe" as const } : m));
+    expect(firstHeld(long, 0, false)).toBe(996);
+    expect(promptStart(long, settings({ size: null }), NOTHING, false)).toEqual({ kept: 0, held: 996 });
+    // The story does not cover message 0, so it stays shown: the 99 RPE hid after it are before the edge.
+    const uncovered: WindowMessage[] = chat(300).map((m, i) => (i > 0 && i < 100 ? { ...m, hidden: "rpe" as const } : m));
+    expect(promptStart(uncovered, settings({ size: null }), NOTHING, false)).toEqual({ kept: 0, held: 100 });
+    // With no message RPE hid, nothing changes.
+    expect(firstHeld(chat(5).map((m, i) => (i < 2 ? { ...m, hidden: true } : m)), 0, false)).toBe(0);
   });
 });
