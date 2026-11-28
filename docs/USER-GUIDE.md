@@ -825,7 +825,7 @@ What each kind keeps is a setting under **What is kept** on Settings, and as shi
 
 **Tidy by itself** (`storage.tidy.auto`, off as shipped) runs Tidy now's plan after a turn's reply has landed, at most once every **Hours between tidies** (`storage.tidy.everyHours`, 24 as shipped); each run is logged and shown on this page, and it does not count as your own prune.
 
-While RPE runs, it holds open the store of each session at work (the scene being played, a job under way, and for a while after), and nothing else can read such a store. **Make a backup now**, and `rpe backup`, leave it out: they say first, before anything else, which sessions the backup does **not** hold and why, and make the rest. Stop RPE first for a backup that holds everything.
+While RPE runs, it holds open the store of each session at work (the scene being played, a job under way, and for a while after), and no other process can read such a store. **Make a backup now** holds every one all the same: RPE copies each through the connection that holds it, between two of its writes, so the copy is whole. `rpe backup` beside a running RPE asks it to make the backup, for the same reason. Should a backup ever leave something out (a store another process holds alone), it says so first, naming the session and why.
 
 ### The Runtime page
 

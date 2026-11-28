@@ -2,11 +2,13 @@
 // copies the database itself, whole and consistent with the log's committed pages, and the copy and
 // every file of the tree go into one plain tar (archive.ts), each streamed from the disk a piece at a
 // time, which `tar -xf` restores on any machine. A database in the tree (RPH's store of each root
-// session, its log `-wal` beside it) is copied by SQLite the same way, in its own name, and its log and
-// shared-memory file are left out: the copy holds what they held. A store the running app holds open
-// (RPH's seat holds it alone) cannot be read by anyone else: it is left out, with its session and why,
-// and the backup goes on; what it does not hold is said first wherever a backup is made or asked about.
-// The archive is readable by its owner alone and is never written over.
+// session, its log `-wal` beside it) goes in as a consistent copy in its own name, its log and
+// shared-memory file left out: the copy holds what they held. Inside the running app each session's
+// store is copied by RPH (`stores`), through the connection that holds it open where one does, between
+// two of its transactions; any other database, or every one where RPE is stopped, is copied by SQLite
+// here. A store some other process holds alone cannot be read from here: it is left out, with its
+// session and why, and the backup goes on; what it does not hold is said first wherever a backup is
+// made or asked about. The archive is readable by its owner alone and is never written over.
 
 import { Database } from "bun:sqlite";
 import { randomBytes } from "node:crypto";
@@ -29,6 +31,14 @@ export interface BackupMade {
   skipped: BackupSkip[];
 }
 
+/** How the running app copies its sessions' stores: through RPH, which copies one it holds open through the connection that holds it. */
+export interface StoreCopier {
+  /** Whether the database at `path` (below the tree's folder) is the store of a root session RPH may hold. */
+  owns(path: string): boolean;
+  /** A consistent copy of that store, written at `to` (which must not exist yet): true; false where RPH holds no store there. */
+  copy(path: string, to: string): Promise<boolean>;
+}
+
 /** The session a store of the tree is RPH's database of: the folder `sessions/<session>/` it sits in. */
 export function sessionOfStore(path: string): string | undefined {
   const parts = path.split("/");
@@ -40,8 +50,8 @@ export function backupName(at: number): string {
   return `rpe-backup-${new Date(at).toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z")}.tar`;
 }
 
-/** Makes the archive at `out`, or in the backups folder under a name from the time. */
-export async function makeBackup(paths: DataPaths, now: number, out?: string): Promise<BackupMade> {
+/** Makes the archive at `out`, or in the backups folder under a name from the time; inside the running app, its sessions' stores copied through `stores`. */
+export async function makeBackup(paths: DataPaths, now: number, out?: string, stores?: StoreCopier): Promise<BackupMade> {
   if (!existsSync(paths.database)) throw new Error(`There is no database at ${paths.database}: RPE has not run on this data folder yet.`);
   await ownerOnlyFolder(paths.backups);
   const path = out ?? join(paths.backups, backupName(now));
@@ -68,7 +78,8 @@ export async function makeBackup(paths: DataPaths, now: number, out?: string): P
       const log = one.path.match(/^(.*)-(?:wal|shm)$/);
       if (log !== null && present.has(log[1] as string)) continue;
       if (await isDatabase(join(paths.files, one.path))) {
-        if (!vacuumInto(join(paths.files, one.path), copy)) {
+        const byRph = stores !== undefined && stores.owns(one.path) && (await stores.copy(one.path, copy));
+        if (!byRph && !vacuumInto(join(paths.files, one.path), copy)) {
           await rm(copy, { force: true });
           const session = sessionOfStore(one.path);
           skipped.push({ path: name, cause: "held", ...(session !== undefined ? { session } : {}) });

@@ -3,8 +3,10 @@
 // the seat, and that file is never written again. Every name is invented.
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { readdir, readFile } from "node:fs/promises";
+import { Database } from "bun:sqlite";
+import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { BackupMadeReply } from "../../src/shared/api";
 import { CHAT, CONNECTION, openTurnBed, PRESET, replying, settledTurn, type TurnBed, type TurnBedOptions, USER } from "./bed";
 
 const beds: TurnBed[] = [];
@@ -90,5 +92,37 @@ describe("RPE on RPH's seat", () => {
     expect(next.error).toBeNull();
     expect(next.reply?.content).toBe("The lamp turns over the dark sea.");
     expect(await settledTurn(b, next.generationId!)).toMatchObject({ status: "done" });
+  });
+
+  test("a backup made while a turn's tool call is running holds that session's store, through RPH, sound and readable, and leaves nothing out", async () => {
+    const b = await bed({
+      global: "permissions:\n  engine: confirm\n",
+      answers: [{ pieces: [{ text: "<intent>Two hours go by.</intent>" }, { call: "world_apply", args: { operations: [{ op: "pass_time", minutes: 120, source: { from: "prose" } }] } }] }],
+    });
+    b.host.send(CHAT, "I wait two hours.");
+    void b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+    // The engine's write waits for his word: the turn is inside its tool call, its session's store held open by RPH's seat.
+    await b.until("the write to wait for his word", () => b.turns.approvals.waitingIn(USER, CHAT)[0]);
+    const folders = b.turns.chats.folders(USER, CHAT)!;
+    const [session] = await readdir(join(b.app.paths.files, "chats", folders.character, folders.chat, "sessions"));
+    const store = `files/chats/${folders.character}/${folders.chat}/sessions/${session}/rph.sqlite`;
+
+    const plan = await b.page<{ skipped: unknown[] }>("GET", "/api/v1/backups/next");
+    expect(plan.body.skipped).toEqual([]);
+    const made = await b.page<BackupMadeReply>("POST", "/api/v1/backups");
+    expect([made.status, made.body.skipped]).toEqual([200, []]);
+
+    const files = await new Bun.Archive(await readFile(made.body.path)).files();
+    expect([...files.keys()].filter((k) => k.includes("/sessions/"))).toContain(store);
+    expect([...files.keys()].filter((k) => /-(?:wal|shm)$/.test(k))).toEqual([]);
+    const copied = join(b.app.paths.backups, "store-read.sqlite");
+    await writeFile(copied, (await files.get(store)?.bytes()) ?? new Uint8Array());
+    const db = new Database(copied, { readonly: true });
+    try {
+      expect(db.query("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
+      expect(db.query<{ n: number }, []>("SELECT count(*) AS n FROM sqlite_master").get()?.n).toBeGreaterThan(0);
+    } finally {
+      db.close();
+    }
   });
 });

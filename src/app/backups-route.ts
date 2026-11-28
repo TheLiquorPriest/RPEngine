@@ -6,7 +6,8 @@
 import { readdir, stat } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { walk } from "./archive";
-import { backupName, heldStore, isDatabase, makeBackup, sessionOfStore } from "./backup";
+import { backupName, heldStore, isDatabase, makeBackup, sessionOfStore, type StoreCopier } from "./backup";
+import { COMMAND_PATHS } from "./command-routes";
 import type { BackupSkip } from "../shared/backup-words";
 import { type DataPaths, FILES_FOLDER } from "./config";
 import { COPY_PREFIX, stampOf } from "./migrations";
@@ -59,27 +60,28 @@ export async function listBackups(folder: string): Promise<BackupShown[]> {
 
 const backupSkip = shape.named(
   "BackupSkip",
-  "What a backup leaves out: a link in the tree (cause link: a backup holds what is in the folder, not what a link points to), or a session's store the running app holds open (cause held: nothing else can read it while it does), with the session it is the store of. Its path is its name in the archive.",
+  "What a backup leaves out: a link in the tree (cause link: a backup holds what is in the folder, not what a link points to), or a session's store another process holds alone (cause held: nothing else can read it while it does), with the session it is the store of. Its path is its name in the archive.",
   shape.object({ path: shape.text(), cause: shape.oneOf("link", "held"), session: shape.optional(shape.text(), "The session whose store it is.") }),
 );
 const backupPlan = shape.named(
   "BackupPlan",
-  "What a backup made now would hold, said before it is made: the name it would have, the database's size as its file stands now, how many files of the tree and how many bytes they take, and what it leaves out, each with its cause: the sessions whose store the running app holds open now, and the links in the tree.",
+  "What a backup made now would hold, said before it is made: the name it would have, the database's size as its file stands now, how many files of the tree and how many bytes they take, and what it leaves out, each with its cause: a session's store another process holds alone now, and the links in the tree.",
   shape.object({ name: shape.text(), database: shape.number(), files: shape.number(), bytes: shape.number(), skipped: shape.list(backupSkip) }),
 );
-const backupMade = shape.named(
+export const backupMade = shape.named(
   "BackupMadeReply",
-  "A backup made: its name in the backups folder, its size, how many files of the tree it holds beside the database, its sha256, and what it left out, each with its cause: the sessions whose store the running app held open, and the links in the tree.",
-  shape.object({ name: shape.text(), bytes: shape.number(), files: shape.number(), sha256: shape.text(), skipped: shape.list(backupSkip) }),
+  "A backup made: its name and where it is, its size, how many files of the tree it holds beside the database, its sha256, and what it left out, each with its cause: a session's store another process held alone, and the links in the tree.",
+  shape.object({ name: shape.text(), path: shape.text(), bytes: shape.number(), files: shape.number(), sha256: shape.text(), skipped: shape.list(backupSkip) }),
 );
+export type BackupMadeReply = Infer<typeof backupMade>;
 
-/** What `rpe backup` would put in an archive now: the database as its file stands, and every file of the tree but the links and the stores held open now. */
-async function planBackup(paths: DataPaths, now: number): Promise<Infer<typeof backupPlan>> {
+/** What `rpe backup` would put in an archive now: the database as its file stands, and every file of the tree but the links and the stores another process holds alone now (the app's own copies through RPH). */
+async function planBackup(paths: DataPaths, now: number, stores: StoreCopier | undefined): Promise<Infer<typeof backupPlan>> {
   const found = await walk(paths.files);
   const skipped: BackupSkip[] = found.filter((f) => f.link).map((f) => ({ path: `${FILES_FOLDER}/${f.path}`, cause: "link" }));
   const held = new Set<string>();
   for (const f of found) {
-    if (f.link || !(await isDatabase(join(paths.files, f.path))) || !heldStore(join(paths.files, f.path))) continue;
+    if (f.link || stores?.owns(f.path) === true || !(await isDatabase(join(paths.files, f.path))) || !heldStore(join(paths.files, f.path))) continue;
     held.add(f.path);
     const session = sessionOfStore(f.path);
     skipped.push({ path: `${FILES_FOLDER}/${f.path}`, cause: "held", ...(session !== undefined ? { session } : {}) });
@@ -90,8 +92,23 @@ async function planBackup(paths: DataPaths, now: number): Promise<Infer<typeof b
   return { name: backupName(now), database, files: kept.length, bytes: kept.reduce((n, f) => n + f.bytes, 0), skipped };
 }
 
-/** The routes of the backups folder: what is in it, what a backup made now would hold, and making one (the same archive `rpe backup` makes). */
-export function backupsRoutes(paths: DataPaths, now: () => number) {
+/** A backup made by the running app, at `out` or in the backups folder, as a route answers it; a refusal in words. */
+async function madeHere(paths: DataPaths, now: number, out: string | undefined, stores: StoreCopier | undefined): Promise<BackupMadeReply> {
+  try {
+    const made = await makeBackup(paths, now, out, stores);
+    return { name: basename(made.path), path: made.path, bytes: made.bytes, files: made.files, sha256: made.sha256, skipped: made.skipped };
+  } catch (error) {
+    const exists = error instanceof Error && "code" in error && error.code === "EEXIST";
+    throw new RouteError(409, exists ? (out === undefined ? "A backup was made this second already: wait a moment and make it again." : `There is a file at ${out} already; nothing was written over it.`) : error instanceof Error ? error.message : String(error));
+  }
+}
+
+/**
+ * The routes of the backups folder: what is in it, what a backup made now would hold, and making one (the same archive `rpe backup`
+ * makes); and the command line's own, by which `rpe backup` beside the running app has the app make it. `stores` copies each session's
+ * store through RPH, so a backup the app makes holds every one, open or not.
+ */
+export function backupsRoutes(paths: DataPaths, now: () => number, stores?: StoreCopier) {
   return [
     route({
       method: "GET",
@@ -107,25 +124,28 @@ export function backupsRoutes(paths: DataPaths, now: () => number) {
       path: BACKUP_PLAN_PATH,
       access: "page",
       group: "service",
-      does: "What a backup made now would hold, said first: its name, the database's size, how many files of the tree and how many bytes, and what it leaves out: the sessions whose store the running app holds open now, and the links.",
+      does: "What a backup made now would hold, said first: its name, the database's size, how many files of the tree and how many bytes, and what it leaves out: a session's store another process holds alone now, and the links.",
       reply: backupPlan,
-      handle: () => planBackup(paths, now()),
+      handle: () => planBackup(paths, now(), stores),
     }),
     route({
       method: "POST",
       path: BACKUPS_PATH,
       access: "page",
       group: "service",
-      does: "Makes a backup now: the archive `rpe backup` makes, of the database (copied whole by SQLite while RPE runs) and the file tree, in the backups folder, readable by you alone and never written over another. A session's store the running app holds open is left out and named, and the backup goes on. Refused where the database is not there yet, or an archive of that second exists.",
+      does: "Makes a backup now: the archive `rpe backup` makes, of the database (copied whole by SQLite while RPE runs), every session's store (copied whole by RPH, open or not) and the file tree, in the backups folder, readable by you alone and never written over another. Refused where the database is not there yet, or an archive of that second exists.",
       reply: backupMade,
-      handle: async () => {
-        try {
-          const made = await makeBackup(paths, now());
-          return { name: basename(made.path), bytes: made.bytes, files: made.files, sha256: made.sha256, skipped: made.skipped };
-        } catch (error) {
-          throw new RouteError(409, error instanceof Error && "code" in error && error.code === "EEXIST" ? "A backup was made this second already: wait a moment and make it again." : error instanceof Error ? error.message : String(error));
-        }
-      },
+      handle: () => madeHere(paths, now(), undefined, stores),
+    }),
+    route({
+      method: "POST",
+      path: COMMAND_PATHS.backup,
+      access: "command",
+      group: "service",
+      does: "Makes the backup `rpe backup` asks for while RPE runs: the archive Make a backup now makes, at the file the command line names or in the backups folder, every session's store in it, open or not. Refused where a file is at that name already.",
+      body: shape.named("BackupAsk", "Where the archive goes: a file that must not exist yet, its folder there; the backups folder under a name from the time where left out.", shape.object({ out: shape.optional(shape.text({ blank: false }), "The archive's absolute path.") })),
+      reply: backupMade,
+      handle: ({ body }) => madeHere(paths, now(), body.out, stores),
     }),
   ] as const;
 }

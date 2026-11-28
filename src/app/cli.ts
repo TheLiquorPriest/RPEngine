@@ -99,7 +99,7 @@ export async function runCli(argv: readonly string[], io: CliIO, options: CliOpt
       case "lumiverse":
         return await lumiverseCommand(flags, paths, config, io, options.version);
       case "backup":
-        return await backupCommand(paths, flags.out, io);
+        return await backupCommand(paths, config, flags.out, io);
       case "key":
         return await keyCommand(words, paths, config, io, options.version);
       case "connection":

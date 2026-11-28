@@ -3781,7 +3781,7 @@ Every copy of the database taken before a migration, every archive rpe backup ma
 
 ### `POST /api/v1/backups`
 
-Makes a backup now: the archive `rpe backup` makes, of the database (copied whole by SQLite while RPE runs) and the file tree, in the backups folder, readable by you alone and never written over another. A session's store the running app holds open is left out and named, and the backup goes on. Refused where the database is not there yet, or an archive of that second exists.
+Makes a backup now: the archive `rpe backup` makes, of the database (copied whole by SQLite while RPE runs), every session's store (copied whole by RPH, open or not) and the file tree, in the backups folder, readable by you alone and never written over another. Refused where the database is not there yet, or an archive of that second exists.
 
 | | |
 |---|---|
@@ -3794,7 +3794,7 @@ Makes a backup now: the archive `rpe backup` makes, of the database (copied whol
 
 ### `GET /api/v1/backups/next`
 
-What a backup made now would hold, said first: its name, the database's size, how many files of the tree and how many bytes, and what it leaves out: the sessions whose store the running app holds open now, and the links.
+What a backup made now would hold, said first: its name, the database's size, how many files of the tree and how many bytes, and what it leaves out: a session's store another process holds alone now, and the links.
 
 | | |
 |---|---|
@@ -3804,6 +3804,19 @@ What a backup made now would hold, said first: its name, the database's size, ho
 | Query | none |
 | Body | none |
 | Reply | [`BackupPlan`](#backupplan) |
+
+### `POST /api/v1/command/backup`
+
+Makes the backup `rpe backup` asks for while RPE runs: the archive Make a backup now makes, at the file the command line names or in the backups folder, every session's store in it, open or not. Refused where a file is at that name already.
+
+| | |
+|---|---|
+| Access | command: the server's own command line, on its socket in the data folder that only the owner's account may open; never on the TCP listener, so no page reaches it |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | none |
+| Query | none |
+| Body | [`BackupAsk`](#backupask) |
+| Reply | [`BackupMadeReply`](#backupmadereply) |
 
 ### `GET /api/v1/command/busy`
 
@@ -4383,13 +4396,25 @@ export interface Arrived {
 }
 ```
 
+### `BackupAsk`
+
+Where the archive goes: a file that must not exist yet, its folder there; the backups folder under a name from the time where left out.
+
+```ts
+export interface BackupAsk {
+  /** The archive's absolute path. */
+  out?: string;
+}
+```
+
 ### `BackupMadeReply`
 
-A backup made: its name in the backups folder, its size, how many files of the tree it holds beside the database, its sha256, and what it left out, each with its cause: the sessions whose store the running app held open, and the links in the tree.
+A backup made: its name and where it is, its size, how many files of the tree it holds beside the database, its sha256, and what it left out, each with its cause: a session's store another process held alone, and the links in the tree.
 
 ```ts
 export interface BackupMadeReply {
   name: string;
+  path: string;
   bytes: number;
   files: number;
   sha256: string;
@@ -4399,7 +4424,7 @@ export interface BackupMadeReply {
 
 ### `BackupPlan`
 
-What a backup made now would hold, said before it is made: the name it would have, the database's size as its file stands now, how many files of the tree and how many bytes they take, and what it leaves out, each with its cause: the sessions whose store the running app holds open now, and the links in the tree.
+What a backup made now would hold, said before it is made: the name it would have, the database's size as its file stands now, how many files of the tree and how many bytes they take, and what it leaves out, each with its cause: a session's store another process holds alone now, and the links in the tree.
 
 ```ts
 export interface BackupPlan {
@@ -4426,7 +4451,7 @@ export interface BackupShown {
 
 ### `BackupSkip`
 
-What a backup leaves out: a link in the tree (cause link: a backup holds what is in the folder, not what a link points to), or a session's store the running app holds open (cause held: nothing else can read it while it does), with the session it is the store of. Its path is its name in the archive.
+What a backup leaves out: a link in the tree (cause link: a backup holds what is in the folder, not what a link points to), or a session's store another process holds alone (cause held: nothing else can read it while it does), with the session it is the store of. Its path is its name in the archive.
 
 ```ts
 export interface BackupSkip {

@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { App, RunningServer } from "../../src/app";
 import { connectionRoutes, rawRoute } from "../../src/app";
+import { backupsRoutes } from "../../src/app/backups-route";
 import { invokedAs, runLine } from "../../src/app/commands/run-line";
 import { dataPaths, defaultDataFolder } from "../../src/app/config";
 import { runCli, USAGE } from "../../src/app/cli";
@@ -46,6 +47,8 @@ describe("rpe", () => {
           name: "probe",
           mount(a) {
             a.routes.add("probe", [rawRoute({ method: "POST", path: "/v1/chat/completions", access: "provider", group: "provider", does: "A test's provider endpoint.", answers: "a chat completion", raw: () => Response.json({ object: "chat.completion" }) }), ...connectionRoutes(testModelLayer(a.models), NO_TAG_CHECKS, () => OWNER, a.log)]);
+            // The backups' routes, the command line's among them, as the app's own area mounts them in RPE.
+            a.routes.add("backups", backupsRoutes(a.paths, a.now));
           },
         },
       ],
@@ -157,7 +160,7 @@ describe("rpe", () => {
     }
   });
 
-  test("backup leaves out a session's store the running app holds alone, says so first with the session and why, and holds every other store", async () => {
+  test("backup leaves out a session's store another process holds alone, says so first with the session and why, and holds every other store", async () => {
     await serving();
     const sessions = join(bed.paths.files, "chats", "a-chat", "sessions");
     await mkdir(join(sessions, "s-held"), { recursive: true });
@@ -165,7 +168,7 @@ describe("rpe", () => {
     const closed = new Database(join(sessions, "s-closed", "rph.sqlite"));
     closed.run("CREATE TABLE entry (text TEXT)");
     closed.close();
-    // As RPH's seat holds a session's store while it is open: alone, so no other connection reads it.
+    // As another running RPE's seat holds a session's store while it is open: alone, so no other connection reads it.
     const held = new Database(join(sessions, "s-held", "rph.sqlite"));
     try {
       held.run("PRAGMA journal_mode = WAL");
@@ -175,7 +178,7 @@ describe("rpe", () => {
       const out = join(bed.root, "beside.tar");
       const made = await rpe(["backup", "--out", out]);
       expect(made.code).toBe(0);
-      expect(made.out.split("\n")[0]).toBe("This backup does NOT hold the session s-held: its store is open in the running app, which holds it alone. Stop RPE, then make the backup, to hold it too.");
+      expect(made.out.split("\n")[0]).toBe("This backup does NOT hold the session s-held: its store is open in another running RPE, which holds it alone. Make the backup there (Storage's Make a backup now), or stop it first, to hold it too.");
       const files = await new Bun.Archive(await readFile(out)).files();
       expect([...files.keys()].filter((k) => k.includes("/sessions/"))).toEqual(["files/chats/a-chat/sessions/s-closed/rph.sqlite"]);
     } finally {

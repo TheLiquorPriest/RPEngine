@@ -52,7 +52,7 @@ export function storeOwner(path: string, user: string, placed: readonly { chat: 
   if (parts.at(-1) !== SESSION_DATABASE || parts.at(-3) !== SESSIONS_FOLDER) return null;
   const session = parts.at(-2) as string;
   if (parts.length === 4 && parts[0] === JOBS_FOLDER) return { user, session };
-  if (parts.length !== 5 || parts[0] !== CHATS_FOLDER) return null;
+  if (parts.length !== 6 || parts[0] !== CHATS_FOLDER) return null;
   const chat = placed.find((c) => c.character === parts[1] && c.folder === parts[2]);
   return chat === undefined ? null : { user, chat: chat.chat, session };
 }
