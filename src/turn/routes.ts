@@ -448,6 +448,28 @@ export function turnOps(deps: TurnRoutesDeps) {
       turnOf(user, chat, turn);
       return { stopped: await turns.lane.stop(user, turn) };
     },
+    /** Settle now: a run on the chat's newest turn that writes nothing into the chat; the turn and the run begun, or a refusal in the turn-errors part's words (409). */
+    async settle(user: string, chat: string) {
+      const settling = await turns.lane.settle(user, chat);
+      if ("refused" in settling) throw new RouteError(409, settling.refused);
+      return settling;
+    },
+    /** One file of a turn's folder, by its path below the folder, as text; no path leaves the folder. */
+    async file(user: string, chat: string, turn: string, path: string) {
+      const { scope, folder } = await filesOf(user, chat, turn);
+      const name = fileName(path);
+      const read = folder === null ? null : await turns.files.read(scope, `${folder}${name}`);
+      if (folder === null || read?.status !== "read" || !read.path.startsWith(folder)) throw new RouteError(404, `Turn ${turn}'s folder has no file ${name}.`);
+      return { name, text: read.text };
+    },
+    /** One model call's request, by its file below the turn's folder (a run's `requests`), rebuilt exactly as it was sent; where it cannot be, it says so and shows nothing. */
+    async request(user: string, chat: string, turn: string, path: string) {
+      const { scope, folder } = await filesOf(user, chat, turn);
+      const name = fileName(path);
+      const rebuilt = folder === null ? undefined : await turns.harness.rebuildRequest(scope, `${folder}${name}`);
+      if (rebuilt === undefined) throw new RouteError(404, `Turn ${turn}'s folder has no request ${name}.`);
+      return rebuilt.same ? { name, same: true, messages: rebuilt.messages, tools: rebuilt.tools } : { name, same: false, messages: [], tools: [] };
+    },
   };
 }
 
@@ -457,7 +479,7 @@ export type TurnOps = ReturnType<typeof turnOps>;
 export function turnRoutes(deps: TurnRoutesDeps) {
   const { turns } = deps;
   const ops = turnOps(deps);
-  const { notJoined, turnOf, filesOf, read: turnRead } = ops;
+  const { notJoined, turnOf, read: turnRead } = ops;
 
   const runQuery = {
     run: shape.optional(shape.text(), "One of the turn's runs, by RPH's own id for it (its records' `run`), that `from` counts in; the turn's first when left out. Every record of each run that began after it is given whole."),
@@ -534,11 +556,7 @@ export function turnRoutes(deps: TurnRoutesDeps) {
       does: "Settle now: a run on the chat's newest turn that writes nothing into the chat; answers the turn and the run begun, or a refusal in the turn-errors part's words.",
       reply: settleReply,
       // The run begins and goes on after the answer, which names it; a refusal is told in the turn-errors part's words.
-      handle: async ({ user, params }) => {
-        const settling = await turns.lane.settle(user, params.chat);
-        if ("refused" in settling) throw new RouteError(409, settling.refused);
-        return settling;
-      },
+      handle: ({ user, params }) => ops.settle(user, params.chat),
     }),
     route({
       method: "GET",
@@ -558,13 +576,7 @@ export function turnRoutes(deps: TurnRoutesDeps) {
       does: "One file of a turn's folder, by its path below the folder, as text; no path leaves the folder.",
       reply: fileReply,
       joined: true,
-      handle: async ({ user, params }) => {
-        const { scope, folder } = await filesOf(user, params.chat, params.turn);
-        const name = fileName(params["*"]);
-        const read = folder === null ? null : await turns.files.read(scope, `${folder}${name}`);
-        if (folder === null || read?.status !== "read" || !read.path.startsWith(folder)) throw new RouteError(404, `Turn ${params.turn}'s folder has no file ${name}.`);
-        return { name, text: read.text };
-      },
+      handle: ({ user, params }) => ops.file(user, params.chat, params.turn, params["*"]),
     }),
     route({
       method: "GET",
@@ -574,13 +586,7 @@ export function turnRoutes(deps: TurnRoutesDeps) {
       does: "One model call's request, by its file below the turn's folder (a run's `requests`), rebuilt exactly as it was sent; where it cannot be, it says so and shows nothing.",
       reply: requestReply,
       joined: true,
-      handle: async ({ user, params }) => {
-        const { scope, folder } = await filesOf(user, params.chat, params.turn);
-        const name = fileName(params["*"]);
-        const rebuilt = folder === null ? undefined : await turns.harness.rebuildRequest(scope, `${folder}${name}`);
-        if (rebuilt === undefined) throw new RouteError(404, `Turn ${params.turn}'s folder has no request ${name}.`);
-        return rebuilt.same ? { name, same: true, messages: rebuilt.messages, tools: rebuilt.tools } : { name, same: false, messages: [], tools: [] };
-      },
+      handle: ({ user, params }) => ops.request(user, params.chat, params.turn, params["*"]),
     }),
     route({
       method: "GET",

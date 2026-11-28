@@ -12,7 +12,7 @@ The tools below are found with `tool_search`. `cast_query` reads any part of a r
 
 A character is drawn from its sources: the character card and the persona in Lumiverse, the lore entries that define it, and its entity in Lumiverse's memory. Each is bound to the character (`cast_update`, `bind`), saying which side of them it defines: background, appearance or voice.
 
-The card and the persona are written in Lumiverse, and RPE does not write them. When the user changes one, the base drawn from it is marked older than its source, and the Author redraws that part after its next reply. To redraw it at once, the Cast page's **Redraw the base** does it: send the user there.
+The card and the persona are written in Lumiverse, and RPE does not write them. When the user changes one, the base drawn from it is marked older than its source, and the Author redraws that part after its next reply. To redraw it at once, use `cast_redraw`, on the user's word.
 
 ## The base
 
@@ -45,14 +45,14 @@ How a character has changed since its base is its growth. Its own agent proposes
 - **Extra:** a name and a line.
 - **The player's character:** the persona, with no agent or memories, unless the setting `cast.playerMind` gives it a mind of its own.
 
-The Author casts. When the user wants a casting to stand over the Author's, the Cast page pins it, and the pin holds until it is taken away: send the user there. To set it once, use `cast_update` (`cast`); its `person` names the world's person a character is, where the world spells the name otherwise or two people share it.
+The Author casts. When the user wants a casting to stand over the Author's, pin it with `cast_pin`, which holds until the pin is taken away. To set it once, use `cast_update` (`cast`). `cast_name` names the world's person a character is, where the world spells the name otherwise or two people share it.
 
 ## Memories
 
 A character's memories, what is on its mind and how it feels about people are written by its own agent, from what it perceived, in its own voice. Never write a memory for a character. A memory written from outside is not one it lived.
 
 - **What waits.** Perceptions its agent has not yet taken in are counted on its record. To have it take them in now, start its own agent's take-in as a job of the user's (`owner_job_start`: the `character` definition, playing that character, started for `take-in`).
-- **A wrong entry.** Strike it with `cast_update` (the entry with `drop: true`, and why). Say what was struck. Where the cause is a wrong perception, correct the perception first, or the agent will write the same thing again.
+- **A wrong entry.** Strike it with `cast_strike`, and take the strike back the same way. Say what was struck. Where the cause is a wrong perception, correct the perception first, or the agent will write the same thing again.
 - **How memory fades.** Memories fade over story days unless they matter or are recalled, and dreams settle them. The settings under "Characters and their memories" (`cast.fadeDays`, `cast.topOfMind` and the rest) set how fast. Change them only on the user's word, and say what each change does.
 
 ## A character's own AGENTS.md

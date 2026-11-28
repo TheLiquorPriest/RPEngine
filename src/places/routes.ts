@@ -64,13 +64,58 @@ async function readingAt(deps: PlacesRoutesDeps, user: string, chat: string, tur
   return at;
 }
 
-export function placesRoutes(deps: PlacesRoutesDeps) {
+/**
+ * What the Places page does, as functions, for the parts of RPE that read the chat's places and write a place's base as the page does (the
+ * Assistant's tools): each does what its route did, in the story's own words of refusal, and the routes call them.
+ */
+export function placesOps(deps: PlacesRoutesDeps) {
   const settingsOf = async (user: string, chat: string): Promise<PlacesSettings> => ({ ...PLACES_DEFAULTS, ...(await deps.settings(user, chat)) });
-  const sizes = async ({ params, user }: { params: Readonly<Record<string, string>>; user: string | null }): Promise<{ default: number; most: number }> => {
-    const size = user === null ? PLACES_DEFAULTS.page : (await settingsOf(user, params.chat ?? "")).page;
-    return { default: size, most: size * 10 };
-  };
   const readDeps = (settings: PlacesSettings, user: string, chat: string, turn: string | null): PlaceReadDeps => ({ settings, ...(deps.sources !== undefined ? { sources: deps.sources } : {}), ...(deps.cast !== undefined ? { cast: deps.cast(user, chat, turn) } : {}) });
+  return {
+    /** The page of the places a list asks for: the page's own size (`places.page`) unless fewer are asked, at most ten times that. */
+    sizes: async (user: string | null, chat: string): Promise<{ default: number; most: number }> => {
+      const size = user === null ? PLACES_DEFAULTS.page : (await settingsOf(user, chat)).page;
+      return { default: size, most: size * 10 };
+    },
+    /** The chat's places as it plays them, a page at a time, at the chat's newest turn or as it stood at one of its turns. */
+    list: async (user: string, chat: string, ask: { turn?: string | undefined; after?: string | undefined; limit: number }): Promise<PlacesPage> => {
+      const at = await readingAt(deps, user, chat, ask.turn ?? null);
+      const rows = placeRows(at);
+      const start = ask.after === undefined ? 0 : rows.findIndex((r) => r.place === ask.after) + 1;
+      if (start === 0 && ask.after !== undefined) return refuse(deps, user, chat, 409, "place_gone", { id: ask.after });
+      const page = rows.slice(start, start + ask.limit);
+      const last = page.at(-1);
+      return { items: page, next: last !== undefined && start + page.length < rows.length ? last.place : null };
+    },
+    /** One place of the chat in full, by its id or its name, in its nine parts, at the chat's newest turn or as it stood at one of its turns. */
+    place: async (user: string, chat: string, place: string, turn: string | null): Promise<PlaceRecordAnswer> => {
+      const at = await readingAt(deps, user, chat, turn);
+      const settings = await settingsOf(user, chat);
+      const found = placeRow(at, place) !== null ? place : placeRows(at).find((r) => r.name.toLowerCase() === place.toLowerCase())?.place;
+      const record = found === undefined ? null : await readPlace(at, found, readDeps(settings, user, chat, turn));
+      return record ?? refuse(deps, user, chat, 404, "no_place", { id: place });
+    },
+    /** Writes the owner's own words as a place's base, a change of his own with source player, placed after the chat's newest reply on its own line. */
+    base: async (user: string, chat: string, place: string, text: string): Promise<PlaceBaseWritten> => {
+      const read = await readingAt(deps, user, chat, null);
+      if (placeRow(read, place) === null) return refuse(deps, user, chat, 404, "no_place", { id: place });
+      // The entries bound to the place are read as Lumiverse holds them now, before the queued write: what the base is drawn against.
+      const held = sourcesOf(placeSliceOf(read.state), place);
+      const before = deps.sources === undefined ? { sources: [], older: false } : await sourcesNow(deps.sources, { user, chat }, place, null, held);
+      const change = await deps.writes.run(() => writeBase(deps.store, { user, chat, turn: null, by: PLAYER }, place, text.trim(), drawnFrom(before.sources)), "writing a place's base from a page");
+      const after = await readingAt(deps, user, chat, null);
+      const sources = deps.sources === undefined ? { sources: [], older: false } : await sourcesNow(deps.sources, { user, chat }, place, baseOf(placeSliceOf(after.state), place), sourcesOf(placeSliceOf(after.state), place));
+      return { change: String(change), base: baseAt(after, place, sources), sources: sourceRows(sources.sources) };
+    },
+  };
+}
+
+/** What the Places page does (`placesOps`). */
+export type PlacesOps = ReturnType<typeof placesOps>;
+
+export function placesRoutes(deps: PlacesRoutesDeps) {
+  const ops = placesOps(deps);
+  const sizes = ({ params, user }: { params: Readonly<Record<string, string>>; user: string | null }) => ops.sizes(user, params.chat ?? "");
 
   return [
     route({
@@ -83,15 +128,7 @@ export function placesRoutes(deps: PlacesRoutesDeps) {
       reply: placesReply,
       paged: { sizes },
       joined: true,
-      handle: async ({ user, params, query }): Promise<PlacesPage> => {
-        const at = await readingAt(deps, user, params.chat, query.turn ?? null);
-        const rows = placeRows(at);
-        const start = query.after === undefined ? 0 : rows.findIndex((r) => r.place === query.after) + 1;
-        if (start === 0 && query.after !== undefined) return refuse(deps, user, params.chat, 409, "place_gone", { id: query.after });
-        const page = rows.slice(start, start + query.limit);
-        const last = page.at(-1);
-        return { items: page, next: last !== undefined && start + page.length < rows.length ? last.place : null };
-      },
+      handle: ({ user, params, query }) => ops.list(user, params.chat, query),
     }),
     route({
       method: "GET",
@@ -102,13 +139,7 @@ export function placesRoutes(deps: PlacesRoutesDeps) {
       query: { turn: shape.optional(shape.turnId(), "A turn's id: the place as it stood at that turn; left out, at the chat's newest.") },
       reply: placeRecordReply,
       joined: true,
-      handle: async ({ user, params, query }): Promise<PlaceRecordAnswer> => {
-        const at = await readingAt(deps, user, params.chat, query.turn ?? null);
-        const settings = await settingsOf(user, params.chat);
-        const found = placeRow(at, params.place) !== null ? params.place : placeRows(at).find((r) => r.name.toLowerCase() === params.place.toLowerCase())?.place;
-        const record = found === undefined ? null : await readPlace(at, found, readDeps(settings, user, params.chat, query.turn ?? null));
-        return record ?? refuse(deps, user, params.chat, 404, "no_place", { id: params.place });
-      },
+      handle: ({ user, params, query }) => ops.place(user, params.chat, params.place, query.turn ?? null),
     }),
     route({
       method: "PUT",
@@ -118,17 +149,7 @@ export function placesRoutes(deps: PlacesRoutesDeps) {
       does: "Writes the owner's own words as a place's base, a change of his own with source player, placed after the chat's newest reply on its own line: swiping that reply keeps it and a turn that is running goes on from the state it started with. It is drawn against the entries bound to the place as they stand, so the base is no longer marked older than its sources; he undoes it from the review card.",
       body: baseBody,
       reply: baseWritten,
-      handle: async ({ user, params, body }): Promise<PlaceBaseWritten> => {
-        const read = await readingAt(deps, user, params.chat, null);
-        if (placeRow(read, params.place) === null) return refuse(deps, user, params.chat, 404, "no_place", { id: params.place });
-        // The entries bound to the place are read as Lumiverse holds them now, before the queued write: what the base is drawn against.
-        const held = sourcesOf(placeSliceOf(read.state), params.place);
-        const before = deps.sources === undefined ? { sources: [], older: false } : await sourcesNow(deps.sources, { user, chat: params.chat }, params.place, null, held);
-        const change = await deps.writes.run(() => writeBase(deps.store, { user, chat: params.chat, turn: null, by: PLAYER }, params.place, body.text.trim(), drawnFrom(before.sources)), "writing a place's base from a page");
-        const after = await readingAt(deps, user, params.chat, null);
-        const sources = deps.sources === undefined ? { sources: [], older: false } : await sourcesNow(deps.sources, { user, chat: params.chat }, params.place, baseOf(placeSliceOf(after.state), params.place), sourcesOf(placeSliceOf(after.state), params.place));
-        return { change: String(change), base: baseAt(after, params.place, sources), sources: sourceRows(sources.sources) };
-      },
+      handle: ({ user, params, body }) => ops.base(user, params.chat, params.place, body.text),
     }),
   ] as const;
 }

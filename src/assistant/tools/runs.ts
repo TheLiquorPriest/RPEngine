@@ -136,5 +136,23 @@ export const family: AssistantFamily = {
         });
       },
     },
+    {
+      name: "chat_settle",
+      tier: "write",
+      at: "chat",
+      properties: {},
+      required: [],
+      example: {},
+      async run(_args, call) {
+        const chat = chatOf(call);
+        return await acting(call, async () => {
+          const turns = call.deps.services.turnReads?.().turns;
+          if (turns === undefined) return call.reply().line("not_given").fail();
+          // Settle now: a run on the chat's newest turn that writes nothing into the chat; a refusal is told in the turn-errors part's words.
+          const settling = await turns.settle(call.scope.user, chat);
+          return receipt(call.reply().line("settle_begun", { turn: settling.turn, run: settling.run }).data({ chat, turn: settling.turn, run: settling.run }), { changed: [`turn:${settling.turn}`], changes: [] });
+        });
+      },
+    },
   ],
 };

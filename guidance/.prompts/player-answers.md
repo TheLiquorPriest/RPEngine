@@ -1,5 +1,5 @@
 ---
-description: The sentences the Assistant's player tools answer with (play_state, play_chips, play_chip_answer, play_fix, play_action, play_timelapse, play_map_display). A tool's answer is data from RPE and these lines, filled with that data. One line per name, a name, a colon, then its text. Change the words freely. Delete a line and that answer is given with no words.
+description: The sentences the Assistant's player tools answer with (play_state, play_chips, play_chip_answer, play_fix, play_action, play_timelapse, play_map_display, play_journal, play_due, play_org, play_thing_use, play_hold). A tool's answer is data from RPE and these lines, filled with that data. One line per name, a name, a colon, then its text. Change the words freely. Delete a line and that answer is given with no words.
 format: lines
 ---
 state_read: The chat {{chat}}'s state at {{#at}}{{at}}{{/at}}{{^at}}the whole{{/at}} is in the data.
@@ -35,5 +35,20 @@ timelapse_played: The timelapse is played as the next turn: its line is in the c
 map_display_unknown: The map shows as knowledge or fog, not {{display}}. Nothing was changed.
 map_display_set: The chat {{chat}}'s map shows {{display}} from now on. Nothing of the story or the chat's state changed.
 turn_joined: Turn {{turn}} was joined to turn {{joined}}: ask for turn {{joined}} instead.
+journal_read: The Journal's notes of the chat {{chat}}{{#at}} (at {{at}}){{/at}} are in the data.
+due_read: What the turn's time brought due in the chat {{chat}}{{#at}} (at {{at}}){{/at}} is in the data.
+org_page: The page of {{org}} in the chat {{chat}}{{#at}} (at {{at}}){{/at}} is in the data.
+org_needed: Nothing was read: give org, the organization's id.
+org_none: The player's character knows of no organization {{org}} in the chat {{chat}}, or the chat plays no world.
+thing_needed: Nothing was read: give thing, the thing's id.
+thing_use_none: No one is given the use of {{thing}} beyond a grant, or it is not the player's character's.
+thing_use_read: {{n}} {{#one}}ground{{/one}}{{^one}}grounds{{/one}} on which people may use {{thing}} beyond a grant {{#one}}is{{/one}}{{^one}}are{{/one}} in the data.
+hold_needs_action: Nothing was held: give action, one of the world's actions by its id.
+hold_held: The press {{action}} is held for the user's next message; nothing was played now.
+hold_taken_back: The press {{action}} was held already, so it is taken back; nothing waits for it now.
+read_outline: What is at {{#at}}{{at}}{{/at}}{{^at}}the top{{/at}} is {{size}} characters, more than one answer holds: the data gives its outline; read further into it with `at`, or in pieces with `offset`.
+read_piece: Characters {{from}} to {{to}} of {{size}}; the data gives where to read on.
+read_bad_pointer: The pointer {{at}} cannot be read: {{why}}
+read_nothing_at: The answer holds nothing at {{at}}.
 refused: RPE did not do it, and nothing was changed: {{why}}
 not_given: RPE gave no way to reach the play pages here, so nothing was done.

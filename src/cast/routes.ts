@@ -82,15 +82,20 @@ import {
   type CastKind,
   type CastList,
   type CastMemberShown,
+  type CastPersonAsk,
+  type CastPerceptionAsk,
   type CastPerceptionWritten,
+  type CastSourceAsk,
   type CastSourceShown,
   type CastStrike,
   type CastStruck,
   type CastWriteShown,
+  type CastBaseAsk,
   castEditedReply,
   castReply,
   castStrikeBody,
   castStrikeReply,
+  type CastingAsk,
   castingBody,
   characterListName,
   type CharacterList,
@@ -579,7 +584,229 @@ async function seenNow(deps: CastRoutesDeps, user: string, chat: string, charact
   return out;
 }
 
+/**
+ * What the Cast page does, as functions, for the parts of RPE that read and edit the cast as the page does (the Assistant's tools): each
+ * does what its route did, in the cast's own words of refusal, and the routes call them.
+ */
+export function castOps(deps: CastRoutesDeps) {
+  return {
+    /** Every character a chat knows, with what each holds on the path read: at the chat's newest turn, or as it stood at one of its turns. */
+    list: (user: string, chat: string, turn: string | undefined) =>
+      inWords(deps, user, chat, async (): Promise<CastList> => {
+        const at = asked(deps.store, user, chat, turn);
+        const r = readingAt(deps.store, user, chat, at);
+        return { chat, turn: at, characters: membersOf(r, charactersOf(deps.store.db, user, r.chats), await sizedBy(deps, user, chat), await inHandAt(deps, r)) };
+      }),
+    /** Everything on one character's record, by kind; each list bounded by cast.queryItems, read further back with `part` and `skip`. */
+    character: (user: string, chat: string, who: string, ask: { turn?: string | undefined; part?: CharacterList | undefined; skip?: number | undefined }) =>
+      inWords(deps, user, chat, async (): Promise<CastCharacter> => {
+        const turn = asked(deps.store, user, chat, ask.turn);
+        const r = readingAt(deps.store, user, chat, turn);
+        const character = findCharacter(deps.store.db, user, r.chats, who);
+        if (character === null) throw new Refused(404, "no_character", { who });
+        const settings: CastSettings = { ...CAST_DEFAULTS, ...(await deps.settings(user, chat)) };
+        return { chat, turn, ...(await characterShown(deps, r, character, settings, { part: ask.part ?? null, skip: ask.skip ?? 0, size: settings.queryItems })) };
+      }),
+    /** Strikes an entry of a character's record, or takes its strike back, as the player's own change on the chat's newest turn. */
+    strike: (user: string, chat: string, who: string, body: CastStrike) =>
+      inWords(deps, user, chat, async (): Promise<CastStruck> => {
+        chatHeld(deps.store, user, chat);
+        const ask = strikeOf(body);
+        // How sure a secret held again is, as `cast_update` holds one.
+        const { secretConfidence } = { ...CAST_DEFAULTS, ...(await deps.settings(user, chat)) };
+        const done = await struck(deps, user, chat, who, ask, secretConfidence);
+        if (done.changed) deps.changed(chat);
+        const r = readingAt(deps.store, user, chat, null);
+        const lines = await castLines(deps.files(user, chat));
+        return {
+          changed: done.changed,
+          entry: entryShown(r, r.record.items.get(done.item) as CastItem),
+          alsoStruck: ask.struck ? done.also : [],
+          letGo: done.letGo,
+          alsoStood: ask.struck ? [] : done.also,
+          heldAgain: done.held,
+          notes: [...done.left.flatMap((l) => lines.line("still_struck", { ...l }) ?? []), ...done.unread.flatMap((u) => lines.line(u.line, u.fields) ?? [])],
+        };
+      }),
+    /** The perception record of a turn, or of the stretch of turns ending at it: who was on stage, how the stage was read, and for each the perceptions of that turn they have. */
+    perceptions: (user: string, chat: string, ask: { turn?: string | undefined; count?: number | undefined }) =>
+      inWords(deps, user, chat, async (): Promise<PerceptionRecord> => {
+        const turn = asked(deps.store, user, chat, ask.turn);
+        // The perceptions are read at the chat's head, his own later ones among them: a gap he filled is closed.
+        const r = readingAt(deps.store, user, chat, null);
+        const stretch = castAt(r.s, chat, turn).turns.slice(-(ask.count ?? 1));
+        // A turn a migration carried (the store's one test, `playedOf`) owes no perception of RPE's: what its characters took from it is
+        // in the old mind files carried with them (plan §15.2), shown with whether each is filed.
+        const played = r.s.playedOf(stretch);
+        const stage = stretch.length === 0 ? new Map<string, StageRead>() : await deps.onStage({ user, chat }, stretch);
+        const perceived = new Map<string, string[]>();
+        for (const item of r.record.items.values()) if (item.part === "perception" && !item.dropped) perceived.set(`${perceivedTurn(item)}\n${item.character}`, [...(perceived.get(`${perceivedTurn(item)}\n${item.character}`) ?? []), item.id]);
+        // What each character's own agent has taken in, as the chat stands now.
+        const taken = new Map<string, Set<string>>();
+        const takenBy = (character: string): Set<string> => {
+          let set = taken.get(character);
+          if (set === undefined) taken.set(character, (set = takenIn(r.record, character)));
+          return set;
+        };
+        const turns = stretch.map((t): StageTurnShown => {
+          const read = stage.get(t);
+          const carried = !played.has(t);
+          const people = (read?.who ?? []).map((name): StagePersonShown => {
+            const character = findCharacter(deps.store.db, user, r.chats, name);
+            return {
+              name,
+              character: character?.id ?? null,
+              casting: character === null ? null : (castingInForce(r.record, character)?.as ?? null),
+              perceptions: character === null ? [] : (perceived.get(`${t}\n${character.id}`) ?? []),
+              untaken: character === null ? [] : (perceived.get(`${t}\n${character.id}`) ?? []).filter((id) => !takenBy(character.id).has(id)),
+              files: character === null || !carried ? [] : importedFiles(r.record, character.id).map((f) => ({ name: fileName(f), filed: isFiled(f) })),
+            };
+          });
+          return { turn: t, message: r.record.at.replyOf(t), carried, read: read?.how ?? "none", people };
+        });
+        return { chat, turns };
+      }),
+    /** Writes a perception for a character, corrects one or strikes one, as the player's own change placed after the newest reply. */
+    perceive: (user: string, chat: string, who: string, body: CastPerceptionAsk) =>
+      inWords(deps, user, chat, async (): Promise<CastPerceptionWritten> => {
+        chatHeld(deps.store, user, chat);
+        // The turn it is of: one the store has, not joined to another, and on the chat's path.
+        const of = body.turn === undefined ? null : asked(deps.store, user, chat, body.turn);
+        const before = readingAt(deps.store, user, chat, null);
+        const character = findCharacter(deps.store.db, user, before.chats, who);
+        if (character === null) throw new Refused(404, "no_character", { who });
+        const message = of === null ? undefined : before.record.at.replyOf(of);
+        if (of !== null && message === null) throw new Refused(404, "no_turn", { id: of });
+        const { turn: _turn, ...said } = body;
+        const lines = await castLines(deps.files(user, chat));
+        const settings: CastSettings = { ...CAST_DEFAULTS, ...(await deps.settings(user, chat)) };
+        const call: CastCall = {
+          scope: { user, chat, session: "" },
+          agent: { id: PLAYER, definition: PLAYER },
+          callId: crypto.randomUUID(),
+          signal: new AbortController().signal,
+          tool: "writing a perception from the Cast page",
+          deps: { store: deps.store, writes: deps.writes, files: deps.files(user, chat), sources: async () => null, ...(deps.now !== undefined ? { now: deps.now } : {}) },
+          settings,
+          lines,
+          reply: () => new Reply(lines),
+        };
+        const answer = await perceiveAsPlayer({ perceptions: [{ who: character.id, ...said, ...(message !== undefined && message !== null ? { message } : {}) }] }, call);
+        const words = answer.parts.flatMap((p, i) => (answer.kinds[i] === "line" && p.type === "text" ? [p.text] : []));
+        if (answer.failed) throw new RouteError(422, [...words, ...answer.reports].join(" "));
+        const data = answer.parts.flatMap((p, i) => (answer.kinds[i] === "data" && p.type === "text" ? [JSON.parse(p.text) as { perceptions?: { id: string | null; knowledge?: string[]; struck?: string[]; lets_go?: string[] }[] }] : []))[0];
+        const done = data?.perceptions?.[0];
+        if (done?.id != null) deps.changed(chat);
+        const now = readingAt(deps.store, user, chat, null);
+        const item = done?.id == null ? undefined : now.record.items.get(done.id);
+        return {
+          id: done?.id ?? null,
+          entry: item === undefined ? null : { ...entryShown(now, item), of: { turn: perceivedTurn(item), message: now.record.at.replyOf(perceivedTurn(item)) } },
+          knowledge: done?.knowledge ?? [],
+          struck: done?.struck ?? [],
+          letGo: done?.lets_go ?? [],
+          notes: [...words, ...answer.reports],
+        };
+      }),
+    /** Sets how large a part a character plays, as the owner's own change: pinned, it stands over the Author's castings; or takes the pin away. */
+    casting: (user: string, chat: string, who: string, body: CastingAsk) =>
+      inWords(deps, user, chat, () =>
+        edited(deps, user, chat, who, "setting a casting from the Cast page", (e): Edited => {
+          const id = e.character.id;
+          const was = castingInForce(e.r.record, e.character);
+          const pin = (casting: Casting | null): void => pinCasting(e.db, user, id, casting, { chat, now: e.now });
+          if (body.as === null) {
+            if (body.pin) throw new Refused(400, "page_pin_needs_casting", { who: e.character.name });
+            // Taking away a pin there is none of changes nothing.
+            if (e.character.pinned === null) return { changed: false };
+            pin(null);
+            writeCast(deps.store, e.writer, [{ character: id, part: "casting", item: castingItemId(id), value: { pinned: false } }]);
+            return { changed: true };
+          }
+          if (was !== null && was.as === body.as && was.pinned === body.pin && (body.line === undefined || was.line === body.line)) return { changed: false };
+          // A pin is his alone: set without one, any he made stands no more.
+          if (body.pin) pin(body.as);
+          else if (e.character.pinned !== null) pin(null);
+          writeCast(deps.store, e.writer, [{ character: id, part: "casting", item: castingItemId(id), value: { as: body.as, pinned: body.pin, ...(body.line !== undefined ? { line: body.line } : {}) } }]);
+          return { changed: true };
+        }),
+      ),
+    /** Redraws documents of a character's base as the owner's own change: each document given that differs from the one in force is written as the next version of its part. */
+    base: (user: string, chat: string, who: string, body: CastBaseAsk) =>
+      inWords(deps, user, chat, async () => {
+        chatHeld(deps.store, user, chat);
+        const found = findCharacter(deps.store.db, user, chatLine(deps.store.user(user), chat), who);
+        if (found === null) throw new Refused(404, "no_character", { who });
+        const seen = await seenNow(deps, user, chat, found.id);
+        return edited(deps, user, chat, who, "redrawing a base from the Cast page", (e): Edited => {
+          const standing = baseOf(e.db, user, e.character.id, chat);
+          const given = BASE_PARTS.filter((p) => body[p] !== undefined);
+          if (given.length === 0) return { changed: false, notes: [{ line: "page_nothing_to_edit", fields: { who: e.character.name } }] };
+          const texts: Partial<Record<BasePart, string>> = {};
+          for (const p of given) if (standing.get(p)?.text !== body[p]) texts[p] = body[p] as string;
+          if (Object.keys(texts).length === 0) return { changed: false };
+          const written = writeBase(e.db, { user, chat, turn: null, by: PLAYER, agent: null, now: e.now }, e.character.id, texts, seen);
+          writeCast(deps.store, e.writer, [{ character: e.character.id, part: "edit", item: null, value: { what: "base", versions: Object.fromEntries(written.map((v) => [v.part, v.version])) } }]);
+          return { changed: true };
+        });
+      }),
+    /** Binds a source to a character (a card, a persona, a lore entry or a memory entity Lumiverse holds), says again which side of it a bound source defines, or takes the binding away. */
+    sources: (user: string, chat: string, who: string, body: CastSourceAsk) =>
+      inWords(deps, user, chat, async () => {
+        chatHeld(deps.store, user, chat);
+        const ref = body.ref.trim();
+        // A source to bind is one Lumiverse holds now.
+        if (body.drop !== true) {
+          const now = await deps.sources({ user, chat }, { kind: body.kind, ref }).catch((error: unknown) => {
+            throw new RouteError(502, error instanceof Error ? error.message : String(error));
+          });
+          if (now === null) throw new Refused(404, "no_source", { n: 1, op: "bind", kind: body.kind, id: ref });
+        }
+        return edited(deps, user, chat, who, "binding a source from the Cast page", (e): Edited => {
+          const bound = bindingsOf(e.db, user, e.character.id).find((b) => b.kind === body.kind && b.ref === ref);
+          if (body.drop === true) {
+            if (bound === undefined) return { changed: false };
+            unbindSource(e.db, user, e.character.id, body.kind, ref);
+            writeCast(deps.store, e.writer, [{ character: e.character.id, part: "edit", item: null, value: { what: "source", kind: body.kind, ref, removed: true } }]);
+            return { changed: true };
+          }
+          // Said again without a side, a bound source keeps the one it defines.
+          const defines = body.defines === undefined ? (bound?.defines ?? null) : body.defines;
+          if (bound !== undefined && bound.defines === defines) return { changed: false };
+          bindSource(e.db, user, e.character.id, { kind: body.kind, ref, defines }, e.now);
+          writeCast(deps.store, e.writer, [{ character: e.character.id, part: "edit", item: null, value: { what: "source", kind: body.kind, ref, defines } }]);
+          return { changed: true };
+        });
+      }),
+    /** Says which of the world's people a character is, by the person's id or name (null takes the reference away), as the owner's own change. */
+    person: (user: string, chat: string, who: string, body: CastPersonAsk) =>
+      inWords(deps, user, chat, () =>
+        edited(deps, user, chat, who, "naming a character's person from the Cast page", (e): Edited => {
+          let person: string | null = null;
+          if (body.person !== null) {
+            const ctx = worldAt(deps.store, user, null, null, chat);
+            const found = ctx === null ? null : personNamed(ctx, body.person);
+            if (found !== null && "many" in found) throw new Refused(409, "many_named", { n: 1, op: "cast", who: body.person, count: found.many.length, ids: found.many });
+            if (found === null || "none" in found) {
+              const names = ctx === null ? [] : Object.values(ctx.state.entities).map((en) => en.name);
+              throw new Refused(404, "no_person", { n: 1, op: "cast", field: "person", said: body.person, near: textOf(nearestOf(body.person, names, IFACE_DEFAULTS).slice(0, IFACE_DEFAULTS.nearMatches)) });
+            }
+            person = found.id;
+          }
+          if (e.character.person === person) return { changed: false };
+          setPerson(e.db, user, e.character.id, person);
+          writeCast(deps.store, e.writer, [{ character: e.character.id, part: "edit", item: null, value: { what: "person", person } }]);
+          return { changed: true };
+        }),
+      ),
+  };
+}
+
+/** What the Cast page does (`castOps`). */
+export type CastOps = ReturnType<typeof castOps>;
+
 export function castRoutes(deps: CastRoutesDeps) {
+  const ops = castOps(deps);
   const turnQuery = shape.optional(shape.turnId(), "A turn's id: the cast as it stood at that turn; left out, at the chat's newest.");
   const refusal = formWords(deps);
   return [
@@ -593,12 +820,7 @@ export function castRoutes(deps: CastRoutesDeps) {
       reply: castReply,
       joined: true,
       refusal,
-      handle: ({ user, params, query }) =>
-        inWords(deps, user, params.chat, async (): Promise<CastList> => {
-          const turn = asked(deps.store, user, params.chat, query.turn);
-          const r = readingAt(deps.store, user, params.chat, turn);
-          return { chat: params.chat, turn, characters: membersOf(r, charactersOf(deps.store.db, user, r.chats), await sizedBy(deps, user, params.chat), await inHandAt(deps, r)) };
-        }),
+      handle: ({ user, params, query }) => ops.list(user, params.chat, query.turn),
     }),
     route({
       method: "GET",
@@ -614,15 +836,7 @@ export function castRoutes(deps: CastRoutesDeps) {
       reply: characterReply,
       joined: true,
       refusal,
-      handle: ({ user, params, query }) =>
-        inWords(deps, user, params.chat, async (): Promise<CastCharacter> => {
-          const turn = asked(deps.store, user, params.chat, query.turn);
-          const r = readingAt(deps.store, user, params.chat, turn);
-          const character = findCharacter(deps.store.db, user, r.chats, params.character);
-          if (character === null) throw new Refused(404, "no_character", { who: params.character });
-          const settings: CastSettings = { ...CAST_DEFAULTS, ...(await deps.settings(user, params.chat)) };
-          return { chat: params.chat, turn, ...(await characterShown(deps, r, character, settings, { part: query.part ?? null, skip: query.skip ?? 0, size: settings.queryItems })) };
-        }),
+      handle: ({ user, params, query }) => ops.character(user, params.chat, params.character, query),
     }),
     route({
       method: "POST",
@@ -633,26 +847,7 @@ export function castRoutes(deps: CastRoutesDeps) {
       body: castStrikeBody,
       reply: castStrikeReply,
       refusal,
-      handle: ({ user, params, body }) =>
-        inWords(deps, user, params.chat, async (): Promise<CastStruck> => {
-          chatHeld(deps.store, user, params.chat);
-          const ask = strikeOf(body);
-          // How sure a secret held again is, as `cast_update` holds one.
-          const { secretConfidence } = { ...CAST_DEFAULTS, ...(await deps.settings(user, params.chat)) };
-          const done = await struck(deps, user, params.chat, params.character, ask, secretConfidence);
-          if (done.changed) deps.changed(params.chat);
-          const r = readingAt(deps.store, user, params.chat, null);
-          const lines = await castLines(deps.files(user, params.chat));
-          return {
-            changed: done.changed,
-            entry: entryShown(r, r.record.items.get(done.item) as CastItem),
-            alsoStruck: ask.struck ? done.also : [],
-            letGo: done.letGo,
-            alsoStood: ask.struck ? [] : done.also,
-            heldAgain: done.held,
-            notes: [...done.left.flatMap((l) => lines.line("still_struck", { ...l }) ?? []), ...done.unread.flatMap((u) => lines.line(u.line, u.fields) ?? [])],
-          };
-        }),
+      handle: ({ user, params, body }) => ops.strike(user, params.chat, params.character, body),
     }),
     route({
       method: "GET",
@@ -664,43 +859,7 @@ export function castRoutes(deps: CastRoutesDeps) {
       reply: perceptionRecordReply,
       joined: true,
       refusal,
-      handle: ({ user, params, query }) =>
-        inWords(deps, user, params.chat, async (): Promise<PerceptionRecord> => {
-          const turn = asked(deps.store, user, params.chat, query.turn);
-          // The perceptions are read at the chat's head, his own later ones among them: a gap he filled is closed.
-          const r = readingAt(deps.store, user, params.chat, null);
-          const stretch = castAt(r.s, params.chat, turn).turns.slice(-(query.count ?? 1));
-          // A turn a migration carried (the store's one test, `playedOf`) owes no perception of RPE's: what its characters took from it is
-          // in the old mind files carried with them (plan §15.2), shown with whether each is filed.
-          const played = r.s.playedOf(stretch);
-          const stage = stretch.length === 0 ? new Map<string, StageRead>() : await deps.onStage({ user, chat: params.chat }, stretch);
-          const perceived = new Map<string, string[]>();
-          for (const item of r.record.items.values()) if (item.part === "perception" && !item.dropped) perceived.set(`${perceivedTurn(item)}\n${item.character}`, [...(perceived.get(`${perceivedTurn(item)}\n${item.character}`) ?? []), item.id]);
-          // What each character's own agent has taken in, as the chat stands now.
-          const taken = new Map<string, Set<string>>();
-          const takenBy = (character: string): Set<string> => {
-            let set = taken.get(character);
-            if (set === undefined) taken.set(character, (set = takenIn(r.record, character)));
-            return set;
-          };
-          const turns = stretch.map((t): StageTurnShown => {
-            const read = stage.get(t);
-            const carried = !played.has(t);
-            const people = (read?.who ?? []).map((name): StagePersonShown => {
-              const character = findCharacter(deps.store.db, user, r.chats, name);
-              return {
-                name,
-                character: character?.id ?? null,
-                casting: character === null ? null : (castingInForce(r.record, character)?.as ?? null),
-                perceptions: character === null ? [] : (perceived.get(`${t}\n${character.id}`) ?? []),
-                untaken: character === null ? [] : (perceived.get(`${t}\n${character.id}`) ?? []).filter((id) => !takenBy(character.id).has(id)),
-                files: character === null || !carried ? [] : importedFiles(r.record, character.id).map((f) => ({ name: fileName(f), filed: isFiled(f) })),
-              };
-            });
-            return { turn: t, message: r.record.at.replyOf(t), carried, read: read?.how ?? "none", people };
-          });
-          return { chat: params.chat, turns };
-        }),
+      handle: ({ user, params, query }) => ops.perceptions(user, params.chat, query),
     }),
     route({
       method: "POST",
@@ -712,47 +871,7 @@ export function castRoutes(deps: CastRoutesDeps) {
       reply: perceptionWrittenReply,
       joined: true,
       refusal,
-      handle: ({ user, params, body }) =>
-        inWords(deps, user, params.chat, async (): Promise<CastPerceptionWritten> => {
-          chatHeld(deps.store, user, params.chat);
-          // The turn it is of: one the store has, not joined to another, and on the chat's path.
-          const of = body.turn === undefined ? null : asked(deps.store, user, params.chat, body.turn);
-          const before = readingAt(deps.store, user, params.chat, null);
-          const character = findCharacter(deps.store.db, user, before.chats, params.character);
-          if (character === null) throw new Refused(404, "no_character", { who: params.character });
-          const message = of === null ? undefined : before.record.at.replyOf(of);
-          if (of !== null && message === null) throw new Refused(404, "no_turn", { id: of });
-          const { turn: _turn, ...said } = body;
-          const lines = await castLines(deps.files(user, params.chat));
-          const settings: CastSettings = { ...CAST_DEFAULTS, ...(await deps.settings(user, params.chat)) };
-          const call: CastCall = {
-            scope: { user, chat: params.chat, session: "" },
-            agent: { id: PLAYER, definition: PLAYER },
-            callId: crypto.randomUUID(),
-            signal: new AbortController().signal,
-            tool: "writing a perception from the Cast page",
-            deps: { store: deps.store, writes: deps.writes, files: deps.files(user, params.chat), sources: async () => null, ...(deps.now !== undefined ? { now: deps.now } : {}) },
-            settings,
-            lines,
-            reply: () => new Reply(lines),
-          };
-          const answer = await perceiveAsPlayer({ perceptions: [{ who: character.id, ...said, ...(message !== undefined && message !== null ? { message } : {}) }] }, call);
-          const words = answer.parts.flatMap((p, i) => (answer.kinds[i] === "line" && p.type === "text" ? [p.text] : []));
-          if (answer.failed) throw new RouteError(422, [...words, ...answer.reports].join(" "));
-          const data = answer.parts.flatMap((p, i) => (answer.kinds[i] === "data" && p.type === "text" ? [JSON.parse(p.text) as { perceptions?: { id: string | null; knowledge?: string[]; struck?: string[]; lets_go?: string[] }[] }] : []))[0];
-          const done = data?.perceptions?.[0];
-          if (done?.id != null) deps.changed(params.chat);
-          const now = readingAt(deps.store, user, params.chat, null);
-          const item = done?.id == null ? undefined : now.record.items.get(done.id);
-          return {
-            id: done?.id ?? null,
-            entry: item === undefined ? null : { ...entryShown(now, item), of: { turn: perceivedTurn(item), message: now.record.at.replyOf(perceivedTurn(item)) } },
-            knowledge: done?.knowledge ?? [],
-            struck: done?.struck ?? [],
-            letGo: done?.lets_go ?? [],
-            notes: [...words, ...answer.reports],
-          };
-        }),
+      handle: ({ user, params, body }) => ops.perceive(user, params.chat, params.character, body),
     }),
     route({
       method: "POST",
@@ -763,28 +882,7 @@ export function castRoutes(deps: CastRoutesDeps) {
       body: castingBody,
       reply: castEditedReply,
       refusal,
-      handle: ({ user, params, body }) =>
-        inWords(deps, user, params.chat, () =>
-          edited(deps, user, params.chat, params.character, "setting a casting from the Cast page", (e): Edited => {
-            const id = e.character.id;
-            const was = castingInForce(e.r.record, e.character);
-            const pin = (casting: Casting | null): void => pinCasting(e.db, user, id, casting, { chat: params.chat, now: e.now });
-            if (body.as === null) {
-              if (body.pin) throw new Refused(400, "page_pin_needs_casting", { who: e.character.name });
-              // Taking away a pin there is none of changes nothing.
-              if (e.character.pinned === null) return { changed: false };
-              pin(null);
-              writeCast(deps.store, e.writer, [{ character: id, part: "casting", item: castingItemId(id), value: { pinned: false } }]);
-              return { changed: true };
-            }
-            if (was !== null && was.as === body.as && was.pinned === body.pin && (body.line === undefined || was.line === body.line)) return { changed: false };
-            // A pin is his alone: set without one, any he made stands no more.
-            if (body.pin) pin(body.as);
-            else if (e.character.pinned !== null) pin(null);
-            writeCast(deps.store, e.writer, [{ character: id, part: "casting", item: castingItemId(id), value: { as: body.as, pinned: body.pin, ...(body.line !== undefined ? { line: body.line } : {}) } }]);
-            return { changed: true };
-          }),
-        ),
+      handle: ({ user, params, body }) => ops.casting(user, params.chat, params.character, body),
     }),
     route({
       method: "POST",
@@ -795,24 +893,7 @@ export function castRoutes(deps: CastRoutesDeps) {
       body: baseBody,
       reply: castEditedReply,
       refusal,
-      handle: ({ user, params, body }) =>
-        inWords(deps, user, params.chat, async () => {
-          chatHeld(deps.store, user, params.chat);
-          const found = findCharacter(deps.store.db, user, chatLine(deps.store.user(user), params.chat), params.character);
-          if (found === null) throw new Refused(404, "no_character", { who: params.character });
-          const seen = await seenNow(deps, user, params.chat, found.id);
-          return edited(deps, user, params.chat, params.character, "redrawing a base from the Cast page", (e): Edited => {
-            const standing = baseOf(e.db, user, e.character.id, params.chat);
-            const given = BASE_PARTS.filter((p) => body[p] !== undefined);
-            if (given.length === 0) return { changed: false, notes: [{ line: "page_nothing_to_edit", fields: { who: e.character.name } }] };
-            const texts: Partial<Record<BasePart, string>> = {};
-            for (const p of given) if (standing.get(p)?.text !== body[p]) texts[p] = body[p] as string;
-            if (Object.keys(texts).length === 0) return { changed: false };
-            const written = writeBase(e.db, { user, chat: params.chat, turn: null, by: PLAYER, agent: null, now: e.now }, e.character.id, texts, seen);
-            writeCast(deps.store, e.writer, [{ character: e.character.id, part: "edit", item: null, value: { what: "base", versions: Object.fromEntries(written.map((v) => [v.part, v.version])) } }]);
-            return { changed: true };
-          });
-        }),
+      handle: ({ user, params, body }) => ops.base(user, params.chat, params.character, body),
     }),
     route({
       method: "POST",
@@ -823,33 +904,7 @@ export function castRoutes(deps: CastRoutesDeps) {
       body: sourceBody,
       reply: castEditedReply,
       refusal,
-      handle: ({ user, params, body }) =>
-        inWords(deps, user, params.chat, async () => {
-          chatHeld(deps.store, user, params.chat);
-          const ref = body.ref.trim();
-          // A source to bind is one Lumiverse holds now.
-          if (body.drop !== true) {
-            const now = await deps.sources({ user, chat: params.chat }, { kind: body.kind, ref }).catch((error: unknown) => {
-              throw new RouteError(502, error instanceof Error ? error.message : String(error));
-            });
-            if (now === null) throw new Refused(404, "no_source", { n: 1, op: "bind", kind: body.kind, id: ref });
-          }
-          return edited(deps, user, params.chat, params.character, "binding a source from the Cast page", (e): Edited => {
-            const bound = bindingsOf(e.db, user, e.character.id).find((b) => b.kind === body.kind && b.ref === ref);
-            if (body.drop === true) {
-              if (bound === undefined) return { changed: false };
-              unbindSource(e.db, user, e.character.id, body.kind, ref);
-              writeCast(deps.store, e.writer, [{ character: e.character.id, part: "edit", item: null, value: { what: "source", kind: body.kind, ref, removed: true } }]);
-              return { changed: true };
-            }
-            // Said again without a side, a bound source keeps the one it defines.
-            const defines = body.defines === undefined ? (bound?.defines ?? null) : body.defines;
-            if (bound !== undefined && bound.defines === defines) return { changed: false };
-            bindSource(e.db, user, e.character.id, { kind: body.kind, ref, defines }, e.now);
-            writeCast(deps.store, e.writer, [{ character: e.character.id, part: "edit", item: null, value: { what: "source", kind: body.kind, ref, defines } }]);
-            return { changed: true };
-          });
-        }),
+      handle: ({ user, params, body }) => ops.sources(user, params.chat, params.character, body),
     }),
     route({
       method: "POST",
@@ -860,26 +915,7 @@ export function castRoutes(deps: CastRoutesDeps) {
       body: personBody,
       reply: castEditedReply,
       refusal,
-      handle: ({ user, params, body }) =>
-        inWords(deps, user, params.chat, () =>
-          edited(deps, user, params.chat, params.character, "naming a character's person from the Cast page", (e): Edited => {
-            let person: string | null = null;
-            if (body.person !== null) {
-              const ctx = worldAt(deps.store, user, null, null, params.chat);
-              const found = ctx === null ? null : personNamed(ctx, body.person);
-              if (found !== null && "many" in found) throw new Refused(409, "many_named", { n: 1, op: "cast", who: body.person, count: found.many.length, ids: found.many });
-              if (found === null || "none" in found) {
-                const names = ctx === null ? [] : Object.values(ctx.state.entities).map((en) => en.name);
-                throw new Refused(404, "no_person", { n: 1, op: "cast", field: "person", said: body.person, near: textOf(nearestOf(body.person, names, IFACE_DEFAULTS).slice(0, IFACE_DEFAULTS.nearMatches)) });
-              }
-              person = found.id;
-            }
-            if (e.character.person === person) return { changed: false };
-            setPerson(e.db, user, e.character.id, person);
-            writeCast(deps.store, e.writer, [{ character: e.character.id, part: "edit", item: null, value: { what: "person", person } }]);
-            return { changed: true };
-          }),
-        ),
+      handle: ({ user, params, body }) => ops.person(user, params.chat, params.character, body),
     }),
   ] as const;
 }

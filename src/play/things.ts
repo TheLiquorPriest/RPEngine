@@ -26,8 +26,42 @@ export function chatContext(store: Store, user: string, chat: string): ReadConte
 
 const answer = shape.json();
 
-export function thingsRoutes(store: Store) {
+/**
+ * What the things routes read, as functions, for the parts of RPE that read a chat's things as the page does (the Assistant's tools): each is
+ * today's pure read asked of the played world and the state at the chat's head, and the routes call them.
+ */
+export function thingsOps(store: Store) {
   const read = <T>(user: string, chat: string, run: (ctx: ReadContext) => T): JsonValue => readPass(() => run(chatContext(store, user, chat))) as unknown as JsonValue;
+  return {
+    read,
+    /** The chat's things at its head: each thing in play with who has it, where it stands and why it is theirs. */
+    list: (user: string, chat: string): JsonValue => read(user, chat, (ctx) => thingsList(ctx)),
+    /** The catalog the player's + Add offers: the types of things and the vehicle classes the chat's world has, and the pickers that go with them. */
+    types: (user: string, chat: string): JsonValue => read(user, chat, (ctx) => ({ types: thingTypes(ctx), pick: thingPicks(ctx) })),
+    /** The ids of the chat's things that the words name. */
+    find: (user: string, chat: string, words: string): JsonValue => read(user, chat, (ctx) => findThingIds(ctx, words)),
+    /** A thing's page: what it is, where it stands, who has it and why, what it holds, its rest and its history (404 for an id that is no thing). */
+    thing: (user: string, chat: string, entity: string): JsonValue =>
+      read(user, chat, (ctx) => {
+        const thing = thingPage(ctx, entity);
+        if (thing === null) throw new RouteError(404, `Chat ${chat} has no thing ${entity}.`);
+        return { thing, pick: thingPicks(ctx) };
+      }),
+    /** A person's things: what they carry, wear and keep, and where each is (404 for an id that is no person). */
+    person: (user: string, chat: string, entity: string): JsonValue =>
+      read(user, chat, (ctx) => {
+        const person = personThings(ctx, entity);
+        if (person === null) throw new RouteError(404, `Chat ${chat} has no person ${entity}.`);
+        return { person, pick: thingPicks(ctx) };
+      }),
+  };
+}
+
+/** What the things routes read (`thingsOps`). */
+export type ThingsOps = ReturnType<typeof thingsOps>;
+
+export function thingsRoutes(store: Store) {
+  const ops = thingsOps(store);
   return [
     route({
       method: "GET",
@@ -36,7 +70,7 @@ export function thingsRoutes(store: Store) {
       group: "state",
       does: "The chat's things at its head: each thing in play with who has it, where it stands and why it is theirs, as the things browser lists them.",
       reply: answer,
-      handle: ({ user, params }) => read(user, params.chat, (ctx) => thingsList(ctx)),
+      handle: ({ user, params }) => ops.list(user, params.chat),
     }),
     route({
       method: "GET",
@@ -45,7 +79,7 @@ export function thingsRoutes(store: Store) {
       group: "state",
       does: "The catalog the player's + Add offers: the types of things and the vehicle classes the chat's world has, and the pickers that go with them.",
       reply: answer,
-      handle: ({ user, params }) => read(user, params.chat, (ctx) => ({ types: thingTypes(ctx), pick: thingPicks(ctx) })),
+      handle: ({ user, params }) => ops.types(user, params.chat),
     }),
     route({
       method: "GET",
@@ -55,7 +89,7 @@ export function thingsRoutes(store: Store) {
       does: "The ids of the chat's things that the words name.",
       query: { words: shape.text() },
       reply: answer,
-      handle: ({ user, params, query }) => read(user, params.chat, (ctx) => findThingIds(ctx, query.words)),
+      handle: ({ user, params, query }) => ops.find(user, params.chat, query.words),
     }),
     route({
       method: "GET",
@@ -64,12 +98,7 @@ export function thingsRoutes(store: Store) {
       group: "state",
       does: "A thing's page: what it is, where it stands, who has it and why, what it holds, its rest and its history; none for an id that is no thing.",
       reply: answer,
-      handle: ({ user, params }) =>
-        read(user, params.chat, (ctx) => {
-          const thing = thingPage(ctx, params.entity);
-          if (thing === null) throw new RouteError(404, `Chat ${params.chat} has no thing ${params.entity}.`);
-          return { thing, pick: thingPicks(ctx) };
-        }),
+      handle: ({ user, params }) => ops.thing(user, params.chat, params.entity),
     }),
     route({
       method: "GET",
@@ -78,12 +107,7 @@ export function thingsRoutes(store: Store) {
       group: "state",
       does: "A person's things: what they carry, wear and keep, and where each is; none for an id that is no person.",
       reply: answer,
-      handle: ({ user, params }) =>
-        read(user, params.chat, (ctx) => {
-          const person = personThings(ctx, params.entity);
-          if (person === null) throw new RouteError(404, `Chat ${params.chat} has no person ${params.entity}.`);
-          return { person, pick: thingPicks(ctx) };
-        }),
+      handle: ({ user, params }) => ops.person(user, params.chat, params.entity),
     }),
   ] as const;
 }

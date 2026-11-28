@@ -215,14 +215,8 @@ export function gmReads(deps: GmReadDeps) {
 export type GmReads = ReturnType<typeof gmReads>;
 
 export function gmRoutes(deps: GmReadDeps, desk: GmReads = gmReads(deps)) {
-  const { store } = deps;
   const { read } = desk;
-  /** Tidy up's run at the chat's head: every finding of the kept finder, less those he left, at most `things.maxTidyFindings`. */
-  const tidy = async (user: string, chat: string): Promise<JsonValue> => {
-    const { taps } = await deps.settings(user, chat);
-    const path = pathEventsAtHead(store.user(user), chat);
-    return read(user, chat, (ctx) => ({ tidy: tidyRun(tidyFindings(ctx, path), new Set(taps.tidy.left), taps.tidyRunMost) }));
-  };
+  const things = gmThingsOps(deps);
   return [
     route({
       method: "GET",
@@ -250,7 +244,7 @@ export function gmRoutes(deps: GmReadDeps, desk: GmReads = gmReads(deps)) {
       group: "state",
       does: "GM → Things' list of the chat at its head: each thing with who has it and where, where the player character is, and why each thing someone has is theirs.",
       reply: answer,
-      handle: ({ user, params }) => read(user, params.chat, (ctx) => ({ list: thingsList(ctx), here: gmThingsList(ctx) })),
+      handle: ({ user, params }) => things.list(user, params.chat),
     }),
     route({
       method: "GET",
@@ -259,14 +253,7 @@ export function gmRoutes(deps: GmReadDeps, desk: GmReads = gmReads(deps)) {
       group: "state",
       does: "A thing's page as the GM reads it: the page, the pickers, and what the GM's adds (its rest, why it is had, its history in this chat over the path's events, its findings).",
       reply: answer,
-      handle: ({ user, params }) => {
-        const path = pathEventsAtHead(store.user(user), params.chat);
-        return read(user, params.chat, (ctx) => {
-          const thing = thingPage(ctx, params.entity);
-          if (thing === null) throw new RouteError(404, `Chat ${params.chat} has no thing ${params.entity}.`);
-          return { thing, pick: thingPicks(ctx), gm: gmThingExtras(ctx.registry, ctx, path, params.entity, tidyFindings(ctx, path), HISTORY) };
-        });
-      },
+      handle: ({ user, params }) => things.thing(user, params.chat, params.entity),
     }),
     route({
       method: "GET",
@@ -289,7 +276,7 @@ export function gmRoutes(deps: GmReadDeps, desk: GmReads = gmReads(deps)) {
       group: "state",
       does: "Tidy up: what does not add up among the chat's things at its head, every kind, each with its fix or fixes, less those he left as they are, at most `things.maxTidyFindings`; with the switch on or off. Nothing is changed.",
       reply: answer,
-      handle: ({ user, params }) => tidy(user, params.chat),
+      handle: ({ user, params }) => things.tidy(user, params.chat),
     }),
     route({
       method: "POST",
@@ -299,12 +286,7 @@ export function gmRoutes(deps: GmReadDeps, desk: GmReads = gmReads(deps)) {
       does: "Leave it, or bring it back: the finding's key put in the chat's `things.tidyLeft` (newest last, the oldest gone past `things.maxTidyLeft`), or taken out; then Tidy up's run as it stands.",
       body: shape.object({ key: shape.text({ blank: false }), left: shape.yesNo() }),
       reply: answer,
-      handle: async ({ user, params, body }) => {
-        const { taps } = await deps.settings(user, params.chat);
-        const rest = taps.tidy.left.filter((k) => k !== body.key);
-        await deps.writeChatSetting(params.chat, TIDY_LEFT, (body.left ? [...rest, body.key] : rest).slice(-taps.tidy.leftMost));
-        return await tidy(user, params.chat);
-      },
+      handle: ({ user, params, body }) => things.leave(user, params.chat, body),
     }),
     route({
       method: "POST",
@@ -361,3 +343,42 @@ export function gmRoutes(deps: GmReadDeps, desk: GmReads = gmReads(deps)) {
     }),
   ] as const;
 }
+
+/**
+ * What GM → Things and Tidy up read, as functions, for the parts of RPE that read a chat's things as the GM page does (the Assistant's tools):
+ * each does what its route did, and the routes call them. Everything secret included: these are the GM's.
+ */
+export function gmThingsOps(deps: GmReadDeps) {
+  const { store } = deps;
+  const read = <T>(user: string, chat: string, run: (ctx: ReadContext) => T): JsonValue => readPass(() => run(chatContext(store, user, chat))) as unknown as JsonValue;
+  /** Tidy up's run at the chat's head: every finding of the kept finder, less those he left, at most `things.maxTidyFindings`. */
+  const tidy = async (user: string, chat: string): Promise<JsonValue> => {
+    const { taps } = await deps.settings(user, chat);
+    const path = pathEventsAtHead(store.user(user), chat);
+    return read(user, chat, (ctx) => ({ tidy: tidyRun(tidyFindings(ctx, path), new Set(taps.tidy.left), taps.tidyRunMost) }));
+  };
+  return {
+    tidy,
+    /** GM → Things' list of the chat at its head: each thing with who has it and where, where the player character is, and why each thing someone has is theirs. */
+    list: (user: string, chat: string): JsonValue => read(user, chat, (ctx) => ({ list: thingsList(ctx), here: gmThingsList(ctx) })),
+    /** A thing's page as the GM reads it: the page, the pickers, and what the GM's adds (its rest, why it is had, its history in this chat over the path's events, its findings). */
+    thing: (user: string, chat: string, entity: string): JsonValue => {
+      const path = pathEventsAtHead(store.user(user), chat);
+      return read(user, chat, (ctx) => {
+        const thing = thingPage(ctx, entity);
+        if (thing === null) throw new RouteError(404, `Chat ${chat} has no thing ${entity}.`);
+        return { thing, pick: thingPicks(ctx), gm: gmThingExtras(ctx.registry, ctx, path, entity, tidyFindings(ctx, path), HISTORY) };
+      });
+    },
+    /** Leave it, or bring it back: the finding's key put in the chat's `things.tidyLeft` (newest last, the oldest gone past `things.maxTidyLeft`), or taken out; then Tidy up's run as it stands. */
+    leave: async (user: string, chat: string, ask: { key: string; left: boolean }): Promise<JsonValue> => {
+      const { taps } = await deps.settings(user, chat);
+      const rest = taps.tidy.left.filter((k) => k !== ask.key);
+      await deps.writeChatSetting(chat, TIDY_LEFT, (ask.left ? [...rest, ask.key] : rest).slice(-taps.tidy.leftMost));
+      return await tidy(user, chat);
+    },
+  };
+}
+
+/** What GM → Things and Tidy up read (`gmThingsOps`). */
+export type GmThingsOps = ReturnType<typeof gmThingsOps>;

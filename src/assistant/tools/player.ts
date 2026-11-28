@@ -15,7 +15,7 @@ import { atOnceByDefault } from "../../shared/offstage";
 import { JoinedTurnError } from "../../store";
 import { reviewOps } from "../../turn/review";
 import { type AssistantCall, type AssistantFamily, receipt } from "../kit";
-import { readOf } from "../outline";
+import { pointedAnswer, readOf } from "../outline";
 import { plain } from "../plain";
 import { refusing } from "../refused";
 
@@ -62,6 +62,18 @@ async function playing(call: AssistantCall, work: (play: PlayService, user: stri
 /** What a tap came to, said: the page's own words of a refusal (nothing was changed), else the line the tool says it with. */
 function refusedTap(call: AssistantCall, done: TapAnswer): Reply | null {
   return done.applied ? null : call.reply().line("tap_refused", { words: done.words }).data({ applied: false, words: done.words }).fail();
+}
+
+/** Where a panel's press is made, as the panels name it. */
+const PRESS_FROM = ["palette", "map", "panel"] as const;
+
+/** The lines a view of the play pages is read with. */
+function readLines(line: string) {
+  return { whole: line, outline: "read_outline", piece: "read_piece", badPointer: "read_bad_pointer", nothingAt: "read_nothing_at" };
+}
+
+function whole(value: JsonValue | undefined): number | undefined {
+  return typeof value === "number" && Number.isInteger(value) ? value : undefined;
 }
 
 export const family: AssistantFamily = {
@@ -252,6 +264,87 @@ export const family: AssistantFamily = {
           const before = (await settings.read(call.scope.user, chat)).settings.find((s) => s.key === "map.display")?.value ?? null;
           await settings.write(call.scope.user, { level: "chat", chat, key: "map.display", value: display });
           return receipt(call.reply().line("map_display_set", { chat, display }).data({ chat, display, before }), { changed: [`chat:${chat}:map.display`], changes: [] });
+        });
+      },
+    },
+    {
+      name: "play_journal",
+      tier: "read",
+      at: "chat",
+      properties: { at: TEXT, offset: WHOLE },
+      required: [],
+      example: {},
+      async run(args, call) {
+        return await playing(call, async (play, user, chat) => {
+          const notes = plain(await play.journal(user, chat));
+          return pointedAnswer(call.reply(), { chat, notes }, { at: text(args.at), offset: whole(args.offset), chars: call.settings.worldChars }, readLines("journal_read"), { chat }, { chat });
+        });
+      },
+    },
+    {
+      name: "play_due",
+      tier: "read",
+      at: "chat",
+      properties: { turn: TEXT, at: TEXT, offset: WHOLE },
+      required: [],
+      example: {},
+      async run(args, call) {
+        return await playing(call, async (play, user, chat) => {
+          const turn = text(args.turn);
+          const due = plain(await play.due(user, chat, turn === "" ? null : turn));
+          return pointedAnswer(call.reply(), due, { at: text(args.at), offset: whole(args.offset), chars: call.settings.worldChars }, readLines("due_read"), { chat }, { chat, ...(turn === "" ? {} : { turn }) });
+        });
+      },
+    },
+    {
+      name: "play_org",
+      tier: "read",
+      at: "chat",
+      properties: { org: TEXT, at: TEXT, offset: WHOLE },
+      required: ["org"],
+      example: { org: "an-organization-id" },
+      async run(args, call) {
+        return await playing(call, async (play, user, chat) => {
+          const org = text(args.org);
+          if (org === "") return call.reply().line("org_needed").fail();
+          const page = await play.orgPage(user, chat, org);
+          if (page === null) return call.reply().line("org_none", { chat, org }).data({ chat, org, page: null });
+          return pointedAnswer(call.reply(), plain(page), { at: text(args.at), offset: whole(args.offset), chars: call.settings.worldChars }, readLines("org_page"), { chat, org }, { chat, org });
+        });
+      },
+    },
+    {
+      name: "play_thing_use",
+      tier: "read",
+      at: "chat",
+      properties: { thing: TEXT },
+      required: ["thing"],
+      example: { thing: "a-thing-id" },
+      async run(args, call) {
+        return await playing(call, async (play, user, chat) => {
+          const thing = text(args.thing);
+          if (thing === "") return call.reply().line("thing_needed").fail();
+          const use = await play.thingUse(user, chat, thing);
+          return call.reply().line(use.length === 0 ? "thing_use_none" : "thing_use_read", { chat, thing, n: use.length, one: use.length === 1 }).data({ chat, thing, use: plain(use) });
+        });
+      },
+    },
+    {
+      name: "play_hold",
+      tier: "write",
+      at: "chat",
+      properties: { action: TEXT, params: OBJECT, from: oneOf(["palette", "map", "panel"]) },
+      required: ["action"],
+      example: { action: "an-action-id", params: { target: "a-place-id" } },
+      async run(args, call) {
+        return await playing(call, async (play, user, chat) => {
+          const action = text(args.action);
+          if (action === "") return call.reply().line("hold_needs_action").fail();
+          const named = text(args.from);
+          const from = PRESS_FROM.find((each) => each === named) ?? "palette";
+          const done = await play.holdTap(user, chat, { action, values: isRecord(args.params) ? args.params : {}, from });
+          const request = plain(done.request);
+          return receipt(call.reply().line(done.request === null ? "hold_taken_back" : "hold_held", { action }).data({ chat, action, request }), { changed: [`chat:${chat}:requests`], changes: [] });
         });
       },
     },

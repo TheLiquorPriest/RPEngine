@@ -155,9 +155,11 @@ function partsOf(env: Store["env"], c: ChangeRow, ref: string): string[] {
   }
 }
 
-export function worldRoutes(turns: Turns) {
-  const due = timeDue(turns.store);
-  const compile = { store: turns.store, files: turns.files, due, log: turns.env.log };
+/**
+ * What the World page's routes read of the changes along a chat's path, as functions, for the parts of RPE that read them as the page does
+ * (the Assistant's tools): each does what its route did, and the routes call them.
+ */
+export function worldOps(turns: Turns) {
   /** The chat's store: a turn asked for is one of the chat's; a joined one is answered as a fact. */
   const held = (user: string, chat: string, ...asked: (string | undefined)[]): UserStore => {
     const s = turns.store.user(user);
@@ -170,6 +172,66 @@ export function worldRoutes(turns: Turns) {
     return s;
   };
   const numberOf = (s: UserStore, turn: string): number => (s.turn(turn)?.depth ?? -1) + 1;
+
+  return {
+    held,
+    numberOf,
+    /** What changed along the chat's path between two turns (with no `to`, through the chat's head), grouped by the level of the world each is about. */
+    between(user: string, chat: string, ask: { from: string; to?: string | undefined }): Infer<typeof betweenReply> {
+      const s = held(user, chat, ask.from, ask.to);
+      const path = s.path(chat).flatMap((e) => (e.turn === null ? [] : [e.turn]));
+      const at = (turn: string): number => {
+        const i = path.indexOf(turn);
+        if (i < 0) throw new RouteError(404, `Turn ${turn} is not on the path chat ${chat} shows now.`);
+        return i;
+      };
+      const a = at(ask.from);
+      const b = ask.to === undefined ? path.length - 1 : at(ask.to);
+      const [lo, hi] = a <= b ? [a, b] : [b, a];
+      const along = path.slice(lo + 1, hi + 1);
+      const head = ask.to === undefined ? s.afterHead(chat) : null;
+      const end = path[hi] as string;
+      const folded = head?.state ?? s.stateAt(end);
+      const view: TreeView = head?.view ?? s.viewAt(end);
+      const missed = new Set(folded.notApplied.map((x) => x.change));
+      const own = s.ownChanges(along);
+      const placed = s.placedAlong(along);
+      // Turn by turn: what was placed before it, then its own; then, at the head, what stands after the newest.
+      const listed: { change: ChangeRow; turn: string; n: number; placed: boolean }[] = [];
+      for (const turn of along) {
+        const n = numberOf(s, turn);
+        for (const change of placed.get(turn) ?? []) listed.push({ change, turn, n, placed: true });
+        for (const change of own.get(turn) ?? []) listed.push({ change, turn, n, placed: false });
+      }
+      for (const p of head?.placed ?? []) listed.push({ change: p.change, turn: "", n: path.length + 1, placed: true });
+      const env = turns.store.env;
+      const rows = new Map<string, { ref: string; name: string; changes: Infer<typeof betweenChange>[] }>();
+      for (const { change: c, turn, n, placed: before } of listed) {
+        const refs = [...new Set(aboutOf(env, c.op, c.value).map((r) => view.resolve(r) ?? r))];
+        for (const ref of refs.length === 0 ? ["world"] : refs) {
+          let row = rows.get(ref);
+          if (row === undefined) rows.set(ref, (row = { ref, name: view.nameOf(ref) ?? ref, changes: [] }));
+          row.changes.push({ id: String(c.id), turn, n, placed: before, his: his(c), lane: c.lane, op: c.op, words: c.op, by: c.by, value: c.value, applied: c.applied && !missed.has(c.id), parts: partsOf(env, c, ref) });
+        }
+      }
+      const endTurn = head === null ? end : (path[path.length - 1] ?? null);
+      return {
+        from: { turn: path[lo] as string, n: numberOf(s, path[lo] as string) },
+        to: { turn: endTurn, n: endTurn === null ? 0 : numberOf(s, endTurn), head: head !== null },
+        rows: [...rows.values()],
+      };
+    },
+  };
+}
+
+/** What the World page's routes read of the changes along a chat's path (`worldOps`). */
+export type WorldOps = ReturnType<typeof worldOps>;
+
+export function worldRoutes(turns: Turns) {
+  const due = timeDue(turns.store);
+  const compile = { store: turns.store, files: turns.files, due, log: turns.env.log };
+  const ops = worldOps(turns);
+  const { held, numberOf } = ops;
 
   return [
     route({
@@ -210,50 +272,7 @@ export function worldRoutes(turns: Turns) {
       },
       reply: betweenReply,
       joined: true,
-      handle: ({ user, params, query }) => {
-        const s = held(user, params.chat, query.from, query.to);
-        const path = s.path(params.chat).flatMap((e) => (e.turn === null ? [] : [e.turn]));
-        const at = (turn: string): number => {
-          const i = path.indexOf(turn);
-          if (i < 0) throw new RouteError(404, `Turn ${turn} is not on the path chat ${params.chat} shows now.`);
-          return i;
-        };
-        const a = at(query.from);
-        const b = query.to === undefined ? path.length - 1 : at(query.to);
-        const [lo, hi] = a <= b ? [a, b] : [b, a];
-        const along = path.slice(lo + 1, hi + 1);
-        const head = query.to === undefined ? s.afterHead(params.chat) : null;
-        const end = path[hi] as string;
-        const folded = head?.state ?? s.stateAt(end);
-        const view: TreeView = head?.view ?? s.viewAt(end);
-        const missed = new Set(folded.notApplied.map((x) => x.change));
-        const own = s.ownChanges(along);
-        const placed = s.placedAlong(along);
-        // Turn by turn: what was placed before it, then its own; then, at the head, what stands after the newest.
-        const listed: { change: ChangeRow; turn: string; n: number; placed: boolean }[] = [];
-        for (const turn of along) {
-          const n = numberOf(s, turn);
-          for (const change of placed.get(turn) ?? []) listed.push({ change, turn, n, placed: true });
-          for (const change of own.get(turn) ?? []) listed.push({ change, turn, n, placed: false });
-        }
-        for (const p of head?.placed ?? []) listed.push({ change: p.change, turn: "", n: path.length + 1, placed: true });
-        const env = turns.store.env;
-        const rows = new Map<string, { ref: string; name: string; changes: Infer<typeof betweenChange>[] }>();
-        for (const { change: c, turn, n, placed: before } of listed) {
-          const refs = [...new Set(aboutOf(env, c.op, c.value).map((r) => view.resolve(r) ?? r))];
-          for (const ref of refs.length === 0 ? ["world"] : refs) {
-            let row = rows.get(ref);
-            if (row === undefined) rows.set(ref, (row = { ref, name: view.nameOf(ref) ?? ref, changes: [] }));
-            row.changes.push({ id: String(c.id), turn, n, placed: before, his: his(c), lane: c.lane, op: c.op, words: c.op, by: c.by, value: c.value, applied: c.applied && !missed.has(c.id), parts: partsOf(env, c, ref) });
-          }
-        }
-        const endTurn = head === null ? end : (path[path.length - 1] ?? null);
-        return {
-          from: { turn: path[lo] as string, n: numberOf(s, path[lo] as string) },
-          to: { turn: endTurn, n: endTurn === null ? 0 : numberOf(s, endTurn), head: head !== null },
-          rows: [...rows.values()],
-        };
-      },
+      handle: ({ user, params, query }) => ops.between(user, params.chat, query),
     }),
     route({
       method: "GET",

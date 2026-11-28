@@ -175,3 +175,34 @@ test("approval_answer gives the user's yes or no to a question that waits, runs_
   // The page's own answer reaches the same place.
   expect((await b.page("POST", `/api/v1/chats/${CHAT}/approvals/ap-none/answer`, { go: true })).body).toEqual({ answered: false, state: "unknown" });
 }, 30_000);
+
+test("chat_settle begins Settle now on the chat's newest turn as the Turns page does, and is refused in the turn-errors words while a turn goes on or where no turn is on the path", async () => {
+  const { b, turn, release } = await atWork();
+  const offer = await talkOffer(b, TALK_OF_CHAT);
+  expect({ family: offer.family("chat_settle") }).toEqual({ family: "runs" });
+
+  // A turn is going on: Settle now waits for it, in the page's words, and nothing is started.
+  const running = await offer.call("chat_settle", {});
+  expect(running?.error).toBe(true);
+  expect(linesOf(running)).toEqual(["RPE did not do it, and nothing was changed: A turn of this chat is going on. Settle it once that turn is over."]);
+  expect((await b.page<{ error: string }>("POST", `/api/v1/chats/${CHAT}/settle`)).body.error).toBe("A turn of this chat is going on. Settle it once that turn is over.");
+  expect(receiptOf(running)).toBeUndefined();
+
+  expect((await release()).error).toBeNull();
+  await b.until("no run of the chat to go on", () => b.turns.runs.ofChat(USER, CHAT).length === 0);
+  const settled = await offer.call("chat_settle", {});
+  expect(settled?.error).toBeUndefined();
+  expect(held(settled)).toEqual({ chat: CHAT, turn, run: expect.any(String) });
+  expect(linesOf(settled)).toEqual([`Settle now is begun on the chat's newest turn ${turn}: the run ${held(settled).run} writes nothing into the chat.`]);
+  expect(receiptOf(settled)).toEqual({ changed: [`turn:${turn}`], changes: [] });
+  await b.until("the Settle now run to end", () => b.turns.runs.ofChat(USER, CHAT).length === 0);
+}, 30_000);
+
+test("chat_settle says where no turn of RPE's is on the chat's path", async () => {
+  const b = await openTurnBed({ answers: [] });
+  beds.push(b);
+  const offer = await talkOffer(b, TALK_OF_CHAT);
+  const none = await offer.call("chat_settle", {});
+  expect(none?.error).toBe(true);
+  expect(linesOf(none)).toEqual(["RPE did not do it, and nothing was changed: No turn of RPE's is on this chat's path, so there is nothing to settle."]);
+});

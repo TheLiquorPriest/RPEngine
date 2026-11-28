@@ -3,7 +3,7 @@
 
 import type { Area } from "../app";
 import { gmDesk, type GmDesk } from "./desk";
-import { gmRoutes } from "./gm-read";
+import { gmRoutes, gmThingsOps, type GmThingsOps } from "./gm-read";
 import { mapTravelRoutes } from "./map-travel";
 import { mapWalkRoutes } from "./map-walk";
 import { OwnService, ownRoutes } from "./own";
@@ -27,9 +27,10 @@ export type PlayTakes = Pick<PlayDeps, "store" | "turning" | "guidance" | "texts
 export function playArea(takes: () => PlayTakes): Area {
   let desk: GmDesk | null = null;
   let play: PlayService | null = null;
+  let gmThings: GmThingsOps | null = null;
   return {
     name: "play",
-    // The GM page's work as functions and the panels' service, once the routes are made: what the Assistant's tools of the GM desk and of play call, the same the routes stand on.
+    // The GM page's work as functions, the panels' service and the GM's reads of things, once the routes are made: what the Assistant's tools of the GM desk and of play call, the same the routes stand on.
     fills: {
       assistant: {
         gmdesk: () => {
@@ -39,6 +40,10 @@ export function playArea(takes: () => PlayTakes): Area {
         play: () => {
           if (play === null) throw new Error("The play panels are not mounted yet.");
           return play;
+        },
+        gmthings: () => {
+          if (gmThings === null) throw new Error("The play routes are not made yet.");
+          return gmThings;
         },
       },
     },
@@ -53,6 +58,7 @@ export function playArea(takes: () => PlayTakes): Area {
       at.routes.add("play-things", thingsRoutes(taken.store));
       at.routes.add("play-map-walk", mapWalkRoutes(taken.store));
       at.routes.add("play-map-travel", mapTravelRoutes(taken.store));
+      gmThings = gmThingsOps(taken);
       at.routes.add("play-gm", gmRoutes(taken, desk));
     },
   };

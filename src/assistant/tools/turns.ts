@@ -10,6 +10,7 @@ import { JoinedTurnError } from "../../store";
 import { reviewOps } from "../../turn/review";
 import type { Reply } from "../../iface/kit";
 import { type AssistantCall, type AssistantFamily, receipt } from "../kit";
+import { pointedAnswer } from "../outline";
 import { plain } from "../plain";
 import { refusing } from "../refused";
 import type { TurnReads } from "../../turn/area";
@@ -138,6 +139,64 @@ export const family: AssistantFamily = {
           const offset = typeof args.offset === "number" ? args.offset : undefined;
           const used = await reads.usage.span(call.scope.user, { ...(chat === "" ? {} : { chat }), turns: whole(args.turns), from: whole(args.from), to: whole(args.to), offset });
           return call.reply().line("usage_read", { calls: used.total.calls, turns: used.turns ?? 0, ofTurns: used.turns !== null, chat, named: chat !== "" }).data({ usage: plain(used) });
+        });
+      },
+    },
+    {
+      name: "turn_file_read",
+      tier: "read",
+      at: "chat",
+      properties: { turn: TEXT, path: TEXT, offset: WHOLE },
+      required: ["turn", "path"],
+      example: { turn: "a-turn-id", path: "an-agent/notes.md" },
+      async run(args, call) {
+        const chat = chatOf(call);
+        return await reading(call, async (reads) => {
+          const id = text(args.turn);
+          const path = text(args.path);
+          if (id === "" || path === "") return call.reply().line("turn_file_needs_path").fail();
+          const file = await reads.turns.file(call.scope.user, chat, id, path);
+          // A file longer than one answer holds is read in pieces from `offset`, as the page's own text would be paged.
+          const chars = call.settings.worldChars;
+          const from = Math.max(0, whole(args.offset) ?? 0);
+          const piece = file.text.slice(from, from + chars);
+          const to = from + piece.length;
+          const more = to < file.text.length;
+          const base = { chat, turn: id, name: file.name, size: file.text.length };
+          if (from === 0 && !more) return call.reply().line("turn_file_read", { turn: id, name: file.name }).data({ ...base, text: file.text });
+          return call.reply().line("turn_file_piece", { turn: id, name: file.name, from, to, size: file.text.length, more }).data({ ...base, offset: from, next: more ? to : null, text: piece });
+        });
+      },
+    },
+    {
+      name: "turn_request_read",
+      tier: "read",
+      at: "chat",
+      properties: { turn: TEXT, path: TEXT, at: TEXT, offset: WHOLE },
+      required: ["turn", "path"],
+      example: { turn: "a-turn-id", path: "requests/call-1.json" },
+      async run(args, call) {
+        const chat = chatOf(call);
+        return await reading(call, async (reads) => {
+          const id = text(args.turn);
+          const path = text(args.path);
+          if (id === "" || path === "") return call.reply().line("turn_file_needs_path").fail();
+          const rebuilt = plain(await reads.turns.request(call.scope.user, chat, id, path));
+          const lines = { whole: "turn_request_read", outline: "read_outline", piece: "read_piece", badPointer: "read_bad_pointer", nothingAt: "read_nothing_at" };
+          return pointedAnswer(call.reply(), rebuilt, { at: text(args.at), offset: whole(args.offset), chars: call.settings.worldChars }, lines, { chat, turn: id, path }, { chat, turn: id, path });
+        });
+      },
+    },
+    {
+      name: "usage_read_in",
+      tier: "write",
+      properties: {},
+      required: [],
+      example: {},
+      async run(_args, call) {
+        return await reading(call, async (reads) => {
+          const done = await reads.usage.readIn(call.scope.user);
+          return receipt(call.reply().line("usage_read_in", { turns: done.turns, jobs: done.jobs, calls: done.calls, unread: done.unread, anyUnread: done.unread > 0, withoutParts: done.withoutParts, anyWithoutParts: done.withoutParts > 0 }).data({ read: plain(done) }), { changed: ["usage"], changes: [] });
         });
       },
     },

@@ -1,0 +1,8 @@
+---
+description: How the Assistant's tools of the Story page are called - story_read, story_timeline, story_coverage, story_so_far, story_correct, story_strike, story_hidden, story_unhide and chat_window. It says how to call them, not when. Delete this file and an agent that finds them by search is given no such guide.
+---
+These tools do what the user does on the Story page. The reads: story_read gives the record (the timeline, the model's parts, the horizon, the futures) with each item's id, story_timeline pages the chapters, scenes and beats in order, story_coverage says what the record covers of the chat and where the prompt's window cuts, story_so_far gives the story so far as the next briefing does, story_hidden says how RPE's hide of old messages in Lumiverse stands, and chat_window gives the history window's marker. The writes are the user's own changes, recorded outside any turn so that they land while a run goes on, and told to the Author in the next briefing: story_correct sets fields of an item, story_strike strikes an item or takes its strike back, and story_unhide shows again every message RPE hid. They are the owner's own hand: the Author keeps the record itself with story_record. They all work on a chat. Write only what the user gave you or agreed to, and ask first before a strike or an unhide.
+
+    tool_use {"name": "story_read", "args": {"part": "thread", "at": "/model/thread"}}
+    tool_use {"name": "story_strike", "args": {"id": "an-item-id", "why": "it did not happen"}}
+    tool_use {"name": "story_correct", "args": {"id": "an-item-id", "fields": {"text": "The corrected words."}}}

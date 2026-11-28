@@ -4,7 +4,7 @@
 // the swipes now showing. The command line's sandbox asks for a chat's head as one document (the export). All are read from the store
 // alone. Every route is a page's: it answers only for the user this RPE belongs to.
 
-import { route, RouteError, shape } from "../app";
+import { type Infer, route, RouteError, shape } from "../app";
 import { isRecord, type JsonValue } from "../shared/json";
 import { ENGINE_VERSION } from "../shared/world";
 import { JoinedTurnError, type UserStore } from "../store";
@@ -69,17 +69,78 @@ function said(v: unknown): string | null {
   return v === null || v === undefined ? null : typeof v === "string" ? v : JSON.stringify(v);
 }
 
-export function stateRoutes(turns: Turns) {
-  /** The chat's store: a chat RPE does not hold reads as an untouched one. A turn asked for is one of the chat's; a joined one is answered as a fact. */
-  const held = (user: string, chat: string, turn?: string): UserStore => {
-    const s = turns.store.user(user);
-    if (turn !== undefined) {
-      const row = s.turn(turn);
-      if (row === null || row.chat !== chat) throw new RouteError(404, `Chat ${chat} has no turn ${turn}.`);
-      if (row.joined !== null) throw new JoinedTurnError(turn, row.joined);
-    }
-    return s;
+/** A turn asked for in a chat's store: the chat's store (a chat RPE does not hold reads as an untouched one); a turn asked for is one of the chat's, and a joined one is answered as a fact. */
+function heldBy(turns: Turns, user: string, chat: string, turn?: string): UserStore {
+  const s = turns.store.user(user);
+  if (turn !== undefined) {
+    const row = s.turn(turn);
+    if (row === null || row.chat !== chat) throw new RouteError(404, `Chat ${chat} has no turn ${turn}.`);
+    if (row.joined !== null) throw new JoinedTurnError(turn, row.joined);
+  }
+  return s;
+}
+
+/**
+ * What the state routes read of a value's history and of what stopped applying, as functions, for the parts of RPE that read them as the World
+ * page does (the Assistant's tools): each does what its route did, and the routes call them.
+ */
+export function stateOps(turns: Turns) {
+  return {
+    /** The history of one value by turn: every change along the chat's path, at its head or up to a turn, that wrote the part asked for of the level asked for, newest first, a page at a time. */
+    history(user: string, chat: string, ask: { at: string; part: string; turn?: string | undefined; limit?: number | undefined; cursor?: string | undefined }): Infer<typeof valueHistoryReply> {
+      const s = heldBy(turns, user, chat, ask.turn);
+      const env = turns.store.env;
+      const all = (valueHistories(s, env, chat, [{ ref: ask.at, part: ask.part }], ask.turn)[0] ?? []).reverse();
+      const from = ask.cursor === undefined ? 0 : all.findIndex((w) => String(w.change.id) === ask.cursor) + 1;
+      const items = (ask.limit === undefined ? all.slice(from) : all.slice(from, from + ask.limit)).map((w) => {
+        const c = w.change;
+        const area = env.areas?.of(c.op)?.area.id ?? "engine";
+        return {
+          id: String(c.id),
+          turn: w.turn ?? "",
+          n: w.n,
+          at: c.created,
+          lane: c.lane,
+          area,
+          op: c.op,
+          words: c.op,
+          values: isRecord(c.value) ? c.value : { value: c.value },
+          by: c.by,
+          precision: c.precision,
+          standing: c.standing,
+          source: c.source,
+          reports: c.reports.map((r) => r.code),
+          value: said(w.value),
+          kind: w.kind,
+          settledBy: w.settledBy,
+        };
+      });
+      const last = from + items.length;
+      return { at: ask.at, part: ask.part, items, next: last < all.length ? (items[items.length - 1]?.id ?? null) : null };
+    },
+    /** What no longer applies at the chat's head on the swipes now showing: each change that stopped applying, and the earlier reply whose swipe the later turns were not made on. */
+    notApplied(user: string, chat: string): Infer<typeof notAppliedReply> {
+      const s = heldBy(turns, user, chat);
+      const folded = s.headState(chat);
+      const path = s.path(chat).flatMap((e) => (e.turn === null ? [] : [e.turn]));
+      const first = path.findIndex((t) => folded.rebased.includes(t));
+      const before = first > 0 ? path[first - 1] : undefined;
+      const items = folded.notApplied.map((x) => {
+        const at = path.indexOf(x.turn);
+        return { change: String(x.change), turn: x.turn, n: at < 0 ? path.length + 1 : at + 1, op: x.op, words: x.op, reason: x.reports.map((r) => r.code).join(", ") };
+      });
+      return { reply: before === undefined ? null : { turn: before, n: first }, items };
+    },
   };
+}
+
+/** What the state routes read (`stateOps`). */
+export type StateOps = ReturnType<typeof stateOps>;
+
+export function stateRoutes(turns: Turns) {
+  const ops = stateOps(turns);
+  /** The chat's store, as the export reads it. */
+  const held = (user: string, chat: string, turn?: string): UserStore => heldBy(turns, user, chat, turn);
 
   return [
     route({
@@ -97,37 +158,7 @@ export function stateRoutes(turns: Turns) {
       },
       reply: valueHistoryReply,
       joined: true,
-      handle: async ({ user, params, query }) => {
-        const s = held(user, params.chat, query.turn);
-        const env = turns.store.env;
-        const all = (valueHistories(s, env, params.chat, [{ ref: query.at, part: query.part }], query.turn)[0] ?? []).reverse();
-        const from = query.cursor === undefined ? 0 : all.findIndex((w) => String(w.change.id) === query.cursor) + 1;
-        const items = (query.limit === undefined ? all.slice(from) : all.slice(from, from + query.limit)).map((w) => {
-          const c = w.change;
-          const area = env.areas?.of(c.op)?.area.id ?? "engine";
-          return {
-            id: String(c.id),
-            turn: w.turn ?? "",
-            n: w.n,
-            at: c.created,
-            lane: c.lane,
-            area,
-            op: c.op,
-            words: c.op,
-            values: isRecord(c.value) ? c.value : { value: c.value },
-            by: c.by,
-            precision: c.precision,
-            standing: c.standing,
-            source: c.source,
-            reports: c.reports.map((r) => r.code),
-            value: said(w.value),
-            kind: w.kind,
-            settledBy: w.settledBy,
-          };
-        });
-        const last = from + items.length;
-        return { at: query.at, part: query.part, items, next: last < all.length ? (items[items.length - 1]?.id ?? null) : null };
-      },
+      handle: ({ user, params, query }) => ops.history(user, params.chat, query),
     }),
     route({
       method: "GET",
@@ -136,18 +167,7 @@ export function stateRoutes(turns: Turns) {
       group: "state",
       does: "What no longer applies at the chat's head on the swipes now showing: each change that stopped applying, with its turn and the codes of why, and the earlier reply whose swipe the later turns were not made on.",
       reply: notAppliedReply,
-      handle: async ({ user, params }) => {
-        const s = held(user, params.chat);
-        const folded = s.headState(params.chat);
-        const path = s.path(params.chat).flatMap((e) => (e.turn === null ? [] : [e.turn]));
-        const first = path.findIndex((t) => folded.rebased.includes(t));
-        const before = first > 0 ? path[first - 1] : undefined;
-        const items = folded.notApplied.map((x) => {
-          const at = path.indexOf(x.turn);
-          return { change: String(x.change), turn: x.turn, n: at < 0 ? path.length + 1 : at + 1, op: x.op, words: x.op, reason: x.reports.map((r) => r.code).join(", ") };
-        });
-        return { reply: before === undefined ? null : { turn: before, n: first }, items };
-      },
+      handle: ({ user, params }) => ops.notApplied(user, params.chat),
     }),
     route({
       method: "GET",
