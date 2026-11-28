@@ -56,10 +56,17 @@ export interface BootstrapJob extends BootstrapAsk {
   view: JobView | null;
 }
 
-/** What the start shows before any press (plan §12, §14 l.1560, D.1): whether the skill is in force, the relive words its header offers (none while it is off), the token limit in force for the chat with the weight a cached token counts at, and each cap that ends a bootstrap job's run as in force for the chat (null: none). */
+/**
+ * What the start shows before any press (plan §12, §14 l.1560, D.1): whether the skill is in force, the relive words its header offers
+ * (none while it is off), what each means as the skill's "Reliving" section says it (`means`: only the words it has a line for) and what
+ * no choice means there (`noChoice`, null where it has no such line), the token limit in force for the chat with the weight a cached
+ * token counts at, and each cap that ends a bootstrap job's run as in force for the chat (null: none).
+ */
 export interface BootstrapStartShown {
   skill: boolean;
   relive: string[];
+  means: { word: string; line: string }[];
+  noChoice: string | null;
   tokenLimit: number;
   cachedWeight: number;
   caps: { key: string; value: number | null }[];
@@ -145,6 +152,29 @@ function refused(status: number, why: string): BootstrapStart {
 /** The part whose header lists the relive words the start offers (`relive:`), beside the skill they are the skill's words for. */
 const RELIVE_PART = "bootstrap-relive";
 
+/** The skill's section that says what each relive word means, and the label its list gives the start that takes no word. */
+const RELIVING_SECTION = "Reliving";
+const NO_CHOICE = "No choice";
+
+/**
+ * The lines of the skill's "Reliving" section, by the label each opens with (`- **`outline`:** what it means`, backticks or none): the
+ * skill's own words, as the user may have edited them. A section or line not written that way gives nothing.
+ */
+export function relivingLines(body: string): Map<string, string> {
+  const out = new Map<string, string>();
+  let inside = false;
+  for (const line of body.split("\n")) {
+    const heading = /^#{1,2}\s+(.+?)\s*$/.exec(line);
+    if (heading !== null) {
+      inside = heading[1] === RELIVING_SECTION;
+      continue;
+    }
+    const item = inside ? /^\s*[-*]\s+\*\*`?([^`*:]+?)`?:\*\*\s*(.+?)\s*$/.exec(line) : null;
+    if (item?.[1] !== undefined && item[2] !== undefined) out.set(item[1].trim(), item[2]);
+  }
+  return out;
+}
+
 export class BootstrapJobs {
   readonly #deps: BootstrapJobsDeps;
   /** Each chat's latest start, by user and chat, so that one chat's starts run one at a time. */
@@ -191,8 +221,10 @@ export class BootstrapJobs {
     const scope: Scope = { user, chat, session: NO_SESSION };
     const guidance = loadGuidance(turns.files, scope);
     const [skill, part, settings, texts] = await Promise.all([guidance.skill(BOOTSTRAP_SKILL), guidance.part(RELIVE_PART), bootstrapSettings(turns.files, scope, turns.env.log), portTexts(turns.files, scope)]);
-    // The relive words are the skill's, listed in the header of their own part: none while the skill is off.
+    // The relive words are the skill's, listed in the header of their own part: none while the skill is off. What each means is the skill's own line for it.
     const words = skill === undefined ? undefined : part?.header.relive;
+    const relive = Array.isArray(words) ? words.filter((w): w is string => typeof w === "string" && w.trim() !== "") : [];
+    const lines = skill === undefined ? new Map<string, string>() : relivingLines(skill.body);
     const rph = harnessSettings();
     const read = readConfig(texts, null, rph);
     const number = (key: string): number | null => {
@@ -202,7 +234,12 @@ export class BootstrapJobs {
     };
     return {
       skill: skill !== undefined,
-      relive: Array.isArray(words) ? words.filter((w): w is string => typeof w === "string" && w.trim() !== "") : [],
+      relive,
+      means: relive.flatMap((word) => {
+        const line = lines.get(word);
+        return line === undefined ? [] : [{ word, line }];
+      }),
+      noChoice: lines.get(NO_CHOICE) ?? null,
       tokenLimit: settings.tokenLimit,
       cachedWeight: number("limits.cachedWeight") ?? 0,
       caps: [

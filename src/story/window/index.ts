@@ -108,3 +108,16 @@ export function historyWindow(messages: readonly WindowMessage[], settings: Wind
   const kept = first > 0 ? counted[first] : undefined;
   return { first: kept === undefined ? null : { id: kept.id, index: kept.index }, left };
 }
+
+/**
+ * The place on `messages` (the chat's path, oldest first, every message with its hidden mark) of the first message the prompt holds,
+ * given the place of the first the window keeps (`kept`: 0 where it keeps them all). What lies before that message is out of the
+ * prompt, whether the window cut it or the user hid it. Where agents may read the messages the user hid (`readable`), it is the first
+ * message at or after `kept` that is not hidden; where every one of them is hidden, or agents may not read hidden messages, `kept` as it
+ * is. The briefing's story so far, the Story page, the window's marker and the story's facts all take the edge from here.
+ */
+export function firstHeld(messages: readonly { hidden?: boolean }[], kept: number, readable: boolean): number {
+  if (!readable) return kept;
+  for (let i = Math.max(0, kept); i < messages.length; i++) if (messages[i]?.hidden !== true) return i;
+  return kept;
+}

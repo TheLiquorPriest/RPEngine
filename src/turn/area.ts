@@ -19,7 +19,7 @@ import type { LoreBooks, LoreProposals, ProjectionBooks } from "../lore";
 import { MEANING_TABLE } from "../search/meaning";
 import { Preparer, type Store } from "../store";
 import { storyCoverage } from "../story";
-import { historyWindow } from "../story/window";
+import { firstHeld, historyWindow } from "../story/window";
 import { buildTurns, MACHINE_CLOCK, openAppStore, type Turns, type TurnsOptions } from "./lane";
 import { promptOf } from "./request";
 import { FOLDER_KIND } from "./live-routes";
@@ -181,11 +181,17 @@ export function turnArea(takes: TurnTakes): TurnArea {
           if (window.size === null || (ask.span !== undefined && ask.span() <= window.size)) return null;
           return historyWindow(await ask.path(), window, covered(ask.chat, (await ask.follows())?.turn ?? null)).first;
         },
-        // The window as a page shows it, read at the chat's head: whether it is on, the first message it keeps, and what the story has covered.
+        // The window as a page shows it, read at the chat's head: whether it is on, the first message the prompt holds past its cut (`firstHeld`:
+        // where agents may read hidden messages, past the hidden ones after it), and what the story has covered.
         windowView: async (chat, path) => {
-          const { window } = await chatSettings(chat);
+          const { window, hiddenReadable } = await chatSettings(chat);
           const held = covered(chat);
-          return { on: window.size !== null, first: window.size === null ? null : historyWindow(path, window, held).first, covered: held };
+          if (window.size === null) return { on: false, first: null, covered: held };
+          const cut = historyWindow(path, window, held).first;
+          const kept = cut === null ? 0 : path.findIndex((m) => m.id === cut.id);
+          const at = kept < 0 ? kept : firstHeld(path, kept, hiddenReadable);
+          const first = at === kept ? cut : (path[at] ?? null);
+          return { on: true, first: first === null ? null : { id: first.id, index: first.index }, covered: held };
         },
         // Where a turn not yet begun will start on the question's path, from RPE's own store alone (R-5): the hidden marks it holds laid on
         // the path. A chat RPE is making ready for this build waits for it, as a generation does, so the question folds nothing the pass is

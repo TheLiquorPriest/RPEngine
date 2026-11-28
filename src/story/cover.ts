@@ -1,8 +1,10 @@
 // Which of the chat's messages the story record covers (plan §8.1 "Covered"), told from the records
 // alone, never from what they say: a message is covered when a beat recorded lies over it (at its
 // message, or over the stretch of the chat's past it was read from), or it lies in a scene that has its
-// summary; it is unsummarized when beats lie over it and it lies in no such scene. A
-// chapter's summary covers nothing here, as the plan words it. The history window's hold takes the
+// summary; it is unsummarized when beats lie over it and it lies in no such scene. A beat lies at a
+// reply, so the player's message that opens an exchange takes the marks of the reply after it on the
+// path where that reply is covered; the newest player's message, with no reply after it, keeps its own.
+// A chapter's summary covers nothing here, as the plan words it. The history window's hold takes the
 // covered messages (`src/story/window`), and the story's facts count from both (`./facts`). Code
 // decides nothing with them.
 //
@@ -52,16 +54,27 @@ export function coverageOf(record: StoryRecord): StoryCoverage {
     const { from, to } = record.beatSpan(beat);
     if (from !== null && to !== null) for (let i = from; i <= to; i++) beats.add(i);
   }
+  // Each message's own marks; then, from the newest back, a player's message takes those of the covered reply after it.
+  let summarized = 0;
+  const marks = messages.map((_, i) => {
+    summarized += edges[i] ?? 0;
+    const hasBeats = beats.has(i);
+    return { covered: hasBeats || summarized > 0, beats: hasBeats, summarized: summarized > 0 };
+  });
+  let reply: (typeof marks)[number] | null = null;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const own = marks[i];
+    if (own === undefined) continue;
+    if (messages[i]?.user !== true) reply = own;
+    else if (reply?.covered === true) marks[i] = { covered: true, beats: own.beats || reply.beats, summarized: own.summarized || reply.summarized };
+  }
   const covered = new Set<string>();
   const unsummarized = new Set<string>();
   const stretches: CoverStretch[] = [];
-  let summarized = 0;
   messages.forEach((m, i) => {
-    summarized += edges[i] ?? 0;
-    const hasBeats = beats.has(i);
-    if (hasBeats || summarized > 0) covered.add(m.message);
-    if (hasBeats && summarized === 0) unsummarized.add(m.message);
-    const mark = { covered: hasBeats || summarized > 0, beats: hasBeats, summarized: summarized > 0 };
+    const mark = marks[i] ?? { covered: false, beats: false, summarized: false };
+    if (mark.covered) covered.add(m.message);
+    if (mark.beats && !mark.summarized) unsummarized.add(m.message);
     const last = stretches.at(-1);
     if (last !== undefined && last.covered === mark.covered && last.beats === mark.beats && last.summarized === mark.summarized) last.to = i;
     else stretches.push({ from: i, to: i, ...mark });

@@ -291,8 +291,9 @@ function wholeOf(text: string): number | null | undefined {
 
 /**
  * The start: the token limit and the caps in force, a limit of his own for this job, and one button for each relive word the skill
- * offers and one leaving it to the skill (just one while the skill is off). With a job under way it says so, and a press asks him to
- * confirm a second beside it. No button is live while a start is out.
+ * offers and one leaving it to the skill (just one while the skill is off), each saying that it starts a job and beside it what its word
+ * means, in the skill's own line for it. With a job under way it says so, and a press asks him to confirm a second beside it. No button
+ * is live while a start is out.
  */
 export function StartForm(props: { start: BootstrapStartShown; underWay: readonly BootstrapJobShown[]; busy: boolean; label: string; chat?: string | null; onStart(choice: StartChoice): void }) {
   const { start, underWay } = props;
@@ -332,12 +333,22 @@ export function StartForm(props: { start: BootstrapStartShown; underWay: readonl
         </p>
       )}
       {asked === undefined ? (
-        <div class="lre-inline rpe-wrap">
-          {choices.map((word) => (
-            <Button key={word ?? ""} size="sm" variant={word === null ? "ghost" : undefined} busy={props.busy} disabled={props.busy || limit === undefined} onClick={() => go(word)}>
-              {word === null ? (start.relive.length === 0 ? "Start" : "as the skill decides") : word}
-            </Button>
-          ))}
+        <div class="lre-stack" data-relive>
+          <p class="rpe-meta">{start.relive.length === 0 ? "The button starts a job now." : "Each button starts a job now. Its word is how much of the past the characters relive."}</p>
+          <ul class="rpe-plain lre-stack">
+            {choices.map((word) => {
+              // The skill's own line for its word, and for no word its line for no choice, else the page's.
+              const means = word !== null ? (start.means.find((m) => m.word === word)?.line ?? null) : (start.noChoice ?? (start.skill ? "The skill decides how much the characters relive." : null));
+              return (
+                <li key={word ?? ""} class="lre-inline rpe-wrap" data-relive-word={word ?? ""}>
+                  <Button size="sm" variant={word === null ? "ghost" : undefined} busy={props.busy} disabled={props.busy || limit === undefined} onClick={() => go(word)}>
+                    {word === null ? (start.relive.length === 0 ? "Start" : "Start: as the skill decides") : `Start: ${word}`}
+                  </Button>
+                  {means === null ? null : <span class="rpe-meta">{means}</span>}
+                </li>
+              );
+            })}
+          </ul>
         </div>
       ) : (
         <div class="lre-inline rpe-wrap" data-confirm="true">

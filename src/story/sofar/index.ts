@@ -69,7 +69,7 @@ export type StorySoFarLeftOut = {
 };
 
 export interface StorySoFar {
-  /** The block as laid out; empty when the window leaves nothing out or the record holds nothing for it. */
+  /** The block as laid out; empty when no history lies before the first message the prompt holds, or the record holds nothing for it. */
   text: string;
   tokens: number;
   budget: number;

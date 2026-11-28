@@ -531,8 +531,8 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     }),
   );
   facts.add(loreIndex.facts());
-  // The story's counts work out the history window as the prompt's is cut, on the chat's own settings.
-  facts.add(storyFacts({ store, window: async (scope) => (await turnSettings(files, scope, app.log)).window, settings: global.numbers(STORY_FACT_SETTING_DEFS) }));
+  // The story's counts work out the history window as the prompt's is cut, on the chat's own settings, hidden messages read as they let agents read them.
+  facts.add(storyFacts({ store, history: (scope) => turnSettings(files, scope, app.log), settings: global.numbers(STORY_FACT_SETTING_DEFS) }));
   // A press of an action the turn was told is answered the moment an `act` of that action ends in it.
   const trace = turnTrace({ live: app.live, files, runs: new RunTimes(runs, (user, turn, actions) => void app.writes.run((db) => requests.answer(db, user, turn, actions), "keeping the presses a turn acted on").catch((error: unknown) => app.log.error("The presses a turn acted on could not be kept.", { turn, error: error instanceof Error ? error.message : String(error) }))), calls, log: app.log });
   app.kept.add("Turn runs going on", () => ({ count: runs.going }));

@@ -61,7 +61,7 @@ export const chatWindowReply = shape.named(
   "What the chat's history window is now, for its marker: whether it is on, the first history message it keeps on the chat's current path, the message just above that, how many messages lie above it, and how many of those the story does not cover yet.",
   shape.object({
     on: shape.field(shape.yesNo(), "The window is on for this chat."),
-    first: shape.field(shape.nullable(T), "Lumiverse's id of the first history message the window keeps, with the step and the hold as the chat's settings set them; null where it keeps all, or is off."),
+    first: shape.field(shape.nullable(T), "Lumiverse's id of the first history message the prompt holds: the first the window keeps, with the step and the hold as the chat's settings set them, or past it, where the chat's setting lets agents read hidden messages, the first one after it not hidden; null where nothing lies before it, or the window is off."),
     before: shape.field(shape.nullable(T), "Lumiverse's id of the history message just above `first`, the one the marker stands under; null where nothing is above it."),
     above: shape.field(shape.number(), "History messages above the window."),
     uncovered: shape.field(shape.number(), "Of those, how many the story record does not cover yet; a hidden message counts, among those above, only where the chat's setting lets agents read hidden messages."),
