@@ -338,6 +338,8 @@ export function lumiverseDoor(lanes: AdapterLanes, deps: AdapterDeps): Lumiverse
   const area: Area = {
     name: "lumiverse",
     liveKinds: [EXTENSION_KIND],
+    // How the extension stands with RPE, as the status route answers it, for the Assistant's service tools.
+    fills: { assistant: { extension } },
     async mount(at) {
       app = at;
       // Every connection that is RPE's is let in by its own key (RPE's own, or one taken at the swap), for the models that key is paired with, and answered under its own model name (R-109).

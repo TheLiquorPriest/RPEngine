@@ -1,0 +1,8 @@
+---
+description: How the Assistant's docs tools are called - docs_search and docs_read. It says how to call them, not when. Delete this file and an agent that finds them by search is given no such guide.
+---
+The docs family is the documents RPE ships, the documents of the harness RPE runs its agents on (which explain agent definitions, rules, hooks, skills, settings and the headers of the files the user writes), and, where the user has told RPE where Lumiverse's own folder is, Lumiverse's user guides and developer docs. Where the user asks how to change how the agents behave, the harness's documents are where to look first. docs_search looks for words across all of them and gives the best sections first, each named by its document and heading, and how it ranked them. docs_read reads one document, or one section of it by its heading, a page at a time; with no document named it lists the documents there are. Documents are named by their source and path, as docs_read lists them: `rpe/USER-GUIDE.md`, `harness/files.md`, `lumiverse-user/settings/users.md`, `lumiverse-developer/…`. Both only read, from files on this machine: nothing is fetched from the network. Each hit says which set it is from: `rpe` (RPE's), `harness` (the harness's) or `lumiverse-user` and `lumiverse-developer` (Lumiverse's). Where Lumiverse's folder is not set, only RPE's and the harness's documents are searched and the answer says so; the setting is `docs.lumiverseFolder`, set on the Settings page.
+
+    tool_use {"name": "docs_search", "args": {"query": "tidy now storage"}}
+    tool_use {"name": "docs_search", "args": {"query": "hooks.yml", "source": "harness"}}
+    tool_use {"name": "docs_read", "args": {"doc": "rpe/USER-GUIDE.md", "heading": "Storage"}}

@@ -13,6 +13,7 @@ import { treeSettingsOf, TREE_SETTINGS } from "./settings";
 import { RPE_GUIDANCE } from "./shipped";
 import { ChatMeasurer } from "./storage";
 import { type YourFiles, yourFiles } from "./service";
+import { type StorageService, storageService } from "./storage-service";
 
 /** What the tree takes from the turn lane: its chats and suggestions, whether a turn of a chat goes on, and the stack an agent gets. */
 export type TreeTakes = Omit<TreeRoutesDeps, "files" | "db" | "writes" | "now" | "backups" | "copiesKept" | "measurer">;
@@ -25,16 +26,21 @@ export function treeArea(takes: () => TreeTakes): Area {
   let measurer: ChatMeasurer | null = null;
   let timer: Timer | undefined;
   let files: YourFiles | null = null;
+  let storage: StorageService | null = null;
   return {
     name: "tree",
     tables: [TREE_TABLES],
     settings: TREE_SETTINGS,
-    // The Files page's work as functions, once the routes are made: what the Assistant's tools of the user's files call.
+    // The Files and Storage pages' work as functions, once the routes are made: what the Assistant's tools of the user's files and of what RPE keeps call.
     fills: {
       assistant: {
         yourfiles: () => {
           if (files === null) throw new Error("The tree's routes are not made yet.");
           return files;
+        },
+        storage: () => {
+          if (storage === null) throw new Error("The tree's routes are not made yet.");
+          return storage;
         },
       },
     },
@@ -50,6 +56,7 @@ export function treeArea(takes: () => TreeTakes): Area {
       const deps: TreeRoutesDeps = { files: at.paths.files, db: at.db, writes: at.writes, now: at.now, backups: at.paths.backups, copiesKept: at.config.database.copiesKept, measurer, ...taken };
       const kit = routeKit(deps);
       files = yourFiles(kit);
+      storage = storageService(kit);
       at.routes.add("tree", treeRoutes(deps, kit));
     },
     started: async (at) => {

@@ -5,11 +5,11 @@
 
 import type { LumiverseAccounts } from "./accounts";
 import type { App, Area } from "./app";
-import { backupsRoutes } from "./backups-route";
+import { type BackupOps, backupOps, backupsRoutes } from "./backups-route";
 import type { StoreCopier } from "./backup";
 import { installFacts, SERVER_SETTINGS } from "./config";
 import { PAGE_SETTINGS } from "./page-settings";
-import { serviceRoutes, type TurnsTimed } from "./service-routes";
+import { serviceOps, type ServiceOps, serviceRoutes, type TurnsTimed } from "./service-routes";
 import { signinDeps, signinRoutes } from "./signin-routes";
 import { type SettingsDeps, type SettingsService, type SettingsWrite, settingsRoutes, settingsService } from "./settings-routes";
 import { switchesRoutes } from "./switches-routes";
@@ -40,21 +40,34 @@ export function appArea(takes?: AppTakes): Area {
     if (settings === null) throw new Error("The settings were read before every area was mounted.");
     return settings;
   };
+  // What the service and backups routes do, as functions, made once the app is mounted: the Assistant's tools call them as the routes do.
+  let running: ServiceOps | null = null;
+  let kept: BackupOps | null = null;
+  const serviceNow = (): ServiceOps => {
+    if (running === null) throw new Error("The service's routes are not made yet.");
+    return running;
+  };
+  const backupsNow = (): BackupOps => {
+    if (kept === null) throw new Error("The backups' routes are not made yet.");
+    return kept;
+  };
   return {
     name: "app",
     settings: [...UPDATE_SETTINGS, ...SERVER_SETTINGS, ...PAGE_SETTINGS],
     fills: {
       // The app asks every area to look at the files before it reads the list of switches (the command line's, the page's).
       ...(listing === undefined ? {} : { listFiles: () => listing.look() }),
-      ...(takes === undefined ? {} : { assistant: { settings: { read: (user: string, chat: string | null) => service().read(user, chat), write: (user: string, asked: SettingsWrite) => service().write(user, asked) } } }),
+      ...(takes === undefined ? {} : { assistant: { settings: { read: (user: string, chat: string | null) => service().read(user, chat), write: (user: string, asked: SettingsWrite) => service().write(user, asked) }, service: serviceNow, backups: backupsNow } }),
     },
     ...(takes === undefined
       ? {}
       : {
           mount: (at: App) => {
             takes.opened(at);
-            at.routes.add("service", serviceRoutes(at, takes.turns));
-            at.routes.add("backups", backupsRoutes(at.paths, at.now, takes.stores));
+            running = serviceOps(at, takes.turns);
+            kept = backupOps(at.paths, at.now, takes.stores);
+            at.routes.add("service", serviceRoutes(at, takes.turns, running));
+            at.routes.add("backups", backupsRoutes(at.paths, at.now, takes.stores, kept));
             at.routes.add("switches", switchesRoutes(at.db, () => at.hooks.listFiles()));
             at.routes.add("signin", signinRoutes(signinDeps(at, takes.accounts ?? null)));
           },

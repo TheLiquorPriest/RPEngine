@@ -187,6 +187,7 @@ What each agent thinks at and may spend, its tools, and how its sessions are kep
 | Setting | Default | Where | In force | Appendix D.1 | What it does |
 |---|---|---|---|---|---|
 | `assistant.agent` | `assistant` | RPE-global.yml, or the RPE.yml of a character or a chat | at its next use | beyond Appendix D.1, for the owner's approval | The Assistant's definition: The agent definition the Assistant page talks with, by its name: the shipped assistant, or a definition of your own. |
+| `assistant.logLines` | `100` lines | RPE-global.yml, or the RPE.yml of a character or a chat | at its next use | beyond Appendix D.1, for the owner's approval | Log lines one read gives: The most lines of RPE's own log one service_log answers with, the newest first, when the call names no number; RPE keeps service.logLines of them. |
 | `talk.whileBusy` | `steer` | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | A message while the agent works: How a message to a thread whose agent is at work joins its work. steer: it goes in with the agent's next call, so the agent reads it at once, in the middle of what it is doing. follow-up: it waits until the agent has finished what it was doing, then the agent goes on with it. |
 | `talk.page` | `50` | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Threads a page: Threads listed in one page of a list of talk threads when the page asks for no number. |
 | `talk.entriesPage` | `100` | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | A thread's entries a page: Entries of a talk thread (the user's messages, the agent's words and thinking, its tool calls) in one page of the thread when the page asks for no number. |
@@ -195,9 +196,10 @@ What each agent thinks at and may spend, its tools, and how its sessions are kep
 
 | Setting | Default | Where | In force | Appendix D.1 | What it does |
 |---|---|---|---|---|---|
+| `docs.lumiverseFolder` | `` | RPE-global.yml | at its next use | beyond Appendix D.1, for the owner's approval | Lumiverse's folder, for its docs: The folder Lumiverse's code is in, the one that holds user-docs and developer-docs. Set, the Assistant's docs tools search Lumiverse's own docs from the files there, beside RPE's; left empty, they search RPE's alone and say so. Nothing is read from the network. |
 | `docs.searchHits` | `8` | RPE-global.yml, or the RPE.yml of a character or a chat | at its next use | beyond Appendix D.1, for the owner's approval | Sections a docs search gives: The most sections one docs_search answers with, best first; how many more matched is said. |
 | `docs.readLines` | `400` lines | RPE-global.yml, or the RPE.yml of a character or a chat | at its next use | beyond Appendix D.1, for the owner's approval | Lines of a doc read at once: The most lines of a doc one docs_read answers with; the rest is read on from where it stops. |
-| `docs.lumiverseRecheckMinutes` | `10` minutes | RPE-global.yml, or the RPE.yml of a character or a chat | at its next use | beyond Appendix D.1, for the owner's approval | Minutes Lumiverse's list of docs is kept: How long the list of the running Lumiverse's own docs is kept before it is read again; at 0 it is read at every search. |
+| `docs.lumiverseRecheckMinutes` | `10` minutes | RPE-global.yml, or the RPE.yml of a character or a chat | at its next use | beyond Appendix D.1, for the owner's approval | Minutes Lumiverse's docs are kept: How long Lumiverse's docs, read from its folder (docs.lumiverseFolder), are kept before the folder is read again; at 0 it is read at every search. |
 
 ## Turns and replies
 

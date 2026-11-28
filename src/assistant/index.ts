@@ -9,7 +9,7 @@ import type { NumberSettings } from "../app/setting-list";
 import { IFACE_SETTING_DEFS } from "../iface/kit";
 import { guidanceTexts } from "../turn/texts";
 import { type AssistantDeps, familyTools } from "./kit";
-import { ASSISTANT_AGENT, ASSISTANT_SETTINGS, type AssistantSettings, DOCS_SETTING_DEFS } from "./settings";
+import { ASSISTANT_AGENT, ASSISTANT_SETTINGS, type AssistantSettings, DOCS_LUMIVERSE_FOLDER, DOCS_SETTING_DEFS, SERVICE_SETTING_DEFS } from "./settings";
 import { FAMILIES } from "./tools/list";
 
 /** What the Assistant's tools of worlds read of the engine's own settings, as the engine's world tools read them. */
@@ -22,6 +22,6 @@ export { ASSISTANT_SETTINGS } from "./settings";
 export async function assistantTools(deps: AssistantDeps, scope: RunScope, files: FilesPort): Promise<HostTool[]> {
   const at = scope.chat === undefined ? { user: scope.user } : scope;
   const read = readConfig(await portTexts(files, at), deps.app.log, [...ASSISTANT_SETTINGS, ...Object.values(WORLD_DEFS)]);
-  const settings: AssistantSettings = { agent: String(read.value(ASSISTANT_AGENT)), ...read.numbers(DOCS_SETTING_DEFS), ...read.numbers(WORLD_DEFS) };
+  const settings: AssistantSettings = { agent: String(read.value(ASSISTANT_AGENT)), lumiverseFolder: String(read.value(DOCS_LUMIVERSE_FOLDER)), ...read.numbers(SERVICE_SETTING_DEFS), ...read.numbers(DOCS_SETTING_DEFS), ...read.numbers(WORLD_DEFS) };
   return await familyTools(FAMILIES, deps, guidanceTexts(files, at, deps.app.log), settings);
 }

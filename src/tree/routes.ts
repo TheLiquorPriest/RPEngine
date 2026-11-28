@@ -9,11 +9,12 @@ import { fileRoutes } from "./routes-files";
 import { storageRoutes } from "./routes-storage";
 import { suggestionRoutes } from "./routes-suggestions";
 import { yourFiles } from "./service";
+import { storageService } from "./storage-service";
 
 export type { TreeRoutesDeps };
 
 /** The tree's routes; `kit` is what they work through (made from `deps` where none is given), which the area holds to give the same service to the Assistant's tools. */
 export function treeRoutes(deps: TreeRoutesDeps, kit: RouteKit = routeKit(deps)) {
   const files = yourFiles(kit);
-  return [...storageRoutes(kit), ...fileRoutes(kit, files), ...suggestionRoutes(kit, files)] as const;
+  return [...storageRoutes(kit, storageService(kit)), ...fileRoutes(kit, files), ...suggestionRoutes(kit, files)] as const;
 }
