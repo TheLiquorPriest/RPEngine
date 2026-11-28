@@ -169,14 +169,36 @@ test("another user's job is not found, and is not cancelled", async () => {
   expect((await b.page<{ job: JobView }>("POST", `/api/v1/jobs/${job.id}/cancel`)).body.job).toMatchObject({ id: job.id, state: "cancelled" });
 });
 
-test("a job cut off by a restart is listed as interrupted at RPE's start, before any call of its user", async () => {
-  const b = await openTurnBed({ answers: [{ pieces: [{ hold: gate() }, { text: "The log holds three storm nights." }] }] });
+test("with durable.resumeJobs off, a job cut off by a restart is listed as interrupted at RPE's start, before any call of its user", async () => {
+  const b = await openTurnBed({ global: "durable:\n  resumeJobs: false\n", answers: [{ pieces: [{ hold: gate() }, { text: "The log holds three storm nights." }] }] });
   beds.push(b);
   const job = await heldJob(b, "Tally the keeper's log for the storm nights.");
   await b.restart();
   // Nothing calls the jobs in the user's name: what RPE keeps of the job, as RPH tells it, shows it interrupted all the same.
   const kept = await b.until("the job to be kept as interrupted", () => jobsEndedBetween(b.app.db, USER, CHAT, 0, Number.MAX_SAFE_INTEGER).find((j) => j.view.id === job.id && j.view.state === "interrupted"));
   expect(kept.view).toMatchObject({ id: job.id, state: "interrupted", brief: "Tally the keeper's log for the storm nights.", ended: expect.any(Number) });
+});
+
+test("a job cut off by a restart is listed as running again once its session's database is opened again, goes on from its call cut off, and ends done", async () => {
+  const b = await openTurnBed({ answers: [{ pieces: [{ hold: gate() }, { text: "The log holds three storm nights." }] }, { pieces: [{ text: "Three storm nights, all in the spring." }] }] });
+  beds.push(b);
+  const job = await heldJob(b, "Tally the keeper's log for the storm nights.");
+  await b.restart();
+  // RPE's start lists his jobs: the job goes on where its database kept it, and no page offers to resume it.
+  const again = await b.until("the job to run again", async () => {
+    const view = await b.turns.harness.jobs.get(USER, job.id);
+    return view !== undefined && view.state !== "interrupted" ? view : null;
+  });
+  expect(again.state === "queued" || again.state === "running" || again.state === "done").toBe(true);
+  expect(jobsEndedBetween(b.app.db, USER, CHAT, 0, Number.MAX_SAFE_INTEGER).filter((j) => j.view.id === job.id && j.view.state === "interrupted")).toEqual([]);
+  const ended = await b.until("the job to end", async () => {
+    const view = await b.turns.harness.jobs.get(USER, job.id);
+    return view?.ended !== undefined ? view : null;
+  });
+  expect(ended).toMatchObject({ id: job.id, state: "done" });
+  // Its run's trace, as the Jobs page reads it, says its work went on after the restart.
+  const trace = (await b.turns.trace.records(ended.scope)).filter((r) => r.run === job.id);
+  expect(trace.map((r) => r.event)).toContainEqual({ kind: "resumed", run: "job", agents: [expect.any(String)], after: "restart" });
 });
 
 /**

@@ -792,9 +792,11 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       if (!(error instanceof WritesClosed)) app.log.warn("A chat's newest state could not be stored after its turn; a restart works it out from the stored state before it.", { error: error instanceof Error ? error.message : String(error) });
     },
   );
-  // A job a restart cut off is kept as interrupted, and told, on its user's first call of the jobs (§13.5): each user the store holds is
-  // listed once now that the harness and the lane its end is told to are made, so his are shown as interrupted at once, before he calls.
-  // A list that fails is logged, and the start goes on.
+  // A job a restart cut off goes on where its root session's database keeps it, listed as running again with `resumed` in its trace,
+  // when `durable.resumeJobs` is on (as shipped); else, or for a job of an earlier build, it is kept as interrupted, with Resume, and
+  // told (§13.5). Either is RPH's, on its user's first call of the jobs: each user the store holds is listed once now that the harness
+  // and the lane its end is told to are made, so his jobs go on or are shown as interrupted at once, before he calls. A list that
+  // fails is logged, and the start goes on.
   for (const user of storeUsers(app.db)) {
     harness.jobs.list({ user, limit: 1 }).catch((error: unknown) => app.log.error("the jobs a restart cut off could not be listed at RPE's start", { user, error: error instanceof Error ? error.message : String(error) }));
   }
