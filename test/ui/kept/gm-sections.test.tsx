@@ -12,6 +12,7 @@ import type { GmView, StateView } from "../../../src/shared/state-view";
 import { createStore } from "../../../src/ui/store";
 import type { GmPageSection, GmSectionView } from "../../../src/ui/kept/gm/section";
 import { section as edits } from "../../../src/ui/kept/gm/edits";
+import { section as routines } from "../../../src/ui/kept/gm/routines";
 import { section as story } from "../../../src/ui/kept/gm/story";
 import { section as time } from "../../../src/ui/kept/gm/time";
 import { openPage, type Page, type PageElement, PageEvent } from "./dom";
@@ -205,5 +206,54 @@ describe("GM → Time", () => {
   test("a chat with no clock says so", async () => {
     const rig = await draw(time, {}, {}, () => null);
     expect(words(rig.root)).toContain("This chat plays no world, so it has no clock.");
+  });
+});
+
+describe("GM → Routines", () => {
+  const people = [
+    { id: "oda", name: "Oda", person: true },
+    { id: "wren", name: "Wren", person: true },
+    { id: "me", name: "Me", person: true, pov: true },
+    { id: "mill", name: "The mill", person: false },
+  ];
+  const gm = { entities: people, places: [], routineRoles: [{ entity: "wren", role: "enforced" }] } as unknown as Partial<GmView>;
+  const day = {
+    gm: {
+      entity: "oda",
+      name: "Oda",
+      tier: "near",
+      planned: true,
+      follow: { mode: "follows", awareness: "balanced", role: "informative", skips: "stay", chat: null },
+      skip: null,
+      settings: { awareness: "balanced", invitations: "player", sociability: "usual", planBend: "standard", roles: { live: "informative", near: "informative", far: "informative", background: "enforced" }, skips: { live: "stay", near: "stay", far: "stay", background: "routine" } },
+      blocks: [{ block: { id: "bake", label: "Bake", activity: "work", kind: "fixed", at: "06:00", minutes: 120 }, routine: "r", owner: { level: "own", name: "Oda", rank: 1 }, source: { type: "authored", label: "Authored" }, off: false, shadowed: [] }],
+      schedules: [],
+      day: { index: 3, label: "Day 3", blocks: [{ start: 360, end: 480, from: "06:00", to: "08:00", label: "Bake", activity: "work", place: null, placeName: null, kind: "work", reasons: [], origin: { type: "free" } }] },
+      story: [],
+      invitations: { made: [], received: [] },
+    },
+  };
+  const answer = (request: Record<string, unknown>): unknown => (request.op === "changed" ? { changed: [{ entity: "oda", name: "Oda", follow: { mode: "off", awareness: null, role: null, skips: null }, blocks: [], schedules: [] }] } : day);
+
+  test("lists the people but the player's, those this chat changed first, and opens one by a press", async () => {
+    const rig = await draw(routines, gm, {}, answer);
+    await until("the changes", () => words(rig.root).includes("Changed by you"));
+    expect(rig.root.querySelectorAll(".lre-listrow-title").map(words)).toEqual(["Oda", "Wren"]);
+    expect(words(rig.root)).toContain("Role set for this chat: Enforced");
+    await act(() => (rig.root.querySelector("button.lre-listrow-hit") as PageElement).click());
+    expect(rig.opened).toEqual(["oda"]);
+  });
+
+  test("a person opened shows their day and sends the follow form and a block's switch off as their own edits", async () => {
+    const rig = await draw(routines, gm, {}, answer, "oda");
+    await until("their day", () => words(rig.root).includes("Their day: Day 3"));
+    expect(rig.requests[0]).toMatchObject({ type: "lre.routine", chatId: "c1", op: "day", entity: "oda", view: "gm" });
+    await act(() => button(rig.root, "No routine").click());
+    await act(() => button(rig.root, "Save").click());
+    await until("the follow edit", () => rig.edited.length === 1);
+    expect(rig.edited[0]?.ops).toEqual([{ op: "routine_follow", entity: "oda", mode: "off", awareness: null, role: null, skips: null }]);
+    await act(() => button(rig.root, "Switch off").click());
+    await until("the block edit", () => rig.edited.length === 2);
+    expect(rig.edited[1]?.ops).toEqual([{ op: "routine_block", entity: "oda", block: "bake", value: { id: "bake", off: true } }]);
   });
 });

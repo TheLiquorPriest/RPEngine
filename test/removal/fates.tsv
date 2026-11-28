@@ -435,6 +435,7 @@ src/frontend/gm/mode.tsx	removed	PlanSwap-9	ui	GM mode's old views, folded into 
 src/frontend/gm/parts.ts	kept	things
 src/frontend/gm/pins.tsx	removed	PlanSwap-9	ui	GM mode's old views, folded into World, Cast, Story and Turn (§14 l.1539)
 src/frontend/gm/pins.tsx	piece	PlanChatUI-B4	src/frontend/build/upgrade.tsx	the upgrade part
+src/frontend/gm/routines.tsx	kept	things		GM → Routines (src/ui/kept/gm/routines.tsx): the body of the section, which reads castlife's routine builders and so cannot live in src/ui/
 src/frontend/gm/section-preview.tsx	removed	PlanSwap-9	ui	GM mode's old views, folded into World, Cast, Story and Turn (§14 l.1539)
 src/frontend/gm/sections.tsx	removed	PlanSwap-9	ui	GM mode's old views, folded into World, Cast, Story and Turn (§14 l.1539)
 src/frontend/gm/spawn.tsx	kept	things		GM → People's Spawn form (src/ui/kept/gm/people.tsx)
