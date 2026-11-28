@@ -7,7 +7,7 @@
 //   files/ALL-AGENTS.md …       the user's own global files, beside .agents/ .rules/ .skills/ …
 //   files/persistent-workspace/ the global notes (R-175): every chat's agents read them, he writes them
 //   files/defaults/             every shipped file: RPH's own, with RPE's laid over them
-//   files/chats/<c>/            AGENTS.md, agents/, rules/, skills/ of a character
+//   files/chats/<c>/            RPE.yml, AGENTS.md, agents/, rules/, skills/ of a character
 //   files/chats/<c>/<chat>/     RPE.yml, the chat's files, rules/ skills/ agents/ hooks/,
 //                               persistent-workspace/{story,engine,prose,notes}/,
 //                               workspace/{shared,agents/<definition>}/, sessions/
@@ -32,6 +32,8 @@ export const CHATS_FOLDER = "chats";
 export const GLOBAL_CONFIG = GLOBAL_CONFIG_FILE;
 /** A chat's config file. */
 export const CHAT_CONFIG = "RPE.yml";
+/** A character's config file: the settings of every chat of that character, between the user's own and a chat's. */
+export const CHARACTER_CONFIG = "RPE.yml";
 /** The keys of a level's config file the files layer reads, as a config writes them (RPH's `CONFIG_KEYS`, under `stack`): the files switched off, read at every level, added for a kind of turn, added to stacks, and pinned. */
 export const FILE_KEYS = { off: "stack.off", layered: "stack.layered", added: "stack.added", instructions: "stack.instructions", pins: "stack.pins" } as const;
 /** The name a scope gives for "no chat" where the harness asks for a chat's stack but a page names none: no chat has an id that begins with `~`, so it is never placed, and its view is the shipped and global levels alone. */

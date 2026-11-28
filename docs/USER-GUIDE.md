@@ -578,7 +578,7 @@ Everything that decides how RPE's agents behave is written in plain files: how a
 |---|---|---|
 | Shipped | `files/defaults/` | Every file RPE ships. Read-only, and laid out again at every start. |
 | Yours | `files/` | Your own files, for every chat. |
-| A character's | `files/chats/<character>-<id>/` | Your files for every chat with one character or group. |
+| A character's | `files/chats/<character>-<id>/` | Your files for every chat with one character or group, with its config file `RPE.yml`. |
 | A chat's | `files/chats/<character>-<id>/<chat>-<id>/` | Your files for one chat, with its config file `RPE.yml`. |
 
 A file at a nearer level replaces the file of the same name at a farther one (only `AGENTS.md` adds up, the character's and the chat's both). A shipped file can be switched off without replacing it. When an update changes a shipped file you replaced, your file is kept, and the Files page says the default changed.
@@ -806,7 +806,7 @@ Neither is a turn of RPE: no agent plays in them.
 
 **Settings** holds every setting RPE and its harness read, found by what it does: in sections of plain words, chosen from a row of them (a column beside the settings on a wide page), with **Find a setting** over every name and what it does, and **Changed** to show only the ones you changed. Each setting shows what it does, the control that fits it, its unit, the advice its value passes, what was shipped with the way back to it, and where it is set. A switch or a choice is written at once; a typed value waits for **Save** (or Enter). RPE takes or refuses a value in its own words.
 
-With a chat open, **Where a change goes** chooses **For every chat** or **For this chat only**. Your changes for every chat are kept in `files/RPE-global.yml`; a chat's own in its `RPE.yml`. The settings set for one connection or one agent at a time are a table, a row for each: press a cell to change it. **Server and service** lists what the server's own command line sets (`rpe up`, `rpe lumiverse`) and [anything that runs a command or calls out](#what-runs-a-command-or-calls-out): no page can change those. Every setting, its default and what it does is in [settings.md](settings.md).
+With a chat open, **Where a change goes** chooses **For every chat**, **For this character's chats** or **For this chat only**. Your changes for every chat are kept in `files/RPE-global.yml`; those for every chat of a character in the `RPE.yml` of its folder; a chat's own in its `RPE.yml`. The nearer file wins, key by key: a chat's over its character's, its character's over yours. The settings set for one connection or one agent at a time are a table, a row for each: press a cell to change it. **Server and service** lists what the server's own command line sets (`rpe up`, `rpe lumiverse`) and [anything that runs a command or calls out](#what-runs-a-command-or-calls-out): no page can change those. Every setting, its default and what it does is in [settings.md](settings.md).
 
 **On this device** holds what this browser keeps for itself, not in RPE's settings and not on your other devices: **Show ids**, which shows each id beside its name in Build (people, places, things, kinds, tables and the rest), for when a rule, a formula or a line of lore names one by its id. Play shows names only.
 

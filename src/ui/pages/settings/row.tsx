@@ -49,7 +49,7 @@ export function SettingRow(props: SettingRowProps) {
   const back = wayBack(s, level);
   const changed = isChanged(s);
   const advice = adviceFor(s.advice, draft === undefined ? s.value : draft);
-  const onlyHere = props.level === "chat" && level !== "chat";
+  const onlyHere = props.level !== "global" && level !== props.level;
   // A nearer level's own value stands over a change made at a farther one: the row says so beside the control.
   const nearer = !s.joined && s.from !== null && LEVEL_ORDER.indexOf(s.from) > LEVEL_ORDER.indexOf(level) ? s.from : null;
   return (

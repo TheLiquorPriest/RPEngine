@@ -16,14 +16,14 @@ import { lstat, readdir } from "node:fs/promises";
 import type { BigIntStats } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import type { FileKind, Layer, LayerLevel, OwnerWrite, Places, RefusalReason, RunScope, Writer } from "rp-harness/contract";
-import { CHARACTER_FOLDERS, CHAT_CONFIG, CHAT_FOLDERS, CHATS_FOLDER, GENERATED_FILES, GLOBAL_CONFIG, GLOBAL_FOLDERS, JOBS_FOLDER, MOUNTS, NOTES_FOLDER, SESSION_WRITABLE, SESSIONS_FOLDER, SHIPPED_FOLDER, TURN_WRITABLE, TURNS_FOLDER, WORKSPACE_FOLDER } from "./layout";
+import { CHARACTER_CONFIG, CHARACTER_FOLDERS, CHAT_CONFIG, CHAT_FOLDERS, CHATS_FOLDER, GENERATED_FILES, GLOBAL_CONFIG, GLOBAL_FOLDERS, JOBS_FOLDER, MOUNTS, NOTES_FOLDER, SESSION_WRITABLE, SESSIONS_FOLDER, SHIPPED_FOLDER, TURN_WRITABLE, TURNS_FOLDER, WORKSPACE_FOLDER } from "./layout";
 
 /** The levels, farthest first, as every chat has them. */
 export function treeLayers(): Layer[] {
   return [
     { level: "shipped", mount: MOUNTS.shipped, folders: { ...GLOBAL_FOLDERS }, config: GLOBAL_CONFIG },
     { level: "global", mount: MOUNTS.global, folders: { ...GLOBAL_FOLDERS }, config: GLOBAL_CONFIG },
-    { level: "character", mount: MOUNTS.character, folders: { ...CHARACTER_FOLDERS } },
+    { level: "character", mount: MOUNTS.character, folders: { ...CHARACTER_FOLDERS }, config: CHARACTER_CONFIG },
     { level: "chat", mount: "", folders: { ...CHAT_FOLDERS }, config: CHAT_CONFIG },
   ];
 }
@@ -51,9 +51,9 @@ export function writableFor(places: Places, writer: Writer | OwnerWrite): string
   return writer === "harness" ? [...places.writable, places.session] : places.writable;
 }
 
-/** Why the owner's own press may not write `at`: through the port only the config file of the chat's level or the global one is his to write (`OwnerWrite`). */
+/** Why the owner's own press may not write `at`: through the port only the config file of the chat's level, a character's or the global one is his to write (`OwnerWrite`). */
 export function ownerRefusalFor(at: Located): RefusalReason | undefined {
-  const config = at.level === "chat" ? CHAT_CONFIG : at.level === "global" ? GLOBAL_CONFIG : null;
+  const config = at.level === "chat" ? CHAT_CONFIG : at.level === "character" ? CHARACTER_CONFIG : at.level === "global" ? GLOBAL_CONFIG : null;
   if (config !== null && at.rest.length === 1 && at.rest[0] === config) return undefined;
   return at.level === "shipped" ? "mounted" : "yours";
 }

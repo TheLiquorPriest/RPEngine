@@ -70,10 +70,11 @@ test("every setting RPH and RPE read is listed for a chat: the value in force, i
   expect(body.files.map((f) => [f.level, f.file])).toEqual([
     ["shipped", "@shipped/RPE-global.yml"],
     ["global", "@global/RPE-global.yml"],
+    ["character", "@character/RPE.yml"],
     ["chat", "RPE.yml"],
   ]);
-  // The chat's level over the global one; the shipped file's value where neither sets it; the default where no file does.
-  expect(setting(body, "history.window")).toMatchObject({ value: 12, default: 40, from: "chat", file: "RPE.yml", orNone: true, levels: ["global", "chat"] });
+  // The chat's level over its character's and the global one; the shipped file's value where none sets it; the default where no file does.
+  expect(setting(body, "history.window")).toMatchObject({ value: 12, default: 40, from: "chat", file: "RPE.yml", orNone: true, levels: ["global", "character", "chat"] });
   expect(setting(body, "turn.lead")).toMatchObject({ value: "author", from: "shipped", file: "@shipped/RPE-global.yml" });
   expect(setting(body, "history.step")).toMatchObject({ value: null, default: null, from: null, file: null });
   expect(setting(body, "compaction.reserveTokens")).toMatchObject({ value: 16_384, default: 16_384, from: null });

@@ -7,7 +7,7 @@
 // in force; and a value written into the config file of one level, as the user would write it.
 //
 // The levels are those of the agents' tree that have a config file, farthest first: the shipped
-// `RPE-global.yml`, the user's own, and the chat's `RPE.yml`. They are read by the one reader of the
+// `RPE-global.yml`, the user's own, a character's `RPE.yml` (every chat of that character) and the chat's `RPE.yml`. They are read by the one reader of the
 // config levels (`config-read.ts`), as every area reads them. The shipped one is never written. A
 // write changes only the key's own lines, so the user's comments and the rest of the file stay as they
 // were. The write is a function as well as a route (`writeSetting`), for the parts of RPE that write a
@@ -139,7 +139,7 @@ export type SettingsReply = Infer<typeof settingsReply>;
 
 const settingsWrite = shape.named(
   "SettingsWrite",
-  "A key written at a level, a chat's naming the chat (left out or null: no chat): its value, null to take the key away at that level, or `none: true` to set `~`.",
+  "A key written at a level, a chat's or a character's naming the chat (a character's: any chat of that character; left out or null: no chat): its value, null to take the key away at that level, or `none: true` to set `~`.",
   shape.object({ level: layerLevel, chat: shape.optional(shape.nullable(shape.text({ blank: false }))), key: shape.text({ blank: false }), value: shape.optional(shape.json()), none: shape.optional(shape.yesNo()) }),
 );
 export type SettingsWrite = Infer<typeof settingsWrite>;
@@ -218,8 +218,8 @@ async function settingsNow(deps: SettingsDeps, user: string, chat: string | null
 export async function writeSetting(deps: Pick<SettingsDeps, "settings" | "levels">, asked: SettingsWrite): Promise<void> {
   if (asked.value === undefined && asked.none !== true) throw new RouteError(400, 'Send the setting\'s "value" (null takes the key away at that level), or "none": true to set ~.');
   const body = { level: asked.level, chat: asked.chat ?? null, key: asked.key, value: asked.value ?? null, none: asked.none === true };
-  if (body.level === "shipped") throw new RouteError(400, "The shipped file is never written: set the value at the global level, or a chat's.");
-  if (body.level === "chat" && body.chat === null) throw new RouteError(400, 'Name the chat whose level this is: "chat": "<its id>".');
+  if (body.level === "shipped") throw new RouteError(400, "The shipped file is never written: set the value at the global level, a character's or a chat's.");
+  if ((body.level === "chat" || body.level === "character") && body.chat === null) throw new RouteError(400, body.level === "chat" ? 'Name the chat whose level this is: "chat": "<its id>".' : 'Name a chat of the character whose level this is: "chat": "<its id>".');
   const found = settingOfKey(deps.settings, body.key);
   if (found === null) throw new RouteError(400, `RPE reads no setting "${body.key}".`);
   const { def, name } = found;
@@ -233,7 +233,7 @@ export async function writeSetting(deps: Pick<SettingsDeps, "settings" | "levels
     if (!taken.ok) throw new RouteError(400, taken.why);
     value = taken.value;
   }
-  const target = (await deps.levels(body.chat, body.level === "chat")).find((l) => l.level === body.level);
+  const target = (await deps.levels(body.chat, body.level === "chat" || body.level === "character")).find((l) => l.level === body.level);
   if (target === undefined) throw new RouteError(409, `The ${body.level} level has no config file.`);
   await oneFileAtATime(target.disk, async () => {
     const text = (await readText(target.disk)) ?? "";
