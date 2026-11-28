@@ -6,7 +6,7 @@ import { h } from "preact";
 import type { SettingView, StorageKindsReply, StoragePruneReply, StorageReply } from "../../../src/shared/api";
 import { NO_STORAGE, StorageView, type StorageViewProps, storageCalls, storageControl, type StorageShown } from "../../../src/ui/pages/storage";
 import { askingClient, settle } from "../asking";
-import { expand, press, textOf } from "../vnodes";
+import { elements, expand, press, textOf } from "../vnodes";
 
 const KINDS: StorageKindsReply = { kinds: [{ kind: "turn-folders", name: "Turn folders kept whole", count: 50, bytes: 4_000_000, oldest: Date.UTC(2026, 9, 1), kept: { by: "setting", setting: "retention.turnFolders", value: 50 } }, { kind: "notes", name: "Agents' notes", count: 3, bytes: 900, oldest: null, kept: { by: "chat" } }], lastPrune: null, lastTidy: null };
 const CHATS = (names: string[], next: string | null): StorageReply => ({ chats: names.map((n) => ({ chat: n, folder: `${n}-f`, bytes: 1000, areas: { notes: 1, workspace: 0, turns: 2, sessions: 3, files: 4 }, rows: 500, measured: 1 })), next, global: 10, globalNotes: 1, shipped: 20, database: 30, rest: 5 });
@@ -103,6 +103,48 @@ describe("the Storage page", () => {
     asked.find((a) => a.key === "POST /api/v1/backups")?.answer({ name: "rpe-backup-20261117T120000Z.tar", bytes: 4_000_000, files: 40, sha256: "ab", skipped: [] });
     await settle();
     expect(view({ making: last.making }).text).toContain("Made rpe-backup-20261117T120000Z.tar in the backups folder");
+    control.stop();
+  });
+
+  test("each kind its setting prunes has a press that asks for that prune over every chat, and Tidy now asks for every kind; the chat line shows its workspace", () => {
+    const kinds: StorageKindsReply = {
+      kinds: [
+        { kind: "sessions-closed", name: "Closed sessions", count: 4, bytes: 9_000, oldest: Date.UTC(2026, 9, 2), kept: { by: "setting", setting: "retention.closedSessions", value: null }, prune: "closed-sessions" },
+        { kind: "empty-folders", name: "Empty folders RPE drew", count: 2, bytes: 0, oldest: null, kept: { by: "setting", setting: "storage.tidy.emptyFolders", value: true }, note: "Only inside sessions' folders.", prune: "empty-folders" },
+        { kind: "notes", name: "Agents' notes", count: 3, bytes: 900, oldest: null, kept: { by: "chat" } },
+      ],
+      lastPrune: null,
+      lastTidy: null,
+    };
+    const page = view({ kinds, chats: CHATS(["a"], null) });
+    expect(page.text).toContain("Only inside sessions' folders.");
+    expect(page.text).toContain("The tidy by itself has never run.");
+    expect(page.text).toContain("workspace 0 bytes");
+    press(page.tree, "Tidy now");
+    const prunes = elements(page.tree).filter((e) => e.type === "button" && textOf(e.props.children) === "Prune by its setting");
+    expect(prunes).toHaveLength(2);
+    for (const b of prunes) (b.props.onClick as () => void)();
+    expect(page.calls).toEqual(["prune:tidy", "prune:closed-sessions", "prune:empty-folders"]);
+  });
+
+  test("the tidy by itself's last run says when and what it took, kind by kind; a plan of empty folders counts the folders", async () => {
+    const page = view({ kinds: { ...KINDS, lastTidy: { at: Date.UTC(2026, 10, 3, 9), files: 14, bytes: 3_145_728, took: [{ kind: "session", places: 2, files: 12, bytes: 3_000_000 }, { kind: "empty-folder", places: 3, files: 0, bytes: 0 }, { kind: "workspace-file", places: 2, files: 2, bytes: 145_728 }] } } });
+    expect(page.text).toContain("took 14 files, 3.0 MB: 2 closed sessions, 3 empty folders, 2 workspace files.");
+    const { client, asked } = askingClient();
+    let last: StorageShown = NO_STORAGE;
+    const control = storageControl(storageCalls(client), () => 50, (s) => (last = s));
+    control.ask({ what: "empty-folders" }, "Empty folders RPE drew past what is kept");
+    const dry = asked.filter((a) => a.key === "POST /api/v1/storage-prune").at(-1);
+    expect(dry?.body).toEqual({ what: "empty-folders" });
+    dry?.answer({ plan: "p-3", removed: false, files: 0, bytes: 0, items: [{ kind: "empty-folder", path: "chats/w/c/sessions/s-1/scratch", files: 0, bytes: 0 }] });
+    await settle();
+    const question = view({ prune: last.prune }).text;
+    expect(question).toContain("This would take 1 empty folder, 0 bytes");
+    expect(question).toContain("chats/w/c/sessions/s-1/scratch · empty");
+    control.ask({ what: "tidy" }, "Every kind, as its setting keeps it");
+    asked.filter((a) => a.key === "POST /api/v1/storage-prune").at(-1)?.answer({ plan: "p-4", removed: false, files: 0, bytes: 0, items: [] });
+    await settle();
+    expect(view({ prune: last.prune }).text).toContain("Nothing would go: every kind is within what its setting keeps.");
     control.stop();
   });
 

@@ -1,11 +1,13 @@
-// Storage (plan §14, §5.1, §5.5): what RPE keeps and how much, on disk and in the database: each kind with how
-// many, how big, the oldest, how long it is kept (the setting that decides it opens on Settings) and when he last
-// pruned; every chat, a page at a time, with its folder by area and its rows of the database; the notes agents
-// lean on, each opening on Files; the backups and copies of the database; and pruning on request, told first
-// exactly what will go and what stays, then taken on his yes. What RPE refuses is shown in its words.
+// Storage (plan §14, §5.1, §5.5, item 10): what RPE keeps and how much, on disk and in the database: each kind
+// with how many, how big, the oldest, how long it is kept (the setting that decides it opens on Settings), a word
+// more where its setting does not say it all, and a press that prunes it by that setting; Tidy now, every kind
+// by its setting in one plan; when he last pruned, and the tidy by itself's last run with what it took; every
+// chat, a page at a time, with its folder by area and its rows of the database; the notes agents lean on, each
+// opening on Files; the backups and copies of the database; and pruning, told first exactly what will go and
+// what stays, then taken on his yes. What RPE refuses is shown in its words.
 
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { BackupShown, ChatStorageRow, SettingView, StorageKindRow, StoragePruneAsk } from "../../../shared/api";
+import type { BackupShown, ChatStorageRow, SettingView, StorageKindRow, StoragePruneAsk, TidyRun } from "../../../shared/api";
 import { useApp } from "../../app";
 import { Badge, Banner, Button, Disclosure, PageHeader, Row, Section } from "../../../frontend/components";
 import type { PageEntry } from "../../page-entry";
@@ -35,7 +37,30 @@ function KeptWords(props: { row: StorageKindRow; setting: SettingView | undefine
   );
 }
 
-function KindsSection(props: { shown: StorageShown; settings: ReadonlyMap<string, SettingView> | null; onSetting(key: string): void }) {
+/** What the tidy by itself took of each kind of place, in a page's words. */
+const TOOK_WORDS: Readonly<Record<string, string>> = {
+  "turn-folder": "turn folders' snapshots",
+  session: "closed sessions",
+  "workspace-file": "workspace files",
+  "job-session": "jobs' sessions",
+  "empty-folder": "empty folders",
+  suggestions: "decided suggestions",
+  "note-versions": "note versions",
+};
+
+/** The tidy's last run by itself, and what it took; that it never ran, where it did not. */
+function LastTidy(props: { run: TidyRun | null }) {
+  const { run } = props;
+  if (run === null) return <p class="rpe-meta" data-last-tidy>The tidy by itself has never run.</p>;
+  const took = run.took.map((t) => `${t.places} ${TOOK_WORDS[t.kind] ?? t.kind}`).join(", ");
+  return (
+    <p class="rpe-meta" data-last-tidy>
+      The tidy by itself last ran on {when(run.at)} and {run.took.length === 0 ? "took nothing: nothing was past what its settings keep." : `took ${counted(run.files, "file")}, ${bytesWords(run.bytes)}: ${took}.`}
+    </p>
+  );
+}
+
+function KindsSection(props: { shown: StorageShown; settings: ReadonlyMap<string, SettingView> | null; onSetting(key: string): void; onPrune(ask: StoragePruneAsk, title: string): void }) {
   const { kinds, kindsProblem } = props.shown;
   return (
     <Section title="What RPE keeps" id="kinds">
@@ -50,15 +75,27 @@ function KindsSection(props: { shown: StorageShown; settings: ReadonlyMap<string
         ) : null
       ) : (
         <div class="lre-stack" data-kinds>
+          <div class="lre-inline rpe-wrap">
+            <Button size="sm" onClick={() => props.onPrune({ what: "tidy" }, "Every kind, as its setting keeps it")} title="Prunes every kind below as its setting keeps it, in one plan you see first; never a chat with a turn going on.">
+              Tidy now
+            </Button>
+          </div>
           {kinds.kinds.map((row) => (
             <div key={row.kind} class="rpe-entry" data-kind={row.kind}>
               <Row k={row.name} v={`${counted(row.count, "item")} · ${bytesWords(row.bytes)}`} sub={row.oldest === null ? undefined : `the oldest from ${when(row.oldest)}`} />
               <p class="rpe-meta">
                 <KeptWords row={row} setting={row.kept.by === "setting" ? props.settings?.get(row.kept.setting) : undefined} onSetting={props.onSetting} />
               </p>
+              {row.note === undefined ? null : <p class="rpe-meta">{row.note}</p>}
+              {row.prune === undefined ? null : (
+                <Button size="sm" variant="ghost" onClick={() => props.onPrune({ what: row.prune as StoragePruneAsk["what"] }, `${row.name} past what is kept`)}>
+                  Prune by its setting
+                </Button>
+              )}
             </div>
           ))}
           <p class="rpe-meta">{kinds.lastPrune === null ? "You have never pruned." : `You last pruned on ${when(kinds.lastPrune)}.`}</p>
+          <LastTidy run={kinds.lastTidy} />
         </div>
       )}
     </Section>
@@ -73,7 +110,7 @@ function ChatLine(props: { chat: ChatStorageRow; open: boolean; onNotes(chat: st
     <li class="lre-stack rpe-entry" data-chat={chat.chat}>
       <Row k={chat.folder} v={bytesWords(chat.bytes)} sub={chat.rows === undefined ? undefined : `${bytesWords(chat.rows)} of the database`} />
       <p class="rpe-meta">
-        Notes {bytesWords(chat.areas.notes)} · turns {bytesWords(chat.areas.turns)} · sessions {bytesWords(chat.areas.sessions)} · files {bytesWords(chat.areas.files)}
+        Notes {bytesWords(chat.areas.notes)} · workspace {bytesWords(chat.areas.workspace)} · turns {bytesWords(chat.areas.turns)} · sessions {bytesWords(chat.areas.sessions)} · files {bytesWords(chat.areas.files)}
         {chat.measured == null ? " · not measured yet; its sizes come at the next read" : ""}
       </p>
       {deleted ? <Badge tone="warn">Lumiverse deleted this chat</Badge> : null}
@@ -112,6 +149,7 @@ const ITEM_WORDS: Readonly<Record<string, { unit: string; label: string | null }
   "note-versions": { unit: "note version", label: "Note versions past how far back they are kept" },
   "chat-rows": { unit: "database row", label: null },
   "derived-rows": { unit: "database row", label: null },
+  "empty-folder": { unit: "empty folder", label: null },
 };
 
 /** What a prune says when it finds nothing to take, by what it was asked to prune. */
@@ -137,6 +175,11 @@ function unitOf(items: readonly { kind: string }[]): string {
   return units.size === 1 ? [...units][0] ?? "item" : "item";
 }
 
+/** How much a plan takes: its files, or, where it holds only empty folders, those folders. */
+function amountOf(plan: { files: number; items: readonly { kind: string }[] }): string {
+  return plan.files === 0 ? counted(plan.items.length, unitOf(plan.items)) : counted(plan.files, unitOf(plan.items.filter((i) => i.kind !== "empty-folder")));
+}
+
 function PruneQuestion(props: { prune: PruneShown; onConfirm(): void; onDismiss(): void }) {
   const { prune } = props;
   const plan = prune.done ?? prune.plan;
@@ -153,12 +196,12 @@ function PruneQuestion(props: { prune: PruneShown; onConfirm(): void; onDismiss(
         ) : (
           <>
             <span>
-              {prune.done === null ? "This would take" : "It took"} {counted(plan.files, unitOf(plan.items))}, {bytesWords(plan.bytes)}:
+              {prune.done === null ? "This would take" : "It took"} {amountOf(plan)}, {bytesWords(plan.bytes)}:
             </span>
             <ul class="rpe-reports">
               {plan.items.map((item) => (
                 <li key={`${item.kind}-${item.path}`}>
-                  {ITEM_WORDS[item.kind]?.label ?? item.path} · {counted(item.files, ITEM_WORDS[item.kind]?.unit ?? "file")} · {bytesWords(item.bytes)}
+                  {ITEM_WORDS[item.kind]?.label ?? item.path} · {item.kind === "empty-folder" ? "empty" : counted(item.files, ITEM_WORDS[item.kind]?.unit ?? "file")} · {bytesWords(item.bytes)}
                 </li>
               ))}
             </ul>
@@ -267,7 +310,7 @@ export function StorageView(props: StorageViewProps) {
       <PageHeader title="Storage" subtitle="What RPE keeps, how much, and for how long." />
       {shown.prune === null ? null : <PruneQuestion prune={shown.prune} onConfirm={props.onConfirm} onDismiss={props.onDismiss} />}
       {shown.making === null ? null : <BackupQuestion making={shown.making} onMake={props.onMakeBackup} onDismiss={props.onDismissBackup} />}
-      <KindsSection shown={shown} settings={props.settings ?? null} onSetting={props.onSetting} />
+      <KindsSection shown={shown} settings={props.settings ?? null} onSetting={props.onSetting} onPrune={props.onPrune} />
       <Section title="Everything" id="totals">
         {totals === null ? (
           <p class="lre-muted rpe-line">Reading what the tree takes…</p>

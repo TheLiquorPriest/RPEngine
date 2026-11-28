@@ -814,12 +814,18 @@ With a chat open, **Where a change goes** chooses **For every chat** or **For th
 
 **Storage** shows what RPE keeps and how much, on disk and in its database:
 
-- **What RPE keeps**: each kind, with how many, how big, the oldest, how long it is kept ("kept as" the setting that decides it says, which opens on Settings; "kept until its chat is deleted or you prune it"; or "RPE never removes it") and when you last pruned it;
+- **What RPE keeps**: each kind, with how many, how big, the oldest, how long it is kept ("kept as" the setting that decides it says, which opens on Settings; "kept until its chat is deleted or you prune it"; or "RPE never removes it") and a word more where the setting does not say it all; the chats' workspaces, closed sessions, the files of sessions before their database, jobs' sessions, the empty folders RPE drew and what the migration carried are kinds of their own. A kind its setting prunes has **Prune by its setting**, over every chat; **Tidy now** prunes every kind by its setting in one plan. Below, when you last pruned, and when the tidy by itself last ran and what it took;
 - **Chat by chat**: each chat's folder by area and its rows of the database, with its notes; a chat Lumiverse deleted says so, with **Prune what is left of it**;
 - **The notes agents lean on**, each opening on the Files page;
 - **Backups and copies of the database**, with **Make a backup now**.
 
-Nothing is pruned by a press alone: **Prune old turn folders**, **Prune closed sessions' files**, and, on a chat's line, **Prune note versions past what is kept** and **Prune decided suggestions past what is kept** first say exactly what would go and what stays, and take exactly that on **Yes, prune exactly that**. **Make a backup now** first says what it would make (one archive in the backups folder, with the database and the files of the tree, and their size), and makes it on **Yes, make it**: the same archive as `rpe backup`.
+Nothing is pruned by a press alone: **Prune by its setting**, **Tidy now**, **Prune old turn folders**, **Prune closed sessions' files**, and, on a chat's line, **Prune note versions past what is kept** and **Prune decided suggestions past what is kept** first say exactly what would go and what stays, and take exactly that on **Yes, prune exactly that**. **Make a backup now** first says what it would make (one archive in the backups folder, with the database and the files of the tree, and their size), and makes it on **Yes, make it**: the same archive as `rpe backup`.
+
+What each kind keeps is a setting under **What is kept** on Settings, and as shipped each keeps everything: **Closed sessions kept** (a chat's newest closed sessions kept whole, each with its folder and database), **Days a workspace file is kept untouched**, and **Days the sessions of jobs of no chat are kept** (counted from the job's end). **Tidy removes empty folders**, on as shipped, lets a prune or a tidy remove the empty folders inside sessions' folders. Nothing of these ever takes your own files, `persistent-workspace/`, what the migration carried (`files/imported/`), a backup, a session open or still at work, the session of a chat's newest scene, a job's session while the job runs, or anything of a chat while one of its turns goes on.
+
+**Tidy by itself** (`storage.tidy.auto`, off as shipped) runs Tidy now's plan after a turn's reply has landed, at most once every **Hours between tidies** (`storage.tidy.everyHours`, 24 as shipped); each run is logged and shown on this page, and it does not count as your own prune.
+
+While RPE runs, it holds open the store of each session at work (the scene being played, a job under way, and for a while after), and nothing else can read such a store. **Make a backup now**, and `rpe backup`, leave it out: they say first, before anything else, which sessions the backup does **not** hold and why, and make the rest. Stop RPE first for a backup that holds everything.
 
 ### The Runtime page
 
