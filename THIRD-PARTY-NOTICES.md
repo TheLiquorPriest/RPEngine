@@ -6,6 +6,7 @@ LumiRPEngine's built bundles in `dist/` contain the third-party code listed here
 - `dist/backend.js`: LumiAH's extension code (the `lumi-ah` package).
 - `dist/frontend.js`: LumiAH's page code (the `lumi-ah` package) and Preact.
 - `dist/agent-kit.js`, `dist/lumirpengine.js` and `dist/worker/background-lane.js`: no third-party code.
+- `dist/guidance/.skills/`: skills adapted from story-skills (below), new text with none of story-skills' own.
 
 Bundling drops the comments of the files it takes in, and with them the copyright headers some of those files carry; the notices are given here instead. Each licence text below is the one the package ships, reproduced as it is. Where a package ships none, the text is the one in its source repository, named with it.
 
@@ -79,6 +80,52 @@ LumiAH's licence, from `LICENSE` at that commit:
 MIT License
 
 Copyright (c) 2026 TheLiquorPriest
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## Skills adapted from story-skills
+
+Skills in `guidance/.skills/` (shipped in `dist/guidance/.skills/`) are adapted from story-skills by Daniel Dewhurst (https://github.com/danjdewhurst/story-skills) at commit `929d6a598de2d9ca9ae30bf85051b78a31d0a81b`. Each takes the craft its sources teach and is new text, written for roleplay played turn by turn; no sentence, file name or command of story-skills is carried over. `NOTICE` names the source skills of each.
+
+| story-skills skills | LumiRPEngine skill |
+|---|---|
+| `scene-craft`, and the outline part of `chapter-writing` | `scene-craft` |
+| `interactive-fiction` | `player-agency` |
+| `revision-continuity`, `series-continuity` | `continuity` |
+| `plot-structure`, `discovery-drafting` | `story-arcs` |
+| `theme-craft` | `theme` |
+| `genre-craft` | `genre` |
+| `voice-style`, `line-editing` | `prose-craft` |
+| `voice-style` | `voice` |
+| `verse-craft` | `verse` |
+| `research` | `research` |
+| `worldbuilding` | `worldbuilding` |
+| `premise-workshop` | `premise` |
+| `character-management` | part of `casting` |
+
+story-skills' licence, from `LICENSE` at that commit:
+
+```text
+MIT License
+
+Copyright (c) 2026 Daniel Dewhurst
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
