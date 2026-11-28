@@ -287,7 +287,7 @@ export function yourFiles(kit: RouteKit) {
      * Removes a file of the user's (for one in place of a default, resetting to the default; for a shipped one, switching its name off at
      * `level`), or a folder (empty, or with `contents` and all it holds). The text a file held is kept as its last version unless `dropVersions`.
      */
-    async remove(user: string, ask: { chat: string | null; path: string; level?: "global" | "chat"; contents?: boolean; dropVersions?: boolean }) {
+    async remove(user: string, ask: { chat: string | null; path: string; level?: LayerLevel; contents?: boolean; dropVersions?: boolean }) {
       const { chat } = ask;
       const loc = await own.locationFor(user, chat);
       const at = await own.found(loc, viewPathOf(ask.path));
@@ -311,7 +311,7 @@ export function yourFiles(kit: RouteKit) {
     },
 
     /** A file's name switched off or on again in the `stack.off` list of a level's config; for a hooks file, one hook of it by its name. */
-    async switchName(user: string, ask: { chat: string | null; path: string; level: "global" | "chat"; off: boolean; hook?: string }) {
+    async switchName(user: string, ask: { chat: string | null; path: string; level: LayerLevel; off: boolean; hook?: string }) {
       const { chat } = ask;
       const level = levelOf(ask.level, OFF_LEVELS, chat);
       const loc = await own.locationFor(user, chat);
@@ -329,7 +329,7 @@ export function yourFiles(kit: RouteKit) {
     },
 
     /** A file pinned for an agent, or the pin taken away, in the `stack.pins` list of a level's config. */
-    async pin(user: string, ask: { chat: string | null; path: string; level: "global" | "chat"; agent: string; pinned: boolean }) {
+    async pin(user: string, ask: { chat: string | null; path: string; level: LayerLevel; agent: string; pinned: boolean }) {
       const { chat } = ask;
       const level = levelOf(ask.level, OFF_LEVELS, chat);
       const loc = await own.locationFor(user, chat);

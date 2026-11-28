@@ -3,10 +3,11 @@
 // is no family of its own (it exports no `family`).
 
 import { createHash } from "node:crypto";
-import type { JsonObject } from "rp-harness/contract";
+import type { JsonObject, JsonValue } from "rp-harness/contract";
 import { RouteError } from "../../app";
 import type { Reply } from "../../iface/kit";
 import type { TreeFileEntry } from "../../tree/catalog";
+import type { DiffLine } from "../../tree/defaults";
 import type { YourFiles } from "../../tree/service";
 import type { AssistantCall } from "../kit";
 
@@ -87,4 +88,29 @@ export function slimEntry(entry: TreeFileEntry): JsonObject {
 /** The hash a file has once `text` is written whole: the SHA-256 of its bytes, as a read gives it. */
 export function hashOfText(text: string): string {
   return createHash("sha256").update(text).digest("hex");
+}
+
+/** What a difference changed, line by line: each line added or removed with the line of the text after it, and how many of each. */
+export function changesOf(lines: readonly DiffLine[]): { added: number; removed: number; changes: JsonValue[] } {
+  const changes: JsonValue[] = [];
+  let added = 0;
+  let removed = 0;
+  let line = 1;
+  for (const l of lines) {
+    if (l.op === "same") {
+      line++;
+      continue;
+    }
+    changes.push({ op: l.op, line, text: l.text });
+    if (l.op === "added") {
+      added++;
+      line++;
+    } else removed++;
+  }
+  return { added, removed, changes };
+}
+
+/** What a route replies with, as the JSON it is: a reply's shape holds nothing undefined, so nothing is lost by writing it out. */
+export function jsonOf(value: unknown): JsonValue {
+  return JSON.parse(JSON.stringify(value)) as JsonValue;
 }

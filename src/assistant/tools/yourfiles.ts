@@ -4,31 +4,10 @@
 // underneath is never written over. What the page keeps apart (the switch, the pins, the stack, the suggestions) is
 // `yourfiles-standing.ts`, a part of this family. Words: `.tools/<tool>.md`, `.tools/yourfiles.md`, `.prompts/yourfiles-answers.md`.
 
-import type { JsonValue } from "rp-harness/contract";
 import { oneOf, TEXT, WHOLE, YES_NO } from "../../iface/kit";
-import type { DiffLine } from "../../tree/defaults";
 import { type AssistantFamily, type AssistantSpec, receipt } from "../kit";
-import { acting, flagOf, hashOfText, problemsOf, slimEntry, textOf, wholeOf } from "./yourfiles-support";
-
-/** What a difference changed, line by line: each line added or removed with the line of the text after it, and how many of each. */
-function changesOf(lines: readonly DiffLine[]): { added: number; removed: number; changes: JsonValue[] } {
-  const changes: JsonValue[] = [];
-  let added = 0;
-  let removed = 0;
-  let line = 1;
-  for (const l of lines) {
-    if (l.op === "same") {
-      line++;
-      continue;
-    }
-    changes.push({ op: l.op, line, text: l.text });
-    if (l.op === "added") {
-      added++;
-      line++;
-    } else removed++;
-  }
-  return { added, removed, changes };
-}
+import { acting, changesOf, flagOf, hashOfText, problemsOf, slimEntry, textOf, wholeOf } from "./yourfiles-support";
+import { standingTools } from "./yourfiles-standing";
 
 const PATH_PROPERTIES = { path: TEXT } as const;
 
@@ -145,7 +124,7 @@ const fileDelete: AssistantSpec = {
       const path = textOf(args, "path") ?? "";
       const dropVersions = flagOf(args, "dropVersions");
       const contents = flagOf(args, "contents");
-      const removed = await files.remove(call.scope.user, { chat: call.chat, path, level: call.level === "global" || call.level === "chat" ? call.level : undefined, contents, dropVersions });
+      const removed = await files.remove(call.scope.user, { chat: call.chat, path, level: call.level ?? undefined, contents, dropVersions });
       const reply = call.reply();
       if (removed.switchedOff !== undefined) return receipt(reply.line("file_switched_off", { path: removed.removed, level: removed.switchedOff }).data({ removed: removed.removed, switchedOff: removed.switchedOff }), { changed: [removed.removed], changes: [] });
       return receipt(reply.line("file_deleted", { path: removed.removed, kept: !dropVersions }).data({ removed: removed.removed }), { changed: [removed.removed], changes: [] });
@@ -193,5 +172,5 @@ const fileCompare: AssistantSpec = {
 
 export const family: AssistantFamily = {
   name: "yourfiles",
-  tools: [filesList, fileOpen, fileSave, fileNew, relocating("file_move", false), relocating("file_copy", true), fileDelete, fileCompare],
+  tools: [filesList, fileOpen, fileSave, fileNew, relocating("file_move", false), relocating("file_copy", true), fileDelete, fileCompare, ...standingTools],
 };
