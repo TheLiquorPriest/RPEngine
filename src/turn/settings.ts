@@ -21,6 +21,13 @@
 //     step: null                 lets the window grow by this many before it is cut back to its size; null is off
 //     hold: false                keeps a message the story record does not cover in the prompt: true or false,
 //                                or { on: true, maxMessages: 40 }, maxMessages being the most it holds past the window
+//     hide:                      old messages RPE hides in Lumiverse after a turn (they leave its prompt and its own chat memory)
+//       by: off                  off, messages or tokens: what counts what stays shown since the latest message
+//       keep: 200                messages kept shown, by messages
+//       keepTokens: 100000       tokens of text kept shown, by tokens
+//       coveredOnly: true        only messages the story record covers are hidden
+//       batch: 100               ids a call to Lumiverse (at most 500, which it takes)
+//       pauseMs: 1000            milliseconds between two calls
 //   briefing:
 //     editedTokens: null         tokens the briefing's "Since the last turn" spends on replies edited after their
 //                                turns, told in full, the newest first; the rest named in one line; null tells all
@@ -68,6 +75,7 @@ import { PLACES_DEFAULTS, PLACES_SETTING_DEFS, type PlacesSettings } from "../pl
 import { QUESTS_DEFAULTS, QUESTS_SETTING_DEFS, type QuestsSettings } from "../quests/settings";
 import { STORY_DEFAULTS, STORY_SETTING_DEFS, STORY_SETTINGS_RETIRED, STORY_SO_FAR_SETTING_DEFS, type StorySettings } from "../story";
 import { STORY_SO_FAR_DEFAULTS, type StorySoFarSettings } from "../story/sofar";
+import { HIDE_BY, HIDE_DEFAULTS, type HideBy, type HideSettings } from "../story/hide/plan";
 import { WINDOW_DEFAULTS, type WindowSettings } from "../story/window";
 import { sharedLevels } from "../tree";
 import type { UsageWeights, Weights } from "./usage";
@@ -117,6 +125,8 @@ export interface TurnSettings {
   jobReport: number;
   /** The history window (`src/story/window`). */
   window: WindowSettings;
+  /** Old messages RPE hides in Lumiverse after a turn (`history.hide.*`, plan 3.2.1 item 11); off as shipped. */
+  hide: HideSettings;
   /** The cast's tools and views, for the chat. */
   cast: CastSettings;
   /** What a character's own agent is handed whole of its record when it starts, for the chat (`cast.newlyPerceivedTokens`, `cast.importedTokens`; plan 3.2 §6.4): null, all of it. */
@@ -193,6 +203,8 @@ export const TURN_DEFAULTS: Readonly<TurnSettings> = Object.freeze({
   jobReport: 1500,
   // Appendix D.1, as the window's own module keeps them.
   window: WINDOW_DEFAULTS,
+  // Plan 3.2.1 item 11: off as shipped; the rest as the hide's own module keeps them.
+  hide: HIDE_DEFAULTS,
   // Appendix D.1, as each area keeps its own.
   cast: CAST_DEFAULTS,
   castStart: CAST_START_DEFAULTS,
@@ -369,6 +381,65 @@ const DEFS = {
     about: "The most messages the hold keeps past the window.",
     effect: "turn",
     row: "Hold a message in the prompt until the record covers it",
+  },
+  hideBy: {
+    key: "history.hide.by",
+    default: TURN_DEFAULTS.hide.by,
+    takes: { type: "oneOf", values: HIDE_BY },
+    perConnection: false,
+    name: "Hide old messages in Lumiverse",
+    about:
+      "After a turn's reply has landed, RPE hides the chat's older messages in Lumiverse: off (as shipped), past a number of messages since the latest (messages), or past a number of tokens of their text (tokens). A hidden message leaves Lumiverse's prompt and its own chat memory, and anything else of yours that skips hidden messages; its text stays readable to RPE's agents, and the story so far stands in for it. RPE never hides the chat's history anchor or anything after it, and never hides again a message you showed again yourself. Turning this off shows nothing again: the Story page's Unhide all does.",
+    effect: "turn",
+  },
+  hideKeep: {
+    key: "history.hide.keep",
+    default: TURN_DEFAULTS.hide.keep,
+    takes: { type: "whole", least: 1 },
+    advice: [{ below: TURN_DEFAULTS.window.size ?? 40, says: "Fewer than the history window's messages as shipped: hiding takes messages out of the prompt before the window would." }],
+    perConnection: false,
+    name: "Messages kept shown",
+    about: "With hiding by messages: how many of the chat's latest messages stay shown in Lumiverse, the latest among them; the shown ones before them are hidden. Messages already hidden are not counted.",
+    effect: "turn",
+  },
+  hideKeepTokens: {
+    key: "history.hide.keepTokens",
+    default: TURN_DEFAULTS.hide.keepTokens,
+    takes: { type: "whole", least: 1 },
+    advice: [{ below: 20_000, says: "So few tokens may be fewer than the history window's messages hold: hiding then takes messages out of the prompt before the window would." }],
+    perConnection: false,
+    name: "Tokens kept shown",
+    about: "With hiding by tokens: how many tokens of the latest messages' text stay shown in Lumiverse, counted as every budget is, the latest message always among them; the shown ones before them are hidden.",
+    effect: "turn",
+  },
+  hideCoveredOnly: {
+    key: "history.hide.coveredOnly",
+    default: TURN_DEFAULTS.hide.coveredOnly,
+    takes: { type: "yesNo" },
+    perConnection: false,
+    name: "Hide only what the story covers",
+    about: "Only messages the story record covers are hidden; one it does not cover yet stays shown until it does.",
+    effect: "turn",
+  },
+  hideBatch: {
+    key: "history.hide.batch",
+    default: TURN_DEFAULTS.hide.batch,
+    takes: { type: "whole", least: 1, most: 500 },
+    advice: [{ above: 200, says: "Lumiverse tells every message it hides to each of your open pages and to RPE at once; past a few hundred long messages a call, a page or RPE's event socket may be closed as too slow (it opens again)." }],
+    perConnection: false,
+    name: "Messages hidden a call",
+    about: "How many messages RPE asks Lumiverse to hide or show again in one call; Lumiverse takes at most 500.",
+    effect: "use",
+  },
+  hidePause: {
+    key: "history.hide.pauseMs",
+    default: TURN_DEFAULTS.hide.pauseMs,
+    takes: { type: "whole", least: 0 },
+    advice: [{ below: 200, says: "With so short a pause, the events of one call may still be coming when the next call's begin." }],
+    perConnection: false,
+    name: "Pause between calls",
+    about: "Milliseconds RPE waits between two calls that hide or show messages again, so your pages and RPE's event socket read what one call told before the next.",
+    effect: "use",
   },
   // Read with no chat (`passConnection` below), so from the global level alone.
   passConnection: {
@@ -627,6 +698,14 @@ export async function turnSettings(files: FilesPort, scope: Scope, log: Log): Pr
       size: read.value(DEFS.window) as number | null,
       step: read.value(DEFS.step) as number | null,
       hold: { on: read.value(DEFS.holdOn) as boolean, cap: read.value(DEFS.holdCap) as number },
+    },
+    hide: {
+      by: read.value(DEFS.hideBy) as HideBy,
+      keep: read.value(DEFS.hideKeep) as number,
+      keepTokens: read.value(DEFS.hideKeepTokens) as number,
+      coveredOnly: read.value(DEFS.hideCoveredOnly) as boolean,
+      batch: read.value(DEFS.hideBatch) as number,
+      pauseMs: read.value(DEFS.hidePause) as number,
     },
     cast: read.numbers(CAST_SETTING_DEFS),
     castStart: castStartOf(read),
