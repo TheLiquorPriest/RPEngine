@@ -107,15 +107,44 @@ function numberOf(text: string, what: string): number {
   return Number(text);
 }
 
+const after = (text: string | undefined): number | undefined => (text === undefined ? undefined : numberOf(text, "page"));
+
+/** The write an outcome wrote, or the refusal in the words of the cause (409 for what changed since, the problem's own status for any other). */
+function written(outcome: { written: LoreWriteView } | { refused: Refusal } | { problem: Parameters<typeof problemWords>[0] }): LoreWriteView {
+  if ("written" in outcome) return outcome.written;
+  if ("refused" in outcome) throw new RouteError(409, refusedWords(outcome.refused));
+  const said = problemWords(outcome.problem);
+  throw new RouteError(said.code, said.words);
+}
+
+/**
+ * What the routes of the writes RPE made to his lore do, as functions, for the parts of RPE that list them and put an entry back as the Lore page does
+ * (the Assistant's tools): each does what its route did, in the same words of refusal, and the routes call them.
+ */
+export function writeOps(proposals: LoreProposals) {
+  return {
+    /** Every write RPE made to his lore, newest first, a page at a time, each with the entry before and after: `after` is the number of the last write of the page before. */
+    list: (user: string, query: { after?: string | undefined; limit: number }): { items: LoreWriteView[]; next: string | null } => {
+      const from = after(query.after);
+      return proposals.writesMade(user, { ...(from === undefined ? {} : { after: from }), limit: query.limit });
+    },
+    /** Puts an entry back as it was before one of RPE's writes, under the same check as a write: refused (409) where the entry changed since. */
+    async putBack(user: string, idText: string) {
+      const id = numberOf(idText, "write");
+      const write = written(await proposals.putBack(user, id));
+      const of = write.of === null ? null : proposals.writeOne(user, write.of);
+      if (of === null) throw new Error(`The write ${id} was put back and cannot be read back.`);
+      return { write, of };
+    },
+  };
+}
+
+/** What the routes of the writes read and do (`writeOps`). */
+export type WriteOps = ReturnType<typeof writeOps>;
+
 export function proposalRoutes(proposals: LoreProposals) {
   const sizes = () => ({ default: proposals.settings.page, most: proposals.settings.page * 10 });
-  const after = (text: string | undefined): number | undefined => (text === undefined ? undefined : numberOf(text, "page"));
-  const written = (outcome: { written: LoreWriteView } | { refused: Refusal } | { problem: Parameters<typeof problemWords>[0] }): LoreWriteView => {
-    if ("written" in outcome) return outcome.written;
-    if ("refused" in outcome) throw new RouteError(409, refusedWords(outcome.refused));
-    const said = problemWords(outcome.problem);
-    throw new RouteError(said.code, said.words);
-  };
+  const writes = writeOps(proposals);
   return [
     route({
       method: "GET",
@@ -170,10 +199,7 @@ export function proposalRoutes(proposals: LoreProposals) {
       does: "Every write RPE made to his lore, newest first, a page at a time: each with the entry before and after, so he can put it back.",
       reply: shape.page(writeRow),
       paged: { sizes },
-      handle: ({ user, query }): { items: LoreWriteView[]; next: string | null } => {
-        const from = after(query.after);
-        return proposals.writesMade(user, { ...(from === undefined ? {} : { after: from }), limit: query.limit });
-      },
+      handle: ({ user, query }) => writes.list(user, query),
     }),
     route({
       method: "POST",
@@ -182,13 +208,7 @@ export function proposalRoutes(proposals: LoreProposals) {
       group: "lore",
       does: "Puts an entry back as it was before one of RPE's writes (an entry RPE made is taken away; one of his world goes back as the world's next revision), under the same check as a write: refused (409) where the entry changed since.",
       reply: putBackReply,
-      handle: async ({ user, params }) => {
-        const id = numberOf(params.id, "write");
-        const write = written(await proposals.putBack(user, id));
-        const of = write.of === null ? null : proposals.writeOne(user, write.of);
-        if (of === null) throw new Error(`The write ${id} was put back and cannot be read back.`);
-        return { write, of };
-      },
+      handle: ({ user, params }) => writes.putBack(user, params.id),
     }),
   ] as const;
 }

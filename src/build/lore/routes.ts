@@ -5,6 +5,7 @@
 
 import { route, RouteError, shape } from "../../app";
 import type { BookFieldsEdit } from "../../shared/lore";
+import type { JsonValue } from "../../shared/json";
 import type { LoreMarkChange } from "../../shared/lore-views";
 import type { IndexEntries } from "./index-entry";
 import { markChangeOf } from "./marks";
@@ -38,7 +39,36 @@ async function guarded<A>(work: () => Promise<A>): Promise<A> {
 
 const entries = shape.named("BookEntries", "A book's entries in its order: each with its title, whether it is switched off, its length, the revision a write must name, LRE's fields, its secret marks and what starts like one that can't be read.", shape.json());
 
+/**
+ * What Build's lore routes do to the user's lore that is not a read, and the secrecy page's reads, as functions, for the parts of RPE that make
+ * secret and public, write the lore index and move a book to secret marks as the page does (the Assistant's tools): each does what its route did,
+ * in the same words of refusal, and the routes call them.
+ */
+export function buildLoreOps(lore: BuildLore, index: IndexEntries) {
+  return {
+    /** Make secret and Make public on one entry, checked against the revision the page read: the change is written as secret marks into the entry's text and nothing else of it. */
+    mark: (user: string, book: string, entry: string, change: JsonValue, revision: number) =>
+      guarded(async () => {
+        const made = markChangeOf(change);
+        if (made === null) throw new LoreError("bad_request", 'give the change: {"kind": "secret" | "add" | "names" | "public", …}');
+        return await lore.mark(user, book, entry, made as LoreMarkChange, revision);
+      }),
+    /** Writes the world's lore index as an entry: the entry written before, where it is still at the revision Build left it at, else a new entry of the book named. */
+    indexWrite: (user: string, world: string, book: string | undefined) => guarded(async () => await index.write(user, world, book ?? "")),
+    /** His books and where each one's move from the old secrecy fields to secret marks stands. */
+    secrecyBooks: (user: string) => guarded(async () => await lore.secrecy.books(user)),
+    /** One book read now, with what moving it to secret marks would do, entry by entry, or what its move did; writes nothing. */
+    secrecyBook: (user: string, book: string) => guarded(async () => await lore.secrecy.preview(book, user)),
+    /** Apply, Confirm or Restore secrecy as it was, on the version the page read the book's move at. */
+    secrecyStep: (user: string, step: "apply" | "confirm" | "restore", book: string, version: string) => guarded(async () => await lore.secrecy[step](book, version, user)),
+  };
+}
+
+/** What Build's lore routes do (`buildLoreOps`). */
+export type BuildLoreOps = ReturnType<typeof buildLoreOps>;
+
 export function loreRoutes(lore: BuildLore, index: IndexEntries) {
+  const ops = buildLoreOps(lore, index);
   const step = (name: "apply" | "confirm" | "restore", does: string) =>
     route({
       method: "POST",
@@ -48,7 +78,7 @@ export function loreRoutes(lore: BuildLore, index: IndexEntries) {
       does,
       body: shape.object({ version: field(T, "The version the page read the book at (`SecrecyBookPlan.version`): a book or move that changed since is refused as a conflict.") }),
       reply: shape.object({ book: field(shape.json(), "The book's move as it stands after.") }),
-      handle: ({ params, body, user }) => guarded(async () => ({ book: (await lore.secrecy[name](params.book, body.version, user)) as never })),
+      handle: async ({ params, body, user }) => ({ book: (await ops.secrecyStep(user, name, params.book, body.version)) as never }),
     });
   return [
     route({
@@ -88,12 +118,7 @@ export function loreRoutes(lore: BuildLore, index: IndexEntries) {
       does: "Make secret and Make public on one entry, on his press, checked against the revision the page read: the change is written as secret marks into the entry's text and nothing else of it. A write on an entry that changed since is refused as a conflict. Kept with the entry before and after, so it can be put back.",
       body: shape.object({ change: field(shape.json(), "The change: secret, add, names or public, with the names it gives."), revision: field(shape.whole({ least: 0 }), "The revision the page read the entry at.") }),
       reply: shape.object({ entries: field(entries, "The book's entries as read after.") }),
-      handle: ({ params, body, user }) =>
-        guarded(async () => {
-          const change = markChangeOf(body.change);
-          if (change === null) throw new LoreError("bad_request", 'give the change: {"kind": "secret" | "add" | "names" | "public", …}');
-          return { entries: (await lore.mark(user, params.book, params.entry, change as LoreMarkChange, body.revision)) as never };
-        }),
+      handle: async ({ params, body, user }) => ({ entries: (await ops.mark(user, params.book, params.entry, body.change, body.revision)) as never }),
     }),
     route({
       method: "GET",
@@ -127,7 +152,7 @@ export function loreRoutes(lore: BuildLore, index: IndexEntries) {
       does: "Writes the world's lore index as an entry, on his press: the entry written before, where it is still at the revision Build left it at (one changed in Lumiverse since is refused as a conflict), else a new entry of the book named.",
       body: shape.object({ world: field(T, "The world."), book: opt(T, "The book a new entry goes into.") }),
       reply: shape.object({ index: field(shape.json(), "The index as it stands after.") }),
-      handle: ({ body, user }) => guarded(async () => ({ index: (await index.write(user, body.world, body.book ?? "")) as never })),
+      handle: async ({ body, user }) => ({ index: (await ops.indexWrite(user, body.world, body.book)) as never }),
     }),
     route({
       method: "POST",
@@ -151,7 +176,7 @@ export function loreRoutes(lore: BuildLore, index: IndexEntries) {
       group: "lore",
       does: "His books (the engine's own left out) and where each one's move from LRE's old secrecy fields to secret marks stands: never moved or put back, moved and waiting for his check, confirmed, or put back in part.",
       reply: shape.object({ books: field(shape.json(), "The books.") }),
-      handle: ({ user }) => guarded(async () => ({ books: (await lore.secrecy.books(user)) as never })),
+      handle: async ({ user }) => ({ books: (await ops.secrecyBooks(user)) as never }),
     }),
     route({
       method: "GET",
@@ -160,7 +185,7 @@ export function loreRoutes(lore: BuildLore, index: IndexEntries) {
       group: "lore",
       does: "One book read now, with what moving it to secret marks would do, entry by entry, or what its move did; writes nothing.",
       reply: shape.object({ book: field(shape.json(), "The book's move.") }),
-      handle: ({ params, user }) => guarded(async () => ({ book: (await lore.secrecy.preview(params.book, user)) as never })),
+      handle: async ({ params, user }) => ({ book: (await ops.secrecyBook(user, params.book)) as never }),
     }),
     step("apply", "Apply: the undo copy of every entry the move lists is kept first, then each secret and each twin of one is written as its mark, with the old fields left on; each write is checked against the revision read. Refused as a conflict once the book or its move changed since the page read it, and while a move is under way."),
     step("confirm", "Confirm: once the book reads right, LRE's old secrecy fields come off every moved entry; the undo copy stays."),

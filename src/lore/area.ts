@@ -6,16 +6,16 @@ import type { DefinitionsApi, JobsApi, Scope } from "rp-harness/contract";
 import type { Area } from "../app";
 import type { Store } from "../store";
 import { EntryNumbers } from "./ids";
-import { loreIndexRoutes } from "./index-routes";
+import { loreIndexOps, loreIndexRoutes } from "./index-routes";
 import type { LoreIndex } from "./indexing";
 import { loreRoutes } from "./routes";
 import { LORE_MIGRATIONS } from "./schema";
 import { LORE_SETTINGS } from "./settings";
 import type { LoreTurns } from "./sources";
-import { proposalRoutes } from "./proposal-routes";
+import { proposalRoutes, writeOps } from "./proposal-routes";
 import type { LoreProposals } from "./proposals";
 import type { LoreProjection } from "./projection";
-import { projectionRoutes } from "./projection-routes";
+import { projectionOps, projectionRoutes } from "./projection-routes";
 import { type SecrecyDeps, secrecyOnReceipt, secrecyRules } from "./secrets";
 
 /** What the lore's routes take from the turn lane: its store and the tags it keeps of each turn's prompt. */
@@ -57,6 +57,24 @@ export function loreArea(takes?: () => LoreTakes): Area {
                 const { store, secrecy } = takes();
                 if (secrecy === undefined) throw new Error("RPE's secrecy lane is not given its settings and wording.");
                 return secrecyOnReceipt({ store, ...secrecy })(ask, signal);
+              },
+            },
+            // What the lore index's, the writes' and the projection book's routes do, as the Assistant's tools of the lore call them: the same functions the routes stand on.
+            assistant: {
+              loreindex: () => {
+                const { indexing } = takes();
+                if (indexing === undefined) throw new Error("The lore index is not given here.");
+                return loreIndexOps(indexing);
+              },
+              lorewrites: () => {
+                const { proposals } = takes();
+                if (proposals === undefined) throw new Error("The record of writes to his lore is not given here.");
+                return writeOps(proposals);
+              },
+              loreprojection: () => {
+                const { projection } = takes();
+                if (projection === undefined) throw new Error("The projection book is not given here.");
+                return projectionOps(projection);
               },
             },
           },
