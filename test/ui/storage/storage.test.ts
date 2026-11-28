@@ -9,7 +9,7 @@ import { askingClient, settle } from "../asking";
 import { expand, press, textOf } from "../vnodes";
 
 const KINDS: StorageKindsReply = { kinds: [{ kind: "turn-folders", name: "Turn folders kept whole", count: 50, bytes: 4_000_000, oldest: Date.UTC(2026, 9, 1), kept: { by: "setting", setting: "retention.turnFolders", value: 50 } }, { kind: "notes", name: "Agents' notes", count: 3, bytes: 900, oldest: null, kept: { by: "chat" } }], lastPrune: null };
-const CHATS = (names: string[], next: string | null): StorageReply => ({ chats: names.map((n) => ({ chat: n, folder: `${n}-f`, bytes: 1000, areas: { notes: 1, turns: 2, sessions: 3, files: 4 }, rows: 500, measured: 1 })), next, global: 10, globalNotes: 1, shipped: 20, database: 30, rest: 5 });
+const CHATS = (names: string[], next: string | null): StorageReply => ({ chats: names.map((n) => ({ chat: n, folder: `${n}-f`, bytes: 1000, areas: { notes: 1, workspace: 0, turns: 2, sessions: 3, files: 4 }, rows: 500, measured: 1 })), next, global: 10, globalNotes: 1, shipped: 20, database: 30, rest: 5 });
 const PLAN: StoragePruneReply = { plan: "plan-1", removed: false, files: 12, bytes: 3_000_000, items: [{ kind: "turn-folder", path: "turns/0001", files: 12, bytes: 3_000_000 }] };
 
 /** The two settings the kinds name, as the Settings page's route gives them: a name, and what no value means. */

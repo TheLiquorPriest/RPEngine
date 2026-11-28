@@ -73,6 +73,34 @@ export async function measure(disk: string): Promise<{ files: number; bytes: num
   return { files, bytes };
 }
 
+/**
+ * The folders below `disk` (never `disk` itself) that hold no file at any depth, each named once, by the topmost such folder: removing
+ * it takes the empty ones below it. A link counts as a file, and is never followed.
+ */
+export async function emptyFolders(disk: string): Promise<string[]> {
+  const found: string[] = [];
+  // Whether `dir` holds no file at any depth; the empty folders of one that holds some are found as it is read.
+  const bare = async (dir: string): Promise<boolean> => {
+    let entries;
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch {
+      return false;
+    }
+    const empty: string[] = [];
+    let holds = false;
+    for (const e of entries) {
+      const at = join(dir, e.name);
+      if (e.isDirectory() && !e.isSymbolicLink() && (await bare(at))) empty.push(at);
+      else holds = true;
+    }
+    if (holds) found.push(...empty);
+    return !holds;
+  };
+  for (const name of await folderNames(disk)) if (await bare(join(disk, name))) found.push(join(disk, name));
+  return found;
+}
+
 /** A place on disk as the tree's folder names it: below it, "/" between names. */
 export function below(files: string, disk: string): string {
   return relative(files, disk).split(sep).join("/");

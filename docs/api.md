@@ -5206,7 +5206,7 @@ export interface ChatsReply {
 
 ### `ChatStorageRow`
 
-What a chat's folder takes in all, and by area: its notes, its turn folders, its sessions' own files, and the rest of its files.
+What a chat's folder takes in all, and by area: its notes, its lasting workspace, its turn folders, its sessions' own files, and the rest of its files.
 
 ```ts
 export interface ChatStorageRow {
@@ -5214,7 +5214,7 @@ export interface ChatStorageRow {
   /** Its folder below the tree's `chats/`. */
   folder: string;
   bytes: number;
-  areas: { notes: number; turns: number; sessions: number; files: number };
+  areas: { notes: number; workspace: number; turns: number; sessions: number; files: number };
   /** When RPE heard that Lumiverse deleted the chat, epoch milliseconds; its session files are gone and its other files stay until he prunes them. */
   deleted?: number | null;
   /** What the chat's rows take of the database, by the length of its rows in every table that carries the chat. */
@@ -6497,10 +6497,10 @@ export interface KeptCount {
 
 ### `KeptFor`
 
-How long a kind is kept: for good, until the chat is deleted or he prunes it, or by a setting, which gives its key and what it is now (null: none, all kept).
+How long a kind is kept: for good, until the chat is deleted or he prunes it, or by a setting, which gives its key and what it is now (null: none, all kept; for a switch, on or off).
 
 ```ts
-export type KeptFor = { by: "never" } | { by: "chat" } | { by: "setting"; setting: string; value: number | null };
+export type KeptFor = { by: "never" } | { by: "chat" } | { by: "setting"; setting: string; value: number | boolean | null };
 ```
 
 ### `KeyAsk`
@@ -9515,20 +9515,22 @@ export interface StopReply {
 
 ### `StorageKindRow`
 
-One kind RPE keeps: its id, the name the page calls it, how many, how big, the oldest of it, and how long it is kept.
+One kind RPE keeps: its id, the name the page calls it, how many, how big, the oldest of it, how long it is kept, and a word more on that where its setting does not say it all.
 
 ```ts
 export interface StorageKindRow {
-  /** Its id: notes, note-versions, suggestions, turn-folders, turn-folders-pruned, sessions, yours, shipped, database, migration-backups, database-copies or archives. */
+  /** Its id: notes, workspace, note-versions, suggestions, turn-folders, turn-folders-pruned, session-stores, session-files-earlier, sessions, job-sessions, empty-folders, yours, imported, shipped, database, migration-backups, database-copies or archives. */
   kind: string;
   /** What the page calls it. */
   name: string;
-  /** How many: files, rows, folders or backups, by what the kind is. */
+  /** How many: files, rows, folders, sessions or backups, by what the kind is. */
   count: number;
   bytes: number;
   /** When the oldest of it was made, epoch milliseconds; null where there is none. */
   oldest: number | null;
   kept: KeptFor;
+  /** A word more on how it is kept, where its setting does not say it all. */
+  note?: string;
 }
 ```
 

@@ -1,34 +1,42 @@
-// What the Storage page lists of each kind RPE keeps (plan §5.5, §14): its count, its size, the oldest of it,
-// and how long it is kept, with the key of the setting that decides it where one does, and when the user last
-// pruned. The kinds are the notes, the versions of notes, the suggestions, the turn folders kept whole and
-// those pruned, the sessions' own files, the user's own files, the shipped level, the database, the
-// migration's backups, the copies of the database made before migrations, and the archives `rpe backup` made.
-// It measures; it decides nothing.
+// What the Storage page lists of each kind RPE keeps (plan §5.5, §14, item 10): its count, its size, the oldest
+// of it, and how long it is kept, with the key of the setting that decides it where one does, and when the user
+// last pruned. The kinds are the notes, the lasting workspace, the versions of notes, the suggestions, the turn
+// folders kept whole and those pruned, the sessions' databases, the session files of earlier builds, the
+// sessions' other files, the sessions of jobs of no chat, the empty folders a tidy would remove, the user's own
+// files, what the migration carried, the shipped level, the database, the migration's backups, the copies of
+// the database made before migrations, and the archives `rpe backup` made. It measures; it decides nothing.
 
 import type { Database } from "bun:sqlite";
-import { stat } from "node:fs/promises";
+import { lstat, readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { LayerLevel } from "rp-harness/contract";
 import { listBackups } from "../app/backups-route";
 import type { TreeChats } from "./chats";
 import { walk } from "./files";
-import { CHATS_FOLDER, SESSIONS_FOLDER, SHIPPED_FOLDER, TURNS_FOLDER } from "./layout";
-import { KEPT_IN_OLD_TURNS } from "./retention";
-import { treeSettingsOf, versionsKeptOf } from "./settings";
+import { CHATS_FOLDER, IMPORTED_FOLDER, JOBS_FOLDER, SESSIONS_FOLDER, SHIPPED_FOLDER, TURNS_FOLDER, WORKSPACE_FOLDER } from "./layout";
+import { emptyFolders, folderNames, KEPT_IN_OLD_TURNS } from "./retention";
+import { isSessionDatabase } from "./session-database";
+import { keepSettingsOf, RETENTION_SETTING_DEFS, TIDY_SETTING_DEFS, treeSettingsOf, versionsKeptOf } from "./settings";
 import { type ChatLocation, kindOf } from "./view";
 
-/** How long a kind is kept: for good, until the chat is deleted or he prunes it, or by a setting, which names its key and gives what it is now at his own level (null: none, all kept). */
-export type KeptFor = { by: "never" } | { by: "chat" } | { by: "setting"; setting: string; value: number | null };
+/** How long a kind is kept: for good, until the chat is deleted or he prunes it, or by a setting, which names its key and gives what it is now at his own level (null: none, all kept; a switch, on or off). */
+export type KeptFor = { by: "never" } | { by: "chat" } | { by: "setting"; setting: string; value: number | boolean | null };
 
 /** The kinds RPE keeps, each by its id and the name the Storage page calls it: the one place a kind's name is written. */
 export const KIND_NAMES = {
   notes: "Agents' notes",
+  workspace: "The lasting workspace",
   "note-versions": "Versions of notes",
   suggestions: "Suggestions",
   "turn-folders": "Turn folders kept whole",
   "turn-folders-pruned": "Turn folders pruned to what stays",
-  sessions: "Session files",
+  "session-stores": "Sessions' databases",
+  "session-files-earlier": "Session files of earlier builds",
+  sessions: "Sessions' other files",
+  "job-sessions": "Sessions of jobs of no chat",
+  "empty-folders": "Empty folders",
   yours: "Your own files",
+  imported: "What the migration carried",
   shipped: "The shipped level",
   database: "The database",
   "migration-backups": "The migration's backups",
@@ -36,6 +44,13 @@ export const KIND_NAMES = {
   archives: "Archives rpe backup made",
 } as const;
 type KindId = keyof typeof KIND_NAMES;
+
+/** What the page says beside a kind whose keeping needs a word more than its setting. */
+const KIND_NOTES: Partial<Record<KindId, string>> = {
+  "session-stores": "A session's database only grows while its session lasts: it shrinks only when its session's folder is removed, by Closed sessions kept or your prune.",
+  "session-files-earlier": "Read as they are and never written again; each goes with its session's folder.",
+  imported: "Kept for good: a file here is in force only where you switch it on.",
+};
 
 export interface StorageKind {
   kind: string;
@@ -47,6 +62,8 @@ export interface StorageKind {
   /** When the oldest of it was made, epoch milliseconds; null where there is none. */
   oldest: number | null;
   kept: KeptFor;
+  /** A word more on how it is kept, where its setting does not say it all. */
+  note?: string;
 }
 
 export interface StorageKinds {
@@ -82,8 +99,12 @@ function add(t: Tally, bytes: number, at: number | null, count = 1): void {
 /** The kinds of the files of one level's tree below `rest`, measured. */
 interface Totals {
   notes: Tally;
+  workspace: Tally;
+  stores: Tally;
+  earlier: Tally;
   sessions: Tally;
   yours: Tally;
+  imported: Tally;
   shipped: Tally;
   /** Each turn folder: its bytes, whether it holds more than an old one keeps, and when its oldest file was made. */
   turns: Map<string, { bytes: number; whole: boolean; oldest: number }>;
@@ -97,24 +118,65 @@ async function tally(loc: ChatLocation, level: LayerLevel, totals: Totals, key: 
     if (info === null) continue;
     if (level === "shipped") {
       add(totals.shipped, info.size, info.mtimeMs);
+    } else if (level === "chat" && e.rest[0] === WORKSPACE_FOLDER) {
+      add(totals.workspace, info.size, info.mtimeMs);
     } else if (kindOf(level, e.rest) === "notes") {
       add(totals.notes, info.size, info.mtimeMs);
     } else if (level === "chat" && e.rest[0] === SESSIONS_FOLDER) {
-      if (e.rest[2] === TURNS_FOLDER && e.rest[3] !== undefined) {
+      const name = e.rest[2];
+      if (name === TURNS_FOLDER && e.rest[3] !== undefined) {
         const turn = `${key}/${e.rest[1]}/${e.rest[3]}`;
         const held = totals.turns.get(turn) ?? { bytes: 0, whole: false, oldest: info.mtimeMs };
         held.bytes += info.size;
         held.oldest = Math.min(held.oldest, info.mtimeMs);
         if (e.rest[4] !== undefined && !KEPT_IN_OLD_TURNS.includes(e.rest[4])) held.whole = true;
         totals.turns.set(turn, held);
-      } else add(totals.sessions, info.size, info.mtimeMs);
-    } else if (kindOf(level, e.rest) === "yours") add(totals.yours, info.size, info.mtimeMs);
+      } else if (e.rest.length === 3 && name !== undefined && isSessionDatabase(name)) add(totals.stores, info.size, info.mtimeMs);
+      else if (e.rest.length === 3 && name?.endsWith(".jsonl") === true) add(totals.earlier, info.size, info.mtimeMs);
+      else add(totals.sessions, info.size, info.mtimeMs);
+    } else if (level === "global" && e.rest[0] === IMPORTED_FOLDER) add(totals.imported, info.size, info.mtimeMs);
+    else if (kindOf(level, e.rest) === "yours") add(totals.yours, info.size, info.mtimeMs);
   }
+}
+
+/** Every file below a folder on disk, links not followed: how many, how big, and the oldest's time. */
+async function filesBelow(disk: string, into: Tally): Promise<void> {
+  let names: string[];
+  try {
+    names = await readdir(disk);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    const at = join(disk, name);
+    const info = await lstat(at).catch(() => null);
+    if (info === null) continue;
+    if (info.isDirectory()) await filesBelow(at, into);
+    else add(into, info.size, info.mtimeMs);
+  }
+}
+
+/** The sessions of jobs of no chat (`files/jobs/sessions/<id>/`): one each, with all its folder holds. */
+export async function jobSessions(files: string): Promise<Tally> {
+  const out = empty();
+  const sessions = join(files, JOBS_FOLDER, SESSIONS_FOLDER);
+  for (const id of await folderNames(sessions)) {
+    const one = empty();
+    await filesBelow(join(sessions, id), one);
+    add(out, one.bytes, one.oldest);
+  }
+  return out;
+}
+
+/** The empty folders RPE drew and a tidy would remove: inside each chat's sessions' folders and those of jobs of no chat, never the `sessions/` the layout makes. */
+export async function emptySessionFolders(files: string, chats: TreeChats, user: string): Promise<string[]> {
+  const roots = [join(files, JOBS_FOLDER, SESSIONS_FOLDER), ...chats.placed(user).map((c) => join(files, CHATS_FOLDER, c.character, c.folder, SESSIONS_FOLDER))];
+  return (await Promise.all(roots.map((root) => emptyFolders(root)))).flat();
 }
 
 /** The kinds, as the tree and the database hold them for `user`. */
 export async function storageKinds(deps: KindsDeps, user: string): Promise<StorageKinds> {
-  const totals: Totals = { notes: empty(), sessions: empty(), yours: empty(), shipped: empty(), turns: new Map() };
+  const totals: Totals = { notes: empty(), workspace: empty(), stores: empty(), earlier: empty(), sessions: empty(), yours: empty(), imported: empty(), shipped: empty(), turns: new Map() };
   const none: ChatLocation = { files: deps.files, character: null, chat: null };
   await tally(none, "global", totals, "");
   await tally(none, "shipped", totals, "");
@@ -130,8 +192,11 @@ export async function storageKinds(deps: KindsDeps, user: string): Promise<Stora
   const whole = empty();
   const pruned = empty();
   for (const t of totals.turns.values()) add(t.whole ? whole : pruned, t.bytes, t.oldest);
+  const bare = empty();
+  for (const folder of await emptySessionFolders(deps.files, deps.chats, user)) add(bare, 0, (await stat(folder).catch(() => null))?.mtimeMs ?? null);
 
   const global = await treeSettingsOf(none);
+  const keep = await keepSettingsOf(none);
   const versionsKept = await versionsKeptOf(none);
   const versions = deps.db.query<{ n: number; bytes: number; oldest: number | null }, [string]>("SELECT count(*) AS n, COALESCE(sum(COALESCE(length(before), 0) + COALESCE(length(after), 0) + COALESCE(length(text), 0)), 0) AS bytes, min(at) AS oldest FROM note_version WHERE user = ?").get(user);
   const suggestions = deps.db.query<{ n: number; bytes: number; oldest: number | null }, [string]>("SELECT count(*) AS n, COALESCE(sum(length(text) + length(reason)), 0) AS bytes, min(at) AS oldest FROM suggestion WHERE user = ?").get(user);
@@ -143,16 +208,26 @@ export async function storageKinds(deps: KindsDeps, user: string): Promise<Stora
     return t;
   };
   const lastPrune = deps.db.query<{ at: number }, [string]>("SELECT at FROM tree_prune WHERE user = ?").get(user)?.at ?? null;
-  const of = (kind: KindId, t: Tally, kept: KeptFor): StorageKind => ({ kind, name: KIND_NAMES[kind], ...t, kept });
+  const of = (kind: KindId, t: Tally, kept: KeptFor): StorageKind => {
+    const note = KIND_NOTES[kind];
+    return { kind, name: KIND_NAMES[kind], ...t, kept, ...(note !== undefined ? { note } : {}) };
+  };
+  const closedSessions: KeptFor = { by: "setting", setting: RETENTION_SETTING_DEFS.closedSessions.key, value: keep.closedSessions };
   return {
     kinds: [
       of("notes", totals.notes, { by: "never" }),
+      of("workspace", totals.workspace, { by: "setting", setting: RETENTION_SETTING_DEFS.workspaceDays.key, value: keep.workspaceDays }),
       of("note-versions", { count: versions?.n ?? 0, bytes: versions?.bytes ?? 0, oldest: versions?.oldest ?? null }, { by: "setting", setting: "notes.versionsKept", value: versionsKept }),
       of("suggestions", { count: suggestions?.n ?? 0, bytes: suggestions?.bytes ?? 0, oldest: suggestions?.oldest ?? null }, { by: "setting", setting: "suggestions.decidedKept", value: global.suggestionsDecidedKept }),
       of("turn-folders", whole, { by: "setting", setting: "retention.turnFolders", value: global.turnFolders }),
       of("turn-folders-pruned", pruned, { by: "chat" }),
-      of("sessions", totals.sessions, { by: "chat" }),
+      of("session-stores", totals.stores, closedSessions),
+      of("session-files-earlier", totals.earlier, closedSessions),
+      of("sessions", totals.sessions, closedSessions),
+      of("job-sessions", await jobSessions(deps.files), { by: "setting", setting: RETENTION_SETTING_DEFS.jobSessionsDays.key, value: keep.jobSessionsDays }),
+      of("empty-folders", bare, { by: "setting", setting: TIDY_SETTING_DEFS.emptyFolders.key, value: keep.tidy.emptyFolders }),
       of("yours", totals.yours, { by: "never" }),
+      of("imported", totals.imported, { by: "never" }),
       of("shipped", totals.shipped, { by: "never" }),
       of("database", { count: 1, bytes: database, oldest: null }, { by: "never" }),
       of("migration-backups", ofBackups("migration"), { by: "never" }),

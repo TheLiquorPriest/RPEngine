@@ -200,6 +200,14 @@ CREATE TABLE tree_size (
 );
 `,
   },
+  {
+    version: 11,
+    name: "what each chat's lasting workspace takes, kept",
+    // The workspace (item 10) apart from the rest of the chat's files: a chat measured before it counts its workspace with its files until it is measured again.
+    sql: `
+ALTER TABLE tree_size ADD COLUMN workspace INTEGER NOT NULL DEFAULT 0;
+`,
+  },
 ];
 
 /** The tree's tables, under its one name among the migration areas: the application and the command line open them by this. */
@@ -321,16 +329,16 @@ export class TreeChats {
   sizesKept(user: string): Map<string, { areas: Record<StorageArea, number>; checked: number }> {
     return new Map(
       this.db
-        .query<{ chat: string; notes: number; turns: number; sessions: number; files: number; checked: number }, [string]>("SELECT chat, notes, turns, sessions, files, checked FROM tree_size WHERE user = ?")
+        .query<{ chat: string; notes: number; workspace: number; turns: number; sessions: number; files: number; checked: number }, [string]>("SELECT chat, notes, workspace, turns, sessions, files, checked FROM tree_size WHERE user = ?")
         .all(user)
-        .map((r) => [r.chat, { areas: { notes: r.notes, turns: r.turns, sessions: r.sessions, files: r.files }, checked: r.checked }]),
+        .map((r) => [r.chat, { areas: { notes: r.notes, workspace: r.workspace, turns: r.turns, sessions: r.sessions, files: r.files }, checked: r.checked }]),
     );
   }
 
   /** Keeps what a chat's folder takes by area, as just measured on the disk. */
   async keepSizes(user: string, chat: string, areas: Record<StorageArea, number>, checked: number): Promise<void> {
     await this.writes.run((db) => {
-      db.run("INSERT OR REPLACE INTO tree_size (user, chat, notes, turns, sessions, files, checked) VALUES (?, ?, ?, ?, ?, ?, ?)", [user, chat, areas.notes, areas.turns, areas.sessions, areas.files, checked]);
+      db.run("INSERT OR REPLACE INTO tree_size (user, chat, notes, workspace, turns, sessions, files, checked) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [user, chat, areas.notes, areas.workspace, areas.turns, areas.sessions, areas.files, checked]);
     }, "keeping what a chat's folder takes");
   }
 

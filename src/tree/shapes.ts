@@ -244,12 +244,12 @@ export const suggestionDismissedReply = shape.named("SuggestionDismissedReply", 
 
 const chatStorageRow = shape.named(
   "ChatStorageRow",
-  "What a chat's folder takes in all, and by area: its notes, its turn folders, its sessions' own files, and the rest of its files.",
+  "What a chat's folder takes in all, and by area: its notes, its lasting workspace, its turn folders, its sessions' own files, and the rest of its files.",
   shape.object({
     chat: T,
     folder: field(T, "Its folder below the tree's `chats/`."),
     bytes: N,
-    areas: shape.object({ notes: N, turns: N, sessions: N, files: N }),
+    areas: shape.object({ notes: N, workspace: N, turns: N, sessions: N, files: N }),
     deleted: opt(nullable(N), "When RPE heard that Lumiverse deleted the chat, epoch milliseconds; its session files are gone and its other files stay until he prunes them."),
     rows: opt(N, "What the chat's rows take of the database, by the length of its rows in every table that carries the chat."),
     measured: opt(nullable(N), "When the sizes were last checked against the disk, epoch milliseconds; null for a chat not measured yet, whose sizes are then none and come at the next read."),
@@ -288,13 +288,21 @@ export const pruneReply = shape.object({ pruned: prunedShown });
 
 const keptFor = shape.named(
   "KeptFor",
-  "How long a kind is kept: for good, until the chat is deleted or he prunes it, or by a setting, which gives its key and what it is now (null: none, all kept).",
-  shape.union(shape.object({ by: shape.literal("never") }), shape.object({ by: shape.literal("chat") }), shape.object({ by: shape.literal("setting"), setting: T, value: nullable(N) })),
+  "How long a kind is kept: for good, until the chat is deleted or he prunes it, or by a setting, which gives its key and what it is now (null: none, all kept; for a switch, on or off).",
+  shape.union(shape.object({ by: shape.literal("never") }), shape.object({ by: shape.literal("chat") }), shape.object({ by: shape.literal("setting"), setting: T, value: nullable(shape.union(N, shape.yesNo())) })),
 );
 const storageKindRow = shape.named(
   "StorageKindRow",
-  "One kind RPE keeps: its id, the name the page calls it, how many, how big, the oldest of it, and how long it is kept.",
-  shape.object({ kind: field(T, "Its id: notes, note-versions, suggestions, turn-folders, turn-folders-pruned, sessions, yours, shipped, database, migration-backups, database-copies or archives."), name: field(T, "What the page calls it."), count: field(N, "How many: files, rows, folders or backups, by what the kind is."), bytes: N, oldest: field(nullable(N), "When the oldest of it was made, epoch milliseconds; null where there is none."), kept: keptFor }),
+  "One kind RPE keeps: its id, the name the page calls it, how many, how big, the oldest of it, how long it is kept, and a word more on that where its setting does not say it all.",
+  shape.object({
+    kind: field(T, "Its id: notes, workspace, note-versions, suggestions, turn-folders, turn-folders-pruned, session-stores, session-files-earlier, sessions, job-sessions, empty-folders, yours, imported, shipped, database, migration-backups, database-copies or archives."),
+    name: field(T, "What the page calls it."),
+    count: field(N, "How many: files, rows, folders, sessions or backups, by what the kind is."),
+    bytes: N,
+    oldest: field(nullable(N), "When the oldest of it was made, epoch milliseconds; null where there is none."),
+    kept: keptFor,
+    note: opt(T, "A word more on how it is kept, where its setting does not say it all."),
+  }),
 );
 type KindMirrored2 = Holds<Exactly<Infer<typeof storageKindRow>, StorageKind>>;
 export const storageKindsReply = shape.named(

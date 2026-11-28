@@ -16,6 +16,11 @@ import { safeId } from "./view";
 /** A root session's database, by its name in the session's folder. */
 const SESSION_DATABASE = "rph.sqlite";
 
+/** Whether a file of a session's own folder is its database, or the log or shared memory SQLite keeps beside it. */
+export function isSessionDatabase(name: string): boolean {
+  return name === SESSION_DATABASE || name === `${SESSION_DATABASE}-wal` || name === `${SESSION_DATABASE}-shm`;
+}
+
 export interface SessionDatabaseDeps {
   /** The tree's folder: the global level. */
   files: string;
