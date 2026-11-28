@@ -11,7 +11,7 @@ import { type Character, castNow, type CastNow } from "../../cast";
 import type { LoreIndex } from "../../lore";
 import { clockRecorded, scenePlaceOf, type Store, type TreeView } from "../../store";
 import { nameKey, namesOf, storyCoverage, storyHead, type StoryRecord } from "../../story";
-import { windowStart } from "../../story/window";
+import { promptStart } from "../../story/window";
 import { turnSettings } from "../settings";
 import { NO_SESSION } from "../turns";
 
@@ -41,7 +41,7 @@ export interface Stretch {
 }
 
 /**
- * 2. The history the window leaves out: the chat's messages, how many the window leaves out of the prompt, how many of those the
+ * 2. The history the window leaves out: the chat's messages, how many lie before the first message the prompt holds (`promptStart`), how many of those the
  * story record covers, the covered stretches among them and how many of those have their summary; and of what is left out, the
  * stretch nearest the window that is not covered, and the one nearest it that has beats and no summary.
  */
@@ -132,8 +132,8 @@ export interface DoneEnoughDeps {
   loreIndex: LoreIndex;
   /** The agents' files: the chat's settings for the history window are read from its levels' config files. */
   files: FilesPort;
-  /** The chat as Lumiverse holds it: the length of a chat the store has not met. */
-  chat: Pick<ChatPort, "info">;
+  /** The chat as Lumiverse holds it: the messages, with their hidden marks, of a chat the store has not met. */
+  chat: Pick<ChatPort, "info" | "read">;
   log: Log;
 }
 
@@ -156,19 +156,22 @@ function runs(count: number, at: (place: number) => boolean): Stretch[] {
 
 async function historyFact(deps: DoneEnoughDeps, scope: Scope): Promise<HistoryFact> {
   const store = deps.store.user(scope.user);
-  const { window } = await turnSettings(deps.files, scope, deps.log);
-  // A chat whose messages the store has not compared yet (one it does not hold, or one taken on before its first turn) is covered
-  // nowhere: its length is Lumiverse's.
+  const { window, hiddenReadable } = await turnSettings(deps.files, scope, deps.log);
+  // What is out of the prompt is everything before the first message the prompt holds (`promptStart`): the prompt's own window, which
+  // counts no hidden message, and where agents may read hidden messages, the hidden ones after its cut. A chat whose messages the store
+  // has not compared yet (one it does not hold, or one taken on before its first turn) is covered nowhere: its messages and their hidden
+  // marks are Lumiverse's.
   const messages = store.path(scope.chat);
   if (messages.length === 0) {
     const { length } = await deps.chat.info(scope);
-    const leftOut = windowStart(length, window, () => false);
+    const path = (await deps.chat.read(scope, { from: 0, to: length })).map((m) => ({ id: m.id, hidden: m.hidden === true, user: m.role === "user" }));
+    const leftOut = promptStart(path, window, new Set(), hiddenReadable).held;
     return { messages: length, leftOut, covered: 0, stretches: 0, summarized: 0, nearestUncovered: runs(leftOut, () => true).at(-1) ?? null, nearestUnsummarized: null };
   }
   const { covered, unsummarized } = storyCoverage({ store: deps.store, user: scope.user, chat: scope.chat, turn: null });
   const isCovered = (place: number): boolean => covered.has(messages[place]?.message ?? "");
   const isUnsummarized = (place: number): boolean => unsummarized.has(messages[place]?.message ?? "");
-  const leftOut = windowStart(messages.length, window, isCovered);
+  const leftOut = promptStart(messages.map((m) => ({ id: m.message, hidden: m.hidden, user: m.user })), window, covered, hiddenReadable).held;
   const stretches = runs(leftOut, isCovered);
   const summarized = stretches.filter((s) => {
     for (let place = s.from; place <= s.to; place++) if (isUnsummarized(place)) return false;

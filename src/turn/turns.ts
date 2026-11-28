@@ -1098,20 +1098,20 @@ export class TurnLane implements TurnPlayer, ChatChanges {
   /**
    * The prompt's window for the chat as its latest prompt put it (the Story page's coverage): the first history message it held, past
    * what the model's own window trimmed and, where agents may read the messages he hid, past the hidden ones after it (`firstHeld`; null
-   * where nothing lies before it), and whether agents may read the messages he hid.
+   * where nothing lies before it), whether agents may read the messages he hid, and the messages hidden on the chat's path as it was
+   * read now to find that edge (left out where RPE is not set up to read it), so the page tells of the same marks the edge was worked from.
    */
-  async windowOf(user: string, chat: string): Promise<{ edge: string | null; hiddenReadable: boolean }> {
+  async windowOf(user: string, chat: string): Promise<{ edge: string | null; hiddenReadable: boolean; hidden?: string[] }> {
     const { hiddenReadable } = await turnSettings(this.#d.files, { user, chat, session: NO_SESSION }, this.#d.log);
     const cut = this.#d.prompts.latestCut(user, chat);
     const keep = isRecord(cut) && isRecord(cut.keep) && typeof cut.keep.id === "string" ? cut.keep.id : null;
-    const trimmed = isRecord(cut) && isRecord(cut.trimmed);
-    const reads = this.#d.reads();
-    const steps = reads === null || (!trimmed && !hiddenReadable) ? null : await reads.path(chat);
+    const steps = (await this.#d.reads()?.path(chat)) ?? null;
     if (steps === null) return { edge: keep, hiddenReadable };
-    const first = trimmed ? (keptFirst(cut as unknown as TaggedTurn["cut"], steps)?.id ?? null) : keep;
+    const hidden = steps.flatMap((s) => (s.hidden ? [s.id] : []));
+    const first = isRecord(cut) && isRecord(cut.trimmed) ? (keptFirst(cut as unknown as TaggedTurn["cut"], steps)?.id ?? null) : keep;
     const kept = first === null ? 0 : steps.findIndex((s) => s.id === first);
     const at = kept < 0 ? kept : firstHeld(steps, kept, hiddenReadable);
-    return { edge: at === kept ? first : (steps[at]?.id ?? null), hiddenReadable };
+    return { edge: at === kept ? first : (steps[at]?.id ?? null), hiddenReadable, hidden };
   }
 
   /**

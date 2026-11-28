@@ -69,11 +69,12 @@ export interface StoryRoutesDeps {
   /** The application's write queue: every write goes through it. */
   writes: Writes;
   /**
-   * The prompt's window for the chat as the last prompt put it: the id of the first history message it keeps (null: it keeps them
-   * all, or no prompt was made yet), and whether agents may read the messages the player hid. Left out, the window is not known
-   * and the coverage route tells every stretch as inside it.
+   * The prompt's window for the chat as the last prompt put it: the id of the first history message it holds (null: nothing lies before
+   * it, or no prompt was made yet), whether agents may read the messages the player hid, and the ids of the messages hidden on the path
+   * as it was read to find that edge (`hidden`; left out where no path was read, and the store's marks from the last comparison stand).
+   * Left out, the window is not known and the coverage route tells every stretch as inside it.
    */
-  window?(user: string, chat: string): Promise<{ edge: string | null; hiddenReadable: boolean }>;
+  window?(user: string, chat: string): Promise<CoverageWindow>;
   /** The story so far worked out at the chat's head as the next briefing works it out. Left out, the story-so-far route says it is not worked out here. */
   soFar?(user: string, chat: string): Promise<StorySoFar>;
   /** The guidance files in force for the chat: the page's words are lines of `.prompts/story-answers.md`. */
@@ -252,15 +253,26 @@ function timelinePage(r: Reading, after: string | undefined, limit: number): Sto
   return { items, next: last !== undefined && start + page.length < all.length ? last.item.id : null };
 }
 
+/** The prompt's window as the coverage reads it (`StoryRoutesDeps.window`). */
+export interface CoverageWindow {
+  edge: string | null;
+  hiddenReadable: boolean;
+  hidden?: readonly string[];
+}
+
 /** What the record covers of the whole chat, with the prompt's window and the count above its edge. */
-function coverageAnswer(r: Reading, chat: string, window: { edge: string | null; hiddenReadable: boolean }): StoryCoverageAnswer {
+function coverageAnswer(r: Reading, chat: string, window: CoverageWindow): StoryCoverageAnswer {
   const messages = r.record.at.messages;
   const coverage = coverageOf(r.record);
   const found = window.edge === null ? -1 : messages.findIndex((m) => m.message === window.edge);
   const edge = found < 0 ? null : found;
-  const hidden = messages.flatMap((m, i) => (m.hidden ? [i] : []));
+  // Which messages are hidden: as the path the edge was found on has them, so the page tells of the same messages the edge was worked
+  // from; where none was read, the store's marks from the last comparison.
+  const read = window.hidden === undefined ? null : new Set(window.hidden);
+  const isHidden = (m: (typeof messages)[number]): boolean => (read === null ? m.hidden : read.has(m.message));
+  const hidden = messages.flatMap((m, i) => (isHidden(m) ? [i] : []));
   // Above the edge, a message the record does not cover is counted, a hidden one only where agents may read what the player hid.
-  const above = edge === null ? 0 : messages.slice(0, edge).filter((m) => !coverage.covered.has(m.message) && (window.hiddenReadable || !m.hidden)).length;
+  const above = edge === null ? 0 : messages.slice(0, edge).filter((m) => !coverage.covered.has(m.message) && (window.hiddenReadable || !isHidden(m))).length;
   const stretches = coverage.stretches.flatMap((s) => {
     const mark = { covered: s.covered, beats: s.beats, summarized: s.summarized };
     if (edge === null || s.to < edge) return [{ from: s.from, to: s.to, ...mark, window: edge === null }];

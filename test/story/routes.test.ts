@@ -14,6 +14,7 @@ import type { JsonObject } from "rp-harness/contract";
 import { Lines, SHIPPED_GUIDANCE, shippedTexts } from "../../src/iface/texts";
 import type { ShownMessage, TurnRow } from "../../src/store";
 import { type StoryAnswer, type StoryItemShown, type StoryCorrected, type StoryCoverageAnswer, type StoryTimelinePage, storyRoutes, type StoryRoutesDeps, type StorySettings, type StoryStruck } from "../../src/story/index";
+import type { CoverageWindow } from "../../src/story/routes";
 import type { StoryWrite } from "../../src/story/record";
 import { hashOf } from "../store/fixtures";
 import { CHAT, openTable, type Table, USER } from "./rig";
@@ -27,8 +28,8 @@ const words = (line: string, fields: JsonObject = {}): string => LINES.line(line
 interface Page {
   t: Table;
   running: Set<string>;
-  /** What the prompt's window is taken to be: the first message it keeps, and whether agents read what the player hid. */
-  window: { edge: string | null; hiddenReadable: boolean };
+  /** What the prompt's window is taken to be: the first message it holds, whether agents read what the player hid, and the hidden marks of the path read for it. */
+  window: CoverageWindow;
   story(query?: Record<string, string>, user?: string, chat?: string): Promise<StoryAnswer>;
   strike(body: unknown, user?: string, chat?: string): Promise<StoryStruck>;
   correct(body: unknown, user?: string, chat?: string): Promise<StoryCorrected>;
@@ -39,7 +40,7 @@ interface Page {
 async function openPage(settings: Partial<StorySettings> = {}): Promise<Page> {
   const t = await openTable();
   const running = new Set<string>();
-  const window = { edge: null as string | null, hiddenReadable: false };
+  const window: CoverageWindow = { edge: null, hiddenReadable: false };
   const deps: StoryRoutesDeps = { store: t.store, writes: t.writes, files: () => shippedTexts(), settings: async () => settings, window: async () => window };
   const [storyRoute, correctRoute, timelineRoute, coverageRoute, , strikeRoute] = storyRoutes(deps);
   const timelineHandle = timelineRoute.handle as unknown as (call: { params: { chat: string }; query: Record<string, string | number>; user: string }) => Promise<StoryTimelinePage>;
@@ -359,5 +360,18 @@ describe("the timeline, the coverage and the story so far", () => {
     expect(cut.edge).toBe(page.t.shown.length - 2);
     expect(cut.above).toBe(cut.stretches.filter((s) => !s.window && !s.covered).reduce((n, s) => n + (s.to - s.from + 1), 0));
     expect(cut.stretches.every((s) => s.window === s.from >= (cut.edge ?? 0))).toBe(true);
+  });
+
+  test("the coverage tells the messages hidden as the path read for the edge has them, not as the store last compared them", async () => {
+    const { page } = await played();
+    // He hid the first three messages since RPE last compared the chat: the store's marks still show none hidden.
+    const gone = page.t.shown.slice(0, 3).map((m) => m.id);
+    expect(page.t.s.path(CHAT).some((m) => m.hidden)).toBe(false);
+    Object.assign(page.window, { edge: page.t.shown[3]?.id ?? null, hiddenReadable: true, hidden: gone });
+    const read = await page.coverage();
+    expect([read.edge, read.hidden]).toEqual([3, [0, 1, 2]]);
+    // Where agents may not read hidden messages, those three above the edge are not counted.
+    page.window.hiddenReadable = false;
+    expect((await page.coverage()).above).toBe(0);
   });
 });
