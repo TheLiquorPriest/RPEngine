@@ -285,8 +285,27 @@ async function valuesNow(deps: SettingsDeps, chat: string | null, under: string)
   return { values, facts: deps.facts() };
 }
 
+/** What the Settings page's routes do, as functions: for the parts of RPE that read and write settings as the user would (the Assistant's tools). */
+export interface SettingsService {
+  /** Every setting as the levels' files stand, for a chat's levels (null: those every chat shares). */
+  read(user: string, chat: string | null): Promise<SettingsReply>;
+  /** Writes one setting into one level's config file (`writeSetting`) and answers every setting as it then stands. */
+  write(user: string, asked: SettingsWrite): Promise<SettingsReply>;
+}
+
+export function settingsService(deps: SettingsDeps): SettingsService {
+  return {
+    read: (user, chat) => settingsNow(deps, user, chat),
+    write: async (user, asked) => {
+      await writeSetting(deps, asked);
+      return await settingsNow(deps, user, asked.chat ?? null);
+    },
+  };
+}
+
 /** `GET` and `PUT /api/v1/settings`, and `GET /api/v1/settings/values`. */
 export function settingsRoutes(deps: SettingsDeps) {
+  const service = settingsService(deps);
   return [
     route({
       method: "GET",
@@ -296,7 +315,7 @@ export function settingsRoutes(deps: SettingsDeps) {
       does: "Every setting RPH and RPE read, with the value in force for a chat (or for every chat), its default, the level and file it comes from, when a change takes effect, what it does and where the page shows it; one set per connection or per agent once for each.",
       query: { chat: shape.optional(T, "The chat whose levels are read; left out or empty, the levels every chat shares.") },
       reply: settingsReply,
-      handle: ({ user, query }) => settingsNow(deps, user, query.chat || null),
+      handle: ({ user, query }) => service.read(user, query.chat || null),
     }),
     route({
       method: "GET",
@@ -319,10 +338,7 @@ export function settingsRoutes(deps: SettingsDeps) {
       does: "Writes one setting into one level's config file, as the user would write it, and answers every setting as it then stands.",
       body: settingsWrite,
       reply: settingsReply,
-      handle: async ({ user, body }) => {
-        await writeSetting(deps, body);
-        return await settingsNow(deps, user, body.chat ?? null);
-      },
+      handle: ({ user, body }) => service.write(user, body),
     }),
   ] as const;
 }
