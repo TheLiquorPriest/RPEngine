@@ -24,7 +24,8 @@ async function wholeBed(hold: number, options: TurnBedOptions): Promise<TurnBed>
 
 test("a whole request ends at the hold: what the Author has written of the reply goes out as the whole reply, and the run says the hold ended it", async () => {
   const never = gate();
-  const b = await wholeBed(300, { answers: [{ pieces: [{ text: "<intent>One exchange.</intent>" }, { text: "<reply>The lamp turns. The sea is loud tonight. " }, { hold: never }] }] });
+  // The hold leaves the Author time to begin: a new session's first word takes a few hundred milliseconds on the seat.
+  const b = await wholeBed(1_500, { answers: [{ pieces: [{ text: "<intent>One exchange.</intent>" }, { text: "<reply>The lamp turns. The sea is loud tonight. " }, { hold: never }] }] });
   b.host.send(CHAT, "I climb the stairs.");
   const asked = Date.now();
   const out = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
@@ -33,7 +34,7 @@ test("a whole request ends at the hold: what the Author has written of the reply
   expect(out.error).toBeNull();
   await b.until("the run to be over", () => b.turns.runs.ofChat(USER, CHAT).length === 0);
   const run = b.turns.runs.byGeneration(USER, out.generationId!);
-  expect(run).toMatchObject({ status: "stopped", stoppedBy: { hold: 300 } });
+  expect(run).toMatchObject({ status: "stopped", stoppedBy: { hold: 1_500 } });
   expect(run?.reply).toStartWith("The lamp turns.");
   expect(out.reply?.content).toBe(run?.reply);
 });
