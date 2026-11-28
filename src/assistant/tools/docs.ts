@@ -1,5 +1,6 @@
-// The Assistant's `docs` family: RPE's own shipped documents (`docs/`, beside the app) and, where the setting `docs.lumiverseFolder` names
-// Lumiverse's folder, Lumiverse's user guides and developer docs, read from the files there (`docs-sources.ts`). docs_search ranks the
+// The Assistant's `docs` family: RPE's own shipped documents (`docs/`, beside the app), the harness's (`docs-harness/`, beside them), and,
+// where the setting `docs.lumiverseFolder` names Lumiverse's folder, Lumiverse's user guides and developer docs, read from the files
+// there (`docs-sources.ts`). docs_search ranks the
 // sections of all of them by BM25, as the command line's `lre_docs` does (`src/shared/docs-rank.ts`), and names each hit by its document
 // and heading; docs_read reads a document, or one section of it by heading, a page at a time. Both are local: nothing is read from the
 // network, and where Lumiverse's folder is not set the answer says so. Every tool here only reads.
@@ -20,7 +21,7 @@ async function corpusOf(call: AssistantCall): Promise<Corpus> {
 /** What was searched or listed, by whose it is. */
 function countsOf(corpus: Corpus): JsonObject {
   const of = (source: string): number => corpus.docs.filter((d) => d.source === source).length;
-  return { rpe: of("rpe"), lumiverseUser: of("lumiverse-user"), lumiverseDeveloper: of("lumiverse-developer") };
+  return { rpe: of("rpe"), harness: of("harness"), lumiverseUser: of("lumiverse-user"), lumiverseDeveloper: of("lumiverse-developer") };
 }
 
 /** Where Lumiverse's docs stand, as data. */

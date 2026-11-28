@@ -3333,14 +3333,14 @@ Worked example:
 
 #### docs_search
 
-Looks for words in RPE's own documents and, where the user has set Lumiverse's folder (`docs.lumiverseFolder`), in Lumiverse's user guides and developer docs, all read from files on this machine. The documents are split at their headings, long sections into parts, and the sections are ranked by BM25: a heading's words count three times the words of the text, and the sections that hold the rarer words of the query come first. Each hit names its document and its heading, the lines of the document it is, its score and its first line; docs_read reads the section by that document and heading. Nothing is changed and nothing is fetched.
+Looks for words in RPE's own documents, in the harness's own (where definitions, rules, hooks, skills and the files' headers are explained) and, where the user has set Lumiverse's folder (`docs.lumiverseFolder`), in Lumiverse's user guides and developer docs, all read from files on this machine. The documents are split at their headings, long sections into parts, and the sections are ranked by BM25: a heading's words count three times the words of the text, and the sections that hold the rarer words of the query come first. Each hit says which set it is from (`source`), names its document and its heading, the lines of the document it is, its score and its first line; docs_read reads the section by that document and heading. Nothing is changed and nothing is fetched.
 
 Reads; changes nothing.
 
 | Argument | Shape | Needed | What it is |
 |---|---|---|---|
 | `query` | text | yes | The words to look for: two letters or more each; words such as "the" or "how" count for nothing, and plurals, -ing and -ed are taken off, so "bills" and "billed" are one word. |
-| `source` | one of rpe, lumiverse-user, lumiverse-developer |  | Only the documents of this source: rpe (RPE's own), lumiverse-user (Lumiverse's user guides) or lumiverse-developer (its developer docs); every source searched when left out. |
+| `source` | one of rpe, harness, lumiverse-user, lumiverse-developer |  | Only the documents of this set: rpe (RPE's own), harness (the harness's: agent definitions, rules, hooks, skills, settings and file headers), lumiverse-user (Lumiverse's user guides) or lumiverse-developer (its developer docs); every set searched when left out. |
 | `limit` | whole number |  | At most this many sections; the setting `docs.searchHits` is the most that is given. |
 
 Worked example:
@@ -3359,7 +3359,7 @@ Reads; changes nothing.
 
 | Argument | Shape | Needed | What it is |
 |---|---|---|---|
-| `doc` | text |  | The document, by its name as docs_search or this tool's list gives it, such as `rpe/USER-GUIDE.md`; the end of a name does where only one document ends so. Left out, the documents there are are listed. |
+| `doc` | text |  | The document, by its name as docs_search or this tool's list gives it, such as `rpe/USER-GUIDE.md` or `harness/files.md`; the end of a name does where only one document ends so. Left out, the documents there are are listed. |
 | `heading` | text |  | The section to read: its heading, or the whole trail of headings as docs_search gives it (`Storage › Backups`). Where more than one heading of the document has these words, the first is read. Left out, the whole document is read. |
 | `line` | whole number |  | The line to start at, counted from 1 in what is read (the section, or the document); 1 when left out. |
 | `lines` | whole number |  | How many lines to read; the setting `docs.readLines` is the most that is given, and the answer says where to read on. |

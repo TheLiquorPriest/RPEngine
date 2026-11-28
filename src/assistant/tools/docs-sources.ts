@@ -1,8 +1,9 @@
 // What the Assistant's docs tools (`docs.ts`) read: RPE's own documents, which sit beside the app (`docs/` in the install tree: the
-// build puts the documents of the build it runs there), and, where the setting `docs.lumiverseFolder` names Lumiverse's folder,
-// Lumiverse's own user guides and developer docs, read from that folder's files (`user-docs/docs` and `developer-docs/docs`). Nothing is
-// read from the network, and nothing of Lumiverse's is copied or kept past the time the setting `docs.lumiverseRecheckMinutes` says. It is
-// no family of its own (it exports no `family`).
+// build puts the documents of the build it runs there); the harness's own, beside them (`docs-harness/`, which the build copies from the
+// harness package's `docs/`), where definitions, rules, hooks, skills and the files' headers are explained; and, where the setting
+// `docs.lumiverseFolder` names Lumiverse's folder, Lumiverse's own user guides and developer docs, read from that folder's files
+// (`user-docs/docs` and `developer-docs/docs`). Nothing is read from the network, and nothing of Lumiverse's is copied or kept past the
+// time the setting `docs.lumiverseRecheckMinutes` says. It is no family of its own (it exports no `family`).
 
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -12,16 +13,19 @@ import { FENCE, HEADING, partsOf, type Section, sectionsOf } from "../../shared/
 /** RPE's own documents: the folder beside the app, which the build stamps (`RPE_DOCS_DIR`), else the repository's `docs/`. */
 export const RPE_DOCS = fileURLToPath(new URL(process.env.RPE_DOCS_DIR ?? "../../../docs/", import.meta.url));
 
+/** The harness's own documents: the folder beside the app, which the build stamps (`RPH_DOCS_DIR`), else the harness package's `docs/` in this checkout's `node_modules`. */
+export const RPH_DOCS = fileURLToPath(new URL(process.env.RPH_DOCS_DIR ?? "../../../node_modules/rp-harness/docs/", import.meta.url));
+
 /** Where each of Lumiverse's two sets of docs is below its folder. */
 const LUMIVERSE_SETS = [
   { source: "lumiverse-user", folder: "user-docs/docs" },
   { source: "lumiverse-developer", folder: "developer-docs/docs" },
 ] as const;
 
-/** Whose a document is: RPE's, or one of Lumiverse's two sets. */
-export type DocSource = "rpe" | (typeof LUMIVERSE_SETS)[number]["source"];
+/** Whose a document is: RPE's, the harness's, or one of Lumiverse's two sets. */
+export type DocSource = "rpe" | "harness" | (typeof LUMIVERSE_SETS)[number]["source"];
 
-export const DOC_SOURCES: readonly DocSource[] = ["rpe", ...LUMIVERSE_SETS.map((s) => s.source)];
+export const DOC_SOURCES: readonly DocSource[] = ["rpe", "harness", ...LUMIVERSE_SETS.map((s) => s.source)];
 
 /** A document: its name (its source, then its path below that source's folder), its text, and how many lines it has. */
 export interface Doc {
@@ -95,22 +99,28 @@ function sectionsOfDocs(docs: readonly Doc[]): Located[] {
   );
 }
 
-/** Reads RPE's docs once and Lumiverse's again when the time they are kept has passed. */
+/** Reads RPE's and the harness's docs once and Lumiverse's again when the time they are kept has passed. */
 export class DocsCorpus {
   #rpe: Promise<{ docs: Doc[]; sections: Located[] }> | null = null;
   /** Each folder's read: when it was made, and the corpus it gave, whose sections array is the one ranked. */
   readonly #lumiverse = new Map<string, { at: number; corpus: Corpus }>();
 
-  constructor(private readonly folder: string) {}
+  constructor(
+    private readonly rpe: string,
+    private readonly harness: string,
+  ) {}
 
-  /** RPE's own docs, read on the first call and kept: they are those of the build that runs. */
+  /** RPE's own docs and the harness's, read on the first call and kept: they are those of the build that runs. */
   #own(): Promise<{ docs: Doc[]; sections: Located[] }> {
-    this.#rpe ??= readSource("rpe", this.folder).then((docs) => ({ docs: docs ?? [], sections: sectionsOfDocs(docs ?? []) }));
+    this.#rpe ??= Promise.all([readSource("rpe", this.rpe), readSource("harness", this.harness)]).then(([rpe, harness]) => {
+      const docs = [...(rpe ?? []), ...(harness ?? [])];
+      return { docs, sections: sectionsOfDocs(docs) };
+    });
     return this.#rpe;
   }
 
   /**
-   * The corpus: RPE's docs, and, where `folder` names Lumiverse's folder, Lumiverse's, as they were read `keptMs` milliseconds ago at
+   * The corpus: RPE's docs and the harness's, and, where `folder` names Lumiverse's folder, Lumiverse's, as they were read `keptMs` milliseconds ago at
    * most (read at every call where `keptMs` is 0).
    */
   async load(folder: string, keptMs: number, now: number): Promise<Corpus> {
@@ -131,7 +141,7 @@ export class DocsCorpus {
 }
 
 /** The corpus the tools of this process read. */
-export const DOCS_CORPUS = new DocsCorpus(RPE_DOCS);
+export const DOCS_CORPUS = new DocsCorpus(RPE_DOCS, RPH_DOCS);
 
 /** One heading of a document: its trail (as a section's title has it), its own words, its depth and the line it is on. */
 export interface Heading {

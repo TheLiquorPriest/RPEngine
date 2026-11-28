@@ -121,6 +121,35 @@ test("with no Lumiverse folder set, docs_search searches RPE's shipped documents
   expect(String(section.text).toLowerCase()).toMatch(/prune|storage|tidy/);
 });
 
+test("the harness's own documents are searched and read beside RPE's, each hit says which set it is from, and a word only a harness document holds finds it", async () => {
+  const b = await bed();
+  const offer = await talkOffer(b, TALK_OF_CHAT);
+  // `createHarness` is written in the harness's document on writing a host, and in no document of RPE's.
+  const found = await offer.call("docs_search", { query: "createHarness" });
+  expect(found?.error).toBeUndefined();
+  const hits = hitsOf(found);
+  expect(hits.length).toBeGreaterThan(0);
+  const first = structuredClone(hits[0]) as JsonObject;
+  expect(first).toMatchObject({ doc: "harness/hosts.md", source: "harness" });
+  expect(hits.every((h) => h.source === "harness")).toBe(true);
+  expect((held(found).searched as JsonObject).harness).toBeGreaterThanOrEqual(4);
+  expect(linesOf(found)[0]).toContain("says which set it is from");
+
+  // Narrowed to the harness's set, a question of how files are written is answered from its document of files.
+  const files = await offer.call("docs_search", { query: "hooks.yml agent definitions", source: "harness" });
+  expect(hitsOf(files).length).toBeGreaterThan(0);
+  expect(hitsOf(files).every((h) => h.source === "harness" && String(h.doc).startsWith("harness/"))).toBe(true);
+  expect(hitsOf(files).some((h) => h.doc === "harness/files.md")).toBe(true);
+
+  // Read by the document and heading the hit names, the section holds the word.
+  const read = await offer.call("docs_read", { doc: first.doc as string, heading: first.heading as string });
+  expect(read?.error).toBeUndefined();
+  expect(held(read)).toMatchObject({ doc: "harness/hosts.md", source: "harness" });
+  expect(String(held(read).text)).toContain("createHarness");
+  // The end of a name does, where only one document ends so.
+  expect(held(await offer.call("docs_read", { doc: "folder-host.md" })).doc).toBe("harness/folder-host.md");
+});
+
 test("with Lumiverse's folder set, docs_search ranks its user guides and developer docs with RPE's and names each hit by its document and heading", async () => {
   const folder = await lumiverseFolder();
   const b = await bed(settingsOf(folder));
@@ -153,9 +182,9 @@ test("docs_read reads a document, or a section of it by its heading with the sec
   const offer = await talkOffer(b, TALK_OF_NONE);
 
   const listed = await offer.call("docs_read");
-  expect(linesOf(listed)[0]).toMatch(/^\d+ documents: \d+ of RPE's, 2 of Lumiverse's user guides and 2 of its developer docs\./);
+  expect(linesOf(listed)[0]).toMatch(/^\d+ documents: \d+ of RPE's, \d+ of the harness's, 2 of Lumiverse's user guides and 2 of its developer docs\./);
   const docs = held(listed).docs as JsonObject[];
-  expect(docs.map((d) => d.doc)).toEqual(expect.arrayContaining(["rpe/USER-GUIDE.md", "lumiverse-user/index.md", "lumiverse-user/lamps/wicks.md", "lumiverse-developer/api/long.md"]));
+  expect(docs.map((d) => d.doc)).toEqual(expect.arrayContaining(["rpe/USER-GUIDE.md", "harness/files.md", "lumiverse-user/index.md", "lumiverse-user/lamps/wicks.md", "lumiverse-developer/api/long.md"]));
   expect(docs.find((d) => d.doc === "lumiverse-user/lamps/wicks.md")).toEqual({ doc: "lumiverse-user/lamps/wicks.md", source: "lumiverse-user", lines: 12, bytes: DOCS["user-docs/docs/lamps/wicks.md"]?.length });
 
   // A section by its leaf or its whole trail, in any case, with what is under it: the lines from its heading to the next heading as shallow.
