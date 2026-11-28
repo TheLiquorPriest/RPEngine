@@ -223,6 +223,16 @@ export interface LineTurn {
   at: number;
 }
 
+/** The chat's head as the turn after its newest will start from it (`UserStore.afterHead`). */
+export interface HeadRead {
+  /** The newest turn on the chat's path, which the head stands after; null where the chat has none. */
+  turn: string | null;
+  state: Folded;
+  view: TreeView;
+  /** What stands placed after that turn: his own changes since it and the ended jobs' changes pending. */
+  placed: { change: ChangeRow; about: string[]; applied: boolean; reports: Report[] }[];
+}
+
 export interface SessionRow {
   id: string;
   chat: string;
@@ -3477,6 +3487,28 @@ export class UserStore {
     if (ids.length === 0) return [];
     const missed = new Map(this.withOwner(row.id, row.head, row.revision, true).notApplied.map((n) => [n.change, n.reports]));
     return ids.map((id) => ({ change: this.changeOrThrow(id), applied: !missed.has(id), reports: missed.get(id) ?? [] }));
+  }
+
+  /**
+   * The chat's head as the turn after its newest will start from it (plan §10.9, §6.3 l.632): the state with his own changes since
+   * that turn and the ended jobs' changes no turn there began after (`withOwner` with the jobs), its tree, the turn (null: the chat has
+   * none), and what stands placed after it, his own changes and the jobs' in the order `trailingAfter` gives them, each with the things
+   * it is about, whether it took effect there and its reports. What the World page reads at the head; nothing is written.
+   */
+  afterHead(chat: string): HeadRead {
+    const row = this.chatRead(chat);
+    const state = this.withOwner(chat, row.head, row.revision, true);
+    const view = this.store.viewOf(state.state);
+    if (row.head === null) return { turn: null, state, view, placed: [] };
+    const turn = this.db.query<{ turn: string }, [string, string]>("SELECT turn FROM path_node WHERE user = ? AND key = ?").get(this.id, row.head)?.turn ?? null;
+    const path = this.chainRows(row.head);
+    const ids = [...this.jobsPending(path), ...(this.ownerIn(chat) ? this.placeOwner(path, false, chat).after : [])].map((c) => c.id);
+    const missed = new Map(state.notApplied.map((n) => [n.change, n.reports]));
+    const placed = ids.map((id) => {
+      const change = this.changeOrThrow(id);
+      return { change, about: aboutOf(this.store.env, change.op, change.value), applied: !missed.has(id), reports: missed.get(id) ?? [] };
+    });
+    return { turn, state, view, placed };
   }
 
   // ------------------------------------------------------------ sessions

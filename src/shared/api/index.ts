@@ -183,6 +183,22 @@ export interface BaseVersionRow {
   created: number;
 }
 
+/** One change along the path between two turns: its id, the turn it is of, or that it stands just before (empty for one placed after the newest turn, at the head), and that turn's number; whether it was placed before that turn (a job's, or his own edit) rather than the turn's own; whether it is his own edit; its lane, operation and words, who made it, its value, whether it applies at the later of the two, and the parts of its level it wrote (what the value's history is asked by). */
+export interface BetweenChange {
+  id: string;
+  turn: string;
+  n: number;
+  placed: boolean;
+  his: boolean;
+  lane: "story" | "engine";
+  op: string;
+  words: string;
+  by: string | null;
+  value: JsonValue;
+  applied: boolean;
+  parts: string[];
+}
+
 /** A book's entries in its order: each with its title, whether it is switched off, its length, the revision a write must name, LRE's fields, its secret marks and what starts like one that can't be read. */
 export type BookEntries = JsonValue;
 
@@ -4415,6 +4431,13 @@ export interface WorldAttached {
   waiting: boolean;
 }
 
+/** The changes along the chat's path after the earlier of two turns, through the later (or through the head, his edits since the newest turn with them), grouped by the level each is about, in the order each level was first written; within a level, in the order they were made. A change about no level stands under `world`. */
+export interface WorldBetweenReply {
+  from: { turn: TurnId; n: number };
+  to: { turn: TurnId | null; n: number; head: boolean };
+  rows: { ref: string; name: string; changes: BetweenChange[] }[];
+}
+
 /** A change to one of his worlds, once it is kept: the world, what was written (a revision, the index, the draft, a history note, or the whole world removed), and for the draft its version and whether one is stored now. */
 export interface WorldChanged {
   /** The world's id. */
@@ -4535,6 +4558,18 @@ export interface WorldLintIssue {
   fix?: { label: string; ops: JsonValue };
 }
 
+/** The world state of a chat as data, compiled as the Author's briefing is: the turn it is read at (at the head, the newest on the chat's path; null where the chat has none) and that turn's number; whether it is the head, and then how many edits of his stand since that turn; its sections; the tokens everything but the horizon took and the tokens it was given; and why there is nothing, where there is not (no turn yet, or the world state's layout switched off for the chat). */
+export interface WorldOverviewReply {
+  turn: TurnId | null;
+  n: number;
+  head: boolean;
+  sinceEdits: number;
+  sections: WorldStateSections;
+  tokens: number;
+  budget: number;
+  missing: "no_turn" | "no_layout" | null;
+}
+
 /** A world at a revision: its document, which revision that is, how each revision became head, and what the packs give the editors (the kinds and relations they bring and the formula functions). */
 export interface WorldRead {
   /** The world document. */
@@ -4589,6 +4624,26 @@ export interface WorldRevisionRow {
   changed: number | null;
   /** The chats that play it now. */
   chats: { chat: string; name: string }[];
+}
+
+/** One line of a section of the world state, as data: its kind (the line of the world state's layout that words it: `level_person`, `due`, `quest`, `changed_his`…), how many levels in from its section's point it stands, and the values the layout words it with. */
+export interface WorldStateLine {
+  kind: string;
+  depth: number;
+  fields: { [key: string]: JsonValue };
+}
+
+/** The world state's sections, each as lines in the order the Author is given them; a section the chat's layout does not place is left out. */
+export interface WorldStateSections {
+  horizon?: WorldStateLine[];
+  above?: WorldStateLine[];
+  around?: WorldStateLine[];
+  outline?: WorldStateLine[];
+  passed?: WorldStateLine[];
+  due?: WorldStateLine[];
+  open?: WorldStateLine[];
+  changed?: WorldStateLine[];
+  unsettled?: WorldStateLine[];
 }
 
 /** Every route in the form that answers in JSON, by its method and path pattern: its params, its query, its body, its reply, whether it pages, and whether it is long (answered at once with an id, its answer read from `ANSWERS_PATH`). */
@@ -5593,6 +5648,16 @@ export interface ApiRoutes {
     long: false;
     joined: true;
   };
+  /** What changed along the chat's path between two turns, for the World page's Between: every change after the earlier of them, through the later (with no `to`, through the chat's head, his edits since the newest turn and the jobs ended since among them), the turns' own and what was placed before each, grouped by the level of the world each is about, with whether it applies at the later and the parts it wrote. It holds everything, secrets included. */
+  "GET /api/v1/chats/:chat/state/between": {
+    params: { chat: string };
+    query: { from: TurnId; to?: TurnId };
+    body: undefined;
+    reply: WorldBetweenReply;
+    paged: false;
+    long: false;
+    joined: true;
+  };
   /** What a turn's time brought due, each thing with what the turn recorded for it. */
   "GET /api/v1/chats/:chat/state/due": {
     params: { chat: string };
@@ -5652,6 +5717,16 @@ export interface ApiRoutes {
     paged: false;
     long: false;
     joined: false;
+  };
+  /** The world state of a chat as data, for the World page's Overview: every section the chat's layout places (the horizon, what is above it and around it, the outline, what fell due, what is due ahead, open business, what changed and what is unsettled), each line with its kind and the values its layout words it with, compiled as the Author's briefing is, with each place's own lines and the holds the tidy-up finds. At a turn, as that turn's briefing was given it; with none named, at the chat's head, his edits since the newest turn and the jobs ended since in it, as the next turn will start from it. Everything but the horizon is cut to the tokens asked for. It holds everything, secrets included. */
+  "GET /api/v1/chats/:chat/state/overview": {
+    params: { chat: string };
+    query: { turn?: TurnId; tokens?: number };
+    body: undefined;
+    reply: WorldOverviewReply;
+    paged: false;
+    long: false;
+    joined: true;
   };
   /** A level's typed systems, at the chat's head or as it stood at a turn: each game system that keeps something there as that system keeps it (accounts with their postings and balance, a thing's four facts, a group's positions and ranks, the day, the sky, a vehicle's driver, a sheet), named as the source; what the player could not see is marked secret. */
   "GET /api/v1/chats/:chat/state/systems": {

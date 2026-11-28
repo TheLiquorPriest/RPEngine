@@ -3,7 +3,7 @@
 // a count of the rest and the query that reads them. The words of each kind are the world-state layout's (`.prompts/world-state.md`);
 // this gives data. A part with nothing recorded says so with its own line.
 
-import type { Store, UserStore, ViewLine } from "../store";
+import type { Store, StoreState, UserStore, ViewLine } from "../store";
 import { MAP_DEFAULTS, type MapConfig } from "../iface/map";
 import { accessOf, factReader, featuresOf, type PlaceAt, placeAtState, rowFields, sinceOf } from "./record";
 import type { PlaceFactPart } from "./parts";
@@ -114,15 +114,15 @@ export function withPlaceLines(lines: readonly ViewLine[], input: Omit<PlaceLine
 
 /**
  * The hook the world state calls for each place it shows in full (the scene's place at hand): the place's lines as the turn `turn` of
- * `chat` stands, the plain facts that carry a part given up for them. A ref that is not a place, or a state whose world cannot be found,
- * leaves the lines as they are.
+ * `chat` stands (or as `given` stands, a state read after it: the chat's head), the plain facts that carry a part given up for them. A ref
+ * that is not a place, or a state whose world cannot be found, leaves the lines as they are.
  */
-export function placeLinesAt(u: UserStore, env: Store["env"], chat: string, turn: string, settings: PlaceLinesInput["settings"], config?: MapConfig): (ref: string, lines: readonly ViewLine[]) => ViewLine[] {
+export function placeLinesAt(u: UserStore, env: Store["env"], chat: string, turn: string, settings: PlaceLinesInput["settings"], config?: MapConfig, given?: StoreState): (ref: string, lines: readonly ViewLine[]) => ViewLine[] {
   let at: PlaceAt | null | undefined;
   return (ref, lines) => {
     if (!ref.startsWith("place:")) return [...lines];
     if (at === undefined) {
-      const state = u.stateAt(turn).state;
+      const state = given ?? u.stateAt(turn).state;
       const doc = env.worlds(state.world.revision);
       at = doc === undefined ? null : placeAtState(u, env, chat, turn, state, env.registry.context(doc, state.world));
     }

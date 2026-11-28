@@ -9,7 +9,7 @@ import type { PathEvent } from "../engine/thing-gm";
 import { tidyFindings } from "../engine/thing-tidy";
 import type { HistorySource, TidyFinding } from "../shared/thing-gm";
 import { thingsConfigOf } from "../shared/things";
-import type { ChangeRow, Store, TurnRow, UserStore } from "../store";
+import type { ChangeRow, Store, StoreState, TurnRow, UserStore } from "../store";
 import { eventOf } from "../store/fold";
 import type { TidySettings } from "./settings";
 
@@ -43,14 +43,15 @@ export function pathEventsBefore(store: UserStore, turn: string): PathEvent[] {
 const TURN_KINDS = ["too_big", "worn_elsewhere"] as const;
 
 /**
- * The holds that cannot be at the start of `turn`, for its world state: with the chat's tidy-up on (its own switch, else the world's
- * `tidy.auto`), the kept finder's findings of the turn's two kinds, less those he left as they are. Each with the fix the tidy-up would
- * make; none is applied. None where the switch is off, or the chat plays no world. Which things the two kinds find is the state's alone;
- * only a thing too big to carry reads the path's events, for who bought it (its fix), so the path is read only where one is found.
+ * The holds that cannot be at the start of `turn` (or in `given`, a state read after it: the chat's head), for its world state: with
+ * the chat's tidy-up on (its own switch, else the world's `tidy.auto`), the kept finder's findings of the turn's two kinds, less those he
+ * left as they are. Each with the fix the tidy-up would make; none is applied. None where the switch is off, or the chat plays no world.
+ * Which things the two kinds find is the state's alone; only a thing too big to carry reads the path's events, for who bought it (its
+ * fix), so the path is read only where one is found.
  */
-export function tidyHolds(store: Store, user: string, turn: string, tidy: TidySettings): TidyFinding[] {
+export function tidyHolds(store: Store, user: string, turn: string, tidy: TidySettings, given?: StoreState): TidyFinding[] {
   const s = store.user(user);
-  const { state } = s.stateAt(turn);
+  const state = given ?? s.stateAt(turn).state;
   const doc = store.env.worlds(state.world.revision);
   if (doc === undefined) return [];
   const world = playedWorld(doc, state.world);

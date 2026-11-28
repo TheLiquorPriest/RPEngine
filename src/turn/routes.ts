@@ -40,6 +40,7 @@ import type { AskedLine, FeedbackSettled } from "./requests";
 import { reviewRoutes } from "./review";
 import { replyRoutes } from "./replies";
 import { stateRoutes } from "./state-routes";
+import { worldRoutes } from "./world-routes";
 import { type ChangeView, chatsReply, fileReply, folderReply, requestReply, type RunView, settleReply, stopReply, type TurnFileEntry, turnReply, turnsReply, valuesShown, worldReply } from "./shapes";
 import { FEEDBACK_CONFIRMED, FEEDBACK_CORRECTED, FEEDBACK_TOLD, NO_SESSION } from "./turns";
 
@@ -612,6 +613,7 @@ export function turnRoutes(deps: TurnRoutesDeps) {
     ...requestRoutes(turns),
     ...promptRoutes(turns),
     ...stateRoutes(turns),
+    ...worldRoutes(turns),
     ...givenRoutes(turns),
     ...liveRoutes(turns),
     ...rulesRoutes(turns),
