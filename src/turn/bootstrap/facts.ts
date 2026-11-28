@@ -11,7 +11,7 @@ import { type Character, castNow, type CastNow } from "../../cast";
 import type { LoreIndex } from "../../lore";
 import { clockRecorded, scenePlaceOf, type Store, type TreeView } from "../../store";
 import { nameKey, namesOf, storyCoverage, storyHead, type StoryRecord } from "../../story";
-import { promptStart } from "../../story/window";
+import { promptStart, withRpeMarks } from "../../story/window";
 import { turnSettings } from "../settings";
 import { NO_SESSION } from "../turns";
 
@@ -135,6 +135,8 @@ export interface DoneEnoughDeps {
   /** The chat as Lumiverse holds it: the messages, with their hidden marks, of a chat the store has not met. */
   chat: Pick<ChatPort, "info" | "read">;
   log: Log;
+  /** The messages of a chat RPE hid in Lumiverse and holds as its own, which agents read whatever the chat's setting on hidden messages says. */
+  rpeHidden(user: string, chat: string): ReadonlySet<string>;
 }
 
 async function loreFact(deps: DoneEnoughDeps, user: string, chat: string): Promise<LoreIndexFact> {
@@ -164,14 +166,16 @@ async function historyFact(deps: DoneEnoughDeps, scope: Scope): Promise<HistoryF
   const messages = store.path(scope.chat);
   if (messages.length === 0) {
     const { length } = await deps.chat.info(scope);
-    const path = (await deps.chat.read(scope, { from: 0, to: length })).map((m) => ({ id: m.id, hidden: m.hidden === true, user: m.role === "user" }));
+    // The chat port gives a message RPE hid as ordinary history, with no hidden mark: RPE's record tells the window it is out of the prompt.
+    const rpe = deps.rpeHidden(scope.user, scope.chat);
+    const path = (await deps.chat.read(scope, { from: 0, to: length })).map((m) => ({ id: m.id, hidden: m.hidden === true ? true : rpe.has(m.id) ? ("rpe" as const) : false, user: m.role === "user" }));
     const leftOut = promptStart(path, window, new Set(), hiddenReadable).held;
     return { messages: length, leftOut, covered: 0, stretches: 0, summarized: 0, nearestUncovered: runs(leftOut, () => true).at(-1) ?? null, nearestUnsummarized: null };
   }
   const { covered, unsummarized } = storyCoverage({ store: deps.store, user: scope.user, chat: scope.chat, turn: null });
   const isCovered = (place: number): boolean => covered.has(messages[place]?.message ?? "");
   const isUnsummarized = (place: number): boolean => unsummarized.has(messages[place]?.message ?? "");
-  const leftOut = promptStart(messages.map((m) => ({ id: m.message, hidden: m.hidden, user: m.user })), window, covered, hiddenReadable).held;
+  const leftOut = promptStart(withRpeMarks(messages.map((m) => ({ id: m.message, hidden: m.hidden, user: m.user })), deps.rpeHidden(scope.user, scope.chat)), window, covered, hiddenReadable).held;
   const stretches = runs(leftOut, isCovered);
   const summarized = stretches.filter((s) => {
     for (let place = s.from; place <= s.to; place++) if (isUnsummarized(place)) return false;

@@ -25,6 +25,7 @@ import { type LinesPart, loadGuidance } from "../app/guidance";
 import type { AgentRef, AttachMoment, Clock, Environment, GapQuery, Harness, HostTool, JobState, JobView, JsonValue, RunScope, Scope, StoresPort, UserScope, UserSessionScope } from "rp-harness/contract";
 import type { ChatReads } from "../adapter/lumiverse/chat";
 import { forkOf } from "../adapter/lumiverse/events";
+import type { Hide } from "../adapter/lumiverse/hide";
 import type { Hints } from "../adapter/lumiverse/hint";
 import type { IndexFeed } from "../adapter/lumiverse/index-feed";
 import type { LumiverseReads } from "../adapter/lumiverse/reads";
@@ -49,7 +50,8 @@ import { hashJson } from "../shared/hash";
 import { type ChatRow, openStore, STATE_SEARCH_SETTING_DEFS, StateIndex, type Store, STORE_SETTING_DEFS, storedWorlds, timeDue, WORLD_DOCS_SETTING_DEFS } from "../store";
 import type { StoreFailure } from "../store/store";
 import type { FoldJob, StoreBrief } from "../store/away";
-import { STORY_FACT_SETTING_DEFS, storyFacts, storyTools } from "../story";
+import { STORY_FACT_SETTING_DEFS, storyCoverage, storyFacts, storyTools } from "../story";
+import { HistoryHide } from "../story/hide";
 import { type ChatFolders, chatPlacer, CHATS_FOLDER, GeneratedFiles, NO_CHAT, promptMapFields, pruneChat, retentionOf, TREE_SETTING_DEFS, TreeChats, type TreeFiles, treeFiles, TreeNotes, TreeSuggestions, turnFolderName } from "../tree";
 import { Approvals } from "./approvals";
 import { type EventsDeps, givenViews, toldRows, turnEvents } from "./events";
@@ -298,7 +300,7 @@ export interface TurnsOptions {
    * reply a turn left taken away where `lumiverse.reply.removeEmpty` is on (null where it is off);
    * null before it is mounted, or when RPE is not set up for a Lumiverse.
    */
-  lumiverse(): { reads: LumiverseReads; chat: ChatReads; stores: Stores; stopGeneration(generation: string): Promise<boolean>; feed?: Pick<IndexFeed, "foundEntries">; hints?: Pick<Hints, "named">; removeEmptyReply?(user: string, chat: string, message: string, swipe: number | null): Promise<boolean | null> } | null;
+  lumiverse(): { reads: LumiverseReads; chat: ChatReads; stores: Stores; stopGeneration(generation: string): Promise<boolean>; feed?: Pick<IndexFeed, "foundEntries">; hints?: Pick<Hints, "named">; removeEmptyReply?(user: string, chat: string, message: string, swipe: number | null): Promise<boolean | null>; hide?: Pick<Hide, "setHidden"> } | null;
   /** The user's books, as the lore reads them. */
   books: LoreBooks;
   /** What a migration carried of a chat, for its first briefing on RPE. */
@@ -375,6 +377,8 @@ export interface Turns {
   castKnowledge(user: string, chat: string, turn: string | null): CastKnowledge;
   /** The chat's jobs as the cast reads them (`JobsOf`): what the Cast page and the press that starts a take-in count a job of a character's own agent by, as the cast's facts do. */
   castJobs: JobsOf;
+  /** Old messages hidden in Lumiverse by RPE (plan 3.2.1 item 11): its record, the hide after a turn, Unhide all and the status, for the story's routes. */
+  hide: HistoryHide;
 }
 
 export function buildTurns(app: App, options: TurnsOptions): Turns {
@@ -430,6 +434,38 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
   const requests = new Requests(app.db, app.writes, (chat, waiting) => REQUESTS_KIND.publish(app.live, chat, { waiting }));
   const marks = new TurnMarks(app.db, app.writes);
   const since = new SinceKept(app.db);
+  // Old messages hidden in Lumiverse past his `history.hide` threshold (off as shipped), through the door's `bulk-hide` as him.
+  const hide = new HistoryHide({
+    db: app.db,
+    writes: app.writes,
+    now: () => clock.now(),
+    log: app.log,
+    live: app.live,
+    door: () => {
+      const parts = options.lumiverse();
+      const setHidden = parts?.hide?.setHidden;
+      if (parts === null || setHidden === undefined) return null;
+      const { reads } = parts;
+      return {
+        path: async (chat, fresh) => {
+          if (fresh) reads.dropChat(chat);
+          return await reads.path(chat);
+        },
+        anchor: async (chat) => {
+          const anchor = (await reads.chat(chat))?.metadata.context_history_anchor_message_id;
+          return typeof anchor === "string" && anchor !== "" ? anchor : null;
+        },
+        texts: async (chat, count) => (await reads.messages(chat, { from: 0, to: count })).map((m) => m.text),
+        setHidden,
+      };
+    },
+    settings: async (user, chat) => {
+      const s = await turnSettings(files, { user, chat, session: NO_SESSION }, app.log);
+      return { hide: s.hide, charsPerToken: s.charsPerToken };
+    },
+    covered: (user, chat) => (store.user(user).chat(chat) === null ? new Set() : storyCoverage({ store, user, chat, turn: null }).covered),
+    running: (user, chat) => runs.ofChat(user, chat).length > 0,
+  });
   // `web_search` over the provider he sets on the Connections page; off until he sets one. Where none is set the tool only answers so, and nothing leaves the machine, so no question is put to him for it.
   const web = webSearcher({ secrets: app.secrets, config: () => globalConfig(app.paths.files, app.log) });
   const approvals = new Approvals({ db: app.db, writes: app.writes, files, log: app.log, now: () => clock.now(), idle: async (scope, tool) => tool === "web_search" && !(await web.enabled(scope)) });
@@ -532,7 +568,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
   );
   facts.add(loreIndex.facts());
   // The story's counts work out the history window as the prompt's is cut, on the chat's own settings, hidden messages read as they let agents read them.
-  facts.add(storyFacts({ store, history: (scope) => turnSettings(files, scope, app.log), settings: global.numbers(STORY_FACT_SETTING_DEFS) }));
+  facts.add(storyFacts({ store, history: async (scope) => ({ ...(await turnSettings(files, scope, app.log)), rpeHidden: hide.rpeHidden(scope.user, scope.chat) }), settings: global.numbers(STORY_FACT_SETTING_DEFS) }));
   // A press of an action the turn was told is answered the moment an `act` of that action ends in it.
   const trace = turnTrace({ live: app.live, files, runs: new RunTimes(runs, (user, turn, actions) => void app.writes.run((db) => requests.answer(db, user, turn, actions), "keeping the presses a turn acted on").catch((error: unknown) => app.log.error("The presses a turn acted on could not be kept.", { turn, error: error instanceof Error ? error.message : String(error) }))), calls, log: app.log });
   app.kept.add("Turn runs going on", () => ({ count: runs.going }));
@@ -773,6 +809,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     reads: () => options.lumiverse()?.reads ?? null,
     stopGeneration: async (generation) => (await options.lumiverse()?.stopGeneration(generation)) ?? false,
     removeEmptyReply: async (user, chat, message, swipe) => (await options.lumiverse()?.removeEmptyReply?.(user, chat, message, swipe)) ?? null,
+    hide,
     harness: () => harness,
     owner,
     clock,
@@ -816,5 +853,5 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       return new Map(here.map((e) => [e.id, { tokens: e.hash === null ? null : Math.ceil(e.chars / settings.charsPerToken), status: e.status === "gone" ? null : e.status, lead: did?.get(e.id) ?? null }] as const));
     },
   };
-  return { lane, store, harness, env, facts, files, chats, take, place, prompts, loreTurns, runs, requests, approvals, writes: app.writes, marks, trace, calls, lore, secretSettings, secretMarks, loreIndex, notes, suggestions, projection, meaning, stateIndex, given, sources, placeSources, castKnowledge, castJobs };
+  return { lane, store, harness, env, facts, files, chats, take, place, prompts, loreTurns, runs, requests, approvals, writes: app.writes, marks, trace, calls, lore, secretSettings, secretMarks, loreIndex, notes, suggestions, projection, meaning, stateIndex, given, sources, placeSources, castKnowledge, castJobs, hide };
 }

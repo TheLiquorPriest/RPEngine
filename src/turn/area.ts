@@ -203,6 +203,8 @@ export function turnArea(takes: TurnTakes): TurnArea {
           return await store.afar(() => store.user(owner()).turnStart(ask.chat, ask.path, ask.point));
         },
         hiddenReadable: async (chat) => (await chatSettings(chat)).hiddenReadable,
+        // The messages RPE hid in Lumiverse and holds as its own, from its record (plan 3.2.1 item 11).
+        rpeHidden: async (chat) => made().hide.rpeHidden(owner(), chat),
         storyFrom: async (chat) => (await chatSettings(chat)).storyFrom,
         ranges: async (chat, turn) => namedStretches(made().store, owner(), chat, turn, made().prompts.keptAt(owner(), chat, turn)),
         summarized: async (chat) => made().prompts.summarized(owner(), chat),

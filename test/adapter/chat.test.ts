@@ -82,7 +82,7 @@ for (const source of ["database", "http"] as const) {
   const where = source === "database" ? "database file" : "HTTP routes";
 
   describe(`the chat port over Lumiverse's ${where}`, () => {
-    async function port(options: { hiddenReadable?: boolean; summarized?: string[]; stretches?: (turn: string | null) => Record<string, { from: number; to: number }>; meaning?: MeaningNearest } = {}): Promise<ChatReads> {
+    async function port(options: { hiddenReadable?: boolean; rpeHidden?: string[]; summarized?: string[]; stretches?: (turn: string | null) => Record<string, { from: number; to: number }>; meaning?: MeaningNearest } = {}): Promise<ChatReads> {
       const db = new StandInDb();
       closing.push(() => db.close());
       db.write(chatRows("user-tamsin", "chat-coast", COAST, 1));
@@ -94,6 +94,7 @@ for (const source of ["database", "http"] as const) {
         reads: read.reads,
         user: "user-tamsin",
         hiddenReadable: async () => options.hiddenReadable === true,
+        rpeHidden: async () => new Set(options.rpeHidden ?? []),
         storyFrom: async () => "everyone",
         ranges: async (_chat, turn) => options.stretches?.(turn) ?? { scene: { from: 3, to: 5 } },
         summarized: async () => new Set(options.summarized ?? []),
@@ -155,6 +156,28 @@ for (const source of ["database", "http"] as const) {
       const readable = await port({ hiddenReadable: true });
       expect((await readable.search(scope, { text: "bell drown" })).map((h) => h.id)).toEqual(["c2"]);
       expect((await readable.read(scope, { from: 2, to: 3 }))[0]).toMatchObject({ hidden: true, text: COAST[2]!.text });
+    });
+
+    test("a message RPE hid past his threshold reaches agents as ordinary history: its text and no hidden mark, by read, find, list, search and meaning, whatever the chat lets agents read of what he hid", async () => {
+      const offered: string[][] = [];
+      const meaning = async (_chat: string, _text: string, _limit: number, docs: () => Promise<readonly { id: string; revision: string; text: string }[]>) => {
+        offered.push((await docs()).map((d) => d.id));
+        return ["c2"];
+      };
+      // c2 is hidden in Lumiverse, and RPE's record holds it as its own; the chat does not let agents read what he hid.
+      const chat = await port({ rpeHidden: ["c2"], meaning });
+      const read = (await chat.read(scope, { from: 2, to: 3 }))[0];
+      expect(read).toEqual({ id: "c2", index: 2, role: "user", name: "Tamsin", text: COAST[2]!.text, at: (1_767_600_000 + 2) * 1000 });
+      expect(read).not.toHaveProperty("hidden");
+      const found = await chat.find(scope, "c2");
+      expect(found?.text).toBe(COAST[2]!.text);
+      expect(found).not.toHaveProperty("hidden");
+      expect((await chat.list(scope)).find((s) => s.id === "c2")).not.toHaveProperty("hidden");
+      expect((await chat.search(scope, { text: "bell drown" })).map((h) => h.id)).toEqual(["c2"]);
+      expect((await chat.search(scope, { text: "lighthouse" })).map((h) => [h.id, h.how])).toEqual([["c0", "words"], ["c4", "words"], ["c2", "meaning"]]);
+      expect(offered.at(-1)).toContain("c2");
+      // Nothing of the chat counts it among the hidden messages an agent is shown.
+      expect((await chat.read(scope, { from: 0, to: 5 })).filter((m) => m.hidden === true)).toEqual([]);
     });
 
     test("after the words' hits and within the limit, the messages nearest in meaning follow as hits of that kind; none while no embedding connection is set, and a hidden message is never sent to it", async () => {
@@ -224,6 +247,7 @@ for (const source of ["database", "http"] as const) {
       reads: read.reads,
       user: seed.scope.user,
       hiddenReadable: async () => seed.hiddenReadable,
+      rpeHidden: async () => new Set(),
       storyFrom: async () => "everyone",
       ranges: async () => seed.ranges,
       summarized: async () => new Set(seed.messages.filter((m) => m.summarized).map((m) => m.id)),

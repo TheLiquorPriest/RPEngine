@@ -349,7 +349,7 @@ export class ChatRows extends ExtensionHost {
    * those not in the chat passed over, `extra.hidden` set or taken out and nothing else of the row changed; hiding the message the history is cut at takes that cut out of the chat's metadata; then one `MESSAGE_EDITED`
    * for each message found.
    */
-  hideMessages(chatId: string, ids: readonly string[], hidden: boolean): void {
+  hideMessages(chatId: string, ids: readonly string[], hidden: boolean): string[] {
     const chat = this.chats.get(chatId);
     if (!chat) throw new Error("Chat not found");
     if (ids.length > 500) throw new Error("Maximum 500 messages per batch");
@@ -370,6 +370,7 @@ export class ChatRows extends ExtensionHost {
     const anchor = this.metadataOf(chat).context_history_anchor_message_id;
     if (hidden && typeof anchor === "string" && ids.includes(anchor)) this.mergeChatMetadata(chat, { context_history_anchor_message_id: undefined });
     for (const id of found) this.emit("MESSAGE_EDITED", { chatId, message: this.messageRow(id) ?? chat.messages.find((x) => x.id === id) }, chat.user);
+    return found;
   }
 
   /**

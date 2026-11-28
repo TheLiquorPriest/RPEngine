@@ -771,6 +771,29 @@ export class LumiverseServer {
       if (method === "POST" && chat[2] === "messages") return reply(appendMessage(env, user, id, await request.text()));
       return null;
     }
+    // `POST /api/v1/chats/:chatId/messages/bulk-hide` (`routes/chats.routes.ts:837-858`): `{message_ids, hidden}`, 400 for a list that is empty or no list and a
+    // `hidden` that is no boolean, 404 for a chat that is not the user's, 400 past 500 ids (`bulkSetHidden`); else `{success, updated, messages}`.
+    const hiding = method === "POST" ? /^\/api\/v1\/chats\/([^/]+)\/messages\/bulk-hide$/.exec(path) : null;
+    if (hiding !== null) {
+      const id = decodeURIComponent(hiding[1]!);
+      const body = parsed(await request.text(), undefined);
+      if (!isRecord(body)) return reply(SERVER_ERROR);
+      if (!Array.isArray(body.message_ids) || body.message_ids.length === 0) return json(400, { error: "message_ids must be a non-empty array" });
+      if (typeof body.hidden !== "boolean") return json(400, { error: "hidden must be a boolean" });
+      if (env.host.chats.get(id)?.user !== user) return json(404, { error: "Chat not found" });
+      try {
+        const found = env.host.hideMessages(id, body.message_ids as string[], body.hidden);
+        const messages = found.flatMap((m) => {
+          const row = env.db?.rows("SELECT * FROM messages WHERE id = ?", m)[0];
+          return row === undefined ? [] : [rowToMessage(row)];
+        });
+        return json(200, { success: true, updated: found.length, messages });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (message.includes("Maximum")) return json(400, { error: message });
+        throw error;
+      }
+    }
     // `DELETE /api/v1/chats/:chatId/messages/:id` and `…/messages/:id/swipe/:idx` (`routes/chats.routes.ts:1127-1132`, `:1227-1233`): the message
     // found among the user's own by its id alone, whatever chat the path names (`deleteMessage`, `deleteSwipe`); 200 `{success: true}`, or for a
     // swipe the message as it stands after; 404 for no such message, and for a swipe that is not there or is the message's last.

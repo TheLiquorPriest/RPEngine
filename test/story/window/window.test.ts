@@ -143,6 +143,22 @@ describe("the history window", () => {
     expect(firstHeld(chat(3).map((m) => ({ ...m, hidden: true })), 1, true)).toBe(1);
   });
 
+  test("a message RPE hid is not counted either, and lies before the edge whatever the chat lets agents read of what the player hid", () => {
+    // m0-m5 hidden by RPE past his threshold, m6-m9 shown: a window of 6 keeps all four shown, and the edge passes the ones RPE hid.
+    const messages: WindowMessage[] = chat(10).map((m, i) => (i < 6 ? { ...m, hidden: "rpe" as const } : m));
+    expect(historyWindow(messages, settings({ size: 6 }), NOTHING).first).toBeNull();
+    expect(firstHeld(messages, 0, false)).toBe(6);
+    expect(firstHeld(messages, 0, true)).toBe(6);
+    // A run mixing his hidden messages with RPE's: the run is out of the prompt, so the edge passes it while any of it is readable.
+    const mixed: WindowMessage[] = chat(6).map((m, i) => (i < 2 ? { ...m, hidden: true } : i < 4 ? { ...m, hidden: "rpe" as const } : m));
+    expect(firstHeld(mixed, 0, false)).toBe(4);
+    // Only his, none readable: the edge stays at the cut.
+    expect(firstHeld(chat(4).map((m, i) => (i < 2 ? { ...m, hidden: true } : m)), 0, false)).toBe(0);
+    // With the window's cut past them, RPE's hidden messages change nothing of where it cuts: 40 shown kept of 50, 30 hidden before them.
+    const long: WindowMessage[] = chat(80).map((m, i) => (i < 30 ? { ...m, hidden: "rpe" as const } : m));
+    expect(historyWindow(long, settings({ size: 40 }), NOTHING).first).toEqual({ id: "m40", index: 40 });
+  });
+
   test("refuses a setting it cannot carry out", () => {
     expect(() => historyWindow(chat(10), settings({ size: 0 }), NOTHING)).toThrow(RangeError);
     expect(() => historyWindow(chat(10), settings({ size: 4, step: 2.5 }), NOTHING)).toThrow(RangeError);

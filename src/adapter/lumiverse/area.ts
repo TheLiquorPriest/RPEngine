@@ -42,6 +42,8 @@ const UNFILLED: UnfilledLanes = {
   // No model known: nothing is trimmed past the window.
   room: async () => ({ room: null, count: async () => 0, covered: async () => false }),
   hiddenReadable: async () => false,
+  // No record of what RPE hid known to the door: none is told apart.
+  rpeHidden: async () => new Set(),
   // No chat setting known: the story is as Lumiverse has it, its Sovereign Hand read by the chat reads.
   storyFrom: async () => "lumiverse",
   ranges: async () => ({}),
@@ -91,6 +93,7 @@ export function doorArea(deps: AdapterDeps): LumiverseDoor {
       return receiptSecrecy(ask, signal);
     },
     hiddenReadable: (chat) => lane("hiddenReadable")(chat),
+    rpeHidden: (chat) => lane("rpeHidden")(chat),
     storyFrom: (chat) => lane("storyFrom")(chat),
     ranges: (chat, turn) => lane("ranges")(chat, turn),
     summarized: (chat) => lane("summarized")(chat),

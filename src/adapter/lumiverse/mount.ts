@@ -38,6 +38,7 @@ import { CHAT_WINDOW_PATH, type WindowViewOf, windowShown } from "./window-view"
 import { CONFIRM_PATH, EXTENSION_IDENTIFIER, EXTENSION_STATUS_PATH, LIVE_PATH, readCheckStopped, readConfirmAsk, readLiveAsk, START_PATH, STOPPED_PATH, USER_HEADER, type Confirmed, type ExtensionStatus, type Registration, type StartFacts } from "./pipe-wire";
 import { type EndpointCall, modelsEndpoint, type OwnerPass, providerEndpoint, type TurnPlayer } from "./provider";
 import { preferDatabase, type LumiverseReads } from "./reads";
+import { createHide, type Hide } from "./hide";
 import { Relay } from "./relay";
 import { LumiverseSession, type Fetch, type StoredSignIn } from "./session";
 import { LumiverseSocket, newFrontendSession, type OpenSocket } from "./socket";
@@ -65,6 +66,8 @@ export interface AdapterLanes {
   receiptSecrecy: ReceiptSecrecy;
   /** A chat's setting: agents may read the messages the user hid. */
   hiddenReadable(chat: string): Promise<boolean>;
+  /** The story lane: the messages of a chat RPE hid in Lumiverse and holds as its own (plan 3.2.1 item 11), whose text agents read whatever `hiddenReadable` says. */
+  rpeHidden(chat: string): Promise<ReadonlySet<string>>;
   /** The turn lane: a chat's setting `story.from`, whose messages are its story (R-176); the chat tools mark each message it leaves out. */
   storyFrom(chat: string): Promise<StoryFrom>;
   /** The story lane: the stretches a chat names (`scene`, since the scene opened), read along the line of the turn the work belongs to; at the chat's head for null. */
@@ -123,6 +126,8 @@ export interface Lumiverse {
   calls: LumiverseCalls;
   /** What RPE writes to Lumiverse, as the signed-in user: a lore entry with a revision check, the projection book, a message of his appended, a generation started. */
   writes: Writes;
+  /** Old messages hidden in Lumiverse, or shown again, as the signed-in user, in paced batches (`hide.ts`): asked only where `history.hide.by` is set, or on his word. */
+  hide: Hide;
   /**
    * Lumiverse's Stop (`routes/generate.routes.ts:45-65`) as RPE's user, for the generation named alone:
    * true when Lumiverse stopped it, false when it was not going (it ended, or it is another user's,
@@ -248,7 +253,7 @@ export function lumiverseDoor(lanes: AdapterLanes, deps: AdapterDeps): Lumiverse
     activations = new Activations(reads, log);
     feed = new IndexFeed({ index: at.index, reads, user, log });
     const fed = feed;
-    const chat = createChatReads({ reads, user, hiddenReadable: lanes.hiddenReadable, storyFrom: lanes.storyFrom, ranges: lanes.ranges, summarized: lanes.summarized, search: () => settings().search, feed: fed, meaning: lanes.meaning });
+    const chat = createChatReads({ reads, user, hiddenReadable: lanes.hiddenReadable, rpeHidden: lanes.rpeHidden, storyFrom: lanes.storyFrom, ranges: lanes.ranges, summarized: lanes.summarized, search: () => settings().search, feed: fed, meaning: lanes.meaning });
     const sockets = (): LumiverseSettings["socket"] => settings().socket;
     const events = new LumiverseSocket({ session, open: deps.open, clock: deps.clock, log: (m) => log(`event socket: ${m}`), settings: sockets });
     const relaySocket = new LumiverseSocket({ session, open: deps.open, clock: deps.clock, log: (m) => log(`relay socket: ${m}`), frontendSession: relaySession, settings: sockets });
@@ -301,8 +306,9 @@ export function lumiverseDoor(lanes: AdapterLanes, deps: AdapterDeps): Lumiverse
     };
     const hints = new Hints({ reads, session, log, dryRunMs: () => settings().dryRunMs });
     const writes = createWrites({ session, reads, user });
+    const hide = createHide({ session, reads, user, sleep: deps.sleep });
     const removeEmptyReply = async (owner: string, chat: string, message: string, swipe: number | null): Promise<boolean | null> => (settings().removeEmptyReply ? await writes.dropEmptyReply(owner, chat, message, swipe) : null);
-    return { session, reads, chat, events, relaySocket, relay, database, stores, feed: fed, dropChat, hints, writes, calls: lumiverseCalls(session), stopGeneration, removeEmptyReply };
+    return { session, reads, chat, events, relaySocket, relay, database, stores, feed: fed, dropChat, hints, writes, hide, calls: lumiverseCalls(session), stopGeneration, removeEmptyReply };
   }
 
   /** The adapter's handlers, made once the area is mounted in an app set up for a Lumiverse user. */
@@ -412,9 +418,11 @@ export function lumiverseDoor(lanes: AdapterLanes, deps: AdapterDeps): Lumiverse
           handle: async ({ user, params }) => {
             if (handlers === null || parts === null) throw new RouteError(503, NOT_SET_UP);
             if (user !== handlers.user) throw new RouteError(403, "This RPE belongs to another Lumiverse user.");
-            const path = await parts.reads.path(params.chat);
-            if (path === null) throw new RouteError(404, "The signed-in user has no such chat.");
-            const [view, readable] = await Promise.all([lanes.windowView(params.chat, path.map((s) => ({ id: s.id, index: s.index, user: s.role === "user", hidden: s.hidden }))), lanes.hiddenReadable(params.chat)]);
+            const [found, rpe] = await Promise.all([parts.reads.path(params.chat), lanes.rpeHidden(params.chat)]);
+            if (found === null) throw new RouteError(404, "The signed-in user has no such chat.");
+            // A message RPE hid is told apart from one he hid: its text is the story's, so it counts above the window whatever his setting.
+            const path = found.map((s) => ({ id: s.id, index: s.index, user: s.role === "user", hidden: s.hidden && rpe.has(s.id) ? ("rpe" as const) : s.hidden }));
+            const [view, readable] = await Promise.all([lanes.windowView(params.chat, path), lanes.hiddenReadable(params.chat)]);
             return windowShown(path, view, readable);
           },
         }),

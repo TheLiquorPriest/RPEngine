@@ -47,7 +47,8 @@ import { aboutOf } from "../store/fold";
 import { type SceneSession, sceneSession, storyBrief, storyCoverage, storyRecordParts } from "../story";
 import { storyAt } from "../story/path";
 import { type StorySoFar, storySoFar } from "../story/sofar";
-import { firstHeld } from "../story/window";
+import type { HistoryHide } from "../story/hide";
+import { firstHeld, withRpeMarks } from "../story/window";
 import { type ChatFolders, mergeTurnRecord, type Pruned, RPE_GUIDANCE, type TreeChats, type TreeFiles, type TreeNotes, turnFolderName, type TurnRecordMessage, type TurnRecordTokens } from "../tree";
 import { changeSaid } from "./card-words";
 import { type Attempt, type AttemptFeedback, type CastFolder, type FolderAsk, type FolderLore, writeAlongside } from "./folder";
@@ -327,6 +328,11 @@ export interface TurnLaneDeps {
    * Lumiverse) and nothing was asked; else whether it was taken away.
    */
   removeEmptyReply(user: string, chat: string, message: string, swipe: number | null): Promise<boolean | null>;
+  /**
+   * Old messages hidden in Lumiverse by RPE (plan 3.2.1 item 11): what it holds as hidden of a chat, whose text agents read; what Lumiverse
+   * tells of the chat, which keeps that record true; and the hide after a turn's reply has landed, never during a run.
+   */
+  hide: Pick<HistoryHide, "rpeHidden" | "heard" | "afterTurn">;
   /** The harness, once built. */
   harness(): Harness;
   /** The Lumiverse user this RPE plays for; null before one is set. */
@@ -817,10 +823,10 @@ export class TurnLane implements TurnPlayer, ChatChanges {
         lap("briefing");
         const sampling = samplingOf(tagged.parameters);
         const maxTokens = maxTokensOf(tagged.parameters);
-        // The first history message the prompt holds: past what the model's own window trimmed and, where agents may read hidden messages, past the hidden ones after it (`firstHeld`).
+        // The first history message the prompt holds: past what the model's own window trimmed and, where agents may read hidden messages, past the hidden ones after it, and always past those RPE hid (`firstHeld`).
         const trimmedTo = keptFirst(tagged.cut, steps);
         const keptAt = trimmedTo === null ? 0 : steps.findIndex((s) => s.id === trimmedTo.id);
-        const heldAt = keptAt < 0 ? keptAt : firstHeld(steps, keptAt, settings.hiddenReadable);
+        const heldAt = keptAt < 0 ? keptAt : firstHeld(withRpeMarks(steps, this.#d.hide.rpeHidden(user, chat)), keptAt, settings.hiddenReadable);
         const firstKept = heldAt === keptAt ? trimmedTo : (steps[heldAt] ?? null);
         request = {
           scope,
@@ -968,6 +974,13 @@ export class TurnLane implements TurnPlayer, ChatChanges {
     else if (change.kind === "feedback-told") work = this.#feedbackTold(user, change.generation, change.feedback);
     // A chat deleted in Lumiverse: its folders are kept as a deleted chat's, and its turns stay in the store.
     else if (change.kind === "chat-deleted") work = this.#chatDeleted(user, change.chat);
+    // What RPE holds of the messages it hid follows the change: one he showed again released, a deleted message's row and a deleted chat's
+    // gone, a fork's copied. Each turn's hide reads the path afresh too, so a change missed here is found there.
+    if (change.kind === "message-edited" || change.kind === "message-deleted" || change.kind === "chat-forked" || change.kind === "chat-deleted") {
+      const kept = this.#d.hide.heard(user, change).catch((error: unknown) => this.#d.log.error("A change Lumiverse told of a message RPE hid could not be kept; the chat's next hide reads it again.", { chat: change.chat, change: change.kind, error: words(error) }));
+      this.#recording.add(kept);
+      void kept.finally(() => this.#recording.delete(kept));
+    }
     if (work === null) return;
     const done = work.catch((error: unknown) => this.#d.log.error("A change Lumiverse told of could not be recorded; the chat's next turn finds it again.", { chat: change.chat, change: change.kind, error: words(error) }));
     this.#recording.add(done);
@@ -1110,17 +1123,20 @@ export class TurnLane implements TurnPlayer, ChatChanges {
    * where nothing lies before it), whether agents may read the messages he hid, and the messages hidden on the chat's path as it was
    * read now to find that edge (left out where RPE is not set up to read it), so the page tells of the same marks the edge was worked from.
    */
-  async windowOf(user: string, chat: string): Promise<{ edge: string | null; hiddenReadable: boolean; hidden?: string[] }> {
+  async windowOf(user: string, chat: string): Promise<{ edge: string | null; hiddenReadable: boolean; hidden?: string[]; hiddenByRpe?: string[] }> {
     const { hiddenReadable } = await turnSettings(this.#d.files, { user, chat, session: NO_SESSION }, this.#d.log);
     const cut = this.#d.prompts.latestCut(user, chat);
     const keep = isRecord(cut) && isRecord(cut.keep) && typeof cut.keep.id === "string" ? cut.keep.id : null;
-    const steps = (await this.#d.reads()?.path(chat)) ?? null;
-    if (steps === null) return { edge: keep, hiddenReadable };
-    const hidden = steps.flatMap((s) => (s.hidden ? [s.id] : []));
-    const first = isRecord(cut) && isRecord(cut.trimmed) ? (keptFirst(cut as unknown as TaggedTurn["cut"], steps)?.id ?? null) : keep;
+    const read = (await this.#d.reads()?.path(chat)) ?? null;
+    if (read === null) return { edge: keep, hiddenReadable };
+    // The messages RPE hid are told apart from his: their text is the story's, so the edge passes them whatever his setting.
+    const steps = withRpeMarks(read, this.#d.hide.rpeHidden(user, chat));
+    const hidden = steps.flatMap((s) => (s.hidden === true ? [s.id] : []));
+    const hiddenByRpe = steps.flatMap((s) => (s.hidden === "rpe" ? [s.id] : []));
+    const first = isRecord(cut) && isRecord(cut.trimmed) ? (keptFirst(cut as unknown as TaggedTurn["cut"], read)?.id ?? null) : keep;
     const kept = first === null ? 0 : steps.findIndex((s) => s.id === first);
     const at = kept < 0 ? kept : firstHeld(steps, kept, hiddenReadable);
-    return { edge: at === kept ? first : (steps[at]?.id ?? null), hiddenReadable, hidden };
+    return { edge: at === kept ? first : (steps[at]?.id ?? null), hiddenReadable, hidden, hiddenByRpe };
   }
 
   /**
@@ -1727,7 +1743,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
     const [soFarPart, briefPart] = await Promise.all([guidance.part(PARTS.storySoFar), guidance.part(PARTS.storyBrief)]);
     if (soFarPart?.format === "template") {
       const kept = at.keep === null ? 0 : steps.findIndex((s) => s.id === at.keep);
-      const held = kept < 0 ? kept : firstHeld(steps, kept, settings.hiddenReadable);
+      const held = kept < 0 ? kept : firstHeld(withRpeMarks(steps, this.#d.hide.rpeHidden(scope.user, scope.chat)), kept, settings.hiddenReadable);
       const keptFrom = held > 0 ? held : null;
       const soFar =
         keptFrom === null
@@ -1993,8 +2009,9 @@ export class TurnLane implements TurnPlayer, ChatChanges {
     // The texts Lumiverse holds now: of each reply edited since its turn was tied, of each of the player's messages edited since RPE
     // last read it, and of the player's newest message where RPE has not kept it as it reads now, so that an edit of it can later be
     // told with the text it had. A hidden message's texts are told, read and kept only where the chat lets agents read hidden
-    // messages (plan §4.2): while it does not, an edit of one is told without them, and nothing of one is kept.
-    const hidden = new Set(steps.flatMap((s) => (s.hidden && !hiddenReadable ? [s.id] : [])));
+    // messages (plan §4.2), or RPE hid it: while it does not, an edit of one is told without them, and nothing of one is kept.
+    const rpe = this.#d.hide.rpeHidden(user, chat);
+    const hidden = new Set(steps.flatMap((s) => (s.hidden && !hiddenReadable && !rpe.has(s.id) ? [s.id] : [])));
     const edited = of("edited");
     const edits = of("player_edited");
     const inserted = of("player_inserted");
@@ -2312,6 +2329,9 @@ export class TurnLane implements TurnPlayer, ChatChanges {
         } finally {
           over.resolve();
         }
+        // Once the reply has landed and no other run of the chat goes on (never during a run), the chat's old messages are hidden in Lumiverse
+        // as his `history.hide` setting says; off as shipped. It never holds the next turn back, and stops at a batch's edge when one begins.
+        if (run.released !== null && this.#d.runs.ofChat(run.user, run.chat).every((r) => r === run)) void this.#d.hide.afterTurn(run.user, run.chat, run.turn);
       });
     await replied.promise;
   }

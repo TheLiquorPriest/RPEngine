@@ -56,12 +56,15 @@ export interface ReceiptSecrecyAsk {
 /** The lore lane's own verdict on receipt (PlanLore-6's): the same rules at the same point of the path, over the entries RPE read itself. */
 export type ReceiptSecrecy = (ask: ReceiptSecrecyAsk, signal: AbortSignal) => Promise<SecrecyVerdict>;
 
-/** A message of the chat as the window counts it: its id and place; whether it is the player's, since Lumiverse joins two of the player's messages next to each other into one (READINGS R-202); and whether the user hid it, where that is known. */
+/**
+ * A message of the chat as the window counts it: its id and place; whether it is the player's, since Lumiverse joins two of the player's messages next to each other into one (READINGS R-202); and whether
+ * it is hidden, where that is known: by the user (true), or by RPE past his threshold ("rpe", the window marker's path alone tells it).
+ */
 export interface WindowStep {
   id: string;
   index: number;
   user?: boolean;
-  hidden?: boolean;
+  hidden?: boolean | "rpe";
 }
 
 /** What the history window is asked: the chat, and its messages along the path, oldest first. */

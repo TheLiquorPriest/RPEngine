@@ -719,6 +719,8 @@ export interface ChatWindowReply {
   above: number;
   /** Of those, how many the story record does not cover yet; a hidden message counts, among those above, only where the chat's setting lets agents read hidden messages. */
   uncovered: number;
+  /** Messages of the chat RPE hid in Lumiverse past its `history.hide` threshold, wherever they lie; they count among those above whatever the chat's setting on hidden messages. */
+  hiddenByRpe: number;
 }
 
 /** A generation RPE's extension stopped because it could not tell whose chat it was: neither RPE's registration nor the connection's own record could be read. */
@@ -1228,6 +1230,46 @@ export interface GrowthOverBase {
 /** A kind of guidance a folder of the tree holds: the agents' definitions, skills, rules, hooks, prompt parts or tools. */
 export type GuidanceKind = "agents" | "skills" | "rules" | "hooks" | "prompts" | "tools";
 
+/** A message RPE hid in Lumiverse: its id, and its number on the chat's path now (null where the path does not hold it, or RPE is not set up to read it). */
+export interface HiddenAt {
+  id: string;
+  index: number | null;
+}
+
+/** How RPE's hide of a chat's old messages in Lumiverse stands: what it holds as hidden, the first and last of them along the path, what he showed again himself, the setting in force, whether a hide or an unhide goes on, and the last failure while no later one ended well. */
+export interface HistoryHidden {
+  /** Messages RPE hid and holds as its own. */
+  count: number;
+  /** The first of them along the chat's path; null for none. */
+  first: HiddenAt | null;
+  /** The last of them along the chat's path; null for none. */
+  last: HiddenAt | null;
+  /** Messages RPE hid that he showed again himself: never hidden again. */
+  released: number;
+  /** The chat's `history.hide.by` is not off. */
+  on: boolean;
+  /** The chat's `history.hide.by`: off, messages or tokens. */
+  by: "off" | "messages" | "tokens";
+  /** The chat's `history.hide.keep`: messages kept shown since the latest, by messages. */
+  keep: number;
+  /** The chat's `history.hide.keepTokens`: tokens kept shown since the latest, by tokens. */
+  keepTokens: number;
+  /** The chat's `history.hide.coveredOnly`: only messages the story record covers are hidden. */
+  coveredOnly: boolean;
+  /** A hide or an unhide of the chat goes on now. */
+  running: boolean;
+  /** The last hide or unhide that failed, while no later one ended well; null for none. */
+  failed: { at: number; words: string } | null;
+}
+
+/** What Unhide all did: how many messages RPE showed again in Lumiverse, in how many calls. */
+export interface HistoryUnhidden {
+  /** Messages shown again. */
+  shown: number;
+  /** Calls made of Lumiverse's bulk-hide. */
+  calls: number;
+}
+
 /** A moment a hook of his runs at, as his hooks file writes it. */
 export type HookEvent = "turn-start" | "before-tool" | "after-tool" | "before-release" | "after-release" | "run-end" | "session-close" | "before-compaction" | "job-start" | "job-end";
 
@@ -1606,7 +1648,7 @@ export interface LiveBatch {
 }
 
 /** One event as the live socket sends it: of a chat (or of ~jobs, ~user, or an address), numbered from 1 for each, of one of the kinds the socket carries, with that kind's data; an event of a kind declared with a key carries it. */
-export type LiveEvent = { chat: string; seq: number; kind: "trace"; at: number; data: TraceRecord } | { chat: string; seq: number; kind: "delta"; at: number; data: TraceDelta } | { chat: string; seq: number; kind: "reply"; at: number; data: ReplyPiece } | { chat: string; seq: number; kind: "released"; at: number; data: ReplyReleased } | { chat: string; seq: number; kind: "state"; key: "state"; at: number; data: Record<string, never> } | { chat: string; seq: number; kind: "handler_failed"; at: number; data: { op: string; error: string; turn: string; change: number | null } } | { chat: string; seq: number; kind: "requests"; at: number; data: { waiting: number } } | { chat: string; seq: number; kind: "folder"; at: number; data: { turn: string; path: string } } | { chat: string; seq: number; kind: "job"; at: number; data: { job: JobRow } } | { chat: string; seq: number; kind: "empty_reply"; at: number; data: { turn: string; message: string; off: boolean } } | { chat: string; seq: number; kind: "world"; at: number; data: WorldChanged } | { chat: string; seq: number; kind: "build_job"; at: number; data: BuildJobChanged } | { chat: string; seq: number; kind: "extension"; at: number; data: ExtensionStatusReply };
+export type LiveEvent = { chat: string; seq: number; kind: "trace"; at: number; data: TraceRecord } | { chat: string; seq: number; kind: "delta"; at: number; data: TraceDelta } | { chat: string; seq: number; kind: "reply"; at: number; data: ReplyPiece } | { chat: string; seq: number; kind: "released"; at: number; data: ReplyReleased } | { chat: string; seq: number; kind: "state"; key: "state"; at: number; data: Record<string, never> } | { chat: string; seq: number; kind: "handler_failed"; at: number; data: { op: string; error: string; turn: string; change: number | null } } | { chat: string; seq: number; kind: "requests"; at: number; data: { waiting: number } } | { chat: string; seq: number; kind: "folder"; at: number; data: { turn: string; path: string } } | { chat: string; seq: number; kind: "job"; at: number; data: { job: JobRow } } | { chat: string; seq: number; kind: "empty_reply"; at: number; data: { turn: string; message: string; off: boolean } } | { chat: string; seq: number; kind: "history_hide"; at: number; data: { state: "done" | "failed"; words?: string; hidden?: number; shown?: number } } | { chat: string; seq: number; kind: "world"; at: number; data: WorldChanged } | { chat: string; seq: number; kind: "build_job"; at: number; data: BuildJobChanged } | { chat: string; seq: number; kind: "extension"; at: number; data: ExtensionStatusReply };
 
 /** What the live socket sends a page: that following a chat (or a name) began, with the number of its last event then; its events in order, with the numbers of those the hub dropped before them for a page that fell behind; or why it did not take what the page sent. */
 export type LiveMessage = { type: "following"; chat: string; seq: number } | { type: "events"; chat: string; events: LiveEvent[]; missed?: LiveMissed } | { type: "refused"; message: string };
@@ -3537,6 +3579,8 @@ export interface StoryCoverage {
   hiddenReadable: boolean;
   /** The numbers of the messages the player hid. */
   hidden: number[];
+  /** The numbers of the messages RPE hid in Lumiverse past the chat's `history.hide` threshold: out of the prompt, their text read by agents, so an uncovered one above the edge always counts. */
+  hiddenByRpe: number[];
   /** How many messages above the window's edge the record does not cover: the window marker's count. */
   above: number;
   stretches: { from: number; to: number; covered: boolean; beats: boolean; summarized: boolean; window: boolean }[];
@@ -5115,6 +5159,26 @@ export interface ApiRoutes {
     query: Record<string, never>;
     body: undefined;
     reply: JsonValue;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** How RPE's hide of the chat's old messages in Lumiverse stands: how many it holds as hidden and the first and last of them along the path, how many he showed again himself, the chat's `history.hide` setting, whether a hide or an unhide goes on, and the last failure while no later one ended well. */
+  "GET /api/v1/chats/:chat/history/hidden": {
+    params: { chat: string };
+    query: Record<string, never>;
+    body: undefined;
+    reply: HistoryHidden;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Unhide all: every message RPE hid in Lumiverse and still holds as its own shown again, in the paced batches `history.hide.batch` and `history.hide.pauseMs` give, its rows gone; one he showed again himself stays released. A message he hid himself after RPE hid it cannot be told apart, and is shown too. 503 where RPE is not set up for a Lumiverse; 502 where Lumiverse refused or did not answer, what it had shown by then gone from the record. */
+  "POST /api/v1/chats/:chat/history/unhide": {
+    params: { chat: string };
+    query: Record<string, never>;
+    body: undefined;
+    reply: HistoryUnhidden;
     paged: false;
     long: false;
     joined: false;
@@ -7681,6 +7745,8 @@ export interface LiveKinds {
   job: { job: JobRow };
   /** A turn ended before a word of its reply went out, and the empty reply Lumiverse kept for it stays in the chat, by its turn and message; `off` says the setting lumiverse.reply.removeEmpty is off (false: it is on, and taking the reply away failed). The page says what to do with it. */
   empty_reply: { turn: string; message: string; off: boolean };
+  /** RPE's hide of old messages in Lumiverse for the chat ended: `done` with how many it hid (`hidden`) or showed again (`shown`), or `failed` with the words of why (the next turn tries again). The chat's activity line shows a failure. */
+  history_hide: { state: "done" | "failed"; words?: string; hidden?: number; shown?: number };
   /** A world of his changed: the page reads what it shows of that world again. */
   world: WorldChanged;
   /** A job of his changed: the page shows its progress or its result. */

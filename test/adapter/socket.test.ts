@@ -97,6 +97,22 @@ describe("the event socket", () => {
     expect(heard.reopened).toBe(2);
   });
 
+  test("a socket Lumiverse closes as too slow, after a burst of events such as a large hide tells, is opened again and the turn lane hears it opened again", async () => {
+    const { clock, server, socket, logs } = await bed();
+    const heard = { reopened: 0 };
+    followChanges(socket, { changed: () => undefined, reopened: () => heard.reopened++ });
+    socket.start();
+    await clock.advance(0);
+    // `ws/bus.ts:85-97`: a subscriber whose unsent frames pass the backpressure limit is closed with 1013.
+    for (const s of server.socketsOf(USER)) s.close(1013, "WebSocket subscriber too slow");
+    await clock.advance(0);
+    expect(socket.state()).toMatchObject({ state: "waiting", why: "Lumiverse closed the socket (1013 WebSocket subscriber too slow)" });
+    expect(logs.at(-1)).toBe("Lumiverse closed the socket (1013 WebSocket subscriber too slow); RPE opens it again in 1 s.");
+    await clock.advance(1_000);
+    expect(socket.state().state).toBe("open");
+    expect(heard.reopened).toBe(1);
+  });
+
   test("a ping with no pong within fifteen seconds is taken for a dead connection, closed, and opened again", async () => {
     const { clock, server, socket } = await bed();
     socket.start();

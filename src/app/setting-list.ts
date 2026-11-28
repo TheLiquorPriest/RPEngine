@@ -189,6 +189,7 @@ const GROUPS: Readonly<Record<string, readonly [group: string, section: string]>
   usage: ["Usage", "Agents"],
   turn: ["The turn", "Turns and replies"],
   history: ["The chat's history", "Turns and replies"],
+  "history.hide": ["Old messages hidden in Lumiverse", "Turns and replies"],
   briefing: ["What the briefing tells of changes", "Turns and replies"],
   reply: ["The reply", "Turns and replies"],
   progress: ["The reply", "Turns and replies"],
