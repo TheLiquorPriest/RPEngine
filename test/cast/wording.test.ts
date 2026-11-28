@@ -23,11 +23,17 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0)) await cleanup();
 });
 
-/** A folder host's files with the shipped tools and prompts at its shipped level and, where given, a character's own answers at the global level. */
+/**
+ * A folder host's files with the shipped tools and prompts at its shipped level, without the character's own wording that ships (so
+ * the general files alone are what a character reads), and, where given, a character's own answers at the global level.
+ */
 async function filesWith(own?: string) {
   const dir = await mkdtemp(join(tmpdir(), "rpe-cast-wording-"));
   cleanups.push(() => rm(dir, { recursive: true, force: true }));
-  for (const kind of [".prompts", ".tools"]) await cp(join(SHIPPED_GUIDANCE, kind), join(dir, "files", "defaults", kind), { recursive: true });
+  for (const kind of [".prompts", ".tools"]) {
+    await cp(join(SHIPPED_GUIDANCE, kind), join(dir, "files", "defaults", kind), { recursive: true });
+    await rm(join(dir, "files", "defaults", kind, "character"), { recursive: true, force: true });
+  }
   if (own !== undefined) {
     await mkdir(join(dir, "files", ".prompts", "character"), { recursive: true });
     await writeFile(join(dir, "files", ".prompts", "character", "cast-answers.md"), own, "utf8");
