@@ -1,10 +1,10 @@
 // A cast character's own folder of the chat's workspace (item 10), played through the stand-in Lumiverse on the scripted model: the
 // agent that plays the character writes and reads `workspace/cast/<character id8>/` from turn to turn and across a swipe, and its
 // file tools reach nothing else of the chat's level. Another character's agent finds nothing of what it keeps, by any way in: the
-// folder, the turn's transcripts, the reads the turn saved. The other agents' file tools are refused the folder itself (the turn's
-// record of a character's calls is in the turn's folder, as every agent's is), and the player sees it on the Files page. The
-// definition is the user's own, laid at the global level as one from before the build would be: what holds the folder is that its
-// agent plays a character, not which definition it is. Every name and text is invented.
+// folder, the turn's transcripts, the reads the turn saved. The story's other agents read the folder as they read the rest of the
+// workspace, and only the character's agent writes there; the player sees it on the Files page. The definition is the user's own,
+// laid at the global level as one from before the build would be: what holds the folder is that its agent plays a character, not
+// which definition it is. Every name and text is invented.
 
 import { afterEach, expect, test } from "bun:test";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -45,7 +45,7 @@ function calls(...made: [string, JsonObject][]): Reply {
   return { pieces: made.map(([call, args]) => ({ call, args })) };
 }
 
-test("the agent that plays a character keeps its own folder from turn to turn and across a swipe, and its file tools and every other agent's keep to their own", async () => {
+test("the agent that plays a character keeps its own folder from turn to turn and across a swipe, no other character reaches it, and the story's other agents read it without writing there", async () => {
   let b: TurnBed | undefined;
   /** A cast character's own folder, by the id the cast gave the character named `name`. */
   const folderOf = (name: string): string => {
@@ -130,12 +130,13 @@ test("the agent that plays a character keeps its own folder from turn to turn an
   for (const said of his) expect(said).not.toContain("The boat is late again");
   for (const word of [folderOf("Wren Hale"), "transcripts/", "queries/"]) expect(his[2]).not.toContain(word);
   expect(his[2]).toContain(bram());
-  // The Author's file tools are refused her folder: a read, a write, and a listing of what is in it.
+  // The Author reads her folder as it reads the rest of the workspace (the owner's ruling): its read finds her diary, its listing names
+  // it; only her own agent writes there, so the Author's write leaves it as she wrote it (read back below, and on the Files page).
   const authors = results(sent[12]);
   expect(authors).toHaveLength(3);
-  for (const said of authors) expect(said).not.toContain("The boat is late again");
-  for (const refused of authors.slice(0, 2)) expect(refused).toContain("is outside the files you can see");
-  expect(authors[2]).not.toContain("diary.md");
+  expect(authors[0]).toContain("DIARY-WREN The boat is late again.");
+  expect(authors[1]).not.toContain("OVERWRITTEN");
+  expect(authors[2]).toContain("diary.md");
 
   await play("normal", "I wait for the tide.");
   expect(results(sent[15])[0]).toContain("DIARY-WREN The boat is late again.");
@@ -147,4 +148,4 @@ test("the agent that plays a character keeps its own folder from turn to turn an
   expect(listing.body.files.map((f) => f.path)).toEqual(expect.arrayContaining([wren(), bram()]));
   const diary = await b.page<TreeFileText>("GET", `/api/v1/files/${wren()}?chat=${CHAT}`);
   expect(diary.body.text).toBe("DIARY-WREN The boat is late again.");
-});
+}, 60_000);

@@ -50,7 +50,7 @@ export const SHARED_WORKSPACE = "shared";
 export const AGENTS_WORKSPACE = "agents";
 /** The folders of a chat's workspace made with it. */
 export const WORKSPACE_FOLDERS = [SHARED_WORKSPACE, AGENTS_WORKSPACE] as const;
-/** The folder of a chat's workspace that holds each cast character's own (`<character id8>/`): written and read by the agent that plays that character, and by no other agent's file tools. */
+/** The folder of a chat's workspace that holds each cast character's own (`<character id8>/`): written by the agent that plays that character, read by it and by every agent that plays no character, and by no other character's agent. */
 export const CAST_WORKSPACE = "cast";
 /** The chat's sessions (plan §5 `sessions/<session-id>/`), each with its turns' folders. */
 export const SESSIONS_FOLDER = "sessions";

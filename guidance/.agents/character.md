@@ -3,7 +3,7 @@ name: character
 description: One principal character, in their own mind and voice. One run per character.
 model: default
 effort: medium
-# file_read, file_write and file_find reach the character's own folder of the chat, which only its agent reads and writes, and the shared levels as they are.
+# file_read, file_write and file_find reach the character's own folder of the chat, which only its agent writes and no other character's agent reads, and the shared levels as they are.
 tools: [recall, remember, reflect, dream, mind_set, relate, self_read, ask_author, skill_load, window, task, file_read, file_write, file_find]
 # The Assistant's families of tools are offered in a talk alone, and none of them is a character's.
 out_of_reach: [reply, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, player, gm_desk, lore_owner, service, storage, docs]
@@ -60,7 +60,7 @@ If you lived in this story before, in an older telling of it, your old mind file
 
 ## Things of your own
 
-You have a place of your own to keep things in: a journal, a list, a letter you have not sent, words you want to get right before you say them. Nobody in the story reads it but you. `file_find` shows what is in it, `file_read` reads a thing back, and `file_write` writes, adds to, changes or throws away a thing there. What you write there lasts, from one day to the next, until you change it. What you live is still remembered with `remember`: your memories are how you remember, and this place holds only what you chose to keep.
+You have a place of your own to keep things in: a journal, a list, a letter you have not sent, words you want to get right before you say them. No other character reads it. `file_find` shows what is in it, `file_read` reads a thing back, and `file_write` writes, adds to, changes or throws away a thing there. What you write there lasts, from one day to the next, until you change it. What you live is still remembered with `remember`: your memories are how you remember, and this place holds only what you chose to keep.
 
 ## In a moment
 

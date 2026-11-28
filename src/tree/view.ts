@@ -42,16 +42,14 @@ export interface PlacesFor {
   character?: string | null;
 }
 
-/** The folder of the chat's workspace that holds each cast character's own. */
-const CAST_PLACES = `${WORKSPACE_FOLDER}/${CAST_WORKSPACE}/`;
-
 /**
  * A scope's places, its turn's folder named `turnFolder`; with no turn (a job's), its notes and its session's own folders. A chat's
  * agents may also write in its lasting workspace's shared folder (item 10); a job of no chat's are under `jobs/`, which has its notes
  * and sessions alone. Asked for an agent of a chat (item 10): the agent that plays a cast character reads and writes its character's
  * own folder of the workspace and nothing else of the chat's level (`own`, `reads`; none at all while the cast holds no such
- * character), so it reaches neither the notes, nor the shared workspace, nor a turn's folders; every other agent writes in its
- * definition's own folder of the workspace as well (`own`), and its file tools reach no character's (`unreached`).
+ * character), so no character reaches another's keeping, the notes, the shared workspace or a turn's folders; every other agent writes
+ * in its definition's own folder of the workspace as well (`own`), and reads the whole workspace, the characters' folders among it, as
+ * it reads another definition's folder.
  */
 export function placesOf(scope: RunScope, turnFolder: string | null, agent?: PlacesFor): Places {
   const notes = `${NOTES_FOLDER}/`;
@@ -64,11 +62,11 @@ export function placesOf(scope: RunScope, turnFolder: string | null, agent?: Pla
   if (agent === undefined || !ofChat) return places;
   if (agent.character !== undefined) {
     if (agent.character === null) return { ...places, writable: [], reads: [] };
-    const own = `${CAST_PLACES}${agent.character}/`;
+    const own = `${WORKSPACE_FOLDER}/${CAST_WORKSPACE}/${agent.character}/`;
     return { ...places, writable: [own], own, reads: [own] };
   }
   const own = `${WORKSPACE_FOLDER}/${AGENTS_WORKSPACE}/${agent.definition.replace(/[^A-Za-z0-9_-]/g, "-")}/`;
-  return { ...places, writable: [...lasting, own, ...working], own, unreached: [CAST_PLACES] };
+  return { ...places, writable: [...lasting, own, ...working], own };
 }
 
 /** Where a writer may write: its places, and for RPH itself the session's folder too (`Writer`); the owner's own press (`OwnerWrite`) is listed as an agent is. */
