@@ -115,6 +115,7 @@ What each agent thinks at and may spend, its tools, and how its sessions are kep
 | `durable.resumeTurns` | `false` | RPE-global.yml | at its next use | beyond Appendix D.1, for the owner's approval | Turns go on after a restart: Whether a turn at work when RPE stopped goes on when RPE starts again. RPE does not offer this yet: the reply it was streaming to Lumiverse is gone, so a turn RPE stopped during ends as interrupted, and its staged changes are taken back, whatever this says. |
 | `durable.progressMs` | `100` ms | RPE-global.yml | at its next use | beyond Appendix D.1, for the owner's approval | Pace of what is stored as it comes: Milliseconds between two stored pieces of an answer being written, or of a tool's output, as they come. |
 | `durable.persistWithinMs` | `1000` ms | RPE-global.yml | at its next use | beyond Appendix D.1, for the owner's approval | Longest an answer waits to be stored: Milliseconds a piece of an answer being written may wait in memory before it is stored: about this much of an answer is what a crash may lose. |
+| `durable.pageBytes` | `1024` bytes | RPE-global.yml | at its next use | beyond Appendix D.1, for the owner's approval | Page size of a new session's database: Bytes in each page of a session's database, set when the database is made; one made before keeps its own. A smaller page keeps a database that holds little small: every job has one of its own. SQLite takes a power of two from 512 to 65536. |
 
 ### Tools
 
