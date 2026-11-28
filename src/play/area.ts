@@ -24,11 +24,22 @@ export type PlayTakes = Pick<PlayDeps, "store" | "turning" | "guidance" | "texts
 
 /** `takes` is asked once the turn lane is mounted, whose store the panels read: the routes are made then. */
 export function playArea(takes: () => PlayTakes): Area {
+  let play: PlayService | null = null;
   return {
     name: "play",
+    // The panels' service, as the Assistant's tools of play call it once the routes are made: the same one the routes stand on.
+    fills: {
+      assistant: {
+        play: () => {
+          if (play === null) throw new Error("The play panels are not mounted yet.");
+          return play;
+        },
+      },
+    },
     mounted: (at) => {
       const taken = takes();
-      at.routes.add("play", playRoutes(new PlayService({ writes: at.writes, live: at.live, log: at.log, db: at.db, ...taken })));
+      play = new PlayService({ writes: at.writes, live: at.live, log: at.log, db: at.db, ...taken });
+      at.routes.add("play", playRoutes(play));
       at.routes.add("play-own", ownRoutes(new OwnService({ store: taken.store, writes: at.writes, live: at.live, guidance: taken.guidance })));
       at.routes.add("play-rules", rulesRoutes(new RulesService({ worlds: taken.worlds, store: taken.store, writes: at.writes, guidance: taken.guidance })));
       at.routes.add("play-things", thingsRoutes(taken.store));
