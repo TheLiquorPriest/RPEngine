@@ -10,7 +10,9 @@
 # channel branches carry the names of the branches here that a build is cut from: alpha (from release/A.B.C),
 # dev (beta and rc, from dev), main (stable, from main). The source commit and the built-files commit get the
 # same tag, v<VERSION>-<type> (no suffix for stable). Nothing leaves this machine. --dry-run stops once the
-# built tree is assembled and writes nothing outside .verify/.
+# built tree is assembled and writes nothing outside .verify/. Finder's .DS_Store files, which macOS may drop
+# into any folder at any moment, are left out of the comparison of the two builds, the assembled tree, its
+# count and the install repository's commit; nothing else is left out.
 #
 # publish: pushes exactly what the last cut made: this repository's branch and tag, and the install
 # repository's built-files commit to its channel with the tag. Cut first, play the build in the environment,
@@ -32,7 +34,9 @@ INSTALL="${RPE_INSTALL_REPO:-$ROOT/../lumirpengine}"
 V="$ROOT/.verify"
 LAST="$V.last-cut"
 
-sums() { (cd "$1" && find . -type f | LC_ALL=C sort | while read -r f; do if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$f"; else sha256sum "$f"; fi; done); }
+sums() { (cd "$1" && find . -type f ! -name .DS_Store | LC_ALL=C sort | while read -r f; do if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$f"; else sha256sum "$f"; fi; done); }
+# Removes the .DS_Store files Finder dropped under a folder.
+nofinder() { find "$1" -name .DS_Store -type f -exec rm -f {} +; }
 
 publish() {
   [ -f "$LAST" ] || die "nothing cut here waits to be published"
@@ -120,7 +124,8 @@ EOF
     const lean = { name: pkg.name, version: process.env.RPE_SEMVER, private: true, type: pkg.type, engines: pkg.engines, bin: pkg.bin };
     await Bun.write(out + "/package.json", JSON.stringify(lean, null, 2) + "\n");
   ' "$V" "$tree"
-  local files; files="$(find "$tree" -type f | wc -l | tr -d ' ')"
+  nofinder "$tree"
+  local files; files="$(find "$tree" -type f ! -name .DS_Store | wc -l | tr -d ' ')"
   say "built $version ($type) from $id: $files files, the build checked twice"
   if [ "$dry" = 1 ]; then say "dry run: the tree is in $tree; nothing was written elsewhere"; return 0; fi
 
@@ -134,8 +139,9 @@ EOF
     git rm -rqf --ignore-unmatch . >/dev/null
     git clean -fdq
     cp -R "$tree"/. .
-    # Every file of the tree is committed, whatever an ignore rule on this machine says.
-    (cd "$tree" && ls -A) | while read -r name; do git add -f -- "$name"; done
+    nofinder .
+    # Every file of the tree is committed, whatever an ignore rule on this machine says, and no .DS_Store.
+    (cd "$tree" && find . -type f ! -name .DS_Store -print0) | git add -f --pathspec-from-file=- --pathspec-file-nul
     [ "$(git ls-files | wc -l | tr -d ' ')" = "$files" ] || die "the commit would not hold every built file"
     git commit -q -m "RPE $version $type" -m "The built files of $src."
     git tag "$tag"
