@@ -558,7 +558,7 @@ export function hostTool<C extends AreaCall>(spec: AreaSpec<C>, text: ToolText, 
         }
         if (spec.tier !== "write" || area.receipts === undefined) return reply.result();
         try {
-          return await receiptOf(reply, lines, area.receipts, { scope: ctx.folders?.chat !== undefined ? ctx.folders : scope, callId: ctx.callId, tool: spec.name });
+          return await receiptOf(reply, lines, area.receipts, { scope: ctx.folders?.chat !== undefined ? ctx.folders : scope, callId: ctx.callId, tool: spec.name, agent: ctx.agent });
         } catch (error) {
           area.failed?.({ op: spec.name, error, turn: ctx.scope.turn ?? "", change: null });
           return reply.result();

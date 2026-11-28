@@ -8,11 +8,11 @@
 import { appendFile, mkdir, readFile, rm, stat } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
-import type { FileHit, FileOp, FileQuery, FileRead, FilesPort, FindStopped, Found, LayerLevel, OwnerWrite, Places, Range, Refused, RunScope, Scope, Unapplied, UserScope, Writer, Written } from "rp-harness/contract";
+import type { AgentRef, FileHit, FileOp, FileQuery, FileRead, FilesPort, FindStopped, Found, LayerLevel, OwnerWrite, Places, Range, Refused, RunScope, Scope, Unapplied, UserScope, Writer, Written } from "rp-harness/contract";
 import { type GrepLines, grepLines, TaskTimedOut, type Workers } from "../app";
 import { oneFileAtATime, writeWhole } from "../app/disk";
 import type { TreeChats, TreeWrites } from "./chats";
-import { areaOf, MOUNTS, NO_CHAT } from "./layout";
+import { areaOf, id8, MOUNTS, NO_CHAT } from "./layout";
 import { TREE_DEFAULTS, treeSettingsOf } from "./settings";
 import { scan } from "./ranged";
 import { linesOf, RunningFiles } from "./running";
@@ -42,6 +42,12 @@ export interface TreeFilesDeps {
   place?(user: string, chat: string): Promise<unknown>;
   /** The folder name of the scope's turn (`turnFolderName`); null for a turn RPE does not know. */
   turnFolder(scope: Scope): Promise<string | null>;
+  /**
+   * The id of the cast character an agent that plays `plays` plays at the scope's chat and turn, as the cast finds it by name; null where
+   * the cast holds none of the name. Its own folder of the workspace is named by it (item 10). Absent: no agent has a character's folder
+   * (a test's own tree), and every agent is given the places of one that plays nobody.
+   */
+  castCharacter?(scope: Scope, plays: string): Promise<string | null>;
   writes: TreeWrites;
   now(): number;
   /** The pool the pattern of a grep runs on, so that one that never returns holds up no one: its thread is ended when the grep's time is out. Without one a grep runs where it is called and stops between lines. */
@@ -231,20 +237,28 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
     return { loc: placed, lookup: await lookupIn(scope, placed, path) };
   }
 
-  /** The scope's places: its session's and its turn's ids name folders, each no longer than the setting `files.maxIdChars` at the chat's levels. */
-  async function places(scope: RunScope): Promise<Places> {
+  /**
+   * The scope's places, for an agent where one is named: its session's and its turn's ids name folders, each no longer than the setting
+   * `files.maxIdChars` at the chat's levels. An agent that plays a character, of a chat whose cast RPE reads, is given that character's
+   * own folder of the workspace (`placesOf`).
+   */
+  async function places(scope: RunScope, agent?: AgentRef): Promise<Places> {
     const { idChars } = await treeSettingsOf(location(scope));
     for (const [what, id] of [["session", scope.session], ["turn", scope.turn]] as const) {
       if (id !== undefined && id.length > idChars) throw new Error(`A ${what} id names a folder, so it is at most ${idChars} characters (the setting files.maxIdChars), and this one is ${id.length}.`);
     }
-    return placesOf(scope, namesChat(scope) && scope.turn !== undefined ? await deps.turnFolder(scope) : null);
+    const turnFolder = namesChat(scope) && scope.turn !== undefined ? await deps.turnFolder(scope) : null;
+    if (agent === undefined || !namesChat(scope)) return placesOf(scope, turnFolder);
+    if (agent.plays === undefined || deps.castCharacter === undefined) return placesOf(scope, turnFolder, { definition: agent.definition });
+    const character = await deps.castCharacter(scope, agent.plays);
+    return placesOf(scope, turnFolder, { definition: agent.definition, character: character === null ? null : id8(character) });
   }
 
   async function refusal(scope: RunScope | UserScope, path: string, reason: Refused["reason"], writer: Writer | OwnerWrite | undefined): Promise<Refused> {
     // A scope that names only the user writes nowhere; the owner's own press writes his config files alone.
     const run = runOf(scope);
     if (run === undefined || writer === "owner") return { status: "refused", path, reason, writable: [] };
-    const at = await places(run);
+    const at = await places(run, typeof writer === "object" ? writer : undefined);
     return { status: "refused", path, reason, writable: writer === undefined ? at.writable : writableFor(at, writer) };
   }
 
@@ -405,7 +419,7 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
       } else {
         // With no chat in view, what is found is a level every chat shares: no one's to write through the port; save a job's own notes and session folder.
         if (run === undefined || (!namesChat(run) && lookup.at.level !== "chat")) return await refusal(scope, lookup.at.path, "mounted", by);
-        const reason = lookup.at.disk === null ? "outside" : refusalFor(lookup.at, writableFor(await places(run), by));
+        const reason = lookup.at.disk === null ? "outside" : refusalFor(lookup.at, writableFor(await places(run, typeof by === "object" ? by : undefined), by));
         if (reason !== undefined || lookup.at.disk === null) return await refusal(scope, lookup.at.path, reason ?? "outside", by);
       }
       // One queue for each file on disk, however its path is spelt: a disk that folds case or Unicode holds `a.md` and `A.md` as one.

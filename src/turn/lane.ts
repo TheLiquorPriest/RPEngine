@@ -96,7 +96,7 @@ function servedFiles(owner: () => string | null, make: (user: string) => TreeFil
   };
   return {
     layers: async (scope) => now().layers(scope),
-    places: async (scope) => now().places(scope),
+    places: async (scope, agent) => now().places(scope, agent),
     read: async (scope, path, range) => now().read(scope, path, range),
     find: async (scope, query) => now().find(scope, query),
     write: async (scope, path, op, by) => {
@@ -409,6 +409,10 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
         async turnFolder(scope) {
           const turn = scope.turn === undefined ? null : store.user(scope.user).turn(scope.turn);
           return turn === null || turn.chat !== scope.chat ? null : turnFolderName(turn.depth + 1, turn.id);
+        },
+        // The character an agent plays, as the cast finds it by name along the chat's line: its own folder of the workspace is named by its id (item 10).
+        async castCharacter(scope, plays) {
+          return findCharacter(store.db, scope.user, chatLine(store.user(scope.user), scope.chat), plays)?.id ?? null;
         },
         writes: app.writes,
         now: () => clock.now(),

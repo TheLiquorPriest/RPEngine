@@ -10,11 +10,11 @@
 //   files/chats/<c>/            RPE.yml, AGENTS.md, agents/, rules/, skills/ of a character
 //   files/chats/<c>/<chat>/     RPE.yml, the chat's files, rules/ skills/ agents/ hooks/,
 //                               persistent-workspace/{story,engine,prose,notes}/,
-//                               workspace/{shared,agents/<definition>}/, sessions/
+//                               workspace/{shared,agents/<definition>,cast/<character id8>}/, sessions/
 //
 // Every folder the plan draws is made with its level: the global level's at every start, a character's
 // and a chat's when the chat is first placed (and again at each placing, should one have gone); no file
-// is made, and the folders of `workspace/agents/` are made by the first write in each. The folder names
+// is made, and the folders of `workspace/agents/` and `workspace/cast/` are made by the first write in each. The folder names
 // of a chat are chosen once, when RPE first meets the chat, and kept (`chats.ts`): a character or chat
 // renamed in Lumiverse keeps its folder.
 
@@ -44,8 +44,14 @@ export const NOTES_FOLDER = "persistent-workspace";
 export const NOTE_FOLDERS = ["story", "engine", "prose", "notes"] as const;
 /** The chat's lasting workspace (item 10): working files agents keep across swipes, turns and sessions. Never taken back with a turn (`followsTurn` in `view.ts`): only the notes are. */
 export const WORKSPACE_FOLDER = "workspace";
-/** The folders of a chat's workspace made with it: `shared/` for every agent of the chat, and `agents/`, whose `<definition>/` folders are each one agent definition's own. */
-export const WORKSPACE_FOLDERS = ["shared", "agents"] as const;
+/** The folder of a chat's workspace for every agent of the chat but a character's. */
+export const SHARED_WORKSPACE = "shared";
+/** The folder of a chat's workspace whose `<definition>/` folders are each one agent definition's own, written by its agents alone. */
+export const AGENTS_WORKSPACE = "agents";
+/** The folders of a chat's workspace made with it. */
+export const WORKSPACE_FOLDERS = [SHARED_WORKSPACE, AGENTS_WORKSPACE] as const;
+/** The folder of a chat's workspace that holds each cast character's own (`<character id8>/`): written and read by the agent that plays that character, and by no other agent's file tools. */
+export const CAST_WORKSPACE = "cast";
 /** The chat's sessions (plan §5 `sessions/<session-id>/`), each with its turns' folders. */
 export const SESSIONS_FOLDER = "sessions";
 /** Where the owner's jobs of no chat keep their notes and sessions (C-23), under the tree's folder: in such a job's view its notes folder and `sessions/` stand at the root, and nothing else of a chat's level. RPE serves one user, so it is one folder. */
