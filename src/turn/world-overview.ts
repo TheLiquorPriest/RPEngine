@@ -9,12 +9,10 @@
 import type { Guidance } from "../app/guidance";
 import type { FilesPort, Log, Scope } from "rp-harness/contract";
 import { mapView, mapWording } from "../iface";
-import { placeLinesAt } from "../places";
-import { tidyHolds } from "../play/path-events";
 import { type DueSource, type HeadRead, type Part, readPart, type Store, worldState, type WorldStateBlock, worldStateFolds } from "../store";
 import { turnSettings } from "./settings";
 import { guidanceTexts } from "./texts";
-import { PARTS } from "./turns";
+import { PARTS, worldStateBeside } from "./turns";
 
 /** What the compile reads: the store, the agents' files (the layout and the chat's settings), what time brings due, and the log. */
 export interface WorldCompileDeps {
@@ -70,10 +68,7 @@ export async function compiledWorld(deps: WorldCompileDeps, scope: Scope, guidan
     if (head !== null) store.startOf(turn);
   });
   const given = head?.state.state;
-  const briefing =
-    options.asBriefing === true
-      ? { placeLines: placeLinesAt(store, deps.store.env, scope.chat, turn, settings.places, settings.map, given), holds: tidyHolds(deps.store, scope.user, turn, settings.taps.tidy, given) }
-      : {};
+  const briefing = options.asBriefing === true ? worldStateBeside(deps.store, scope.user, scope.chat, turn, settings, given) : {};
   const tokens = options.tokens ?? settings.worldState.budget;
   const worldSettings = options.tokens === undefined ? settings.worldState : { ...settings.worldState, budget: options.tokens };
   const state = await deps.store.offThread(() => worldState(store, { chat: scope.chat, turn, layout: part, ...(map !== undefined ? { map } : {}), ...briefing, ...(head !== null ? { head } : {}), due: deps.due, settings: worldSettings, charsPerToken: settings.charsPerToken }));

@@ -1,10 +1,12 @@
-// The World page's reads of the world state (plan §6.9, §14): the Overview at the chat's head shows an edit of his made since the
-// newest turn, where the turn's own does not; Between lists the changes along the path from one turn to another, or to the head.
+// The World page's reads of the world state (plan §6.9, §6.8, §14): the Overview at the chat's head shows an edit of his made since
+// the newest turn, where the turn's own does not; Between lists the changes along the path from one turn to another, or to the head;
+// the search finds what `world_search` finds; Browse lists one sort of the tree, filtered and paged. Every name is invented.
 
 import { afterEach, describe, expect, test } from "bun:test";
 import type { ApiRoutes } from "../../src/shared/api";
 import { replyProblems } from "../app/call";
-import { CHAT, CONNECTION, openTurnBed, PRESET, replying, settledTurn, type TurnBed, USER } from "./bed";
+import { inventedWorld, POV } from "../store/fixtures";
+import { CHAT, CONNECTION, openTurnBed, playsWorld, PRESET, replying, settledTurn, type TurnBed, USER } from "./bed";
 
 const beds: TurnBed[] = [];
 afterEach(async () => {
@@ -13,6 +15,8 @@ afterEach(async () => {
 
 type Overview = ApiRoutes["GET /api/v1/chats/:chat/state/overview"]["reply"];
 type Between = ApiRoutes["GET /api/v1/chats/:chat/state/between"]["reply"];
+type Search = ApiRoutes["GET /api/v1/chats/:chat/world/search"]["reply"];
+type Kinds = ApiRoutes["GET /api/v1/chats/:chat/world/kinds/:kind"]["reply"];
 
 /** His edit at the world's level, made between turns as a GM edit is. */
 const EDIT = { lane: "engine", op: "store.value", value: { at: "world", key: "harbour_bell", value: "cracked" }, by: "player", source: "player" } as const;
@@ -56,5 +60,39 @@ describe("the world routes", () => {
     expect(turns.body.rows.flatMap((r) => r.changes).every((c) => c.turn === second && !c.his)).toBe(true);
     expect((await b.page<Between>("GET", `/api/v1/chats/${CHAT}/state/between?from=turn-elsewhere`)).status).toBe(404);
     expect((await fetch(`${b.listening.url}/api/v1/chats/${CHAT}/state/overview`)).status).toBe(401);
+  });
+
+  test("the search finds things and quests by their words, and Browse lists one sort of the tree, filtered and a page at a time", async () => {
+    const b = await openTurnBed({ answers: [] });
+    beds.push(b);
+    await playsWorld(b, inventedWorld());
+
+    const cider = await b.page<Search>("GET", `/api/v1/chats/${CHAT}/world/search?words=cider`);
+    expect(cider.status).toBe(200);
+    expect(replyProblems(b.app, "GET /api/v1/chats/:chat/world/search", cider.body)).toEqual([]);
+    expect(cider.body.hits[0]).toMatchObject({ ref: "entity:cask", kind: "thing", name: "Cask of cider", where: "place:cellar", whereName: "The Cellar" });
+    const letter = await b.page<Search>("GET", `/api/v1/chats/${CHAT}/world/search?words=sealed%20letter&kind=quest`);
+    expect(letter.body.hits.map((h) => [h.kind, h.name])).toEqual([["quest", "The sealed letter"]]);
+    expect((await b.page<Search>("GET", `/api/v1/chats/${CHAT}/world/search?words=cider&kind=person`)).body.hits).toEqual([]);
+
+    const people = await b.page<Kinds>("GET", `/api/v1/chats/${CHAT}/world/kinds/people`);
+    expect(people.status).toBe(200);
+    expect(replyProblems(b.app, "GET /api/v1/chats/:chat/world/kinds/:kind", people.body)).toEqual([]);
+    expect(people.body.items.map((r) => r.id).sort()).toEqual(["bram", "odile", "tam", POV].sort());
+    const principal = await b.page<Kinds>("GET", `/api/v1/chats/${CHAT}/world/kinds/people?tier=principal&at=lamp_ladle`);
+    expect(principal.body.items.map((r) => r.id).sort()).toEqual(["bram", POV].sort());
+    expect(principal.body.items.find((r) => r.id === "bram")).toMatchObject({ where: "place:common_room", place: "place:common_room", placeName: "The Common Room", tier: "principal", gone: false });
+    const carried = await b.page<Kinds>("GET", `/api/v1/chats/${CHAT}/world/kinds/things?held=${POV}`);
+    expect(carried.body.items.map((r) => r.id).sort()).toEqual(["cloak", "purse", "satchel"]);
+    // A page at a time: the first row, then the rest from where it ended.
+    const first = await b.page<Kinds>("GET", `/api/v1/chats/${CHAT}/world/kinds/people?limit=1`);
+    expect(first.body).toMatchObject({ kind: "people", total: 4 });
+    const rest = await b.page<Kinds>("GET", `/api/v1/chats/${CHAT}/world/kinds/people?cursor=${encodeURIComponent(first.body.next ?? "")}`);
+    expect([...first.body.items, ...rest.body.items]).toEqual(people.body.items);
+    expect(rest.body.next).toBeNull();
+    const quests = await b.page<Kinds>("GET", `/api/v1/chats/${CHAT}/world/kinds/quests`);
+    expect(quests.body.items).toMatchObject([{ ref: "quest:errand", name: "The sealed letter", open: true, stage: "Asked" }]);
+    expect((await b.page<Kinds>("GET", `/api/v1/chats/${CHAT}/world/kinds/dragons`)).status).toBe(404);
+    expect((await fetch(`${b.listening.url}/api/v1/chats/${CHAT}/world/kinds/people`)).status).toBe(401);
   });
 });

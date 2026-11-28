@@ -1054,6 +1054,36 @@ The world's tree for a chat: the level asked for, then each level below it to th
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
 | Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
 
+### `GET /api/v1/chats/:chat/world/kinds/:kind`
+
+A page of one sort of the chat's world, for the World page's Browse: its people, places, things, groups, records (whatever is none of those) or quests, from the tree at the chat's head or at a turn, in the tree's order, each with where it sits, the place above it, its tier and whether it is gone. Filtered to what is within a level (`at`), held straight by someone or something (`held`), at the scene's place (`here`), of a tier (`tier`), and by whether it is gone. It holds everything, secrets included.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `chat`, `kind` |
+| Query | `turn` (may be left out): [`TurnId`](#turnid), A turn's id: the world as it stood at that turn; left out, at the chat's head<br>`at` (may be left out): `string`, Only what is within this level, at any depth (by its ref or id); for quests, those that name it among their people, places or things<br>`held` (may be left out): `string`, Only what this one holds straight, the level just above it (by its ref or id)<br>`here` (may be left out): `boolean`, `true`: only what is within the scene's place; nothing where no place is the scene's<br>`tier` (may be left out): `string`, Only those of this tier, by its id<br>`gone` (may be left out): `"no" | "only" | "also"`, Whether what is gone is listed: `no` (when left out), `only`, or `also`<br>`limit` (may be left out): `number`, the page's size<br>`cursor` (may be left out): `string`, where the page starts: a page's `next` |
+| Body | none |
+| Reply | [`WorldKindsReply`](#worldkindsreply), a page at a time |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+| Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
+
+### `GET /api/v1/chats/:chat/world/search`
+
+Find things in the chat's world by words, for the World page's Browse: the same search `world_search` runs (people, things, places and groups by their names, other names, kind, description, facts and the agents' lines on them, from the chat's state index; quests by their names, objectives and stages), best first, at the chat's head or at a turn. It holds everything, secrets included.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `chat` |
+| Query | `words`: `string`, The words to find<br>`kind` (may be left out): `"person" | "thing" | "place" | "group" | "quest"`, Only things of this sort; every sort when left out<br>`limit` (may be left out): `number`, The most hits to give; the chat's `engine.searchHits` when left out<br>`turn` (may be left out): [`TurnId`](#turnid), A turn's id: the world as it stood at that turn; left out, at the chat's head |
+| Body | none |
+| Reply | [`WorldSearchReply`](#worldsearchreply) |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+| Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
+
 ## Cast
 
 ### `GET /api/v1/chats/:chat/cast`
@@ -10992,6 +11022,40 @@ export interface WorldIndexRow {
 }
 ```
 
+### `WorldKindRow`
+
+One row of Browse: its ref and id, its name, its kind's label (a quest's kind; null for a place), the level it sits in (ref and name; null for a quest), the nearest place above it (ref and name; null where none is), its tier (people, things, groups and records), whether it is gone, and for a quest whether it is open and the stage a world's quest stands on (null for a quest the story opened, and for anything else).
+
+```ts
+export interface WorldKindRow {
+  ref: string;
+  id: string;
+  name: string;
+  what: string | null;
+  where: string | null;
+  whereName: string | null;
+  place: string | null;
+  placeName: string | null;
+  tier: string | null;
+  gone: boolean;
+  open: boolean | null;
+  stage: string | null;
+}
+```
+
+### `WorldKindsReply`
+
+A page of Browse: the sort asked for, its rows in the tree's order (the world down; quests in the world's order, then the story's) after the filters, how many rows the filters leave in all, and where the next page starts (null at the end).
+
+```ts
+export interface WorldKindsReply {
+  kind: "people" | "places" | "things" | "groups" | "records" | "quests";
+  items: WorldKindRow[];
+  total: number;
+  next: string | null;
+}
+```
+
 ### `WorldLintIssue`
 
 One thing the lint found in a world: its severity, where in the document, a code, the words, and a fix Problems offers in one press (its label and the draft patch that does it).
@@ -11101,6 +11165,18 @@ export interface WorldRevisionRow {
   changed: number | null;
   /** The chats that play it now. */
   chats: { chat: string; name: string }[];
+}
+```
+
+### `WorldSearchReply`
+
+What the words found in the chat's world, best first, as `world_search` finds it: each thing's ref, what sort it is (person, thing, place, group or quest), its name, its kind's label, where it is (its ref and name; null where it is nowhere), and what the words matched; then how many more were found than are given.
+
+```ts
+export interface WorldSearchReply {
+  words: string;
+  hits: ({ ref: string; kind: "person" | "thing" | "place" | "group" | "quest"; name: string; what: string; where: string | null; whereName: string | null; matched: string })[];
+  more: number;
 }
 ```
 

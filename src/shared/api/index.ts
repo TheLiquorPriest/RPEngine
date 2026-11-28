@@ -4544,6 +4544,30 @@ export interface WorldIndexRow {
   draftVersion?: number;
 }
 
+/** One row of Browse: its ref and id, its name, its kind's label (a quest's kind; null for a place), the level it sits in (ref and name; null for a quest), the nearest place above it (ref and name; null where none is), its tier (people, things, groups and records), whether it is gone, and for a quest whether it is open and the stage a world's quest stands on (null for a quest the story opened, and for anything else). */
+export interface WorldKindRow {
+  ref: string;
+  id: string;
+  name: string;
+  what: string | null;
+  where: string | null;
+  whereName: string | null;
+  place: string | null;
+  placeName: string | null;
+  tier: string | null;
+  gone: boolean;
+  open: boolean | null;
+  stage: string | null;
+}
+
+/** A page of Browse: the sort asked for, its rows in the tree's order (the world down; quests in the world's order, then the story's) after the filters, how many rows the filters leave in all, and where the next page starts (null at the end). */
+export interface WorldKindsReply {
+  kind: "people" | "places" | "things" | "groups" | "records" | "quests";
+  items: WorldKindRow[];
+  total: number;
+  next: string | null;
+}
+
 /** One thing the lint found in a world: its severity, where in the document, a code, the words, and a fix Problems offers in one press (its label and the draft patch that does it). */
 export interface WorldLintIssue {
   /** How serious it is. */
@@ -4624,6 +4648,13 @@ export interface WorldRevisionRow {
   changed: number | null;
   /** The chats that play it now. */
   chats: { chat: string; name: string }[];
+}
+
+/** What the words found in the chat's world, best first, as `world_search` finds it: each thing's ref, what sort it is (person, thing, place, group or quest), its name, its kind's label, where it is (its ref and name; null where it is nowhere), and what the words matched; then how many more were found than are given. */
+export interface WorldSearchReply {
+  words: string;
+  hits: ({ ref: string; kind: "person" | "thing" | "place" | "group" | "quest"; name: string; what: string; where: string | null; whereName: string | null; matched: string })[];
+  more: number;
 }
 
 /** One line of a section of the world state, as data: its kind (the line of the world state's layout that words it: `level_person`, `due`, `quest`, `changed_his`…), how many levels in from its section's point it stands, and the values the layout words it with. */
@@ -6124,6 +6155,26 @@ export interface ApiRoutes {
     query: { at?: string; depth?: number; values?: "none" | "own" | "all"; turn?: TurnId };
     body: undefined;
     reply: WorldReply;
+    paged: false;
+    long: false;
+    joined: true;
+  };
+  /** A page of one sort of the chat's world, for the World page's Browse: its people, places, things, groups, records (whatever is none of those) or quests, from the tree at the chat's head or at a turn, in the tree's order, each with where it sits, the place above it, its tier and whether it is gone. Filtered to what is within a level (`at`), held straight by someone or something (`held`), at the scene's place (`here`), of a tier (`tier`), and by whether it is gone. It holds everything, secrets included. */
+  "GET /api/v1/chats/:chat/world/kinds/:kind": {
+    params: { chat: string; kind: string };
+    query: { turn?: TurnId; at?: string; held?: string; here?: boolean; tier?: string; gone?: "no" | "only" | "also"; limit?: number; cursor?: string };
+    body: undefined;
+    reply: WorldKindsReply;
+    paged: true;
+    long: false;
+    joined: true;
+  };
+  /** Find things in the chat's world by words, for the World page's Browse: the same search `world_search` runs (people, things, places and groups by their names, other names, kind, description, facts and the agents' lines on them, from the chat's state index; quests by their names, objectives and stages), best first, at the chat's head or at a turn. It holds everything, secrets included. */
+  "GET /api/v1/chats/:chat/world/search": {
+    params: { chat: string };
+    query: { words: string; kind?: "person" | "thing" | "place" | "group" | "quest"; limit?: number; turn?: TurnId };
+    body: undefined;
+    reply: WorldSearchReply;
     paged: false;
     long: false;
     joined: true;

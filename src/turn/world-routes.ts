@@ -1,9 +1,11 @@
-// The World page's reads of the world state (plan §6.9, §14): its Overview, the compiled world state at a turn or at the chat's head
-// as data, each section's lines with their kind and fields and never the layout's words (the page draws them), compiled as the Author's
-// briefing is (`world-overview.ts`) within the tokens the page asks for (`pages.worldOverviewTokens`, the Author's own at the chat's
-// `worldState.tokens`); and its Between, the changes along the chat's path from one turn to another (or to the head, his edits since
-// the newest turn among them), grouped by the level each is about. All are read from the store and the chat's files alone; nothing
-// is written. They hold everything, secrets included, so they answer the owner's World page alone, behind its gate, as the tree does.
+// The World page's reads of the world state (plan §6.9, §6.8, §14): its Overview, the compiled world state at a turn or at the chat's
+// head as data, each section's lines with their kind and fields and never the layout's words (the page draws them), compiled as the
+// Author's briefing is (`world-overview.ts`) within the tokens the page asks for (`pages.worldOverviewTokens`, the Author's own at the
+// chat's `worldState.tokens`); its Between, the changes along the chat's path from one turn to another (or to the head, his edits since
+// the newest turn among them), grouped by the level each is about; its Browse, a page of the people, places, things, groups, records
+// or quests of the tree at a turn or at the head, filtered as the page asks; and its search, the one `world_search` runs. All are read
+// from the store and the chat's files alone; nothing is written. They hold everything, secrets included, so they answer the owner's
+// World page alone, behind its gate, as the tree does.
 
 import type { Scope } from "rp-harness/contract";
 import { type Infer, route, RouteError, shape } from "../app";
@@ -12,9 +14,16 @@ import { loadGuidance } from "../app/guidance";
 import { PAGE_SETTINGS } from "../app/page-settings";
 import { isRecord } from "../shared/json";
 import { PAGE_SETTING_DEFS } from "../shared/page-settings";
-import { type ChangeRow, JoinedTurnError, STORE_OPS, type Store, timeDue, type TreeView, type UserStore } from "../store";
+import { Lines } from "../iface";
+import { worldSearchFound } from "../iface/fixed";
+import { SEARCH_KINDS } from "../iface/kit";
+import { type QuestListed, Reading } from "../iface/reading";
+import { indexedSearch } from "../iface/search";
+import { type ChangeRow, JoinedTurnError, scenePlaceOf, STORE_OPS, type Store, timeDue, type TreeView, type UserStore } from "../store";
 import { aboutOf, eventOf } from "../store/fold";
+import { readingOf, thingOf } from "../store/search";
 import type { Turns } from "./lane";
+import { turnSettings } from "./settings";
 import { NO_SESSION } from "./turns";
 import { compiledWorld } from "./world-overview";
 
@@ -84,6 +93,49 @@ const betweenReply = shape.named(
     rows: shape.list(shape.object({ ref: T, name: T, changes: shape.list(betweenChange) })),
   }),
 );
+
+const searchReply = shape.named(
+  "WorldSearchReply",
+  "What the words found in the chat's world, best first, as `world_search` finds it: each thing's ref, what sort it is (person, thing, place, group or quest), its name, its kind's label, where it is (its ref and name; null where it is nowhere), and what the words matched; then how many more were found than are given.",
+  shape.object({
+    words: T,
+    hits: shape.list(shape.object({ ref: T, kind: shape.oneOf(...SEARCH_KINDS), name: T, what: T, where: nullable(T), whereName: nullable(T), matched: T })),
+    more: N,
+  }),
+);
+
+/** The sorts Browse lists, by the name of each tab, and what the tree holds them as. */
+const KINDS = { people: "person", places: "place", things: "thing", groups: "group", records: "record", quests: "quest" } as const;
+type KindTab = keyof typeof KINDS;
+
+const kindRow = shape.named(
+  "WorldKindRow",
+  "One row of Browse: its ref and id, its name, its kind's label (a quest's kind; null for a place), the level it sits in (ref and name; null for a quest), the nearest place above it (ref and name; null where none is), its tier (people, things, groups and records), whether it is gone, and for a quest whether it is open and the stage a world's quest stands on (null for a quest the story opened, and for anything else).",
+  shape.object({
+    ref: T,
+    id: T,
+    name: T,
+    what: nullable(T),
+    where: nullable(T),
+    whereName: nullable(T),
+    place: nullable(T),
+    placeName: nullable(T),
+    tier: nullable(T),
+    gone: shape.yesNo(),
+    open: nullable(shape.yesNo()),
+    stage: nullable(T),
+  }),
+);
+
+const kindsReply = shape.named(
+  "WorldKindsReply",
+  "A page of Browse: the sort asked for, its rows in the tree's order (the world down; quests in the world's order, then the story's) after the filters, how many rows the filters leave in all, and where the next page starts (null at the end).",
+  // A page (`shape.page`) with the sort and the count beside its items.
+  { ...shape.object({ kind: shape.oneOf(...(Object.keys(KINDS) as KindTab[])), items: shape.list(kindRow), total: N, next: nullable(T) }), page: true as const },
+);
+
+/** Who the page's search reads the world as: no agent, no job, so the head (or the turn) as it stands. */
+const PAGE_READER = { id: "world-page", definition: "world-page" } as const;
 
 /** His own edit: a change of his chat made by no job (as the world state's `changed_his` tells it). */
 const his = (c: ChangeRow): boolean => c.chat !== null && c.job === null;
@@ -201,6 +253,111 @@ export function worldRoutes(turns: Turns) {
           to: { turn: endTurn, n: endTurn === null ? 0 : numberOf(s, endTurn), head: head !== null },
           rows: [...rows.values()],
         };
+      },
+    }),
+    route({
+      method: "GET",
+      path: "/api/v1/chats/:chat/world/search",
+      access: "page",
+      group: "state",
+      does: "Find things in the chat's world by words, for the World page's Browse: the same search `world_search` runs (people, things, places and groups by their names, other names, kind, description, facts and the agents' lines on them, from the chat's state index; quests by their names, objectives and stages), best first, at the chat's head or at a turn. It holds everything, secrets included.",
+      query: {
+        words: shape.field(shape.text({ blank: false }), "The words to find."),
+        kind: opt(shape.oneOf(...SEARCH_KINDS), "Only things of this sort; every sort when left out."),
+        limit: opt(shape.whole({ least: 1 }), "The most hits to give; the chat's `engine.searchHits` when left out."),
+        turn: opt(shape.turnId(), "A turn's id: the world as it stood at that turn; left out, at the chat's head."),
+      },
+      reply: searchReply,
+      joined: true,
+      handle: async ({ user, params, query }) => {
+        const s = held(user, params.chat, query.turn);
+        const words = query.words.trim();
+        const scope: Scope = { user, chat: params.chat, session: NO_SESSION, ...(query.turn !== undefined ? { turn: query.turn } : {}) };
+        const settings = (await turnSettings(turns.files, scope, turns.env.log)).engine;
+        const env = turns.store.envOf(user);
+        const call = { scope, agent: PAGE_READER, lines: Lines.none(), deps: { store: s, env, search: indexedSearch(turns.stateIndex, { user, chat: params.chat }) }, settings };
+        const reading = Reading.of(call);
+        // A chat the store does not hold has nothing to find, as an untouched chat has.
+        if (!(reading instanceof Reading)) return { words, hits: [], more: 0 };
+        const found = await worldSearchFound(call, reading, words, query.kind);
+        const most = query.limit ?? settings.searchHits;
+        const things = readingOf(reading.state, env);
+        const view = reading.view();
+        const hits = found.slice(0, most).map((h) => ({ ref: h.ref, kind: (things === null ? null : thingOf(things, h.ref)?.kind) ?? ("quest" as const), name: h.name, what: h.what, where: h.where ?? null, whereName: h.where === undefined ? null : view.nameOf(h.where), matched: h.matched }));
+        return { words, hits, more: Math.max(0, found.length - most) };
+      },
+    }),
+    route({
+      method: "GET",
+      path: "/api/v1/chats/:chat/world/kinds/:kind",
+      access: "page",
+      group: "state",
+      does: "A page of one sort of the chat's world, for the World page's Browse: its people, places, things, groups, records (whatever is none of those) or quests, from the tree at the chat's head or at a turn, in the tree's order, each with where it sits, the place above it, its tier and whether it is gone. Filtered to what is within a level (`at`), held straight by someone or something (`held`), at the scene's place (`here`), of a tier (`tier`), and by whether it is gone. It holds everything, secrets included.",
+      query: {
+        turn: opt(shape.turnId(), "A turn's id: the world as it stood at that turn; left out, at the chat's head."),
+        at: opt(T, "Only what is within this level, at any depth (by its ref or id); for quests, those that name it among their people, places or things."),
+        held: opt(T, "Only what this one holds straight, the level just above it (by its ref or id)."),
+        here: opt(shape.yesNo(), "`true`: only what is within the scene's place; nothing where no place is the scene's."),
+        tier: opt(T, "Only those of this tier, by its id."),
+        gone: opt(shape.oneOf("no", "only", "also"), "Whether what is gone is listed: `no` (when left out), `only`, or `also`."),
+      },
+      reply: kindsReply,
+      paged: {},
+      joined: true,
+      handle: async ({ user, params, query }) => {
+        const tab = params.kind;
+        if (!Object.hasOwn(KINDS, tab)) throw new RouteError(404, `Browse lists ${Object.keys(KINDS).join(", ")}; there is no ${tab}.`);
+        const sort = KINDS[tab as KindTab];
+        const s = held(user, params.chat, query.turn);
+        const folded = query.turn === undefined ? s.headState(params.chat) : s.stateAt(query.turn);
+        const view = query.turn === undefined ? s.view(params.chat) : s.viewAt(query.turn);
+        const world = folded.state.world;
+        const level = (at: string): string => {
+          const ref = view.resolve(at);
+          if (ref === null) throw new RouteError(404, `Nothing in the world of chat ${params.chat} is called ${at}.`);
+          return ref;
+        };
+        const at = query.at === undefined ? null : level(query.at);
+        const holder = query.held === undefined ? null : level(query.held);
+        const here = query.here === true ? scenePlaceOf(view) : null;
+        const gone = query.gone ?? "no";
+        /** The levels above `ref`, nearest first. */
+        const above = (ref: string): string[] => {
+          const out: string[] = [];
+          for (let up = view.parentOf(ref); up !== null; up = view.parentOf(up)) out.push(up);
+          return out;
+        };
+        let rows: Infer<typeof kindRow>[];
+        if (sort === "quest") {
+          // The quests as a reading of the turn (or the head) lists them, the world's then the story's.
+          const scope: Scope = { user, chat: params.chat, session: NO_SESSION, ...(query.turn !== undefined ? { turn: query.turn } : {}) };
+          const reading = Reading.of({ scope, agent: PAGE_READER, lines: Lines.none(), deps: { store: s, env: turns.store.envOf(user) }, settings: (await turnSettings(turns.files, scope, turns.env.log)).engine });
+          const names = (q: QuestListed, ref: string): boolean => q.names.some((n) => n === ref || n === ref.replace(/^(place|entity):/, ""));
+          rows = (reading instanceof Reading ? reading.quests() : [])
+            .filter((q) => (at === null || names(q, at)) && holder === null && (query.here !== true || (here !== null && names(q, here))) && query.tier === undefined && gone !== "only")
+            .map((q) => ({ ref: q.ref, id: q.id, name: q.name, what: q.kind, where: null, whereName: null, place: null, placeName: null, tier: null, gone: false, open: q.open, stage: q.stage }));
+        } else {
+          rows = view
+            .levelsOf(sort)
+            .filter((l) => {
+              if (gone === "no" ? l.gone : gone === "only" ? !l.gone : false) return false;
+              if (holder !== null && l.parent !== holder) return false;
+              const chain = at !== null || query.here === true ? above(l.ref) : [];
+              if (at !== null && !chain.includes(at)) return false;
+              if (query.here === true && (here === null || !chain.includes(here))) return false;
+              return query.tier === undefined || world.entities[l.id]?.tier === query.tier;
+            })
+            .map((l) => {
+              const place = above(l.ref).find((r) => r.startsWith("place:")) ?? null;
+              const entity = l.ref.startsWith("entity:") ? world.entities[l.id] : undefined;
+              return { ref: l.ref, id: l.id, name: l.name ?? l.id, what: l.what, where: l.parent, whereName: l.parent === null ? null : view.nameOf(l.parent), place, placeName: place === null ? null : view.nameOf(place), tier: entity?.tier ?? null, gone: l.gone, open: null, stage: null };
+            });
+        }
+        // A page starts after the row its cursor sealed (`after`, a ref), wherever that row stands now.
+        const from = query.after === undefined ? 0 : rows.findIndex((r) => r.ref === query.after) + 1;
+        const items = query.limit === undefined ? rows.slice(from) : rows.slice(from, from + query.limit);
+        const last = from + items.length;
+        return { kind: tab as KindTab, items, total: rows.length, next: last < rows.length ? (items[items.length - 1]?.ref ?? null) : null };
       },
     }),
   ] as const;

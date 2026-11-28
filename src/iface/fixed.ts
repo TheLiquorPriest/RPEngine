@@ -19,12 +19,12 @@ import { rollOfName } from "../packs/d20/core/procedures";
 import { WORLD_STATE_DEFAULTS } from "../store/world-state";
 import type { ViewLine } from "../store/words";
 import { rulesetData } from "./bestiary";
-import { type Call, oneOf, QUESTION, Reply, SEARCH_KINDS, type StateKind, TEXT, type ToolSpec, WHOLE, YES_NO } from "./kit";
+import { type Call, type EngineDeps, oneOf, QUESTION, Reply, SEARCH_KINDS, type SearchKind, type StateHit, TEXT, type ToolSpec, WHOLE, YES_NO } from "./kit";
 import { baseOf, isPlaceFactPart, PLACE_FACT_PARTS, PLACES_DEFAULTS, placeAtState, placeSliceOf, sourcesNow, sourcesOf, withPlaceLines } from "../places";
 import { queryQuests, searchedQuests } from "../quests/query";
 import { clockText, listDue, timeFrom } from "./ops-time";
 import { missed, missedData, numberArg, severalText, unknownFields } from "./ops";
-import { type Found, isFound, nearestOf, Reading, saysUnreadable, type Unreadable } from "./reading";
+import { type Found, isFound, nearestOf, Reading, type ReadingCall, saysUnreadable, type Unreadable } from "./reading";
 import { textOf } from "./texts";
 import { commit, Draft } from "./writing";
 
@@ -149,16 +149,24 @@ export const WORLD_SEARCH: ToolSpec = {
     const asked = args.limit === undefined || args.limit === null ? call.settings.searchHits : numberArg(args, "limit");
     if (asked === undefined || !Number.isInteger(asked) || asked < 1) return reply.line("unreadable", { field: "limit", value: JSON.stringify(args.limit), wants: reading.lines.line("wants_qty") ?? "" }).fail();
     // At most what the setting allows, with how many more were found beyond what is listed.
-    // (S17Story, quests) A quest is found by the words of its name, objective and stages, beside what the state's search finds; the state's own kinds are asked of it alone.
-    const stateKind = args.kind === undefined || args.kind === "quest" ? undefined : (args.kind as StateKind);
-    const fromState = args.kind === "quest" ? [] : await call.deps.search.search(reading.state, call.deps.env, words, { ...(stateKind !== undefined ? { kind: stateKind } : {}), limit: Number.MAX_SAFE_INTEGER });
-    const found = [...fromState, ...(args.kind === undefined || args.kind === "quest" ? searchedQuests(call, reading, words) : [])];
+    const found = await worldSearchFound(call, reading, words, args.kind as SearchKind | undefined);
     if (found.length === 0) return reply.line("none_found", { words });
     const shown = Math.min(asked, call.settings.searchHits);
     if (found.length > shown) reply.line("more_found", { words, shown, more: found.length - shown });
     return reply.data({ hits: found.slice(0, shown).map((h) => ({ ...h }) as JsonObject) });
   },
 };
+
+/**
+ * Everything `world_search` finds for the words, best first, before it is cut to the hits it gives: the state's own things by the
+ * search the call is given (its state index), then (S17Story, quests) the quests whose name, objective and stages hold the words; with
+ * `kind`, of that sort alone, a quest's asked of the quests alone. The World page's search runs it as the tool does.
+ */
+export async function worldSearchFound(call: ReadingCall & { deps: Pick<EngineDeps, "search"> }, reading: Reading, words: string, kind: SearchKind | undefined): Promise<StateHit[]> {
+  const stateKind = kind === undefined || kind === "quest" ? undefined : kind;
+  const fromState = kind === "quest" ? [] : await call.deps.search.search(reading.state, call.deps.env, words, { ...(stateKind !== undefined ? { kind: stateKind } : {}), limit: Number.MAX_SAFE_INTEGER });
+  return [...fromState, ...(kind === undefined || kind === "quest" ? searchedQuests(call, reading, words) : [])];
+}
 
 /** How many rolls the turn has recorded for someone: the next of theirs is drawn after these. Read inside the write that records the next, so two rolls made at once are counted apart. */
 function rollsBefore(call: Call, turn: string, who: string): number {
