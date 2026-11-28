@@ -48,7 +48,12 @@ describe("RPE on RPH's seat", () => {
 
     // The same session played on, its database in its folder beside the file, which holds exactly what it held.
     expect(await readdir(sessions)).toEqual([session!]);
-    expect(await filesUnder(join(sessions, session!))).toContain("rph.sqlite");
+    const held = await filesUnder(join(sessions, session!));
+    expect(held).toContain("rph.sqlite");
+    // The turn played on the seat keeps its folder as before: its trace and each agent's transcript, which the Turn page reads.
+    const secondFolder = held.filter((f) => /^turns\/turn-2-[^/]+\//.test(f));
+    expect(secondFolder.some((f) => f.endsWith("/trace.jsonl"))).toBe(true);
+    expect(secondFolder.some((f) => /\/transcripts\/author-[^/]+\.jsonl$/.test(f))).toBe(true);
     expect(Buffer.compare(await readFile(file), before)).toBe(0);
     // The Sessions page reads it through RPH: one open session, with both turns.
     const listed = await b.turns.harness.sessions.list(USER, CHAT);
