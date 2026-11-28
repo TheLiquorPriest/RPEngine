@@ -1,14 +1,17 @@
-// The file open on the Files page: its text in pieces, what RPH does with it, and what can be done with it by
-// what it is: yours edited or saved at a level, a shipped file edited as yours, a file of yours deleted (which for
-// one in place of a default is the reset), a name switched off and on again, and a file compared with the default
-// and with every change an update made to it.
+// The file open on the Files page: its text in the editor (the kept chunk's CodeMirror, with the file's own problems on their lines),
+// the text saved as it was read (a save that finds the file changed since is refused, and the file as it now is shown beside his text, to keep
+// his or to take the file's), what RPH does with it beside the editor, and what can be done with it by what it is: yours edited or saved at a
+// level, a shipped file edited as yours, a file of yours deleted (which for one in place of a default is the reset), a name switched off and on
+// again, and a file compared with the default (side by side, or line by line) and with each change an update made to it, and with each earlier
+// version of it, any of which can be restored as a new save.
 
 import type { DiffRow, LayerLevel, TreeFileRow } from "../../../shared/api";
 import { Badge, Banner, Button, Pre } from "../../../frontend/components";
-import { Written } from "../../markdown";
+import { languageOf } from "../../kept/code-editor/types";
 import { bytesWords, counted, LEVEL_WORDS, problemWords, when } from "../../words";
+import { EditorHost } from "./editor";
 import type { FilesShown, OpenFile, WriteLevel } from "./model";
-import { writeLevels } from "./model";
+import { unsaved, writeLevels } from "./model";
 import { PinPanel } from "./pins";
 import { isPart, PartPreview } from "./preview";
 import { standingOf } from "./standing";
@@ -33,7 +36,7 @@ export function DiffLines(props: { lines: readonly DiffRow[] }) {
   );
 }
 
-function DiffShown(props: { diff: NonNullable<OpenFile["diff"]> }) {
+function DiffShown(props: { diff: NonNullable<OpenFile["diff"]>; onCompareUpdate(at: number): void }) {
   const { answer, problem } = props.diff;
   if (problem !== null) {
     return (
@@ -60,6 +63,9 @@ function DiffShown(props: { diff: NonNullable<OpenFile["diff"]> }) {
         <div key={update.at} class="lre-stack" data-update={update.at}>
           <p class="rpe-line">What the update of {when(update.at)} changed in the shipped default:</p>
           <DiffLines lines={update.lines} />
+          <Button size="sm" variant="ghost" onClick={() => props.onCompareUpdate(update.at)}>
+            Compare with the default as this update left it
+          </Button>
         </div>
       ))}
     </div>
@@ -106,153 +112,284 @@ function OffWhere(props: { entry: TreeFileRow; chat: string | null }) {
 }
 
 export interface OpenActions {
+  /** Back to the folder: the tabs stay open. */
   onClose(): void;
   onMode(mode: OpenFile["mode"]): void;
   onDraft(draft: OpenFile["draft"]): void;
   onSave(): void;
+  /** After a refused save: save the text over the file as it now is; take the file's own text instead. */
+  onKeepMine(): void;
+  onTakeTheirs(): void;
   onRemove(): void;
   onSwitch(path: string, level: "global" | "chat", off: boolean): void;
   onPin(path: string, level: "global" | "chat", agent: string, pinned: boolean): void;
   onPinning(next: FilesShown["pinning"]): void;
   onDiff(): void;
   onPiece(): void;
+  onCompareShipped(): void;
+  onCompareUpdate(at: number): void;
+  onCompareVersion(at: number): void;
+  onCompareOff(): void;
+  onVersions(): void;
+  onRestore(at: number): void;
+  /** Whether long lines wrap in the editor (a choice of the page), and the choice. */
+  wrap: boolean;
+  onWrap(wrap: boolean): void;
 }
 
-/** The file open: its text, and what can be done with it; for a file no agent reads, how it comes into force. */
+/** Why a file is shown and cannot be changed, in the page's own words; null for one he can. */
+export function readOnlyWhy(open: OpenFile, entry: TreeFileRow | undefined): string | null {
+  const file = open.file;
+  if (file === null) return null;
+  if (!(file.editable || file.level === "shipped")) {
+    const where = entry?.editedOn === undefined || entry.editedOn === null ? "" : `; what it shows is edited on the ${entry.editedOn} page`;
+    return file.kind === "generated" ? `Read only: RPE generates this file, so it cannot be changed here${where}.` : "Read only: RPE does not let this file be changed.";
+  }
+  return file.more === true ? "Reading the rest of the file: it can be changed once all of it is here." : null;
+}
+
+/** A file's earlier versions, each with when it was kept and its size, to compare with the text or to restore as a new save. */
+function VersionsList(props: { versions: NonNullable<OpenFile["versions"]>; busy: boolean; onCompare(at: number): void; onRestore(at: number): void }) {
+  const { versions } = props;
+  if (versions.problem !== null) {
+    return (
+      <Banner tone="neg" icon="alert" title="The earlier versions could not be read">
+        <span>{versions.problem}</span>
+      </Banner>
+    );
+  }
+  if (versions.list === null) return <p class="lre-muted rpe-line">Reading the earlier versions…</p>;
+  if (versions.list.length === 0) return <p class="rpe-meta" data-versions="none">No earlier version of it is kept yet: each save keeps the text it replaces.</p>;
+  return (
+    <ul class="rpe-plain lre-stack" data-versions>
+      {versions.list.map((version) => (
+        <li key={version.at} class="rpe-entry lre-spread" data-version={version.at}>
+          <span class="rpe-line">
+            {when(version.at)} <span class="rpe-meta">· {bytesWords(version.bytes)}</span>
+          </span>
+          <span class="lre-inline rpe-wrap">
+            <Button size="sm" variant="ghost" onClick={() => props.onCompare(version.at)}>
+              Compare
+            </Button>
+            <Button size="sm" busy={props.busy} onClick={() => props.onRestore(version.at)}>
+              Restore this version
+            </Button>
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** The file open: its text in the editor, and what can be done with it; for a file no agent reads, how it comes into force. */
 export function OpenPanel(props: OpenActions & { chat: string | null; shown: FilesShown; open: OpenFile; entry: TreeFileRow | undefined; unread: boolean }) {
   const { open, entry, shown } = props;
   const file = open.file;
   const levels = writeLevels(props.chat);
   // A shipped file is not written where it is; it is saved as yours at a level.
-  const editable = entry !== undefined && (entry.editable || entry.level === "shipped");
+  const changeable = file !== null && (file.editable || file.level === "shipped");
   const switchable = entry !== undefined && entry.item !== null && (entry.off || entry.level === "shipped");
   const standing = entry === undefined ? null : standingOf(entry, props.unread);
+  const why = readOnlyWhy(open, entry);
+  const readOnly = !changeable || file?.more === true;
+  const dirty = unsaved(open);
+  const compare = open.compare?.text == null ? null : { text: open.compare.text, label: open.compare.label, ownLabel: open.compare.kind === "conflict" ? "Your text" : "Yours" };
+  const conflict = open.conflict;
   return (
     <div class="lre-stack rpe-open" data-open={open.path}>
       <div class="lre-spread">
-        <code class="lre-id">{open.path}</code>
+        <span class="lre-inline rpe-wrap">
+          <code class="lre-id">{open.path}</code>
+          {dirty ? <Badge tone="warn">unsaved</Badge> : null}
+        </span>
         <Button size="sm" variant="ghost" onClick={props.onClose}>
           Back to the folder
         </Button>
       </div>
-      {standing === null || entry === undefined ? null : (
-        <p class="lre-inline rpe-wrap" data-standing>
-          <Badge tone={standing.tone}>{standing.words}</Badge>
-          {entry.defaultChanged === null ? null : <Badge tone="warn">the default changed</Badge>}
-          {entry.joins === undefined || entry.joins.length === 0 ? null : <span class="rpe-meta">in the stack of {entry.joins.join(", ")}</span>}
-        </p>
-      )}
-      {entry?.problems === undefined || entry.problems.length === 0 ? null : (
-        <ul class="rpe-reports" data-problems>
-          {entry.problems.map((problem, i) => (
-            <li key={i}>{problemWords(problem)}</li>
-          ))}
-        </ul>
-      )}
-      {entry === undefined || entry.defaultChanged === null ? null : (
-        <p class="rpe-line" data-default-changed="true">
-          An update changed the shipped default on {when(entry.defaultChanged)}, after this file was last written. Your file is as you left it.
-        </p>
-      )}
-      {entry?.defaultRemoved === undefined || entry.defaultRemoved === null ? null : (
-        <p class="rpe-line" data-default-removed="true">
-          An update took away the default this file stands in place of, on {when(entry.defaultRemoved)}.
-        </p>
-      )}
-      {entry === undefined ? null : <PinPanel entry={entry} chat={props.chat} agents={shown.agents} busy={shown.busy} pinning={shown.pinning} onPin={props.onPin} onPinning={props.onPinning} />}
-      {props.unread ? (
-        <p class="rpe-line" data-unread="true">
-          To put it in force, move it to where its kind is read from at the same level, or copy from it.
-        </p>
-      ) : null}
-      {shown.refusal === null || shown.refusal.at !== "file" ? null : (
-        <Banner tone="neg" icon="alert" title="RPE did not make that change">
-          <span>{shown.refusal.words}</span>
-        </Banner>
-      )}
-      {open.problem !== null ? (
-        <Banner tone="neg" icon="alert" title="The file could not be read">
-          <span>{open.problem}</span>
-        </Banner>
-      ) : file === null ? (
-        <p class="lre-muted rpe-line">Reading {open.path}…</p>
-      ) : open.mode === "edit" ? (
-        <div class="lre-stack">
-          {file.more === true ? <p class="rpe-meta">Only the part read is here: saving writes the file as the part you see, so read it whole before editing.</p> : null}
-          <div class="rpe-draft" data-beside={isPart(open.path) ? "yes" : "no"}>
-            <label class="lre-field">
-              <span class="label">{open.path}</span>
-              <textarea class="lre-input rpe-editor" spellcheck={false} value={open.draft.text} onInput={(event) => props.onDraft({ ...open.draft, text: event.currentTarget.value })} />
-            </label>
-            {isPart(open.path) ? <PartPreview chat={props.chat} path={open.path} text={open.draft.text} /> : null}
-          </div>
-          <label class="lre-field">
-            <span class="label">Save it as</span>
-            {/* A select's starting choice is its option marked selected: Preact gives a select no defaultValue. */}
-            <select class="lre-input" onChange={(event) => props.onDraft({ ...open.draft, level: levels.find((l) => l === event.currentTarget.value) ?? open.draft.level })}>
-              {levels.map((level) => (
-                <option key={level} value={level} selected={level === open.draft.level}>
-                  {WRITE_WORDS[level]}
-                </option>
+      <div class="rpe-open-grid">
+        <div class="lre-stack rpe-open-main">
+          {entry?.problems === undefined || entry.problems.length === 0 ? null : (
+            <ul class="rpe-reports" data-problems>
+              {entry.problems.map((problem, i) => (
+                <li key={i}>{problemWords(problem)}</li>
               ))}
-            </select>
-          </label>
-          <div class="lre-inline rpe-wrap">
-            <Button variant="primary" busy={shown.busy} onClick={props.onSave}>
-              Save
-            </Button>
-            <Button variant="ghost" onClick={() => props.onMode("read")}>
-              Cancel
-            </Button>
-          </div>
+            </ul>
+          )}
+          {shown.refusal === null || shown.refusal.at !== "file" ? null : (
+            <Banner tone="neg" icon="alert" title="RPE did not make that change">
+              <span>{shown.refusal.words}</span>
+            </Banner>
+          )}
+          {conflict === null ? null : (
+            <Banner
+              tone="warn"
+              icon="alert"
+              title={conflict.hash === null ? `${open.path} was deleted since you opened it` : `${open.path} changed since you opened it`}
+              actions={
+                <>
+                  <Button variant="primary" busy={shown.busy} onClick={props.onKeepMine}>
+                    {conflict.hash === null ? "Save my text as a new file" : "Keep my text and save over it"}
+                  </Button>
+                  {conflict.hash === null ? null : (
+                    <Button busy={shown.busy} disabled={conflict.text === null} onClick={props.onTakeTheirs}>
+                      Take the file's text
+                    </Button>
+                  )}
+                </>
+              }
+            >
+              <span data-conflict={conflict.hash === null ? "gone" : "changed"}>
+                {conflict.hash === null ? "Nothing was written. Your text is still here." : "Nothing was written. The file as it is now is shown beside your text."}
+              </span>
+              {conflict.problem === null ? null : <span class="rpe-line">{conflict.problem}</span>}
+            </Banner>
+          )}
+          {open.problem !== null ? (
+            <Banner tone="neg" icon="alert" title="The file could not be read">
+              <span>{open.problem}</span>
+            </Banner>
+          ) : (
+            <>
+              {file === null ? (
+                <p class="lre-muted rpe-line">Reading {open.path}…</p>
+              ) : (
+                <>
+                  <p class="rpe-meta">
+                    {LEVEL_WORDS[file.level]} · {KIND_WORDS[file.kind]} · {bytesWords(file.bytes)}
+                    {file.lines === undefined ? "" : ` · ${counted(file.lines, "line")}`}
+                    {file.more === true ? ` · ${bytesWords(file.to ?? 0)} read` : ""}
+                  </p>
+                  {why === null ? null : (
+                    <p class="rpe-line" data-read-only>
+                      {why}
+                    </p>
+                  )}
+                  <div class="lre-inline rpe-wrap" data-toolbar>
+                    {readOnly ? null : (
+                      <>
+                        <label class="lre-field lre-inline">
+                          <span class="label">Save it as</span>
+                          {/* A select's starting choice is its option marked selected: Preact gives a select no defaultValue. */}
+                          <select class="lre-input" onChange={(event) => props.onDraft({ ...open.draft, level: levels.find((l) => l === event.currentTarget.value) ?? open.draft.level })}>
+                            {levels.map((level) => (
+                              <option key={level} value={level} selected={level === open.draft.level}>
+                                {WRITE_WORDS[level]}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <Button variant="primary" busy={shown.busy} onClick={props.onSave}>
+                          Save
+                        </Button>
+                      </>
+                    )}
+                    <label class="lre-check">
+                      <input type="checkbox" checked={props.wrap} onChange={(event) => props.onWrap(event.currentTarget.checked)} /> <span>Wrap long lines</span>
+                    </label>
+                  </div>
+                </>
+              )}
+              {/* The editor stays while the next file is read, so it is mounted once however many files are opened. */}
+              <EditorHost
+                id={open.id}
+                revision={open.revision}
+                text={open.draft.text}
+                language={languageOf(open.path)}
+                problems={entry?.problems ?? []}
+                readOnly={readOnly}
+                wrap={props.wrap}
+                compare={compare}
+                onChange={(text) => props.onDraft({ ...open.draft, text })}
+                onSave={() => props.onSave()}
+              />
+              {file === null ? null : (
+                <>
+                  {file.more === true && !changeable ? (
+                    <Button size="sm" busy={open.piece} onClick={props.onPiece}>
+                      Read on
+                    </Button>
+                  ) : null}
+                  {open.compare === null ? null : (
+                    <div class="lre-inline rpe-wrap" data-comparing={open.compare.kind}>
+                      <span class="rpe-meta">{open.compare.problem === null ? (open.compare.text === null ? "Reading it to compare…" : `Beside your text: ${open.compare.label}.`) : open.compare.problem}</span>
+                      {open.compare.kind === "conflict" ? null : (
+                        <Button size="sm" variant="ghost" onClick={props.onCompareOff}>
+                          Stop comparing
+                        </Button>
+                      )}
+                    </div>
+                  )}
+                </>
+              )}
+            </>
+          )}
+          {open.mode === "delete" && entry !== undefined ? (
+            <div class="lre-inline rpe-wrap">
+              <span>{entry.shipped === null ? `Delete ${entry.path}? Its earlier versions are kept.` : `Delete ${entry.path}? It takes the place of the shipped ${entry.shipped}, so deleting it is the reset to the default.`}</span>
+              <Button size="sm" variant="danger" busy={shown.busy} onClick={props.onRemove}>
+                Delete it
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => props.onMode("read")}>
+                Keep it
+              </Button>
+            </div>
+          ) : (
+            <div class="lre-inline rpe-wrap">
+              {entry?.editable === true ? (
+                <Button size="sm" variant="ghost" onClick={() => props.onMode("delete")}>
+                  {entry.shipped === null ? "Delete" : "Reset to the default"}
+                </Button>
+              ) : null}
+              {switchable && entry !== undefined ? <SwitchButtons entry={entry} chat={props.chat} busy={shown.busy} onSwitch={props.onSwitch} /> : null}
+              {entry !== undefined && entry.shipped !== null && file !== null ? (
+                <>
+                  <Button size="sm" variant="ghost" current={open.compare?.kind === "shipped"} onClick={props.onCompareShipped}>
+                    Compare with the shipped file
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={props.onDiff}>
+                    What the updates changed
+                  </Button>
+                </>
+              ) : null}
+              {entry?.editable === true && file !== null ? (
+                <Button size="sm" variant="ghost" current={open.versions !== null} onClick={props.onVersions}>
+                  Earlier versions
+                </Button>
+              ) : null}
+            </div>
+          )}
+          {open.mode !== "delete" && switchable && entry !== undefined && entry.off ? <OffWhere entry={entry} chat={props.chat} /> : null}
+          {open.versions === null ? null : <VersionsList versions={open.versions} busy={shown.busy} onCompare={props.onCompareVersion} onRestore={props.onRestore} />}
+          {open.diff === null ? null : <DiffShown diff={open.diff} onCompareUpdate={props.onCompareUpdate} />}
         </div>
-      ) : (
-        <>
-          <p class="rpe-meta">
-            {LEVEL_WORDS[file.level]} · {KIND_WORDS[file.kind]} · {bytesWords(file.bytes)}
-            {file.lines === undefined ? "" : ` · ${counted(file.lines, "line")}`}
-            {file.more === true ? ` · ${bytesWords(file.to ?? 0)} read` : ""}
-          </p>
-          {file.kind === "notes" ? <Written text={file.text} /> : <Pre text={file.text} />}
-          {file.more === true ? (
-            <Button size="sm" busy={open.piece} onClick={props.onPiece}>
-              Read on
-            </Button>
+        <aside class="lre-stack rpe-open-side" data-rph>
+          <span class="rpe-caption">What RPH does with this file</span>
+          {standing === null || entry === undefined ? null : (
+            <p class="lre-inline rpe-wrap" data-standing>
+              <Badge tone={standing.tone}>{standing.words}</Badge>
+              {entry.defaultChanged === null ? null : <Badge tone="warn">the default changed</Badge>}
+              {entry.joins === undefined || entry.joins.length === 0 ? null : <span class="rpe-meta">in the stack of {entry.joins.join(", ")}</span>}
+            </p>
+          )}
+          {entry === undefined || entry.defaultChanged === null ? null : (
+            <p class="rpe-line" data-default-changed="true">
+              An update changed the shipped default on {when(entry.defaultChanged)}, after this file was last written. Your file is as you left it.
+            </p>
+          )}
+          {entry?.defaultRemoved === undefined || entry.defaultRemoved === null ? null : (
+            <p class="rpe-line" data-default-removed="true">
+              An update took away the default this file stands in place of, on {when(entry.defaultRemoved)}.
+            </p>
+          )}
+          {entry === undefined ? null : <PinPanel entry={entry} chat={props.chat} agents={shown.agents} busy={shown.busy} pinning={shown.pinning} onPin={props.onPin} onPinning={props.onPinning} />}
+          {props.unread ? (
+            <p class="rpe-line" data-unread="true">
+              To put it in force, move it to where its kind is read from at the same level, or copy from it.
+            </p>
           ) : null}
-        </>
-      )}
-      {open.mode === "delete" && entry !== undefined ? (
-        <div class="lre-inline rpe-wrap">
-          <span>{entry.shipped === null ? `Delete ${entry.path}?` : `Delete ${entry.path}? It takes the place of the shipped ${entry.shipped}, so deleting it is the reset to the default.`}</span>
-          <Button size="sm" variant="danger" busy={shown.busy} onClick={props.onRemove}>
-            Delete it
-          </Button>
-          <Button size="sm" variant="ghost" onClick={() => props.onMode("read")}>
-            Keep it
-          </Button>
-        </div>
-      ) : open.mode === "read" ? (
-        <div class="lre-inline rpe-wrap">
-          {editable && file !== null ? (
-            <Button size="sm" onClick={() => props.onMode("edit")}>
-              {entry?.level === "shipped" ? "Edit as yours" : "Edit"}
-            </Button>
-          ) : null}
-          {entry?.editable === true ? (
-            <Button size="sm" variant="ghost" onClick={() => props.onMode("delete")}>
-              {entry.shipped === null ? "Delete" : "Reset to the default"}
-            </Button>
-          ) : null}
-          {switchable && entry !== undefined ? <SwitchButtons entry={entry} chat={props.chat} busy={shown.busy} onSwitch={props.onSwitch} /> : null}
-          {entry !== undefined && entry.shipped !== null ? (
-            <Button size="sm" variant="ghost" onClick={props.onDiff}>
-              Compare with the default
-            </Button>
-          ) : null}
-        </div>
-      ) : null}
-      {open.mode === "read" && switchable && entry !== undefined && entry.off ? <OffWhere entry={entry} chat={props.chat} /> : null}
-      {open.diff === null ? null : <DiffShown diff={open.diff} />}
+          {isPart(open.path) && file !== null ? <PartPreview chat={props.chat} path={open.path} text={open.draft.text} /> : null}
+        </aside>
+      </div>
     </div>
   );
 }

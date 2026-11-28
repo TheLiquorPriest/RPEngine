@@ -23,6 +23,7 @@ import { importHostFile, once } from "./kept/host-file";
 import { Frame, PagesBar, routeFor } from "./frame";
 import { createGate } from "./gate";
 import { type LumiverseContext, type LumiverseHost, lumiverseHost } from "../frontend/host";
+import { createGuard } from "./guard";
 import { browserDeps, type RelayChannel, type RoadDeps } from "./roads";
 import { UI_CSS } from "./styles";
 import { createUiSettings, siteStorage, UiSettingsContext } from "./ui-settings";
@@ -142,7 +143,10 @@ export function mount(shell: ShellMount, deps: RoadDeps = browserDeps()): Mounte
   const offs: (() => void)[] = [remember];
   if (ctx.state !== undefined) offs.push(ctx.state.subscribe<{ chatId?: string | null } | null>("chat.active", (value) => place(value?.chatId ?? null)));
   else for (const event of ["CHAT_CHANGED", "CHAT_SWITCHED"]) offs.push(ctx.events.on(event, () => place(ctx.getActiveChat().chatId)));
-  const go = (next: Route): void => route.set(next);
+  const guard = createGuard();
+  const go = (next: Route): void => {
+    if (guard.allows(next, route.get())) route.set(next);
+  };
   const keptHost = (): LumiverseHost => lumiverseHost(ctx, { revokeMs: () => settings.values.get().downloadRevokeMs, closeDrawer: () => shell.road.closeDrawer() });
   // The kept views are the extension's second file, which Lumiverse serves beside the first, fetched when one is first shown.
   const keptChunk = once(() => importHostFile(ctx, "frontend/widget", process.env.LRE_BUILD_ID ?? "dev") as Promise<KeptChunk>);
@@ -159,6 +163,7 @@ export function mount(shell: ShellMount, deps: RoadDeps = browserDeps()): Mounte
     kept: keptChunk,
     // The open chat's sheets are the ones its composer's entries open, so a page's Act or Full screen opens those, not a second set.
     chatSheets: (chat) => (chat === active.get() ? (chatPlay(env)?.app.overlays ?? null) : null),
+    guard,
     go,
   };
   render(

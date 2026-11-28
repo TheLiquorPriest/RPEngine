@@ -3,59 +3,16 @@
 // kind is read from.
 
 import { describe, expect, test } from "bun:test";
-import { h } from "preact";
 import type { TreeFileRow, TreeListed } from "../../../src/shared/api";
-import { FilesView, type FilesViewProps, NO_FILES, startOf, addressOf } from "../../../src/ui/pages/files";
+import { NO_FILES, startOf, addressOf } from "../../../src/ui/pages/files";
+import { listed, openFile, row, view } from "./bed";
 import { importedTarget, KINDS, viewPathAt } from "../../../src/ui/pages/files/kinds";
 import { filesControl, type FilesShown } from "../../../src/ui/pages/files/model";
 import { standingOf, unreadIn } from "../../../src/ui/pages/files/standing";
 import { askingClient, settle } from "../asking";
 import { RpeError } from "../../../src/ui/client";
-import { elements, expand, press, textOf } from "../vnodes";
+import { elements, press } from "../vnodes";
 import { filesCalls } from "../../../src/ui/pages/files";
-
-function row(path: string, over: Partial<TreeFileRow> = {}): TreeFileRow {
-  return { path, level: "global", kind: "yours", bytes: 100, item: null, applies: true, replacedBy: null, off: false, offIn: [], editable: true, shipped: null, defaultChanged: null, ...over };
-}
-const listed = (entry: TreeFileRow): TreeListed => ({ name: entry.path.split("/").at(-1) ?? entry.path, path: entry.path, folder: false, level: entry.level, entry });
-
-function view(shown: Partial<FilesShown>, chat: string | null = "chat-calder") {
-  const calls: string[] = [];
-  const noop = (name: string) => () => void calls.push(name);
-  const props: FilesViewProps = {
-    chat,
-    shown: { ...NO_FILES, ...shown },
-    onFolder: (p) => void calls.push(`folder:${p}`),
-    onSearch: (w) => void calls.push(`search:${w}`),
-    onMore: noop("more"),
-    onOpen: (p) => void calls.push(`open:${p}`),
-    onClose: noop("close"),
-    onPiece: noop("piece"),
-    onMode: (m) => void calls.push(`mode:${m}`),
-    onPin: (path, level, agent, pinned) => void calls.push(`pin:${path}:${level}:${agent}:${pinned}`),
-    onPinning: noop("pinning"),
-    onDraft: noop("draft"),
-    onSave: noop("save"),
-    onRemove: noop("remove"),
-    onSwitch: noop("switch"),
-    onDiff: noop("diff"),
-    onEdit: noop("edit"),
-    onEditText: noop("edit-text"),
-    onLevel: noop("level"),
-    onAccept: noop("accept"),
-    onDismiss: noop("dismiss"),
-    onStack: noop("stack"),
-    onApply: noop("apply"),
-    onMake: (path, level) => void calls.push(`make:${level}:${path}`),
-    onMakeFolder: (p) => void calls.push(`make-folder:${p}`),
-    onMove: (from, to) => void calls.push(`move:${from}>${to}`),
-    onCopy: noop("copy"),
-    onRemoveFolder: (p, all) => void calls.push(`remove-folder:${p}:${all}`),
-    onKeepFolder: noop("keep-folder"),
-  };
-  const tree = expand(h(FilesView, props));
-  return { tree, text: textOf(tree), calls };
-}
 
 describe("the Files page", () => {
   test("a folder opens a page at a time and the search goes across the levels; the address names a folder or a file", async () => {
@@ -110,7 +67,7 @@ describe("the Files page", () => {
     expect(importedTarget("imported/GUIDANCE.md")).toBe("AGENTS.md");
     expect(importedTarget("@global/imported/.prompts/p.md")).toBe("@global/.prompts/p.md");
     expect(importedTarget("@global/rules/x.md")).toBeNull();
-    const opened = { path: "@global/imported/agents/x.md", file: { path: "@global/imported/agents/x.md", level: "global" as const, kind: "yours" as const, bytes: 3, hash: "h1", editable: true, text: "abc" }, piece: false, problem: null, mode: "read" as const, draft: { text: "abc", level: "global" as const }, diff: null };
+    const opened = openFile("@global/imported/agents/x.md");
     const entry = row("@global/imported/agents/x.md");
     const page = view({ open: opened, browse: { ...NO_FILES.browse, loading: false, items: [listed(entry)] } });
     press(page.tree, "Move it to where its kind is read from");
@@ -124,7 +81,7 @@ describe("the Files page", () => {
   });
 
   test("a file says which agents it is pinned for, unpinning takes one away, and a pin is made for the agent chosen at the level chosen", () => {
-    const opened = { path: "persistent-workspace/tide-table.md", file: { path: "persistent-workspace/tide-table.md", level: "chat" as const, kind: "notes" as const, bytes: 3, hash: "h1", editable: true, text: "abc" }, piece: false, problem: null, mode: "read" as const, draft: { text: "abc", level: "chat" as const }, diff: null };
+    const opened = openFile("persistent-workspace/tide-table.md", { level: "chat" });
     const entry = row("persistent-workspace/tide-table.md", { pinnedFor: [{ agent: "gm", level: "chat" }] });
     const page = view({ open: opened, agents: ["gm", "keeper"], pinning: { agent: "keeper", level: "global" }, browse: { ...NO_FILES.browse, loading: false, items: [listed(entry)] } });
     expect(page.text).toContain("Pinned for gm, in the config of this chat's");
@@ -136,7 +93,7 @@ describe("the Files page", () => {
   test("a folder of his is deleted from its row: at once where it is empty; where it holds anything the page asks, in what RPE says it holds, and sends it again with contents", async () => {
     const folder: TreeListed = { name: "walk", path: "skills/walk", folder: true, level: "chat", entry: null };
     // A file is open, so the page does not show the form for a new file, which this test does not render.
-    const opened = { path: "WORLD.md", file: { path: "WORLD.md", level: "chat" as const, kind: "yours" as const, bytes: 3, hash: "h1", editable: true, text: "abc" }, piece: false, problem: null, mode: "read" as const, draft: { text: "abc", level: "chat" as const }, diff: null };
+    const opened = openFile("WORLD.md", { level: "chat" });
     const page = view({ open: opened, browse: { ...NO_FILES.browse, loading: false, items: [folder, { ...folder, name: "x", path: "@shipped/.skills/x", level: "shipped" }, { ...folder, name: "@global", path: "@global", level: "global" }] } });
     press(page.tree, "Delete");
     expect(page.calls).toEqual(["remove-folder:skills/walk:false"]);

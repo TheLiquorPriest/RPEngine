@@ -14,11 +14,12 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { useApp } from "../../app";
 import { Disclosure, PageHeader } from "../../../frontend/components";
 import type { PageEntry } from "../../page-entry";
-import { useUiSetting } from "../../ui-settings";
+import { siteStorage, useUiSetting } from "../../ui-settings";
 import { Browser } from "./browse";
 import { type MakeActions, MovePanel, NewFile } from "./make";
-import { type FilesControl, type FilesLimits, type FilesShown, entryOf, filesCalls, filesControl, folderOf, NO_FILES } from "./model";
+import { type FilesControl, type FilesLimits, type FilesShown, entryOf, filesCalls, filesControl, folderOf, NO_FILES, unsaved } from "./model";
 import { type OpenActions, OpenPanel } from "./open";
+import { OpenTabs } from "./tabs";
 import { unreadIn } from "./standing";
 import { StackSection } from "./stack";
 import { type SuggestionActions, SuggestionsSection } from "./suggestions";
@@ -30,6 +31,11 @@ export { filesCalls, filesControl, NO_FILES } from "./model";
 export interface FilesViewProps extends OpenActions, SuggestionActions, MakeActions {
   chat: string | null;
   shown: FilesShown;
+  /** Shows the tab of a file open, closes one (asking where it holds unsaved text), and answers that question. */
+  onSelect(path: string): void;
+  onCloseTab(path: string): void;
+  onDiscard(): void;
+  onKeepOpen(): void;
   onFolder(path: string): void;
   onSearch(words: string): void;
   onMore(): void;
@@ -54,6 +60,7 @@ export function FilesView(props: FilesViewProps) {
           <StackSection chat={props.chat} shown={shown} onStack={props.onStack} onApply={props.onApply} />
         </>
       )}
+      <OpenTabs tabs={shown.tabs} active={shown.active} closing={shown.closing} onSelect={props.onSelect} onClose={props.onCloseTab} onDiscard={props.onDiscard} onKeep={props.onKeepOpen} />
       <div class="rpe-files-split" data-open={open === null ? "no" : "yes"}>
         <Browser browse={shown.browse} openPath={open?.path ?? null} deleting={shown.deleting} onFolder={props.onFolder} onSearch={props.onSearch} onMore={props.onMore} onOpen={props.onOpen} onRemoveFolder={props.onRemoveFolder} onKeepFolder={props.onKeepFolder} />
         {open === null ? null : (
@@ -86,11 +93,54 @@ export function addressOf(folder: string | null, file: string | null): string[] 
   return folder === null || folder === "" ? [] : [`${folder}/`];
 }
 
+/** Where the browser keeps whether the editor wraps long lines. */
+const WRAP_KEY = "rpe:files-wrap";
+
+/** The page's choice of wrapping long lines in the editor: kept in the browser where it lets a page keep one; on until it is turned off. */
+function wrapKept(): { wrap: boolean; keep(wrap: boolean): void } {
+  const storage = siteStorage(() => globalThis.localStorage);
+  let wrap = true;
+  try {
+    wrap = storage?.getItem(WRAP_KEY) !== "no";
+  } catch {
+    wrap = true;
+  }
+  return {
+    wrap,
+    keep(next) {
+      try {
+        storage?.setItem(WRAP_KEY, next ? "yes" : "no");
+      } catch {
+        // Kept for this page only.
+      }
+    },
+  };
+}
+
 export function FilesPage(props: { chat: string | null; at?: readonly string[] }) {
   const app = useApp();
   const { chat } = props;
   const [shown, setShown] = useState<FilesShown>(NO_FILES);
   const [control, setControl] = useState<FilesControl | null>(null);
+  const kept = useRef(wrapKept());
+  const [wrap, setWrap] = useState(kept.current.wrap);
+  // What would be lost by leaving: the shells ask before they go to another page or chat, and the browser before it closes or reloads the tab.
+  const lost = useRef<string | null>(null);
+  const dirty = shown.tabs.filter(unsaved);
+  lost.current = dirty.length === 0 ? null : `${dirty.map((tab) => tab.path.slice(tab.path.lastIndexOf("/") + 1)).join(", ")} ${dirty.length === 1 ? "has" : "have"} changes that are not saved.`;
+  useEffect(() => {
+    const off = app.guard?.hold(() => lost.current);
+    const before = (event: BeforeUnloadEvent): void => {
+      if (lost.current === null) return;
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", before);
+    return () => {
+      off?.();
+      window.removeEventListener("beforeunload", before);
+    };
+  }, []);
   const entries = useUiSetting("folderEntries");
   const bytes = useUiSetting("filePieceBytes");
   // What the page reads at a time is read when it is used, so a setting changed meanwhile holds at once.
@@ -130,7 +180,24 @@ export function FilesPage(props: { chat: string | null; at?: readonly string[] }
       onSearch={(words) => control?.search(words)}
       onMore={() => control?.more()}
       onOpen={(path) => control?.open(path)}
+      onSelect={(path) => control?.select(path)}
+      onCloseTab={(path) => control?.closeTab(path)}
+      onDiscard={() => control?.discard()}
+      onKeepOpen={() => control?.keepOpen()}
       onClose={() => control?.close()}
+      onKeepMine={() => control?.keepMine()}
+      onTakeTheirs={() => control?.takeTheirs()}
+      onCompareShipped={() => control?.compareShipped()}
+      onCompareUpdate={(at) => control?.compareUpdate(at)}
+      onCompareVersion={(at) => control?.compareVersion(at)}
+      onCompareOff={() => control?.compareOff()}
+      onVersions={() => control?.versions()}
+      onRestore={(at) => control?.restore(at)}
+      wrap={wrap}
+      onWrap={(next) => {
+        setWrap(next);
+        kept.current.keep(next);
+      }}
       onPiece={() => control?.piece()}
       onMode={(mode) => control?.mode(mode)}
       onDraft={(draft) => control?.draft(draft)}
