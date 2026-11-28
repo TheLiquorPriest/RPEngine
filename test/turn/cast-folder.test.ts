@@ -104,6 +104,15 @@ test("the agent that plays a character keeps its own folder from turn to turn an
 
   await play("normal", "I wait on the pier.");
   const sent = b.model.requests;
+  // Each opening names the agent's own folder: a character's in the character's own words (`.prompts/character/own-folder.md`), the
+  // Author's in RPH's general line (`.prompts/own-folder.md`).
+  const opened = (r: RecordedRequest | undefined): string => JSON.stringify(r?.messages.filter((m) => m.role === "system") ?? []);
+  expect(opened(sent[5])).toContain(`Your own place to keep things is ${folderOf("Wren Hale")}`);
+  expect(opened(sent[5])).not.toContain("Your own folder is");
+  expect(opened(sent[0])).toContain("Your own folder is workspace/agents/author/");
+  // The Files page lists RPH's general line among the shipped files, and the character's own wording of it beside.
+  const shipped = await b.page<{ items: { path: string }[] }>("GET", "/api/v1/files-list?search=own-folder");
+  expect(shipped.body.items.map((i) => i.path)).toEqual(expect.arrayContaining(["@shipped/.prompts/own-folder.md", "@shipped/.prompts/character/own-folder.md"]));
   // Each character's write is taken, in its own folder.
   expect(results(sent[3])[0]).toContain(bram());
   expect(results(sent[6])[0]).toContain(wren());
