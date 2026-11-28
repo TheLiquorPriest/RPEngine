@@ -63,7 +63,7 @@ test("every setting the tree, the cast, the story lane, the lore and the store r
         continue;
       }
       // Read at every level, or from the global level alone where its part is made once for every chat.
-      const levels = def.levels === undefined ? ["global", "chat"] : ["global"];
+      const levels = def.levels === undefined ? ["global", "character", "chat"] : ["global"];
       if (JSON.stringify(view.levels) !== JSON.stringify(levels)) wrong.push(`${area}: ${def.key} may be set at ${view.levels.join(", ")}`);
       if (JSON.stringify(view.default) !== JSON.stringify(def.default) || (view.from === null && JSON.stringify(view.value) !== JSON.stringify(def.default))) wrong.push(`${area}: ${def.key} shows ${JSON.stringify(view.value)}, default ${JSON.stringify(view.default)}`);
     }

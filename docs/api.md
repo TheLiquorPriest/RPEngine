@@ -9245,7 +9245,7 @@ export interface SettingsValues {
 
 ### `SettingsWrite`
 
-A key written at a level, a chat's naming the chat (left out or null: no chat): its value, null to take the key away at that level, or `none: true` to set `~`.
+A key written at a level, a chat's or a character's naming the chat (a character's: any chat of that character; left out or null: no chat): its value, null to take the key away at that level, or `none: true` to set `~`.
 
 ```ts
 export interface SettingsWrite {

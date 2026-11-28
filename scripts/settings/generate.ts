@@ -43,9 +43,10 @@ export function defaultCell(def: Setting): string {
   return def.default === null ? `none (${def.none ?? ""})` : `${shown(def.default)}${unit === null ? "" : ` ${unit}`}`;
 }
 
-/** Where a setting is changed: the user's RPE-global.yml, and a chat's RPE.yml where it is read at the chat's level. */
+/** Where a setting is changed: the user's RPE-global.yml, and the RPE.yml of a character and of a chat where it is read at those levels. */
 function whereWords(levels: readonly LayerLevel[] | undefined): string {
   const read = levels ?? ["shipped", "global", "character", "chat"];
+  if (read.includes("character") && read.includes("chat")) return "RPE-global.yml, or the RPE.yml of a character or a chat";
   return read.includes("chat") ? "RPE-global.yml or a chat's RPE.yml" : "RPE-global.yml";
 }
 
@@ -70,6 +71,7 @@ Settings are written in YAML, in config files under \`files/\` in RPE's data fol
 
 - \`files/defaults/RPE-global.yml\`: the shipped copy. Read-only.
 - \`files/RPE-global.yml\`: yours, for every chat.
+- \`RPE.yml\` in a character's folder: for every chat of that character, where a setting's row says it is read there.
 - \`RPE.yml\` in a chat's folder: for that chat alone, where a setting's row says it is read there.
 
 They are read in that order, and the nearer file wins, key by key. A dotted key is written as nested keys: \`history.window\` is

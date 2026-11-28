@@ -9,7 +9,7 @@ export { cut, type TreeFiles, type TreeFilesDeps, treeFiles } from "./files";
 export { GeneratedFiles, type GeneratedDeps, type GeneratedWrite, type PromptMapFields, promptMapFields } from "./generated";
 export { cacheFileName, type CacheKept, type CacheKind, SessionCache, type SessionCacheDeps } from "./session-cache";
 export { type SessionDatabaseDeps, sessionDatabases, storeOwner } from "./session-database";
-export { CHAT_CONFIG, CHATS_FOLDER, FILE_KEYS, folderFor, GLOBAL_CONFIG, id8, MOUNTS, NO_CHAT, NOTE_FOLDERS, NOTES_FOLDER, SESSIONS_FOLDER, SHIPPED_FOLDER, slug, TURN_TRACE, TURN_TRANSCRIPTS, turnFolderName, TURNS_FOLDER, WORKSPACE_FOLDER, WORKSPACE_FOLDERS } from "./layout";
+export { CHARACTER_CONFIG, CHAT_CONFIG, CHATS_FOLDER, FILE_KEYS, folderFor, GLOBAL_CONFIG, id8, MOUNTS, NO_CHAT, NOTE_FOLDERS, NOTES_FOLDER, SESSIONS_FOLDER, SHIPPED_FOLDER, slug, TURN_TRACE, TURN_TRANSCRIPTS, turnFolderName, TURNS_FOLDER, WORKSPACE_FOLDER, WORKSPACE_FOLDERS } from "./layout";
 export { type NotesAt, type NotesDeps, type NotesMoved, TreeNotes } from "./notes";
 export { harnessReads, type PruneDeps } from "./prune";
 export { Tidy } from "./tidy";
