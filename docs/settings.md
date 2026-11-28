@@ -180,15 +180,15 @@ What each agent thinks at and may spend, its tools, and how its sessions are kep
 
 | Setting | Default | Where | In force | Appendix D.1 | What it does |
 |---|---|---|---|---|---|
-| `assistant.agent` | `assistant` | RPE-global.yml or a chat's RPE.yml | at its next use | beyond Appendix D.1, for the owner's approval | The Assistant's definition: The agent definition the Assistant page talks with, by its name: the shipped assistant, or a definition of your own. |
+| `assistant.agent` | `assistant` | RPE-global.yml, or the RPE.yml of a character or a chat | at its next use | beyond Appendix D.1, for the owner's approval | The Assistant's definition: The agent definition the Assistant page talks with, by its name: the shipped assistant, or a definition of your own. |
 
 ### The docs the Assistant reads
 
 | Setting | Default | Where | In force | Appendix D.1 | What it does |
 |---|---|---|---|---|---|
-| `docs.searchHits` | `8` | RPE-global.yml or a chat's RPE.yml | at its next use | beyond Appendix D.1, for the owner's approval | Sections a docs search gives: The most sections one docs_search answers with, best first; how many more matched is said. |
-| `docs.readLines` | `400` lines | RPE-global.yml or a chat's RPE.yml | at its next use | beyond Appendix D.1, for the owner's approval | Lines of a doc read at once: The most lines of a doc one docs_read answers with; the rest is read on from where it stops. |
-| `docs.lumiverseRecheckMinutes` | `10` minutes | RPE-global.yml or a chat's RPE.yml | at its next use | beyond Appendix D.1, for the owner's approval | Minutes Lumiverse's list of docs is kept: How long the list of the running Lumiverse's own docs is kept before it is read again; at 0 it is read at every search. |
+| `docs.searchHits` | `8` | RPE-global.yml, or the RPE.yml of a character or a chat | at its next use | beyond Appendix D.1, for the owner's approval | Sections a docs search gives: The most sections one docs_search answers with, best first; how many more matched is said. |
+| `docs.readLines` | `400` lines | RPE-global.yml, or the RPE.yml of a character or a chat | at its next use | beyond Appendix D.1, for the owner's approval | Lines of a doc read at once: The most lines of a doc one docs_read answers with; the rest is read on from where it stops. |
+| `docs.lumiverseRecheckMinutes` | `10` minutes | RPE-global.yml, or the RPE.yml of a character or a chat | at its next use | beyond Appendix D.1, for the owner's approval | Minutes Lumiverse's list of docs is kept: How long the list of the running Lumiverse's own docs is kept before it is read again; at 0 it is read at every search. |
 
 ## Turns and replies
 
@@ -638,9 +638,9 @@ The agents' files, which are in force, notes, suggestions and what is kept on di
 
 | Setting | Default | Where | In force | Appendix D.1 | What it does |
 |---|---|---|---|---|---|
-| `retention.turnFolders` | `50` | RPE-global.yml or a chat's RPE.yml | at its next use | Appendix D.1: Turn folders kept whole | Turn folders kept whole: How many of a chat's newest turn folders keep everything; each older one keeps its turn.json, output, transcripts and trace.jsonl. The next turn's prompt is compared over the folders kept. |
-| `retention.closedSessions` | none (all of them) | RPE-global.yml or a chat's RPE.yml | at its next use | beyond Appendix D.1, for the owner's approval | Closed sessions kept: How many of a chat's closed sessions are kept, the newest closed first; a prune by it removes each older one's folder whole (its database, its cache, its scratch, its turn folders, or an earlier build's session file). Never an open session, one still at work, the one the chat's newest scene is in, nor any while a turn of the chat goes on. Empty keeps them all. |
-| `retention.workspaceDays` | none (kept for good) | RPE-global.yml or a chat's RPE.yml | at its next use | beyond Appendix D.1, for the owner's approval | Days a workspace file is kept untouched: Files of a chat's lasting workspace (workspace/) that nobody has written for this many days are listed and go at a prune by it. The notes (persistent-workspace/) are never pruned. Empty keeps every workspace file for good. |
+| `retention.turnFolders` | `50` | RPE-global.yml, or the RPE.yml of a character or a chat | at its next use | Appendix D.1: Turn folders kept whole | Turn folders kept whole: How many of a chat's newest turn folders keep everything; each older one keeps its turn.json, output, transcripts and trace.jsonl. The next turn's prompt is compared over the folders kept. |
+| `retention.closedSessions` | none (all of them) | RPE-global.yml, or the RPE.yml of a character or a chat | at its next use | beyond Appendix D.1, for the owner's approval | Closed sessions kept: How many of a chat's closed sessions are kept, the newest closed first; a prune by it removes each older one's folder whole (its database, its cache, its scratch, its turn folders, or an earlier build's session file). Never an open session, one still at work, the one the chat's newest scene is in, nor any while a turn of the chat goes on. Empty keeps them all. |
+| `retention.workspaceDays` | none (kept for good) | RPE-global.yml, or the RPE.yml of a character or a chat | at its next use | beyond Appendix D.1, for the owner's approval | Days a workspace file is kept untouched: Files of a chat's lasting workspace (workspace/) that nobody has written for this many days are listed and go at a prune by it. The notes (persistent-workspace/) are never pruned. Empty keeps every workspace file for good. |
 | `retention.jobSessionsDays` | none (kept for good) | RPE-global.yml | at its next use | beyond Appendix D.1, for the owner's approval | Days the sessions of jobs of no chat are kept: The session folders of your jobs of no chat (files/jobs/sessions/: Build's model jobs and others), each with its database, go at a prune by it once their job ended this many days ago. Never one whose job is waiting, running or asking. Their notes are never pruned. Empty keeps them for good. |
 
 ### The agents' files
