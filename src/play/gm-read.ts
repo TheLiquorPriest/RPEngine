@@ -170,9 +170,46 @@ function draftOf(raw: JsonValue): Pick<WorldDoc, "entities" | "places"> {
   return raw as unknown as Pick<WorldDoc, "entities" | "places">;
 }
 
-export function gmRoutes(deps: GmReadDeps) {
+/**
+ * The GM page's reads as functions (the GM routes and the Assistant's tools of the GM desk call these): one part of the GM view at the
+ * chat's head, a person's usual day, and whose routines the chat changed. Everything as it stands, secrets included.
+ */
+export function gmReads(deps: GmReadDeps) {
   const { store } = deps;
   const read = <T>(user: string, chat: string, run: (ctx: ReadContext) => T): JsonValue => readPass(() => run(chatContext(store, user, chat))) as unknown as JsonValue;
+  return {
+    read,
+
+    /** One part of the GM view of the chat at its head (the outline, the roster, one of the view's parts, one entity, party or organization of them), his edits worded in the chat's own history lines. */
+    async part(user: string, chat: string, ask: GmPartQuery, since: string | null) {
+      return await withHistoryLines(deps.texts(user, chat), () => gmPart(store, user, chat, ask, since));
+    },
+
+    /** A person's usual day at the chat's head: as far as the player character may know them (`player`), or the GM's, with why each block is there, at `day` where given. */
+    day(user: string, chat: string, entity: string, view: "player" | "gm", day?: number): JsonValue {
+      return read(user, chat, (ctx) => {
+        if (view === "gm") {
+          if (!Object.hasOwn(ctx.state.entities, entity)) throw new RouteError(404, `Chat ${chat} has no one ${entity}.`);
+          return { gm: routineGmView(ctx, entity, day) };
+        }
+        const player = routinePlayerView(ctx, entity);
+        if (player === null) throw new RouteError(404, `Chat ${chat} has no one ${entity} your character knows.`);
+        return { player };
+      });
+    },
+
+    /** Whose routines or schedules the chat changed, by him or by the story. */
+    changed(user: string, chat: string): JsonValue {
+      return read(user, chat, (ctx) => ({ changed: routineChanges(ctx) }));
+    },
+  };
+}
+
+export type GmReads = ReturnType<typeof gmReads>;
+
+export function gmRoutes(deps: GmReadDeps, desk: GmReads = gmReads(deps)) {
+  const { store } = deps;
+  const { read } = desk;
   /** Tidy up's run at the chat's head: every finding of the kept finder, less those he left, at most `things.maxTidyFindings`. */
   const tidy = async (user: string, chat: string): Promise<JsonValue> => {
     const { taps } = await deps.settings(user, chat);
@@ -196,8 +233,7 @@ export function gmRoutes(deps: GmReadDeps) {
       reply: answer,
       handle: async ({ user, params, query }) => {
         const ask: GmPartQuery = { part: params.part, ...(query.id ? { id: query.id } : {}), ...(query.ids ? { ids: query.ids.split(",") } : {}), ...(query.kind ? { kind: query.kind } : {}), ...(query.bytes === "true" ? { bytes: true } : {}) };
-        // His edits are worded in the chat's own copy of the history lines.
-        return (await withHistoryLines(deps.texts(user, params.chat), () => gmPart(store, user, params.chat, ask, query.since || null))) as unknown as JsonValue;
+        return (await desk.part(user, params.chat, ask, query.since || null)) as unknown as JsonValue;
       },
     }),
     route({
@@ -305,16 +341,7 @@ export function gmRoutes(deps: GmReadDeps) {
       does: "A person's usual day at the chat's head: as far as the player character may know them (`view=player`; one he does not know reads as no one), or the GM's, with why each block is there (`view=gm`, at `day` where given).",
       query: { view: shape.oneOf("player", "gm"), day: shape.optional(T, "The day's index, for the GM's view; today's where left out.") },
       reply: answer,
-      handle: ({ user, params, query }) =>
-        read(user, params.chat, (ctx) => {
-          if (query.view === "gm") {
-            if (!Object.hasOwn(ctx.state.entities, params.entity)) throw new RouteError(404, `Chat ${params.chat} has no one ${params.entity}.`);
-            return { gm: routineGmView(ctx, params.entity, query.day ? Number(query.day) : undefined) };
-          }
-          const player = routinePlayerView(ctx, params.entity);
-          if (player === null) throw new RouteError(404, `Chat ${params.chat} has no one ${params.entity} your character knows.`);
-          return { player };
-        }),
+      handle: ({ user, params, query }) => desk.day(user, params.chat, params.entity, query.view, query.day ? Number(query.day) : undefined),
     }),
     route({
       method: "GET",
@@ -323,7 +350,7 @@ export function gmRoutes(deps: GmReadDeps) {
       group: "state",
       does: "Whose routines or schedules this chat changed, by him or by the story.",
       reply: answer,
-      handle: ({ user, params }) => read(user, params.chat, (ctx) => ({ changed: routineChanges(ctx) })),
+      handle: ({ user, params }) => desk.changed(user, params.chat),
     }),
   ] as const;
 }
