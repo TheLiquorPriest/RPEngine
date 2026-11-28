@@ -199,6 +199,9 @@ describe("the standalone application's boundaries", () => {
           if (zone !== "ui") violations.push(`${rel} (${zone}): ${spec} belongs to the pages`);
         } else if (spec === "lumiverse-spindle-types") {
           if (zone !== "ext") violations.push(`${rel} (${zone}): Spindle's types belong to the extension`);
+        } else if (spec.startsWith("@codemirror/") || spec.startsWith("@lezer/")) {
+          // CodeMirror is the Files page's text editor's, in the kept chunk, never in the light part's file (scripts/build.ts, LIGHT_REFUSES).
+          if (!rel.startsWith("ui/kept/code-editor/")) violations.push(`${rel} (${zone}): ${spec} belongs to the kept text editor (ui/kept/code-editor/)`);
         } else {
           violations.push(`${rel} (${zone}): package ${spec} is not on the list`);
         }

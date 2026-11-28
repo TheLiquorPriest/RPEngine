@@ -104,9 +104,10 @@ const LEFT_OUT: readonly string[] = ["supports-color"];
 const APPLICATION = /^(?:src\/(?:app|store|turn|tree|iface|cast|story|lore|migrate|ui|cli)\/|node_modules\/|\.\.\/)/;
 
 /**
- * What the extension's first file may not hold, by its path from the repository's root: the previous build's packs and engine code, Build's own, and the kept views the second file carries (`src/ui/kept/chunk.ts`).
+ * What the extension's first file may not hold, by its path from the repository's root: the previous build's packs and engine code, Build's own, the kept views the
+ * second file carries (`src/ui/kept/chunk.ts`), and the Files page's text editor with CodeMirror and the packages it brings (the editor's contract, `types.ts`, aside).
  */
-const LIGHT_REFUSES = /^src\/(?:packs\/|engine\/|frontend\/(?:build|gm|things)\/|frontend\/play\/(?!activity\.)|frontend\/(?:packs|palette|overlays)\.|ui\/kept\/(?:build|catalog|chunk|editor|money|things)\.|ui\/kept\/gm\/|ui\/kept\/play\/mount\.)/;
+const LIGHT_REFUSES = /^(?:src\/(?:packs\/|engine\/|frontend\/(?:build|gm|things)\/|frontend\/play\/(?!activity\.)|frontend\/(?:packs|palette|overlays)\.|ui\/kept\/(?:build|catalog|chunk|editor|money|things)\.|ui\/kept\/gm\/|ui\/kept\/code-editor\/(?!types\.)|ui\/kept\/play\/mount\.)|node_modules\/(?:@codemirror|@lezer|@marijn|style-mod|w3c-keyname|crelt)\/)/;
 
 /** Builds everything but the pages. */
 const NO_PAGES = "--no-pages";
