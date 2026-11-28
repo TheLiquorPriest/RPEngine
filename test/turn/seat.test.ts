@@ -125,4 +125,15 @@ describe("RPE on RPH's seat", () => {
       db.close();
     }
   });
+
+  test("the Agents page's reads of a definition's tools answer on the seat for no chat as for a chat, after a turn was played", async () => {
+    const b = await bed({ answers: [replying("The keeper trims the wick.")] });
+    b.host.send(CHAT, "I watch the lamp.");
+    await settledTurn(b, (await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET })).generationId!);
+    for (const path of ["/api/v1/agents/author/tools", `/api/v1/agents/author/tools?chat=${CHAT}`]) {
+      const read = await b.page<{ agent: string; declared: unknown[] }>("GET", path);
+      expect([path, read.status, read.body.agent]).toEqual([path, 200, "author"]);
+      expect(read.body.declared.length).toBeGreaterThan(0);
+    }
+  });
 });
