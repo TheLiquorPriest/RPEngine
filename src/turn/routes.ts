@@ -138,7 +138,11 @@ function fileName(rest: string): string {
   return names.join("/");
 }
 
-export function turnRoutes(deps: TurnRoutesDeps) {
+/**
+ * What the turn routes read of a chat's turns, as functions, for the parts of RPE that list a chat's turns, read one and list its folder as
+ * the page does (the Assistant's tools): each does what its route did, in the same words of refusal, and the routes call them.
+ */
+export function turnOps(deps: TurnRoutesDeps) {
   const { turns } = deps;
 
   /**
@@ -403,6 +407,51 @@ export function turnRoutes(deps: TurnRoutesDeps) {
       .filter((t) => t.closedBy === null && (t.opened === turn || t.touched === turn || t.rows.some((row) => row.turn === turn)))
       .map((t) => ({ id: t.id, text: said(t.fields.text), state: said(t.fields.state), stakes: said(t.fields.stakes) }));
   };
+  return {
+    notJoined,
+    turnOf,
+    filesOf,
+    read: turnRead,
+    /** A chat's turns, newest first, each with what its runs spent together, the jobs its runs started, what the kept rows of its calls weigh, and each of its runs by itself; `before` is a turn's id, and older ones follow it. */
+    async list(user: string, chat: string, ask: { limit?: number | undefined; before?: string | undefined }) {
+      const { turnsPage } = await turnSettings(turns.files, { user, chat, session: NO_SESSION }, turns.env.log);
+      const limit = Math.min(ask.limit ?? turnsPage.size, turnsPage.most);
+      if (ask.before !== undefined) notJoined(user, chat, ask.before);
+      const kept = turns.runs.ofChatKept(user, chat, limit + 1, ask.before);
+      const listed = kept.slice(0, limit);
+      const under = listed.flatMap((r) => playedUnder(r.turn, turns.runs.ofTurn(user, r.turn)));
+      const jobs = jobsUnder(user, under);
+      const weighed = await weighedUnder(user, under);
+      // Each turn with its runs one by one: the list says what a turn is and what became of its reply from the run that answered, and what a later run did beside it.
+      const rowOf = (r: RunRecord) => ({
+        ...summary(user, chat, r, jobs, weighed),
+        runs: turns.runs.ofTurn(user, r.turn).map((run, i) => ({ nth: i + 1, kind: run.kind, status: run.status, error: run.error, timings: momentsOf(run), usage: run.usage ?? NO_USAGE })),
+      });
+      return { turns: listed.map(rowOf), more: kept.length > limit };
+    },
+    /** The whole of a turn's folder, every level down, each entry with its size; none for a turn that has no folder. */
+    async files(user: string, chat: string, turn: string) {
+      const { scope, folder } = await filesOf(user, chat, turn);
+      if (folder === null) return { files: [] as TurnFileEntry[] };
+      // The whole folder, every level down: it holds what one turn wrote. Where the file host stopped short of it, what it found is
+      // listed and how it stopped is said.
+      const found = await turns.files.find(scope, { by: "list", path: folder, depth: Number.POSITIVE_INFINITY, limit: Number.POSITIVE_INFINITY });
+      const listed = (found.status === "found" ? found.hits : [])
+        .filter((hit) => hit.path.startsWith(folder) && hit.path.length > folder.length)
+        .map((hit) => ({ name: hit.path.slice(folder.length).replace(/\/$/, ""), bytes: hit.bytes ?? 0, folder: hit.type === "folder" }));
+      const files: TurnFileEntry[] = listed.map((e) => (e.folder ? { ...e, bytes: listed.filter((f) => !f.folder && f.name.startsWith(`${e.name}/`)).reduce((n, f) => n + f.bytes, 0) } : e));
+      return { files, ...(found.status === "found" && found.stopped !== undefined ? { stopped: found.stopped } : {}) };
+    },
+  };
+}
+
+/** What the turn routes read of a chat's turns, as functions (`turnOps`). */
+export type TurnOps = ReturnType<typeof turnOps>;
+
+export function turnRoutes(deps: TurnRoutesDeps) {
+  const { turns } = deps;
+  const ops = turnOps(deps);
+  const { notJoined, turnOf, filesOf, read: turnRead } = ops;
 
   const runQuery = {
     run: shape.optional(shape.text(), "One of the turn's runs, by RPH's own id for it (its records' `run`), that `from` counts in; the turn's first when left out. Every record of each run that began after it is given whole."),
@@ -432,22 +481,7 @@ export function turnRoutes(deps: TurnRoutesDeps) {
       },
       reply: turnsReply,
       joined: true,
-      handle: async ({ user, params, query }) => {
-        const { turnsPage } = await turnSettings(turns.files, { user, chat: params.chat, session: NO_SESSION }, turns.env.log);
-        const limit = Math.min(query.limit ?? turnsPage.size, turnsPage.most);
-        if (query.before !== undefined) notJoined(user, params.chat, query.before);
-        const kept = turns.runs.ofChatKept(user, params.chat, limit + 1, query.before);
-        const listed = kept.slice(0, limit);
-        const under = listed.flatMap((r) => playedUnder(r.turn, turns.runs.ofTurn(user, r.turn)));
-        const jobs = jobsUnder(user, under);
-        const weighed = await weighedUnder(user, under);
-        // Each turn with its runs one by one: the list says what a turn is and what became of its reply from the run that answered, and what a later run did beside it.
-        const rowOf = (r: RunRecord) => ({
-          ...summary(user, params.chat, r, jobs, weighed),
-          runs: turns.runs.ofTurn(user, r.turn).map((run, i) => ({ nth: i + 1, kind: run.kind, status: run.status, error: run.error, timings: momentsOf(run), usage: run.usage ?? NO_USAGE })),
-        });
-        return { turns: listed.map(rowOf), more: kept.length > limit };
-      },
+      handle: ({ user, params, query }) => ops.list(user, params.chat, query),
     }),
     route({
       method: "GET",
@@ -511,18 +545,7 @@ export function turnRoutes(deps: TurnRoutesDeps) {
       does: "The whole of a turn's folder, every level down, each entry with its size; none for a turn that has no folder.",
       reply: folderReply,
       joined: true,
-      handle: async ({ user, params }) => {
-        const { scope, folder } = await filesOf(user, params.chat, params.turn);
-        if (folder === null) return { files: [] as TurnFileEntry[] };
-        // The whole folder, every level down: it holds what one turn wrote. Where the file host stopped short of it, what it found is
-        // listed and how it stopped is said.
-        const found = await turns.files.find(scope, { by: "list", path: folder, depth: Number.POSITIVE_INFINITY, limit: Number.POSITIVE_INFINITY });
-        const listed = (found.status === "found" ? found.hits : [])
-          .filter((hit) => hit.path.startsWith(folder) && hit.path.length > folder.length)
-          .map((hit) => ({ name: hit.path.slice(folder.length).replace(/\/$/, ""), bytes: hit.bytes ?? 0, folder: hit.type === "folder" }));
-        const files: TurnFileEntry[] = listed.map((e) => (e.folder ? { ...e, bytes: listed.filter((f) => !f.folder && f.name.startsWith(`${e.name}/`)).reduce((n, f) => n + f.bytes, 0) } : e));
-        return { files, ...(found.status === "found" && found.stopped !== undefined ? { stopped: found.stopped } : {}) };
-      },
+      handle: ({ user, params }) => ops.files(user, params.chat, params.turn),
     }),
     route({
       method: "GET",
