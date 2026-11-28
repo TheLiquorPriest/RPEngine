@@ -25,7 +25,7 @@ A file at a nearer level replaces the file of the same name farther up. The one 
 
 Plain markdown, read whole by the agents whose definitions name them (`reads:`).
 
-- **`ALL-AGENTS.md`**: for the agents of a turn, all but the narrator. What is true, the two lanes, saying where things come from, never deciding for the player's character, the language.
+- **`ALL-AGENTS.md`**: for the agents of a turn, all but the narrator and a character, whose definitions say what of it they need in their own terms. What is true, the two lanes, saying where things come from, never deciding for the player's character, the language.
 - **`AGENTS.md`**: none ships. The user's word to every agent of one character's chats, or of one chat, except the narrator and Build's model jobs.
 - **`WORLD.md`**: this story's world, its standing facts. Read by the Author, the GM and you. Left out while it holds nothing but headings.
 - **`SIMULATION.md`**: how the game side is run: what leads when the story, the lore and the rules disagree, how binding the rules are, what is tracked closely or loosely, when the dice are rolled. Read by the Author, the GM, the keeper and you.
