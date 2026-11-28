@@ -6241,6 +6241,8 @@ export interface JobView {
   more?: JobLimits;
   /** For a tag check: the connection it measures, by id. */
   check?: { connection: string };
+  /** What its start said becomes of it after a restart that cuts it off: never taken up again, listed as interrupted. */
+  afterRestart?: "interrupted";
 }
 ```
 

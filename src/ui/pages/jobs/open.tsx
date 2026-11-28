@@ -20,16 +20,21 @@ import { BootstrapBrief, isBootstrapJob } from "./bootstrap-mark";
 import { cancellable, JOB_STATE_WORDS, stoppedByWords } from "./words";
 import { LIMIT_FIELDS, limitsOf } from "./start";
 
-/** What he may do with a job at the state it stands in. */
+/**
+ * What he may do with a job at the state it stands in. A job its start kept from going on after a restart (`afterRestart`: Build's model
+ * jobs, whose checked proposals live only in the run that started them) is started again where it was started, so it offers no Start
+ * again, Carry on or Resume here: each would run its agent with nothing to keep what it proposes.
+ */
 export function controlsOf(job: JobView): { cancel: boolean; restart: boolean; carryOn: boolean; hold: boolean; release: boolean; pause: boolean; resume: boolean; word: boolean; answer: boolean } {
+  const takenUpHere = job.afterRestart === undefined;
   return {
     cancel: cancellable(job),
-    restart: job.state === "failed" || job.state === "cancelled" || job.state === "interrupted",
-    carryOn: job.limit !== undefined && (job.state === "failed" || job.state === "done"),
+    restart: takenUpHere && (job.state === "failed" || job.state === "cancelled" || job.state === "interrupted"),
+    carryOn: takenUpHere && job.limit !== undefined && (job.state === "failed" || job.state === "done"),
     hold: job.state === "queued",
     release: job.state === "held",
     pause: job.state === "running",
-    resume: job.state === "interrupted",
+    resume: takenUpHere && job.state === "interrupted",
     word: job.state === "running" || job.state === "asking",
     answer: job.state === "asking",
   };

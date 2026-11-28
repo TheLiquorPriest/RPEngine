@@ -1404,6 +1404,8 @@ export interface JobView {
   more?: JobLimits;
   /** For a tag check: the connection it measures, by id. */
   check?: { connection: string };
+  /** What its start said becomes of it after a restart that cuts it off: never taken up again, listed as interrupted. */
+  afterRestart?: "interrupted";
 }
 
 /** A write a job made: the tool, the lane it writes to where it names one, and the first line of the tool's own answer. */
