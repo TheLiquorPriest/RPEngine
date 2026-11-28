@@ -1,7 +1,8 @@
 // One job open (plan §13.5, §10.9, §14 Jobs), read whole by its id: what it is, its report and what it wrote, its work step by step as Live draws a
 // run (the trace view), behind the chat's spoiler gate, with its calls against its limit and each agent's window; and what he may do with it by where
 // it stands: Cancel while it waits or runs, Start again, Carry on at a limit with more, Hold and Let go, Pause and Resume, a word to its lead, and his
-// answer when it asks. Every refusal is shown in RPE's words. It is read again when RPE says a job changed.
+// answer when it asks. Every refusal is shown in RPE's words. It is read again when RPE says a job changed. Below its work, what it changed and what it was
+// told (`changes.tsx`), with Undo for one change or all.
 
 import { useEffect, useState } from "preact/hooks";
 import type { JobLimitsAsk, JobView } from "../../../shared/api";
@@ -16,6 +17,7 @@ import { AgentTree } from "../../trace-view";
 import { counted, errorWords, limitCount, limitName, num, tokenWords, when } from "../../words";
 import { type AgentWindow, CallsLine, WindowGauge } from "../run-usage";
 import { BootstrapAsk } from "./bootstrap";
+import { JobChanges } from "./changes";
 import { BootstrapBrief, isBootstrapJob } from "./bootstrap-mark";
 import { cancellable, JOB_STATE_WORDS, stoppedByWords } from "./words";
 import { LIMIT_FIELDS, limitsOf } from "./start";
@@ -263,6 +265,11 @@ function JobShown(props: Omit<JobOpenProps, "id"> & { job: JobView }) {
               ))}
             </div>
           )}
+        </Gated>
+      </Section>
+      <Section id="changes" title="What it changed">
+        <Gated open={gate} onOpen={() => app.gate.open(chat)} onClose={() => app.gate.close(chat)} why="What the job changed and was told can give away what comes next.">
+          <JobChanges job={job.id} stamp={props.stamp} />
         </Gated>
       </Section>
     </div>

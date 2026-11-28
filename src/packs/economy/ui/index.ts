@@ -3,11 +3,12 @@
 // §5), an organization's Money, Ownership, Taxes and Payroll in Orgs (`r.orgTab`, with GM → Orgs'
 // versions), Now's money glance, the place sheet's Property here (the property a place is, Buy…,
 // Make this a property), the economy pack's config in Build (the narrated-price cap, the claim cap,
-// the Custom money features, products and assets), and Build's editors for the structured money
+// the Custom money features, products and assets), a person's sheet's Money between you (`r.personPart`), and Build's editors for the structured money
 // fields of its kinds and for places' cash machines and branches. The data tables (catalog,
 // categories, occupations, regions, finance) are all `tables`.
 
 import type { UiPackDef } from "../../../frontend/registry";
+import { MoneyBetweenYou } from "./between";
 import { EconomyConfig } from "./config";
 import { MONEY_FIELD_EDITORS, MONEY_PLACE_FIELDS } from "./field-editors";
 import { MoneyGlance } from "./glance";
@@ -34,6 +35,8 @@ const economy: UiPackDef = {
     for (const def of MONEY_FIELD_EDITORS) r.field(def);
     for (const def of MONEY_PLACE_FIELDS) r.placeField(def);
     r.placePart({ id: "economy.here", order: 30, component: PropertyHereSection });
+    // A person's sheet in Play → People: the accounts the player shares with them and the payments between the two.
+    r.personPart({ id: "economy.between", order: 30, component: MoneyBetweenYou });
   },
 };
 
