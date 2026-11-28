@@ -173,6 +173,7 @@ const ruleBase = shape.object({
   why: opt(shape.oneOf("off", "needs", "example", "broken", "judge")),
   judge: opt(shape.oneOf("part", "yes", "connection")),
   replaces: shape.list(shape.object({ level: layerLevel, path: T })),
+  skills: opt(shape.list(T), "The skills whose whole text follows the rule's own, by name; absent where it names none."),
 });
 type RuleMirrored = Holds<Exactly<Infer<typeof ruleBase>, RuleView>>;
 export const ruleView = shape.named("RuleView", "A rule as the Rules page lists it: where it is, whom it is for, how it is triggered, a command rule's command and where its switch stands, whether it is in force and why not, and the farther files it replaces.", ruleBase);
