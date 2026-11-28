@@ -394,7 +394,9 @@ function shapeWords(t: SettingTakes): string {
           ? "true or false"
           : t.type === "text"
             ? "a line of text"
-            : "a list of names";
+            : t.type === "choices"
+              ? `a mapping of names, each to one of ${t.values.join(", ")}`
+              : "a list of names";
 }
 
 /** What a setting takes, in a page's words: "a whole number, at least 1, or ~ for no limit". */
