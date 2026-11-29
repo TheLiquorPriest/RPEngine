@@ -78,6 +78,9 @@ const EFFORTS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 /** The definitions told what of `ALL-AGENTS.md` they need in their own body, in their own terms, and so not reading it: the Assistant (item 3), who serves the user outside the story, and a character (item 6), who is a person in it. */
 const OWN_TERMS = ["assistant", "character"];
 
+/** What a definition holds of its own tools besides `skill_load`, which only brings a skill to mind: the narrator holds that alone, and reads the files of the agents that act no more than before it held it. */
+const acting = (tools: readonly string[]): boolean => tools.some((tool) => tool !== "skill_load");
+
 /**
  * The header fields of a prompt part or a tool file that something reads besides a template of the file's
  * own: its description and format; a tool's `arguments` and `doing` (what a person is told it is doing, in RPH's progress line); a lines part's `lines` and `keys` (RPE's words for a state line); and the fields code reads
@@ -138,7 +141,7 @@ async function reads(guidance: LoaderGuidance, texts: ReadonlyMap<string, string
     }
     if (typeof definition.model !== "string" || definition.model === "") out.push(`model: ${path} names no model`);
     if (definition.effort === undefined || !EFFORTS.includes(definition.effort)) out.push(`effort: ${path} names no effort`);
-    const holds = definition.tools.length > 0;
+    const holds = acting(definition.tools);
     for (const file of ["ALL-AGENTS", "rules"]) if (!(file === "ALL-AGENTS" && OWN_TERMS.includes(name)) && definition.reads.includes(file) !== holds) out.push(`reads: ${path} ${holds ? "holds a tool and does not read" : "holds none and reads"} ${file}`);
     // Only a definition that names a reply tool reaches the reply family; the GM's and the keeper's searches find no sub-agent either.
     const replies = definition.tools.some((tool) => tool === "write_reply" || tool === "reply_release");
@@ -227,10 +230,10 @@ describe("the shipped set, as RPH's loader reads it, as RPE lays it", () => {
   test("every definition with a tool lists `ALL-AGENTS`, `rules` and `AGENTS` in `reads` (those told it in their own terms all but `ALL-AGENTS`); one with none lists none of them", async () => {
     for (const name of AGENTS) {
       const definition = await guidance.definition(name);
-      const holds = (definition?.tools.length ?? 0) > 0;
+      const holds = acting(definition?.tools ?? []);
       expect({ name, holds, all: definition?.reads.includes("ALL-AGENTS"), rules: definition?.reads.includes("rules"), agents: definition?.reads.includes("AGENTS") }).toEqual({ name, holds, all: holds && !OWN_TERMS.includes(name), rules: holds, agents: holds });
     }
-    expect((await guidance.definition("narrator"))?.tools).toEqual([]);
+    expect((await guidance.definition("narrator"))?.tools).toEqual(["skill_load"]);
   });
 
   test("only the Author's definition reaches the reply family, and the GM's and the keeper's searches find no `delegate` or `agent_message`", async () => {

@@ -23,7 +23,7 @@ The narrator writes the prose when either of these is true, because it writes wi
 - this chat's notes on writing, above, ask for a separate voice or a different model for the prose;
 - the reply will be long, and the turn's working (rulings, characters' answers, tool results) has grown large enough to crowd the telling.
 
-Hand it over with `write_reply` and a brief: the beats in order, the outcomes, what must and must not be said, the point of view. The brief is all it has of the turn.
+Hand it over with `write_reply` and a brief: the beats in order, the outcomes, what must and must not be said, the point of view, and what the reply calls for that the narrator brings to mind before it writes (a song or a verse, someone heard for the first time, a choice laid before the player's character, a genre's or a theme's moment). The brief is all it has of the turn.
 
 ### The narrator's draft
 
