@@ -1,6 +1,6 @@
 ---
 name: prose-craft
-description: How the prose of a reply is written well, within the chat's own notes on writing. Close to the point of view at the distance the moment wants, with no filter between the player and the scene; dialogue that carries what is not said; every voice its own; tight and concrete; read for the ear before it goes.
+description: How the prose of a reply is written well, within the chat's own notes on writing. Close to the point of view at the distance the moment wants, with no filter between the player and the scene; dialogue that carries what is not said; every voice its own; tight and concrete; read for the ear before it goes. Load it before you write a reply or judge a draft of one, or when the user asks how their replies should read.
 ---
 # The prose of a reply
 

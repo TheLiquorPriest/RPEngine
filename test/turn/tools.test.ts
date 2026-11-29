@@ -92,7 +92,9 @@ function scheduledWorld(): WorldDoc {
 }
 
 test("what time brings due is listed in the world state the Author is given, and in the answer of a query that asks for it", async () => {
+  // A window that holds the Author's opening with its skills, so that no tool's answer is cut for room.
   const b = await worldBed(scheduledWorld(), {
+    contextWindow: 200_000,
     answers: [
       { pieces: [{ text: "<intent>See what the day holds.</intent>" }, { call: "world_query", args: { at: "thornbury", depth: 1, due: "six hours" } }] },
       { pieces: [{ text: "<reply>Tam packs his stall.</reply>" }] },

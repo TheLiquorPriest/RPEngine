@@ -7,11 +7,11 @@ tools: []
 # It holds no tool, and so reaches none by searching; the Assistant's families are named for a definition of your own made from this one.
 out_of_reach: [chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, player, gm_desk, lore_owner, service, storage, docs]
 reads: [WRITING]
-# prose-craft stands in its opening on every reply. verse is given by name only: the narrator makes no verse, and the rule verse-in-brief has the Author put a song's words in the brief.
+# prose-craft and verse stand in its opening on every reply: it holds no tool to load a skill, and a brief may hold a song or a rhyme whose words it lays out and must keep in measure. The rule verse-in-brief has the Author put a song's words in the brief, so the narrator makes no verse of its own.
 skills:
   "*": off
   prose-craft: always
-  verse: when
+  verse: always
 given:
   - prompt:*(as sent, with the preset's sampling and prefill)
   - brief
