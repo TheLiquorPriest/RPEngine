@@ -210,9 +210,63 @@ export class Talks {
     return this.#d.db.query<{ n: number }, [string, string, number]>("SELECT count(*) AS n FROM talk_change WHERE user = ? AND talk = ? AND change = ?").get(user, talk, change)?.n === 1;
   }
 
-  /** Undoes a change the thread made, as the user's own (the store's `undo`: the changes reversing it are recorded at the chat's head, citing it). */
+  /**
+   * Of `ids`, those taken back already. A change belongs with others: the edit of his it was made in (his own changes of the chat that
+   * cite the same edit, which an Undo takes back whole, as GM → Edits does), else its unit (the changes of its turn that share its
+   * group, which the store takes back with it). It is taken back once an Undo cited any of them.
+   */
+  undone(user: string, ids: readonly number[]): Set<number> {
+    if (ids.length === 0) return new Set();
+    const { db } = this.#d;
+    const rows = db
+      .query<{ id: number; edit: string | null; grp: string | null; turn: string; chat: string | null }, [string, string]>(
+        "SELECT id, json_extract(cite, '$.tap') AS edit, json_extract(value, '$.group') AS grp, turn, chat FROM change WHERE user = ? AND id IN (SELECT value FROM json_each(?))",
+      )
+      .all(user, JSON.stringify(ids));
+    const withIt = new Map<number, number[]>();
+    for (const r of rows) {
+      const members =
+        typeof r.edit === "string" && r.chat !== null
+          ? db.query<{ id: number }, [string, string, string]>("SELECT id FROM change WHERE user = ? AND chat = ? AND json_extract(cite, '$.tap') = ?").all(user, r.chat, r.edit)
+          : typeof r.grp === "string"
+            ? db.query<{ id: number }, [string, string, string]>("SELECT id FROM change WHERE user = ? AND turn = ? AND json_extract(value, '$.group') = ?").all(user, r.turn, r.grp)
+            : [{ id: r.id }];
+      withIt.set(
+        r.id,
+        members.map((m) => m.id),
+      );
+    }
+    const all = [...new Set([...withIt.values()].flat())];
+    const cited = new Set(
+      db
+        .query<{ u: number }, [string, string]>("SELECT DISTINCT json_extract(cite, '$.undoes') AS u FROM change WHERE user = ? AND json_extract(cite, '$.undoes') IN (SELECT value FROM json_each(?))")
+        .all(user, JSON.stringify(all))
+        .map((r) => r.u),
+    );
+    return new Set(ids.filter((id) => (withIt.get(id) ?? [id]).some((m) => cited.has(m))));
+  }
+
+  /**
+   * Undoes a change the thread made, as the user's own (the store's `undo`: the changes reversing it are recorded at the chat's head,
+   * citing it). A change made in an edit of his (a tool that edits as he does, a time control among them) is taken back with the whole
+   * edit, each unit of it once, the last first, as GM → Edits takes an edit back; one taken back already records nothing.
+   */
   async undo(user: string, change: number): Promise<{ changes: readonly { id: number }[]; left: readonly Report[] }> {
     const s = this.#d.store.user(user);
-    return await this.#d.writes.run(() => s.undo(change), "undoing a change of the Assistant's thread");
+    return await this.#d.writes.run(() => {
+      const made = s.change(change);
+      const cite = made?.cite;
+      const edit = typeof cite === "object" && cite !== null && !Array.isArray(cite) && typeof cite.tap === "string" ? cite.tap : null;
+      if (made === null || edit === null || made.chat === null) return s.undo(change);
+      if (this.undone(user, [change]).size > 0) return { changes: [], left: [] };
+      const all = s.ownerChanges(made.chat).filter((c) => typeof c.cite === "object" && c.cite !== null && !Array.isArray(c.cite) && c.cite.tap === edit);
+      // The store takes a change back with the rest of its unit: one change of each unit is enough.
+      const units = new Map<string, number>();
+      for (const c of all) {
+        const group = typeof c.value === "object" && c.value !== null && !Array.isArray(c.value) && typeof c.value.group === "string" ? `group:${c.value.group}` : `change:${c.id}`;
+        if (!units.has(group)) units.set(group, c.id);
+      }
+      return s.undo([...units.values()].reverse());
+    }, "undoing a change of the Assistant's thread");
   }
 }

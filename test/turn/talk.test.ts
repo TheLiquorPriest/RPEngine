@@ -143,4 +143,26 @@ describe("the Assistant's threads", () => {
     expect(b.turns.talks.scopeOf("user-other", id)).toBeNull();
     expect((await fetch(`${b.listening.url}/api/v1/talks/${id}`)).status).toBe(401);
   }, 60_000);
+
+  test("an edit of two changes is one Undo: the first row's Undo takes the whole edit back, and the second says it is undone already", async () => {
+    const b = await bed();
+    b.model.add({ pieces: [{ call: "tool_use", args: { name: "gm_time", args: { control: "pause", scope: { all: true }, to: true } } }] }, { pieces: [{ text: "The clock is paused." }], end: "stop" });
+    const opened = await b.page<Talk>("POST", "/api/v1/talks", { chat: CHAT, message: "Pause the clock.", gate: false });
+    const id = opened.body.talk.id;
+    const read = await answered(b, id, "The clock is paused.");
+    const call = read.entries.find((e) => e.kind === "tool");
+    const changes = call?.kind === "tool" ? call.changes : [];
+    // A pause is the time control and the pin that holds the clock in its scene: two changes of one edit.
+    expect(changes.length).toBe(2);
+    const store = b.turns.store.user(USER);
+    expect(store.headState(CHAT).state.world.time.paused).toBe(true);
+
+    const first = await b.page<ApiRoutes["POST /api/v1/talks/:talk/changes/:change/undo"]["reply"]>("POST", `/api/v1/talks/${id}/changes/${changes[0]}/undo`);
+    expect(first.body.recorded.length).toBe(2);
+    expect(store.headState(CHAT).state.world.time.paused).toBe(false);
+    const after = (await b.page<Read>("GET", `/api/v1/talks/${id}`)).body.entries.find((e) => e.kind === "tool");
+    expect(after?.kind === "tool" ? after.undone : []).toEqual(changes);
+    const second = await b.page<ApiRoutes["POST /api/v1/talks/:talk/changes/:change/undo"]["reply"]>("POST", `/api/v1/talks/${id}/changes/${changes[1]}/undo`);
+    expect(second.body.recorded).toEqual([]);
+  }, 60_000);
 });

@@ -12,7 +12,8 @@ import { USAGE_PAGE_CSS } from "./pages/usage/styles";
 const OWN_CSS = `
 .rpe{min-width:0}
 .rpe-line{margin:0;overflow-wrap:anywhere}
-.rpe-page{gap:var(--lre-s3)}
+/* A page lays itself out by its own width, never the window's: the drawer is a narrow column in a wide window. */
+.rpe-page{gap:var(--lre-s3);container-type:inline-size}
 .rpe-meta{font-size:var(--lre-fs-sm);color:var(--lre-muted);overflow-wrap:anywhere}
 .rpe-caption{font-size:var(--lre-fs-xs);font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--lre-muted)}
 .rpe-stats{display:flex;flex-wrap:wrap;gap:var(--lre-s1) var(--lre-s3);font-size:var(--lre-fs-sm);color:var(--lre-muted)}
@@ -68,12 +69,12 @@ const OWN_CSS = `
 .rpe-unsaved{color:var(--lre-warn)}
 .rpe-open-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--lre-s3);min-width:0}
 .rpe-open-grid>*{min-width:0}
-@media (min-width:1500px){
+@container (min-width:1000px){
 .rpe-open-grid{grid-template-columns:minmax(0,3fr) minmax(260px,1fr);align-items:start}
 }
 .rpe-draft{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--lre-s3);min-width:0}
 .rpe-draft>*{min-width:0}
-@media (min-width:1000px){
+@container (min-width:900px){
 .rpe-draft[data-beside=yes]{grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
 }
 .rpe-diff-added{color:var(--lre-pos)}
@@ -95,7 +96,7 @@ const OWN_CSS = `
 .rpe-files-split{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--lre-s3);min-width:0}
 .rpe-files-split>*{min-width:0}
 .rpe-files-split[data-open=yes]>.rpe-files-browser{display:none}
-@media (min-width:1000px){
+@container (min-width:900px){
 .rpe-files-split[data-open=yes]{grid-template-columns:minmax(260px,2fr) minmax(0,3fr);align-items:start}
 .rpe-files-split[data-open=yes]>.rpe-files-browser{display:flex}
 }
@@ -107,7 +108,7 @@ const OWN_CSS = `
 .rpe-timings-row:first-child{border-top:0}
 .rpe-timings-head{display:none}
 .rpe-timings-part{font-weight:600;overflow-wrap:anywhere}
-@media (min-width:1000px){
+@container (min-width:900px){
 .rpe-timings-row{grid-template-columns:minmax(0,3fr) repeat(4,minmax(0,1fr));align-items:baseline}
 .rpe-timings-head{display:grid;color:var(--lre-muted);font-weight:600}
 .rpe-timings-label{display:none}
@@ -117,9 +118,14 @@ const OWN_CSS = `
 .rpe-gauge-reserve{background:var(--lre-hairline)}
 .rpe-window[data-full=yes] .rpe-gauge-held{background:var(--lre-warn)}
 .rpe-open-session{min-width:0}
-.rpe-skills-table td{vertical-align:top}
+.rpe-set-table.rpe-skills-table td{vertical-align:top}
 .rpe-skill-cell{min-width:10em;max-width:16em}
-.rpe-skills-table th[scope=row]{min-width:12em;max-width:20em}
+/* The skill column is as wide as its words need, and opaque over the agents that scroll under it (a card's colour may be see-through).
+   Doubled class: the Settings page's table rules, which this table takes, come later in the sheet. */
+.rpe-set-table.rpe-skills-table th[scope=row],.rpe-set-table.rpe-skills-table thead th:first-child{min-width:0;max-width:none;z-index:2;background:linear-gradient(var(--lre-card),var(--lre-card)),var(--lre-surface)}
+.rpe-set-table.rpe-skills-table th[scope=row]{vertical-align:top}
+.rpe-skill-name{width:17em;max-width:60vw}
+.rpe-skill-about{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
 .rpe-talk>li{min-width:0}
 .rpe-talk-user{border-left:3px solid var(--lre-accent);padding-left:var(--lre-s2)}
 .rpe-talk-user .rpe-pre{background:none;padding:0;margin:0}
@@ -143,7 +149,7 @@ const OWN_CSS = `
 }
 .rpe-beat{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--lre-s2) var(--lre-s3);min-width:0}
 .rpe-beat>*{min-width:0}
-@media (min-width:1000px){
+@container (min-width:900px){
 .rpe-beat{grid-template-columns:minmax(0,3fr) minmax(0,2fr);align-items:start}
 }
 .rpe-grid-pane{max-width:100%;max-height:70vh;overflow:auto;border:1px solid var(--lre-hairline);border-radius:var(--lre-r-sm);background:var(--lre-well);overscroll-behavior:contain}

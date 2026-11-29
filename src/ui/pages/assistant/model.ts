@@ -120,6 +120,17 @@ export interface Receipt {
   changes: number[];
 }
 
+/**
+ * What a tool call's row is titled: the tool that was called, through `tool_use` the one it names (`name`), with the tool it went
+ * through; and for `tool_search`, the words it looked for. A call whose arguments name none is titled by its own tool.
+ */
+export function toolTitle(tool: string, args: unknown): { name: string; through: string | null; searched: string | null } {
+  const given = typeof args === "object" && args !== null && !Array.isArray(args) ? (args as Record<string, unknown>) : {};
+  if (tool === "tool_use" && typeof given.name === "string" && given.name !== "") return { name: given.name, through: tool, searched: null };
+  if (tool === "tool_search" && typeof given.words === "string" && given.words !== "") return { name: tool, through: null, searched: given.words };
+  return { name: tool, through: null, searched: null };
+}
+
 /** A tool's answer as its words and its receipt (the data the answer ends with), where it has one. */
 export function answerParts(answer: string): { words: string; receipt: Receipt | null } {
   const at = answer.lastIndexOf('{"receipt":');

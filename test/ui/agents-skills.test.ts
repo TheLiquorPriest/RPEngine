@@ -98,7 +98,7 @@ describe("the Skills grid", () => {
     expect(elements(tree).filter((e) => e.type === "tr" && e.props["data-skill"] !== undefined).map((e) => e.props["data-skill"])).toEqual(["tides", "voice"]);
     // His own skill is in the grid like a shipped one, marked his, with its size.
     expect(text).toContain("tides yours");
-    expect(text).toContain("When the tide turns at the harbour mouth. · 420 tokens");
+    expect(text).toContain("420 tokensWhen the tide turns at the harbour mouth.");
     const kept = cellOf(tree, "keeper/tides");
     expect(textOf(kept)).toContain("+420 tokens on every call");
     expect(textOf(kept)).toContain("your choice for this chat");

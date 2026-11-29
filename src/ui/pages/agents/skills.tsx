@@ -164,14 +164,19 @@ function SkillCell(props: CellProps) {
 /** What an agent that holds no tool to load skills is given of them. */
 const NO_LOAD = "It holds no tool that loads skills: Listed shows it nothing, and a skill reaches it only Always or put before it by a rule.";
 
+/** A skill as its row names it: its name, whether it is his, its size, and its description held to two lines (the whole of it on hover). */
 function SkillName(props: { skill: SkillRow }) {
   const { skill } = props;
+  const about = skill.description === "" ? "no description" : skill.description;
   return (
-    <span class="lre-stack">
+    <span class="lre-stack rpe-skill-name">
       <span class="rpe-strong">
         {skill.name} {skill.level === "shipped" ? null : <Badge>yours</Badge>}
       </span>
-      <span class="rpe-meta">{`${skill.description === "" ? "no description" : skill.description} · ${num(skill.tokens)} tokens`}</span>
+      <span class="rpe-meta">{`${num(skill.tokens)} tokens`}</span>
+      <span class="rpe-meta rpe-skill-about" title={about}>
+        {about}
+      </span>
     </span>
   );
 }

@@ -324,6 +324,8 @@ export function openDesk(client: DeskClient, chat: string | null, onChange: (sho
         (reply) => {
           const words = `${reply.recorded.length === 0 ? "Nothing was recorded to undo it." : `Undone: ${reply.recorded.length === 1 ? "1 change was" : `${reply.recorded.length} changes were`} recorded to reverse it.`}${reply.leftWords.length === 0 ? "" : ` ${reply.leftWords.join(" ")}`}`;
           setThread(id, (t) => ({ ...t, busy: null, undone: { ...t.undone, [change]: words } }));
+          // The rest of its edit went with it: the read says which changes are taken back now.
+          readThread();
         },
         (error: unknown) => setThread(id, (t) => ({ ...t, busy: null, undone: { ...t.undone, [change]: `Not undone: ${errorWords(error)}` } })),
       );
