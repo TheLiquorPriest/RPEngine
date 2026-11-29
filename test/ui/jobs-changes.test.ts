@@ -4,17 +4,36 @@
 
 import { describe, expect, test } from "bun:test";
 import type { JobChange, UndoReply } from "../../src/shared/api";
-import { changeWords, stays, undoable, undoWords } from "../../src/ui/pages/jobs/changes";
+import { h } from "preact";
+import { ChangeLine, changeWords, stays, undoable, undoWords } from "../../src/ui/pages/jobs/changes";
+import { elements, expand, press, textOf } from "./vnodes";
 
-const change = (id: string, over: Partial<JobChange> = {}): JobChange => ({ id, lane: "story", op: "story.note", value: "Wren keeps the ferry log.", by: "historian", source: "the third message", standing: null, precision: null, cite: null, applied: true, reports: [], undoneBy: [], together: [], undone: false, undo: { ops: ["story.unnote"], left: [], leftWords: [] }, ...over });
+const change = (id: string, over: Partial<JobChange> = {}): JobChange => ({ id, lane: "story", op: "story.note", value: "Wren keeps the ferry log.", by: "historian", source: "the third message", standing: null, precision: null, cite: null, applied: true, reports: [], tool: null, undoneBy: [], together: [], undone: false, undo: { ops: ["story.unnote"], left: [], leftWords: [] }, ...over });
 /** RPE's words for a change whose turn a swipe took out of the chat's story. */
 const OFF = "A change to the cast's records stays as it is, because the turn it belongs to is no longer part of this chat's story.";
 
 describe("what a job changed", () => {
-  test("a change reads as its operation and its value, a missing value as nothing", () => {
-    expect(changeWords(change("1"))).toBe("story.note: Wren keeps the ferry log.");
-    expect(changeWords(change("2", { value: null }))).toBe("story.note: nothing");
-    expect(changeWords(change("3", { op: "engine.set", value: { field: "mood", to: "calm" } }))).toBe('engine.set: {"field":"mood","to":"calm"}');
+  test("a change reads as its operation and, with spoilers open, its value, a missing value as nothing", () => {
+    expect(changeWords(change("1"), true)).toBe("story.note: Wren keeps the ferry log.");
+    expect(changeWords(change("2", { value: null }), true)).toBe("story.note: nothing");
+    expect(changeWords(change("3", { op: "engine.set", value: { field: "mood", to: "calm" } }), true)).toBe('engine.set: {"field":"mood","to":"calm"}');
+    expect(changeWords(change("1"), false)).toBe("story.note");
+  });
+
+  test("with spoilers shut a change is listed by its number, its kind and the tool that made it, with its Undo; what it set waits for them", () => {
+    const pause = change("22429", { lane: "engine", op: "store.marker", value: { kind: "time", control: "pause", to: true, secret: "Wren hid the key" }, by: "player", source: "player", tool: "gm_time", together: ["22430"] });
+    const pressed: string[] = [];
+    const shut = expand(h(ChangeLine, { change: pause, gateOpen: false, busy: null, onUndo: (id: string) => pressed.push(id) }));
+    expect(textOf(shut)).toContain("store.marker");
+    expect(textOf(shut)).toContain("Change 22429 · by its call of gm_time");
+    expect(textOf(shut)).not.toContain("Wren hid the key");
+    press(shut, "Undo this");
+    expect(pressed).toEqual(["22429"]);
+    expect(textOf(expand(h(ChangeLine, { change: pause, gateOpen: true, busy: null, onUndo: () => undefined })))).toContain("Wren hid the key");
+    // Taken back with the rest of its edit: no Undo, and the thread's words.
+    const gone = expand(h(ChangeLine, { change: { ...pause, undone: true, undo: { ops: [], left: [], leftWords: [] } }, gateOpen: false, busy: null, onUndo: () => undefined }));
+    expect(textOf(gone)).toContain("Undone already: it was taken back with the rest of its edit.");
+    expect(elements(gone).some((e) => e.type === "button")).toBe(false);
   });
 
   test("Undo is offered for a change that applied, that nothing undid and that an Undo would take back, and for no other", () => {

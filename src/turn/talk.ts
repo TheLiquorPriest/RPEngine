@@ -216,6 +216,11 @@ export class Talks {
     return out;
   }
 
+  /** The tool whose call made each change of the thread (or of a job's session, which keeps its tools' changes as a thread does), by the change. */
+  madeBy(user: string, talk: string): Map<number, string> {
+    return new Map(this.#d.db.query<{ change: number; tool: string }, [string, string]>("SELECT change, tool FROM talk_change WHERE user = ? AND talk = ?").all(user, talk).map((r) => [r.change, r.tool]));
+  }
+
   /** Whether a tool call of the thread made the change. */
   madeIn(user: string, talk: string, change: number): boolean {
     return this.#d.db.query<{ n: number }, [string, string, number]>("SELECT count(*) AS n FROM talk_change WHERE user = ? AND talk = ? AND change = ?").get(user, talk, change)?.n === 1;

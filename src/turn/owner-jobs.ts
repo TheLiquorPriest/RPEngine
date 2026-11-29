@@ -24,7 +24,7 @@ const nullable = shape.nullable;
 
 const jobChange = shape.named(
   "JobChange",
-  "One change a job recorded: its id, its lane and operation, its value, who decided it, where it came from, how sure it is, what it cites, whether it applied, its reports, the changes of his that undid it, the other changes that go with it (of the edit or the unit it was made in, which one Undo takes back whole), whether it is taken back already (by its own Undo or with those), and what undoing it would do now: the operations it would record (none: an Undo would take nothing back) and what would be left, as report codes and, each part one sentence, in the play answers' words, its kind, what it was done to and why it stays (a change applied and not taken back; for any other, nothing).",
+  "One change a job recorded: its id, its lane and operation, its value, who decided it, where it came from, how sure it is, what it cites, whether it applied, its reports, the tool whose call made it (for a change an Assistant's tool made in the job; null for an engine write), the changes of his that undid it, the other changes that go with it (of the edit or the unit it was made in, which one Undo takes back whole), whether it is taken back already (by its own Undo or with those), and what undoing it would do now: the operations it would record (none: an Undo would take nothing back) and what would be left, as report codes and, each part one sentence, in the play answers' words, its kind, what it was done to and why it stays (a change applied and not taken back; for any other, nothing).",
   shape.object({
     id: T,
     lane: T,
@@ -37,6 +37,7 @@ const jobChange = shape.named(
     cite: shape.json(),
     applied: shape.yesNo(),
     reports: shape.list(report),
+    tool: nullable(T),
     undoneBy: shape.list(T),
     together: shape.list(T),
     undone: shape.yesNo(),
@@ -104,6 +105,7 @@ export function ownerJobOps(turns: Turns) {
       // Taken back already: by its own Undo, or with the rest of its edit or unit, as a thread's rows say it.
       const gone = turns.talks.undone(user, ids);
       const groups = turns.talks.together(user, ids);
+      const tools = turns.talks.madeBy(user, job.scope.session);
       const { db } = turns.store;
       const s = turns.store.user(user);
       const words = await playAnswers(RPE_GUIDANCE);
@@ -125,6 +127,7 @@ export function ownerJobOps(turns: Turns) {
             cite: c.cite,
             applied: c.applied,
             reports: c.reports,
+            tool: tools.get(c.id) ?? null,
             undoneBy: undone.get(c.id) ?? [],
             together: (groups.get(c.id) ?? []).filter((other) => other !== c.id).map(String),
             undone: gone.has(c.id),
