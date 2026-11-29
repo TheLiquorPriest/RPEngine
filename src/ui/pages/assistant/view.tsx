@@ -10,7 +10,7 @@ import { Badge, Banner, Button, Disclosure, Empty, PageHeader, Pre, Section } fr
 import { markdown } from "../../markdown";
 import { counted, json, when } from "../../words";
 import type { AssistantShown, ListName, ListShown, ThreadShown } from "./desk";
-import { answerParts, type Ask, atWork, joinedWords, type Tail, UNANSWERED_WORDS } from "./model";
+import { answerParts, type Ask, atWork, joinedWords, type Tail, toolTitle, UNANSWERED_WORDS } from "./model";
 
 /** What the Assistant is for, and a few things to ask it, where no thread is yet: the page's own words. */
 export const ASKS: readonly string[] = [
@@ -131,10 +131,17 @@ function ToolEntry(props: { entry: Extract<TalkEntryShown, { kind: "tool" }>; th
   const { words, receipt } = answerParts(entry.answer);
   const running = entry.answer === "" && entry.error !== true && atWork(thread.talk);
   const changes = entry.changes.length > 0 ? entry.changes : (receipt?.changes ?? []);
+  const title = toolTitle(entry.tool, entry.arguments);
   return (
     <li class="rpe-talk-tool lre-stack" data-entry={entry.id} data-tool={entry.tool}>
       <div class="lre-spread">
-        <span class="rpe-talk-tool-name">{entry.tool}</span>
+        <span class="lre-stack">
+          <span class="rpe-talk-tool-name" data-called={title.name}>
+            {title.name}
+          </span>
+          {title.through === null ? null : <span class="rpe-meta">{`through ${title.through}`}</span>}
+          {title.searched === null ? null : <span class="rpe-line" data-searched>{`Looked for tools: “${title.searched}”`}</span>}
+        </span>
         {entry.error === true ? <Badge tone="neg">failed</Badge> : running ? <Badge tone="accent">running</Badge> : null}
       </div>
       {props.gateOpen ? (

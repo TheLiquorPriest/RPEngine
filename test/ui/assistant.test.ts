@@ -26,6 +26,8 @@ const ENTRIES: TalkEntryShown[] = [
   { kind: "user", id: "e1", at: 1_000, text: "Build me a harbour town" },
   { kind: "agent", id: "e2", at: 1_100, agent: AGENT, text: "I will start with **the docks**.", thinking: "He wants a town by the sea." },
   { kind: "tool", id: "e3", at: 1_200, agent: AGENT, call: "c1", tool: "world_create", arguments: { name: "Saltmere" }, answer: 'Made the world Saltmere.{"receipt":{"changed":["world Saltmere"],"changes":[7,8]}}', changes: [7, 8], undone: [] },
+  { kind: "tool", id: "e3s", at: 1_210, agent: AGENT, call: "c2", tool: "tool_search", arguments: { words: "list the worlds" }, answer: "worlds_list (worlds): Your worlds.", changes: [], undone: [] },
+  { kind: "tool", id: "e3u", at: 1_220, agent: AGENT, call: "c3", tool: "tool_use", arguments: { name: "worlds_list", args: {} }, answer: "Saltmere.", changes: [], undone: [] },
   { kind: "user", id: "e4", at: 1_300, text: "Add a lighthouse too", steer: true },
   { kind: "user", id: "e4b", at: 1_350, text: "And a breakwater", unanswered: true },
 ];
@@ -209,6 +211,16 @@ describe("the Assistant page", () => {
 });
 
 describe("the Assistant page's model", () => {
+  test("a tool reached through tool_use is named in its row, with what it went through, and a search says what it looked for, the gate shut or open", async () => {
+    const t = await opened(false);
+    for (const gateOpen of [false, true]) {
+      const { tree } = view(t.now(), { gateOpen });
+      const row = (id: string) => elements(tree).find((e) => e.props["data-entry"] === id);
+      expect(textOf(row("e3u"))).toStartWith("worlds_listthrough tool_use");
+      expect(textOf(row("e3s"))).toStartWith("tool_searchLooked for tools: “list the worlds”");
+    }
+  });
+
   test("the tail keeps only what came after a read was asked; a tool's answer gives up its receipt; asks take the waiting questions in order", () => {
     const tail = applyPiece(applyPiece(NO_TAIL, { say: "content", text: "one " }), { say: "content", text: "two" });
     expect(afterRead(tail, { thinking: 0, content: 4 }).content).toBe("two");
