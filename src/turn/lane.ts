@@ -22,7 +22,7 @@ import { join } from "node:path";
 import { createHarness, type CreateHarnessOptions } from "rp-harness";
 import { SETTINGS as RPH_SETTINGS } from "rp-harness/helpers";
 import { type LinesPart, loadGuidance } from "../app/guidance";
-import { type AssistantDeps, assistantTools, isTalk } from "../assistant";
+import { type AssistantDeps, assistantToolNames, assistantTools, isTalk } from "../assistant";
 import type { AgentRef, AttachMoment, Clock, Environment, GapQuery, Harness, HostTool, JobState, JobView, JsonValue, RunScope, Scope, StoresPort, UserScope, UserSessionScope } from "rp-harness/contract";
 import type { ChatReads } from "../adapter/lumiverse/chat";
 import { forkOf } from "../adapter/lumiverse/events";
@@ -32,17 +32,18 @@ import type { IndexFeed } from "../adapter/lumiverse/index-feed";
 import type { LumiverseReads } from "../adapter/lumiverse/reads";
 import type { Stores } from "../adapter/lumiverse/stores";
 import { type App, LIVE_JOBS, RouteError, WritesClosed } from "../app";
+import type { JobTools } from "../app/hooks";
 import { portTexts, readConfig } from "../app/config-read";
-import { type BookReader, CAST_PLAYER_MIND, castFacts, CastRecord, castTools, chatLine, findCharacter, type JobsOf, MemorySearch, playerMindOf, type SourceReader } from "../cast";
+import { type BookReader, CAST_PLAYER_MIND, CAST_TOOLS, castFacts, CastRecord, castTools, chatLine, findCharacter, type JobsOf, MemorySearch, playerMindOf, type SourceReader } from "../cast";
 import { castAt } from "../cast/path";
 import { charactersOf } from "../cast/record";
 import { holdersOf } from "../quests/holders";
 import { createRegistry } from "../engine/registry-impl";
-import { engineTools, gridMoves, mapView, mapWording } from "../iface";
+import { ENGINE_TOOLS, engineTools, gridMoves, mapView, mapWording } from "../iface";
 import type { AreaCtx, CarriedPort, EngineDeps, LastUseKeeper } from "../iface/kit";
 import { receiptKeeper } from "../iface/receipt";
 import { indexedSearch } from "../iface/search";
-import { bindingsInForce, EntryNumbers, Lore, type LoreBooks, LoreIndex, LORE_INDEX_SETTING_DEFS, LORE_SETTINGS, LoreProjection, type LoreProposals, type LoreScope, loreLines, lorePort, loreSettingsFor, loreTools, overlayCheck, type ProjectionBooks, secretIds, secretMarkLines, type SecretSettingsFor, secretSettingsFor, storedBindings, storePath, storeWorlds } from "../lore";
+import { bindingsInForce, EntryNumbers, Lore, type LoreBooks, LoreIndex, LORE_INDEX_SETTING_DEFS, LORE_SETTINGS, LORE_TOOLS, LoreProjection, type LoreProposals, type LoreScope, loreLines, lorePort, loreSettingsFor, loreTools, overlayCheck, type ProjectionBooks, secretIds, secretMarkLines, type SecretSettingsFor, secretSettingsFor, storedBindings, storePath, storeWorlds } from "../lore";
 import type { CastKnowledge, PlaceSourcesReader } from "../places";
 import { madeOf } from "../lore/made";
 import { ALL_PACKS } from "../packs/index";
@@ -51,7 +52,7 @@ import { hashJson } from "../shared/hash";
 import { type ChatRow, openStore, STATE_SEARCH_SETTING_DEFS, StateIndex, type Store, STORE_SETTING_DEFS, storedWorlds, timeDue, WORLD_DOCS_SETTING_DEFS } from "../store";
 import type { StoreFailure } from "../store/store";
 import type { FoldJob, StoreBrief } from "../store/away";
-import { STORY_FACT_SETTING_DEFS, storyCoverage, storyFacts, storyTools } from "../story";
+import { STORY_FACT_SETTING_DEFS, STORY_TOOLS, storyCoverage, storyFacts, storyTools } from "../story";
 import { HistoryHide } from "../story/hide";
 import { type ChatFolders, chatPlacer, CHATS_FOLDER, GeneratedFiles, harnessReads, NO_CHAT, promptMapFields, pruneChat, retentionOf, sessionDatabases, Tidy, TREE_SETTING_DEFS, TreeChats, type TreeFiles, treeFiles, TreeNotes, TreeSuggestions, turnFolderName } from "../tree";
 import { Approvals } from "./approvals";
@@ -314,8 +315,8 @@ export interface TurnsOptions {
   projectionBooks: ProjectionBooks;
   /** A view of the host's that an agent is given by name, beyond the turn's own (a job of no chat's too): its text; null for a name that is none of its own. */
   views?: (scope: RunScope, agent: AgentRef, ref: string) => Promise<string | null>;
-  /** The host's tools for a job of no chat (C-23: Build's model jobs); none where absent. */
-  jobTools?: (scope: UserSessionScope) => Promise<HostTool[]>;
+  /** The host's tools for a job of no chat (C-23: Build's model jobs), with the name of each it can give; none where absent. */
+  jobTools?: JobTools;
   /** In tests: the models agents run on, in place of the model layer's, and RPH's ids. */
   harness?: Pick<CreateHarnessOptions, "models" | "ids">;
   /** In tests: RPE as a build before RPH's seat ran, with no database for RPH's root sessions (`Environment.durable`). */
@@ -692,6 +693,23 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     services: app.hooks.assistant,
     chatName: async (chat) => (await options.lumiverse()?.reads.chat(chat))?.name ?? null,
   };
+  // The chat's own tool areas, each with the specs it registers: `hostTools` makes their tools for a chat, `known` names them all.
+  type ChatToolsAt = { scope: Scope; texts: ReturnType<typeof guidanceTexts>; wording: Awaited<ReturnType<typeof mapWording>>; settings: Awaited<ReturnType<typeof turnSettings>>; tokens: ReturnType<typeof tokenCount>; receipts: { receipts?: ReturnType<typeof receiptKeeper> }; asked: { approvals?: NonNullable<Environment["approvals"]> } };
+  const chatAreas: readonly { specs: readonly { name: string }[]; make: (at: ChatToolsAt) => Promise<HostTool[]> }[] = [
+    {
+      specs: ENGINE_TOOLS,
+      make: ({ scope, texts, wording, settings, tokens, receipts, asked }) =>
+        engineTools({ store: store.user(scope.user), env: store.envOf(scope.user), writes: app.writes, files: texts, search: indexedSearch(stateIndex, { user: scope.user, chat: scope.chat }), grid: gridMoves(wording.lines, settings.map), map: mapView(wording, settings.map), mapSettings: settings.map, due, dueAhead: settings.worldState.dueAhead, settings: settings.engine, places: settings.places, quests: settings.quests, placeSources, questHolders, lastUse, tokens, ...receipts, ...(options.carried !== undefined ? { carried: options.carried } : {}), ...(options.worlds !== undefined ? { worlds: options.worlds } : {}), ...asked }),
+    },
+    {
+      specs: CAST_TOOLS,
+      // The cast counts sizes as the chat does, and reads by scene what the story record says of each turn (plan 3.2 §6.4): both are the turn's to hand it. Its near matches are offered as the engine's are, by the chat's settings.
+      make: ({ texts, settings, tokens, receipts, asked }) =>
+        castTools({ store, writes: app.writes, files: texts, sources, books: bookTexts(options.books), secretFact: (user, shown) => secretFacts.secretFactOf(user, shown), search: memorySearch, now: () => clock.now(), settings: settings.cast, near: settings.engine, tokens, scenes: ({ user, chat }, at, turns) => scenesAcross(store, user, chat, at, turns), lastUse, ...receipts, ...asked }),
+    },
+    { specs: STORY_TOOLS, make: ({ texts, settings, tokens, receipts }) => storyTools({ store, writes: app.writes, files: texts, overlay, settings: settings.story, lastUse, tokens, ...receipts }) },
+    { specs: LORE_TOOLS, make: ({ scope }) => loreTools({ index: loreIndex, guidance: loadGuidance(files, scope), log: app.log }) },
+  ];
   /**
    * The host's tools for a scope: one list for its session (the contract's `ToolsPort`), every family's in it, each on the chat's own
    * settings. The engine's are given squares on a map for the operations that name one, and the map that `world_query` shows, both
@@ -706,14 +724,8 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     const receipts = settings.receiptTokens === null ? {} : { receipts: receiptKeeper(files, settings.receiptTokens * settings.charsPerToken, app.log) };
     // What an answer counts sizes by (plan 3.2 §7.1): the chat's characters to a token, as every budget of the turn is counted.
     const tokens = tokenCount(settings.charsPerToken);
-    const [engine, cast, story, indexing] = await Promise.all([
-      engineTools({ store: store.user(scope.user), env: store.envOf(scope.user), writes: app.writes, files: texts, search: indexedSearch(stateIndex, { user: scope.user, chat: scope.chat }), grid: gridMoves(wording.lines, settings.map), map: mapView(wording, settings.map), mapSettings: settings.map, due, dueAhead: settings.worldState.dueAhead, settings: settings.engine, places: settings.places, quests: settings.quests, placeSources, questHolders, lastUse, tokens, ...receipts, ...(options.carried !== undefined ? { carried: options.carried } : {}), ...(options.worlds !== undefined ? { worlds: options.worlds } : {}), ...asked }),
-      // The cast counts sizes as the chat does, and reads by scene what the story record says of each turn (plan 3.2 §6.4): both are the turn's to hand it. Its near matches are offered as the engine's are, by the chat's settings.
-      castTools({ store, writes: app.writes, files: texts, sources, books: bookTexts(options.books), secretFact: (user, shown) => secretFacts.secretFactOf(user, shown), search: memorySearch, now: () => clock.now(), settings: settings.cast, near: settings.engine, tokens, scenes: ({ user, chat }, at, turns) => scenesAcross(store, user, chat, at, turns), lastUse, ...receipts, ...asked }),
-      storyTools({ store, writes: app.writes, files: texts, overlay, settings: settings.story, lastUse, tokens, ...receipts }),
-      loreTools({ index: loreIndex, guidance: loadGuidance(files, scope), log: app.log }),
-    ]);
-    return [...engine, ...cast, ...story, ...indexing];
+    const at: ChatToolsAt = { scope, texts, wording, settings, tokens, receipts, asked };
+    return (await Promise.all(chatAreas.map((area) => area.make(at)))).flat();
   };
   /**
    * The one place a joined turn is resolved (R-192 (f)): a scope that names a continue's held turn, joined to the turn Lumiverse's end
@@ -770,7 +782,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
         const families = reach ? await assistantTools(assistant, scope, files) : [];
         const tools: HostTool[] =
           scope.chat === undefined
-            ? [...((await options.jobTools?.(scope)) ?? []), ...families]
+            ? [...((await options.jobTools?.give(scope)) ?? []), ...families]
             : [
                 ...(await hostTools(joined(scope))).map((tool): HostTool => ({
                   ...tool,
@@ -784,6 +796,9 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
         if (!reach) return tools;
         return tools.map((tool): HostTool => ({ ...tool, run: async (args, ctx) => await talks.made(ctx.scope, tool.name, ctx.callId, await tool.run(args, ctx)) }));
       },
+      // Every tool `all` can return for some scope (RPH warns only of a listed name none of them is): the chat's areas, the Assistant's
+      // families and the no-chat hook's, each named from the list it is made from, so a tool added to one is known with it.
+      known: async () => [...new Set([...chatAreas.flatMap((area) => area.specs.map((spec) => spec.name)), ...assistantToolNames(), ...(options.jobTools?.names ?? [])])],
     },
     // `gap_check`'s places beside the chat and the lore: the folded state and the story record, at the check's turn as it is joined.
     searchers: [stateSearcher, storySearcher].map((make) => {

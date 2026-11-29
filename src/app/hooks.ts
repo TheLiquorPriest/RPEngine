@@ -16,6 +16,12 @@ export type ViewHook = (scope: RunScope, agent: AgentRef, ref: string) => Promis
 /** The host's tools for a run of no chat: a job's (C-23: Build's model jobs) and a talk's, a thread of the Assistant kept at the user's level. */
 export type JobToolsHook = (scope: UserSessionScope) => Promise<HostTool[]>;
 
+/** An area's tools for a run of no chat: what it gives a run, and the name of every tool it can give one, from the list it gives them from. */
+export interface JobTools {
+  readonly give: JobToolsHook;
+  readonly names: readonly string[];
+}
+
 /**
  * The lanes of the door to Lumiverse that an area fills. The door's own file names each lane, by adding
  * its entry here (`src/adapter/lumiverse/area.ts`), so this file names none of the door's types; a lane
@@ -48,8 +54,8 @@ export type ChatPreparingHook = (user: string, chat: string) => ChatPreparing | 
 export interface Fills {
   /** A view given to an agent by name, which the turn lane's `views` hook asks of every area in turn. */
   readonly views?: ViewHook;
-  /** Tools a run of no chat (a job's, a talk's) is given, which the turn lane gathers from every area. */
-  readonly jobTools?: JobToolsHook;
+  /** Tools a run of no chat (a job's, a talk's) is given, with their names, which the turn lane gathers from every area. */
+  readonly jobTools?: JobTools;
   /** Looks at the files for what runs a command or calls out, which the app asks before it reads the list of switches. */
   readonly listFiles?: ListFilesHook;
   /** Takes on a chat a route names, which the server asks before every such route answers. One area fills it. */
@@ -68,8 +74,8 @@ export interface Fills {
 export interface Hooks {
   /** Asks each area's view in the order of the areas; the first text is the answer, null where none of them has the name. */
   readonly views: ViewHook;
-  /** Every area's tools for a run of no chat (a job's, a talk's), in the order of the areas. */
-  readonly jobTools: JobToolsHook;
+  /** Every area's tools for a run of no chat (a job's, a talk's), in the order of the areas, and every name among them. */
+  readonly jobTools: JobTools;
   /** Every area's look at the files, once each, as the files stand now. */
   readonly listFiles: ListFilesHook;
   /** The one area's taking on of a chat a route names; absent where no area fills it, and nothing is done first. */
@@ -94,7 +100,7 @@ interface Giving {
 /** Every area's fills as one set of hooks; a lane of the door, an Assistant's service, or the taking on of a chat, that two areas fill is an error that names both. */
 export function gatherHooks(areas: readonly Giving[]): Hooks {
   const views: ViewHook[] = [];
-  const tools: JobToolsHook[] = [];
+  const tools: JobTools[] = [];
   const listers: ListFilesHook[] = [];
   const door: Record<string, unknown> = {};
   const filledBy = new Map<string, string>();
@@ -142,7 +148,7 @@ export function gatherHooks(areas: readonly Giving[]): Hooks {
       }
       return null;
     },
-    jobTools: async (scope) => (await Promise.all(tools.map((t) => t(scope)))).flat(),
+    jobTools: { give: async (scope) => (await Promise.all(tools.map((t) => t.give(scope)))).flat(), names: tools.flatMap((t) => t.names) },
     listFiles: async () => {
       const found = await Promise.all(listers.map((look) => look()));
       const first = found[0];

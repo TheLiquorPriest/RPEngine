@@ -15,7 +15,7 @@ import { worldsRoutes } from "./worlds-routes";
 import { JOB_KIND, jobLimitsOf, mountJobs } from "./jobs/area";
 import type { JobHome } from "./jobs/home";
 import { JOB_SETTINGS } from "./jobs/limits";
-import { ModelJobs } from "./jobs/model";
+import { BUILD_JOB_TOOLS, ModelJobs } from "./jobs/model";
 import type { BuildBooks, BuildWrites } from "./lore/books";
 import { IndexEntries, type WorldIndex } from "./lore/index-entry";
 import { type LoreOwner, loreOwner } from "./lore/owner";
@@ -62,7 +62,7 @@ export function buildArea(takes: () => BuildTakes): Area {
     // A model job's input by name, and the tools its agent holds, once the area is mounted.
     fills: {
       views: async (scope, agent, ref) => (models === null ? null : await models.views(scope, agent, ref)),
-      jobTools: async (scope) => (models === null ? [] : await models.tools(scope)),
+      jobTools: { give: async (scope) => (models === null ? [] : await models.tools(scope)), names: BUILD_JOB_TOOLS },
       // His lore, his worlds and Build's jobs, as the Assistant's tools call them: the same functions, service and job home the routes use.
       assistant: {
         lorebuild: () => {

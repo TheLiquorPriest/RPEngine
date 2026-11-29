@@ -34,6 +34,8 @@ export const WORLD_PROPOSE = "world_propose";
 
 /** The world family's reads a model job's agent may hold: the four that read a world named by id and no chat. */
 const READS = ["world_read", "world_shape", "world_status", "world_history"];
+/** Every tool `tools` can give a run of no chat, from the same names it gives them from. */
+export const BUILD_JOB_TOOLS: readonly string[] = [...READS, WORLD_PROPOSE];
 const ENDED: readonly JobState[] = ["done", "failed", "cancelled", "off-path", "interrupted"];
 
 export interface ModelJobsDeps {

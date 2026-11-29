@@ -25,3 +25,8 @@ export async function assistantTools(deps: AssistantDeps, scope: RunScope, files
   const settings: AssistantSettings = { agent: String(read.value(ASSISTANT_AGENT)), lumiverseFolder: String(read.value(DOCS_LUMIVERSE_FOLDER)), ...read.numbers(SERVICE_SETTING_DEFS), ...read.numbers(DOCS_SETTING_DEFS), ...read.numbers(WORLD_DEFS) };
   return await familyTools(FAMILIES, deps, guidanceTexts(files, at, deps.app.log), settings);
 }
+
+/** The name of every tool of the Assistant's families, from the families `assistantTools` makes them from, whether in force or not. */
+export function assistantToolNames(): string[] {
+  return FAMILIES.flatMap((family) => family.tools.map((spec) => spec.name));
+}
