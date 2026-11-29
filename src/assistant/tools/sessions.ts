@@ -7,6 +7,7 @@ import type { Carry, JsonValue } from "rp-harness/contract";
 import { oneOf, TEXT, WHOLE } from "../../iface/kit";
 import { sessionOps } from "../../turn/session-routes";
 import { type AssistantCall, type AssistantFamily, receipt } from "../kit";
+import { pointedAnswer } from "../outline";
 import { plain } from "../plain";
 import { refusing } from "../refused";
 
@@ -138,6 +139,38 @@ export const family: AssistantFamily = {
           const done = await opsOf(call).uncompact(call.scope.user, chat, session, compaction);
           const reply = call.reply().line("session_uncompacted", { session, compaction, n: done.compactions.length }).data({ chat, session, compactions: plain(done.compactions) });
           return receipt(reply, { changed: [`session:${session}`], changes: [] });
+        });
+      },
+    },
+    {
+      name: "session_measurements",
+      tier: "read",
+      properties: { after: TEXT, limit: WHOLE },
+      required: [],
+      example: { limit: 20 },
+      async run(args, call) {
+        const after = text(args.after);
+        const limit = typeof args.limit === "number" ? args.limit : undefined;
+        const page = opsOf(call).measurements(call.scope.user, { ...(after === "" ? {} : { after }), limit: limit ?? opsOf(call).pageSize() });
+        const reply = call.reply();
+        if (page.items.length === 0) return reply.line("measurements_none");
+        return reply.line("measurements_listed", { n: page.items.length, one: page.items.length === 1, more: page.next !== null, next: page.next ?? "" }).data({ items: plain(page.items), next: page.next });
+      },
+    },
+    {
+      name: "session_measurement",
+      tier: "read",
+      properties: { id: TEXT, at: TEXT, offset: WHOLE },
+      required: ["id"],
+      example: { id: "a-report-id" },
+      async run(args, call) {
+        const id = text(args.id);
+        if (id === "") return call.reply().line("measurement_needed").fail();
+        return await refusing(call, async () => {
+          const report = plain(opsOf(call).measurement(call.scope.user, id));
+          const lines = { whole: "measurement_read", outline: "read_outline", piece: "read_piece", badPointer: "read_bad_pointer", nothingAt: "read_nothing_at" };
+          const base = { id };
+          return pointedAnswer(call.reply(), report, { at: text(args.at), offset: typeof args.offset === "number" && Number.isInteger(args.offset) ? args.offset : undefined, chars: call.settings.worldChars }, lines, base, base);
         });
       },
     },

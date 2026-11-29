@@ -1,5 +1,5 @@
 ---
-description: The sentences the Assistant's connections tools answer with (connections_list, connection_test, connection_default, connection_set, connection_remove, connection_tag_check). A tool's answer is data from RPE and these lines, filled with that data. One line per name, a name, a colon, then its text. Change the words freely. Delete a line and that answer is given with no words.
+description: The sentences the Assistant's connections tools answer with (connections_list, connection_test, connection_default, connection_set, connection_remove, connection_tag_check, web_provider_read). A tool's answer is data from RPE and these lines, filled with that data. One line per name, a name, a colon, then its text. Change the words freely. Delete a line and that answer is given with no words.
 format: lines
 ---
 connections_listed: {{n}} {{#one}}connection{{/one}}{{^one}}connections{{/one}}, each with whether a key is set (never the key), its model, and the agents that run on it; the default is named.
@@ -13,4 +13,6 @@ connection_changed: {{was}} is now named {{name}}, on the model {{model}}. Its k
 connection_removed: {{name}} is removed, and its key with it.
 tag_check_started: The tag check of {{name}} is started as the job {{job}}. Its result shows on the connection when the job has ended.
 tag_check_refused: The tag check of {{name}} was not started ({{why}}); the reason is in the data.
+web_none: No web search provider is set, so web_search is off. The user sets one on the Connections page.
+web_set: The web search provider is {{address}}, and {{#key}}a key is kept for it{{/key}}{{^key}}no key is kept for it{{/key}}.
 refused: RPE did not do it, and nothing was changed: {{why}}

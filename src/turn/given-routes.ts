@@ -7,7 +7,7 @@
 // the run: they are shown as its, never read or measured here.
 
 import type { AgentRef } from "rp-harness/contract";
-import { route, RouteError, shape } from "../app";
+import { type Infer, route, shape } from "../app";
 import type { Turns } from "./lane";
 import { CARRIED_SESSION, type RunRecord } from "./runs";
 import { turnSettings } from "./settings";
@@ -64,6 +64,50 @@ const givenReply = shape.named(
   }),
 );
 
+/**
+ * What each agent definition in force for a chat is given by name, as the Agents page reads it, as a function, for the parts of RPE that read it as the
+ * page does (the Assistant's tools): each name's kind and whether it resolves at the chat's newest turn as the turn would give it; nothing is kept of the reading.
+ */
+export async function givenIn(turns: Turns, user: string, chat: string): Promise<Infer<typeof givenReply>> {
+  const store = turns.store.user(user);
+  // The newest turn on the path that RPE ran, read in the session it played in; a turn a migration carried played in none.
+  const path = store.path(chat);
+  let run: RunRecord | null = null;
+  for (let at = path.length - 1; at >= 0 && run === null; at--) {
+    const turn = path[at]?.turn ?? null;
+    const record = turn === null ? null : turns.runs.record(user, turn);
+    run = record === null || record.session === CARRIED_SESSION ? null : record;
+  }
+  const turn = run?.turn ?? null;
+  const scope = run === null ? { user, chat, session: NO_SESSION } : { user, chat, session: run.session, turn: run.turn };
+  const definitions = await turns.harness.definitions.list(scope);
+  const tokens = tokenCount((await turnSettings(turns.files, scope, turns.env.log)).charsPerToken);
+  return {
+    chat,
+    turn,
+    definitions: await Promise.all(
+      definitions.map(async (d) => {
+        const agent: AgentRef = { id: d.name, definition: d.name };
+        const purposes = Object.entries(d.purposes ?? {});
+        const named = [...new Set([...d.given, ...purposes.flatMap(([, names]) => names)])];
+        const ours = named.filter((name) => !rphFinds(name));
+        // Read as a preview: nobody is started, so nothing is kept of it (the indexer's batch is held for no one).
+        const read = new Map((await turns.given(scope, agent, ours, { task: "", preview: true })).map((g) => [g.ref, g.text]));
+        const shown = (name: string) => {
+          const kind = kindOf(name);
+          const rph = rphFinds(name);
+          const text = rph ? null : (read.get(name) ?? null);
+          return { name, kind, by: rph ? ("rph" as const) : ("rpe" as const), found: rph ? null : text !== null, tokens: text === null ? null : tokens(text) };
+        };
+        const given = d.given.map(shown);
+        const byPurpose = purposes.map(([name, names]) => ({ name, given: names.map(shown) }));
+        const missing = [...new Set([...given, ...byPurpose.flatMap((p) => p.given)].flatMap((g) => (g.found === false ? [g.name] : [])))];
+        return { name: d.name, off: d.off, given, purposes: byPurpose, missing };
+      }),
+    ),
+  };
+}
+
 export function givenRoutes(turns: Turns) {
   return [
     route({
@@ -73,45 +117,7 @@ export function givenRoutes(turns: Turns) {
       group: "agents",
       does: "What each agent definition in force for a chat is given by name, each name's kind and whether it resolves at the chat's newest turn as the turn would give it, and the names nothing provides.",
       reply: givenReply,
-      handle: async ({ user, params }) => {
-        const store = turns.store.user(user);
-        // The newest turn on the path that RPE ran, read in the session it played in; a turn a migration carried played in none.
-        const path = store.path(params.chat);
-        let run: RunRecord | null = null;
-        for (let at = path.length - 1; at >= 0 && run === null; at--) {
-          const turn = path[at]?.turn ?? null;
-          const record = turn === null ? null : turns.runs.record(user, turn);
-          run = record === null || record.session === CARRIED_SESSION ? null : record;
-        }
-        const turn = run?.turn ?? null;
-        const scope = run === null ? { user, chat: params.chat, session: NO_SESSION } : { user, chat: params.chat, session: run.session, turn: run.turn };
-        const definitions = await turns.harness.definitions.list(scope);
-        const tokens = tokenCount((await turnSettings(turns.files, scope, turns.env.log)).charsPerToken);
-        return {
-          chat: params.chat,
-          turn,
-          definitions: await Promise.all(
-            definitions.map(async (d) => {
-              const agent: AgentRef = { id: d.name, definition: d.name };
-              const purposes = Object.entries(d.purposes ?? {});
-              const named = [...new Set([...d.given, ...purposes.flatMap(([, names]) => names)])];
-              const ours = named.filter((name) => !rphFinds(name));
-              // Read as a preview: nobody is started, so nothing is kept of it (the indexer's batch is held for no one).
-              const read = new Map((await turns.given(scope, agent, ours, { task: "", preview: true })).map((g) => [g.ref, g.text]));
-              const shown = (name: string) => {
-                const kind = kindOf(name);
-                const rph = rphFinds(name);
-                const text = rph ? null : (read.get(name) ?? null);
-                return { name, kind, by: rph ? ("rph" as const) : ("rpe" as const), found: rph ? null : text !== null, tokens: text === null ? null : tokens(text) };
-              };
-              const given = d.given.map(shown);
-              const byPurpose = purposes.map(([name, names]) => ({ name, given: names.map(shown) }));
-              const missing = [...new Set([...given, ...byPurpose.flatMap((p) => p.given)].flatMap((g) => (g.found === false ? [g.name] : [])))];
-              return { name: d.name, off: d.off, given, purposes: byPurpose, missing };
-            }),
-          ),
-        };
-      },
+      handle: ({ user, params }) => givenIn(turns, user, params.chat),
     }),
   ] as const;
 }
