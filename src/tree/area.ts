@@ -20,13 +20,16 @@ export type TreeTakes = Omit<TreeRoutesDeps, "files" | "db" | "writes" | "now" |
 
 /**
  * The shipped files are laid when the tree mounts, before the areas after it: the turn lane reads them as it is made. The
- * routes are made once the turn lane is mounted, from `takes`.
+ * routes are made once the turn lane is mounted, from `takes`. A start that laid changes says, once it is up, how many of the
+ * user's own files stand behind the shipped files it changed (D58): a count, in the log; the pages name them and offer the rest.
  */
 export function treeArea(takes: () => TreeTakes): Area {
   let measurer: ChatMeasurer | null = null;
   let timer: Timer | undefined;
   let files: YourFiles | null = null;
   let storage: StorageService | null = null;
+  /** The shipped files this start's lay changed or took away, by their paths below the shipped level. */
+  let laid: string[] = [];
   return {
     name: "tree",
     tables: [TREE_TABLES],
@@ -48,7 +51,7 @@ export function treeArea(takes: () => TreeTakes): Area {
       // The record of what an update changed of the shipped files is the user's: the app opens only for one.
       const user = at.config.lumiverse.user;
       if (user === null) throw new Error(NO_OWNER);
-      await layDefaults({ files: at.paths.files, scratch: at.paths.root, sources: { rph: SHIPPED_GUIDANCE, rpe: RPE_GUIDANCE }, writes: at.writes, user, now: at.now });
+      laid = (await layDefaults({ files: at.paths.files, scratch: at.paths.root, sources: { rph: SHIPPED_GUIDANCE, rpe: RPE_GUIDANCE }, writes: at.writes, user, now: at.now })).map((change) => change.path);
     },
     mounted: (at) => {
       const taken = takes();
@@ -62,6 +65,13 @@ export function treeArea(takes: () => TreeTakes): Area {
     started: async (at) => {
       const user = at.config.lumiverse.user;
       if (user === null || measurer === null) return;
+      if (laid.length > 0 && files !== null) {
+        // Not waited for: the count reads his levels' folders, and nothing of the start hangs on it.
+        void files.standingBehind(user, laid).then(
+          (behind) => at.log.info("This start laid shipped files an update changed.", { changed: laid.length, yoursBehind: behind }),
+          (error: unknown) => at.log.warn("Your own files could not be read against the shipped files an update changed.", { error: error instanceof Error ? error.message : String(error) }),
+        );
+      }
       const check = async (): Promise<void> => {
         const { recheckHours } = await treeSettingsOf({ files: at.paths.files, character: null, chat: null }, at.log);
         measurer?.requestStale(user, recheckHours * 3_600_000);

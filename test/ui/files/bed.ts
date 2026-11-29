@@ -25,7 +25,7 @@ let ids = 0;
 export function openFile(path: string, over: Partial<OpenFile> & { text?: string; level?: OpenFile["draft"]["level"] } = {}): OpenFile {
   const { text = "abc", level = "global", ...rest } = over;
   ids += 1;
-  return { id: ids, path, file: { path, level, kind: "yours", bytes: text.length, hash: "h1", editable: true, text }, piece: false, problem: null, mode: "read", draft: { text, level }, saved: text, hash: "h1", revision: 1, conflict: null, compare: null, versions: null, diff: null, ...rest };
+  return { id: ids, path, file: { path, level, kind: "yours", bytes: text.length, hash: "h1", editable: true, text }, piece: false, problem: null, mode: "read", draft: { text, level }, saved: text, hash: "h1", revision: 1, conflict: null, compare: null, versions: null, diff: null, settling: null, ...rest };
 }
 
 /** What a stand-in for the editor draws: its text, so a page's text can be read from what it was given. */
@@ -96,6 +96,13 @@ export function view(shown: Partial<FilesShown>, chat: string | null = "chat-cal
     onCopy: noop("copy"),
     onRemoveFolder: (p, all) => void calls.push(`remove-folder:${p}:${all}`),
     onKeepFolder: noop("keep-folder"),
+    onUpdatesView: (viewing) => void calls.push(`updates-view:${viewing}`),
+    onUpdatesRead: noop("updates-read"),
+    onUpdateLines: (key) => void calls.push(`update-lines:${key.replace("\n", "|")}`),
+    onUpdate: (key, how) => void calls.push(`update:${how}:${key.replace("\n", "|")}`),
+    onUpdatesClean: noop("updates-clean"),
+    onUpdateBack: (key) => void calls.push(`update-back:${key.replace("\n", "|")}`),
+    onLeaveSettling: noop("leave-settling"),
   };
   const tree = expand(h(FilesView, props), STAND as never);
   return { tree, text: textOf(tree), calls };

@@ -122,13 +122,19 @@ export class OwnFiles {
 
   /**
    * Removes a file of the user's, found already; for one in place of a default, that is resetting to the default. The text it held is kept
-   * as its last version, and its versions stay, unless `dropVersions` says they go with it.
+   * as its last version, and its versions stay, unless `dropVersions` says they go with it. With `expect`, the hash a read of the file gave,
+   * it is removed only if it is still as that read found it: when it has changed since, or is gone, nothing is removed and the refusal is a
+   * 409 that names the file's hash now (null where it is gone).
    */
-  async remove(user: string, loc: ChatLocation, at: FoundFile, dropVersions: boolean): Promise<void> {
+  async remove(user: string, loc: ChatLocation, at: FoundFile, dropVersions: boolean, expect?: string): Promise<void> {
     if (at.is !== "file") throw new RouteError(404, `The tree has no file ${at.path}.`);
     if (!userMayWrite(at.level, at.rest, at.kind)) throw new RouteError(403, at.level === "shipped" ? "A shipped file is not removed: switch it off instead." : `${at.path} is not a file you remove: RPE makes it again.`);
     const key = writtenKey(this.#d.files, at.disk);
     await oneFileAtATime(at.disk, async () => {
+      if (expect !== undefined) {
+        const now = await hashOf(at.disk);
+        if (now !== expect) throw new RouteError(409, `${at.path} ${now === null ? "is gone" : "has changed"} since it was read: nothing was removed.`, { hash: now });
+      }
       if (at.kind === "yours" && this.#d.versions !== undefined) {
         const before = dropVersions ? null : await this.#held(at.disk);
         if (dropVersions) await this.#d.versions.drop(user, key, false);

@@ -4,8 +4,9 @@
 // default), with the agents' suggestions and an agent's stack. The page shows what RPE answers, in its
 // words: what RPH does with a file is RPH's own list, never worked out here from names.
 
-import type { LayerLevel, ApplyNowReply, DiffRow, FilePinAsk, FileSwitchAsk, FilePins, FileVersionRow, FileVersionsReply, FileWrittenReply, StackReply, SuggestionAcceptedReply, SuggestionDismissedReply, SuggestionsReply, SuggestionShown, TreeDiffReply, TreeFileReply, TreeFileRow, TreeListed, TreeListedReply, VersionedFilesReply } from "../../../shared/api";
+import type { LayerLevel, ApplyNowReply, DiffRow, FilePinAsk, FileSwitchAsk, FilePins, FileUpdate, FileUpdateApplied, FileUpdateHow, FileUpdatesReply, FileVersionRow, FileVersionsReply, FileWrittenReply, StackReply, SuggestionAcceptedReply, SuggestionDismissedReply, SuggestionsReply, SuggestionShown, TreeDiffReply, TreeFileReply, TreeFileRow, TreeListed, TreeListedReply, VersionedFilesReply } from "../../../shared/api";
 import { RpeError, type RpeClient } from "../../client";
+import { inViewOf, updateKey } from "../../updates";
 import { bytesWords, errorWords, when } from "../../words";
 
 export type { DiffRow };
@@ -71,6 +72,14 @@ export interface FilesCalls {
   raw(path: string): Promise<string>;
   /** The most bytes a request RPE takes may carry (`server.maxBodyBytes`); null where RPE does not say. */
   bodyLimit(): Promise<number | null>;
+  /** His own files that stand behind shipped files an update changed, of every chat's levels, those he settled among them. */
+  updates(): Promise<FileUpdatesReply>;
+  /** One of them alone, with what the update changed line by line and the merged text. */
+  updateOf(file: UpdateAt): Promise<FileUpdatesReply>;
+  /** Does with the update that waits for one of them what he chose; with `expect`, only if his file is still as the list read it. `text`: the merge as he settled it. */
+  applyUpdate(file: UpdateAt, how: FileUpdateHow, expect?: string, text?: string): Promise<FileUpdateApplied>;
+  /** Puts one of them back as the earlier version kept at `at` holds it, and settles the update for it: the way back from an update applied or a shipped file taken. */
+  putBack(file: UpdateAt, at: number): Promise<void>;
 }
 
 /** The calls for `chat` (null: the shipped level and yours alone). */
@@ -105,6 +114,18 @@ export function filesCalls(client: Pick<RpeClient, "call"> & Partial<Pick<RpeCli
         (got) => (typeof got.values["server.maxBodyBytes"] === "number" ? got.values["server.maxBodyBytes"] : null),
         () => null,
       ),
+    // One of those files may be another chat's: each is asked for by the chat whose view names it, whatever chat the page is on.
+    updates: () => client.call("GET /api/v1/files-updates", {}, {}),
+    updateOf: (file) => client.call("GET /api/v1/files-updates", {}, { query: { ...(file.chat === null ? {} : { chat: file.chat }), path: file.path, level: file.level } }),
+    applyUpdate: (file, how, expect, text) => client.call("POST /api/v1/files-updates/apply", {}, { body: { ...(file.chat === null ? {} : { chat: file.chat }), path: file.path, level: file.level, how, ...(expect === undefined ? {} : { expect }), ...(text === undefined ? {} : { text }) } }),
+    async putBack(file, at) {
+      const of = file.chat === null ? {} : { chat: file.chat };
+      const kept = (await client.call("GET /api/v1/files-versions/*", { "*": file.path }, { query: { ...of, at } })).version;
+      if (kept === null) throw new Error("RPE no longer keeps that version.");
+      await client.call("PUT /api/v1/files/*", { "*": file.path }, { body: { level: file.level, text: kept.text, ...of } });
+      // Back as it was, on his own word: the update is settled for it, and stays offered among those settled. A file that came back up to date has nothing to settle.
+      await client.call("POST /api/v1/files-updates/apply", {}, { body: { ...of, path: file.path, level: file.level, how: "keep" } }).catch(() => undefined);
+    },
   };
 }
 
@@ -144,11 +165,53 @@ export async function readWhole(calls: Pick<FilesCalls, "read">, path: string, p
 
 /** What stands beside the text of a file in the editor: another text to compare it with, read only, and what it is. */
 export interface Compared {
-  kind: "shipped" | "update" | "version" | "conflict";
+  kind: "shipped" | "update" | "version" | "conflict" | "settle";
   label: string;
   /** The other text; null while it is read. */
   text: string | null;
   problem: string | null;
+}
+
+/** One of the user's own files that stands behind a shipped file, as a call names it: its path, the chat whose view names it so (none for a file of every chat), and its level. */
+export type UpdateAt = Pick<FileUpdate, "chat" | "path" | "level">;
+
+/** What was done with the update of one of those files since the page opened, as its row says it: the file as the list gave it, and the earlier version that keeps its text as it was (the way back), where one does. */
+export interface UpdateDone {
+  file: FileUpdate;
+  did: Exclude<FileUpdateApplied["did"], "none"> | "back";
+  version: number | null;
+}
+
+/** The user's own files that stand behind shipped files an update changed, on the Files page. */
+export interface UpdatesShown {
+  /** Whether the list of them is shown in place of the folder. */
+  viewing: boolean;
+  /** The files as last read; null until they have been. */
+  files: FileUpdate[] | null;
+  loading: boolean;
+  problem: string | null;
+  /** The file whose difference is open: what the update changed of the shipped file, line by line, once read. */
+  open: { key: string; lines: DiffRow[] | null; problem: string | null } | null;
+  /** What was done since the page opened, by file (`updateKey`). */
+  done: Readonly<Record<string, UpdateDone>>;
+  /** The files a press is out for. */
+  busy: readonly string[];
+  /** What RPE refused, in its words, by file. */
+  refused: Readonly<Record<string, string>>;
+}
+
+/**
+ * Whether applying the update to one of those files asks nothing more of him: its changes go into his copy with no place to settle,
+ * or he never changed the copy. Never a file whose shipped namesake the update took away: nothing merges into that one, and it goes
+ * only on his own press for it.
+ */
+export function appliesCleanly(file: Pick<FileUpdate, "untouched" | "merge" | "gone">): boolean {
+  return !file.gone && (file.untouched || file.merge?.clean === true);
+}
+
+/** The places of a merge still marked in a text, by the line each begins at (from 1): a line that opens with the mark his lines follow. */
+export function placesMarked(text: string): number[] {
+  return text.split("\n").flatMap((line, i) => (line.startsWith("<<<<<<<") ? [i + 1] : []));
 }
 
 /** A save refused because the file changed since it was read: the file as it is now (`hash` null where it is gone), once read. */
@@ -191,6 +254,11 @@ export interface OpenFile {
   compare: Compared | null;
   versions: VersionsShown | null;
   diff: { answer: TreeDiffReply | null; problem: string | null } | null;
+  /**
+   * Set while the tab holds an update's merge to settle: the draft is his file with the update's changes brought in, each place both
+   * changed marked in it, his file as it is stands beside it, and Save writes the draft as the update settled (`applyUpdate`, `text`).
+   */
+  settling: { file: UpdateAt; places: number } | null;
 }
 
 /** Whether a tab holds text that is not in the file. */
@@ -271,11 +339,13 @@ export interface FilesShown {
   deleting: { path: string; words: string } | null;
   /** The pin form: the agent chosen or typed, and the level of the config that holds the pin (null: the default for the chat). */
   pinning: { agent: string; level: "global" | "chat" | null };
+  updates: UpdatesShown;
 }
 
 export const NO_BROWSE: BrowseShown = { folder: "", search: "", items: [], next: null, loading: true, problem: null, levels: [], stopped: null };
 export const NO_APPLY: ApplyShown = { busy: false, note: null, problem: null };
-export const NO_FILES: FilesShown = { browse: NO_BROWSE, tabs: [], active: null, open: null, closing: null, tree: {}, acting: null, pins: null, versioned: null, uploadLimit: null, suggestions: { list: null, problem: null, editing: null, levels: {} }, agents: null, stack: null, apply: NO_APPLY, busy: false, refusal: null, deleting: null, pinning: { agent: "", level: null } };
+export const NO_UPDATES: UpdatesShown = { viewing: false, files: null, loading: false, problem: null, open: null, done: {}, busy: [], refused: {} };
+export const NO_FILES: FilesShown = { browse: NO_BROWSE, tabs: [], active: null, open: null, closing: null, tree: {}, acting: null, pins: null, versioned: null, uploadLimit: null, suggestions: { list: null, problem: null, editing: null, levels: {} }, agents: null, stack: null, apply: NO_APPLY, busy: false, refusal: null, deleting: null, pinning: { agent: "", level: null }, updates: NO_UPDATES };
 
 /** The entry the listing holds for a path, among those read. */
 export function entryOf(browse: BrowseShown, path: string): TreeFileRow | undefined {
@@ -367,6 +437,20 @@ export interface FilesControl {
   openVersions(path: string | null): void;
   readVersion(at: number): void;
   restoreVersion(at: number): void;
+  /** Reads his own files that stand behind shipped files an update changed. */
+  readUpdates(): void;
+  /** Shows the list of them in place of the folder, or goes back to the folder. */
+  viewUpdates(viewing: boolean): void;
+  /** Opens what the update changed under one of them (by `updateKey`), or shuts it. */
+  updateLines(key: string): void;
+  /** Does with the update of one of them what he chose; a merge that leaves places to settle opens the file with the merged text, to settle and save. */
+  applyUpdate(key: string, how: "merge" | "shipped" | "keep"): void;
+  /** Applies the update to every one of them it merges into cleanly, and takes the shipped file for each copy he never changed. */
+  applyClean(): void;
+  /** Puts one of them back as it was before what was done with its update. */
+  putBack(key: string): void;
+  /** Leaves a merge being settled in the open file: the editor holds his file's own text again, and nothing was written. */
+  leaveSettling(): void;
   /** Reads the folder and the suggestions again. */
   refresh(): void;
   stop(): void;
@@ -387,9 +471,17 @@ export function afterOf(lines: readonly DiffRow[]): string {
  * The page's state over its calls: the folder and the open suggestions at once, and again after each change RPE
  * makes; each file opened as a tab, a piece at a time (a file he can change is read to its end, so the editor holds all of it). A
  * tab's answer that comes after it was closed is let go, and so is all that comes back once `stop()` is called (the page has
- * left, or moved to another chat).
+ * left, or moved to another chat). His own files that stand behind shipped files an update changed are read with them, and again
+ * after each change; `elsewhere` is told of one whose merge is to be settled and that another chat's view holds, so the page goes there.
  */
-export function filesControl(calls: FilesCalls, limits: () => FilesLimits, onChange: (shown: FilesShown) => void, start: { folder: string; file: string | null; search?: string } = { folder: "", file: null }, deliver: (name: string, text: string) => void = () => undefined): FilesControl {
+export function filesControl(
+  calls: FilesCalls,
+  limits: () => FilesLimits,
+  onChange: (shown: FilesShown) => void,
+  start: { folder: string; file: string | null; search?: string; updates?: boolean } = { folder: "", file: null },
+  deliver: (name: string, text: string) => void = () => undefined,
+  elsewhere: (file: FileUpdate) => void = () => undefined,
+): FilesControl {
   let shown = NO_FILES;
   let alive = true;
   /** The number of the tab opened last. */
@@ -473,12 +565,21 @@ export function filesControl(calls: FilesCalls, limits: () => FilesLimits, onCha
       (error: unknown) => show({ ...shown, versioned: { ...(shown.versioned ?? { files: null, open: null }), problem: errorWords(error) } }),
     );
   };
+  const updates = (next: Partial<UpdatesShown>): void => show({ ...shown, updates: { ...shown.updates, ...next } });
+  const readUpdates = (): void => {
+    updates({ loading: true, problem: null });
+    calls.updates().then(
+      (got) => updates({ files: got.files, loading: false, problem: null }),
+      (error: unknown) => updates({ loading: false, problem: errorWords(error) }),
+    );
+  };
   const refresh = (): void => {
     read(shown.browse.folder, shown.browse.search, undefined);
     readSuggestions();
     for (const path of Object.keys(shown.tree)) readTree(path, undefined);
     if (shown.pins !== null) readPins();
     if (shown.versioned !== null) readVersioned();
+    if (shown.updates.files !== null) readUpdates();
   };
   /** Reads the next piece of the tab's file and puts it behind what is read; whether it was read. */
   const pieceOf = async (id: number): Promise<boolean> => {
@@ -515,7 +616,7 @@ export function filesControl(calls: FilesCalls, limits: () => FilesLimits, onCha
     const id = tabs;
     // Saving writes a file at its own level unless another is chosen, and a shipped file as yours.
     const level = entryOf(shown.browse, path)?.level ?? (path.startsWith("@shipped/") ? "shipped" : path.startsWith("@global/") ? "global" : path.startsWith("@character/") ? "character" : "chat");
-    const fresh: OpenFile = { id, path, file: null, piece: false, problem: null, mode: "read", draft: { text: "", level: level === "shipped" ? "global" : level }, saved: "", hash: null, revision: 0, conflict: null, compare: null, versions: null, diff: null };
+    const fresh: OpenFile = { id, path, file: null, piece: false, problem: null, mode: "read", draft: { text: "", level: level === "shipped" ? "global" : level }, saved: "", hash: null, revision: 0, conflict: null, compare: null, versions: null, diff: null, settling: null };
     show({ ...shown, tabs: [...shown.tabs, fresh], active: path, refusal: null });
     calls.read(path, 0, limits().bytes).then(
       (file) => {
@@ -543,11 +644,20 @@ export function filesControl(calls: FilesCalls, limits: () => FilesLimits, onCha
     const tab = tabOf(id);
     if (tab === undefined) return;
     show({ ...shown, busy: true, refusal: null });
-    calls.save(tab.path, tab.draft.level, text, expect).then(
-      (answer) => {
+    const { settling } = tab;
+    // A merge he settled is written by the route of the updates, which keeps that he settled it; any other text by the save.
+    const written =
+      settling === null
+        ? calls.save(tab.path, tab.draft.level, text, expect).then((answer) => answer.file?.path ?? tab.path)
+        : calls.applyUpdate(settling.file, "text", expect, text).then((answer) => {
+            const file = shown.updates.files?.find((f) => updateKey(f) === updateKey(settling.file));
+            if (file !== undefined) updates({ done: { ...shown.updates.done, [updateKey(file)]: { file, did: "written", version: answer.version } } });
+            return answer.path;
+          });
+    written.then(
+      (path) => {
         show({ ...shown, busy: false });
-        const path = answer.file?.path ?? tab.path;
-        change(id, () => ({ path, saved: text, conflict: null, compare: null, versions: null, mode: "read" }));
+        change(id, () => ({ path, saved: text, conflict: null, compare: null, versions: null, mode: "read", settling: null }));
         calls.read(path, 0, limits().bytes).then(
           (file) => change(id, () => ({ file: { ...file, text, more: false }, hash: file.hash, problem: null })),
           () => change(id, () => ({ hash: null })),
@@ -580,21 +690,107 @@ export function filesControl(calls: FilesCalls, limits: () => FilesLimits, onCha
       (error: unknown) => settled({ kind, label, text: null, problem: errorWords(error) }),
     );
   };
+  const fileOf = (key: string): FileUpdate | undefined => shown.updates.files?.find((f) => updateKey(f) === key);
+  const refuse = (key: string, error: unknown): void => updates({ busy: shown.updates.busy.filter((k) => k !== key), refused: { ...shown.updates.refused, [key]: errorWords(error) } });
+  /** Says, under a file's row, that it is open here with text not saved, and whether it is: no update is brought into such a file, nor is it taken away, under his hands. */
+  const heldOpen = (file: FileUpdate): boolean => {
+    const held = inViewOf(file, calls.chat) && shown.tabs.some((t) => t.path === file.path && unsaved(t));
+    if (held) refuse(updateKey(file), new Error(`${file.path} is open with changes you have not saved: save them or close it first.`));
+    return held;
+  };
+  /** A tab of a file of this view whose text RPE has just changed or taken away, where it holds nothing unsaved: read again where it stands, or closed. */
+  const reread = (file: FileUpdate, gone: boolean): void => {
+    const tab = shown.tabs.find((t) => t.path === file.path);
+    if (tab === undefined || unsaved(tab) || !inViewOf(file, calls.chat)) return;
+    const was = shown.active;
+    drop(tab.path);
+    if (gone) return;
+    openFile(file.path, false);
+    show({ ...shown, active: was });
+  };
+  /** Does `how` with the update of each of `files`, one after another; each row then says what was done, and the list is read again. */
+  const applying = async (files: readonly FileUpdate[], how: "merge" | "shipped" | "keep"): Promise<void> => {
+    const keys = files.map(updateKey);
+    updates({ busy: [...shown.updates.busy, ...keys], refused: Object.fromEntries(Object.entries(shown.updates.refused).filter(([key]) => !keys.includes(key))) });
+    for (const file of files) {
+      const key = updateKey(file);
+      try {
+        const got = await calls.applyUpdate(file, how, file.hash);
+        const busy = shown.updates.busy.filter((k) => k !== key);
+        // A merge RPE finds places to settle in, though the list said it had none: nothing was written, and the list read again says so.
+        if (got.did === "none") updates({ busy });
+        else {
+          updates({ busy, done: { ...shown.updates.done, [key]: { file, did: got.did, version: got.version } } });
+          if (got.did !== "kept") reread(file, got.did === "shipped");
+        }
+      } catch (error) {
+        refuse(key, error);
+      }
+    }
+    refresh();
+  };
+  /** Opens a file of this view with an update's merge to settle: the merged text in the editor, each place marked, and his file as it is beside it. */
+  const settle = (file: FileUpdate): void => {
+    const key = updateKey(file);
+    if (!inViewOf(file, calls.chat)) return elsewhere(file);
+    updates({ busy: [...shown.updates.busy, key] });
+    Promise.all([calls.updateOf(file), readWhole(calls, file.path, limits().bytes)]).then(([got, mine]) => {
+      const now = got.files[0];
+      const merged = now?.merged ?? null;
+      if (now === undefined || merged === null) return refuse(key, new Error("RPE offers no merge for this file now: read the list again."));
+      tabs += 1;
+      const at: UpdateAt = { chat: file.chat, path: file.path, level: file.level };
+      const tab: OpenFile = {
+        id: tabs,
+        path: file.path,
+        file: { path: file.path, level: file.level, kind: "yours", bytes: new TextEncoder().encode(mine).length, hash: now.hash, editable: true, text: mine, more: false },
+        piece: false,
+        problem: null,
+        mode: "read",
+        draft: { text: merged.text, level: file.level },
+        saved: mine,
+        hash: now.hash,
+        revision: 1,
+        conflict: null,
+        compare: { kind: "settle", label: "Your file as it is now", text: mine, problem: null },
+        versions: null,
+        diff: null,
+        settling: { file: at, places: merged.conflicts.length },
+      };
+      show({ ...shown, tabs: [...shown.tabs.filter((t) => t.path !== file.path), tab], active: file.path, refusal: null, updates: { ...shown.updates, viewing: false, busy: shown.updates.busy.filter((k) => k !== key) } });
+      if (folderOf(file.path) !== shown.browse.folder && shown.browse.search === "") read(folderOf(file.path), "", undefined);
+    }, (error: unknown) => refuse(key, error));
+  };
   read(start.search === undefined ? start.folder : "", start.search ?? "", undefined);
   readSuggestions();
   readAgents();
   calls.bodyLimit().then((limit) => show({ ...shown, uploadLimit: limit }));
+  if (start.updates === true) updates({ viewing: true });
+  readUpdates();
   if (start.file !== null) openFile(start.file, false);
   const active = (): OpenFile | null => shown.open;
+  /** The folder, a search or a file takes the list's place. */
+  const leaveList = (): void => {
+    if (shown.updates.viewing) updates({ viewing: false });
+  };
   return {
-    folder: (folder) => read(folder, "", undefined),
-    search: (words) => read(words === "" ? shown.browse.folder : "", words, undefined),
+    folder(folder) {
+      leaveList();
+      read(folder, "", undefined);
+    },
+    search(words) {
+      leaveList();
+      read(words === "" ? shown.browse.folder : "", words, undefined);
+    },
     more() {
       const { next, folder, search, loading } = shown.browse;
       if (next !== null && !loading) read(folder, search, next);
     },
-    open: (path) => openFile(path, true),
-    select: (path) => show({ ...shown, active: path, refusal: null }),
+    open(path) {
+      leaveList();
+      openFile(path, true);
+    },
+    select: (path) => show({ ...shown, active: path, refusal: null, updates: { ...shown.updates, viewing: false } }),
     close: () => show({ ...shown, active: null, refusal: null }),
     closeTab(path) {
       const tab = shown.tabs.find((t) => t.path === path);
@@ -862,6 +1058,53 @@ export function filesControl(calls: FilesCalls, limits: () => FilesLimits, onCha
         },
         (made) => openFile(made.file?.path ?? path, true),
       );
+    },
+    readUpdates,
+    viewUpdates(viewing) {
+      // The list stands where the folder does: the tabs stay open, and none is shown over it.
+      show({ ...shown, active: viewing ? null : shown.active, updates: { ...shown.updates, viewing } });
+      if (viewing && shown.updates.files === null && !shown.updates.loading) readUpdates();
+    },
+    updateLines(key) {
+      if (shown.updates.open?.key === key) return updates({ open: null });
+      const file = fileOf(key);
+      if (file === undefined) return;
+      updates({ open: { key, lines: null, problem: null } });
+      const read = (next: { lines: DiffRow[] | null; problem: string | null }): void => {
+        if (shown.updates.open?.key === key) updates({ open: { key, ...next } });
+      };
+      calls.updateOf(file).then(
+        (got) => read(got.files[0]?.lines === undefined ? { lines: null, problem: "Nothing waits for this file now: read the list again." } : { lines: got.files[0].lines, problem: null }),
+        (error: unknown) => read({ lines: null, problem: errorWords(error) }),
+      );
+    },
+    applyUpdate(key, how) {
+      const file = fileOf(key);
+      if (file === undefined || shown.updates.busy.includes(key) || (how !== "keep" && heldOpen(file))) return;
+      // Places both changed are his to settle, in the editor; everything else is done at the press.
+      if (how === "merge" && !file.untouched && file.merge !== null && !file.merge.clean) settle(file);
+      else void applying([file], how);
+    },
+    applyClean() {
+      const clean = (shown.updates.files ?? []).filter((f) => f.settled === null && shown.updates.done[updateKey(f)] === undefined && !shown.updates.busy.includes(updateKey(f)) && appliesCleanly(f) && !heldOpen(f));
+      if (clean.length > 0) void applying(clean, "merge");
+    },
+    putBack(key) {
+      const done = shown.updates.done[key];
+      if (done === undefined || done.version === null || shown.updates.busy.includes(key)) return;
+      updates({ busy: [...shown.updates.busy, key] });
+      calls.putBack(done.file, done.version).then(
+        () => {
+          updates({ busy: shown.updates.busy.filter((k) => k !== key), done: { ...shown.updates.done, [key]: { file: done.file, did: "back", version: null } } });
+          reread(done.file, false);
+          refresh();
+        },
+        (error: unknown) => refuse(key, error),
+      );
+    },
+    leaveSettling() {
+      const now = active();
+      if (now !== null && now.settling !== null) change(now.id, (held) => ({ draft: { ...held.draft, text: held.saved }, revision: held.revision + 1, compare: null, settling: null }));
     },
     refresh,
     stop() {

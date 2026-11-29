@@ -6,7 +6,10 @@
 // to that default since they last wrote theirs, as one difference from the default as it stood when
 // they wrote theirs to the default now and as one for each update, and of one that replaces a default an
 // update removed, that it was removed. The user's file is never touched. Resetting is removing the
-// user's file, after which the default is taken.
+// user's file, after which the default is taken. What an update changed under a file of his is offered
+// to him (D58: `updates.ts`, `merge.ts`, and the service's `updatesWaiting` and `updateApply`), and what
+// he settled is kept (`tree_settled`: up to which update), so that a file he chose to keep as it is waits
+// again only when a later update changes the shipped file under it.
 
 import type { Database } from "bun:sqlite";
 import { mkdir } from "node:fs/promises";
@@ -111,7 +114,20 @@ export async function recordWritten(writes: TreeWrites, user: string, file: stri
   }, "keeping when you wrote a file");
 }
 
-function linesOf(text: string): string[] {
+/** Up to which update the user settled what updates changed of the shipped file under each of their own files (`tree_settled`), by the file's place below the tree's folder: the last `seq` there had been, and when. */
+export function settledOf(db: Database, user: string): Map<string, FileWritten> {
+  return new Map(db.query<{ file: string; seq: number; at: number }, [string]>("SELECT file, seq, at FROM tree_settled WHERE user = ?").all(user).map((r) => [r.file, { seen: r.seq, at: r.at }]));
+}
+
+/** Keeps that the user settled, now, what the updates there have been changed under their file `file`: taken into it, or left out of it on their word. */
+export async function recordSettled(writes: TreeWrites, user: string, file: string, at: number): Promise<void> {
+  await writes.run((db) => {
+    db.run("INSERT INTO tree_settled (user, file, seq, at) VALUES (?1, ?2, COALESCE((SELECT MAX(seq) FROM tree_default WHERE user = ?1), 0), ?3) ON CONFLICT (user, file) DO UPDATE SET seq = excluded.seq, at = excluded.at", [user, file, at]);
+  }, "keeping that you settled an update for a file");
+}
+
+/** A text's lines: a final line break ends the last line and does not start another. */
+export function linesOf(text: string): string[] {
   const lines = text.split("\n");
   if (lines.at(-1) === "") lines.pop();
   return lines;
@@ -123,8 +139,11 @@ function linesOf(text: string): string[] {
  * the changed middle is shown removed, then added whole.
  */
 export function lineDiff(before: string, after: string, cells: number): DiffLine[] {
-  const a = linesOf(before);
-  const b = linesOf(after);
+  return diffOf(linesOf(before), linesOf(after), cells);
+}
+
+/** The difference from the lines `a` to the lines `b`, as `lineDiff` makes it of two texts: what the merge of an update into a file of the user's stands on too (`merge.ts`). */
+export function diffOf(a: readonly string[], b: readonly string[], cells: number): DiffLine[] {
   let head = 0;
   while (head < a.length && head < b.length && a[head] === b[head]) head++;
   let tail = 0;

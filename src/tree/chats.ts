@@ -224,6 +224,22 @@ CREATE TABLE tree_tidy (
 `,
   },
   FILE_VERSIONS_MIGRATION,
+  {
+    version: 14,
+    name: "the updates you settled for your own files",
+    // `tree_settled`: for a file of the user's (by its place below the tree's folder, as `tree_written` names it), the last `seq` of
+    // `tree_default` there had been when he settled what updates changed of the shipped file under it (took it into his file, or chose
+    // to keep his as it is), and when: the file waits again only when a later update changes that shipped file (D58).
+    sql: `
+CREATE TABLE tree_settled (
+  user TEXT NOT NULL,
+  file TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  at INTEGER NOT NULL,
+  PRIMARY KEY (user, file)
+);
+`,
+  },
 ];
 
 /** The tree's tables, under its one name among the migration areas: the application and the command line open them by this. */

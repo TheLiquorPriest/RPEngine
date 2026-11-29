@@ -2,12 +2,14 @@
 // pieces, save it as his own at a level, make, move, copy and delete, compare), as tools that call the very service the page's routes
 // call (`src/tree/service.ts`, which the tree area gives once it is mounted). A save names the hash it read, so a file that changed
 // underneath is never written over. What the page keeps apart (the switch, the pins, the stack, the suggestions) is
-// `yourfiles-standing.ts`, a part of this family. Words: `.tools/<tool>.md`, `.tools/yourfiles.md`, `.prompts/yourfiles-answers.md`.
+// `yourfiles-standing.ts`, and what an update left waiting for his files is `yourfiles-updates.ts`: both parts of this family.
+// Words: `.tools/<tool>.md`, `.tools/yourfiles.md`, `.prompts/yourfiles-answers.md`.
 
 import { oneOf, TEXT, WHOLE, YES_NO } from "../../iface/kit";
 import { type AssistantFamily, type AssistantSpec, receipt } from "../kit";
 import { acting, changesOf, flagOf, hashOfText, problemsOf, slimEntry, textOf, wholeOf } from "./yourfiles-support";
 import { standingTools } from "./yourfiles-standing";
+import { updateTools } from "./yourfiles-updates";
 
 const PATH_PROPERTIES = { path: TEXT } as const;
 
@@ -173,5 +175,5 @@ const fileCompare: AssistantSpec = {
 
 export const family: AssistantFamily = {
   name: "yourfiles",
-  tools: [filesList, fileOpen, fileSave, fileNew, relocating("file_move", false), relocating("file_copy", true), fileDelete, fileCompare, ...standingTools],
+  tools: [filesList, fileOpen, fileSave, fileNew, relocating("file_move", false), relocating("file_copy", true), fileDelete, fileCompare, ...standingTools, ...updateTools],
 };

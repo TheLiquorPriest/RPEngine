@@ -1,0 +1,87 @@
+// The third file of the Assistant's `yourfiles` family (`yourfiles.ts` lists these tools with its own): what an update left waiting for
+// the user's own files (D58). A copy the user made of a shipped file stands in its place as he left it, so what later updates brought to
+// the shipped file is not in it; `file_updates_list` says which of his files stand so and what a merge would come to, and
+// `file_update_apply` does for one what he chose: the update brought into his file, the shipped file taken in its place, or his kept.
+// Each calls the service the Files page's routes call (`src/tree/service.ts`), and an update is applied only on his word, which the
+// tool's own text asks for first. Words: `.tools/<tool>.md`, `.tools/yourfiles.md`, `.prompts/yourfiles-answers.md`.
+
+import { oneOf, TEXT, YES_NO } from "../../iface/kit";
+import { MERGE_MARKS, type MergeMarks } from "../../tree/merge";
+import { UPDATE_HOWS } from "../../tree/updates";
+import { type AssistantCall, type AssistantSpec, receipt } from "../kit";
+import { acting, flagOf, jsonOf, problemsOf, textOf } from "./yourfiles-support";
+
+/** The words after the marks of a place to settle, as the family's lines give them: a model reads the merged text, so they are its file's. */
+function marksOf(call: AssistantCall): MergeMarks {
+  return { mine: call.lines.line("mark_mine") ?? "", theirs: call.lines.line("mark_theirs") ?? "" };
+}
+
+/** The marks as an answer's line names them, each with its words. */
+function markFields(marks: MergeMarks) {
+  return { open: `${MERGE_MARKS.open} ${marks.mine}`.trimEnd(), middle: MERGE_MARKS.middle, close: `${MERGE_MARKS.close} ${marks.theirs}`.trimEnd() };
+}
+
+const fileUpdatesList: AssistantSpec = {
+  name: "file_updates_list",
+  tier: "read",
+  properties: { chat: TEXT, all: YES_NO, path: TEXT },
+  required: [],
+  example: { all: true },
+  async run(args, call) {
+    return await acting(call, async (files) => {
+      const named = textOf(args, "chat")?.trim();
+      const chat = named === undefined || named === "" ? call.chat : named;
+      const path = textOf(args, "path")?.trim();
+      const marks = marksOf(call);
+      const reply = call.reply();
+      if (path !== undefined && path !== "") {
+        const one = (await files.updatesWaiting(call.scope.user, { chat, path, marks })).files[0];
+        if (one === undefined) return reply.line("update_none_for", { path });
+        const places = one.merged?.conflicts.length ?? 0;
+        return reply
+          .line("update_read", { path: one.path, level: one.level, hash: one.hash, added: one.added, removed: one.removed, gone: one.gone, untouched: one.untouched, offered: one.merge !== null, clean: one.merge?.clean === true, same: one.merge?.same === true, n: places, one: places === 1, settled: one.settled !== null, ...markFields(marks) })
+          .data(jsonOf(one));
+      }
+      const everywhere = flagOf(args, "all") || chat === null;
+      const listed = await files.updatesWaiting(call.scope.user, { chat: everywhere ? null : chat, marks });
+      if (listed.files.length === 0) return reply.line("updates_none", { everywhere });
+      const settled = listed.files.length - listed.waiting;
+      return reply.line("updates_listed", { n: listed.files.length, one: listed.files.length === 1, waiting: listed.waiting, one_waiting: listed.waiting === 1, settled, any_settled: settled > 0, everywhere }).data(jsonOf(listed));
+    });
+  },
+};
+
+const fileUpdateApply: AssistantSpec = {
+  name: "file_update_apply",
+  asks: true,
+  tier: "write",
+  at: "level",
+  properties: { path: TEXT, how: oneOf(UPDATE_HOWS), hash: TEXT, text: TEXT },
+  required: ["path", "how", "hash"],
+  example: { path: "@global/.agents/gm.md", how: "merge", hash: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08" },
+  async run(args, call) {
+    return await acting(call, async (files) => {
+      const asked = textOf(args, "how");
+      const how = UPDATE_HOWS.find((h) => h === asked);
+      const reply = call.reply();
+      if (how === undefined) return reply.line("update_how", { how: asked ?? "" }).fail();
+      const text = textOf(args, "text");
+      const marks = marksOf(call);
+      // The path names the file, and so its level: the kit's `level` is not read.
+      const done = await files.updateApply(call.scope.user, { chat: call.chat, path: textOf(args, "path") ?? "", how, expect: textOf(args, "hash"), ...(text === undefined ? {} : { text }), marks });
+      const problems = problemsOf(done.file);
+      const said = { path: done.path, level: done.level, hash: done.hash ?? "", version: done.version ?? 0, kept_version: done.version !== null, gone: done.gone, found: problems.length > 0, n_problems: problems.length, one_problem: problems.length === 1 };
+      const data = { path: done.path, level: done.level, did: done.did, hash: done.hash, version: done.version, gone: done.gone, ...(problems.length === 0 ? {} : { problems }) };
+      if (done.did === "none") {
+        const places = done.merged?.conflicts.length ?? 0;
+        return reply.line("update_unsettled", { ...said, n: places, one: places === 1, ...markFields(marks) }).data(jsonOf({ ...data, merged: done.merged }));
+      }
+      // A merge asked for that took the file away: the copy held nothing of the user's, or came out the shipped file itself.
+      const lines = { merged: "update_merged", shipped: "update_shipped", kept: "update_kept", written: "update_written" } as const;
+      return receipt(reply.line(lines[done.did], { ...said, asked_merge: how === "merge" }).data(data), { changed: [done.path], changes: [] });
+    });
+  },
+};
+
+/** The tools of the family that work on what an update left waiting: `yourfiles.ts` lists them with its own. */
+export const updateTools: readonly AssistantSpec[] = [fileUpdatesList, fileUpdateApply];

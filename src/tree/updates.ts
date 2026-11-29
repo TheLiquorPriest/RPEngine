@@ -1,0 +1,148 @@
+// How one of the user's own files stands against the shipped file of its name after updates (D58): which shipped text his copy
+// was made from, what the updates changed of it since, and what bringing those changes into his copy would come to. Nothing
+// here reads a file or the database (`service.ts` does); these are the judgements, as functions of the texts.
+//
+// The shipped text a copy was made from is the nearest of those RPE has a record of: every text the shipped file held before
+// an update changed it (`tree_default`), and the shipped file now. Nearest is fewest lines differing. When the copy was last
+// written says it only between texts equally near: a copy saved again after an update, with a line changed, is still the text
+// of the shipped file it was made from, and a merge from the text the save's time points at would stop everywhere. A copy
+// nearest the shipped file as it is now holds what the updates brought, and nothing waits for it.
+
+import { type DefaultUpdateText, diffOf, type DiffLine, type FileWritten, linesOf, updatesSince } from "./defaults";
+import { merge, type MergeConflict, type Merged, type MergeMarks, plainText } from "./merge";
+
+/** How many lines stand in one text and not in the other. */
+export function linesApart(a: string, b: string, cells: number): number {
+  return a === b ? 0 : diffOf(linesOf(plainText(a)), linesOf(plainText(b)), cells).filter((line) => line.op !== "same").length;
+}
+
+/**
+ * Which of `texts` (a shipped file's, oldest first) a copy is nearest to, by lines differing; of those equally near, the one
+ * nearest in order to `pointed`, the text the shipped file held when the copy was last written, and of two as near to that, the
+ * earlier.
+ */
+export function nearestText(mine: string, texts: readonly string[], pointed: number, cells: number): number {
+  let best = -1;
+  let least = Number.POSITIVE_INFINITY;
+  texts.forEach((text, i) => {
+    const apart = linesApart(text, mine, cells);
+    if (apart < least || (apart === least && Math.abs(i - pointed) < Math.abs(best - pointed))) {
+      best = i;
+      least = apart;
+    }
+  });
+  return best;
+}
+
+/**
+ * How much of a shipped text a copy still is, in hundredths: the lines the two share, in order, against the fewer of their lines,
+ * blank lines and the header's fences aside. So a copy cut down from a shipped text, and one with blocks of the user's own added
+ * to it, are both wholly of it, and a file written from nothing is hardly of it at all.
+ */
+export function alikeness(shipped: string, mine: string, cells: number): number {
+  const telling = (text: string): string[] => linesOf(plainText(text)).filter((line) => line.trim() !== "" && line.trim() !== "---");
+  const [a, b] = [telling(shipped), telling(mine)];
+  if (a.length === 0 || b.length === 0) return a.length === b.length ? 100 : 0;
+  return Math.floor((100 * diffOf(a, b, cells).filter((line) => line.op === "same").length) / Math.min(a.length, b.length));
+}
+
+/** How a copy of the user's stands behind the shipped file of its name. */
+export interface UpdateStanding {
+  /** The shipped text the copy is made from: the nearest of those RPE has a record of. */
+  base: string;
+  /** When the update came that first changed the shipped file from that text. */
+  since: number;
+  /** When the latest update that changed the shipped file, or took it away, came. */
+  at: number;
+  /** How many updates changed the shipped file from that text on. */
+  updates: number;
+  /** The shipped file now; null where an update took it away. */
+  theirs: string | null;
+  /** The copy is that shipped text byte for byte: nothing in it is the user's. */
+  untouched: boolean;
+  /** Whether the copy is enough of that shipped text to have been made from it (the setting `files.updates.alike`): a merge is offered only then. */
+  known: boolean;
+  /** What the updates changed of the shipped file from that text to the file now, line by line (to nothing, where it is gone). */
+  changes: DiffLine[];
+  /** What merging those changes into the copy comes to; null where no merge is offered: the copy is not known to be made from a shipped text, or the shipped file is gone. */
+  merged: Merged | null;
+}
+
+export interface StandingAsk {
+  /** The user's file. */
+  mine: string;
+  /** Every change updates made to the shipped file of its name, with its text before each, oldest first. */
+  history: readonly DefaultUpdateText[];
+  /** The shipped file now; null where there is none. */
+  now: string | null;
+  /** RPE's record of when he wrote his file through it, and the file's time of change on disk. */
+  written: FileWritten | undefined;
+  changed: number;
+  /** The settings `files.diffCells` and `files.updates.alike`. */
+  cells: number;
+  alike: number;
+  marks?: MergeMarks;
+}
+
+/** How the user's file stands behind the shipped file of its name; null where no update changed that file, or his copy is nearest the shipped file as it is now. */
+export function standingOf(ask: StandingAsk): UpdateStanding | null {
+  const last = ask.history.at(-1);
+  if (last === undefined) return null;
+  const texts = [...ask.history.map((u) => ({ text: u.before, until: u.at as number | null })), ...(ask.now === null ? [] : [{ text: ask.now, until: null }])];
+  // The text the shipped file held when he last wrote his: after as many updates as came before that.
+  const pointed = Math.min(ask.history.length - updatesSince(ask.history, ask.written, ask.changed).length, texts.length - 1);
+  const at = nearestText(ask.mine, texts.map((t) => t.text), pointed, ask.cells);
+  const made = texts[at];
+  if (made === undefined || made.until === null) return null;
+  // An update that changed the shipped file and one that changed it back leave nothing to bring in.
+  if (ask.now !== null && plainText(made.text) === plainText(ask.now)) return null;
+  const untouched = ask.mine === made.text;
+  const known = untouched || alikeness(made.text, ask.mine, ask.cells) >= ask.alike;
+  return {
+    base: made.text,
+    since: made.until,
+    at: last.at,
+    updates: ask.history.length - at,
+    theirs: ask.now,
+    untouched,
+    known,
+    changes: diffOf(linesOf(plainText(made.text)), ask.now === null ? [] : linesOf(plainText(ask.now)), ask.cells),
+    merged: ask.now === null || !known ? null : merge(made.text, ask.mine, ask.now, { cells: ask.cells, ...(ask.marks === undefined ? {} : { marks: ask.marks }) }),
+  };
+}
+
+/** What can be done with an update that waits for a file of the user's: merged into it, the shipped file taken in its place, the file kept as it is, or a text he settled by hand written as it. */
+export const UPDATE_HOWS = ["merge", "shipped", "keep", "text"] as const;
+export type UpdateHow = (typeof UPDATE_HOWS)[number];
+
+/** One of the user's own files that stands behind the shipped file of its name, as the Files page's list of updates gives it. */
+export interface FileUpdate {
+  /** A chat whose view names the file by `path`: none for a file of every chat. */
+  chat: string | null;
+  /** Every chat whose view holds the file: none for a file of every chat, one for a chat's own, each chat of the character for a character's. */
+  chats: string[];
+  path: string;
+  level: "global" | "character" | "chat";
+  /** The folders its level is, as the tree names them: the character's (or group's), and for a chat's own file the chat's. */
+  character: string | null;
+  folder: string | null;
+  /** The shipped file of its name; null where an update took it away. */
+  shipped: string | null;
+  /** The hash of the user's file now: an apply's `expect`. */
+  hash: string;
+  at: number;
+  since: number;
+  updates: number;
+  gone: boolean;
+  untouched: boolean;
+  base: boolean;
+  added: number;
+  removed: number;
+  merge: { clean: boolean; conflicts: number; same: boolean } | null;
+  settled: number | null;
+  lines?: DiffLine[];
+  merged?: { text: string; conflicts: MergeConflict[] } | null;
+}
+
+/** What an apply did. `none`: a merge that left places to settle, so nothing was written and the merged text is answered. */
+export type UpdateDid = "merged" | "shipped" | "kept" | "written" | "none";

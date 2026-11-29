@@ -5,13 +5,14 @@
 // again, and a file compared with the default (side by side, or line by line) and with each change an update made to it, and with each earlier
 // version of it, any of which can be restored as a new save.
 
+import type { ComponentChildren } from "preact";
 import type { DiffRow, LayerLevel, TreeFileRow } from "../../../shared/api";
 import { Badge, Banner, Button, Pre } from "../../../frontend/components";
 import { languageOf } from "../../kept/code-editor/types";
 import { bytesWords, counted, LEVEL_WORDS, problemWords, when } from "../../words";
 import { EditorHost } from "./editor";
 import type { FilesShown, OpenFile, WriteLevel } from "./model";
-import { unsaved, writeLevels } from "./model";
+import { placesMarked, unsaved, writeLevels } from "./model";
 import { PinPanel } from "./pins";
 import { isPart, PartPreview } from "./preview";
 import { standingOf } from "./standing";
@@ -138,6 +139,8 @@ export interface OpenActions {
   /** Whether long lines wrap in the editor (a choice of the page), and the choice. */
   wrap: boolean;
   onWrap(wrap: boolean): void;
+  /** Leaves an update's merge being settled in this file: the editor holds his file's own text again. */
+  onLeaveSettling(): void;
 }
 
 /** Why a file is shown and cannot be changed, in the page's own words; null for one he can. */
@@ -184,8 +187,16 @@ function VersionsList(props: { versions: NonNullable<OpenFile["versions"]>; busy
   );
 }
 
-/** The file open: its text in the editor, and what can be done with it; for a file no agent reads, how it comes into force. */
-export function OpenPanel(props: OpenActions & { chat: string | null; shown: FilesShown; open: OpenFile; entry: TreeFileRow | undefined; unread: boolean }) {
+/** What a line that opens a place to settle says in the editor, on that line. */
+const PLACE_WORDS = "A place to settle: your lines, then the update's after the ======= line. Keep the lines you want and take the three marker lines out.";
+
+/**
+ * The file open: its text in the editor, and what can be done with it; for a file no agent reads, how it comes into force. `updateNote`:
+ * what stands in the side panel for a file of his that an update waits for, in place of the one line that says the default changed.
+ * While the tab holds an update's merge to settle (`open.settling`), the editor's text is the merged text with each place marked, his
+ * file as it is stands beside it, and Save writes it as settled.
+ */
+export function OpenPanel(props: OpenActions & { chat: string | null; shown: FilesShown; open: OpenFile; entry: TreeFileRow | undefined; unread: boolean; updateNote?: ComponentChildren }) {
   const { open, entry, shown } = props;
   const file = open.file;
   const levels = writeLevels(props.chat);
@@ -196,7 +207,9 @@ export function OpenPanel(props: OpenActions & { chat: string | null; shown: Fil
   const why = readOnlyWhy(open, entry);
   const readOnly = !changeable || file?.more === true;
   const dirty = unsaved(open);
-  const compare = open.compare?.text == null ? null : { text: open.compare.text, label: open.compare.label, ownLabel: open.compare.kind === "conflict" ? "Your text" : "Yours" };
+  const compare = open.compare?.text == null ? null : { text: open.compare.text, label: open.compare.label, ownLabel: open.compare.kind === "conflict" ? "Your text" : open.compare.kind === "settle" ? "With the update brought in" : "Yours" };
+  const settling = open.settling;
+  const marked = settling === null ? [] : placesMarked(open.draft.text);
   const conflict = open.conflict;
   /** The definition this file is the own wording of, where it is one. */
   const wordedFor = ownWordingOf(open.path);
@@ -269,22 +282,42 @@ export function OpenPanel(props: OpenActions & { chat: string | null; shown: Fil
                       {why}
                     </p>
                   )}
+                  {settling === null ? null : (
+                    <Banner
+                      tone="info"
+                      title="Settle the update for this file"
+                      actions={
+                        <Button variant="ghost" onClick={props.onLeaveSettling}>
+                          Leave my file as it is
+                        </Button>
+                      }
+                    >
+                      <span data-settling={marked.length}>
+                        The editor holds your file with the update's changes brought in. {settling.places === 1 ? "One place" : `${counted(settling.places, "place")}`} both you and the update changed {settling.places === 1 ? "is" : "are"} marked in it: your lines follow the line that begins <code class="lre-id">{"<<<<<<<"}</code>, the update's follow <code class="lre-id">=======</code>,
+                        down to the line that begins <code class="lre-id">{">>>>>>>"}</code>. Keep the lines you want, take the three marker lines out, and save. Your file as it is now stands beside it, and saving keeps it as an earlier version.
+                      </span>
+                      <span class="rpe-line">{marked.length === 0 ? "No place is marked any more: save it when it reads as you want." : `${counted(marked.length, "place")} still marked.`}</span>
+                    </Banner>
+                  )}
                   <div class="lre-inline rpe-wrap" data-toolbar>
                     {readOnly ? null : (
                       <>
-                        <label class="lre-field lre-inline">
-                          <span class="label">Save it as</span>
-                          {/* A select's starting choice is its option marked selected: Preact gives a select no defaultValue. */}
-                          <select class="lre-input" onChange={(event) => props.onDraft({ ...open.draft, level: levels.find((l) => l === event.currentTarget.value) ?? open.draft.level })}>
-                            {levels.map((level) => (
-                              <option key={level} value={level} selected={level === open.draft.level}>
-                                {WRITE_WORDS[level]}
-                              </option>
-                            ))}
-                          </select>
-                        </label>
+                        {/* A merge settled is written as the file it was made for: no other level is offered. */}
+                        {settling !== null ? null : (
+                          <label class="lre-field lre-inline">
+                            <span class="label">Save it as</span>
+                            {/* A select's starting choice is its option marked selected: Preact gives a select no defaultValue. */}
+                            <select class="lre-input" onChange={(event) => props.onDraft({ ...open.draft, level: levels.find((l) => l === event.currentTarget.value) ?? open.draft.level })}>
+                              {levels.map((level) => (
+                                <option key={level} value={level} selected={level === open.draft.level}>
+                                  {WRITE_WORDS[level]}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        )}
                         <Button variant="primary" busy={shown.busy} onClick={props.onSave}>
-                          Save
+                          {settling === null ? "Save" : "Save it as settled"}
                         </Button>
                       </>
                     )}
@@ -300,7 +333,7 @@ export function OpenPanel(props: OpenActions & { chat: string | null; shown: Fil
                 revision={open.revision}
                 text={open.draft.text}
                 language={languageOf(open.path)}
-                problems={entry?.problems ?? []}
+                problems={settling === null ? (entry?.problems ?? []) : [...(entry?.problems ?? []), ...marked.map((line) => ({ line, message: PLACE_WORDS }))]}
                 readOnly={readOnly}
                 wrap={props.wrap}
                 compare={compare}
@@ -382,15 +415,19 @@ export function OpenPanel(props: OpenActions & { chat: string | null; shown: Fil
               {entry.joins === undefined || entry.joins.length === 0 ? null : <span class="rpe-meta">in the stack of {entry.joins.join(", ")}</span>}
             </p>
           )}
-          {entry === undefined || entry.defaultChanged === null ? null : (
-            <p class="rpe-line" data-default-changed="true">
-              An update changed the shipped default on {when(entry.defaultChanged)}, after this file was last written. Your file is as you left it.
-            </p>
-          )}
-          {entry?.defaultRemoved === undefined || entry.defaultRemoved === null ? null : (
-            <p class="rpe-line" data-default-removed="true">
-              An update took away the default this file stands in place of, on {when(entry.defaultRemoved)}.
-            </p>
+          {props.updateNote ?? (
+            <>
+              {entry === undefined || entry.defaultChanged === null ? null : (
+                <p class="rpe-line" data-default-changed="true">
+                  An update changed the shipped default on {when(entry.defaultChanged)}, after this file was last written. Your file is as you left it.
+                </p>
+              )}
+              {entry?.defaultRemoved === undefined || entry.defaultRemoved === null ? null : (
+                <p class="rpe-line" data-default-removed="true">
+                  An update took away the default this file stands in place of, on {when(entry.defaultRemoved)}.
+                </p>
+              )}
+            </>
           )}
           {entry === undefined ? null : <PinPanel entry={entry} chat={props.chat} agents={shown.agents} busy={shown.busy} pinning={shown.pinning} onPin={props.onPin} onPinning={props.onPinning} />}
           {props.unread ? (

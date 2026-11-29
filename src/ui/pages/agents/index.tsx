@@ -10,6 +10,8 @@ import { useApp } from "../../app";
 import { Badge, Banner, Button, Empty, PageHeader } from "../../../frontend/components";
 import type { PageEntry } from "../../page-entry";
 import { useRead } from "../../reading";
+import { useSelect } from "../../store";
+import { inViewOf, UPDATES_VIEW, updatesWatch } from "../../updates";
 import { LEVEL_WORDS } from "../../words";
 import { useSettings } from "../settings";
 import { AgentOpen } from "./open";
@@ -32,7 +34,8 @@ export function runsWords(agent: ListedDefinition): string {
   return `${connection.name}${model === null ? "" : ` · ${model}`}${effort === null ? "" : ` · ${effort}`}${sent !== null && sent !== effort ? ` (sent ${sent})` : ""}`;
 }
 
-export function AgentLine(props: { agent: ListedDefinition; open: boolean; onOpen(): void }) {
+/** A definition in the list; `waits`: it is a file of his own that an update changed the shipped definition under, not yet settled. */
+export function AgentLine(props: { agent: ListedDefinition; open: boolean; waits?: boolean; onOpen(): void }) {
   const { agent } = props;
   return (
     <li class="lre-listrow">
@@ -49,6 +52,7 @@ export function AgentLine(props: { agent: ListedDefinition; open: boolean; onOpe
           <span class="lre-inline">
             <Badge>{LEVEL_WORDS[agent.level]}</Badge>
             {agent.off ? <Badge tone="warn">off</Badge> : null}
+            {props.waits === true ? <Badge tone="warn">an update waits</Badge> : null}
           </span>
         </span>
       </button>
@@ -72,6 +76,10 @@ export function AgentsPage(props: { chat: string | null; at: readonly string[] |
   const list = sortedAgents(agents.value?.agents ?? []);
   const open = name === null || skillsOpen ? null : (list.find((a) => a.name === name) ?? null);
   const go = (to: string | null): void => app.go({ page: "agents", chat, at: to === null ? [] : [to] });
+  // His own definitions that an update changed the shipped one under (D58), as every page shares them: marked here, and taken on the Files page's list.
+  const watch = updatesWatch(app.client);
+  const waits = useSelect(watch.held, (reply) => reply);
+  const waiting = new Set((waits?.files ?? []).filter((f) => f.settled === null && inViewOf(f, chat)).map((f) => f.path));
   return (
     <div class="lre-stack rpe-page" data-page="agents">
       <PageHeader
@@ -112,7 +120,7 @@ export function AgentsPage(props: { chat: string | null; at: readonly string[] |
             ) : (
               <ul class="lre-list" data-agents>
                 {list.map((a) => (
-                  <AgentLine key={`${a.level}:${a.path}`} agent={a} open={open?.name === a.name} onOpen={() => go(a.name)} />
+                  <AgentLine key={`${a.level}:${a.path}`} agent={a} open={open?.name === a.name} waits={waiting.has(a.path)} onOpen={() => go(a.name)} />
                 ))}
               </ul>
             )}
@@ -123,17 +131,28 @@ export function AgentsPage(props: { chat: string | null; at: readonly string[] |
               {open === null ? (
                 <p class="lre-muted rpe-line">{agents.loading ? "Reading the definitions…" : "No definition of that name is in force."}</p>
               ) : (
-                <AgentOpen
-                  key={`${open.level}:${open.path}`}
-                  chat={chat}
-                  agent={open}
-                  connections={connections.value?.connections ?? []}
-                  settings={settings.shown}
-                  {...settings.actions}
-                  onChanged={() => setChanged((n) => n + 1)}
-                  onConnection={(id) => app.go({ page: "connections", chat, at: [id] })}
-                  onFile={(path) => app.go({ page: "files", chat, at: [path] })}
-                />
+                <>
+                  {waiting.has(open.path) ? (
+                    <Banner tone="warn" icon="alert" title={`An update changed the shipped ${open.name} under your own`} actions={<Button onClick={() => app.go({ page: "files", chat, at: [UPDATES_VIEW] })}>See what it brought</Button>}>
+                      <span data-update-waits={open.name}>Your definition stands as you left it, so what the update brought does not reach this agent until you take it.</span>
+                    </Banner>
+                  ) : null}
+                  <AgentOpen
+                    key={`${open.level}:${open.path}`}
+                    chat={chat}
+                    agent={open}
+                    connections={connections.value?.connections ?? []}
+                    settings={settings.shown}
+                    {...settings.actions}
+                    onChanged={() => {
+                      setChanged((n) => n + 1);
+                      // A definition saved or reset here may be one an update waited for: the notice above every page follows.
+                      watch.read().catch(() => undefined);
+                    }}
+                    onConnection={(id) => app.go({ page: "connections", chat, at: [id] })}
+                    onFile={(path) => app.go({ page: "files", chat, at: [path] })}
+                  />
+                </>
               )}
             </div>
           )}
