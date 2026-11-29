@@ -25,7 +25,7 @@ function talk(over: Partial<TalkShown> = {}): TalkShown {
 const ENTRIES: TalkEntryShown[] = [
   { kind: "user", id: "e1", at: 1_000, text: "Build me a harbour town" },
   { kind: "agent", id: "e2", at: 1_100, agent: AGENT, text: "I will start with **the docks**.", thinking: "He wants a town by the sea." },
-  { kind: "tool", id: "e3", at: 1_200, agent: AGENT, call: "c1", tool: "world_create", arguments: { name: "Saltmere" }, answer: 'Made the world Saltmere.{"receipt":{"changed":["world Saltmere"],"changes":[7,8]}}', changes: [7, 8] },
+  { kind: "tool", id: "e3", at: 1_200, agent: AGENT, call: "c1", tool: "world_create", arguments: { name: "Saltmere" }, answer: 'Made the world Saltmere.{"receipt":{"changed":["world Saltmere"],"changes":[7,8]}}', changes: [7, 8], undone: [] },
   { kind: "user", id: "e4", at: 1_300, text: "Add a lighthouse too", steer: true },
   { kind: "user", id: "e4b", at: 1_350, text: "And a breakwater", unanswered: true },
 ];

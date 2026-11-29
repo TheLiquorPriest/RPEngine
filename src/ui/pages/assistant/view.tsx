@@ -105,6 +105,9 @@ function Welcome(props: { onAsk(text: string): void }) {
   );
 }
 
+/** What a change says that an Undo of another change of its edit took back with it. */
+const UNDONE_WITH_IT = "Undone already: it was taken back with the rest of its edit.";
+
 /** One change a tool call made, with its Undo, or what its Undo said. */
 function ChangeLine(props: { change: number; said: string | undefined; busy: boolean; onUndo(): void }) {
   return (
@@ -150,7 +153,7 @@ function ToolEntry(props: { entry: Extract<TalkEntryShown, { kind: "tool" }>; th
       {changes.length === 0 ? null : (
         <ul class="rpe-plain lre-stack" data-changes>
           {changes.map((change) => (
-            <ChangeLine key={change} change={change} said={thread.undone[change]} busy={thread.busy === change} onUndo={() => props.onUndo(change)} />
+            <ChangeLine key={change} change={change} said={thread.undone[change] ?? (entry.undone.includes(change) ? UNDONE_WITH_IT : undefined)} busy={thread.busy === change} onUndo={() => props.onUndo(change)} />
           ))}
         </ul>
       )}

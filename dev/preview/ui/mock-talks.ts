@@ -37,7 +37,7 @@ function respond(thread: Thread, message: string, send: Send): void {
   const call = `call-${made}`;
   const t0 = 300 + thinking.split(" ").length * 60;
   at(t0 + 100, () => {
-    thread.entries.push({ kind: "agent", id: `${id}-a${made}`, at: Date.now(), agent: AGENT, text: "", thinking }, { kind: "tool", id: `${id}-t${made}`, at: Date.now(), agent: AGENT, call, tool: "world_apply", arguments: { operations: [{ op: "set", entity: "the_lighthouse", field: "colour", value: "red" }] }, answer: "", changes: [] });
+    thread.entries.push({ kind: "agent", id: `${id}-a${made}`, at: Date.now(), agent: AGENT, text: "", thinking }, { kind: "tool", id: `${id}-t${made}`, at: Date.now(), agent: AGENT, call, tool: "world_apply", arguments: { operations: [{ op: "set", entity: "the_lighthouse", field: "colour", value: "red" }] }, answer: "", changes: [], undone: [] });
     trace("tool_started", { tool: "world_apply", call });
   });
   const ids = [++changes, ++changes];
