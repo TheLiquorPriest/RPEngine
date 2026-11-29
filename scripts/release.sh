@@ -12,7 +12,10 @@
 # same tag, v<VERSION>-<type> (no suffix for stable). Nothing leaves this machine. --dry-run stops once the
 # built tree is assembled and writes nothing outside .verify/. Finder's .DS_Store files, which macOS may drop
 # into any folder at any moment, are left out of the comparison of the two builds, the assembled tree, its
-# count and the install repository's commit; nothing else is left out.
+# count and the install repository's commit; nothing else is left out. A folder the script removes (the
+# build's dist, left from the last cut and again between the two builds, and the assembled tree) is cleared of
+# those files first and the removal is tried a few times, so one dropped in while it goes does not stop the
+# cut; if something else stays in the way, the script says what.
 #
 # publish: pushes exactly what the last cut made: this repository's branch and tag, and the install
 # repository's built-files commit to its channel with the tag. Cut first, play the build in the environment,
@@ -37,6 +40,22 @@ LAST="$V.last-cut"
 sums() { (cd "$1" && find . -type f ! -name .DS_Store | LC_ALL=C sort | while read -r f; do if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$f"; else sha256sum "$f"; fi; done); }
 # Removes the .DS_Store files Finder dropped under a folder.
 nofinder() { find "$1" -name .DS_Store -type f -exec rm -f {} +; }
+# Removes a folder, though Finder may drop a .DS_Store into it while it goes and so stop the removal on
+# "Directory not empty": those files go first and the removal is tried again, five times, a second apart. A
+# folder that still stands is listed (the first twenty entries) and the cut stops.
+remove() {
+  local dir="$1" try why=""
+  for try in 1 2 3 4 5; do
+    [ -e "$dir" ] || return 0
+    nofinder "$dir" 2>/dev/null || true
+    why="$(rm -rf "$dir" 2>&1)" || true
+    [ -e "$dir" ] || return 0
+    sleep 1
+  done
+  printf 'release: what is in the way in %s:\n' "$dir" >&2
+  { find "$dir" 2>&1 | head -20 >&2; } || true
+  die "$dir would not go after five tries (${why:-rm said nothing})"
+}
 
 publish() {
   [ -f "$LAST" ] || die "nothing cut here waits to be published"
@@ -86,6 +105,7 @@ EOF
   # The clean checkout: this commit and nothing else.
   if ! git worktree list --porcelain | grep -qx "worktree $V"; then git worktree add -q --detach "$V" "$src"; fi
   git -C "$V" checkout -q -f --detach "$src"
+  remove "$V/dist"
   git -C "$V" clean -fdxq -e node_modules
   (
     cd "$V"
@@ -101,7 +121,7 @@ EOF
     "$BUN" run build >/dev/null
     [ "$("$BUN" dist/rpe.js --version | head -1)" = "rpe $id" ] || die "the build does not say rpe $id"
     sums dist > "$V.sums-1"
-    rm -rf dist
+    remove dist
     "$BUN" run build >/dev/null
     sums dist > "$V.sums-2"
     cmp -s "$V.sums-1" "$V.sums-2" || die "two builds of the same commit differ"
@@ -110,7 +130,7 @@ EOF
 
   # The tree Lumiverse installs: the built files, the manifest with this version, and what a reader needs.
   local tree="$V/.tree"
-  rm -rf "$tree"; mkdir -p "$tree"
+  remove "$tree"; mkdir -p "$tree"
   cp -R "$V/dist" "$tree/dist"
   cp -R "$V/docs" "$tree/docs"
   cp "$V/README.md" "$V/NOTICE" "$V/THIRD-PARTY-NOTICES.md" "$tree/"
