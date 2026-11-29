@@ -25,7 +25,7 @@ test("a talk of a chat and a talk of no chat each find chats_list in the chats f
     expect(offer.family("chats_list")).toBe("chats");
     const answer = await offer.call("chats_list");
     expect(answer?.error).toBeUndefined();
-    expect(linesOf(answer)).toEqual(["1 chat, the most recently played first, then those never played, by name."]);
+    expect(linesOf(answer)).toEqual(["1 chat, the most recently played first, then those never played, by name; 1 of them plays a world (its `world` is true). Which world each plays, and how many chats play each world, world_chats says."]);
     expect(dataOf(answer)).toEqual([{ chats: page.body.chats } as never]);
     expect(page.body.chats).toMatchObject([{ id: CHAT, played: false, world: true }]);
   }

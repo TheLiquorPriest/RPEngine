@@ -337,10 +337,21 @@ export const family: AssistantFamily = {
         return await serving(call, async (service, user) => {
           const world = text(args.world);
           const chat = text(args.chat);
-          const chats = await service.chats.chatsOf(user, { ...(world === "" ? {} : { world }), ...(chat === "" ? {} : { chat }) });
+          const { chats, unread } = await service.chats.chatsWithGaps(user, { ...(world === "" ? {} : { world }), ...(chat === "" ? {} : { chat }) });
+          // How many play each world, counted here so that nothing needs counting: the worlds are told apart by id (two may share a name), the chats of none are not in it.
+          const counted = new Map<string, { world: string; name: string; chats: number; behind: number }>();
+          for (const c of chats) {
+            const of = counted.get(c.world) ?? { world: c.world, name: c.worldName, chats: 0, behind: 0 };
+            counted.set(c.world, { ...of, chats: of.chats + 1, behind: of.behind + (c.behind ? 1 : 0) });
+          }
+          const worlds = [...counted.values()].sort((a, b) => a.name.localeCompare(b.name) || (a.world < b.world ? -1 : 1));
+          const behind = chats.filter((c) => c.behind).length;
+          const said = { world, chat, n: chats.length, one: chats.length === 1, worlds: worlds.length, behind, anyBehind: behind > 0, unreadable: unread.length, oneUnreadable: unread.length === 1, anyUnreadable: unread.length > 0 };
           const reply = call.reply();
-          if (chats.length === 0) return reply.line("chats_none");
-          return reply.line("chats_listed", { n: chats.length, one: chats.length === 1, anyBehind: chats.some((c) => c.behind) }).data({ chats: plain(chats) });
+          const data = { chats: plain(chats), worlds: plain(worlds), unreadable: unread };
+          const asked = chat !== "" ? "chat" : world !== "" ? "world" : "all";
+          if (chats.length === 0) return unread.length > 0 ? reply.line(`chats_none_${asked}`, said).data(data) : reply.line(`chats_none_${asked}`, said);
+          return reply.line(`chats_of_${asked}`, { ...said, name: worlds[0]?.name ?? "", worldId: worlds[0]?.world ?? "" }).data(data);
         });
       },
     },

@@ -3423,7 +3423,7 @@ Worked example:
 
 #### chats_list
 
-Lists the chats RPE knows of, as the Chats page lists them: those RPE played, the most recently played first, then those it holds but has not played, by name. Each comes with its id, its name, when RPE last played it, whether a run of it goes on now, and whether it plays a world. Nothing is changed.
+Lists the chats RPE knows of, as the Chats page lists them: those RPE played, the most recently played first, then those it holds but has not played, by name. Each comes with its id, its name, when RPE last played it, whether a run of it goes on now, and whether it plays a world: `world` is true when RPE's record of the chat names a world, and the answer says how many of the chats do. Which world each plays, and how many chats play each world, world_chats says. Nothing is changed.
 
 Reads; changes nothing.
 
@@ -6470,7 +6470,7 @@ Worked example:
 
 #### worlds_list
 
-Lists the user's stored worlds, by name, as the Worlds page does: each with its id, its name, its head revision, every revision it has and the id of its lore book. A world is named by its id in every other tool of this family. Nothing is changed.
+Lists the user's stored worlds, by name, as the Worlds page does: each with its id, its name, its head revision, every revision it has and the id of its lore book. A world is named by its id in every other tool of this family; two worlds may share a name. It does not say which chats play a world or how many: world_chats does, with `world`. Nothing is changed.
 
 Reads; changes nothing.
 
@@ -6728,13 +6728,13 @@ Worked example:
 
 #### world_chats
 
-Lists the chats that play one of the user's worlds (one world's, or one chat's), each with its name, the world and the revision it plays now, the world's head, and whether it is behind it (a newer revision exists than it plays), and why a chat cannot be moved on where it cannot. Read it before you delete a world or move a chat on. Nothing is changed.
+Lists the chats that play one of the user's worlds. A chat plays a world when RPE's record of the chat names it: it is the chats whose `world` is true in chats_list, and this tool says which world each plays. With `world`, only that world's chats, counted in the answer; with `chat`, only that chat; with neither, every chat of every one of the user's worlds, each once with its world, and the answer says how many play each world (`worlds` in the data): the number at the head of that answer is all of them together, not one world's. Each chat comes with its name, the world and the revision it plays now, the world's head, and whether it is behind it (a newer revision exists than it plays), and why a chat cannot be moved on where it cannot. Two worlds may share a name: tell them by id. A chat RPE's record names a world for but whose state RPE cannot read is not listed: the answer says how many, and their ids are under `unreadable`. Read it before you delete a world or move a chat on. Nothing is changed.
 
 Reads; changes nothing.
 
 | Argument | Shape | Needed | What it is |
 |---|---|---|---|
-| `world` | text |  | Only the chats that play this world, by its id. |
+| `world` | text |  | Only the chats that play this world, by its id as worlds_list gives it. |
 | `chat` | text |  | Only this chat, if it plays a world. |
 
 Worked example:

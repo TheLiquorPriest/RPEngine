@@ -17,7 +17,9 @@ export const family: AssistantFamily = {
         const chats = await listChats(call.deps.turns(), call.scope.user, call.deps.chatName);
         const reply = call.reply();
         if (chats.length === 0) return reply.line("chats_none");
-        return reply.line("chats_listed", { n: chats.length, one: chats.length === 1 }).data({ chats: chats.map((c) => ({ ...c })) });
+        // How many of them play a world, counted here so that nothing needs counting.
+        const playing = chats.filter((c) => c.world).length;
+        return reply.line("chats_listed", { n: chats.length, one: chats.length === 1, playing, onePlaying: playing === 1 }).data({ chats: chats.map((c) => ({ ...c })) });
       },
     },
   ],
