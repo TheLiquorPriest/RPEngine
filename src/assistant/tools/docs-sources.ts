@@ -1,5 +1,6 @@
-// What the Assistant's docs tools (`docs.ts`) read: RPE's own documents, which sit beside the app (`docs/` in the install tree: the
-// build puts the documents of the build it runs there); the harness's own, beside them (`docs-harness/`, which the build copies from the
+// What the Assistant's docs tools (`docs.ts`) read: RPE's own documents, which the build puts beside the app inside the web app's folder
+// (`ui/_docs/rpe/`, the documents of the build it runs; a server of an earlier build copies that folder whole at its Update, and the
+// web app's route serves none of it); the harness's own, beside them (`ui/_docs/rph/`, which the build copies from the
 // harness package's `docs/`), where definitions, rules, hooks, skills and the files' headers are explained; and, where the setting
 // `docs.lumiverseFolder` names Lumiverse's folder, Lumiverse's own user guides and developer docs, read from that folder's files
 // (`user-docs/docs` and `developer-docs/docs`). Nothing is read from the network, and nothing of Lumiverse's is copied or kept past the
@@ -10,10 +11,10 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { FENCE, HEADING, partsOf, type Section, sectionsOf } from "../../shared/docs-rank";
 
-/** RPE's own documents: the folder beside the app, which the build stamps (`RPE_DOCS_DIR`), else the repository's `docs/`. */
+/** RPE's own documents: the folder the build stamps (`RPE_DOCS_DIR`, `ui/_docs/rpe/` beside the app), else the repository's `docs/`. */
 export const RPE_DOCS = fileURLToPath(new URL(process.env.RPE_DOCS_DIR ?? "../../../docs/", import.meta.url));
 
-/** The harness's own documents: the folder beside the app, which the build stamps (`RPH_DOCS_DIR`), else the harness package's `docs/` in this checkout's `node_modules`. */
+/** The harness's own documents: the folder the build stamps (`RPH_DOCS_DIR`, `ui/_docs/rph/` beside the app), else the harness package's `docs/` in this checkout's `node_modules`. */
 export const RPH_DOCS = fileURLToPath(new URL(process.env.RPH_DOCS_DIR ?? "../../../node_modules/rp-harness/docs/", import.meta.url));
 
 /** Where each of Lumiverse's two sets of docs is below its folder. */

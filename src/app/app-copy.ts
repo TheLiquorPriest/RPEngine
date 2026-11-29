@@ -5,7 +5,7 @@
 // the copy it replaces as known-good; a unit's pre-start step, written here once and never replaced by
 // an update, puts the known-good copy back when a swapped-in build does not come up.
 //
-//   <data>/app/current/      the copy the service runs: rpe.js, guidance/, guidance-harness/, ui/, docs/, docs-harness/
+//   <data>/app/current/      the copy the service runs: rpe.js, guidance/, guidance-harness/, ui/ (its _docs/ the build's documents), and whatever else a later build's statement names
 //   <data>/app/known-good/   the copy the last swap replaced
 //   <data>/app/next/         a build being checked; gone once it is swapped in or refused
 //   <data>/app/source.json   the file updates come from: { file, recorded }
@@ -14,16 +14,15 @@
 //   <data>/app/before-start.mjs  the pre-start step
 
 import { existsSync } from "node:fs";
-import { cp, mkdir, rename, rm } from "node:fs/promises";
+import { cp, mkdir, readFile, rename, rm } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { isRecord } from "../shared/json";
-import { statedHash, STATEMENT_FILE, verifyBuild } from "./build-statement";
+import { readStatement, statedHash, statedNames, STATEMENT_FILE, verifyBuild } from "./build-statement";
 import { ownerOnlyFolder, readText, writeWhole } from "./disk";
 import type { CopyUpdate } from "./update";
 
-/** The app file in a build's folder, and the folders the app reads beside it. The documents (RPE's and RPH's) are the build's own and not needed to run it: copied where they are there. */
+/** The app file in a build's folder. */
 export const APP_FILE = "rpe.js";
-export const BESIDE_APP = ["guidance", "guidance-harness", "ui", "docs", "docs-harness"] as const;
 /** The folders without which a build cannot run. */
 const REQUIRED = ["guidance", "guidance-harness"] as const;
 
@@ -92,15 +91,20 @@ export function buildRefusal(appFile: string): string | null {
   return missing.length === 0 ? null : `${folder} has no ${missing.join(" and no ")} beside ${basename(appFile)}: RPE reads its shipped files from there, so this is not a whole build. Build it first (bun run build).`;
 }
 
-/** Copies the build whose app file is `appFile` (the file and the folders it reads beside it) into `into`, made new. */
+/**
+ * Copies the build whose app file is `appFile` into `into`, made new: the file, its statement, and every name beside it the statement
+ * names (this build's own where it has none), so a later build that ships a folder this one has never heard of is copied whole.
+ */
 export async function copyBuild(appFile: string, into: string): Promise<void> {
   const why = buildRefusal(appFile);
   if (why !== null) throw new Error(why);
+  const from = dirname(appFile);
+  const stated = existsSync(join(from, STATEMENT_FILE)) ? readStatement(await readFile(join(from, STATEMENT_FILE), "utf8")) : null;
   await rm(into, { recursive: true, force: true });
   await mkdir(into, { recursive: true });
   await cp(appFile, join(into, APP_FILE));
-  if (existsSync(join(dirname(appFile), STATEMENT_FILE))) await cp(join(dirname(appFile), STATEMENT_FILE), join(into, STATEMENT_FILE));
-  for (const name of BESIDE_APP) if (existsSync(join(dirname(appFile), name))) await cp(join(dirname(appFile), name), join(into, name), { recursive: true });
+  if (existsSync(join(from, STATEMENT_FILE))) await cp(join(from, STATEMENT_FILE), join(into, STATEMENT_FILE));
+  for (const name of statedNames(stated)) if (name !== APP_FILE && existsSync(join(from, name))) await cp(join(from, name), join(into, name), { recursive: true });
 }
 
 /** The file updates come from, as the install recorded it; null where none is recorded. */

@@ -46,6 +46,7 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpat
 import { dirname, join, relative, resolve, sep } from "node:path";
 import pkg from "../package.json";
 import { statedHash, STATEMENT_FILE, statementOf, statementText } from "../src/app/build-statement";
+import { UI_DOCS } from "../src/app/ui";
 import { installScan } from "./install-scan";
 import { writeFamilyList } from "./assistant/families";
 import { writeCallList } from "./ui/calls";
@@ -76,6 +77,9 @@ const ENTRIES = { app: "src/app/main.ts", backend: "src/ext/backend.ts", loader:
 /** The frontend's entry, written here and never to disk: the extension's loader around the UI's extension shell. */
 const FRONTEND_ENTRY = join(ROOT, "scripts", "frontend-entry.ts");
 
+/** The build's documents, RPE's and RPH's, inside the web app's folder (`UI_DOCS`, which says why there). */
+const DOCS_IN_UI = `${OUT.ui}/${UI_DOCS}`;
+
 /**
  * What the application reads from disk as it runs, beside itself in dist/: each stamped into it as a
  * path from the bundle's own URL, for the code that finds it to read as
@@ -89,13 +93,13 @@ const BESIDE_APP = {
   /** The web app, served at /ui/. */
   ui: { stamp: "process.env.RPE_UI_DIR", dir: OUT.ui },
   /** RPE's documents, the repository's docs/: the running copy always holds those of the build it runs. */
-  docs: { stamp: "process.env.RPE_DOCS_DIR", dir: "docs" },
+  docs: { stamp: "process.env.RPE_DOCS_DIR", dir: `${DOCS_IN_UI}/rpe` },
   /** RPH's documents, the harness package's docs/. */
-  harnessDocs: { stamp: "process.env.RPH_DOCS_DIR", dir: "docs-harness" },
+  harnessDocs: { stamp: "process.env.RPH_DOCS_DIR", dir: `${DOCS_IN_UI}/rph` },
 } as const;
 
-/** What a server needs of dist/ to run RPE: the application and what it reads beside itself. */
-export const SERVER: readonly string[] = [OUT.app, OUT.statement, ...Object.values(BESIDE_APP).map(({ dir }) => dir)];
+/** What a server needs of dist/ to run RPE: the application and the folders it reads beside itself (the documents are inside the web app's). */
+export const SERVER: readonly string[] = [OUT.app, OUT.statement, ...new Set(Object.values(BESIDE_APP).map(({ dir }) => dir.split("/")[0] as string))];
 
 /**
  * Optional requires of packages nothing here installs, left in every bundle as a `require` of the
@@ -330,7 +334,7 @@ async function main(argv: readonly string[]): Promise<number> {
     if (pages) {
       add(OUT.frontend, "the extension's frontend");
       add(OUT.widget, "the extension's second file: the kept views, loaded when one is first shown");
-      for (const file of filesUnder(join(DIST, OUT.ui))) rows.push([`dist/${relative(DIST, file.path)}`, sizeWords(file.size), "the web app"]);
+      for (const file of filesUnder(join(DIST, OUT.ui))) if (!relative(DIST, file.path).startsWith(`${DOCS_IN_UI}/`)) rows.push([`dist/${relative(DIST, file.path)}`, sizeWords(file.size), "the web app"]);
     }
     add(OUT.kit, "the agent kit");
     add(OUT.core, "the command line and MCP server");
