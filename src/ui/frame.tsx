@@ -1,7 +1,8 @@
 // The frame both shells put the pages in: the bars that offer the pages (`PagesBar`, made from the pages'
 // own entries, `page-list.ts`), which page a route shows (`PageFor`), and what stands above and in front
 // of the page: the line that says which road the page reaches RPE by, what the extension lacks and what
-// went wrong (`Frame`). A page is offered by both shells by its own entry, with no edit here.
+// went wrong, and what an update left waiting for the user's own files (`Frame`). A page is offered by
+// both shells by its own entry, with no edit here.
 
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Icon, type IconName } from "./icons";
@@ -12,7 +13,8 @@ import { Badge, Banner, Button, Disclosure, Empty } from "../frontend/components
 import type { ClientState, RpeClient } from "./client";
 import type { PageEntry } from "./page-entry";
 import { PAGES } from "./page-list";
-import { errorWords } from "./words";
+import { UPDATES_VIEW, updatesWatch } from "./updates";
+import { errorWords, num } from "./words";
 
 /** Where a page's navigation entry goes, for the chat the page is on: a page that is about a chat, or can show one's own levels, takes it. */
 export function routeFor(id: string, chat: string | null, pages: readonly PageEntry[] = PAGES): Route {
@@ -308,10 +310,32 @@ export function lackedBy(word: ExtensionWord): readonly MissingPermissionShown[]
 }
 
 /**
- * What both shells put the pages in: the road line, how RPE's extension stands, and the page. While the
- * extension lacks a permission no page is shown: the notice stands in front of them (the page behind it
+ * What an update left waiting (D58), above every page until nothing waits: how many shipped files it changed that the user keeps
+ * a copy of his own of, that his copies stand as he left them, and the way to the list of them, where each is taken or kept.
+ * Nothing while none waits. `onList` is null on the list itself.
+ */
+export function UpdatesNotice(props: { waiting: number; onList: (() => void) | null }) {
+  const { onList } = props;
+  if (props.waiting === 0) return null;
+  const one = props.waiting === 1;
+  return (
+    <Banner
+      tone="warn"
+      icon="alert"
+      title={one ? "An update changed a shipped file you keep your own copy of" : `An update changed ${num(props.waiting)} shipped files you keep your own copy of`}
+      {...(onList === null ? {} : { actions: <Button onClick={onList}>{one ? "See it" : "See them"}</Button> })}
+    >
+      <span data-updates-waiting={props.waiting}>{one ? "Your copy stands as you left it" : "Your copies stand as you left them"}, so what the update brought does not reach your agents until you take it.</span>
+    </Banner>
+  );
+}
+
+/**
+ * What both shells put the pages in: the road line, how RPE's extension stands, what an update left waiting, and the page. While
+ * the extension lacks a permission no page is shown: the notice stands in front of them (the page behind it
  * stays as it was, out of reach and out of sight), it cannot be dismissed, and it goes only when the
- * permission is granted, the moment RPE or the extension says so.
+ * permission is granted, the moment RPE or the extension says so. What an update left waiting is read once, when the page first
+ * reaches RPE, and again when a page acts on it (`updates.ts`): never on a timer.
  */
 export function Frame(props: { route: Route; pages?: readonly PageEntry[] }) {
   const app = useApp();
@@ -325,6 +349,12 @@ export function Frame(props: { route: Route; pages?: readonly PageEntry[] }) {
     return watching.stop;
   }, []);
   const reached = state.phase === "direct" || state.phase === "relay";
+  const watch = updatesWatch(app.client);
+  const updates = useSelect(watch.held, (reply) => reply);
+  useEffect(() => {
+    if (reached) watch.once();
+  }, [reached]);
+  const listing = props.route.page === "files" && props.route.at?.[0] === UPDATES_VIEW;
   const word: ExtensionWord = { rpe: reached ? heard.rpe : null, own, problem: reached ? heard.problem : null };
   const notice = <ExtensionNotice word={word} onCheck={() => watcher.current?.check()} />;
   const blocked = lackedBy(word).length > 0;
@@ -334,6 +364,7 @@ export function Frame(props: { route: Route; pages?: readonly PageEntry[] }) {
         {/* The web app is always on the direct road (plan §4.3): it says its road only while it is not on it. */}
         {app.shell === "web" && state.phase === "direct" ? null : <RoadLine state={state} onRetry={() => app.client.reconnect()} />}
         {blocked ? null : notice}
+        {blocked || updates === null ? null : <UpdatesNotice waiting={updates.waiting} onList={listing ? null : () => app.go({ page: "files", chat: props.route.chat ?? null, at: [UPDATES_VIEW] })} />}
       </div>
       <div class="rpe-frame" data-blocked={blocked ? "yes" : "no"}>
         <div class="rpe-frame-page" aria-hidden={blocked ? "true" : undefined} {...(blocked ? { inert: true } : {})}>

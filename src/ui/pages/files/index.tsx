@@ -12,18 +12,20 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { useApp } from "../../app";
-import { Disclosure, PageHeader } from "../../../frontend/components";
+import { Button, Disclosure, PageHeader } from "../../../frontend/components";
 import type { PageEntry } from "../../page-entry";
 import { siteStorage, useUiSetting } from "../../ui-settings";
+import { inViewOf, updateKey, UPDATES_VIEW, updatesWatch } from "../../updates";
 import { Browser } from "./browse";
 import { type MakeActions, MovePanel, NewFile, UploadFile } from "./make";
-import { type FilesControl, type FilesLimits, type FilesShown, entryOf, filesCalls, filesControl, folderOf, NO_FILES, unsaved } from "./model";
+import { type FilesCalls, type FilesControl, type FilesLimits, type FilesShown, entryOf, filesCalls, filesControl, folderOf, NO_FILES, unsaved } from "./model";
 import { type OpenActions, OpenPanel } from "./open";
 import { PinsSection } from "./pins";
 import { OpenTabs } from "./tabs";
 import { unreadIn } from "./standing";
 import { StackSection } from "./stack";
 import { type SuggestionActions, SuggestionsSection } from "./suggestions";
+import { type UpdateActions, UpdateNote, UpdatesList } from "./updates";
 import { VersionedSection } from "./versions";
 import { Waiting } from "./waiting";
 import { saveAs } from "./download";
@@ -31,7 +33,7 @@ import { saveAs } from "./download";
 export type { FilesCalls, FilesShown, OpenFile } from "./model";
 export { filesCalls, filesControl, NO_FILES } from "./model";
 
-export interface FilesViewProps extends OpenActions, SuggestionActions, MakeActions {
+export interface FilesViewProps extends OpenActions, SuggestionActions, MakeActions, UpdateActions {
   chat: string | null;
   shown: FilesShown;
   /** Shows the tab of a file open, closes one (asking where it holds unsaved text), and answers that question. */
@@ -64,53 +66,73 @@ export interface FilesViewProps extends OpenActions, SuggestionActions, MakeActi
 
 export function FilesView(props: FilesViewProps) {
   const { shown } = props;
+  const { updates } = shown;
   const open = shown.open;
   const entry = open === null ? undefined : entryOf(shown.browse, open.path);
   const unread = unreadIn(shown.browse.items);
+  // The update that waits for the open file, where one does: the file of this view at the path open. While its merge is being settled the editor's own banner says the rest.
+  const behind = open === null || open.settling !== null ? undefined : updates.files?.find((f) => f.path === open.path && inViewOf(f, props.chat));
+  const waiting = (updates.files ?? []).filter((f) => f.settled === null && updates.done[updateKey(f)] === undefined).length;
+  const aside = open !== null || updates.viewing;
   return (
     <div class="lre-stack rpe-page" data-page="files" data-chat={props.chat ?? undefined}>
       <PageHeader title="Files" subtitle={props.chat === null ? "The agents' files: shipped, and yours." : "The agents' files by level: shipped, yours, and this chat's."} />
-      {open !== null ? null : (
+      {aside ? null : (
         <>
           <SuggestionsSection {...props} />
           <StackSection chat={props.chat} shown={shown} onStack={props.onStack} onApply={props.onApply} />
         </>
       )}
       <OpenTabs tabs={shown.tabs} active={shown.active} closing={shown.closing} onSelect={props.onSelect} onClose={props.onCloseTab} onDiscard={props.onDiscard} onKeep={props.onKeepOpen} />
-      <div class="rpe-files-split" data-open={open === null ? "no" : "yes"}>
-        <Browser
-          chat={props.chat}
-          browse={shown.browse}
-          tree={shown.tree}
-          openPath={open?.path ?? null}
-          deleting={shown.deleting}
-          acting={shown.acting}
-          busy={shown.busy}
-          onFolder={props.onFolder}
-          onSearch={props.onSearch}
-          onMore={props.onMore}
-          onOpen={props.onOpen}
-          onExpand={props.onExpand}
-          onExpandMore={props.onExpandMore}
-          onAct={props.onAct}
-          onMove={props.onMove}
-          onCopy={props.onCopy}
-          onRemoveFile={props.onRemoveFile}
-          onDownload={props.onDownload}
-          onRemoveFolder={props.onRemoveFolder}
-          onKeepFolder={props.onKeepFolder}
-          onSessions={props.onSessions}
-        />
-        {open === null ? null : (
-          <div class="lre-stack rpe-files-open">
-            <OpenPanel {...props} open={open} entry={entry} unread={unread.has(open.path)} />
-            {entry === undefined || open.mode !== "read" ? null : <MovePanel {...props} entry={entry} />}
-            {props.underOpen}
-          </div>
-        )}
-      </div>
-      {open !== null ? null : (
+      {updates.viewing ? (
+        <UpdatesList {...props} updates={updates} />
+      ) : (
+        <div class="rpe-files-split" data-open={open === null ? "no" : "yes"}>
+          <Browser
+            chat={props.chat}
+            browse={shown.browse}
+            tree={shown.tree}
+            openPath={open?.path ?? null}
+            deleting={shown.deleting}
+            acting={shown.acting}
+            busy={shown.busy}
+            onFolder={props.onFolder}
+            onSearch={props.onSearch}
+            onMore={props.onMore}
+            onOpen={props.onOpen}
+            onExpand={props.onExpand}
+            onExpandMore={props.onExpandMore}
+            onAct={props.onAct}
+            onMove={props.onMove}
+            onCopy={props.onCopy}
+            onRemoveFile={props.onRemoveFile}
+            onDownload={props.onDownload}
+            onRemoveFolder={props.onRemoveFolder}
+            onKeepFolder={props.onKeepFolder}
+            onSessions={props.onSessions}
+          />
+          {open === null ? null : (
+            <div class="lre-stack rpe-files-open">
+              <OpenPanel
+                {...props}
+                open={open}
+                entry={entry}
+                unread={unread.has(open.path)}
+                {...(behind === undefined ? {} : { updateNote: <UpdateNote file={behind} busy={updates.busy.includes(updateKey(behind))} refused={updates.refused[updateKey(behind)]} onUpdate={(how) => props.onUpdate(updateKey(behind), how)} onList={() => props.onUpdatesView(true)} /> })}
+              />
+              {entry === undefined || open.mode !== "read" ? null : <MovePanel {...props} entry={entry} />}
+              {props.underOpen}
+            </div>
+          )}
+        </div>
+      )}
+      {aside ? null : (
         <>
+          <div class="lre-inline rpe-wrap" data-updates-link={waiting}>
+            <Button size="sm" variant="ghost" onClick={() => props.onUpdatesView(true)}>
+              {waiting === 0 ? "Updates under your own files" : `Updates under your own files (${waiting} waiting)`}
+            </Button>
+          </div>
           <Disclosure summary="New file, folder or upload">
             <NewFile {...props} folder={shown.browse.folder} />
             <UploadFile {...props} folder={shown.browse.folder} known={shown.browse.items.map((item) => item.path)} />
@@ -127,17 +149,19 @@ export function FilesView(props: FilesViewProps) {
   );
 }
 
-/** The folder and the file an address names: a folder ends in `/`, a file does not, and `?` and words is a search across every level (a link from the Turns page); none: the chat's top. */
-export function startOf(at: readonly string[] | undefined): { folder: string; file: string | null; search?: string } {
+/** The folder and the file an address names: a folder ends in `/`, a file does not, `?` and words is a search across every level (a link from the Turns page), and `~updates` is the list of the updates that wait for his own files; none: the chat's top. */
+export function startOf(at: readonly string[] | undefined): { folder: string; file: string | null; search?: string; updates?: boolean } {
   const first = at?.[0];
   if (first === undefined || first === "") return { folder: "", file: null };
+  if (first === UPDATES_VIEW) return { folder: "", file: null, updates: true };
   if (first.startsWith("?")) return { folder: "", file: null, search: first.slice(1) };
   return first.endsWith("/") ? { folder: first.slice(0, -1), file: null } : { folder: folderOf(first), file: first };
 }
 
-/** The address of a folder, a file or a search, in the form `startOf` reads. */
-export function addressOf(folder: string | null, file: string | null, search = ""): string[] {
+/** The address of a folder, a file, a search or the list of updates, in the form `startOf` reads. */
+export function addressOf(folder: string | null, file: string | null, search = "", updates = false): string[] {
   if (file !== null) return [file];
+  if (updates) return [UPDATES_VIEW];
   if (search !== "") return [`?${search}`];
   return folder === null || folder === "" ? [] : [`${folder}/`];
 }
@@ -202,7 +226,18 @@ export function FilesPage(props: { chat: string | null; at?: readonly string[] }
   const address = (props.at ?? []).join("/");
   useEffect(() => {
     setShown(NO_FILES);
-    const made = filesControl(filesCalls(app.client, chat), () => limits.current, setShown, startOf(props.at), (name, text) => saveAs(name, text, revoke.current));
+    // The updates that wait for his own files are every page's (the frame's notice counts them): this page reads them through the one watch, so what it does with one shows at once above every page.
+    const watch = updatesWatch(app.client);
+    const calls: FilesCalls = { ...filesCalls(app.client, chat), updates: () => watch.read() };
+    const made = filesControl(
+      calls,
+      () => limits.current,
+      setShown,
+      startOf(props.at),
+      (name, text) => saveAs(name, text, revoke.current),
+      // A merge to settle of a file another chat's view holds is settled on that chat's Files page.
+      (file) => app.go({ page: "files", chat: file.chat, at: [UPDATES_VIEW] }),
+    );
     setControl(made);
     return () => made.stop();
   }, [chat]);
@@ -210,17 +245,18 @@ export function FilesPage(props: { chat: string | null; at?: readonly string[] }
     if (control === null || own.current === address) return;
     const to = startOf(props.at);
     if (to.file !== null) control.open(to.file);
+    else if (to.updates === true) control.viewUpdates(true);
     else if (to.search !== undefined) control.search(to.search);
     else control.folder(to.folder);
   }, [address]);
-  /** Keeps the address as the page stands: the folder shown, or the file open. */
+  /** Keeps the address as the page stands: the folder shown, the file open, or the list of updates. */
   useEffect(() => {
-    const next = addressOf(shown.browse.search === "" ? shown.browse.folder : null, shown.open?.path ?? null, shown.browse.search);
+    const next = addressOf(shown.browse.search === "" ? shown.browse.folder : null, shown.open?.path ?? null, shown.browse.search, shown.updates.viewing);
     const joined = next.join("/");
     if (joined === address || shown.browse.loading) return;
     own.current = joined;
     app.go({ page: "files", chat, at: next });
-  }, [shown.browse.folder, shown.browse.search, shown.browse.loading, shown.open?.path]);
+  }, [shown.browse.folder, shown.browse.search, shown.browse.loading, shown.open?.path, shown.updates.viewing]);
   const waiting = shown.open?.file == null ? null : <Waiting path={shown.open.path} text={shown.open.file.text} />;
   return (
     <FilesView
@@ -283,6 +319,13 @@ export function FilesPage(props: { chat: string | null; at?: readonly string[] }
       onCopy={(from, to) => control?.copy(from, to)}
       onRemoveFolder={(path, contents) => control?.removeFolder(path, contents)}
       onKeepFolder={() => control?.keepFolder()}
+      onUpdatesView={(viewing) => control?.viewUpdates(viewing)}
+      onUpdatesRead={() => control?.readUpdates()}
+      onUpdateLines={(key) => control?.updateLines(key)}
+      onUpdate={(key, how) => control?.applyUpdate(key, how)}
+      onUpdatesClean={() => control?.applyClean()}
+      onUpdateBack={(key) => control?.putBack(key)}
+      onLeaveSettling={() => control?.leaveSettling()}
     />
   );
 }
