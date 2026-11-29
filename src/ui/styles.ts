@@ -143,6 +143,8 @@ const OWN_CSS = `
 .rpe-talk-menu-list>button{display:flex;align-items:flex-start;gap:var(--lre-s2);min-height:44px;padding:var(--lre-s2);border:0;border-radius:var(--lre-r-sm);background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
 .rpe-talk-menu-list>button:hover,.rpe-talk-menu-list>button:focus-visible{background:var(--lre-well)}
 .rpe-talk-menu-words{display:flex;flex-direction:column;gap:2px;min-width:0}
+/* The web app at full width: the list and the thread each scroll on their own, as tall as the view below the page's head. */
+@container (min-width:900px){.rpe-page[data-page=assistant] .rpe-files-split[data-open=yes]{height:var(--rpe-split,70vh);align-items:stretch}.rpe-page[data-page=assistant] .rpe-files-split[data-open=yes]>*{min-height:0;overflow-y:auto;overscroll-behavior:contain}}
 .rpe-talk-user .rpe-pre{background:none;padding:0;margin:0}
 .rpe-talk-tool{padding:var(--lre-s2) var(--lre-s3);border:1px solid var(--lre-hairline);border-radius:var(--lre-r)}
 .rpe-talk-tool-name{font-family:var(--lre-mono);font-weight:600;overflow-wrap:anywhere}

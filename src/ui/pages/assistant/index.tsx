@@ -48,16 +48,18 @@ function toLatest(scroller: HTMLElement): void {
 }
 
 /**
- * What covers the bottom of the scroller's view (the web app's page bar; an on-screen keyboard, which shrinks the visual viewport and
- * not the layout), what covers its top (the web app's bar), and the room between them from `holder`'s top: `--rpe-lift`, `--rpe-top`
- * and `--rpe-room` on it.
+ * What of the view the page has, set on `holder` for its style: what covers the bottom of the thread's scroller (`--rpe-lift`: the web
+ * app's page bar; an on-screen keyboard, which shrinks the visual viewport and not the layout), what covers the top of the page's
+ * scroller (`--rpe-top`: the web app's bar), the room between them from `holder`'s top (`--rpe-room`), and the height that brings the
+ * split of the list and the thread to the bottom of the view with the page at its top (`--rpe-split`), so each scrolls on its own.
  */
 function measure(holder: HTMLElement, scroller: HTMLElement): void {
-  const isDocument = scroller === document.scrollingElement || scroller === document.documentElement;
-  const box = isDocument ? { top: 0, bottom: innerHeight } : scroller.getBoundingClientRect();
+  const boxOf = (el: HTMLElement): { top: number; bottom: number } => (el === document.scrollingElement || el === document.documentElement ? { top: 0, bottom: innerHeight } : el.getBoundingClientRect());
+  const page = scrollerOf(holder);
+  const pageBox = boxOf(page);
   const view = globalThis.visualViewport;
-  let bottom = Math.min(box.bottom, view ? view.offsetTop + view.height : innerHeight);
-  let covered = box.top;
+  let bottom = Math.min(pageBox.bottom, view ? view.offsetTop + view.height : innerHeight);
+  let covered = pageBox.top;
   for (const bar of document.querySelectorAll(".rpe-web-bottom")) {
     const r = bar.getBoundingClientRect();
     if (r.height > 0 && r.top < bottom && getComputedStyle(bar).position === "fixed") bottom = r.top;
@@ -67,9 +69,20 @@ function measure(holder: HTMLElement, scroller: HTMLElement): void {
     if (r.height > 0 && r.bottom > covered) covered = r.bottom;
   }
   const top = Math.max(covered, holder.getBoundingClientRect().top);
-  holder.style.setProperty("--rpe-lift", `${Math.max(0, Math.round(box.bottom - bottom))}px`);
-  holder.style.setProperty("--rpe-top", `${Math.max(0, Math.round(covered - box.top))}px`);
+  holder.style.setProperty("--rpe-lift", `${Math.max(0, Math.round(boxOf(scroller).bottom - bottom))}px`);
+  holder.style.setProperty("--rpe-top", `${Math.max(0, Math.round(covered - pageBox.top))}px`);
   holder.style.setProperty("--rpe-room", `${Math.max(240, Math.round(bottom - top))}px`);
+  const split = holder.querySelector<HTMLElement>(".rpe-files-split");
+  if (split !== null) {
+    // From the split's top to the view's bottom, less what the page holds below the split (the paddings of what holds it), with the
+    // page at its top.
+    let below = 0;
+    for (let at = split.parentElement; at !== null && at !== page && at !== document.documentElement; at = at.parentElement) {
+      const style = getComputedStyle(at);
+      below += (Number.parseFloat(style.paddingBottom) || 0) + (Number.parseFloat(style.borderBottomWidth) || 0);
+    }
+    holder.style.setProperty("--rpe-split", `${Math.max(320, Math.round(bottom - (split.getBoundingClientRect().top + page.scrollTop) - below))}px`);
+  }
 }
 
 export function AssistantPage(props: { chat: string | null; at?: readonly string[] }) {
@@ -96,6 +109,7 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
   const [behind, setBehind] = useState(false);
   const holder = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLElement | null>(null);
+  const unfollow = useRef<(() => void) | null>(null);
   const following = useRef(true);
   const landed = useRef<string | null>(null);
   const seen = useRef("");
@@ -150,28 +164,43 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
       live = false;
     };
   }, [chat]);
-  // The scroller, what is at the latest while he scrolls, and the room the view has as it changes (a keyboard opens, the page turns).
-  useEffect(() => {
+  /**
+   * The element the thread scrolls in now, measured, with his scrolling of it followed: the thread's own column where the wide web
+   * layout gives it one, else what the page scrolls in. Taken again whenever the layout may have changed.
+   */
+  const track = (): HTMLElement | null => {
     const el = holder.current;
-    if (el === null) return;
-    const s = scrollerOf(el);
-    scroller.current = s;
-    const target: HTMLElement | Window = s === document.scrollingElement || s === document.documentElement ? window : s;
-    const onScroll = (): void => {
-      following.current = atLatest(s);
-      if (following.current) setBehind(false);
-    };
-    const onResize = (): void => {
-      measure(el, s);
-      if (following.current) toLatest(s);
-    };
+    if (el === null) return null;
+    const own = el.querySelector<HTMLElement>(".rpe-open-session");
+    const s = own !== null && /auto|scroll/.test(getComputedStyle(own).overflowY) ? own : scrollerOf(el);
+    if (scroller.current !== s) {
+      unfollow.current?.();
+      scroller.current = s;
+      const target: HTMLElement | Window = s === document.scrollingElement || s === document.documentElement ? window : s;
+      const onScroll = (): void => {
+        following.current = atLatest(s);
+        if (following.current) setBehind(false);
+      };
+      target.addEventListener("scroll", onScroll, { passive: true });
+      unfollow.current = () => target.removeEventListener("scroll", onScroll);
+    }
     measure(el, s);
-    target.addEventListener("scroll", onScroll, { passive: true });
+    return s;
+  };
+  // The room the view has as it changes (a keyboard opens, the page turns, the window is made wider).
+  useEffect(() => {
+    const onResize = (): void => {
+      const s = track();
+      if (s !== null && following.current) toLatest(s);
+    };
+    track();
     addEventListener("resize", onResize);
     globalThis.visualViewport?.addEventListener("resize", onResize);
     globalThis.visualViewport?.addEventListener("scroll", onResize);
     return () => {
-      target.removeEventListener("scroll", onScroll);
+      unfollow.current?.();
+      unfollow.current = null;
+      scroller.current = null;
       removeEventListener("resize", onResize);
       globalThis.visualViewport?.removeEventListener("resize", onResize);
       globalThis.visualViewport?.removeEventListener("scroll", onResize);
@@ -179,7 +208,7 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
   }, []);
   // A thread opens at its latest words; what comes after follows only while he is at the latest.
   useLayoutEffect(() => {
-    const s = scroller.current;
+    const s = track();
     const thread = shown.thread;
     if (s === null || thread === null || drafting) return;
     const mark = `${thread.entries.length}:${thread.tail.content.length}:${thread.tail.thinking.length}:${thread.asks.length}:${thread.said ?? ""}`;
@@ -196,14 +225,17 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
     if (!grew) return;
     if (following.current) toLatest(s);
     else setBehind(true);
-  }, [shown.thread, drafting]);
-  // The box opened to take the page starts at the page's top, with the room measured there; closed, the thread is at its latest again.
+  }, [shown.thread, shown.open, drafting]);
+  // The box opened to take the page starts at the page's top, with the room measured there, and takes the keys; closed, the thread is
+  // at its latest again and the box keeps them. Nothing takes focus when the page first shows, so a phone opens no keyboard by itself.
+  const drafted = useRef(drafting);
   useLayoutEffect(() => {
+    if (drafted.current === drafting) return;
+    drafted.current = drafting;
     const el = holder.current;
-    const s = scroller.current;
+    if (drafting && scroller.current !== null) scroller.current.scrollTop = 0;
+    const s = track();
     if (el === null || s === null) return;
-    if (drafting) s.scrollTop = 0;
-    measure(el, s);
     if (!drafting) {
       following.current = true;
       setBehind(false);
