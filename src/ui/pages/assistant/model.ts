@@ -167,3 +167,78 @@ export function atWork(talk: TalkShown): boolean {
 export function withTalk(items: readonly TalkShown[], talk: TalkShown): TalkShown[] {
   return items.some((t) => t.id === talk.id) ? items.map((t) => (t.id === talk.id ? talk : t)) : [talk, ...items];
 }
+
+/** A row of the thread as drawn: one entry, or a run of the agent's quiet work folded into one row. */
+export type ThreadRow = { entry: TalkEntryShown } | { work: TalkEntryShown[]; summary: string };
+
+/** Whether an entry is quiet work: a tool call that answered, changed nothing and did not fail, or the agent's thinking with no words. */
+function quiet(entry: TalkEntryShown): boolean {
+  if (entry.kind === "user") return false;
+  if (entry.kind === "agent") return entry.text === "" && entry.error !== true;
+  return entry.answer !== "" && entry.error !== true && entry.changes.length === 0 && (answerParts(entry.answer).receipt?.changes.length ?? 0) === 0;
+}
+
+/**
+ * The thread's rows: each run of two or more quiet entries with a tool call among them becomes one row, its summary naming the tools
+ * called (a tool called more than once with how many times), in the order first called. What changed something, failed, is still
+ * running, his words and the agent's own words stay rows of their own.
+ */
+export function threadRows(entries: readonly TalkEntryShown[]): ThreadRow[] {
+  const rows: ThreadRow[] = [];
+  let run: TalkEntryShown[] = [];
+  const end = (): void => {
+    const tools = run.filter((e): e is Extract<TalkEntryShown, { kind: "tool" }> => e.kind === "tool");
+    if (run.length >= 2 && tools.length > 0) {
+      const times = new Map<string, number>();
+      for (const tool of tools) {
+        const name = toolTitle(tool.tool, tool.arguments).name;
+        times.set(name, (times.get(name) ?? 0) + 1);
+      }
+      const named = [...times].map(([name, n]) => (n === 1 ? name : `${name} ×${n}`)).join(", ");
+      rows.push({ work: run, summary: `${tools.length === 1 ? "1 tool call" : `${tools.length} tool calls`}: ${named}` });
+    } else for (const entry of run) rows.push({ entry });
+    run = [];
+  };
+  for (const entry of entries) {
+    if (quiet(entry)) run.push(entry);
+    else {
+      end();
+      rows.push({ entry });
+    }
+  }
+  end();
+  return rows;
+}
+
+/** One Undo of a tool call: the change it presses, every change it takes back with it, what they did in words (`own`: their own words, not their kinds), and whether they are taken back already. */
+export interface ChangeRow {
+  change: number;
+  ids: number[];
+  words: string;
+  own: boolean;
+  undone: boolean;
+}
+
+/**
+ * The Undo rows of a tool call: one for each edit or unit its changes were made in (one Undo takes it whole), first made first. A row says
+ * what its changes did in their own words where it has them, the changes no line words left unsaid beside one that is; with the gate shut a
+ * wording that may hold a secret is not said. A row with no words to say names the kinds of its changes and the tool that made them.
+ */
+export function changeRows(entry: Extract<TalkEntryShown, { kind: "tool" }>, ids: readonly number[], gateOpen: boolean): ChangeRow[] {
+  const known = new Map(entry.worded.map((w) => [w.change, w]));
+  const tool = toolTitle(entry.tool, entry.arguments).name;
+  const placed = new Set<number>();
+  const rows: ChangeRow[] = [];
+  for (const id of ids) {
+    if (placed.has(id)) continue;
+    const members = (known.get(id)?.with ?? [id]).filter((m) => m === id || (ids.includes(m) && !placed.has(m)));
+    for (const m of members) placed.add(m);
+    const said = [...new Set(members.flatMap((m) => {
+      const w = known.get(m);
+      return w !== undefined && w.words !== null && (gateOpen || !w.secret) ? [w.words] : [];
+    }))];
+    const kinds = [...new Set(members.map((m) => known.get(m)?.op || "a change"))];
+    rows.push({ change: id, ids: members, words: said.length > 0 ? said.join("; ") : `${kinds.join(", ")}, by its call of ${tool}`, own: said.length > 0, undone: members.some((m) => entry.undone.includes(m)) });
+  }
+  return rows;
+}

@@ -331,7 +331,8 @@ export function Frame(props: { route: Route; pages?: readonly PageEntry[] }) {
   return (
     <>
       <div class="lre-stack rpe-notices">
-        <RoadLine state={state} onRetry={() => app.client.reconnect()} />
+        {/* The web app is always on the direct road (plan §4.3): it says its road only while it is not on it. */}
+        {app.shell === "web" && state.phase === "direct" ? null : <RoadLine state={state} onRetry={() => app.client.reconnect()} />}
         {blocked ? null : notice}
       </div>
       <div class="rpe-frame" data-blocked={blocked ? "yes" : "no"}>

@@ -37,7 +37,9 @@ const OWN_CSS = `
 .rpe-note{font-style:italic}
 .rpe-fact{padding-left:var(--lre-s3);font-size:var(--lre-fs-sm)}
 .rpe-plain{list-style:none;margin:0;padding:0}
-.rpe-gatebar{padding:0 var(--lre-s1)}
+.rpe-gatebar{padding:0 var(--lre-s1);flex-wrap:nowrap}
+.rpe-gatebar>:first-child{min-width:0;flex:1 1 auto}
+.rpe-gatebar>.lre-btn{flex:none}
 .rpe-tree{display:flex;flex-direction:column;gap:var(--lre-s2);min-width:0}
 .rpe-agent{border:1px solid var(--lre-hairline);border-radius:var(--lre-r-lg);background:var(--lre-surface);min-width:0}
 .rpe-agent>summary{display:flex;flex-wrap:wrap;align-items:center;gap:var(--lre-s1) var(--lre-s2);min-height:var(--lre-tap);padding:var(--lre-s2) var(--lre-s3);cursor:pointer;list-style:none}
@@ -127,14 +129,53 @@ const OWN_CSS = `
 .rpe-skill-name{width:17em;max-width:60vw}
 .rpe-skill-about{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
 .rpe-talk>li{min-width:0}
-.rpe-talk-user{border-left:3px solid var(--lre-accent);padding-left:var(--lre-s2)}
+/* His messages in a tinted bubble to the right, the answers on the ground with a quiet line naming whose they are: told apart at a
+   glance. The tint is the accent over whatever ground the shell has (Lumiverse's theme, or the web app's), and the words keep the
+   shell's own colour over it. */
+.rpe-talk-user{align-self:flex-end;max-width:min(88%,42rem);padding:var(--lre-s2) var(--lre-s3);border:1px solid color-mix(in srgb,var(--lre-accent) 40%,transparent);border-radius:var(--lre-r-lg) var(--lre-r-lg) var(--lre-r-sm) var(--lre-r-lg);background:color-mix(in srgb,var(--lre-accent) 16%,transparent)}
+.rpe-talk-who{display:block}
+.rpe-talk-head .lre-page-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--lre-fs-md)}
+.rpe-talk-head .lre-page-sub{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rpe-talk-menu{position:relative}
+.rpe-talk-menu>summary{list-style:none;cursor:pointer}
+.rpe-talk-menu>summary::-webkit-details-marker{display:none}
+.rpe-talk-menu-list{position:absolute;right:0;top:calc(100% + var(--lre-s1));z-index:7;display:flex;flex-direction:column;width:min(20rem,86vw);padding:var(--lre-s1);border:1px solid var(--lre-hairline);border-radius:var(--lre-r);background:var(--lre-bar-bg);box-shadow:0 6px 24px rgba(0,0,0,.45)}
+.rpe-talk-menu-list>button{display:flex;align-items:flex-start;gap:var(--lre-s2);min-height:44px;padding:var(--lre-s2);border:0;border-radius:var(--lre-r-sm);background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.rpe-talk-menu-list>button:hover,.rpe-talk-menu-list>button:focus-visible{background:var(--lre-well)}
+.rpe-talk-menu-words{display:flex;flex-direction:column;gap:2px;min-width:0}
+/* The web app at full width: the list and the thread each scroll on their own, as tall as the view below the page's head. */
+@container (min-width:900px){.rpe-page[data-page=assistant] .rpe-files-split[data-open=yes]{height:var(--rpe-split,70vh);align-items:stretch}.rpe-page[data-page=assistant] .rpe-files-split[data-open=yes]>*{min-height:0;overflow-y:auto;overscroll-behavior:contain}}
 .rpe-talk-user .rpe-pre{background:none;padding:0;margin:0}
 .rpe-talk-tool{padding:var(--lre-s2) var(--lre-s3);border:1px solid var(--lre-hairline);border-radius:var(--lre-r)}
 .rpe-talk-tool-name{font-family:var(--lre-mono);font-weight:600;overflow-wrap:anywhere}
-/* Over the rows that scroll beneath it: the bars' ground, opaque in both shells (Lumiverse's surface colour is itself a little see-through). */
-.rpe-talk-composer{position:sticky;bottom:0;padding:var(--lre-s2) 0;background:var(--lre-bar-bg)}
+.rpe-talk-change{display:flex;align-items:center;justify-content:space-between;gap:var(--lre-s2);min-width:0}
+.rpe-talk-change-words{display:flex;flex-direction:column;min-width:0;overflow-wrap:anywhere}
+.rpe-talk-change>.lre-btn{flex:none}
+.rpe-talk-change>[data-undone]{flex:0 1 auto;text-align:right}
+.rpe-talk-holder{min-width:0}
+/* A thread's header with its way back, held under what covers the top of the view (the web app's bar: --rpe-top, measured by the page). */
+.rpe-talk-head{position:sticky;top:var(--rpe-top,0px);z-index:3;background:var(--lre-bar-bg)}
+.rpe-talk-work>.lre-disclosure>summary{font-family:var(--lre-mono);font-size:var(--lre-fs-sm);color:var(--lre-muted)}
+.rpe-talk-work .rpe-talk{padding-top:var(--lre-s2)}
+/* Over the rows that scroll beneath it: the bars' ground, opaque in both shells (Lumiverse's surface colour is itself a little see-through).
+   It sits on what covers the bottom of the view (the web app's page bar, an on-screen keyboard: --rpe-lift, measured by the page) and
+   inside the safe area, and the safe area's own inset is not added where the lift already clears it. */
+.rpe-talk-composer{position:sticky;bottom:var(--rpe-lift,0px);z-index:3;gap:var(--lre-s1);padding:var(--lre-s2) 0 max(var(--lre-s2),calc(env(safe-area-inset-bottom,0px) - var(--rpe-lift,0px)));background:var(--lre-bar-bg)}
 .rpe-talk-composer fieldset{border:0;margin:0;padding:0}
-.rpe-talk-composer textarea.lre-input{font-family:inherit;font-size:var(--lre-fs-md)}
+.rpe-talk-box{display:flex;align-items:flex-end;gap:var(--lre-s2);min-width:0}
+textarea.lre-input.rpe-talk-input{flex:1;min-width:0;min-height:44px;max-height:min(45vh,24em);resize:none;overflow-y:auto;overscroll-behavior:contain;font-family:inherit;font-size:var(--lre-fs-md);line-height:1.45}
+.rpe-talk-actions{display:flex;flex:none;align-items:flex-end;gap:var(--lre-s1)}
+.rpe-talk-actions>.lre-btn{min-height:44px;min-width:44px}
+.rpe-talk-under{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--lre-s1) var(--lre-s2);min-width:0}
+.rpe-talk-enter{max-width:100%;min-height:32px;padding:0 var(--lre-s2);border:1px solid var(--lre-hairline);border-radius:var(--lre-r-sm);-webkit-appearance:none;appearance:none;background:var(--lre-well);color:inherit;font:inherit;font-size:var(--lre-fs-sm)}
+.rpe-talk-actions>.lre-iconbtn{min-height:44px;min-width:44px}
+/* Typed on by touch: 16 px or more, so iOS does not zoom the page when the box takes focus, and the narrow controls a thumb can hit. */
+@media (pointer:coarse){textarea.lre-input.rpe-talk-input{font-size:max(16px,var(--lre-fs-md))}.rpe-talk-enter{min-height:40px;font-size:max(14px,var(--lre-fs-sm))}}
+/* The box opened to take the page: as tall as the view the page measured (--rpe-room), the box filling it, Send and the way back beside it. */
+.rpe-talk-drafting>.rpe-talk-composer{position:static;display:flex;flex-direction:column;height:var(--rpe-room,80vh);padding-top:0}
+.rpe-talk-drafting .rpe-talk-box{flex:1;min-height:0;align-items:stretch}
+.rpe-talk-drafting textarea.lre-input.rpe-talk-input{height:auto;max-height:none}
+.rpe-talk-drafting .rpe-talk-actions{flex-direction:column;justify-content:flex-end}
 .rpe-measure{container-type:inline-size;min-width:0}
 .rpe-measure-modes{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--lre-s3);min-width:0}
 .rpe-measure-mode{min-width:0;padding:var(--lre-s3);border:1px solid var(--lre-hairline);border-radius:var(--lre-r-lg)}

@@ -1,16 +1,20 @@
 // How the Assistant page draws what `desk.ts` knows (DESIGN-agents item 3, "Page Assistant"): the threads of the chat and of no
 // chat, the one open as a conversation (his messages, the agent's words as Markdown, its thinking folded once its words come, each
-// tool call with its name, what it was asked, its answer, what it changed and an Undo per change; an error said plainly), what the
-// agent writes as it comes, the approval asks of its run with their answers, the spoiler gate with its control, and the composer that
-// stays live while the agent works, with Stop beside it. The thinking and a tool's arguments and answer can give away what is coming,
-// so they show with the gate open; the words he is given, what changed and its Undo show either way. Pure: the page gives it all.
+// tool call with its name, what it was asked, its answer, what it changed and an Undo per change, the calls that changed nothing
+// folded into one line; an error said plainly), what the agent writes as it comes, the approval asks of its run with their answers,
+// the spoiler gate with its control, and the message box: it grows with the draft, opens to take the page for a long one, says and
+// sets what Enter does (`composer.ts`), stays live while the agent works with Stop beside Send, and carries the way to the latest
+// words when he reads further up. The thinking and a tool's arguments and answer can give away what is coming, so they show with the
+// gate open; the words he is given, what changed and its Undo show either way. Pure: the page gives it all.
 
 import type { TalkEntryShown, TalkShown } from "../../../shared/api";
-import { Badge, Banner, Button, Disclosure, Empty, PageHeader, Pre, Section } from "../../../frontend/components";
+import { Badge, Banner, Button, Disclosure, Empty, IconButton, PageHeader, Pre, Section } from "../../../frontend/components";
+import { Icon } from "../../icons";
 import { markdown } from "../../markdown";
 import { counted, json, when } from "../../words";
 import type { AssistantShown, ListName, ListShown, ThreadShown } from "./desk";
-import { answerParts, type Ask, atWork, joinedWords, type Tail, toolTitle, UNANSWERED_WORDS } from "./model";
+import { type EnterMode, ENTER_MODES, enterAction, enterChoiceWords, enterSends, enterWords } from "./composer";
+import { answerParts, type Ask, atWork, changeRows, type ChangeRow, joinedWords, type Tail, threadRows, toolTitle, UNANSWERED_WORDS } from "./model";
 
 /** What the Assistant is for, and a few things to ask it, where no thread is yet: the page's own words. */
 export const ASKS: readonly string[] = [
@@ -44,6 +48,20 @@ export interface AssistantViewProps {
   onClose(): void;
   onUndo(change: number): void;
   onAnswer(callId: string, go: boolean): void;
+  /** What Enter does in the box, as the setting `assistant.enter` holds it, and whether the device is typed on by touch. */
+  enterMode: EnterMode;
+  touch: boolean;
+  onEnterMode(mode: EnterMode): void;
+  /** Why the last choice of what Enter does was not saved; null when it was. */
+  enterProblem: string | null;
+  /** The box opened to take the page, for a long message. */
+  drafting: boolean;
+  onDrafting(drafting: boolean): void;
+  /** How a message sent while it works joins that work (`talk.whileBusy`); null until read. */
+  whileBusy: "steer" | "follow-up" | null;
+  /** New words came below while he reads further up. */
+  behind: boolean;
+  onLatest(): void;
 }
 
 function ThreadLine(props: { talk: TalkShown; open: boolean; onOpen(): void }) {
@@ -105,14 +123,18 @@ function Welcome(props: { onAsk(text: string): void }) {
   );
 }
 
-/** What a change says that an Undo of another change of its edit took back with it. */
-const UNDONE_WITH_IT = "Undone already: it was taken back with the rest of its edit.";
+/** What a row says once its changes were taken back, by this page or another road. */
+const UNDONE_ALREADY = "Undone already.";
 
-/** One change a tool call made, with its Undo, or what its Undo said. */
-function ChangeLine(props: { change: number; said: string | undefined; busy: boolean; onUndo(): void }) {
+/** One Undo of a tool call: what its changes did, their numbers small beside it, and the Undo, or what its Undo said. */
+function ChangeLine(props: { row: ChangeRow; said: string | undefined; busy: boolean; onUndo(): void }) {
+  const { row } = props;
   return (
-    <li class="lre-spread" data-change={props.change}>
-      <span class="rpe-meta">{`Change ${props.change}`}</span>
+    <li class="rpe-talk-change" data-change={row.change}>
+      <span class="rpe-talk-change-words">
+        <span class="rpe-line">{row.words}</span>
+        <span class="rpe-meta">{row.ids.length === 1 ? `change ${row.ids[0]}` : `changes ${row.ids.join(", ")}`}</span>
+      </span>
       {props.said === undefined ? (
         <Button size="sm" icon="undo" busy={props.busy} onClick={props.onUndo}>
           Undo
@@ -130,7 +152,7 @@ function ToolEntry(props: { entry: Extract<TalkEntryShown, { kind: "tool" }>; th
   const { entry, thread } = props;
   const { words, receipt } = answerParts(entry.answer);
   const running = entry.answer === "" && entry.error !== true && atWork(thread.talk);
-  const changes = entry.changes.length > 0 ? entry.changes : (receipt?.changes ?? []);
+  const rows = changeRows(entry, entry.changes.length > 0 ? entry.changes : (receipt?.changes ?? []), props.gateOpen);
   const title = toolTitle(entry.tool, entry.arguments);
   return (
     <li class="rpe-talk-tool lre-stack" data-entry={entry.id} data-tool={entry.tool}>
@@ -156,11 +178,11 @@ function ToolEntry(props: { entry: Extract<TalkEntryShown, { kind: "tool" }>; th
           )}
         </>
       ) : null}
-      {receipt === null || receipt.changed.length === 0 ? null : <p class="rpe-line" data-receipt>{`It changed: ${receipt.changed.join(", ")}.`}</p>}
-      {changes.length === 0 ? null : (
+      {receipt === null || receipt.changed.length === 0 || rows.some((row) => row.own) ? null : <p class="rpe-line" data-receipt>{`It changed: ${receipt.changed.join(", ")}.`}</p>}
+      {rows.length === 0 ? null : (
         <ul class="rpe-plain lre-stack" data-changes>
-          {changes.map((change) => (
-            <ChangeLine key={change} change={change} said={thread.undone[change] ?? (entry.undone.includes(change) ? UNDONE_WITH_IT : undefined)} busy={thread.busy === change} onUndo={() => props.onUndo(change)} />
+          {rows.map((row) => (
+            <ChangeLine key={row.change} row={row} said={thread.undone[row.change] ?? (row.undone ? UNDONE_ALREADY : undefined)} busy={thread.busy === row.change} onUndo={() => props.onUndo(row.change)} />
           ))}
         </ul>
       )}
@@ -170,12 +192,18 @@ function ToolEntry(props: { entry: Extract<TalkEntryShown, { kind: "tool" }>; th
 
 function Thinking(props: { text: string; open: boolean; live?: boolean; gateOpen: boolean }) {
   if (props.text === "") return null;
-  if (!props.gateOpen) return <p class="lre-muted rpe-line">It is thinking; its thinking shows with spoilers open.</p>;
+  // Shut, a thinking that is over says nothing (the gate bar says what spoilers keep back); one under way says it is thinking.
+  if (!props.gateOpen) return props.live === true && props.open ? <p class="lre-muted rpe-line">It is thinking; its thinking shows with spoilers open.</p> : null;
   return (
     <Disclosure summary={props.live === true && props.open ? "Its thinking, as it comes" : "Its thinking"} defaultOpen={props.open}>
       <Pre text={props.text} mono={false} live={props.live} />
     </Disclosure>
   );
+}
+
+/** Whose answer it is, as its quiet line names it: the Assistant, or the definition it talks with where that is another. */
+function answerer(definition: string | undefined): string {
+  return definition === undefined || definition === "" || definition === "assistant" ? "Assistant" : definition;
 }
 
 function Entry(props: { entry: TalkEntryShown; thread: ThreadShown; gateOpen: boolean; onUndo(change: number): void }) {
@@ -184,7 +212,7 @@ function Entry(props: { entry: TalkEntryShown; thread: ThreadShown; gateOpen: bo
     const joined = joinedWords(entry);
     return (
       <li class="rpe-talk-user lre-stack" data-entry={entry.id} data-joined={joined === null ? undefined : entry.steer === true ? "steer" : "follow-up"} data-unanswered={entry.unanswered === true ? "true" : undefined}>
-        <span class="rpe-meta">{`You, ${when(entry.at)}`}</span>
+        <span class="rpe-meta">{`You · ${when(entry.at)}`}</span>
         <Pre text={entry.text} mono={false} />
         {joined === null ? null : <span class="rpe-meta">{joined}</span>}
         {entry.unanswered === true ? <span class="rpe-meta">{UNANSWERED_WORDS}</span> : null}
@@ -192,8 +220,11 @@ function Entry(props: { entry: TalkEntryShown; thread: ThreadShown; gateOpen: bo
     );
   }
   if (entry.kind === "agent") {
+    // An answer with words says whose it is and when; its thinking alone (folded among its work) goes without.
+    const said = entry.text !== "" || entry.error === true;
     return (
       <li class="rpe-talk-agent lre-stack" data-entry={entry.id}>
+        {said ? <span class="rpe-meta rpe-talk-who">{`${answerer(entry.agent.definition)} · ${when(entry.at)}`}</span> : null}
         <Thinking text={entry.thinking ?? ""} open={false} gateOpen={props.gateOpen} />
         {entry.text === "" ? null : markdown(entry.text, "rpe-written-text")}
         {entry.error === true ? <p class="lre-neg rpe-line">This answer failed or was stopped before it was done.</p> : null}
@@ -209,6 +240,7 @@ function TailView(props: { tail: Tail; gateOpen: boolean; working: boolean }) {
   if (tail.thinking === "" && tail.content === "" && tail.progress === null && tail.error === null) return props.working ? <p class="lre-muted rpe-line" data-talk-working>It is at work…</p> : null;
   return (
     <li class="rpe-talk-agent lre-stack" data-talk-tail>
+      {tail.content === "" ? null : <span class="rpe-meta rpe-talk-who">Assistant · writing now</span>}
       {tail.progress === null ? null : <p class="lre-muted rpe-line">{tail.progress}</p>}
       <Thinking text={tail.thinking} open={tail.content === ""} live={tail.content === ""} gateOpen={props.gateOpen} />
       {tail.content === "" ? null : markdown(tail.content, "rpe-written-text rpe-stream")}
@@ -245,10 +277,15 @@ function AskLine(props: { ask: Ask; busy: boolean; onAnswer(go: boolean): void }
   );
 }
 
+/** What the gate shut keeps back, in words. */
+function shutWords(ofChat: boolean): string {
+  return ofChat ? "Spoilers are hidden: it keeps back what your character does not know." : "Spoilers are hidden: it keeps back secrets of the chats it reads.";
+}
+
 function GateBar(props: { open: boolean; ofChat: boolean; onGate(open: boolean): void }) {
   return (
     <div class="lre-spread rpe-gatebar" data-gate={props.open ? "open" : "shut"}>
-      {props.open ? <Badge tone="gm">{props.ofChat ? "Spoilers shown for this chat" : "Spoilers shown for work of no chat"}</Badge> : <span class="rpe-meta">{props.ofChat ? "Spoilers are hidden: it keeps back what your character does not know." : "Spoilers are hidden: it keeps back secrets of the chats it reads."}</span>}
+      {props.open ? <Badge tone="gm">{props.ofChat ? "Spoilers shown for this chat" : "Spoilers shown for work of no chat"}</Badge> : <span class="rpe-meta">{shutWords(props.ofChat)}</span>}
       <Button size="sm" variant="ghost" onClick={() => props.onGate(!props.open)}>
         {props.open ? "Hide them" : "Show them"}
       </Button>
@@ -256,20 +293,93 @@ function GateBar(props: { open: boolean; ofChat: boolean; onGate(open: boolean):
   );
 }
 
+/** Closes the menu a press in it came from. */
+function shutMenu(event: MouseEvent): void {
+  (event.currentTarget as HTMLElement | null)?.closest("details")?.removeAttribute("open");
+}
+
+/** A thread's ⋯ menu in its header: the spoiler gate, with what it keeps back, and Close thread; out of the conversation's way. */
+function ThreadMenu(props: { gateOpen: boolean; gateOfChat: boolean; onGate(open: boolean): void; close: { busy: boolean; onClose(): void } | null }) {
+  return (
+    <details class="rpe-talk-menu" data-talk-menu data-gate={props.gateOpen ? "open" : "shut"}>
+      <summary class="lre-iconbtn ghost" aria-label="The thread's menu" title="The thread's menu">
+        <Icon name="more" />
+      </summary>
+      <div class="rpe-talk-menu-list" role="group" aria-label="The thread's menu">
+        <button
+          type="button"
+          onClick={(event) => {
+            shutMenu(event);
+            props.onGate(!props.gateOpen);
+          }}
+        >
+          <Icon name={props.gateOpen ? "eye-off" : "eye"} size={16} />
+          <span class="rpe-talk-menu-words">
+            <span>{props.gateOpen ? "Hide spoilers" : "Show spoilers"}</span>
+            <span class="rpe-meta">{props.gateOpen ? (props.gateOfChat ? "They are shown for this chat." : "They are shown for work of no chat.") : shutWords(props.gateOfChat)}</span>
+          </span>
+        </button>
+        {props.close === null ? null : (
+          <button
+            type="button"
+            disabled={props.close.busy}
+            onClick={(event) => {
+              shutMenu(event);
+              props.close?.onClose();
+            }}
+          >
+            <Icon name="close" size={16} />
+            <span class="rpe-talk-menu-words">
+              <span>Close thread</span>
+              <span class="rpe-meta">It stays listed, and a message opens it again.</span>
+            </span>
+          </button>
+        )}
+      </div>
+    </details>
+  );
+}
+
+/** Fits the box to its draft, a line at a time, up to the height its style allows; then it scrolls inside itself. Opened to the page, the style alone sizes it. */
+function fitBox(area: HTMLTextAreaElement | null): void {
+  if (area === null || area.closest("[data-drafting]") !== null) {
+    if (area !== null) area.style.height = "";
+    return;
+  }
+  area.style.height = "auto";
+  area.style.height = `${area.scrollHeight + area.offsetHeight - area.clientHeight}px`;
+}
+
+/** What Send does while it works, by `talk.whileBusy`. */
+function whileBusyWords(whileBusy: AssistantViewProps["whileBusy"]): string {
+  return whileBusy === "follow-up" ? "Sent now, it waits until it has finished what it is doing" : "Sent now, it joins the work under way";
+}
+
 function Composer(props: AssistantViewProps & { working: boolean; label: string }) {
   const { shown } = props;
+  const sendable = props.draft.trim() !== "" && !shown.sending;
   const send = () => {
-    if (props.draft.trim() !== "" && !shown.sending) props.onSend();
+    if (sendable) props.onSend();
   };
+  const sends = enterSends(props.enterMode, props.touch);
   return (
     <form
       class="lre-stack rpe-talk-composer"
       data-talk-composer
+      data-drafting={props.drafting ? "yes" : undefined}
       onSubmit={(event) => {
         event.preventDefault();
         send();
       }}
     >
+      {props.drafting ? (
+        <div class="lre-spread">
+          <strong>{props.label}</strong>
+          <Button size="sm" variant="ghost" icon="shrink" onClick={() => props.onDrafting(false)}>
+            {props.starting ? "Back" : "Back to the thread"}
+          </Button>
+        </div>
+      ) : null}
       {props.starting && shown.chat !== null ? (
         <fieldset class="lre-inline" data-talk-where>
           <label>
@@ -280,32 +390,62 @@ function Composer(props: AssistantViewProps & { working: boolean; label: string 
           </label>
         </fieldset>
       ) : null}
-      <label class="lre-field">
-        <span class="label">{props.label}</span>
+      {shown.sendProblem === null ? null : <p class="lre-neg rpe-line">{`Not sent: ${shown.sendProblem} Your words are still here to send again.`}</p>}
+      <div class="rpe-talk-box">
         <textarea
-          class="lre-input"
-          rows={3}
+          class="lre-input rpe-talk-input"
+          aria-label={props.label}
+          rows={1}
           value={props.draft}
-          placeholder={props.working ? "It is at work: what you send now joins that work." : "Enter sends; Shift-Enter starts a new line."}
-          onInput={(event) => props.onDraft(event.currentTarget.value)}
+          placeholder={props.label}
+          enterkeyhint={sends ? "send" : "enter"}
+          autocapitalize="sentences"
+          autocorrect="on"
+          spellcheck
+          ref={(area) => fitBox(area)}
+          onInput={(event) => {
+            fitBox(event.currentTarget);
+            props.onDraft(event.currentTarget.value);
+          }}
           onKeyDown={(event) => {
-            if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+            if (enterAction(event, props.enterMode, props.touch) !== "send") return;
             event.preventDefault();
             send();
           }}
         />
-      </label>
-      {shown.sendProblem === null ? null : <p class="lre-neg rpe-line">{`Not sent: ${shown.sendProblem}`}</p>}
-      <div class="lre-inline">
-        <Button type="submit" variant="primary" icon="send" busy={shown.sending} disabled={props.draft.trim() === ""}>
-          Send
-        </Button>
-        {props.working ? (
-          <Button variant="danger" busy={shown.thread?.busy === "stop"} onClick={props.onStop}>
-            Stop
+        <div class="rpe-talk-actions">
+          {/* New words came below while he reads further up: the way down sits by Send, over none of the rows he reads. */}
+          {props.behind && !props.drafting ? <IconButton icon="chevron-down" label="Jump to the latest" variant="secondary" onClick={props.onLatest} /> : null}
+          {props.working ? (
+            <Button variant="danger" busy={shown.thread?.busy === "stop"} onClick={props.onStop}>
+              Stop
+            </Button>
+          ) : null}
+          <Button type="submit" variant="primary" icon="send" busy={shown.sending} disabled={props.draft.trim() === ""}>
+            Send
           </Button>
-        ) : null}
+        </div>
       </div>
+      {props.working ? (
+        <span class="rpe-meta" data-talk-sends>
+          {whileBusyWords(props.whileBusy)}
+        </span>
+      ) : null}
+      <div class="rpe-talk-under">
+        <select class="rpe-talk-enter" aria-label="What Enter does" title={enterWords(props.enterMode, props.touch)} value={props.enterMode} onChange={(event) => props.onEnterMode(event.currentTarget.value as EnterMode)}>
+          {ENTER_MODES.map((mode) => (
+            <option key={mode} value={mode}>
+              {enterChoiceWords(mode, props.touch)}
+            </option>
+          ))}
+        </select>
+        {props.drafting ? null : (
+          <Button size="sm" variant="ghost" icon="expand" onClick={() => props.onDrafting(true)}>
+            Write at length
+          </Button>
+        )}
+      </div>
+      {props.enterProblem === null ? null : <p class="lre-neg rpe-line">{props.enterProblem}</p>}
     </form>
   );
 }
@@ -315,20 +455,6 @@ function ThreadView(props: AssistantViewProps & { thread: ThreadShown }) {
   const working = atWork(thread.talk);
   return (
     <div class="lre-stack" data-talk-open={thread.talk.id}>
-      <div class="lre-spread">
-        <span class="lre-stack">
-          <strong>{thread.talk.first === "" ? "A thread" : thread.talk.first}</strong>
-          <span class="rpe-meta">
-            {`${thread.talk.chat === null ? "Of no chat" : "Of this chat"} · opened ${when(thread.talk.opened)}`}
-            {thread.talk.state === "closed" ? " · closed" : ""}
-          </span>
-        </span>
-        {thread.talk.state === "open" ? (
-          <Button size="sm" variant="ghost" busy={thread.busy === "close"} onClick={props.onClose}>
-            Close thread
-          </Button>
-        ) : null}
-      </div>
       {thread.problem === null ? null : <p class="lre-neg rpe-line">{thread.problem}</p>}
       {thread.before === null ? null : (
         <Button size="sm" onClick={props.onEarlier}>
@@ -337,9 +463,21 @@ function ThreadView(props: AssistantViewProps & { thread: ThreadShown }) {
       )}
       {thread.loading && thread.entries.length === 0 ? <p class="lre-muted rpe-line">Reading the thread…</p> : null}
       <ol class="rpe-plain lre-stack rpe-talk" data-talk-entries>
-        {thread.entries.map((entry) => (
-          <Entry key={entry.id} entry={entry} thread={thread} gateOpen={props.gateOpen} onUndo={props.onUndo} />
-        ))}
+        {threadRows(thread.entries).map((row) =>
+          "entry" in row ? (
+            <Entry key={row.entry.id} entry={row.entry} thread={thread} gateOpen={props.gateOpen} onUndo={props.onUndo} />
+          ) : (
+            <li key={row.work[0]?.id} class="rpe-talk-work" data-talk-work={row.work.length}>
+              <Disclosure summary={row.summary}>
+                <ol class="rpe-plain lre-stack rpe-talk">
+                  {row.work.map((entry) => (
+                    <Entry key={entry.id} entry={entry} thread={thread} gateOpen={props.gateOpen} onUndo={props.onUndo} />
+                  ))}
+                </ol>
+              </Disclosure>
+            </li>
+          ),
+        )}
         <TailView tail={thread.tail} gateOpen={props.gateOpen} working={working} />
       </ol>
       {thread.asks.length === 0 ? null : (
@@ -354,18 +492,50 @@ function ThreadView(props: AssistantViewProps & { thread: ThreadShown }) {
           {thread.said}
         </p>
       )}
-      <Composer {...props} working={working} label={thread.talk.state === "closed" ? "Your message (it opens the thread again)" : "Your message"} />
+      <Composer {...props} working={working} label={threadLabel(thread)} />
     </div>
   );
+}
+
+/** What the box is called in an open thread. */
+function threadLabel(thread: ThreadShown): string {
+  return thread.talk.state === "closed" ? "Your message (it opens the thread again)" : "Your message";
 }
 
 export function AssistantView(props: AssistantViewProps) {
   const { shown } = props;
   const opened = shown.thread !== null || props.starting;
   const empty = !shown.lists.chat.loading && !shown.lists.none.loading && shown.lists.chat.items.length === 0 && shown.lists.none.items.length === 0;
+  if (props.drafting && opened) {
+    // The box opened to take the page: the message alone, with Send and the way back.
+    return (
+      <div class="lre-stack rpe-page rpe-talk-drafting" data-page="assistant">
+        <Composer {...props} working={shown.thread !== null && atWork(shown.thread.talk)} label={shown.thread !== null ? threadLabel(shown.thread) : "Your first message"} />
+      </div>
+    );
+  }
   return (
     <div class="lre-stack rpe-page" data-page="assistant">
-      <PageHeader title="Assistant" subtitle="Your own agent outside the story: it reads RPE and its documents, and works with you on your word." {...(opened ? { onBack: () => props.onOpen(null), backLabel: "the threads" } : {})} />
+      {opened ? (
+        // In a thread its title, the way back and its menu (the spoiler gate, Close thread) stay in reach at the top of the view, and
+        // nothing else stands above the conversation.
+        <div class="rpe-talk-head">
+          <PageHeader
+            title={shown.thread === null ? "A new thread" : shown.thread.talk.first === "" ? "A thread" : shown.thread.talk.first}
+            {...(shown.thread === null ? {} : { subtitle: `${shown.thread.talk.chat === null ? "Of no chat" : "Of this chat"} · opened ${when(shown.thread.talk.opened)}${shown.thread.talk.state === "closed" ? " · closed" : ""}` })}
+            onBack={() => props.onOpen(null)}
+            backLabel="the threads"
+            actions={
+              <>
+                {props.gateOpen ? <Badge tone="gm">Spoilers shown</Badge> : null}
+                <ThreadMenu gateOpen={props.gateOpen} gateOfChat={props.gateOfChat} onGate={props.onGate} close={shown.thread !== null && shown.thread.talk.state === "open" ? { busy: shown.thread.busy === "close", onClose: props.onClose } : null} />
+              </>
+            }
+          />
+        </div>
+      ) : (
+        <PageHeader title="Assistant" subtitle="Your own agent outside the story: it reads RPE and its documents, and works with you on your word." />
+      )}
       {props.offline === null ? null : (
         <Banner tone="neg" icon="alert" title="No connection to RPE">
           <span>{props.offline}</span>
@@ -376,7 +546,7 @@ export function AssistantView(props: AssistantViewProps) {
           <span>{shown.unavailable}</span>
         </Banner>
       )}
-      <GateBar open={props.gateOpen} ofChat={props.gateOfChat} onGate={props.onGate} />
+      {opened ? null : <GateBar open={props.gateOpen} ofChat={props.gateOfChat} onGate={props.onGate} />}
       <div class="rpe-files-split" data-open={opened ? "yes" : "no"}>
         <div class="rpe-files-browser lre-stack" data-talk-lists>
           <Button variant="primary" icon="plus" onClick={props.onStart}>
@@ -392,7 +562,6 @@ export function AssistantView(props: AssistantViewProps) {
               <ThreadView {...props} thread={shown.thread} />
             ) : (
               <div class="lre-stack" data-talk-new>
-                <strong>A new thread</strong>
                 {props.draft.trim() === "" ? <Welcome onAsk={props.onDraft} /> : null}
                 <Composer {...props} working={false} label="Your first message" />
               </div>

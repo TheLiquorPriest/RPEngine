@@ -154,6 +154,12 @@ describe("the Assistant's threads", () => {
     const changes = call?.kind === "tool" ? call.changes : [];
     // A pause is the time control and the pin that holds the clock in its scene: two changes of one edit.
     expect(changes.length).toBe(2);
+    // Each change in its own words, as GM → Edits words it, with the other of its edit that one Undo takes with it: the time control is
+    // his marker, worded and no secret; the pin has no line of its own.
+    expect(call?.kind === "tool" ? call.worded : []).toEqual([
+      { change: changes[0] as number, op: "store.marker", words: "Paused the clock", secret: false, with: changes },
+      { change: changes[1] as number, op: "engine.pause", words: null, secret: false, with: [changes[1] as number, changes[0] as number] },
+    ]);
     const store = b.turns.store.user(USER);
     expect(store.headState(CHAT).state.world.time.paused).toBe(true);
 

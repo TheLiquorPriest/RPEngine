@@ -82,6 +82,53 @@ function editsOf(s: UserStore, chat: string, ctx: ReadContext): GmView["edits"] 
     .map(([tap, e], i) => ({ messageId: e.message, seq: i, lines: [...markerLines(ctx.state, e.markers), ...authorLines(ctx.registry, ctx.world, ctx.state, e.events, 12)], undo: tap }));
 }
 
+/** A change of the store in words, as GM → Edits words it, and whether the words may hold what the player's character does not know. */
+export interface ChangeWords {
+  words: string;
+  secret: boolean;
+}
+
+/**
+ * Each of `ids` in its own words, by the road GM → Edits words an edit (`editsOf`): a marker of his by its `mark_*` line, an event by its
+ * author line, read on the head of the chat it was made in. A marker's words are not secret, save a realism level set for one person,
+ * which names them; an event's may be (the author's line says secrets too). A change of no chat, of a chat that plays no world, or one no
+ * line words, is left out.
+ */
+export function changeWords(store: Store, user: string, ids: readonly number[]): Map<number, ChangeWords> {
+  const out = new Map<number, ChangeWords>();
+  const s = store.user(user);
+  const contexts = new Map<string, ReadContext | null>();
+  const contextOf = (chat: string): ReadContext | null => {
+    if (!contexts.has(chat)) {
+      let ctx: ReadContext | null = null;
+      try {
+        ctx = chatContext(store, user, chat);
+      } catch {
+        // A chat that plays no world, or whose world is not kept: its changes keep their kind alone.
+      }
+      contexts.set(chat, ctx);
+    }
+    return contexts.get(chat) ?? null;
+  };
+  readPass(() => {
+    for (const id of ids) {
+      const c = s.change(id);
+      const ctx = c === null || c.chat === null ? null : contextOf(c.chat);
+      if (c === null || ctx === null) continue;
+      if (c.op === STORE_OPS.marker && isRecord(c.value)) {
+        const marker = c.value as unknown as MarkerBody;
+        const words = markerLines(ctx.state, [marker])[0];
+        if (words !== undefined) out.set(id, { words, secret: marker.kind === "resolve" && !("all" in marker.scope) && !("tier" in marker.scope) });
+        continue;
+      }
+      const event = eventOf(c.op, c.value);
+      const words = event === null ? undefined : authorLines(ctx.registry, ctx.world, ctx.state, [event], 1)[0];
+      if (words !== undefined) out.set(id, { words, secret: true });
+    }
+  });
+  return out;
+}
+
 /** What a page asks of one part, as `lre.gm.part` asks it. */
 export interface GmPartQuery {
   part: string;
