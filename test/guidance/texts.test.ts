@@ -199,10 +199,10 @@ describe("the Author's own files ask for no step and are true", () => {
     expect(flat(SHIPPED.get(".prompts/prompt-frame.md") ?? "")).toContain("contract");
   });
 
-  test("its header names its writer, and the writer is the narrator, whose definition holds no tool and reads only WRITING", async () => {
+  test("its header names its writer, and the writer is the narrator, whose definition holds only skill_load and reads only WRITING", async () => {
     expect((await set.guidance().definition("author"))?.writer).toBe("narrator");
     const narrator = await set.guidance().definition("narrator");
-    expect(narrator).toMatchObject({ tools: [], reads: ["WRITING"] });
+    expect(narrator).toMatchObject({ tools: ["skill_load"], reads: ["WRITING"] });
   });
 
   test("the narrator adds texture and no facts, and never decides for the player's character (E.4)", () => {
