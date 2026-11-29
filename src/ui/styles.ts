@@ -131,10 +131,29 @@ const OWN_CSS = `
 .rpe-talk-user .rpe-pre{background:none;padding:0;margin:0}
 .rpe-talk-tool{padding:var(--lre-s2) var(--lre-s3);border:1px solid var(--lre-hairline);border-radius:var(--lre-r)}
 .rpe-talk-tool-name{font-family:var(--lre-mono);font-weight:600;overflow-wrap:anywhere}
-/* Over the rows that scroll beneath it: the bars' ground, opaque in both shells (Lumiverse's surface colour is itself a little see-through). */
-.rpe-talk-composer{position:sticky;bottom:0;padding:var(--lre-s2) 0;background:var(--lre-bar-bg)}
+.rpe-talk-holder{min-width:0}
+.rpe-talk-work>.lre-disclosure>summary{font-family:var(--lre-mono);font-size:var(--lre-fs-sm);color:var(--lre-muted)}
+.rpe-talk-work .rpe-talk{padding-top:var(--lre-s2)}
+/* Over the rows that scroll beneath it: the bars' ground, opaque in both shells (Lumiverse's surface colour is itself a little see-through).
+   It sits on what covers the bottom of the view (the web app's page bar, an on-screen keyboard: --rpe-lift, measured by the page) and
+   inside the safe area, and the safe area's own inset is not added where the lift already clears it. */
+.rpe-talk-composer{position:sticky;bottom:var(--rpe-lift,0px);z-index:3;gap:var(--lre-s1);padding:var(--lre-s2) 0 max(var(--lre-s2),calc(env(safe-area-inset-bottom,0px) - var(--rpe-lift,0px)));background:var(--lre-bar-bg)}
 .rpe-talk-composer fieldset{border:0;margin:0;padding:0}
-.rpe-talk-composer textarea.lre-input{font-family:inherit;font-size:var(--lre-fs-md)}
+.rpe-talk-box{display:flex;align-items:flex-end;gap:var(--lre-s2);min-width:0}
+textarea.lre-input.rpe-talk-input{flex:1;min-width:0;min-height:44px;max-height:min(45vh,24em);resize:none;overflow-y:auto;overscroll-behavior:contain;font-family:inherit;font-size:var(--lre-fs-md);line-height:1.45}
+.rpe-talk-actions{display:flex;flex:none;align-items:flex-end;gap:var(--lre-s1)}
+.rpe-talk-actions>.lre-btn{min-height:44px;min-width:44px}
+.rpe-talk-under{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--lre-s1) var(--lre-s2);min-width:0}
+.rpe-talk-enter{max-width:100%;min-height:32px;padding:0 var(--lre-s2);border:1px solid var(--lre-hairline);border-radius:var(--lre-r-sm);-webkit-appearance:none;appearance:none;background:var(--lre-well);color:inherit;font:inherit;font-size:var(--lre-fs-sm)}
+.rpe-talk-latest{position:absolute;left:50%;bottom:calc(100% + var(--lre-s2));transform:translateX(-50%);white-space:nowrap}
+.rpe-talk-latest>.lre-btn{background:var(--lre-bar-bg);box-shadow:0 2px 10px rgba(0,0,0,.4)}
+/* Typed on by touch: 16 px or more, so iOS does not zoom the page when the box takes focus, and the narrow controls a thumb can hit. */
+@media (pointer:coarse){textarea.lre-input.rpe-talk-input{font-size:max(16px,var(--lre-fs-md))}.rpe-talk-enter{min-height:40px;font-size:max(14px,var(--lre-fs-sm))}}
+/* The box opened to take the page: as tall as the view the page measured (--rpe-room), the box filling it, Send and the way back beside it. */
+.rpe-talk-drafting>.rpe-talk-composer{position:static;display:flex;flex-direction:column;height:var(--rpe-room,80vh);padding-top:0}
+.rpe-talk-drafting .rpe-talk-box{flex:1;min-height:0;align-items:stretch}
+.rpe-talk-drafting textarea.lre-input.rpe-talk-input{height:auto;max-height:none}
+.rpe-talk-drafting .rpe-talk-actions{flex-direction:column;justify-content:flex-end}
 .rpe-measure{container-type:inline-size;min-width:0}
 .rpe-measure-modes{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--lre-s3);min-width:0}
 .rpe-measure-mode{min-width:0;padding:var(--lre-s3);border:1px solid var(--lre-hairline);border-radius:var(--lre-r-lg)}

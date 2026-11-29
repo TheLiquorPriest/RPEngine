@@ -167,3 +167,45 @@ export function atWork(talk: TalkShown): boolean {
 export function withTalk(items: readonly TalkShown[], talk: TalkShown): TalkShown[] {
   return items.some((t) => t.id === talk.id) ? items.map((t) => (t.id === talk.id ? talk : t)) : [talk, ...items];
 }
+
+/** A row of the thread as drawn: one entry, or a run of the agent's quiet work folded into one row. */
+export type ThreadRow = { entry: TalkEntryShown } | { work: TalkEntryShown[]; summary: string };
+
+/** Whether an entry is quiet work: a tool call that answered, changed nothing and did not fail, or the agent's thinking with no words. */
+function quiet(entry: TalkEntryShown): boolean {
+  if (entry.kind === "user") return false;
+  if (entry.kind === "agent") return entry.text === "" && entry.error !== true;
+  return entry.answer !== "" && entry.error !== true && entry.changes.length === 0 && (answerParts(entry.answer).receipt?.changes.length ?? 0) === 0;
+}
+
+/**
+ * The thread's rows: each run of two or more quiet entries with a tool call among them becomes one row, its summary naming the tools
+ * called (a tool called more than once with how many times), in the order first called. What changed something, failed, is still
+ * running, his words and the agent's own words stay rows of their own.
+ */
+export function threadRows(entries: readonly TalkEntryShown[]): ThreadRow[] {
+  const rows: ThreadRow[] = [];
+  let run: TalkEntryShown[] = [];
+  const end = (): void => {
+    const tools = run.filter((e): e is Extract<TalkEntryShown, { kind: "tool" }> => e.kind === "tool");
+    if (run.length >= 2 && tools.length > 0) {
+      const times = new Map<string, number>();
+      for (const tool of tools) {
+        const name = toolTitle(tool.tool, tool.arguments).name;
+        times.set(name, (times.get(name) ?? 0) + 1);
+      }
+      const named = [...times].map(([name, n]) => (n === 1 ? name : `${name} ×${n}`)).join(", ");
+      rows.push({ work: run, summary: `${tools.length === 1 ? "1 tool call" : `${tools.length} tool calls`}: ${named}` });
+    } else for (const entry of run) rows.push({ entry });
+    run = [];
+  };
+  for (const entry of entries) {
+    if (quiet(entry)) run.push(entry);
+    else {
+      end();
+      rows.push({ entry });
+    }
+  }
+  end();
+  return rows;
+}

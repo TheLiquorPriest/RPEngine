@@ -3,29 +3,71 @@
 // as a conversation that streams as the agent writes, sends into a thread at work (the message joins that work), stops and closes
 // one, undoes what its tool calls changed, answers its run's approval asks, and carries the chat's spoiler gate with each message.
 // Its address is the thread open (`at: [id]`, or `["new"]` while one is started), so a reload or Back returns to it. A message being
-// written is kept while the page is left and taken up again when it comes back (until the page itself reloads). The work with RPE is
-// `desk.ts`; the drawing is `view.tsx`.
+// written is kept for its thread (a new one by where it goes) in the browser's storage, through a reload and the app closed, until RPE
+// took it (`composer.ts`). The page opens a thread at its latest words and follows what comes while he is at the bottom; reading
+// further up, he is shown a way to the latest instead. It measures what covers the bottom of the view (the web app's page bar, an
+// on-screen keyboard) so the message box sits above it, and how much room the view has for the box opened to take the page. The
+// work with RPE is `desk.ts`; the drawing is `view.tsx`.
 
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { LIVE_JOBS } from "../../../shared/api";
 import { useApp } from "../../app";
 import type { PageEntry } from "../../page-entry";
 import { useSelect } from "../../store";
+import { siteStorage } from "../../ui-settings";
+import { draftKey, draftsOver, ENTER_MODES, type EnterMode, touchFirst } from "./composer";
 import { type AssistantShown, type Desk, openDesk } from "./desk";
 import { AssistantView } from "./view";
 
 /** The address's word for a thread being started. */
 const NEW = "new";
 
-/** What he was writing, by the thread it goes to (a new one by where it goes), kept while the page is away. */
-const DRAFTS = new Map<string, string>();
+/** What he was writing, by the thread it goes to: kept in the browser's storage for this site. */
+const DRAFTS = draftsOver(siteStorage(() => globalThis.localStorage));
 
-/** Where a draft is kept: the thread's id, or a new thread's place. */
-function draftKey(open: string | null, chat: string | null, inChat: boolean): string {
-  return open ?? `${NEW}:${inChat && chat !== null ? chat : "none"}`;
-}
+/** How near the bottom counts as at the latest, in pixels. */
+const AT_LATEST = 64;
 
 const NOTHING: AssistantShown = { chat: null, lists: { chat: { items: [], next: null, loading: true, problem: null }, none: { items: [], next: null, loading: true, problem: null } }, open: null, thread: null, unavailable: null, sending: false, sendProblem: null };
+
+/** The element the page scrolls in: its nearest ancestor that scrolls (Lumiverse's drawer panel), else the document's. */
+function scrollerOf(el: Element): HTMLElement {
+  for (let at = el.parentElement; at !== null; at = at.parentElement) {
+    const y = getComputedStyle(at).overflowY;
+    if (y === "auto" || y === "scroll" || y === "overlay") return at;
+  }
+  return (document.scrollingElement ?? document.documentElement) as HTMLElement;
+}
+
+function atLatest(scroller: HTMLElement): boolean {
+  return scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < AT_LATEST;
+}
+
+function toLatest(scroller: HTMLElement): void {
+  scroller.scrollTop = scroller.scrollHeight;
+}
+
+/**
+ * What covers the bottom of the scroller's view (the web app's page bar; an on-screen keyboard, which shrinks the visual viewport and
+ * not the layout), and the room between what covers its top and its bottom from `holder`'s top: `--rpe-lift` and `--rpe-room` on it.
+ */
+function measure(holder: HTMLElement, scroller: HTMLElement): void {
+  const isDocument = scroller === document.scrollingElement || scroller === document.documentElement;
+  const box = isDocument ? { top: 0, bottom: innerHeight } : scroller.getBoundingClientRect();
+  const view = globalThis.visualViewport;
+  let bottom = Math.min(box.bottom, view ? view.offsetTop + view.height : innerHeight);
+  let top = Math.max(box.top, holder.getBoundingClientRect().top);
+  for (const bar of document.querySelectorAll(".rpe-web-bottom")) {
+    const r = bar.getBoundingClientRect();
+    if (r.height > 0 && r.top < bottom && getComputedStyle(bar).position === "fixed") bottom = r.top;
+  }
+  for (const bar of document.querySelectorAll(".rpe-web-top")) {
+    const r = bar.getBoundingClientRect();
+    if (r.height > 0 && r.bottom > top) top = r.bottom;
+  }
+  holder.style.setProperty("--rpe-lift", `${Math.max(0, Math.round(box.bottom - bottom))}px`);
+  holder.style.setProperty("--rpe-room", `${Math.max(240, Math.round(bottom - top))}px`);
+}
 
 export function AssistantPage(props: { chat: string | null; at?: readonly string[] }) {
   const app = useApp();
@@ -37,12 +79,23 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
   const starting = at === NEW;
   const open = starting ? null : at;
   const key = draftKey(open, chat, inChat);
-  const [draft, setDraft] = useState(DRAFTS.get(key) ?? "");
+  const [draft, setDraft] = useState(() => DRAFTS.get(key));
   const shownKey = useRef(key);
   shownKey.current = key;
   const gateKey = shown.thread !== null ? (shown.thread.talk.chat ?? LIVE_JOBS) : starting ? (inChat && chat !== null ? chat : LIVE_JOBS) : (chat ?? LIVE_JOBS);
   const gateOpen = useSelect(app.gate, (opened) => opened.has(gateKey));
   const offline = useSelect(app.client.state, (s) => (s.phase === "failed" ? s.error : s.phase === "signed-out" ? "You are signed out of RPE." : null));
+  const [touch] = useState(() => touchFirst());
+  const [enterMode, setEnterMode] = useState<EnterMode>("device");
+  const [enterProblem, setEnterProblem] = useState<string | null>(null);
+  const [whileBusy, setWhileBusy] = useState<"steer" | "follow-up" | null>(null);
+  const [drafting, setDrafting] = useState(false);
+  const [behind, setBehind] = useState(false);
+  const holder = useRef<HTMLDivElement>(null);
+  const scroller = useRef<HTMLElement | null>(null);
+  const following = useRef(true);
+  const landed = useRef<string | null>(null);
+  const seen = useRef("");
 
   useEffect(() => {
     const made = openDesk(app.client, chat, setShown);
@@ -55,51 +108,176 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
   }, [chat]);
   useEffect(() => desk.current?.open(open), [open, chat]);
   // The draft of the thread now shown: taken up where it was left.
-  useEffect(() => setDraft(DRAFTS.get(key) ?? ""), [key]);
+  useEffect(() => setDraft(DRAFTS.get(key)), [key]);
+  // What waits to be written to storage is written when the page goes or the browser leaves it.
+  useEffect(() => {
+    const flush = (): void => DRAFTS.flush();
+    addEventListener("pagehide", flush);
+    return () => {
+      removeEventListener("pagehide", flush);
+      flush();
+    };
+  }, []);
+  // What Enter does, and how a message sent while it works joins that work: read for this chat.
+  useEffect(() => {
+    let live = true;
+    const query = (under: string) => ({ query: chat === null ? { under } : { under, chat } });
+    app.client.call("GET /api/v1/settings/values", {}, query("assistant.enter")).then(
+      (reply) => {
+        const mode = reply.values["assistant.enter"];
+        if (live && ENTER_MODES.includes(mode as EnterMode)) setEnterMode(mode as EnterMode);
+      },
+      // The device's own way stays until the next read.
+      () => undefined,
+    );
+    app.client.call("GET /api/v1/settings/values", {}, query("talk.whileBusy")).then(
+      (reply) => {
+        const way = reply.values["talk.whileBusy"];
+        if (live) setWhileBusy(way === "follow-up" ? "follow-up" : "steer");
+      },
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [chat]);
+  // The scroller, what is at the latest while he scrolls, and the room the view has as it changes (a keyboard opens, the page turns).
+  useEffect(() => {
+    const el = holder.current;
+    if (el === null) return;
+    const s = scrollerOf(el);
+    scroller.current = s;
+    const target: HTMLElement | Window = s === document.scrollingElement || s === document.documentElement ? window : s;
+    const onScroll = (): void => {
+      following.current = atLatest(s);
+      if (following.current) setBehind(false);
+    };
+    const onResize = (): void => {
+      measure(el, s);
+      if (following.current) toLatest(s);
+    };
+    measure(el, s);
+    target.addEventListener("scroll", onScroll, { passive: true });
+    addEventListener("resize", onResize);
+    globalThis.visualViewport?.addEventListener("resize", onResize);
+    globalThis.visualViewport?.addEventListener("scroll", onResize);
+    return () => {
+      target.removeEventListener("scroll", onScroll);
+      removeEventListener("resize", onResize);
+      globalThis.visualViewport?.removeEventListener("resize", onResize);
+      globalThis.visualViewport?.removeEventListener("scroll", onResize);
+    };
+  }, []);
+  // A thread opens at its latest words; what comes after follows only while he is at the latest.
+  useLayoutEffect(() => {
+    const s = scroller.current;
+    const thread = shown.thread;
+    if (s === null || thread === null || drafting) return;
+    const mark = `${thread.entries.length}:${thread.tail.content.length}:${thread.tail.thinking.length}:${thread.asks.length}:${thread.said ?? ""}`;
+    const grew = mark !== seen.current;
+    seen.current = mark;
+    if (landed.current !== thread.talk.id) {
+      if (thread.entries.length === 0) return;
+      landed.current = thread.talk.id;
+      following.current = true;
+      setBehind(false);
+      toLatest(s);
+      return;
+    }
+    if (!grew) return;
+    if (following.current) toLatest(s);
+    else setBehind(true);
+  }, [shown.thread, drafting]);
+  // The box opened to take the page starts at the page's top, with the room measured there; closed, the thread is at its latest again.
+  useLayoutEffect(() => {
+    const el = holder.current;
+    const s = scroller.current;
+    if (el === null || s === null) return;
+    if (drafting) s.scrollTop = 0;
+    measure(el, s);
+    if (!drafting) {
+      following.current = true;
+      setBehind(false);
+      toLatest(s);
+    }
+    el.querySelector<HTMLTextAreaElement>("[data-talk-composer] textarea")?.focus({ preventScroll: !drafting });
+  }, [drafting]);
+  useEffect(() => setDrafting(false), [open, starting]);
 
   const go = (to: string | null): void => app.go({ page: "assistant", chat, at: to === null ? [] : [to] });
   const write = (text: string): void => {
     setDraft(text);
-    if (text === "") DRAFTS.delete(key);
-    else DRAFTS.set(key, text);
+    DRAFTS.put(key, text);
   };
   return (
-    <AssistantView
-      shown={shown}
-      starting={starting}
-      gateOpen={gateOpen}
-      gateOfChat={gateKey !== LIVE_JOBS}
-      draft={draft}
-      inChat={inChat}
-      offline={offline}
-      onGate={(to) => (to ? app.gate.open(gateKey) : app.gate.close(gateKey))}
-      onDraft={write}
-      onInChat={setInChat}
-      onOpen={go}
-      onStart={() => go(NEW)}
-      onSend={() => {
-        const text = draft.trim();
-        if (text === "") return;
-        // Kept until RPE took it, so a message refused is still there to send again.
-        const from = key;
-        const taken = (): void => {
-          DRAFTS.delete(from);
-          if (shownKey.current === from) setDraft("");
-        };
-        if (starting)
-          desk.current?.start(text, inChat, gateOpen, (id) => {
-            taken();
-            go(id);
-          });
-        else desk.current?.say(text, gateOpen, taken);
-      }}
-      onMore={(list) => desk.current?.more(list)}
-      onEarlier={() => desk.current?.earlier()}
-      onStop={() => desk.current?.stop()}
-      onClose={() => desk.current?.close()}
-      onUndo={(change) => desk.current?.undo(change)}
-      onAnswer={(callId, go) => desk.current?.answer(callId, go)}
-    />
+    <div ref={holder} class="rpe-talk-holder">
+      <AssistantView
+        shown={shown}
+        starting={starting}
+        gateOpen={gateOpen}
+        gateOfChat={gateKey !== LIVE_JOBS}
+        draft={draft}
+        inChat={inChat}
+        offline={offline}
+        enterMode={enterMode}
+        enterProblem={enterProblem}
+        touch={touch}
+        drafting={drafting}
+        whileBusy={whileBusy}
+        behind={behind}
+        onEnterMode={(mode) => {
+          const was = enterMode;
+          setEnterMode(mode);
+          setEnterProblem(null);
+          app.client.call("PUT /api/v1/settings", {}, { body: { level: "global", key: "assistant.enter", value: mode } }).then(
+            () => undefined,
+            (error: unknown) => {
+              setEnterMode(was);
+              setEnterProblem(`Not saved: ${error instanceof Error ? error.message : String(error)}`);
+            },
+          );
+        }}
+        onDrafting={setDrafting}
+        onLatest={() => {
+          const s = scroller.current;
+          if (s === null) return;
+          following.current = true;
+          setBehind(false);
+          toLatest(s);
+        }}
+        onGate={(to) => (to ? app.gate.open(gateKey) : app.gate.close(gateKey))}
+        onDraft={write}
+        onInChat={setInChat}
+        onOpen={go}
+        onStart={() => go(NEW)}
+        onSend={() => {
+          const text = draft.trim();
+          if (text === "") return;
+          // Kept until RPE took it, so a message refused is still there to send again.
+          const from = key;
+          const taken = (): void => {
+            DRAFTS.clear(from);
+            if (shownKey.current === from) {
+              setDraft("");
+              setDrafting(false);
+            }
+          };
+          following.current = true;
+          if (starting)
+            desk.current?.start(text, inChat, gateOpen, (id) => {
+              taken();
+              go(id);
+            });
+          else desk.current?.say(text, gateOpen, taken);
+        }}
+        onMore={(list) => desk.current?.more(list)}
+        onEarlier={() => desk.current?.earlier()}
+        onStop={() => desk.current?.stop()}
+        onClose={() => desk.current?.close()}
+        onUndo={(change) => desk.current?.undo(change)}
+        onAnswer={(callId, go) => desk.current?.answer(callId, go)}
+      />
+    </div>
   );
 }
 

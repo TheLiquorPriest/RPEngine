@@ -81,5 +81,17 @@ export const DOCS_SETTING_DEFS = {
   },
 } as const satisfies NumberSettings<"searchHits" | "readLines" | "lumiverseRecheckMinutes">;
 
+/** What Enter does in the Assistant page's message box: the page reads it, and the box's own control sets it. */
+export const ASSISTANT_ENTER: Setting = {
+  key: "assistant.enter",
+  default: "device",
+  takes: { type: "oneOf", values: ["device", "send", "newline"] },
+  levels: ["shipped", "global"],
+  perConnection: false,
+  name: "What Enter does in the Assistant's message box",
+  about: "device: as the device suits, so on a phone or a tablet typed on by touch Enter makes a new line and only Send sends, and with a keyboard Enter sends. send: Enter sends wherever you type. newline: Enter makes a new line wherever you type. Shift-Enter always makes a new line, Ctrl-Enter or Cmd-Enter always sends, and Enter while an input method composes a word only ends the word. The message box has a control beside it that sets this.",
+  effect: "use",
+};
+
 /** Every setting of the Assistant, as a config file writes it. */
-export const ASSISTANT_SETTINGS: readonly Setting[] = [ASSISTANT_AGENT, ...Object.values(SERVICE_SETTING_DEFS), DOCS_LUMIVERSE_FOLDER, ...Object.values(DOCS_SETTING_DEFS)];
+export const ASSISTANT_SETTINGS: readonly Setting[] = [ASSISTANT_AGENT, ASSISTANT_ENTER, ...Object.values(SERVICE_SETTING_DEFS), DOCS_LUMIVERSE_FOLDER, ...Object.values(DOCS_SETTING_DEFS)];

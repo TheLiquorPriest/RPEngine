@@ -54,6 +54,15 @@ function view(shown: AssistantShown, over: Partial<AssistantViewProps> = {}) {
     onClose: () => pressed.push("close"),
     onUndo: (change) => pressed.push(["undo", change]),
     onAnswer: (call, go) => pressed.push(["answer", call, go]),
+    enterMode: "device",
+    touch: false,
+    onEnterMode: (mode) => pressed.push(["enter", mode]),
+    enterProblem: null,
+    drafting: false,
+    onDrafting: (to) => pressed.push(["drafting", to]),
+    whileBusy: null,
+    behind: false,
+    onLatest: () => pressed.push("latest"),
     ...over,
   };
   const tree = expand(h(AssistantView, props));
