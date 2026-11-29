@@ -8,7 +8,7 @@
 import { join } from "node:path";
 import { dirname } from "node:path";
 import type { Database } from "bun:sqlite";
-import { route, RouteError, shape } from "../app";
+import { type Infer, route, RouteError, shape } from "../app";
 import { type AppConfig, type DataPaths, SHIPPED_FOLDER } from "../app/config";
 import { readText } from "../app/disk";
 import type { Registry } from "../engine/registry-impl";
@@ -106,9 +106,10 @@ function pageAfter<T>(list: readonly T[], key: (item: T) => string, after: strin
 }
 
 /** The migration's routes: the page's, and the carried turns' of a chat. */
-export function migrateRoutes(deps: MigrateRoutesDeps) {
+/** The Migration page's own state for a user: what its summary reads (RPE's database, the rehearsals, where today's data lives). */
+function pageOf(deps: MigrateRoutesDeps, user: string): MigrationPageInput {
   const presses = deps.presses;
-  const page = (user: string): MigrationPageInput => ({
+  return {
     db: deps.db,
     user,
     identifier: deps.identifier,
@@ -119,12 +120,100 @@ export function migrateRoutes(deps: MigrateRoutesDeps) {
     ...(presses?.folders === undefined ? {} : { tree: { files: deps.paths.files, ...presses.folders } }),
     ...(presses?.store === undefined ? {} : { store: presses.store() }),
     data: deps.paths.root,
-  });
-  /** A press's part the composition gives, or the press refused in words. */
-  const needs = <T>(part: T | undefined, what: string): T => {
-    if (part === undefined) throw new RouteError(503, `This RPE was not given ${what}, so the press can't be made here.`);
-    return part;
   };
+}
+
+/** A press's part the composition gives, or the press refused in words. */
+function needs<T>(part: T | undefined, what: string): T {
+  if (part === undefined) throw new RouteError(503, `This RPE was not given ${what}, so the press can't be made here.`);
+  return part;
+}
+
+/**
+ * What the Migration page's presses do (the files switched on, a connection picked for an agent's work, the answer to a chat left paused, a rehearsal
+ * started), as functions, for the parts of RPE that press them as the page does (the Assistant's tools): each does what its route did, in the same words
+ * of refusal, and the routes call them.
+ */
+export function migrationActs(deps: MigrateRoutesDeps) {
+  const presses = deps.presses;
+  const page = (user: string) => pageOf(deps, user);
+  return {
+    /** Switches one of his attached files on: GUIDANCE.md as AGENTS.md at the user's level, an agent or a skill, the attached file and its original kept under imported/. */
+    async switchOn(user: string, path: string) {
+      const folders = needs(presses?.folders, "the file tree's folders");
+      const write = needs(presses?.writeAsUser, "the file tree's writer");
+      try {
+        return await switchOn(path, { root: deps.paths.files, shipped: join(deps.paths.files, SHIPPED_FOLDER), folders, write: (path, text) => write(user, path, text) });
+      } catch (error) {
+        if (error instanceof SwitchOnRefused) throw new RouteError(400, error.message);
+        throw error;
+      }
+    },
+    /** Picks one of RPE's connections for the work one of his own agents does: written as the `model:` of the agent's attached file and of the one in force. */
+    async pick(user: string, agent: string, connection: string) {
+      const folders = needs(presses?.folders, "the file tree's folders");
+      const write = needs(presses?.writeAsUser, "the file tree's writer");
+      if (!/^[^/\\]+$/.test(agent)) throw new RouteError(400, `${agent} names no agent of yours.`);
+      const written: string[] = [];
+      for (const path of [`${IMPORTED}/${IMPORTED_AGENTS}/${agent}.md`, `${folders.agents}/${agent}.md`]) {
+        const text = await readText(join(deps.paths.files, path));
+        if (text !== null) written.push(await write(user, path, withModel(text, connection)));
+      }
+      if (written.length === 0) throw new RouteError(404, `No attached agent ${agent} is under ${IMPORTED}/${IMPORTED_AGENTS}/.`);
+      return { written };
+    },
+    /** Answers the keep-or-discard question a chat was left paused on: the held turns' changes land on their own turns, the later turns applied again on top. */
+    async answer(user: string, chat: string, body: Infer<typeof answerBody>) {
+      const p = needs(presses, "the presses");
+      const store = needs(p.store, "RPE's store")();
+      const last = lastReport(deps.db, user);
+      const lumiverse = last?.sources?.lumiverse ?? migrationPage(page(user)).sources.lumiverse;
+      if (lumiverse === null) throw new RouteError(409, "No run has read the previous build's data here, and RPE's config names no Lumiverse database: run the migration first.");
+      try {
+        const done = await answerPaused({
+          db: deps.db,
+          s: store.user(user),
+          registry: p.registry,
+          sources: { lumiverse, identifier: deps.identifier, userId: user, runtime: last?.sources?.runtime ?? null, ...(last?.sources?.runtimeName !== undefined ? { runtimeName: last.sources.runtimeName } : {}), ...(last?.sources?.runtimeFolders !== undefined ? { runtimeFolders: last.sources.runtimeFolders } : {}) },
+          chat: chat,
+          ...(body.message === undefined ? {} : { message: body.message }),
+          choice: body.choice,
+          now: p.now(),
+          write: (work) => p.write(work, "landing your answer to a paused chat"),
+        });
+        return { ...done, landed: JSON.parse(JSON.stringify(done.landed)) };
+      } catch (error) {
+        if (error instanceof NotPaused || error instanceof DatabaseNotRead) throw new RouteError(409, error.message);
+        throw error;
+      }
+    },
+    /** Starts a rehearsal over today's data, read-only, and answers its report in brief once read; one under way is refused. */
+    async rehearse(user: string, body: Infer<typeof rehearsalBody>) {
+      const p = migrationPage(page(user));
+      const lumiverse = body.lumiverse?.trim() || p.sources.lumiverse;
+      if (lumiverse === null) throw new RouteError(400, "Say where Lumiverse's data folder is (the one holding lumiverse.db): RPE's config names no Lumiverse database, and no run has read one yet.");
+      const last = lastReport(deps.db, user)?.sources;
+      const runtime = body.runtime === undefined ? p.sources.runtime : body.runtime;
+      // Told there is no runtime, the rehearsal reads none; the folders the last run was told to ignore, else this machine's own, are looked at so that what that leaves out is said.
+      const ignored = runtime === null ? (last?.ignored ?? page(user).runtime) : undefined;
+      try {
+        const read = await deps.rehearsals.start({ lumiverse, identifier: deps.identifier, userId: user, runtime, ...(ignored === undefined ? {} : { ignored }), ...(last?.runtimeName !== undefined ? { runtimeName: last.runtimeName } : {}), ...(last?.runtimeFolders !== undefined ? { runtimeFolders: last.runtimeFolders } : {}) });
+        return { summary: summaryOf(read) };
+      } catch (error) {
+        if (error instanceof RehearsalRunning) throw new RouteError(409, error.message);
+        throw new RouteError(422, `The rehearsal stopped: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    },
+  };
+}
+
+/** What the Migration page's presses do (`migrationActs`). */
+export type MigrationActs = ReturnType<typeof migrationActs>;
+
+export function migrateRoutes(deps: MigrateRoutesDeps) {
+  const presses = deps.presses;
+  const acts = migrationActs(deps);
+  const page = (user: string): MigrationPageInput => pageOf(deps, user);
   const sizes = async (): Promise<{ default: number; most: number }> => {
     const p = await carriedPage(deps.paths.globalConfig);
     return { default: p.size, most: p.most };
@@ -174,16 +263,7 @@ export function migrateRoutes(deps: MigrateRoutesDeps) {
       does: "One press switches one of his attached files on (R-81): GUIDANCE.md as AGENTS.md at the user's level, an agent where agents are read, a skill where skills are read; the attached file and its original stay under imported/ word for word. A file of that name already in force there is never written over: it is answered beside the attached one.",
       body: switchOnBody,
       reply: switchOnReply,
-      handle: async ({ user, body }) => {
-        const folders = needs(presses?.folders, "the file tree's folders");
-        const write = needs(presses?.writeAsUser, "the file tree's writer");
-        try {
-          return await switchOn(body.path, { root: deps.paths.files, shipped: join(deps.paths.files, SHIPPED_FOLDER), folders, write: (path, text) => write(user, path, text) });
-        } catch (error) {
-          if (error instanceof SwitchOnRefused) throw new RouteError(400, error.message);
-          throw error;
-        }
-      },
+      handle: ({ user, body }) => acts.switchOn(user, body.path),
     }),
     route({
       method: "POST",
@@ -193,18 +273,7 @@ export function migrateRoutes(deps: MigrateRoutesDeps) {
       does: "Picks one of RPE's connections for the work one of his own agents does, where today's choice named a connection that lives in Lumiverse: written as the `model:` of the agent's attached file, and of the one in force where it is switched on, so that work uses it from then on.",
       body: pickBody,
       reply: pickReply,
-      handle: async ({ user, body }) => {
-        const folders = needs(presses?.folders, "the file tree's folders");
-        const write = needs(presses?.writeAsUser, "the file tree's writer");
-        if (!/^[^/\\]+$/.test(body.agent)) throw new RouteError(400, `${body.agent} names no agent of yours.`);
-        const written: string[] = [];
-        for (const path of [`${IMPORTED}/${IMPORTED_AGENTS}/${body.agent}.md`, `${folders.agents}/${body.agent}.md`]) {
-          const text = await readText(join(deps.paths.files, path));
-          if (text !== null) written.push(await write(user, path, withModel(text, body.connection)));
-        }
-        if (written.length === 0) throw new RouteError(404, `No attached agent ${body.agent} is under ${IMPORTED}/${IMPORTED_AGENTS}/.`);
-        return { written };
-      },
+      handle: ({ user, body }) => acts.pick(user, body.agent, body.connection),
     }),
     route({
       method: "POST",
@@ -215,30 +284,7 @@ export function migrateRoutes(deps: MigrateRoutesDeps) {
       body: answerBody,
       reply: answerReply,
       long: true,
-      handle: async ({ user, params, body }) => {
-        const p = needs(presses, "the presses");
-        const store = needs(p.store, "RPE's store")();
-        const last = lastReport(deps.db, user);
-        const lumiverse = last?.sources?.lumiverse ?? migrationPage(page(user)).sources.lumiverse;
-        if (lumiverse === null) throw new RouteError(409, "No run has read the previous build's data here, and RPE's config names no Lumiverse database: run the migration first.");
-        try {
-          const done = await answerPaused({
-            db: deps.db,
-            s: store.user(user),
-            registry: p.registry,
-            sources: { lumiverse, identifier: deps.identifier, userId: user, runtime: last?.sources?.runtime ?? null, ...(last?.sources?.runtimeName !== undefined ? { runtimeName: last.sources.runtimeName } : {}), ...(last?.sources?.runtimeFolders !== undefined ? { runtimeFolders: last.sources.runtimeFolders } : {}) },
-            chat: params.chat,
-            ...(body.message === undefined ? {} : { message: body.message }),
-            choice: body.choice,
-            now: p.now(),
-            write: (work) => p.write(work, "landing your answer to a paused chat"),
-          });
-          return { ...done, landed: JSON.parse(JSON.stringify(done.landed)) };
-        } catch (error) {
-          if (error instanceof NotPaused || error instanceof DatabaseNotRead) throw new RouteError(409, error.message);
-          throw error;
-        }
-      },
+      handle: ({ user, params, body }) => acts.answer(user, params.chat, body),
     }),
     route({
       method: "POST",
@@ -249,22 +295,7 @@ export function migrateRoutes(deps: MigrateRoutesDeps) {
       body: rehearsalBody,
       reply: rehearsalReply,
       long: true,
-      handle: async ({ user, body }) => {
-        const p = migrationPage(page(user));
-        const lumiverse = body.lumiverse?.trim() || p.sources.lumiverse;
-        if (lumiverse === null) throw new RouteError(400, "Say where Lumiverse's data folder is (the one holding lumiverse.db): RPE's config names no Lumiverse database, and no run has read one yet.");
-        const last = lastReport(deps.db, user)?.sources;
-        const runtime = body.runtime === undefined ? p.sources.runtime : body.runtime;
-        // Told there is no runtime, the rehearsal reads none; the folders the last run was told to ignore, else this machine's own, are looked at so that what that leaves out is said.
-        const ignored = runtime === null ? (last?.ignored ?? page(user).runtime) : undefined;
-        try {
-          const read = await deps.rehearsals.start({ lumiverse, identifier: deps.identifier, userId: user, runtime, ...(ignored === undefined ? {} : { ignored }), ...(last?.runtimeName !== undefined ? { runtimeName: last.runtimeName } : {}), ...(last?.runtimeFolders !== undefined ? { runtimeFolders: last.runtimeFolders } : {}) });
-          return { summary: summaryOf(read) };
-        } catch (error) {
-          if (error instanceof RehearsalRunning) throw new RouteError(409, error.message);
-          throw new RouteError(422, `The rehearsal stopped: ${error instanceof Error ? error.message : String(error)}`);
-        }
-      },
+      handle: ({ user, body }) => acts.rehearse(user, body),
     }),
     route({
       method: "GET",

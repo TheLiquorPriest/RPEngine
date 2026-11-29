@@ -6,7 +6,7 @@ import { createRegistry } from "../engine/registry-impl";
 import { ALL_PACKS } from "../packs/index";
 import { rehearsal } from "./migrate";
 import { Rehearsals } from "./rehearse-job";
-import { migrateRoutes, type MigratePresses, type MigrateRoutesDeps } from "./routes";
+import { type MigrationActs, migrationActs, migrateRoutes, type MigratePresses, type MigrateRoutesDeps } from "./routes";
 import { MIGRATE_SETTINGS } from "./setting-list";
 import { MIGRATE_TABLES } from "./tables";
 
@@ -20,32 +20,41 @@ import { MIGRATE_TABLES } from "./tables";
 export type MigrateTakes = Pick<MigrateRoutesDeps, "identifier"> & Pick<MigratePresses, "writeAsUser" | "store" | "folders">;
 
 export function migrateArea(takes: MigrateTakes): Area {
+  let pressed: MigrationActs | null = null;
   return {
     name: "migrate",
     tables: [{ area: "migrate", migrations: MIGRATE_TABLES }],
     settings: MIGRATE_SETTINGS,
+    fills: {
+      // What the page's presses do, as the Assistant's tools of the migration call them: the same functions the routes use.
+      assistant: {
+        migrationActs: () => {
+          if (pressed === null) throw new Error("The migration's routes are not made yet.");
+          return pressed;
+        },
+      },
+    },
     mount: (at) => {
       // A rehearsal from the page reads today's data and RPE's database through the running RPE's own connection, and writes nothing.
       const rehearsals = new Rehearsals((sources) => rehearsal(sources, { data: at.paths.root, db: at.db, owner: at.config.lumiverse.user, now: () => new Date(at.now()) }), at.now);
       const registry = createRegistry(ALL_PACKS);
-      at.routes.add(
-        "migration",
-        migrateRoutes({
-          db: at.db,
-          identifier: takes.identifier,
-          paths: at.paths,
-          config: at.config,
-          rehearsals,
-          presses: {
-            now: at.now,
-            write: (work, label) => at.writes.run(() => work(), label),
-            registry,
-            ...(takes.store === undefined ? {} : { store: takes.store }),
-            ...(takes.writeAsUser === undefined ? {} : { writeAsUser: takes.writeAsUser }),
-            ...(takes.folders === undefined ? {} : { folders: takes.folders }),
-          },
-        }),
-      );
+      const routes: MigrateRoutesDeps = {
+        db: at.db,
+        identifier: takes.identifier,
+        paths: at.paths,
+        config: at.config,
+        rehearsals,
+        presses: {
+          now: at.now,
+          write: (work, label) => at.writes.run(() => work(), label),
+          registry,
+          ...(takes.store === undefined ? {} : { store: takes.store }),
+          ...(takes.writeAsUser === undefined ? {} : { writeAsUser: takes.writeAsUser }),
+          ...(takes.folders === undefined ? {} : { folders: takes.folders }),
+        },
+      };
+      pressed = migrationActs(routes);
+      at.routes.add("migration", migrateRoutes(routes));
     },
   };
 }

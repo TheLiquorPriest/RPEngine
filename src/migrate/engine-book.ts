@@ -87,7 +87,35 @@ const removedReply = shape.named(
   }),
 );
 
+/**
+ * What the Migration page's removal of an engine book does, as a function, for the parts of RPE that press it as the page does (the Assistant's tools): it does
+ * what the route did, in the same words of refusal, and the route calls it.
+ */
+export function goingBackActs(deps: GoingBackDeps) {
+  return {
+    /** Removes one engine book of the previous build and takes it out of every chat it is attached to, through Lumiverse's own routes as him; only after he said he will not go back. */
+    async removeBook(user: string, name: string) {
+      if (noGoingBack(deps.db, user) === null) throw new RouteError(409, "Nothing that the previous build put in Lumiverse is removed until you have said, on this page, that you will not go back.");
+      const d = deps.door();
+      if (d === null) throw new RouteError(409, "RPE is not set up for a Lumiverse, so it reaches no book of yours.");
+      const book = (await d.books()).find((b) => b.id === name);
+      if (book === undefined || !isEngineBook(book)) throw new RouteError(404, `${name} is no engine book of the previous build in Lumiverse: only those are removed here.`);
+      try {
+        return { ...(await d.removeBook(user, book.id)), failed: null };
+      } catch (error) {
+        // What it took out before it stopped is read again: the press is pressed again to finish.
+        const left = attachedTo(book.id, await d.chats().catch(() => []));
+        return { book: book.id, detached: [], removed: false, failed: `${error instanceof Error ? error.message : String(error)}${left.length > 0 ? ` (still attached to ${left.length} chat(s))` : ""}` };
+      }
+    },
+  };
+}
+
+/** What the Migration page's removal of an engine book does (`goingBackActs`). */
+export type GoingBackActs = ReturnType<typeof goingBackActs>;
+
 export function goingBackRoutes(deps: GoingBackDeps) {
+  const acts = goingBackActs(deps);
   return [
     route({
       method: "GET",
@@ -145,20 +173,7 @@ export function goingBackRoutes(deps: GoingBackDeps) {
       does: "Removes one engine book of today's build and takes it out of every chat it is attached to, through Lumiverse's own routes as him, changing nothing else of any chat; only after he has said he will not go back. What it removed, and what it could not.",
       reply: removedReply,
       long: true,
-      handle: async ({ user, params }) => {
-        if (noGoingBack(deps.db, user) === null) throw new RouteError(409, "Nothing that the previous build put in Lumiverse is removed until you have said, on this page, that you will not go back.");
-        const d = deps.door();
-        if (d === null) throw new RouteError(409, "RPE is not set up for a Lumiverse, so it reaches no book of yours.");
-        const book = (await d.books()).find((b) => b.id === params.book);
-        if (book === undefined || !isEngineBook(book)) throw new RouteError(404, `${params.book} is no engine book of the previous build in Lumiverse: only those are removed here.`);
-        try {
-          return { ...(await d.removeBook(user, book.id)), failed: null };
-        } catch (error) {
-          // What it took out before it stopped is read again: the press is pressed again to finish.
-          const left = attachedTo(book.id, await d.chats().catch(() => []));
-          return { book: book.id, detached: [], removed: false, failed: `${error instanceof Error ? error.message : String(error)}${left.length > 0 ? ` (still attached to ${left.length} chat(s))` : ""}` };
-        }
-      },
+      handle: ({ user, params }) => acts.removeBook(user, params.book),
     }),
   ] as const;
 }
@@ -170,9 +185,23 @@ export interface GoingBackTakes {
 
 /** Going back's area: its setting (the previous build's branch) and its routes on the Migration page. */
 export function goingBackArea(takes: GoingBackTakes): Area {
+  let pressed: GoingBackActs | null = null;
   return {
     name: "going-back",
     settings: [PREVIOUS_BRANCH_SETTING],
-    mount: (at) => at.routes.add("going-back", goingBackRoutes({ db: at.db, writes: at.writes, config: at.config, globalConfig: at.paths.globalConfig, identifier: takes.identifier, door: takes.door, now: at.now })),
+    fills: {
+      // What the page's removal of an engine book does, as the Assistant's tool of it calls it: the same function the route uses.
+      assistant: {
+        engineBookActs: () => {
+          if (pressed === null) throw new Error("The going-back routes are not made yet.");
+          return pressed;
+        },
+      },
+    },
+    mount: (at) => {
+      const deps: GoingBackDeps = { db: at.db, writes: at.writes, config: at.config, globalConfig: at.paths.globalConfig, identifier: takes.identifier, door: takes.door, now: at.now };
+      pressed = goingBackActs(deps);
+      at.routes.add("going-back", goingBackRoutes(deps));
+    },
   };
 }
