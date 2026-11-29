@@ -129,7 +129,11 @@ const OWN_CSS = `
 .rpe-skill-name{width:17em;max-width:60vw}
 .rpe-skill-about{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
 .rpe-talk>li{min-width:0}
-.rpe-talk-user{border-left:3px solid var(--lre-accent);padding-left:var(--lre-s2)}
+/* His messages in a tinted bubble to the right, the answers on the ground with a quiet line naming whose they are: told apart at a
+   glance. The tint is the accent over whatever ground the shell has (Lumiverse's theme, or the web app's), and the words keep the
+   shell's own colour over it. */
+.rpe-talk-user{align-self:flex-end;max-width:min(88%,42rem);padding:var(--lre-s2) var(--lre-s3);border:1px solid color-mix(in srgb,var(--lre-accent) 40%,transparent);border-radius:var(--lre-r-lg) var(--lre-r-lg) var(--lre-r-sm) var(--lre-r-lg);background:color-mix(in srgb,var(--lre-accent) 16%,transparent)}
+.rpe-talk-who{display:block}
 .rpe-talk-head .lre-page-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--lre-fs-md)}
 .rpe-talk-head .lre-page-sub{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .rpe-talk-menu{position:relative}

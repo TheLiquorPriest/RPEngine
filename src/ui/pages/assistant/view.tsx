@@ -201,13 +201,18 @@ function Thinking(props: { text: string; open: boolean; live?: boolean; gateOpen
   );
 }
 
+/** Whose answer it is, as its quiet line names it: the Assistant, or the definition it talks with where that is another. */
+function answerer(definition: string | undefined): string {
+  return definition === undefined || definition === "" || definition === "assistant" ? "Assistant" : definition;
+}
+
 function Entry(props: { entry: TalkEntryShown; thread: ThreadShown; gateOpen: boolean; onUndo(change: number): void }) {
   const { entry } = props;
   if (entry.kind === "user") {
     const joined = joinedWords(entry);
     return (
       <li class="rpe-talk-user lre-stack" data-entry={entry.id} data-joined={joined === null ? undefined : entry.steer === true ? "steer" : "follow-up"} data-unanswered={entry.unanswered === true ? "true" : undefined}>
-        <span class="rpe-meta">{`You, ${when(entry.at)}`}</span>
+        <span class="rpe-meta">{`You · ${when(entry.at)}`}</span>
         <Pre text={entry.text} mono={false} />
         {joined === null ? null : <span class="rpe-meta">{joined}</span>}
         {entry.unanswered === true ? <span class="rpe-meta">{UNANSWERED_WORDS}</span> : null}
@@ -215,8 +220,11 @@ function Entry(props: { entry: TalkEntryShown; thread: ThreadShown; gateOpen: bo
     );
   }
   if (entry.kind === "agent") {
+    // An answer with words says whose it is and when; its thinking alone (folded among its work) goes without.
+    const said = entry.text !== "" || entry.error === true;
     return (
       <li class="rpe-talk-agent lre-stack" data-entry={entry.id}>
+        {said ? <span class="rpe-meta rpe-talk-who">{`${answerer(entry.agent.definition)} · ${when(entry.at)}`}</span> : null}
         <Thinking text={entry.thinking ?? ""} open={false} gateOpen={props.gateOpen} />
         {entry.text === "" ? null : markdown(entry.text, "rpe-written-text")}
         {entry.error === true ? <p class="lre-neg rpe-line">This answer failed or was stopped before it was done.</p> : null}
@@ -232,6 +240,7 @@ function TailView(props: { tail: Tail; gateOpen: boolean; working: boolean }) {
   if (tail.thinking === "" && tail.content === "" && tail.progress === null && tail.error === null) return props.working ? <p class="lre-muted rpe-line" data-talk-working>It is at work…</p> : null;
   return (
     <li class="rpe-talk-agent lre-stack" data-talk-tail>
+      {tail.content === "" ? null : <span class="rpe-meta rpe-talk-who">Assistant · writing now</span>}
       {tail.progress === null ? null : <p class="lre-muted rpe-line">{tail.progress}</p>}
       <Thinking text={tail.thinking} open={tail.content === ""} live={tail.content === ""} gateOpen={props.gateOpen} />
       {tail.content === "" ? null : markdown(tail.content, "rpe-written-text rpe-stream")}
