@@ -105,6 +105,99 @@ function pageAfter<T>(list: readonly T[], key: (item: T) => string, after: strin
   return { items, next: last !== undefined && start + items.length < list.length ? key(last) : null };
 }
 
+/** The page a list is asked for: after the place of the last item of the page before, `limit` long. */
+type PageAsk = { after?: string | undefined; limit: number };
+
+/**
+ * What the Migration page reads, as functions, for the parts of RPE that read it as the page does (the Assistant's tools): the summary, a report's rows, chats,
+ * differences, things, printed text and file, a chat's failure and its carried turns; each does what its route did, in the same words of refusal, and the routes call them.
+ */
+export function migrationReads(deps: MigrateRoutesDeps) {
+  const presses = deps.presses;
+  const page = (user: string): MigrationPageInput => pageOf(deps, user);
+  const report = (user: string, of: string): MigrationReport => {
+    const which = reportOf(of);
+    const found = reportFor(page(user), which);
+    if (found === null) throw new RouteError(404, which === "run" ? "No real run of the migration has been made in this data folder yet." : "No rehearsal has been read from this page since RPE started.");
+    return found;
+  };
+  /** The chats' names Lumiverse holds, for a report: read through the door from the folder it read, or the one RPE's config names. */
+  const names = (user: string, r: MigrationReport): ReadonlyMap<string, string> => deps.rehearsals.names(user, r.sources?.lumiverse ?? (deps.config.lumiverse.database === null ? null : dirname(deps.config.lumiverse.database)));
+  return {
+    /** The page sizes the page's lists take: the setting `migration.page`, at most `migration.maxPage`. */
+    sizes: async (): Promise<{ default: number; most: number }> => {
+      const p = await carriedPage(deps.paths.globalConfig);
+      return { default: p.size, most: p.most };
+    },
+    /** The Migration page's summary: the last real run and the page's rehearsal in brief, the folders a rehearsal reads, the backup, what waits on the user, the swap's steps and going back's. */
+    async summary(user: string) {
+      const p = migrationPage({ ...page(user), given: (await rowsGiven(deps.paths)).given });
+      // What today's build put in Lumiverse is a document the migration kept as JSON; it is carried as it is.
+      return { ...p, lumiverse: p.lumiverse === null ? null : { ...p.lumiverse } };
+    },
+    /** One chat's record of why a run could not carry it. */
+    failure(user: string, chat: string) {
+      // Only a chat of his that a run looked at: the records are in his data folder, but each is a chat's of one user.
+      const failure = lastReport(deps.db, user)?.imports?.some((c) => c.chatId === chat) === true ? readFailure(deps.paths.root, chat) : null;
+      if (failure === null) throw new RouteError(404, "No record of a failure is kept for that chat.");
+      const { format: _, ...rest } = failure;
+      return { path: failureFile(deps.paths.root, chat), failure: rest };
+    },
+    /** A page of a report's rows (`run`: the last real run's; `rehearsal`: the page's). */
+    rows: (user: string, of: string, query: PageAsk) => pageAfter(rowsOf(report(user, of)), (r) => r.row, query.after, query.limit),
+    /** A page of a report's chats, each by its name in Lumiverse; `q` keeps those whose name or id holds it. */
+    chats(user: string, of: string, query: PageAsk & { q?: string | undefined }) {
+      const r = report(user, of);
+      return pageAfter(chatsOf(r, names(user, r), query.q ?? null, offRpeNow(page(user), r)), (c) => c.chat, query.after, query.limit);
+    },
+    /** One chat of a report in full. */
+    chat(user: string, of: string, id: string) {
+      const which = reportOf(of);
+      const r = report(user, which);
+      const one = chatOne(page(user), r, names(user, r), id, which, offRpeNow(page(user), r));
+      if (one === null) throw new RouteError(404, `The report names no chat ${id}.`);
+      const { read, carried, ...chat } = one;
+      // What today's readers found of it and what was carried of it are documents the migration made; they are carried as they are.
+      return { chat, read: read === null ? null : JSON.parse(JSON.stringify(read)), carried: carried === null ? null : JSON.parse(JSON.stringify(carried)) };
+    },
+    /** A page of where a chat's state differed from today's fold. */
+    differences: (user: string, of: string, chat: string, query: PageAsk) =>
+      pageAfter(differencesOf(report(user, of), chat), (d) => `${d.turn} ${d.at === "head" ? "head" : `${d.at.message}:${d.at.swipe}`}`, query.after, query.limit),
+    /** A page of the things a report found; `q` keeps those whose place, path, row or note holds it, `row` those of one row. */
+    items: (user: string, of: string, query: PageAsk & { q?: string | undefined; row?: string | undefined }) => pageAfter(itemsOf(report(user, of), query.q ?? null, query.row ?? null), (i) => `${i.where}: ${i.path}`, query.after, query.limit),
+    /** A report's printed text. */
+    text(user: string, of: string) {
+      const text = textFor(page(user), reportOf(of), reportText);
+      if (text === null) throw new RouteError(404, "There is no such report yet.");
+      return { text };
+    },
+    /** A report whole, with its printed text and the name to save it under. */
+    file(user: string, of: string) {
+      const r = report(user, of);
+      return { name: `rpe-migration-${r.mode === "real run" ? "run" : "rehearsal"}-${r.at.replace(/[^0-9TZ]/g, "")}.json`, report: JSON.parse(JSON.stringify(r)), text: reportText(r) };
+    },
+    /** A migrated chat's carried turns, in the order the run imported them; `from` is how many to pass over, `limit` how many to give. */
+    async carried(user: string, chat: string, query: { from?: number | undefined; limit?: number | undefined }) {
+      const p = await carriedPage(deps.paths.globalConfig);
+      const from = query.from ?? 0;
+      const read = oldRecords(deps.db, user, chat, { from, limit: Math.min(query.limit ?? p.size, p.most) });
+      return { ...read, more: from + read.turns.length < read.total };
+    },
+    /** What an old engine recorded on a reply the migration carried. A turn joined to another is a `JoinedTurnError`. */
+    carriedTurn(user: string, chat: string, turn: string) {
+      // A turn joined to another (a continue's held turn) is answered as a fact, for the server to answer in its one place.
+      const row = presses?.store?.().user(user).turn(turn);
+      if (row !== undefined && row !== null && row.chat === chat && row.joined !== null) throw new JoinedTurnError(turn, row.joined);
+      const found = oldRecord(deps.db, user, turn);
+      if (found === null || found.chat !== chat) throw new RouteError(404, `Turn ${turn} of chat ${chat} is not one a migration carried.`);
+      return found;
+    },
+  };
+}
+
+/** What the Migration page reads (`migrationReads`). */
+export type MigrationReads = ReturnType<typeof migrationReads>;
+
 /** The migration's routes: the page's, and the carried turns' of a chat. */
 /** The Migration page's own state for a user: what its summary reads (RPE's database, the rehearsals, where today's data lives). */
 function pageOf(deps: MigrateRoutesDeps, user: string): MigrationPageInput {
@@ -211,21 +304,8 @@ export function migrationActs(deps: MigrateRoutesDeps) {
 export type MigrationActs = ReturnType<typeof migrationActs>;
 
 export function migrateRoutes(deps: MigrateRoutesDeps) {
-  const presses = deps.presses;
   const acts = migrationActs(deps);
-  const page = (user: string): MigrationPageInput => pageOf(deps, user);
-  const sizes = async (): Promise<{ default: number; most: number }> => {
-    const p = await carriedPage(deps.paths.globalConfig);
-    return { default: p.size, most: p.most };
-  };
-  const report = (user: string, of: string): MigrationReport => {
-    const which = reportOf(of);
-    const found = reportFor(page(user), which);
-    if (found === null) throw new RouteError(404, which === "run" ? "No real run of the migration has been made in this data folder yet." : "No rehearsal has been read from this page since RPE started.");
-    return found;
-  };
-  /** The chats' names Lumiverse holds, for a report: read through the door from the folder it read, or the one RPE's config names. */
-  const names = (user: string, r: MigrationReport): ReadonlyMap<string, string> => deps.rehearsals.names(user, r.sources?.lumiverse ?? (deps.config.lumiverse.database === null ? null : dirname(deps.config.lumiverse.database)));
+  const reads = migrationReads(deps);
   return [
     route({
       method: "GET",
@@ -234,11 +314,7 @@ export function migrateRoutes(deps: MigrateRoutesDeps) {
       group: "migration",
       does: "The Migration page's summary: the last real run and the page's rehearsal in brief, the folders a rehearsal reads, the backup, what waits on the user, the swap's steps and going back's with the permissions by name; before any run as after.",
       reply: migrationReply,
-      handle: async ({ user }) => {
-        const p = migrationPage({ ...page(user), given: (await rowsGiven(deps.paths)).given });
-        // What today's build put in Lumiverse is a document the migration kept as JSON; it is carried as it is.
-        return { ...p, lumiverse: p.lumiverse === null ? null : { ...p.lumiverse } };
-      },
+      handle: ({ user }) => reads.summary(user),
     }),
     route({
       method: "GET",
@@ -247,13 +323,7 @@ export function migrateRoutes(deps: MigrateRoutesDeps) {
       group: "migration",
       does: "One chat's record of why a run could not carry it, as RPE's data folder keeps it until a run carries the chat: the stage, the error's own words and its stack, the message it stood at, the broken record's place, kind and shape (never its content), and where that record is in the previous build's files; and the record's file.",
       reply: migrationFailureReply,
-      handle: ({ user, params }) => {
-        // Only a chat of his that a run looked at: the records are in his data folder, but each is a chat's of one user.
-        const failure = lastReport(deps.db, user)?.imports?.some((c) => c.chatId === params.chat) === true ? readFailure(deps.paths.root, params.chat) : null;
-        if (failure === null) throw new RouteError(404, "No record of a failure is kept for that chat.");
-        const { format: _, ...rest } = failure;
-        return { path: failureFile(deps.paths.root, params.chat), failure: rest };
-      },
+      handle: ({ user, params }) => reads.failure(user, params.chat),
     }),
     route({
       method: "POST",
@@ -304,8 +374,8 @@ export function migrateRoutes(deps: MigrateRoutesDeps) {
       group: "migration",
       does: "A page of a report's rows (`run`: the last real run's; `rehearsal`: the page's), in the plan's order: each row's things counted to their ends, those with no place and why, and after a real run where they now are.",
       reply: migrationRowsReply,
-      paged: { sizes },
-      handle: ({ user, params, query }) => pageAfter(rowsOf(report(user, params.of)), (r) => r.row, query.after, query.limit),
+      paged: { sizes: reads.sizes },
+      handle: ({ user, params, query }) => reads.rows(user, params.of, query),
     }),
     route({
       method: "GET",
@@ -315,11 +385,8 @@ export function migrateRoutes(deps: MigrateRoutesDeps) {
       does: "A page of a report's chats, each by its name in Lumiverse: what today's readers found, what the real run did with it and its check, and, for a chat the report found off RPE, where it stands now (the same read as the list at the head of the Migration page). `q` keeps those whose name or id holds it.",
       query: { q: shape.optional(shape.text(), "Words a chat's name or id holds, any case; all chats when left out.") },
       reply: migrationChatsReply,
-      paged: { sizes },
-      handle: ({ user, params, query }) => {
-        const r = report(user, params.of);
-        return pageAfter(chatsOf(r, names(user, r), query.q ?? null, offRpeNow(page(user), r)), (c) => c.chat, query.after, query.limit);
-      },
+      paged: { sizes: reads.sizes },
+      handle: ({ user, params, query }) => reads.chats(user, params.of, query),
     }),
     route({
       method: "GET",
@@ -328,15 +395,7 @@ export function migrateRoutes(deps: MigrateRoutesDeps) {
       group: "migration",
       does: "One chat of a report in full: as the chats' list gives it, what today's readers found of it, and what the last real run that imported it carried of it.",
       reply: migrationChatReply,
-      handle: ({ user, params }) => {
-        const which = reportOf(params.of);
-        const r = report(user, which);
-        const one = chatOne(page(user), r, names(user, r), params.chat, which, offRpeNow(page(user), r));
-        if (one === null) throw new RouteError(404, `The report names no chat ${params.chat}.`);
-        const { read, carried, ...chat } = one;
-        // What today's readers found of it and what was carried of it are documents the migration made; they are carried as they are.
-        return { chat, read: read === null ? null : JSON.parse(JSON.stringify(read)), carried: carried === null ? null : JSON.parse(JSON.stringify(carried)) };
-      },
+      handle: ({ user, params }) => reads.chat(user, params.of, params.chat),
     }),
     route({
       method: "GET",
@@ -345,8 +404,8 @@ export function migrateRoutes(deps: MigrateRoutesDeps) {
       group: "migration",
       does: "A page of where a chat's state differed from today's fold, in the order the run checked it: at a swipe or at the head, the values that differ by path, and whether today's state there is kept as the turn's start.",
       reply: migrationDifferencesReply,
-      paged: { sizes },
-      handle: ({ user, params, query }) => pageAfter(differencesOf(report(user, params.of), params.chat), (d) => `${d.turn} ${d.at === "head" ? "head" : `${d.at.message}:${d.at.swipe}`}`, query.after, query.limit),
+      paged: { sizes: reads.sizes },
+      handle: ({ user, params, query }) => reads.differences(user, params.of, params.chat, query),
     }),
     route({
       method: "GET",
@@ -356,8 +415,8 @@ export function migrateRoutes(deps: MigrateRoutesDeps) {
       does: "A page of the things a report found, in the order it found them: where each is, its path, size and SHA-256, its row and fate. `q` keeps those whose place, path, row or note holds it; `row` those of one row (`none`: found, not classified).",
       query: { q: shape.optional(shape.text(), "Words a thing's place, path, row or note holds, any case."), row: shape.optional(shape.text(), "One row's id; `none` for what was found, not classified.") },
       reply: migrationItemsReply,
-      paged: { sizes },
-      handle: ({ user, params, query }) => pageAfter(itemsOf(report(user, params.of), query.q ?? null, query.row ?? null), (i) => `${i.where}: ${i.path}`, query.after, query.limit),
+      paged: { sizes: reads.sizes },
+      handle: ({ user, params, query }) => reads.items(user, params.of, query),
     }),
     route({
       method: "GET",
@@ -366,11 +425,7 @@ export function migrateRoutes(deps: MigrateRoutesDeps) {
       group: "migration",
       does: "A report's printed text, as the rehearsal or the run printed it.",
       reply: migrationTextReply,
-      handle: ({ user, params }) => {
-        const text = textFor(page(user), reportOf(params.of), reportText);
-        if (text === null) throw new RouteError(404, "There is no such report yet.");
-        return { text };
-      },
+      handle: ({ user, params }) => reads.text(user, params.of),
     }),
     route({
       method: "GET",
@@ -379,10 +434,7 @@ export function migrateRoutes(deps: MigrateRoutesDeps) {
       group: "migration",
       does: "A report whole, with its printed text and the name to save it under, for the page to save as a file: counts, paths and checksums, never content.",
       reply: migrationFileReply,
-      handle: ({ user, params }) => {
-        const r = report(user, params.of);
-        return { name: `rpe-migration-${r.mode === "real run" ? "run" : "rehearsal"}-${r.at.replace(/[^0-9TZ]/g, "")}.json`, report: JSON.parse(JSON.stringify(r)), text: reportText(r) };
-      },
+      handle: ({ user, params }) => reads.file(user, params.of),
     }),
     route({
       method: "GET",
@@ -395,12 +447,7 @@ export function migrateRoutes(deps: MigrateRoutesDeps) {
         limit: shape.optional(shape.whole({ least: 1 }), "How many carried turns to give: the setting `migration.page` when left out, and at most `migration.maxPage`."),
       },
       reply: carriedTurnsReply,
-      handle: async ({ user, params, query }) => {
-        const p = await carriedPage(deps.paths.globalConfig);
-        const from = query.from ?? 0;
-        const read = oldRecords(deps.db, user, params.chat, { from, limit: Math.min(query.limit ?? p.size, p.most) });
-        return { ...read, more: from + read.turns.length < read.total };
-      },
+      handle: ({ user, params, query }) => reads.carried(user, params.chat, query),
     }),
     route({
       method: "GET",
@@ -410,14 +457,7 @@ export function migrateRoutes(deps: MigrateRoutesDeps) {
       does: "What an old engine recorded on a reply the migration carried, for the reply's Turn page: the engine that played the chat, each part of the record by name, every text it names word for word, why the reply stood with no turn played, and each line where it says something against its turn.",
       reply: carriedTurnReply,
       joined: true,
-      handle: ({ user, params }) => {
-        // A turn joined to another (a continue's held turn) is answered as a fact, for the server to answer in its one place.
-        const row = presses?.store?.().user(user).turn(params.turn);
-        if (row !== undefined && row !== null && row.chat === params.chat && row.joined !== null) throw new JoinedTurnError(params.turn, row.joined);
-        const found = oldRecord(deps.db, user, params.turn);
-        if (found === null || found.chat !== params.chat) throw new RouteError(404, `Turn ${params.turn} of chat ${params.chat} is not one a migration carried.`);
-        return found;
-      },
+      handle: ({ user, params }) => reads.carriedTurn(user, params.chat, params.turn),
     }),
   ] as const;
 }

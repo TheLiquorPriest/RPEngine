@@ -2,7 +2,7 @@
 description: migration_answer as the model is told it - what the tool does, and what each of its arguments is.
 doing: answering a chat left paused by the previous build
 arguments:
-  chat: "The chat's id, as migration_read lists the chats waiting on an answer."
+  chat: "The chat's id, as migration_read gives the chats with a question waiting (what chats)."
   choice: "keep (the held changes land on their own turns, the later turns applied again on top) or discard."
   message: "The edited message the question names; the first where left out."
 ---

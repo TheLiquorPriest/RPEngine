@@ -1,16 +1,19 @@
-// The Assistant's `migration_acts` family: what the user presses on the Migration page, beyond reading it: one of his attached files switched on, a
+// The Assistant's `migration_acts` family: the Migration page, which `migration_read` reads (the summary, a report's rows, chats, differences, things, text and
+// file, a chat's failure and its carried turns, and going back as it stands), and what the user presses there: one of his attached files switched on, a
 // connection of RPE's picked for the work one of his own agents does, the answer (keep or discard) to a chat today's build left paused, a rehearsal over
 // today's data (read-only), and the removal of an engine book of the previous build from Lumiverse. Each calls the functions the page's routes call
 // (`migrationActs`, `goingBackActs`), which the migrate and going-back areas give once their routes are made, so each does what the page does, in the same
 // words of refusal. What the page's removal does is final, and the user said on the page that he will not go back before it is offered: the tool's text
 // says he is asked first and RPE's refusal where he has not. Words: `.tools/<tool>.md`, `.tools/migration_acts.md`, `.prompts/migration_acts-answers.md`.
 
-import type { JsonValue } from "rp-harness/contract";
-import { oneOf, TEXT } from "../../iface/kit";
+import type { JsonObject, JsonValue } from "rp-harness/contract";
+import { oneOf, TEXT, WHOLE } from "../../iface/kit";
 import type { GoingBackActs } from "../../migrate/engine-book";
-import type { MigrationActs } from "../../migrate/routes";
+import type { MigrationActs, MigrationReads } from "../../migrate/routes";
 import { isRecord } from "../../shared/json";
+import { JoinedTurnError } from "../../store";
 import { type AssistantCall, type AssistantFamily, receipt } from "../kit";
+import { pointedAnswer } from "../outline";
 import { plain } from "../plain";
 import { refusing } from "../refused";
 
@@ -18,7 +21,9 @@ declare module "../../app/hooks" {
   interface AssistantServices {
     /** What the Migration page's presses do (`migrationActs`), which the migrate area gives once its routes are made. */
     migrationActs: () => MigrationActs;
-    /** What the page's removal of an engine book does (`goingBackActs`), which the going-back area gives once its routes are made. */
+    /** What the Migration page reads (`migrationReads`), which the migrate area gives once its routes are made. */
+    migrationReads: () => MigrationReads;
+    /** What the page's going back reads and its removal of an engine book does (`goingBackActs`), which the going-back area gives once its routes are made. */
     engineBookActs: () => GoingBackActs;
   }
 }
@@ -33,9 +38,88 @@ async function pressing<S>(call: AssistantCall, service: S | undefined, work: (s
   return await refusing(call, () => work(service, call.scope.user));
 }
 
+function whole(value: JsonValue | undefined): number | undefined {
+  return typeof value === "number" && Number.isInteger(value) ? value : undefined;
+}
+
+/** What the Migration page reads, by name: the one answer each read gives, and what it needs of the call. */
+const READS = ["summary", "going_back", "rows", "chats", "chat", "differences", "items", "text", "file", "failure", "carried", "carried_turn"] as const;
+
+/** A view read at a pointer, as one answer holds it, in the family's lines. */
+function seen(call: AssistantCall, view: JsonValue, args: JsonObject, base: JsonObject) {
+  const lines = { whole: "migration_read", outline: "read_outline", piece: "read_piece", badPointer: "read_bad_pointer", nothingAt: "read_nothing_at" };
+  return pointedAnswer(call.reply(), view, { at: text(args.at), offset: whole(args.offset), chars: call.settings.worldChars }, lines, base, base);
+}
+
 export const family: AssistantFamily = {
   name: "migration_acts",
   tools: [
+    {
+      name: "migration_read",
+      tier: "read",
+      properties: { what: oneOf(READS), report: oneOf(["run", "rehearsal"]), chat: TEXT, turn: TEXT, row: TEXT, q: TEXT, after: TEXT, limit: WHOLE, from: WHOLE, at: TEXT, offset: WHOLE },
+      required: ["what"],
+      example: { what: "summary" },
+      async run(args, call) {
+        const reads = call.deps.services.migrationReads?.();
+        const going = call.deps.services.engineBookActs?.();
+        if (reads === undefined || going === undefined) return call.reply().line("not_given").fail();
+        const what = READS.find((each) => each === text(args.what));
+        if (what === undefined) return call.reply().line("migration_what", { what: text(args.what) }).fail();
+        const user = call.scope.user;
+        const of = text(args.report) === "rehearsal" ? "rehearsal" : "run";
+        const chat = text(args.chat);
+        const turn = text(args.turn);
+        const after = text(args.after);
+        const q = text(args.q);
+        const row = text(args.row);
+        // The page of a list: the setting's size when none is asked, and at most the setting's most.
+        const page = async () => {
+          const sizes = await reads.sizes();
+          return { ...(after === "" ? {} : { after }), limit: Math.min(whole(args.limit) ?? sizes.default, sizes.most) };
+        };
+        if ((what === "chat" || what === "differences" || what === "failure" || what === "carried" || what === "carried_turn") && chat === "") return call.reply().line("migration_needs", { what, need: "chat" }).fail();
+        if (what === "carried_turn" && turn === "") return call.reply().line("migration_needs", { what, need: "turn" }).fail();
+        try {
+          return await refusing(call, async () => {
+            const base = { what, report: of };
+            switch (what) {
+              case "summary":
+                return seen(call, plain(await reads.summary(user)), args, base);
+              case "going_back":
+                return seen(call, plain(await going.read(user)), args, base);
+              case "rows":
+                return seen(call, plain(reads.rows(user, of, await page())), args, base);
+              case "chats":
+                return seen(call, plain(reads.chats(user, of, { ...(await page()), ...(q === "" ? {} : { q }) })), args, base);
+              case "chat":
+                return seen(call, plain(reads.chat(user, of, chat)), args, base);
+              case "differences":
+                return seen(call, plain(reads.differences(user, of, chat, await page())), args, base);
+              case "items":
+                return seen(call, plain(reads.items(user, of, { ...(await page()), ...(q === "" ? {} : { q }), ...(row === "" ? {} : { row }) })), args, base);
+              case "text":
+                return seen(call, plain(reads.text(user, of)), args, base);
+              case "file":
+                return seen(call, plain(reads.file(user, of)), args, base);
+              case "failure":
+                return seen(call, plain(reads.failure(user, chat)), args, base);
+              case "carried": {
+                const asked = await page();
+                const from = whole(args.from);
+                return seen(call, plain(await reads.carried(user, chat, { limit: asked.limit, ...(from === undefined ? {} : { from }) })), args, base);
+              }
+              case "carried_turn":
+                return seen(call, plain(reads.carriedTurn(user, chat, turn)), args, base);
+            }
+          });
+        } catch (error) {
+          // A turn joined to another (a continue's held turn) is a fact about it, not a fault.
+          if (error instanceof JoinedTurnError) return call.reply().line("carried_joined", { turn: error.turn, joined: error.joined }).data({ turn: error.turn, joined: error.joined }).fail();
+          throw error;
+        }
+      },
+    },
     {
       name: "migration_switch_on",
       tier: "write",

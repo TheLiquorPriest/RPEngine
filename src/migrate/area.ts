@@ -6,7 +6,7 @@ import { createRegistry } from "../engine/registry-impl";
 import { ALL_PACKS } from "../packs/index";
 import { rehearsal } from "./migrate";
 import { Rehearsals } from "./rehearse-job";
-import { type MigrationActs, migrationActs, migrateRoutes, type MigratePresses, type MigrateRoutesDeps } from "./routes";
+import { type MigrationActs, migrationActs, type MigrationReads, migrationReads, migrateRoutes, type MigratePresses, type MigrateRoutesDeps } from "./routes";
 import { MIGRATE_SETTINGS } from "./setting-list";
 import { MIGRATE_TABLES } from "./tables";
 
@@ -21,6 +21,7 @@ export type MigrateTakes = Pick<MigrateRoutesDeps, "identifier"> & Pick<MigrateP
 
 export function migrateArea(takes: MigrateTakes): Area {
   let pressed: MigrationActs | null = null;
+  let read: MigrationReads | null = null;
   return {
     name: "migrate",
     tables: [{ area: "migrate", migrations: MIGRATE_TABLES }],
@@ -31,6 +32,10 @@ export function migrateArea(takes: MigrateTakes): Area {
         migrationActs: () => {
           if (pressed === null) throw new Error("The migration's routes are not made yet.");
           return pressed;
+        },
+        migrationReads: () => {
+          if (read === null) throw new Error("The migration's routes are not made yet.");
+          return read;
         },
       },
     },
@@ -54,6 +59,7 @@ export function migrateArea(takes: MigrateTakes): Area {
         },
       };
       pressed = migrationActs(routes);
+      read = migrationReads(routes);
       at.routes.add("migration", migrateRoutes(routes));
     },
   };

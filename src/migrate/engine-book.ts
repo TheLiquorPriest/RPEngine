@@ -88,11 +88,37 @@ const removedReply = shape.named(
 );
 
 /**
- * What the Migration page's removal of an engine book does, as a function, for the parts of RPE that press it as the page does (the Assistant's tools): it does
- * what the route did, in the same words of refusal, and the route calls it.
+ * What the Migration page's going back reads and its removal of an engine book does, as functions, for the parts of RPE that press it as the page does (the Assistant's tools): each does
+ * what its route did, in the same words of refusal, and the routes call them.
  */
 export function goingBackActs(deps: GoingBackDeps) {
   return {
+    /** Going back as it stands: its steps with the configured branch, the chats moved onto RPE's connections since the swap, the permissions by name, what the previous build put in Lumiverse and the books of it that can be removed. It changes nothing. */
+    async read(user: string) {
+      const at = noGoingBack(deps.db, user);
+      const d = deps.door();
+      let chats: readonly ChatNow[] | null = null;
+      let books: { book: string; name: string; entries: number; chats: { chat: string; name: string }[] }[] | null = null;
+      let booksWhy: string | null = null;
+      try {
+        if (d !== null) chats = await d.chats();
+        if (at !== null) {
+          if (d === null || chats === null) booksWhy = "RPE is not set up for a Lumiverse, so it reaches no book of yours.";
+          else {
+            const found = (await d.books()).filter(isEngineBook);
+            books = [];
+            for (const b of found) books.push({ book: b.id, name: b.name, entries: (await d.entries(b.id)).length, chats: attachedTo(b.id, chats) });
+          }
+        }
+      } catch (error) {
+        booksWhy = `Lumiverse could not be read: ${error instanceof Error ? error.message : String(error)}`;
+      }
+      const branch = await previousBranch(deps.globalConfig);
+      const facts = goingBackFacts(deps.db, user, { identifier: deps.identifier, branch, rpe: deps.config.lumiverse.connections, own: null, chats });
+      const [, ...steps] = goingBack({ ...facts, downRun: false });
+      const left = lastReport(deps.db, user)?.lumiverse ?? null;
+      return { branch, steps: steps.map((s) => s.trim()), permissions: [...PREVIOUS_PERMISSIONS], said: at, lumiverse: left === null ? null : { ...left }, books, booksWhy };
+    },
     /** Removes one engine book of the previous build and takes it out of every chat it is attached to, through Lumiverse's own routes as him; only after he said he will not go back. */
     async removeBook(user: string, name: string) {
       if (noGoingBack(deps.db, user) === null) throw new RouteError(409, "Nothing that the previous build put in Lumiverse is removed until you have said, on this page, that you will not go back.");
@@ -125,31 +151,7 @@ export function goingBackRoutes(deps: GoingBackDeps) {
       does: "Going back as it stands: its steps with the configured branch, the chats moved onto RPE's connections since the swap, RPE's own earlier connection and a key to put back; the permissions by name; what today's build put in Lumiverse; his word that he will not go back; and, only once he has said it, each engine book with the chats it is attached to.",
       reply: goingBackReply,
       long: true,
-      handle: async ({ user }) => {
-        const at = noGoingBack(deps.db, user);
-        const d = deps.door();
-        let chats: readonly ChatNow[] | null = null;
-        let books: { book: string; name: string; entries: number; chats: { chat: string; name: string }[] }[] | null = null;
-        let booksWhy: string | null = null;
-        try {
-          if (d !== null) chats = await d.chats();
-          if (at !== null) {
-            if (d === null || chats === null) booksWhy = "RPE is not set up for a Lumiverse, so it reaches no book of yours.";
-            else {
-              const found = (await d.books()).filter(isEngineBook);
-              books = [];
-              for (const b of found) books.push({ book: b.id, name: b.name, entries: (await d.entries(b.id)).length, chats: attachedTo(b.id, chats) });
-            }
-          }
-        } catch (error) {
-          booksWhy = `Lumiverse could not be read: ${error instanceof Error ? error.message : String(error)}`;
-        }
-        const branch = await previousBranch(deps.globalConfig);
-        const facts = goingBackFacts(deps.db, user, { identifier: deps.identifier, branch, rpe: deps.config.lumiverse.connections, own: null, chats });
-        const [, ...steps] = goingBack({ ...facts, downRun: false });
-        const left = lastReport(deps.db, user)?.lumiverse ?? null;
-        return { branch, steps: steps.map((s) => s.trim()), permissions: [...PREVIOUS_PERMISSIONS], said: at, lumiverse: left === null ? null : { ...left }, books, booksWhy };
-      },
+      handle: ({ user }) => acts.read(user),
     }),
     route({
       method: "POST",

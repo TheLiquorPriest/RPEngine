@@ -1,4 +1,4 @@
-// The Assistant's `migration_acts` family: each tool is called once through a talk of a chat, as RPH calls a host tool, over invented attached files in RPE's
+// The Assistant's `migration_acts` family: the Migration page's read (its summary), and the presses. Each tool is called once through a talk of a chat, as RPH calls a host tool, over invented attached files in RPE's
 // files folder, the migration test's invented tree of today's data, and an engine book in the stand-in Lumiverse. An attached file is switched on, a connection
 // is picked for an attached agent, a rehearsal is read and the engine book is removed (after the user's word that he will not go back, which the page keeps)
 // and each answers true. The answer to a chat left paused needs a real run of the migration into RPE's store, which this bed does not make
@@ -38,6 +38,7 @@ test("each tool of the migration_acts family answers when it is called once thro
   const fixture = await buildFixture("operator");
   try {
     const offer = await talkOffer(b, TALK_OF_CHAT);
+    true_("migration_read", await offer.call("migration_read", { what: "summary" }));
     true_("migration_switch_on", await offer.call("migration_switch_on", { path: "imported/agents/keeper.md" }));
     true_("migration_connection_pick", await offer.call("migration_connection_pick", { agent: "keeper", connection: "a-connection" }));
     true_("migration_rehearse", await offer.call("migration_rehearse", { lumiverse: fixture.sources.lumiverse, runtime: fixture.sources.runtime === undefined || fixture.sources.runtime === null ? null : { configDir: fixture.sources.runtime.configDir, dataDir: fixture.sources.runtime.dataDir } }));
