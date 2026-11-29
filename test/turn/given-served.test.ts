@@ -1,7 +1,7 @@
 // Every view a shipped definition's `given:` names is served: at a chat's newest turn, the Agents page's read of what each definition is
 // given finds every name of RPE's that each shipped definition lists, none missing (RPH's own kinds it finds itself at the run). A job
-// that runs the Assistant's definition outside any thread is given its `talk:gate` as shut, the true answer for a run no thread's
-// message reached, with no warn, of a chat or of none. Played on the turn bed with the scripted model. Every name is invented.
+// he starts that runs the Assistant's definition, started with no gate, is given its `talk:gate` in a job's words and as shut, with no
+// warn, of a chat or of none. Played on the turn bed with the scripted model. Every name is invented.
 
 import { afterEach, expect, test } from "bun:test";
 import { readdir } from "node:fs/promises";
@@ -60,7 +60,8 @@ test("a job that runs the Assistant's definition, of a chat or of none, is given
     const job = await ended(b, started.body.job.id);
     expect({ at, missing: job.missing ?? [] }).toEqual({ at, missing: [] });
     const sent = JSON.stringify(b.model.requests.slice(before).map((r) => r.messages));
-    expect(sent).toContain("Spoilers are shut in this chat");
+    expect(sent).toContain("This is a job, not a thread");
+    expect(sent).toContain("Spoilers are shut for it");
     // A job of no chat is told that the chat's own views have no chat to come from.
     if (at === "of no chat") expect(sent).toContain("There is no chat here, so there is no world:scene(full, map) to give.");
   }

@@ -8,6 +8,7 @@
 
 import type { Database } from "bun:sqlite";
 import type { ApprovalAnswer, ApprovalAsk, ApprovalsPort, FilesPort, JsonValue, LanePermission, Log, RunScope } from "rp-harness/contract";
+import { ASSISTANT_LANE } from "../assistant/kit";
 import type { Writes } from "../iface/kit";
 import { isRecord } from "../shared/json";
 import { turnSettings } from "./settings";
@@ -60,6 +61,10 @@ export interface ApprovalsDeps {
   changed?: (chat: string, turn: string | null) => void;
   /** Whether a call of `tool` would only answer that it does nothing (a web search where no provider is set): no question is put to him for it, and the tool says so itself. */
   idle?: (scope: RunScope, tool: string) => Promise<boolean>;
+  /** Whether a run is a job he started himself (`OwnJobs.reaches`): there the Assistant's lane waits for his word, since nobody is at the page to be asked in words. */
+  ownJob?: (scope: RunScope) => Promise<boolean>;
+  /** Told when a question of a job is asked, answered or taken down, so the job's page reads it again. */
+  jobAsked?: (user: string, job: string) => void;
 }
 
 /** What an answer to a question came to. */
@@ -71,7 +76,7 @@ function rowOf(r: ApprovalDb): ApprovalRow {
 
 export class Approvals implements ApprovalsPort {
   /** The questions waiting for his word in this process, by user and id: what resolves each. */
-  private readonly waiting = new Map<string, { chat: string; turn: string | null; resolve: (answer: ApprovalAnswer) => void; reject: (reason: unknown) => void }>();
+  private readonly waiting = new Map<string, { chat: string; turn: string | null; job: string | null; resolve: (answer: ApprovalAnswer) => void; reject: (reason: unknown) => void }>();
   private next = 0;
 
   constructor(private readonly deps: ApprovalsDeps) {
@@ -79,8 +84,13 @@ export class Approvals implements ApprovalsPort {
     void deps.writes.run((db) => db.run("UPDATE approval SET state = 'taken_down' WHERE state = 'waiting'"), "taking down the questions no run waits on").catch((error) => deps.log.warn("Taking down the approval questions of an earlier run failed.", { error }));
   }
 
-  /** The user's setting for a lane in this chat; every lane is Auto for work tied to no chat, and a lane RPE keeps no setting for. */
+  /**
+   * The user's setting for a lane in this chat; every lane is Auto for work tied to no chat, and a lane RPE keeps no setting for. The
+   * Assistant's lane (the tools that destroy or stop) is Confirm in a job he started himself and Auto anywhere else: in a thread its
+   * agent asks him in words before it calls one.
+   */
   async permission(scope: RunScope, lane: string): Promise<LanePermission> {
+    if (lane === ASSISTANT_LANE) return (await this.deps.ownJob?.(scope)) === true ? "confirm" : "auto";
     if (scope.chat === undefined) return "auto";
     const settings = await turnSettings(this.deps.files as FilesPort, scope, this.deps.log);
     return lane === "story" || lane === "engine" || lane === "external" ? settings.permissions[lane] : "auto";
@@ -88,27 +98,29 @@ export class Approvals implements ApprovalsPort {
 
   async ask(scope: RunScope, ask: ApprovalAsk, signal: AbortSignal): Promise<ApprovalAnswer> {
     if (signal.aborted) throw signal.reason;
-    if (scope.chat === undefined) return { go: true };
+    // Work of no chat is asked nothing, but a job of his own of no chat is asked on the Assistant's lane, its question kept with no chat.
+    if (scope.chat === undefined && ask.lane !== ASSISTANT_LANE) return { go: true };
     // A call that would only answer that it does nothing here puts no question to him.
     if (await this.deps.idle?.(scope, ask.tool)) return { go: true };
-    const { chat } = scope;
+    const chat = scope.chat ?? "";
     const turn = scope.turn ?? null;
     const id = `ap-${this.deps.now().toString(36)}-${(this.next++).toString(36)}`;
     const key = `${scope.user}\u0000${id}`;
     const { promise: answered, resolve, reject } = Promise.withResolvers<ApprovalAnswer>();
-    this.waiting.set(key, { chat, turn, resolve, reject });
+    const job = ask.agent.job ?? null;
+    this.waiting.set(key, { chat, turn, job, resolve, reject });
     await this.deps.writes.run(
-      (db) => db.run("INSERT INTO approval (user, id, chat, turn, job, agent, call, tool, lane, args, asked, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting')", [scope.user, id, chat, turn, ask.agent.job ?? null, JSON.stringify(ask.agent), ask.callId, ask.tool, ask.lane, JSON.stringify(ask.args), ask.at]),
+      (db) => db.run("INSERT INTO approval (user, id, chat, turn, job, agent, call, tool, lane, args, asked, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting')", [scope.user, id, chat, turn, job, JSON.stringify(ask.agent), ask.callId, ask.tool, ask.lane, JSON.stringify(ask.args), ask.at]),
       "keeping a question for your word",
     );
-    this.deps.changed?.(chat, turn);
+    this.#told(scope.user, chat, turn, job);
     const takeDown = (): void => {
       const held = this.waiting.get(key);
       if (held === undefined) return;
       this.waiting.delete(key);
       void this.deps.writes
         .run((db) => db.run("UPDATE approval SET state = 'taken_down' WHERE user = ? AND id = ? AND state = 'waiting'", [scope.user, id]), "taking a question down")
-        .then(() => this.deps.changed?.(chat, turn))
+        .then(() => this.#told(scope.user, chat, turn, job))
         .catch((error) => this.deps.log.warn("Taking an approval question down failed.", { error }));
       held.reject(signal.reason);
     };
@@ -132,8 +144,22 @@ export class Approvals implements ApprovalsPort {
     this.waiting.delete(key);
     await this.deps.writes.run((db) => db.run("UPDATE approval SET state = 'answered', answer = ?, answered = ? WHERE user = ? AND id = ? AND state = 'waiting'", [JSON.stringify(answer), this.deps.now(), user, id]), "keeping your word on a question");
     held.resolve(answer);
-    this.deps.changed?.(held.chat, held.turn);
+    this.#told(user, held.chat, held.turn, held.job);
     return { ok: true };
+  }
+
+  /** A question asked, answered or taken down, told to whoever follows it: the chat's turn, and the job it was asked in. */
+  #told(user: string, chat: string, turn: string | null, job: string | null): void {
+    if (chat !== "") this.deps.changed?.(chat, turn);
+    if (job !== null) this.deps.jobAsked?.(user, job);
+  }
+
+  /** The questions a job asked, waiting first, then in the order asked. */
+  ofJob(user: string, job: string): ApprovalRow[] {
+    return this.deps.db
+      .query<ApprovalDb, [string, string]>("SELECT id, chat, turn, job, agent, call, tool, lane, args, asked, state, answer, answered FROM approval WHERE user = ?1 AND job = ?2 ORDER BY CASE state WHEN 'waiting' THEN 0 ELSE 1 END, asked, id")
+      .all(user, job)
+      .map(rowOf);
   }
 
   /** The questions of a turn (waiting first, then in the order asked), or of a chat's work tied to no turn (`turn` null). */

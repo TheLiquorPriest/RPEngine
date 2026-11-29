@@ -126,6 +126,7 @@ export const family: AssistantFamily = {
     },
     {
       name: "storage_prune",
+      asks: true,
       tier: "write",
       properties: { what: oneOf(PRUNE_ONLY), chat: TEXT, name: TEXT, plan: TEXT },
       required: ["what", "plan"],

@@ -187,6 +187,7 @@ export const family: AssistantFamily = {
     },
     {
       name: "engine_book_remove",
+      asks: true,
       tier: "write",
       properties: { book: TEXT },
       required: ["book"],

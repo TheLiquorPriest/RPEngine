@@ -9,8 +9,7 @@
 // ("run it again"), and its RPH job is started never to go on by itself after a restart (`afterRestart`), so it spends no call whose
 // proposals nothing would keep.
 
-import { isTalk } from "../../assistant/kit";
-import type { AgentRef, FilesPort, HostTool, JobRefusal, JobsApi, JobState, JobView, Log, ToolCtx, ToolResult, UserSessionScope } from "rp-harness/contract";
+import type { AgentRef, FilesPort, HostTool, JobRefusal, JobsApi, JobState, JobView, Log, RunScope, ToolCtx, ToolResult, UserSessionScope } from "rp-harness/contract";
 import type { ViewHook } from "../../app";
 import { type LinesPart, loadGuidance, type PromptPart } from "../../app/guidance";
 import { WORLD_TOOLS } from "../../iface/families/world";
@@ -46,6 +45,8 @@ export interface ModelJobsDeps {
   limits(): Promise<JobLimits>;
   /** How long between looks at a running RPH job, in ms. */
   pollMs?: number;
+  /** Whether the Assistant's families reach a run (a thread, or a job he started himself): such a run of no chat reads the stored world its call names. */
+  reaches(scope: RunScope): Promise<boolean>;
 }
 
 /** A model job that runs now, by its RPH job's id, and by its own while RPH's start of it is under way. */
@@ -124,8 +125,8 @@ export class ModelJobs {
         parameters: described(spec.properties, spec.required, text),
         run: async (args: JsonValue, ctx: ToolCtx): Promise<ToolResult> => {
           const live = await this.liveOf(ctx.scope.user, ctx.agent);
-          // A job reads the world it was started on; a talk of no chat (the Assistant's) reads the stored world its call names. Any other run of no chat has none.
-          if (live === null && !isTalk(ctx.scope)) return new Reply(lines).line("no_chat_run", { tool: spec.name }).fail().result();
+          // A Build job reads the world it was started on; a run the Assistant's families reach (a thread, a job of his) reads the stored world its call names. Any other run of no chat has none.
+          if (live === null && !(await this.deps.reaches(ctx.scope))) return new Reply(lines).line("no_chat_run", { tool: spec.name }).fail().result();
           // The world is the job's, or the talk's call names it: the reads name it, so none of them looks for a chat's.
           const call: Call = {
             scope: { user: ctx.scope.user, chat: "", session: ctx.scope.session },

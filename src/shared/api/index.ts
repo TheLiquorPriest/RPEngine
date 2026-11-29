@@ -1449,7 +1449,7 @@ export interface JobShownReply {
   windows: { agent: AgentRef; gauge: WindowGauge }[];
 }
 
-/** A job he starts: the agent definition it runs as, what it is to do, what it is given by name, and limits of its own. */
+/** A job he starts: the agent definition it runs as, what it is to do, what it is given by name, limits of its own, and whether spoilers are open for it. */
 export interface JobStartAsk {
   definition: string;
   brief: string;
@@ -1461,6 +1461,8 @@ export interface JobStartAsk {
   leave?: string[];
   /** Limits of its own: each holds in place of the setting's for this job. */
   limits?: JobLimitsAsk;
+  /** Whether spoilers are open for it: the Assistant's gated reads and the view talk:gate answer the job by this, as a thread's by its page's gate. Left out, shut. */
+  gate?: boolean;
 }
 
 /** Where a job stands. */
@@ -6839,6 +6841,26 @@ export interface ApiRoutes {
     query: Record<string, never>;
     body: undefined;
     reply: JobReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** The questions a job of his asked: each call held for his word (in a job he started himself, the Assistant's tools that destroy or stop wait for it), waiting first, then in the order asked, with his answer once given. */
+  "GET /api/v1/jobs/:job/questions": {
+    params: { job: string };
+    query: Record<string, never>;
+    body: undefined;
+    reply: { questions: CardQuestion[] };
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** His word on a question a job of his waits on: go ahead, or not with a reason the agent is given. Says whether it reached a question that was waiting. */
+  "POST /api/v1/jobs/:job/questions/:question/answer": {
+    params: { job: string; question: string };
+    query: Record<string, never>;
+    body: ApprovalAnswerBody;
+    reply: ApprovalAnswerReply;
     paged: false;
     long: false;
     joined: false;

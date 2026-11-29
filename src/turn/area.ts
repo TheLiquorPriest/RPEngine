@@ -164,7 +164,7 @@ export function turnArea(takes: TurnTakes): TurnArea {
           if (reads === null) throw new Error("The turn routes are not made yet.");
           return reads;
         },
-        // A thread's spoiler gate, as its newest message came with it: the Assistant's gated reads answer by it.
+        // The spoiler gate of a run the families reach, a thread's as its newest message came with it, a job of his as its start chose it: the Assistant's gated reads answer by it.
         talkGate: (scope) => made().talks.gate(scope),
       },
       door: {

@@ -21,6 +21,7 @@ import { JobChanges } from "./changes";
 import { BootstrapBrief, isBootstrapJob } from "./bootstrap-mark";
 import { cancellable, JOB_STATE_WORDS, stoppedByWords } from "./words";
 import { LIMIT_FIELDS, limitsOf } from "./start";
+import { JobQuestions } from "./questions";
 
 /**
  * What he may do with a job at the state it stands in. A job its start kept from going on after a restart (`afterRestart`: Build's model
@@ -175,6 +176,7 @@ function JobShown(props: Omit<JobOpenProps, "id"> & { job: JobView }) {
           <span data-problem>{problem}</span>
         </Banner>
       )}
+      <JobQuestions job={job} stamp={props.stamp} />
       {can.answer && bootstrap && typeof job.scope.chat === "string" ? <BootstrapAsk chat={job.scope.chat} job={job} stamp={props.stamp} onChanged={props.onChanged} /> : null}
       <div class="lre-inline rpe-wrap" data-controls>
         {can.cancel ? (

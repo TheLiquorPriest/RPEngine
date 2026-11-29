@@ -1,11 +1,13 @@
 // Start a job by hand (plan §13.5, R-27, AuUI-205): a definition from the agents route, a brief, the purpose it is started for where its definition names any
 // (plan 3.2 §6.3), what it is given by name, and limits of its own (calls, tokens in, tokens out, tokens, time; each holds only where tighter than `jobs.run.*`),
-// in the chat open. Under the choice stands what the start would hand its agent by name, each with its size here now. It is his own job: what it records is
-// his, placed before the next turn that begins after it ends. RPE's refusal (jobs off, a limit of the day reached, a bad limit) is shown in its words.
+// in the chat open, and whether spoilers are open for it (as the chat's spoiler gate stands, until he sets it), kept with the job. Under the
+// choice stands what the start would hand its agent by name, each with its size here now. It is his own job: what it records is his, placed
+// before the next turn that begins after it ends. RPE's refusal (jobs off, a limit of the day reached, a bad limit) is shown in its words.
 
 import { useState } from "preact/hooks";
 import type { JobLimits, JobView } from "../../../shared/api";
 import { useApp } from "../../app";
+import { useSelect } from "../../store";
 import { Banner, Button, Section } from "../../../frontend/components";
 import { useRead } from "../../reading";
 import { counted, errorWords } from "../../words";
@@ -47,6 +49,10 @@ export function StartSection(props: { chat: string | null; onStarted(job: JobVie
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [started, setStarted] = useState<JobView | null>(null);
+  // Its spoiler gate: as the page's gate stands for the chat, until he sets it here.
+  const pageGate = useSelect(app.gate, (opened) => chat !== null && opened.has(chat));
+  const [gate, setGate] = useState<boolean | null>(null);
+  const spoilers = gate ?? pageGate;
   if (chat === null) {
     return (
       <Section id="start" title="Start a job">
@@ -63,7 +69,7 @@ export function StartSection(props: { chat: string | null; onStarted(job: JobVie
     setBusy(true);
     setProblem(null);
     const names = given.split(",").map((n) => n.trim()).filter((n) => n !== "");
-    app.client.call("POST /api/v1/chats/:chat/jobs", { chat }, { body: { definition, brief, ...(names.length === 0 ? {} : { given: names }), ...(purpose === "" ? {} : { for: purpose }), ...(Object.keys(limits).length === 0 ? {} : { limits }) } }).then(
+    app.client.call("POST /api/v1/chats/:chat/jobs", { chat }, { body: { definition, brief, ...(names.length === 0 ? {} : { given: names }), ...(purpose === "" ? {} : { for: purpose }), ...(Object.keys(limits).length === 0 ? {} : { limits }), gate: spoilers } }).then(
       (answer) => {
         setBusy(false);
         setStarted(answer.job);
@@ -145,6 +151,10 @@ export function StartSection(props: { chat: string | null; onStarted(job: JobVie
         ))}
       </div>
       <p class="rpe-meta">A limit of its own holds only where it is tighter than the limits of every job in Settings. It starts at once, or waits for the jobs running to end.</p>
+      <label class="lre-check" data-job-gate>
+        <input type="checkbox" checked={spoilers} onChange={(e) => setGate((e.currentTarget as HTMLInputElement).checked)} />{" "}
+        <span>Spoilers open for it: it may read and tell you what your character does not know, as the Assistant does with this page's spoiler gate open</span>
+      </label>
       <div class="lre-inline">
         <Button busy={busy} onClick={start}>
           Start it

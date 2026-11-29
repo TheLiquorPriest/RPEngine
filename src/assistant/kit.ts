@@ -36,18 +36,24 @@ import type { AssistantSettings } from "./settings";
 
 declare module "../app/hooks" {
   interface AssistantServices {
-    /** Whether the spoiler gate is open in a thread (its scope), as the page's gate stood when the thread's newest message came: the area that keeps the threads fills it. An entry no area fills leaves every gate shut. */
+    /** Whether the spoiler gate is open in a run the families reach (its scope): a thread's as the page's gate stood when its newest message came, a job of his as its start chose it. The area that keeps the threads fills it. An entry no area fills leaves every gate shut. */
     talkGate: (scope: RunScope) => boolean;
   }
 }
 
-/** How RPE names a talk's session (`talk-<uuid>`): only a talk is offered the Assistant's families. */
+/** How RPE names a talk's session (`talk-<uuid>`): a talk, and a job he started himself (`OwnJobs`), are offered the Assistant's families. */
 export const TALK_SESSION = "talk-";
 
 /** Whether a run's scope is a talk's: a thread of the Assistant. */
 export function isTalk(scope: RunScope): boolean {
   return scope.session.startsWith(TALK_SESSION);
 }
+
+/**
+ * The lane of the tools that destroy or stop (`AssistantSpec.asks`): Auto in a thread, where the agent asks him in words before it calls
+ * one, and Confirm in a job he started himself, where nobody is at the page, so the call waits for his word on the job's page.
+ */
+export const ASSISTANT_LANE = "assistant";
 
 /** The kit's own answers part: the words every family shares. */
 export const KIT_PART = "assistant-answers";
@@ -94,6 +100,8 @@ export interface AssistantSpec {
   tier: ToolTier;
   /** Where it acts: `chat` (it takes and needs a chat), `level` (it takes a level and a chat; a character's or a chat's level needs the chat); absent, neither. */
   at?: "chat" | "level";
+  /** A tool that destroys or stops: on the Assistant's lane (`ASSISTANT_LANE`), so in a job of his its call waits for his word. */
+  asks?: true;
   /** Its own arguments' schemas, with no description: each argument's words are in the tool's file. `chat` and `level` are the kit's. */
   properties: Record<string, JsonObject>;
   required: readonly string[];
@@ -154,6 +162,7 @@ function assistantTool(spec: AssistantSpec, text: ToolText, made: Making): HostT
     name: spec.name,
     family: made.family,
     tier: spec.tier,
+    ...(spec.asks === true ? { lane: ASSISTANT_LANE } : {}),
     description: text.description,
     parameters: described(properties, spec.required, { ...text, arguments: { ...kitWords, ...text.arguments } }),
     async run(args: JsonValue, ctx): Promise<ToolResult> {

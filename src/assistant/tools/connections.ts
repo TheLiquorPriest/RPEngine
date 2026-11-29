@@ -112,6 +112,7 @@ export const family: AssistantFamily = {
     },
     {
       name: "connection_remove",
+      asks: true,
       tier: "write",
       properties: { connection: TEXT },
       required: ["connection"],

@@ -130,13 +130,13 @@ export const family: AssistantFamily = {
         return await refusing(call, async () => {
           const { ops } = jobsOf(call);
           const user = call.scope.user;
-          // Of the chat named, else this thread's chat; a thread of no chat starts a job of no chat.
+          // Of the chat named, else this thread's chat; a thread of no chat starts a job of no chat. It takes the gate of the run that starts it.
           const chat = text(args.chat) === "" ? (call.scope.chat ?? null) : text(args.chat);
           const attach = names(args.attach);
           const leave = names(args.leave);
           const limits = limitsOf(args.limits);
           const purpose = text(args.for);
-          const { job } = await ops.start(chat === null ? { user } : { user, chat, session: NO_SESSION }, { definition: text(args.agent), brief: typeof args.brief === "string" ? args.brief : "", ...(attach === undefined ? {} : { given: attach }), ...(purpose === "" ? {} : { for: purpose }), ...(leave === undefined ? {} : { leave }), ...(limits === undefined ? {} : { limits }) });
+          const { job } = await ops.start(chat === null ? { user } : { user, chat, session: NO_SESSION }, { definition: text(args.agent), brief: typeof args.brief === "string" ? args.brief : "", ...(attach === undefined ? {} : { given: attach }), ...(purpose === "" ? {} : { for: purpose }), ...(leave === undefined ? {} : { leave }), ...(limits === undefined ? {} : { limits }), gate: call.gate });
           const reply = call.reply().line("job_started", { job: job.id, agent: job.agent, chat: chat ?? "", ofChat: chat !== null }).data({ job: plain(job) });
           // A job is stopped with owner_job_cancel and what it changed is undone with owner_job_change_undo: the page has no store Undo of the start.
           return receipt(reply, { changed: [`job:${job.id}`], changes: [] });
@@ -145,6 +145,7 @@ export const family: AssistantFamily = {
     },
     {
       name: "owner_job_cancel",
+      asks: true,
       tier: "write",
       properties: { job: TEXT },
       required: ["job"],

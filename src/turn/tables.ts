@@ -12,8 +12,9 @@
 // (`turn_told`: suggestions, attachments asked for, drops, the release and the end), what the player asked for beside his words,
 // kept with the turn that answered it (`request`), what a comparison of a chat's path found (`since_found`), which of these a turn
 // was told (`since_told`), the marks each turn carries (`turn_mark`), each model call as a row of its own (`call`) and what each
-// agent was handed as it started (`agent_sent`), and the Assistant's threads with the chat each is of (`talk`) and the store's changes
-// their tool calls made (`talk_change`). A job's whole record is one row of the store area's `job`.
+// agent was handed as it started (`agent_sent`), the Assistant's threads with the chat each is of (`talk`), the store's changes
+// the tool calls of a thread or of a job of his made, by its session (`talk_change`), and the spoiler gate each job of his was started
+// with (`own_job`). A job's whole record is one row of the store area's `job`.
 
 export type TableStep = { readonly version: number; readonly name: string; readonly sql: string };
 
@@ -689,6 +690,24 @@ CREATE TABLE talk_change (
   at INTEGER NOT NULL,
   PRIMARY KEY (user, talk, change)
 );
+`,
+  },
+  {
+    version: 28,
+    name: "the spoiler gate of each job of his own",
+    // `own_job` (`own-jobs.ts`): each job he started himself, by its session, with its id, the spoiler gate its start chose (1 open, 0
+    // shut) and when RPE kept it, so the Assistant's gated reads and the view `talk:gate` answer the job by its own gate, after a
+    // restart too. What such a job's tools changed is kept in `talk_change` by the job's session, as a thread's is by its own.
+    sql: `
+CREATE TABLE own_job (
+  user TEXT NOT NULL,
+  session TEXT NOT NULL,
+  job TEXT NOT NULL,
+  gate INTEGER NOT NULL,
+  started INTEGER NOT NULL,
+  PRIMARY KEY (user, session)
+);
+CREATE INDEX own_job_job ON own_job (user, job);
 `,
   },
 ];
