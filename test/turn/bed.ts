@@ -60,7 +60,7 @@ export interface TurnBed {
   /** Each request the harness was asked to answer (`Harness.answer`), in order. */
   requests: TurnRequest[];
   /** A Turn page's call to RPE, with a page token of RPE's user, and the JSON body given: its status and its JSON. */
-  page<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<{ status: number; body: T }>;
+  page<T>(method: "GET" | "POST" | "PUT", path: string, body?: unknown): Promise<{ status: number; body: T }>;
   /** Waits until `check` gives something, in real time: Lumiverse's requests to RPE go over the network. */
   until<T>(what: string, check: () => T | null | undefined | false | Promise<T | null | undefined | false>): Promise<T>;
   /**
@@ -209,7 +209,7 @@ export async function openTurnBed(options: TurnBedOptions): Promise<TurnBed> {
     host.presets.set(PRESET, { id: PRESET, name: "Lamp", blocks: [{ id: "b-main", name: "Main", role: "system", content: "You narrate a lighthouse on Gannet Rock, one scene at a time." }, { id: "b-history", name: "Chat History", role: "system", content: "", marker: "chat_history" }] });
     host.addChat({ id: CHAT, user: USER, name: "The lighthouse", character: CHARACTER, messages: options.messages ?? [{ id: "m-greeting", role: "assistant", content: GREETING }] });
 
-    const page = async <T>(method: "GET" | "POST", path: string, body?: unknown): Promise<{ status: number; body: T }> => {
+    const page = async <T>(method: "GET" | "POST" | "PUT", path: string, body?: unknown): Promise<{ status: number; body: T }> => {
       const sent = body === undefined ? {} : { body: JSON.stringify(body), headers: { authorization: `Bearer ${rpe.pageToken}`, "content-type": "application/json" } };
       const res = await fetch(`${rpe.listening.url}${path}`, { method, headers: { authorization: `Bearer ${rpe.pageToken}` }, ...sent });
       return { status: res.status, body: (await res.json()) as T };
