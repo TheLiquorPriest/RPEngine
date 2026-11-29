@@ -6,7 +6,7 @@
 
 import { afterEach, expect, test } from "bun:test";
 import type { JsonObject, JsonValue, ToolResult } from "rp-harness/contract";
-import { CHAT, openTurnBed, type TurnBed, USER } from "../turn/bed";
+import { CHARACTER, CHAT, openTurnBed, type TurnBed, USER } from "../turn/bed";
 import { dataOf, linesOf, TALK_OF_CHAT, TALK_OF_NONE, talkOffer } from "./talk";
 
 const beds: TurnBed[] = [];
@@ -227,13 +227,13 @@ test("world_attach, world_chats, chat_upgrade and chat_upgrade_undo attach a wor
 
   const chats = await offer.call("world_chats", { world: id });
   const viaPage = await page(b, "GET", `/api/v1/worlds/chats?world=${id}`);
-  expect(held(chats)).toEqual({ chats: viaPage.body.chats as never });
-  expect(linesOf(chats)).toEqual(["1 chat plays a world; the data gives each."]);
+  expect(held(chats)).toEqual({ chats: viaPage.body.chats as never, worlds: [{ world: id, name: "The Rock", chats: 1, behind: 0 }], unreadable: [] });
+  expect(linesOf(chats)).toEqual([`1 chat plays the world The Rock (${id}); the data gives each.`]);
 
   // A later revision, and the chat behind it.
   await offer.call("world_draft_edit", { world: id, ops: [{ op: "replace", path: "/name", value: "The Rock II" }] });
   const second = String(held(await offer.call("world_draft_commit", { world: id, note: "Renamed" })).committed);
-  expect(linesOf(await offer.call("world_chats", { world: id }))).toEqual(["1 chat plays a world, some behind its head; the data gives each."]);
+  expect(linesOf(await offer.call("world_chats", { world: id }))).toEqual([`1 chat plays the world The Rock II (${id}), 1 of them on an older revision than its head; the data gives each.`]);
 
   const preview = await offer.call("chat_upgrade", { to: second });
   expect(preview?.error).toBeUndefined();
@@ -266,7 +266,33 @@ test("world_attach, world_chats, chat_upgrade and chat_upgrade_undo attach a wor
   expect(receiptOf(deleted)).toEqual({ changed: [`world:${id}`], changes: [] });
   expect((await page<{ worlds: unknown[] }>(b, "GET", "/api/v1/worlds")).body.worlds).toEqual([]);
   // The chat keeps its record and plays no world from then on.
-  expect(linesOf(await offer.call("world_chats", { chat: CHAT }))).toEqual(["No chat plays a world of this kind."]);
+  expect(linesOf(await offer.call("world_chats", { chat: CHAT }))).toEqual([`No world is played in the chat ${CHAT}: it plays none, or RPE holds no such chat.`]);
+}, 30_000);
+
+test("world_chats says how many chats play each world, and the count at the head of an answer that names no world is all of them: two worlds may share a name, and chats_list says how many chats play a world", async () => {
+  const b = await bed();
+  const offer = await talkOffer(b, TALK_OF_CHAT);
+  // Two worlds of one name, and three chats: two play the first, one plays the second.
+  const rock = String(held(await offer.call("world_create", { name: "The Rock" })).world);
+  const other = String(held(await offer.call("world_create", { name: "The Rock" })).world);
+  for (const id of ["chat-second", "chat-third"]) b.host.addChat({ id, user: USER, name: `The ${id}`, character: CHARACTER, messages: [{ id: `m-${id}`, role: "assistant", content: "The lamp turns." }] });
+  for (const [world, chat] of [[rock, CHAT], [rock, "chat-second"], [other, "chat-third"]] as const) {
+    const attached = await offer.call("world_attach", { world, chat });
+    expect({ chat, said: attached?.error ? linesOf(attached) : [] }).toEqual({ chat, said: [] });
+  }
+
+  const all = await offer.call("world_chats", {});
+  expect(linesOf(all)).toEqual(["3 chats play 2 of the user's worlds, all of them listed once with the world each plays; the data's `worlds` says how many play each world, and 3 is the total of those."]);
+  const counted = (held(all).worlds as JsonObject[]).map((w) => [w.world, w.chats]).sort();
+  expect(counted).toEqual([[rock, 2], [other, 1]].sort());
+  expect(held(all).unreadable).toEqual([]);
+  expect(linesOf(await offer.call("world_chats", { world: rock }))).toEqual([`2 chats play the world The Rock (${rock}); the data gives each.`]);
+  expect(linesOf(await offer.call("world_chats", { world: "w_nobody" }))).toEqual(["No chat plays the world w_nobody."]);
+
+  // The Chats page's list says how many of its chats play a world: the same three, by RPE's record.
+  const listed = await offer.call("chats_list", {});
+  expect(linesOf(listed)[0]).toContain("3 chats, ");
+  expect(linesOf(listed)[0]).toContain("3 of them play a world (their `world` is true).");
 }, 30_000);
 
 test("the build_job tools start a job, list and read it, apply its proposals to the draft at the version read, cancel one running and dismiss one ended", async () => {

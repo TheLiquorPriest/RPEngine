@@ -144,18 +144,31 @@ export class WorldChats {
    * rest are listed: one such chat never fails the list.
    */
   async chatsOf(user: UserId, of: { world?: WorldId; chat?: string } = {}): Promise<WorldChat[]> {
+    return (await this.chatsWithGaps(user, of)).chats;
+  }
+
+  /**
+   * `chatsOf`, with the ids of the chats RPE's record says play a world (the one asked for, or any) that the list leaves out because the revision
+   * they play cannot be read, so that a count of "the chats that play it" says how many the list is short of the record.
+   */
+  async chatsWithGaps(user: UserId, of: { world?: WorldId; chat?: string } = {}): Promise<{ chats: WorldChat[]; unread: string[] }> {
     const s = this.deps.store.user(user);
     const rows = of.chat !== undefined ? [s.chat(of.chat)] : s.chats();
     const out: WorldChat[] = [];
+    const unread: string[] = [];
     for (const row of rows) {
       if (row === null || row.deleted !== null || row.world === null || (of.world !== undefined && row.world !== of.world)) continue;
       let revision: RevisionId;
       try {
         revision = s.headState(row.id).state.world.revision;
       } catch {
+        unread.push(row.id);
         continue;
       }
-      if (revision === BLANK_REVISION) continue;
+      if (revision === BLANK_REVISION) {
+        unread.push(row.id);
+        continue;
+      }
       const index = await this.deps.worlds.index(row.world, user);
       out.push({
         chat: row.id,
@@ -168,7 +181,7 @@ export class WorldChats {
         ...(index === null ? { reason: "The world is gone from your worlds, so there is nothing to move this chat to." } : {}),
       });
     }
-    return out.sort((a, b) => a.name.localeCompare(b.name));
+    return { chats: out.sort((a, b) => a.name.localeCompare(b.name)), unread };
   }
 
   /**
