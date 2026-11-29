@@ -165,14 +165,15 @@ describe("notes that follow the turn", () => {
       return out;
     };
 
-    // Made with the chat's level, and given to agents as writable: the shared folder to every agent, its definition's own to each; no
-    // agent's file tools reach a character's folder, and a job of no chat has no workspace.
+    // Made with the chat's level, and given to agents as writable: the shared folder to every agent, its definition's own to each; the
+    // story's other agents (not a character's) write the characters' folders (`workspace/cast/`) too, and a job of no chat has no workspace.
     expect((await readdir(join(chatFolder, "workspace"))).sort()).toEqual(["agents", "shared"]);
     expect((await tree.port.places(scope("t1"))).writable).toContain("workspace/shared/");
-    expect(await tree.port.places(scope("t1"), SUB)).toMatchObject({ own: "workspace/agents/gm/", unreached: ["workspace/cast/"] });
-    expect((await tree.port.places(scope("t1"), SUB)).writable).toEqual(expect.arrayContaining(["workspace/shared/", "workspace/agents/gm/"]));
+    expect(await tree.port.places(scope("t1"), SUB)).toMatchObject({ own: "workspace/agents/gm/" });
+    expect(await tree.port.places(scope("t1"), SUB)).not.toHaveProperty("unreached");
+    expect((await tree.port.places(scope("t1"), SUB)).writable).toEqual(expect.arrayContaining(["workspace/shared/", "workspace/agents/gm/", "workspace/cast/"]));
     expect(await wrote("t1", "workspace/agents/author/plan.md", write("Not the GM's.\n"), SUB)).toMatchObject({ status: "refused" });
-    expect(await wrote("t1", "workspace/cast/c1/diary.md", write("Not the GM's.\n"), SUB)).toMatchObject({ status: "refused" });
+    expect(await wrote("t1", "workspace/cast/c1/diary.md", write("Left for c1.\n"), SUB)).toMatchObject({ status: "written" });
     expect(await tree.port.write({ user: USER, session: "s-1" }, "workspace/shared/map.md", write("Nowhere.\n"), LEAD)).toMatchObject({ status: "refused" });
 
     await at(["t1"]);
@@ -181,7 +182,7 @@ describe("notes that follow the turn", () => {
     expect(await wrote("t2", "workspace/shared/map.md", write("The harbour, drawn.\n"))).toMatchObject({ status: "written", path: "workspace/shared/map.md", kind: "notes" });
     expect(await wrote("t2", "workspace/shared/map.md", { op: "append", text: "A pier.\n" })).toMatchObject({ status: "written" });
     expect(await wrote("t2", "workspace/agents/gm/plan.md", write("The GM's plan.\n"), SUB)).toMatchObject({ status: "written" });
-    const lasting = { "agents/gm/plan.md": "The GM's plan.\n", "shared/map.md": "The harbour, drawn.\nA pier.\n" };
+    const lasting = { "agents/gm/plan.md": "The GM's plan.\n", "cast/c1/diary.md": "Left for c1.\n", "shared/map.md": "The harbour, drawn.\nA pier.\n" };
     expect(await workspace()).toEqual(lasting);
 
     // Turn 2 swiped: its note is taken back, the workspace is not.
