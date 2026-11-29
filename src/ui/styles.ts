@@ -122,7 +122,7 @@ const OWN_CSS = `
 .rpe-skill-cell{min-width:10em;max-width:16em}
 /* The skill column is as wide as its words need, and opaque over the agents that scroll under it (a card's colour may be see-through).
    Doubled class: the Settings page's table rules, which this table takes, come later in the sheet. */
-.rpe-set-table.rpe-skills-table th[scope=row],.rpe-set-table.rpe-skills-table thead th:first-child{min-width:0;max-width:none;z-index:2;background:linear-gradient(var(--lre-card),var(--lre-card)),var(--lre-surface)}
+.rpe-set-table.rpe-skills-table th[scope=row],.rpe-set-table.rpe-skills-table thead th:first-child{min-width:0;max-width:none;z-index:2;background:linear-gradient(var(--lre-card),var(--lre-card)),var(--lre-bar-bg)}
 .rpe-set-table.rpe-skills-table th[scope=row]{vertical-align:top}
 .rpe-skill-name{width:17em;max-width:60vw}
 .rpe-skill-about{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
@@ -131,7 +131,8 @@ const OWN_CSS = `
 .rpe-talk-user .rpe-pre{background:none;padding:0;margin:0}
 .rpe-talk-tool{padding:var(--lre-s2) var(--lre-s3);border:1px solid var(--lre-hairline);border-radius:var(--lre-r)}
 .rpe-talk-tool-name{font-family:var(--lre-mono);font-weight:600;overflow-wrap:anywhere}
-.rpe-talk-composer{position:sticky;bottom:0;padding:var(--lre-s2) 0;background:var(--lre-surface)}
+/* Over the rows that scroll beneath it: the bars' ground, opaque in both shells (Lumiverse's surface colour is itself a little see-through). */
+.rpe-talk-composer{position:sticky;bottom:0;padding:var(--lre-s2) 0;background:var(--lre-bar-bg)}
 .rpe-talk-composer fieldset{border:0;margin:0;padding:0}
 .rpe-talk-composer textarea.lre-input{font-family:inherit;font-size:var(--lre-fs-md)}
 .rpe-measure{container-type:inline-size;min-width:0}

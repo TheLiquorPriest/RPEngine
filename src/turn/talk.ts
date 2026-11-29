@@ -216,25 +216,30 @@ export class Talks {
     return out;
   }
 
+  /** The tool whose call made each change of the thread (or of a job's session, which keeps its tools' changes as a thread does), by the change. */
+  madeBy(user: string, talk: string): Map<number, string> {
+    return new Map(this.#d.db.query<{ change: number; tool: string }, [string, string]>("SELECT change, tool FROM talk_change WHERE user = ? AND talk = ?").all(user, talk).map((r) => [r.change, r.tool]));
+  }
+
   /** Whether a tool call of the thread made the change. */
   madeIn(user: string, talk: string, change: number): boolean {
     return this.#d.db.query<{ n: number }, [string, string, number]>("SELECT count(*) AS n FROM talk_change WHERE user = ? AND talk = ? AND change = ?").get(user, talk, change)?.n === 1;
   }
 
   /**
-   * Of `ids`, those taken back already. A change belongs with others: the edit of his it was made in (his own changes of the chat that
+   * Each of `ids` with the changes that go with it, itself among them: the edit of his it was made in (his own changes of the chat that
    * cite the same edit, which an Undo takes back whole, as GM → Edits does), else its unit (the changes of its turn that share its
-   * group, which the store takes back with it). It is taken back once an Undo cited any of them.
+   * group, which the store takes back with it), else itself alone.
    */
-  undone(user: string, ids: readonly number[]): Set<number> {
-    if (ids.length === 0) return new Set();
+  together(user: string, ids: readonly number[]): Map<number, number[]> {
+    const withIt = new Map<number, number[]>();
+    if (ids.length === 0) return withIt;
     const { db } = this.#d;
     const rows = db
       .query<{ id: number; edit: string | null; grp: string | null; turn: string; chat: string | null }, [string, string]>(
         "SELECT id, json_extract(cite, '$.tap') AS edit, json_extract(value, '$.group') AS grp, turn, chat FROM change WHERE user = ? AND id IN (SELECT value FROM json_each(?))",
       )
       .all(user, JSON.stringify(ids));
-    const withIt = new Map<number, number[]>();
     for (const r of rows) {
       const members =
         typeof r.edit === "string" && r.chat !== null
@@ -247,9 +252,16 @@ export class Talks {
         members.map((m) => m.id),
       );
     }
+    return withIt;
+  }
+
+  /** Of `ids`, those taken back already: an Undo cited it, or any change that goes with it (`together`). */
+  undone(user: string, ids: readonly number[]): Set<number> {
+    if (ids.length === 0) return new Set();
+    const withIt = this.together(user, ids);
     const all = [...new Set([...withIt.values()].flat())];
     const cited = new Set(
-      db
+      this.#d.db
         .query<{ u: number }, [string, string]>("SELECT DISTINCT json_extract(cite, '$.undoes') AS u FROM change WHERE user = ? AND json_extract(cite, '$.undoes') IN (SELECT value FROM json_each(?))")
         .all(user, JSON.stringify(all))
         .map((r) => r.u),
@@ -263,21 +275,39 @@ export class Talks {
    * edit, each unit of it once, the last first, as GM → Edits takes an edit back; one taken back already records nothing.
    */
   async undo(user: string, change: number): Promise<{ changes: readonly { id: number }[]; left: readonly Report[] }> {
+    return await this.undoAll(user, [change]);
+  }
+
+  /**
+   * Undoes changes in the order given, in one write, each as `undo` does: a change of an edit with the whole edit, and one taken back
+   * already, by an earlier one of these or before, records nothing. A job's Undo and Undo all take this one road, as a thread's does.
+   */
+  async undoAll(user: string, changes: readonly number[]): Promise<{ changes: readonly { id: number }[]; left: readonly Report[] }> {
     const s = this.#d.store.user(user);
     return await this.#d.writes.run(() => {
-      const made = s.change(change);
-      const cite = made?.cite;
-      const edit = typeof cite === "object" && cite !== null && !Array.isArray(cite) && typeof cite.tap === "string" ? cite.tap : null;
-      if (made === null || edit === null || made.chat === null) return s.undo(change);
-      if (this.undone(user, [change]).size > 0) return { changes: [], left: [] };
-      const all = s.ownerChanges(made.chat).filter((c) => typeof c.cite === "object" && c.cite !== null && !Array.isArray(c.cite) && c.cite.tap === edit);
-      // The store takes a change back with the rest of its unit: one change of each unit is enough.
-      const units = new Map<string, number>();
-      for (const c of all) {
-        const group = typeof c.value === "object" && c.value !== null && !Array.isArray(c.value) && typeof c.value.group === "string" ? `group:${c.value.group}` : `change:${c.id}`;
-        if (!units.has(group)) units.set(group, c.id);
+      const recorded: { id: number }[] = [];
+      const left: Report[] = [];
+      for (const change of changes) {
+        if (this.undone(user, [change]).size > 0) continue;
+        const made = s.change(change);
+        const cite = made?.cite;
+        const edit = typeof cite === "object" && cite !== null && !Array.isArray(cite) && typeof cite.tap === "string" ? cite.tap : null;
+        let ids = [change];
+        if (made !== null && edit !== null && made.chat !== null) {
+          const all = s.ownerChanges(made.chat).filter((c) => typeof c.cite === "object" && c.cite !== null && !Array.isArray(c.cite) && c.cite.tap === edit);
+          // The store takes a change back with the rest of its unit: one change of each unit is enough.
+          const units = new Map<string, number>();
+          for (const c of all) {
+            const group = typeof c.value === "object" && c.value !== null && !Array.isArray(c.value) && typeof c.value.group === "string" ? `group:${c.value.group}` : `change:${c.id}`;
+            if (!units.has(group)) units.set(group, c.id);
+          }
+          ids = [...units.values()].reverse();
+        }
+        const done = s.undo(ids);
+        recorded.push(...done.changes);
+        left.push(...done.left);
       }
-      return s.undo([...units.values()].reverse());
-    }, "undoing a change of the Assistant's thread");
+      return { changes: recorded, left };
+    }, "undoing changes an agent of his made");
   }
 }

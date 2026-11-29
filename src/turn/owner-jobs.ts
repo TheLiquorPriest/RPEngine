@@ -5,8 +5,9 @@
 // when turns are swiped or deleted. These routes list what one job recorded, change by change, with its
 // source, what it cites and whether it applied, beside the job's evidence (the gap checks and consents
 // it was told, `toldRows`), and which later change of his undid each; and undo one change of it, or all
-// of it, as his own (the store's `undo`: the changes reversing it are recorded at the chat's head,
-// citing what they undo; nothing recorded is taken away).
+// of it, as his own, by the road a thread's Undo takes (`Talks.undoAll`): a change made in an edit of his
+// is taken back with the whole edit, the store recording the changes reversing it at the chat's head,
+// citing what they undo; nothing recorded is taken away.
 
 import type { JobView } from "rp-harness/contract";
 import { route, RouteError, shape } from "../app";
@@ -23,7 +24,7 @@ const nullable = shape.nullable;
 
 const jobChange = shape.named(
   "JobChange",
-  "One change a job recorded: its id, its lane and operation, its value, who decided it, where it came from, how sure it is, what it cites, whether it applied, its reports, the changes of his that undid it, and what undoing it would do now: the operations it would record (none: an Undo would take nothing back) and what would be left, as report codes and, each part one sentence, in the play answers' words, its kind, what it was done to and why it stays (a change applied and not undone; for any other, nothing).",
+  "One change a job recorded: its id, its lane and operation, its value, who decided it, where it came from, how sure it is, what it cites, whether it applied, its reports, the tool whose call made it (for a change an Assistant's tool made in the job; null for an engine write), the changes of his that undid it, the other changes that go with it (of the edit or the unit it was made in, which one Undo takes back whole), whether it is taken back already (by its own Undo or with those), and what undoing it would do now: the operations it would record (none: an Undo would take nothing back) and what would be left, as report codes and, each part one sentence, in the play answers' words, its kind, what it was done to and why it stays (a change applied and not taken back; for any other, nothing).",
   shape.object({
     id: T,
     lane: T,
@@ -36,7 +37,10 @@ const jobChange = shape.named(
     cite: shape.json(),
     applied: shape.yesNo(),
     reports: shape.list(report),
+    tool: nullable(T),
     undoneBy: shape.list(T),
+    together: shape.list(T),
+    undone: shape.yesNo(),
     undo: shape.object({ ops: shape.list(T), left: shape.list(report), leftWords: shape.list(T) }),
   }),
 );
@@ -96,10 +100,12 @@ export function ownerJobOps(turns: Turns) {
     async changes(user: string, id: string) {
       const job = await jobOf(user, id);
       const changes = recorded(user, job);
-      const undone = undoneBy(
-        user,
-        changes.map((c) => c.id),
-      );
+      const ids = changes.map((c) => c.id);
+      const undone = undoneBy(user, ids);
+      // Taken back already: by its own Undo, or with the rest of its edit or unit, as a thread's rows say it.
+      const gone = turns.talks.undone(user, ids);
+      const groups = turns.talks.together(user, ids);
+      const tools = turns.talks.madeBy(user, job.scope.session);
       const { db } = turns.store;
       const s = turns.store.user(user);
       const words = await playAnswers(RPE_GUIDANCE);
@@ -108,7 +114,7 @@ export function ownerJobOps(turns: Turns) {
         job: job.id,
         changes: changes.map((c) => {
           // What an Undo of it would do now, as the undo route would find it: a change whose turn left the chat's story is taken back by nothing.
-          const undo = c.applied && !undone.has(c.id) ? s.undoPreview(c.id) : { ops: [], left: [] };
+          const undo = c.applied && !gone.has(c.id) ? s.undoPreview(c.id) : { ops: [], left: [] };
           return {
             id: String(c.id),
             lane: c.lane,
@@ -121,7 +127,10 @@ export function ownerJobOps(turns: Turns) {
             cite: c.cite,
             applied: c.applied,
             reports: c.reports,
+            tool: tools.get(c.id) ?? null,
             undoneBy: undone.get(c.id) ?? [],
+            together: (groups.get(c.id) ?? []).filter((other) => other !== c.id).map(String),
+            undone: gone.has(c.id),
             undo: { ...undo, leftWords: leftLines(words, undo.left) },
           };
         }),
@@ -134,30 +143,26 @@ export function ownerJobOps(turns: Turns) {
         },
       };
     },
-    /** Undoes one change a job recorded, as the user's own: the changes reversing it are recorded at the chat's head, citing it. */
+    /** Undoes one change a job recorded, as the user's own, by the thread's road: a change made in an edit with the whole edit. */
     async undoChange(user: string, id: string, change: string) {
       const job = await jobOf(user, id);
       const changeId = Number(change);
       if (!Number.isInteger(changeId) || !recorded(user, job).some((c) => c.id === changeId)) throw new RouteError(404, `Job ${job.id} recorded no change ${change}.`);
-      const s = turns.store.user(user);
-      const undone = await turns.writes.run(() => s.undo(changeId), "undoing a change a job recorded");
-      return await undoAnswer(undone);
+      return await undoAnswer(await turns.talks.undo(user, changeId));
     },
-    /** Undoes all a job recorded that no change of the user's undid yet, the newest first, as the user's own. */
+    /** Undoes all a job recorded that is not taken back yet, the newest first, as the user's own, by the same road, in one write. */
     async undoAll(user: string, id: string) {
       const job = await jobOf(user, id);
       const changes = recorded(user, job);
-      const undone = undoneBy(
+      const gone = turns.talks.undone(
         user,
         changes.map((c) => c.id),
       );
       const ids = changes
-        .filter((c) => !undone.has(c.id))
+        .filter((c) => !gone.has(c.id))
         .map((c) => c.id)
         .reverse();
-      const s = turns.store.user(user);
-      const done = await turns.writes.run(() => s.undo(ids), "undoing all a job recorded");
-      return await undoAnswer(done);
+      return await undoAnswer(await turns.talks.undoAll(user, ids));
     },
   };
 }

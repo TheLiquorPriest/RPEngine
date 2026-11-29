@@ -95,3 +95,26 @@ test("a job of his own reaches the Assistant's families: its write is on its cha
   // The job held every tool its definition lists: the docs tools among them.
   expect(b.logged.filter((l) => l.message.includes("registered by nobody") && JSON.stringify(l.fields ?? {}).includes("docs_"))).toEqual([]);
 }, 60_000);
+
+test("a job's edit of two changes is one Undo: one press takes both back, the read marks both taken back, and Undo all has nothing left", async () => {
+  const b = await openTurnBed({ answers: [using("gm_time", { control: "pause", to: true }), { pieces: [{ text: "Paused the clock." }], end: "stop" }], off: ["rules/unsourced"] });
+  beds.push(b);
+  await playsWorld(b, inventedWorld());
+  const started = await b.page<{ job: JobView }>("POST", `/api/v1/chats/${CHAT}/jobs`, { definition: "assistant", brief: "Pause the clock of this chat.", gate: false });
+  const id = started.body.job.id;
+  await ended(b, id);
+  const paused = (): boolean => b.turns.store.user(USER).headState(CHAT).state.world.time.paused;
+  expect(paused()).toBe(true);
+
+  // A pause is the time control and the pin that holds the clock in its scene: two changes of one edit, each listed with the other.
+  const listed = (await b.page<Changes>("GET", `/api/v1/jobs/${id}/changes`)).body.changes;
+  expect(listed.map((c) => [c.together, c.undone])).toEqual([
+    [[listed[1]?.id], false],
+    [[listed[0]?.id], false],
+  ]);
+  const one = await b.page<{ recorded: string[] }>("POST", `/api/v1/jobs/${id}/changes/${listed[0]?.id}/undo`);
+  expect(one.body.recorded.length).toBe(2);
+  expect(paused()).toBe(false);
+  expect((await b.page<Changes>("GET", `/api/v1/jobs/${id}/changes`)).body.changes.map((c) => c.undone)).toEqual([true, true]);
+  expect((await b.page<{ recorded: string[] }>("POST", `/api/v1/jobs/${id}/undo`)).body.recorded).toEqual([]);
+}, 60_000);
