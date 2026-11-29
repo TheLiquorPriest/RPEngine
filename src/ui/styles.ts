@@ -133,6 +133,10 @@ const OWN_CSS = `
 .rpe-talk-user .rpe-pre{background:none;padding:0;margin:0}
 .rpe-talk-tool{padding:var(--lre-s2) var(--lre-s3);border:1px solid var(--lre-hairline);border-radius:var(--lre-r)}
 .rpe-talk-tool-name{font-family:var(--lre-mono);font-weight:600;overflow-wrap:anywhere}
+.rpe-talk-change{display:flex;align-items:center;justify-content:space-between;gap:var(--lre-s2);min-width:0}
+.rpe-talk-change-words{display:flex;flex-direction:column;min-width:0;overflow-wrap:anywhere}
+.rpe-talk-change>.lre-btn{flex:none}
+.rpe-talk-change>[data-undone]{flex:0 1 auto;text-align:right}
 .rpe-talk-holder{min-width:0}
 /* A thread's header with its way back, held under what covers the top of the view (the web app's bar: --rpe-top, measured by the page). */
 .rpe-talk-head{position:sticky;top:var(--rpe-top,0px);z-index:3;background:var(--lre-bar-bg)}

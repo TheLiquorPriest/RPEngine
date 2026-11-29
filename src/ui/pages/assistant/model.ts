@@ -209,3 +209,36 @@ export function threadRows(entries: readonly TalkEntryShown[]): ThreadRow[] {
   end();
   return rows;
 }
+
+/** One Undo of a tool call: the change it presses, every change it takes back with it, what they did in words (`own`: their own words, not their kinds), and whether they are taken back already. */
+export interface ChangeRow {
+  change: number;
+  ids: number[];
+  words: string;
+  own: boolean;
+  undone: boolean;
+}
+
+/**
+ * The Undo rows of a tool call: one for each edit or unit its changes were made in (one Undo takes it whole), first made first. A row says
+ * what its changes did in their own words where it has them, the changes no line words left unsaid beside one that is; with the gate shut a
+ * wording that may hold a secret is not said. A row with no words to say names the kinds of its changes and the tool that made them.
+ */
+export function changeRows(entry: Extract<TalkEntryShown, { kind: "tool" }>, ids: readonly number[], gateOpen: boolean): ChangeRow[] {
+  const known = new Map(entry.worded.map((w) => [w.change, w]));
+  const tool = toolTitle(entry.tool, entry.arguments).name;
+  const placed = new Set<number>();
+  const rows: ChangeRow[] = [];
+  for (const id of ids) {
+    if (placed.has(id)) continue;
+    const members = (known.get(id)?.with ?? [id]).filter((m) => m === id || (ids.includes(m) && !placed.has(m)));
+    for (const m of members) placed.add(m);
+    const said = [...new Set(members.flatMap((m) => {
+      const w = known.get(m);
+      return w !== undefined && w.words !== null && (gateOpen || !w.secret) ? [w.words] : [];
+    }))];
+    const kinds = [...new Set(members.map((m) => known.get(m)?.op || "a change"))];
+    rows.push({ change: id, ids: members, words: said.length > 0 ? said.join("; ") : `${kinds.join(", ")}, by its call of ${tool}`, own: said.length > 0, undone: members.some((m) => entry.undone.includes(m)) });
+  }
+  return rows;
+}

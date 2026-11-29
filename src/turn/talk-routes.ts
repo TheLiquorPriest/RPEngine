@@ -9,6 +9,7 @@ import { type Infer, route, RouteError, shape } from "../app";
 import { agentRef } from "../app/live";
 import type { Turns } from "./lane";
 import { undoAnswer, undoReply } from "./review";
+import { changeWords, type ChangeWords } from "../play/gm-read";
 import { talkShown } from "./talk";
 
 const T = shape.text();
@@ -22,13 +23,19 @@ const talkShape = shape.named(
   shape.object({ id: T, chat: nullable(T), agent: T, opened: N, last: N, state: shape.oneOf("open", "closed"), run: nullable(T), first: T }),
 );
 
+const wordedShape = shape.named(
+  "TalkChangeWords",
+  "One change a tool call made, as its Undo names it: its id, its kind (the store's op), its own words as GM → Edits words it (null where no line words it: a change of no chat, or of a kind no line tells), whether those words may hold what the player's character does not know (an event's author line; a marker's line is his own, save a realism level set for one person), and the changes of this call that one Undo takes with it (the edit or the unit it was made in), itself first.",
+  shape.object({ change: N, op: T, words: nullable(T), secret: shape.yesNo(), with: shape.list(N) }),
+);
+
 const entryShape = shape.named(
   "TalkEntryShown",
-  "One entry of a thread, oldest first: his message (`steer` or `followUp` where it joined the agent's work; `unanswered` where no run took it, stopped before its run took it or with the run failed or cut off first, so the thread's next run takes it first), the agent's answer with its thinking (`error` where it failed or was stopped), or one of its tool calls with its arguments, its answer (empty while it runs), `error` where it failed, the ids of the store's changes it made, which Undo takes, and those of them taken back already (an Undo of it, or of another change of the edit or the unit it was made in, which goes with it).",
+  "One entry of a thread, oldest first: his message (`steer` or `followUp` where it joined the agent's work; `unanswered` where no run took it, stopped before its run took it or with the run failed or cut off first, so the thread's next run takes it first), the agent's answer with its thinking (`error` where it failed or was stopped), or one of its tool calls with its arguments, its answer (empty while it runs), `error` where it failed, the ids of the store's changes it made, which Undo takes, those of them taken back already (an Undo of it, or of another change of the edit or the unit it was made in, which goes with it), and each in its own words.",
   shape.union(
     shape.object({ kind: shape.literal("user"), id: T, at: N, text: T, steer: opt(shape.literal(true)), followUp: opt(shape.literal(true)), unanswered: opt(shape.literal(true)) }),
     shape.object({ kind: shape.literal("agent"), id: T, at: N, agent: agentRef, text: T, thinking: opt(T), error: opt(shape.literal(true)) }),
-    shape.object({ kind: shape.literal("tool"), id: T, at: N, agent: agentRef, call: T, tool: T, arguments: shape.json(), answer: T, error: opt(shape.literal(true)), changes: shape.list(N), undone: shape.list(N) }),
+    shape.object({ kind: shape.literal("tool"), id: T, at: N, agent: agentRef, call: T, tool: T, arguments: shape.json(), answer: T, error: opt(shape.literal(true)), changes: shape.list(N), undone: shape.list(N), worded: shape.list(wordedShape) }),
   ),
 );
 
@@ -38,11 +45,23 @@ const opening = shape.named("TalkOpen", "A new thread: the chat it is of (null: 
 const message = shape.named("TalkMessage", "A message to a thread, and whether spoilers are open in the chat as the page has its gate.", shape.object({ message: shape.text({ blank: false }), gate: shape.yesNo() }));
 const stopped = shape.named("TalkStopped", "Whether a run of the thread was going on (or one a restart cut off had not been followed by another) and was stopped, and the thread as it stands.", shape.object({ stopped: shape.yesNo(), talk: talkShape }));
 
-/** An entry as the page is given it, a tool call's with the changes it made and those taken back already. */
-function entryShown(entry: TalkEntry, changes: ReadonlyMap<string, readonly number[]>, undone: ReadonlySet<number>): Infer<typeof entryShape> {
+/** What the page is given of the thread's changes: those taken back already, each change's kind and words, and what goes with each. */
+interface ChangesKnown {
+  undone: ReadonlySet<number>;
+  ops: ReadonlyMap<number, string>;
+  words: ReadonlyMap<number, ChangeWords>;
+  together: ReadonlyMap<number, readonly number[]>;
+}
+
+/** An entry as the page is given it, a tool call's with the changes it made, those taken back already, and each in its words. */
+function entryShown(entry: TalkEntry, changes: ReadonlyMap<string, readonly number[]>, known: ChangesKnown): Infer<typeof entryShape> {
   if (entry.kind !== "tool") return { ...entry };
   const made = [...(changes.get(entry.call) ?? [])];
-  return { ...entry, changes: made, undone: made.filter((id) => undone.has(id)) };
+  const worded = made.map((id) => {
+    const words = known.words.get(id);
+    return { change: id, op: known.ops.get(id) ?? "", words: words?.words ?? null, secret: words?.secret ?? false, with: [id, ...(known.together.get(id) ?? []).filter((m) => m !== id && made.includes(m))] };
+  });
+  return { ...entry, changes: made, undone: made.filter((id) => known.undone.has(id)), worded };
 }
 
 export function talkRoutes(turns: Turns) {
@@ -100,8 +119,9 @@ export function talkRoutes(turns: Turns) {
         const { scope, view } = await thread(user, params.talk);
         const page = await api().read(scope, { ...(query.before !== undefined ? { before: query.before } : {}), ...(query.limit !== undefined ? { limit: query.limit } : {}) });
         const changes = turns.talks.changes(user, params.talk);
-        const undone = turns.talks.undone(user, [...changes.values()].flat());
-        return { talk: talkShown(view), entries: page.entries.map((e) => entryShown(e, changes, undone)), before: page.before ?? null };
+        const ids = [...changes.values()].flat();
+        const known: ChangesKnown = { undone: turns.talks.undone(user, ids), ops: turns.talks.ops(user, ids), words: changeWords(turns.store, user, ids), together: turns.talks.together(user, ids) };
+        return { talk: talkShown(view), entries: page.entries.map((e) => entryShown(e, changes, known)), before: page.before ?? null };
       },
     }),
     route({

@@ -13,7 +13,7 @@ import { markdown } from "../../markdown";
 import { counted, json, when } from "../../words";
 import type { AssistantShown, ListName, ListShown, ThreadShown } from "./desk";
 import { type EnterMode, ENTER_MODES, enterAction, enterChoiceWords, enterSends, enterWords } from "./composer";
-import { answerParts, type Ask, atWork, joinedWords, type Tail, threadRows, toolTitle, UNANSWERED_WORDS } from "./model";
+import { answerParts, type Ask, atWork, changeRows, type ChangeRow, joinedWords, type Tail, threadRows, toolTitle, UNANSWERED_WORDS } from "./model";
 
 /** What the Assistant is for, and a few things to ask it, where no thread is yet: the page's own words. */
 export const ASKS: readonly string[] = [
@@ -122,14 +122,18 @@ function Welcome(props: { onAsk(text: string): void }) {
   );
 }
 
-/** What a change says that an Undo of another change of its edit took back with it. */
-const UNDONE_WITH_IT = "Undone already: it was taken back with the rest of its edit.";
+/** What a row says once its changes were taken back, by this page or another road. */
+const UNDONE_ALREADY = "Undone already.";
 
-/** One change a tool call made, with its Undo, or what its Undo said. */
-function ChangeLine(props: { change: number; said: string | undefined; busy: boolean; onUndo(): void }) {
+/** One Undo of a tool call: what its changes did, their numbers small beside it, and the Undo, or what its Undo said. */
+function ChangeLine(props: { row: ChangeRow; said: string | undefined; busy: boolean; onUndo(): void }) {
+  const { row } = props;
   return (
-    <li class="lre-spread" data-change={props.change}>
-      <span class="rpe-meta">{`Change ${props.change}`}</span>
+    <li class="rpe-talk-change" data-change={row.change}>
+      <span class="rpe-talk-change-words">
+        <span class="rpe-line">{row.words}</span>
+        <span class="rpe-meta">{row.ids.length === 1 ? `change ${row.ids[0]}` : `changes ${row.ids.join(", ")}`}</span>
+      </span>
       {props.said === undefined ? (
         <Button size="sm" icon="undo" busy={props.busy} onClick={props.onUndo}>
           Undo
@@ -147,7 +151,7 @@ function ToolEntry(props: { entry: Extract<TalkEntryShown, { kind: "tool" }>; th
   const { entry, thread } = props;
   const { words, receipt } = answerParts(entry.answer);
   const running = entry.answer === "" && entry.error !== true && atWork(thread.talk);
-  const changes = entry.changes.length > 0 ? entry.changes : (receipt?.changes ?? []);
+  const rows = changeRows(entry, entry.changes.length > 0 ? entry.changes : (receipt?.changes ?? []), props.gateOpen);
   const title = toolTitle(entry.tool, entry.arguments);
   return (
     <li class="rpe-talk-tool lre-stack" data-entry={entry.id} data-tool={entry.tool}>
@@ -173,11 +177,11 @@ function ToolEntry(props: { entry: Extract<TalkEntryShown, { kind: "tool" }>; th
           )}
         </>
       ) : null}
-      {receipt === null || receipt.changed.length === 0 ? null : <p class="rpe-line" data-receipt>{`It changed: ${receipt.changed.join(", ")}.`}</p>}
-      {changes.length === 0 ? null : (
+      {receipt === null || receipt.changed.length === 0 || rows.some((row) => row.own) ? null : <p class="rpe-line" data-receipt>{`It changed: ${receipt.changed.join(", ")}.`}</p>}
+      {rows.length === 0 ? null : (
         <ul class="rpe-plain lre-stack" data-changes>
-          {changes.map((change) => (
-            <ChangeLine key={change} change={change} said={thread.undone[change] ?? (entry.undone.includes(change) ? UNDONE_WITH_IT : undefined)} busy={thread.busy === change} onUndo={() => props.onUndo(change)} />
+          {rows.map((row) => (
+            <ChangeLine key={row.change} row={row} said={thread.undone[row.change] ?? (row.undone ? UNDONE_ALREADY : undefined)} busy={thread.busy === row.change} onUndo={() => props.onUndo(row.change)} />
           ))}
         </ul>
       )}

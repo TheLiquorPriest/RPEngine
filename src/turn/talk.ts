@@ -221,6 +221,12 @@ export class Talks {
     return new Map(this.#d.db.query<{ change: number; tool: string }, [string, string]>("SELECT change, tool FROM talk_change WHERE user = ? AND talk = ?").all(user, talk).map((r) => [r.change, r.tool]));
   }
 
+  /** The kind of each of `ids` (the store's op: `store.marker`, `engine.pause`…), by the change. */
+  ops(user: string, ids: readonly number[]): Map<number, string> {
+    if (ids.length === 0) return new Map();
+    return new Map(this.#d.db.query<{ id: number; op: string }, [string, string]>("SELECT id, op FROM change WHERE user = ? AND id IN (SELECT value FROM json_each(?))").all(user, JSON.stringify(ids)).map((r) => [r.id, r.op]));
+  }
+
   /** Whether a tool call of the thread made the change. */
   madeIn(user: string, talk: string, change: number): boolean {
     return this.#d.db.query<{ n: number }, [string, string, number]>("SELECT count(*) AS n FROM talk_change WHERE user = ? AND talk = ? AND change = ?").get(user, talk, change)?.n === 1;

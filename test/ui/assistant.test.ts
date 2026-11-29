@@ -10,7 +10,7 @@ import type { LiveEvent, TalkEntryShown, TalkRead, TalkShown } from "../../src/s
 import { RpeError } from "../../src/ui/client";
 import { PAGES } from "../../src/ui/page-list";
 import { type AssistantShown, openDesk } from "../../src/ui/pages/assistant/desk";
-import { afterRead, answerParts, applyPiece, matchAsks, NO_TAIL } from "../../src/ui/pages/assistant/model";
+import { afterRead, answerParts, applyPiece, changeRows, matchAsks, NO_TAIL } from "../../src/ui/pages/assistant/model";
 import { AssistantView, type AssistantViewProps } from "../../src/ui/pages/assistant/view";
 import { askingClient, settle } from "./asking";
 import { banners, elements, expand, press, textOf } from "./vnodes";
@@ -25,9 +25,9 @@ function talk(over: Partial<TalkShown> = {}): TalkShown {
 const ENTRIES: TalkEntryShown[] = [
   { kind: "user", id: "e1", at: 1_000, text: "Build me a harbour town" },
   { kind: "agent", id: "e2", at: 1_100, agent: AGENT, text: "I will start with **the docks**.", thinking: "He wants a town by the sea." },
-  { kind: "tool", id: "e3", at: 1_200, agent: AGENT, call: "c1", tool: "world_create", arguments: { name: "Saltmere" }, answer: 'Made the world Saltmere.{"receipt":{"changed":["world Saltmere"],"changes":[7,8]}}', changes: [7, 8], undone: [] },
-  { kind: "tool", id: "e3s", at: 1_210, agent: AGENT, call: "c2", tool: "tool_search", arguments: { words: "list the worlds" }, answer: "worlds_list (worlds): Your worlds.", changes: [], undone: [] },
-  { kind: "tool", id: "e3u", at: 1_220, agent: AGENT, call: "c3", tool: "tool_use", arguments: { name: "worlds_list", args: {} }, answer: "Saltmere.", changes: [], undone: [] },
+  { kind: "tool", id: "e3", at: 1_200, agent: AGENT, call: "c1", tool: "world_create", arguments: { name: "Saltmere" }, answer: 'Made the world Saltmere.{"receipt":{"changed":["world Saltmere"],"changes":[7,8]}}', changes: [7, 8], undone: [], worded: [{ change: 7, op: "world.create", words: null, secret: false, with: [7] }, { change: 8, op: "world.lore", words: null, secret: false, with: [8] }] },
+  { kind: "tool", id: "e3s", at: 1_210, agent: AGENT, call: "c2", tool: "tool_search", arguments: { words: "list the worlds" }, answer: "worlds_list (worlds): Your worlds.", changes: [], undone: [], worded: [] },
+  { kind: "tool", id: "e3u", at: 1_220, agent: AGENT, call: "c3", tool: "tool_use", arguments: { name: "worlds_list", args: {} }, answer: "Saltmere.", changes: [], undone: [], worded: [] },
   { kind: "user", id: "e4", at: 1_300, text: "Add a lighthouse too", steer: true },
   { kind: "user", id: "e4b", at: 1_350, text: "And a breakwater", unanswered: true },
 ];
@@ -247,5 +247,32 @@ describe("the Assistant page's model", () => {
       ],
     );
     expect(asks.map((a) => a.approval)).toEqual(["ap-1", "ap-2"]);
+  });
+
+  test("a tool call's Undo rows: one per edit, in the change's own words, a wording that may hold a secret said only with the gate open", () => {
+    const call: Extract<TalkEntryShown, { kind: "tool" }> = {
+      kind: "tool",
+      id: "e9",
+      at: 1,
+      agent: AGENT,
+      call: "c9",
+      tool: "tool_use",
+      arguments: { name: "gm_time", args: {} },
+      answer: "Done.",
+      changes: [1, 2, 3],
+      undone: [3],
+      worded: [
+        { change: 1, op: "store.marker", words: "Paused the clock", secret: false, with: [1, 2] },
+        { change: 2, op: "engine.pause", words: null, secret: false, with: [2, 1] },
+        { change: 3, op: "set", words: "Mara: secret is now the heir", secret: true, with: [3] },
+      ],
+    };
+    expect(changeRows(call, call.changes, false)).toEqual([
+      { change: 1, ids: [1, 2], words: "Paused the clock", own: true, undone: false },
+      { change: 3, ids: [3], words: "set, by its call of gm_time", own: false, undone: true },
+    ]);
+    expect(changeRows(call, call.changes, true).map((r) => r.words)).toEqual(["Paused the clock", "Mara: secret is now the heir"]);
+    // Changes the read did not word (a receipt's alone) keep a row each, named by kind.
+    expect(changeRows({ ...call, worded: [] }, [4], false)).toEqual([{ change: 4, ids: [4], words: "a change, by its call of gm_time", own: false, undone: false }]);
   });
 });
