@@ -64,7 +64,7 @@ export const SETTINGS_PAGE_CSS = `
 .rpe-set-table th,.rpe-set-table td{padding:var(--lre-s1) var(--lre-s2);text-align:left;vertical-align:middle;border-bottom:1px solid var(--lre-hairline)}
 .rpe-set-table thead th{font-weight:600;color:var(--lre-muted);white-space:nowrap}
 .rpe-set-table tbody tr:last-child>*{border-bottom:0}
-.rpe-set-table th[scope=row],.rpe-set-table thead th:first-child{position:sticky;left:0;z-index:1;min-width:7em;max-width:14em;background:var(--lre-card);overflow-wrap:anywhere}
+.rpe-set-table th[scope=row],.rpe-set-table thead th:first-child{position:sticky;left:0;z-index:1;min-width:7em;max-width:14em;background:linear-gradient(var(--lre-card),var(--lre-card)),var(--lre-bar-bg);overflow-wrap:anywhere}
 .rpe-set-table th[scope=row]{font-weight:600}
 .rpe-set-cell{display:inline-flex;align-items:center;gap:var(--lre-s1);width:100%;min-height:var(--lre-tap);padding:0 var(--lre-s2);border:1px solid transparent;border-radius:var(--lre-r);background:transparent;color:inherit;font:inherit;text-align:left;white-space:nowrap;cursor:pointer}
 .rpe-set-cell:hover{background:var(--lre-hover)}
