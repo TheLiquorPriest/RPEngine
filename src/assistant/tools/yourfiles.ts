@@ -114,6 +114,7 @@ function relocating(name: "file_move" | "file_copy", copy: boolean): AssistantSp
 
 const fileDelete: AssistantSpec = {
   name: "file_delete",
+  asks: true,
   tier: "write",
   at: "level",
   properties: { ...PATH_PROPERTIES, contents: YES_NO, dropVersions: YES_NO },

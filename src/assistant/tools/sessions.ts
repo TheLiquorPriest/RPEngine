@@ -72,6 +72,7 @@ export const family: AssistantFamily = {
     },
     {
       name: "session_close",
+      asks: true,
       tier: "write",
       at: "chat",
       properties: { session: TEXT },

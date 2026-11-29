@@ -281,6 +281,7 @@ export const family: AssistantFamily = {
     },
     {
       name: "world_draft_discard",
+      asks: true,
       tier: "write",
       properties: { world: TEXT, version: WHOLE },
       required: [],
@@ -311,6 +312,7 @@ export const family: AssistantFamily = {
     },
     {
       name: "world_delete",
+      asks: true,
       tier: "write",
       properties: { world: TEXT },
       required: ["world"],
@@ -508,6 +510,7 @@ export const family: AssistantFamily = {
     },
     {
       name: "build_job_cancel",
+      asks: true,
       tier: "write",
       properties: { job: TEXT },
       required: ["job"],

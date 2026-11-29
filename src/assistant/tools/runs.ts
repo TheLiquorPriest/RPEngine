@@ -63,6 +63,7 @@ export const family: AssistantFamily = {
     },
     {
       name: "run_stop",
+      asks: true,
       tier: "write",
       at: "chat",
       properties: { turn: TEXT },

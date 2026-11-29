@@ -59,12 +59,23 @@ export function ownerJobOps(turns: Turns) {
     return job;
   };
 
-  /** What the job recorded, in the order recorded: with the turn that started it, or among his own changes of its chat; none for a job of no chat. */
+  /**
+   * What the job recorded, in the order recorded: with the turn that started it, or among his own changes of its chat (an engine
+   * write's, kept with the job); and, for a job of his own, what the Assistant's tools changed in it (`talk_change`, by its session, as a
+   * thread's are), of whichever chat. None but those for a job of no chat.
+   */
   const recorded = (user: string, job: JobView): ChangeRow[] => {
     const { scope } = job;
-    if (scope.chat === undefined) return [];
     const s = turns.store.user(user);
-    return (scope.turn !== undefined ? s.changes(scope.turn) : s.ownerChanges(scope.chat)).filter((c) => c.job === job.id);
+    const engine = scope.chat === undefined ? [] : (scope.turn !== undefined ? s.changes(scope.turn) : s.ownerChanges(scope.chat)).filter((c) => c.job === job.id);
+    const seen = new Set(engine.map((c) => c.id));
+    const tools = [...turns.talks.changes(user, scope.session).values()].flat().flatMap((id) => {
+      if (seen.has(id)) return [];
+      seen.add(id);
+      const row = s.change(id);
+      return row === null ? [] : [row];
+    });
+    return [...engine, ...tools].sort((a, b) => a.id - b.id);
   };
 
   /** Each of `ids` with the changes of his that undid it (`cite.undoes`). */

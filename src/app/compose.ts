@@ -164,6 +164,8 @@ export function compose(options: ComposeOptions = {}): Composition {
     worlds: worlds.service(),
     // RPH's jobs and files, for Build's model jobs run as jobs of no chat (C-23).
     rph: { jobs: made().harness.jobs, files: made().files },
+    // Which runs the Assistant's families reach (a thread, a job he started himself), as the turn lane decides it.
+    reaches: (scope) => made().reaches(scope),
     // His books for Build's lore: read as the lore reads them, an entry's fields written through the lore's one recorded writer, and a chat's messages as Lumiverse holds them.
     lore: {
       books,

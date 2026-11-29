@@ -164,6 +164,10 @@ export function reviewOps(turns: Turns) {
     waiting(user: string) {
       return turns.approvals.waitingOf(user).map((row) => ({ ...questionOf(row), chat: row.chat, turn: row.turn }));
     },
+    /** The questions a job of his asked (the Assistant's lane waits for his word there), waiting first, then in the order asked. */
+    ofJob(user: string, job: string) {
+      return turns.approvals.ofJob(user, job).map(questionOf);
+    },
   };
 }
 
@@ -200,6 +204,25 @@ export function reviewRoutes(turns: Turns) {
       body: answerBody,
       reply: answerReply,
       handle: ({ user, params, body }) => ops.answer(user, params.approval, body),
+    }),
+    route({
+      method: "GET",
+      path: "/api/v1/jobs/:job/questions",
+      access: "page",
+      group: "jobs",
+      does: "The questions a job of his asked: each call held for his word (in a job he started himself, the Assistant's tools that destroy or stop wait for it), waiting first, then in the order asked, with his answer once given.",
+      reply: shape.object({ questions: shape.list(question) }),
+      handle: ({ user, params }) => ({ questions: ops.ofJob(user, params.job) }),
+    }),
+    route({
+      method: "POST",
+      path: "/api/v1/jobs/:job/questions/:question/answer",
+      access: "page",
+      group: "jobs",
+      does: "His word on a question a job of his waits on: go ahead, or not with a reason the agent is given. Says whether it reached a question that was waiting.",
+      body: answerBody,
+      reply: answerReply,
+      handle: ({ user, params, body }) => ops.answer(user, params.question, body),
     }),
   ] as const;
 }

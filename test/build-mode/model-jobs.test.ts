@@ -54,7 +54,7 @@ test("a Refine runs as an RPH job of no chat: its agent is given the request by 
     get: async () => ({ id: "rph-1", state }) as unknown as JobView,
     cancel: async () => undefined,
   } as unknown as JobsApi;
-  models = new ModelJobs({ rph: { jobs, files }, worlds, books: { entries: async () => [], entry: async () => null }, log: bed.log, limits: async () => JOB_LIMIT_DEFAULTS, pollMs: 5 });
+  models = new ModelJobs({ rph: { jobs, files }, worlds, books: { entries: async () => [], entry: async () => null }, log: bed.log, limits: async () => JOB_LIMIT_DEFAULTS, pollMs: 5, reaches: async () => false });
   const home = new JobHome({ db: bed.db, writes: bed.writes, log: bed.log, limits: async () => JOB_LIMIT_DEFAULTS, runners: models.runners(), told: () => undefined });
   await home.start(USER, "refine", made.world.id, { instructions: "Add the old mill by the river." });
   await home.idle();

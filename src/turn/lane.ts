@@ -76,6 +76,7 @@ import { globalConfig, turnSettings, usageRowsKeptDays } from "./settings";
 import { SinceKept } from "./since";
 import { closedScenesAt, countedOn, scenesAcross, scenesOf, stagesAt } from "./stage";
 import { guidanceTexts } from "./texts";
+import { OwnJobs } from "./own-jobs";
 import { Talks } from "./talk";
 import { type TurnTrace, turnTrace } from "./trace";
 import { agentNaming, characterName, type MigratedSource, NO_SESSION, tokenCount, turnErrorWords, TurnLane } from "./turns";
@@ -385,6 +386,10 @@ export interface Turns {
   hide: HistoryHide;
   /** The Assistant's threads (`talk.ts`): opened and sent to, their ids and chats, what their tools changed, for the talk routes. */
   talks: Talks;
+  /** His own jobs (`own-jobs.ts`): which jobs the Assistant's families reach, and the gate each was started with. */
+  ownJobs: OwnJobs;
+  /** Whether the Assistant's families reach a run: a thread, or a job he started himself. */
+  reaches(scope: RunScope): Promise<boolean>;
 }
 
 export function buildTurns(app: App, options: TurnsOptions): Turns {
@@ -483,7 +488,19 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
   });
   // `web_search` over the provider he sets on the Connections page; off until he sets one. Where none is set the tool only answers so, and nothing leaves the machine, so no question is put to him for it.
   const web = webSearcher({ secrets: app.secrets, config: () => globalConfig(app.paths.files, app.log) });
-  const approvals = new Approvals({ db: app.db, writes: app.writes, files, log: app.log, now: () => clock.now(), idle: async (scope, tool) => tool === "web_search" && !(await web.enabled(scope)) });
+  // His own jobs, which the Assistant's families reach as a thread (`own-jobs.ts`); a run they reach is a thread or one of these.
+  const ownJobs = new OwnJobs({ db: app.db, writes: app.writes, log: app.log, now: () => clock.now(), jobs: () => harness.jobs });
+  const reaches = async (scope: RunScope): Promise<boolean> => isTalk(scope) || (await ownJobs.reaches(scope));
+  // A question a job of his waits on is told to the pages that follow his jobs, by the job's row, so the job's page reads it again.
+  const jobAsked = (user: string, job: string): void => {
+    void harness.jobs.get(user, job).then(
+      (view) => {
+        if (view !== undefined) JOB_KIND.publish(app.live, LIVE_JOBS, { job: jobRowOf(view, globalConfig(app.paths.files, app.log)) });
+      },
+      (error: unknown) => app.log.warn("A job's question could not be told to its page.", { job, error: error instanceof Error ? error.message : String(error) }),
+    );
+  };
+  const approvals = new Approvals({ db: app.db, writes: app.writes, files, log: app.log, now: () => clock.now(), idle: async (scope, tool) => tool === "web_search" && !(await web.enabled(scope)), ownJob: (scope) => ownJobs.reaches(scope), jobAsked });
   // Search by meaning (plan §9.4, §10.5): one vector per lore entry, chat message, state thing and story item in the index file, made on
   // his embedding connection through the model layer; with none set, nothing is embedded and every search is by words alone.
   const meaning = new MeaningIndex({ index: app.index, embed: (user, texts) => harness.models.embed(user, texts) });
@@ -712,8 +729,9 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     return into === null ? scope : { ...scope, turn: into };
   };
   const lorePorts = lorePort(lore, loreIndex);
-  // The Assistant's threads: their ids and chats, what their tools changed, the gate each message came with, given as `talk:gate`.
-  const talks = new Talks({ db: app.db, writes: app.writes, store, files, live: app.live, log: app.log, now: () => clock.now(), harness: () => harness, place });
+  // The Assistant's threads: their ids and chats, what their tools changed, the gate each message came with, given as `talk:gate`; and
+  // his own jobs, which reach the same families, each with a gate of its own.
+  const talks = new Talks({ db: app.db, writes: app.writes, store, files, live: app.live, log: app.log, now: () => clock.now(), harness: () => harness, place, jobs: ownJobs });
   // A job's end is told through `events.job`, which records it; the lane, made below, brings the sessions of its turn up to date. Each
   // change of a job's state is told to every page that follows his jobs, by the job's row, its brief cut as the shared levels say now: a
   // page that has the job open reads it whole by its id. What tools an agent's definition holds is RPH's reading of the definition in
@@ -742,15 +760,17 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     // `web_search` over the provider he sets on the Connections page; off until he sets one.
     web,
     // RPE's tools are a chat's: a job of no chat is given none of them. A call works at the turn its scope is joined to, and what it keeps
-    // of its own (the whole of an answer given as a receipt) goes to its own turn's folder, where RPH keeps the rest of the call. A talk
-    // (a thread of the Assistant) is given the Assistant's families besides: a talk of a chat beside the chat's tools, a talk of no chat
-    // beside what the no-chat hook gives. Each tool call of a talk keeps what it changed with the thread, for the thread's Undo.
+    // of its own (the whole of an answer given as a receipt) goes to its own turn's folder, where RPH keeps the rest of the call. A run the
+    // Assistant's families reach (a thread, or a job he started himself: `reaches`) is given them besides: one of a chat beside the chat's
+    // tools, one of no chat beside what the no-chat hook gives. Each of its tool calls keeps what it changed by the run's session, for a
+    // thread's Undo and a job's page.
     tools: {
       all: async (scope) => {
-        const talk = isTalk(scope) ? await assistantTools(assistant, scope, files) : [];
+        const reach = await reaches(scope);
+        const families = reach ? await assistantTools(assistant, scope, files) : [];
         const tools: HostTool[] =
           scope.chat === undefined
-            ? [...((await options.jobTools?.(scope)) ?? []), ...talk]
+            ? [...((await options.jobTools?.(scope)) ?? []), ...families]
             : [
                 ...(await hostTools(joined(scope))).map((tool): HostTool => ({
                   ...tool,
@@ -759,9 +779,9 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
                     return tool.run(args, at);
                   },
                 })),
-                ...talk,
+                ...families,
               ];
-        if (!isTalk(scope)) return tools;
+        if (!reach) return tools;
         return tools.map((tool): HostTool => ({ ...tool, run: async (args, ctx) => await talks.made(ctx.scope, tool.name, ctx.callId, await tool.run(args, ctx)) }));
       },
     },
@@ -790,7 +810,11 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       suggestion: (scope, agent, suggestion) => events.suggestion(joined(scope), agent, suggestion),
       released: (scope, release) => events.released(joined(scope), release),
       ended: (scope, outcome) => events.ended(joined(scope), outcome),
-      job: async (scope, job) => events.job?.(joined(scope), job),
+      // RPH's first word of a job comes as it is queued, before its run builds its tools: a job of his own is known from it (`OwnJobs.told`).
+      job: async (scope, job) => {
+        ownJobs.told(job);
+        return events.job?.(joined(scope), job);
+      },
     },
     clock,
     // Each root session's database (RPH build 2, on pi durable) in that session's own folder: a scene's, a talk thread's, a job's.
@@ -901,6 +925,6 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       return new Map(here.map((e) => [e.id, { tokens: e.hash === null ? null : Math.ceil(e.chars / settings.charsPerToken), status: e.status === "gone" ? null : e.status, lead: did?.get(e.id) ?? null }] as const));
     },
   };
-  built = { lane, store, harness, env, facts, files, chats, take, place, prompts, loreTurns, runs, requests, approvals, writes: app.writes, marks, trace, calls, lore, secretSettings, secretMarks, loreIndex, notes, suggestions, projection, meaning, stateIndex, given, sources, placeSources, castKnowledge, castJobs, hide, talks };
+  built = { lane, store, harness, env, facts, files, chats, take, place, prompts, loreTurns, runs, requests, approvals, writes: app.writes, marks, trace, calls, lore, secretSettings, secretMarks, loreIndex, notes, suggestions, projection, meaning, stateIndex, given, sources, placeSources, castKnowledge, castJobs, hide, talks, ownJobs, reaches };
   return built;
 }

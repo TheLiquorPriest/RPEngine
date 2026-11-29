@@ -108,7 +108,7 @@ type JobLimitsMirrored = Holds<Exactly<Infer<typeof jobLimitsAsk>, JobLimits>>;
 
 const jobStartAsk = shape.named(
   "JobStartAsk",
-  "A job he starts: the agent definition it runs as, what it is to do, what it is given by name, and limits of its own.",
+  "A job he starts: the agent definition it runs as, what it is to do, what it is given by name, limits of its own, and whether spoilers are open for it.",
   shape.object({
     definition: shape.text({ blank: false }),
     brief: T,
@@ -116,6 +116,7 @@ const jobStartAsk = shape.named(
     for: opt(T, "The purpose it is started for, one its definition names under `purposes:`: its agent is handed that list in place of what the definition gives every start. One the definition does not have hands it what every start is given."),
     leave: opt(shape.list(T), "Names of what it would be handed that this start leaves out."),
     limits: opt(jobLimitsAsk, "Limits of its own: each holds in place of the setting's for this job."),
+    gate: opt(shape.yesNo(), "Whether spoilers are open for it: the Assistant's gated reads and the view talk:gate answer the job by this, as a thread's by its page's gate. Left out, shut."),
   }),
 );
 
@@ -188,17 +189,25 @@ export function jobOps(deps: JobRoutesDeps) {
     return wholeOf(job);
   };
 
-  /** He starts a job, as his own and tied to no turn (R-27): of the chat the scope names, or of none. */
+  /**
+   * He starts a job, as his own and tied to no turn (R-27): of the chat the scope names, or of none, with its spoiler gate (shut where
+   * none is given), which the job's first word from RPH takes with it (`OwnJobs`).
+   */
   const start = async (scope: Scope | UserScope, ask: Infer<typeof jobStartAsk>): Promise<{ job: JobView }> => {
-    const view = await jobs.start(scope, {
-      agent: ask.definition,
-      brief: ask.brief,
-      ...(ask.given !== undefined ? { attach: ask.given } : {}),
-      ...(ask.for !== undefined && ask.for.trim() !== "" ? { for: ask.for.trim() } : {}),
-      ...(ask.leave !== undefined && ask.leave.length > 0 ? { leave: ask.leave } : {}),
-      ...(ask.limits !== undefined ? { limits: ask.limits } : {}),
-    });
-    return { job: viewOrThrow(view, "No job was started") };
+    const expected = turns.ownJobs.expect({ user: scope.user, chat: "chat" in scope ? scope.chat : null, agent: ask.definition, gate: ask.gate === true });
+    try {
+      const view = await jobs.start(scope, {
+        agent: ask.definition,
+        brief: ask.brief,
+        ...(ask.given !== undefined ? { attach: ask.given } : {}),
+        ...(ask.for !== undefined && ask.for.trim() !== "" ? { for: ask.for.trim() } : {}),
+        ...(ask.leave !== undefined && ask.leave.length > 0 ? { leave: ask.leave } : {}),
+        ...(ask.limits !== undefined ? { limits: ask.limits } : {}),
+      });
+      return { job: viewOrThrow(view, "No job was started") };
+    } finally {
+      turns.ownJobs.forget(expected);
+    }
   };
 
   /** A control of RPH's jobs on one of his jobs: its answer, or its refusal as the route's. */
@@ -256,7 +265,16 @@ export function jobOps(deps: JobRoutesDeps) {
       return { job: (await jobs.cancel(user, job.id)) ?? job };
     },
     /** Starts again a job that was interrupted by a restart, failed or was cancelled: a new job of his with the same agent, brief, attachments and limits, tied to no turn. */
-    again: (user: string, id: string) => control(jobs.again(user, id)),
+    again: async (user: string, id: string) => {
+      // Started again, it is a job of his with the gate the job it repeats was started with.
+      const old = await jobOf(user, id);
+      const expected = turns.ownJobs.expect({ user, chat: old.scope.chat ?? null, agent: old.agent, gate: turns.ownJobs.gateOfJob(user, old.id) });
+      try {
+        return await control(jobs.again(user, id));
+      } finally {
+        turns.ownJobs.forget(expected);
+      }
+    },
     /** Answers a job that asks whether to go on: it goes on in its own session, to the point it asks at next (none: it asks no more), or ends with what it has. */
     answer: (user: string, id: string, word: { go: "on"; askAt?: number | undefined } | { go: "end" }) => control(jobs.answer(user, id, word)),
     /** He starts jobs of the chat, one for each character he names: in each, the character's own agent takes in what it has perceived and not yet taken in; a character whose job was not started is answered with why. */
