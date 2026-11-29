@@ -19,7 +19,7 @@ Files are read at four levels, from far to near:
 | A character's | `chats/<character>-<id>/` | your files for every chat with one character or group: its `RPE.yml`, `AGENTS.md` and other instruction files, `agents/`, `rules/`, `skills/` |
 | A chat's | `chats/<character>-<id>/<chat>-<id>/` | your files for one chat, its `RPE.yml`, `agents/`, `rules/`, `skills/`, `hooks/` |
 
-A file at a nearer level replaces the file of the same name farther up. The one exception is `AGENTS.md`: a character's and a chat's both apply. A shipped file can be switched off without being replaced. When an update changes a shipped file the user replaced, their file is kept, and `file_compare` shows what the default changed.
+A file at a nearer level replaces the file of the same name farther up. The one exception is `AGENTS.md`: a character's and a chat's both apply. A shipped file can be switched off without being replaced. When an update changes a shipped file the user replaced, their file is kept as they left it, and what the update brought is not in it until they take it (below).
 
 ## The instruction files
 
@@ -67,6 +67,18 @@ The user's `RPE-global.yml` holds what is in force for every chat, a character's
 6. **Say when it holds.** The next turn reads an instruction file. A change to an agent's tools or to what it is given holds from its next session, or at once with `files_apply`.
 
 `file_move` and `file_copy` move or copy a file of the user's. `file_delete` deletes one, and is asked about first: on a copy of a shipped file it brings the shipped one back, and elsewhere it is gone. A prompt part can be checked as written with `file_preview`. The agents never write the user's files: they file suggestions, which `suggestions_list` shows and `suggestion_answer` accepts (as they are, or edited) or dismisses, on the user's word.
+
+## When an update did not reach the agents
+
+An update lays the shipped files again and never changes a file of the user's. So a copy they made of a shipped file (a definition saved as their own, an instruction file, a rule) goes on standing in its place as they left it, and what later updates brought to the shipped file is not in it: a new key in a definition's header, new tools, a reworded step. The agents then behave as they did before the update, in every chat that copy reaches. When the user says an update did nothing, that a new feature is missing, or that their agents ignore what the release notes promise:
+
+1. **List what waits:** `file_updates_list`, with `all` for every chat. Each file comes with where it is, what the update changed, whether their copy holds anything of their own, and whether the update's changes go into it cleanly.
+2. **Tell them what you found,** file by file, and what each choice does. A copy they changed nothing in holds nothing of theirs: taking the shipped file loses nothing. A copy with their own changes can have the update brought into it, their changes kept. Keeping theirs as it is leaves the update out of it, and stops the offer.
+3. **Where both changed the same lines,** read that file with `path`, show them each place with their lines and the update's, and ask which stand.
+4. **Apply what they chose, and only that:** `file_update_apply`, a file at a time. Say what was done to each, and that the text it held before is kept as an earlier version, which the Files page brings back.
+5. **Say when it holds.** A change to a definition's tools or to what it is given holds from the agent's next session, or at once with `files_apply`.
+
+The Files page shows the same list, "Updates under your own files", with the same three choices for each file.
 
 ## Writing a good WORLD.md
 
