@@ -282,6 +282,23 @@ export function sessionOps(deps: SessionRoutesDeps) {
       const view = await found(user, chat, id);
       return { compactions: await asked(() => sessions.uncompact({ user, chat, session: view.id }, compaction)) };
     },
+    /** The kept reports of the session measurement, newest received first, a page at a time: `after` is the id of the last report of the page before. */
+    measurements(user: string, query: { after?: string | undefined; limit: number }) {
+      const rows = turns.store.db
+        .query<{ id: string; at: number; ran: number; connection: string; model: string; judge: string; recommendation: string }, [string]>(
+          "SELECT id, at, json_extract(report, '$.ran') AS ran, json_extract(report, '$.connection') AS connection, json_extract(report, '$.model') AS model, json_extract(report, '$.judge.connection') AS judge, json_extract(report, '$.recommendation') AS recommendation FROM measurement WHERE user = ? ORDER BY at DESC, id DESC"
+        )
+        .all(user);
+      const from = query.after === undefined ? 0 : rows.findIndex((r) => r.id === query.after) + 1;
+      const items = rows.slice(from, from + query.limit).map((r) => ({ id: r.id, at: r.at, ran: r.ran, connection: r.connection, model: r.model, judge: r.judge, recommended: r.recommendation.trim() !== "" }));
+      return { items, next: from + items.length < rows.length ? (items[items.length - 1]?.id ?? null) : null };
+    },
+    /** One kept report of the session measurement, whole as it was sent, with when RPE received it. */
+    measurement(user: string, id: string) {
+      const row = turns.store.db.query<{ id: string; at: number; report: string }, [string, string]>("SELECT id, at, report FROM measurement WHERE user = ? AND id = ?").get(user, id);
+      if (row === null) throw new RouteError(404, `RPE holds no report ${id} of the session measurement.`);
+      return { id: row.id, at: row.at, report: JSON.parse(row.report) as Infer<typeof measurementReport> };
+    },
   };
 }
 
@@ -410,16 +427,7 @@ export function sessionRoutes(deps: SessionRoutesDeps) {
       does: "The kept reports of the session measurement, newest received first, a page at a time: each with when it ran, the connection and model it ran on, the judging connection and whether its recommendation is written. One report whole is read by its id.",
       reply: shape.page(measurementRow),
       paged: { sizes: () => ({ default: pageSize(), most: pageSize() * 10 }) },
-      handle: async ({ user, query }) => {
-        const rows = turns.store.db
-          .query<{ id: string; at: number; ran: number; connection: string; model: string; judge: string; recommendation: string }, [string]>(
-            "SELECT id, at, json_extract(report, '$.ran') AS ran, json_extract(report, '$.connection') AS connection, json_extract(report, '$.model') AS model, json_extract(report, '$.judge.connection') AS judge, json_extract(report, '$.recommendation') AS recommendation FROM measurement WHERE user = ? ORDER BY at DESC, id DESC",
-          )
-          .all(user);
-        const from = query.after === undefined ? 0 : rows.findIndex((r) => r.id === query.after) + 1;
-        const items = rows.slice(from, from + query.limit).map((r) => ({ id: r.id, at: r.at, ran: r.ran, connection: r.connection, model: r.model, judge: r.judge, recommended: r.recommendation.trim() !== "" }));
-        return { items, next: from + items.length < rows.length ? (items[items.length - 1]?.id ?? null) : null };
-      },
+      handle: ({ user, query }) => ops.measurements(user, query),
     }),
     route({
       method: "GET",
@@ -428,11 +436,7 @@ export function sessionRoutes(deps: SessionRoutesDeps) {
       group: "sessions",
       does: "One kept report of the session measurement, whole as it was sent, with when RPE received it.",
       reply: measurementRead,
-      handle: async ({ user, params }) => {
-        const row = turns.store.db.query<{ id: string; at: number; report: string }, [string, string]>("SELECT id, at, report FROM measurement WHERE user = ? AND id = ?").get(user, params.id);
-        if (row === null) throw new RouteError(404, `RPE holds no report ${params.id} of the session measurement.`);
-        return { id: row.id, at: row.at, report: JSON.parse(row.report) as Infer<typeof measurementReport> };
-      },
+      handle: ({ user, params }) => ops.measurement(user, params.id),
     }),
   ] as const;
 }

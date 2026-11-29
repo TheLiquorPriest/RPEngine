@@ -36,7 +36,7 @@ When the story makes something that belongs in the user's books, an agent drafts
 
 - `lore_proposals_list` lists the proposals waiting: each with the passage as it stands beside what would replace it. Read each to the user.
 - `lore_proposal_answer` approves one, approves it with the user's own edits (its book, title, keys and text), or rejects it, on the user's word.
-- RPE keeps every write it made to the user's lore, newest first, with a copy of what the entry was. The Lore page lists them, and its **Put back** puts an entry back as that copy holds it: send the user there, and say what putting it back would take out of the entry as it stands now.
+- RPE keeps every write it made to the user's lore, newest first, with a copy of what the entry was. `lore_writes` lists them, and `lore_put_back` puts an entry back as that copy holds it. Ask first, and say what putting it back would take out of the entry as it stands now.
 
 A write is made only if the entry is as it was when it was read. One that changed since is refused, and the proposal is drafted again against the entry as it stands.
 
@@ -44,7 +44,7 @@ To offer a new entry or an edit yourself, draft it as the book's own entries are
 
 ## Where the story moved past an entry
 
-When a turn leaves an entry behind (the inn it describes has burned), the Author writes an **overlay**: a note tied to that turn, which the lore map gives from then on. The entry is not touched, and a swipe takes the note back with its turn. The Lore page lists those on the chat's path. A change that is true for every story belongs in the book, as a proposal. A change true only in this chat stays an overlay.
+When a turn leaves an entry behind (the inn it describes has burned), the Author writes an **overlay**: a note tied to that turn, which the lore map gives from then on. The entry is not touched, and a swipe takes the note back with its turn. `lore_overlays` lists those on the chat's path. A change that is true for every story belongs in the book, as a proposal. A change true only in this chat stays an overlay.
 
 `lore_save` saves the chat's latest reply, or an excerpt of a message, as a new entry in the draft of the chat's world, on the user's word.
 

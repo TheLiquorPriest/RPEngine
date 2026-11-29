@@ -29,7 +29,27 @@ const refreshedReply = shape.named(
   }),
 );
 
+/**
+ * What the projection book's routes do, as functions, for the parts of RPE that read and apply the chat's projection book as the Lore page does (the
+ * Assistant's tools): each does what its route did, and the routes call them. The book is the user's own to turn on: nothing here turns it on.
+ */
+export function projectionOps(projection: LoreProjection) {
+  return {
+    /** Whether the chat has the projection book on (the setting `lore.projection`) and the book RPE made for it. */
+    state: async (user: string, chat: string) => ({ on: await projection.on(user, chat), book: projection.book(user, chat) }),
+    /** Applies the chat's `lore.projection` setting now: on, the book is made or rewritten from the path as it stands; off, a book made while it was on is taken away. */
+    refresh: async (user: string, chat: string) => {
+      const done = await projection.refresh(user, chat);
+      return "off" in done ? { on: false, book: null, written: false, removed: done.removed } : { on: true, book: done.book, written: done.written, removed: null };
+    },
+  };
+}
+
+/** What the projection book's routes do (`projectionOps`). */
+export type ProjectionOps = ReturnType<typeof projectionOps>;
+
 export function projectionRoutes(projection: LoreProjection) {
+  const ops = projectionOps(projection);
   return [
     route({
       method: "GET",
@@ -38,7 +58,7 @@ export function projectionRoutes(projection: LoreProjection) {
       group: "lore",
       does: "Whether the chat has the projection book on (the setting `lore.projection`, off unless he turns it on) and the book RPE made for it, which only that chat has attached.",
       reply: stateReply,
-      handle: async ({ user, params }) => ({ on: await projection.on(user, params.chat), book: projection.book(user, params.chat) }),
+      handle: ({ user, params }) => ops.state(user, params.chat),
     }),
     route({
       method: "POST",
@@ -47,10 +67,7 @@ export function projectionRoutes(projection: LoreProjection) {
       group: "lore",
       does: "Applies the chat's `lore.projection` setting now: on, the chat's own book of what the story changed and made is made or rewritten from the path as it stands; off, a book made while it was on is taken away. His own books are never touched.",
       reply: refreshedReply,
-      handle: async ({ user, params }) => {
-        const done = await projection.refresh(user, params.chat);
-        return "off" in done ? { on: false, book: null, written: false, removed: done.removed } : { on: true, book: done.book, written: done.written, removed: null };
-      },
+      handle: ({ user, params }) => ops.refresh(user, params.chat),
     }),
   ] as const;
 }

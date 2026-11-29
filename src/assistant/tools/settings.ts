@@ -7,6 +7,8 @@ import type { SettingsService, SettingView } from "../../app";
 import { NUMBER, OBJECT, TEXT, TEXTS, YES_NO } from "../../iface/kit";
 import type { AssistantFamily } from "../kit";
 import { receipt } from "../kit";
+import { listSwitches } from "../../app/switches";
+import { plain } from "../plain";
 import { refusing } from "../refused";
 
 declare module "../../app/hooks" {
@@ -109,6 +111,20 @@ export const family: AssistantFamily = {
           // The page has no Undo of a setting: setting the old value back at the level is its way back.
           return receipt(reply, { changed: [`${level}:${key}`], changes: [] });
         });
+      },
+    },
+    {
+      name: "switches_read",
+      tier: "read",
+      properties: {},
+      required: [],
+      example: {},
+      async run(_args, call) {
+        const { app } = call.deps;
+        // The files are looked at first, as the page's read does, so a thing written in one is listed before the answer.
+        const switches = listSwitches(app.db, call.scope.user, await app.hooks.listFiles());
+        const waiting = switches.filter((s) => s.state === "waiting").length;
+        return call.reply().line("switches_read", { n: switches.length, one: switches.length === 1, waiting, any_waiting: waiting > 0 }).data({ switches: plain(switches) });
       },
     },
   ],

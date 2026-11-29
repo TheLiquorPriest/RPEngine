@@ -10,6 +10,8 @@ import { family as definitionsFamily } from "./definitions";
 import { family as docsFamily } from "./docs";
 import { family as gmDeskFamily } from "./gm-desk";
 import { family as loreOwnerFamily } from "./lore-owner";
+import { family as lorePagesFamily } from "./lore-pages";
+import { family as migrationActsFamily } from "./migration-acts";
 import { family as ownerJobsFamily } from "./owner-jobs";
 import { family as placesDeskFamily } from "./places-desk";
 import { family as playerFamily } from "./player";
@@ -27,4 +29,4 @@ import { family as worldPagesFamily } from "./world-pages";
 import { family as worldsFamily } from "./worlds";
 import { family as yourfilesFamily } from "./yourfiles";
 
-export const FAMILIES: readonly AssistantFamily[] = [castDeskFamily, chatRequestsFamily, chatsFamily, connectionsFamily, definitionsFamily, docsFamily, gmDeskFamily, loreOwnerFamily, ownerJobsFamily, placesDeskFamily, playerFamily, promptMapFamily, questsDeskFamily, rulefilesFamily, runsFamily, serviceFamily, sessionsFamily, settingsFamily, storageFamily, storyDeskFamily, turnsFamily, worldPagesFamily, worldsFamily, yourfilesFamily];
+export const FAMILIES: readonly AssistantFamily[] = [castDeskFamily, chatRequestsFamily, chatsFamily, connectionsFamily, definitionsFamily, docsFamily, gmDeskFamily, loreOwnerFamily, lorePagesFamily, migrationActsFamily, ownerJobsFamily, placesDeskFamily, playerFamily, promptMapFamily, questsDeskFamily, rulefilesFamily, runsFamily, serviceFamily, sessionsFamily, settingsFamily, storageFamily, storyDeskFamily, turnsFamily, worldPagesFamily, worldsFamily, yourfilesFamily];

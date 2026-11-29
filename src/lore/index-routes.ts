@@ -8,7 +8,7 @@
 // chat's others by the jobs routes, the indexer's by its definition's name.
 
 import type { DefinitionsApi, JobRefusal, JobsApi, Scope } from "rp-harness/contract";
-import { RouteError, route, shape } from "../app";
+import { type Infer, RouteError, route, shape } from "../app";
 import { loreKindOf } from "../shared/lore-kinds";
 import { BINDING_BYS } from "./bindings";
 import { type IndexedEntry, LORE_INDEX_FIELDS, type LoreIndex, type LoreIndexEdit } from "./indexing";
@@ -164,7 +164,68 @@ function refusedWords(lines: Parameters<typeof loreLine>[0], refusal: JobRefusal
   return loreLine(lines, `job_refused_${refused.replaceAll("-", "_")}`, fields) ?? loreLine(lines, "job_refused", fields) ?? JSON.stringify(refusal);
 }
 
+/**
+ * What the lore index's routes read and edit, as functions, for the parts of RPE that read a chat's lore index and write the user's own lines for an entry as
+ * the Lore page does (the Assistant's tools): each does what its route did, in the same words of refusal, and the routes call them.
+ */
+export function loreIndexOps(deps: LoreIndexRoutesDeps) {
+  return {
+    /** The page of entries a list asks for: the setting's size (`lore.index.page`), at most ten pages. */
+    sizes: () => ({ default: deps.index.settings.page, most: deps.index.settings.page * 10 }),
+    /** The lore index of a chat, a page at a time in the order of the lore map's catalog. */
+    async list(user: string, chat: string, query: { after?: string | undefined; limit: number }) {
+    const all = await deps.index.entries({ user, chat: chat });
+    const from = query.after === undefined ? 0 : all.findIndex((e) => e.id === query.after) + 1;
+    const items = all.slice(from, from + query.limit).map(rowOf);
+    return { items, next: from + items.length < all.length ? (items[items.length - 1]?.id ?? null) : null };
+    },
+    /** Where a chat's lore indexing stands: its entries and how many no run has indexed as they stand now, and what the indexer runs on. */
+    async status(user: string, chat: string) {
+    const at: LoreAt = { user, chat: chat };
+    const [counts, listed] = await Promise.all([deps.index.counts(at), deps.definitions.list(deps.scope(user, chat))]);
+    const runsOn = listed.find((d) => d.name === LORE_INDEXER)?.runsOn;
+    return { entries: counts.entries, unindexed: counts.unindexed, stale: counts.stale, kinds: counts.kinds, agent: LORE_INDEXER, connection: runsOn?.connection ?? null, model: runsOn?.model ?? null };
+    },
+    /** The overlays on a chat's path, in the path's order, each with its entry and the entry's title, the note, the turn that wrote it and who wrote it. */
+    async overlays(user: string, chat: string) {
+      return ({ overlays: (await deps.index.overlays({ user, chat: chat })).map((o) => ({ id: o.id, entry: o.entry, title: o.title, note: o.note, turn: o.number, turnId: o.turn, by: o.by, agent: o.agent })) });
+    },
+    /** The user's own lines for one entry of a chat's lore: its kind, its line, what it defines and what it is related to; null takes them off. */
+    async edit(user: string, chat: string, entry: string, body: Infer<typeof editBody>) {
+    const at: LoreAt = { user, chat: chat };
+    const edit: LoreIndexEdit = {};
+    if (body.kind !== undefined) {
+      const kind = body.kind === null ? null : loreKindOf(body.kind);
+      if (body.kind !== null && kind === null) throw new RouteError(400, "A kind is one line of text and cannot be empty; to go back to the indexing run's kind, take yours off.");
+      edit.kind = kind;
+    }
+    if (body.line !== undefined) {
+      const line = body.line === null ? null : body.line.trim();
+      if (line === "") throw new RouteError(400, "A line says what the entry is, so it cannot be empty; to go back to the indexing run's line, take yours off.");
+      edit.line = line;
+    }
+    if (body.defines !== undefined) edit.defines = body.defines;
+    if (body.related !== undefined) {
+      const related = body.related === null ? null : [...new Set(body.related.map((id) => id.trim()).filter((id) => id !== ""))];
+      if (related !== null && related.length > 0) {
+        const known = new Set((await deps.index.entries(at)).map((e) => e.id));
+        const unknown = related.filter((id) => !known.has(id));
+        if (unknown.length > 0) throw new RouteError(400, `${unknown.join(", ")} ${unknown.length === 1 ? "is" : "are"} not ${unknown.length === 1 ? "an entry" : "entries"} of this chat's lore, so ${unknown.length === 1 ? "it" : "they"} cannot be related to this one.`);
+      }
+      edit.related = related;
+    }
+    const row = await deps.index.edit(at, entry, edit);
+    if (row === null) throw new RouteError(404, `There is no entry ${entry} in this chat's lore.`);
+    return rowOf(row);
+    },
+  };
+}
+
+/** What the lore index's routes do (`loreIndexOps`). */
+export type LoreIndexOps = ReturnType<typeof loreIndexOps>;
+
 export function loreIndexRoutes(deps: LoreIndexRoutesDeps) {
+  const ops = loreIndexOps(deps);
   return [
     route({
       method: "GET",
@@ -174,13 +235,8 @@ export function loreIndexRoutes(deps: LoreIndexRoutesDeps) {
       does: "The lore index of a chat, a page at a time in the order of the lore map's catalog: each entry of its books and its world with its id, keys, size, how it activates and revision, and the lines the index holds of it (the user's own, else the latest run's, an earlier revision's marked stale) with whether they are current.",
       reply: shape.page(indexRow),
       // The page's size is the setting's (`lore.index.page`, the global level's); the most the caller may name is ten pages.
-      paged: { sizes: () => ({ default: deps.index.settings.page, most: deps.index.settings.page * 10 }) },
-      handle: async ({ user, params, query }) => {
-        const all = await deps.index.entries({ user, chat: params.chat });
-        const from = query.after === undefined ? 0 : all.findIndex((e) => e.id === query.after) + 1;
-        const items = all.slice(from, from + query.limit).map(rowOf);
-        return { items, next: from + items.length < all.length ? (items[items.length - 1]?.id ?? null) : null };
-      },
+      paged: { sizes: ops.sizes },
+      handle: ({ user, params, query }) => ops.list(user, params.chat, query),
     }),
     route({
       method: "GET",
@@ -189,12 +245,7 @@ export function loreIndexRoutes(deps: LoreIndexRoutesDeps) {
       group: "lore",
       does: "Where a chat's lore indexing stands: its entries and how many no run has indexed as they stand now, and the connection and model the indexer's definition runs on (its own, else his default).",
       reply: statusReply,
-      handle: async ({ user, params }) => {
-        const at: LoreAt = { user, chat: params.chat };
-        const [counts, listed] = await Promise.all([deps.index.counts(at), deps.definitions.list(deps.scope(user, params.chat))]);
-        const runsOn = listed.find((d) => d.name === LORE_INDEXER)?.runsOn;
-        return { entries: counts.entries, unindexed: counts.unindexed, stale: counts.stale, kinds: counts.kinds, agent: LORE_INDEXER, connection: runsOn?.connection ?? null, model: runsOn?.model ?? null };
-      },
+      handle: ({ user, params }) => ops.status(user, params.chat),
     }),
     route({
       method: "POST",
@@ -219,7 +270,7 @@ export function loreIndexRoutes(deps: LoreIndexRoutesDeps) {
       group: "lore",
       does: "The overlays on a chat's path, in the path's order: each with its entry and the entry's title, the note, the turn that wrote it (its place on the path, from 1, and its id) and who wrote it. A turn that was swiped away or deleted has none on the path.",
       reply: overlaysReply,
-      handle: async ({ user, params }) => ({ overlays: (await deps.index.overlays({ user, chat: params.chat })).map((o) => ({ id: o.id, entry: o.entry, title: o.title, note: o.note, turn: o.number, turnId: o.turn, by: o.by, agent: o.agent })) }),
+      handle: ({ user, params }) => ops.overlays(user, params.chat),
     }),
     route({
       method: "GET",
@@ -238,33 +289,7 @@ export function loreIndexRoutes(deps: LoreIndexRoutesDeps) {
       does: "Your own lines for one entry of a chat's lore: its kind (any one line of text, not empty), its line (not empty), what it defines (each to a record by its id, a name given resolving to the one record of that name, else kept as written and shown unlinked) and its related entries (each an entry of the chat's lore, else refused). What you set stands over an indexing run's and outlives a run that redoes the entry; null takes yours off, and the run's shows again. Answers the entry as it now stands.",
       body: editBody,
       reply: indexRow,
-      handle: async ({ user, params, body }) => {
-        const at: LoreAt = { user, chat: params.chat };
-        const edit: LoreIndexEdit = {};
-        if (body.kind !== undefined) {
-          const kind = body.kind === null ? null : loreKindOf(body.kind);
-          if (body.kind !== null && kind === null) throw new RouteError(400, "A kind is one line of text and cannot be empty; to go back to the indexing run's kind, take yours off.");
-          edit.kind = kind;
-        }
-        if (body.line !== undefined) {
-          const line = body.line === null ? null : body.line.trim();
-          if (line === "") throw new RouteError(400, "A line says what the entry is, so it cannot be empty; to go back to the indexing run's line, take yours off.");
-          edit.line = line;
-        }
-        if (body.defines !== undefined) edit.defines = body.defines;
-        if (body.related !== undefined) {
-          const related = body.related === null ? null : [...new Set(body.related.map((id) => id.trim()).filter((id) => id !== ""))];
-          if (related !== null && related.length > 0) {
-            const known = new Set((await deps.index.entries(at)).map((e) => e.id));
-            const unknown = related.filter((id) => !known.has(id));
-            if (unknown.length > 0) throw new RouteError(400, `${unknown.join(", ")} ${unknown.length === 1 ? "is" : "are"} not ${unknown.length === 1 ? "an entry" : "entries"} of this chat's lore, so ${unknown.length === 1 ? "it" : "they"} cannot be related to this one.`);
-          }
-          edit.related = related;
-        }
-        const row = await deps.index.edit(at, params.entry, edit);
-        if (row === null) throw new RouteError(404, `There is no entry ${params.entry} in this chat's lore.`);
-        return rowOf(row);
-      },
+      handle: ({ user, params, body }) => ops.edit(user, params.chat, params.entry, body),
     }),
   ] as const;
 }

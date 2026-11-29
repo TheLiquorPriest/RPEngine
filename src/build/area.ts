@@ -19,7 +19,7 @@ import { ModelJobs } from "./jobs/model";
 import type { BuildBooks, BuildWrites } from "./lore/books";
 import { IndexEntries, type WorldIndex } from "./lore/index-entry";
 import { type LoreOwner, loreOwner } from "./lore/owner";
-import { loreRoutes } from "./lore/routes";
+import { buildLoreOps, type BuildLoreOps, loreRoutes } from "./lore/routes";
 import { type ChatMessage, BuildLore } from "./lore/service";
 
 /**
@@ -49,8 +49,9 @@ export function buildArea(takes: () => BuildTakes): Area {
   let service: WorldService | null = null;
   let jobs: JobHome | null = null;
   let models: ModelJobs | null = null;
-  // His lore as functions, once the routes are made: what the Assistant's tools of his lore call.
+  // His lore as functions, once the routes are made: what the Assistant's tools of his lore call, its reads (`owner`) and its other doings (`loreMoves`).
   let owner: LoreOwner | null = null;
+  let loreMoves: BuildLoreOps | null = null;
   return {
     name: "build",
     tables: [{ area: "build", migrations: BUILD_MIGRATIONS }],
@@ -74,6 +75,11 @@ export function buildArea(takes: () => BuildTakes): Area {
           if (jobs === null) throw new Error("Build's jobs are not mounted yet.");
           return jobs;
         },
+        // What Build's lore routes do to his lore (Make secret, the lore index entry, the secrecy moves), as the Assistant's tools of the lore call them.
+        lorebooks: () => {
+          if (loreMoves === null) throw new Error("Build's lore is not mounted yet.");
+          return loreMoves;
+        },
       },
     },
     mounted: async (at) => {
@@ -83,7 +89,8 @@ export function buildArea(takes: () => BuildTakes): Area {
       const books = new BuildLore({ ...lore, worlds: deps.worlds, store: deps.store, db: at.db, queue: at.writes, log: at.log });
       const index = new IndexEntries({ db: at.db, queue: at.writes, worlds: deps.worlds, books: lore.books, writes: lore.writes, index: lore.index });
       owner = loreOwner(books, index);
-      at.routes.add("lore", loreRoutes(books, index, owner));
+      loreMoves = buildLoreOps(books, index);
+      at.routes.add("lore", loreRoutes(books, index, owner, loreMoves));
       models = new ModelJobs({ rph, worlds: deps.worlds, books: lore.books, log: at.log, limits: () => jobLimitsOf(at) });
       jobs = await mountJobs(at, { store: deps.store, worlds: deps.worlds, more: models.runners() });
     },

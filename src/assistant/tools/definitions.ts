@@ -5,10 +5,12 @@
 
 import type { JsonValue } from "rp-harness/contract";
 import type { AgentsReads } from "../../agents/routes";
-import { TEXT, TEXTS } from "../../iface/kit";
+import { TEXT, TEXTS, WHOLE } from "../../iface/kit";
 import { listLine, rewrite } from "../../shared/definition-file";
+import { givenIn } from "../../turn/given-routes";
 import type { YourFiles } from "../../tree/service";
 import { type AssistantCall, type AssistantFamily, receipt } from "../kit";
+import { pointedAnswer } from "../outline";
 import { plain } from "../plain";
 import { refusing } from "../refused";
 
@@ -138,6 +140,22 @@ export const family: AssistantFamily = {
         const found = await agents.tools(call.scope.user, call.chat, name);
         const registered = found.registered.map((t) => ({ name: t.name, family: t.family, from: t.from }));
         return call.reply().line("agent_tools", { agent: name, n: found.declared.length, one: found.declared.length === 1, tokens: found.tokens, most: found.most, registered: registered.length }).data({ chat: call.chat, agent: found.agent, declared: found.declared, tokens: found.tokens, most: found.most, registered });
+      },
+    },
+    {
+      name: "agents_given",
+      tier: "read",
+      at: "chat",
+      properties: { at: TEXT, offset: WHOLE },
+      required: [],
+      example: {},
+      async run(args, call) {
+        const chat = call.chat;
+        if (chat === null) throw new Error("agents_given was run without a chat.");
+        const given = plain(await givenIn(call.deps.turns(), call.scope.user, chat));
+        const lines = { whole: "given_read", outline: "read_outline", piece: "read_piece", badPointer: "read_bad_pointer", nothingAt: "read_nothing_at" };
+        const base = { chat };
+        return pointedAnswer(call.reply(), given, { at: text(args.at), offset: typeof args.offset === "number" && Number.isInteger(args.offset) ? args.offset : undefined, chars: call.settings.worldChars }, lines, base, base);
       },
     },
   ],

@@ -11,7 +11,7 @@ import { jobOps } from "../../turn/job-routes";
 import { ownerJobOps } from "../../turn/owner-jobs";
 import { globalConfig, jobsPage } from "../../turn/settings";
 import { NO_SESSION } from "../../turn/turns";
-import { type AssistantCall, type AssistantFamily, receipt } from "../kit";
+import { type AssistantCall, type AssistantFamily, type AssistantSpec, receipt } from "../kit";
 import { plain } from "../plain";
 import { refusing } from "../refused";
 
@@ -60,6 +60,25 @@ function jobsOf(call: AssistantCall) {
 function chatOf(call: AssistantCall): string {
   if (call.chat === null) throw new Error(`${call.tool} was run without a chat.`);
   return call.chat;
+}
+
+/** A control of one of the user's jobs: the page's own function, and the job as it stands after (a refusal is said in the page's words). */
+function jobControl(name: string, properties: Record<string, JsonObject>, required: string[], example: JsonObject, line: string, control: (ops: ReturnType<typeof jobOps>, user: string, args: JsonObject) => Promise<{ job: { id: string; state: string } }>): AssistantSpec {
+  return {
+    name,
+    tier: "write",
+    properties,
+    required,
+    example,
+    async run(args, call) {
+      return await refusing(call, async () => {
+        const { ops } = jobsOf(call);
+        if (text(args.job) === "") return call.reply().line("job_needed").fail();
+        const { job } = await control(ops, call.scope.user, args);
+        return receipt(call.reply().line(line, { job: job.id, state: job.state }).data({ job: plain(job) }), { changed: [`job:${job.id}`], changes: [] });
+      });
+    },
+  };
 }
 
 export const family: AssistantFamily = {
@@ -244,6 +263,62 @@ export const family: AssistantFamily = {
         if ("refused" in answered) return call.reply().line("refused", { why: answered.refused.why }).data({ status: answered.refused.status }).fail();
         const reply = call.reply().line(go === "end" ? "bootstrap_ended" : "bootstrap_goes_on", { job: answered.started.id, state: answered.started.state }).data({ job: plain(answered.started) });
         return receipt(reply, { changed: [`job:${answered.started.id}`], changes: [] });
+      },
+    },
+    jobControl("owner_job_carry_on", { job: TEXT, limits: LIMITS }, ["job"], { job: "a-job-id", limits: { tokens: 200000 } }, "job_carried_on", (ops, user, args) => ops.carryOn(user, text(args.job), limitsOf(args.limits) ?? {})),
+    jobControl("owner_job_resume", { job: TEXT }, ["job"], { job: "a-job-id" }, "job_resumed", (ops, user, args) => ops.resume(user, text(args.job))),
+    jobControl("owner_job_hold", { job: TEXT }, ["job"], { job: "a-job-id" }, "job_held", (ops, user, args) => ops.hold(user, text(args.job))),
+    jobControl("owner_job_release", { job: TEXT }, ["job"], { job: "a-job-id" }, "job_released", (ops, user, args) => ops.release(user, text(args.job))),
+    jobControl("owner_job_pause", { job: TEXT }, ["job"], { job: "a-job-id" }, "job_paused", (ops, user, args) => ops.pause(user, text(args.job))),
+    jobControl("owner_job_word", { job: TEXT, text: TEXT }, ["job", "text"], { job: "a-job-id", text: "A word for the lead of the job." }, "job_word_said", (ops, user, args) => ops.word(user, text(args.job), text(args.text))),
+    {
+      name: "owner_jobs_switches",
+      tier: "read",
+      properties: { chat: TEXT },
+      required: [],
+      example: {},
+      async run(args, call) {
+        return await refusing(call, async () => {
+          const { ops } = jobsOf(call);
+          const chat = text(args.chat);
+          const switches = await ops.switches(call.scope.user, chat === "" ? undefined : chat);
+          return call.reply().line("switches_read", { off: switches.off, held: switches.held }).data({ switches: plain(switches) });
+        });
+      },
+    },
+    {
+      name: "owner_jobs_switch",
+      tier: "write",
+      properties: { off: YES_NO, held: YES_NO },
+      required: [],
+      example: { held: true },
+      async run(args, call) {
+        return await refusing(call, async () => {
+          const { ops } = jobsOf(call);
+          const off = typeof args.off === "boolean" ? args.off : undefined;
+          const held = typeof args.held === "boolean" ? args.held : undefined;
+          if (off === undefined && held === undefined) return call.reply().line("switch_needs_one").fail();
+          const switches = await ops.setSwitches(call.scope.user, { off, held });
+          return receipt(call.reply().line("switches_set", { off: switches.off, held: switches.held }).data({ switches: plain(switches) }), { changed: ["jobs:switches"], changes: [] });
+        });
+      },
+    },
+    {
+      name: "cast_take_in",
+      tier: "write",
+      at: "chat",
+      properties: { characters: TEXTS },
+      required: ["characters"],
+      example: { characters: ["a-character-name"] },
+      async run(args, call) {
+        return await refusing(call, async () => {
+          const { ops } = jobsOf(call);
+          const named = names(args.characters) ?? [];
+          if (named.length === 0) return call.reply().line("take_in_needs_characters").fail();
+          const done = await ops.takeIn(call.scope.user, chatOf(call), named);
+          const reply = call.reply().line(done.jobs.length === 0 ? "take_in_none" : "take_in_started", { n: done.jobs.length, one: done.jobs.length === 1, refused: done.refused.length, anyRefused: done.refused.length > 0 }).data({ chat: chatOf(call), started: plain(done.jobs), refused: plain(done.refused) });
+          return done.jobs.length === 0 ? reply : receipt(reply, { changed: done.jobs.map((j) => `job:${j.job.id}`), changes: [] });
+        });
       },
     },
   ],

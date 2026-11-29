@@ -9,6 +9,7 @@ import { type ConnectionShown, type ConnectionsService, connectionsService } fro
 import { TEXT } from "../../iface/kit";
 import { NO_CHAT } from "../../tree";
 import { NO_SESSION } from "../../turn";
+import { webShownOf } from "../../turn/web";
 import { type AssistantCall, type AssistantFamily, receipt } from "../kit";
 import { refusing } from "../refused";
 
@@ -144,6 +145,18 @@ export const family: AssistantFamily = {
         const reply = call.reply().line("tag_check_started", { name: found.name, job: started.job.id }).data({ connection: found.id, job: { id: started.job.id, agent: started.job.agent, state: started.job.state, started: started.job.started } });
         // A job is stopped on the Jobs page: the check has no Undo.
         return receipt(reply, { changed: [`job:${started.job.id}`], changes: [] });
+      },
+    },
+    {
+      name: "web_provider_read",
+      tier: "read",
+      properties: {},
+      required: [],
+      example: {},
+      async run(_args, call) {
+        const shown = await webShownOf(call.deps.app.secrets);
+        // Only whether a key is kept: the address and that, never the key.
+        return call.reply().line(shown.address === null ? "web_none" : "web_set", { address: shown.address ?? "", key: shown.key }).data({ address: shown.address, key: shown.key });
       },
     },
   ],
