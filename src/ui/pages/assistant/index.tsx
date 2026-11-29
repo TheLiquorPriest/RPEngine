@@ -49,23 +49,26 @@ function toLatest(scroller: HTMLElement): void {
 
 /**
  * What covers the bottom of the scroller's view (the web app's page bar; an on-screen keyboard, which shrinks the visual viewport and
- * not the layout), and the room between what covers its top and its bottom from `holder`'s top: `--rpe-lift` and `--rpe-room` on it.
+ * not the layout), what covers its top (the web app's bar), and the room between them from `holder`'s top: `--rpe-lift`, `--rpe-top`
+ * and `--rpe-room` on it.
  */
 function measure(holder: HTMLElement, scroller: HTMLElement): void {
   const isDocument = scroller === document.scrollingElement || scroller === document.documentElement;
   const box = isDocument ? { top: 0, bottom: innerHeight } : scroller.getBoundingClientRect();
   const view = globalThis.visualViewport;
   let bottom = Math.min(box.bottom, view ? view.offsetTop + view.height : innerHeight);
-  let top = Math.max(box.top, holder.getBoundingClientRect().top);
+  let covered = box.top;
   for (const bar of document.querySelectorAll(".rpe-web-bottom")) {
     const r = bar.getBoundingClientRect();
     if (r.height > 0 && r.top < bottom && getComputedStyle(bar).position === "fixed") bottom = r.top;
   }
   for (const bar of document.querySelectorAll(".rpe-web-top")) {
     const r = bar.getBoundingClientRect();
-    if (r.height > 0 && r.bottom > top) top = r.bottom;
+    if (r.height > 0 && r.bottom > covered) covered = r.bottom;
   }
+  const top = Math.max(covered, holder.getBoundingClientRect().top);
   holder.style.setProperty("--rpe-lift", `${Math.max(0, Math.round(box.bottom - bottom))}px`);
+  holder.style.setProperty("--rpe-top", `${Math.max(0, Math.round(covered - box.top))}px`);
   holder.style.setProperty("--rpe-room", `${Math.max(240, Math.round(bottom - top))}px`);
 }
 

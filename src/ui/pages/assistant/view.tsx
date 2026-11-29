@@ -187,7 +187,8 @@ function ToolEntry(props: { entry: Extract<TalkEntryShown, { kind: "tool" }>; th
 
 function Thinking(props: { text: string; open: boolean; live?: boolean; gateOpen: boolean }) {
   if (props.text === "") return null;
-  if (!props.gateOpen) return <p class="lre-muted rpe-line">It is thinking; its thinking shows with spoilers open.</p>;
+  // Shut, a thinking that is over says nothing (the gate bar says what spoilers keep back); one under way says it is thinking.
+  if (!props.gateOpen) return props.live === true && props.open ? <p class="lre-muted rpe-line">It is thinking; its thinking shows with spoilers open.</p> : null;
   return (
     <Disclosure summary={props.live === true && props.open ? "Its thinking, as it comes" : "Its thinking"} defaultOpen={props.open}>
       <Pre text={props.text} mono={false} live={props.live} />
@@ -468,7 +469,14 @@ export function AssistantView(props: AssistantViewProps) {
   }
   return (
     <div class="lre-stack rpe-page" data-page="assistant">
-      <PageHeader title="Assistant" subtitle="Your own agent outside the story: it reads RPE and its documents, and works with you on your word." {...(opened ? { onBack: () => props.onOpen(null), backLabel: "the threads" } : {})} />
+      {opened ? (
+        // In a thread the way back stays in reach at the top of the view, without the page's words that the list says.
+        <div class="rpe-talk-head">
+          <PageHeader title="Assistant" onBack={() => props.onOpen(null)} backLabel="the threads" />
+        </div>
+      ) : (
+        <PageHeader title="Assistant" subtitle="Your own agent outside the story: it reads RPE and its documents, and works with you on your word." />
+      )}
       {props.offline === null ? null : (
         <Banner tone="neg" icon="alert" title="No connection to RPE">
           <span>{props.offline}</span>

@@ -37,7 +37,9 @@ const OWN_CSS = `
 .rpe-note{font-style:italic}
 .rpe-fact{padding-left:var(--lre-s3);font-size:var(--lre-fs-sm)}
 .rpe-plain{list-style:none;margin:0;padding:0}
-.rpe-gatebar{padding:0 var(--lre-s1)}
+.rpe-gatebar{padding:0 var(--lre-s1);flex-wrap:nowrap}
+.rpe-gatebar>:first-child{min-width:0;flex:1 1 auto}
+.rpe-gatebar>.lre-btn{flex:none}
 .rpe-tree{display:flex;flex-direction:column;gap:var(--lre-s2);min-width:0}
 .rpe-agent{border:1px solid var(--lre-hairline);border-radius:var(--lre-r-lg);background:var(--lre-surface);min-width:0}
 .rpe-agent>summary{display:flex;flex-wrap:wrap;align-items:center;gap:var(--lre-s1) var(--lre-s2);min-height:var(--lre-tap);padding:var(--lre-s2) var(--lre-s3);cursor:pointer;list-style:none}
@@ -132,6 +134,8 @@ const OWN_CSS = `
 .rpe-talk-tool{padding:var(--lre-s2) var(--lre-s3);border:1px solid var(--lre-hairline);border-radius:var(--lre-r)}
 .rpe-talk-tool-name{font-family:var(--lre-mono);font-weight:600;overflow-wrap:anywhere}
 .rpe-talk-holder{min-width:0}
+/* A thread's header with its way back, held under what covers the top of the view (the web app's bar: --rpe-top, measured by the page). */
+.rpe-talk-head{position:sticky;top:var(--rpe-top,0px);z-index:3;background:var(--lre-bar-bg)}
 .rpe-talk-work>.lre-disclosure>summary{font-family:var(--lre-mono);font-size:var(--lre-fs-sm);color:var(--lre-muted)}
 .rpe-talk-work .rpe-talk{padding-top:var(--lre-s2)}
 /* Over the rows that scroll beneath it: the bars' ground, opaque in both shells (Lumiverse's surface colour is itself a little see-through).
