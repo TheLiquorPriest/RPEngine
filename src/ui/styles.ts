@@ -118,9 +118,14 @@ const OWN_CSS = `
 .rpe-gauge-reserve{background:var(--lre-hairline)}
 .rpe-window[data-full=yes] .rpe-gauge-held{background:var(--lre-warn)}
 .rpe-open-session{min-width:0}
-.rpe-skills-table td{vertical-align:top}
+.rpe-set-table.rpe-skills-table td{vertical-align:top}
 .rpe-skill-cell{min-width:10em;max-width:16em}
-.rpe-skills-table th[scope=row]{min-width:12em;max-width:20em}
+/* The skill column is as wide as its words need, and opaque over the agents that scroll under it (a card's colour may be see-through).
+   Doubled class: the Settings page's table rules, which this table takes, come later in the sheet. */
+.rpe-set-table.rpe-skills-table th[scope=row],.rpe-set-table.rpe-skills-table thead th:first-child{min-width:0;max-width:none;z-index:2;background:linear-gradient(var(--lre-card),var(--lre-card)),var(--lre-surface)}
+.rpe-set-table.rpe-skills-table th[scope=row]{vertical-align:top}
+.rpe-skill-name{width:17em;max-width:60vw}
+.rpe-skill-about{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
 .rpe-talk>li{min-width:0}
 .rpe-talk-user{border-left:3px solid var(--lre-accent);padding-left:var(--lre-s2)}
 .rpe-talk-user .rpe-pre{background:none;padding:0;margin:0}
