@@ -594,7 +594,7 @@ Everything that decides how RPE's agents behave is written in plain files: how a
 | A character's | `files/chats/<character>-<id>/` | Your files for every chat with one character or group, with its config file `RPE.yml`. |
 | A chat's | `files/chats/<character>-<id>/<chat>-<id>/` | Your files for one chat, with its config file `RPE.yml`. |
 
-A file at a nearer level replaces the file of the same name at a farther one (only `AGENTS.md` adds up, the character's and the chat's both). A shipped file can be switched off without replacing it. When an update changes a shipped file you replaced, your file is kept, and the Files page says the default changed.
+A file at a nearer level replaces the file of the same name at a farther one (only `AGENTS.md` adds up, the character's and the chat's both). A shipped file can be switched off without replacing it. When an update changes a shipped file you replaced, your file is kept as you left it, RPE tells you, and you choose what becomes of it: see [After an update](#after-an-update).
 
 **The kinds of file.** Instruction files (`TURN.md`, `SWIPE.md`, `WRITING.md`, `WORLD.md`, `SIMULATION.md`, `PRESET.md`, `ALL-AGENTS.md`, and an `AGENTS.md` of yours); **agent definitions** (`.agents/`); **rules** (`.rules/`); **skills** (`.skills/`, each a folder with a `SKILL.md`); **tool descriptions** (`.tools/`); and **prompt parts** (`.prompts/`), which lay out what the agents are given and word what RPE answers you, the play views' refusals among them.
 
@@ -620,6 +620,24 @@ What the agents write in a chat's folder lasts for different times:
 - **`persistent-workspace/`** holds the chat's notes (`story/`, `engine/`, `prose/` and `notes/`). Notes follow the turn: a swipe or a deleted turn takes back that turn's notes, and your own edits to notes are kept.
 - **`workspace/`** (listed as the **lasting workspace**) holds the chat's lasting working files. **`shared/`** is for every agent of the chat, **`agents/<definition>/`** for one agent definition's own (only that definition's agents write in it), and **`cast/<character>/`** for one cast character's own, kept by the agent that plays that character. A character's folder is its own among the characters: a character's agent reaches its own folder and nothing else of the chat (not the notes, the shared folder, another character's folder or a turn's folder), so what one character keeps never reaches another character. The story's other agents (the Author, the GM, the writer and the rest) read and write a character's folder as they do the shared folder, so the Author or the bootstrap can leave a character something to find. Nothing here follows the turn: what is written stays through swipes, deleted turns and sessions, and every file there, a character's folder included, is yours to read and change on the Files page as any file of the chat's folder is.
 - **The turn's folder** holds a turn's working files, and a job, which has no turn, keeps its working files in its session's `scratch/` folder, where the pieces of a job split among instances share their notes. They last no longer than their turn or session.
+
+#### After an update
+
+An update lays the shipped files again. It never changes a file of your own. So a copy you made of a shipped file (a definition you saved as yours, an instruction file, a rule) goes on standing in its place exactly as you left it, and what the update brought to the shipped file is not in it: a new key in a definition's header, new tools, a reworded step. Until you take it, your agents do not get it, in every chat that copy reaches.
+
+RPE tells you. After an update that changed a shipped file under a copy of yours, a notice stands above every page: **An update changed 3 shipped files you keep your own copy of**, with **See them**. It stays until each file is settled. **Agents** marks each such definition **an update waits**, and the Files page has **Updates under your own files** at the foot of the browser, with the number waiting.
+
+The list names every such file at every level, of every chat: where it is, when the update came and how many lines it added and took out, and how your copy stands. **What the update changed** opens the lines. For each file you choose one of three:
+
+- **Apply the update to my file** brings the update's changes into your copy and keeps yours: a line you changed stays yours, a line the update changed becomes the update's, and a definition's header is joined key by key (a tool you added and a tool the update added are both there). The row says beforehand whether it **merges cleanly** or has **places to settle**, where you and the update changed the same lines. With places to settle, the file opens in the editor with the merged text, each such place between marked lines holding your lines and the update's, and your file as it is beside it: settle each place, take the marked lines out, and **Save it as settled**. Nothing is written until you save; **Leave my file as it is** drops the merge.
+- **Take the shipped file** takes your copy away, so the shipped file is in force. For a copy you changed nothing in, this is the first choice offered: nothing in it is yours, and it only keeps the update out.
+- **Keep mine as it is** changes nothing and stops the offer for this update. The file moves to **Settled**, where the other two choices stay open, and it waits again when a later update changes the shipped file.
+
+**Apply to all that merge cleanly** does the first for every file with no place to settle, at one press; a copy you changed nothing in is taken away for the shipped file. A file of yours opened on the Files page says the same above its text, with the three choices. Whatever is written or taken away, the text your file held is kept as an earlier version: **Put my file back as it was** (or **Bring my copy back**) on the row undoes it, and after you leave the page the file's **Earlier versions** still has it (for a copy taken away, **Earlier versions, deleted files among them**).
+
+How your copy stands is told from its text: RPE keeps the text a shipped file held before each update that changed it, and the one your copy is nearest to, line for line, is the one it was made from. A file of your own that is like none of them (fewer than half of its lines shared, the setting `files.updateAlike`) is offered no merge, only the shipped file or yours. Where an update took a shipped file away, there is nothing to merge: take yours away too, or keep it. The Assistant does the same on your word: tell it an update did not reach your agents.
+
+A change to a definition's tools or to what it is given holds from the agent's next session, or at once with **Apply now** under **An agent's stack**.
 
 ### The Agents page
 
