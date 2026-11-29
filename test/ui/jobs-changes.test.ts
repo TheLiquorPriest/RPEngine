@@ -6,7 +6,7 @@ import { describe, expect, test } from "bun:test";
 import type { JobChange, UndoReply } from "../../src/shared/api";
 import { changeWords, stays, undoable, undoWords } from "../../src/ui/pages/jobs/changes";
 
-const change = (id: string, over: Partial<JobChange> = {}): JobChange => ({ id, lane: "story", op: "story.note", value: "Wren keeps the ferry log.", by: "historian", source: "the third message", standing: null, precision: null, cite: null, applied: true, reports: [], undoneBy: [], undo: { ops: ["story.unnote"], left: [], leftWords: [] }, ...over });
+const change = (id: string, over: Partial<JobChange> = {}): JobChange => ({ id, lane: "story", op: "story.note", value: "Wren keeps the ferry log.", by: "historian", source: "the third message", standing: null, precision: null, cite: null, applied: true, reports: [], undoneBy: [], together: [], undone: false, undo: { ops: ["story.unnote"], left: [], leftWords: [] }, ...over });
 /** RPE's words for a change whose turn a swipe took out of the chat's story. */
 const OFF = "A change to the cast's records stays as it is, because the turn it belongs to is no longer part of this chat's story.";
 
@@ -23,6 +23,9 @@ describe("what a job changed", () => {
     expect(undoable(change("3", { undoneBy: ["9"] }))).toBe(false);
     expect(stays(change("1"))).toBeNull();
     expect(stays(change("3", { undoneBy: ["9"] }))).toBeNull();
+    // Taken back with the rest of its edit by an Undo of another of its changes: no Undo, and nothing said of why it stays.
+    expect(undoable(change("4", { together: ["5"], undone: true }))).toBe(false);
+    expect(stays(change("4", { together: ["5"], undone: true, undo: { ops: [], left: [], leftWords: [] } }))).toBeNull();
   });
 
   test("a change whose turn left the chat's story offers no Undo, and says why in RPE's words", () => {

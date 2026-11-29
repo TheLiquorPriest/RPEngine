@@ -24,20 +24,23 @@ export function changeWords(change: JobChange): string {
   return `${change.op}: ${valueWords(change.value)}`;
 }
 
-/** Whether Undo is offered for a change: it applied, nothing of his undid it yet, and an Undo would take something back now. */
+/** Whether Undo is offered for a change: it applied, it is not taken back yet (by its own Undo or with its edit), and an Undo would take something back now. */
 export function undoable(change: JobChange): boolean {
-  return change.applied && change.undoneBy.length === 0 && change.undo.ops.length > 0;
+  return change.applied && !change.undone && change.undoneBy.length === 0 && change.undo.ops.length > 0;
 }
 
-/** Why a change that applied and stands can no longer be undone, in RPE's own words; null for one that can, or that did not apply or was undone. */
+/** Why a change that applied and stands can no longer be undone, in RPE's own words; null for one that can, or that did not apply or was taken back. */
 export function stays(change: JobChange): string | null {
-  if (!change.applied || change.undoneBy.length > 0 || change.undo.ops.length > 0) return null;
+  if (!change.applied || change.undone || change.undoneBy.length > 0 || change.undo.ops.length > 0) return null;
   return change.undo.leftWords.length > 0 ? change.undo.leftWords.join(" ") : "An Undo of it would take nothing back.";
 }
 
+/** What a change says that an Undo of another change of its edit took back with it: the words a thread's row says it in. */
+export const UNDONE_WITH_IT = "Undone already: it was taken back with the rest of its edit.";
+
 function ChangeLine(props: { change: JobChange; busy: string | null; onUndo(change: string): void }) {
   const { change } = props;
-  const undone = change.undoneBy.length > 0;
+  const undone = change.undoneBy.length > 0 || change.undone;
   const made = [change.by === null ? "" : `decided by ${change.by}`, change.source === null ? "" : `from ${change.source}`, change.standing === null ? "" : change.standing, change.precision === null ? "" : change.precision].filter((part) => part !== "");
   return (
     <li class="rpe-entry lre-stack" data-job-change={change.id} data-applied={change.applied ? "yes" : "no"}>
@@ -48,7 +51,7 @@ function ChangeLine(props: { change: JobChange; busy: string | null; onUndo(chan
       <p class="rpe-meta">
         {change.lane}
         {made.length === 0 ? "" : ` · ${made.join(" · ")}`}
-        {undone ? " · It has been undone since." : ""}
+        {!undone ? "" : change.together.length > 0 ? ` · ${UNDONE_WITH_IT}` : " · It has been undone since."}
       </p>
       {change.reports.length === 0 ? null : (
         <ul class="rpe-reports">
