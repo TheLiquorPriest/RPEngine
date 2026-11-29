@@ -9,7 +9,7 @@ import { Badge, Banner, Button, Pre, Section, type Tone } from "../../../fronten
 import type { RpeClient } from "../../client";
 import { useRead } from "../../reading";
 import { useUiSetting } from "../../ui-settings";
-import { errorWords, LEVEL_WORDS } from "../../words";
+import { errorWords, LEVEL_WORDS, problemWords } from "../../words";
 import { filesCalls, type WriteLevel, writeLevels } from "../files/model";
 import { SettingName } from "../settings/names";
 
@@ -131,7 +131,7 @@ export function HooksList(props: { rows: readonly HookRow[]; broken: readonly Tr
           <ul class="rpe-plain" data-hooks-file-problems={file.path}>
             {(file.problems ?? []).map((p, i) => (
               <li key={i} class="rpe-line">
-                {p}
+                {problemWords(p)}
               </li>
             ))}
           </ul>
@@ -244,7 +244,7 @@ export function HookOpen(props: { chat: string | null; row: HookRow; onChanged()
           <ul class="rpe-plain">
             {(file.problems ?? []).map((p, i) => (
               <li key={i} class="rpe-line">
-                {p}
+                {problemWords(p)}
               </li>
             ))}
           </ul>

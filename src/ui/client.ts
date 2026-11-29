@@ -19,13 +19,14 @@ import { errorWords } from "./words";
 /** Every route the pages call, by method and path pattern, as the route table writes them (the generated types); `*` stands for the rest of the path. */
 export type RouteKey = keyof ApiRoutes & string;
 
-/** RPE refused a call, in its own words; `status` 0 when RPE was not reached at all. */
+/** RPE refused a call, in its own words; `status` 0 when RPE was not reached at all. `fields` is what the refusal carries beside its words (a write refused for a file that changed gives the file's `hash` now); none for most. */
 export class RpeError extends Error {
   override name = "RpeError";
 
   constructor(
     readonly status: number,
     message: string,
+    readonly fields: Readonly<Record<string, unknown>> = {},
   ) {
     super(message);
   }
@@ -99,6 +100,8 @@ export interface RpeClient {
   /** What the extension says it lacks, in its own word (the drawer); null where the page has none (the web shell: RPE's status route says it). */
   readonly missing: Readable<readonly MissingPermissionShown[] | null>;
   call<K extends RouteKey>(key: K, params: ParamsOf<K>, options?: CallOptions<K>): Promise<Answer<K>>;
+  /** A read of a route that answers bytes, not JSON (a file's download), as the text of its body; RPE's refusal is thrown as `call` throws it. `path` is the whole of it, query included. */
+  raw(path: string): Promise<string>;
   /** Follows a chat's live events; the returned function stops. */
   follow(chat: string, listener: LiveListener): () => void;
   /**
@@ -167,7 +170,8 @@ function refusalOf(answer: RoadAnswer): RpeError {
   } catch {
     // Not JSON: its status says what happened.
   }
-  return new RpeError(answer.status, isRecord(body) && typeof body.error === "string" ? body.error : `RPE answered ${answer.status}.`);
+  const { error, ...fields } = isRecord(body) ? body : { error: undefined };
+  return new RpeError(answer.status, typeof error === "string" ? error : `RPE answered ${answer.status}.`, fields);
 }
 
 /** A success's parsed JSON (undefined when it has none), or a joined turn's answer (status 409, naming the turn it joined); any other refusal is thrown. */
@@ -446,6 +450,11 @@ export function createClient(connector: Connector): RpeClient {
         mine.then(done, done);
       }
       return readAnswer(await reading) as Answer<typeof key>;
+    },
+    async raw(path) {
+      const answer = await answered("GET", path, undefined);
+      if (answer.status >= 400) throw refusalOf(answer);
+      return answer.text;
     },
     follow(chat, listener) {
       let set = listeners.get(chat);

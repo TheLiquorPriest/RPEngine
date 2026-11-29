@@ -9,17 +9,20 @@
 // and a link is refused. A chat RPE has not played yet is placed, by the one placer its first turn and its
 // jobs use, at your first write to it; read before that, it holds nothing of its own, and reads as its defaults.
 
-import { cp, mkdir, readdir, rename, rm } from "node:fs/promises";
+import { cp, mkdir, readdir, readFile, rename, rm } from "node:fs/promises";
 import { lstatSync } from "node:fs";
 import { dirname, join, sep } from "node:path";
 import type { GuidanceKind, LayerLevel } from "rp-harness/contract";
 import { RouteError } from "../app";
-import { oneFileAtATime, readText, writeWhole } from "../app/disk";
+import { isMissing, oneFileAtATime, readText, writeWhole } from "../app/disk";
 import { LayoutRefused, valuesAt, withKeyAt } from "../app/yaml";
 import { kindAt, nameList, OFF_KEY, PINS_KEY, pinPath, pinRecords, placeAt, userMayWrite, writtenItem, writtenKey } from "./catalog";
 import type { ChatFolders, TreeChats, TreeWrites } from "./chats";
 import { recordWritten } from "./defaults";
+import { hashOf } from "./ranged";
+import { fileVersionsKeptOf } from "./settings";
 import { type ChatLocation, type Located, locate, treeLayers, viewPath } from "./view";
+import { type FileVersions, type HeldText, heldOf } from "./versions";
 
 export interface OwnFilesDeps {
   /** The tree's folder: the global level. */
@@ -29,6 +32,8 @@ export interface OwnFilesDeps {
   now(): number;
   /** Places a chat RPE has not played yet, by Lumiverse's own names for it and its character, as its first turn places it; absent where RPE cannot (a test's own tree). */
   place?(user: string, chat: string): Promise<ChatFolders>;
+  /** Earlier versions of the user's own files: a save keeps the text before it, and a delete the file's last text. Absent where none are kept (a migration's own writes). */
+  versions?: FileVersions;
 }
 
 /** A path of the view, found: where it is, and where on disk. */
@@ -76,28 +81,61 @@ export class OwnFiles {
 
   /**
    * Writes `text` as the user at `level`, for the file at `path`: there itself, or the user's own file of its name at that level
-   * (where the level has a place for it). The path written. RPE keeps that the user wrote it now.
+   * (where the level has a place for it). The path written. RPE keeps that the user wrote it now, and, for a file of his that was
+   * there, the text it held before as an earlier version (`versions.ts`). With `expect`, the hash a read of the file at `path` gave,
+   * the write is made only if that file is still as the read found it: when it has changed since, or is gone, nothing is written and
+   * the refusal is a 409 that names the file's hash now (null where it is gone). Without it, as ever.
    */
-  async writeAsUser(user: string, loc: ChatLocation, path: string, level: LayerLevel, text: string): Promise<string> {
+  async writeAsUser(user: string, loc: ChatLocation, path: string, level: LayerLevel, text: string, expect?: string): Promise<string> {
     const from = await this.found(loc, path);
     const place = placeAt(from.level, from.rest, level);
     if (place === null) throw new RouteError(400, `The ${level} level has no place for ${from.path}.`);
     const at = await this.found(loc, viewPath(level, place));
     if (at.is === "folder") throw new RouteError(409, `${at.path} is a folder.`);
     if (!userMayWrite(at.level, at.rest, at.kind)) throw new RouteError(403, at.level === "shipped" ? "The shipped files are read-only: write your own at the global, character or chat level." : `${at.path} is not a file you write: RPE makes it again.`);
+    const key = writtenKey(this.#d.files, at.disk);
     await oneFileAtATime(at.disk, async () => {
+      if (expect !== undefined) {
+        const now = await hashOf(from.disk);
+        if (now !== expect) throw new RouteError(409, `${from.path} ${now === null ? "is gone" : "has changed"} since it was read: nothing was written.`, { hash: now });
+      }
+      // What the file held is kept before it is written over, so a failed write loses nothing; a save that changes nothing keeps nothing.
+      const before = at.kind === "yours" ? await this.#held(at.disk) : null;
+      if (before !== null && before.hash !== heldOf(Buffer.from(text)).hash) await this.#d.versions?.keep(user, key, before, await fileVersionsKeptOf(loc));
       await mkdir(dirname(at.disk), { recursive: true });
       await writeWhole(at.disk, text);
     });
-    await recordWritten(this.#d.writes, user, writtenKey(this.#d.files, at.disk), this.#d.now());
+    await recordWritten(this.#d.writes, user, key, this.#d.now());
     return at.path;
   }
 
-  /** Removes a file of the user's, found already; for one in place of a default, that is resetting to the default. */
-  async remove(at: FoundFile): Promise<void> {
+  /** What a file holds, to keep as a version; null where versions are not kept, or there is no such file. */
+  async #held(disk: string): Promise<HeldText | null> {
+    if (this.#d.versions === undefined) return null;
+    try {
+      return heldOf(await readFile(disk));
+    } catch (error) {
+      if (isMissing(error)) return null;
+      throw error;
+    }
+  }
+
+  /**
+   * Removes a file of the user's, found already; for one in place of a default, that is resetting to the default. The text it held is kept
+   * as its last version, and its versions stay, unless `dropVersions` says they go with it.
+   */
+  async remove(user: string, loc: ChatLocation, at: FoundFile, dropVersions: boolean): Promise<void> {
     if (at.is !== "file") throw new RouteError(404, `The tree has no file ${at.path}.`);
     if (!userMayWrite(at.level, at.rest, at.kind)) throw new RouteError(403, at.level === "shipped" ? "A shipped file is not removed: switch it off instead." : `${at.path} is not a file you remove: RPE makes it again.`);
-    await oneFileAtATime(at.disk, () => rm(at.disk, { force: true }));
+    const key = writtenKey(this.#d.files, at.disk);
+    await oneFileAtATime(at.disk, async () => {
+      if (at.kind === "yours" && this.#d.versions !== undefined) {
+        const before = dropVersions ? null : await this.#held(at.disk);
+        if (dropVersions) await this.#d.versions.drop(user, key, false);
+        else if (before !== null) await this.#d.versions.keep(user, key, before, await fileVersionsKeptOf(loc));
+      }
+      await rm(at.disk, { force: true });
+    });
   }
 
   /**
@@ -189,9 +227,10 @@ export class OwnFiles {
 
   /**
    * Removes a folder of the user's, found already. An empty one goes at once; one that holds anything goes only with `contents`, and is
-   * otherwise refused in words that say what it holds, so a folder with files is never deleted by one press.
+   * otherwise refused in words that say what it holds, so a folder with files is never deleted by one press. The versions of the files
+   * in it stay, unless `dropVersions` says they go with it.
    */
-  async removeFolder(at: FoundFile, contents: boolean): Promise<void> {
+  async removeFolder(user: string, at: FoundFile, contents: boolean, dropVersions: boolean): Promise<void> {
     this.#yours(at);
     const held = await readdir(at.disk, { recursive: true, withFileTypes: true });
     if (held.length > 0 && !contents) {
@@ -200,6 +239,7 @@ export class OwnFiles {
       const parts = [...(files > 0 ? [`${files} ${files === 1 ? "file" : "files"}`] : []), ...(folders > 0 ? [`${folders} ${folders === 1 ? "folder" : "folders"}`] : [])];
       throw new RouteError(409, `${at.path} holds ${parts.join(" and ")}, which would be deleted with it: nothing was deleted.`);
     }
+    if (dropVersions) await this.#d.versions?.drop(user, writtenKey(this.#d.files, at.disk), true);
     await oneFileAtATime(at.disk, () => rm(at.disk, { recursive: true, force: true }));
   }
 

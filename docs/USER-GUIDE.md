@@ -123,10 +123,10 @@ What you pick does not play by itself. It waits for your next message, and the A
 
 ### RPE's pages
 
-RPE's pages are in a tab of Lumiverse's drawer called **RPE**, for the chat Lumiverse has open. Its bar holds **Live**, **Turns**, **World**, **GM** and **Play**, and **More** holds the rest. The same pages are in RPE's web app, where the **Chats** page lists the chats RPE plays, the latest played first, and you pick one ([the web app](install.md#the-web-app-and-its-key)).
+RPE's pages are in a tab of Lumiverse's drawer called **RPE**, for the chat Lumiverse has open. Its bar holds **Assistant**, **Live**, **Turns**, **World**, **GM** and **Play**, and **More** holds the rest. The same pages are in RPE's web app, where the **Chats** page lists the chats RPE plays, the latest played first, and you pick one ([the web app](install.md#the-web-app-and-its-key)).
 
 - For one chat: **Live**, **Turns**, **Sessions**, **World**, **GM**, **Cast**, **Prompt**, **Story**, **Places**, **Quests**, **Lore** and **Play**.
-- For everything: **Jobs**, **Usage**, **Agents**, **Rules**, **Build**, **Files**, **Connections**, **Settings**, **Runtime**, **Storage** and **Migration**.
+- For everything: **Assistant**, **Jobs**, **Usage**, **Agents**, **Rules**, **Build**, **Files**, **Connections**, **Settings**, **Runtime**, **Storage** and **Migration**.
 
 At the top, a line says how the page reaches RPE: **Direct**, or **Through Lumiverse** (by way of the extension). Where the extension does not hold RPE's registration or lacks a permission, a banner says so, with **Check again**. Where RPE refuses something, the page shows it in RPE's own words.
 
@@ -139,6 +139,18 @@ At the top, a line says how the page reaches RPE: **Direct**, or **Through Lumiv
 - **Pause** holds a turn before its next model call (the call in flight finishes), and **Resume** lets it go on.
 - **Say something to the Author** sends a line the Author hears at its next call.
 - With nothing running, Live shows the last runs as they ended. With no chat open, it shows your jobs of no chat.
+
+### The Assistant
+
+**Assistant** is where you talk with your own agent outside the story. It reads every part of RPE and its documents, and on your word does what a page would: build or change a world, take on a chat with a past, change how the agents behave, read what a turn cost. It says what each change did, asks before anything that destroys, and never writes the story's reply. It is the agent the setting `assistant.agent` names, `assistant` unless you change it.
+
+- **Threads.** The page lists the threads of the chat that is open and the threads of no chat, which is where you work on a world before any chat plays it. Each shows its first line, when it was last at work, and whether it is **at work** now or **closed**. **New thread** starts one: in a chat, choose **Of this chat** or **Of no chat**. With no thread yet, the page says what the Assistant is for and offers a few things to ask it.
+- **A thread** reads as a conversation: your messages, its answers as they are written, its thinking as it comes (folded once its words begin), and each tool it called, with what it was asked, its answer, what it changed, and an **Undo** for each change, which says what it undid. An answer that failed or was stopped says so.
+- **Writing.** Enter sends, Shift-Enter starts a new line. The box stays open while it works: what you send then joins that work, and the thread marks how (taken into the work going on, or taken up once that work is done, as the setting `talk.whileBusy` says). **Stop** ends its work; what it changed stays, with its Undo. **Close thread** closes it; it stays listed, and a message opens it again. What you were writing waits while you look at another page.
+- **Your word.** Where a lane's writes wait for your word ([Write permission](#who-may-write-what) set to `confirm`), the question shows in the thread with **Go ahead** and **No**, and then your answer.
+- **Spoilers.** The page carries the chat's spoiler gate, and each message tells the Assistant how it stands: shut, it keeps back what your character does not know and says that opening the gate lets it tell you. Its thinking and what its tools were asked and answered show with the gate open. Threads of no chat have one gate of their own, as your jobs of no chat do.
+- In the drawer the list of threads and a thread are two levels, with **Back**; in the web app at full width they sit side by side. A thread that was at work when RPE restarted is listed again, and shows at work again once its work goes on.
+- The GM assistant threads you had in the previous build are not carried here; they are kept in the migration's backup.
 
 ## The Play page
 
@@ -578,7 +590,7 @@ Everything that decides how RPE's agents behave is written in plain files: how a
 |---|---|---|
 | Shipped | `files/defaults/` | Every file RPE ships. Read-only, and laid out again at every start. |
 | Yours | `files/` | Your own files, for every chat. |
-| A character's | `files/chats/<character>-<id>/` | Your files for every chat with one character or group. |
+| A character's | `files/chats/<character>-<id>/` | Your files for every chat with one character or group, with its config file `RPE.yml`. |
 | A chat's | `files/chats/<character>-<id>/<chat>-<id>/` | Your files for one chat, with its config file `RPE.yml`. |
 
 A file at a nearer level replaces the file of the same name at a farther one (only `AGENTS.md` adds up, the character's and the chat's both). A shipped file can be switched off without replacing it. When an update changes a shipped file you replaced, your file is kept, and the Files page says the default changed.
@@ -587,10 +599,16 @@ A file at a nearer level replaces the file of the same name at a farther one (on
 
 ### The Files page
 
-**Files** shows the agents' files as a folder, level by level (**This chat's top** and up), a folder and a page at a time, with a search across every level by name and by text. Each file says what RPE does with it: in force, switched off (and which lists name it), replaced by a nearer one, held out and why, an example, or read by no agent.
+**Files** shows the agents' files as a tree of the levels (shipped, yours, this character's and this chat's), a folder and a page at a time: a folder opens in place with its **▸**, and the trail above it (**This chat's top** and down) leads back. A search goes across every level by name and by text. Each file says what RPE does with it: in force, switched off (and which lists name it), replaced by a nearer one, held out and why, an example, or read by no agent.
 
-- Open a file and edit it: **Save it as** yours at a level. A shipped file is edited as yours. **Delete it**, on a file of yours in place of a shipped one, puts the shipped one back. **Switch off** and **Switch on** a file, for this chat or every chat. **Compare with the default**, and with each change an update made to it.
-- **New** makes a file of any kind at a level that holds it, blank or from the shipped file of its name, or a folder; and renames, moves or copies one of yours.
+- **The editor.** A file opens in an editor, with line numbers, Markdown and YAML colours, find and replace, undo and **Wrap long lines** (your choice, kept in the browser). Each file you open is a **tab** that scrolls sideways in the drawer; a tab with text you have not saved carries a **●**, and closing it, or leaving the page, asks first. **Save it as** yours at a level (or press Ctrl-S, ⌘-S). A shipped file is edited as yours. A file you cannot change opens read only, with the reason.
+- **A save that finds the file changed.** A save names the file as you read it. If it changed since (another page, another tab, an agent's suggestion you accepted), nothing is written: the file as it is now stands beside your text, and you **keep my text and save over it** or **take the file's text**. A file deleted since can be saved again as a new file.
+- **The file's problems** that RPH finds stand on their lines in the editor. **What RPH does with this file** stands beside the editor.
+- **Compare.** **Compare with the shipped file** shows it side by side with yours (one above the other where the page is narrow); **What the updates changed** lists each change an update made to the shipped default, each comparable with yours. **Earlier versions** lists what each save of yours kept (the number kept is the setting `files.versionsKept`): compare one, or **Restore this version**, which saves it as a new save.
+- **Delete it**, on a file of yours in place of a shipped one, puts the shipped one back; a deleted file's earlier versions are kept, listed under **Earlier versions, deleted files among them**, where one can be read and the file **brought back as it was**. **Switch off** and **Switch on** a file, for this chat or every chat.
+- **New** makes a file of any kind at a level that holds it, blank or from the shipped file of its name, or a folder. **Upload** reads a text file from your computer and saves it at a level in the folder shown (a file past what one request may carry, the setting `server.maxBodyBytes`, is refused and the page says so). **Actions** on a row renames, moves, copies, **Download**s or deletes a file or folder of yours; a folder that holds anything asks, saying what it holds, before it goes with all of it.
+- **Pins of every level** lists each pin with whether it stands: its file gone, or its agent named by no definition, is said, never dropped.
+- A **turn's folder** and a **session's files** open here from **Open it on the Files page** on the Turn page and **Its files** on the Sessions page, read only. A session's `rph.sqlite` is listed with its size and read on the Sessions page.
 - **Pin it for** an agent: a pinned file is handed to that agent whole at the start of each of its runs.
 - A prompt part shows, as you type, what it renders to with the values of its last use in the chat.
 - **The agents' suggestions.** The agents read your files and never write them. When an agent thinks one should change, it files a suggestion: what it would change and why. **Accept**, **Edit, then accept**, or **Dismiss**.
@@ -599,12 +617,23 @@ A file at a nearer level replaces the file of the same name at a farther one (on
 What the agents write in a chat's folder lasts for different times:
 
 - **`persistent-workspace/`** holds the chat's notes (`story/`, `engine/`, `prose/` and `notes/`). Notes follow the turn: a swipe or a deleted turn takes back that turn's notes, and your own edits to notes are kept.
-- **`workspace/`** holds the chat's lasting working files. **`shared/`** is for every agent of the chat, and **`agents/<definition>/`** for one agent definition's own: the guidance asks each agent to write in its own and leave the others'. Nothing here follows the turn: what is written stays through swipes, deleted turns and sessions, and a file there is yours to change as any file of the chat's folder is.
+- **`workspace/`** (listed as the **lasting workspace**) holds the chat's lasting working files. **`shared/`** is for every agent of the chat, **`agents/<definition>/`** for one agent definition's own (only that definition's agents write in it), and **`cast/<character>/`** for one cast character's own, kept by the agent that plays that character. A character's folder is its own among the characters: a character's agent reaches its own folder and nothing else of the chat (not the notes, the shared folder, another character's folder or a turn's folder), so what one character keeps never reaches another character. The story's other agents (the Author, the GM, the writer and the rest) read and write a character's folder as they do the shared folder, so the Author or the bootstrap can leave a character something to find. Nothing here follows the turn: what is written stays through swipes, deleted turns and sessions, and every file there, a character's folder included, is yours to read and change on the Files page as any file of the chat's folder is.
 - **The turn's folder** holds a turn's working files, and a job, which has no turn, keeps its working files in its session's `scratch/` folder, where the pieces of a job split among instances share their notes. They last no longer than their turn or session.
 
 ### The Agents page
 
 **Agents** lists every agent definition in force for the open chat, or as a new chat takes them with none open, each with what it runs on. One opened shows **What it runs on** (the connection, model and effort it will really run with, or why no connection resolves for it; where its model has no level as high as the effort set, the level it is sent: "It is set to think at max; its model has no level so high, so it is sent high"), its effort, limits and sampling as settings (for every chat or this chat, with what its header says beside each and a way back to it), **Its tools** (with how many tokens their descriptions take against **Size of an agent's tool list**, marked where it is over: nothing is refused), **What it reads** (its stack, part by part), and **What it is given**: each name with what provides it and, for RPE's own views, its size in tokens in the open chat now, then, where its header names purposes, each purpose with the list a start for it is handed and that list's size. What RPH finds itself (files, messages, lore, the prompt) is measured at the run. **Change it** edits its header as fields (its model from your connections, its tools, what it reads, what it is given) and its text: **Save as mine** at a level, reset a shipped one to its default, or **Make a copy** as a new agent. **Open its file on Files** goes to its file.
+
+**Skills**, a button at the top of the page, shows how each skill stands before each agent: a grid of the skills down and the agents across (in the drawer, one agent at a time, chosen at the top, with its skills listed). Each skill shows its description and its size in tokens; a skill of your own (a folder of yours in `.skills/`) is marked **yours** and is in the grid like a shipped one. Each cell is one of:
+
+- **Off**: the agent is not shown the skill and cannot load it.
+- **Listed**: it is in the agent's list of skills, for an agent that loads skills.
+- **Always**: its whole text stands in the agent's opening, on every call: the cell says what that adds ("+1,800 tokens on every call").
+- **When a rule puts it**: it is not listed; a rule whose `skills:` names it puts it before the agent when the rule fires. The cell names those rules, each a link to it on the Rules page, and is changed there.
+
+An agent that holds no tool to load skills (the narrator, and others) is marked **cannot load skills**: Listed shows it nothing, and a skill reaches it only Always or put before it by a rule. What the grid shows is what the agents get, whatever the agent can load.
+
+Off, Listed and Always are changed in the cell. A change is your own choice for that agent and skill (`agents.<definition>.skills`), written for every chat, this character's chats or this chat, as the level control above the grid says; the cell then says where its choice comes from ("your choice for this chat"). **Back to the shipped choice** takes your choice for that cell away at every level that makes it, and the agent's definition decides again. A choice of yours for every skill at once (`"*"`) is changed on the Settings page.
 
 The shipped agents and their efforts are in [How RPE works](#how-rpe-works) and [Models and connections](#models-and-connections). Which agent leads a chat's turns is **The Author** (`turn.lead`).
 
@@ -806,7 +835,7 @@ Neither is a turn of RPE: no agent plays in them.
 
 **Settings** holds every setting RPE and its harness read, found by what it does: in sections of plain words, chosen from a row of them (a column beside the settings on a wide page), with **Find a setting** over every name and what it does, and **Changed** to show only the ones you changed. Each setting shows what it does, the control that fits it, its unit, the advice its value passes, what was shipped with the way back to it, and where it is set. A switch or a choice is written at once; a typed value waits for **Save** (or Enter). RPE takes or refuses a value in its own words.
 
-With a chat open, **Where a change goes** chooses **For every chat** or **For this chat only**. Your changes for every chat are kept in `files/RPE-global.yml`; a chat's own in its `RPE.yml`. The settings set for one connection or one agent at a time are a table, a row for each: press a cell to change it. **Server and service** lists what the server's own command line sets (`rpe up`, `rpe lumiverse`) and [anything that runs a command or calls out](#what-runs-a-command-or-calls-out): no page can change those. Every setting, its default and what it does is in [settings.md](settings.md).
+With a chat open, **Where a change goes** chooses **For every chat**, **For this character's chats** or **For this chat only**. Your changes for every chat are kept in `files/RPE-global.yml`; those for every chat of a character in the `RPE.yml` of its folder; a chat's own in its `RPE.yml`. The nearer file wins, key by key: a chat's over its character's, its character's over yours. The settings set for one connection or one agent at a time are a table, a row for each: press a cell to change it. **Server and service** lists what the server's own command line sets (`rpe up`, `rpe lumiverse`) and [anything that runs a command or calls out](#what-runs-a-command-or-calls-out): no page can change those. Every setting, its default and what it does is in [settings.md](settings.md).
 
 **On this device** holds what this browser keeps for itself, not in RPE's settings and not on your other devices: **Show ids**, which shows each id beside its name in Build (people, places, things, kinds, tables and the rest), for when a rule, a formula or a line of lore names one by its id. Play shows names only.
 
@@ -844,10 +873,9 @@ Where a real run could not carry a chat that holds records of the previous build
 
 ## What is not in this build
 
-Two things come with a later build:
+One thing comes with a later build:
 
 - **The `lumirpengine` command line and MCP server**, through which your own agent (Claude Code, Codex, Cursor…) or your shell manages your worlds. Until then a command that reads or changes worlds and chats says that it returns with a later build, and you edit worlds in **Build**. [MCP.md](MCP.md), [RECIPES.md](RECIPES.md) and [AGENT-GUIDE.md](AGENT-GUIDE.md) describe it and the world format it works on.
-- **Talk, the GM assistant chat.** The assistant's definition ships, and nothing starts it yet. The GM assistant threads you had in the previous build are kept in the migration's backup.
 
 ## When something is wrong
 

@@ -149,7 +149,7 @@ describe("what a character's own agent starts with", () => {
     const end = waiting.at(-1) ?? "";
     expect(tokensOf(outline)).toBeLessThanOrEqual(1500);
     // His newest are whole beside it, so the call for all that waits ends at the last one that does.
-    expect(outline).toStartWith(`### The rest of Bram's record, in outline\n\nPerceived earlier and not yet taken in: ${waiting.length} perceptions, ${line?.[2]} tokens. self_read reads them: part perceptions, to ${end}; with how gist, each by what they came to know by it.\n`);
+    expect(outline).toStartWith(`### The rest of what you have lived, in outline\n\nPerceived earlier and not yet taken in: ${waiting.length} perceptions, ${line?.[2]} tokens. self_read reads them: part perceptions, to ${end}; with how gist, each by what you came to know by it.\n`);
     expect(outline).toMatch(/^- Sat 1 Mar 2031: 3 perceptions, \d+ tokens\. self_read reads them: part perceptions, day Sat 1 Mar 2031\.$/m);
     expect(outline).toMatch(new RegExp(`^  - Scene ${scenes[0]}: 3 perceptions, \\d+ tokens\\. self_read reads them: part perceptions, day Sat 1 Mar 2031, scene ${scenes[0]}\\.$`, "m"));
     expect(outline).toMatch(new RegExp(`^    - \\[${ids[1]}\\] \\d+ tokens, Moment 0-1: KNOWN-0-1 the cellar door was bolted from outside\\.$`, "m"));
@@ -195,9 +195,9 @@ describe("what a character's own agent starts with", () => {
 
     // No room at all: nothing is listed, and the one line for each part still says how many it holds, how large they are and the call that reads them.
     const none = await at(0);
-    expect(none).toStartWith("### The rest of Bram's record, in outline\n\nPerceived and not yet taken in: 12 perceptions, ");
-    expect(none).toMatch(/^Perceived and not yet taken in: 12 perceptions, \d+ tokens\. self_read reads them: part perceptions; with how gist, each by what they came to know by it\.$/m);
-    expect(none).toMatch(/^What they know: 8 statements, \d+ tokens\. self_read reads them: part knowledge; with subject and a few words, only those that hold the words\.$/m);
+    expect(none).toStartWith("### The rest of what you have lived, in outline\n\nPerceived and not yet taken in: 12 perceptions, ");
+    expect(none).toMatch(/^Perceived and not yet taken in: 12 perceptions, \d+ tokens\. self_read reads them: part perceptions; with how gist, each by what you came to know by it\.$/m);
+    expect(none).toMatch(/^What you know: 8 statements, \d+ tokens\. self_read reads them: part knowledge; with subject and a few words, only those that hold the words\.$/m);
     expect(none).not.toContain("Mar 2031");
     expect(none).not.toContain("[");
   });
@@ -308,7 +308,7 @@ describe("what a character's own agent starts with", () => {
     const beside = view(await castViews(["imported", "outline"], input(b, { own: own() })), "outline");
     expect(beside).not.toContain("core.md");
     const alone = view(await castViews(["outline"], input(b, { own: own() })), "outline");
-    expect(alone).toContain(`Their old mind files, not yet filed: 2 files, ${tokensOf(core) + tokensOf(plans)} tokens. self_read reads one: part imported, name and the file's name.\n- core.md: ${tokensOf(core)} tokens\n- plans.md: ${tokensOf(plans)} tokens`);
+    expect(alone).toContain(`Your old mind files, not yet filed: 2 files, ${tokensOf(core) + tokensOf(plans)} tokens. self_read reads one: part imported, name and the file's name.\n- core.md: ${tokensOf(core)} tokens\n- plans.md: ${tokensOf(plans)} tokens`);
 
     // The character opens one by its name, word for word; a name that is none of theirs is answered with those that wait.
     const read = await b.call("self_read", { part: "imported", name: "core" }, null, BRAM);

@@ -28,6 +28,7 @@ import type { WorldService } from "../worlds/service";
 import { castArea } from "../cast/area";
 import { installHistoryLines, isHistoryFile, shippedTexts } from "../iface";
 import { ifaceArea } from "../iface/area";
+import { assistantArea } from "../assistant/area";
 import { loreArea } from "../lore/area";
 import { EntryNumbers, type LoreBooks, loreLines, LoreProposals, type LoreWorldWrites, worldEntryWrites } from "../lore";
 import { LORE_PROPOSAL_SETTING_DEFS } from "../lore/settings";
@@ -288,6 +289,8 @@ export function compose(options: ComposeOptions = {}): Composition {
       projection: made().projection,
     })),
     ifaceArea(() => ({ store: made().store })),
+    // The Assistant's settings; its tools are the turn lane's to offer a talk.
+    assistantArea(),
     migrateArea({
       identifier: EXTENSION_IDENTIFIER,
       // His own file at the global level of the tree, written as he writes one on the Files page: `path` below the level's folder (`.agents/x.md`).
@@ -354,8 +357,18 @@ export function compose(options: ComposeOptions = {}): Composition {
       },
     })),
     turn.area,
-    // The Agents page: his definitions with what each runs on, and the tools an agent's requests declare, as the harness gives them.
-    agentsArea(() => ({ definitions: made().harness.definitions, scope: (user, chat) => scope(user, chat ?? NO_CHAT) })),
+    // The Agents page: his definitions with what each runs on, the tools an agent's requests declare, and how each skill stands before each, as the harness gives them;
+    // each skill's whole text counted in tokens as the chat counts them, which is what `always` adds to every call.
+    agentsArea(() => ({
+      definitions: made().harness.definitions,
+      scope: (user, chat) => scope(user, chat ?? NO_CHAT),
+      skillSizes: async (user, chat, names) => {
+        const guidance = loadGuidance(made().files, scope(user, chat ?? NO_CHAT));
+        const count = tokenCount((await settings(user, chat ?? NO_CHAT)).charsPerToken);
+        const found = await Promise.all(names.map(async (name) => [name, await guidance.skill(name)] as const));
+        return new Map(found.flatMap(([name, skill]) => (skill === undefined ? [] : [[name, { description: skill.description, level: skill.source.level, tokens: count(skill.body) }] as const])));
+      },
+    })),
     bootstrapArea({
       turns: made,
       carried: async (app, user) => (lastReport(app.db, user)?.imports ?? []).filter((c) => c.outcome === "imported" || c.outcome === "replaced").map((c) => c.chatId),

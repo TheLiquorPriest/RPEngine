@@ -4,14 +4,17 @@
 // write. Every path is a path of the chat's view, normalized and held inside the tree by the view
 // (`locate`), links refused. Each route is declared in the route form with the shapes of `./shapes.ts`.
 
-import { routeKit, type TreeRoutesDeps } from "./route-kit";
+import { routeKit, type RouteKit, type TreeRoutesDeps } from "./route-kit";
 import { fileRoutes } from "./routes-files";
 import { storageRoutes } from "./routes-storage";
 import { suggestionRoutes } from "./routes-suggestions";
+import { yourFiles } from "./service";
+import { storageService } from "./storage-service";
 
 export type { TreeRoutesDeps };
 
-export function treeRoutes(deps: TreeRoutesDeps) {
-  const kit = routeKit(deps);
-  return [...storageRoutes(kit), ...fileRoutes(kit), ...suggestionRoutes(kit)] as const;
+/** The tree's routes; `kit` is what they work through (made from `deps` where none is given), which the area holds to give the same service to the Assistant's tools. */
+export function treeRoutes(deps: TreeRoutesDeps, kit: RouteKit = routeKit(deps)) {
+  const files = yourFiles(kit);
+  return [...storageRoutes(kit, storageService(kit)), ...fileRoutes(kit, files), ...suggestionRoutes(kit, files)] as const;
 }

@@ -18,7 +18,8 @@ import { JOB_SETTINGS } from "./jobs/limits";
 import { ModelJobs } from "./jobs/model";
 import type { BuildBooks, BuildWrites } from "./lore/books";
 import { IndexEntries, type WorldIndex } from "./lore/index-entry";
-import { loreRoutes } from "./lore/routes";
+import { type LoreOwner, loreOwner } from "./lore/owner";
+import { buildLoreOps, type BuildLoreOps, loreRoutes } from "./lore/routes";
 import { type ChatMessage, BuildLore } from "./lore/service";
 
 /**
@@ -45,8 +46,12 @@ export interface BuildTakes {
 
 /** `takes` is asked once the turn lane is mounted, whose store Build serves over: the routes are made then. */
 export function buildArea(takes: () => BuildTakes): Area {
+  let service: WorldService | null = null;
   let jobs: JobHome | null = null;
   let models: ModelJobs | null = null;
+  // His lore as functions, once the routes are made: what the Assistant's tools of his lore call, its reads (`owner`) and its other doings (`loreMoves`).
+  let owner: LoreOwner | null = null;
+  let loreMoves: BuildLoreOps | null = null;
   return {
     name: "build",
     tables: [{ area: "build", migrations: BUILD_MIGRATIONS }],
@@ -56,11 +61,36 @@ export function buildArea(takes: () => BuildTakes): Area {
     fills: {
       views: async (scope, agent, ref) => (models === null ? null : await models.views(scope, agent, ref)),
       jobTools: async (scope) => (models === null ? [] : await models.tools(scope)),
+      // His lore, his worlds and Build's jobs, as the Assistant's tools call them: the same functions, service and job home the routes use.
+      assistant: {
+        lorebuild: () => {
+          if (owner === null) throw new Error("Build's lore routes are not made yet.");
+          return owner;
+        },
+        worlds: () => {
+          if (service === null) throw new Error("Build is not mounted yet.");
+          return service;
+        },
+        buildJobs: () => {
+          if (jobs === null) throw new Error("Build's jobs are not mounted yet.");
+          return jobs;
+        },
+        // What Build's lore routes do to his lore (Make secret, the lore index entry, the secrecy moves), as the Assistant's tools of the lore call them.
+        lorebooks: () => {
+          if (loreMoves === null) throw new Error("Build's lore is not mounted yet.");
+          return loreMoves;
+        },
+      },
     },
     mounted: async (at) => {
       const { lore, rph, ...deps } = takes();
+      service = deps.worlds;
       at.routes.add("worlds", [...worldsRoutes(deps.worlds, (await worldLimitsOf(at)).bodyBytes), ...chatsRoutes(deps.worlds)]);
-      at.routes.add("lore", loreRoutes(new BuildLore({ ...lore, worlds: deps.worlds, store: deps.store, db: at.db, queue: at.writes, log: at.log }), new IndexEntries({ db: at.db, queue: at.writes, worlds: deps.worlds, books: lore.books, writes: lore.writes, index: lore.index })));
+      const books = new BuildLore({ ...lore, worlds: deps.worlds, store: deps.store, db: at.db, queue: at.writes, log: at.log });
+      const index = new IndexEntries({ db: at.db, queue: at.writes, worlds: deps.worlds, books: lore.books, writes: lore.writes, index: lore.index });
+      owner = loreOwner(books, index);
+      loreMoves = buildLoreOps(books, index);
+      at.routes.add("lore", loreRoutes(books, index, owner, loreMoves));
       models = new ModelJobs({ rph, worlds: deps.worlds, books: lore.books, log: at.log, limits: () => jobLimitsOf(at) });
       jobs = await mountJobs(at, { store: deps.store, worlds: deps.worlds, more: models.runners() });
     },

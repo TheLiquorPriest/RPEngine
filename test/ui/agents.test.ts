@@ -4,7 +4,7 @@
 import { describe, expect, test } from "bun:test";
 import type { ListedDefinition, RegisteredTool } from "rp-harness/contract";
 import { runsWords, sortedAgents, toolStanding } from "../../src/ui/pages/agents";
-import { listLine, rewrite, splitFile } from "../../src/ui/pages/agents/header";
+import { listLine, rewrite, splitFile } from "../../src/shared/definition-file";
 
 const FILE = `---\nname: gm\ndescription: Runs the world.\nmodel: default\n# the effort\neffort: medium\ntools: [world_apply, archive_search]\nreads:\n  - ALL-AGENTS\n---\nYou run the world.\n`;
 

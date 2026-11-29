@@ -67,9 +67,16 @@ const webSet = shape.named(
   shape.object({ address: shape.nullable(T), key: shape.optional(shape.nullable(T)) }),
 );
 
+/** The web search provider as the page shows it: its address (null: none) and whether a key is kept for it; never the key. */
+const shown = (set: WebProvider | null) => ({ address: set?.address ?? null, key: set?.key !== null && set?.key !== undefined });
+
+/** The web search provider he set, as the Connections page reads it, as a function, for the parts of RPE that read it as the page does (the Assistant's tools): its address and whether a key is kept, never the key. */
+export async function webShownOf(secrets: App["secrets"]) {
+  return shown(providerOf(await secrets.read(WEB_PART)));
+}
+
 /** The Connections page's routes of the web search provider: read it (never its key), and set or take it away (his own press). */
 export function webRoutes(secrets: App["secrets"]) {
-  const shown = (set: WebProvider | null) => ({ address: set?.address ?? null, key: set?.key !== null && set?.key !== undefined });
   return [
     route({
       method: "GET",
@@ -78,7 +85,7 @@ export function webRoutes(secrets: App["secrets"]) {
       group: "connections",
       does: "The web search provider web_search asks: its address, and whether a key is kept for it.",
       reply: webShown,
-      handle: async () => shown(providerOf(await secrets.read(WEB_PART))),
+      handle: () => webShownOf(secrets),
     }),
     route({
       method: "PUT",

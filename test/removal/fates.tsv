@@ -849,6 +849,7 @@ src/shared/decide.ts	kept	under		the shapes of a typed decision, moved out of sr
 src/shared/diagnostics.ts	removed	PlanSwap-10	ui	the old engines' per-turn diagnostics records and activity line (DESIGN §6.9; §15.4: their UI)
 src/shared/diagnostics.ts	piece	PlanSwap-15	src/frontend/build/jobs.tsx	phaseTimeText, which Build's jobs page shows (jobs.tsx:14)
 src/shared/diagnostics.ts	piece	PlanSwap-15	src/migrate/today/	what today's ledger and settings store read of it, carried without texts (diagnostics.ts)
+src/shared/docs-rank.ts	kept	under		how a lookup ranks the docs' sections (BM25), shared by the command line's lre_docs and the Assistant's docs_search; moved out of src/cli/texts.ts by build 3.2.1.3
 src/shared/edit-ops.ts	kept	under		an edit's operations, moved out of protocol.ts by PlanSwap-13 item 2
 src/shared/final-review.ts	removed	PlanSwap-10	texts	the old engines' prompt texts
 src/shared/final-review.ts	piece	PlanSwap-15	src/shared/ledger.ts	FinalEdit and finalEditsOf, which the kept ledger reads of a record (src/engine/ledger/journal.ts:7, :828; src/engine/thing-tidy.ts:24; src/shared/ledger.ts:11)
@@ -1293,6 +1294,7 @@ dev/preview/ui/mock-play.ts	kept	tools	PlanChatUI-P5	the Play page's preview rou
 dev/preview/ui/mock-records.ts	kept	tools	PlanPages-2	the new pages' preview
 dev/preview/ui/mock-rpe.ts	kept	tools	PlanApp-2	the stand-in RPE of the new pages' preview
 dev/preview/ui/mock-settings.ts	kept	tools	PlanPages-2	the new pages' preview
+dev/preview/ui/mock-talks.ts	kept	tools	PlanPages-2	the Assistant's threads in the new pages' preview
 dev/preview/ui/mock-tree.ts	kept	tools	PlanPages-2	the new pages' preview
 dev/preview/ui/pipe.ts	kept	tools	PlanPages-2	the new pages' preview
 scripts/api/generate.ts	kept	tools	PlanApp-2	generates the API reference
@@ -1455,6 +1457,7 @@ scripts/testbed/road.ts	kept	tools	PlanSwap-14	builds, measures or previews what
 scripts/ui/calls.ts	kept	tools	PlanSwap-14	builds, measures or previews what is kept
 scripts/ui/surfaces.ts	kept	tools	PlanSwap-14	builds, measures or previews what is kept
 scripts/ui/gm-sections.ts	kept	tools	PlanSwap-14	writes the list of the GM page's sections
+scripts/assistant/families.ts	kept	tools	PlanAssistant-A0	writes the list of the Assistant's tool families
 src/engine/action-lines.ts	kept	engine
 src/engine/holidays.ts	kept	engine
 src/shared/lines.ts	kept	under

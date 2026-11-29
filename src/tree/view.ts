@@ -16,14 +16,14 @@ import { lstat, readdir } from "node:fs/promises";
 import type { BigIntStats } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import type { FileKind, Layer, LayerLevel, OwnerWrite, Places, RefusalReason, RunScope, Writer } from "rp-harness/contract";
-import { CHARACTER_FOLDERS, CHAT_CONFIG, CHAT_FOLDERS, CHATS_FOLDER, GENERATED_FILES, GLOBAL_CONFIG, GLOBAL_FOLDERS, JOBS_FOLDER, MOUNTS, NOTES_FOLDER, SESSION_WRITABLE, SESSIONS_FOLDER, SHIPPED_FOLDER, TURN_WRITABLE, TURNS_FOLDER, WORKSPACE_FOLDER } from "./layout";
+import { AGENTS_WORKSPACE, CAST_WORKSPACE, CHARACTER_CONFIG, CHARACTER_FOLDERS, CHAT_CONFIG, CHAT_FOLDERS, CHATS_FOLDER, GENERATED_FILES, GLOBAL_CONFIG, GLOBAL_FOLDERS, JOBS_FOLDER, MOUNTS, NOTES_FOLDER, SESSION_WRITABLE, SESSIONS_FOLDER, SHARED_WORKSPACE, SHIPPED_FOLDER, TURN_WRITABLE, TURNS_FOLDER, WORKSPACE_FOLDER } from "./layout";
 
 /** The levels, farthest first, as every chat has them. */
 export function treeLayers(): Layer[] {
   return [
     { level: "shipped", mount: MOUNTS.shipped, folders: { ...GLOBAL_FOLDERS }, config: GLOBAL_CONFIG },
     { level: "global", mount: MOUNTS.global, folders: { ...GLOBAL_FOLDERS }, config: GLOBAL_CONFIG },
-    { level: "character", mount: MOUNTS.character, folders: { ...CHARACTER_FOLDERS } },
+    { level: "character", mount: MOUNTS.character, folders: { ...CHARACTER_FOLDERS }, config: CHARACTER_CONFIG },
     { level: "chat", mount: "", folders: { ...CHAT_FOLDERS }, config: CHAT_CONFIG },
   ];
 }
@@ -36,14 +36,37 @@ export function safeId(what: string, id: string): string {
   return id;
 }
 
-/** A scope's places, its turn's folder named `turnFolder`; with no turn (a job's), its notes and its session's own folders. A chat's agents may also write in its lasting workspace (item 10); a job of no chat's are under `jobs/`, which has its notes and sessions alone. */
-export function placesOf(scope: RunScope, turnFolder: string | null): Places {
+/** Whom a scope's places are asked for (`FilesPort.places(scope, agent)`): its definition, and for an agent that plays a character the folder name of that cast character (`id8` of its id), null where the cast holds no character of the name it plays. */
+export interface PlacesFor {
+  definition: string;
+  character?: string | null;
+}
+
+/**
+ * A scope's places, its turn's folder named `turnFolder`; with no turn (a job's), its notes and its session's own folders. A chat's
+ * agents may also write in its lasting workspace's shared folder (item 10); a job of no chat's are under `jobs/`, which has its notes
+ * and sessions alone. Asked for an agent of a chat (item 10): the agent that plays a cast character reads and writes its character's
+ * own folder of the workspace and nothing else of the chat's level (`own`, `reads`; none at all while the cast holds no such
+ * character), so no character reaches another's keeping, the notes, the shared workspace or a turn's folders; every other agent writes
+ * in its definition's own folder of the workspace as well (`own`), reads the whole workspace, and reads and writes the characters'
+ * folders (`workspace/cast/`), so that the story's other agents may leave a character something to find.
+ */
+export function placesOf(scope: RunScope, turnFolder: string | null, agent?: PlacesFor): Places {
   const notes = `${NOTES_FOLDER}/`;
   const session = `${SESSIONS_FOLDER}/${safeId("session", scope.session)}/`;
-  const lasting = "chat" in scope && typeof scope.chat === "string" ? [notes, `${WORKSPACE_FOLDER}/`] : [notes];
-  if (scope.turn === undefined || turnFolder === null) return { notes, session, writable: [...lasting, ...SESSION_WRITABLE.map((f) => `${session}${f}/`)] };
-  const turn = `${session}${TURNS_FOLDER}/${turnFolder}/`;
-  return { notes, session, turn, writable: [...lasting, ...TURN_WRITABLE.map((f) => `${turn}${f}/`)] };
+  const ofChat = "chat" in scope && typeof scope.chat === "string";
+  const lasting = ofChat ? [notes, `${WORKSPACE_FOLDER}/${SHARED_WORKSPACE}/`] : [notes];
+  const turn = scope.turn === undefined || turnFolder === null ? undefined : `${session}${TURNS_FOLDER}/${turnFolder}/`;
+  const working = turn === undefined ? SESSION_WRITABLE.map((f) => `${session}${f}/`) : TURN_WRITABLE.map((f) => `${turn}${f}/`);
+  const places: Places = { notes, session, ...(turn !== undefined ? { turn } : {}), writable: [...lasting, ...working] };
+  if (agent === undefined || !ofChat) return places;
+  if (agent.character !== undefined) {
+    if (agent.character === null) return { ...places, writable: [], reads: [] };
+    const own = `${WORKSPACE_FOLDER}/${CAST_WORKSPACE}/${agent.character}/`;
+    return { ...places, writable: [own], own, reads: [own] };
+  }
+  const own = `${WORKSPACE_FOLDER}/${AGENTS_WORKSPACE}/${agent.definition.replace(/[^A-Za-z0-9_-]/g, "-")}/`;
+  return { ...places, writable: [...lasting, own, `${WORKSPACE_FOLDER}/${CAST_WORKSPACE}/`, ...working], own };
 }
 
 /** Where a writer may write: its places, and for RPH itself the session's folder too (`Writer`); the owner's own press (`OwnerWrite`) is listed as an agent is. */
@@ -51,9 +74,9 @@ export function writableFor(places: Places, writer: Writer | OwnerWrite): string
   return writer === "harness" ? [...places.writable, places.session] : places.writable;
 }
 
-/** Why the owner's own press may not write `at`: through the port only the config file of the chat's level or the global one is his to write (`OwnerWrite`). */
+/** Why the owner's own press may not write `at`: through the port only the config file of the chat's level, a character's or the global one is his to write (`OwnerWrite`). */
 export function ownerRefusalFor(at: Located): RefusalReason | undefined {
-  const config = at.level === "chat" ? CHAT_CONFIG : at.level === "global" ? GLOBAL_CONFIG : null;
+  const config = at.level === "chat" ? CHAT_CONFIG : at.level === "character" ? CHARACTER_CONFIG : at.level === "global" ? GLOBAL_CONFIG : null;
   if (config !== null && at.rest.length === 1 && at.rest[0] === config) return undefined;
   return at.level === "shipped" ? "mounted" : "yours";
 }

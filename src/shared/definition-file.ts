@@ -1,6 +1,7 @@
-// A definition's file made again from what the form sets (plan §5.4, §14 Agents): its header's `name: value` lines are set, added or taken out, every
+// A definition's file made again from what a form or a tool sets (plan §5.4, §14 Agents): its header's `name: value` lines are set, added or taken out, every
 // other line of the header (comments, fields the form does not hold, a field written over several lines) stays as it was, and its text is replaced
-// where the page edited it. The header is the file's front matter, between its two `---` lines.
+// where the page edited it. The header is the file's front matter, between its two `---` lines. The Agents page's change form and the Assistant's
+// agent_save both make the file this way.
 
 const OPEN = /^---[ \t]*\n/;
 const CLOSE = /(^|\n)---[ \t]*(\n|$)/;

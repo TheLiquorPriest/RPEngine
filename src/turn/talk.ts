@@ -1,0 +1,218 @@
+// The Assistant's threads (DESIGN-agents item 3): the user talks with his own agent outside the story, in threads that persist, of a
+// chat or of no chat. RPH keeps each thread (`harness.talk`, `harness.talks`: its conversation, its record, its run); RPE mints its
+// id (`TALK_SESSION`, so the turn lane offers it the Assistant's families), keeps which chat each id is of, tells the page what the
+// agent writes as it writes it, gives the agent the spoiler gate's state as the view `talk:gate`, and keeps the ids of the store's
+// changes each tool call in it made, so the thread's Undo undoes those and nothing else.
+//
+// The agent talked with is the user's `assistant.agent` at the thread's levels. A message's sink publishes to the live socket of the
+// thread's chat (of a thread of no chat, `LIVE_JOBS`, where its run's trace goes too): the agent's progress, thinking and words as
+// they come, and its end. A talk's writes land as the owner's own changes, no turn being named (`store.writeTarget`). Words a model
+// reads are in `.prompts/talk-gate.md` alone; code adds none.
+
+import type { Database } from "bun:sqlite";
+import type { AgentRef, FilesPort, Harness, JsonObject, JsonValue, Log, ReplyError, ReplySink, RunScope, TalkView, ToolResult, Usage } from "rp-harness/contract";
+import { shape } from "../app";
+import { portTexts, readConfig } from "../app/config-read";
+import { LIVE_JOBS, type LiveHub, liveKind } from "../app/live";
+import { TALK_SESSION } from "../assistant";
+import { ASSISTANT_AGENT } from "../assistant/settings";
+import { Lines } from "../iface";
+import type { Report, Store } from "../store";
+import type { Writes } from "./kv";
+import { guidanceTexts } from "./texts";
+
+const T = shape.text();
+
+/** The view the gate's state is given as. */
+export const TALK_GATE = "talk:gate";
+
+/** The part the gate's state, and a chat's view asked for in a thread of no chat, are worded by. */
+export const TALK_GATE_PART = "talk-gate";
+
+/** What a thread's agent writes, as the page is told it while it writes: a progress line, a piece of its thinking or of its words, its end, or its failure. */
+export const TALK_KIND = liveKind("talk", {
+  data: shape.object({
+    talk: T,
+    say: shape.oneOf("progress", "thinking", "content", "finish", "error"),
+    text: shape.optional(T),
+    agent: shape.optional(T),
+    error: shape.optional(shape.json()),
+  }),
+  does: "What the agent of one of his Assistant's threads writes, as it writes it: a progress line, a piece of its thinking (with whose it is) or of its words, the end of its answer, or how it failed. The thread's run's trace comes beside it.",
+});
+
+/** The names of a chat's own views (the world, the story, the cast, a turn's, the lore index's, the ruleset): in a thread of no chat each is answered by the part's line that says there is no chat. */
+const CHAT_VIEWS = /^(world|story|cast|turn|index|ruleset)(:|$)/;
+
+export interface TalksDeps {
+  db: Database;
+  writes: Writes;
+  store: Store;
+  files: FilesPort;
+  live: LiveHub;
+  log: Log;
+  now(): number;
+  /** The harness, once made: a thread is sent to only after it is. */
+  harness(): Harness;
+  /**
+   * Takes a chat on with its folders (`chatTaker`), as whatever names a chat first does: a thread's database lives in its chat's
+   * folder, which must stand before the thread's first message opens it. A chat Lumiverse does not have is refused in words.
+   */
+  place(user: string, chat: string): Promise<unknown>;
+}
+
+/** A thread as a page is given it: its id, its chat (null: of no chat), its agent, when it opened and was last at work, open or closed, its run while one goes on, its first line. */
+export interface TalkShown {
+  id: string;
+  chat: string | null;
+  agent: string;
+  opened: number;
+  last: number;
+  state: "open" | "closed";
+  run: string | null;
+  first: string;
+}
+
+/** A thread's view as the page is given it. */
+export function talkShown(view: TalkView): TalkShown {
+  return { id: view.session, chat: view.chat ?? null, agent: view.agent, opened: view.opened, last: view.last, state: view.state, run: view.run ?? null, first: view.first };
+}
+
+/** The ids of the store's changes a tool's answer names: the Assistant kit's receipt's, or an engine write's own (`details.changes`). */
+function changesOf(result: ToolResult): { ids: number[]; receipted: boolean } {
+  const details = result.details;
+  if (typeof details !== "object" || details === null || Array.isArray(details)) return { ids: [], receipted: false };
+  const receipt = details.receipt;
+  const kit = typeof receipt === "object" && receipt !== null && !Array.isArray(receipt) && Array.isArray(receipt.changes) ? receipt.changes : null;
+  const named = kit ?? details.changes;
+  return { ids: Array.isArray(named) ? named.filter((id): id is number => typeof id === "number" && Number.isInteger(id)) : [], receipted: kit !== null };
+}
+
+export class Talks {
+  readonly #d: TalksDeps;
+  /** The gate as each thread's newest message came with it, by user and thread; a thread no message reached since RPE started is shut. */
+  readonly #gates = new Map<string, boolean>();
+
+  constructor(deps: TalksDeps) {
+    this.#d = deps;
+  }
+
+  /** The thread of that id of the user's, as RPH keeps it; null where he has none. */
+  scopeOf(user: string, id: string): RunScope | null {
+    const row = this.#d.db.query<{ chat: string | null }, [string, string]>("SELECT chat FROM talk WHERE user = ? AND id = ?").get(user, id);
+    if (row === null) return null;
+    return row.chat === null ? { user, session: id } : { user, chat: row.chat, session: id };
+  }
+
+  /** A new thread of the chat (null: of no chat), opened by its first message; answered once RPH has the thread. */
+  async open(user: string, chat: string | null, message: string, gate: boolean): Promise<TalkShown> {
+    if (chat !== null) await this.#d.place(user, chat);
+    const id = `${TALK_SESSION}${crypto.randomUUID()}`;
+    await this.#d.writes.run((db) => db.run("INSERT INTO talk (user, id, chat, opened) VALUES (?, ?, ?, ?)", [user, id, chat, this.#d.now()]), "opening a thread of the Assistant");
+    const scope: RunScope = chat === null ? { user, session: id } : { user, chat, session: id };
+    return await this.send(scope, message, gate);
+  }
+
+  /**
+   * A message to the thread, with the gate as the page has it: RPH runs it, or, where the agent is at work, gives it to that work as
+   * `talk.whileBusy` says. Answered once RPH has the message's thread written (its record made, or opened again), not when the run ends.
+   */
+  async send(scope: RunScope, message: string, gate: boolean): Promise<TalkShown> {
+    const { harness, log } = this.#d;
+    const talk = harness().talk;
+    const talks = harness().talks;
+    if (talk === undefined || talks === undefined) throw new Error("RPH gives no talks: the Assistant needs RPH's build 3.");
+    this.#gates.set(`${scope.user}\u0000${scope.session}`, gate);
+    const agent = await this.agent(scope);
+    const sent = this.#d.now();
+    let settled = false;
+    const going = talk(scope, agent, message, this.#sink(scope)).then(
+      () => undefined,
+      (error: unknown) => log.error("A message to one of the Assistant's threads failed in RPH.", { talk: scope.session, error: error instanceof Error ? error.message : String(error) }),
+    );
+    void going.finally(() => {
+      settled = true;
+    });
+    for (;;) {
+      const view = await talks.get(scope);
+      if (view !== undefined && (view.last >= sent || settled)) return talkShown(view);
+      if (settled) throw new Error(`RPH kept no thread ${scope.session} for the message it was given.`);
+      // RPH writes the thread's record as the message's first step: the next turn of the event loop finds it, or finds it a little later.
+      await Bun.sleep(0);
+    }
+  }
+
+  /** The definition the thread's agent is (`assistant.agent`), as the thread's levels set it. */
+  async agent(scope: RunScope): Promise<string> {
+    const at = scope.chat === undefined ? { user: scope.user } : scope;
+    return String(readConfig(await portTexts(this.#d.files, at), this.#d.log, [ASSISTANT_AGENT]).value(ASSISTANT_AGENT));
+  }
+
+  /** What the agent writes, told to the page on the live socket as it comes. */
+  #sink(scope: RunScope): ReplySink {
+    const to = scope.chat ?? LIVE_JOBS;
+    const tell = (data: { say: "progress" | "thinking" | "content" | "finish" | "error"; text?: string; agent?: string; error?: JsonValue }): void => void TALK_KIND.publish(this.#d.live, to, { talk: scope.session, ...data });
+    return {
+      progress: (line: string) => tell({ say: "progress", text: line }),
+      thinking: (piece: { agent: AgentRef; text: string }) => tell({ say: "thinking", text: piece.text, agent: piece.agent.id }),
+      content: (delta: string) => tell({ say: "content", text: delta }),
+      finish: (_usage: Usage) => tell({ say: "finish" }),
+      error: (e: ReplyError) => tell({ say: "error", error: e as unknown as JsonValue }),
+    };
+  }
+
+  /** Whether the spoiler gate is open in a thread, as its newest message came with it; shut for a thread no message reached since RPE started, and for any run that is no thread's. */
+  gate(scope: RunScope): boolean {
+    return scope.session.startsWith(TALK_SESSION) && this.#gates.get(`${scope.user}\u0000${scope.session}`) === true;
+  }
+
+  /**
+   * A view given by name (the turn lane's views hook): the gate's state to any run that is given it, shut for a run no thread's message
+   * reached (a job that runs the Assistant's definition); and to a run of no chat, a thread's or a job's, a chat's own view, said to have
+   * no chat. Null for any other name.
+   */
+  async view(scope: RunScope, ref: string): Promise<string | null> {
+    const gate = ref === TALK_GATE;
+    if (!gate && !(scope.chat === undefined && CHAT_VIEWS.test(ref))) return null;
+    const text = await guidanceTexts(this.#d.files, scope.chat === undefined ? { user: scope.user } : scope, this.#d.log).read("prompts", TALK_GATE_PART);
+    const lines = text === undefined ? Lines.none() : Lines.parse(text, `.prompts/${TALK_GATE_PART}.md`);
+    return (gate ? lines.line(this.gate(scope) ? "gate_open" : "gate_shut") : lines.line("no_chat", { view: ref })) ?? null;
+  }
+
+  /**
+   * What a tool call in a thread changed: the ids its answer names are kept with the thread, and an answer that names them in its
+   * details alone (an engine write) carries them as its receipt too, which the agent reads, as the Assistant's own tools' answers do.
+   */
+  async made(scope: RunScope, tool: string, call: string, result: ToolResult): Promise<ToolResult> {
+    const { ids, receipted } = changesOf(result);
+    if (ids.length === 0) return result;
+    await this.#d.writes.run((db) => {
+      for (const id of ids) db.run("INSERT OR IGNORE INTO talk_change (user, talk, change, tool, call, at) VALUES (?, ?, ?, ?, ?, ?)", [scope.user, scope.session, id, tool, call, this.#d.now()]);
+    }, "keeping what a tool of the Assistant's thread changed");
+    if (receipted) return result;
+    // An engine write's answer (whole, or its own receipt of where the whole is kept) gains the receipt the Assistant's tools give.
+    const details = typeof result.details === "object" && result.details !== null && !Array.isArray(result.details) ? result.details : {};
+    const kept = typeof details.receipt === "object" && details.receipt !== null && !Array.isArray(details.receipt) ? details.receipt : {};
+    const receipt: JsonObject = { changed: [], changes: ids };
+    const parts = Array.isArray(details.parts) ? [...details.parts, "data"] : undefined;
+    return { ...result, content: [...result.content, { type: "text", text: JSON.stringify({ receipt }) }], details: { ...details, receipt: { ...kept, ...receipt }, ...(parts !== undefined ? { parts } : {}) } };
+  }
+
+  /** The changes each tool call of the thread made, by its call, in the order they were kept. */
+  changes(user: string, talk: string): Map<string, number[]> {
+    const out = new Map<string, number[]>();
+    for (const r of this.#d.db.query<{ call: string; change: number }, [string, string]>("SELECT call, change FROM talk_change WHERE user = ? AND talk = ? ORDER BY at, change").all(user, talk)) out.set(r.call, [...(out.get(r.call) ?? []), r.change]);
+    return out;
+  }
+
+  /** Whether a tool call of the thread made the change. */
+  madeIn(user: string, talk: string, change: number): boolean {
+    return this.#d.db.query<{ n: number }, [string, string, number]>("SELECT count(*) AS n FROM talk_change WHERE user = ? AND talk = ? AND change = ?").get(user, talk, change)?.n === 1;
+  }
+
+  /** Undoes a change the thread made, as the user's own (the store's `undo`: the changes reversing it are recorded at the chat's head, citing it). */
+  async undo(user: string, change: number): Promise<{ changes: readonly { id: number }[]; left: readonly Report[] }> {
+    const s = this.#d.store.user(user);
+    return await this.#d.writes.run(() => s.undo(change), "undoing a change of the Assistant's thread");
+  }
+}

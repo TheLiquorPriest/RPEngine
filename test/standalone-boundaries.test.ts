@@ -57,7 +57,9 @@ const RULES: Record<Zone, Rule> = {
   story: { zones: ["app", "store", "iface", "cast"], carried: PURE, harness: true },
   // The migration's database is whole: the story's writes count the lore's overlays, so it lays the lore's tables too. It reads Lumiverse through the adapter's door alone (R-2).
   migrate: { zones: ["app", "adapter", "store", "cast", "story", "build", "lore", "worlds"], carried: [...PURE, "backend"], helpers: true },
-  turn: { zones: ["app", "adapter", "store", "tree", "lore", "iface", "cast", "story"], carried: PURE, harness: true },
+  turn: { zones: ["app", "adapter", "store", "tree", "lore", "iface", "cast", "story", "assistant"], carried: PURE, harness: true },
+  // The Assistant's tools are the services the pages' routes call, whichever area holds them; the turn lane offers them to a talk.
+  assistant: { zones: ["app", "adapter", "store", "tree", "lore", "iface", "cast", "story", "turn", "worlds", "build", "play", "secrecy"], carried: PURE, harness: true },
   ui: { zones: [], carried: ["shared", "frontend"], sandboxed: true },
   ext: { zones: ["adapter", "secrecy"], carried: ["shared", "backend"], sandboxed: true },
   // Build's model jobs hold the world family's reads (iface); its lore tools read the secret marks of his books (secrecy).
@@ -199,6 +201,9 @@ describe("the standalone application's boundaries", () => {
           if (zone !== "ui") violations.push(`${rel} (${zone}): ${spec} belongs to the pages`);
         } else if (spec === "lumiverse-spindle-types") {
           if (zone !== "ext") violations.push(`${rel} (${zone}): Spindle's types belong to the extension`);
+        } else if (spec.startsWith("@codemirror/") || spec.startsWith("@lezer/")) {
+          // CodeMirror is the Files page's text editor's, in the kept chunk, never in the light part's file (scripts/build.ts, LIGHT_REFUSES).
+          if (!rel.startsWith("ui/kept/code-editor/")) violations.push(`${rel} (${zone}): ${spec} belongs to the kept text editor (ui/kept/code-editor/)`);
         } else {
           violations.push(`${rel} (${zone}): package ${spec} is not on the list`);
         }

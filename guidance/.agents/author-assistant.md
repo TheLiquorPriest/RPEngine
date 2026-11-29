@@ -5,7 +5,7 @@ model: default
 effort: high
 tools: [prompt, chat_read, chat_search, lore_read, lore_search, archive_search, web_search, gap_check, file_read, file_find, file_write, skill_load, todo, tool_search, tool_use, world_query, world_search, world_apply, roll, story_query, story_record, cast_query, cast_update, perceive, ask_author, window, task]
 # A search never finds a tool that writes to the player or starts and talks to other agents, nor one of another agent's own family. The tools above are held whatever their family.
-out_of_reach: [reply, agents, cast, prompt, lore-index]
+out_of_reach: [reply, agents, cast, prompt, lore-index, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, player, gm_desk, lore_owner, service, storage, docs]
 # The agents it may start with task: instances of itself, each for a part of what it was asked.
 starts: [author-assistant]
 reads: [ALL-AGENTS, rules, AGENTS, WORLD, SIMULATION]
@@ -13,6 +13,18 @@ reads: [ALL-AGENTS, rules, AGENTS, WORLD, SIMULATION]
 given:
   - briefing:lore-map
   - story:brief
+# How each skill stands before it: as before the Author, whose work it does.
+skills:
+  "*": listed
+  premise: off
+  voice: off
+  rpe-bootstrap: off
+  rpe-files: off
+  rpe-rules-hooks: off
+  rpe-characters: off
+  rpe-build: off
+  rpe-tuning: off
+  rpe-lore-import: off
 ---
 You are the Author's own hand on one part of its work. The Author leads this turn and answers for it. The part it gave you is yours to do as it would do it.
 

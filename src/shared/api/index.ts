@@ -58,6 +58,14 @@ export interface AgentShown {
   runsOn: DefinitionRun;
 }
 
+/** How each skill in force stands before each definition's agents in a chat (or for none: the shipped and global levels a new chat takes), for the Agents page's grid: each skill with its description, the level of its file, and its whole text's size in tokens at the chat's characters to a token (what `always` adds to every call of an agent); each definition with whether it can load skills (it holds `skill_load` or `tool_use`); and a cell for each definition and skill, as RPH reads it. */
+export interface AgentSkillsReply {
+  chat: string | null;
+  skills: { name: string; description: string; level: LayerLevel; tokens: number }[];
+  definitions: { name: string; loads: boolean }[];
+  cells: DefinitionSkill[];
+}
+
 /** Every definition in force for a chat, or for none: the shipped and global levels as a new chat takes them. */
 export interface AgentsReply {
   chat: string | null;
@@ -894,6 +902,15 @@ export interface DefinitionRun {
   limits?: DefinitionLimitsView;
 }
 
+/** How one skill stands before one definition's agents, as a run reads it: its mode; what says so, the first that names it (the setting `agents.<definition>.skills`'s entry for it at a level, the definition's `skills:` entry for it, the setting's `*`, the header's `*`; else the default, `listed`), with the entry (the skill's name or `*`) and the file that decides it; and the rules in force for the definition that put the skill before it when they fire. */
+export interface DefinitionSkill {
+  definition: string;
+  skill: string;
+  mode: SkillMode;
+  from: { by: "setting"; entry: string; level: LayerLevel; path: string } | { by: "header"; entry: string; level: LayerLevel; path: string } | { by: "default" };
+  rules: ({ name: string; path: string; level: LayerLevel; trigger: "always" | "pattern" | "question" | "moment" | "command" | "interval" })[];
+}
+
 /** One line of a difference between two texts: in both, only in the second, or only in the first. */
 export interface DiffRow {
   op: "same" | "added" | "removed";
@@ -1121,11 +1138,43 @@ export interface FileSwitchAsk {
   hook?: string;
 }
 
+/** One earlier version of a file of the user's: when it was kept, its size and its hash. */
+export interface FileVersionRow {
+  /** When it was kept, epoch milliseconds: the time of the save (or the delete) that replaced it. It names the version of this file, and `at` asks for it whole. */
+  at: number;
+  /** Its size in bytes. */
+  bytes: number;
+  /** Its SHA-256, lower-case hex, as a read of a file gives it. */
+  hash: string;
+}
+
+/** A file's earlier versions, the newest first, each with its time, size and hash; and, when one is asked for by its time, that version whole. */
+export interface FileVersionsReply {
+  /** The file's path in the chat's view. */
+  path: string;
+  /** Whether the file is not there now: it was deleted, and its versions were kept. */
+  gone: boolean;
+  versions: FileVersionRow[];
+  /** The version `at` asked for, whole; null when none was asked for. */
+  version: FileVersionText | null;
+}
+
+/** One earlier version of a file, whole. */
+export interface FileVersionText {
+  at: number;
+  bytes: number;
+  hash: string;
+  /** The file's text as it was. */
+  text: string;
+}
+
 /** The whole text of a file, written as the user at a level (for a file of another level, the user's own file of its name there); a chat's level names the chat. */
 export interface FileWriteAsk {
   level: LayerLevel;
   chat?: string | null;
   text: string;
+  /** The `hash` a read of the file gave. The write is made only if the file is still as that read found it; if it has changed since (or is gone), nothing is written and the answer is 409 with `hash`, the file's hash now (null where it is gone). Left out, the file is written whatever it holds. */
+  expect?: string;
 }
 
 /** What writing a file or switching its name answers: the file as the listing now shows it. */
@@ -1666,7 +1715,7 @@ export interface LiveBatch {
 }
 
 /** One event as the live socket sends it: of a chat (or of ~jobs, ~user, or an address), numbered from 1 for each, of one of the kinds the socket carries, with that kind's data; an event of a kind declared with a key carries it. */
-export type LiveEvent = { chat: string; seq: number; kind: "trace"; at: number; data: TraceRecord } | { chat: string; seq: number; kind: "delta"; at: number; data: TraceDelta } | { chat: string; seq: number; kind: "reply"; at: number; data: ReplyPiece } | { chat: string; seq: number; kind: "released"; at: number; data: ReplyReleased } | { chat: string; seq: number; kind: "state"; key: "state"; at: number; data: Record<string, never> } | { chat: string; seq: number; kind: "handler_failed"; at: number; data: { op: string; error: string; turn: string; change: number | null } } | { chat: string; seq: number; kind: "requests"; at: number; data: { waiting: number } } | { chat: string; seq: number; kind: "folder"; at: number; data: { turn: string; path: string } } | { chat: string; seq: number; kind: "job"; at: number; data: { job: JobRow } } | { chat: string; seq: number; kind: "empty_reply"; at: number; data: { turn: string; message: string; off: boolean } } | { chat: string; seq: number; kind: "history_hide"; at: number; data: { state: "done" | "failed"; words?: string; hidden?: number; shown?: number } } | { chat: string; seq: number; kind: "world"; at: number; data: WorldChanged } | { chat: string; seq: number; kind: "build_job"; at: number; data: BuildJobChanged } | { chat: string; seq: number; kind: "extension"; at: number; data: ExtensionStatusReply };
+export type LiveEvent = { chat: string; seq: number; kind: "trace"; at: number; data: TraceRecord } | { chat: string; seq: number; kind: "delta"; at: number; data: TraceDelta } | { chat: string; seq: number; kind: "reply"; at: number; data: ReplyPiece } | { chat: string; seq: number; kind: "released"; at: number; data: ReplyReleased } | { chat: string; seq: number; kind: "state"; key: "state"; at: number; data: Record<string, never> } | { chat: string; seq: number; kind: "handler_failed"; at: number; data: { op: string; error: string; turn: string; change: number | null } } | { chat: string; seq: number; kind: "requests"; at: number; data: { waiting: number } } | { chat: string; seq: number; kind: "folder"; at: number; data: { turn: string; path: string } } | { chat: string; seq: number; kind: "job"; at: number; data: { job: JobRow } } | { chat: string; seq: number; kind: "empty_reply"; at: number; data: { turn: string; message: string; off: boolean } } | { chat: string; seq: number; kind: "talk"; at: number; data: { talk: string; say: "progress" | "thinking" | "content" | "finish" | "error"; text?: string; agent?: string; error?: JsonValue } } | { chat: string; seq: number; kind: "history_hide"; at: number; data: { state: "done" | "failed"; words?: string; hidden?: number; shown?: number } } | { chat: string; seq: number; kind: "world"; at: number; data: WorldChanged } | { chat: string; seq: number; kind: "build_job"; at: number; data: BuildJobChanged } | { chat: string; seq: number; kind: "extension"; at: number; data: ExtensionStatusReply };
 
 /** What the live socket sends a page: that following a chat (or a name) began, with the number of its last event then; its events in order, with the numbers of those the hub dropped before them for a page that fell behind; or why it did not take what the page sent. */
 export type LiveMessage = { type: "following"; chat: string; seq: number } | { type: "events"; chat: string; events: LiveEvent[]; missed?: LiveMissed } | { type: "refused"; message: string };
@@ -2972,7 +3021,7 @@ export interface RuleFiring {
   title?: string;
   path: string;
   level: LayerLevel;
-  moment: "stream" | "tool-call" | "tool-result" | "after-message" | "run-end" | "turn-start" | "before-compaction" | "interval";
+  moment: "stream" | "tool-call" | "tool-result" | "after-message" | "run-end" | "turn-start" | "run-start" | "before-compaction" | "interval";
   watched?: "text" | "thinking" | "reply" | "arguments" | "result";
   agent: AgentRef;
   callId?: string;
@@ -3044,6 +3093,8 @@ export interface RuleView {
   why?: "off" | "needs" | "example" | "broken" | "judge";
   judge?: "part" | "yes" | "connection";
   replaces: { level: LayerLevel; path: string }[];
+  /** The skills whose whole text follows the rule's own, by name; absent where it names none. */
+  skills?: string[];
 }
 
 /** How a run ended, whether a reply was released, the limit or the failure, and what every agent of it spent. */
@@ -3309,7 +3360,7 @@ export interface SettingsValues {
   facts: InstallFact[];
 }
 
-/** A key written at a level, a chat's naming the chat (left out or null: no chat): its value, null to take the key away at that level, or `none: true` to set `~`. */
+/** A key written at a level, a chat's or a character's naming the chat (a character's: any chat of that character; left out or null: no chat): its value, null to take the key away at that level, or `none: true` to set `~`. */
 export interface SettingsWrite {
   level: LayerLevel;
   chat?: string | null;
@@ -3318,8 +3369,8 @@ export interface SettingsWrite {
   none?: boolean;
 }
 
-/** One of RPH's shapes of a value: a whole number, at least `least` and at most `most` where it has one; a number, at least `least` where it has one and at most `most` where it has one; one of `values`; yes or no; a line of text that is not blank; or a list of names. */
-export type SettingTakes = { type: "whole"; least: number; most?: number } | { type: "number"; least?: number; most?: number } | { type: "oneOf"; values: readonly string[] } | { type: "yesNo" } | { type: "text" } | { type: "texts" };
+/** One of RPH's shapes of a value: a whole number, at least `least` and at most `most` where it has one; a number, at least `least` where it has one and at most `most` where it has one; one of `values`; yes or no; a line of text that is not blank; a list of names; or a mapping of names, each to one of `values`. */
+export type SettingTakes = { type: "whole"; least: number; most?: number } | { type: "number"; least?: number; most?: number } | { type: "oneOf"; values: readonly string[] } | { type: "yesNo" } | { type: "text" } | { type: "texts" } | { type: "choices"; values: readonly string[] };
 
 /** A setting as the Settings page shows it. */
 export interface SettingView {
@@ -3394,6 +3445,9 @@ export interface SignInState {
   flow: string | null;
   ended: string | null;
 }
+
+/** How a skill stands before an agent: not shown and not loaded (`off`), in its list of skills (`listed`), its whole text in the agent's opening (`always`), or loaded by name or put before it by a rule (`when`). */
+export type SkillMode = "off" | "listed" | "always" | "when";
 
 /** A slice's kind, from the prompt map's fixed list. */
 export type SliceKind = "instructions" | "style" | "character" | "persona" | "world" | "note" | "lore" | "history" | "other";
@@ -3908,6 +3962,52 @@ export interface TakenKeyAsk {
 /** What a level may set a setting to: one of RPH's shapes; a table of names, each to a value of `of` (with `whole`, such a value alone for every name); or a list of records, each holding every field. */
 export type Takes = SettingTakes | { type: "table"; of: SettingTakes; whole?: true } | { type: "records"; fields: readonly { name: string; takes: SettingTakes; about: string }[] };
 
+/** One entry of a thread, oldest first: his message (`steer` or `followUp` where it joined the agent's work; `unanswered` where no run took it, stopped before its run took it or with the run failed or cut off first, so the thread's next run takes it first), the agent's answer with its thinking (`error` where it failed or was stopped), or one of its tool calls with its arguments, its answer (empty while it runs), `error` where it failed, and the ids of the store's changes it made, which Undo takes. */
+export type TalkEntryShown = { kind: "user"; id: string; at: number; text: string; steer?: true; followUp?: true; unanswered?: true } | { kind: "agent"; id: string; at: number; agent: AgentRef; text: string; thinking?: string; error?: true } | { kind: "tool"; id: string; at: number; agent: AgentRef; call: string; tool: string; arguments: JsonValue; answer: string; error?: true; changes: number[] };
+
+/** A message to a thread, and whether spoilers are open in the chat as the page has its gate. */
+export interface TalkMessage {
+  message: string;
+  gate: boolean;
+}
+
+/** A new thread: the chat it is of (null: of no chat), his first message, and whether spoilers are open in the chat as the page has its gate. */
+export interface TalkOpen {
+  chat: string | null;
+  message: string;
+  gate: boolean;
+}
+
+/** A thread and a page of its entries, oldest first, ending before the entry `before` asked for; `before`, where the page before this one ends, while earlier entries are left. */
+export interface TalkRead {
+  talk: TalkShown;
+  entries: TalkEntryShown[];
+  before: string | null;
+}
+
+/** A thread as it stands. */
+export interface TalkReply {
+  talk: TalkShown;
+}
+
+/** One of his Assistant's threads: its id, the chat it is of (null: of no chat), the agent it talks with, when it opened and was last at work, whether it is closed (a message opens it again), the run going on in it now (null while it is idle; the page follows it on the live socket), and the first line of its first message. */
+export interface TalkShown {
+  id: string;
+  chat: string | null;
+  agent: string;
+  opened: number;
+  last: number;
+  state: "open" | "closed";
+  run: string | null;
+  first: string;
+}
+
+/** Whether a run of the thread was going on (or one a restart cut off had not been followed by another) and was stopped, and the thread as it stands. */
+export interface TalkStopped {
+  stopped: boolean;
+  talk: TalkShown;
+}
+
 /** A tap that manages, recorded at once as his own edit: one of the world's actions done at once (money, a group, gear, a vehicle); one ✎ form (a hint, the time, a thing, things with a label, or a field); the World page's edit of values and facts; or an edit of operations ("Make this a property"). */
 export type TapAsk = { kind: "action"; action: string; params: { [key: string]: JsonValue }; source: string; text?: string; now?: boolean; tell?: boolean } | { kind: "fix"; fix: { hint: string } | { time: string } | { thing: JsonValue } | { things: JsonValue[]; label: string } | { entity: string; field: string; value: JsonValue }; tell?: boolean } | { kind: "edit"; ops: EditOpAsk[]; tell?: boolean } | { kind: "ops"; ops: JsonValue[]; tell?: boolean };
 
@@ -4011,13 +4111,22 @@ export interface TreeDiffReply {
 /** What a file of the tree is: one the user writes, a note an agent keeps, or one RPE makes again. */
 export type TreeFileKind = "yours" | "notes" | "generated";
 
-/** One file of the tree, as text: the whole of a short one, and of a long one the lines or bytes asked for (the page's setting `files.readLines` of its lines when none is asked), with its size and its count of lines. */
+/** One thing RPH found wrong with a file, in its own words: the line it is on where it names one, and what it says. */
+export interface TreeFileProblem {
+  /** The line it is on, from 1; absent for a problem of the file as a whole. */
+  line?: number;
+  message: string;
+}
+
+/** One file of the tree, as text: the whole of a short one, and of a long one the lines or bytes asked for (the page's setting `files.readLines` of its lines when none is asked), with its size, its count of lines and the hash of the whole file, which a write names to be made only if the file is still as it was read. */
 export interface TreeFileReply {
   path: string;
   level: LayerLevel;
   kind: TreeFileKind;
   /** The file's size in bytes. */
   bytes: number;
+  /** The SHA-256 of the whole file, not of the part read, lower-case hex: send it as a write's `expect`. */
+  hash: string;
   editable: boolean;
   /** The part read, whole lines or the bytes asked for. */
   text: string;
@@ -4066,8 +4175,8 @@ export interface TreeFileRow {
   editedOn?: string | null;
   /** Why RPH leaves it out though it is the nearest of its name and not switched off: what its `needs:` names is not in force, or its header does not parse; null when nothing does. */
   held?: "needs" | "broken" | null;
-  /** What RPH found wrong with it, in its own words, line by line. */
-  problems?: string[];
+  /** What RPH found wrong with it, in its own words, each with the line it is on where RPH names one. */
+  problems?: TreeFileProblem[];
   /** The agents whose stacks it joins: a file `stack.instructions` names or an agent reads. */
   joins?: string[];
   /** For a level's hooks file (`hooks.yml` in its hooks folder): each hook it names, as RPH's hook reader takes it. */
@@ -4464,6 +4573,11 @@ export interface ValueHistoryReply {
   next: string | null;
 }
 
+/** The files of the chat's view that have earlier versions kept, by path, each with how many, when the newest was kept and whether the file is gone (deleted, its versions kept): where a deleted file's versions are found by its name. */
+export interface VersionedFilesReply {
+  files: { path: string; versions: number; last: number; gone: boolean }[];
+}
+
 /** One thing waiting on the user, by what it is, each with its press and whether it is done: his GUIDANCE.md, his own agents (with the pins carried for each and the tools it names that no longer exist) and skills, a model choice with no match, a paused chat's question, a staged change, a chat's chips and rollback, the filing, a file no row names, a pin carried for the Author, a text set apart. */
 export type WaitingOnUser = { kind: "guidance"; path: string; done: boolean } | { kind: "agent"; id: string; path: string; done: boolean; pins: string[]; deadTools: string[] } | { kind: "skill"; id: string; path: string; done: boolean } | { kind: "connection"; where: string; connection: string; agent: string | null; path: string | null; done: boolean } | { kind: "paused"; chat: string; questions: number; answered: "keep" | "discard" | null; done: boolean } | { kind: "staged"; chat: string; staged: number; done: boolean } | { kind: "chat"; chat: string; chips: number; reviewCards: number; rollback: boolean; done: boolean } | { kind: "filing"; chat: string; characters: number; notes: boolean; done: boolean } | { kind: "row"; path: string; done: boolean } | { kind: "pin"; file: string; role: string; done: boolean } | { kind: "text"; id: string; reason: string; missing: string[]; path: string; done: boolean };
 
@@ -4775,6 +4889,16 @@ export interface ApiRoutes {
     query: { chat?: string };
     body: undefined;
     reply: AgentToolsReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** How each skill in force stands before each definition's agents in a chat, for the Agents page's grid: the mode in force and what says so (a setting at a level, the definition's header, or the default), the rules that put it before an agent, each skill's description, level and size in tokens, and whether each definition can load skills. */
+  "GET /api/v1/agents/skills": {
+    params: Record<string, never>;
+    query: { chat?: string };
+    body: undefined;
+    reply: AgentSkillsReply;
     paged: false;
     long: false;
     joined: false;
@@ -6569,7 +6693,27 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
-  /** One file of the tree, as text: a short file whole, a long one the lines (`line`, `lines`) or the bytes (`offset`, `length`) asked for, `files.readLines` lines when it asks for none; with the file's size and its count of lines, and whether it goes on. */
+  /** The files of the chat's view that have earlier versions kept, each with how many there are, when the newest was kept and whether the file is gone: a file deleted without its versions has them listed here by its name. With no chat, the global level's. */
+  "GET /api/v1/files-versions": {
+    params: Record<string, never>;
+    query: { chat?: string };
+    body: undefined;
+    reply: VersionedFilesReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** The earlier versions kept of one of the user's own files (each save keeps the text before it, up to the `files.versionsKept` setting), the newest first, each with when it was kept, its size and its hash; with `at`, that version whole. A deleted file is asked for by the name it had, and answered `gone`. */
+  "GET /api/v1/files-versions/*": {
+    params: { "*": string };
+    query: { chat?: string; at?: number };
+    body: undefined;
+    reply: FileVersionsReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** One file of the tree, as text: a short file whole, a long one the lines (`line`, `lines`) or the bytes (`offset`, `length`) asked for, `files.readLines` lines when it asks for none; with the file's size, its count of lines, the hash of the whole file (a write's `expect`) and whether it goes on. */
   "GET /api/v1/files/*": {
     params: { "*": string };
     query: { chat?: string; line?: number; lines?: number; offset?: number; length?: number };
@@ -6579,7 +6723,7 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
-  /** Writes a file's whole text as the user at a level (for a file of another level, the user's own file of its name there); says the file as the listing now shows it. */
+  /** Writes a file's whole text as the user at a level (for a file of another level, the user's own file of its name there); says the file as the listing now shows it. With `expect`, the hash a read of the file gave, it writes only if the file is still as that read found it: a file that has changed since, or is gone, is answered 409 with its `hash` now (null where it is gone) and nothing is written. */
   "PUT /api/v1/files/*": {
     params: { "*": string };
     query: Record<string, never>;
@@ -6589,10 +6733,10 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
-  /** Removes a file of the user's; for one in place of a default, that is resetting to the default. "Delete" on a shipped file writes its name in the `stack.off` list of the level named (the chat's when a chat is named, else the global level's), so the shipped file stays and is not in force. A folder of the user's goes when it is empty; one that holds anything is refused in words that say what it holds, until `contents` asks for it to go with all it holds. */
+  /** Removes a file of the user's; for one in place of a default, that is resetting to the default. The text it held is kept as its last earlier version, and its earlier versions stay, listed by its name (`/api/v1/files-versions`), unless `dropVersions` says they go with it. "Delete" on a shipped file writes its name in the `stack.off` list of the level named (the chat's when a chat is named, else the global level's), so the shipped file stays and is not in force. A folder of the user's goes when it is empty; one that holds anything is refused in words that say what it holds, until `contents` asks for it to go with all it holds. */
   "DELETE /api/v1/files/*": {
     params: { "*": string };
-    query: { chat?: string; level?: "global" | "chat"; contents?: boolean };
+    query: { chat?: string; level?: "global" | "chat"; contents?: boolean; dropVersions?: boolean };
     body: undefined;
     reply: { removed: string; switchedOff?: LayerLevel };
     paged: false;
@@ -7299,6 +7443,76 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
+  /** His Assistant's threads of one chat, or of no chat, the newest opened first, a page at a time: each with its agent, when it opened and was last at work, whether it is closed, its first line, and the run going on in it now. */
+  "GET /api/v1/talks": {
+    params: Record<string, never>;
+    query: { chat: string; limit?: number; cursor?: string };
+    body: undefined;
+    reply: { items: TalkShown[]; next: string | null };
+    paged: true;
+    long: false;
+    joined: false;
+  };
+  /** Opens a new thread with his Assistant (the agent `assistant.agent` names), of a chat or of no chat, and sends it his first message with the chat's spoiler gate as the page has it. Answers the thread at once; the agent's answer comes on the live socket as it is written. */
+  "POST /api/v1/talks": {
+    params: Record<string, never>;
+    query: Record<string, never>;
+    body: TalkOpen;
+    reply: TalkReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** One of his threads and a page of its entries, oldest first: the newest `talk.entriesPage` of them, or `limit`, ending before the entry `before` names. Each tool call comes with the ids of the store's changes it made. */
+  "GET /api/v1/talks/:talk": {
+    params: { talk: string };
+    query: { before?: string; limit?: number };
+    body: undefined;
+    reply: TalkRead;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Undoes one change a tool call of his thread made, as his own: the changes reversing it are recorded at the chat's head, citing it. Says what was recorded and what is left, as report codes and in the play answers' words. */
+  "POST /api/v1/talks/:talk/changes/:change/undo": {
+    params: { talk: string; change: string };
+    query: Record<string, never>;
+    body: undefined;
+    reply: UndoReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Closes one of his threads and its session, as his own close: it stays listed, and his next message to it opens it again. A run going on in it goes on. */
+  "POST /api/v1/talks/:talk/close": {
+    params: { talk: string };
+    query: Record<string, never>;
+    body: undefined;
+    reply: TalkReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Sends a message to one of his threads with the chat's spoiler gate as the page has it: a run of its own where the agent is idle (a closed thread opens again), or, where it is at work, a message into that work as `talk.whileBusy` says. Taken at once (202); the answer comes on the live socket. */
+  "POST /api/v1/talks/:talk/messages": {
+    params: { talk: string };
+    query: Record<string, never>;
+    body: TalkMessage;
+    reply: TalkReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Stops the run going on in one of his threads and waits for it to end; after a restart, the run the restart cut off. */
+  "POST /api/v1/talks/:talk/stop": {
+    params: { talk: string };
+    query: Record<string, never>;
+    body: undefined;
+    reply: TalkStopped;
+    paged: false;
+    long: false;
+    joined: false;
+  };
   /** "Update now": RPE restarts onto its new app file once no turn or job runs, whatever update.restart says, and answers where that stands. */
   "POST /api/v1/update": {
     params: Record<string, never>;
@@ -7743,6 +7957,12 @@ export interface RawRoutes {
     answers: "JSON: `{ kept: true }`, or 400 for a record the extension does not send";
     joined: false;
   };
+  /** One file of the tree whole, as it is on disk, for a download: its bytes with its name. `chat` (a query) names the chat whose view the path is of; with none, the shipped level and the user's own. */
+  "GET /api/v1/files-raw/*": {
+    params: { "*": string };
+    answers: "the file's bytes, `application/octet-stream`, with its name in `content-disposition: attachment`; 404 for no such file";
+    joined: false;
+  };
   /** The live socket: a page follows chats on it (and ~jobs, ~user, or an address RPE gave it), and is sent each one's events in order (the live kinds), held to the token it opened with. */
   "GET /api/v1/live": {
     params: Record<string, never>;
@@ -7791,6 +8011,8 @@ export interface LiveKinds {
   job: { job: JobRow };
   /** A turn ended before a word of its reply went out, and the empty reply Lumiverse kept for it stays in the chat, by its turn and message; `off` says the setting lumiverse.reply.removeEmpty is off (false: it is on, and taking the reply away failed). The page says what to do with it. */
   empty_reply: { turn: string; message: string; off: boolean };
+  /** What the agent of one of his Assistant's threads writes, as it writes it: a progress line, a piece of its thinking (with whose it is) or of its words, the end of its answer, or how it failed. The thread's run's trace comes beside it. */
+  talk: { talk: string; say: "progress" | "thinking" | "content" | "finish" | "error"; text?: string; agent?: string; error?: JsonValue };
   /** RPE's hide of old messages in Lumiverse for the chat ended: `done` with how many it hid (`hidden`) or showed again (`shown`), or `failed` with the words of why (the next turn tries again). The chat's activity line shows a failure. */
   history_hide: { state: "done" | "failed"; words?: string; hidden?: number; shown?: number };
   /** A world of his changed: the page reads what it shows of that world again. */

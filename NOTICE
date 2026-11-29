@@ -108,6 +108,31 @@ and, from the "legacy" branch (@ cc90c1af), src/engine/world.ts, src/engine/ques
 src/engine/resolve.ts (companionLife) and src/engine/companions.test.ts. A comparison of
 LumiRPEngine's src/ and test/ against these files found no shared code or structure.
 
+Adapted from story-skills by Daniel Dewhurst (https://github.com/danjdewhurst/story-skills @
+929d6a598de2d9ca9ae30bf85051b78a31d0a81b), MIT, with no story-skills text retained. Each skill below
+takes the craft its sources teach and is new prose written for roleplay played turn by turn, in
+LumiRPEngine's own terms and tools; none of their sentences, file names or commands is carried over:
+
+  - story-skills skills/scene-craft and the outline part of skills/chapter-writing
+      ->  LumiRPEngine guidance/.skills/scene-craft/SKILL.md
+  - story-skills skills/interactive-fiction  ->  LumiRPEngine guidance/.skills/player-agency/SKILL.md
+  - story-skills skills/revision-continuity and skills/series-continuity
+      ->  LumiRPEngine guidance/.skills/continuity/SKILL.md
+  - story-skills skills/plot-structure and skills/discovery-drafting
+      ->  LumiRPEngine guidance/.skills/story-arcs/SKILL.md
+  - story-skills skills/theme-craft  ->  LumiRPEngine guidance/.skills/theme/SKILL.md
+  - story-skills skills/genre-craft  ->  LumiRPEngine guidance/.skills/genre/SKILL.md
+  - story-skills skills/voice-style and skills/line-editing  ->  LumiRPEngine guidance/.skills/prose-craft/SKILL.md
+  - story-skills skills/voice-style  ->  LumiRPEngine guidance/.skills/voice/SKILL.md
+  - story-skills skills/verse-craft  ->  LumiRPEngine guidance/.skills/verse/SKILL.md
+  - story-skills skills/research  ->  LumiRPEngine guidance/.skills/research/SKILL.md
+  - story-skills skills/worldbuilding  ->  LumiRPEngine guidance/.skills/worldbuilding/SKILL.md
+  - story-skills skills/premise-workshop  ->  LumiRPEngine guidance/.skills/premise/SKILL.md
+  - story-skills skills/character-management  ->  part of LumiRPEngine guidance/.skills/casting/SKILL.md
+    (a character's own goal, their voice in the base, their relationships and their arc)
+
+story-skills' licence text is in THIRD-PARTY-NOTICES.md.
+
 Third-party code in the built bundles:
 
   - LumiAH (https://github.com/TheLiquorPriest/LumiAH, MIT), the `lumi-ah` package: its extension
@@ -116,5 +141,9 @@ Third-party code in the built bundles:
     along: among them the Anthropic SDK (MIT), the OpenAI SDK (Apache-2.0), and Google's Gen AI SDK
     and auth libraries (Apache-2.0).
   - dist/frontend.js also contains Preact (MIT).
+  - dist/widget.js, the extension's second file, and the web app's chunk in dist/ui/ that holds the
+    kept views contain CodeMirror 6 (https://codemirror.net, MIT, by Marijn Haverbeke and others):
+    the Files page's text editor, with the Lezer parser packages, style-mod, w3c-keyname, crelt and
+    find-cluster-break it brings (MIT).
 
 Each package, its version, copyright notice and licence text are in THIRD-PARTY-NOTICES.md.

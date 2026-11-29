@@ -7,11 +7,11 @@ import type { Advice, LayerLevel, SettingView } from "../../../shared/api";
 import { isRecord, type JsonValue } from "../../../shared/json";
 import { bytesWords, duration, num } from "../../words";
 
-/** Where a change made on the page goes: his own file for every chat, or the chat's own. */
-export type ChangeLevel = "global" | "chat";
+/** Where a change made on the page goes: his own file for every chat, for every chat of the open chat's character, or the chat's own. */
+export type ChangeLevel = "global" | "character" | "chat";
 
 /** Each level as a setting's row says it is set there. */
-export const SET_AT_WORDS: Readonly<Record<LayerLevel, string>> = { shipped: "as shipped", global: "for every chat", character: "for this character", chat: "for this chat" };
+export const SET_AT_WORDS: Readonly<Record<LayerLevel, string>> = { shipped: "as shipped", global: "for every chat", character: "for this character's chats", chat: "for this chat" };
 
 // ---------------------------------------------------------------- values as said
 

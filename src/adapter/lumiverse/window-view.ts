@@ -40,6 +40,9 @@ export interface WindowShown {
   hiddenByRpe: number;
 }
 
+/** The chat's window as its marker reads it, for a chat of the signed-in user: the route serves it, and the Assistant's tools of the story call it. */
+export type ChatWindow = (user: string, chat: string) => Promise<WindowShown>;
+
 /** The marker's counts from the window's facts and the path: `readable` is the chat's setting that lets agents read the messages the user hid. */
 export function windowShown(path: readonly { id: string; index: number; hidden: boolean | "rpe" }[], view: WindowView, readable: boolean): WindowShown {
   const hiddenByRpe = path.filter((s) => s.hidden === "rpe").length;

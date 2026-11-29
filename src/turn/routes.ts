@@ -27,6 +27,7 @@ import { toldOf, toldRows } from "./events";
 import { TURN_FILES } from "./folder";
 import { jobRowOf, jobsOfTurns } from "./jobs";
 import type { Turns } from "./lane";
+import { listChats } from "./chats";
 import { turnRecordFields } from "./record";
 import { CARRIED_SESSION, playedUnder, type RunRecord } from "./runs";
 import { turnSettings } from "./settings";
@@ -40,6 +41,7 @@ import type { AskedLine, FeedbackSettled } from "./requests";
 import { reviewRoutes } from "./review";
 import { replyRoutes } from "./replies";
 import { stateRoutes } from "./state-routes";
+import { talkRoutes } from "./talk-routes";
 import { worldRoutes } from "./world-routes";
 import { type ChangeView, chatsReply, fileReply, folderReply, requestReply, type RunView, settleReply, stopReply, type TurnFileEntry, turnReply, turnsReply, valuesShown, worldReply } from "./shapes";
 import { FEEDBACK_CONFIRMED, FEEDBACK_CORRECTED, FEEDBACK_TOLD, NO_SESSION } from "./turns";
@@ -137,7 +139,11 @@ function fileName(rest: string): string {
   return names.join("/");
 }
 
-export function turnRoutes(deps: TurnRoutesDeps) {
+/**
+ * What the turn routes read of a chat's turns, as functions, for the parts of RPE that list a chat's turns, read one and list its folder as
+ * the page does (the Assistant's tools): each does what its route did, in the same words of refusal, and the routes call them.
+ */
+export function turnOps(deps: TurnRoutesDeps) {
   const { turns } = deps;
 
   /**
@@ -402,6 +408,78 @@ export function turnRoutes(deps: TurnRoutesDeps) {
       .filter((t) => t.closedBy === null && (t.opened === turn || t.touched === turn || t.rows.some((row) => row.turn === turn)))
       .map((t) => ({ id: t.id, text: said(t.fields.text), state: said(t.fields.state), stakes: said(t.fields.stakes) }));
   };
+  return {
+    notJoined,
+    turnOf,
+    filesOf,
+    read: turnRead,
+    /** A chat's turns, newest first, each with what its runs spent together, the jobs its runs started, what the kept rows of its calls weigh, and each of its runs by itself; `before` is a turn's id, and older ones follow it. */
+    async list(user: string, chat: string, ask: { limit?: number | undefined; before?: string | undefined }) {
+      const { turnsPage } = await turnSettings(turns.files, { user, chat, session: NO_SESSION }, turns.env.log);
+      const limit = Math.min(ask.limit ?? turnsPage.size, turnsPage.most);
+      if (ask.before !== undefined) notJoined(user, chat, ask.before);
+      const kept = turns.runs.ofChatKept(user, chat, limit + 1, ask.before);
+      const listed = kept.slice(0, limit);
+      const under = listed.flatMap((r) => playedUnder(r.turn, turns.runs.ofTurn(user, r.turn)));
+      const jobs = jobsUnder(user, under);
+      const weighed = await weighedUnder(user, under);
+      // Each turn with its runs one by one: the list says what a turn is and what became of its reply from the run that answered, and what a later run did beside it.
+      const rowOf = (r: RunRecord) => ({
+        ...summary(user, chat, r, jobs, weighed),
+        runs: turns.runs.ofTurn(user, r.turn).map((run, i) => ({ nth: i + 1, kind: run.kind, status: run.status, error: run.error, timings: momentsOf(run), usage: run.usage ?? NO_USAGE })),
+      });
+      return { turns: listed.map(rowOf), more: kept.length > limit };
+    },
+    /** The whole of a turn's folder, every level down, each entry with its size; none for a turn that has no folder. */
+    async files(user: string, chat: string, turn: string) {
+      const { scope, folder } = await filesOf(user, chat, turn);
+      if (folder === null) return { files: [] as TurnFileEntry[] };
+      // The whole folder, every level down: it holds what one turn wrote. Where the file host stopped short of it, what it found is
+      // listed and how it stopped is said.
+      const found = await turns.files.find(scope, { by: "list", path: folder, depth: Number.POSITIVE_INFINITY, limit: Number.POSITIVE_INFINITY });
+      const listed = (found.status === "found" ? found.hits : [])
+        .filter((hit) => hit.path.startsWith(folder) && hit.path.length > folder.length)
+        .map((hit) => ({ name: hit.path.slice(folder.length).replace(/\/$/, ""), bytes: hit.bytes ?? 0, folder: hit.type === "folder" }));
+      const files: TurnFileEntry[] = listed.map((e) => (e.folder ? { ...e, bytes: listed.filter((f) => !f.folder && f.name.startsWith(`${e.name}/`)).reduce((n, f) => n + f.bytes, 0) } : e));
+      return { files, ...(found.status === "found" && found.stopped !== undefined ? { stopped: found.stopped } : {}) };
+    },
+    /** Stops a turn going on now; says whether it was running. */
+    async stop(user: string, chat: string, turn: string) {
+      turnOf(user, chat, turn);
+      return { stopped: await turns.lane.stop(user, turn) };
+    },
+    /** Settle now: a run on the chat's newest turn that writes nothing into the chat; the turn and the run begun, or a refusal in the turn-errors part's words (409). */
+    async settle(user: string, chat: string) {
+      const settling = await turns.lane.settle(user, chat);
+      if ("refused" in settling) throw new RouteError(409, settling.refused);
+      return settling;
+    },
+    /** One file of a turn's folder, by its path below the folder, as text; no path leaves the folder. */
+    async file(user: string, chat: string, turn: string, path: string) {
+      const { scope, folder } = await filesOf(user, chat, turn);
+      const name = fileName(path);
+      const read = folder === null ? null : await turns.files.read(scope, `${folder}${name}`);
+      if (folder === null || read?.status !== "read" || !read.path.startsWith(folder)) throw new RouteError(404, `Turn ${turn}'s folder has no file ${name}.`);
+      return { name, text: read.text };
+    },
+    /** One model call's request, by its file below the turn's folder (a run's `requests`), rebuilt exactly as it was sent; where it cannot be, it says so and shows nothing. */
+    async request(user: string, chat: string, turn: string, path: string) {
+      const { scope, folder } = await filesOf(user, chat, turn);
+      const name = fileName(path);
+      const rebuilt = folder === null ? undefined : await turns.harness.rebuildRequest(scope, `${folder}${name}`);
+      if (rebuilt === undefined) throw new RouteError(404, `Turn ${turn}'s folder has no request ${name}.`);
+      return rebuilt.same ? { name, same: true, messages: rebuilt.messages, tools: rebuilt.tools } : { name, same: false, messages: [], tools: [] };
+    },
+  };
+}
+
+/** What the turn routes read of a chat's turns, as functions (`turnOps`). */
+export type TurnOps = ReturnType<typeof turnOps>;
+
+export function turnRoutes(deps: TurnRoutesDeps) {
+  const { turns } = deps;
+  const ops = turnOps(deps);
+  const { notJoined, turnOf, read: turnRead } = ops;
 
   const runQuery = {
     run: shape.optional(shape.text(), "One of the turn's runs, by RPH's own id for it (its records' `run`), that `from` counts in; the turn's first when left out. Every record of each run that began after it is given whole."),
@@ -416,26 +494,8 @@ export function turnRoutes(deps: TurnRoutesDeps) {
       group: "chats",
       does: "The chats RPE played, the most recently played first, then the chats its store holds that it has not played (one a migration carried, one a world was attached to, one where something of it was kept before its first turn: a change, a setting, a job), by name. A chat a page only read is not among them.",
       reply: chatsReply,
-      handle: async ({ user }) => {
-        // The chats played on RPE, newest first; then each chat the store holds that RPE has played no turn of (one a migration imported,
-        // one taken on when something of it was kept before its first turn; a read takes no chat on), by name. Played is the store's one
-        // test (`playedIn`): a chat whose only run of RPE's was a Settle now on a carried turn is not.
-        // Each says whether it was played, and whether the store has a world for it, so a page offers a world's panels only there.
-        const store = turns.store.user(user);
-        const played = turns.runs.chats(user).filter((c) => store.playedIn(c.chat));
-        const ran = new Set(played.map((c) => c.chat));
-        const row = async (chat: string, last: number | null) => ({
-          id: chat,
-          name: (await deps.chatName(chat)) ?? "",
-          lastTurnAt: last,
-          running: turns.runs.ofChat(user, chat).length > 0,
-          played: last !== null,
-          world: (store.chat(chat)?.world ?? null) !== null,
-        });
-        const unplayed = await Promise.all(store.chats().flatMap((c) => (ran.has(c.id) ? [] : [row(c.id, null)])));
-        unplayed.sort((a, b) => a.name.localeCompare(b.name) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-        return { chats: [...(await Promise.all(played.map((c) => row(c.chat, c.last)))), ...unplayed] };
-      },
+      // The one list of chats, which the Assistant's `chats_list` reads too (`chats.ts`).
+      handle: async ({ user }) => ({ chats: await listChats(turns, user, deps.chatName) }),
     }),
     route({
       method: "GET",
@@ -449,22 +509,7 @@ export function turnRoutes(deps: TurnRoutesDeps) {
       },
       reply: turnsReply,
       joined: true,
-      handle: async ({ user, params, query }) => {
-        const { turnsPage } = await turnSettings(turns.files, { user, chat: params.chat, session: NO_SESSION }, turns.env.log);
-        const limit = Math.min(query.limit ?? turnsPage.size, turnsPage.most);
-        if (query.before !== undefined) notJoined(user, params.chat, query.before);
-        const kept = turns.runs.ofChatKept(user, params.chat, limit + 1, query.before);
-        const listed = kept.slice(0, limit);
-        const under = listed.flatMap((r) => playedUnder(r.turn, turns.runs.ofTurn(user, r.turn)));
-        const jobs = jobsUnder(user, under);
-        const weighed = await weighedUnder(user, under);
-        // Each turn with its runs one by one: the list says what a turn is and what became of its reply from the run that answered, and what a later run did beside it.
-        const rowOf = (r: RunRecord) => ({
-          ...summary(user, params.chat, r, jobs, weighed),
-          runs: turns.runs.ofTurn(user, r.turn).map((run, i) => ({ nth: i + 1, kind: run.kind, status: run.status, error: run.error, timings: momentsOf(run), usage: run.usage ?? NO_USAGE })),
-        });
-        return { turns: listed.map(rowOf), more: kept.length > limit };
-      },
+      handle: ({ user, params, query }) => ops.list(user, params.chat, query),
     }),
     route({
       method: "GET",
@@ -501,10 +546,7 @@ export function turnRoutes(deps: TurnRoutesDeps) {
       does: "Stops a turn going on now; says whether it was running.",
       reply: stopReply,
       joined: true,
-      handle: async ({ user, params }) => {
-        turnOf(user, params.chat, params.turn);
-        return { stopped: await turns.lane.stop(user, params.turn) };
-      },
+      handle: ({ user, params }) => ops.stop(user, params.chat, params.turn),
     }),
     route({
       method: "POST",
@@ -514,11 +556,7 @@ export function turnRoutes(deps: TurnRoutesDeps) {
       does: "Settle now: a run on the chat's newest turn that writes nothing into the chat; answers the turn and the run begun, or a refusal in the turn-errors part's words.",
       reply: settleReply,
       // The run begins and goes on after the answer, which names it; a refusal is told in the turn-errors part's words.
-      handle: async ({ user, params }) => {
-        const settling = await turns.lane.settle(user, params.chat);
-        if ("refused" in settling) throw new RouteError(409, settling.refused);
-        return settling;
-      },
+      handle: ({ user, params }) => ops.settle(user, params.chat),
     }),
     route({
       method: "GET",
@@ -528,18 +566,7 @@ export function turnRoutes(deps: TurnRoutesDeps) {
       does: "The whole of a turn's folder, every level down, each entry with its size; none for a turn that has no folder.",
       reply: folderReply,
       joined: true,
-      handle: async ({ user, params }) => {
-        const { scope, folder } = await filesOf(user, params.chat, params.turn);
-        if (folder === null) return { files: [] as TurnFileEntry[] };
-        // The whole folder, every level down: it holds what one turn wrote. Where the file host stopped short of it, what it found is
-        // listed and how it stopped is said.
-        const found = await turns.files.find(scope, { by: "list", path: folder, depth: Number.POSITIVE_INFINITY, limit: Number.POSITIVE_INFINITY });
-        const listed = (found.status === "found" ? found.hits : [])
-          .filter((hit) => hit.path.startsWith(folder) && hit.path.length > folder.length)
-          .map((hit) => ({ name: hit.path.slice(folder.length).replace(/\/$/, ""), bytes: hit.bytes ?? 0, folder: hit.type === "folder" }));
-        const files: TurnFileEntry[] = listed.map((e) => (e.folder ? { ...e, bytes: listed.filter((f) => !f.folder && f.name.startsWith(`${e.name}/`)).reduce((n, f) => n + f.bytes, 0) } : e));
-        return { files, ...(found.status === "found" && found.stopped !== undefined ? { stopped: found.stopped } : {}) };
-      },
+      handle: ({ user, params }) => ops.files(user, params.chat, params.turn),
     }),
     route({
       method: "GET",
@@ -549,13 +576,7 @@ export function turnRoutes(deps: TurnRoutesDeps) {
       does: "One file of a turn's folder, by its path below the folder, as text; no path leaves the folder.",
       reply: fileReply,
       joined: true,
-      handle: async ({ user, params }) => {
-        const { scope, folder } = await filesOf(user, params.chat, params.turn);
-        const name = fileName(params["*"]);
-        const read = folder === null ? null : await turns.files.read(scope, `${folder}${name}`);
-        if (folder === null || read?.status !== "read" || !read.path.startsWith(folder)) throw new RouteError(404, `Turn ${params.turn}'s folder has no file ${name}.`);
-        return { name, text: read.text };
-      },
+      handle: ({ user, params }) => ops.file(user, params.chat, params.turn, params["*"]),
     }),
     route({
       method: "GET",
@@ -565,13 +586,7 @@ export function turnRoutes(deps: TurnRoutesDeps) {
       does: "One model call's request, by its file below the turn's folder (a run's `requests`), rebuilt exactly as it was sent; where it cannot be, it says so and shows nothing.",
       reply: requestReply,
       joined: true,
-      handle: async ({ user, params }) => {
-        const { scope, folder } = await filesOf(user, params.chat, params.turn);
-        const name = fileName(params["*"]);
-        const rebuilt = folder === null ? undefined : await turns.harness.rebuildRequest(scope, `${folder}${name}`);
-        if (rebuilt === undefined) throw new RouteError(404, `Turn ${params.turn}'s folder has no request ${name}.`);
-        return rebuilt.same ? { name, same: true, messages: rebuilt.messages, tools: rebuilt.tools } : { name, same: false, messages: [], tools: [] };
-      },
+      handle: ({ user, params }) => ops.request(user, params.chat, params.turn, params["*"]),
     }),
     route({
       method: "GET",
@@ -613,6 +628,7 @@ export function turnRoutes(deps: TurnRoutesDeps) {
     ...requestRoutes(turns),
     ...promptRoutes(turns),
     ...stateRoutes(turns),
+    ...talkRoutes(turns),
     ...worldRoutes(turns),
     ...givenRoutes(turns),
     ...liveRoutes(turns),

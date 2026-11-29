@@ -338,12 +338,92 @@ function openNow(record: StoryRecord, part: SpanPart): string | null {
   return current !== null && current.closedBy === null ? current.id : null;
 }
 
-export function storyRoutes(deps: StoryRoutesDeps) {
-  /** A page of the timeline holds the story's own bound of items (`story.queryItems`) unless the caller asks for fewer; at most ten times that. */
-  const sizes = async ({ params, user }: { params: Readonly<Record<string, string>>; user: string | null }): Promise<{ default: number; most: number }> => {
-    const size = { ...STORY_DEFAULTS, ...(user === null ? {} : await deps.settings(user, params.chat ?? "")) }.queryItems;
-    return { default: size, most: size * 10 };
+/** The most items a page of the timeline holds (ten times the story's own bound), and how many it holds unless the caller asks for fewer: the story's own bound (`story.queryItems`). */
+async function pageSizes(deps: StoryRoutesDeps, user: string | null, chat: string): Promise<{ default: number; most: number }> {
+  const size = { ...STORY_DEFAULTS, ...(user === null ? {} : await deps.settings(user, chat)) }.queryItems;
+  return { default: size, most: size * 10 };
+}
+
+/**
+ * What the Story page does, as functions, for the parts of RPE that read and correct the story as the page does (the Assistant's tools):
+ * each does what its route did, in the story's own words of refusal, and the routes call them.
+ */
+export function storyOps(deps: StoryRoutesDeps) {
+  return {
+    /** A chat's story record, at its newest turn or as it stood at one of its turns; each list bounded by the story's own setting, read further back with `part` and `skip`. */
+    read: (user: string, chat: string, ask: { turn?: string | undefined; part?: StoryListPart | undefined; skip?: number | undefined }) =>
+      inWords(deps, user, chat, async (): Promise<StoryAnswer> => {
+        const turn = asked(deps.store, user, chat, ask.turn);
+        const part = ask.part ?? null;
+        const skip = ask.skip ?? 0;
+        const size = { ...STORY_DEFAULTS, ...(await deps.settings(user, chat)) }.queryItems;
+        const r = readingAt(deps.store, user, chat, turn);
+        const list = (p: StoryListPart): StoryList => bounded(r, listOf(r, p), size, part === null || part === p ? skip : 0);
+        const premise = r.record.of("premise", true)[0];
+        const view = turn === null ? r.s.view(chat) : r.s.viewAt(turn);
+        return {
+          chat,
+          turn,
+          now: r.clock === null ? null : r.clock.text(r.clock.now),
+          listed: size,
+          timeline: { chapter: list("chapter"), scene: list("scene"), beat: list("beat") },
+          current: { chapter: openNow(r.record, "chapter"), scene: openNow(r.record, "scene") },
+          model: { premise: premise === undefined ? null : itemShown(r, premise, null), thread: list("thread"), arc: list("arc"), player: list("player"), canon: list("canon"), retcon: list("retcon"), record: list("record") },
+          horizon: r.record.horizon.map((h) => {
+            const ref = view.resolve(h.at);
+            return { at: h.at, ref, name: ref === null ? null : view.nameOf(ref), depth: h.depth };
+          }),
+          futures: list("future"),
+        };
+      }),
+    /** Corrects any field of any item of the story record, as the player's own change placed after the chat's newest reply on its own line. */
+    correct: (user: string, chat: string, body: StoryCorrect) =>
+      inWords(deps, user, chat, async (): Promise<StoryCorrected> => {
+        chatHeld(deps.store, user, chat);
+        const said = await corrected(deps, user, chat, body);
+        const r = readingAt(deps.store, user, chat, null);
+        const item = r.record.items.get(body.id.trim()) as StoryItem;
+        return { changed: true, said, item: itemShown(r, item, item.part === "premise" ? null : placesOf(r.record, item.part)(item)) };
+      }),
+    /** The chat's chapters, scenes and beats as one list in the chat's order, oldest first, a page at a time; no more than the page's most (ten times the story's own bound), the first page's size unless fewer are asked. */
+    timeline: (user: string, chat: string, ask: { after?: string | undefined; limit?: number | undefined }) =>
+      inWords(deps, user, chat, async (): Promise<StoryTimelinePage> => {
+        const sizes = await pageSizes(deps, user, chat);
+        return timelinePage(readingAt(deps.store, user, chat, null), ask.after, Math.min(ask.limit ?? sizes.default, sizes.most));
+      }),
+    /** What the record covers of the whole chat, with the prompt's window and the count above its edge. */
+    coverage: (user: string, chat: string) =>
+      inWords(deps, user, chat, async (): Promise<StoryCoverageAnswer> => {
+        const window = (await deps.window?.(user, chat)) ?? { edge: null, hiddenReadable: false };
+        return coverageAnswer(readingAt(deps.store, user, chat, null), chat, window);
+      }),
+    /** The story so far as the next briefing gives it to the Author, worked out at the chat's head. */
+    soFar: (user: string, chat: string) =>
+      inWords(deps, user, chat, async (): Promise<StorySoFarAnswer> => {
+        if (deps.soFar === undefined) throw new Refused(404, "so_far_unavailable");
+        const { text, tokens, budget, leftOut } = await deps.soFar(user, chat);
+        return { text, tokens, budget, leftOut };
+      }),
+    /** Strikes an item of the story record, or takes its strike back, as the player's own change; says whether anything was recorded and the item as it stands. */
+    strike: (user: string, chat: string, body: StoryStrike) =>
+      inWords(deps, user, chat, async (): Promise<StoryStruck> => {
+        chatHeld(deps.store, user, chat);
+        const ask = strikeOf(body);
+        const changed = await struck(deps, user, chat, ask);
+        const r = readingAt(deps.store, user, chat, null);
+        const item = r.record.items.get(ask.id) as StoryItem;
+        return { changed, item: itemShown(r, item, item.part === "premise" ? null : placesOf(r.record, item.part)(item)) };
+      }),
   };
+}
+
+/** What the Story page does (`storyOps`). */
+export type StoryOps = ReturnType<typeof storyOps>;
+
+export function storyRoutes(deps: StoryRoutesDeps) {
+  const ops = storyOps(deps);
+  /** A page of the timeline holds the story's own bound of items (`story.queryItems`) unless the caller asks for fewer; at most ten times that. */
+  const sizes = ({ params, user }: { params: Readonly<Record<string, string>>; user: string | null }) => pageSizes(deps, user, params.chat ?? "");
   const refusal = formWords(deps);
   return [
     route({
@@ -360,31 +440,7 @@ export function storyRoutes(deps: StoryRoutesDeps) {
       reply: storyReply,
       joined: true,
       refusal,
-      handle: ({ user, params, query }) =>
-        inWords(deps, user, params.chat, async (): Promise<StoryAnswer> => {
-          const turn = asked(deps.store, user, params.chat, query.turn);
-          const part = query.part ?? null;
-          const skip = query.skip ?? 0;
-          const size = { ...STORY_DEFAULTS, ...(await deps.settings(user, params.chat)) }.queryItems;
-          const r = readingAt(deps.store, user, params.chat, turn);
-          const list = (p: StoryListPart): StoryList => bounded(r, listOf(r, p), size, part === null || part === p ? skip : 0);
-          const premise = r.record.of("premise", true)[0];
-          const view = turn === null ? r.s.view(params.chat) : r.s.viewAt(turn);
-          return {
-            chat: params.chat,
-            turn,
-            now: r.clock === null ? null : r.clock.text(r.clock.now),
-            listed: size,
-            timeline: { chapter: list("chapter"), scene: list("scene"), beat: list("beat") },
-            current: { chapter: openNow(r.record, "chapter"), scene: openNow(r.record, "scene") },
-            model: { premise: premise === undefined ? null : itemShown(r, premise, null), thread: list("thread"), arc: list("arc"), player: list("player"), canon: list("canon"), retcon: list("retcon"), record: list("record") },
-            horizon: r.record.horizon.map((h) => {
-              const ref = view.resolve(h.at);
-              return { at: h.at, ref, name: ref === null ? null : view.nameOf(ref), depth: h.depth };
-            }),
-            futures: list("future"),
-          };
-        }),
+      handle: ({ user, params, query }) => ops.read(user, params.chat, query),
     }),
     route({
       method: "POST",
@@ -395,14 +451,7 @@ export function storyRoutes(deps: StoryRoutesDeps) {
       body: storyCorrectBody,
       reply: storyCorrectReply,
       refusal,
-      handle: ({ user, params, body }) =>
-        inWords(deps, user, params.chat, async (): Promise<StoryCorrected> => {
-          chatHeld(deps.store, user, params.chat);
-          const said = await corrected(deps, user, params.chat, body);
-          const r = readingAt(deps.store, user, params.chat, null);
-          const item = r.record.items.get(body.id.trim()) as StoryItem;
-          return { changed: true, said, item: itemShown(r, item, item.part === "premise" ? null : placesOf(r.record, item.part)(item)) };
-        }),
+      handle: ({ user, params, body }) => ops.correct(user, params.chat, body),
     }),
     route({
       method: "GET",
@@ -413,10 +462,7 @@ export function storyRoutes(deps: StoryRoutesDeps) {
       reply: storyTimelineReply,
       paged: { sizes },
       refusal,
-      handle: ({ user, params, query }) =>
-        inWords(deps, user, params.chat, (): StoryTimelinePage => {
-          return timelinePage(readingAt(deps.store, user, params.chat, null), query.after, query.limit);
-        }),
+      handle: ({ user, params, query }) => ops.timeline(user, params.chat, query),
     }),
     route({
       method: "GET",
@@ -426,11 +472,7 @@ export function storyRoutes(deps: StoryRoutesDeps) {
       does: "What the record covers of the whole chat: every stretch of messages with the same marks, in and out of the prompt's window, each hidden message, the window's edge, and how many messages above that edge the record does not cover.",
       reply: storyCoverageReply,
       refusal,
-      handle: ({ user, params }) =>
-        inWords(deps, user, params.chat, async (): Promise<StoryCoverageAnswer> => {
-          const window = (await deps.window?.(user, params.chat)) ?? { edge: null, hiddenReadable: false };
-          return coverageAnswer(readingAt(deps.store, user, params.chat, null), params.chat, window);
-        }),
+      handle: ({ user, params }) => ops.coverage(user, params.chat),
     }),
     route({
       method: "GET",
@@ -440,12 +482,7 @@ export function storyRoutes(deps: StoryRoutesDeps) {
       does: "The story so far as the next briefing gives it to the Author, worked out at the chat's head: its text, its size against its budget, and each stretch it had no room for.",
       reply: storySoFarReply,
       refusal,
-      handle: ({ user, params }) =>
-        inWords(deps, user, params.chat, async (): Promise<StorySoFarAnswer> => {
-          if (deps.soFar === undefined) throw new Refused(404, "so_far_unavailable");
-          const { text, tokens, budget, leftOut } = await deps.soFar(user, params.chat);
-          return { text, tokens, budget, leftOut };
-        }),
+      handle: ({ user, params }) => ops.soFar(user, params.chat),
     }),
     route({
       method: "POST",
@@ -456,15 +493,7 @@ export function storyRoutes(deps: StoryRoutesDeps) {
       body: storyStrikeBody,
       reply: storyStrikeReply,
       refusal,
-      handle: ({ user, params, body }) =>
-        inWords(deps, user, params.chat, async (): Promise<StoryStruck> => {
-          chatHeld(deps.store, user, params.chat);
-          const ask = strikeOf(body);
-          const changed = await struck(deps, user, params.chat, ask);
-          const r = readingAt(deps.store, user, params.chat, null);
-          const item = r.record.items.get(ask.id) as StoryItem;
-          return { changed, item: itemShown(r, item, item.part === "premise" ? null : placesOf(r.record, item.part)(item)) };
-        }),
+      handle: ({ user, params, body }) => ops.strike(user, params.chat, body),
     }),
   ] as const;
 }

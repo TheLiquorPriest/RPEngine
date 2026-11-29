@@ -14,6 +14,7 @@ export const MOMENT_WORDS: Readonly<Record<RuleFiring["moment"], string>> = {
   "after-message": "after a message",
   "run-end": "at a run's end",
   "turn-start": "at a turn's start",
+  "run-start": "at the start of an agent's run",
   "before-compaction": "before a compaction",
   interval: "on its turns",
 };

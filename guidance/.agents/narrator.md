@@ -4,7 +4,14 @@ description: Writes the prose of a reply from the Author's brief, on the prompt 
 model: default
 effort: medium
 tools: []
+# It holds no tool, and so reaches none by searching; the Assistant's families are named for a definition of your own made from this one.
+out_of_reach: [chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, player, gm_desk, lore_owner, service, storage, docs]
 reads: [WRITING]
+# prose-craft stands in its opening on every reply. verse is given by name only: the narrator makes no verse, and the rule verse-in-brief has the Author put a song's words in the brief.
+skills:
+  "*": off
+  prose-craft: always
+  verse: when
 given:
   - prompt:*(as sent, with the preset's sampling and prefill)
   - brief

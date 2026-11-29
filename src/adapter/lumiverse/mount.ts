@@ -34,7 +34,7 @@ import { type LumiverseCalls, lumiverseCalls } from "./lumiverse-calls";
 import { createFeedback, type EarlierPrompt } from "./feedback";
 import { createLoreCheck } from "./lore-check";
 import { CHAT_MESSAGES_PATH, readMessages } from "./messages";
-import { CHAT_WINDOW_PATH, type WindowViewOf, windowShown } from "./window-view";
+import { CHAT_WINDOW_PATH, type ChatWindow, type WindowViewOf, windowShown } from "./window-view";
 import { CONFIRM_PATH, EXTENSION_IDENTIFIER, EXTENSION_STATUS_PATH, LIVE_PATH, readCheckStopped, readConfirmAsk, readLiveAsk, START_PATH, STOPPED_PATH, USER_HEADER, type Confirmed, type ExtensionStatus, type Registration, type StartFacts } from "./pipe-wire";
 import { type EndpointCall, modelsEndpoint, type OwnerPass, providerEndpoint, type TurnPlayer } from "./provider";
 import { preferDatabase, type LumiverseReads } from "./reads";
@@ -335,9 +335,23 @@ export function lumiverseDoor(lanes: AdapterLanes, deps: AdapterDeps): Lumiverse
       return handler(body, handlers.user, parts);
     };
 
+  /** The chat's history window as its marker reads it, for the route that serves the marker and for the Assistant's tools: the signed-in user's own chats alone. */
+  const chatWindow: ChatWindow = async (user, chat) => {
+    if (handlers === null || parts === null) throw new RouteError(503, NOT_SET_UP);
+    if (user !== handlers.user) throw new RouteError(403, "This RPE belongs to another Lumiverse user.");
+    const [found, rpe] = await Promise.all([parts.reads.path(chat), lanes.rpeHidden(chat)]);
+    if (found === null) throw new RouteError(404, "The signed-in user has no such chat.");
+    // A message RPE hid is told apart from one he hid: its text is the story's, so it counts above the window whatever his setting.
+    const path = found.map((s) => ({ id: s.id, index: s.index, user: s.role === "user", hidden: s.hidden && rpe.has(s.id) ? ("rpe" as const) : s.hidden }));
+    const [view, readable] = await Promise.all([lanes.windowView(chat, path), lanes.hiddenReadable(chat)]);
+    return windowShown(path, view, readable);
+  };
+
   const area: Area = {
     name: "lumiverse",
     liveKinds: [EXTENSION_KIND],
+    // How the extension stands with RPE, as the status route answers it, for the Assistant's service tools; the marker's own reading, as the Assistant's tools of the story call it.
+    fills: { assistant: { extension, chatWindow: () => chatWindow } },
     async mount(at) {
       app = at;
       // Every connection that is RPE's is let in by its own key (RPE's own, or one taken at the swap), for the models that key is paired with, and answered under its own model name (R-109).
@@ -415,16 +429,7 @@ export function lumiverseDoor(lanes: AdapterLanes, deps: AdapterDeps): Lumiverse
           group: "chats",
           does: "What the chat's history window is now, for its marker: whether it is on, the first history message it keeps on the chat's current path (with the step and the hold as the chat's settings set them), the message just above it, how many messages lie above, and how many of those the story does not cover yet; only the signed-in user's own chats.",
           reply: chatWindowReply,
-          handle: async ({ user, params }) => {
-            if (handlers === null || parts === null) throw new RouteError(503, NOT_SET_UP);
-            if (user !== handlers.user) throw new RouteError(403, "This RPE belongs to another Lumiverse user.");
-            const [found, rpe] = await Promise.all([parts.reads.path(params.chat), lanes.rpeHidden(params.chat)]);
-            if (found === null) throw new RouteError(404, "The signed-in user has no such chat.");
-            // A message RPE hid is told apart from one he hid: its text is the story's, so it counts above the window whatever his setting.
-            const path = found.map((s) => ({ id: s.id, index: s.index, user: s.role === "user", hidden: s.hidden && rpe.has(s.id) ? ("rpe" as const) : s.hidden }));
-            const [view, readable] = await Promise.all([lanes.windowView(params.chat, path), lanes.hiddenReadable(params.chat)]);
-            return windowShown(path, view, readable);
-          },
+          handle: ({ user, params }) => chatWindow(user, params.chat),
         }),
         rawRoute({
           method: "POST",

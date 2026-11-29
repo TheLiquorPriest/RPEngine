@@ -9,6 +9,7 @@
 // ("run it again"), and its RPH job is started never to go on by itself after a restart (`afterRestart`), so it spends no call whose
 // proposals nothing would keep.
 
+import { isTalk } from "../../assistant/kit";
 import type { AgentRef, FilesPort, HostTool, JobRefusal, JobsApi, JobState, JobView, Log, ToolCtx, ToolResult, UserSessionScope } from "rp-harness/contract";
 import type { ViewHook } from "../../app";
 import { type LinesPart, loadGuidance, type PromptPart } from "../../app/guidance";
@@ -123,8 +124,9 @@ export class ModelJobs {
         parameters: described(spec.properties, spec.required, text),
         run: async (args: JsonValue, ctx: ToolCtx): Promise<ToolResult> => {
           const live = await this.liveOf(ctx.scope.user, ctx.agent);
-          if (live === null) return new Reply(lines).line("no_chat_run", { tool: spec.name }).fail().result();
-          // The world is the job's: the reads name it, so none of them looks for a chat's.
+          // A job reads the world it was started on; a talk of no chat (the Assistant's) reads the stored world its call names. Any other run of no chat has none.
+          if (live === null && !isTalk(ctx.scope)) return new Reply(lines).line("no_chat_run", { tool: spec.name }).fail().result();
+          // The world is the job's, or the talk's call names it: the reads name it, so none of them looks for a chat's.
           const call: Call = {
             scope: { user: ctx.scope.user, chat: "", session: ctx.scope.session },
             agent: ctx.agent,
@@ -138,7 +140,7 @@ export class ModelJobs {
             tree: readPart("", ".prompts/world-state.md"),
           };
           try {
-            return (await spec.run({ ...objectOf(args), world: live.job.world }, call)).result();
+            return (await spec.run({ ...objectOf(args), ...(live === null ? {} : { world: live.job.world }) }, call)).result();
           } catch (error) {
             if (ctx.signal.aborted) throw error;
             return faultAnswer(lines, spec.name, error, undefined, "");

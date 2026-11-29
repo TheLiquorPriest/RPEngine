@@ -5,7 +5,7 @@
 //
 // - dist/rpe.js: the application (STANDALONE-PLAN §4.4, §4.6), one file that runs under Bun with
 //   nothing installed beside it: RPH and pi are bundled in. What it reads from disk as it runs lies
-//   beside it (`BESIDE_APP`): RPE's shipped guidance, RPH's own shipped files and the web app. In a
+//   beside it (`BESIDE_APP`): RPE's shipped guidance, RPH's own shipped files, RPE's documents and RPH's, and the web app. In a
 //   bundle every module's `import.meta.url` is the bundle's own, so each place is stamped into it as
 //   a path from there; run from source, the code that finds a place takes the one in the source tree.
 // - dist/backend.js and dist/frontend.js: the light extension (§4.3), as spindle.json names them. The
@@ -47,6 +47,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import pkg from "../package.json";
 import { statedHash, STATEMENT_FILE, statementOf, statementText } from "../src/app/build-statement";
 import { installScan } from "./install-scan";
+import { writeFamilyList } from "./assistant/families";
 import { writeCallList } from "./ui/calls";
 import { writeGmSectionList } from "./ui/gm-sections";
 import { writePageList } from "./ui/pages";
@@ -87,6 +88,10 @@ const BESIDE_APP = {
   harness: { stamp: "process.env.RPH_GUIDANCE_DIR", dir: "guidance-harness" },
   /** The web app, served at /ui/. */
   ui: { stamp: "process.env.RPE_UI_DIR", dir: OUT.ui },
+  /** RPE's documents, the repository's docs/: the running copy always holds those of the build it runs. */
+  docs: { stamp: "process.env.RPE_DOCS_DIR", dir: "docs" },
+  /** RPH's documents, the harness package's docs/. */
+  harnessDocs: { stamp: "process.env.RPH_DOCS_DIR", dir: "docs-harness" },
 } as const;
 
 /** What a server needs of dist/ to run RPE: the application and what it reads beside itself. */
@@ -104,9 +109,10 @@ const LEFT_OUT: readonly string[] = ["supports-color"];
 const APPLICATION = /^(?:src\/(?:app|store|turn|tree|iface|cast|story|lore|migrate|ui|cli)\/|node_modules\/|\.\.\/)/;
 
 /**
- * What the extension's first file may not hold, by its path from the repository's root: the previous build's packs and engine code, Build's own, and the kept views the second file carries (`src/ui/kept/chunk.ts`).
+ * What the extension's first file may not hold, by its path from the repository's root: the previous build's packs and engine code, Build's own, the kept views the
+ * second file carries (`src/ui/kept/chunk.ts`), and the Files page's text editor with CodeMirror and the packages it brings (the editor's contract, `types.ts`, aside).
  */
-const LIGHT_REFUSES = /^src\/(?:packs\/|engine\/|frontend\/(?:build|gm|things)\/|frontend\/play\/(?!activity\.)|frontend\/(?:packs|palette|overlays)\.|ui\/kept\/(?:build|catalog|chunk|editor|money|things)\.|ui\/kept\/gm\/|ui\/kept\/play\/mount\.)/;
+const LIGHT_REFUSES = /^(?:src\/(?:packs\/|engine\/|frontend\/(?:build|gm|things)\/|frontend\/play\/(?!activity\.)|frontend\/(?:packs|palette|overlays)\.|ui\/kept\/(?:build|catalog|chunk|editor|money|things)\.|ui\/kept\/gm\/|ui\/kept\/code-editor\/(?!types\.)|ui\/kept\/play\/mount\.)|node_modules\/(?:@codemirror|@lezer|@marijn|style-mod|w3c-keyname|crelt)\/)/;
 
 /** Builds everything but the pages. */
 const NO_PAGES = "--no-pages";
@@ -228,6 +234,8 @@ async function main(argv: readonly string[]): Promise<number> {
 
     // Bun's metafile names each input by its path from here.
     process.chdir(ROOT);
+    // The Assistant's families are the files of their folder, so their list is made from the folder first.
+    writeFamilyList();
     // The shells offer the pages the folders hold, so the list of them is made from the folders first.
     if (pages) {
       writePageList();
@@ -239,7 +247,7 @@ async function main(argv: readonly string[]): Promise<number> {
     const sha = git(ROOT, ["rev-parse", "--short=8", "HEAD"])?.trim() ?? null;
     const sources = ["src", "guidance", "docs", "schemas", "package.json", "bun.lock", "tsconfig.json", "bunfig.toml", "scripts/build.ts"];
     const harnessSha = ownCheckout(harness) ? (git(harness, ["rev-parse", "--short=8", "HEAD"])?.trim() ?? null) : null;
-    const linked = harnessSha === null ? null : { sha: harnessSha, changed: (git(harness, ["status", "--porcelain", "--", "src", "guidance", "package.json", "bun.lock"]) ?? "").trim() !== "" };
+    const linked = harnessSha === null ? null : { sha: harnessSha, changed: (git(harness, ["status", "--porcelain", "--", "src", "guidance", "docs", "package.json", "bun.lock"]) ?? "").trim() !== "" };
     const dirty = sha !== null && ((git(ROOT, ["status", "--porcelain", "--", ...sources]) ?? "").trim() !== "" || linked?.changed === true);
     // A harness that is a checkout of its own beside this one is not named by this repository's commit,
     // so the id names it too: a rebuild after a change to the harness alone is another build, and a
@@ -264,6 +272,8 @@ async function main(argv: readonly string[]): Promise<number> {
     if (version.code !== 0 || version.out !== `rpe ${id}`) fail(`${OUT.app} --version said "${version.out}" (exit ${version.code}${version.err === "" ? "" : `, ${version.err}`}), not "rpe ${id}"`);
     copyShipped(ROOT, "guidance", join(STAGE, BESIDE_APP.guidance.dir));
     copyShipped(harness, "guidance", join(STAGE, BESIDE_APP.harness.dir));
+    copyShipped(ROOT, "docs", join(STAGE, BESIDE_APP.docs.dir));
+    copyShipped(harness, "docs", join(STAGE, BESIDE_APP.harnessDocs.dir));
 
     if (pages) {
       const from = (path: string): string => relative(dirname(FRONTEND_ENTRY), join(ROOT, path));
@@ -314,6 +324,8 @@ async function main(argv: readonly string[]): Promise<number> {
     add(OUT.statement, "the hash of every file a server runs or reads beside the application");
     folder(BESIDE_APP.guidance.dir, "RPE's shipped guidance");
     folder(BESIDE_APP.harness.dir, "RPH's own shipped files");
+    folder(BESIDE_APP.docs.dir, "RPE's documents");
+    folder(BESIDE_APP.harnessDocs.dir, "RPH's documents");
     add(OUT.backend, "the extension's backend");
     if (pages) {
       add(OUT.frontend, "the extension's frontend");

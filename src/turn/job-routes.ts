@@ -173,7 +173,11 @@ export interface JobRoutesDeps {
   shared(): ConfigRead;
 }
 
-export function jobRoutes(deps: JobRoutesDeps) {
+/**
+ * What the Jobs page's routes do to the user's jobs, as functions, for the parts of RPE that list, start, answer, cancel and start again a
+ * job as the page does (the Assistant's tools): each does what its route did, in the same words of refusal, and the routes call them.
+ */
+export function jobOps(deps: JobRoutesDeps) {
   const { turns } = deps;
   const jobs = turns.harness.jobs;
 
@@ -229,6 +233,99 @@ export function jobRoutes(deps: JobRoutesDeps) {
     return { off: held.off, held: held.held, limits };
   };
 
+  return {
+    jobOf,
+    start,
+    control,
+    /** His jobs a page at a time, of every chat or of one, in the states named (a comma between two) or in any, the newest started first, each by its row. */
+    async list(user: string, ask: { chat?: string | undefined; state?: string | undefined; limit: number; after?: string | undefined }) {
+      const shared = deps.shared();
+      const states = ask.state === undefined ? undefined : statesIn(ask.state);
+      const page = await jobs.list({
+        user,
+        ...(ask.chat !== undefined ? { chat: ask.chat } : {}),
+        ...(states !== undefined ? { states } : {}),
+        limit: ask.limit,
+        ...(ask.after !== undefined ? { cursor: ask.after } : {}),
+      });
+      return { items: page.jobs.map((job) => jobRowOf(job, shared)), next: page.next ?? null };
+    },
+    /** Cancels a job; one that has ended already is given as it ended. */
+    async cancel(user: string, id: string): Promise<{ job: JobView }> {
+      const job = await jobOf(user, id);
+      return { job: (await jobs.cancel(user, job.id)) ?? job };
+    },
+    /** Starts again a job that was interrupted by a restart, failed or was cancelled: a new job of his with the same agent, brief, attachments and limits, tied to no turn. */
+    again: (user: string, id: string) => control(jobs.again(user, id)),
+    /** Answers a job that asks whether to go on: it goes on in its own session, to the point it asks at next (none: it asks no more), or ends with what it has. */
+    answer: (user: string, id: string, word: { go: "on"; askAt?: number | undefined } | { go: "end" }) => control(jobs.answer(user, id, word)),
+    /** He starts jobs of the chat, one for each character he names: in each, the character's own agent takes in what it has perceived and not yet taken in; a character whose job was not started is answered with why. */
+    async takeIn(user: string, chat: string, named: readonly string[]) {
+      const scope: Scope = { user, chat: chat, session: NO_SESSION };
+      const names = [...new Set(named.map((name) => name.trim()).filter((name) => name !== ""))];
+      if (names.length === 0) throw new RouteError(400, "No job was started: no character was named.");
+      const guidance = loadGuidance(turns.files, scope);
+      const [part, answers] = await Promise.all([guidance.part(CAST_JOBS_PART), guidance.part(CAST_ANSWERS)]);
+      const started: { character: string; job: JobView }[] = [];
+      const refused: { character: string; why: string }[] = [];
+      // Each name as the cast finds it, by name or id: two names of one character are one character, and one the cast does not hold is answered so.
+      const { db } = turns.store;
+      const chats = chatLine(turns.store.user(user), chat);
+      const characters = new Map<string, Character>();
+      for (const name of names) {
+        const character = findCharacter(db, user, chats, name);
+        if (character === null) refused.push({ character: name, why: (answers?.format === "lines" ? answers.line("no_character", { who: name }) : undefined) ?? "" });
+        else if (!characters.has(character.id)) characters.set(character.id, character);
+      }
+      // One run of a character's own agent at a time: a job of it that is going on has what waits for it in hand, and is named.
+      const going = characters.size === 0 ? [] : (await turns.castJobs({ user, chat: chat }, Number.POSITIVE_INFINITY)).filter(isGoing);
+      const playedBy = playedByIn(db, user, chats);
+      for (const character of characters.values()) {
+        const busy = going.find((job) => job.plays !== null && playedBy(job.plays) === character.id);
+        if (busy !== undefined) {
+          refused.push({ character: character.name, why: (answers?.format === "lines" ? answers.line("page_take_in_going", { who: character.name, job: busy.id }) : undefined) ?? "" });
+          continue;
+        }
+        const brief = part?.format === "lines" ? part.line("take_in", { name: character.name }) : undefined;
+        if (brief === undefined || brief.trim() === "") throw new RouteError(409, `No job was started: the part ${CAST_JOBS_PART} is switched off or has no line take_in, which briefs the job.`);
+        const answer = await jobs.start(scope, { agent: CHARACTER_DEFINITION, brief, plays: character.name, for: TAKE_IN_PURPOSE });
+        if ("refused" in answer) refused.push({ character: character.name, why: refusalWords(answer) });
+        else started.push({ character: character.name, job: answer });
+      }
+      return { jobs: started, refused };
+    },
+    /** Carries on a job that stopped at one of its own limits, from its own session where it stood, with more of each limit named. */
+    carryOn: (user: string, id: string, limits: Infer<typeof jobLimitsAsk>) => control(jobs.carryOn(user, id, limits)),
+    /** Resumes an interrupted job from the last call its own session holds, with what it had done and spent. */
+    resume: (user: string, id: string) => control(jobs.resume(user, id)),
+    /** Holds a job that waits for a place: it keeps its place and does not start until let go. */
+    hold: (user: string, id: string) => control(jobs.hold(user, id)),
+    /** Lets go a job he held while it waited, or one he paused while it ran. */
+    async release(user: string, id: string): Promise<{ job: JobView }> {
+      const job = await jobOf(user, id);
+      if (job.state === "held") return control(jobs.letGo(user, job.id));
+      return onRun(user, job.id, (run) => turns.harness.live.letGo(user, run), "is neither held nor paused.");
+    },
+    /** Pauses a running job: every agent of its run waits at its next call until he lets it go. */
+    pause: (user: string, id: string) => onRun(user, id, (run) => turns.harness.live.pause(user, run), "is not running, or is paused already."),
+    /** Says a word to a running job's lead, which hears it at its next call as his. */
+    word: (user: string, id: string, text: string) => onRun(user, id, (run) => turns.harness.live.say(user, run, text), "is not running."),
+    /** His switches over all his jobs, and the limits in force for jobs (for the chat's levels, or the shared ones) with the use each is held against over the last 24 hours. */
+    switches,
+    /** Switches all his jobs off or on, holds them or lets them go, and answers the switches with the limits in force. */
+    async setSwitches(user: string, set: { off?: boolean | undefined; held?: boolean | undefined }) {
+      await jobs.setSwitches(user, { ...(set.off !== undefined ? { off: set.off } : {}), ...(set.held !== undefined ? { held: set.held } : {}) });
+      return switches(user, undefined);
+    },
+  };
+}
+
+export function jobRoutes(deps: JobRoutesDeps) {
+  const { turns } = deps;
+  const jobs = turns.harness.jobs;
+  const ops = jobOps(deps);
+  const { jobOf, start } = ops;
+
   return [
     route({
       method: "GET",
@@ -242,18 +339,7 @@ export function jobRoutes(deps: JobRoutesDeps) {
       },
       reply: shape.page(jobRow),
       paged: { sizes: () => jobsPage(deps.shared()) },
-      handle: async ({ user, query }) => {
-        const shared = deps.shared();
-        const states = query.state === undefined ? undefined : statesIn(query.state);
-        const page = await jobs.list({
-          user,
-          ...(query.chat !== undefined ? { chat: query.chat } : {}),
-          ...(states !== undefined ? { states } : {}),
-          limit: query.limit,
-          ...(query.after !== undefined ? { cursor: query.after } : {}),
-        });
-        return { items: page.jobs.map((job) => jobRowOf(job, shared)), next: page.next ?? null };
-      },
+      handle: ({ user, query }) => ops.list(user, query),
     }),
     route({
       method: "POST",
@@ -283,40 +369,7 @@ export function jobRoutes(deps: JobRoutesDeps) {
       does: "He starts jobs of the chat, as his own and tied to no turn, one for each character he names: in each, the character's own agent (the character definition, playing that character, started for the purpose take-in) takes in what it has perceived and not yet taken in, briefed by the line take_in of `.prompts/cast-jobs.md`. Where a great deal waits, its agent hands it out in batches to instances of itself (the setting cast.takeInTokens). Each name is found as the cast finds it, and two names of one character start one job. A character whose job was not started is answered with why, in the words of `.prompts/cast-answers.md` or RPE's own: a name the cast does not hold (no_character), or one whose own agent is at work already in a job of the chat, which is named (page_take_in_going); the others' jobs are started all the same.",
       body: takeInAsk,
       reply: takeInReply,
-      handle: async ({ user, params, body }) => {
-        const scope: Scope = { user, chat: params.chat, session: NO_SESSION };
-        const names = [...new Set(body.characters.map((name) => name.trim()).filter((name) => name !== ""))];
-        if (names.length === 0) throw new RouteError(400, "No job was started: no character was named.");
-        const guidance = loadGuidance(turns.files, scope);
-        const [part, answers] = await Promise.all([guidance.part(CAST_JOBS_PART), guidance.part(CAST_ANSWERS)]);
-        const started: { character: string; job: JobView }[] = [];
-        const refused: { character: string; why: string }[] = [];
-        // Each name as the cast finds it, by name or id: two names of one character are one character, and one the cast does not hold is answered so.
-        const { db } = turns.store;
-        const chats = chatLine(turns.store.user(user), params.chat);
-        const characters = new Map<string, Character>();
-        for (const name of names) {
-          const character = findCharacter(db, user, chats, name);
-          if (character === null) refused.push({ character: name, why: (answers?.format === "lines" ? answers.line("no_character", { who: name }) : undefined) ?? "" });
-          else if (!characters.has(character.id)) characters.set(character.id, character);
-        }
-        // One run of a character's own agent at a time: a job of it that is going on has what waits for it in hand, and is named.
-        const going = characters.size === 0 ? [] : (await turns.castJobs({ user, chat: params.chat }, Number.POSITIVE_INFINITY)).filter(isGoing);
-        const playedBy = playedByIn(db, user, chats);
-        for (const character of characters.values()) {
-          const busy = going.find((job) => job.plays !== null && playedBy(job.plays) === character.id);
-          if (busy !== undefined) {
-            refused.push({ character: character.name, why: (answers?.format === "lines" ? answers.line("page_take_in_going", { who: character.name, job: busy.id }) : undefined) ?? "" });
-            continue;
-          }
-          const brief = part?.format === "lines" ? part.line("take_in", { name: character.name }) : undefined;
-          if (brief === undefined || brief.trim() === "") throw new RouteError(409, `No job was started: the part ${CAST_JOBS_PART} is switched off or has no line take_in, which briefs the job.`);
-          const answer = await jobs.start(scope, { agent: CHARACTER_DEFINITION, brief, plays: character.name, for: TAKE_IN_PURPOSE });
-          if ("refused" in answer) refused.push({ character: character.name, why: refusalWords(answer) });
-          else started.push({ character: character.name, job: answer });
-        }
-        return { jobs: started, refused };
-      },
+      handle: ({ user, params, body }) => ops.takeIn(user, params.chat, body.characters),
     }),
     route({
       method: "GET",
@@ -326,7 +379,7 @@ export function jobRoutes(deps: JobRoutesDeps) {
       does: "His switches over all his jobs, and the limits in force for jobs (for the chat's levels, or the shared ones) with the use each is held against over the last 24 hours.",
       query: { chat: opt(T, "The chat whose levels the limits are read for; the shared levels when left out.") },
       reply: jobSwitchesReply,
-      handle: ({ user, query }) => switches(user, query.chat),
+      handle: ({ user, query }) => ops.switches(user, query.chat),
     }),
     route({
       method: "POST",
@@ -336,10 +389,7 @@ export function jobRoutes(deps: JobRoutesDeps) {
       does: "Switches all his jobs off or on, holds them or lets them go, and answers the switches with the limits in force.",
       body: shape.object({ off: opt(shape.yesNo()), held: opt(shape.yesNo()) }),
       reply: jobSwitchesReply,
-      handle: async ({ user, body }) => {
-        await jobs.setSwitches(user, { ...(body.off !== undefined ? { off: body.off } : {}), ...(body.held !== undefined ? { held: body.held } : {}) });
-        return switches(user, undefined);
-      },
+      handle: ({ user, body }) => ops.setSwitches(user, body),
     }),
     route({
       method: "GET",
@@ -408,10 +458,7 @@ export function jobRoutes(deps: JobRoutesDeps) {
       group: "jobs",
       does: "Cancels a job; one that has ended already is given as it ended.",
       reply: jobReply,
-      handle: async ({ user, params }) => {
-        const job = await jobOf(user, params.job);
-        return { job: (await jobs.cancel(user, job.id)) ?? job };
-      },
+      handle: ({ user, params }) => ops.cancel(user, params.job),
     }),
     route({
       method: "POST",
@@ -420,7 +467,7 @@ export function jobRoutes(deps: JobRoutesDeps) {
       group: "jobs",
       does: "Starts again a job that was interrupted by a restart, failed or was cancelled: a new job of his with the same agent, brief, attachments and limits, tied to no turn.",
       reply: jobReply,
-      handle: ({ user, params }) => control(jobs.again(user, params.job)),
+      handle: ({ user, params }) => ops.again(user, params.job),
     }),
     route({
       method: "POST",
@@ -430,7 +477,7 @@ export function jobRoutes(deps: JobRoutesDeps) {
       does: "Carries on a job that stopped at one of its own limits, from its own session where it stood, with more of each limit named.",
       body: shape.object({ limits: opt(jobLimitsAsk, "How much more of each limit; none named gives none more.") }),
       reply: jobReply,
-      handle: ({ user, params, body }) => control(jobs.carryOn(user, params.job, body.limits ?? {})),
+      handle: ({ user, params, body }) => ops.carryOn(user, params.job, body.limits ?? {}),
     }),
     route({
       method: "POST",
@@ -439,7 +486,7 @@ export function jobRoutes(deps: JobRoutesDeps) {
       group: "jobs",
       does: "Resumes an interrupted job from the last call its own session holds, with what it had done and spent.",
       reply: jobReply,
-      handle: ({ user, params }) => control(jobs.resume(user, params.job)),
+      handle: ({ user, params }) => ops.resume(user, params.job),
     }),
     route({
       method: "POST",
@@ -448,7 +495,7 @@ export function jobRoutes(deps: JobRoutesDeps) {
       group: "jobs",
       does: "Holds a job that waits for a place: it keeps its place and does not start until let go.",
       reply: jobReply,
-      handle: ({ user, params }) => control(jobs.hold(user, params.job)),
+      handle: ({ user, params }) => ops.hold(user, params.job),
     }),
     route({
       method: "POST",
@@ -457,11 +504,7 @@ export function jobRoutes(deps: JobRoutesDeps) {
       group: "jobs",
       does: "Lets go a job he held while it waited, or one he paused while it ran.",
       reply: jobReply,
-      handle: async ({ user, params }) => {
-        const job = await jobOf(user, params.job);
-        if (job.state === "held") return control(jobs.letGo(user, job.id));
-        return onRun(user, job.id, (run) => turns.harness.live.letGo(user, run), "is neither held nor paused.");
-      },
+      handle: ({ user, params }) => ops.release(user, params.job),
     }),
     route({
       method: "POST",
@@ -470,7 +513,7 @@ export function jobRoutes(deps: JobRoutesDeps) {
       group: "jobs",
       does: "Pauses a running job: every agent of its run waits at its next call until he lets it go.",
       reply: jobReply,
-      handle: ({ user, params }) => onRun(user, params.job, (run) => turns.harness.live.pause(user, run), "is not running, or is paused already."),
+      handle: ({ user, params }) => ops.pause(user, params.job),
     }),
     route({
       method: "POST",
@@ -480,7 +523,7 @@ export function jobRoutes(deps: JobRoutesDeps) {
       does: "Says a word to a running job's lead, which hears it at its next call as his.",
       body: shape.object({ text: shape.text({ blank: false }) }),
       reply: jobReply,
-      handle: ({ user, params, body }) => onRun(user, params.job, (run) => turns.harness.live.say(user, run, body.text), "is not running."),
+      handle: ({ user, params, body }) => ops.word(user, params.job, body.text),
     }),
     route({
       method: "POST",
@@ -490,7 +533,7 @@ export function jobRoutes(deps: JobRoutesDeps) {
       does: "Answers a job that asks whether to go on: it goes on in its own session, to the point it asks at next (none: it asks no more), or ends with what it has.",
       body: shape.union(shape.object({ go: shape.literal("on"), askAt: opt(WHOLE) }), shape.object({ go: shape.literal("end") })),
       reply: jobReply,
-      handle: ({ user, params, body }) => control(jobs.answer(user, params.job, body)),
+      handle: ({ user, params, body }) => ops.answer(user, params.job, body),
     }),
     ...ownerJobRoutes(turns),
   ] as const;

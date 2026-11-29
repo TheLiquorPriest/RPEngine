@@ -16,12 +16,62 @@ import { NO_SESSION } from "./turns";
 /** The prompt part the request routes answer in. */
 export const REQUEST_ANSWERS = "request-answers";
 
-export function requestRoutes(turns: Turns) {
+/** A composer control's ask for the next message: its kind, the choice made, and the words typed with it (none: null). */
+export interface ComposerAsk {
+  kind: "depth" | "swipe";
+  choice: string;
+  words?: string | null | undefined;
+}
+
+/**
+ * What the request routes do, as functions, for the parts of RPE that hold and let go what the player asks for beside his words as the
+ * page does (the Assistant's tools): each does what its route did, in the words of the request answers in force for the chat, and the
+ * routes call them.
+ */
+export function requestOps(turns: Turns) {
   /** A refusal in the words of the request answers in force for the chat; its name alone where the part has no such line. */
   const refused = async (user: string, chat: string, status: number, name: string, fields: Record<string, string | number>): Promise<never> => {
     const part = await loadGuidance(turns.files, { user, chat, session: NO_SESSION }).part(REQUEST_ANSWERS);
     throw new RouteError(status, (part?.format === "lines" ? part.line(name, fields) : undefined) ?? name);
   };
+  return {
+    /** What waits in a chat for the next message, asked for beside his words: each request with its kind, what was asked and when. */
+    waiting: (user: string, chat: string) => ({ requests: turns.requests.waiting(user, chat) }),
+    /** Holds a composer control's ask (depth or swipe) for the next message, in place of one of its kind that waited; one longer than turn.maxRequestChars is not kept (413). */
+    hold: async (user: string, chat: string, body: ComposerAsk) => {
+      const words = typeof body.words === "string" && body.words.trim() !== "" ? body.words : null;
+      const asked = { choice: body.choice, words };
+      const { requestsTextMost } = await turnSettings(turns.files, { user, chat, session: NO_SESSION }, turns.env.log);
+      const length = requestText(asked).length;
+      if (length > requestsTextMost) await refused(user, chat, 413, "too_long", { length, most: requestsTextMost });
+      return { request: await turns.requests.hold(user, chat, { kind: body.kind, asked }, Date.now()) };
+    },
+    /** Withdraws a request that waits; one kept with a turn already stays, and the answer names the turn (409). */
+    withdraw: async (user: string, chat: string, request: string) => {
+      const out = await turns.requests.withdraw(user, chat, request);
+      if (out === null) return await refused(user, chat, 404, "not_found", { request });
+      if ("kept" in out) return await refused(user, chat, 409, "kept", { turn: out.kept });
+      return out;
+    },
+    /** Holds a panel's press a turn was told and did not carry out again for the next message, in place of a press that waited; the press told is dropped. */
+    again: async (user: string, chat: string, request: string) => {
+      const held = await turns.requests.again(user, chat, request, Date.now());
+      if (held === null) return await refused(user, chat, 404, "not_told", { request });
+      return { request: held };
+    },
+    /** Drops a panel's press a turn was told and did not carry out: it is shown no more, nor owed by a run of a turn told it. */
+    drop: async (user: string, chat: string, request: string) => {
+      if (!(await turns.requests.drop(user, chat, request))) return await refused(user, chat, 404, "not_told", { request });
+      return { dropped: true as const };
+    },
+  };
+}
+
+/** What the request routes do (`requestOps`). */
+export type RequestOps = ReturnType<typeof requestOps>;
+
+export function requestRoutes(turns: Turns) {
+  const ops = requestOps(turns);
   return [
     route({
       method: "GET",
@@ -30,7 +80,7 @@ export function requestRoutes(turns: Turns) {
       group: "chats",
       does: "What waits in a chat for the next message, asked for beside his words: each request with its kind, what was asked and when.",
       reply: requestsReply,
-      handle: ({ user, params }) => ({ requests: turns.requests.waiting(user, params.chat) }),
+      handle: ({ user, params }) => ops.waiting(user, params.chat),
     }),
     route({
       method: "POST",
@@ -40,14 +90,7 @@ export function requestRoutes(turns: Turns) {
       does: "Holds a composer control's ask (depth or swipe) for the next message, in place of one of its kind that waited; one longer than turn.maxRequestChars is not kept, and the answer says so.",
       body: requestAsk,
       reply: requestHeldReply,
-      handle: async ({ user, params, body }) => {
-        const words = typeof body.words === "string" && body.words.trim() !== "" ? body.words : null;
-        const asked = { choice: body.choice, words };
-        const { requestsTextMost } = await turnSettings(turns.files, { user, chat: params.chat, session: NO_SESSION }, turns.env.log);
-        const length = requestText(asked).length;
-        if (length > requestsTextMost) await refused(user, params.chat, 413, "too_long", { length, most: requestsTextMost });
-        return { request: await turns.requests.hold(user, params.chat, { kind: body.kind, asked }, Date.now()) };
-      },
+      handle: ({ user, params, body }) => ops.hold(user, params.chat, body),
     }),
     route({
       method: "DELETE",
@@ -56,12 +99,7 @@ export function requestRoutes(turns: Turns) {
       group: "chats",
       does: "Withdraws a request that waits; one kept with a turn already stays, and the answer names the turn.",
       reply: requestWithdrawnReply,
-      handle: async ({ user, params }) => {
-        const out = await turns.requests.withdraw(user, params.chat, params.request);
-        if (out === null) return await refused(user, params.chat, 404, "not_found", { request: params.request });
-        if ("kept" in out) return await refused(user, params.chat, 409, "kept", { turn: out.kept });
-        return out;
-      },
+      handle: ({ user, params }) => ops.withdraw(user, params.chat, params.request),
     }),
     route({
       method: "POST",
@@ -70,11 +108,7 @@ export function requestRoutes(turns: Turns) {
       group: "chats",
       does: "Holds a panel's press a turn was told and did not carry out again for the next message, in place of a press that waited; the press told is dropped.",
       reply: requestHeldReply,
-      handle: async ({ user, params }) => {
-        const request = await turns.requests.again(user, params.chat, params.request, Date.now());
-        if (request === null) return await refused(user, params.chat, 404, "not_told", { request: params.request });
-        return { request };
-      },
+      handle: ({ user, params }) => ops.again(user, params.chat, params.request),
     }),
     route({
       method: "POST",
@@ -83,10 +117,7 @@ export function requestRoutes(turns: Turns) {
       group: "chats",
       does: "Drops a panel's press a turn was told and did not carry out: it is shown no more, nor owed by a run of a turn told it.",
       reply: requestDroppedReply,
-      handle: async ({ user, params }) => {
-        if (!(await turns.requests.drop(user, params.chat, params.request))) return await refused(user, params.chat, 404, "not_told", { request: params.request });
-        return { dropped: true as const };
-      },
+      handle: ({ user, params }) => ops.drop(user, params.chat, params.request),
     }),
     route({
       method: "GET",

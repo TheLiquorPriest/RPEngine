@@ -257,8 +257,26 @@ export const TIDY_SETTING_DEFS = {
   },
 } as const satisfies Readonly<Record<string, Setting>>;
 
+/** How many earlier versions of each of the user's own files are kept (plan §5.2: a save through the Files routes keeps the text before it); `~` keeps all of them, 0 none. */
+export const FILE_VERSIONS = {
+  key: "files.versionsKept",
+  default: 20,
+  takes: { type: "whole", least: 0 },
+  orNone: true,
+  none: "all of them",
+  perConnection: false,
+  name: "Earlier versions of a file kept",
+  about: "How many earlier versions of each of your own files RPE keeps: each save through the Files page keeps the text the file held before it, and a delete keeps its last text. Past the number, the oldest of that file go. 0 keeps none; empty keeps every version. A deleted file's versions stay, and are listed by its name, until you delete them.",
+  effect: "use",
+} as const satisfies Setting;
+
+/** The chat's setting of how many earlier versions of each of the user's files are kept; null for all of them. */
+export async function fileVersionsKeptOf(loc: ChatLocation, log: Log | null = null): Promise<number | null> {
+  return readConfig(await levelTexts(loc), log, TREE_SETTINGS).value(FILE_VERSIONS) as number | null;
+}
+
 /** Every setting the tree declares, as a config file writes it. */
-export const TREE_SETTINGS: readonly Setting[] = [...Object.values(TREE_SETTING_DEFS), ...FILE_SETTINGS, NOTE_VERSIONS, ...Object.values(RETENTION_SETTING_DEFS), ...Object.values(TIDY_SETTING_DEFS)];
+export const TREE_SETTINGS: readonly Setting[] = [...Object.values(TREE_SETTING_DEFS), ...FILE_SETTINGS, NOTE_VERSIONS, FILE_VERSIONS, ...Object.values(RETENTION_SETTING_DEFS), ...Object.values(TIDY_SETTING_DEFS)];
 
 /** What the tree keeps beyond its turn folders, and how it tidies, as one level's view reads them: a number, or null for none (all kept). */
 export interface KeepSettings {

@@ -8,6 +8,9 @@ tools: []
 # It starts nobody.
 starts: []
 reads: []
+# The Assistant's families are named for a definition of your own made from this one.
+out_of_reach: [chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, player, gm_desk, lore_owner, service, storage, docs]
+skills: { "*": off }
 given: []
 ---
 You are handed a question and the texts it is about. Whoever asked reads your answer and not the texts: your answer is all they get of them.

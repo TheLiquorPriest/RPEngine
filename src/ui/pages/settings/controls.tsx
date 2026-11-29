@@ -395,6 +395,45 @@ function RecordsControl(props: ControlProps & { takes: Extract<Takes, { type: "r
   );
 }
 
+/** A choice of a few for each name (`{ "*": listed, combat: always }`): a row each, a name and its choice, saved whole. */
+function ChoicesControl(props: ControlProps & { takes: Extract<Takes, { type: "choices" }> }) {
+  const { setting: s, takes } = props;
+  const startRows = isRecord(props.start) ? Object.entries(props.start).map(([name, v]) => ({ name, choice: typeof v === "string" ? v : "" })) : [];
+  const [rows, setRows] = useState(startRows);
+  const dirty = JSON.stringify(rows) !== JSON.stringify(startRows);
+  const setRow = (i: number, row: { name: string; choice: string }): void => setRows((held) => held.map((r, j) => (j === i ? row : r)));
+  const whole = rows.every((r) => r.name.trim() !== "" && takes.values.includes(r.choice));
+  return (
+    <div class="lre-stack rpe-set-rows">
+      {rows.length === 0 ? <span class="rpe-meta">None listed.</span> : null}
+      {rows.map((row, i) => (
+        <div key={i} class="rpe-set-rowedit">
+          <input class="lre-input" aria-label="Name" placeholder="name" spellcheck={false} value={row.name} disabled={props.busy} onInput={(event) => setRow(i, { ...row, name: event.currentTarget.value })} />
+          <select class="lre-input" aria-label={`${s.name}: ${row.name === "" ? "this name" : row.name}`} disabled={props.busy} onChange={(event) => setRow(i, { ...row, choice: event.currentTarget.value })}>
+            {row.choice === "" ? (
+              <option value="" selected>
+                choose
+              </option>
+            ) : null}
+            {takes.values.map((v) => (
+              <option key={v} value={v} selected={row.choice === v}>
+                {v}
+              </option>
+            ))}
+          </select>
+          <IconButton icon="trash" label="Take this row out" disabled={props.busy} onClick={() => setRows((held) => held.filter((_, j) => j !== i))} />
+        </div>
+      ))}
+      <span>
+        <Button size="sm" variant="ghost" icon="plus" onClick={() => setRows((held) => [...held, { name: "", choice: "" }])}>
+          Add a row
+        </Button>
+      </span>
+      {dirty ? <SaveCancel busy={props.busy} ok={whole} onSave={() => props.onWrite(Object.fromEntries(rows.map((r) => [r.name.trim(), r.choice])))} onCancel={() => setRows(startRows)} /> : null}
+    </div>
+  );
+}
+
 /** The control that fits what a setting takes. */
 export function SettingControl(props: ControlProps) {
   const t = props.setting.takes;
@@ -424,5 +463,7 @@ export function SettingControl(props: ControlProps) {
       return <TableControl {...props} takes={t} />;
     case "records":
       return <RecordsControl {...props} takes={t} />;
+    case "choices":
+      return <ChoicesControl {...props} takes={t} />;
   }
 }

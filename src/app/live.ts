@@ -77,7 +77,7 @@ export const ruleFiring = shape.named(
     title: opt(T, "What the rule is called in a person's words, its file's title; absent where its file gives none, and it goes by its name."),
     path: T,
     level: layerLevel,
-    moment: shape.oneOf("stream", "tool-call", "tool-result", "after-message", "run-end", "turn-start", "before-compaction", "interval"),
+    moment: shape.oneOf("stream", "tool-call", "tool-result", "after-message", "run-end", "turn-start", "run-start", "before-compaction", "interval"),
     watched: opt(shape.oneOf("text", "thinking", "reply", "arguments", "result")),
     agent: agentRef,
     callId: opt(T),

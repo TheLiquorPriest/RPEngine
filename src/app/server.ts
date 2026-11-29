@@ -24,6 +24,7 @@ import type { BunRequest, Server } from "bun";
 import { createHmac, randomBytes } from "node:crypto";
 import { chmodSync, lstatSync, rmSync } from "node:fs";
 import type { Log } from "rp-harness/contract";
+import type { JsonValue } from "../shared/json";
 import { isRecord } from "../shared/json";
 import type { Auth } from "./auth";
 import { AuthRefused, bearerOf } from "./auth";
@@ -134,9 +135,9 @@ function originAllowed(config: AppConfig, listening: number, origin: string): bo
 
 const OPENAI_TYPES: Readonly<Record<number, string>> = { 400: "invalid_request_error", 401: "authentication_error", 403: "permission_error", 404: "not_found_error", 405: "invalid_request_error", 413: "invalid_request_error", 421: "invalid_request_error" };
 
-/** A refusal in the shape its caller reads: OpenAI's on the provider endpoint, `{error}` elsewhere. */
-function refusal(path: string, status: number, message: string, headers?: Record<string, string>): Response {
-  const body = path.startsWith("/v1/") ? { error: { message, type: OPENAI_TYPES[status] ?? "server_error" } } : { error: message };
+/** A refusal in the shape its caller reads: OpenAI's on the provider endpoint, `{error}` elsewhere (with `fields` beside the words, where the refusal has some). */
+function refusal(path: string, status: number, message: string, headers?: Record<string, string>, fields: Readonly<Record<string, JsonValue>> = {}): Response {
+  const body = path.startsWith("/v1/") ? { error: { message, type: OPENAI_TYPES[status] ?? "server_error" } } : { ...fields, error: message };
   return Response.json(body, { status, headers: { "cache-control": "no-store", ...headers } });
 }
 
@@ -326,7 +327,7 @@ async function answerDeclared(route: DeclaredRoute<any, any, any, any, any, any>
     if ((route.reply as AnyShape).kind === "nothing") return new Response(null, { status: 204 });
     // A page's `next` is the place of its last item; the page is handed it sealed, as its cursor.
     const answered = route.paged !== undefined && isRecord(reply) && typeof reply.next === "string" ? { ...reply, next: cursorOf(cursorKey, at, asked.params, reply.next) } : reply;
-    return Response.json(answered, { headers: { "cache-control": "no-store" } });
+    return Response.json(answered, { status: route.accepted === true ? 202 : 200, headers: { "cache-control": "no-store" } });
   };
   // A GET, which only reads, has a fold too long for RPE's thread made on a worker thread and is asked again (`awayAgain`).
   const handled = async (signal: AbortSignal): Promise<unknown> => {
@@ -370,7 +371,8 @@ export function startServer(parts: ServerParts): RunningServer {
 
   /** A throw from a route's code as the answer it gives: a refusal, a joined turn, or a failure, logged. */
   const failure = (error: unknown, path: string, at: string, area: string): Response => {
-    if (error instanceof RouteError || error instanceof AuthRefused) return refusal(path, error.status, error.message);
+    if (error instanceof RouteError) return refusal(path, error.status, error.message, undefined, error.fields);
+    if (error instanceof AuthRefused) return refusal(path, error.status, error.message);
     // A turn joined to another is a fact about the turn: the one answer for it, whichever route and whichever area's code threw it, logging no failure.
     const joined = joinedOf(error);
     if (joined !== null) return Response.json({ joined } satisfies JoinedAnswer, { status: JOINED_STATUS, headers: { "cache-control": "no-store" } });

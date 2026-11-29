@@ -47,7 +47,11 @@ const jobChangesReply = shape.named(
   shape.object({ job: T, changes: shape.list(jobChange), told: toldShown }),
 );
 
-export function ownerJobRoutes(turns: Turns) {
+/**
+ * What the routes do with what a job recorded, as functions, for the parts of RPE that read and undo it as the page does (the Assistant's
+ * tools): each does what its route did, in the same words of refusal, and the routes call them.
+ */
+export function ownerJobOps(turns: Turns) {
   /** The user's job by id; a 404 for one he has none by. */
   const jobOf = async (user: string, id: string): Promise<JobView> => {
     const job = await turns.harness.jobs.get(user, id);
@@ -76,6 +80,79 @@ export function ownerJobRoutes(turns: Turns) {
     return by;
   };
 
+  return {
+    /** What a job recorded, change by change, with what undid each and what an Undo of it would do now, beside the gap checks, consents and rules the job was told. */
+    async changes(user: string, id: string) {
+      const job = await jobOf(user, id);
+      const changes = recorded(user, job);
+      const undone = undoneBy(
+        user,
+        changes.map((c) => c.id),
+      );
+      const { db } = turns.store;
+      const s = turns.store.user(user);
+      const words = await playAnswers(RPE_GUIDANCE);
+      const of = { job: job.id };
+      return {
+        job: job.id,
+        changes: changes.map((c) => {
+          // What an Undo of it would do now, as the undo route would find it: a change whose turn left the chat's story is taken back by nothing.
+          const undo = c.applied && !undone.has(c.id) ? s.undoPreview(c.id) : { ops: [], left: [] };
+          return {
+            id: String(c.id),
+            lane: c.lane,
+            op: c.op,
+            value: c.value,
+            by: c.by,
+            source: c.source,
+            standing: c.standing,
+            precision: c.precision,
+            cite: c.cite,
+            applied: c.applied,
+            reports: c.reports,
+            undoneBy: undone.get(c.id) ?? [],
+            undo: { ...undo, leftWords: leftLines(words, undo.left) },
+          };
+        }),
+        told: {
+          gapChecks: toldRows(db, user, "gap-check", of).map((r) => ({ check: r.body, at: r.at })),
+          consents: toldRows(db, user, "consent", of).map((r) => ({ grant: r.body, at: r.at })),
+          rules: toldRows(db, user, "rule", of).map((r) => ({ firing: r.body, at: r.at })),
+          attachments: [],
+          dropped: [],
+        },
+      };
+    },
+    /** Undoes one change a job recorded, as the user's own: the changes reversing it are recorded at the chat's head, citing it. */
+    async undoChange(user: string, id: string, change: string) {
+      const job = await jobOf(user, id);
+      const changeId = Number(change);
+      if (!Number.isInteger(changeId) || !recorded(user, job).some((c) => c.id === changeId)) throw new RouteError(404, `Job ${job.id} recorded no change ${change}.`);
+      const s = turns.store.user(user);
+      const undone = await turns.writes.run(() => s.undo(changeId), "undoing a change a job recorded");
+      return await undoAnswer(undone);
+    },
+    /** Undoes all a job recorded that no change of the user's undid yet, the newest first, as the user's own. */
+    async undoAll(user: string, id: string) {
+      const job = await jobOf(user, id);
+      const changes = recorded(user, job);
+      const undone = undoneBy(
+        user,
+        changes.map((c) => c.id),
+      );
+      const ids = changes
+        .filter((c) => !undone.has(c.id))
+        .map((c) => c.id)
+        .reverse();
+      const s = turns.store.user(user);
+      const done = await turns.writes.run(() => s.undo(ids), "undoing all a job recorded");
+      return await undoAnswer(done);
+    },
+  };
+}
+
+export function ownerJobRoutes(turns: Turns) {
+  const ops = ownerJobOps(turns);
   return [
     route({
       method: "GET",
@@ -84,47 +161,7 @@ export function ownerJobRoutes(turns: Turns) {
       group: "jobs",
       does: "What a job recorded, change by change, with its source, what it cites, whether it applied and what undid it, beside the gap checks, consents and rules the job was told.",
       reply: jobChangesReply,
-      handle: async ({ user, params }) => {
-        const job = await jobOf(user, params.job);
-        const changes = recorded(user, job);
-        const undone = undoneBy(
-          user,
-          changes.map((c) => c.id),
-        );
-        const { db } = turns.store;
-        const s = turns.store.user(user);
-        const words = await playAnswers(RPE_GUIDANCE);
-        const of = { job: job.id };
-        return {
-          job: job.id,
-          changes: changes.map((c) => {
-            // What an Undo of it would do now, as the undo route would find it: a change whose turn left the chat's story is taken back by nothing.
-            const undo = c.applied && !undone.has(c.id) ? s.undoPreview(c.id) : { ops: [], left: [] };
-            return {
-              id: String(c.id),
-              lane: c.lane,
-              op: c.op,
-              value: c.value,
-              by: c.by,
-              source: c.source,
-              standing: c.standing,
-              precision: c.precision,
-              cite: c.cite,
-              applied: c.applied,
-              reports: c.reports,
-              undoneBy: undone.get(c.id) ?? [],
-              undo: { ...undo, leftWords: leftLines(words, undo.left) },
-            };
-          }),
-          told: {
-            gapChecks: toldRows(db, user, "gap-check", of).map((r) => ({ check: r.body, at: r.at })),
-            consents: toldRows(db, user, "consent", of).map((r) => ({ grant: r.body, at: r.at })),
-            rules: toldRows(db, user, "rule", of).map((r) => ({ firing: r.body, at: r.at })),
-            attachments: [],
-            dropped: [],
-          },
-        };
-      },
+      handle: ({ user, params }) => ops.changes(user, params.job),
     }),
     route({
       method: "POST",
@@ -133,14 +170,7 @@ export function ownerJobRoutes(turns: Turns) {
       group: "jobs",
       does: "Undoes one change a job recorded, as his own: the changes reversing it are recorded at the chat's head, citing it. Says what was recorded and what is left, as report codes and in the play answers' words.",
       reply: undoReply,
-      handle: async ({ user, params }) => {
-        const job = await jobOf(user, params.job);
-        const id = Number(params.change);
-        if (!Number.isInteger(id) || !recorded(user, job).some((c) => c.id === id)) throw new RouteError(404, `Job ${job.id} recorded no change ${params.change}.`);
-        const s = turns.store.user(user);
-        const undone = await turns.writes.run(() => s.undo(id), "undoing a change a job recorded");
-        return await undoAnswer(undone);
-      },
+      handle: ({ user, params }) => ops.undoChange(user, params.job, params.change),
     }),
     route({
       method: "POST",
@@ -149,21 +179,7 @@ export function ownerJobRoutes(turns: Turns) {
       group: "jobs",
       does: "Undoes all a job recorded that no change of his undid yet, the newest first, as his own. Says what was recorded and what is left, as report codes and in the play answers' words.",
       reply: undoReply,
-      handle: async ({ user, params }) => {
-        const job = await jobOf(user, params.job);
-        const changes = recorded(user, job);
-        const undone = undoneBy(
-          user,
-          changes.map((c) => c.id),
-        );
-        const ids = changes
-          .filter((c) => !undone.has(c.id))
-          .map((c) => c.id)
-          .reverse();
-        const s = turns.store.user(user);
-        const done = await turns.writes.run(() => s.undo(ids), "undoing all a job recorded");
-        return await undoAnswer(done);
-      },
+      handle: ({ user, params }) => ops.undoAll(user, params.job),
     }),
   ] as const;
 }

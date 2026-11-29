@@ -25,6 +25,7 @@ A route that pages takes `limit` and `cursor` in its query and answers `{ items,
 - [Sessions](#sessions)
 - [Jobs](#jobs)
 - [Agents](#agents)
+- [The Assistant's threads](#the-assistants-threads)
 - [Rules](#rules)
 - [Connections](#connections)
 - [Settings](#settings)
@@ -2042,6 +2043,17 @@ Prunes a chat's old turn folders as the chat's retention setting says, never whi
 | Body | [`PruneAsk`](#pruneask) |
 | Reply | `{ pruned: PrunedShown }` |
 
+### `GET /api/v1/files-raw/*`
+
+One file of the tree whole, as it is on disk, for a download: its bytes with its name. `chat` (a query) names the chat whose view the path is of; with none, the shipped level and the user's own.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `*` (the rest of the path) |
+| Answers | the file's bytes, `application/octet-stream`, with its name in `content-disposition: attachment`; 404 for no such file |
+
 ### `GET /api/v1/files-stack`
 
 The exact stack an agent gets in a chat, part by part, each with the file it comes from and its text, and the briefing's parts with the situations that add them; then what the agent is handed whole at the start of each run, in the order it is handed (what its definition lists in `given:`, then each file pinned for it), each with why it is there. With no chat, the stack the shipped and global levels give.
@@ -2055,9 +2067,35 @@ The exact stack an agent gets in a chat, part by part, each with the file it com
 | Body | none |
 | Reply | [`StackReply`](#stackreply) |
 
+### `GET /api/v1/files-versions`
+
+The files of the chat's view that have earlier versions kept, each with how many there are, when the newest was kept and whether the file is gone: a file deleted without its versions has them listed here by its name. With no chat, the global level's.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | none |
+| Query | `chat` (may be left out): `string`, The chat whose view of the tree is read; left out, the shipped level and the user's own |
+| Body | none |
+| Reply | [`VersionedFilesReply`](#versionedfilesreply) |
+
+### `GET /api/v1/files-versions/*`
+
+The earlier versions kept of one of the user's own files (each save keeps the text before it, up to the `files.versionsKept` setting), the newest first, each with when it was kept, its size and its hash; with `at`, that version whole. A deleted file is asked for by the name it had, and answered `gone`.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `*` (the rest of the path) |
+| Query | `chat` (may be left out): `string`, The chat whose view of the tree is read; left out, the shipped level and the user's own<br>`at` (may be left out): `number`, The time of the version to read whole, as the list gives it (`at`) |
+| Body | none |
+| Reply | [`FileVersionsReply`](#fileversionsreply) |
+
 ### `GET /api/v1/files/*`
 
-One file of the tree, as text: a short file whole, a long one the lines (`line`, `lines`) or the bytes (`offset`, `length`) asked for, `files.readLines` lines when it asks for none; with the file's size and its count of lines, and whether it goes on.
+One file of the tree, as text: a short file whole, a long one the lines (`line`, `lines`) or the bytes (`offset`, `length`) asked for, `files.readLines` lines when it asks for none; with the file's size, its count of lines, the hash of the whole file (a write's `expect`) and whether it goes on.
 
 | | |
 |---|---|
@@ -2070,7 +2108,7 @@ One file of the tree, as text: a short file whole, a long one the lines (`line`,
 
 ### `PUT /api/v1/files/*`
 
-Writes a file's whole text as the user at a level (for a file of another level, the user's own file of its name there); says the file as the listing now shows it.
+Writes a file's whole text as the user at a level (for a file of another level, the user's own file of its name there); says the file as the listing now shows it. With `expect`, the hash a read of the file gave, it writes only if the file is still as that read found it: a file that has changed since, or is gone, is answered 409 with its `hash` now (null where it is gone) and nothing is written.
 
 | | |
 |---|---|
@@ -2083,14 +2121,14 @@ Writes a file's whole text as the user at a level (for a file of another level, 
 
 ### `DELETE /api/v1/files/*`
 
-Removes a file of the user's; for one in place of a default, that is resetting to the default. "Delete" on a shipped file writes its name in the `stack.off` list of the level named (the chat's when a chat is named, else the global level's), so the shipped file stays and is not in force. A folder of the user's goes when it is empty; one that holds anything is refused in words that say what it holds, until `contents` asks for it to go with all it holds.
+Removes a file of the user's; for one in place of a default, that is resetting to the default. The text it held is kept as its last earlier version, and its earlier versions stay, listed by its name (`/api/v1/files-versions`), unless `dropVersions` says they go with it. "Delete" on a shipped file writes its name in the `stack.off` list of the level named (the chat's when a chat is named, else the global level's), so the shipped file stays and is not in force. A folder of the user's goes when it is empty; one that holds anything is refused in words that say what it holds, until `contents` asks for it to go with all it holds.
 
 | | |
 |---|---|
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
 | Params | `*` (the rest of the path) |
-| Query | `chat` (may be left out): `string`, The chat whose view of the tree is read; left out, the shipped level and the user's own<br>`level` (may be left out): `"global" | "chat"`, For a shipped file, the level whose `stack.off` list takes its name; the chat's when a chat is named, else the global level's<br>`contents` (may be left out): `boolean`, For a folder that holds files or folders: true deletes it with all it holds; left out, it is refused and the answer says what it holds |
+| Query | `chat` (may be left out): `string`, The chat whose view of the tree is read; left out, the shipped level and the user's own<br>`level` (may be left out): `"global" | "chat"`, For a shipped file, the level whose `stack.off` list takes its name; the chat's when a chat is named, else the global level's<br>`contents` (may be left out): `boolean`, For a folder that holds files or folders: true deletes it with all it holds; left out, it is refused and the answer says what it holds<br>`dropVersions` (may be left out): `boolean`, True: the earlier versions kept of the file (of every file in the folder) go with it; left out, they are kept |
 | Body | none |
 | Reply | `{ removed: string; switchedOff?: LayerLevel }` |
 
@@ -2712,6 +2750,19 @@ The fixed list of tools an agent's requests carry in a chat, as declared and cou
 | Body | none |
 | Reply | [`AgentToolsReply`](#agenttoolsreply) |
 
+### `GET /api/v1/agents/skills`
+
+How each skill in force stands before each definition's agents in a chat, for the Agents page's grid: the mode in force and what says so (a setting at a level, the definition's header, or the default), the rules that put it before an agent, each skill's description, level and size in tokens, and whether each definition can load skills.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | none |
+| Query | `chat` (may be left out): `string`, The chat whose stack of definitions is read; left out, the shipped level and the user's own |
+| Body | none |
+| Reply | [`AgentSkillsReply`](#agentskillsreply) |
+
 ### `GET /api/v1/chats/:chat/given`
 
 What each agent definition in force for a chat is given by name, each name's kind and whether it resolves at the chat's newest turn as the turn would give it, and the names nothing provides.
@@ -2725,6 +2776,99 @@ What each agent definition in force for a chat is given by name, each name's kin
 | Body | none |
 | Reply | [`GivenReply`](#givenreply) |
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+
+## The Assistant's threads
+
+### `GET /api/v1/talks`
+
+His Assistant's threads of one chat, or of no chat, the newest opened first, a page at a time: each with its agent, when it opened and was last at work, whether it is closed, its first line, and the run going on in it now.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | none |
+| Query | `chat`: `string`, A chat's id, or `none` for the threads of no chat<br>`limit` (may be left out): `number`, the page's size<br>`cursor` (may be left out): `string`, where the page starts: a page's `next` |
+| Body | none |
+| Reply | `{ items: TalkShown[]; next: string | null }`, a page at a time |
+
+### `POST /api/v1/talks`
+
+Opens a new thread with his Assistant (the agent `assistant.agent` names), of a chat or of no chat, and sends it his first message with the chat's spoiler gate as the page has it. Answers the thread at once; the agent's answer comes on the live socket as it is written.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | none |
+| Query | none |
+| Body | [`TalkOpen`](#talkopen) |
+| Reply | [`TalkReply`](#talkreply) |
+
+### `GET /api/v1/talks/:talk`
+
+One of his threads and a page of its entries, oldest first: the newest `talk.entriesPage` of them, or `limit`, ending before the entry `before` names. Each tool call comes with the ids of the store's changes it made.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `talk` |
+| Query | `before` (may be left out): `string`, An entry's id: the page ends before it; the newest entries when left out<br>`limit` (may be left out): `number`, How many entries; `talk.entriesPage` when left out |
+| Body | none |
+| Reply | [`TalkRead`](#talkread) |
+
+### `POST /api/v1/talks/:talk/changes/:change/undo`
+
+Undoes one change a tool call of his thread made, as his own: the changes reversing it are recorded at the chat's head, citing it. Says what was recorded and what is left, as report codes and in the play answers' words.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `talk`, `change` |
+| Query | none |
+| Body | none |
+| Reply | [`UndoReply`](#undoreply) |
+
+### `POST /api/v1/talks/:talk/close`
+
+Closes one of his threads and its session, as his own close: it stays listed, and his next message to it opens it again. A run going on in it goes on.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `talk` |
+| Query | none |
+| Body | none |
+| Reply | [`TalkReply`](#talkreply) |
+
+### `POST /api/v1/talks/:talk/messages`
+
+Sends a message to one of his threads with the chat's spoiler gate as the page has it: a run of its own where the agent is idle (a closed thread opens again), or, where it is at work, a message into that work as `talk.whileBusy` says. Taken at once (202); the answer comes on the live socket.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `talk` |
+| Query | none |
+| Body | [`TalkMessage`](#talkmessage) |
+| Reply | [`TalkReply`](#talkreply) |
+
+### `POST /api/v1/talks/:talk/stop`
+
+Stops the run going on in one of his threads and waits for it to end; after a restart, the run the restart cut off.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `talk` |
+| Query | none |
+| Body | none |
+| Reply | [`TalkStopped`](#talkstopped) |
 
 ## Rules
 
@@ -4201,6 +4345,7 @@ What a page following a chat on `/api/v1/live` is sent: each event is `{ chat, s
 | `folder` | `{ turn: string; path: string }` | A turn's folder gained or changed a file: the turn and the file's path; a page reads the folder again. |
 | `job` | `{ job: JobRow }` | One of his jobs changed: its row as a list shows it now; its whole is read by its id. |
 | `empty_reply` | `{ turn: string; message: string; off: boolean }` | A turn ended before a word of its reply went out, and the empty reply Lumiverse kept for it stays in the chat, by its turn and message; `off` says the setting lumiverse.reply.removeEmpty is off (false: it is on, and taking the reply away failed). The page says what to do with it. |
+| `talk` | `{ talk: string; say: "progress" | "thinking" | "content" | "finish" | "error"; text?: string; agent?: string; error?: JsonValue }` | What the agent of one of his Assistant's threads writes, as it writes it: a progress line, a piece of its thinking (with whose it is) or of its words, the end of its answer, or how it failed. The thread's run's trace comes beside it. |
 | `history_hide` | `{ state: "done" | "failed"; words?: string; hidden?: number; shown?: number }` | RPE's hide of old messages in Lumiverse for the chat ended: `done` with how many it hid (`hidden`) or showed again (`shown`), or `failed` with the words of why (the next turn tries again). The chat's activity line shows a failure. |
 | `world` | [`WorldChanged`](#worldchanged) | A world of his changed: the page reads what it shows of that world again. |
 | `build_job` | [`BuildJobChanged`](#buildjobchanged) | A job of his changed: the page shows its progress or its result. |
@@ -4290,6 +4435,19 @@ export interface AgentShown {
   starts?: string[];
   writer?: string;
   runsOn: DefinitionRun;
+}
+```
+
+### `AgentSkillsReply`
+
+How each skill in force stands before each definition's agents in a chat (or for none: the shipped and global levels a new chat takes), for the Agents page's grid: each skill with its description, the level of its file, and its whole text's size in tokens at the chat's characters to a token (what `always` adds to every call of an agent); each definition with whether it can load skills (it holds `skill_load` or `tool_use`); and a cell for each definition and skill, as RPH reads it.
+
+```ts
+export interface AgentSkillsReply {
+  chat: string | null;
+  skills: { name: string; description: string; level: LayerLevel; tokens: number }[];
+  definitions: { name: string; loads: boolean }[];
+  cells: DefinitionSkill[];
 }
 ```
 
@@ -5534,6 +5692,20 @@ export interface DefinitionRun {
 }
 ```
 
+### `DefinitionSkill`
+
+How one skill stands before one definition's agents, as a run reads it: its mode; what says so, the first that names it (the setting `agents.<definition>.skills`'s entry for it at a level, the definition's `skills:` entry for it, the setting's `*`, the header's `*`; else the default, `listed`), with the entry (the skill's name or `*`) and the file that decides it; and the rules in force for the definition that put the skill before it when they fire.
+
+```ts
+export interface DefinitionSkill {
+  definition: string;
+  skill: string;
+  mode: SkillMode;
+  from: { by: "setting"; entry: string; level: LayerLevel; path: string } | { by: "header"; entry: string; level: LayerLevel; path: string } | { by: "default" };
+  rules: ({ name: string; path: string; level: LayerLevel; trigger: "always" | "pattern" | "question" | "moment" | "command" | "interval" })[];
+}
+```
+
 ### `DiffRow`
 
 One line of a difference between two texts: in both, only in the second, or only in the first.
@@ -5901,6 +6073,51 @@ export interface FileSwitchAsk {
 }
 ```
 
+### `FileVersionRow`
+
+One earlier version of a file of the user's: when it was kept, its size and its hash.
+
+```ts
+export interface FileVersionRow {
+  /** When it was kept, epoch milliseconds: the time of the save (or the delete) that replaced it. It names the version of this file, and `at` asks for it whole. */
+  at: number;
+  /** Its size in bytes. */
+  bytes: number;
+  /** Its SHA-256, lower-case hex, as a read of a file gives it. */
+  hash: string;
+}
+```
+
+### `FileVersionsReply`
+
+A file's earlier versions, the newest first, each with its time, size and hash; and, when one is asked for by its time, that version whole.
+
+```ts
+export interface FileVersionsReply {
+  /** The file's path in the chat's view. */
+  path: string;
+  /** Whether the file is not there now: it was deleted, and its versions were kept. */
+  gone: boolean;
+  versions: FileVersionRow[];
+  /** The version `at` asked for, whole; null when none was asked for. */
+  version: FileVersionText | null;
+}
+```
+
+### `FileVersionText`
+
+One earlier version of a file, whole.
+
+```ts
+export interface FileVersionText {
+  at: number;
+  bytes: number;
+  hash: string;
+  /** The file's text as it was. */
+  text: string;
+}
+```
+
 ### `FileWriteAsk`
 
 The whole text of a file, written as the user at a level (for a file of another level, the user's own file of its name there); a chat's level names the chat.
@@ -5910,6 +6127,8 @@ export interface FileWriteAsk {
   level: LayerLevel;
   chat?: string | null;
   text: string;
+  /** The `hash` a read of the file gave. The write is made only if the file is still as that read found it; if it has changed since (or is gone), nothing is written and the answer is 409 with `hash`, the file's hash now (null where it is gone). Left out, the file is written whatever it holds. */
+  expect?: string;
 }
 ```
 
@@ -6735,7 +6954,7 @@ export interface LiveBatch {
 One event as the live socket sends it: of a chat (or of ~jobs, ~user, or an address), numbered from 1 for each, of one of the kinds the socket carries, with that kind's data; an event of a kind declared with a key carries it.
 
 ```ts
-export type LiveEvent = { chat: string; seq: number; kind: "trace"; at: number; data: TraceRecord } | { chat: string; seq: number; kind: "delta"; at: number; data: TraceDelta } | { chat: string; seq: number; kind: "reply"; at: number; data: ReplyPiece } | { chat: string; seq: number; kind: "released"; at: number; data: ReplyReleased } | { chat: string; seq: number; kind: "state"; key: "state"; at: number; data: Record<string, never> } | { chat: string; seq: number; kind: "handler_failed"; at: number; data: { op: string; error: string; turn: string; change: number | null } } | { chat: string; seq: number; kind: "requests"; at: number; data: { waiting: number } } | { chat: string; seq: number; kind: "folder"; at: number; data: { turn: string; path: string } } | { chat: string; seq: number; kind: "job"; at: number; data: { job: JobRow } } | { chat: string; seq: number; kind: "empty_reply"; at: number; data: { turn: string; message: string; off: boolean } } | { chat: string; seq: number; kind: "history_hide"; at: number; data: { state: "done" | "failed"; words?: string; hidden?: number; shown?: number } } | { chat: string; seq: number; kind: "world"; at: number; data: WorldChanged } | { chat: string; seq: number; kind: "build_job"; at: number; data: BuildJobChanged } | { chat: string; seq: number; kind: "extension"; at: number; data: ExtensionStatusReply };
+export type LiveEvent = { chat: string; seq: number; kind: "trace"; at: number; data: TraceRecord } | { chat: string; seq: number; kind: "delta"; at: number; data: TraceDelta } | { chat: string; seq: number; kind: "reply"; at: number; data: ReplyPiece } | { chat: string; seq: number; kind: "released"; at: number; data: ReplyReleased } | { chat: string; seq: number; kind: "state"; key: "state"; at: number; data: Record<string, never> } | { chat: string; seq: number; kind: "handler_failed"; at: number; data: { op: string; error: string; turn: string; change: number | null } } | { chat: string; seq: number; kind: "requests"; at: number; data: { waiting: number } } | { chat: string; seq: number; kind: "folder"; at: number; data: { turn: string; path: string } } | { chat: string; seq: number; kind: "job"; at: number; data: { job: JobRow } } | { chat: string; seq: number; kind: "empty_reply"; at: number; data: { turn: string; message: string; off: boolean } } | { chat: string; seq: number; kind: "talk"; at: number; data: { talk: string; say: "progress" | "thinking" | "content" | "finish" | "error"; text?: string; agent?: string; error?: JsonValue } } | { chat: string; seq: number; kind: "history_hide"; at: number; data: { state: "done" | "failed"; words?: string; hidden?: number; shown?: number } } | { chat: string; seq: number; kind: "world"; at: number; data: WorldChanged } | { chat: string; seq: number; kind: "build_job"; at: number; data: BuildJobChanged } | { chat: string; seq: number; kind: "extension"; at: number; data: ExtensionStatusReply };
 ```
 
 ### `LiveMessage`
@@ -8736,7 +8955,7 @@ export interface RuleFiring {
   title?: string;
   path: string;
   level: LayerLevel;
-  moment: "stream" | "tool-call" | "tool-result" | "after-message" | "run-end" | "turn-start" | "before-compaction" | "interval";
+  moment: "stream" | "tool-call" | "tool-result" | "after-message" | "run-end" | "turn-start" | "run-start" | "before-compaction" | "interval";
   watched?: "text" | "thinking" | "reply" | "arguments" | "result";
   agent: AgentRef;
   callId?: string;
@@ -8848,6 +9067,8 @@ export interface RuleView {
   why?: "off" | "needs" | "example" | "broken" | "judge";
   judge?: "part" | "yes" | "connection";
   replaces: { level: LayerLevel; path: string }[];
+  /** The skills whose whole text follows the rule's own, by name; absent where it names none. */
+  skills?: string[];
 }
 ```
 
@@ -9246,7 +9467,7 @@ export interface SettingsValues {
 
 ### `SettingsWrite`
 
-A key written at a level, a chat's naming the chat (left out or null: no chat): its value, null to take the key away at that level, or `none: true` to set `~`.
+A key written at a level, a chat's or a character's naming the chat (a character's: any chat of that character; left out or null: no chat): its value, null to take the key away at that level, or `none: true` to set `~`.
 
 ```ts
 export interface SettingsWrite {
@@ -9260,10 +9481,10 @@ export interface SettingsWrite {
 
 ### `SettingTakes`
 
-One of RPH's shapes of a value: a whole number, at least `least` and at most `most` where it has one; a number, at least `least` where it has one and at most `most` where it has one; one of `values`; yes or no; a line of text that is not blank; or a list of names.
+One of RPH's shapes of a value: a whole number, at least `least` and at most `most` where it has one; a number, at least `least` where it has one and at most `most` where it has one; one of `values`; yes or no; a line of text that is not blank; a list of names; or a mapping of names, each to one of `values`.
 
 ```ts
-export type SettingTakes = { type: "whole"; least: number; most?: number } | { type: "number"; least?: number; most?: number } | { type: "oneOf"; values: readonly string[] } | { type: "yesNo" } | { type: "text" } | { type: "texts" };
+export type SettingTakes = { type: "whole"; least: number; most?: number } | { type: "number"; least?: number; most?: number } | { type: "oneOf"; values: readonly string[] } | { type: "yesNo" } | { type: "text" } | { type: "texts" } | { type: "choices"; values: readonly string[] };
 ```
 
 ### `SettingView`
@@ -9358,6 +9579,14 @@ export interface SignInState {
   flow: string | null;
   ended: string | null;
 }
+```
+
+### `SkillMode`
+
+How a skill stands before an agent: not shown and not loaded (`off`), in its list of skills (`listed`), its whole text in the agent's opening (`always`), or loaded by name or put before it by a rule (`when`).
+
+```ts
+export type SkillMode = "off" | "listed" | "always" | "when";
 ```
 
 ### `SliceKind`
@@ -10153,6 +10382,87 @@ What a level may set a setting to: one of RPH's shapes; a table of names, each t
 export type Takes = SettingTakes | { type: "table"; of: SettingTakes; whole?: true } | { type: "records"; fields: readonly { name: string; takes: SettingTakes; about: string }[] };
 ```
 
+### `TalkEntryShown`
+
+One entry of a thread, oldest first: his message (`steer` or `followUp` where it joined the agent's work; `unanswered` where no run took it, stopped before its run took it or with the run failed or cut off first, so the thread's next run takes it first), the agent's answer with its thinking (`error` where it failed or was stopped), or one of its tool calls with its arguments, its answer (empty while it runs), `error` where it failed, and the ids of the store's changes it made, which Undo takes.
+
+```ts
+export type TalkEntryShown = { kind: "user"; id: string; at: number; text: string; steer?: true; followUp?: true; unanswered?: true } | { kind: "agent"; id: string; at: number; agent: AgentRef; text: string; thinking?: string; error?: true } | { kind: "tool"; id: string; at: number; agent: AgentRef; call: string; tool: string; arguments: JsonValue; answer: string; error?: true; changes: number[] };
+```
+
+### `TalkMessage`
+
+A message to a thread, and whether spoilers are open in the chat as the page has its gate.
+
+```ts
+export interface TalkMessage {
+  message: string;
+  gate: boolean;
+}
+```
+
+### `TalkOpen`
+
+A new thread: the chat it is of (null: of no chat), his first message, and whether spoilers are open in the chat as the page has its gate.
+
+```ts
+export interface TalkOpen {
+  chat: string | null;
+  message: string;
+  gate: boolean;
+}
+```
+
+### `TalkRead`
+
+A thread and a page of its entries, oldest first, ending before the entry `before` asked for; `before`, where the page before this one ends, while earlier entries are left.
+
+```ts
+export interface TalkRead {
+  talk: TalkShown;
+  entries: TalkEntryShown[];
+  before: string | null;
+}
+```
+
+### `TalkReply`
+
+A thread as it stands.
+
+```ts
+export interface TalkReply {
+  talk: TalkShown;
+}
+```
+
+### `TalkShown`
+
+One of his Assistant's threads: its id, the chat it is of (null: of no chat), the agent it talks with, when it opened and was last at work, whether it is closed (a message opens it again), the run going on in it now (null while it is idle; the page follows it on the live socket), and the first line of its first message.
+
+```ts
+export interface TalkShown {
+  id: string;
+  chat: string | null;
+  agent: string;
+  opened: number;
+  last: number;
+  state: "open" | "closed";
+  run: string | null;
+  first: string;
+}
+```
+
+### `TalkStopped`
+
+Whether a run of the thread was going on (or one a restart cut off had not been followed by another) and was stopped, and the thread as it stands.
+
+```ts
+export interface TalkStopped {
+  stopped: boolean;
+  talk: TalkShown;
+}
+```
+
 ### `TapAsk`
 
 A tap that manages, recorded at once as his own edit: one of the world's actions done at once (money, a group, gear, a vehicle); one ✎ form (a hint, the time, a thing, things with a label, or a field); the World page's edit of values and facts; or an edit of operations ("Make this a property").
@@ -10321,9 +10631,21 @@ What a file of the tree is: one the user writes, a note an agent keeps, or one R
 export type TreeFileKind = "yours" | "notes" | "generated";
 ```
 
+### `TreeFileProblem`
+
+One thing RPH found wrong with a file, in its own words: the line it is on where it names one, and what it says.
+
+```ts
+export interface TreeFileProblem {
+  /** The line it is on, from 1; absent for a problem of the file as a whole. */
+  line?: number;
+  message: string;
+}
+```
+
 ### `TreeFileReply`
 
-One file of the tree, as text: the whole of a short one, and of a long one the lines or bytes asked for (the page's setting `files.readLines` of its lines when none is asked), with its size and its count of lines.
+One file of the tree, as text: the whole of a short one, and of a long one the lines or bytes asked for (the page's setting `files.readLines` of its lines when none is asked), with its size, its count of lines and the hash of the whole file, which a write names to be made only if the file is still as it was read.
 
 ```ts
 export interface TreeFileReply {
@@ -10332,6 +10654,8 @@ export interface TreeFileReply {
   kind: TreeFileKind;
   /** The file's size in bytes. */
   bytes: number;
+  /** The SHA-256 of the whole file, not of the part read, lower-case hex: send it as a write's `expect`. */
+  hash: string;
   editable: boolean;
   /** The part read, whole lines or the bytes asked for. */
   text: string;
@@ -10385,8 +10709,8 @@ export interface TreeFileRow {
   editedOn?: string | null;
   /** Why RPH leaves it out though it is the nearest of its name and not switched off: what its `needs:` names is not in force, or its header does not parse; null when nothing does. */
   held?: "needs" | "broken" | null;
-  /** What RPH found wrong with it, in its own words, line by line. */
-  problems?: string[];
+  /** What RPH found wrong with it, in its own words, each with the line it is on where RPH names one. */
+  problems?: TreeFileProblem[];
   /** The agents whose stacks it joins: a file `stack.instructions` names or an agent reads. */
   joins?: string[];
   /** For a level's hooks file (`hooks.yml` in its hooks folder): each hook it names, as RPH's hook reader takes it. */
@@ -10941,6 +11265,16 @@ export interface ValueHistoryReply {
   part: string;
   items: ValueChangeShown[];
   next: string | null;
+}
+```
+
+### `VersionedFilesReply`
+
+The files of the chat's view that have earlier versions kept, by path, each with how many, when the newest was kept and whether the file is gone (deleted, its versions kept): where a deleted file's versions are found by its name.
+
+```ts
+export interface VersionedFilesReply {
+  files: { path: string; versions: number; last: number; gone: boolean }[];
 }
 ```
 

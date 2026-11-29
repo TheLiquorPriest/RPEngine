@@ -4,7 +4,7 @@
 // The same pass can hash the file, and, where the file's hash and lines are known already, stops once the
 // part is read.
 
-import type { Hash } from "node:crypto";
+import { createHash, type Hash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { open, stat } from "node:fs/promises";
 
@@ -18,6 +18,8 @@ export interface LinesRead {
   lines: number;
   /** The file's size in bytes. */
   bytes: number;
+  /** The SHA-256 of the whole file, lower-case hex: of the bytes that this very pass read, whatever part of them the text holds. */
+  hash: string;
 }
 
 /** A part of a file, as bytes (a part that cuts a character shows the break as the replacement character). */
@@ -27,6 +29,8 @@ export interface BytesRead {
   length: number;
   lines: number;
   bytes: number;
+  /** The SHA-256 of the whole file, lower-case hex. */
+  hash: string;
 }
 
 /** What one pass over a file found: the lines asked for, and the file's lines in all (null where the pass stopped once it had them). */
@@ -64,12 +68,25 @@ export async function scan(disk: string, from: number, count: number, options: {
   return { text: Buffer.concat(parts).toString("utf8"), lines: !any ? 0 : lastByte === NEWLINE ? line - 1 : line };
 }
 
-/** The lines `from` to `from + count - 1` of a file (count 0 reads none, and counts the lines), and how many lines it has. */
+/** The lines `from` to `from + count - 1` of a file (count 0 reads none, and counts the lines), how many lines it has, and the whole file's hash. */
 export async function readLines(disk: string, from: number, count: number): Promise<LinesRead> {
   const bytes = (await stat(disk)).size;
-  const read = await scan(disk, from, count);
+  const hash = createHash("sha256");
+  const read = await scan(disk, from, count, { hash });
   const lines = read.lines ?? 0;
-  return { text: read.text, from, to: Math.min(from + count - 1, lines), lines, bytes };
+  return { text: read.text, from, to: Math.min(from + count - 1, lines), lines, bytes, hash: hash.digest("hex") };
+}
+
+/** A file's SHA-256, lower-case hex, read as a stream; null when there is no such file. What a write that names the hash it read is held to. */
+export async function hashOf(disk: string): Promise<string | null> {
+  const hash = createHash("sha256");
+  try {
+    for await (const chunk of createReadStream(disk, { highWaterMark: 1 << 20 }) as AsyncIterable<Buffer>) hash.update(chunk);
+  } catch (error) {
+    if (typeof error === "object" && error !== null && "code" in error && (error.code === "ENOENT" || error.code === "EISDIR")) return null;
+    throw error;
+  }
+  return hash.digest("hex");
 }
 
 /** `length` bytes of a file from `offset`, and how many lines the file has. */
@@ -79,7 +96,8 @@ export async function readBytes(disk: string, offset: number, length: number): P
   try {
     const buffer = Buffer.alloc(Math.max(0, Math.min(length, bytes - offset)));
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, offset);
-    return { text: buffer.subarray(0, bytesRead).toString("utf8"), offset, length: bytesRead, lines: (await readLines(disk, 1, 0)).lines, bytes };
+    const counted = await readLines(disk, 1, 0);
+    return { text: buffer.subarray(0, bytesRead).toString("utf8"), offset, length: bytesRead, lines: counted.lines, bytes, hash: counted.hash };
   } finally {
     await handle.close();
   }

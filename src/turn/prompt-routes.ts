@@ -5,7 +5,7 @@
 // editing are RPH's (`promptMap.show`, `promptMap.edit`): nothing here touches the stored map, and each
 // edit is kept as his. A refusal is RPH's, in the words of `.prompts/prompt-map.md`.
 
-import type { RawLayout, Scope } from "rp-harness/contract";
+import type { PromptMapEdit, RawLayout, Scope } from "rp-harness/contract";
 import { type PageSizes, route, RouteError, shape } from "../app";
 import { PLAYER } from "../play/owner-edits";
 import { isRecord } from "../shared/json";
@@ -38,7 +38,11 @@ function oldBlocks(layout: RawLayout | null): { kind: "block" | "outlet"; name: 
   });
 }
 
-export function promptRoutes(turns: Turns) {
+/**
+ * What the Prompt page does, as functions, for the parts of RPE that read the prompt map and edit it as the page does (the Assistant's
+ * tools): each does what its route did, in the same words of refusal, and the routes call them.
+ */
+export function promptOps(turns: Turns) {
   /**
    * The scope RPH reads a turn's kept prompt in: the turn named, or where none is, the newest turn on the chat's path whose prompt RPH
    * found its slices in; each with the session it played in. A turn of another chat is not there; a joined one named is answered as a fact.
@@ -84,12 +88,44 @@ export function promptRoutes(turns: Turns) {
     };
   };
 
-  const turnQuery = { turn: shape.optional(shape.turnId(), "The turn whose prompt is read; the chat's newest whose prompt RPE still keeps when left out.") };
-  /** A history page's sizes: the turn list's own settings for the chat (a page's call always has its user and its chat). */
-  const historySizes = async (at: { readonly params: { readonly [name: string]: string }; readonly user: string | null }): Promise<PageSizes> => {
-    const { turnsPage } = await turnSettings(turns.files, { user: at.user ?? "", chat: at.params.chat ?? "", session: NO_SESSION }, turns.env.log);
-    return { default: turnsPage.size, most: turnsPage.most };
+  return {
+    /** The map as found in a turn's prompt (the chat's newest whose prompt RPE still keeps when `turn` is left out), with what RPE kept of its request beside it. */
+    shown: (user: string, chat: string, turn?: string) => shown(scopeOf(user, chat, turn)),
+    /** One of the user's edits to the map as found in a turn's prompt, kept as theirs for every chat on the preset; the map as found again. A refusal is RPH's, in the words of `.prompts/prompt-map.md`. */
+    async edit(user: string, chat: string, turn: string | undefined, body: PromptMapEdit) {
+      const scope = scopeOf(user, chat, turn);
+      const edited = await turns.harness.promptMap.edit(scope, body, { id: PLAYER, definition: PLAYER });
+      if (edited.status === "refused") throw new RouteError(400, edited.words);
+      return shown(scope);
+    },
+    /** A history page's sizes: the turn list's own settings for the chat. */
+    async sizes(user: string, chat: string): Promise<PageSizes> {
+      const { turnsPage } = await turnSettings(turns.files, { user, chat, session: NO_SESSION }, turns.env.log);
+      return { default: turnsPage.size, most: turnsPage.most };
+    },
+    /** Each turn's prompt notices and front, newest first, with its number on the chat's path and Lumiverse's clipping, for the turns whose prompt RPE still keeps; `after` is the `next` of the page before. */
+    history(user: string, chat: string, ask: { limit: number; after?: string | undefined }) {
+      const rows = turns.prompts.locatedPage(user, chat, ask.limit + 1, ask.after);
+      const numbers = new Map(turns.store.user(user).path(chat).map((e, i) => [e.turn, i + 1]));
+      const page = rows.slice(0, ask.limit);
+      const last = page.at(-1);
+      return {
+        items: page.map((r) => ({ turn: r.turn, n: numbers.get(r.turn) ?? null, at: r.received, notices: r.located.notices, front: r.located.front, clipped: clippedOf(r.cut) })),
+        next: rows.length > ask.limit && last !== undefined ? `${last.received}~${last.turn}` : null,
+      };
+    },
   };
+}
+
+/** What the Prompt page does (`promptOps`). */
+export type PromptOps = ReturnType<typeof promptOps>;
+
+const turnQuery = { turn: shape.optional(shape.turnId(), "The turn whose prompt is read; the chat's newest whose prompt RPE still keeps when left out.") };
+
+export function promptRoutes(turns: Turns) {
+  const ops = promptOps(turns);
+  /** A history page's sizes: the turn list's own settings for the chat (a page's call always has its user and its chat). */
+  const historySizes = (at: { readonly params: { readonly [name: string]: string }; readonly user: string | null }): Promise<PageSizes> => ops.sizes(at.user ?? "", at.params.chat ?? "");
 
   return [
     route({
@@ -101,7 +137,7 @@ export function promptRoutes(turns: Turns) {
       query: turnQuery,
       reply: promptShownReply,
       joined: true,
-      handle: ({ user, params, query }) => shown(scopeOf(user, params.chat, query.turn)),
+      handle: ({ user, params, query }) => ops.shown(user, params.chat, query.turn),
     }),
     route({
       method: "GET",
@@ -111,16 +147,7 @@ export function promptRoutes(turns: Turns) {
       does: "Each turn's prompt notices and front, newest first, with its number on the chat's path and Lumiverse's clipping, for the turns whose prompt RPE still keeps. The settings `turns.page` and `turns.maxPage` give a page's length.",
       reply: shape.page(promptTurnShown),
       paged: { sizes: historySizes },
-      handle: ({ user, params, query }) => {
-        const rows = turns.prompts.locatedPage(user, params.chat, query.limit + 1, query.after);
-        const numbers = new Map(turns.store.user(user).path(params.chat).map((e, i) => [e.turn, i + 1]));
-        const page = rows.slice(0, query.limit);
-        const last = page.at(-1);
-        return {
-          items: page.map((r) => ({ turn: r.turn, n: numbers.get(r.turn) ?? null, at: r.received, notices: r.located.notices, front: r.located.front, clipped: clippedOf(r.cut) })),
-          next: rows.length > query.limit && last !== undefined ? `${last.received}~${last.turn}` : null,
-        };
-      },
+      handle: ({ user, params, query }) => ops.history(user, params.chat, query),
     }),
     route({
       method: "POST",
@@ -134,12 +161,7 @@ export function promptRoutes(turns: Turns) {
       joined: true,
       // What it keeps is the preset's, not the chat's, and it edits the map found in a turn's prompt, which only a chat RPE holds has.
       takesChat: false,
-      handle: async ({ user, params, query, body }) => {
-        const scope = scopeOf(user, params.chat, query.turn);
-        const edited = await turns.harness.promptMap.edit(scope, body, { id: PLAYER, definition: PLAYER });
-        if (edited.status === "refused") throw new RouteError(400, edited.words);
-        return shown(scope);
-      },
+      handle: ({ user, params, query, body }) => ops.edit(user, params.chat, query.turn, body),
     }),
   ] as const;
 }

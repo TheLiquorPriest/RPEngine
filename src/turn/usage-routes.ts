@@ -223,8 +223,123 @@ function agentsOf(calls: readonly CallRow[], sent: readonly SentRow[], weights: 
   return [...agents.values()].sort((a, b) => a.first - b.first).map(({ use, rows }) => ({ ...use, spent: spentBy(rows, weights) }));
 }
 
-export function usageRoutes(deps: UsageRoutesDeps) {
+/**
+ * What the usage routes read, as functions, for the parts of RPE that read a turn's use and a span of calls as the pages do (the
+ * Assistant's tools): each does what its route did, in the same words of refusal, and the routes call them.
+ */
+export function usageOps(deps: UsageRoutesDeps) {
   const { calls, runs } = deps;
+
+  return {
+    /** Where a turn's tokens went: the agents of its runs, each with what it was handed, its model calls in order and what it did to its own window, and the jobs its runs started, each with its own use. */
+    async turn(user: string, chat: string, turn: string) {
+      const row = deps.turn(user, turn);
+      if (row !== null && row.chat === chat && row.joined !== null) throw new JoinedTurnError(turn, row.joined);
+      const ofTurn = runs.ofTurn(user, turn).filter((r) => r.chat === chat);
+      if (ofTurn.length === 0) throw new RouteError(404, `Chat ${chat} has no turn ${turn}.`);
+      // A call that ended a moment ago has its row queued: the read waits for it.
+      await calls.settled();
+      const weights = await deps.weights(user);
+      const under = playedUnder(turn, ofTurn);
+      const rows = calls.ofTurns(user, under);
+      const sent = calls.sentOfTurns(user, under);
+      const own = rows.filter((c) => c.job === null);
+      // Its jobs by their own records, the first started first, then any whose record RPE no longer keeps and whose calls it does.
+      const records = new Map<string, JobView>(jobsOfTurns(deps.db, user, under).map((job) => [job.id, job]));
+      const ids = [...new Set([...records.keys(), ...rows.flatMap((c) => (c.job === null ? [] : [c.job])), ...sent.flatMap((s) => (s.job === null ? [] : [s.job]))])];
+      const shared = deps.shared();
+      // What an agent did to its own window has no row: it is read from the trace each folder keeps (plan 3.2 §7.2). A trace that cannot be read gives none, and the log says which.
+      const traced = async (of: Record<string, string>, read: () => Promise<TraceRecord[]>): Promise<Map<string, WindowChange[]>> => {
+        try {
+          return windowChanges(await read());
+        } catch (error) {
+          deps.log.warn("A kept trace could not be read for what its agents did to their windows.", { ...of, error: error instanceof Error ? error.message : String(error) });
+          return new Map();
+        }
+      };
+      const folders = new Map(ofTurn.map((r) => [`${r.turn}\u0000${r.session}`, r]));
+      const changes = new Map<string, WindowChange[]>();
+      for (const r of folders.values()) for (const [key, list] of await traced({ chat: r.chat, turn: r.turn }, () => deps.kept({ user, chat: r.chat, session: r.session, turn: r.turn }))) changes.set(key, [...(changes.get(key) ?? []), ...list]);
+      return {
+        turn,
+        spent: spentBy(own, weights),
+        agents: agentsOf(
+          own,
+          sent.filter((s) => s.job === null),
+          weights,
+          changes,
+        ),
+        jobs: await Promise.all(
+          ids.map(async (id) => {
+            const of = rows.filter((c) => c.job === id);
+            const record = records.get(id);
+            // A job's own trace is under its own session: its run's records are those that name it.
+            const jobChanges = record === undefined ? new Map<string, WindowChange[]>() : await traced({ job: id }, async () => (await deps.kept(record.scope)).filter((r) => r.run === id));
+            return {
+              id,
+              job: record === undefined ? null : jobRowOf(record, shared),
+              spent: spentBy(of, weights),
+              agents: agentsOf(
+                of,
+                sent.filter((s) => s.job === id),
+                weights,
+                jobChanges,
+              ),
+            };
+          }),
+        ),
+        weights: weightsView(weights),
+      };
+    },
+    /** What a span of the user's model calls spent, in tokens and as the weighted figure, in all and by definition, by operation, by part, by chat and by day: the calls of the newest `turns` played, or the calls that began in a stretch of time. */
+    async span(user: string, ask: { chat?: string | undefined; turns?: number | undefined; from?: number | undefined; to?: number | undefined; offset?: number | undefined }) {
+      await calls.settled();
+      const weights = await deps.weights(user);
+      const offset = Math.round(ask.offset ?? 0);
+      const { chat, from, to } = ask;
+      const days = usageRowsKeptDays(deps.shared());
+      const beside = { weights: weightsView(weights), kept: days === null ? null : { setting: USAGE_ROWS_KEPT.key, name: USAGE_ROWS_KEPT.name, days } };
+      if (ask.turns !== undefined) {
+        const played = runs.newestPlayed(user, ask.turns, { ...(chat !== undefined ? { chat } : {}), ...(from !== undefined ? { from } : {}), ...(to !== undefined ? { to } : {}) });
+        const sums = calls.sums(user, { turns: played.flatMap((p) => p.under) }, offset, weights);
+        return { from: played.at(-1)?.received ?? null, to: to ?? null, turns: played.length, ...sums, ...beside };
+      }
+      const sums = calls.sums(user, { ...(chat !== undefined ? { chat } : {}), ...(from !== undefined ? { from } : {}), ...(to !== undefined ? { to } : {}) }, offset, weights);
+      return { from: from ?? null, to: to ?? null, turns: null, ...sums, ...beside };
+    },
+    /** On his press, reads in what was played before each model call was kept as a row: every turn folder of his whose runs have no row yet, and the own trace of every job that ended with none. */
+    async readIn(user: string) {
+      const read = { turns: 0, jobs: 0, unread: 0, calls: 0, sent: 0, withoutParts: 0 };
+      /** Reads one kept trace in; one that cannot be read is counted and logged, and the next press tries it again. */
+      const take = async (what: "turns" | "jobs", of: Record<string, string>, records: () => Promise<TraceRecord[]>): Promise<void> => {
+        try {
+          const added = await calls.readIn(await records());
+          read[what]++;
+          read.calls += added.calls;
+          read.sent += added.sent;
+          read.withoutParts += added.withoutParts;
+        } catch (error) {
+          read.unread++;
+          deps.log.error("A kept trace could not be read in as rows of its model calls; the next reading in tries it again.", { ...of, error: error instanceof Error ? error.message : String(error) });
+        }
+      };
+      // The turns' own runs, each in the folder it played in.
+      for (const folder of runs.playedFolders(user)) {
+        if (runs.running(user, folder.turn) !== undefined || calls.hasOfTurn(user, folder.turn)) continue;
+        await take("turns", { chat: folder.chat, turn: folder.turn }, () => deps.kept({ user, chat: folder.chat, session: folder.session, turn: folder.turn }));
+      }
+      // The jobs, each under its own session: its run's records are those that name it.
+      for (const job of jobsWithoutCalls(deps.db, user)) await take("jobs", { job: job.id }, async () => (await deps.kept(job.scope)).filter((record) => record.run === job.id));
+      return read;
+    },
+  };
+}
+
+/** What the usage routes read, as functions (`usageOps`). */
+export type UsageOps = ReturnType<typeof usageOps>;
+
+export function usageRoutes(deps: UsageRoutesDeps) {
+  const ops = usageOps(deps);
 
   return [
     route({
@@ -235,65 +350,7 @@ export function usageRoutes(deps: UsageRoutesDeps) {
       does: "Where a turn's tokens went: the agents of its runs, each with what it was handed, its model calls in order (what each was for, its tokens and what they weigh, its request by part, what it asked of the provider's cache) and what it did to its own window (read from the trace the turn's folder keeps), and the jobs its runs started, each with its own use; with the weights the weighted figures were worked out by. The rows stay when the turn is swiped away.",
       reply: turnUseReply,
       joined: true,
-      handle: async ({ user, params }) => {
-        const row = deps.turn(user, params.turn);
-        if (row !== null && row.chat === params.chat && row.joined !== null) throw new JoinedTurnError(params.turn, row.joined);
-        const ofTurn = runs.ofTurn(user, params.turn).filter((r) => r.chat === params.chat);
-        if (ofTurn.length === 0) throw new RouteError(404, `Chat ${params.chat} has no turn ${params.turn}.`);
-        // A call that ended a moment ago has its row queued: the read waits for it.
-        await calls.settled();
-        const weights = await deps.weights(user);
-        const under = playedUnder(params.turn, ofTurn);
-        const rows = calls.ofTurns(user, under);
-        const sent = calls.sentOfTurns(user, under);
-        const own = rows.filter((c) => c.job === null);
-        // Its jobs by their own records, the first started first, then any whose record RPE no longer keeps and whose calls it does.
-        const records = new Map<string, JobView>(jobsOfTurns(deps.db, user, under).map((job) => [job.id, job]));
-        const ids = [...new Set([...records.keys(), ...rows.flatMap((c) => (c.job === null ? [] : [c.job])), ...sent.flatMap((s) => (s.job === null ? [] : [s.job]))])];
-        const shared = deps.shared();
-        // What an agent did to its own window has no row: it is read from the trace each folder keeps (plan 3.2 §7.2). A trace that cannot be read gives none, and the log says which.
-        const traced = async (of: Record<string, string>, read: () => Promise<TraceRecord[]>): Promise<Map<string, WindowChange[]>> => {
-          try {
-            return windowChanges(await read());
-          } catch (error) {
-            deps.log.warn("A kept trace could not be read for what its agents did to their windows.", { ...of, error: error instanceof Error ? error.message : String(error) });
-            return new Map();
-          }
-        };
-        const folders = new Map(ofTurn.map((r) => [`${r.turn}\u0000${r.session}`, r]));
-        const changes = new Map<string, WindowChange[]>();
-        for (const r of folders.values()) for (const [key, list] of await traced({ chat: r.chat, turn: r.turn }, () => deps.kept({ user, chat: r.chat, session: r.session, turn: r.turn }))) changes.set(key, [...(changes.get(key) ?? []), ...list]);
-        return {
-          turn: params.turn,
-          spent: spentBy(own, weights),
-          agents: agentsOf(
-            own,
-            sent.filter((s) => s.job === null),
-            weights,
-            changes,
-          ),
-          jobs: await Promise.all(
-            ids.map(async (id) => {
-              const of = rows.filter((c) => c.job === id);
-              const record = records.get(id);
-              // A job's own trace is under its own session: its run's records are those that name it.
-              const jobChanges = record === undefined ? new Map<string, WindowChange[]>() : await traced({ job: id }, async () => (await deps.kept(record.scope)).filter((r) => r.run === id));
-              return {
-                id,
-                job: record === undefined ? null : jobRowOf(record, shared),
-                spent: spentBy(of, weights),
-                agents: agentsOf(
-                  of,
-                  sent.filter((s) => s.job === id),
-                  weights,
-                  jobChanges,
-                ),
-              };
-            }),
-          ),
-          weights: weightsView(weights),
-        };
-      },
+      handle: ({ user, params }) => ops.turn(user, params.chat, params.turn),
     }),
     route({
       method: "GET",
@@ -309,21 +366,7 @@ export function usageRoutes(deps: UsageRoutesDeps) {
         offset: opt(N, "For the sums by day: the minutes east of UTC the days are counted in, as the page's own clock stands; 0, UTC, when left out."),
       },
       reply: usageReply,
-      handle: async ({ user, query }) => {
-        await calls.settled();
-        const weights = await deps.weights(user);
-        const offset = Math.round(query.offset ?? 0);
-        const { chat, from, to } = query;
-        const days = usageRowsKeptDays(deps.shared());
-        const beside = { weights: weightsView(weights), kept: days === null ? null : { setting: USAGE_ROWS_KEPT.key, name: USAGE_ROWS_KEPT.name, days } };
-        if (query.turns !== undefined) {
-          const played = runs.newestPlayed(user, query.turns, { ...(chat !== undefined ? { chat } : {}), ...(from !== undefined ? { from } : {}), ...(to !== undefined ? { to } : {}) });
-          const sums = calls.sums(user, { turns: played.flatMap((p) => p.under) }, offset, weights);
-          return { from: played.at(-1)?.received ?? null, to: to ?? null, turns: played.length, ...sums, ...beside };
-        }
-        const sums = calls.sums(user, { ...(chat !== undefined ? { chat } : {}), ...(from !== undefined ? { from } : {}), ...(to !== undefined ? { to } : {}) }, offset, weights);
-        return { from: from ?? null, to: to ?? null, turns: null, ...sums, ...beside };
-      },
+      handle: ({ user, query }) => ops.span(user, query),
     }),
     route({
       method: "POST",
@@ -333,30 +376,7 @@ export function usageRoutes(deps: UsageRoutesDeps) {
       does: "On his press, reads in what was played before each model call was kept as a row: every turn folder of his whose runs have no row yet, and the own trace of every job that ended with none, each read from the trace it keeps, and each call found added with its totals. A trace kept before RPH told a request by part gives no parts, and the answer says how many calls were added without them. A row kept as its call ran is never written over, and a turn or a job going on now is left to its own records.",
       reply: readInReply,
       long: true,
-      handle: async ({ user }) => {
-        const read = { turns: 0, jobs: 0, unread: 0, calls: 0, sent: 0, withoutParts: 0 };
-        /** Reads one kept trace in; one that cannot be read is counted and logged, and the next press tries it again. */
-        const take = async (what: "turns" | "jobs", of: Record<string, string>, records: () => Promise<TraceRecord[]>): Promise<void> => {
-          try {
-            const added = await calls.readIn(await records());
-            read[what]++;
-            read.calls += added.calls;
-            read.sent += added.sent;
-            read.withoutParts += added.withoutParts;
-          } catch (error) {
-            read.unread++;
-            deps.log.error("A kept trace could not be read in as rows of its model calls; the next reading in tries it again.", { ...of, error: error instanceof Error ? error.message : String(error) });
-          }
-        };
-        // The turns' own runs, each in the folder it played in.
-        for (const folder of runs.playedFolders(user)) {
-          if (runs.running(user, folder.turn) !== undefined || calls.hasOfTurn(user, folder.turn)) continue;
-          await take("turns", { chat: folder.chat, turn: folder.turn }, () => deps.kept({ user, chat: folder.chat, session: folder.session, turn: folder.turn }));
-        }
-        // The jobs, each under its own session: its run's records are those that name it.
-        for (const job of jobsWithoutCalls(deps.db, user)) await take("jobs", { job: job.id }, async () => (await deps.kept(job.scope)).filter((record) => record.run === job.id));
-        return read;
-      },
+      handle: ({ user }) => ops.readIn(user),
     }),
   ] as const;
 }

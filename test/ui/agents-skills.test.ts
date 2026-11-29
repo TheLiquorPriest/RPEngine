@@ -1,0 +1,163 @@
+// The Agents page's Skills, from an invented reply of `GET /api/v1/agents/skills` and invented settings: the grid of skills by agents
+// with each cell's mode, where it comes from and what `always` costs; a cell changed writes `agents.<definition>.skills` at the level
+// the page is set to, that level's other choices kept; `when` is shown with its rules, linked to the Rules page and not changed here;
+// "Back to the shipped choice" takes his choice away at each level that makes it; an agent that cannot load skills says so; and in the
+// drawer, one agent at a time. Every name is invented.
+
+import { describe, expect, test } from "bun:test";
+import { h } from "preact";
+import type { AgentSkillsReply, DefinitionSkill, JsonValue, LayerLevel, SettingView } from "../../src/shared/api";
+import { backWrites, cellWrite, costWords, fromWords, SkillsView, type SkillsViewProps } from "../../src/ui/pages/agents/skills";
+import { elements, expand, press, textOf } from "./vnodes";
+
+const shipped = (definition: string, skill: string, mode: DefinitionSkill["mode"], rules: DefinitionSkill["rules"] = []): DefinitionSkill => ({ definition, skill, mode, from: { by: "header", entry: skill, level: "shipped", path: `.agents/${definition}.md` }, rules });
+
+const REPLY: AgentSkillsReply = {
+  chat: "chat-harbour",
+  skills: [
+    { name: "tides", description: "When the tide turns at the harbour mouth.", level: "global", tokens: 420 },
+    { name: "voice", description: "How a character sounds.", level: "shipped", tokens: 1800 },
+  ],
+  definitions: [
+    { name: "keeper", loads: true },
+    { name: "narrator", loads: false },
+  ],
+  cells: [
+    { definition: "keeper", skill: "tides", mode: "always", from: { by: "setting", entry: "tides", level: "chat", path: "RPE.yml" }, rules: [] },
+    shipped("keeper", "voice", "listed"),
+    shipped("narrator", "tides", "off"),
+    shipped("narrator", "voice", "when", [{ name: "speak-in-verse", path: ".rules/speak-in-verse.md", level: "shipped", trigger: "pattern" }]),
+  ],
+};
+
+function skillsSetting(definition: string, set: { level: LayerLevel; value: JsonValue }[]): SettingView {
+  return {
+    key: `agents.${definition}.skills`,
+    pattern: "agents.<definition>.skills",
+    name: "Skills",
+    about: "How each skill stands before this agent.",
+    section: "Agents",
+    group: "Skills, for each agent",
+    unit: null,
+    effect: "turn",
+    effectWords: "from the next turn",
+    row: null,
+    value: null,
+    default: null,
+    from: set.at(-1)?.level ?? null,
+    file: null,
+    set: set.map((s) => ({ ...s, file: s.level === "chat" ? "RPE.yml" : "RPE-global.yml" })),
+    joined: false,
+    takes: { type: "choices", values: ["off", "listed", "always", "when"] },
+    takesWords: "a mapping of names, each to one of off, listed, always, when",
+    none: "as its definition says",
+    unset: null,
+    orNone: true,
+    levels: ["global", "character", "chat"],
+    advice: [],
+    passed: null,
+  };
+}
+
+const SETTINGS = [
+  skillsSetting("keeper", [
+    { level: "global", value: { voice: "off", tides: "listed" } },
+    { level: "chat", value: { tides: "always" } },
+  ]),
+  skillsSetting("narrator", []),
+];
+
+function view(over: Partial<SkillsViewProps> = {}) {
+  const done: unknown[] = [];
+  const props: SkillsViewProps = {
+    chat: "chat-harbour",
+    reply: REPLY,
+    settings: SETTINGS,
+    level: "global",
+    onLevel: (level) => done.push(["level", level]),
+    narrow: false,
+    agent: null,
+    onAgent: (name) => done.push(["agent", name]),
+    busy: null,
+    refusal: null,
+    onWrite: (key, level, value, none) => done.push(["write", key, level, value, none]),
+    onTakeAway: (key, level) => done.push(["away", key, level]),
+    onRule: (name) => done.push(["rule", name]),
+    ...over,
+  };
+  const tree = expand(h(SkillsView, props));
+  return { tree, text: textOf(tree), done };
+}
+
+const cellOf = (tree: unknown, at: string) => elements(tree).find((e) => e.props["data-cell"] === at);
+
+describe("the Skills grid", () => {
+  test("skills down, agents across: each cell its mode, where it comes from where it is not the shipped header's, and what Always costs", () => {
+    const { tree, text } = view();
+    expect(elements(tree).filter((e) => e.props["data-agent"] !== undefined).map((e) => e.props["data-agent"])).toEqual(["keeper", "narrator"]);
+    expect(elements(tree).filter((e) => e.type === "tr" && e.props["data-skill"] !== undefined).map((e) => e.props["data-skill"])).toEqual(["tides", "voice"]);
+    // His own skill is in the grid like a shipped one, marked his, with its size.
+    expect(text).toContain("tides yours");
+    expect(text).toContain("When the tide turns at the harbour mouth. · 420 tokens");
+    const kept = cellOf(tree, "keeper/tides");
+    expect(textOf(kept)).toContain("+420 tokens on every call");
+    expect(textOf(kept)).toContain("your choice for this chat");
+    expect(textOf(cellOf(tree, "keeper/voice"))).not.toContain("your choice");
+    // The narrator cannot load skills, and says so; RPH's mode stands in its cells all the same.
+    expect(text).toContain("(cannot load skills)");
+    expect(cellOf(tree, "narrator/tides")?.props["data-mode"]).toBe("off");
+  });
+
+  test("a cell changed writes the agent's skills setting at the level the page is set to, that level's other choices kept", () => {
+    const { tree, done } = view({ level: "global" });
+    const select = elements(cellOf(tree, "keeper/voice")).find((e) => e.type === "select");
+    (select?.props.onChange as (event: { currentTarget: { value: string } }) => void)({ currentTarget: { value: "always" } });
+    expect(done).toEqual([["write", "agents.keeper.skills", "global", { voice: "always", tides: "listed" }, false]]);
+
+    const chat = view({ level: "chat" });
+    const there = elements(cellOf(chat.tree, "keeper/voice")).find((e) => e.type === "select");
+    (there?.props.onChange as (event: { currentTarget: { value: string } }) => void)({ currentTarget: { value: "off" } });
+    expect(chat.done).toEqual([["write", "agents.keeper.skills", "chat", { tides: "always", voice: "off" }, false]]);
+    expect(cellWrite(SETTINGS[1], "character", "voice", "listed")).toEqual({ level: "character", value: { voice: "listed" } });
+  });
+
+  test("`when` is shown with the rules that give it, linked to the Rules page, and not changed here", () => {
+    const { tree, done } = view();
+    const when = cellOf(tree, "narrator/voice");
+    expect(elements(when).some((e) => e.type === "select")).toBe(false);
+    expect(textOf(when)).toContain("When a rule puts it");
+    press(when, "speak-in-verse");
+    expect(done).toEqual([["rule", "speak-in-verse"]]);
+  });
+
+  test("Back to the shipped choice takes his choice for the cell away at each level of his that makes it", () => {
+    const { tree, done } = view();
+    press(cellOf(tree, "keeper/tides"), "Back to the shipped choice");
+    expect(done).toEqual([
+      ["write", "agents.keeper.skills", "global", { voice: "off" }, false],
+      ["away", "agents.keeper.skills", "chat"],
+    ]);
+    expect(backWrites(SETTINGS[1], "voice")).toEqual([]);
+    // A cell the shipped header decides offers no way back.
+    expect(elements(cellOf(tree, "keeper/voice")).some((e) => e.type === "button" && textOf(e.props.children) === "Back to the shipped choice")).toBe(false);
+  });
+
+  test("in the drawer, one agent at a time, its skills listed, and the agent changed by a pick", () => {
+    const { tree, done, text } = view({ narrow: true, agent: "narrator" });
+    expect(elements(tree).some((e) => e.props["data-skills-grid"] !== undefined)).toBe(false);
+    expect(elements(tree).find((e) => e.props["data-skills-agent"] !== undefined)?.props["data-skills-agent"]).toBe("narrator");
+    expect(text).toContain("It holds no tool that loads skills");
+    expect(cellOf(tree, "narrator/voice")).toBeDefined();
+    expect(cellOf(tree, "keeper/voice")).toBeUndefined();
+    const pick = elements(tree).find((e) => e.type === "select" && e.props["aria-label"] === "Agent");
+    (pick?.props.onChange as (event: { currentTarget: { value: string } }) => void)({ currentTarget: { value: "keeper" } });
+    expect(done).toEqual([["agent", "keeper"]]);
+  });
+
+  test("where a mode comes from, in words, and the cost of Always", () => {
+    expect(fromWords(shipped("keeper", "voice", "listed"))).toBeNull();
+    expect(fromWords({ ...shipped("keeper", "voice", "off"), from: { by: "header", entry: "*", level: "global", path: "@global/.agents/keeper.md" } })).toBe("its definition, your copy, for every skill not named");
+    expect(fromWords({ ...shipped("keeper", "voice", "off"), from: { by: "setting", entry: "voice", level: "character", path: "RPE.yml" } })).toBe("your choice for this character's chats");
+    expect(costWords(12_000)).toBe("+12,000 tokens on every call");
+  });
+});

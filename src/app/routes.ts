@@ -44,7 +44,7 @@ export const COMMAND_PREFIX = "/api/v1/command/";
  * The groups of §4.4 l.309, in the reference's order: the provider endpoint (`/v1/`), the API's groups
  * (`/api/v1/`), the live socket and the web UI (`/ui/`).
  */
-export const ROUTE_GROUPS = ["provider", "chats", "turns", "state", "cast", "story", "places", "quests", "lore", "files", "sessions", "jobs", "agents", "rules", "connections", "settings", "worlds", "migration", "service", "live", "ui"] as const;
+export const ROUTE_GROUPS = ["provider", "chats", "turns", "state", "cast", "story", "places", "quests", "lore", "files", "sessions", "jobs", "agents", "talks", "rules", "connections", "settings", "worlds", "migration", "service", "live", "ui"] as const;
 export type RouteGroup = (typeof ROUTE_GROUPS)[number];
 
 /** A segment's param name: `:chat` names `chat`; the last segment `*`, the rest of the path, is named `*`. */
@@ -566,6 +566,8 @@ export interface DeclaredRoute<
    * `{ answer: <id> }`, and its own answer is read from `GET /api/v1/answers/:id` once ready (`answers.ts`).
    */
   readonly long?: true;
+  /** Its answer says what it took in hand, whose work goes on after it (a message to a talk): sent with status 202, not 200. */
+  readonly accepted?: true;
   /**
    * It takes a turn's id (in its path, its query or its body), and a turn that was joined to another is answered as a fact:
    * `JoinedAnswer`, status 409, in the one place the server turns a throw into an answer.
@@ -645,13 +647,17 @@ export type RouteReply<T> = T extends DeclaredRoute<any, any, any, any, infer R,
 /** The body a JSON route takes, for a client. */
 export type RouteBody<T> = T extends DeclaredRoute<any, any, any, infer B, any, any> ? (B extends AnyShape ? Infer<B> : undefined) : never;
 
-/** A refusal a route's handler throws: its status and the words the caller is shown. */
+/**
+ * A refusal a route's handler throws: its status and the words the caller is shown. `fields` are what its answer carries beside the
+ * words (`{ error, ...fields }`), for a refusal a page acts on: a write refused because its file changed names the file's hash now.
+ */
 export class RouteError extends Error {
   override name = "RouteError";
 
   constructor(
     readonly status: number,
     message: string,
+    readonly fields: Readonly<Record<string, JsonValue>> = {},
   ) {
     super(message);
   }

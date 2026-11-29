@@ -7,13 +7,14 @@ import { readFileSync } from "node:fs";
 import { buildOperations, OPERATIONS_PATH } from "../../scripts/operations";
 import { OPERATIONS } from "../../src/iface/apply";
 import { ENGINE_TOOLS } from "../../src/iface/tools";
+import { FAMILIES } from "../../src/assistant/tools/list";
 
 test("the operation reference is current, with every operation and engine tool and a worked example of each", async () => {
   const built = await buildOperations();
   expect(readFileSync(OPERATIONS_PATH, "utf8")).toBe(built);
   const headings = new Set(built.split("\n").filter((l) => /^#{3,4} /.test(l)).map((l) => l.replace(/^#+ /, "")));
-  // `world_apply` is the thirteen operations; every other engine tool, fixed, searchable or map, has its own entry.
-  const tools = ENGINE_TOOLS.filter((t) => t.name !== "world_apply");
+  // `world_apply` is the thirteen operations; every other engine tool, fixed, searchable or map, has its own entry, and so has every Assistant tool.
+  const tools = [...ENGINE_TOOLS.filter((t) => t.name !== "world_apply"), ...FAMILIES.flatMap((f) => f.tools)];
   expect([...OPERATIONS.map((o) => o.name), ...tools.map((t) => t.name)].filter((name) => !headings.has(name))).toEqual([]);
   expect(built.split("\n").filter((l) => l === "Worked example:").length).toBe(OPERATIONS.length + tools.length);
   // Each domain skill's section says what it names.

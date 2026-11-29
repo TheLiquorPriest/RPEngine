@@ -28,10 +28,18 @@
 //   story.from, story.newest   the chat's story choice (R-176), 1 in the group the chat's settings name
 //   threads.quests.split       a story thread and a quest naming it where one side is closed and the other open, at the turn, by
 //                              which side is closed (PlanStory-12's link, read off the story record's path)
+//   fight.open                 1 while a fight is under way in the chat's world (an encounter begun and not yet ended), else 0
+//   scene.aboard               the people of the scene, the player's character among them, who are aboard a vehicle: those at the
+//                              player character's place that are in one
 // A scope naming a past turn reads every one of them as that turn would have (C-10): its line, its changes, its runs.
 
 import type { AgentRef, FactDef, FactsPort, FactValue, Scope } from "rp-harness/contract";
+import { worldAt } from "../cast/secrets";
 import { TIMELAPSE_ACTION } from "../engine/turn";
+import { own } from "../engine/pack-kit";
+import type { ReadContext } from "../engine/registry";
+import { isGone, kindIs, placeOfEntity } from "../engine/scope";
+import { fightsOf } from "../packs/combat/core/model";
 import { pairMarks } from "../quests/thread";
 import { byAgent, type ChangeRow, type Store } from "../store";
 import { storyAt } from "../story/path";
@@ -102,6 +110,27 @@ export interface TurnFactsDeps {
   unanswered(user: string, turn: string): readonly { what: string; on: string | null; action: string }[];
 }
 
+/** 1 while a fight is under way in the world (the combat pack keeps every encounter begun and not ended), else 0. */
+export function fightOpen(ctx: ReadContext): 0 | 1 {
+  return fightsOf(ctx.state).length > 0 ? 1 : 0;
+}
+
+/**
+ * How many people of the scene are aboard a vehicle: the people at the player character's place, the player character among them,
+ * who are in a vehicle that is still in the world. A person in a vehicle is where the vehicle stands, so the vehicle's own place is
+ * the scene's when the player character rides in it.
+ */
+export function sceneAboard(ctx: ReadContext): number {
+  const { state, world, registry } = ctx;
+  const place = placeOfEntity(state, world.pov);
+  if (place === null) return 0;
+  const vehicle = (id: string): boolean => {
+    const e = own(state.entities, id);
+    return e !== undefined && kindIs(registry, world, e.kind, "vehicle") && !isGone(state, id);
+  };
+  return Object.entries(state.entities).filter(([id, e]) => !isGone(state, id) && kindIs(registry, world, e.kind, "person") && placeOfEntity(state, id) === place && e.relations.some((r) => r.type === "in" && vehicle(r.to))).length;
+}
+
 /**
  * The turn lane's own facts, counted from the store and, for what a turn recorded and owes, from the runs it has. Nothing is waited
  * for: what a run was told is on it the moment it was told.
@@ -132,6 +161,8 @@ export function turnFacts(store: Store, deps: TurnFactsDeps): FactSource {
       { name: "story.from", counts: "Whose messages are the chat's story: 1 in the group the chat's setting story.from names.", by: [...STORY_FROM] },
       { name: "story.newest", counts: "With the replies as the story, his newest message: 1 in the group the chat's setting story.newest names.", by: [...STORY_NEWEST] },
       { name: "threads.quests.split", counts: "A story thread and a quest naming it where one is closed and the other open, at this turn, by which side is the closed one; named by the quest.", by: ["thread", "quest"] },
+      { name: "fight.open", counts: "1 while a fight is under way in this chat's world (an encounter begun and not yet ended), else 0; 0 where the chat plays no world." },
+      { name: "scene.aboard", counts: "People of the scene, the player's character among them, who are aboard a vehicle: the people at the player character's place that are in one; 0 where the chat plays no world." },
     ],
     async read(scope, names, agent) {
       const user = store.user(scope.user);
@@ -207,6 +238,12 @@ export function turnFacts(store: Store, deps: TurnFactsDeps): FactSource {
         const marks = record === null ? [] : pairMarks(record.of("thread"), record.quests);
         const closed = (side: "thread" | "quest") => marks.filter((m) => m.closed === side);
         out["threads.quests.split"] = { count: marks.length, names: marks.map((m) => m.quest), by: { thread: closed("thread").length, quest: closed("quest").length }, namesBy: { thread: closed("thread").map((m) => m.quest), quest: closed("quest").map((m) => m.quest) } };
+      }
+      if (names.includes("fight.open") || names.includes("scene.aboard")) {
+        // The world as this turn left it, or at the chat's head for a scope with no turn; the world of a job's own run for its agent.
+        const world = known ? worldAt(store, scope.user, turn, agent?.job ?? null, scope.chat) : null;
+        if (names.includes("fight.open")) out["fight.open"] = { count: world === null ? 0 : fightOpen(world) };
+        if (names.includes("scene.aboard")) out["scene.aboard"] = { count: world === null ? 0 : sceneAboard(world) };
       }
       return out;
     },

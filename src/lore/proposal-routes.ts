@@ -3,8 +3,9 @@
 // every write with the entry before and after, a page at a time; and putting an entry back. Nothing here is an agent's: an agent drafts through
 // RPH's `suggest` and never decides one. They answer only for the user this RPE belongs to.
 
-import { route, RouteError, shape } from "../app";
-import type { ApprovalOutcome, LoreProposals, LoreProposalView, LoreWriteView, PutBackOutcome, Refusal } from "./proposals";
+import { route, shape } from "../app";
+import type { LoreProposalOwner } from "./owner";
+import type { LoreProposalView, LoreWriteView } from "./proposals";
 
 const T = shape.text();
 const field = shape.field;
@@ -77,45 +78,8 @@ const approvedReply = shape.named("LoreApproved", "A proposal as it now stands, 
 const decidedReply = shape.named("LoreRejected", "A proposal as it now stands.", shape.object({ proposal: field(proposalRow, "The proposal.") }));
 const putBackReply = shape.named("LorePutBack", "The write that put an entry back, and the write it undid as it now stands.", shape.object({ write: field(writeRow, "The put-back."), of: field(writeRow, "The write it undid, now marked put back.") }));
 
-/** Why a write was not made, in words the Lore page shows. */
-function refusedWords(why: Refusal): string {
-  if (why === "missing") return "The entry is not there any more, so nothing was written.";
-  if (why === "draft") return "You have a draft of this world you have not committed: commit or discard it in Build first, so nothing of it is committed with this write.";
-  return "The entry changed after the draft was made, so nothing was written.";
-}
-
-function problemWords(problem: Exclude<ApprovalOutcome, { written: unknown } | { refused: unknown }>["problem"] | Exclude<PutBackOutcome, { written: unknown } | { refused: unknown }>["problem"]): { code: number; words: string } {
-  switch (problem) {
-    case "not_open":
-      return { code: 409, words: "That proposal was decided already." };
-    case "no_book":
-      return { code: 400, words: "A new entry needs the book it goes in: name it as `book`." };
-    case "no_world_writes":
-      return { code: 503, words: "RPE has no way to write to your worlds yet, so an entry of one cannot be written." };
-    case "no_write":
-      return { code: 404, words: "There is no such write." };
-    case "put_back_already":
-      return { code: 409, words: "That write was put back already." };
-    case "not_undoable":
-      return { code: 409, words: "That write cannot be put back." };
-  }
-}
-
-/** A whole number from a path's text; a 404 for any other. */
-function numberOf(text: string, what: string): number {
-  if (!/^\d+$/.test(text)) throw new RouteError(404, `There is no ${what} ${text}.`);
-  return Number(text);
-}
-
-export function proposalRoutes(proposals: LoreProposals) {
-  const sizes = () => ({ default: proposals.settings.page, most: proposals.settings.page * 10 });
-  const after = (text: string | undefined): number | undefined => (text === undefined ? undefined : numberOf(text, "page"));
-  const written = (outcome: { written: LoreWriteView } | { refused: Refusal } | { problem: Parameters<typeof problemWords>[0] }): LoreWriteView => {
-    if ("written" in outcome) return outcome.written;
-    if ("refused" in outcome) throw new RouteError(409, refusedWords(outcome.refused));
-    const said = problemWords(outcome.problem);
-    throw new RouteError(said.code, said.words);
-  };
+export function proposalRoutes(owner: LoreProposalOwner) {
+  const { sizes } = owner;
   return [
     route({
       method: "GET",
@@ -126,10 +90,7 @@ export function proposalRoutes(proposals: LoreProposals) {
       query: { chat: shape.optional(shape.text({ blank: false }), "Only the proposals drafted in this chat."), status: shape.optional(status, "Only the proposals in this state.") },
       reply: shape.page(proposalRow),
       paged: { sizes },
-      handle: ({ user, query }): { items: LoreProposalView[]; next: string | null } => {
-        const from = after(query.after);
-        return proposals.proposals(user, { ...(query.chat === undefined ? {} : { chat: query.chat }), ...(query.status === undefined ? {} : { status: query.status }), ...(from === undefined ? {} : { after: from }), limit: query.limit });
-      },
+      handle: ({ user, query }): { items: LoreProposalView[]; next: string | null } => owner.list(user, query),
     }),
     route({
       method: "POST",
@@ -139,14 +100,7 @@ export function proposalRoutes(proposals: LoreProposals) {
       does: "Approves an open proposal, with his edits if he sends any: one write, to his Lumiverse book over HTTP as him, or to his world as its next revision, checked against the entry's revision when the draft was made. An edit changes only the passage it names. Refused (409) where the entry changed meanwhile, is gone, or a draft of his own of the world stands uncommitted; the proposal then says why.",
       body: approvalBody,
       reply: approvedReply,
-      handle: async ({ user, params, body }) => {
-        const id = numberOf(params.id, "proposal");
-        const outcome = await proposals.approve(user, id, { ...(body.text === undefined ? {} : { text: body.text }), ...(body.title === undefined ? {} : { title: body.title }), ...(body.keys === undefined ? {} : { keys: body.keys }), ...(body.book === undefined ? {} : { book: body.book }) });
-        const write = written(outcome);
-        const proposal = proposals.one(user, id);
-        if (proposal === null) throw new Error(`The proposal ${id} was approved and cannot be read back.`);
-        return { proposal, write };
-      },
+      handle: ({ user, params, body }) => owner.approve(user, params.id, body),
     }),
     route({
       method: "POST",
@@ -155,12 +109,7 @@ export function proposalRoutes(proposals: LoreProposals) {
       group: "lore",
       does: "Rejects an open proposal: nothing is written. Answers the proposal as it now stands.",
       reply: decidedReply,
-      handle: async ({ user, params }) => {
-        const id = numberOf(params.id, "proposal");
-        const proposal = await proposals.reject(user, id);
-        if (proposal === null) throw new RouteError(404, `There is no proposal ${id}.`);
-        return { proposal };
-      },
+      handle: ({ user, params }) => owner.reject(user, params.id),
     }),
     route({
       method: "GET",
@@ -170,10 +119,7 @@ export function proposalRoutes(proposals: LoreProposals) {
       does: "Every write RPE made to his lore, newest first, a page at a time: each with the entry before and after, so he can put it back.",
       reply: shape.page(writeRow),
       paged: { sizes },
-      handle: ({ user, query }): { items: LoreWriteView[]; next: string | null } => {
-        const from = after(query.after);
-        return proposals.writesMade(user, { ...(from === undefined ? {} : { after: from }), limit: query.limit });
-      },
+      handle: ({ user, query }): { items: LoreWriteView[]; next: string | null } => owner.writes(user, query),
     }),
     route({
       method: "POST",
@@ -182,13 +128,7 @@ export function proposalRoutes(proposals: LoreProposals) {
       group: "lore",
       does: "Puts an entry back as it was before one of RPE's writes (an entry RPE made is taken away; one of his world goes back as the world's next revision), under the same check as a write: refused (409) where the entry changed since.",
       reply: putBackReply,
-      handle: async ({ user, params }) => {
-        const id = numberOf(params.id, "write");
-        const write = written(await proposals.putBack(user, id));
-        const of = write.of === null ? null : proposals.writeOne(user, write.of);
-        if (of === null) throw new Error(`The write ${id} was put back and cannot be read back.`);
-        return { write, of };
-      },
+      handle: ({ user, params }) => owner.putBack(user, params.id),
     }),
   ] as const;
 }

@@ -2,7 +2,8 @@
 // tables: they read and write the chat's state through the store.
 
 import type { Area } from "../app";
-import { gmRoutes } from "./gm-read";
+import { gmDesk, type GmDesk } from "./desk";
+import { gmRoutes, gmThingsOps, type GmThingsOps } from "./gm-read";
 import { mapTravelRoutes } from "./map-travel";
 import { mapWalkRoutes } from "./map-walk";
 import { OwnService, ownRoutes } from "./own";
@@ -24,17 +25,41 @@ export type PlayTakes = Pick<PlayDeps, "store" | "turning" | "guidance" | "texts
 
 /** `takes` is asked once the turn lane is mounted, whose store the panels read: the routes are made then. */
 export function playArea(takes: () => PlayTakes): Area {
+  let desk: GmDesk | null = null;
+  let play: PlayService | null = null;
+  let gmThings: GmThingsOps | null = null;
   return {
     name: "play",
+    // The GM page's work as functions, the panels' service and the GM's reads of things, once the routes are made: what the Assistant's tools of the GM desk and of play call, the same the routes stand on.
+    fills: {
+      assistant: {
+        gmdesk: () => {
+          if (desk === null) throw new Error("The play routes are not made yet.");
+          return desk;
+        },
+        play: () => {
+          if (play === null) throw new Error("The play panels are not mounted yet.");
+          return play;
+        },
+        gmthings: () => {
+          if (gmThings === null) throw new Error("The play routes are not made yet.");
+          return gmThings;
+        },
+      },
+    },
     mounted: (at) => {
       const taken = takes();
-      at.routes.add("play", playRoutes(new PlayService({ writes: at.writes, live: at.live, log: at.log, db: at.db, ...taken })));
-      at.routes.add("play-own", ownRoutes(new OwnService({ store: taken.store, writes: at.writes, live: at.live, guidance: taken.guidance })));
+      play = new PlayService({ writes: at.writes, live: at.live, log: at.log, db: at.db, ...taken });
+      const own = new OwnService({ store: taken.store, writes: at.writes, live: at.live, guidance: taken.guidance });
+      desk = gmDesk(taken, play, own);
+      at.routes.add("play", playRoutes(play));
+      at.routes.add("play-own", ownRoutes(own));
       at.routes.add("play-rules", rulesRoutes(new RulesService({ worlds: taken.worlds, store: taken.store, writes: at.writes, guidance: taken.guidance })));
       at.routes.add("play-things", thingsRoutes(taken.store));
       at.routes.add("play-map-walk", mapWalkRoutes(taken.store));
       at.routes.add("play-map-travel", mapTravelRoutes(taken.store));
-      at.routes.add("play-gm", gmRoutes(taken));
+      gmThings = gmThingsOps(taken);
+      at.routes.add("play-gm", gmRoutes(taken, desk));
     },
   };
 }

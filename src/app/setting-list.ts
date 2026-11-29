@@ -179,6 +179,7 @@ const GROUPS: Readonly<Record<string, readonly [group: string, section: string]>
   "agents.limits": ["Effort and limits, for each agent", "Agents"],
   "agents.sampling": ["Sampling, for each agent", "Agents"],
   "agents.cacheRetention": ["The prompt cache, for each agent", "Agents"],
+  "agents.skills": ["Skills, for each agent", "Agents"],
   limits: ["Limits on a turn's work", "Agents"],
   compaction: ["Compaction", "Agents"],
   sessions: ["Sessions", "Agents"],
@@ -189,6 +190,9 @@ const GROUPS: Readonly<Record<string, readonly [group: string, section: string]>
   hooks: ["Hooks", "Agents"],
   rules: ["Rules", "Agents"],
   usage: ["Usage", "Agents"],
+  assistant: ["The Assistant", "Agents"],
+  talk: ["The Assistant", "Agents"],
+  docs: ["The docs the Assistant reads", "Agents"],
   turn: ["The turn", "Turns and replies"],
   history: ["The chat's history", "Turns and replies"],
   "history.hide": ["Old messages hidden in Lumiverse", "Turns and replies"],
@@ -390,7 +394,9 @@ function shapeWords(t: SettingTakes): string {
           ? "true or false"
           : t.type === "text"
             ? "a line of text"
-            : "a list of names";
+            : t.type === "choices"
+              ? `a mapping of names, each to one of ${t.values.join(", ")}`
+              : "a list of names";
 }
 
 /** What a setting takes, in a page's words: "a whole number, at least 1, or ~ for no limit". */

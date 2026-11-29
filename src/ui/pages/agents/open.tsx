@@ -21,7 +21,7 @@ import type { SettingsShown } from "../settings";
 import type { RowActions } from "../settings/row";
 import { SettingName } from "../settings/names";
 import { windowOfModel } from "../run-usage";
-import { listLine, rewrite, splitFile } from "./header";
+import { listLine, rewrite, splitFile } from "../../../shared/definition-file";
 import { AgentSettings } from "./settings";
 
 /** What a name in `given:` is, in words, by the kind the route gives it. */

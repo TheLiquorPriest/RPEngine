@@ -14,7 +14,7 @@
 // every area one `SettingsReader` over the tree's levels (`src/tree/settings.ts`).
 
 import { readFileSync } from "node:fs";
-import type { FilesPort, JsonValue, LayerLevel, Log, Scope } from "rp-harness/contract";
+import type { FilesPort, JsonValue, LayerLevel, Log, Scope, UserScope } from "rp-harness/contract";
 import { readText } from "./disk";
 import { type Declared, decidesAt, isMapping, isNamedPart, type Mapping, mergedConfig, namesSet, type NumberSettings, pathOf, type SettingRead, takenValue } from "./setting-list";
 import { yamlMapping } from "./yaml";
@@ -301,8 +301,8 @@ export function diskTextsNow(files: readonly LevelFile[]): LevelText[] {
   });
 }
 
-/** The levels' texts as a scope's agents read them, through RPH's file port: the levels that have a config file, farthest first. */
-export async function portTexts(files: Pick<FilesPort, "layers" | "read">, scope: Scope): Promise<LevelText[]> {
+/** The levels' texts as a scope's agents read them, through RPH's file port: the levels that have a config file, farthest first. A user's own scope (a run of no chat) reads his levels alone. */
+export async function portTexts(files: Pick<FilesPort, "layers" | "read">, scope: Scope | UserScope): Promise<LevelText[]> {
   const out: LevelText[] = [];
   for (const layer of await files.layers(scope)) {
     if (layer.config === undefined) continue;

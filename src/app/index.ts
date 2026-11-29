@@ -5,8 +5,10 @@
 
 export { appRoutes, BUILDS_PATH, lineLog, openApp, SESSION_PATH, STATUS_PATH, UPDATE_PATH, type App, type Area, type AreaTables, type OpenAppOptions } from "./app";
 export { appArea } from "./area";
-export { gatherHooks, gatherSettings, type DoorFills, type Fills, type Hooks, type ViewHook } from "./hooks";
+export { gatherHooks, gatherSettings, type AssistantServices, type DoorFills, type Fills, type Hooks, type ViewHook } from "./hooks";
 export { type AppFile, type BuildsStatus, type RestartState } from "./update";
+export { type BackupMadeReply, type BackupOps, type BackupPlan, type BackupsListed, type BackupShown } from "./backups-route";
+export { type ServiceLogAsk, type ServiceOps, type ServiceStanding } from "./service-routes";
 export { Auth, AuthRefused, bearerOf, KEY_PREFIXES, NO_OWNER, type KeyKind, type MadeKey, type PageToken, type TokenMaker } from "./auth";
 export {
   CONFIG_DEFAULTS,
@@ -21,7 +23,8 @@ export {
   type DataPaths,
   type Env,
 } from "./config";
-export { connectionRoutes, MODELS_KEY, modelsPort, type ConnectionShown, type ConnectionsApi, type ConnectionsShown, type ConnectionTested, type SaveConnection, type TagChecks } from "./connections";
+export { connectionRoutes, connectionsService, MODELS_KEY, modelsPort, type ConnectionShown, type ConnectionsApi, type ConnectionsService, type ConnectionsShown, type ConnectionTested, type SaveConnection, type TagCheckStarted, type TagChecks } from "./connections";
+export { type SettingsReply, type SettingsService, type SettingsWrite, type SettingView } from "./settings-routes";
 export { openDatabase, WriteQueue, WritesClosed, WriteWaited } from "./database";
 export { IndexFile, INDEXES, type ColumnKind, type ColumnValue, type IndexDoc, type IndexHit, type IndexName, type TableDef, type TableRow } from "./index-file/index-file";
 export { TaskFailed, TaskTimedOut, Workers } from "./workers/pool";

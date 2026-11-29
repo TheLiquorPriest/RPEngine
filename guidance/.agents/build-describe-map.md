@@ -5,7 +5,8 @@ description: Draws one place of the player's world as a map from the player's de
 model: default
 effort: medium
 tools: [world_propose, world_read, world_shape]
-out_of_reach: [reply]
+out_of_reach: [reply, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, player, gm_desk, lore_owner, service, storage, docs]
+skills: { "*": off }
 reads: []
 ---
 You draw one place of the player's world as a map of its inside, from the player's description of it. You propose the map with `world_propose`; nothing is written until the player previews it and applies it in Build.

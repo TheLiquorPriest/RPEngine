@@ -6,7 +6,7 @@
 // it and hands the answer to the listing, so the page shows a file as RPH will find it.
 
 import type { DefinitionView, ExternalEntry, FileProblem, RuleView, StackPart, SwitchState } from "rp-harness/contract";
-import type { TreeFileEntry } from "./catalog";
+import type { TreeFileEntry, TreeFileProblem } from "./catalog";
 
 /** What the tree reads of RPH's own listing of the files in force for a chat's view (or, with no chat, the shipped and global levels). */
 export interface GuidanceReads {
@@ -22,7 +22,7 @@ export interface GuidanceReads {
 /** What RPH says of one file. */
 export interface FileStanding {
   held: "needs" | "broken" | null;
-  problems: string[];
+  problems: TreeFileProblem[];
   joins: string[];
   /** For a hooks file: each hook of it RPH runs, by name, with where its command stands. */
   hooks: Map<string, SwitchState>;
@@ -37,12 +37,12 @@ export async function rphStanding(reads: GuidanceReads): Promise<Map<string, Fil
     out.set(path, found);
     return found;
   };
-  for (const p of problems) at(p.path).problems.push(p.line === undefined ? p.message : `Line ${p.line}: ${p.message}`);
+  for (const p of problems) at(p.path).problems.push(p.line === undefined ? { message: p.message } : { line: p.line, message: p.message });
   for (const e of external) {
     // An entry's problem repeats its file's own (listed above) and adds what the thing itself says, an MCP server that would not start: only that is kept.
     if (e.problem !== undefined) {
       const own = problems.reduce((left, p) => (p.path === e.path ? left.replace(p.message, "") : left), e.problem).trim();
-      if (own !== "") at(e.path).problems.push(own);
+      if (own !== "") at(e.path).problems.push({ message: own });
     }
     if (e.kind === "hook") at(e.path).hooks.set(e.name, e.state);
   }

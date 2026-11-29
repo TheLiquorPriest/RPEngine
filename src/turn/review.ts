@@ -99,7 +99,11 @@ function questionOf(row: ApprovalRow): {
   return { id: row.id, agent, tool: row.tool, lane: row.lane, args: row.args, asked: row.asked, state: row.state, answer: row.answer === null ? null : row.answer.go ? { go: true } : { go: false, ...(row.answer.reason !== undefined ? { reason: row.answer.reason } : {}) } };
 }
 
-export function reviewRoutes(turns: Turns) {
+/**
+ * What the review card does with a turn's changes, as functions, for the parts of RPE that read a turn's card and undo one of its changes
+ * as the page does (the Assistant's tools): each does what its route did, in the same words of refusal, and the routes call them.
+ */
+export function reviewOps(turns: Turns) {
   /** A turn of the chat that is not joined to another (a joined one is answered as the fact it is); a chat RPE does not hold has none. */
   const held = (user: string, chat: string, turn: string): UserStore => {
     const s = turns.store.user(user);
@@ -108,6 +112,63 @@ export function reviewRoutes(turns: Turns) {
     if (row.joined !== null) throw new JoinedTurnError(turn, row.joined);
     return s;
   };
+
+  return {
+    /** A turn's one review card: whether the turn was dropped with nothing saved, its changes by lane with each one's undo, and the questions asked on it. */
+    async card(user: string, chat: string, turn: string) {
+      const s = held(user, chat, turn);
+      // A turn dropped with nothing saved took its staged changes with it (plan §6.3): the card says that none stands, and offers no undo.
+      const dropped = s.turn(turn)?.status === "dropped";
+      // What an undo would leave is said in the play answers' words, as the play page says it; each change in the GM view's words, with the names the world has where the turn stands, and each report in the engine's answers' words.
+      const words = await playAnswers(RPE_GUIDANCE);
+      const engine = await engineAnswers(RPE_GUIDANCE);
+      const at = s.stateAt(turn).state.world;
+      const doc = turns.store.env.worlds(at.revision);
+      const lanes = s.reviewCard(turn).map((l) => ({
+        lane: l.lane,
+        changes: l.changes.map(({ change, undo, undoneBy }) => ({
+          id: String(change.id),
+          op: change.op,
+          words: changeWords(words, turns.store.env.registry, doc, at, change),
+          applied: change.applied && !dropped,
+          by: change.by,
+          source: change.source,
+          standing: change.standing,
+          value: change.value,
+          reports: change.reports,
+          reportWords: change.reports.map((r) => reportWords(engine, words, change.applied && !dropped, r)),
+          undo: dropped ? { ops: [], left: [], leftWords: [], words: "" } : { ...undo, leftWords: leftLines(words, undo.left), words: undoWords(words, undo.ops) },
+          undoneBy: undoneBy.map(String),
+        })),
+      }));
+      const imported = turns.approvals.chipsOf(user, chat, turn);
+      return { turn, dropped, lanes, questions: turns.approvals.ofTurn(user, chat, turn).map(questionOf), imported };
+    },
+    /** Undoes one change of a turn as the user's own (source player): records the changes that reverse it, citing it, at the chat's head; nothing recorded is taken away. */
+    async undoChange(user: string, chat: string, turn: string, change: string) {
+      const s = held(user, chat, turn);
+      const id = Number(change);
+      if (!Number.isInteger(id) || !s.reviewCard(turn).some((l) => l.changes.some((c) => c.change.id === id))) throw new RouteError(404, `Turn ${turn} has no change ${change}.`);
+      if (s.turn(turn)?.status === "dropped") throw new RouteError(409, "This turn was dropped with nothing saved, so none of its changes stands, and there is nothing of it to undo.");
+      const undone = await turns.writes.run(() => s.undo(id), "undoing a change from the turn's card");
+      return await undoAnswer(undone);
+    },
+    /** The user's word on a question a lane set to Confirm is waiting on: go ahead (`go` true), or not, with a reason the agent is given. Says whether it reached a question that was waiting. */
+    async answer(user: string, approval: string, body: unknown) {
+      const word = answerOf(body);
+      if (word === null) throw new RouteError(400, "Your word is go, true or false, and with false a reason.");
+      const done = await turns.approvals.answer(user, approval, word);
+      return done.ok ? { answered: true, state: "answered" as const } : { answered: false, state: done.why };
+    },
+    /** The questions that wait for the user's word now, in whichever chat or talk they were asked, each with the chat and the turn it was asked in (none for work tied to no turn). */
+    waiting(user: string) {
+      return turns.approvals.waitingOf(user).map((row) => ({ ...questionOf(row), chat: row.chat, turn: row.turn }));
+    },
+  };
+}
+
+export function reviewRoutes(turns: Turns) {
+  const ops = reviewOps(turns);
 
   return [
     route({
@@ -118,35 +179,7 @@ export function reviewRoutes(turns: Turns) {
       does: "A turn's one review card: whether the turn was dropped with nothing saved, so that none of its changes stands; its changes by lane (the story's and the engine's, every area's), each applied or not with its reports and who decided it, its undo and the changes that undid it; the questions asked on it, those waiting for his word first; and the cards the earlier engine kept for a turn carried in.",
       reply: cardReply,
       joined: true,
-      handle: async ({ user, params }) => {
-        const s = held(user, params.chat, params.turn);
-        // A turn dropped with nothing saved took its staged changes with it (plan §6.3): the card says that none stands, and offers no undo.
-        const dropped = s.turn(params.turn)?.status === "dropped";
-        // What an undo would leave is said in the play answers' words, as the play page says it; each change in the GM view's words, with the names the world has where the turn stands, and each report in the engine's answers' words.
-        const words = await playAnswers(RPE_GUIDANCE);
-        const engine = await engineAnswers(RPE_GUIDANCE);
-        const at = s.stateAt(params.turn).state.world;
-        const doc = turns.store.env.worlds(at.revision);
-        const lanes = s.reviewCard(params.turn).map((l) => ({
-          lane: l.lane,
-          changes: l.changes.map(({ change, undo, undoneBy }) => ({
-            id: String(change.id),
-            op: change.op,
-            words: changeWords(words, turns.store.env.registry, doc, at, change),
-            applied: change.applied && !dropped,
-            by: change.by,
-            source: change.source,
-            standing: change.standing,
-            value: change.value,
-            reports: change.reports,
-            reportWords: change.reports.map((r) => reportWords(engine, words, change.applied && !dropped, r)),
-            undo: dropped ? { ops: [], left: [], leftWords: [], words: "" } : { ...undo, leftWords: leftLines(words, undo.left), words: undoWords(words, undo.ops) },
-            undoneBy: undoneBy.map(String),
-          })),
-        }));
-        const imported = turns.approvals.chipsOf(user, params.chat, params.turn);
-        return { turn: params.turn, dropped, lanes, questions: turns.approvals.ofTurn(user, params.chat, params.turn).map(questionOf), imported };
-      },
+      handle: ({ user, params }) => ops.card(user, params.chat, params.turn),
     }),
     route({
       method: "POST",
@@ -156,14 +189,7 @@ export function reviewRoutes(turns: Turns) {
       does: "Undoes one change of a turn as his own (source player): records the changes that reverse it, citing it, at the chat's head; nothing recorded is taken away. Says what was recorded and what is left, as report codes (a part a later change wrote since, a change with no reversal) and in the play answers' words.",
       reply: undoReply,
       joined: true,
-      handle: async ({ user, params }) => {
-        const s = held(user, params.chat, params.turn);
-        const id = Number(params.change);
-        if (!Number.isInteger(id) || !s.reviewCard(params.turn).some((l) => l.changes.some((c) => c.change.id === id))) throw new RouteError(404, `Turn ${params.turn} has no change ${params.change}.`);
-        if (s.turn(params.turn)?.status === "dropped") throw new RouteError(409, "This turn was dropped with nothing saved, so none of its changes stands, and there is nothing of it to undo.");
-        const undone = await turns.writes.run(() => s.undo(id), "undoing a change from the turn's card");
-        return await undoAnswer(undone);
-      },
+      handle: ({ user, params }) => ops.undoChange(user, params.chat, params.turn, params.change),
     }),
     route({
       method: "POST",
@@ -173,12 +199,7 @@ export function reviewRoutes(turns: Turns) {
       does: "His word on a question a lane set to Confirm is waiting on: go ahead, or not with a reason the agent is given. Says whether it reached a question that was waiting.",
       body: answerBody,
       reply: answerReply,
-      handle: async ({ user, params, body }) => {
-        const word = answerOf(body);
-        if (word === null) throw new RouteError(400, "Your word is go, true or false, and with false a reason.");
-        const done = await turns.approvals.answer(user, params.approval, word);
-        return done.ok ? { answered: true, state: "answered" as const } : { answered: false, state: done.why };
-      },
+      handle: ({ user, params, body }) => ops.answer(user, params.approval, body),
     }),
   ] as const;
 }

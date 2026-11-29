@@ -129,12 +129,19 @@ export function OpenFile(props: { open: OpenShown | null; onClose(): void }) {
 }
 
 /** The turn's folder as RPE lists it, each file opened here on demand: its world state, its briefing with the lore map, the prompt and the rest. */
-export function Folder(props: { folder: FolderShown; onOpenFile(name: string): void; onCloseFile(): void }) {
+export function Folder(props: { folder: FolderShown; onOpenFile(name: string): void; onCloseFile(): void; onOpenFolder?(): void }) {
   const { files, problem, open } = props.folder;
   const shown = (files ?? []).filter((f) => !f.folder);
   return (
     <div class="lre-stack" data-folder>
-      <span class="rpe-caption">The turn's folder</span>
+      <div class="lre-spread">
+        <span class="rpe-caption">The turn's folder</span>
+        {props.onOpenFolder === undefined ? null : (
+          <Button size="sm" variant="ghost" onClick={props.onOpenFolder}>
+            Open it on the Files page
+          </Button>
+        )}
+      </div>
       {problem !== null ? (
         <Banner tone="neg" icon="alert" title="The turn's folder could not be read">
           <span>{problem}</span>

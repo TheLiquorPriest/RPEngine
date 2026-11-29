@@ -184,7 +184,11 @@ function newestTurn(s: UserStore, chat: string): string | null {
   return s.path(chat).findLast((e) => e.node === row.head)?.turn ?? null;
 }
 
-export function sessionRoutes(deps: SessionRoutesDeps) {
+/**
+ * What the Sessions page's routes do to a chat's sessions, as functions, for the parts of RPE that list, read, close, reopen and compact
+ * them as the page does (the Assistant's tools): each does what the route did, in the same words of refusal, and the routes call them.
+ */
+export function sessionOps(deps: SessionRoutesDeps) {
   const { turns, writes } = deps;
   const sessions = turns.harness.sessions;
   /** The session the path names, one of the chat's; a chat RPE does not hold reads as an untouched one, with no session. */
@@ -210,6 +214,99 @@ export function sessionRoutes(deps: SessionRoutesDeps) {
   const pageDef = harnessSettings().find((s) => s.key === "sessions.page");
   const pageSize = (): number => (pageDef === undefined ? 50 : Number(globalConfig(deps.files, deps.log).value(pageDef)));
 
+  return {
+    found,
+    pageSize,
+    /** A chat's sessions in the order they were opened, a page at a time. */
+    async list(user: string, chat: string, ask: { after?: string | undefined; limit?: number | undefined }) {
+      const page = await sessions.list(user, chat, { ...(ask.after === undefined ? {} : { after: ask.after }), ...(ask.limit === undefined ? {} : { limit: ask.limit }) });
+      return { items: page.sessions.map((s) => shown(user, s)), next: page.next ?? null };
+    },
+    /** One session with what its next turn would carry in the mode asked for (continuing when none is) and each of its compactions. */
+    async read(user: string, chat: string, id: string, mode?: Carry) {
+      const view = await found(user, chat, id);
+      const scope = { user, chat, session: view.id };
+      const carry: Carry = mode ?? "continuing";
+      const [carried, compactions] = await Promise.all([sessions.carried(scope, carry), sessions.compactions(scope)]);
+      return { session: shown(user, view), carry, carried, compactions };
+    },
+    /** Closes the Author's open scene as the user's own change, placed after the chat's newest turn: the close is written in the story record, and the scene's session closes with it. */
+    async close(user: string, chat: string, id: string) {
+      const s = turns.store.user(user);
+      const view = await found(user, chat, id);
+      if (view.kind !== "scene") throw new RouteError(409, `Session ${view.id} is not a scene's: only a scene is closed by hand.`);
+      if (view.state !== "open") throw new RouteError(409, `Session ${view.id} is closed already.`);
+      if (turns.runs.chatsGoing().includes(chat)) throw new RouteError(409, `A turn of chat ${chat} is running: close the scene when it has ended.`);
+      const turn = newestTurn(s, chat);
+      if (turn === null) throw new RouteError(409, `Chat ${chat} has played no turn, so a close has no turn to hang after.`);
+      if (s.turn(turn)?.chat !== chat) throw new RouteError(409, `The newest turn on chat ${chat}'s path is another chat's, which a close would change as well: play a turn here first.`);
+      const closed = await writes.run(() => closeOpenScene(turns.store, user, chat), "your close of a scene");
+      let after: SessionView;
+      try {
+        after = await asked(() => sessions.close({ user, chat, session: view.id, turn }, { by: "user" }));
+      } catch (error) {
+        // The session could not be closed: the record's close is taken back, so the two stand together.
+        if (closed !== null) await writes.run(() => turns.store.user(user).undo(closed.change, "player"), "taking back your close of a scene");
+        throw error;
+      }
+      return { session: shown(user, after), scene: closed?.scene ?? null, change: closed?.change ?? null };
+    },
+    /** The user's Undo of a close: takes back the change the close answered with, so the scene stands open in the story record, and opens the session again. */
+    async reopen(user: string, chat: string, id: string, change?: number) {
+      const view = await found(user, chat, id);
+      if (view.state !== "closed") throw new RouteError(409, `Session ${view.id} is open.`);
+      if (turns.runs.chatsGoing().includes(chat)) throw new RouteError(409, `A turn of chat ${chat} is running: take the close back when it has ended.`);
+      if (change !== undefined) await writes.run(() => turns.store.user(user).undo(change, "player"), "taking back your close of a scene");
+      return { session: shown(user, await asked(() => sessions.reopen({ user, chat, session: view.id }))) };
+    },
+    /** Asks for the open session to be compacted: it runs at the session's next turn. Says whether it was asked, and the page's words for it. */
+    async compact(user: string, chat: string, id: string) {
+      const view = await found(user, chat, id);
+      if (view.state !== "open") throw new RouteError(409, `Session ${view.id} is closed: only an open session is compacted.`);
+      const scope = { user, chat, session: view.id };
+      // RPH marks the session only when it finds turns to summarize (all but the newest `compaction.keepTurns` it holds without a summary); a session it does not mark is told as it is.
+      const after = await asked(() => sessions.compact(scope));
+      const kept = Number(readConfig(await portTexts(turns.files, scope), deps.log, [KEEP_TURNS]).value(KEEP_TURNS));
+      const name = harnessSettings().find((s) => s.key === KEEP_TURNS.key)?.name ?? KEEP_TURNS.key;
+      if (after.compactAsked === true) {
+        const words = view.compactAsked === true ? "Compaction was asked for already: it runs at the session's next turn." : "Compaction is asked for: it runs at the session's next turn, the Author first given its chance to save what it wants kept.";
+        return { session: shown(user, after), asked: true, already: view.compactAsked === true, turns: after.turns, kept, words };
+      }
+      const summarized = (await sessions.compactions(scope)).reduce((sum, c) => (c.stands && c.of === "turns" ? sum + c.turns.length : sum), 0);
+      const played = `This session has played ${after.turns} ${after.turns === 1 ? "turn" : "turns"}${summarized > 0 ? `, ${summarized} of them under a summary already` : ""}`;
+      const words = `There is nothing to compact yet. ${played}, and the newest ${kept} are always kept as they were, so a compaction waits until more than ${kept} of its turns have no summary. You can change that number on the Settings page, under "${name}".`;
+      return { session: shown(user, after), asked: false, already: false, turns: after.turns, kept, words };
+    },
+    /** Undoes one compaction of a session by its id: from its next turn the turns the summary stood for are carried whole again; answers the session's compactions. */
+    async uncompact(user: string, chat: string, id: string, compaction: string) {
+      const view = await found(user, chat, id);
+      return { compactions: await asked(() => sessions.uncompact({ user, chat, session: view.id }, compaction)) };
+    },
+    /** The kept reports of the session measurement, newest received first, a page at a time: `after` is the id of the last report of the page before. */
+    measurements(user: string, query: { after?: string | undefined; limit: number }) {
+      const rows = turns.store.db
+        .query<{ id: string; at: number; ran: number; connection: string; model: string; judge: string; recommendation: string }, [string]>(
+          "SELECT id, at, json_extract(report, '$.ran') AS ran, json_extract(report, '$.connection') AS connection, json_extract(report, '$.model') AS model, json_extract(report, '$.judge.connection') AS judge, json_extract(report, '$.recommendation') AS recommendation FROM measurement WHERE user = ? ORDER BY at DESC, id DESC"
+        )
+        .all(user);
+      const from = query.after === undefined ? 0 : rows.findIndex((r) => r.id === query.after) + 1;
+      const items = rows.slice(from, from + query.limit).map((r) => ({ id: r.id, at: r.at, ran: r.ran, connection: r.connection, model: r.model, judge: r.judge, recommended: r.recommendation.trim() !== "" }));
+      return { items, next: from + items.length < rows.length ? (items[items.length - 1]?.id ?? null) : null };
+    },
+    /** One kept report of the session measurement, whole as it was sent, with when RPE received it. */
+    measurement(user: string, id: string) {
+      const row = turns.store.db.query<{ id: string; at: number; report: string }, [string, string]>("SELECT id, at, report FROM measurement WHERE user = ? AND id = ?").get(user, id);
+      if (row === null) throw new RouteError(404, `RPE holds no report ${id} of the session measurement.`);
+      return { id: row.id, at: row.at, report: JSON.parse(row.report) as Infer<typeof measurementReport> };
+    },
+  };
+}
+
+export function sessionRoutes(deps: SessionRoutesDeps) {
+  const { turns, writes } = deps;
+  const ops = sessionOps(deps);
+  const { found, pageSize } = ops;
+
   return [
     route({
       method: "GET",
@@ -220,8 +317,7 @@ export function sessionRoutes(deps: SessionRoutesDeps) {
       reply: shape.page(sessionShown),
       paged: {},
       handle: async ({ user, params, query }) => {
-        const page = await sessions.list(user, params.chat, { ...(query.after === undefined ? {} : { after: query.after }), ...(query.limit === undefined ? {} : { limit: query.limit }) });
-        return { items: page.sessions.map((s) => shown(user, s)), next: page.next ?? null };
+        return await ops.list(user, params.chat, query);
       },
     }),
     route({
@@ -233,11 +329,7 @@ export function sessionRoutes(deps: SessionRoutesDeps) {
       query: { carry: opt(carryMode, "Which carry mode to show: continuing, records or nothing; continuing when left out.") },
       reply: sessionRead,
       handle: async ({ user, params, query }) => {
-        const view = await found(user, params.chat, params.session);
-        const scope = { user, chat: params.chat, session: view.id };
-        const carry: Carry = query.carry ?? "continuing";
-        const [carried, compactions] = await Promise.all([sessions.carried(scope, carry), sessions.compactions(scope)]);
-        return { session: shown(user, view), carry, carried, compactions };
+        return await ops.read(user, params.chat, params.session, query.carry);
       },
     }),
     route({
@@ -248,24 +340,7 @@ export function sessionRoutes(deps: SessionRoutesDeps) {
       does: "Closes the Author's open scene as his own change, placed after the chat's newest turn: the close is written in the story record, and the scene's session closes with it, hung after that turn so that its Undo, a swipe or a delete of that turn takes the closing back. Refused while a turn of the chat runs, for a session that is not a scene's, or one closed already.",
       reply: sessionClosed,
       handle: async ({ user, params }) => {
-        const s = turns.store.user(user);
-        const view = await found(user, params.chat, params.session);
-        if (view.kind !== "scene") throw new RouteError(409, `Session ${view.id} is not a scene's: only a scene is closed by hand.`);
-        if (view.state !== "open") throw new RouteError(409, `Session ${view.id} is closed already.`);
-        if (turns.runs.chatsGoing().includes(params.chat)) throw new RouteError(409, `A turn of chat ${params.chat} is running: close the scene when it has ended.`);
-        const turn = newestTurn(s, params.chat);
-        if (turn === null) throw new RouteError(409, `Chat ${params.chat} has played no turn, so a close has no turn to hang after.`);
-        if (s.turn(turn)?.chat !== params.chat) throw new RouteError(409, `The newest turn on chat ${params.chat}'s path is another chat's, which a close would change as well: play a turn here first.`);
-        const closed = await writes.run(() => closeOpenScene(turns.store, user, params.chat), "your close of a scene");
-        let after: SessionView;
-        try {
-          after = await asked(() => sessions.close({ user, chat: params.chat, session: view.id, turn }, { by: "user" }));
-        } catch (error) {
-          // The session could not be closed: the record's close is taken back, so the two stand together.
-          if (closed !== null) await writes.run(() => turns.store.user(user).undo(closed.change, "player"), "taking back your close of a scene");
-          throw error;
-        }
-        return { session: shown(user, after), scene: closed?.scene ?? null, change: closed?.change ?? null };
+        return await ops.close(user, params.chat, params.session);
       },
     }),
     route({
@@ -277,12 +352,7 @@ export function sessionRoutes(deps: SessionRoutesDeps) {
       body: reopenAsk,
       reply: sessionOne,
       handle: async ({ user, params, body }) => {
-        const view = await found(user, params.chat, params.session);
-        if (view.state !== "closed") throw new RouteError(409, `Session ${view.id} is open.`);
-        if (turns.runs.chatsGoing().includes(params.chat)) throw new RouteError(409, `A turn of chat ${params.chat} is running: take the close back when it has ended.`);
-        const change = body.change;
-        if (change !== undefined) await writes.run(() => turns.store.user(user).undo(change, "player"), "taking back your close of a scene");
-        return { session: shown(user, await asked(() => sessions.reopen({ user, chat: params.chat, session: view.id }))) };
+        return await ops.reopen(user, params.chat, params.session, body.change);
       },
     }),
     route({
@@ -293,21 +363,8 @@ export function sessionRoutes(deps: SessionRoutesDeps) {
       does: "Asks for the open session to be compacted: it runs at the session's next turn, the Author first given its chance to save what it wants kept.",
       reply: compactAnswer,
       handle: async ({ user, params }) => {
-        const view = await found(user, params.chat, params.session);
-        if (view.state !== "open") throw new RouteError(409, `Session ${view.id} is closed: only an open session is compacted.`);
-        const scope = { user, chat: params.chat, session: view.id };
-        // RPH marks the session only when it finds turns to summarize (all but the newest `compaction.keepTurns` it holds without a summary); a session it does not mark is told as it is.
-        const after = await asked(() => sessions.compact(scope));
-        const kept = Number(readConfig(await portTexts(turns.files, scope), deps.log, [KEEP_TURNS]).value(KEEP_TURNS));
-        const name = harnessSettings().find((s) => s.key === KEEP_TURNS.key)?.name ?? KEEP_TURNS.key;
-        if (after.compactAsked === true) {
-          const words = view.compactAsked === true ? "Compaction was asked for already: it runs at the session's next turn." : "Compaction is asked for: it runs at the session's next turn, the Author first given its chance to save what it wants kept.";
-          return { session: shown(user, after), asked: true, turns: after.turns, kept, words };
-        }
-        const summarized = (await sessions.compactions(scope)).reduce((sum, c) => (c.stands && c.of === "turns" ? sum + c.turns.length : sum), 0);
-        const played = `This session has played ${after.turns} ${after.turns === 1 ? "turn" : "turns"}${summarized > 0 ? `, ${summarized} of them under a summary already` : ""}`;
-        const words = `There is nothing to compact yet. ${played}, and the newest ${kept} are always kept as they were, so a compaction waits until more than ${kept} of its turns have no summary. You can change that number on the Settings page, under "${name}".`;
-        return { session: shown(user, after), asked: false, turns: after.turns, kept, words };
+        const done = await ops.compact(user, params.chat, params.session);
+        return { session: done.session, asked: done.asked, turns: done.turns, kept: done.kept, words: done.words };
       },
     }),
     route({
@@ -319,8 +376,7 @@ export function sessionRoutes(deps: SessionRoutesDeps) {
       body: uncompactAsk,
       reply: compactionsReply,
       handle: async ({ user, params, body }) => {
-        const view = await found(user, params.chat, params.session);
-        return { compactions: await asked(() => sessions.uncompact({ user, chat: params.chat, session: view.id }, body.id)) };
+        return await ops.uncompact(user, params.chat, params.session, body.id);
       },
     }),
     route({
@@ -371,16 +427,7 @@ export function sessionRoutes(deps: SessionRoutesDeps) {
       does: "The kept reports of the session measurement, newest received first, a page at a time: each with when it ran, the connection and model it ran on, the judging connection and whether its recommendation is written. One report whole is read by its id.",
       reply: shape.page(measurementRow),
       paged: { sizes: () => ({ default: pageSize(), most: pageSize() * 10 }) },
-      handle: async ({ user, query }) => {
-        const rows = turns.store.db
-          .query<{ id: string; at: number; ran: number; connection: string; model: string; judge: string; recommendation: string }, [string]>(
-            "SELECT id, at, json_extract(report, '$.ran') AS ran, json_extract(report, '$.connection') AS connection, json_extract(report, '$.model') AS model, json_extract(report, '$.judge.connection') AS judge, json_extract(report, '$.recommendation') AS recommendation FROM measurement WHERE user = ? ORDER BY at DESC, id DESC",
-          )
-          .all(user);
-        const from = query.after === undefined ? 0 : rows.findIndex((r) => r.id === query.after) + 1;
-        const items = rows.slice(from, from + query.limit).map((r) => ({ id: r.id, at: r.at, ran: r.ran, connection: r.connection, model: r.model, judge: r.judge, recommended: r.recommendation.trim() !== "" }));
-        return { items, next: from + items.length < rows.length ? (items[items.length - 1]?.id ?? null) : null };
-      },
+      handle: ({ user, query }) => ops.measurements(user, query),
     }),
     route({
       method: "GET",
@@ -389,11 +436,7 @@ export function sessionRoutes(deps: SessionRoutesDeps) {
       group: "sessions",
       does: "One kept report of the session measurement, whole as it was sent, with when RPE received it.",
       reply: measurementRead,
-      handle: async ({ user, params }) => {
-        const row = turns.store.db.query<{ id: string; at: number; report: string }, [string, string]>("SELECT id, at, report FROM measurement WHERE user = ? AND id = ?").get(user, params.id);
-        if (row === null) throw new RouteError(404, `RPE holds no report ${params.id} of the session measurement.`);
-        return { id: row.id, at: row.at, report: JSON.parse(row.report) as Infer<typeof measurementReport> };
-      },
+      handle: ({ user, params }) => ops.measurement(user, params.id),
     }),
   ] as const;
 }

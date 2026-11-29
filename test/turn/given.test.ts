@@ -171,12 +171,13 @@ test("a character delegated in a chat with no world, before the cast has any rec
 
   const wren = b.model.requests.map((r) => JSON.stringify(r.messages)).find((sent) => sent.includes("BRIEF-WREN") && sent.includes("You are Wren Hale"));
   expect(wren).toBeDefined();
-  // The lore's own line for none, and each cast view's none part under its heading.
+  // The lore's own line for none, and each cast view's none part under its heading, in the character's own words (`.prompts/character/`).
   expect(wren).toContain("No lore is bound to you.");
-  expect(wren).toContain("Nothing is recorded of who they are yet.");
-  expect(wren).toContain("### On Wren Hale's mind");
-  expect(wren).toContain("Nothing is recorded on their mind.");
-  expect(wren).toContain("The world holds no person this character is: none is tied to them, and their name finds no one, or more than one.");
+  expect(wren).toContain("Nothing is written yet of who you are.");
+  expect(wren).toContain("### On your mind");
+  expect(wren).toContain("Nothing is on your mind that you have set down.");
+  expect(wren).toContain("The world holds no one who is you: no one is tied to you, and your name finds no one, or more than one.");
+  expect(wren).not.toContain("Nothing is recorded of who they are yet.");
   expect(wren).not.toContain("in the world ()");
 
   const answered = JSON.stringify(b.model.requests.at(-1)!.messages);

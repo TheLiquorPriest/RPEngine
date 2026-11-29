@@ -194,12 +194,13 @@ describe("a receipt", () => {
     expect(writable.filter((folder) => KEPT.startsWith(folder))).toEqual([KEPT.replace("answers/", "")]);
     // A run with no turn (a job of the chat): the session's own cache, read at the same scope.
     const noTurn = { user: KIT_SEED.scope.user, chat: KIT_SEED.scope.chat, session: KIT_SEED.scope.session };
-    const path = await keeper(0).keep(noTurn, "call-9", "the whole answer");
+    const author = { id: "author-1", definition: "author" };
+    const path = await keeper(0).keep(noTurn, "call-9", "the whole answer", author);
     expect(path).toBe(`sessions/${KIT_SEED.scope.session}/cache/answers/call-9.md`);
     const read = await tree.port.read(noTurn, path ?? "");
     expect(read.status === "read" ? read.text : read.status).toBe("the whole answer");
     // A call's id is the file's name: what a name may not hold is made what it may.
-    expect(await keeper(0).keep(KIT_SEED.scope, "call/../9:a", "x")).toBe(`${KEPT}call_.._9_a.md`);
+    expect(await keeper(0).keep(KIT_SEED.scope, "call/../9:a", "x", author)).toBe(`${KEPT}call_.._9_a.md`);
     expect(warned).toHaveLength(warnings);
   });
 });
