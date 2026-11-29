@@ -1,6 +1,6 @@
 ---
 name: casting
-description: Make a character's record and decide how large a part they play, with their voice, their own goal, their relationships and their arc. For a new chat, a new arrival who matters, or someone whose part has grown.
+description: Make a character's record and decide how large a part they play, with their voice, their own goal, their relationships and their arc. Load it for a new chat, when someone new arrives who will matter, or when someone's part has grown.
 ---
 # Casting
 

@@ -70,7 +70,9 @@ const READS: { call: string; args: JsonObject }[] = [
 ];
 
 test("what a chat's own RPE.yml sets holds at its next turn: the world state is measured by its budget, and the engine's, the cast's and the story's tools answer with as many as it allows", async () => {
+  // A window that holds the Author's opening with its skills, so that no tool's answer is cut for room.
   const b = await bed({
+    contextWindow: 200_000,
     off: ["rules/unsourced", "rules/turn-unrecorded", "rules/perceptions-missing", "rules/perceptions-owed"],
     answers: [
       {

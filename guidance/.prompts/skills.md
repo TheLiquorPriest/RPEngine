@@ -1,0 +1,18 @@
+---
+description: How the skills in force are laid out for an agent, at the end of the lead's opening block and of a sub-agent's instructions, RPE's wording of the harness's own. The list (listed) gives each skill listed for an agent that holds skill_load by its name and the description its SKILL.md header gives, with the moment each is for; a skill switched off, or one the agent's definition or the setting agents.<definition>.skills makes off, always or when, is not listed. The loaded block gives the whole text of each skill that is always before the agent, after the list and whether it holds skill_load or not, and of each skill a rule puts before it. Given only while there is something to give. It lays the skills out and says that each is loaded at its moment; which step of an agent's work that is, its definition says.
+---
+{{#listed}}
+## Skills
+
+These skills are how this table does each kind of work. Each description says the moment it is for: when your work comes to that moment, load the skill with skill_load, by its name, before you go on.
+
+{{/listed}}
+{{#skills}}
+- {{name}}: {{description}}
+{{/skills}}
+{{#loaded}}
+
+## The skill {{name}}
+
+{{body}}
+{{/loaded}}

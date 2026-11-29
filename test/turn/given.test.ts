@@ -112,7 +112,9 @@ test("a keeper delegated after the reply is given the reply as it went out and t
 });
 
 test("a definition that names a view nobody gives is answered with one line that says so, and the agent runs", async () => {
+  // A window that holds the Author's opening with its skills, so that no tool's answer is cut for room.
   const b = await worldBed(innWorld(), {
+    contextWindow: 200_000,
     answers: [
       { pieces: [{ text: "<intent>Ask the surveyor.</intent>" }, { call: "delegate", args: { agent: "surveyor", brief: "How wide is the common room?" } }] },
       { pieces: [{ text: "Eleven squares." }] },
@@ -134,7 +136,9 @@ test("a definition that names a view nobody gives is answered with one line that
 const RPE_NAMES = ["story:brief", "story:scene-digest", "world:scene(full, map)", "world:due", "ruleset:index", "index:known-to-self", "cast:self("];
 
 test("a GM delegated on a chat's first turn, in a world where nothing is due, is given each empty view in its own file's words for nothing, and the Author is told of no name of RPE's it was not given", async () => {
+  // A window that holds the Author's opening with its skills, so that no tool's answer is cut for room.
   const b = await worldBed(worldWith(INN), {
+    contextWindow: 200_000,
     answers: [
       { pieces: [{ text: "<intent>Ask the GM before anything is set.</intent>" }, { call: "delegate", args: { agent: "gm", brief: "BRIEF-BARE What stands in the room?" } }] },
       { pieces: [{ text: "Nothing is set yet." }] },
