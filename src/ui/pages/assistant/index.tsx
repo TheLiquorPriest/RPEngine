@@ -112,6 +112,12 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
   useEffect(() => desk.current?.open(open), [open, chat]);
   // The draft of the thread now shown: taken up where it was left.
   useEffect(() => setDraft(DRAFTS.get(key)), [key]);
+  // A list read to its end lets go the drafts of its threads that are gone from it.
+  useEffect(() => {
+    for (const [of, list] of [[chat, shown.lists.chat], ["none", shown.lists.none]] as const) {
+      if (of !== null && !list.loading && list.next === null && list.problem === null) DRAFTS.sweep(of, new Set(list.items.map((t) => t.id)));
+    }
+  }, [shown.lists]);
   // What waits to be written to storage is written when the page goes or the browser leaves it.
   useEffect(() => {
     const flush = (): void => DRAFTS.flush();
@@ -210,7 +216,9 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
   const go = (to: string | null): void => app.go({ page: "assistant", chat, at: to === null ? [] : [to] });
   const write = (text: string): void => {
     setDraft(text);
-    DRAFTS.put(key, text);
+    // A thread's draft is kept with the list it is in, once the thread is read, so it goes when the thread is no longer listed.
+    const thread = shown.thread?.talk;
+    DRAFTS.put(key, text, thread !== undefined && thread.id === open ? (thread.chat ?? "none") : null);
   };
   return (
     <div ref={holder} class="rpe-talk-holder">

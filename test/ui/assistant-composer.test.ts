@@ -26,9 +26,17 @@ describe("the Assistant's message box", () => {
     expect([device(true, false), device(true, true), device(false, true), touchFirst(null)]).toEqual([true, false, false, false]);
   });
 
-  test("a draft is kept for its thread and a new thread's place through a reload, until it is sent; a refusing storage keeps it for the page", () => {
+  test("a draft is kept for its thread and a new thread's place through a reload, until it is sent or its thread is gone from its list; a refusing storage keeps it for the page", () => {
     const stored = new Map<string, string>();
-    const storage = { getItem: (k: string) => stored.get(k) ?? null, setItem: (k: string, v: string) => void stored.set(k, v), removeItem: (k: string) => void stored.delete(k) };
+    const storage = {
+      getItem: (k: string) => stored.get(k) ?? null,
+      setItem: (k: string, v: string) => void stored.set(k, v),
+      removeItem: (k: string) => void stored.delete(k),
+      key: (i: number) => [...stored.keys()][i] ?? null,
+      get length() {
+        return stored.size;
+      },
+    };
     let due: (() => void) | null = null;
     const timers = {
       set: (fn: () => void) => {
@@ -43,12 +51,12 @@ describe("the Assistant's message box", () => {
     const thread = draftKey("t-1", "c-1", true);
     const fresh = draftKey(null, "c-1", true);
     expect([fresh, draftKey(null, "c-1", false), draftKey(null, null, true)]).toEqual(["new:c-1", "new:none", "new:none"]);
-    drafts.put(thread, "A long");
+    drafts.put(thread, "A long", "c-1");
     drafts.put(thread, "A long message");
     drafts.put(fresh, "First words");
     expect([drafts.get(thread), stored.size]).toEqual(["A long message", 0]);
     (due as (() => void) | null)?.();
-    expect(stored.get(DRAFT_PREFIX + thread)).toBe("A long message");
+    expect(JSON.parse(stored.get(DRAFT_PREFIX + thread) ?? "{}")).toEqual({ text: "A long message", of: "c-1" });
     // The page reloaded: the drafts are read back from the storage.
     const again = draftsOver(storage, 250, timers);
     expect([again.get(thread), again.get(fresh)]).toEqual(["A long message", "First words"]);
@@ -58,7 +66,15 @@ describe("the Assistant's message box", () => {
     again.put(fresh, "");
     again.flush();
     expect(stored.has(DRAFT_PREFIX + fresh)).toBe(false);
-    const refusing = draftsOver({ getItem: () => { throw new Error("blocked"); }, setItem: () => { throw new Error("full"); }, removeItem: () => undefined }, 250, timers);
+    // A list of a chat read whole lets go the drafts of its threads gone from it, and no other list's, nor a new thread's.
+    again.put("t-2", "For a thread of c-1", "c-1");
+    again.put("t-3", "Still listed", "c-1");
+    again.put("t-4", "Of no chat", "none");
+    again.put(fresh, "A new one");
+    again.flush();
+    draftsOver(storage, 250, timers).sweep("c-1", new Set(["t-3"]));
+    expect([...stored.keys()].map((k) => k.slice(DRAFT_PREFIX.length)).sort()).toEqual(["new:c-1", "t-3", "t-4"]);
+    const refusing = draftsOver({ getItem: () => { throw new Error("blocked"); }, setItem: () => { throw new Error("full"); }, removeItem: () => undefined, key: () => null, length: 0 }, 250, timers);
     refusing.put(thread, "Still here");
     refusing.flush();
     expect(refusing.get(thread)).toBe("Still here");
