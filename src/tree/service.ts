@@ -604,6 +604,7 @@ export function yourFiles(kit: RouteKit) {
         chat: behind.chat,
         did,
         hash,
+        gone: standing.theirs === null,
         // The version that keeps his text as it was before this, where this replaced or removed it.
         version: did === "kept" || did === "none" ? null : (versions.list(user, key).find((v) => v.hash === before)?.at ?? null),
         file: did === "shipped" ? null : await shown(user, ask.chat, loc, at.path),
@@ -629,9 +630,10 @@ export function yourFiles(kit: RouteKit) {
         if (ask.text === undefined) throw new RouteError(400, "A text settled by hand is sent as `text`.");
         return await write(ask.text, "written");
       }
-      // A copy he never changed holds nothing of his: the update's end for it is the shipped file itself, or none where the update took that away.
-      if (standing.untouched) return await takeShipped();
+      // Nothing is brought into a file whose shipped namesake an update took away, changed by him or not: such a file goes only on his word for that (`shipped`).
       if (standing.theirs === null) throw new RouteError(409, `An update took away the shipped file ${at.path} stands in place of, so there is nothing to bring into it: take yours away too, or keep it.`);
+      // A copy he never changed holds nothing of his: the update's end for it is the shipped file itself.
+      if (standing.untouched) return await takeShipped();
       if (standing.merged === null) throw new RouteError(409, `${at.path} is not made from any shipped text RPE has a record of, so RPE cannot bring the update's changes into it: take the shipped file, or keep yours.`);
       if (!standing.merged.clean) return await answered("none", before);
       return standing.merged.text === standing.theirs ? await takeShipped() : await write(standing.merged.text, "merged");

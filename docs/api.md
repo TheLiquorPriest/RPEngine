@@ -6187,6 +6187,8 @@ export interface FileUpdateApplied {
   did: "merged" | "shipped" | "kept" | "written" | "none";
   /** The file's hash now; null where it was taken away. */
   hash: string | null;
+  /** Whether an update took away the shipped file this one stood in place of: where it did, no file of the name is in force once this one is taken away. */
+  gone: boolean;
   /** The earlier version that keeps the file's text as it was before this (its time, as the versions route names it), where this replaced or removed that text; null otherwise. */
   version: number | null;
   /** The file as the listing now shows it; null where it was taken away. */

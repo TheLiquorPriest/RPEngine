@@ -349,6 +349,7 @@ export const fileUpdateAppliedReply = shape.named(
       "`merged`: the file was written with the update's changes brought into it. `shipped`: the file was taken away and the shipped one is in force (also where a merge came out the shipped file itself, or the copy was never changed). `kept`: the file stands as it was, and the update is settled for it. `written`: the text sent was written. `none`: the merge left places to settle, so nothing was written and `merged` holds the text with them marked.",
     ),
     hash: field(nullable(T), "The file's hash now; null where it was taken away."),
+    gone: field(shape.yesNo(), "Whether an update took away the shipped file this one stood in place of: where it did, no file of the name is in force once this one is taken away."),
     version: field(nullable(N), "The earlier version that keeps the file's text as it was before this (its time, as the versions route names it), where this replaced or removed that text; null otherwise."),
     file: field(nullable(treeFileRow), "The file as the listing now shows it; null where it was taken away."),
     merged: field(nullable(mergedText), "For `none`: the merged text with the places to settle marked; null otherwise."),

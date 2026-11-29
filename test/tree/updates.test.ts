@@ -248,8 +248,9 @@ describe("the updates that wait for the user's own files, over a real tree", () 
 
   test("a shipped file an update took away is offered to be taken away too or kept, and both routes answer what they declare", async () => {
     await files.write(OWNER, { chat: null, path: "@shipped/.rules/quiet.md", level: "global", text: `${QUIET}No songs in the yard.\n` });
+    await files.write(OWNER, { chat: null, path: "@shipped/ALL-AGENTS.md", level: "global", text: SHIPPED["ALL-AGENTS.md"] ?? "" });
     await files.write(OWNER, { chat: CHAT, path: "@shipped/.rules/consent.md", level: "character", text: CONSENT });
-    await update({ ".rules/quiet.md": null, ".rules/consent.md": CONSENT.replace("Ask first.", "Ask first, aloud.") });
+    await update({ ".rules/quiet.md": null, "ALL-AGENTS.md": null, ".rules/consent.md": CONSENT.replace("Ask first.", "Ask first, aloud.") });
     const page = bearer(await makeKey(app, "web"));
     const call = async <T>(method: string, path: string, body?: unknown): Promise<{ status: number; body: T }> => {
       const res = await fetch(`${server.url}${path}`, { method, headers: { ...page, "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
@@ -258,18 +259,24 @@ describe("the updates that wait for the user's own files, over a real tree", () 
       return answered;
     };
     const listed = await call<{ waiting: number; files: FileUpdate[] }>("GET", "/api/v1/files-updates");
-    expect(listed.body.waiting).toBe(2);
-    expect(listed.body.files.map((f) => [f.path, f.level, f.gone, f.untouched, f.merge === null])).toEqual([
-      ["@global/.rules/quiet.md", "global", true, false, true],
+    expect(listed.body.waiting).toBe(3);
+    const rows = new Map(listed.body.files.map((f) => [f.path, f]));
+    expect([...rows.values()].map((f) => [f.path, f.level, f.gone, f.untouched, f.merge === null]).sort()).toEqual([
       ["@character/rules/consent.md", "character", false, true, false],
+      ["@global/.rules/quiet.md", "global", true, false, true],
+      ["@global/ALL-AGENTS.md", "global", true, true, true],
     ]);
-    expect(listed.body.files[1]).toMatchObject({ chat: CHAT, chats: [CHAT], folder: null });
+    expect(rows.get("@character/rules/consent.md")).toMatchObject({ chat: CHAT, chats: [CHAT], folder: null });
     expect((await call<{ files: FileUpdate[] }>("GET", `/api/v1/files-updates?chat=${CHAT}&path=${encodeURIComponent("@shipped/.rules/consent.md")}&level=character`)).body.files[0]?.merged?.text).toBe(CONSENT.replace("Ask first.", "Ask first, aloud."));
-    // Nothing merges into a copy whose shipped file is gone; it is kept, or taken away as the update took the shipped file.
+    // Nothing merges into a copy whose shipped file is gone, changed by him or not: it is kept, or taken away on his word for that.
     expect((await call("POST", "/api/v1/files-updates/apply", { path: "@global/.rules/quiet.md", how: "merge" })).status).toBe(409);
+    expect((await call("POST", "/api/v1/files-updates/apply", { path: "@global/ALL-AGENTS.md", how: "merge" })).status).toBe(409);
+    expect(existsSync(join(app.paths.files, "ALL-AGENTS.md"))).toBe(true);
     expect((await call<{ did: string }>("POST", "/api/v1/files-updates/apply", { path: "@global/.rules/quiet.md", how: "keep" })).body.did).toBe("kept");
-    const taken = await call<{ did: string; hash: string | null }>("POST", "/api/v1/files-updates/apply", { chat: CHAT, path: "@character/rules/consent.md", how: "merge", expect: listed.body.files[1]?.hash });
-    expect(taken.body).toMatchObject({ did: "shipped", hash: null });
+    expect((await call<{ did: string; gone: boolean; hash: string | null }>("POST", "/api/v1/files-updates/apply", { path: "@global/ALL-AGENTS.md", how: "shipped" })).body).toMatchObject({ did: "shipped", gone: true, hash: null });
+    expect(existsSync(join(app.paths.files, "ALL-AGENTS.md"))).toBe(false);
+    const taken = await call<{ did: string; gone: boolean; hash: string | null }>("POST", "/api/v1/files-updates/apply", { chat: CHAT, path: "@character/rules/consent.md", how: "merge", expect: rows.get("@character/rules/consent.md")?.hash });
+    expect(taken.body).toMatchObject({ did: "shipped", gone: false, hash: null });
     expect((await call<{ waiting: number }>("GET", "/api/v1/files-updates")).body.waiting).toBe(0);
   });
 });
