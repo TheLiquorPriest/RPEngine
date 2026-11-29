@@ -8,7 +8,7 @@
 // gate open; the words he is given, what changed and its Undo show either way. Pure: the page gives it all.
 
 import type { TalkEntryShown, TalkShown } from "../../../shared/api";
-import { Badge, Banner, Button, Disclosure, Empty, PageHeader, Pre, Section } from "../../../frontend/components";
+import { Badge, Banner, Button, Disclosure, Empty, IconButton, PageHeader, Pre, Section } from "../../../frontend/components";
 import { Icon } from "../../icons";
 import { markdown } from "../../markdown";
 import { counted, json, when } from "../../words";
@@ -372,13 +372,6 @@ function Composer(props: AssistantViewProps & { working: boolean; label: string 
         send();
       }}
     >
-      {props.behind && !props.drafting ? (
-        <span class="rpe-talk-latest">
-          <Button size="sm" icon="chevron-down" onClick={props.onLatest}>
-            Jump to the latest
-          </Button>
-        </span>
-      ) : null}
       {props.drafting ? (
         <div class="lre-spread">
           <strong>{props.label}</strong>
@@ -421,6 +414,8 @@ function Composer(props: AssistantViewProps & { working: boolean; label: string 
           }}
         />
         <div class="rpe-talk-actions">
+          {/* New words came below while he reads further up: the way down sits by Send, over none of the rows he reads. */}
+          {props.behind && !props.drafting ? <IconButton icon="chevron-down" label="Jump to the latest" variant="secondary" onClick={props.onLatest} /> : null}
           {props.working ? (
             <Button variant="danger" busy={shown.thread?.busy === "stop"} onClick={props.onStop}>
               Stop

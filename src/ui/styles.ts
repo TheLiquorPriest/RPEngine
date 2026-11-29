@@ -168,8 +168,7 @@ textarea.lre-input.rpe-talk-input{flex:1;min-width:0;min-height:44px;max-height:
 .rpe-talk-actions>.lre-btn{min-height:44px;min-width:44px}
 .rpe-talk-under{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--lre-s1) var(--lre-s2);min-width:0}
 .rpe-talk-enter{max-width:100%;min-height:32px;padding:0 var(--lre-s2);border:1px solid var(--lre-hairline);border-radius:var(--lre-r-sm);-webkit-appearance:none;appearance:none;background:var(--lre-well);color:inherit;font:inherit;font-size:var(--lre-fs-sm)}
-.rpe-talk-latest{position:absolute;left:50%;bottom:calc(100% + var(--lre-s2));transform:translateX(-50%);white-space:nowrap}
-.rpe-talk-latest>.lre-btn{background:var(--lre-bar-bg);box-shadow:0 2px 10px rgba(0,0,0,.4)}
+.rpe-talk-actions>.lre-iconbtn{min-height:44px;min-width:44px}
 /* Typed on by touch: 16 px or more, so iOS does not zoom the page when the box takes focus, and the narrow controls a thumb can hit. */
 @media (pointer:coarse){textarea.lre-input.rpe-talk-input{font-size:max(16px,var(--lre-fs-md))}.rpe-talk-enter{min-height:40px;font-size:max(14px,var(--lre-fs-sm))}}
 /* The box opened to take the page: as tall as the view the page measured (--rpe-room), the box filling it, Send and the way back beside it. */
