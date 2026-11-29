@@ -1138,6 +1138,92 @@ export interface FileSwitchAsk {
   hook?: string;
 }
 
+/** One of the user's own files that stands behind the shipped file of its name: a copy made from a shipped text that updates have changed since, or taken away, so that what they brought is not in it. Which shipped text it was made from is told by its lines: the nearest of every text the shipped file has held. */
+export interface FileUpdate {
+  /** A chat whose view names the file by `path`, to send with it; null for a file of every chat. */
+  chat: string | null;
+  /** Every chat whose view holds the file: none for a file of every chat, one for a chat's own, each chat of the character for a character's. */
+  chats: string[];
+  /** Its path in that chat's view, as the file routes take it. */
+  path: string;
+  level: "global" | "character" | "chat";
+  /** The folder of the character (or group) its level is or sits in, as the tree names it; null for a file of every chat. */
+  character: string | null;
+  /** For a chat's own file, the chat's folder as the tree names it; null otherwise. */
+  folder: string | null;
+  /** The shipped file of its name; null where an update took it away. */
+  shipped: string | null;
+  /** The SHA-256 of the user's file now: send it as an apply's `expect`. */
+  hash: string;
+  /** When the latest update that changed the shipped file, or took it away, came, epoch milliseconds. */
+  at: number;
+  /** When the update came that first changed the shipped file from the text this copy was made from. */
+  since: number;
+  /** How many updates changed the shipped file since that text. */
+  updates: number;
+  /** An update took the shipped file away: there is nothing to merge, and taking the shipped file is taking this one away too. */
+  gone: boolean;
+  /** The copy is byte for byte the shipped file as it was before the update of `since`: nothing in it is the user's. */
+  untouched: boolean;
+  /** Whether the copy is enough of a shipped text to have been made from it (the setting `files.updateAlike`); where it is not, no merge is offered. */
+  base: boolean;
+  /** Lines the updates added to the shipped file since the text this copy was made from. */
+  added: number;
+  /** Lines the updates took out of it. */
+  removed: number;
+  /** What merging the updates' changes into the copy would come to; null where no merge is offered (`base` false, or `gone`). */
+  merge: { clean: boolean; conflicts: number; same: boolean } | null;
+  /** When the user settled it (took the update into it, or chose to keep it as it is), where no update changed the shipped file since; null while it waits. */
+  settled: number | null;
+  /** Asked for one file: what the updates changed of the shipped file, line by line, from the text the copy was made from to the shipped file now. */
+  lines?: DiffRow[];
+  /** Asked for one file: the merged text, with the places left to settle marked; null where no merge is offered. */
+  merged?: MergedText | null;
+}
+
+/** What was done with an update that waited for a file of the user's, and how the file stands after it. */
+export interface FileUpdateApplied {
+  path: string;
+  level: "global" | "character" | "chat";
+  /** A chat whose view names the file; null for a file of every chat. */
+  chat: string | null;
+  /** `merged`: the file was written with the update's changes brought into it. `shipped`: the file was taken away and the shipped one is in force (also where a merge came out the shipped file itself, or the copy was never changed). `kept`: the file stands as it was, and the update is settled for it. `written`: the text sent was written. `none`: the merge left places to settle, so nothing was written and `merged` holds the text with them marked. */
+  did: "merged" | "shipped" | "kept" | "written" | "none";
+  /** The file's hash now; null where it was taken away. */
+  hash: string | null;
+  /** The earlier version that keeps the file's text as it was before this (its time, as the versions route names it), where this replaced or removed that text; null otherwise. */
+  version: number | null;
+  /** The file as the listing now shows it; null where it was taken away. */
+  file: TreeFileRow | null;
+  /** For `none`: the merged text with the places to settle marked; null otherwise. */
+  merged: MergedText | null;
+}
+
+/** One of the user's own files that stands behind the shipped file of its name, and what to do with the update that waits for it. */
+export interface FileUpdateApplyAsk {
+  /** The chat whose view names the file; none for a file of every chat. */
+  chat?: string | null;
+  /** The file's path in that view, as the list gives it. */
+  path: string;
+  /** The level the user's own file is at, where `path` names another level's file of its name; left out, the file at `path` itself. */
+  level?: "global" | "character" | "chat";
+  how: FileUpdateHow;
+  /** The `hash` the list gave for the file. Nothing is written or removed unless the file is still as it was then: if it has changed since (or is gone), the answer is 409 with `hash`, the file's hash now (null where it is gone). Left out, the file as this call reads it. */
+  expect?: string;
+  /** With `text`: the whole text to write, the merge as he settled it. */
+  text?: string;
+}
+
+/** What is done with an update that waits for a file of the user's: `merge` brings its changes into his file, `shipped` takes his file away so the shipped one is taken, `keep` leaves his as it is, `text` writes a text he settled by hand. */
+export type FileUpdateHow = "merge" | "shipped" | "keep" | "text";
+
+/** The user's own files that stand behind the shipped files of their names, those he settled among them, and how many wait. */
+export interface FileUpdatesReply {
+  /** How many of them wait: are not settled. */
+  waiting: number;
+  files: FileUpdate[];
+}
+
 /** One earlier version of a file of the user's: when it was kept, its size and its hash. */
 export interface FileVersionRow {
   /** When it was kept, epoch milliseconds: the time of the save (or the delete) that replaced it. It names the version of this file, and `at` asks for it whole. */
@@ -2145,6 +2231,27 @@ export interface MemoryRow {
   tier: MemoryBand | null;
   strength: number | null;
   faint: boolean;
+}
+
+/** One place a merge of an update into a file of the user's left for him to settle: where it is in the merged text, and his lines and the update's as they stand between its marks. */
+export interface MergeConflict {
+  /** The line of its opening mark (`<<<<<<<`) in the merged text, from 1. */
+  line: number;
+  /** Whether it is in the file's header or in its text. */
+  part: "header" | "body";
+  /** For a key of the header: its name, a key inside a key as `skills.voice`. */
+  key?: string;
+  /** His lines, as they stand between the opening mark and the middle one (`=======`). */
+  mine: string[];
+  /** The update's lines, as they stand between the middle mark and the closing one (`>>>>>>>`). */
+  theirs: string[];
+}
+
+/** What merging an update's changes into a file of the user's comes to: the merged text, and the places left for him to settle, each marked in it. */
+export interface MergedText {
+  /** The merged text; a place left to settle holds his lines, then the update's, between marks. */
+  text: string;
+  conflicts: MergeConflict[];
 }
 
 /** Messages from `from` to `to`, both kept, as the chat numbers them from 0. */
@@ -6703,6 +6810,26 @@ export interface ApiRoutes {
     query: { chat?: string; agent: string };
     body: undefined;
     reply: StackReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** The user's own files that stand behind the shipped files of their names: each a copy made from a shipped text that updates have changed since or taken away, so what they brought is not in it and does not reach his agents. For each: where it is, when the update came, how much it changed, whether its changes would merge into the copy cleanly or leave places to settle, whether the copy is the shipped text unchanged, and whether he settled it already. Of the user's own level and the levels of the chat named, or of every chat's with none; only each level's top and its folders of guidance are read. With `path`, one file alone, with the update's changes line by line and the merged text. Nothing is written. */
+  "GET /api/v1/files-updates": {
+    params: Record<string, never>;
+    query: { chat?: string; path?: string; level?: "global" | "character" | "chat" };
+    body: undefined;
+    reply: FileUpdatesReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Does with an update that waits for one of the user's own files what he chose: `merge` writes his file with the update's changes brought into it (the text before is kept as an earlier version), and where the merge leaves places to settle writes nothing and answers the merged text with them marked; `shipped` takes his file away so the shipped one is in force, his text kept as an earlier version; `keep` leaves his file as it is and settles the update for it, until a later one changes the shipped file; `text` writes a text he settled by hand. A copy he never changed, and a merge that comes out the shipped file itself, are taken away as `shipped` does. A file that changed since `expect` was read is answered 409 with its `hash` now, and nothing is done. */
+  "POST /api/v1/files-updates/apply": {
+    params: Record<string, never>;
+    query: Record<string, never>;
+    body: FileUpdateApplyAsk;
+    reply: FileUpdateApplied;
     paged: false;
     long: false;
     joined: false;

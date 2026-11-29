@@ -7,9 +7,11 @@
 // the user's own file of that name there, taken in place of the farther one; a file of the user's removed,
 // which for one in place of a default is resetting to the default, and for a shipped file is switching its
 // name off in the `stack.off` list of the level it is deleted at (§5.2: "Delete" on a shipped file does exactly
-// that); a name switched off or on again in a level's config; and any agent's stack with where each part
-// comes from. Every route is a page's: an agent has no way to them, and reaches the tree only through the
-// file port, held to where it may write.
+// that); a name switched off or on again in a level's config; any agent's stack with where each part
+// comes from; and the user's own files that stand behind the shipped files of their names after an update,
+// with what the update changed under each, and an update taken into one, the shipped file taken in its place,
+// or the file kept as it is, each only on his word (D58). Every route is a page's: an agent has no way to them,
+// and reaches the tree only through the file port, held to where it may write.
 //
 // The page's shape asked for switching off at `/api/v1/files/*/off`; the route table takes a `*` only as
 // a path's last part, so it is `/api/v1/files-off/*`, and the difference is `/api/v1/files-diff/*`.
@@ -18,7 +20,7 @@ import { route, RouteError, rawRoute, shape } from "../app";
 import { namesInForce } from "./catalog";
 import { chatOf, type RouteKit, viewPathOf } from "./route-kit";
 import type { YourFiles } from "./service";
-import { applyBody, applyReply, chatQuery, fileMoveBody, fileMovedReply, fileRemovedReply, filePinBody, fileSwitchBody, fileVersionsReply, fileWriteBody, fileWrittenReply, folderBody, folderMadeReply, partPreviewBody, partPreviewReply, pinsReply, ruleSwitchBody, ruleSwitchedReply, stackReply, treeDiffReply, treeFileReply, treeListedReply, treeListingReply, versionedFilesReply } from "./shapes";
+import { applyBody, applyReply, chatQuery, fileMoveBody, fileMovedReply, fileRemovedReply, filePinBody, fileSwitchBody, fileUpdateAppliedReply, fileUpdateApplyBody, fileUpdatesQuery, fileUpdatesReply, fileVersionsReply, fileWriteBody, fileWrittenReply, folderBody, folderMadeReply, partPreviewBody, partPreviewReply, pinsReply, ruleSwitchBody, ruleSwitchedReply, stackReply, treeDiffReply, treeFileReply, treeListedReply, treeListingReply, versionedFilesReply } from "./shapes";
 import { locate } from "./view";
 
 /** The routes that name a file: its path in the chat's view follows the route's own segments. */
@@ -256,6 +258,26 @@ export function fileRoutes(kit: RouteKit, files: YourFiles) {
       body: applyBody,
       reply: applyReply,
       handle: async ({ user, body }) => await files.apply(user, body.chat),
+    }),
+    route({
+      method: "GET",
+      path: "/api/v1/files-updates",
+      access: "page",
+      group: "files",
+      does: "The user's own files that stand behind the shipped files of their names: each a copy made from a shipped text that updates have changed since or taken away, so what they brought is not in it and does not reach his agents. For each: where it is, when the update came, how much it changed, whether its changes would merge into the copy cleanly or leave places to settle, whether the copy is the shipped text unchanged, and whether he settled it already. Of the user's own level and the levels of the chat named, or of every chat's with none; only each level's top and its folders of guidance are read. With `path`, one file alone, with the update's changes line by line and the merged text. Nothing is written.",
+      query: fileUpdatesQuery,
+      reply: fileUpdatesReply,
+      handle: async ({ user, query }) => await files.updatesWaiting(user, { chat: chatOf(query.chat), path: query.path, level: query.level }),
+    }),
+    route({
+      method: "POST",
+      path: "/api/v1/files-updates/apply",
+      access: "page",
+      group: "files",
+      does: "Does with an update that waits for one of the user's own files what he chose: `merge` writes his file with the update's changes brought into it (the text before is kept as an earlier version), and where the merge leaves places to settle writes nothing and answers the merged text with them marked; `shipped` takes his file away so the shipped one is in force, his text kept as an earlier version; `keep` leaves his file as it is and settles the update for it, until a later one changes the shipped file; `text` writes a text he settled by hand. A copy he never changed, and a merge that comes out the shipped file itself, are taken away as `shipped` does. A file that changed since `expect` was read is answered 409 with its `hash` now, and nothing is done.",
+      body: fileUpdateApplyBody,
+      reply: fileUpdateAppliedReply,
+      handle: async ({ user, body }) => await files.updateApply(user, { chat: chatOf(body.chat), path: body.path, level: body.level, how: body.how, expect: body.expect, text: body.text }),
     }),
     route({
       method: "POST",

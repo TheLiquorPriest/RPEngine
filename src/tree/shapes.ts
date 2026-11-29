@@ -7,12 +7,14 @@ import { agentRef, type Exactly, type Holds, hookEvent, type Infer, layerLevel, 
 import type { TreeFileEntry, TreeFileProblem } from "./catalog";
 import type { DiffLine } from "./defaults";
 import type { Listed, ListedPage } from "./listing";
+import type { MergeConflict } from "./merge";
 import type { StorageKind, StorageKinds } from "./kinds";
 import type { PruneItem, PruneWhat } from "./prune";
 import type { TidyRun } from "./tidy";
 import type { Pruned } from "./retention";
 import type { ChatStorage, NoteFile, NoteFiles, TreeStorage } from "./storage";
 import type { SuggestionState, TreeSuggestion } from "./suggestions";
+import type { FileUpdate, UpdateDid, UpdateHow } from "./updates";
 import type { FileVersionRow } from "./versions";
 
 const T = shape.text();
@@ -238,6 +240,119 @@ export const applyReply = shape.named(
   "ApplyNowReply",
   "What \"Apply now\" did: the session whose opening block was made afresh at the press, which the next run of each agent takes, or none when no session is open, and what that means in words.",
   shape.object({ session: nullable(T), note: T }),
+);
+
+// ---------------------------------------------------------------- updates under the user's own files
+
+const ownLevel = shape.oneOf("global", "character", "chat");
+
+const mergeConflict = shape.named(
+  "MergeConflict",
+  "One place a merge of an update into a file of the user's left for him to settle: where it is in the merged text, and his lines and the update's as they stand between its marks.",
+  shape.object({
+    line: field(N, "The line of its opening mark (`<<<<<<<`) in the merged text, from 1."),
+    part: field(shape.oneOf("header", "body"), "Whether it is in the file's header or in its text."),
+    key: opt(T, "For a key of the header: its name, a key inside a key as `skills.voice`."),
+    mine: field(shape.list(T), "His lines, as they stand between the opening mark and the middle one (`=======`)."),
+    theirs: field(shape.list(T), "The update's lines, as they stand between the middle mark and the closing one (`>>>>>>>`)."),
+  }),
+);
+type ConflictMirrored = Holds<Exactly<Infer<typeof mergeConflict>, MergeConflict>>;
+
+const mergedText = shape.named(
+  "MergedText",
+  "What merging an update's changes into a file of the user's comes to: the merged text, and the places left for him to settle, each marked in it.",
+  shape.object({ text: field(T, "The merged text; a place left to settle holds his lines, then the update's, between marks."), conflicts: shape.list(mergeConflict) }),
+);
+
+const fileUpdate = shape.named(
+  "FileUpdate",
+  "One of the user's own files that stands behind the shipped file of its name: a copy made from a shipped text that updates have changed since, or taken away, so that what they brought is not in it. Which shipped text it was made from is told by its lines: the nearest of every text the shipped file has held.",
+  shape.object({
+    chat: field(nullable(T), "A chat whose view names the file by `path`, to send with it; null for a file of every chat."),
+    chats: field(shape.list(T), "Every chat whose view holds the file: none for a file of every chat, one for a chat's own, each chat of the character for a character's."),
+    path: field(T, "Its path in that chat's view, as the file routes take it."),
+    level: ownLevel,
+    character: field(nullable(T), "The folder of the character (or group) its level is or sits in, as the tree names it; null for a file of every chat."),
+    folder: field(nullable(T), "For a chat's own file, the chat's folder as the tree names it; null otherwise."),
+    shipped: field(nullable(T), "The shipped file of its name; null where an update took it away."),
+    hash: field(T, "The SHA-256 of the user's file now: send it as an apply's `expect`."),
+    at: field(N, "When the latest update that changed the shipped file, or took it away, came, epoch milliseconds."),
+    since: field(N, "When the update came that first changed the shipped file from the text this copy was made from."),
+    updates: field(N, "How many updates changed the shipped file since that text."),
+    gone: field(shape.yesNo(), "An update took the shipped file away: there is nothing to merge, and taking the shipped file is taking this one away too."),
+    untouched: field(shape.yesNo(), "The copy is byte for byte the shipped file as it was before the update of `since`: nothing in it is the user's."),
+    base: field(shape.yesNo(), "Whether the copy is enough of a shipped text to have been made from it (the setting `files.updateAlike`); where it is not, no merge is offered."),
+    added: field(N, "Lines the updates added to the shipped file since the text this copy was made from."),
+    removed: field(N, "Lines the updates took out of it."),
+    merge: field(
+      nullable(
+        shape.object({
+          clean: field(shape.yesNo(), "Whether the update's changes go into the copy with nothing left to settle."),
+          conflicts: field(N, "How many places would be left to settle."),
+          same: field(shape.yesNo(), "The merge comes out the shipped file itself: applying it takes the copy away, since nothing of the user's would be left in it."),
+        }),
+      ),
+      "What merging the updates' changes into the copy would come to; null where no merge is offered (`base` false, or `gone`).",
+    ),
+    settled: field(nullable(N), "When the user settled it (took the update into it, or chose to keep it as it is), where no update changed the shipped file since; null while it waits."),
+    lines: opt(shape.list(diffRow), "Asked for one file: what the updates changed of the shipped file, line by line, from the text the copy was made from to the shipped file now."),
+    merged: opt(nullable(mergedText), "Asked for one file: the merged text, with the places left to settle marked; null where no merge is offered."),
+  }),
+);
+type UpdateMirrored = Holds<Exactly<Infer<typeof fileUpdate>, FileUpdate>>;
+
+/** What the route that lists the updates takes: a chat, and for one file alone its path (and the level his file of that name is at). */
+export const fileUpdatesQuery = {
+  chat: opt(T, "The chat whose levels are read beside the user's own: its own and its character's. Left out, the levels of every chat."),
+  path: opt(T, "One file alone, by its path in the chat's view: answered with what the updates changed line by line and what a merge would come to."),
+  level: opt(ownLevel, "With `path`: the level the user's own file of that name is at, where the path names another level's file of the name (the shipped one's)."),
+};
+export const fileUpdatesReply = shape.named(
+  "FileUpdatesReply",
+  "The user's own files that stand behind the shipped files of their names, those he settled among them, and how many wait.",
+  shape.object({ waiting: field(N, "How many of them wait: are not settled."), files: shape.list(fileUpdate) }),
+);
+/** A file of the user's that stands behind the shipped file of its name, as the Files page lists it. */
+export type FileUpdateRow = Infer<typeof fileUpdate>;
+
+const updateHow = shape.named(
+  "FileUpdateHow",
+  "What is done with an update that waits for a file of the user's: `merge` brings its changes into his file, `shipped` takes his file away so the shipped one is taken, `keep` leaves his as it is, `text` writes a text he settled by hand.",
+  shape.oneOf("merge", "shipped", "keep", "text"),
+);
+type HowMirrored = Holds<Exactly<Infer<typeof updateHow>, UpdateHow>>;
+const updateDid = shape.oneOf("merged", "shipped", "kept", "written", "none");
+type DidMirrored = Holds<Exactly<Infer<typeof updateDid>, UpdateDid>>;
+
+export const fileUpdateApplyBody = shape.named(
+  "FileUpdateApplyAsk",
+  "One of the user's own files that stands behind the shipped file of its name, and what to do with the update that waits for it.",
+  shape.object({
+    chat: opt(nullable(T), "The chat whose view names the file; none for a file of every chat."),
+    path: field(T, "The file's path in that view, as the list gives it."),
+    level: opt(ownLevel, "The level the user's own file is at, where `path` names another level's file of its name; left out, the file at `path` itself."),
+    how: updateHow,
+    expect: opt(T, "The `hash` the list gave for the file. Nothing is written or removed unless the file is still as it was then: if it has changed since (or is gone), the answer is 409 with `hash`, the file's hash now (null where it is gone). Left out, the file as this call reads it."),
+    text: opt(T, "With `text`: the whole text to write, the merge as he settled it."),
+  }),
+);
+export const fileUpdateAppliedReply = shape.named(
+  "FileUpdateApplied",
+  "What was done with an update that waited for a file of the user's, and how the file stands after it.",
+  shape.object({
+    path: T,
+    level: ownLevel,
+    chat: field(nullable(T), "A chat whose view names the file; null for a file of every chat."),
+    did: field(
+      updateDid,
+      "`merged`: the file was written with the update's changes brought into it. `shipped`: the file was taken away and the shipped one is in force (also where a merge came out the shipped file itself, or the copy was never changed). `kept`: the file stands as it was, and the update is settled for it. `written`: the text sent was written. `none`: the merge left places to settle, so nothing was written and `merged` holds the text with them marked.",
+    ),
+    hash: field(nullable(T), "The file's hash now; null where it was taken away."),
+    version: field(nullable(N), "The earlier version that keeps the file's text as it was before this (its time, as the versions route names it), where this replaced or removed that text; null otherwise."),
+    file: field(nullable(treeFileRow), "The file as the listing now shows it; null where it was taken away."),
+    merged: field(nullable(mergedText), "For `none`: the merged text with the places to settle marked; null otherwise."),
+  }),
 );
 
 // ---------------------------------------------------------------- suggestions

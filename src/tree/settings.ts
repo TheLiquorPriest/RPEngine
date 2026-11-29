@@ -54,6 +54,8 @@ export const TREE_DEFAULTS = Object.freeze({
   recheckHours: 6,
   /** How many files' running hash, size and lines RPE keeps in hand, those it touched last (each a few hundred bytes), so an append costs only what it appends. */
   hashStates: 256,
+  /** How much of a shipped text a copy of the user's must still be, in hundredths, for a merge of an update into it to be offered (D58). */
+  updateAlike: 50,
 });
 
 export type TreeSettings = { -readonly [K in keyof typeof TREE_DEFAULTS]: number };
@@ -75,6 +77,17 @@ export const TREE_SETTING_DEFS = {
   grepLineChars: { key: "files.grepLineChars", default: TREE_DEFAULTS.grepLineChars, takes: { type: "whole", least: 1 }, perConnection: false, name: "Line a grep tests", about: "Characters of a line a grep tests and shows of a hit; the rest of the line is cut.", effect: "use" },
   grepMs: { key: "files.grepMs", default: TREE_DEFAULTS.grepMs, takes: { type: "whole", least: 1 }, perConnection: false, name: "Time a grep runs", about: "Milliseconds a grep runs before it stops with the hits it has found.", effect: "use" },
   diffCells: { key: "files.diffCells", default: TREE_DEFAULTS.diffCells, takes: { type: "whole", least: 0 }, perConnection: false, name: "Lines a difference compares", about: "Line pairs the Files page's difference compares one by one; past it, the changed middle is shown removed, then added whole.", effect: "use" },
+  updateAlike: {
+    key: "files.updateAlike",
+    default: TREE_DEFAULTS.updateAlike,
+    takes: { type: "whole", least: 0 },
+    advice: [{ above: 100, says: "No copy shares more than all of its lines: above 100 a merge is offered for no copy but one you never changed." }],
+    perConnection: false,
+    name: "Likeness a copy needs for an update to be merged into it",
+    about:
+      "How much of a shipped file a copy of your own must still be for RPE to offer to bring an update's changes into it by a merge: the lines the two share, in hundredths of the fewer of their lines, blank lines aside. A copy less like every text the shipped file has held is taken as written from nothing, and is offered whole: to keep, or to replace with the shipped file. 0 offers a merge for every copy.",
+    effect: "use",
+  },
   notesListed: { key: "notes.page", default: TREE_DEFAULTS.notesListed, takes: { type: "whole", least: 1 }, perConnection: false, name: "Notes listed", about: "Note files each of the Storage page's lists gives when the page asks for no number.", effect: "use" },
   notesMost: { key: "notes.maxPage", default: TREE_DEFAULTS.notesMost, takes: { type: "whole", least: 1 }, perConnection: false, name: "Most notes listed", about: "The most note files one of the Storage page's lists gives.", effect: "use" },
   idChars: {

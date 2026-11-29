@@ -204,8 +204,9 @@ describe("migrations", () => {
     }
   });
 
-  test("a database the build before left gets the table of his files' earlier versions in one step after a copy of it, and what it held stays", async () => {
-    const before = TREE_MIGRATIONS.filter((m) => m !== FILE_VERSIONS_MIGRATION);
+  test("a database the build before left gets the table of his files' earlier versions, and the steps after it, in order after a copy of it, and what it held stays", async () => {
+    // The steps the build before had: those below the versions' table. The table of the updates he settled (D58) came after it.
+    const before = TREE_MIGRATIONS.filter((m) => m.version < FILE_VERSIONS_MIGRATION.version);
     const tablesOf = (db: Database): string[] => db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name);
     await run("1.0.0", [{ name: "tree", tables: [{ area: "files", migrations: before }] }]);
     const older = new Database(bed.paths.database);
@@ -216,12 +217,13 @@ describe("migrations", () => {
       older.close();
     }
     const app = await run("1.1.0", [{ name: "tree", tables: [{ area: "files", migrations: TREE_MIGRATIONS }] }]);
-    expect(app.migrated.applied.map((m) => `${m.area} ${m.version}`)).toEqual([`files ${FILE_VERSIONS_MIGRATION.version}`]);
+    expect(app.migrated.applied.map((m) => `${m.area} ${m.version}`)).toEqual(TREE_MIGRATIONS.filter((m) => m.version >= FILE_VERSIONS_MIGRATION.version).map((m) => `files ${m.version}`));
     expect(app.migrated.backup).not.toBeNull();
     const db = new Database(bed.paths.database);
     try {
       expect(tablesOf(db)).toContain("file_version");
       expect(db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('file_version')").all().map((c) => c.name)).toEqual(["user", "file", "at", "hash", "bytes", "text"]);
+      expect(db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('tree_settled')").all().map((c) => c.name)).toEqual(["user", "file", "seq", "at"]);
       expect(db.query("SELECT user, file FROM tree_written").all()).toEqual([{ user: OWNER, file: "rules/a.md" }]);
     } finally {
       db.close();
