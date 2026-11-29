@@ -11,8 +11,12 @@ import { isRecord } from "../shared/json";
 
 /** The statement's file, beside the app file. */
 export const STATEMENT_FILE = "rpe.files.json";
-/** The app file and the folders it reads beside it, which the statement covers: the build's documents among them. */
-export const COVERED = ["rpe.js", "guidance", "guidance-harness", "ui", "docs", "docs-harness"] as const;
+/**
+ * The app file and the folders it reads beside it, which this build's statement covers. Every build before build 3 copies and checks
+ * these four alone, so a build to be taken by them keeps everything else it ships inside them (its documents are in `ui/_docs/`). A
+ * later build may name more: this build's copier and check take what the incoming statement names (`statedNames`).
+ */
+export const COVERED = ["rpe.js", "guidance", "guidance-harness", "ui"] as const;
 
 export interface Statement {
   /** The build's id. */
@@ -32,10 +36,19 @@ export function statementText(statement: Statement): string {
 /** The hash the extension states for a build: the statement's own text hashed. */
 export const statedHash = (text: string): string => sha256(text);
 
-/** Every file of the covered names under `dir`, by its path from `dir`. */
-export async function coveredFiles(dir: string): Promise<string[]> {
+/** A name beside the app file: one part of a path, never one that steps out of the build's folder. */
+const NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]*$/;
+
+/** The names beside the app file a statement covers: those this build covers, and every other a statement of a later build names first in a path. */
+export function statedNames(statement: Statement | null): string[] {
+  const named = statement === null ? [] : Object.keys(statement.files).map((path) => path.split("/")[0] ?? "");
+  return [...new Set<string>([...COVERED, ...named.filter((name) => NAME.test(name))])];
+}
+
+/** Every file of the covered names under `dir` (`names`: this build's own, else those a statement names), by its path from `dir`. */
+export async function coveredFiles(dir: string, names: readonly string[] = COVERED): Promise<string[]> {
   const found: string[] = [];
-  for (const name of COVERED) {
+  for (const name of names) {
     const entries = await readdir(join(dir, name), { recursive: true, withFileTypes: true }).catch(() => null);
     if (entries === null) {
       // The app file itself, or a folder that is not there.
@@ -90,7 +103,7 @@ export async function verifyBuild(dir: string, stated: string): Promise<Verified
   if (hash !== stated.toLowerCase()) return { refused: `the extension stated the hash ${stated.slice(0, 12)}…, and the build's statement of its files hashes to ${hash.slice(0, 12)}…: they are not the same build` };
   const statement = readStatement(text);
   if (statement === null) return { refused: `the build's statement of its files (${STATEMENT_FILE}) is not one this RPE reads` };
-  const there = await coveredFiles(dir);
+  const there = await coveredFiles(dir, statedNames(statement));
   const extra = there.filter((path) => statement.files[path] === undefined);
   if (extra.length > 0) return { refused: `${extra[0]} is in the build's folders and not in its statement` };
   for (const [path, want] of Object.entries(statement.files)) {

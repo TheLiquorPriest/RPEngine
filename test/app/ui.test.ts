@@ -137,4 +137,15 @@ describe("the web app at /ui/", () => {
       expect(html).not.toMatch(/\son[a-z]+=/i);
     }
   });
+
+  test("the build's documents inside the web app's folder are never served, by any case of their folder's name", async () => {
+    await mkdir(join(built, "_docs", "rpe"), { recursive: true });
+    await writeFile(join(built, "_docs", "rpe", "guide.md"), "# The guide");
+    const server = await serve(built);
+    for (const path of ["/ui/_docs/rpe/guide.md", "/ui/_DOCS/rpe/guide.md", "/ui/%5Fdocs/rpe/guide.md", "/ui/_docs/"]) {
+      const res = await fetch(`${server.url}${path}`);
+      expect([path, res.status]).toEqual([path, 404]);
+      expect(await res.text()).not.toContain("The guide");
+    }
+  });
 });

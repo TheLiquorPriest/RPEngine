@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { lineLog } from "../../src/app";
 import { appCopyPlaces, copyUpdate, installCopy } from "../../src/app/app-copy";
-import { statedHash, STATEMENT_FILE, statementOf, statementText, verifyBuild } from "../../src/app/build-statement";
+import { sha256, statedHash, STATEMENT_FILE, statementOf, statementText, verifyBuild } from "../../src/app/build-statement";
 import { ARRIVED_PATH, serviceRoutes } from "../../src/app/service-routes";
 import { type AppFile, Builds, type UpdateSettings } from "../../src/app/update";
 import { bearer, makeBed, makeKey, OWNER } from "./helpers";
@@ -21,17 +21,24 @@ describe("RPE's own copy takes a new build", () => {
   let data: string;
   let dist: string;
 
-  /** A build in `dist`: its app file and what it reads beside it, with its statement; what the extension states for it. */
-  async function build(name: string, shipped = "shipped"): Promise<string> {
+  /** A build in `dist`: its app file and what it reads beside it (its documents inside the web app's folder), with its statement; what the extension states for it. `more`: a folder beside the app a later build ships. */
+  async function build(name: string, shipped = "shipped", more?: string): Promise<string> {
     await rm(dist, { recursive: true, force: true });
-    for (const folder of ["guidance", "guidance-harness", "ui", "docs", "docs-harness"]) await mkdir(join(dist, folder), { recursive: true });
+    for (const folder of ["guidance", "guidance-harness", "ui/_docs/rpe", "ui/_docs/rph"]) await mkdir(join(dist, folder), { recursive: true });
     await writeFile(join(dist, "rpe.js"), `// build ${name}\n`);
     await writeFile(join(dist, "guidance", "a.md"), shipped);
     await writeFile(join(dist, "guidance-harness", "b.md"), "harness");
     await writeFile(join(dist, "ui", "index.html"), `<html>${name}</html>`);
-    await writeFile(join(dist, "docs", "guide.md"), `guide of ${name}`);
-    await writeFile(join(dist, "docs-harness", "files.md"), `harness files of ${name}`);
-    const text = statementText(await statementOf(dist, name));
+    await writeFile(join(dist, "ui", "_docs", "rpe", "guide.md"), `guide of ${name}`);
+    await writeFile(join(dist, "ui", "_docs", "rph", "files.md"), `harness files of ${name}`);
+    const statement = await statementOf(dist, name);
+    if (more !== undefined) {
+      // As a later build states a folder of its own: named in its statement, which this build's own list does not hold.
+      await mkdir(join(dist, more), { recursive: true });
+      await writeFile(join(dist, more, "x.md"), `${more} of ${name}`);
+      statement.files[`${more}/x.md`] = sha256(`${more} of ${name}`);
+    }
+    const text = statementText(statement);
     await writeFile(join(dist, STATEMENT_FILE), text);
     return statedHash(text);
   }
@@ -77,17 +84,20 @@ describe("RPE's own copy takes a new build", () => {
     return { builds, state, copy };
   }
 
-  test("the running copy holds the documents of the build it runs, RPE's and RPH's, and the build's statement counts them", async () => {
-    const copied = async (): Promise<string[]> => [await readFile(join(appCopyPlaces(data).current, "docs", "guide.md"), "utf8"), await readFile(join(appCopyPlaces(data).current, "docs-harness", "files.md"), "utf8")];
+  test("the running copy holds the documents of the build it runs, RPE's and RPH's, inside the web app's folder, and the build's statement counts them", async () => {
+    const docs = join(appCopyPlaces(data).current, "ui", "_docs");
+    const copied = async (): Promise<string[]> => [await readFile(join(docs, "rpe", "guide.md"), "utf8"), await readFile(join(docs, "rph", "files.md"), "utf8")];
     expect(await copied()).toEqual(["guide of old1", "harness files of old1"]);
 
-    // The statement lists the documents beside the app, so a changed one is not the build that was stated.
+    // The statement lists the documents, so a changed one is not the build that was stated; and it names nothing beside the app but what every earlier build's copier takes.
     const stated = await build("new2");
-    expect(Object.keys((await statementOf(dist, "new2")).files)).toEqual(expect.arrayContaining(["docs/guide.md", "docs-harness/files.md"]));
+    const listed = Object.keys((await statementOf(dist, "new2")).files);
+    expect(listed).toEqual(expect.arrayContaining(["ui/_docs/rpe/guide.md", "ui/_docs/rph/files.md"]));
+    expect([...new Set(listed.map((path) => path.split("/")[0]))].sort()).toEqual(["guidance", "guidance-harness", "rpe.js", "ui"]);
     expect(await verifyBuild(dist, stated)).toMatchObject({ hash: stated });
-    await writeFile(join(dist, "docs", "guide.md"), "changed after the statement");
-    expect(await verifyBuild(dist, stated)).toMatchObject({ refused: expect.stringContaining("docs/guide.md is not the file the build stated") });
-    await writeFile(join(dist, "docs", "guide.md"), "guide of new2");
+    await writeFile(join(dist, "ui", "_docs", "rpe", "guide.md"), "changed after the statement");
+    expect(await verifyBuild(dist, stated)).toMatchObject({ refused: expect.stringContaining("ui/_docs/rpe/guide.md is not the file the build stated") });
+    await writeFile(join(dist, "ui", "_docs", "rpe", "guide.md"), "guide of new2");
 
     // A build taken in is copied whole: the documents of the build that runs are the new one's.
     const { builds, state } = running({ why: null });
@@ -95,6 +105,20 @@ describe("RPE's own copy takes a new build", () => {
     expect(await builds.arrived(stated)).toMatchObject({ taken: true });
     await state.restarted.promise;
     expect(await copied()).toEqual(["guide of new2", "harness files of new2"]);
+  });
+
+  test("a later build that ships a folder this build has never heard of is copied as its statement names it, checked, and taken", async () => {
+    const stated = await build("new3", "shipped", "atlas");
+    expect(await verifyBuild(dist, stated)).toMatchObject({ hash: stated });
+    // A file of that folder the statement does not name is not taken.
+    await writeFile(join(dist, "atlas", "stray.md"), "not stated");
+    expect(await verifyBuild(dist, stated)).toMatchObject({ refused: expect.stringContaining("atlas/stray.md is in the build's folders and not in its statement") });
+    await rm(join(dist, "atlas", "stray.md"));
+    const { builds, state } = running({ why: null });
+    await builds.start();
+    expect(await builds.arrived(stated)).toMatchObject({ taken: true });
+    await state.restarted.promise;
+    expect(await readFile(join(appCopyPlaces(data).current, "atlas", "x.md"), "utf8")).toBe("atlas of new3");
   });
 
   test("a new app file whose files do not match the hash stated for it is not taken, a word with no stated hash is not taken, and RPE says why and runs on", async () => {

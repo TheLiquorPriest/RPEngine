@@ -12,6 +12,12 @@ import { rawRoute } from "./routes";
 export const RPE_UI: string | null = process.env.RPE_UI_DIR === undefined ? null : fileURLToPath(new URL(process.env.RPE_UI_DIR, import.meta.url));
 
 export const UI_PREFIX = "/ui/";
+/**
+ * The folder inside the web app's where the build keeps its documents, RPE's (`rpe/`) and RPH's (`rph/`), which the Assistant's docs
+ * tools read. Every build's copier before build 3 copies the web app's folder whole, so documents here reach a server of an earlier
+ * build through its own Update; the route serves none of them.
+ */
+export const UI_DOCS = "_docs";
 /** What `/ui/` itself serves. */
 const INDEX = "index.html";
 /**
@@ -28,9 +34,9 @@ function notFound(words: string): Response {
 }
 
 /**
- * The path's parts below `/ui/`, decoded; null when one could step out of its folder or name something
- * no file is named. Bun routes a request by its path as sent, and hands the route that path with its dot
- * segments resolved, which may then lie outside `/ui/`: such a path is none of the web app's.
+ * The path's parts below `/ui/`, decoded; null when one could step out of its folder, names something no file is named, or lies in the
+ * build's documents (`UI_DOCS`: the app's to read, no page's). Bun routes a request by its path as sent, and hands the route that path
+ * with its dot segments resolved, which may then lie outside `/ui/`: such a path is none of the web app's.
  */
 function partsOf(pathname: string): string[] | null {
   if (!pathname.startsWith(UI_PREFIX)) return null;
@@ -44,7 +50,8 @@ function partsOf(pathname: string): string[] | null {
     } catch {
       return null;
     }
-    if (part === "" || part === "." || part === ".." || /[/\\\0]/.test(part)) return null;
+    // A folder name is matched as the disk may match it: a disk that ignores case finds `_DOCS` too.
+    if (part === "" || part === "." || part === ".." || /[/\\\0]/.test(part) || (parts.length === 0 && part.toLowerCase() === UI_DOCS)) return null;
     parts.push(part);
   }
   return parts;
