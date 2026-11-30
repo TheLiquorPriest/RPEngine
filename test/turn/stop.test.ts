@@ -86,7 +86,8 @@ describe("the turn before", () => {
 describe("Stop, from the Turn page", () => {
   test("stops the turn's run and tells Lumiverse, whose generation ends as stopped; the attempt that saved nothing is dropped", async () => {
     const hold = gate();
-    const b = await bed({ answers: [{ pieces: [{ text: "<intent>One exchange.</intent>" }, { hold }, { text: "<reply>Too late.</reply>" }] }] });
+    // An attempt that saved nothing is dropped as it ends where turns are not kept to go on with (resume.turns off; `resume.test.ts` keeps one).
+    const b = await bed({ answers: [{ pieces: [{ text: "<intent>One exchange.</intent>" }, { hold }, { text: "<reply>Too late.</reply>" }] }], global: "resume:\n  turns: false\n" });
     b.host.send(CHAT, "I climb the stairs.");
     const generating = b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
     const turn = await b.until("the turn's run to be at work", () => b.turns.runs.ofChat(USER, CHAT)[0]?.turn);

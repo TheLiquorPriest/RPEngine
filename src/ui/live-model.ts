@@ -99,6 +99,8 @@ export interface RunNode {
   readonly roots: readonly string[];
   readonly released: Release | null;
   readonly releasedAt: number | null;
+  /** Each change to a part of the turn's reply draft, in order, with when it came (a reply written a part at a time). */
+  readonly parts: readonly { readonly at: number; readonly event: EventOf<"reply_part"> }[];
   /** How it ended: a turn's run by its `run_ended`, a job's by its job's view that says it ended (`jobOutcome`). */
   readonly outcome: RunOutcome | null;
   readonly endedAt: number | null;
@@ -124,7 +126,7 @@ const NO_STREAM = { text: "", thinking: "" } as const;
 const NO_REPLY: ReplySoFar = { text: "", progress: [], held: [] };
 
 function emptyRun(run: string, turn: string | null = null): RunNode {
-  return { run, turn, kind: null, scope: null, startedBy: null, started: null, startedAt: null, intent: null, agents: new Map(), roots: [], released: null, releasedAt: null, outcome: null, endedAt: null, job: null, reply: NO_REPLY, seq: 0, waiting: [], firstAt: null, lastAt: null };
+  return { run, turn, kind: null, scope: null, startedBy: null, started: null, startedAt: null, intent: null, agents: new Map(), roots: [], released: null, releasedAt: null, parts: [], outcome: null, endedAt: null, job: null, reply: NO_REPLY, seq: 0, waiting: [], firstAt: null, lastAt: null };
 }
 
 function withRun(model: LiveModel, next: RunNode): LiveModel {
@@ -261,6 +263,8 @@ function fold(run: RunNode, record: RunRecord): RunNode {
       return { ...next, intent: event.text };
     case "released":
       return { ...next, released: event.release, releasedAt: at };
+    case "reply_part":
+      return { ...next, parts: [...run.parts, { at, event }] };
     case "run_ended":
       return { ...next, outcome: event.outcome, endedAt: at };
     // A job's run never has a `run_ended`: its job's view, on the job's own run, says where it stands and when it ended.

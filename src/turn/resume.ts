@@ -3,122 +3,37 @@
 // `TurnRequest.resume`, `JobsApi.resume`/`resumable`); RPE keeps the attempt in the chat, offers it under its reply, and asks Lumiverse
 // for the reply again so that RPH can go on with it.
 //
-// RPE reaches RPH's resume through one seam (`ResumeSeam`), given to the lane: RPE's own copies of the shapes RPH gives for it, and
-// four calls. Until RPE's pin moves to the RPH build that goes on with work, the seam the lane is built with (`harnessResumes`) knows
-// no turn that can be gone on with, goes on with a job only as RPH does today (an interrupted one, as it stood), and refuses a resume
-// of a turn, which it is never asked for while it knows none. Tests give a seam of their own.
+// RPE reaches RPH's resume through one seam (`ResumeSeam`), given to the lane: four calls, over RPH's own shapes. The lane is built
+// with the seam over the harness (`harnessResumes`); tests give a seam of their own.
 //
 // What of a turn stopped and can be gone on with is kept in RPE's database (`turn_halted`), one row by turn while it stands: the run
 // that stopped, the message it wrote (where it went on with one), the cause RPH gave, and the Assistant's job that tried it first,
 // which stays with the turn so that a turn is tried once, whatever becomes of the runs after it.
 
 import type { Database } from "bun:sqlite";
-import type { CallFailureKind, Effort, Harness, JobLimits, JobRefusal, JobView, LimitHit, ReplyError, ReplySink, Scope, TurnOutcome, TurnRequest, Usage } from "rp-harness/contract";
+import type { HaltCause, Harness, JobRefusal, JobResumeOptions, JobView, ReplySink, ResumableTurn, ResumeOptions, ResumePoint, Scope, TurnOutcome, TurnRequest } from "rp-harness/contract";
 import type { Writes } from "./kv";
 import type { HaltedShown } from "./shapes";
 
-/** Why a turn's run ended without finishing its work: a failure after its tries, a stop, one of the turn's limits, a restart that cut it off. */
-export type HaltCause = "failed" | "stopped" | "limit" | "restart";
-
-/** A whole answer of the lead's in the work a resume goes on with: a point the work can go back to (`call` counts the lead's whole answers, from 1; `tools`, what it called). */
-export interface ResumePoint {
-  call: number;
-  at: number;
-  tools: string[];
-}
-
-/** More of the turn's own limits for the run that goes on, added to what they are. */
-export interface TurnMore {
-  calls?: number;
-  tokensIn?: number;
-  tokensOut?: number;
-  toolRounds?: number;
-  seconds?: number;
-}
-
-/** Why a resume did not go on: nothing of the turn can be gone on with; it left the path or a later run let it go; a run is under way; no such point; a connection named none of his. */
-export type ResumeRefusal = { refused: "none" } | { refused: "left" } | { refused: "running" } | { refused: "point"; call: number } | { refused: "connection"; connection: string };
-
-/** A reply's error as RPH gives it once it goes on with work: a refusal of the provider's carries its category and connection, and a resume refused says why. */
-export type HaltError = Omit<ReplyError, "code" | "broke"> & {
-  code: ReplyError["code"] | "resume";
-  broke?: { failure: CallFailureKind | "refused"; tries: number; category?: string; connection?: string };
-  resume?: ResumeRefusal;
-};
-
-/** A turn's run that ended unfinished and can be gone on with, as RPH answers it. */
-export interface ResumableTurn {
-  scope: Scope & { turn: string };
-  cause: HaltCause;
-  error?: HaltError;
-  limit?: LimitHit;
-  at: number;
-  calls: number;
-  usage: Usage;
-  ms: number;
-  shown: string;
-  lead: { definition: string; connection: string; model: string; effort?: Effort };
-  points: ResumePoint[];
-  whole: boolean;
-}
-
-/** How a resumed run goes on, each absent as it stood; `shown` is RPE's own word on the reply already shown (`keep`: the rest is written after it). */
-export interface ResumeOptions {
-  connection?: string;
-  model?: string;
-  effort?: Effort;
-  from?: number;
-  more?: TurnMore;
-  shown?: "keep" | "drop";
-}
-
-/** How a job that is gone on with goes on, each absent as it stood. */
-export interface JobResumeOptions {
-  connection?: string;
-  model?: string;
-  effort?: Effort;
-  from?: number;
-  more?: JobLimits;
-}
-
-/** Why a job was not gone on with: RPH's refusals, and a point its work does not hold. */
-export type JobResumeRefusal = JobRefusal | { refused: "point"; id: string; call: number };
-
 /** RPH's resume as the lane reaches it. */
 export interface ResumeSeam {
-  /** Whether this build's harness goes on with a turn at all: the lane keeps no attempt for it where it does not. */
-  readonly turns: boolean;
   /** The newest run of the scope's session that can be gone on with; none where nothing can. A read. */
   resumable(scope: Scope): Promise<ResumableTurn | undefined>;
   /** Plays the request as going on with its turn's last run (`TurnRequest.resume`). */
   answer(request: TurnRequest, resume: ResumeOptions, sink: ReplySink, signal: AbortSignal): Promise<TurnOutcome>;
   /** Goes on with a job that was interrupted, failed or was cancelled. */
-  jobResume(user: string, id: string, options: JobResumeOptions): Promise<JobView | JobResumeRefusal>;
+  jobResume(user: string, id: string, options: JobResumeOptions): Promise<JobView | JobRefusal>;
   /** What of a job can be gone on with: its points, and whether its work is whole. */
-  jobResumable(user: string, id: string): Promise<{ points: ResumePoint[]; whole: boolean } | JobResumeRefusal>;
+  jobResumable(user: string, id: string): Promise<{ points: ResumePoint[]; whole: boolean } | JobRefusal>;
 }
 
-/**
- * The seam over the harness this build is pinned to, which keeps no turn's work to go on with: no turn is resumable, a turn's resume is
- * refused (never asked for while none is), and a job goes on only as it stood, interrupted, as `JobsApi.resume` takes it. Wired to
- * `Harness.resumable`, `TurnRequest.resume` and the widened `JobsApi.resume`/`resumable` when the pin moves.
- */
+/** The seam over the harness: `Harness.resumable`, `TurnRequest.resume`, and `JobsApi.resume`/`resumable`. */
 export function harnessResumes(harness: () => Harness): ResumeSeam {
   return {
-    turns: false,
-    resumable: async () => undefined,
-    answer: async () => {
-      throw new Error("This build's harness cannot go on with a turn's work.");
-    },
-    jobResume: async (user, id, options) => {
-      if (Object.values(options).some((value) => value !== undefined)) throw new Error("This build's harness goes on with a job only as it stood.");
-      return await harness().jobs.resume(user, id);
-    },
-    jobResumable: async (user, id): Promise<{ points: ResumePoint[]; whole: boolean } | JobResumeRefusal> => {
-      const job = await harness().jobs.get(user, id);
-      if (job === undefined) return { refused: "no-job", id };
-      return job.state === "interrupted" ? { points: [], whole: true } : { refused: "state", id, state: job.state, applies: ["interrupted"] };
-    },
+    resumable: (scope) => harness().resumable(scope),
+    answer: (request, resume, sink, signal) => harness().answer({ ...request, resume }, sink, signal),
+    jobResume: (user, id, options) => harness().jobs.resume(user, id, options),
+    jobResumable: (user, id) => harness().jobs.resumable(user, id),
   };
 }
 

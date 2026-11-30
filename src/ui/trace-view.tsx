@@ -60,6 +60,18 @@ const AGENT_WORDS: Readonly<Record<AgentState, { words: string; tone?: Tone }>> 
 
 const FORM_WORDS: Readonly<Record<ReleaseForm, string>> = { tags: "its own text, in the reply tags", message: "a message of its own", narrator: "the narrator's draft", "narrator-live": "the narrator, live", file: "a finished file" };
 
+/** A change to a part of the turn's reply draft: which part at which place, written, written again in its place or mended in place, its length after, and the file that holds it. */
+export function replyPartWords(event: EventOf<"reply_part">): string {
+  const which = `part ${event.order} of the reply, “${event.part}”`;
+  const did = event.op === "written" ? `Wrote ${which}` : event.op === "rewritten" ? `Wrote ${which} again in its place` : `Mended ${which} in place`;
+  return `${did}: ${counted(event.length, "character")}${event.file === undefined ? "" : ` (${event.file})`}`;
+}
+
+/** The parts a released reply draft went out as, in the order they were sent; "" for a reply released whole. */
+export function releasedPartsWords(release: { parts?: readonly string[] }): string {
+  return release.parts === undefined || release.parts.length === 0 ? "" : `, as its parts in order: ${release.parts.map((part) => `“${part}”`).join(", ")}`;
+}
+
 const COMPACTED_WORDS: Readonly<Record<EventOf<"compacted">["reason"], string>> = { "would-not-fit": "it would not have fit", refused: "the model refused it", asked: "asked for", fold: "its records passed their size" };
 
 /** What an agent did to its own window, in words, before the things it touched. */
@@ -581,7 +593,9 @@ function NoteView(props: { step: NoteStep; notices: NoticeLines }) {
       return <NoteHead icon="alert" title={words} />;
     }
     case "released":
-      return <NoteHead icon="send" title={`Released the reply: ${FORM_WORDS[event.release.form]}, ${counted(event.release.length, "character")}${event.release.path === undefined ? "" : ` (${event.release.path})`}`} />;
+      return <NoteHead icon="send" title={`Released the reply: ${FORM_WORDS[event.release.form]}, ${counted(event.release.length, "character")}${releasedPartsWords(event.release)}${event.release.path === undefined ? "" : ` (${event.release.path})`}`} />;
+    case "reply_part":
+      return <NoteHead icon="edit" title={replyPartWords(event)} />;
     case "compacted":
       return <NoteHead icon="shrink" title={`Compacted session ${event.session}: ${num(event.before)} to ${num(event.after)} tokens (${COMPACTED_WORDS[event.reason]}; ${event.of === "turns" ? "its earlier turns" : "the run's older calls"}${event.keptTurns === undefined ? "" : `, ${counted(event.keptTurns, "turn")} kept as they were`})`} />;
     case "window":

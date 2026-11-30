@@ -4,9 +4,8 @@
 // says the same. Written once here, read by the routes (`routes.ts`) and by every page through the
 // generated types.
 
-import type { ConsentGrant, FindStopped, GapCheck, LocatedSlices, PromptMapEdit, RebuiltMessage, ShownSlice } from "rp-harness/contract";
+import type { ConsentGrant, FindStopped, GapCheck, HaltCause, LocatedSlices, PromptMapEdit, RebuiltMessage, ResumePoint, ShownSlice, TurnMore } from "rp-harness/contract";
 import { agentRef, effort, type Exactly, type Holds, type Infer, jobRow, limitHit, type Mutually, presetRef, promptNotice, replyError, ruleFiring, shape, traceRecord, usage } from "../app";
-import type { HaltCause, ResumePoint, TurnMore } from "./resume";
 import type { GoOnAnswer } from "./turns";
 import type { NodeView, ValuesShown } from "../store";
 import type { AskedLine } from "./requests";

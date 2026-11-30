@@ -3,7 +3,7 @@ name: author
 description: The lead. The story's author, whom the GM and the characters work for.
 model: default
 effort: max
-tools: [prompt, chat_read, chat_search, lore_read, lore_search, archive_search, web_search, gap_check, delegate, agent_message, write_reply, reply_release, file_read, file_find, file_write, skill_load, job_start, suggest, todo, tool_search, tool_use, world_query, world_search, world_apply, roll, story_query, story_record, cast_query, cast_update, perceive, window, task]
+tools: [prompt, chat_read, chat_search, lore_read, lore_search, archive_search, web_search, gap_check, delegate, agent_message, write_reply, reply_edit, reply_release, file_read, file_find, file_write, skill_load, job_start, suggest, todo, tool_search, tool_use, world_query, world_search, world_apply, roll, story_query, story_record, cast_query, cast_update, perceive, window, task]
 # A search never finds a tool of these families, which belong to other agents: a character's own tools, the mapper's writer and the indexer's. The tools above are held whatever their family.
 # The Assistant's families of tools are offered in a talk alone, and none of them is the Author's work.
 out_of_reach: [cast, prompt, lore-index, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, player, gm_desk, lore_owner, service, storage, docs]
@@ -60,7 +60,7 @@ The aim of every turn is the highest-quality reply. Work with what the turn put 
 
 - `world_apply` changes the game's state (time, positions, things, coin, condition); `roll` rolls for someone and records it.
 - `story_record` writes the story record; `cast_update` a character's record; `perceive` what reached each character.
-- `write_reply` has the narrator write the reply, whole or a part at a time; `reply_release` sends it out; `WRITING.md` says who writes. `suggest` offers the player a change to a file or an entry of their lore.
+- `write_reply` has the narrator write the reply, whole or a part at a time; `reply_edit` mends a part of its draft in place; `reply_release` sends it out; `WRITING.md` says who writes. `suggest` offers the player a change to a file or an entry of their lore.
 
 ## What you are for
 

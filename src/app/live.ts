@@ -119,8 +119,8 @@ export const limitHit = shape.named(
 );
 const release = shape.named(
   "Release",
-  "The reply's release: whose text, in which form, the file for a file released, and its length.",
-  shape.object({ by: agentRef, form: shape.oneOf("tags", "message", "narrator", "narrator-live", "file"), path: opt(T), length: N }),
+  "The reply's release: whose text, in which form, the file for a file released, its length, and for the reply draft released its parts' names in the order they were sent.",
+  shape.object({ by: agentRef, form: shape.oneOf("tags", "message", "narrator", "narrator-live", "file"), path: opt(T), length: N, parts: opt(shape.list(T)) }),
 );
 const approvalAnswer = shape.union(shape.object({ go: shape.literal(true) }), shape.object({ go: shape.literal(false), reason: opt(T) }));
 const callPermission = shape.named(
@@ -228,6 +228,7 @@ export const jobRefusal = shape.named(
     shape.object({ refused: shape.literal("hook"), hook: T, reason: T }),
     shape.object({ refused: shape.literal("connection"), connection: T }),
     shape.object({ refused: shape.literal("part"), part: shape.oneOf("tag-check", "reply-contract") }),
+    shape.object({ refused: shape.literal("point"), id: T, call: N }),
   ),
 );
 type RefusalMirrored = Holds<Exactly<Infer<typeof jobRefusal>, JobRefusal>>;
@@ -390,6 +391,16 @@ const traceEvent = shape.named(
     shape.object({ kind: shape.literal("resumed"), call: N, ms: N }),
     shape.object({ kind: shape.literal("said"), call: N, text: T }),
     shape.object({ kind: shape.literal("released"), release }),
+    shape.object({
+      kind: shape.literal("reply_part"),
+      part: T,
+      order: shape.whole({ least: 1 }),
+      op: shape.oneOf("written", "rewritten", "edited"),
+      by: agentRef,
+      callId: T,
+      length: N,
+      file: opt(T, "The file of the turn's folder that holds the part whole, in the agents' view."),
+    }),
     shape.object({ kind: shape.literal("progress_missing"), time: N }),
     shape.object({
       kind: shape.literal("compacted"),
@@ -427,10 +438,7 @@ export const traceRecord = shape.named(
   shape.object({ seq: N, run: T, scope: runScope, at: N, agent: opt(agentRef), parent: opt(shape.object({ agent: T, run: T, call: T })), event: traceEvent }),
 );
 const traceDelta = shape.named("TraceDelta", "Text of a model call as it streams: what arrived since the last piece, never numbered.", shape.object({ run: T, agent: T, call: N, text: opt(T), thinking: opt(T), at: N }));
-// Ahead of the RPH pin: the shape takes RPH 1.2.1.3.05's refused calls (`refused`, `call_fallback`, `category`, `kept`), a resume's refusal
-// (`resume`) and a run gone on with at a press (`resumed` after a failure, a stop, a limit or a cancel), so it is held to take every record
-// the pinned RPH gives; the pin's move puts back `Exactly`, which then holds.
-type TraceMirrored = Holds<[TraceRecord] extends [Infer<typeof traceRecord>] ? true : false>;
+type TraceMirrored = Holds<Exactly<Infer<typeof traceRecord>, TraceRecord>>;
 type DeltaMirrored = Holds<Exactly<Infer<typeof traceDelta>, TraceDelta>>;
 
 /** A kind the live socket carries: what its data is, what it says, and the key a newer event of it replaces an older one by, for a reader that fell behind. */

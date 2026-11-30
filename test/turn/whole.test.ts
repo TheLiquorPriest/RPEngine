@@ -61,7 +61,8 @@ test("a whole request its hold stops while its call is being made again, with no
   const out = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
 
   const said = 'No reply came within 2 seconds, your setting "Whole reply hold" for a reply asked for whole, so the turn was stopped there: the model\'s call had been made 2 times, and the last try that failed met a fault of the provider\'s server, and the model\'s provider had sent nothing yet for the call under way.';
-  expect(out.error).toBe(said);
+  // Its work is kept to go on with (`resume.turns`, on as shipped), and the line the player is shown says so.
+  expect(out.error).toBe(`${said} The turn's work is kept: go on with it from the line under this reply.`);
   await b.until("the run to be over", () => b.turns.runs.ofChat(USER, CHAT).length === 0);
   const run = b.turns.runs.byGeneration(USER, out.generationId!);
   expect(run).toMatchObject({ status: "stopped", stoppedBy: { hold: 2_000 }, reply: "" });

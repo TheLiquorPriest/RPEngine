@@ -457,6 +457,7 @@ export function turnOps(deps: TurnRoutesDeps) {
     },
     /** The chat's turns that stopped before they finished and can be gone on with, the newest first; or one of them. */
     async halted(user: string, chat: string, turn?: string) {
+      if (turn !== undefined) notJoined(user, chat, turn);
       return { halted: (await turns.lane.halted(user, chat, turn)).map((found) => haltedShownOf(found.row, found.resumable)) };
     },
     /** Goes on with a stopped turn (Resume): Lumiverse is asked for the reply again, which goes on with the turn's work; or why nothing began. */
@@ -466,6 +467,7 @@ export function turnOps(deps: TurnRoutesDeps) {
     },
     /** Lets a stopped turn go (Discard this attempt): an attempt that saved nothing is dropped with what it staged. */
     async letGo(user: string, chat: string, turn: string) {
+      notJoined(user, chat, turn);
       return { let: await turns.lane.letGo(user, chat, turn) };
     },
     /** One file of a turn's folder, by its path below the folder, as text; no path leaves the folder. */
@@ -588,6 +590,7 @@ export function turnRoutes(deps: TurnRoutesDeps) {
       group: "turns",
       does: "One turn of the chat that stopped before it finished, as the chat's list gives it; an empty list where it cannot be gone on with.",
       reply: haltedReply,
+      joined: true,
       handle: ({ user, params }) => ops.halted(user, params.chat, params.turn),
     }),
     route({
@@ -608,6 +611,7 @@ export function turnRoutes(deps: TurnRoutesDeps) {
       group: "turns",
       does: "Lets a turn that stopped before it finished go (Discard this attempt): an attempt that saved nothing is dropped with its changes that were not yet applied, and its empty reply taken away where lumiverse.reply.removeEmpty is on; one whose reply went out in part keeps that reply and its changes. Says whether the turn was kept to go on with.",
       reply: letGoReply,
+      joined: true,
       handle: ({ user, params }) => ops.letGo(user, params.chat, params.turn),
     }),
     route({

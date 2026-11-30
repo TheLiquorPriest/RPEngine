@@ -21,7 +21,7 @@
 
 import type { Database } from "bun:sqlite";
 import { type Fields, type Guidance, type LinesPart, loadGuidance, type TemplatePart } from "../app/guidance";
-import type { AgentRef, Clock, ContextBlock, DefinitionsApi, FilesPort, Harness, JobState, JsonObject, LimitHit, Log, ModelLimits, ReplyError, ReplySink, RunScope, Scope, SinceItem, ThinkingPiece, TraceRecord, TurnKind, TurnRequest, Usage } from "rp-harness/contract";
+import type { AgentRef, Clock, ContextBlock, DefinitionsApi, FilesPort, Harness, JobState, JsonObject, LimitHit, Log, ModelLimits, ReplyError, ReplySink, ResumableTurn, ResumeOptions, RunScope, Scope, SinceItem, ThinkingPiece, TraceRecord, TurnKind, TurnRequest, Usage } from "rp-harness/contract";
 import { keptLoreFile } from "rp-harness/helpers";
 import { reconcile, type ChatChange, type ChatChanges, type ShownSwipe } from "../adapter/lumiverse/events";
 import type { Feedback } from "../adapter/lumiverse/feedback";
@@ -63,7 +63,7 @@ import type { ComposerAsk, PanelAsk, Requests } from "./requests";
 import { writeTurnRecord } from "./record";
 import { leftOutOf, maxTokensOf, prefillOf, promptOf, samplingOf, summarizedOf } from "./request";
 import { CARRIED_SESSION, endedError, type IntakeStep, type NotGiven, type Run, type RunRecord, type Runs, type Stretch } from "./runs";
-import type { HaltedRow, HaltedTurns, HaltError, ResumableTurn, ResumeOptions, ResumeSeam } from "./resume";
+import type { HaltedRow, HaltedTurns, ResumeSeam } from "./resume";
 import { maskWorldInfoScanExclusions, SCAN_SETTING, scannedSteps, scanSettingsOf } from "./scan";
 import type { Approvals } from "./approvals";
 import { type TurnSettings, turnSettings } from "./settings";
@@ -212,13 +212,14 @@ export const NO_SESSION = "none";
  * How a run's reply ends where none went out whole: the reply-errors part's lines; whether `reply.lastText` sends the Author's last
  * plain text in their place; and, for a reply asked for whole, its hold in milliseconds from its arrival, null for none. And the line
  * that heads a stretch of an agent's thinking in the chat's thinking block; null where the run's reply goes to no chat (a Settle now),
- * which then takes no thinking.
+ * which then takes no thinking. `resumes`: RPH keeps a turn that stopped to go on with (`resume.turns`), so its line can say so.
  */
 interface Ending {
   errors: LinesPart | undefined;
   lastText: boolean;
   hold: number | null;
   heading: ((agent: AgentRef) => string | undefined) | null;
+  resumes: boolean;
 }
 
 /** The definitions the progress part's rows name by their own words; any other agent is named by its definition. */
@@ -278,16 +279,14 @@ export function limitFields(hit: LimitHit): Fields {
  * `connection`. `resumable`: the turn's work is kept to go on with, which the line says where it has the words. "" where the part has no
  * such line.
  */
-export function replyErrorWords(e: ReplyError | HaltError, errors: LinesPart | undefined, after = false, resumable = false): string {
-  // Read wide, so that a refusal's category and connection are passed on wherever the harness gives them.
-  const wide: HaltError = e;
-  const said = wide.broke;
+export function replyErrorWords(e: ReplyError, errors: LinesPart | undefined, after = false, resumable = false): string {
+  const said = e.broke;
   const refused = said?.failure === "refused";
   const broke =
     said !== undefined && (said.tries > 1 || refused)
       ? { ...(said.tries > 1 ? { tries: said.tries } : {}), is: { [said.failure === "too-long" ? "tooLong" : said.failure]: true }, ...(said.category !== undefined ? { category: said.category } : {}), ...(said.connection !== undefined ? { connection: said.connection } : {}) }
       : {};
-  const resume = wide.resume === undefined ? {} : { is: { [wide.resume.refused]: true }, ...("call" in wide.resume ? { call: wide.resume.call } : {}), ...("connection" in wide.resume ? { connection: wide.resume.connection } : {}) };
+  const resume = e.resume === undefined ? {} : { is: { [e.resume.refused]: true }, ...("call" in e.resume ? { call: e.resume.call } : {}), ...("connection" in e.resume ? { connection: e.resume.connection } : {}) };
   const fields = { ...(e.detail !== undefined ? { detail: e.detail } : {}), ...(e.limit !== undefined ? limitFields(e.limit) : {}), ...broke, ...resume, ...(resumable ? { resumable: true } : {}) };
   const code = e.code === "limit" && e.limit?.floor !== undefined ? "limit-floor" : e.code;
   return errors?.line(after ? `${code}-after` : code, fields) ?? "";
@@ -1038,7 +1037,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       const heading = (agent: AgentRef): string | undefined => thinkingHeading(progressLines, agent, characterOf);
       // The intake's own line goes out before anything the harness says.
       await introduced;
-      await this.#run(run, request, out, signal, { errors: lines(errors), lastText: settings.lastText, hold: tagged.whole === true ? (tagged.hold ?? null) : null, heading }, afterFolder, resuming?.options);
+      await this.#run(run, request, out, signal, { errors: lines(errors), lastText: settings.lastText, hold: tagged.whole === true ? (tagged.hold ?? null) : null, heading, resumes: settings.resumeTurns }, afterFolder, resuming?.options);
       const early = this.#early.get(tag.generation);
       if (early !== undefined) {
         this.#early.delete(tag.generation);
@@ -1436,7 +1435,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       }
       void over.promise.then(() => this.#project(user, chat));
       // It writes nothing into the chat: never the Author's last text in place of a line either.
-      void this.#run(run, request, NO_CHAT, new AbortController().signal, { errors: lines(errors), lastText: false, hold: null, heading: null }, over).catch((error: unknown) => this.#d.log.error("A Settle now run failed.", { turn: run.turn, error: words(error) }));
+      void this.#run(run, request, NO_CHAT, new AbortController().signal, { errors: lines(errors), lastText: false, hold: null, heading: null, resumes: false }, over).catch((error: unknown) => this.#d.log.error("A Settle now run failed.", { turn: run.turn, error: words(error) }));
       return { turn: turn.id, run: run.id };
     } finally {
       intake.done();
@@ -2375,9 +2374,8 @@ export class TurnLane implements TurnPlayer, ChatChanges {
         // The message Lumiverse keeps shows the same line in its thinking, filled with no detail: a thrown error's or a provider's own
         // words go out as the error alone, since what is kept in the thinking can reach a later prompt. A stop at the hold of a reply asked
         // for whole says so, with how the Author's model call stood, which holds no provider's words.
-        // The words say the turn's work is kept to go on with where this build keeps it, for a run whose work is kept and a stop that is no refusal of a resume.
-        const wide: HaltError = e;
-        const resumable = this.#d.resumes.turns && HALTABLE[run.kind] === true && e.code !== "no-reply" && wide.code !== "resume";
+        // The words say the turn's work is kept to go on with where RPH keeps it (`resume.turns`), for a kind of run that is kept and a stop that is no refusal of a resume.
+        const resumable = ending.resumes && HALTABLE[run.kind] === true && e.code !== "no-reply" && e.code !== "resume";
         const held = holdWords(run, ending.errors, resumable);
         const { detail: _detail, ...plain } = e;
         out.error(held || replyErrorWords(e, ending.errors, false, resumable), held || replyErrorWords(plain, ending.errors, false, resumable));
@@ -2575,7 +2573,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
    * be asked, which is logged.
    */
   async #resumableOf(run: RunRecord, held?: Run): Promise<ResumableTurn | undefined> {
-    if (!this.#d.resumes.turns || HALTABLE[run.kind] !== true || run.held !== null || run.session === CARRIED_SESSION) return undefined;
+    if (HALTABLE[run.kind] !== true || run.held !== null || run.session === CARRIED_SESSION) return undefined;
     await held?.over;
     const found = await this.#d.resumes.resumable({ user: run.user, chat: run.chat, session: run.session }).catch((error: unknown) => {
       this.#d.log.warn("RPH could not be asked whether a stopped turn's work can be gone on with; it is let go as before.", { turn: run.turn, error: words(error) });
@@ -2672,7 +2670,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
     const out: { row: HaltedRow; resumable: ResumableTurn }[] = [];
     for (const row of rows) {
       if (this.#d.runs.running(user, row.turn) !== undefined) continue;
-      const found = this.#d.resumes.turns ? await this.#d.resumes.resumable({ user, chat, session: row.session }).catch(() => undefined) : undefined;
+      const found = await this.#d.resumes.resumable({ user, chat, session: row.session }).catch(() => undefined);
       if (found?.scope.turn === row.turn) out.push({ row, resumable: found });
       else await this.letGo(user, chat, row.turn);
     }

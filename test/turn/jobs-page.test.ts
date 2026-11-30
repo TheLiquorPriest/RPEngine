@@ -65,7 +65,8 @@ test("a page lists the jobs of the user and of a chat, each with how it stands, 
 
 test("a turn stopped before its reply's first word is dropped, RPH is told it left the path, and the job it started is cut off", async () => {
   const before = gate();
-  const b = await openTurnBed({ answers: bySpeaker([STARTS_JOB, { pieces: [{ hold: before }, { text: "<reply>Wren opens the log.</reply>" }] }], [{ pieces: [{ hold: gate() }, { text: "Three storm nights." }] }]) });
+  // Dropped as it ends, where turns are not kept to go on with (resume.turns off; `resume.test.ts` keeps one).
+  const b = await openTurnBed({ answers: bySpeaker([STARTS_JOB, { pieces: [{ hold: before }, { text: "<reply>Wren opens the log.</reply>" }] }], [{ pieces: [{ hold: gate() }, { text: "Three storm nights." }] }]), global: "resume:\n  turns: false\n" });
   beds.push(b);
   b.host.send(CHAT, "I open the keeper's log.");
   const generating = b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });

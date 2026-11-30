@@ -138,6 +138,8 @@ The agents read your files and never write them. They write their notes in the c
 
 As shipped, who writes a reply is the Author's call, reply by reply: by what the reply carries for the story, then by its length. A reply the story turns on is written by the narrator, a part at a time, with the Author directing and editing; a reply in which something had to be right is written by the Author when it can hold it in one piece, and handed to the narrator when it is long or the turn's working has grown large; a reply that carries the moment on is the Author's own. Wherever this chat's notes on writing ask for a separate voice or a different model for the prose, the narrator writes it. That is written in `WRITING.md` ([shipped](../guidance/chat-defaults/WRITING.md)), under "For the Author: who writes".
 
+A reply written a part at a time goes into the turn's draft through `write_reply`, each part under its name. The Author reads the draft, has a part written again in its place, or mends a passage with `reply_edit`; an Author's assistant it has read the draft can mend what it finds the same way, where its brief says so. `reply_release` sends the whole draft out as one reply. How the parts are joined is the setting `reply.partsJoin`.
+
 To have the narrator write every reply of one chat:
 
 1. Copy `files/defaults/WRITING.md` into the chat's folder, `files/chats/<character>-<id>/<chat>-<id>/WRITING.md`.

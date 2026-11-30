@@ -14,7 +14,7 @@
 // nothing, its fact is answered in words for the page, with a status by what kind of fact it is. A
 // job's change of state reaches every page that follows his jobs through `JOB_KIND` (`jobs.ts`).
 
-import type { JobLimits, JobRefusal, JobState, JobView, RunScope, Scope, Usage, UserScope } from "rp-harness/contract";
+import type { JobLimits, JobRefusal, JobResumeOptions, JobState, JobView, ResumePoint, RunScope, Scope, Usage, UserScope } from "rp-harness/contract";
 import { loadGuidance } from "../app/guidance";
 import { agentOperation, agentRef, effort, type Exactly, type Holds, type Infer, jobRow, jobView, route, RouteError, shape, traceRecord, usage } from "../app";
 import { CAST_ANSWERS, type Character, chatLine, findCharacter, isGoing, playedByIn } from "../cast";
@@ -27,7 +27,6 @@ import { ownerJobRoutes } from "./owner-jobs";
 import { jobsPage } from "./settings";
 import { jobToldReply, resumePoint } from "./shapes";
 import { NO_SESSION } from "./turns";
-import type { JobResumeOptions, JobResumeRefusal, ResumePoint } from "./resume";
 
 const T = shape.text();
 const N = shape.number();
@@ -40,7 +39,7 @@ function wholeOf(job: JobView): JobView {
 }
 
 /** Why RPH started no job, or why a control of one did nothing, in RPE's words for the page: RPH gives the fact and its numbers. */
-export function refusalWords(refusal: JobResumeRefusal): string {
+export function refusalWords(refusal: JobRefusal): string {
   switch (refusal.refused) {
     case "off":
       return "jobs are switched off on the Jobs page.";
@@ -71,7 +70,7 @@ export function refusalWords(refusal: JobResumeRefusal): string {
 }
 
 /** The status a refusal is answered with: a job or an agent that is not there, input that cannot be taken, or a state that does not allow it. */
-export function refusalStatus(refusal: JobResumeRefusal): number {
+export function refusalStatus(refusal: JobRefusal): number {
   switch (refusal.refused) {
     case "no-job":
     case "connection":
@@ -85,7 +84,7 @@ export function refusalStatus(refusal: JobResumeRefusal): number {
 }
 
 /** A job's view as RPH answers it, or its refusal thrown as the route's answer, led by `lead`. */
-function viewOrThrow(answer: JobView | JobResumeRefusal, lead: string): JobView {
+function viewOrThrow(answer: JobView | JobRefusal, lead: string): JobView {
   if ("refused" in answer) throw new RouteError(refusalStatus(answer), `${lead}: ${refusalWords(answer)}`);
   return answer;
 }
@@ -214,7 +213,7 @@ export function jobOps(deps: JobRoutesDeps) {
   };
 
   /** A control of RPH's jobs on one of his jobs: its answer, or its refusal as the route's. */
-  const control = async (answer: Promise<JobView | JobResumeRefusal>): Promise<{ job: JobView }> => ({ job: viewOrThrow(await answer, "Nothing was done") });
+  const control = async (answer: Promise<JobView | JobRefusal>): Promise<{ job: JobView }> => ({ job: viewOrThrow(await answer, "Nothing was done") });
 
   /** A control of the live view on a job's run (its run is the job's own id): the job as it stands after, or why nothing was done. */
   const onRun = async (user: string, id: string, done: (run: string) => boolean, why: string): Promise<{ job: JobView }> => {

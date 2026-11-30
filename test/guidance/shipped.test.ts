@@ -317,16 +317,24 @@ test("the reader holds no tool and starts nobody, and the Author's assistant hol
   for (const tool of assistant?.tools ?? []) if (tool !== "ask_author") expect({ tool, authors: author?.tools.includes(tool) }).toEqual({ tool, authors: true });
 });
 
-test("the Author's fixed tools, as RPH's loader reads them, are §6.8's thirty with `window` and `task`, name for name", async () => {
+test("the Author's fixed tools, as RPH's loader reads them, are §6.8's thirty with `reply_edit`, `window` and `task`, name for name", async () => {
   const fixed = [
     "prompt", "chat_read", "chat_search", "lore_read", "lore_search", "archive_search", "web_search", "gap_check", "delegate", "agent_message",
     "write_reply", "reply_release", "file_read", "file_find", "file_write", "skill_load", "job_start", "suggest", "todo", "tool_search", "tool_use",
     "world_query", "world_search", "world_apply", "roll", "story_query", "story_record", "cast_query", "cast_update", "perceive",
+    // RPH 1.2.1.3.05: a part of the reply's draft mended in place.
+    "reply_edit",
     // Plan 3.2 §7.2 and §7.3: every agent's means over its own window, and of splitting its work.
     "window", "task",
   ];
-  expect(fixed).toHaveLength(32);
+  expect(fixed).toHaveLength(33);
   expect([...((await guidance.definition("author"))?.tools ?? [])].sort()).toEqual([...fixed].sort());
+});
+
+test("the author-assistant holds `reply_edit` by name, though its family `reply` is kept out of what its search finds", async () => {
+  const assistant = await guidance.definition("author-assistant");
+  expect({ held: assistant?.tools.includes("reply_edit"), kept: assistant?.outOfReach.includes("reply") }).toEqual({ held: true, kept: true });
+  expect(await guidance.problems()).toEqual([]);
 });
 
 test("the Author's search finds no character's own tool, nor the mapper's or the indexer's writer", async () => {

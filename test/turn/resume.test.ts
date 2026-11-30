@@ -1,14 +1,17 @@
 // Going on with a turn that stopped before it finished (patch 3.2.1.3.06): the attempt stays open with its changes while RPH keeps its
 // work, the line under its reply offers Resume, and Resume asks Lumiverse for the reply again so that the request it sends goes on with
 // the same turn. Any other turn of the chat, a deletion or Discard this attempt lets it go. RPH's resume is reached through RPE's seam
-// (`src/turn/resume.ts`); the build's own seam knows no turn to go on with until the pin moves, so the tests give one: it answers the
-// session's last turn as resumable until a resume of it ends well, and plays a resume as a fresh answer of the same turn. Played
-// through the stand-in Lumiverse on the scripted model. Every name is invented.
+// (`src/turn/resume.ts`). The lane's own ways are played through a seam of the tests' own, which answers the session's last turn as
+// resumable until a resume of it ends well and plays a resume as a fresh answer of the same turn; the end to end through RPH itself,
+// a refusal and a stop each gone on with on the same turn, with nothing done twice. Played through the stand-in Lumiverse on the
+// scripted model. Every name is invented.
 
 import { afterEach, expect, test } from "bun:test";
-import type { Harness } from "rp-harness/contract";
+import type { Harness, ResumableTurn, ResumeOptions } from "rp-harness/contract";
+import { gate } from "rp-harness/testing/rig";
 import type { HaltedReply, GoOnReply, LetGoReply } from "../../src/shared/api";
-import type { ResumableTurn, ResumeOptions, ResumeSeam } from "../../src/turn/resume";
+import type { TurnRow } from "../../src/store";
+import type { ResumeSeam } from "../../src/turn/resume";
 import { CHAT, CONNECTION, openTurnBed, PRESET, replying, settledTurn, type TurnBed, type TurnBedOptions, USER } from "./bed";
 
 const beds: TurnBed[] = [];
@@ -32,7 +35,6 @@ async function resumingBed(options: Omit<TurnBedOptions, "resumes">): Promise<{ 
   const seam: Seam = { asked: [], finished: new Set() };
   let bed: TurnBed | null = null;
   const made = (harness: () => Harness): ResumeSeam => ({
-    turns: true,
     resumable: async (scope) => {
       const last = bed?.requests.findLast((r) => r.scope.user === scope.user && r.scope.chat === scope.chat && r.scope.session === scope.session);
       if (last === undefined || seam.finished.has(last.scope.turn)) return undefined;
@@ -194,9 +196,71 @@ test("with trying first off, as shipped, a failed turn starts no job", async () 
   expect((await b.turns.harness.jobs.list({ user: USER })).jobs).toEqual([]);
 });
 
-test("the build's own seam keeps no turn: a failed turn is let go as before, its line offers nothing", async () => {
-  const b = await openTurnBed({ answers: [FAILS], global: NO_RETRIES });
+// ---------------------------------------------------------------- through RPH itself
+
+/** A bed on the seam RPE ships, over RPH: the preset he chose, which a generation RPE asks for plays with. */
+async function shippedBed(options: Omit<TurnBedOptions, "resumes">): Promise<TurnBed> {
+  const b = await openTurnBed(options);
+  b.host.db?.run("INSERT INTO settings (key, value, user_id) VALUES (?, ?, ?)", "activeLoomPresetId", JSON.stringify(PRESET), USER);
   beds.push(b);
+  return b;
+}
+
+/** The Author's first answer: its intent record and a look at the world, a point its work can go back to. */
+const LOOKS = { pieces: [{ text: "<intent>Look first.</intent>" }, { call: "world_query", args: { at: "world" } }] };
+const REFUSED = { pieces: [], end: { error: "Your request was blocked under the provider's usage policy.", stop: "refusal" } };
+
+/** Resume pressed on the line under the turn's reply, as it stood: the generation it began, and its turn once settled. */
+async function resumed(b: TurnBed, turn: string): Promise<{ generation: string; settled: TurnRow }> {
+  await b.until("the run to be over", () => b.turns.runs.ofChat(USER, CHAT).length === 0);
+  const pressed = await b.page<GoOnReply>("POST", `/api/v1/chats/${CHAT}/turns/${turn}/go-on`, {});
+  if (!("started" in pressed.body)) throw new Error(`the press began nothing: ${JSON.stringify(pressed.body)}`);
+  return { generation: pressed.body.started.generation, settled: await settledTurn(b, pressed.body.started.generation) };
+}
+
+test("end to end through RPH: a turn whose call the provider refused is gone on with on the same turn, from where it stood, and its reply is written", async () => {
+  const b = await shippedBed({ answers: [LOOKS, REFUSED, replying("The lamp turns over the rocks.")], global: "calls:\n  refusalRetries: 0\n" });
+  b.host.send(CHAT, "I climb the stairs.");
+  const out = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+  expect(out.error).toContain("The model's provider refused this turn's request under its own policy");
+  expect(out.error).toContain("go on with it from the line under this reply, on another connection if you like");
+  const kept = await b.until("the stopped turn to be kept", () => b.turns.halted.ofChat(USER, CHAT)[0]);
+  expect(kept).toMatchObject({ cause: "failed", message: out.messageId });
+  const listed = (await b.page<HaltedReply>("GET", `/api/v1/chats/${CHAT}/turns/${kept.turn}/halted`)).body.halted;
+  expect(listed[0]).toMatchObject({ turn: kept.turn, cause: "failed", error: { code: "provider", broke: { failure: "refused" } }, points: [{ call: 1, tools: ["world_query"] }] });
+
+  const { generation, settled } = await resumed(b, kept.turn);
+  expect(settled).toMatchObject({ id: kept.turn, status: "done" });
+  expect(b.turns.runs.byGeneration(USER, generation)).toMatchObject({ kind: "resume", turn: kept.turn, status: "released", reply: "The lamp turns over the rocks." });
+  // Nothing played again: three calls in all, and the call that goes on carries the look the first one made.
+  expect(b.model.requests).toHaveLength(3);
+  expect(JSON.stringify(b.model.requests[2]!.messages)).toContain("world_query");
+  expect(b.requests.at(-1)?.resume).toEqual({ shown: "drop" });
+  expect(b.turns.halted.ofChat(USER, CHAT)).toEqual([]);
+  expect(b.left.some((s) => s.turn === kept.turn)).toBe(false);
+});
+
+test("end to end through RPH: a turn stopped at its model call is gone on with on the same turn, and its reply is written", async () => {
+  const hold = gate();
+  const b = await shippedBed({ answers: [LOOKS, { pieces: [{ hold }, { text: "<reply>Too late.</reply>" }] }, replying("Wren looks up from the lamp.")] });
+  b.host.send(CHAT, "I climb the stairs.");
+  const generating = b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+  await b.until("the Author's second call to be held", () => b.model.requests.length === 2);
+  b.host.stop(USER, { chat: CHAT });
+  const out = await generating;
+  expect(out.stopped).toBe(true);
+  const kept = await b.until("the stopped turn to be kept", () => b.turns.halted.ofChat(USER, CHAT)[0]);
+  expect(kept.cause).toBe("stopped");
+
+  const { generation, settled } = await resumed(b, kept.turn);
+  expect(settled).toMatchObject({ id: kept.turn, status: "done" });
+  expect(b.turns.runs.byGeneration(USER, generation)).toMatchObject({ kind: "resume", turn: kept.turn, status: "released", reply: "Wren looks up from the lamp." });
+  expect(b.model.requests).toHaveLength(3);
+  expect(b.turns.halted.ofChat(USER, CHAT)).toEqual([]);
+});
+
+test("with resume.turns off, a failed turn is let go as before and its line offers nothing", async () => {
+  const b = await shippedBed({ answers: [FAILS], global: `${NO_RETRIES}resume:\n  turns: false\n` });
   b.host.send(CHAT, "I climb the stairs.");
   const out = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
   expect(out.error).not.toContain(KEPT);
