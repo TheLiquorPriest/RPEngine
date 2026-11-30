@@ -236,11 +236,19 @@ export function limitFields(hit: LimitHit): Fields {
 /**
  * How a turn's run ended, in the words of the reply-errors part: why it ended with no reply; or, `after` its reply began to go out, why
  * the turn's record of that reply was not finished (the part's line of the same name ending `-after`). A provider that failed after its
- * call was made more than once gives the line `tries` and what broke the last (`is.<kind>`, `too-long` as `tooLong`). A limit with too
- * little left under it for an answer is told by its own line, `limit-floor`. "" where the part has no such line.
+ * call was made more than once gives the line `tries` and what broke the last (`is.<kind>`, `too-long` as `tooLong`). A call the provider
+ * refused under its own policy gives `is.refused` however many tries were made, with the category the provider gave it (`category`) and
+ * the connection its last try was made on (`connection`), where they came. A limit with too little left under it for an answer is told by
+ * its own line, `limit-floor`. "" where the part has no such line.
  */
 export function replyErrorWords(e: ReplyError, errors: LinesPart | undefined, after = false): string {
-  const broke = e.broke !== undefined && e.broke.tries > 1 ? { tries: e.broke.tries, is: { [e.broke.failure === "too-long" ? "tooLong" : e.broke.failure]: true } } : {};
+  // Read wide, so that a refusal's category and connection are passed on wherever the harness gives them.
+  const said: { failure: string; tries: number; category?: string; connection?: string } | undefined = e.broke;
+  const refused = said?.failure === "refused";
+  const broke =
+    said !== undefined && (said.tries > 1 || refused)
+      ? { ...(said.tries > 1 ? { tries: said.tries } : {}), is: { [said.failure === "too-long" ? "tooLong" : said.failure]: true }, ...(said.category !== undefined ? { category: said.category } : {}), ...(said.connection !== undefined ? { connection: said.connection } : {}) }
+      : {};
   const fields = { ...(e.detail !== undefined ? { detail: e.detail } : {}), ...(e.limit !== undefined ? limitFields(e.limit) : {}), ...broke };
   const code = e.code === "limit" && e.limit?.floor !== undefined ? "limit-floor" : e.code;
   return errors?.line(after ? `${code}-after` : code, fields) ?? "";

@@ -26,7 +26,7 @@
 // call or tool start of that run, agent and call began), and, where the run gives each agent a marker its
 // own pieces hold, from that.
 
-import type { TraceDelta, TraceRecord } from "rp-harness/contract";
+import type { TraceDelta, TraceRecord } from "../../../src/shared/api";
 import { callsOf, leadOf, releaseOf, writesIntent } from "./turn";
 
 /** Row 0.2's pass for the tags: at least this many of this many turns kept (the plan's own). */

@@ -1,14 +1,21 @@
-// Where the Settings page shows a setting: what counts as a dead model call, and how a failed call is
-// made again, are one group of their own, right after the other model-call settings, read top to
-// bottom in that order; what is asked of the provider's prompt cache is a group of its own after
-// them; the rest of `calls.` stays with the model calls.
+// Where the Settings page shows a setting: what counts as a dead model call, how a failed call is made
+// again, and what is done with a call its provider refused, are one group of their own, right after the
+// other model-call settings, read top to bottom in that order; what is asked of the provider's prompt
+// cache is a group of its own after them; the rest of `calls.` stays with the model calls.
 
 import { expect, test } from "bun:test";
 import { SETTINGS as RPH_SETTINGS } from "rp-harness/helpers";
 import { groupOf } from "../../src/app/setting-list";
 
-const RETRY = ["calls.silentAfterSeconds", "calls.unansweredAfterSeconds", "calls.retries", "calls.retryWaitSeconds", "calls.retryWaitGrowth", "calls.maxRetryWaitSeconds", "calls.retryWaitAsAsked", "calls.retryOn.connection", "calls.retryOn.timeout", "calls.retryOn.overloaded", "calls.retryOn.server", "calls.retryOn.other"];
+// Each key is held to its group where the RPH in use declares it; the refusal settings are held to theirs by key below as well.
+const declared = new Set(RPH_SETTINGS.map((def) => def.key));
+const REFUSAL = ["calls.refusalRetries", "calls.refusalFallback"];
+const RETRY = ["calls.silentAfterSeconds", "calls.unansweredAfterSeconds", "calls.retries", "calls.retryWaitSeconds", "calls.retryWaitGrowth", "calls.maxRetryWaitSeconds", "calls.retryWaitAsAsked", "calls.retryOn.connection", "calls.retryOn.timeout", "calls.retryOn.overloaded", "calls.retryOn.server", "calls.retryOn.other", ...REFUSAL].filter((key) => declared.has(key));
 const CACHE = ["calls.cacheRetention", "calls.cacheFront", "calls.cacheWarm", "calls.cacheWarmMarginSeconds"];
+
+test("what is done with a refused call is shown with how a failed call is made again", () => {
+  for (const key of REFUSAL) expect(groupOf({ key, perConnection: false })).toMatchObject({ section: "Connections and model calls", group: "When a call to the model fails" });
+});
 
 test("how a failed call is made again is one group of its own, and the prompt cache another, beside the other model-call settings", () => {
   const listed = RPH_SETTINGS.filter((def) => def.key.startsWith("calls."));

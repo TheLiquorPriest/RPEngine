@@ -214,6 +214,8 @@ const GROUPS: Readonly<Record<string, readonly [group: string, section: string]>
   "calls.maxRetryWaitSeconds": [RETRY_GROUP, "Connections and model calls"],
   "calls.retryWaitAsAsked": [RETRY_GROUP, "Connections and model calls"],
   "calls.retryOn": [RETRY_GROUP, "Connections and model calls"],
+  "calls.refusalRetries": [RETRY_GROUP, "Connections and model calls"],
+  "calls.refusalFallback": [RETRY_GROUP, "Connections and model calls"],
   "calls.cacheRetention": [CACHE_GROUP, "Connections and model calls"],
   "calls.cacheFront": [CACHE_GROUP, "Connections and model calls"],
   "calls.cacheWarm": [CACHE_GROUP, "Connections and model calls"],

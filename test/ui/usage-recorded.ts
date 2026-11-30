@@ -3,8 +3,7 @@
 // invented parts), a job the turn started with a call that wrote the provider's cache again, and a span of calls summed each way,
 // with the span before it. Weighed by the shipped weights. Every name and every figure is made up.
 
-import type { RequestPartKind, TraceRecord } from "rp-harness/contract";
-import type { AgentUse, CallShown, CallsSpent, JobRow, RequestPart, TurnReply, TurnRow, TurnUseReply, UsageReadInReply, UsageReply, UsageWeightsShown } from "../../src/shared/api";
+import type { AgentUse, CallShown, CallsSpent, JobRow, RequestPart, RequestPartKind, TraceRecord, TurnReply, TurnRow, TurnUseReply, UsageReadInReply, UsageReply, UsageWeightsShown } from "../../src/shared/api";
 
 /** The weights as RPE ships them, no connection with its own. */
 export const WEIGHTS: UsageWeightsShown = { cacheRead: 0.1, cacheWrite: 1.25, cacheWriteLong: 2, output: 5, connections: [] };

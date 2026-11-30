@@ -233,8 +233,8 @@ export const jobRefusal = shape.named(
 type RefusalMirrored = Holds<Exactly<Infer<typeof jobRefusal>, JobRefusal>>;
 const callFailureKind = shape.named(
   "CallFailureKind",
-  "What broke a model call that failed. Made again as the settings say: connection (refused, reset, cut, or the stream ended early), timeout (timed out, or went silent too long), overloaded (the provider is busy or asks to slow down), server (a fault of the provider's server), other. Never made again: credit, key, invalid, too-long, unmade (never sent).",
-  shape.oneOf("connection", "timeout", "overloaded", "server", "other", "credit", "key", "invalid", "too-long", "unmade"),
+  "What broke a model call that failed. Made again as the settings say: connection (refused, reset, cut, or the stream ended early), timeout (timed out, or went silent too long), overloaded (the provider is busy or asks to slow down), server (a fault of the provider's server), other. Never made again: credit, key, invalid, too-long, unmade (never sent). refused (the provider refused the request under its own policy) is made again as its own settings say, then goes on on the connection named for refused calls, where one is.",
+  shape.oneOf("connection", "timeout", "overloaded", "server", "other", "credit", "key", "invalid", "too-long", "unmade", "refused"),
 );
 const callBreakPoint = shape.named(
   "CallBreakPoint",
@@ -248,7 +248,10 @@ export const replyError = shape.object({
   detail: opt(T),
   agent: opt(T, "For no-definition and no-tags: the agent definition the turn named as its lead."),
   text: opt(T),
-  broke: opt(shape.object({ failure: callFailureKind, tries: N }), "For provider: what broke the lead's last call, and how many times that call was made, its retries among them."),
+  broke: opt(
+    shape.object({ failure: callFailureKind, tries: N, category: opt(T), connection: opt(T) }),
+    "For provider: what broke the lead's last call, and how many times that call was made, its retries among them; for refused, the category the provider gave where one came, and the connection the last try was made on.",
+  ),
 });
 const runOutcome = shape.named(
   "RunOutcome",
@@ -327,7 +330,15 @@ const traceEvent = shape.named(
       sinceLast: opt(N, "Milliseconds since this agent's last request ended; absent on its first."),
     }),
     shape.object({ kind: shape.literal("call_ended"), call: N, model: T, text: T, thinking: opt(T), toolCalls: shape.list(toolCall), stop: T, usage, ms: N, error: opt(T), cache: opt(callCache) }),
-    shape.object({ kind: shape.literal("call_failed"), call: N, failure: callFailureKind, words: T, at: callBreakPoint, status: opt(N), tries: N, retries: N, retried: shape.yesNo(), wait: opt(N), asked: opt(N) }),
+    shape.object({ kind: shape.literal("call_failed"), call: N, failure: callFailureKind, words: T, at: callBreakPoint, status: opt(N), tries: N, retries: N, retried: shape.yesNo(), wait: opt(N), asked: opt(N), category: opt(T), kept: opt(T) }),
+    shape.object({
+      kind: shape.literal("call_fallback"),
+      call: N,
+      failure: callFailureKind,
+      from: shape.object({ connection: T, model: T }),
+      to: opt(shape.object({ connection: T, model: T })),
+      error: opt(T, "Why the connection named for it could not be had; the work ended on the failure."),
+    }),
     shape.object({ kind: shape.literal("connection_wait"), connection: T, for: shape.oneOf("minute", "place"), ms: opt(N) }),
     shape.object({ kind: shape.literal("waiting"), for: shape.oneOf("tool", "agent"), callId: T, tool: T, ms: opt(N) }),
     shape.object({ kind: shape.literal("connection_stand_in"), named: T, used: T }),
@@ -396,7 +407,9 @@ export const traceRecord = shape.named(
   shape.object({ seq: N, run: T, scope: runScope, at: N, agent: opt(agentRef), parent: opt(shape.object({ agent: T, run: T, call: T })), event: traceEvent }),
 );
 const traceDelta = shape.named("TraceDelta", "Text of a model call as it streams: what arrived since the last piece, never numbered.", shape.object({ run: T, agent: T, call: N, text: opt(T), thinking: opt(T), at: N }));
-type TraceMirrored = Holds<Exactly<Infer<typeof traceRecord>, TraceRecord>>;
+// Ahead of the RPH pin: the shape takes RPH 1.2.1.3.05's refused calls (`refused`, `call_fallback`, `category`, `kept`), so it is held to
+// take every record the pinned RPH gives; the pin's move puts back `Exactly`, which then holds.
+type TraceMirrored = Holds<[TraceRecord] extends [Infer<typeof traceRecord>] ? true : false>;
 type DeltaMirrored = Holds<Exactly<Infer<typeof traceDelta>, TraceDelta>>;
 
 /** A kind the live socket carries: what its data is, what it says, and the key a newer event of it replaces an older one by, for a reader that fell behind. */

@@ -43,13 +43,12 @@
 // - The run after the reply: release to the run's end, median and longest, with how long a next
 //   message would have waited; a run still going at the floor's limit counts as longer than it.
 
-import type { TraceDelta, TraceRecord } from "rp-harness/contract";
 import { compareLore, loreFold, type ActivatedEntry, type BookDesign } from "../proof/lib/lore";
 import type { LoreEntry } from "../proof/lib/read";
 import type { PlainReasoning } from "../proof/lib/record";
 import { compareSent, sentFold, type ChatRow, type StoredMessage } from "../proof/lib/sent";
 import { callsBefore, callsOf, leadOf, leadStart, releaseOf, replyCall, spanMs, traceIntentMs, type Call, type KeptRequest, type LeadStart, type RecordTimes } from "../proof/lib/turn";
-import type { TurnMoments } from "../../src/shared/api";
+import type { TraceDelta, TraceRecord, TurnMoments } from "../../src/shared/api";
 
 /** The form RPE's connection replies in (plan §10.7): the tags in one call, or the record and the reply as two. */
 export type Form = "tag" | "two-step";

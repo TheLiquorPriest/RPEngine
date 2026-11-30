@@ -4,7 +4,7 @@
 // Every kind of record has its own words here; a kind this build does not know is drawn as it came.
 
 import type { ComponentChildren } from "preact";
-import type { ReleaseForm, ReplyError, RunStatus } from "rp-harness/contract";
+import type { ReleaseForm, RunStatus } from "rp-harness/contract";
 import { Icon, type IconName } from "./icons";
 import { markdown, Written } from "./markdown";
 import type { LimitHit, PromptNotice, RunOutcome, ToolResult, TraceRecord, TurnRunKind } from "../shared/api";
@@ -26,6 +26,9 @@ export const STATUS_WORDS: Readonly<Record<RunStatus | "running", { words: strin
   limit: { words: "Stopped at a limit", tone: "warn" },
   failed: { words: "Failed", tone: "neg" },
 };
+
+/** Why a run's reply failed, as RPE's routes give it. */
+type ReplyError = NonNullable<RunOutcome["error"]>;
 
 /** How a run of `kind` stands, in words: a settle run writes nothing to the chat, so its ending with no reply is how it is meant to end; a run that released its reply and then failed, stopped or hit a limit says both. */
 export function statusWords(kind: TurnRunKind | undefined, status: RunStatus | "running", released = false): { words: string; tone: Tone } {
@@ -87,6 +90,7 @@ const FAILURE_WORDS: Readonly<Record<EventOf<"call_failed">["failure"], string>>
   invalid: "the provider refused the request as invalid",
   "too-long": "the prompt was too long for the model",
   unmade: "it was never sent",
+  refused: "the provider refused the request under its own policy",
 };
 
 /** Where in a model call it broke, in words. */
@@ -101,13 +105,20 @@ const BROKE_AT_WORDS: Readonly<Record<EventOf<"call_failed">["at"], string>> = {
 /** The kinds of failure another try cannot help: never made again, whatever the settings say. */
 const NEVER_AGAIN: Readonly<Partial<Record<EventOf<"call_failed">["failure"], true>>> = { credit: true, key: true, invalid: true, "too-long": true, unmade: true };
 
-/** A failed model call in words: what broke it, where in the call, and whether it was made again, after what wait, as which try of how many. */
+/** A failed model call in words: what broke it, where in the call, the category a provider gave a refusal, and whether it was made again, after what wait, as which try of how many. */
 export function callFailedWords(event: EventOf<"call_failed">): string {
-  const head = `Call ${event.call} failed ${BROKE_AT_WORDS[event.at]}: ${FAILURE_WORDS[event.failure]}.`;
+  const head = `Call ${event.call} failed ${BROKE_AT_WORDS[event.at]}: ${FAILURE_WORDS[event.failure]}${event.category === undefined ? "" : ` (its category: ${event.category})`}.`;
   if (event.retried) return `${head} Tried again after ${duration(event.wait ?? 0)}${event.asked === undefined ? "" : ` (the provider asked for ${duration(event.asked)})`}: try ${event.tries + 1} of ${event.retries + 1}.`;
   if (NEVER_AGAIN[event.failure] === true) return `${head} Not tried again: another try cannot help.`;
-  if (event.tries > event.retries) return `${head} Not tried again: all ${counted(event.tries, "try", "tries")} were made.`;
+  if (event.tries > event.retries) return `${head} Not tried again${event.failure === "refused" ? " as it was" : ""}: all ${counted(event.tries, "try", "tries")} were made.`;
   return `${head} Not tried again: trying again after this kind of failure is switched off in Settings.`;
+}
+
+/** A refused call moved to the connection named for refused calls (`call_fallback`), in words; or why it could not be, so the work ended there. */
+export function callFallbackWords(event: EventOf<"call_fallback">): string {
+  const from = `${event.from.connection} · ${event.from.model}`;
+  if (event.to !== undefined) return `Call ${event.call} went on on the connection for refused calls, ${event.to.connection} · ${event.to.model}, in place of ${from}; the rest of this agent's work runs there.`;
+  return `Call ${event.call} could not go on on the connection for refused calls${event.error === undefined ? "" : `: ${event.error}`}. The work ended on the refusal.`;
 }
 
 /** A limit's head, in words: reached, or stopped at where it was not passed but too little was left under it for an answer (`floor`). */
@@ -125,8 +136,12 @@ export function replyErrorWords(error: ReplyError, status: RunStatus | "running"
   const detail = error.detail === undefined ? "" : ` ${error.detail}`;
   if (error.code === "limit" && error.limit !== undefined) return `${limitHead(error.limit)}: ${limitCount(error.limit)}${lead}.${detail}`;
   const limit = error.limit === undefined ? "" : `; the limit on ${limitName(error.limit)}: ${limitCount(error.limit)}`;
-  const broke = error.broke === undefined ? "" : ` after ${counted(error.broke.tries, "try", "tries")}; the last time, ${FAILURE_WORDS[error.broke.failure]}`;
-  return `${REPLY_ERROR_WORDS[error.code].replace(/\.$/, "")}${broke}${limit}${lead}.${detail}`;
+  const broke =
+    error.broke === undefined
+      ? ""
+      : ` after ${counted(error.broke.tries, "try", "tries")}; the last time, ${FAILURE_WORDS[error.broke.failure]}${error.broke.category === undefined ? "" : ` (its category: ${error.broke.category})`}${error.broke.connection === undefined ? "" : `, on ${error.broke.connection}`}`;
+  const said = error.detail === undefined ? "" : error.broke?.failure === "refused" ? ` In the provider's words: “${error.detail}”` : detail;
+  return `${REPLY_ERROR_WORDS[error.code].replace(/\.$/, "")}${broke}${limit}${lead}.${said}`;
 }
 
 /**
@@ -461,8 +476,11 @@ function NoteView(props: { step: NoteStep; notices: NoticeLines }) {
         <div class="lre-stack">
           <NoteHead icon="alert" title={callFailedWords(event)} />
           <p class="rpe-meta">In the provider's words: {event.words}</p>
+          {event.kept === undefined ? null : <p class="rpe-meta">The refused request is kept whole in the turn's folder: {event.kept}</p>}
         </div>
       );
+    case "call_fallback":
+      return <NoteHead icon={event.to === undefined ? "alert" : "route"} title={callFallbackWords(event)} />;
     case "intent":
       return (
         <div class="lre-stack">

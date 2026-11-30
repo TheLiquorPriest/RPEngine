@@ -26,7 +26,8 @@
 //   `run`. So a turn's pieces are those of any run its records name (`deltasOfTurn`), and a call, a
 //   release or an intent is held to its own run, never found by the turn's id.
 
-import type { ReleaseForm, TraceDelta, TraceRecord, Usage } from "rp-harness/contract";
+import type { ReleaseForm, Usage } from "rp-harness/contract";
+import type { TraceDelta, TraceRecord } from "../../../src/shared/api";
 import { isRecord } from "../../../src/shared/json";
 
 /** A stretch of time on RPE's clock: began at `from`, ended at `to`, or began and did not end. */
