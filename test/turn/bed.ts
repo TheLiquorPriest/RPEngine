@@ -93,11 +93,12 @@ export interface TurnBedOptions {
 }
 
 /**
- * A model window that holds the Author started as a job's agent (a bootstrap): RPH starts no agent whose start (its opening block,
- * its brief and its tools' declarations, some 51,000 tokens of the Author's as shipped) passes its window less the compaction
- * reserve (16,384), and the bed's own 64,000 leaves 47,616.
+ * A model window that holds the Author's requests whole: RPH starts no agent whose start (its opening block, its brief and its tools'
+ * declarations, some 51,000 tokens of the Author's as shipped) passes its window less the compaction reserve (16,384), and cuts a
+ * tool's answer to what still fits under that line; the bed's own 64,000 leaves 47,616. For a test of a job the Author leads (a
+ * bootstrap), or of what the Author's call is answered with.
  */
-export const AUTHOR_JOB_WINDOW = 128_000;
+export const AUTHOR_WINDOW = 128_000;
 
 /** The Author's answer in one call: its intent record, then its reply. */
 export function replying(reply: string, intent = "One exchange."): Answer {

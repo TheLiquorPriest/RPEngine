@@ -500,7 +500,9 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
   // `web_search` over the provider he sets on the Connections page; off until he sets one. Where none is set the tool only answers so, and nothing leaves the machine, so no question is put to him for it.
   const web = webSearcher({ secrets: app.secrets, config: () => globalConfig(app.paths.files, app.log) });
   // His own jobs, which the Assistant's families reach as a thread (`own-jobs.ts`); a run they reach is a thread or one of these.
-  const ownJobs = new OwnJobs({ db: app.db, writes: app.writes, log: app.log, now: () => clock.now(), jobs: () => harness.jobs });
+  // Its look for a job RPE was not told of reads the records RPH keeps in RPE's store (`durable.jobs`), never RPH's jobs, which wait while
+  // RPH finds the jobs a restart cut off, and build such a job's tools as they find it.
+  const ownJobs = new OwnJobs({ db: app.db, writes: app.writes, log: app.log, now: () => clock.now(), jobs: () => durable.jobs });
   const reaches = async (scope: RunScope): Promise<boolean> => isTalk(scope) || (await ownJobs.reaches(scope));
   // A question a job of his waits on is told to the pages that follow his jobs, by the job's row, so the job's page reads it again.
   const jobAsked = (user: string, job: string): void => {
