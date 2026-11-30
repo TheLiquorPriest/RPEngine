@@ -15,8 +15,10 @@ afterEach(async () => {
 const lineOf = async (b: TurnBed, message: string) => (await b.page<RepliesReply>("GET", `/api/v1/chats/${CHAT}/replies?ids=${message}`)).body.replies;
 
 test("a turn that reaches a limit after its reply went out names the limit and its value under the reply, in its run's record and in the log, from the run's end", async () => {
-  // The one call the turn may make writes the reply and asks for a tool; the call after the tool's answer is past the limit.
+  // The one call the turn may make writes the reply and asks for a tool; the call after the tool's answer is past the limit. The window
+  // holds the Author's opening with its skills, so that no call warns of not fitting it.
   const b = await openTurnBed({
+    contextWindow: 200_000,
     global: "limits:\n  turn:\n    calls: 1\n",
     answers: [{ pieces: [{ text: "<intent>Half an hour at the lamp.</intent>" }, { text: "<reply>The lamp turns.</reply>" }, { call: "world_apply", args: { operations: [{ op: "pass_time", minutes: 30, source: { from: "prose" } }] } }] }],
   });

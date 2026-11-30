@@ -163,7 +163,9 @@ test("a GM delegated on a chat's first turn, in a world where nothing is due, is
 });
 
 test("a character delegated in a chat with no world, before the cast has any record of her, is given her views and her lore in their own files' words for nothing, and the Author is told of no name of RPE's it was not given", async () => {
+  // A window that holds the Author's opening with its skills, so that no tool's answer is cut for room.
   const b = await openTurnBed({
+    contextWindow: 200_000,
     answers: [
       { pieces: [{ text: "<intent>Ask Wren.</intent>" }, { call: "delegate", args: { agent: "character", brief: "BRIEF-WREN The player asks whether the boat came.", plays: "Wren Hale" } }] },
       { pieces: [{ text: "I have not seen it." }] },
