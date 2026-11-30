@@ -4,7 +4,7 @@ description: Draws one place of the player's world as a map from the player's de
 # `default` is your default connection. Name another connection here and the job runs on it.
 model: default
 effort: medium
-tools: [world_propose, world_read, world_shape]
+tools: [world_propose, world_read, world_shape, window]
 out_of_reach: [reply, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, player, gm_desk, lore_owner, service, storage, docs]
 skills: { "*": off }
 reads: []
@@ -34,3 +34,7 @@ Send the whole map in every call, and mend the errors an answer names, because t
 A two-room cottage on a farm:
 
     {"id":"cottage","scope":"farm","title":"The cottage","layout":["#######","#kk+bb#","#kk#bb#","###+###"],"legend":{"k":{"place":"cottage_kitchen"},"b":{"place":"cottage_bedroom"}},"places":[{"id":"cottage_kitchen","name":"Kitchen"},{"id":"cottage_bedroom","name":"Bedroom"}]}
+
+## What you carry
+
+Everything you were given and every answer your calls brought back is sent again with each call you make, and a long job carries every answer to its end unless you let it go. `window` with nothing asked lists what you hold, each thing with its size. Once a stretch of the work is proposed and answered, let go of the answers you have taken what you needed from, each with a note of the ids it settled; a thing let go comes back whole when you ask.

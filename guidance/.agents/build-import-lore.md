@@ -4,7 +4,7 @@ description: Turns the entries of the lore books the player picked into world da
 # `default` is your default connection. Name another connection here and the job runs on it.
 model: default
 effort: medium
-tools: [world_propose, world_read, world_shape, world_status, world_history]
+tools: [world_propose, world_read, world_shape, world_status, world_history, window]
 out_of_reach: [reply, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, player, gm_desk, lore_owner, service, storage, docs]
 skills: { "*": off }
 reads: []
@@ -36,3 +36,7 @@ Give each proposal the `source` of the entry it comes from, because the world ke
 Mend what an answer says was dropped, where the entry gives you what was missing, by proposing it again, so that what the lore states reaches the review.
 
 When every entry has been read, stop: the job ends when you do, and the player reviews what stands.
+
+## What you carry
+
+Everything you were given and every answer your calls brought back is sent again with each call you make, and a long job carries every answer to its end unless you let it go. `window` with nothing asked lists what you hold, each thing with its size. Once a stretch of the work is proposed and answered, let go of the answers you have taken what you needed from, each with a note of the ids it settled; a thing let go comes back whole when you ask.
