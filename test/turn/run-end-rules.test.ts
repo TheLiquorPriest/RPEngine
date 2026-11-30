@@ -86,7 +86,7 @@ test("rules due at the end of a reply-only run are said together in one more cal
   });
   beds.push(b);
   const first = await play(b, "I ask whether the boat came.");
-  expect(fired(b, first)).toEqual(["memory-owed"]);
+  expect(fired(b, first)).toEqual(["memory-owed", "skills-due"]);
 
   let from = b.model.requests.length;
   const second = await play(b, "I ask her what she remembers.");
@@ -125,6 +125,6 @@ test("rules due at the end of a reply-only run are said together in one more cal
     [false, false, false, false, false, true],
     [false, true, false, false, false, true],
   ]);
-  expect(fired(b, fourth)).toEqual(["intent-owed", "memory-owed"]);
+  expect(fired(b, fourth)).toEqual(["intent-owed", "memory-owed", "skills-due"]);
   expect(b.turns.store.user(USER).turn(fourth)?.intent).toBeNull();
 });

@@ -119,8 +119,8 @@ test("right after the reply, the Author delegates to the character definition fo
     relationships: [["the stranger", -20]],
     untaken: [],
   });
-  // Nothing waited when the run ended: no reminder fired.
-  expect(fired(b, turn)).toEqual([]);
+  // Nothing waited when the run ended, so no reminder of memory fired; the skills reminder fired once, as the first calls came back.
+  expect(fired(b, turn)).toEqual(["skills-due"]);
 });
 
 /** What the Author alone knows of each perception: words her own agent is never handed. */
@@ -195,7 +195,7 @@ test("as a job, the Author starts the character definition for the principal it 
   // The job ran on its own, tied to the turn, and ended done.
   const job = await b.until("the job to end", async () => (await b.turns.harness.jobs.list({ user: USER, chat: CHAT })).jobs.find((j) => j.ended !== undefined));
   expect(job).toMatchObject({ agent: "character", state: "done", scope: { turn: first } });
-  expect(fired(b, first)).toEqual([]);
+  expect(fired(b, first)).toEqual(["skills-due"]);
   // The turn it was started in reads none of it; the first turn begun after it ended reads it all, and nothing reminds anyone of it.
   expect(wrenAt(b, first)).toMatchObject({ memories: [], untaken: wrenAt(b, first).given });
   const next = await play(b, "I wait.");
@@ -228,7 +228,7 @@ test("memory-owed: a run that ends with a principal it voiced holding what it pe
   expect(toldLike(b, /- Wren Hale \(principal\): 1 waiting, about \d+ tokens, the oldest of this turn\./)).toBeGreaterThan(0);
   // Every shipped rule in force passed the harness's check of what its text shows when the run began, the names an item of a list gives among them.
   expect(b.logged.filter((l) => l.message === "A rule cannot be used.")).toEqual([]);
-  expect(fired(b, turn)).toEqual(["memory-owed"]);
+  expect(fired(b, turn)).toEqual(["skills-due", "memory-owed"]);
   expect(wrenAt(b, turn).untaken).toEqual([]);
 });
 
@@ -252,11 +252,11 @@ test("memory-late: what a principal still holds from an earlier turn is in the n
   });
   beds.push(b);
   const first = await play(b, "I ask whether the boat came.");
-  expect(fired(b, first)).toEqual(["memory-owed"]);
+  expect(fired(b, first)).toEqual(["skills-due", "memory-owed"]);
   expect(told(b, LATE)).toBe(0);
 
   const second = await play(b, "I watch her work.");
-  expect(fired(b, second)).toEqual(["memory-late"]);
+  expect(fired(b, second)).toEqual(["memory-late", "skills-due"]);
   expect(told(b, LATE)).toBeGreaterThan(0);
   expect(toldLike(b, /- Wren Hale \(principal\): 1 waiting, about \d+ tokens, the oldest of message /)).toBeGreaterThan(0);
   expect(wrenAt(b, second).untaken).toEqual([]);
@@ -280,10 +280,10 @@ test("memory-scene-end: a scene closed with a principal's perceptions waiting is
   beds.push(b);
   const first = await play(b, "I ask whether the boat came.");
   // The scene closed in this turn, so nobody is on stage as it ends: no run-end reminder; and nothing is late in turns.
-  expect(fired(b, first)).toEqual([]);
+  expect(fired(b, first)).toEqual(["skills-due"]);
 
   const second = await play(b, "I go down the stairs.");
-  expect(fired(b, second)).toEqual(["memory-scene-end"]);
+  expect(fired(b, second)).toEqual(["memory-scene-end", "skills-due"]);
   expect(told(b, ENDED)).toBeGreaterThan(0);
   expect(toldLike(b, /- Wren Hale \(principal\): 1 waiting, about \d+ tokens, of Night watch\./)).toBeGreaterThan(0);
   await b.until("the job to end", async () => (await b.turns.harness.jobs.list({ user: USER, chat: CHAT })).jobs.find((j) => j.ended !== undefined));
@@ -316,7 +316,7 @@ test("dream-due: a principal who goes to sleep is reminded of once, as the run e
   beds.push(b);
   await playsWorld(b, world());
   const first = await play(b, "I sit by the fire.");
-  expect(fired(b, first)).toEqual([]);
+  expect(fired(b, first)).toEqual(["skills-due"]);
   const night = await play(b, "I watch him go up.");
   expect(fired(b, night)).toEqual(["dream-due"]);
   expect(told(b, DUE)).toBeGreaterThan(0);
@@ -363,7 +363,7 @@ test("switch off the perceptions rule and its memory reminders go with it: nothi
   beds.push(b);
   const first = await play(b, "I ask whether the boat came.");
   const second = await play(b, "I wait.");
-  expect([fired(b, first), fired(b, second)]).toEqual([[], []]);
+  expect([fired(b, first), fired(b, second)]).toEqual([["skills-due"], []]);
   expect(told(b, "their own agent has not taken in")).toBe(0);
   expect(wrenAt(b, second).untaken).toHaveLength(1);
 });

@@ -35,7 +35,8 @@ const SCRIBE = [
 
 /** The bed with the scribe among the user's own definitions. */
 async function bedWithScribe(answers: Answer[]): Promise<TurnBed> {
-  const b = await openTurnBed({ off: ["rules/unsourced"], answers });
+  // A window that holds the Author's opening with its skills, so that no tool's answer is cut for room.
+  const b = await openTurnBed({ off: ["rules/unsourced"], contextWindow: 200_000, answers });
   beds.push(b);
   mkdirSync(join(b.app.paths.files, ".agents"), { recursive: true });
   writeFileSync(join(b.app.paths.files, ".agents", "scribe.md"), SCRIBE);

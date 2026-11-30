@@ -103,7 +103,8 @@ test("what time brings due is listed in the world state the Author is given, and
   await play(b, "I ask Tam about his day.");
 
   expect(JSON.stringify(b.model.requests[0]!.messages)).toContain("9:00 AM: place at Market Square, Tam (tam_day)");
-  const answered = JSON.stringify(b.model.requests[1]!.messages.at(-1));
+  // The query's answer is the last tool result of the second request; the shipped reminder of skills now follows it as a message of its own.
+  const answered = JSON.stringify(b.model.requests[1]!.messages.filter((m) => m.role === "toolResult").at(-1));
   expect(answered).toContain("tam_day");
   expect(answered).toContain("market_square");
 });
