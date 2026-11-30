@@ -32,6 +32,8 @@ const NAMES: Record<string, string[]> = {
   ".agents/gm.md": ["gm.md", "gm's definition"],
   ".agents/indexer.md": ["indexer.md", "indexer's instructions", "indexer's file"],
   "PRESET.md": ["preset.md"],
+  ".agents/author-assistant.md": ["author-assistant.md"],
+  ".prompts/skills.md": ["skills.md"],
   ".rules/perceptions.md": ["perceptions rule", "perceptions.md"],
 };
 
@@ -53,7 +55,13 @@ const WORDED: { row: string; markers: string[] }[] = [
   { row: "When a scene ends, and when a chapter turns", markers: ["a scene ends when", "a chapter turns when"] },
   { row: "Starting the mapping, indexing and summarizing jobs", markers: ["mapping the prompt, with the agent `mapper`", "indexing lore, with the agent `indexer`", "summarizing a stretch of the past that has beats"] },
   { row: "Writing a turn's steps down with `todo`", markers: ["write the steps down with `todo`"] },
-  { row: "Keeping what the turn needs in its window", markers: ["you can let go of with `window`", "is yours to compose", "is better given away than carried in your window", "`task` starts every piece at once"] },
+  { row: "Choosing how a turn is run by what its reply carries", markers: ["choose by what the reply carries for the story, not by habit"] },
+  { row: "A turn the story turns on is run at the table", markers: ["run it at the table before a word of the reply is written"] },
+  { row: "In a direct turn whose reply is mostly", markers: ["their own agents can give you their words"] },
+  { row: "Keeping what the turn needs in its window", markers: ["let go, in one call, of everything this turn is not worked or written from", "what stays: the player's newest message", "what the reply is made from stays until the reply is made"] },
+  { row: "Turning the window over between the stages", markers: ["turn the window over between stages", "go on from a fresh window: `window` with `handoff`, a note that says what you decided and what is left to do"] },
+  { row: "Composing what an agent it starts is sent", markers: ["is yours to compose", "hand on what you hold by its name; do not retell it in the brief"] },
+  { row: "Giving heavy reading", markers: ["is better given away than carried in your window", "`task` starts every piece at once", "where you want one thing out of a long read and not the read itself, ask it as a question"] },
   { row: "Saying which activated lore entries it keeps", markers: ["say which entries you keep"] },
   { row: "Settling the turn once the reply is out", markers: ["how, is your call, turn by turn", "`window` with `handoff`, a note that says what you decided this turn", "start the `keeper` with what you decided"] },
   { row: "Before the reply, only what the reply depends on", markers: ["what the reply depends on comes before it"] },
@@ -64,17 +72,30 @@ const WORDED: { row: string; markers: string[] }[] = [
   { row: "After the player edits an earlier message", markers: ["an earlier reply now shows another swipe"] },
   { row: "A stretch played without the Author", markers: ["a stretch was played without you"] },
   { row: "A past nobody has read closely", markers: ["a past nobody has read closely"] },
-  { row: "Handing the prose to the narrator", markers: ["the narrator writes the prose when either of these is true"] },
-  { row: "Reading a narrator's draft before release", markers: ["read the draft before you release it"] },
-  { row: "The narrator's brief", markers: ["the beats in order, the outcomes, what must and must not be said, the point of view"] },
+  { row: "Who writes a reply", markers: ["who writes a reply is yours to decide, reply by reply", "the narrator writes it where this chat's notes on writing"] },
+  { row: "Handing the prose to the narrator", markers: ["attach them by name (`attach`, the answer of the call that brought them or the file you set them down in)", "the brief and what you attach to it are all the narrator has of the turn"] },
+  { row: "A reply written a part at a time", markers: ["a reply of more than one movement is written in parts", "each part is kept in the turn's reply draft under the name you give it"] },
+  { row: "Reading a draft before release", markers: ["read each draft against its brief and against the moment as it was decided", "cut what was added, or send the part back with what to change"] },
+  { row: "A reply the story turns on is read by others", markers: ["for a reply the story turns on, have it read by others before it goes"] },
+  { row: "The narrator's brief", markers: ["the point of view, the beats in order with each outcome decided, what must and must not be said, where it stops"] },
   { row: "The narrator writing live only", markers: ["only when the brief leaves nothing to add"] },
   { row: "What leads when story, lore and rules disagree", markers: ["when the story as told and the recorded game state disagree", "apply it anyway and let the report stand", "put what a report said in your answer"] },
   { row: "When the GM rolls", markers: ["the gm rolls when an outcome is uncertain"] },
   { row: "What is tracked closely and what loosely", markers: ["what is tracked closely", "a level never decides whether a change is applied"] },
   { row: "Saying where a recorded thing comes from", markers: ["say where it comes from"] },
+  { row: "What a window is and how it is kept", markers: ["keeping your window to what the work needs is part of doing the work well", "`let_go` takes a thing out of your later calls", "`handoff` goes on in a fresh window"] },
+  { row: "Handing on what an agent holds by its name", markers: ["what you hold, you hand on by its name", "a retelling loses the words, and is one more copy for you to carry"] },
+  { row: "Asking for one thing out of a long text", markers: ["a reading tool that takes `question` has a reader read the whole and answer you"] },
+  { row: "Splitting work that falls into pieces", markers: ["work that falls into pieces that do not wait on each other is started together", "what must be decided as one thing, decide yourself"] },
   { row: "Never deciding for the player's character", markers: ["never decide what the player's character does"] },
   { row: "Notes are notes", markers: ["your notes are notes"] },
   { row: "What the narrator may add", markers: ["add texture freely"] },
+  { row: "What comes with the narrator's brief", markers: ["write from those words themselves"] },
+  { row: "A part at a time, as the narrator writes it", markers: ["write that stretch and stop there", "asked for the next part, you still hold what you wrote"] },
+  { row: "What the narrator does with its window", markers: ["the prompt is the contract and the voice of the reply: keep it whole"] },
+  { row: "Reading the list of skills against the turn", markers: ["load every skill whose moment this is before you go on", "they are set out whole in front of you"] },
+  { row: "A skill set out whole before an agent", markers: ["a skill set out whole below is already before you"] },
+  { row: "Reading a draft the Author hands over", markers: ["you read it for the one thing your task names"] },
   { row: "That the Author decides", markers: ["they are not yours to set aside"] },
   { row: "How the GM rules, stages changes", markers: ["stage those changes with `world_apply`", "with the chat's tidy-up switch on"] },
   { row: "What an index line holds", markers: ["one of character, place, item, faction, rule, event, concept, style"] },
@@ -199,10 +220,10 @@ describe("the Author's own files ask for no step and are true", () => {
     expect(flat(SHIPPED.get(".prompts/prompt-frame.md") ?? "")).toContain("contract");
   });
 
-  test("its header names its writer, and the writer is the narrator, whose definition holds only skill_load and reads only WRITING", async () => {
+  test("its header names its writer, and the writer is the narrator, whose definition holds only skill_load and window and reads only WRITING", async () => {
     expect((await set.guidance().definition("author"))?.writer).toBe("narrator");
     const narrator = await set.guidance().definition("narrator");
-    expect(narrator).toMatchObject({ tools: ["skill_load"], reads: ["WRITING"] });
+    expect(narrator).toMatchObject({ tools: ["skill_load", "window"], reads: ["WRITING"] });
   });
 
   test("the narrator adds texture and no facts, and never decides for the player's character (E.4)", () => {

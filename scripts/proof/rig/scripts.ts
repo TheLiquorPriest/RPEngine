@@ -119,7 +119,7 @@ export interface RigModelsOptions {
   scripts?: Readonly<Record<string, readonly Answer[]>>;
   /** The shipped definitions' opening words, by agent (`definitionsOf`). */
   definitions: ReadonlyMap<string, string>;
-  /** The model's limits in tokens, as the rig's scripted models give them. */
+  /** The model's limits in tokens, as the rig's scripted models give them: by default a window that holds the Author's opening with its skills, so that no turn of the rig fails for room. */
   contextWindow?: number;
   maxTokens?: number;
 }
@@ -138,7 +138,7 @@ export class RigModels {
 
   constructor(options: RigModelsOptions) {
     this.definitions = options.definitions;
-    this.limits = { contextWindow: options.contextWindow ?? 64_000, maxTokens: options.maxTokens ?? 4_000 };
+    this.limits = { contextWindow: options.contextWindow ?? 200_000, maxTokens: options.maxTokens ?? 4_000 };
     for (const agent of options.definitions.keys()) this.models.set(agent, this.make(agent, options.scripts?.[agent] ?? []));
   }
 

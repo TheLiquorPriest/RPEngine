@@ -58,6 +58,8 @@ test("the agent that plays a character keeps its own folder from turn to turn an
   const delegate = (plays: string): Answer => calls(["delegate", { agent: "character", brief: "The player waits on the pier.", plays }]);
   const readsDiary = (): Answer => () => calls(["file_read", { path: wren() }]);
   b = await openTurnBed({
+    // A window that holds the Author's opening with its skills, so that no tool's answer is cut for room.
+    contextWindow: 200_000,
     off: ["rules/unsourced", "rules/perceptions-owed"],
     answers: [
       // Turn 1. The Author casts both, and writes a note and a shared file.

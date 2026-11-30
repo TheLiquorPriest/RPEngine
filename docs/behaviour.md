@@ -64,20 +64,24 @@ Shipped rules in force:
 | `guidance/.rules/dream-due.md` | Reminds the Author, as its run ends, when a principal has begun a sleep, or lived the story hours of `cast.dreamAfterHours`, since it last dreamt. |
 | `guidance/.rules/engine-silent.md` | Notices when nothing has been recorded in the engine lane for a while. |
 | `guidance/.rules/history-leaving.md` | Warns the Author when messages are about to leave the prompt and the story record does not cover them. |
-| `guidance/.rules/window-heavy.md` | Tells the Author, once in a turn, when the answers to its calls have grown past the size its header names (30,000 tokens, as shipped), with how large its window now is and how the `window` tool lists, lets go of and brings back what it holds. |
+| `guidance/.rules/window-open.md` | Tells the Author, once in a turn and as its first calls come back, when its window is larger than the size its header names (100,000 tokens, as shipped), so that it trims to what the turn needs before the turn's work piles on top of it. `TURN.md`, step 4, is the home of what a turn keeps and lets go. |
+| `guidance/.rules/window-heavy.md` | Tells the Author, once in a turn, when the answers to its calls have grown past the size its header names (30,000 tokens, as shipped), with how large its window now is: the answers it has taken what it needed from go with a note, and a stage that is done and written down can be gone on from in a fresh window. |
+| `guidance/.rules/window-working.md` | Tells the game master, the Author's assistant, the keeper, the historian or the assistant, once in a turn, when the answers to its own calls have grown past the size its header names (15,000 tokens, as shipped), so that it lets go of what it has taken what it needed from. `ALL-AGENTS.md` is the home of what a window is and how it is kept. |
 | `guidance/.rules/intent-owed.md` | Reminds the Author, as the calls of a message come back, when it has written no intent record for the turn and its reply has not gone out; it says too how many turns before went without one. |
 | `guidance/.rules/intent-owed-end.md` | The same, as the Author's run is about to end, with the other reminders of that moment, so that the one more call it is given can write the record; where the reply has gone out, it asks for the record alone. Whichever of the two says it first in a run, the other keeps quiet. |
 | `guidance/.rules/press-owed.md` | Reminds the Author, as its run is about to end, of each press of one of the world's actions you made from a panel for this turn that no `act` has carried out or had refused, by what you pressed. |
 | `guidance/.rules/growth-waiting.md` | Tells the Author at a turn's start when growth a character's own reflection proposed has waited for its decision for as many turns as its header says (one, as shipped), naming each proposal: who, its words, what caused it and since when. |
 | `guidance/.rules/unsourced.md` | Points out a write that named no source. |
 | `guidance/.rules/reply-missing.md` | Catches a turn that is about to end without a reply. |
+| `guidance/.rules/skills-due.md` | Reminds the Author, once in a turn and as its first calls come back, to read the list of skills against the turn it has just weighed and to load each whose moment the turn holds, before the turn's work goes on. |
+| `guidance/.rules/skills-at-start.md` | Reminds the game master, the Author's assistant and the keeper, with the first call of each of its runs, to read its task against the skills listed for it and to load each whose moment the work holds. |
 | `guidance/.rules/save-before-compaction.md` | Gives the Author the chance to save what matters before a session's earlier turns are summarized. |
 
 Examples to copy from are in `guidance/.rules/examples/`. Nothing there is in force: `no-player-voice`, `banned-phrases`, `memory-nudge`, `scene-too-long`, and three the build added, `intent-missing` (the last reply went out with no intent record before it), `turn-unrecorded` (a turn is about to end with nothing recorded) and `limits-left` (the Author has two or fewer calls or tool rounds left, a limit the player set; it is told so with its next call, and the rule names the fact `limits.left`). `TURN.md` is the one home of what `intent-missing` and `turn-unrecorded` remind of.
 
 ### Skills
 
-A skill is a folder in `.skills/` with a `SKILL.md`: a name, a description, and a body. Every agent that holds `skill_load` is shown the list of skills in force, each by its name and description: the lead at the end of its opening block, any other agent at the end of its instructions. A skill switched off is not listed, and one replaced at a nearer level is listed as that file has it. When the list changes during a session, the next briefing says so and gives the list as it stands. The list is laid out by `files/defaults/.prompts/skills.md`, which is the harness's own; take it out and no list is given. An agent loads a skill's body when it needs it (`skill_load`). As shipped, the Author, the game master, a character and the assistant hold `skill_load`. The shipped skills cover combat, time, economy, places and maps, quests, casting and more: see `guidance/.skills/`. For example, `guidance/.skills/time/SKILL.md` says how to let time pass.
+A skill is a folder in `.skills/` with a `SKILL.md`: a name, a description, and a body. Every agent that holds `skill_load` is shown the list of skills in force, each by its name and description: the lead at the end of its opening block, any other agent at the end of its instructions. A skill switched off is not listed, and one replaced at a nearer level is listed as that file has it. When the list changes during a session, the next briefing says so and gives the list as it stands. The list is laid out by `files/defaults/.prompts/skills.md`, which is the harness's own; take it out and no list is given. An agent loads a skill's body when it needs it (`skill_load`); a skill a definition sets out whole in front of its agent (the Author's `scene-craft`, `player-agency` and `prose-craft`, for one) is already before it and is not loaded again. As shipped, the Author, the game master, a character, the keeper, the narrator, the Author's assistant and the assistant hold `skill_load`. The shipped skills cover combat, time, economy, places and maps, quests, casting and more: see `guidance/.skills/`. For example, `guidance/.skills/time/SKILL.md` says how to let time pass.
 
 ### Agent definitions
 
@@ -132,14 +136,14 @@ The agents read your files and never write them. They write their notes in the c
 
 ### Hand the prose to the narrator
 
-As shipped, the Author writes the reply itself, and hands the prose to the narrator only when this chat's notes on writing ask for a separate voice, or when the turn's working has grown large. That is written in `WRITING.md` ([shipped](../guidance/chat-defaults/WRITING.md)), under "When to hand it to the narrator".
+As shipped, who writes a reply is the Author's call, reply by reply: by what the reply carries for the story, then by its length. A reply the story turns on is written by the narrator, a part at a time, with the Author directing and editing; a reply in which something had to be right is written by the Author when it can hold it in one piece, and handed to the narrator when it is long or the turn's working has grown large; a reply that carries the moment on is the Author's own. Wherever this chat's notes on writing ask for a separate voice or a different model for the prose, the narrator writes it. That is written in `WRITING.md` ([shipped](../guidance/chat-defaults/WRITING.md)), under "For the Author: who writes".
 
 To have the narrator write every reply of one chat:
 
 1. Copy `files/defaults/WRITING.md` into the chat's folder, `files/chats/<character>-<id>/<chat>-<id>/WRITING.md`.
 2. Under "This chat's notes on writing", write: "Use a separate voice for the prose: hand every reply to the narrator."
 
-For every chat, put the copy in `files/` instead, or change the list under "When to hand it to the narrator" itself.
+For every chat, put the copy in `files/` instead, or change the list of who writes under "For the Author: who writes" itself.
 
 To give the narrator another model, copy `files/defaults/.agents/narrator.md` to `files/.agents/narrator.md` and set its `model:` to the name of one of your connections.
 
