@@ -206,3 +206,17 @@ test("chat_settle says where no turn of RPE's is on the chat's path", async () =
   expect(none?.error).toBe(true);
   expect(linesOf(none)).toEqual(["RPE did not do it, and nothing was changed: No turn of RPE's is on this chat's path, so there is nothing to settle."]);
 });
+
+test("turn_halted and turn_go_on are a talk of a chat's: they say where no turn of the chat can be gone on with, and a turn RPE does not keep is refused by why", async () => {
+  const b = await openTurnBed({ answers: [] });
+  beds.push(b);
+  const offer = await talkOffer(b, TALK_OF_CHAT);
+  for (const name of ["turn_halted", "turn_go_on"]) expect({ name, family: offer.family(name) }).toEqual({ name, family: "runs" });
+  const none = await offer.call("turn_halted", {});
+  expect(none?.error).toBeUndefined();
+  expect(linesOf(none)).toEqual(["No turn of this chat stopped before it finished with its work kept."]);
+  expect(linesOf(await offer.call("turn_halted", { turn: "turn-gone" }))).toEqual(["Turn turn-gone cannot be gone on with: it did not stop before it finished, or its work is no longer kept."]);
+  const refused = await offer.call("turn_go_on", { turn: "turn-gone" });
+  expect(refused?.error).toBe(true);
+  expect(linesOf(refused)).toEqual(["Turn turn-gone did not go on: it left the chat's path, or a later run took its place."]);
+});

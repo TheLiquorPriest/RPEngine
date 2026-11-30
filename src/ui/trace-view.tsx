@@ -14,7 +14,7 @@ import { type NoticeLines, NO_NOTICES, noticeLine } from "./notice-words";
 import { JOB_STATE_WORDS, stoppedByWords } from "./pages/jobs/words";
 import { counted, duration, json, limitCount, limitName, num, tokenWords } from "./words";
 
-export const TURN_KIND_WORDS: Readonly<Record<TurnRunKind, string>> = { new: "New reply", swipe: "Swipe", regenerate: "Regenerate", continue: "Continue", impersonate: "Impersonation", settle: "Settle run" };
+export const TURN_KIND_WORDS: Readonly<Record<TurnRunKind, string>> = { new: "New reply", swipe: "Swipe", regenerate: "Regenerate", continue: "Continue", impersonate: "Impersonation", settle: "Settle run", resume: "Resume" };
 
 const RUN_WORDS: Readonly<Record<"turn" | "job" | "talk", string>> = { turn: "Turn", job: "Job", talk: "Talk with an agent" };
 
@@ -76,7 +76,24 @@ const REPLY_ERROR_WORDS: Readonly<Record<ReplyError["code"], string>> = {
   "no-definition": "No agent definition in force for the chat defines the turn's lead.",
   "no-tags": "The connection's replies are marked by tags, and no reply contract in force names them.",
   hook: "A hook of yours stopped the reply.",
+  resume: "Going on with the turn was refused.",
 };
+
+/** Why going on with a turn was refused (`ResumeRefusal`), in words. */
+function resumeRefusedWords(refusal: NonNullable<ReplyError["resume"]>): string {
+  switch (refusal.refused) {
+    case "none":
+      return "nothing of the turn can be gone on with any more";
+    case "left":
+      return "it left the chat's path, or a later run took its place";
+    case "running":
+      return "a run of the chat was under way";
+    case "point":
+      return `the turn has no call ${refusal.call} to go back to`;
+    case "connection":
+      return `${refusal.connection} names none of your connections`;
+  }
+}
 
 /** What broke a model call that failed, in words. */
 const FAILURE_WORDS: Readonly<Record<EventOf<"call_failed">["failure"], string>> = {
@@ -141,7 +158,8 @@ export function replyErrorWords(error: ReplyError, status: RunStatus | "running"
       ? ""
       : ` after ${counted(error.broke.tries, "try", "tries")}; the last time, ${FAILURE_WORDS[error.broke.failure]}${error.broke.category === undefined ? "" : ` (its category: ${error.broke.category})`}${error.broke.connection === undefined ? "" : `, on ${error.broke.connection}`}`;
   const said = error.detail === undefined ? "" : error.broke?.failure === "refused" ? ` In the provider's words: “${error.detail}”` : detail;
-  return `${REPLY_ERROR_WORDS[error.code].replace(/\.$/, "")}${broke}${limit}${lead}.${said}`;
+  const refused = error.resume === undefined ? "" : `: ${resumeRefusedWords(error.resume)}`;
+  return `${REPLY_ERROR_WORDS[error.code].replace(/\.$/, "")}${refused}${broke}${limit}${lead}.${said}`;
 }
 
 /**
@@ -448,6 +466,21 @@ export function resumedWords(event: Extract<TraceRecord["event"], { kind: "resum
   return noticeLine(notices, "run_resumed", { run: RUN_WORDS[event.run].toLowerCase(), ...(event.agents.length === 0 ? {} : { agents: event.agents.join(", ") }) });
 }
 
+const AFTER_WORDS: Readonly<Record<Exclude<Extract<TraceRecord["event"], { kind: "resumed"; run: unknown }>["after"], "restart">, string>> = {
+  failed: "it failed",
+  stopped: "it was stopped",
+  limit: "it reached a limit",
+  cancelled: "it was cancelled",
+};
+
+/** A run that went on with work that stopped, at his press (Resume): what it went on after, on what, from which point, and whether its work was whole. */
+export function goneOnWords(event: Extract<TraceRecord["event"], { kind: "resumed"; run: unknown }>): string {
+  const after = event.after === "restart" ? "RPE started again" : AFTER_WORDS[event.after];
+  const on = event.changed === undefined ? "" : `, on ${[event.changed.connection, event.changed.model, event.changed.effort === undefined ? undefined : `effort ${event.changed.effort}`].filter((part) => part !== undefined).join(" · ")}`;
+  const back = event.back === undefined ? "" : `, from call ${event.back.call}; ${counted(event.back.writes, "write")} of its tools after it stand`;
+  return `Went on with the ${RUN_WORDS[event.run].toLowerCase()}'s work after ${after}${on}${back}${event.whole === false ? ". Its work was rebuilt without its thinking" : ""}.`;
+}
+
 function NoteView(props: { step: NoteStep; notices: NoticeLines }) {
   const record: TraceRecord = props.step.record;
   const { notices } = props;
@@ -587,6 +620,8 @@ function NoteView(props: { step: NoteStep; notices: NoticeLines }) {
     }
     case "resumed": {
       // A run that went on after RPE started again: the notices file's words, or the event as it came where the file holds no line for it.
+      // A run that went on with work that stopped, at his press: what it went on after, and what the press changed.
+      if ("run" in event && event.after !== "restart") return <NoteHead icon="route" title={goneOnWords(event)} />;
       const words = "run" in event ? resumedWords(event, notices) : undefined;
       if (words === undefined) return <NoteHead icon="code" title={`${event.kind}: ${json(event)}`} />;
       return <NoteHead icon="route" title={words} />;

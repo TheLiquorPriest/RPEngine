@@ -237,6 +237,9 @@ export interface Chip {
   turns?: string[];
 }
 
+/** The id a press on a stopped turn's Resume goes by as a chip's (`lre.chip`, choice `resume`): this, then the turn's id. RPE asks Lumiverse for the reply itself. */
+export const HALTED_CHIP = "halted:";
+
 /**
  * How a chip's choice is finished by a reply Lumiverse starts, which only a page can start; null
  * when it waits for none. `regenerate` and `continue` are nothing but that command; the others set

@@ -13,8 +13,9 @@
 // kept with the turn that answered it (`request`), what a comparison of a chat's path found (`since_found`), which of these a turn
 // was told (`since_told`), the marks each turn carries (`turn_mark`), each model call as a row of its own (`call`) and what each
 // agent was handed as it started (`agent_sent`), the Assistant's threads with the chat each is of (`talk`), the store's changes
-// the tool calls of a thread or of a job of his made, by its session (`talk_change`), and the spoiler gate each job of his was started
-// with (`own_job`). A job's whole record is one row of the store area's `job`.
+// the tool calls of a thread or of a job of his made, by its session (`talk_change`), the spoiler gate each job of his was started
+// with (`own_job`), and the turns that stopped before they finished and can be gone on with (`turn_halted`). A job's whole record is
+// one row of the store area's `job`.
 
 export type TableStep = { readonly version: number; readonly name: string; readonly sql: string };
 
@@ -708,6 +709,30 @@ CREATE TABLE own_job (
   PRIMARY KEY (user, session)
 );
 CREATE INDEX own_job_job ON own_job (user, job);
+`,
+  },
+  {
+    version: 29,
+    name: "the turns that stopped before they finished and can be gone on with",
+    // `turn_halted` (`resume.ts`): a turn that stopped before it finished and that RPH answers can be gone on with, one row by turn
+    // while it stands: the run that stopped, its session, the message its generation wrote, the cause, when, and the Assistant's job
+    // that tried it first. `turn_run.lv_connection`: the Lumiverse connection a run's generation came on, which a resume asks again.
+    // A run kept before has none, and its turn is gone on with on the chat's own connection.
+    sql: `
+ALTER TABLE turn_run ADD COLUMN lv_connection TEXT;
+CREATE TABLE turn_halted (
+  user TEXT NOT NULL,
+  turn TEXT NOT NULL,
+  chat TEXT NOT NULL,
+  run TEXT NOT NULL,
+  session TEXT NOT NULL,
+  message TEXT,
+  cause TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  tried TEXT,
+  PRIMARY KEY (user, turn)
+);
+CREATE INDEX turn_halted_chat ON turn_halted (user, chat, at);
 `,
   },
 ];

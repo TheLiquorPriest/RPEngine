@@ -62,6 +62,14 @@ export function quietRow(row: TurnRow): boolean {
 /** The line of a turn that ended before a word of its reply went out, where no failure of its run was told yet. */
 const ENDED_EMPTY = "The turn ended before a word of its reply went out.";
 
+/** A stopped turn's line where no failure of its run was told yet: why it stopped, its work kept. */
+const HALTED_WORDS: Readonly<Record<"failed" | "stopped" | "limit" | "restart", string>> = {
+  failed: "The turn stopped before it finished: a call failed. Its work is kept.",
+  stopped: "The turn was stopped before it finished. Its work is kept.",
+  limit: "The turn stopped at one of your limits. Its work is kept.",
+  restart: "RPE restarted while the turn ran. Its work is kept.",
+};
+
 /** RPE's agents in a line's words, by their definition; another by its definition's name. */
 const AGENT_WORDS: Readonly<Record<string, string>> = { author: "The Author", gm: "The GM", narrator: "The narrator", character: "A character" };
 const agentWords = (definition: string | undefined): string => (definition === undefined ? "An agent" : Object.hasOwn(AGENT_WORDS, definition) ? AGENT_WORDS[definition]! : `The ${definition}`);
@@ -97,6 +105,17 @@ export function foldRun(chat: string, before: RunLine, events: readonly LiveEven
         : "Its empty reply stays in your chat, as RPE could not take it away: swipe it or delete it in Lumiverse.";
       const ended = line.activity?.state === "failed" && line.activity.turn === turn ? line.activity.label : ENDED_EMPTY;
       line = { held: false, activity: { chatId: chat, turn, state: "failed", label: `${ended} ${words}`, since: event.at }, empty: { turn, words } };
+      continue;
+    }
+    if (event.kind === "turn_halted") {
+      // A turn that stopped before it finished, its work kept: its failed line offers Resume while it stands; gone on with or let go, it does not.
+      const told = event.data;
+      if ("gone" in told) {
+        if (line.activity?.halted?.turn === told.turn) line = line.activity.state === "failed" ? NO_RUN : { ...line, activity: { ...line.activity, halted: undefined } };
+      } else if (line.activity?.state !== "running") {
+        const label = line.activity?.state === "failed" && line.activity.turn === told.turn ? line.activity.label : HALTED_WORDS[told.cause];
+        line = { held: false, activity: { chatId: chat, turn: told.turn, state: "failed", label, since: event.at, halted: { turn: told.turn } } };
+      }
       continue;
     }
     if (event.kind !== "trace") continue;

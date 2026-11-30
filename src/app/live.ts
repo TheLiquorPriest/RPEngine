@@ -241,8 +241,20 @@ const callBreakPoint = shape.named(
   "Where in a model call it broke: before any answer came, while it thought, while it wrote a tool call, while it wrote text none of which was shown, or after some of the reply was shown.",
   shape.oneOf("before", "thinking", "tool-call", "text", "shown"),
 );
+export const resumeRefusal = shape.named(
+  "ResumeRefusal",
+  "Why going on with a turn did not go on: nothing of the turn can be gone on with; it left the chat's path or a later run let it go; a run of its session is under way; no such point; a connection that names none of his.",
+  shape.union(
+    shape.object({ refused: shape.literal("none") }),
+    shape.object({ refused: shape.literal("left") }),
+    shape.object({ refused: shape.literal("running") }),
+    shape.object({ refused: shape.literal("point"), call: N }),
+    shape.object({ refused: shape.literal("connection"), connection: T }),
+  ),
+);
 export const replyError = shape.object({
-  code: shape.oneOf("no-reply", "limit", "provider", "stopped", "failed", "no-definition", "no-tags", "hook"),
+  code: shape.oneOf("no-reply", "limit", "provider", "stopped", "failed", "no-definition", "no-tags", "hook", "resume"),
+  resume: opt(resumeRefusal, "For resume: why the request's going on with its turn did not go on; nothing of the turn ran."),
   hook: opt(T, "For hook: the turn-start hook that blocked the turn; detail is its reason."),
   limit: opt(limitHit),
   detail: opt(T),
@@ -293,7 +305,15 @@ const traceEvent = shape.named(
   "What RPH did; each kind's fields are the facts of it.",
   shape.union(
     shape.object({ kind: shape.literal("run_started"), run: shape.oneOf("turn", "job", "talk"), turn: opt(shape.named("TurnKind", "What a generation asks for.", shape.oneOf("new", "swipe", "regenerate", "continue", "impersonate"))), lead: T }),
-    shape.object({ kind: shape.literal("resumed"), run: shape.oneOf("turn", "job", "talk"), agents: shape.list(T), after: shape.literal("restart") }),
+    shape.object({
+      kind: shape.literal("resumed"),
+      run: shape.oneOf("turn", "job", "talk"),
+      agents: shape.list(T),
+      after: shape.oneOf("restart", "failed", "stopped", "limit", "cancelled"),
+      changed: opt(shape.object({ connection: opt(T), model: opt(T), effort: opt(effort) }), "What the press changed for the run's main agent."),
+      back: opt(shape.object({ call: N, writes: N }), "The point of its work it went back to, and how many writes of tools after it stand."),
+      whole: opt(shape.literal(false), "The work was rebuilt without its thinking."),
+    }),
     shape.object({
       kind: shape.literal("agent_started"),
       definition: T,
@@ -407,8 +427,9 @@ export const traceRecord = shape.named(
   shape.object({ seq: N, run: T, scope: runScope, at: N, agent: opt(agentRef), parent: opt(shape.object({ agent: T, run: T, call: T })), event: traceEvent }),
 );
 const traceDelta = shape.named("TraceDelta", "Text of a model call as it streams: what arrived since the last piece, never numbered.", shape.object({ run: T, agent: T, call: N, text: opt(T), thinking: opt(T), at: N }));
-// Ahead of the RPH pin: the shape takes RPH 1.2.1.3.05's refused calls (`refused`, `call_fallback`, `category`, `kept`), so it is held to
-// take every record the pinned RPH gives; the pin's move puts back `Exactly`, which then holds.
+// Ahead of the RPH pin: the shape takes RPH 1.2.1.3.05's refused calls (`refused`, `call_fallback`, `category`, `kept`), a resume's refusal
+// (`resume`) and a run gone on with at a press (`resumed` after a failure, a stop, a limit or a cancel), so it is held to take every record
+// the pinned RPH gives; the pin's move puts back `Exactly`, which then holds.
 type TraceMirrored = Holds<[TraceRecord] extends [Infer<typeof traceRecord>] ? true : false>;
 type DeltaMirrored = Holds<Exactly<Infer<typeof traceDelta>, TraceDelta>>;
 

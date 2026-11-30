@@ -7,10 +7,10 @@
 // `{messageId}`. An Undo goes by the id the answer gave, to
 // `POST /api/v1/chats/:chat/edits/:edit/undo`, not as today's Undo chip. RPE answers a tap it turns down
 // with `applied: false` and its words, which come back as the refusal they are. His word on a question a
-// lane set to Confirm waits on (the chip under its reply) goes to the question's answer route. The chat's
-// own choices (the World page: knowledge tracking, the narrator's view, the tidy-up switch) are read and
-// set as the chat's settings, at its level, through the settings routes (PlanChatUI-P4 item 2); the
-// engine choice goes with the old engines and is not offered.
+// lane set to Confirm waits on (the chip under its reply) goes to the question's answer route, and Resume on a stopped turn's activity
+// line (a chip of the turn's, `halted:`) to the turn's go-on route. The chat's own choices (the World page: knowledge tracking, the
+// narrator's view, the tidy-up switch) are read and set as the chat's settings, at its level, through the settings routes (PlanChatUI-P4
+// item 2); the engine choice goes with the old engines and is not offered.
 
 import type { RequestBody } from "../../../frontend/registry";
 import type { TapAsk } from "../../../shared/api";
@@ -19,6 +19,9 @@ import type { NarratorView } from "../../../shared/narrator-view";
 import type { ResultBodies } from "../../../shared/protocol";
 import type { CallContext, CallFile, ServedBody } from "../client";
 import { Refusal } from "../client";
+import { replyOf } from "../../client";
+import { HALTED_CHIP } from "../../../shared/state-view";
+import { goOnWords } from "../../halted";
 
 type Of<T extends RequestBody["type"]> = Extract<RequestBody, { type: T }>;
 
@@ -81,7 +84,7 @@ export const calls: CallFile = {
     request.type === "lre.edit" ||
     (request.type === "lre.chat.knowledge" && request.engine === undefined) ||
     (request.type === "lre.marker" && request.kind === "time" && request.preview !== true) ||
-    (request.type === "lre.chip" && (request.choice === "undo" || request.chip.startsWith(APPROVAL_CHIP))),
+    (request.type === "lre.chip" && (request.choice === "undo" || request.chip.startsWith(APPROVAL_CHIP) || request.chip.startsWith(HALTED_CHIP))),
   async serve(request, ctx): Promise<ServedBody> {
     switch (request.type) {
       case "lre.action": {
@@ -103,6 +106,11 @@ export const calls: CallFile = {
       }
       case "lre.chip": {
         const chat = chatOf(request, ctx);
+        if (request.chip.startsWith(HALTED_CHIP)) {
+          // Resume as it stood: RPE asks Lumiverse for the reply, which goes on with the turn's work.
+          const answer = replyOf(await ctx.client.call("POST /api/v1/chats/:chat/turns/:turn/go-on", { chat, turn: request.chip.slice(HALTED_CHIP.length) }, { body: {} }));
+          return { applied: "started" in answer, pending: false, said: goOnWords(answer) };
+        }
         if (request.chip.startsWith(APPROVAL_CHIP)) {
           const approval = request.chip.slice(APPROVAL_CHIP.length);
           const answer = await ctx.client.call("POST /api/v1/chats/:chat/approvals/:approval/answer", { chat, approval }, { body: { go: request.choice === "go" } });

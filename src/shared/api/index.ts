@@ -1371,6 +1371,18 @@ export interface GoingBackShown {
   booksWhy: string | null;
 }
 
+/** How a stopped turn goes on, each left out as it stood: the connection (by its name or id) and the model and effort of the lead's calls from here on, a point's call to go back to (what tools wrote after it stands), and more of the turn's limits. */
+export interface GoOnAsk {
+  connection?: string;
+  model?: string;
+  effort?: Effort;
+  from?: number;
+  more?: TurnMore;
+}
+
+/** What a press to go on with a stopped turn did: the generation Lumiverse began for it, how the reply was asked for (continue the message that holds what went out, regenerate it, or a reply after the player's message) and whether the reply shown is kept and written after (keep) or written whole again (drop); or why nothing began: nothing of the turn can be gone on with, it left the chat's path, a run of the chat goes on, a press of the chat waits already, no such point, or Lumiverse would not begin the reply (with its words). */
+export type GoOnReply = { started: { generation: string; as: "continue" | "regenerate" | "new"; shown: "keep" | "drop" } } | { refused: "none" | "left" | "running" | "asked" } | { refused: "point"; call: number } | { refused: "not-started"; words: string };
+
 /** A change a reflection proposed and the Author accepted, laid over the base: its words, what caused it, and its date in story time. */
 export interface GrowthOverBase {
   id: string;
@@ -1381,6 +1393,32 @@ export interface GrowthOverBase {
 
 /** A kind of guidance a folder of the tree holds: the agents' definitions, skills, rules, hooks, prompt parts or tools. */
 export type GuidanceKind = "agents" | "skills" | "rules" | "hooks" | "prompts" | "tools";
+
+/** Why a turn's run ended without finishing its work: a failure after its tries (a provider's refusal among them), a stop, one of the turn's limits, a restart that cut it off. */
+export type HaltCause = "failed" | "stopped" | "limit" | "restart";
+
+/** The chat's turns that stopped before they finished and can be gone on with, the newest first; one where the route names it. */
+export interface HaltedReply {
+  halted: HaltedTurn[];
+}
+
+/** A turn that stopped before it finished and whose work can be gone on with, as RPH keeps it: the turn, the message its reply went to (null where Lumiverse kept none), why it stopped, the error as it was given (for a refusal, broke.failure is refused, detail the provider's words), the limit it reached, when, the lead's calls in the work, what all its runs spent and their time, the reply shown before it stopped, its lead's definition, connection, model and effort, its points, whether its work is whole (false: rebuilt without the lead's thinking), and the Assistant's job that tried it first. */
+export interface HaltedTurn {
+  turn: string;
+  message: string | null;
+  cause: HaltCause;
+  error?: { code: "no-reply" | "limit" | "provider" | "stopped" | "failed" | "no-definition" | "no-tags" | "hook" | "resume"; resume?: ResumeRefusal; hook?: string; limit?: LimitHit; detail?: string; agent?: string; text?: string; broke?: { failure: CallFailureKind; tries: number; category?: string; connection?: string } };
+  limit?: LimitHit;
+  at: number;
+  calls: number;
+  usage: Usage;
+  ms: number;
+  shown: string;
+  lead: { definition: string; connection: string; model: string; effort?: Effort };
+  points: ResumePoint[];
+  whole: boolean;
+  tried: string | null;
+}
 
 /** A message RPE hid in Lumiverse: its id, and its number on the chat's path now (null where the path does not hold it, or RPE is not set up to read it). */
 export interface HiddenAt {
@@ -1513,6 +1551,12 @@ export type JobRefusal = { refused: "off" } | { refused: "day-count"; max: numbe
 /** A job as it stands after the call. */
 export interface JobReply {
   job: JobView;
+}
+
+/** A job's points to go back to, and whether its work is whole. */
+export interface JobResumable {
+  points: ResumePoint[];
+  whole: boolean;
 }
 
 /** A job as a list shows it: its id, its agent, the first line of what it was asked (cut at the characters the Jobs list shows), where it stands, its scope (its chat and the turn that started it), who started it, when it started and ended, what it spent, the limit it ended at, who ended it, the attachments its start named and the limits of its own its start gave. The whole job is read by its id. */
@@ -1714,6 +1758,11 @@ export interface LaneShown {
 /** A level of the agents' tree: what ships, the user's own, a character's, a chat's. */
 export type LayerLevel = "shipped" | "global" | "character" | "chat";
 
+/** Whether the turn was kept to go on with and is let go now: an attempt that saved nothing is dropped with its changes, and one whose reply went out in part keeps that reply. */
+export interface LetGoReply {
+  let: boolean;
+}
+
 /** A plain statement recorded about a level, with how exact and how sure it is and where it came from; never merged into the level's values. */
 export interface LevelFact {
   id: string;
@@ -1808,7 +1857,7 @@ export interface LiveBatch {
 }
 
 /** One event as the live socket sends it: of a chat (or of ~jobs, ~user, or an address), numbered from 1 for each, of one of the kinds the socket carries, with that kind's data; an event of a kind declared with a key carries it. */
-export type LiveEvent = { chat: string; seq: number; kind: "trace"; at: number; data: TraceRecord } | { chat: string; seq: number; kind: "delta"; at: number; data: TraceDelta } | { chat: string; seq: number; kind: "reply"; at: number; data: ReplyPiece } | { chat: string; seq: number; kind: "released"; at: number; data: ReplyReleased } | { chat: string; seq: number; kind: "state"; key: "state"; at: number; data: Record<string, never> } | { chat: string; seq: number; kind: "handler_failed"; at: number; data: { op: string; error: string; turn: string; change: number | null } } | { chat: string; seq: number; kind: "requests"; at: number; data: { waiting: number } } | { chat: string; seq: number; kind: "folder"; at: number; data: { turn: string; path: string } } | { chat: string; seq: number; kind: "job"; at: number; data: { job: JobRow } } | { chat: string; seq: number; kind: "empty_reply"; at: number; data: { turn: string; message: string; off: boolean } } | { chat: string; seq: number; kind: "talk"; at: number; data: { talk: string; say: "progress" | "thinking" | "content" | "finish" | "error"; text?: string; agent?: string; error?: JsonValue } } | { chat: string; seq: number; kind: "history_hide"; at: number; data: { state: "done" | "failed"; words?: string; hidden?: number; shown?: number } } | { chat: string; seq: number; kind: "world"; at: number; data: WorldChanged } | { chat: string; seq: number; kind: "build_job"; at: number; data: BuildJobChanged } | { chat: string; seq: number; kind: "extension"; at: number; data: ExtensionStatusReply };
+export type LiveEvent = { chat: string; seq: number; kind: "trace"; at: number; data: TraceRecord } | { chat: string; seq: number; kind: "delta"; at: number; data: TraceDelta } | { chat: string; seq: number; kind: "reply"; at: number; data: ReplyPiece } | { chat: string; seq: number; kind: "released"; at: number; data: ReplyReleased } | { chat: string; seq: number; kind: "state"; key: "state"; at: number; data: Record<string, never> } | { chat: string; seq: number; kind: "handler_failed"; at: number; data: { op: string; error: string; turn: string; change: number | null } } | { chat: string; seq: number; kind: "requests"; at: number; data: { waiting: number } } | { chat: string; seq: number; kind: "folder"; at: number; data: { turn: string; path: string } } | { chat: string; seq: number; kind: "job"; at: number; data: { job: JobRow } } | { chat: string; seq: number; kind: "empty_reply"; at: number; data: { turn: string; message: string; off: boolean } } | { chat: string; seq: number; kind: "turn_halted"; at: number; data: { turn: string; message: string | null; cause: "failed" | "stopped" | "limit" | "restart" } | { turn: string; gone: true } } | { chat: string; seq: number; kind: "talk"; at: number; data: { talk: string; say: "progress" | "thinking" | "content" | "finish" | "error"; text?: string; agent?: string; error?: JsonValue } } | { chat: string; seq: number; kind: "history_hide"; at: number; data: { state: "done" | "failed"; words?: string; hidden?: number; shown?: number } } | { chat: string; seq: number; kind: "world"; at: number; data: WorldChanged } | { chat: string; seq: number; kind: "build_job"; at: number; data: BuildJobChanged } | { chat: string; seq: number; kind: "extension"; at: number; data: ExtensionStatusReply };
 
 /** What the live socket sends a page: that following a chat (or a name) began, with the number of its last event then; its events in order, with the numbers of those the hub dropped before them for a page that fell behind; or why it did not take what the page sent. */
 export type LiveMessage = { type: "following"; chat: string; seq: number } | { type: "events"; chat: string; events: LiveEvent[]; missed?: LiveMissed } | { type: "refused"; message: string };
@@ -3028,6 +3077,8 @@ export interface ReplyLine {
   lanes: LaneShown[];
   marks: { kind: string }[];
   unfinished: { why: string; settle: boolean } | null;
+  /** Where the reply's turn stopped before it finished and its work can be gone on with: the turn as RPH keeps it, which the line offers to go on with in place of why its record was not finished. */
+  halted: HaltedTurn | null;
 }
 
 /** What went to the chat: a piece of the reply's text at its offset in the reply (UTF-16 code units), or one progress line of the chat's thinking block, counted from 0. */
@@ -3118,6 +3169,16 @@ export interface RequestWithdrawnReply {
 
 /** Where a restart onto RPE's app file on disk stands: nothing to restart onto, waiting for the turns and jobs running, restarting, needed and not made while `update.restart` is off, or needed and not possible, RPE having been started by hand. */
 export type RestartState = "none" | "waiting" | "restarting" | "off" | "by hand";
+
+/** A whole answer of the lead's in the work, a point the work can go back to: its call (the lead's whole answers counted from 1), when it ended, and the tools it called. */
+export interface ResumePoint {
+  call: number;
+  at: number;
+  tools: string[];
+}
+
+/** Why going on with a turn did not go on: nothing of the turn can be gone on with; it left the chat's path or a later run let it go; a run of its session is under way; no such point; a connection that names none of his. */
+export type ResumeRefusal = { refused: "none" } | { refused: "left" } | { refused: "running" } | { refused: "point"; call: number } | { refused: "connection"; connection: string };
 
 /** A turn's one card: whether the turn was dropped with nothing saved (none of its changes stands then: each reads not applied, with no undo), its changes by lane, the questions asked on it (those waiting first), and, for a turn carried in, the cards the earlier engine kept for it. */
 export interface ReviewCardReply {
@@ -3216,7 +3277,7 @@ export interface RunOutcome {
   status: "released" | "no-reply" | "stopped" | "limit" | "failed";
   released: boolean;
   limit?: LimitHit;
-  error?: { code: "no-reply" | "limit" | "provider" | "stopped" | "failed" | "no-definition" | "no-tags" | "hook"; hook?: string; limit?: LimitHit; detail?: string; agent?: string; text?: string; broke?: { failure: CallFailureKind; tries: number; category?: string; connection?: string } };
+  error?: { code: "no-reply" | "limit" | "provider" | "stopped" | "failed" | "no-definition" | "no-tags" | "hook" | "resume"; resume?: ResumeRefusal; hook?: string; limit?: LimitHit; detail?: string; agent?: string; text?: string; broke?: { failure: CallFailureKind; tries: number; category?: string; connection?: string } };
   usage: Usage;
 }
 
@@ -3246,7 +3307,7 @@ export interface RunShown {
   /** What Lumiverse saved for it where that is not what was released (beyond the prefill in front and a continue's join): the saved text whole, beside `reply`; null where it is the same, or nothing is saved yet. */
   saved: string | null;
   /** Why the reply failed, when it did. */
-  error: { code: "no-reply" | "limit" | "provider" | "stopped" | "failed" | "no-definition" | "no-tags" | "hook"; hook?: string; limit?: LimitHit; detail?: string; agent?: string; text?: string; broke?: { failure: CallFailureKind; tries: number; category?: string; connection?: string } } | null;
+  error: { code: "no-reply" | "limit" | "provider" | "stopped" | "failed" | "no-definition" | "no-tags" | "hook" | "resume"; resume?: ResumeRefusal; hook?: string; limit?: LimitHit; detail?: string; agent?: string; text?: string; broke?: { failure: CallFailureKind; tries: number; category?: string; connection?: string } } | null;
   /** What stopped it where it stood; null for neither a limit nor the hold. */
   stoppedBy: StoppedBy | null;
   /** What went out as its reply is the Author's last plain text, sent by the setting `reply.lastText` in place of the error line. */
@@ -4187,7 +4248,7 @@ export interface TraceDelta {
 }
 
 /** What RPH did; each kind's fields are the facts of it. */
-export type TraceEvent = { kind: "run_started"; run: "turn" | "job" | "talk"; turn?: TurnKind; lead: string } | { kind: "resumed"; run: "turn" | "job" | "talk"; agents: string[]; after: "restart" } | { kind: "agent_started"; definition: string; connection: string; model: string; effort?: Effort; set?: Effort; session: string; given: string[]; tools?: { tokens: number; most: number }; judges?: { rule: string; agent: string }; operation?: AgentOperation; for?: string; sent?: SentItem[]; api?: string; resumed?: true } | { kind: "tool_unheld"; tool: string; definition: string; reason: "unregistered" | "shadowed" | "withdrawn" } | { kind: "intent_began" } | { kind: "intent"; text: string } | { kind: "call_started"; call: number; connection: string; model: string; sampling?: Sampling; maxTokens?: number; messages: number; tools: number; request?: string; toolTokens?: number; openingTokens?: number; parts?: RequestPart[]; sinceLast?: number } | { kind: "call_ended"; call: number; model: string; text: string; thinking?: string; toolCalls: ToolCallView[]; stop: string; usage: Usage; ms: number; error?: string; cache?: CallCache } | { kind: "call_failed"; call: number; failure: CallFailureKind; words: string; at: CallBreakPoint; status?: number; tries: number; retries: number; retried: boolean; wait?: number; asked?: number; category?: string; kept?: string } | { kind: "call_fallback"; call: number; failure: CallFailureKind; from: { connection: string; model: string }; to?: { connection: string; model: string }; error?: string } | { kind: "connection_wait"; connection: string; for: "minute" | "place"; ms?: number } | { kind: "waiting"; for: "tool" | "agent"; callId: string; tool: string; ms?: number } | { kind: "connection_stand_in"; named: string; used: string } | { kind: "effort_lowered"; connection: string; model: string; asked: Effort; sent: Effort } | { kind: "warm_unmade"; why: "unreplayable" } | { kind: "tool_started"; callId: string; tool: string; args: JsonValue; via?: "tool_use" } | { kind: "tool_update"; callId: string; tool: string; partial: ToolResult } | { kind: "tool_ended"; callId: string; tool: string; result: ToolResult; clean: boolean; endedRun: boolean; ms: number; permission?: CallPermission; refused?: CallRefusal } | { kind: "rule_fired"; firing: RuleFiring } | { kind: "rule_failed"; rule: string; path: string; why: "time"; length: number } | { kind: "rule_failed"; rule: string; path: string; why: "command"; detail: string } | { kind: "rule_failed"; rule: string; path: string; why: "judge"; detail: string } | { kind: "rule_waiting"; rule: string; path: string; thing: { kind: "hook" | "rule-command" | "command-tool" | "mcp-server" | "http-tool" | "connection"; name: string; target: string }; state: "waiting" | "off" } | { kind: "hook"; hook: string; on: HookEvent; outcome: "ok" | "added" | "changed" | "blocked" | "failed" | "timed-out"; ms: number; callId?: string; text?: string } | { kind: "approval_asked"; callId: string; tool: string; lane: string } | { kind: "approval_answered"; callId: string; tool: string; lane: string; answer: { go: true } | { go: false; reason?: string } } | { kind: "prompt_notices"; notices: PromptNotice[]; pictures?: { message: number; count: number }[] } | { kind: "todo"; items: { text: string; done: boolean }[] } | { kind: "limit"; hit: LimitHit } | { kind: "paused"; call: number } | { kind: "resumed"; call: number; ms: number } | { kind: "said"; call: number; text: string } | { kind: "released"; release: Release } | { kind: "progress_missing"; time: number } | { kind: "compacted"; session: string; reason: "would-not-fit" | "refused" | "asked" | "fold"; of: "turns" | "run"; before: number; after: number; keptTurns?: number } | { kind: "window"; action: "let_go" | "note" | "restore" | "handoff"; items: { id: string; tokens: number }[]; sparedTokens: number; costTokens: number } | { kind: "session"; session: string; change: "opened" | "closed" | "forked" | "reopened" | "unreadable"; from?: string; turn?: string; by?: "user"; reason?: string } | { kind: "job"; job: JobView } | { kind: "agent_ended"; status: "done" | "asked" | "limit" | "stopped" | "failed"; limit?: LimitHit; usage: Usage } | { kind: "run_ended"; outcome: RunOutcome };
+export type TraceEvent = { kind: "run_started"; run: "turn" | "job" | "talk"; turn?: TurnKind; lead: string } | { kind: "resumed"; run: "turn" | "job" | "talk"; agents: string[]; after: "restart" | "failed" | "stopped" | "limit" | "cancelled"; changed?: { connection?: string; model?: string; effort?: Effort }; back?: { call: number; writes: number }; whole?: false } | { kind: "agent_started"; definition: string; connection: string; model: string; effort?: Effort; set?: Effort; session: string; given: string[]; tools?: { tokens: number; most: number }; judges?: { rule: string; agent: string }; operation?: AgentOperation; for?: string; sent?: SentItem[]; api?: string; resumed?: true } | { kind: "tool_unheld"; tool: string; definition: string; reason: "unregistered" | "shadowed" | "withdrawn" } | { kind: "intent_began" } | { kind: "intent"; text: string } | { kind: "call_started"; call: number; connection: string; model: string; sampling?: Sampling; maxTokens?: number; messages: number; tools: number; request?: string; toolTokens?: number; openingTokens?: number; parts?: RequestPart[]; sinceLast?: number } | { kind: "call_ended"; call: number; model: string; text: string; thinking?: string; toolCalls: ToolCallView[]; stop: string; usage: Usage; ms: number; error?: string; cache?: CallCache } | { kind: "call_failed"; call: number; failure: CallFailureKind; words: string; at: CallBreakPoint; status?: number; tries: number; retries: number; retried: boolean; wait?: number; asked?: number; category?: string; kept?: string } | { kind: "call_fallback"; call: number; failure: CallFailureKind; from: { connection: string; model: string }; to?: { connection: string; model: string }; error?: string } | { kind: "connection_wait"; connection: string; for: "minute" | "place"; ms?: number } | { kind: "waiting"; for: "tool" | "agent"; callId: string; tool: string; ms?: number } | { kind: "connection_stand_in"; named: string; used: string } | { kind: "effort_lowered"; connection: string; model: string; asked: Effort; sent: Effort } | { kind: "warm_unmade"; why: "unreplayable" } | { kind: "tool_started"; callId: string; tool: string; args: JsonValue; via?: "tool_use" } | { kind: "tool_update"; callId: string; tool: string; partial: ToolResult } | { kind: "tool_ended"; callId: string; tool: string; result: ToolResult; clean: boolean; endedRun: boolean; ms: number; permission?: CallPermission; refused?: CallRefusal } | { kind: "rule_fired"; firing: RuleFiring } | { kind: "rule_failed"; rule: string; path: string; why: "time"; length: number } | { kind: "rule_failed"; rule: string; path: string; why: "command"; detail: string } | { kind: "rule_failed"; rule: string; path: string; why: "judge"; detail: string } | { kind: "rule_waiting"; rule: string; path: string; thing: { kind: "hook" | "rule-command" | "command-tool" | "mcp-server" | "http-tool" | "connection"; name: string; target: string }; state: "waiting" | "off" } | { kind: "hook"; hook: string; on: HookEvent; outcome: "ok" | "added" | "changed" | "blocked" | "failed" | "timed-out"; ms: number; callId?: string; text?: string } | { kind: "approval_asked"; callId: string; tool: string; lane: string } | { kind: "approval_answered"; callId: string; tool: string; lane: string; answer: { go: true } | { go: false; reason?: string } } | { kind: "prompt_notices"; notices: PromptNotice[]; pictures?: { message: number; count: number }[] } | { kind: "todo"; items: { text: string; done: boolean }[] } | { kind: "limit"; hit: LimitHit } | { kind: "paused"; call: number } | { kind: "resumed"; call: number; ms: number } | { kind: "said"; call: number; text: string } | { kind: "released"; release: Release } | { kind: "progress_missing"; time: number } | { kind: "compacted"; session: string; reason: "would-not-fit" | "refused" | "asked" | "fold"; of: "turns" | "run"; before: number; after: number; keptTurns?: number } | { kind: "window"; action: "let_go" | "note" | "restore" | "handoff"; items: { id: string; tokens: number }[]; sparedTokens: number; costTokens: number } | { kind: "session"; session: string; change: "opened" | "closed" | "forked" | "reopened" | "unreadable"; from?: string; turn?: string; by?: "user"; reason?: string } | { kind: "job"; job: JobView } | { kind: "agent_ended"; status: "done" | "asked" | "limit" | "stopped" | "failed"; limit?: LimitHit; usage: Usage } | { kind: "run_ended"; outcome: RunOutcome };
 
 /** An event of RPH's, numbered within its run, with who did it and where; for a sub-agent or a job, the agent, run and tool call that started it. No agent for a record of the host's word outside any agent's work (a session opened, closed, forked or opened again by a call of the sessions API). */
 export interface TraceRecord {
@@ -4438,6 +4499,15 @@ export interface TurnMoments {
   wait: { from: number; to: number }[] | null;
 }
 
+/** More of the turn's own limits for the run that goes on, added to what they are: model calls, tokens sent, tokens written, rounds of tool calls, seconds. */
+export interface TurnMore {
+  calls?: number;
+  tokensIn?: number;
+  tokensOut?: number;
+  toolRounds?: number;
+  seconds?: number;
+}
+
 /** One turn, read on from where a page has read to, and each of its runs. */
 export interface TurnReply {
   id: TurnId;
@@ -4465,7 +4535,7 @@ export interface TurnReply {
   /** The message of the empty reply this turn left in the chat, where it ended before a word of its reply went out and that reply still stands there empty (read from Lumiverse now); null for any other turn. It stays unless the setting lumiverse.reply.removeEmpty takes it away. */
   emptyReply: string | null;
   /** Why its reply failed, when it did: its reply's run's, never a Settle now run's (that one is among its runs). */
-  error: { code: "no-reply" | "limit" | "provider" | "stopped" | "failed" | "no-definition" | "no-tags" | "hook"; hook?: string; limit?: LimitHit; detail?: string; agent?: string; text?: string; broke?: { failure: CallFailureKind; tries: number; category?: string; connection?: string } } | null;
+  error: { code: "no-reply" | "limit" | "provider" | "stopped" | "failed" | "no-definition" | "no-tags" | "hook" | "resume"; resume?: ResumeRefusal; hook?: string; limit?: LimitHit; detail?: string; agent?: string; text?: string; broke?: { failure: CallFailureKind; tries: number; category?: string; connection?: string } } | null;
   /** Its runs' events as far as the read reaches, in order: of the run asked for (the turn's first when none), those numbered `from` on; and every record of each run that began after it. */
   trace: TraceRecord[];
   /** The lore of the turn's prompt, by id, as its intake kept it: the entries Lumiverse activated for it (Lumiverse's ids), and the entries its lore map showed the Author (RPE's ids, as the map writes them). */
@@ -4520,8 +4590,8 @@ export interface TurnRow {
   runs: TurnRunRow[];
 }
 
-/** A run's kind: the kind of turn Lumiverse asked for, or a Settle now run, where the player asked the Author to settle an edit now and nothing is written to the chat. */
-export type TurnRunKind = "new" | "swipe" | "regenerate" | "continue" | "impersonate" | "settle";
+/** A run's kind: the kind of turn Lumiverse asked for; a Settle now run, where the player asked the Author to settle an edit now and nothing is written to the chat; or a resume, which went on with its turn's work where an earlier run of it stopped before it finished. */
+export type TurnRunKind = "new" | "swipe" | "regenerate" | "continue" | "impersonate" | "settle" | "resume";
 
 /** One run of a turn as the list gives it: its place among the turn's runs, its kind, where it stands, why its reply failed when it did, when its moments happened (its reply released among them) and what it spent. */
 export interface TurnRunRow {
@@ -4530,7 +4600,7 @@ export interface TurnRunRow {
   kind: TurnRunKind;
   status: TurnState;
   /** Why the reply failed, when it did. */
-  error: { code: "no-reply" | "limit" | "provider" | "stopped" | "failed" | "no-definition" | "no-tags" | "hook"; hook?: string; limit?: LimitHit; detail?: string; agent?: string; text?: string; broke?: { failure: CallFailureKind; tries: number; category?: string; connection?: string } } | null;
+  error: { code: "no-reply" | "limit" | "provider" | "stopped" | "failed" | "no-definition" | "no-tags" | "hook" | "resume"; resume?: ResumeRefusal; hook?: string; limit?: LimitHit; detail?: string; agent?: string; text?: string; broke?: { failure: CallFailureKind; tries: number; category?: string; connection?: string } } | null;
   timings: TurnMoments;
   /** What this run alone spent: model calls and tokens. */
   usage: Usage;
@@ -5446,6 +5516,16 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
+  /** The chat's turns that stopped before they finished and whose work can be gone on with, the newest first, each as RPH keeps it: why it stopped, the error's own words, the work that stands, its lead, and the points it can go back to. One RPH no longer keeps is let go as it is read. */
+  "GET /api/v1/chats/:chat/halted": {
+    params: { chat: string };
+    query: Record<string, never>;
+    body: undefined;
+    reply: HaltedReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
   /** How RPE's hide of the chat's old messages in Lumiverse stands: how many it holds as hidden and the first and last of them along the path, how many he showed again himself, the chat's `history.hide` setting, whether a hide or an unhide goes on, and the last failure while no later one ended well. */
   "GET /api/v1/chats/:chat/history/hidden": {
     params: { chat: string };
@@ -6356,6 +6436,36 @@ export interface ApiRoutes {
     long: false;
     joined: true;
   };
+  /** Goes on with a turn that stopped before it finished (Resume): Lumiverse is asked for the chat's reply again, as a continue of the message that holds what went out where it still shows it, else a regenerate of it, or a reply after the player's message where it is gone; the request it sends goes on with the turn's work, on another connection, model or effort, from an earlier point, or with more of its limits, as the body says. Answers the generation begun, or why nothing began. */
+  "POST /api/v1/chats/:chat/turns/:turn/go-on": {
+    params: { chat: string; turn: string };
+    query: Record<string, never>;
+    body: GoOnAsk;
+    reply: GoOnReply;
+    paged: false;
+    long: false;
+    joined: true;
+  };
+  /** One turn of the chat that stopped before it finished, as the chat's list gives it; an empty list where it cannot be gone on with. */
+  "GET /api/v1/chats/:chat/turns/:turn/halted": {
+    params: { chat: string; turn: string };
+    query: Record<string, never>;
+    body: undefined;
+    reply: HaltedReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Lets a turn that stopped before it finished go (Discard this attempt): an attempt that saved nothing is dropped with its changes that were not yet applied, and its empty reply taken away where lumiverse.reply.removeEmpty is on; one whose reply went out in part keeps that reply and its changes. Says whether the turn was kept to go on with. */
+  "POST /api/v1/chats/:chat/turns/:turn/let-go": {
+    params: { chat: string; turn: string };
+    query: Record<string, never>;
+    body: undefined;
+    reply: LetGoReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
   /** Whether a turn runs now and whether his pause holds it, read at once, for a page opened while it runs. */
   "GET /api/v1/chats/:chat/turns/:turn/live": {
     params: { chat: string; turn: string };
@@ -7036,11 +7146,21 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
-  /** Resumes an interrupted job from the last call its own session holds, with what it had done and spent. */
-  "POST /api/v1/jobs/:job/resume": {
+  /** What of a job that was interrupted by a restart, failed or was cancelled can be gone on with: its first agent's whole answers as points to go back to, and whether its work is whole (false: rebuilt without its thinking); or why it cannot be. */
+  "GET /api/v1/jobs/:job/resumable": {
     params: { job: string };
     query: Record<string, never>;
     body: undefined;
+    reply: JobResumable;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Goes on with a job that was interrupted by a restart, failed or was cancelled, the same job, from the last call its own session holds, with what it had done and spent: as it stood, or on another connection, model or effort for its first agent, from an earlier point of its work (what its tools wrote after it stands), or with more of its limits, as the body says. */
+  "POST /api/v1/jobs/:job/resume": {
+    params: { job: string };
+    query: Record<string, never>;
+    body: { connection?: string; model?: string; effort?: Effort; from?: number; more?: JobLimitsAsk };
     reply: JobReply;
     paged: false;
     long: false;
@@ -8174,6 +8294,8 @@ export interface LiveKinds {
   job: { job: JobRow };
   /** A turn ended before a word of its reply went out, and the empty reply Lumiverse kept for it stays in the chat, by its turn and message; `off` says the setting lumiverse.reply.removeEmpty is off (false: it is on, and taking the reply away failed). The page says what to do with it. */
   empty_reply: { turn: string; message: string; off: boolean };
+  /** A turn of the chat stopped before it finished and its work can be gone on with, by its turn, the message its reply went to (null where Lumiverse kept none) and why it stopped; or such a turn was gone on with to its end or let go (`gone`). The line under its reply, the HUD and the drawer offer Resume while it stands. */
+  turn_halted: { turn: string; message: string | null; cause: "failed" | "stopped" | "limit" | "restart" } | { turn: string; gone: true };
   /** What the agent of one of his Assistant's threads writes, as it writes it: a progress line, a piece of its thinking (with whose it is) or of its words, the end of its answer, or how it failed. The thread's run's trace comes beside it. */
   talk: { talk: string; say: "progress" | "thinking" | "content" | "finish" | "error"; text?: string; agent?: string; error?: JsonValue };
   /** RPE's hide of old messages in Lumiverse for the chat ended: `done` with how many it hid (`hidden`) or showed again (`shown`), or `failed` with the words of why (the next turn tries again). The chat's activity line shows a failure. */

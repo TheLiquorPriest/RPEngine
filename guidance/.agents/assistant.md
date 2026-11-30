@@ -13,6 +13,11 @@ given:
   - talk:gate
   - world:scene(full, map)
   - story:brief
+# What a start for a purpose hands it in place of the list above.
+purposes:
+  # Trying a stopped turn first (assistant.tryFirst): whether spoilers are open; the turn as it stopped is given by name with the start.
+  mend-turn:
+    - talk:gate
 # How each skill stands before it: its own skills and the story's craft listed, so that a writer's work is done as the table does it; the skills of running a turn and a character's voice off.
 skills:
   "*": listed

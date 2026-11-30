@@ -27,6 +27,10 @@ import { STORY_OPS } from "../story/fold";
 import type { Turns } from "./lane";
 import { guidanceTexts } from "./texts";
 import { NO_SESSION, PARTS, replyErrorWords } from "./turns";
+import { haltedShownOf } from "./resume";
+import { haltedShown } from "./shapes";
+
+const field = shape.field;
 
 const T = shape.text();
 
@@ -51,6 +55,7 @@ const replyLine = shape.named(
     lanes: shape.list(laneShown),
     marks: shape.list(shape.object({ kind: T })),
     unfinished: shape.nullable(shape.object({ why: T, settle: shape.yesNo() })),
+    halted: field(shape.nullable(haltedShown), "Where the reply's turn stopped before it finished and its work can be gone on with: the turn as RPH keeps it, which the line offers to go on with in place of why its record was not finished."),
   }),
 );
 
@@ -226,7 +231,7 @@ export async function replyLines(turns: Pick<Turns, "store" | "marks" | "runs">,
   const lineOf = (message: string): Line => {
     const entry = path.get(message)?.entry;
     if (entry === undefined || entry.turn === null) {
-      return { message, played: false, empty: entry?.hash === textHash(""), engine: null, turn: null, joined: null, time: null, place: null, lanes: [], marks: [], unfinished: null };
+      return { message, played: false, empty: entry?.hash === textHash(""), engine: null, turn: null, joined: null, time: null, place: null, lanes: [], marks: [], unfinished: null, halted: null };
     }
     let turn = entry.turn;
     let joined: Line["joined"] = null;
@@ -251,6 +256,7 @@ export async function replyLines(turns: Pick<Turns, "store" | "marks" | "runs">,
       ...lines,
       marks: turns.marks.ofTurn(user, turn).map((m) => ({ kind: m.kind })),
       unfinished: why === null ? null : { why, settle: settles === turn },
+      halted: null,
     };
   };
   // His own messages, and ids the chat's path does not hold, are left out; each reply once, in the path's order.
@@ -283,7 +289,7 @@ export async function replyLines(turns: Pick<Turns, "store" | "marks" | "runs">,
   return ids.flatMap((id) => shown.get(id) ?? []);
 }
 
-export function replyRoutes(turns: Pick<Turns, "store" | "marks" | "runs" | "files" | "env" | "writes">) {
+export function replyRoutes(turns: Pick<Turns, "store" | "marks" | "runs" | "files" | "env" | "writes" | "lane">) {
   const failed = (error: unknown): void => {
     if (!(error instanceof WritesClosed)) turns.env.log.warn("The lines under replies worked out could not be stored; the next read after a restart works them out again.", { error: error instanceof Error ? error.message : String(error) });
   };
@@ -305,7 +311,15 @@ export function replyRoutes(turns: Pick<Turns, "store" | "marks" | "runs" | "fil
         const scope = { user, chat: params.chat, session: NO_SESSION };
         const part = await loadGuidance(turns.files, scope).part(PARTS.errors);
         const errors = part?.format === "lines" ? part : undefined;
-        return { replies: await replyLines(turns, user, params.chat, query.ids.split(",").filter((id) => id !== ""), errors, await lineWords(turns, user, params.chat), keep) };
+        const lines = await replyLines(turns, user, params.chat, query.ids.split(",").filter((id) => id !== ""), errors, await lineWords(turns, user, params.chat), keep);
+        // A stopped turn kept to go on with is offered under the message its reply went to, played or empty, in place of why its record was not finished.
+        const halted = await turns.lane.halted(user, params.chat);
+        return {
+          replies: lines.map((line) => {
+            const found = halted.find((h) => h.row.message === line.message);
+            return found === undefined ? line : { ...line, unfinished: null, halted: haltedShownOf(found.row, found.resumable) };
+          }),
+        };
       },
     }),
   ] as const;

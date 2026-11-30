@@ -46,6 +46,7 @@ import { turnSettings } from "./settings";
 import { namedIn, namedStretches, SCENE_WINDOW, scenesAcross, stageAt, stageCues } from "./stage";
 import { guidanceTexts } from "./texts";
 import { castLayouts, DRAWN_MAP, drawnLayer, PARTS, tokenCount } from "./turns";
+import { TURN_HALTED_ITEM } from "./try-first";
 import { type Compiled, compiledWorld } from "./world-overview";
 
 export interface EventsDeps {
@@ -53,6 +54,8 @@ export interface EventsDeps {
   writes: Writes;
   store: Store;
   runs: Runs;
+  /** A stopped turn of the scope's chat as the item `turn:halted(<turn>)` lays it out (`try-first.ts`): given to the Assistant trying it first. */
+  haltedItem?(scope: Scope, turn: string): Promise<string | null>;
   /** The agents' files, for the parts the cast's views are laid out by. */
   files: FilesPort;
   /** A character's sources read live, shown with its base. */
@@ -239,6 +242,8 @@ async function turnView(r: Reading, ref: string): Promise<string | null | undefi
     case VIEWS.mapDrawn:
       return await drawnMap(r.deps, r.scope);
   }
+  const halted = TURN_HALTED_ITEM.exec(ref)?.[1];
+  if (halted !== undefined) return (await r.deps.haltedItem?.(r.scope, halted)) ?? null;
   const scene = sceneOf(ref);
   return scene === null ? undefined : sectionOf(await r.world(scene.maps), "horizon");
 }

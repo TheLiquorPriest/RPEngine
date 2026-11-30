@@ -1,5 +1,5 @@
 ---
-description: The sentences the Assistant's runs tools answer with (runs_list, run_stop, run_pause, run_say, approval_answer, chat_settle). A tool's answer is data from RPE and these lines, filled with that data. One line per name, a name, a colon, then its text. Change the words freely. Delete a line and that answer is given with no words.
+description: The sentences the Assistant's runs tools answer with (runs_list, run_stop, run_pause, run_say, approval_answer, chat_settle, turn_halted, turn_go_on). A tool's answer is data from RPE and these lines, filled with that data. One line per name, a name, a colon, then its text. Change the words freely. Delete a line and that answer is given with no words.
 format: lines
 ---
 runs_listed: {{n}} {{#one}}run{{/one}}{{^one}}runs{{/one}} at work{{#anyHeld}}, {{held}} held by the user's pause{{/anyHeld}}; {{waiting}} {{#oneQuestion}}question waits{{/oneQuestion}}{{^oneQuestion}}questions wait{{/oneQuestion}} for the user's word.
@@ -19,3 +19,7 @@ settle_begun: Settle now is begun on the chat's newest turn {{turn}}: the run {{
 turn_joined: Turn {{turn}} was joined to turn {{joined}}: ask for turn {{joined}} instead.
 refused: RPE did not do it, and nothing was changed: {{why}}
 not_given: RPE gave no way to stop a turn here, so nothing was done.
+turn_halted_none: {{#turn}}Turn {{turn}} cannot be gone on with: it did not stop before it finished, or its work is no longer kept.{{/turn}}{{^turn}}No turn of this chat stopped before it finished with its work kept.{{/turn}}
+turn_halted_listed: {{n}} {{#one}}turn of this chat stopped{{/one}}{{^one}}turns of this chat stopped{{/one}} before {{#one}}it{{/one}}{{^one}}they{{/one}} finished, with the work kept to go on with.
+turn_go_on_started: Turn {{turn}} goes on{{#connection}} on {{connection}}{{/connection}}{{#from}} from call {{from}}{{/from}}; {{#keep}}the rest of the chat's reply is being written after what went out.{{/keep}}{{^keep}}the chat's reply is being written again.{{/keep}}
+turn_go_on_refused: Turn {{turn}} did not go on: {{#is.none}}nothing of it can be gone on with any more{{/is.none}}{{#is.left}}it left the chat's path, or a later run took its place{{/is.left}}{{#is.running}}a run of the chat is under way{{/is.running}}{{#is.asked}}going on with a turn of the chat was asked already, and its reply is on its way{{/is.asked}}{{#is.point}}it has no call {{call}} to go back to{{/is.point}}{{#is.not_started}}the chat application would not start the reply: {{words}}{{/is.not_started}}.

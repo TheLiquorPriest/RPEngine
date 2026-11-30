@@ -1,18 +1,36 @@
 // The Assistant's `runs` family: what is going on now, and the user's hand on it, as the Live page and a turn's card offer it
 // (`src/turn/live-routes.ts`, `src/turn/routes.ts`, `src/turn/review.ts`): the runs at work with the questions waiting for the user's
-// word, a turn's run stopped, held before its next call and let go, a word said to the lead of a turn's run, and the user's yes or no to a
-// write a lane set to Confirm is waiting on. The tools call the routes' own functions (`liveOps`, `turnOps.stop`, `reviewOps`), so each does
-// what the page's control does, as the user's own act. A job's run is stopped with owner_job_cancel.
+// word, a turn's run stopped, held before its next call and let go, a word said to the lead of a turn's run, the user's yes or no to a
+// write a lane set to Confirm is waiting on, and a turn that stopped before it finished read and gone on with, as the line under its
+// reply offers it. The tools call the routes' own functions (`liveOps`, `turnOps.stop`, `turnOps.halted`, `turnOps.goOn`, `reviewOps`),
+// so each does what the page's control does, as the user's own act. A job's run is stopped with owner_job_cancel.
 
-import type { JsonValue } from "rp-harness/contract";
+import type { Effort, JsonObject, JsonValue } from "rp-harness/contract";
 import type { Reply } from "../../iface/kit";
-import { TEXT, YES_NO } from "../../iface/kit";
+import { oneOf, TEXT, WHOLE, YES_NO } from "../../iface/kit";
 import { JoinedTurnError } from "../../store";
 import { liveOps } from "../../turn/live-routes";
 import { reviewOps } from "../../turn/review";
 import { type AssistantCall, type AssistantFamily, receipt } from "../kit";
 import { plain } from "../plain";
 import { refusing } from "../refused";
+
+/** The efforts a lead can be set to think at. */
+const EFFORTS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+
+/** More of a turn's own limits, each a whole number: model calls, tokens sent, tokens written, rounds of tool calls, seconds. */
+const MORE: JsonObject = { type: "object", properties: { calls: WHOLE, tokensIn: WHOLE, tokensOut: WHOLE, toolRounds: WHOLE, seconds: WHOLE } };
+
+/** The more of a turn's limits an argument gives; none where it gives none. */
+function moreOf(value: JsonValue | undefined): Record<string, number> | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const out: Record<string, number> = {};
+  for (const key of ["calls", "tokensIn", "tokensOut", "toolRounds", "seconds"]) {
+    const n = value[key];
+    if (typeof n === "number" && Number.isInteger(n) && n > 0) out[key] = n;
+  }
+  return Object.keys(out).length === 0 ? undefined : out;
+}
 
 function text(value: JsonValue | undefined): string {
   return typeof value === "string" ? value.trim() : "";
@@ -152,6 +170,55 @@ export const family: AssistantFamily = {
           // Settle now: a run on the chat's newest turn that writes nothing into the chat; a refusal is told in the turn-errors part's words.
           const settling = await turns.settle(call.scope.user, chat);
           return receipt(call.reply().line("settle_begun", { turn: settling.turn, run: settling.run }).data({ chat, turn: settling.turn, run: settling.run }), { changed: [`turn:${settling.turn}`], changes: [] });
+        });
+      },
+    },
+    {
+      name: "turn_halted",
+      tier: "read",
+      at: "chat",
+      properties: { turn: TEXT },
+      required: [],
+      example: {},
+      async run(args, call) {
+        const chat = chatOf(call);
+        return await acting(call, async () => {
+          const turns = call.deps.services.turnReads?.().turns;
+          if (turns === undefined) return call.reply().line("not_given").fail();
+          const turn = text(args.turn);
+          const { halted } = await turns.halted(call.scope.user, chat, turn === "" ? undefined : turn);
+          if (halted.length === 0) return call.reply().line("turn_halted_none", turn === "" ? {} : { turn }).data({ chat, halted: [] });
+          return call.reply().line("turn_halted_listed", { n: halted.length, one: halted.length === 1 }).data({ chat, halted: plain(halted) });
+        });
+      },
+    },
+    {
+      name: "turn_go_on",
+      tier: "write",
+      at: "chat",
+      properties: { turn: TEXT, connection: TEXT, model: TEXT, effort: oneOf(EFFORTS), from: WHOLE, more: MORE },
+      required: ["turn"],
+      example: { turn: "a-turn-id", connection: "Spare" },
+      async run(args, call) {
+        const chat = chatOf(call);
+        return await acting(call, async () => {
+          const turns = call.deps.services.turnReads?.().turns;
+          if (turns === undefined) return call.reply().line("not_given").fail();
+          const turn = text(args.turn);
+          const connection = text(args.connection);
+          const model = text(args.model);
+          const effort = text(args.effort);
+          const from = typeof args.from === "number" && Number.isInteger(args.from) ? args.from : undefined;
+          const more = moreOf(args.more);
+          const answer = await turns.goOn(call.scope.user, chat, turn, {
+            ...(connection === "" ? {} : { connection }),
+            ...(model === "" ? {} : { model }),
+            ...(effort === "" ? {} : { effort: effort as Effort }),
+            ...(from === undefined ? {} : { from }),
+            ...(more === undefined ? {} : { more }),
+          });
+          if (!("started" in answer)) return call.reply().line("turn_go_on_refused", { turn, is: { [answer.refused.replace("-", "_")]: true }, ...("call" in answer ? { call: answer.call } : {}), ...("words" in answer ? { words: answer.words } : {}) }).data({ chat, turn, answer: plain(answer) }).fail();
+          return receipt(call.reply().line("turn_go_on_started", { turn, ...(connection === "" ? {} : { connection }), ...(from === undefined ? {} : { from }), keep: answer.started.shown === "keep" }).data({ chat, turn, started: plain(answer.started) }), { changed: [`turn:${turn}`], changes: [] });
         });
       },
     },

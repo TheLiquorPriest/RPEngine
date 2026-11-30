@@ -201,6 +201,7 @@ const GROUPS: Readonly<Record<string, readonly [group: string, section: string]>
   progress: ["The reply", "Turns and replies"],
   permissions: ["Write permissions", "Turns and replies"],
   trace: ["What is kept of a turn", "Turns and replies"],
+  resume: ["Going on with a turn that stopped", "Turns and replies"],
   prompt: ["What is kept of a turn", "Turns and replies"],
   live: ["What you see while a turn runs", "Turns and replies"],
   turns: ["Lists of turns", "Turns and replies"],

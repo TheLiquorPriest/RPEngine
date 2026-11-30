@@ -43,7 +43,8 @@ import { replyRoutes } from "./replies";
 import { stateRoutes } from "./state-routes";
 import { talkRoutes } from "./talk-routes";
 import { worldRoutes } from "./world-routes";
-import { type ChangeView, chatsReply, fileReply, folderReply, requestReply, type RunView, settleReply, stopReply, type TurnFileEntry, turnReply, turnsReply, valuesShown, worldReply } from "./shapes";
+import { type ChangeView, chatsReply, fileReply, folderReply, goOnAsk, goOnReply, haltedReply, letGoReply, requestReply, type RunView, settleReply, stopReply, type TurnFileEntry, turnReply, turnsReply, valuesShown, worldReply } from "./shapes";
+import { haltedShownOf } from "./resume";
 import { FEEDBACK_CONFIRMED, FEEDBACK_CORRECTED, FEEDBACK_TOLD, NO_SESSION } from "./turns";
 
 /** What the world's tree shows when the page names nothing: the world, one level in, each level with its own values. */
@@ -454,6 +455,19 @@ export function turnOps(deps: TurnRoutesDeps) {
       if ("refused" in settling) throw new RouteError(409, settling.refused);
       return settling;
     },
+    /** The chat's turns that stopped before they finished and can be gone on with, the newest first; or one of them. */
+    async halted(user: string, chat: string, turn?: string) {
+      return { halted: (await turns.lane.halted(user, chat, turn)).map((found) => haltedShownOf(found.row, found.resumable)) };
+    },
+    /** Goes on with a stopped turn (Resume): Lumiverse is asked for the reply again, which goes on with the turn's work; or why nothing began. */
+    async goOn(user: string, chat: string, turn: string, ask: Infer<typeof goOnAsk>) {
+      notJoined(user, chat, turn);
+      return await turns.lane.goOn(user, chat, turn, ask);
+    },
+    /** Lets a stopped turn go (Discard this attempt): an attempt that saved nothing is dropped with what it staged. */
+    async letGo(user: string, chat: string, turn: string) {
+      return { let: await turns.lane.letGo(user, chat, turn) };
+    },
     /** One file of a turn's folder, by its path below the folder, as text; no path leaves the folder. */
     async file(user: string, chat: string, turn: string, path: string) {
       const { scope, folder } = await filesOf(user, chat, turn);
@@ -557,6 +571,44 @@ export function turnRoutes(deps: TurnRoutesDeps) {
       reply: settleReply,
       // The run begins and goes on after the answer, which names it; a refusal is told in the turn-errors part's words.
       handle: ({ user, params }) => ops.settle(user, params.chat),
+    }),
+    route({
+      method: "GET",
+      path: "/api/v1/chats/:chat/halted",
+      access: "page",
+      group: "turns",
+      does: "The chat's turns that stopped before they finished and whose work can be gone on with, the newest first, each as RPH keeps it: why it stopped, the error's own words, the work that stands, its lead, and the points it can go back to. One RPH no longer keeps is let go as it is read.",
+      reply: haltedReply,
+      handle: ({ user, params }) => ops.halted(user, params.chat),
+    }),
+    route({
+      method: "GET",
+      path: "/api/v1/chats/:chat/turns/:turn/halted",
+      access: "page",
+      group: "turns",
+      does: "One turn of the chat that stopped before it finished, as the chat's list gives it; an empty list where it cannot be gone on with.",
+      reply: haltedReply,
+      handle: ({ user, params }) => ops.halted(user, params.chat, params.turn),
+    }),
+    route({
+      method: "POST",
+      path: "/api/v1/chats/:chat/turns/:turn/go-on",
+      access: "page",
+      group: "turns",
+      does: "Goes on with a turn that stopped before it finished (Resume): Lumiverse is asked for the chat's reply again, as a continue of the message that holds what went out where it still shows it, else a regenerate of it, or a reply after the player's message where it is gone; the request it sends goes on with the turn's work, on another connection, model or effort, from an earlier point, or with more of its limits, as the body says. Answers the generation begun, or why nothing began.",
+      body: goOnAsk,
+      reply: goOnReply,
+      joined: true,
+      handle: ({ user, params, body }) => ops.goOn(user, params.chat, params.turn, body),
+    }),
+    route({
+      method: "POST",
+      path: "/api/v1/chats/:chat/turns/:turn/let-go",
+      access: "page",
+      group: "turns",
+      does: "Lets a turn that stopped before it finished go (Discard this attempt): an attempt that saved nothing is dropped with its changes that were not yet applied, and its empty reply taken away where lumiverse.reply.removeEmpty is on; one whose reply went out in part keeps that reply and its changes. Says whether the turn was kept to go on with.",
+      reply: letGoReply,
+      handle: ({ user, params }) => ops.letGo(user, params.chat, params.turn),
     }),
     route({
       method: "GET",

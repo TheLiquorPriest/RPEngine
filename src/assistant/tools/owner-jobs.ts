@@ -4,7 +4,7 @@
 // job is started, answered, cancelled, started again and its changes undone exactly as the page does it, as the user's own act and
 // tied to no turn. RPH's own `job_start` and `job_*` tools reach only the jobs an agent started; these are the user's.
 
-import type { JsonObject, JsonValue, JobLimits } from "rp-harness/contract";
+import type { Effort, JsonObject, JsonValue, JobLimits } from "rp-harness/contract";
 import { TEXT, TEXTS, WHOLE, YES_NO, oneOf } from "../../iface/kit";
 import type { BootstrapJobs } from "../../turn/bootstrap";
 import { jobOps } from "../../turn/job-routes";
@@ -267,7 +267,25 @@ export const family: AssistantFamily = {
       },
     },
     jobControl("owner_job_carry_on", { job: TEXT, limits: LIMITS }, ["job"], { job: "a-job-id", limits: { tokens: 200000 } }, "job_carried_on", (ops, user, args) => ops.carryOn(user, text(args.job), limitsOf(args.limits) ?? {})),
-    jobControl("owner_job_resume", { job: TEXT }, ["job"], { job: "a-job-id" }, "job_resumed", (ops, user, args) => ops.resume(user, text(args.job))),
+    jobControl(
+      "owner_job_resume",
+      { job: TEXT, connection: TEXT, model: TEXT, effort: oneOf(["off", "minimal", "low", "medium", "high", "xhigh", "max"]), from: WHOLE, more: LIMITS },
+      ["job"],
+      { job: "a-job-id" },
+      "job_resumed",
+      (ops, user, args) => {
+        const more = limitsOf(args.more);
+        const from = whole(args.from);
+        const effort = text(args.effort);
+        return ops.resume(user, text(args.job), {
+          ...(text(args.connection) === "" ? {} : { connection: text(args.connection) }),
+          ...(text(args.model) === "" ? {} : { model: text(args.model) }),
+          ...(effort === "" ? {} : { effort: effort as Effort }),
+          ...(from === undefined ? {} : { from }),
+          ...(more === undefined ? {} : { more }),
+        });
+      },
+    ),
     jobControl("owner_job_hold", { job: TEXT }, ["job"], { job: "a-job-id" }, "job_held", (ops, user, args) => ops.hold(user, text(args.job))),
     jobControl("owner_job_release", { job: TEXT }, ["job"], { job: "a-job-id" }, "job_released", (ops, user, args) => ops.release(user, text(args.job))),
     jobControl("owner_job_pause", { job: TEXT }, ["job"], { job: "a-job-id" }, "job_paused", (ops, user, args) => ops.pause(user, text(args.job))),
