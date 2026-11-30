@@ -85,6 +85,17 @@ RPE stopped (a restart, a crash, the machine going down) while a turn's run was 
 
 The **Connections** page shows each connection's limits, and where each comes from. With "Longest reply: not known", RPE sends that model no cap on a reply. With "Context window: not known", it cannot tell when a session nears the model's window, so a session's earlier turns are summarized only once the provider refuses a call as too long, which costs that call. A connection the migration carried may be like this: the migration gives it no limits of its own. Enter the model's **Context window** and **Longest reply** on the Connections page; **Test it** shows what the provider's list gives (see [A carried connection has no limits of its own](migration.md#a-carried-connection-has-no-limits-of-its-own)).
 
+## A tool's answer comes back cut short
+
+The shipped Author's instructions and its tools take about 50,000 tokens before the prompt and the briefing: about 29,000 for its instructions, with the skills that stand before it on every call, and about 20,500 for its tools, as RPE estimates them in this build. RPE holds each request to the model's context window less **Room kept for the answer** (`compaction.reserveTokens`, 16,384 tokens as shipped). On a model whose window leaves little above that, the prompt, the briefing and the turn's earlier answers come close to the line, and a tool's answer is cut to what still fits: to nothing, once no room is left. The model is told how much was left out, and the whole answer is kept in a file of the turn's folder; nothing in the chat says so. The turn's page shows each answer as it was cut, under **The run, step by step**, and the Sessions page lists any compaction made, under **Its compactions**.
+
+To give the Author room:
+
+- Run it on a connection whose model has a larger context window.
+- On the Connections page, enter the model's true **Context window** where none is known, and correct one that is lower than the model's; what you enter stands over what the provider's list gives.
+- On the Agents page, set the skills that stand before the Author on every call (the **Always** cells of the Skills grid, each saying what it adds to every call) to **Listed**.
+- Lower **Room kept for the answer**. The less is kept, the less room an answer has.
+
 ## A view will not load
 
 **"This view could not be loaded", with "Lumiverse did not serve the extension's second file (it answered …)".** Play, Build, the world's sheets and the HUD load from the extension's second file, `dist/widget.js`. A Lumiverse that does not serve an extension's widget file answers with an error for it. Run a Lumiverse that serves it (the staging branch does), and reload the page.
