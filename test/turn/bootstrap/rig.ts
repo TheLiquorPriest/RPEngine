@@ -8,7 +8,7 @@ import { RouteError } from "../../../src/app";
 import { BootstrapJobs, bootstrapRoutes } from "../../../src/turn/bootstrap";
 import type { RecordedRequest } from "rp-harness/testing/rig";
 import { callRoute } from "../../app/call";
-import { openTurnBed, type TurnBed, type TurnBedOptions, USER } from "../bed";
+import { AUTHOR_JOB_WINDOW, openTurnBed, type TurnBed, type TurnBedOptions, USER } from "../bed";
 
 export interface BootBed {
   b: TurnBed;
@@ -18,7 +18,8 @@ export interface BootBed {
 }
 
 export async function openBootBed(options: TurnBedOptions & { carried?: readonly string[] }): Promise<BootBed> {
-  const b = await openTurnBed(options);
+  // The bootstrap's job is led by the Author: its model's window holds the Author's start (`AUTHOR_JOB_WINDOW`).
+  const b = await openTurnBed({ contextWindow: AUTHOR_JOB_WINDOW, ...options });
   const jobs = new BootstrapJobs({ turns: () => b.turns });
   const routes = bootstrapRoutes({ jobs, carried: async () => options.carried ?? [], sizes: () => ({ default: 50, most: 500 }) });
   // The turn lane's hook: a name an agent is given that is none of RPH's own is the bootstrap's to give, as well as the lane's.

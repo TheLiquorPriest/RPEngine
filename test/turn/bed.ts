@@ -92,6 +92,13 @@ export interface TurnBedOptions {
   resumes?: TurnsOptions["resumes"];
 }
 
+/**
+ * A model window that holds the Author started as a job's agent (a bootstrap): RPH starts no agent whose start (its opening block,
+ * its brief and its tools' declarations, some 51,000 tokens of the Author's as shipped) passes its window less the compaction
+ * reserve (16,384), and the bed's own 64,000 leaves 47,616.
+ */
+export const AUTHOR_JOB_WINDOW = 128_000;
+
 /** The Author's answer in one call: its intent record, then its reply. */
 export function replying(reply: string, intent = "One exchange."): Answer {
   return { pieces: [{ text: `<intent>${intent}</intent>` }, { text: `<reply>${reply}</reply>` }] };
