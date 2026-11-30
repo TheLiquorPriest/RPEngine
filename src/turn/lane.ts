@@ -80,7 +80,10 @@ import { guidanceTexts } from "./texts";
 import { OwnJobs } from "./own-jobs";
 import { Talks } from "./talk";
 import { type TurnTrace, turnTrace } from "./trace";
-import { agentNaming, characterName, type MigratedSource, NO_SESSION, tokenCount, turnErrorWords, TurnLane } from "./turns";
+import { agentNaming, characterName, type MigratedSource, NO_SESSION, tokenCount, turnErrorWords, TURN_HALTED_KIND, TurnLane } from "./turns";
+import { HaltedTurns, harnessResumes, type ResumeSeam } from "./resume";
+import { haltedView, tryFirstStarter } from "./try-first";
+import type { Writes as LumiverseWrites } from "../adapter/lumiverse/writes";
 import { CallRows } from "./usage";
 
 /**
@@ -142,7 +145,8 @@ function placingJobs(harness: Harness, place: (user: string, chat: string) => Pr
       letGo: (user, id) => jobs.letGo(user, id),
       again: (user, id) => jobs.again(user, id),
       carryOn: (user, id, more) => jobs.carryOn(user, id, more),
-      resume: (user, id) => jobs.resume(user, id),
+      resume: (user, id, options) => jobs.resume(user, id, options),
+      resumable: (user, id) => jobs.resumable(user, id),
       answer: (user, id, answer) => jobs.answer(user, id, answer),
       tagCheck: (user, connection) => jobs.tagCheck(user, connection),
       tagChecks: (user) => jobs.tagChecks(user),
@@ -304,7 +308,7 @@ export interface TurnsOptions {
    * reply a turn left taken away where `lumiverse.reply.removeEmpty` is on (null where it is off);
    * null before it is mounted, or when RPE is not set up for a Lumiverse.
    */
-  lumiverse(): { reads: LumiverseReads; chat: ChatReads; stores: Stores; stopGeneration(generation: string): Promise<boolean>; feed?: Pick<IndexFeed, "foundEntries">; hints?: Pick<Hints, "named">; removeEmptyReply?(user: string, chat: string, message: string, swipe: number | null): Promise<boolean | null>; hide?: Pick<Hide, "setHidden"> } | null;
+  lumiverse(): { reads: LumiverseReads; chat: ChatReads; stores: Stores; stopGeneration(generation: string): Promise<boolean>; feed?: Pick<IndexFeed, "foundEntries">; hints?: Pick<Hints, "named">; removeEmptyReply?(user: string, chat: string, message: string, swipe: number | null): Promise<boolean | null>; hide?: Pick<Hide, "setHidden">; writes?: Pick<LumiverseWrites, "startGeneration"> } | null;
   /** The user's books, as the lore reads them. */
   books: LoreBooks;
   /** What a migration carried of a chat, for its first briefing on RPE. */
@@ -322,6 +326,8 @@ export interface TurnsOptions {
   /** In tests: RPE as a build before RPH's seat ran, with no database for RPH's root sessions (`Environment.durable`). */
   seat?: false;
   clock?: Clock;
+  /** RPH's resume as the lane reaches it (`resume.ts`); the seam over the harness this build is pinned to where none is given (tests give their own). */
+  resumes?: (harness: () => Harness) => ResumeSeam;
   /** A migrated turn's record as the old engine kept it, which the agents read (supplied by the composition from the migration's records). */
   carried?: CarriedPort;
   /** The world service Build's routes call, for the agents' world tools (supplied by the composition). */
@@ -391,6 +397,10 @@ export interface Turns {
   ownJobs: OwnJobs;
   /** Whether the Assistant's families reach a run: a thread, or a job he started himself. */
   reaches(scope: RunScope): Promise<boolean>;
+  /** The turns that stopped before they finished and can be gone on with. */
+  halted: HaltedTurns;
+  /** RPH's resume, through RPE's one seam to it: what the jobs' routes go on with a job by. */
+  resumes: ResumeSeam;
 }
 
 export function buildTurns(app: App, options: TurnsOptions): Turns {
@@ -490,7 +500,9 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
   // `web_search` over the provider he sets on the Connections page; off until he sets one. Where none is set the tool only answers so, and nothing leaves the machine, so no question is put to him for it.
   const web = webSearcher({ secrets: app.secrets, config: () => globalConfig(app.paths.files, app.log) });
   // His own jobs, which the Assistant's families reach as a thread (`own-jobs.ts`); a run they reach is a thread or one of these.
-  const ownJobs = new OwnJobs({ db: app.db, writes: app.writes, log: app.log, now: () => clock.now(), jobs: () => harness.jobs });
+  // Its look for a job RPE was not told of reads the records RPH keeps in RPE's store (`durable.jobs`), never RPH's jobs, which wait while
+  // RPH finds the jobs a restart cut off, and build such a job's tools as they find it.
+  const ownJobs = new OwnJobs({ db: app.db, writes: app.writes, log: app.log, now: () => clock.now(), jobs: () => durable.jobs });
   const reaches = async (scope: RunScope): Promise<boolean> => isTalk(scope) || (await ownJobs.reaches(scope));
   // A question a job of his waits on is told to the pages that follow his jobs, by the job's row, so the job's page reads it again.
   const jobAsked = (user: string, job: string): void => {
@@ -750,7 +762,29 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
   // force at the scope, the one the Agents page lists. A view given by name is a host's first, then the threads' (`talk:gate`, and a
   // chat's view in a run of no chat, which no host gives).
   const views = async (scope: RunScope, agent: AgentRef, ref: string): Promise<string | null> => (await options.views?.(scope, agent, ref)) ?? (await talks.view(scope, ref)) ?? null;
-  const eventsDeps: EventsDeps = { db: app.db, writes: app.writes, store, runs, files, sources, search: memorySearch, loreIndex, notes, suggestions, tools: async (scope, definition) => (await harness.definitions.list(scope)).find((d) => d.name === definition)?.tools ?? [], proposals: options.proposals, due, views, now: () => clock.now(), jobEnded: (user, chat, turn) => lane.sessionsAfter(user, chat, turn), jobTold: (job) => JOB_KIND.publish(app.live, LIVE_JOBS, { job: jobRowOf(job, globalConfig(app.paths.files, app.log)) }), kept: (user, chat, turn) => prompts.keptAt(user, chat, turn), log: app.log };
+  const eventsDeps: EventsDeps = {
+    db: app.db,
+    writes: app.writes,
+    store,
+    runs,
+    // The item the Assistant trying a stopped turn first is given (`try-first.ts`), as RPH keeps the turn now.
+    haltedItem: async (scope, turn) => (scope.chat === undefined ? null : await haltedView(haltedDeps, scope, (await lane.halted(scope.user, scope.chat, turn))[0])),
+    files,
+    sources,
+    search: memorySearch,
+    loreIndex,
+    notes,
+    suggestions,
+    tools: async (scope, definition) => (await harness.definitions.list(scope)).find((d) => d.name === definition)?.tools ?? [],
+    proposals: options.proposals,
+    due,
+    views,
+    now: () => clock.now(),
+    jobEnded: (user, chat, turn) => lane.sessionsAfter(user, chat, turn),
+    jobTold: (job) => JOB_KIND.publish(app.live, LIVE_JOBS, { job: jobRowOf(job, globalConfig(app.paths.files, app.log)) }),
+    kept: (user, chat, turn) => prompts.keptAt(user, chat, turn),
+    log: app.log,
+  };
   const events = turnEvents(eventsDeps);
   const env: Environment = {
     id: "rpe",
@@ -840,6 +874,9 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     log: app.log,
   };
   const harness = placingJobs(createHarness(env, { appName: "RPE", ...options.harness }), place);
+  const resumes = (options.resumes ?? harnessResumes)(() => harness);
+  const halted = new HaltedTurns(app.db, app.writes);
+  const haltedDeps = { files, runs, kept: (scope: RunScope & { turn: string }) => trace.kept(scope), harness: () => harness, log: app.log };
   // What the harness keeps that can grow with play, each by its own name, in the Runtime page's list beside RPE's.
   app.kept.addAll(() => harness.kept());
   // The tidy that runs by itself after a turn's reply has landed (item 10, `tree/tidy.ts`): off as shipped, and never of a chat with a turn going on.
@@ -896,6 +933,14 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     hide,
     tidy: (user) => void tidy.afterTurn(user),
     harness: () => harness,
+    resumes,
+    halted,
+    startGeneration: async (user, chat, how) => {
+      const writes = options.lumiverse()?.writes;
+      if (writes === undefined) throw new Error("RPE cannot reach Lumiverse to ask for the reply.");
+      return await writes.startGeneration(user, chat, how);
+    },
+    tryFirst: tryFirstStarter({ files, harness: () => harness, ownJobs, halted, told: (row) => TURN_HALTED_KIND.publish(app.live, row.chat, { turn: row.turn, message: row.message, cause: row.cause }), log: app.log }),
     owner,
     clock,
     log: app.log,
@@ -940,6 +985,6 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       return new Map(here.map((e) => [e.id, { tokens: e.hash === null ? null : Math.ceil(e.chars / settings.charsPerToken), status: e.status === "gone" ? null : e.status, lead: did?.get(e.id) ?? null }] as const));
     },
   };
-  built = { lane, store, harness, env, facts, files, chats, take, place, prompts, loreTurns, runs, requests, approvals, writes: app.writes, marks, trace, calls, lore, secretSettings, secretMarks, loreIndex, notes, suggestions, projection, meaning, stateIndex, given, sources, placeSources, castKnowledge, castJobs, hide, talks, ownJobs, reaches };
+  built = { lane, store, harness, env, facts, files, chats, take, place, prompts, loreTurns, runs, requests, approvals, writes: app.writes, marks, trace, calls, lore, secretSettings, secretMarks, loreIndex, notes, suggestions, projection, meaning, stateIndex, given, sources, placeSources, castKnowledge, castJobs, hide, talks, ownJobs, reaches, halted, resumes };
   return built;
 }

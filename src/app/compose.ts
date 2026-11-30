@@ -43,7 +43,7 @@ import { storyArea } from "../story/area";
 import { treeArea } from "../tree/area";
 import { harnessReads, levelFiles, MOUNTS, NO_CHAT, OwnFiles, RPE_GUIDANCE, storeOwner, treeReader } from "../tree";
 import { GLOBAL_FOLDERS } from "../tree/layout";
-import { MACHINE_CLOCK, NO_SESSION, tokenCount, turnSettings, type Turns } from "../turn";
+import { MACHINE_CLOCK, NO_SESSION, tokenCount, turnSettings, type Turns, type TurnsOptions } from "../turn";
 import { turnArea } from "../turn/area";
 import { globalConfig } from "../turn/settings";
 import { bootstrapArea } from "../turn/bootstrap/area";
@@ -66,6 +66,8 @@ export interface ComposeOptions {
   harness?: Pick<CreateHarnessOptions, "models" | "ids">;
   /** Tests only: RPE as a build before RPH's seat ran, with no database for RPH's root sessions, so each session is kept in its file. */
   seat?: false;
+  /** Tests only: RPH's resume as the lane reaches it, in place of the seam over the pinned harness. */
+  resumes?: TurnsOptions["resumes"];
 }
 
 export interface Composition {
@@ -119,6 +121,7 @@ export function compose(options: ComposeOptions = {}): Composition {
     ...(options.clock !== undefined ? { clock: options.clock } : {}),
     ...(options.harness !== undefined ? { harness: options.harness } : {}),
     ...(options.seat === false ? { seat: false as const } : {}),
+    ...(options.resumes !== undefined ? { resumes: options.resumes } : {}),
   });
   const made = (): Turns => {
     const turns = turn.turns();

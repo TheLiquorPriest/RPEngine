@@ -2,7 +2,7 @@
 // names its home as a file of the shipped set, as RPH's loader sees it (`set.ts`); `family guide` is a
 // row whose home is one file per family of tools (`.tools/<family>.md`), which no single path names.
 // The rows are the plan's own and the ones the build added for every shipped behaviour (N-11); the
-// reminders are in force only while the home each names is, and the six are all there are.
+// reminders are in force only while the home each names is, and the list below holds every one.
 
 export interface Row {
   /** The behaviour, as shipped. */
@@ -17,7 +17,10 @@ export interface Row {
 
 export const HOMES: readonly Row[] = [
   { behaviour: "The intent record, first: wants, scope, story lane, engine lane, needs", home: "TURN.md", off: "No record is written", test: "off" },
-  { behaviour: "Looking where the message points, then saying how deep to go and why (Direct, Assisted, Full)", home: "TURN.md", off: "No such line; the Author just answers", test: "off" },
+  { behaviour: "Looking where the message points, then saying how the turn is run in one line: how deep (Direct, Assisted, Full), why, and who writes the reply", home: "TURN.md", off: "No such line; the Author just answers", test: "off" },
+  { behaviour: "Choosing how a turn is run by what its reply carries for the story (little turns on it; something in it has to be right; the story turns on it), not by habit, its length second", home: "TURN.md", off: "The Author chooses its depth by habit, or by the length of the player's message", test: "edit" },
+  { behaviour: "A turn the story turns on is run at the table before a word of the reply is written: the Author and the GM take the moment beat by beat with the agents of the people in it, and the reply is made from what the table produced", home: "TURN.md", off: "The reply is written before the moment is run, or the moment is not run beat by beat", test: "edit" },
+  { behaviour: "In a direct turn whose reply is mostly one or two people talking: asking each one's own agent for what they say and do, and setting it into the reply, edited by the Author", home: "TURN.md", off: "The Author writes what they say itself", test: "edit" },
   { behaviour: "Settling the engine lane each turn, or saying nothing changed", home: "TURN.md", off: "The engine lane is recorded only when the Author happens to", test: "off" },
   { behaviour: "Asking the GM to set the map when a scene opens on a mapped place with nobody on it", home: "TURN.md", off: "Nobody is placed until someone asks", test: "off" },
   { behaviour: "Reading its own reply for what it established", home: "TURN.md", off: "Not done", test: "off" },
@@ -29,11 +32,17 @@ export const HOMES: readonly Row[] = [
   { behaviour: "When a scene ends, and when a chapter turns", home: "TURN.md", off: "The Author's own judgment, unprompted", test: "edit" },
   { behaviour: "Starting the mapping, indexing and summarizing jobs", home: "TURN.md", off: "Started only by you", test: "off" },
   { behaviour: "Writing a turn's steps down with `todo` when there are several", home: "TURN.md", off: "No list is kept", test: "off" },
-  { behaviour: "Keeping what the turn needs in its window and letting go of the rest; composing what an agent it starts is sent; giving heavy reading to an agent of its own", home: "TURN.md", off: "The Author carries everything it was given and every answer through every call", test: "off" },
+  { behaviour: "Keeping what the turn needs in its window and letting go of the rest: the trim once the intent is written (what is listed, what goes, what stays), and keeping the window clear as the turn goes", home: "TURN.md", off: "The Author carries everything it was given and every answer through every call", test: "off" },
+  { behaviour: "Turning the window over between the stages of a turn: a fresh window with a note of what was decided and what is left, keeping what the next stage is done from", home: "TURN.md", off: "The Author works every stage in the one window", test: "off" },
+  { behaviour: "Composing what an agent it starts is sent, and handing on what it holds by its name, not retold in the brief", home: "TURN.md", off: "Every agent is sent what its definition names, and a brief that retells what the Author holds", test: "off" },
+  { behaviour: "Giving heavy reading, and work that can be done apart, to agents of its own; asking a question where the answer is what it needs; an author-assistant for a part of its work that wants its judgment", home: "TURN.md", off: "The Author reads everything itself and does its work in a line", test: "off" },
   { behaviour: "Saying which activated lore entries it keeps once its intent is written, and letting the others go by name", home: "TURN.md", off: "Every activated entry is carried whole through every call of the turn", test: "off" },
   { behaviour: "Settling the turn once the reply is out as it is, from a fresh window by a handoff, or handed on to the keeper, by its own call", home: "TURN.md", off: "The Author settles in the window the reply was written in", test: "edit" },
-  { behaviour: "Handing the prose to the narrator when the threshold is met", home: "WRITING.md", off: "The Author writes every reply itself", test: "edit" },
-  { behaviour: "Reading a narrator's draft before release; sending it back with what to change, or cutting it", home: "WRITING.md", off: "Drafts go out unread", test: "edit: the hand-off is kept and the paragraph on the draft is changed" },
+  { behaviour: "Who writes a reply: the Author decides reply by reply, by what the reply carries and then its length, and says it in the line after its intent record; the narrator where the chat's notes on writing ask for a separate voice or a different model", home: "WRITING.md", off: "The Author writes every reply itself", test: "edit" },
+  { behaviour: "Handing the prose to the narrator: a brief, and what is attached to it by name (what people said and did as their own agents gave it, a ruling, a text), which is all the narrator has of the turn", home: "WRITING.md", off: "The Author briefs the narrator with its own account of what was said and done", test: "edit" },
+  { behaviour: "A reply written a part at a time: the first brief says what the whole is, each part is read before the next is briefed, kept in the turn's reply draft under its name, mended by the Author or written again, and released in order as the one reply", home: "WRITING.md", off: "A reply is written whole, or in parts nobody keeps", test: "edit" },
+  { behaviour: "Reading a draft before release, as the reply's editor: against its brief and the moment as it was decided; cutting what was added, or sending the part back with what to change", home: "WRITING.md", off: "Drafts go out unread", test: "edit: the hand-off is kept and the paragraph on the draft is changed" },
+  { behaviour: "A reply the story turns on is read by others before it goes: an author-assistant for each thing, handed the draft by name", home: "WRITING.md", off: "The Author alone reads a draft", test: "edit" },
   { behaviour: "What leads when story, lore and rules disagree; going on when a sum does not balance", home: "SIMULATION.md", off: "No order is given. Code applies and reports either way", test: "edit" },
   { behaviour: "When the GM rolls", home: "SIMULATION.md", off: "The GM's own judgment", test: "edit" },
   { behaviour: "Consent: look it up, ask the Author, a gap check before inventing; positions and plain layouts are not gaps", home: ".rules/consent.md", off: "Agents fill gaps as models do", test: "off" },
@@ -41,10 +50,18 @@ export const HOMES: readonly Row[] = [
   { behaviour: "Saving what matters before a compaction", home: ".rules/save-before-compaction.md", off: "Compaction goes straight ahead", test: "off" },
   { behaviour: "Saying where a recorded thing comes from", home: "ALL-AGENTS.md", off: "Sources are given only by chance", test: "off" },
   { behaviour: "Never deciding for the player's character", home: "ALL-AGENTS.md", off: "The model's own habits, and whatever the preset says", test: "edit, on a test preset with no line of its own about the player's character" },
+  { behaviour: "What a window is and how it is kept, for every agent that holds `window`: what it lists, `let_go`, `bring_back`, `handoff`, and the three moments to use it", home: "ALL-AGENTS.md", off: "An agent carries everything it was given and every answer through every call", test: "off" },
+  { behaviour: "Handing on what an agent holds by its name (`attach`), never retold", home: "ALL-AGENTS.md", off: "What an agent holds is retold in the brief of the one it starts", test: "off" },
+  { behaviour: "Asking for one thing out of a long text with `question`, where the answer is what is needed; reading it whole where the text is what will be written or ruled from", home: "ALL-AGENTS.md", off: "Every long text is read whole by the one who wants a line of it", test: "off" },
+  { behaviour: "Splitting work that falls into pieces with `task`: each piece an agent with a window and a brief of its own, a fork where it needs what is held, short receipts; splitting what is truly apart and deciding what is one thing yourself", home: "ALL-AGENTS.md", off: "Work that falls into pieces is done in a line", test: "off" },
   { behaviour: "What the narrator may add (texture, not facts), and not deciding for the player's character", home: ".agents/narrator.md", off: "The narrator writes as the prompt alone has it", test: "off" },
+  { behaviour: "What comes with the narrator's brief: what the Author attached (what people said and did as their own agents gave it, a ruling, a text), written from the words themselves", home: ".agents/narrator.md", off: "The narrator writes from the brief's account alone", test: "edit" },
+  { behaviour: "A part at a time, as the narrator writes it: that part's stretch and no more, gone on from in the same voice, the Author's changes standing, a part asked again written again whole", home: ".agents/narrator.md", off: "Each part is written as a whole reply", test: "edit" },
+  { behaviour: "What the narrator does with its window: lists what it holds, keeps the prompt whole, lets go of what it brought to mind or was handed for a part that now stands", home: ".agents/narrator.md", off: "The narrator carries what it brought to mind and was handed through every part", test: "off" },
   { behaviour: "How the GM rules, stages changes, decides what time brings due, and when it loads the map skill", home: ".agents/gm.md", off: "It answers what it is asked, its own way", test: "edit" },
   { behaviour: "How a character answers in a scene, and takes in what happened after it", home: ".agents/character.md", off: "It answers as the model would", test: "edit" },
   { behaviour: "What a character starts with of its own record and how it opens the rest: by its outline's lines and their sizes, the gist before the whole, a thing read whole before it is acted on or taken in", home: ".agents/character.md", off: "It works from what it was handed, and opens the rest by the tool's description alone", test: "edit" },
+  { behaviour: "How a character keeps what it went back over: what the moment needs stays in mind, what it has taken from is put down with a note, a great deal to go through is given to parts of itself", home: ".agents/character.md", off: "It carries everything it went back over through everything it does next", test: "edit" },
   { behaviour: "Casting: each member of a group chat is a principal; the rest by their part in the story", home: ".skills/casting/SKILL.md", off: "No casting until the Author does it unprompted", test: "edit" },
   { behaviour: "How a sandbox is run: a scene sheet, a round per moment, characters together; no agent for the player's character", home: ".skills/sandbox/SKILL.md", off: "The Author runs agents its own way", test: "edit" },
   { behaviour: "Map upkeep: placing by prose, lore and plain sense, marked assumed; a room grid where the map is too coarse or missing; measuring instead of guessing", home: ".skills/places-and-maps/SKILL.md", off: "The GM uses the map tools its own way", test: "edit" },
@@ -64,14 +81,17 @@ export const HOMES: readonly Row[] = [
   { behaviour: "A depth the player asked for on the composer: the turn played at that depth", home: "TURN.md", off: "The request is in the briefing and is weighed like anything else", test: "edit: changed to \"a requested depth is advice\", and the Turn page shows the Author choosing another" },
   { behaviour: "Redrawing the part of a principal's base the briefing lists as older than a bound source (§7.1 l.803; D-41)", home: "TURN.md", off: "No redraw is asked; the briefing goes on listing the base", test: "off" },
   { behaviour: "What the story is, by the chat's own choice: whose messages are the story, and whether the player's newest message is the turn's direction (R-176)", home: "TURN.md", off: "The Author reads the messages its own way; the chat tools still follow the setting", test: "edit" },
-  { behaviour: "The narrator's brief: the beats in order, the outcomes, what must and must not be said, the point of view", home: "WRITING.md", off: "The Author briefs the narrator its own way", test: "edit" },
+  { behaviour: "The narrator's brief: the point of view, the beats in order with each outcome decided, what must and must not be said, where it stops", home: "WRITING.md", off: "The Author briefs the narrator its own way", test: "edit" },
   { behaviour: "The narrator writing live only when the brief leaves nothing to add", home: "WRITING.md", off: "The Author chooses live or a draft its own way", test: "edit" },
   { behaviour: "What is tracked closely and what loosely", home: "SIMULATION.md", off: "Agents track what they happen to", test: "edit" },
   { behaviour: "Notes are notes: what should last goes through the state, cast or story tools", home: "ALL-AGENTS.md", off: "Facts may live only in notes; the Storage page shows where", test: "off" },
   { behaviour: "That the Author decides, and that the rules it reads are not its to set aside", home: ".agents/author.md", off: "The Author treats a rule like any other text", test: "edit" },
+  { behaviour: "Reading the list of skills against the turn once the intent is written and loading each whose moment the turn holds, in one step; the three that stand whole before the Author are not loaded again", home: ".agents/author.md", off: "Skills are loaded when the Author happens to think of them", test: "edit" },
   { behaviour: "Bringing the record in line with a released reply: both lanes with sources, beats, threads; asking the Author about anything unclear", home: ".agents/keeper.md", off: "When delegated, it records as the model would", test: "edit" },
   { behaviour: "Reading a range for a stated purpose and recording each thing where it belongs, with the message it came from; summarizing a stretch that has beats and no summary", home: ".agents/historian.md", off: "It reads and records as the model would", test: "edit" },
   { behaviour: "Reading and changing the record with the Author's tools, explaining what it did, never writing a reply into the chat", home: ".agents/assistant.md", off: "It answers as the model would; it holds no reply tool either way", test: "edit" },
+  { behaviour: "How the Assistant keeps its window, in its own terms: lists what it holds, lets go of what it has taken what it needed from, goes on in a fresh window before a new piece of work in a thread grown long, gives heavy reading to pieces of itself, hands on by name", home: ".agents/assistant.md", off: "It carries every answer of a long thread to its end", test: "edit" },
+  { behaviour: "Reading a draft the Author hands over: for the one thing the task names, against the record, what each person in it knows, the preset's contract or the brief; each finding with the draft's words and the place that speaks against them; no rewriting", home: ".agents/author-assistant.md", off: "It reads a draft as the model would, and may rewrite it", test: "edit" },
   { behaviour: "On a swipe or regenerate: another telling, not another world, unless the player's control or feedback asks for a fresh run with new rolls; reading why; not repeating the earlier attempt", home: "SWIPE.md", off: "A new reply written the Author's own way, the earlier attempts in view", test: "edit: changed to \"keep the prose, change the outcome\", and the next swipes change outcomes" },
   { behaviour: "After a deletion: checking what left with the deleted turns, and not referring to them", home: "DELETE.md", off: "The Author may refer to what was deleted", test: "off" },
   { behaviour: "Splitting a stretch of time into moments, and what each moment needs", home: ".skills/long-input/SKILL.md", off: "A long message is handled as one block", test: "edit" },
@@ -91,6 +111,7 @@ export const HOMES: readonly Row[] = [
   { behaviour: "What a compaction's summary keeps and drops: the text a summary is written from", home: ".prompts/compaction.md", off: "The summary is written without a brief of what to keep", test: "edit" },
   { behaviour: "The line an agent goes on under after a rule stopped its reply", home: ".prompts/continue-after-rule.md", off: "The agent goes on with no line said", test: "edit" },
   { behaviour: "How the judging model is asked a rule's question (kept under N-9)", home: ".prompts/judge.md", off: "The judging model is asked with no words of the owner's", test: "edit" },
+  { behaviour: "A skill set out whole before an agent is already before it, and is not loaded again", home: ".prompts/skills.md", off: "An agent may load again what stands before it", test: "edit" },
 ];
 
 /** Every home that is one file, each once. */
@@ -112,5 +133,9 @@ export const REMINDERS: readonly { file: string; needs: string | null }[] = [
   { file: ".rules/growth-waiting.md", needs: "TURN" },
   { file: ".rules/history-leaving.md", needs: "TURN" },
   { file: ".rules/window-heavy.md", needs: "TURN" },
+  { file: ".rules/window-open.md", needs: "TURN" },
   { file: ".rules/reply-missing.md", needs: null },
+  { file: ".rules/window-working.md", needs: null },
+  { file: ".rules/skills-due.md", needs: null },
+  { file: ".rules/skills-at-start.md", needs: null },
 ];

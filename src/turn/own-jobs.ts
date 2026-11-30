@@ -3,14 +3,15 @@
 // turn. A turn's runs never are; a job an agent starts with `job_start`, inside a turn's run or inside one of his jobs, is started by
 // that agent, so it is not; a job the Assistant starts with `owner_job_start` is started as his. RPH tells RPE of each job as it
 // changes, its first word as it is queued, before its run builds its tools (`told`); a job RPE was not told of since it started (one
-// that goes on after a restart) is found in RPH's records by its session.
+// that goes on after a restart) is found by its session in the job records RPH keeps in RPE's store. They are read there, never
+// through RPH's jobs: RPH builds the tools of a job a restart cut off while it finds those jobs, and its jobs wait for that finding.
 //
 // Each such job has a spoiler gate of its own, chosen at its start (`expect`, before RPH is asked to start it) and kept with it in the
 // harness area's `own_job` table: the Assistant's gated reads and the view `talk:gate` answer the job by it. A job with no gate kept (one
 // started before the patch, or by something that chose none) reads as shut.
 
 import type { Database } from "bun:sqlite";
-import type { JobsApi, JobView, Log, RunScope } from "rp-harness/contract";
+import type { JobRecords, JobView, Log, RunScope } from "rp-harness/contract";
 import type { Writes } from "./kv";
 
 /** A start that waits for RPH's first word of the job it starts: its gate goes with the first job of his of that chat and definition RPH tells of. */
@@ -26,8 +27,8 @@ export interface OwnJobsDeps {
   writes: Writes;
   log: Log;
   now(): number;
-  /** RPH's jobs, once the harness is made: where a job RPE was not told of is looked for. */
-  jobs(): Pick<JobsApi, "list">;
+  /** The job records RPH keeps in RPE's store (`StorePort.jobs`): where a job RPE was not told of is looked for. */
+  jobs(): Pick<JobRecords, "list">;
 }
 
 /** How many of RPH's job records one look reads at a time, newest first. */
@@ -108,7 +109,7 @@ export class OwnJobs {
     const jobs = this.#d.jobs();
     let cursor: string | undefined;
     for (;;) {
-      const page = await jobs.list({ user: scope.user, ...(scope.chat !== undefined ? { chat: scope.chat } : {}), limit: LOOK_PAGE, ...(cursor !== undefined ? { cursor } : {}) });
+      const page = await jobs.list({ user: scope.user }, { ...(scope.chat !== undefined ? { chat: scope.chat } : {}), limit: LOOK_PAGE, ...(cursor !== undefined ? { cursor } : {}) });
       const found = page.jobs.find((j) => j.scope.session === scope.session);
       if (found !== undefined) {
         const own = found.startedBy === "user" && found.scope.turn === undefined;

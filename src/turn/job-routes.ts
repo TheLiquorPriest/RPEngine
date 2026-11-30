@@ -14,9 +14,9 @@
 // nothing, its fact is answered in words for the page, with a status by what kind of fact it is. A
 // job's change of state reaches every page that follows his jobs through `JOB_KIND` (`jobs.ts`).
 
-import type { JobLimits, JobRefusal, JobState, JobView, RunScope, Scope, Usage, UserScope } from "rp-harness/contract";
+import type { JobLimits, JobRefusal, JobResumeOptions, JobState, JobView, ResumePoint, RunScope, Scope, Usage, UserScope } from "rp-harness/contract";
 import { loadGuidance } from "../app/guidance";
-import { agentOperation, agentRef, type Exactly, type Holds, type Infer, jobRow, jobView, route, RouteError, shape, traceRecord, usage } from "../app";
+import { agentOperation, agentRef, effort, type Exactly, type Holds, type Infer, jobRow, jobView, route, RouteError, shape, traceRecord, usage } from "../app";
 import { CAST_ANSWERS, type Character, chatLine, findCharacter, isGoing, playedByIn } from "../cast";
 import { type ConfigRead, portTexts, readConfig } from "../app/config-read";
 import { harnessSettings } from "../app/setting-list";
@@ -25,7 +25,7 @@ import { jobRowOf } from "./jobs";
 import type { Turns } from "./lane";
 import { ownerJobRoutes } from "./owner-jobs";
 import { jobsPage } from "./settings";
-import { jobToldReply } from "./shapes";
+import { jobToldReply, resumePoint } from "./shapes";
 import { NO_SESSION } from "./turns";
 
 const T = shape.text();
@@ -61,9 +61,11 @@ export function refusalWords(refusal: JobRefusal): string {
     case "hook":
       return `your hook ${refusal.hook} kept it from starting: ${refusal.reason}`;
     case "connection":
-      return `there is no connection ${refusal.connection} of yours to check.`;
+      return `there is no connection ${refusal.connection} of yours.`;
     case "part":
       return `the part ${refusal.part} is missing, switched off, or not as a tag check needs it.`;
+    case "point":
+      return `job ${refusal.id}'s work holds no call ${refusal.call} to go back to.`;
   }
 }
 
@@ -314,8 +316,14 @@ export function jobOps(deps: JobRoutesDeps) {
     },
     /** Carries on a job that stopped at one of its own limits, from its own session where it stood, with more of each limit named. */
     carryOn: (user: string, id: string, limits: Infer<typeof jobLimitsAsk>) => control(jobs.carryOn(user, id, limits)),
-    /** Resumes an interrupted job from the last call its own session holds, with what it had done and spent. */
-    resume: (user: string, id: string) => control(jobs.resume(user, id)),
+    /** Goes on with a job that was interrupted by a restart, failed or was cancelled, from its own session where it stood: as it stood, or on another connection, model or effort, from an earlier point, or with more of its limits. */
+    resume: (user: string, id: string, options: JobResumeOptions = {}) => control(turns.resumes.jobResume(user, id, options)),
+    /** What of a job can be gone on with: its points, and whether its work is whole; or why it cannot be. */
+    async resumable(user: string, id: string): Promise<{ points: ResumePoint[]; whole: boolean }> {
+      const answer = await turns.resumes.jobResumable(user, id);
+      if ("refused" in answer) throw new RouteError(refusalStatus(answer), `Nothing can be gone on with: ${refusalWords(answer)}`);
+      return answer;
+    },
     /** Holds a job that waits for a place: it keeps its place and does not start until let go. */
     hold: (user: string, id: string) => control(jobs.hold(user, id)),
     /** Lets go a job he held while it waited, or one he paused while it ran. */
@@ -498,13 +506,29 @@ export function jobRoutes(deps: JobRoutesDeps) {
       handle: ({ user, params, body }) => ops.carryOn(user, params.job, body.limits ?? {}),
     }),
     route({
+      method: "GET",
+      path: "/api/v1/jobs/:job/resumable",
+      access: "page",
+      group: "jobs",
+      does: "What of a job that was interrupted by a restart, failed or was cancelled can be gone on with: its first agent's whole answers as points to go back to, and whether its work is whole (false: rebuilt without its thinking); or why it cannot be.",
+      reply: shape.named("JobResumable", "A job's points to go back to, and whether its work is whole.", shape.object({ points: shape.list(resumePoint), whole: shape.yesNo() })),
+      handle: ({ user, params }) => ops.resumable(user, params.job),
+    }),
+    route({
       method: "POST",
       path: "/api/v1/jobs/:job/resume",
       access: "page",
       group: "jobs",
-      does: "Resumes an interrupted job from the last call its own session holds, with what it had done and spent.",
+      does: "Goes on with a job that was interrupted by a restart, failed or was cancelled, the same job, from the last call its own session holds, with what it had done and spent: as it stood, or on another connection, model or effort for its first agent, from an earlier point of its work (what its tools wrote after it stands), or with more of its limits, as the body says.",
+      body: shape.object({
+        connection: opt(shape.text({ blank: false }), "The connection, by its name or id, its first agent's calls go on for the rest of its run."),
+        model: opt(shape.text({ blank: false }), "A model on that connection."),
+        effort: opt(effort),
+        from: opt(shape.whole({ least: 1 }), "A point's call, as its resumable read lists them: its work goes back to just after it."),
+        more: opt(jobLimitsAsk, "More of its limits, added to what it had."),
+      }),
       reply: jobReply,
-      handle: ({ user, params }) => ops.resume(user, params.job),
+      handle: ({ user, params, body }) => ops.resume(user, params.job, body),
     }),
     route({
       method: "POST",

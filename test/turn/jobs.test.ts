@@ -19,7 +19,7 @@ import { jobRoutes } from "../../src/turn/job-routes";
 import { globalConfig } from "../../src/turn/settings";
 import { jobsEndedBetween } from "../../src/turn/jobs";
 import { world } from "../iface/rig";
-import { CHAT, CONNECTION, openTurnBed, playsWorld, PRESET, replying, settledTurn, type TurnBed, type TurnBedOptions, USER } from "./bed";
+import { AUTHOR_WINDOW, CHAT, CONNECTION, openTurnBed, playsWorld, PRESET, replying, settledTurn, type TurnBed, type TurnBedOptions, USER } from "./bed";
 
 const beds: TurnBed[] = [];
 afterEach(async () => {
@@ -248,7 +248,9 @@ test("an engine handler that throws is told to the log and to the live view of t
 
 test("an engine handler that throws while world_apply works out a call is told to the log and the live view, and the model is answered from the answers file", async () => {
   const setMood = { op: "set", at: "bram", key: "mood", value: "sour", source: { from: "prose" } };
-  const b = await worldBed({ answers: [{ pieces: [{ text: "<intent>Bram sours.</intent>" }, { call: "world_apply", args: { operations: [setMood] } }] }, replying("Bram stares at nothing.")] });
+  // The answer the model reads whole: on the bed's 64,000-token window the Author's request alone passes the line a tool's answer is
+  // cut to fit under, and the answer would go out cut to nothing (its whole kept in the turn's folder), as it does on such a model.
+  const b = await worldBed({ answers: [{ pieces: [{ text: "<intent>Bram sours.</intent>" }, { call: "world_apply", args: { operations: [setMood] } }] }, replying("Bram stares at nothing.")], contextWindow: AUTHOR_WINDOW });
   const published = breakSetHandler(b);
   const turn = await play(b, "I sit at the bar.");
 

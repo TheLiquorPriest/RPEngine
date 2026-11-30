@@ -70,5 +70,7 @@ export function refusalWords(refusal: JobRefusal): string {
       return `The connection ${refusal.connection} cannot be used for it.`;
     case "part":
       return `The ${refusal.part === "tag-check" ? "tag check's" : "reply contract's"} part is missing or not as the check needs.`;
+    case "point":
+      return `Job ${refusal.id} has no call ${refusal.call} to go back to.`;
   }
 }

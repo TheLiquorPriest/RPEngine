@@ -4,8 +4,9 @@
 // says the same. Written once here, read by the routes (`routes.ts`) and by every page through the
 // generated types.
 
-import type { ConsentGrant, FindStopped, GapCheck, LocatedSlices, PromptMapEdit, RebuiltMessage, ShownSlice } from "rp-harness/contract";
-import { agentRef, type Exactly, type Holds, type Infer, jobRow, limitHit, type Mutually, presetRef, promptNotice, replyError, ruleFiring, shape, traceRecord, usage } from "../app";
+import type { ConsentGrant, FindStopped, GapCheck, HaltCause, LocatedSlices, PromptMapEdit, RebuiltMessage, ResumePoint, ShownSlice, TurnMore } from "rp-harness/contract";
+import { agentRef, effort, type Exactly, type Holds, type Infer, jobRow, limitHit, type Mutually, presetRef, promptNotice, replyError, ruleFiring, shape, traceRecord, usage } from "../app";
+import type { GoOnAnswer } from "./turns";
 import type { NodeView, ValuesShown } from "../store";
 import type { AskedLine } from "./requests";
 import type { NotGiven, RunKind, RunState, StoppedBy } from "./runs";
@@ -18,7 +19,11 @@ const nullable = shape.nullable;
 
 // ---------------------------------------------------------------- chats and turns
 
-const runKind = shape.named("TurnRunKind", "A run's kind: the kind of turn Lumiverse asked for, or a Settle now run, where the player asked the Author to settle an edit now and nothing is written to the chat.", shape.oneOf("new", "swipe", "regenerate", "continue", "impersonate", "settle"));
+const runKind = shape.named(
+  "TurnRunKind",
+  "A run's kind: the kind of turn Lumiverse asked for; a Settle now run, where the player asked the Author to settle an edit now and nothing is written to the chat; or a resume, which went on with its turn's work where an earlier run of it stopped before it finished.",
+  shape.oneOf("new", "swipe", "regenerate", "continue", "impersonate", "settle", "resume"),
+);
 type RunKindMirrored = Holds<Exactly<Infer<typeof runKind>, RunKind>>;
 
 const runState = shape.named("TurnState", "Where a turn or a run stands: running, or how it ended. A Settle now run owes no reply, so its ending with none (`no-reply`, and no error) is it settled.", shape.oneOf("running", "released", "no-reply", "stopped", "limit", "failed"));
@@ -434,6 +439,60 @@ export const requestReply = shape.named(
 );
 
 export const settleReply = shape.named("SettleReply", "The newest turn, and the Settle now run begun on it.", shape.object({ turn: shape.turnId(), run: T }));
+
+// ---------------------------------------------------------------- going on with a stopped turn (`resume.ts`, `TurnLane.goOn`)
+
+const haltCause = shape.named("HaltCause", "Why a turn's run ended without finishing its work: a failure after its tries (a provider's refusal among them), a stop, one of the turn's limits, a restart that cut it off.", shape.oneOf("failed", "stopped", "limit", "restart"));
+type HaltCauseMirrored = Holds<Exactly<Infer<typeof haltCause>, HaltCause>>;
+export const resumePoint = shape.named("ResumePoint", "A whole answer of the lead's in the work, a point the work can go back to: its call (the lead's whole answers counted from 1), when it ended, and the tools it called.", shape.object({ call: N, at: N, tools: shape.list(T) }));
+type PointMirrored = Holds<Exactly<Infer<typeof resumePoint>, ResumePoint>>;
+
+export const haltedShown = shape.named(
+  "HaltedTurn",
+  "A turn that stopped before it finished and whose work can be gone on with, as RPH keeps it: the turn, the message its reply went to (null where Lumiverse kept none), why it stopped, the error as it was given (for a refusal, broke.failure is refused, detail the provider's words), the limit it reached, when, the lead's calls in the work, what all its runs spent and their time, the reply shown before it stopped, its lead's definition, connection, model and effort, its points, whether its work is whole (false: rebuilt without the lead's thinking), and the Assistant's job that tried it first.",
+  shape.object({
+    turn: T,
+    message: nullable(T),
+    cause: haltCause,
+    error: opt(replyError),
+    limit: opt(limitHit),
+    at: N,
+    calls: N,
+    usage,
+    ms: N,
+    shown: T,
+    lead: shape.object({ definition: T, connection: T, model: T, effort: opt(effort) }),
+    points: shape.list(resumePoint),
+    whole: shape.yesNo(),
+    tried: nullable(T),
+  }),
+);
+export type HaltedShown = Infer<typeof haltedShown>;
+
+export const haltedReply = shape.named("HaltedReply", "The chat's turns that stopped before they finished and can be gone on with, the newest first; one where the route names it.", shape.object({ halted: shape.list(haltedShown) }));
+
+const turnMore = shape.named("TurnMore", "More of the turn's own limits for the run that goes on, added to what they are: model calls, tokens sent, tokens written, rounds of tool calls, seconds.", shape.object({ calls: opt(shape.whole({ least: 1 })), tokensIn: opt(shape.whole({ least: 1 })), tokensOut: opt(shape.whole({ least: 1 })), toolRounds: opt(shape.whole({ least: 1 })), seconds: opt(shape.whole({ least: 1 })) }));
+type MoreMirrored = Holds<Exactly<Infer<typeof turnMore>, TurnMore>>;
+
+export const goOnAsk = shape.named(
+  "GoOnAsk",
+  "How a stopped turn goes on, each left out as it stood: the connection (by its name or id) and the model and effort of the lead's calls from here on, a point's call to go back to (what tools wrote after it stands), and more of the turn's limits.",
+  shape.object({ connection: opt(shape.text({ blank: false })), model: opt(shape.text({ blank: false })), effort: opt(effort), from: opt(shape.whole({ least: 1 })), more: opt(turnMore) }),
+);
+
+export const goOnReply = shape.named(
+  "GoOnReply",
+  "What a press to go on with a stopped turn did: the generation Lumiverse began for it, how the reply was asked for (continue the message that holds what went out, regenerate it, or a reply after the player's message) and whether the reply shown is kept and written after (keep) or written whole again (drop); or why nothing began: nothing of the turn can be gone on with, it left the chat's path, a run of the chat goes on, a press of the chat waits already, no such point, or Lumiverse would not begin the reply (with its words).",
+  shape.union(
+    shape.object({ started: shape.object({ generation: T, as: shape.oneOf("continue", "regenerate", "new"), shown: shape.oneOf("keep", "drop") }) }),
+    shape.object({ refused: shape.oneOf("none", "left", "running", "asked") }),
+    shape.object({ refused: shape.literal("point"), call: N }),
+    shape.object({ refused: shape.literal("not-started"), words: T }),
+  ),
+);
+type GoOnMirrored = Holds<Mutually<Infer<typeof goOnReply>, GoOnAnswer>>;
+
+export const letGoReply = shape.named("LetGoReply", "Whether the turn was kept to go on with and is let go now: an attempt that saved nothing is dropped with its changes, and one whose reply went out in part keeps that reply.", shape.object({ let: shape.yesNo() }));
 
 // ---------------------------------------------------------------- the world (the store's tree, plan §6.4, §6.6)
 

@@ -33,7 +33,7 @@ import { sessionRoutes } from "./session-routes";
 import { globalConfig, passConnection, TURN_SETTINGS, turnSettings, usageWeights, weighedConnections } from "./settings";
 import { namedStretches } from "./stage";
 import { HARNESS_MIGRATIONS, PROMPT_MIGRATIONS } from "./tables";
-import { EMPTY_REPLY_KIND, leadConnection, NO_SESSION, type MigratedSource } from "./turns";
+import { EMPTY_REPLY_KIND, leadConnection, NO_SESSION, type MigratedSource, TURN_HALTED_KIND } from "./turns";
 import { type UsageOps, usageOps, usageRoutes } from "./usage-routes";
 import { WEB_SETTING_DEFS, webRoutes } from "./web";
 
@@ -56,6 +56,8 @@ export interface TurnTakes {
   harness?: Pick<CreateHarnessOptions, "models" | "ids">;
   /** Tests only: RPE as a build before RPH's seat ran, with no database for RPH's root sessions. */
   seat?: false;
+  /** Tests only: RPH's resume as the lane reaches it, in place of the seam over the pinned harness. */
+  resumes?: TurnsOptions["resumes"];
 }
 
 /** What the turn and usage routes read, as functions, once the routes are made: what the Assistant's tools of turns and usage call. */
@@ -145,7 +147,7 @@ export function turnArea(takes: TurnTakes): TurnArea {
       { area: "harness", migrations: HARNESS_MIGRATIONS },
     ],
     settings: [...harnessSettings(), ...TURN_SETTINGS, ...Object.values(WEB_SETTING_DEFS)],
-    liveKinds: [REQUESTS_KIND, FOLDER_KIND, JOB_KIND, EMPTY_REPLY_KIND, TALK_KIND],
+    liveKinds: [REQUESTS_KIND, FOLDER_KIND, JOB_KIND, EMPTY_REPLY_KIND, TURN_HALTED_KIND, TALK_KIND],
     fills: {
       // A chat a route that keeps or changes something of it names is taken on before the route answers (`chatTaker`, `takesChat`): its
       // row and its folders, by what Lumiverse says of it.
@@ -300,6 +302,7 @@ export function turnArea(takes: TurnTakes): TurnArea {
         projectionBooks: takes.projectionBooks,
         ...(takes.harness !== undefined ? { harness: takes.harness } : {}),
         ...(takes.seat === false ? { seat: false as const } : {}),
+        ...(takes.resumes !== undefined ? { resumes: takes.resumes } : {}),
         ...(takes.carried !== undefined ? { carried: takes.carried(at) } : {}),
         ...(takes.worlds !== undefined ? { worlds: takes.worlds(at) } : {}),
       });

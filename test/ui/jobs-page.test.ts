@@ -19,12 +19,14 @@ describe("the jobs listed", () => {
 });
 
 describe("what he may do with a job where it stands", () => {
-  test("a waiting job is held or cancelled, a running one paused, spoken to or cancelled, one that asks answered, a failed one started again, one stopped at a limit carried on", () => {
+  test("a waiting job is held or cancelled, a running one paused, spoken to or cancelled, one that asks answered, a failed or cancelled one started again or resumed, one stopped at a limit carried on", () => {
     expect(controlsOf(job("a", "queued"))).toMatchObject({ cancel: true, hold: true, pause: false });
     expect(controlsOf(job("a", "running"))).toMatchObject({ cancel: true, pause: true, word: true, hold: false });
     expect(controlsOf(job("a", "asking"))).toMatchObject({ answer: true, word: true });
     expect(controlsOf(job("a", "held"))).toMatchObject({ release: true });
-    expect(controlsOf(job("a", "failed"))).toMatchObject({ restart: true, cancel: false, carryOn: false });
+    expect(controlsOf(job("a", "failed"))).toMatchObject({ restart: true, resume: true, cancel: false, carryOn: false });
+    expect(controlsOf(job("a", "cancelled"))).toMatchObject({ restart: true, resume: true });
+    expect(controlsOf(job("a", "done"))).toMatchObject({ resume: false });
     expect(controlsOf(job("a", "failed", "c1", { limit: { limit: "calls", per: "job", value: 3, max: 3 } as never }))).toMatchObject({ carryOn: true, restart: true });
     expect(controlsOf(job("a", "interrupted"))).toMatchObject({ resume: true, restart: true });
   });

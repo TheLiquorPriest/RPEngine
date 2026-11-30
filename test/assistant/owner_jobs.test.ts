@@ -7,7 +7,7 @@
 import { afterEach, expect, test } from "bun:test";
 import type { JobView, JsonObject, JsonValue, ToolResult } from "rp-harness/contract";
 import { type Answer, gate } from "rp-harness/testing/rig";
-import { CHAT, openTurnBed, type TurnBed, USER } from "../turn/bed";
+import { AUTHOR_WINDOW, CHAT, openTurnBed, type TurnBed, USER } from "../turn/bed";
 import { dataOf, linesOf, TALK_OF_CHAT, TALK_OF_NONE, talkOffer } from "./talk";
 
 const beds: TurnBed[] = [];
@@ -15,8 +15,8 @@ afterEach(async () => {
   for (const b of beds.splice(0)) await b.close();
 });
 
-async function bed(answers: Answer[], global = ""): Promise<TurnBed> {
-  const b = await openTurnBed({ global, answers });
+async function bed(answers: Answer[], global = "", contextWindow?: number): Promise<TurnBed> {
+  const b = await openTurnBed({ global, answers, ...(contextWindow !== undefined ? { contextWindow } : {}) });
   beds.push(b);
   return b;
 }
@@ -206,7 +206,8 @@ test("owner_job_change_undo undoes one change a job recorded, or all it recorded
 });
 
 test("the bootstrap is read, started with how much to relive and a token limit, and answered at its limit, as the chat's page does", async () => {
-  const b = await bed([PAST_THE_LIMIT, { pieces: [{ text: "Never read." }] }], "bootstrap:\n  askAtTokens: 1000\n");
+  // The bootstrap's job is led by the Author: its model's window holds the Author's start.
+  const b = await bed([PAST_THE_LIMIT, { pieces: [{ text: "Never read." }] }], "bootstrap:\n  askAtTokens: 1000\n", AUTHOR_WINDOW);
   const offer = await talkOffer(b, TALK_OF_CHAT);
 
   const before = await offer.call("bootstrap_status");

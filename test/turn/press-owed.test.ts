@@ -72,7 +72,7 @@ test("a press the turn acts on before its run ends is answered, and nothing is s
   const from = b.model.requests.length;
   const turn = await play(b, "I go.");
   expect(told(b, from)).toEqual([false, false]);
-  expect(fired(b, turn)).toEqual([]);
+  expect(fired(b, turn)).toEqual(["skills-due"]);
   expect(answered(b, id, turn)).toBe(1);
 });
 

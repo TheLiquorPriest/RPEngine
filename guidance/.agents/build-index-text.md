@@ -4,7 +4,7 @@ description: Writes lore entries for one of the player's worlds from a text the 
 # Indexing a text suits a small model: it reads a long text and writes short entries from it. Name your smaller connection here and the job runs on it.
 model: default
 effort: low
-tools: [world_propose, world_read, world_shape]
+tools: [world_propose, world_read, world_shape, window]
 out_of_reach: [reply, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, player, gm_desk, lore_owner, service, storage, docs]
 skills: { "*": off }
 reads: []
@@ -36,3 +36,7 @@ An entry, as it is sent:
     {"key": "saltmarsh_lighthouse", "title": "The Saltmarsh lighthouse", "content": "The lighthouse at the end of the north mole has been dark since the winter of the great storm.", "aliases": ["the old lighthouse"], "topics": ["Saltmarsh harbour"], "links": ["saltmarsh"], "terms": ["beacon"], "confidence": 0.9}
 
 When the whole text has been read, stop: the job ends when you do, and the player reviews what stands.
+
+## What you carry
+
+Everything you were given and every answer your calls brought back is sent again with each call you make, and a long job carries every answer to its end unless you let it go. `window` with nothing asked lists what you hold, each thing with its size. Once a stretch of the work is proposed and answered, let go of the answers you have taken what you needed from, each with a note of the ids it settled; a thing let go comes back whole when you ask.

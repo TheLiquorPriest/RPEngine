@@ -49,7 +49,8 @@ test("the Author hands a part of its work to an author-assistant: it holds the t
     author: [calling("task", { agent: "author-assistant", pieces: [{ brief: PART, name: "threads" }] }, "The boat is late; I look for what hangs on it."), { pieces: [{ text: "<reply>The boat is late, and nobody on the quay will say why.</reply>" }] }] as Answer[],
     assistant: [{ pieces: [{ text: "ASSISTANT-FOUND No thread names the boat yet." }] }] as Answer[],
   };
-  const b = await openTurnBed({ off: ["rules/unsourced"], answers: routed(lists, (tools) => (tools.includes("write_reply") ? "author" : "assistant")) });
+  // A window that holds the Author's opening with its skills, so that no tool's answer is cut for room.
+  const b = await openTurnBed({ off: ["rules/unsourced"], contextWindow: 200_000, answers: routed(lists, (tools) => (tools.includes("write_reply") ? "author" : "assistant")) });
   beds.push(b);
   const starts = await play(b, "I ask whether the boat came.");
   expect([lists.author.length, lists.assistant.length]).toEqual([0, 0]);
@@ -74,7 +75,8 @@ test("story_query asked a question starts the reader, which holds no tool and is
     author: [calling("story_query", { part: "player", question: "QUESTION-ONE What does the player enjoy?" }, "I check what the player enjoys."), { pieces: [{ text: "<reply>The quay is quiet.</reply>" }] }] as Answer[],
     reader: [{ pieces: [{ text: "READER-SAYS The record holds nothing of it yet." }] }] as Answer[],
   };
-  const b = await openTurnBed({ off: ["rules/unsourced"], answers: routed(lists, (tools) => (tools.length === 0 ? "reader" : "author")) });
+  // A window that holds the Author's opening with its skills, so that no tool's answer is cut for room.
+  const b = await openTurnBed({ off: ["rules/unsourced"], contextWindow: 200_000, answers: routed(lists, (tools) => (tools.length === 0 ? "reader" : "author")) });
   beds.push(b);
   const starts = await play(b, "I look along the quay.");
   expect([lists.author.length, lists.reader.length]).toEqual([0, 0]);

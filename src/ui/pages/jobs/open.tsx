@@ -5,7 +5,7 @@
 // one change or all, whatever the gate (what each change set waits for it), and what it was told, behind the gate (`changes.tsx`).
 
 import { useEffect, useState } from "preact/hooks";
-import type { JobLimitsAsk, JobView } from "../../../shared/api";
+import type { Effort, JobLimitsAsk, JobView } from "../../../shared/api";
 import { useApp, useNow } from "../../app";
 import { Badge, Banner, Button, Gated, Section } from "../../../frontend/components";
 import { applyRecord, EMPTY_LIVE, type LiveModel } from "../../live-model";
@@ -22,6 +22,7 @@ import { BootstrapBrief, isBootstrapJob } from "./bootstrap-mark";
 import { cancellable, JOB_STATE_WORDS, stoppedByWords } from "./words";
 import { LIMIT_FIELDS, limitsOf } from "./start";
 import { JobQuestions } from "./questions";
+import { EFFORTS, POINT_NOTE, pointWords } from "../../halted";
 
 /**
  * What he may do with a job at the state it stands in. A job its start kept from going on after a restart (`afterRestart`: Build's model
@@ -37,7 +38,7 @@ export function controlsOf(job: JobView): { cancel: boolean; restart: boolean; c
     hold: job.state === "queued",
     release: job.state === "held",
     pause: job.state === "running",
-    resume: takenUpHere && job.state === "interrupted",
+    resume: takenUpHere && (job.state === "interrupted" || job.state === "failed" || job.state === "cancelled"),
     word: job.state === "running" || job.state === "asking",
     answer: job.state === "asking",
   };
@@ -99,7 +100,8 @@ function JobShown(props: Omit<JobOpenProps, "id"> & { job: JobView }) {
       },
     );
   };
-  const post = (key: "restart" | "hold" | "release" | "resume" | "pause"): Promise<JobView> => app.client.call(`POST /api/v1/jobs/:job/${key}`, { job: job.id }).then((a) => a.job);
+  const post = (key: "restart" | "hold" | "release" | "pause"): Promise<JobView> => app.client.call(`POST /api/v1/jobs/:job/${key}`, { job: job.id }).then((a) => a.job);
+  const resume = (ask: JobResumeAsk): Promise<JobView> => app.client.call("POST /api/v1/jobs/:job/resume", { job: job.id }, { body: ask }).then((a) => a.job);
   const state = JOB_STATE_WORDS[job.state];
   const stopped = stoppedByWords(job);
   // Each time it went on by itself after RPE started again, when, in the notices file's words.
@@ -190,7 +192,7 @@ function JobShown(props: Omit<JobOpenProps, "id"> & { job: JobView }) {
           </Button>
         ) : null}
         {can.resume ? (
-          <Button size="sm" busy={busy === "resume"} onClick={() => press("resume", () => post("resume"), "Resumed from its own session.")}>
+          <Button size="sm" busy={busy === "resume"} onClick={() => press("resume", () => resume({}), "Resumed from its own session.")}>
             Resume
           </Button>
         ) : null}
@@ -246,6 +248,7 @@ function JobShown(props: Omit<JobOpenProps, "id"> & { job: JobView }) {
           </div>
         </div>
       )}
+      {!can.resume ? null : <JobResumeOn job={job} busy={busy !== null} onResume={(ask, done) => press("resume", () => resume(ask), done)} />}
       {!can.word ? null : (
         <div class="lre-stack" data-word>
           <label class="lre-field">
@@ -292,6 +295,89 @@ function JobShown(props: Omit<JobOpenProps, "id"> & { job: JobView }) {
           <JobTold job={job.id} stamp={props.stamp} />
         </Gated>
       </Section>
+    </div>
+  );
+}
+
+/** What a press to go on with a job asks: its first agent's connection, model and effort, a point to go back to, or as it stood. */
+type JobResumeAsk = { connection?: string; model?: string; effort?: Effort; from?: number };
+
+/** Resume on another connection, model or effort, or from an earlier point of the job's work (what its tools wrote after it stands). */
+function JobResumeOn(props: { job: JobView; busy: boolean; onResume(ask: JobResumeAsk, done: string): void }) {
+  const app = useApp();
+  const [open, setOpen] = useState<"on" | "points" | null>(null);
+  const [on, setOn] = useState({ connection: "", model: "", effort: "" });
+  const connections = useRead(open === "on" ? async () => (await app.client.call("GET /api/v1/connections", {})).connections : null, [open]);
+  const points = useRead(open === "points" ? () => app.client.call("GET /api/v1/jobs/:job/resumable", { job: props.job.id }) : null, [open, props.job.id]);
+  return (
+    <div class="lre-stack" data-job-resume>
+      <div class="lre-inline">
+        <Button size="sm" current={open === "on"} onClick={() => setOpen(open === "on" ? null : "on")}>
+          Resume on…
+        </Button>
+        <Button size="sm" current={open === "points"} onClick={() => setOpen(open === "points" ? null : "points")}>
+          From an earlier point…
+        </Button>
+      </div>
+      {open !== "on" ? null : (
+        <div class="lre-inline rpe-wrap">
+          <label class="lre-field">
+            <span class="label">Connection</span>
+            <select class="lre-input" value={on.connection} onChange={(e) => setOn({ ...on, connection: (e.currentTarget as HTMLSelectElement).value })}>
+              <option value="">as it ran</option>
+              {(connections.value ?? []).map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                  {c.model === undefined ? "" : ` · ${c.model}`}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label class="lre-field">
+            <span class="label">Model</span>
+            <input class="lre-input" placeholder="as it ran" value={on.model} onInput={(e) => setOn({ ...on, model: (e.currentTarget as HTMLInputElement).value })} />
+          </label>
+          <label class="lre-field">
+            <span class="label">Effort</span>
+            <select class="lre-input" value={on.effort} onChange={(e) => setOn({ ...on, effort: (e.currentTarget as HTMLSelectElement).value })}>
+              <option value="">as it ran</option>
+              {EFFORTS.map((effort) => (
+                <option key={effort} value={effort}>
+                  {effort}
+                </option>
+              ))}
+            </select>
+          </label>
+          <Button
+            size="sm"
+            variant="primary"
+            busy={props.busy}
+            onClick={() => props.onResume({ ...(on.connection !== "" ? { connection: on.connection } : {}), ...(on.model.trim() !== "" ? { model: on.model.trim() } : {}), ...(on.effort !== "" ? { effort: on.effort as Effort } : {}) }, "Resumed from its own session, on what you chose.")}
+          >
+            Resume
+          </Button>
+        </div>
+      )}
+      {open !== "points" ? null : (
+        <div class="lre-stack">
+          {points.problem !== null ? <p class="rpe-meta">{points.problem}</p> : null}
+          {points.value === null ? null : points.value.points.length === 0 ? (
+            <p class="rpe-meta">Its work holds no earlier point to go back to.</p>
+          ) : (
+            <>
+              <p class="rpe-meta">{POINT_NOTE}{points.value.whole ? "" : " Its work is rebuilt without its thinking."}</p>
+              {points.value.points.toReversed().map((p) => (
+                <div key={p.call} class="lre-inline rpe-wrap">
+                  <span class="rpe-line">{pointWords(p)}</span>
+                  <Button size="sm" busy={props.busy} onClick={() => props.onResume({ from: p.call }, `Resumed from call ${p.call}.`)}>
+                    Resume from here
+                  </Button>
+                </div>
+              ))}
+            </>
+          )}
+        </div>
+      )}
     </div>
   );
 }

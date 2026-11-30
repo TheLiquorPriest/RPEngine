@@ -50,7 +50,7 @@ test("the Author is told it has written no intent record before its reply, once,
   beds.push(b);
 
   const first = await play(b, "I ring the bell.");
-  expect(fired(b, first)).toEqual(["intent-owed"]);
+  expect(fired(b, first)).toEqual(["intent-owed", "skills-due"]);
   expect(reminded(b)).toHaveLength(1);
   const turn1 = b.turns.store.user(USER).turn(first);
   expect(turn1?.intent).toBe("The bell is the player's question; I answer it.");
@@ -59,13 +59,13 @@ test("the Author is told it has written no intent record before its reply, once,
 
   const seen = b.model.requests.length;
   const second = await play(b, "I wait.");
-  expect(fired(b, second)).toEqual([]);
+  expect(fired(b, second)).toEqual(["skills-due"]);
   const third = await play(b, "I look at the fog.");
   expect(fired(b, third)).toEqual(["intent-owed-end"]);
   expect(reminded(b, seen)).toHaveLength(0);
 
   const fourth = await play(b, "I light the lamp.");
-  expect(fired(b, fourth)).toEqual(["intent-owed"]);
+  expect(fired(b, fourth)).toEqual(["intent-owed", "skills-due"]);
   const [told] = reminded(b, seen);
   expect(told).toContain("The 1 turns before this one went without one too.");
 });

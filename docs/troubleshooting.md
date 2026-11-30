@@ -60,12 +60,15 @@ What happens to that empty reply depends on the setting `lumiverse.reply.removeE
 
 The **Turns** page and the turn's own page show what each agent did.
 
+**Its work is kept.** Where a turn failed, was stopped, reached a limit or was cut off by a restart, RPE keeps the turn and its work, and the line ends "The turn's work is kept: go on with it from the line under this reply." Under the reply, **Resume** goes on from where it stopped, on another connection, model or effort if you like, or from an earlier point; nothing is played again from the start. **Discard this attempt**, or any other turn you start in the chat, lets it go. With **Let the Assistant try first** (`assistant.tryFirst`) on, the Assistant looks into a failure first and goes on with the turn once where it can, then reports what you can change.
+
 | The line starts | What it means | What to do |
 |---|---|---|
 | "The Author ended this turn without writing a reply." | The lead agent ended its run with no reply. | Look at the turn's page. Swipe or send again. If it keeps happening, the model may not keep to the reply's form: see [A model that does not keep to the reply's tags](install.md#a-model-that-does-not-keep-to-the-replys-tags). |
-| "The turn reached its limit of …" | A limit stopped the turn first, one you set (such as `limits.turn.calls`) or the one that guards against a loop: `limits.repeats`, the same call made that many times in a row (10). No limit on calls, tool rounds, tokens or time is set by default. | Raise or lift the limit in [Settings](settings.md#limits-on-a-turns-work), or swipe. |
-| "The model's provider failed before a reply was written: …" | The provider refused or broke off. The rest of the line is its own words. | Check the connection's key and model (`rpe connection list`), the provider's status, and your account's credit. |
-| "The turn was stopped before a reply was written." | You, or Lumiverse, stopped the generation. | Send again. |
+| "The turn reached its limit of …" | A limit stopped the turn first, one you set (such as `limits.turn.calls`) or the one that guards against a loop: `limits.repeats`, the same call made that many times in a row (10). No limit on calls, tool rounds, tokens or time is set by default. | **Resume with more** under the reply, raise or lift the limit in [Settings](settings.md#limits-on-a-turns-work), or swipe. |
+| "The model's provider failed before a reply was written: …" | The provider broke off. The rest of the line is its own words. | Check the connection's key and model (`rpe connection list`), the provider's status, and your account's credit; then **Resume** under the reply. |
+| "The model's provider refused this turn's request under its own policy …" | The provider declined the request by its own rules, after the tries the line counts, on the connection it names. Its own words and its category follow, where it gave them. | **Resume** on another connection or model under the reply. To have a refused call go on elsewhere by itself, name a connection for refused calls in [Settings](settings.md); or change the model the Author runs on. |
+| "The turn was stopped before a reply was written." | You, or Lumiverse, stopped the generation. | **Resume** under the reply, or send again. |
 | "No reply came within … seconds, your setting "Whole reply hold" …" | A reply asked for whole (streaming off) waited as long as your setting **Whole reply hold** allows, and nothing of it was written, most often because the model's provider was not answering. Where the call had been made again, the line says how many times and what broke the last try that failed, and whether the provider had sent anything for the try under way. | Check the provider as above, or turn streaming on so you see the turn as it goes. You can raise the hold, keeping it under Lumiverse's ten-minute cut. |
 | "The turn could not be played: …" | Anything else, in words after the colon: RPE is not set up for a Lumiverse, Lumiverse has no such chat for this RPE's user, no agent is named to lead the chat's turns (`turn.lead`), or an agent's `model:` names a connection RPE does not have, or there is none at all. | Add a connection with `rpe connection add`, or set the agent's `model:` to one you have, or name the lead in `turn.lead`. |
 
@@ -84,6 +87,17 @@ RPE stopped (a restart, a crash, the machine going down) while a turn's run was 
 ## A connection's limits say "not known"
 
 The **Connections** page shows each connection's limits, and where each comes from. With "Longest reply: not known", RPE sends that model no cap on a reply. With "Context window: not known", it cannot tell when a session nears the model's window, so a session's earlier turns are summarized only once the provider refuses a call as too long, which costs that call. A connection the migration carried may be like this: the migration gives it no limits of its own. Enter the model's **Context window** and **Longest reply** on the Connections page; **Test it** shows what the provider's list gives (see [A carried connection has no limits of its own](migration.md#a-carried-connection-has-no-limits-of-its-own)).
+
+## A tool's answer comes back cut short
+
+The shipped Author's instructions and its tools take about 50,000 tokens before the prompt and the briefing: about 29,000 for its instructions, with the skills that stand before it on every call, and about 20,500 for its tools, as RPE estimates them in this build. RPE holds each request to the model's context window less **Room kept for the answer** (`compaction.reserveTokens`, 16,384 tokens as shipped). On a model whose window leaves little above that, the prompt, the briefing and the turn's earlier answers come close to the line, and a tool's answer is cut to what still fits: to nothing, once no room is left. The model is told how much was left out, and the whole answer is kept in a file of the turn's folder; nothing in the chat says so. The turn's page shows each answer as it was cut, under **The run, step by step**, and the Sessions page lists any compaction made, under **Its compactions**. On such a model a job the Author leads, the bootstrap among them, can be refused at its start with words that say there is no agent definition author, or no model for it to run on, when the truth is that what it starts with does not fit the model's window less that room.
+
+To give the Author room:
+
+- Run it on a connection whose model has a larger context window.
+- On the Connections page, enter the model's true **Context window** where none is known, and correct one that is lower than the model's; what you enter stands over what the provider's list gives.
+- On the Agents page, set the skills that stand before the Author on every call (the **Always** cells of the Skills grid, each saying what it adds to every call) to **Listed**.
+- Lower **Room kept for the answer**. The less is kept, the less room an answer has.
 
 ## A view will not load
 

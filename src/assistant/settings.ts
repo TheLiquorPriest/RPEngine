@@ -1,6 +1,7 @@
 // The Assistant's settings (DESIGN-agents item 3): the agent definition the Assistant page talks with, how many log lines one read of
 // RPE's log gives, and how its docs tools read (where Lumiverse's own docs are, how many sections a search gives, how many lines a
-// read gives, how long the list of Lumiverse's docs is kept).
+// read gives, how long the list of Lumiverse's docs is kept); and whether it tries first when a turn of a chat stops on a failure, with
+// how many of the turn's last trace records it is handed (`src/turn/try-first.ts`).
 // Read at the levels of the call's thread: a chat's for a thread of a chat, the user's own for a thread of no chat.
 
 import type { NumberSettings, Setting } from "../app/setting-list";
@@ -49,6 +50,29 @@ export const ASSISTANT_AGENT: Setting = {
   effect: "use",
 };
 
+/** Whether the Assistant tries first when a turn stops on a failure: off as shipped (the owner's word), settable for one chat. */
+export const ASSISTANT_TRY_FIRST: Setting = {
+  key: "assistant.tryFirst",
+  default: false,
+  takes: { type: "yesNo" },
+  perConnection: false,
+  name: "Let the Assistant try first",
+  about:
+    "When a turn stops on a failure before it finished (a model call that failed after its tries, a request the provider refused) and its work is kept, the Assistant is started in a job of the chat to find why and to go on with the turn once, as Resume does, on another connection, model or effort where that is the cause. It changes none of your settings or files, and says in its report what it found and what would help. Never for a turn you stopped, one at a limit or one a restart cut off. A turn is tried once.",
+  effect: "use",
+};
+
+/** How many of a stopped turn's last trace records the Assistant, trying first, is handed. */
+export const ASSISTANT_TRY_FIRST_EVENTS: Setting = {
+  key: "assistant.tryFirstEvents",
+  default: 20,
+  takes: { type: "whole", least: 0 },
+  perConnection: false,
+  name: "Trace records the Assistant is handed when it tries first",
+  about: "How many of the stopped turn's last trace records, as facts, the Assistant is given when it tries first (Let the Assistant try first). The whole trace is on the turn's page, and in its folder.",
+  effect: "use",
+};
+
 /** The service tools' numbers. */
 export const SERVICE_SETTING_DEFS = {
   logLines: { key: "assistant.logLines", default: ASSISTANT_DEFAULTS.logLines, takes: { type: "whole", least: 1 }, perConnection: false, name: "Log lines one read gives", about: "The most lines of RPE's own log one service_log answers with, the newest first, when the call names no number; RPE keeps service.logLines of them.", effect: "use" },
@@ -94,4 +118,4 @@ export const ASSISTANT_ENTER: Setting = {
 };
 
 /** Every setting of the Assistant, as a config file writes it. */
-export const ASSISTANT_SETTINGS: readonly Setting[] = [ASSISTANT_AGENT, ASSISTANT_ENTER, ...Object.values(SERVICE_SETTING_DEFS), DOCS_LUMIVERSE_FOLDER, ...Object.values(DOCS_SETTING_DEFS)];
+export const ASSISTANT_SETTINGS: readonly Setting[] = [ASSISTANT_AGENT, ASSISTANT_ENTER, ASSISTANT_TRY_FIRST, ASSISTANT_TRY_FIRST_EVENTS, ...Object.values(SERVICE_SETTING_DEFS), DOCS_LUMIVERSE_FOLDER, ...Object.values(DOCS_SETTING_DEFS)];

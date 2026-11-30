@@ -3,7 +3,7 @@ name: keeper
 description: Bookkeeping after the reply. Give it a turn whose reply has gone out, and it brings the record in line with what the reply says happened. For when you want that work on a cheaper model than the Author's.
 model: default
 effort: low
-tools: [world_query, world_apply, story_query, story_record, cast_query, chat_read, file_read, tool_search, tool_use, ask_author, window, task]
+tools: [world_query, world_apply, story_query, story_record, cast_query, chat_read, file_read, skill_load, tool_search, tool_use, ask_author, window, task]
 # The Assistant's families of tools are offered in a talk alone, and none of them is the keeper's work.
 out_of_reach: [reply, agents, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, player, gm_desk, lore_owner, service, storage, docs]
 # How each skill stands before it: continuity and the skills of the records it settles listed, those of planning and telling a turn and the Assistant's work off.

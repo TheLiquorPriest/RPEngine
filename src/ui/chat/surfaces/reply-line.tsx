@@ -7,6 +7,7 @@
 // says why, with Settle now where that settles it (plan §10.10).
 
 import { render } from "preact";
+import { HaltedOffer } from "../../halted";
 import { useEffect, useState } from "preact/hooks";
 import { AppContext } from "../../../frontend/app";
 import { MessageChips } from "../../../frontend/chips";
@@ -129,6 +130,15 @@ function Line(props: { env: FrameEnv; message: string; line: ReplyLine | undefin
   const { line } = props;
   const chat = props.env.chat.get();
   if (line === undefined) return null;
+  if (line.halted !== null && chat !== null) {
+    // A turn that stopped before it finished and whose work is kept: what stopped it, what stands, and Resume beside swipe and delete.
+    const halted = line.halted;
+    return (
+      <div class="lre rpe-chat-line" data-rpe-line="halted">
+        <HaltedOffer halted={halted} chat={chat} client={props.env.client} onOpenJob={(job) => props.env.open({ page: "jobs", chat, at: [job] })} onOpenTurn={() => props.env.open({ page: "turns", chat, at: [halted.turn] })} />
+      </div>
+    );
+  }
   if (line.empty) {
     // An empty reply Lumiverse kept when a generation failed or was stopped before its first word: what to do with it.
     return (

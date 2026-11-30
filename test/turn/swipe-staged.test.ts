@@ -77,6 +77,8 @@ for (const type of ["swipe", "regenerate"] as const) {
 
 test("a failed swipe taken away leaves RPE holding the reply as it shows again, its turn on the path and its line under it, as soon as the swipe's end is recorded", async () => {
   const { b, first } = await played(["The lamp turns."]);
+  // The failed swipe is let go as soon as it ends, as it is where turns are not kept to go on with (resume.turns off; `resume.test.ts` keeps one).
+  await set(b, "resume.turns", false, "global");
   await set(b, "lumiverse.reply.removeEmpty", true, "global");
   await set(b, "limits.turn.calls", 0, "chat");
   await staged(b, first.message!, "swipe");
@@ -89,6 +91,7 @@ test("a failed swipe taken away leaves RPE holding the reply as it shows again, 
 
 test("a failed swipe's empty swipe that stays has its line at once, and the swipe after it is not told it as another swipe", async () => {
   const { b, first } = await played(["The lamp turns.", "The lamp gutters."]);
+  await set(b, "resume.turns", false, "global");
   await set(b, "limits.turn.calls", 0, "chat");
   await staged(b, first.message!, "swipe");
 

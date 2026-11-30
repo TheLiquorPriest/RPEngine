@@ -67,8 +67,8 @@ const APPENDIX_E: readonly string[] = [
   ...["reply-contract", "prompt-frame", "briefing", "world-state", "lore-map", "delegate-brief", "question", "compaction", "continue-after-rule", "carried", "progress", "notices", "judge", "engine-answers"].map((name) => `.prompts/${name}.md`),
 ];
 
-/** The rules in force at the shipped level (E.1, E.2, E.3): the two for the agents, the reminders, the three of build 3.2.1.3 that put a skill before an agent (combat before the GM in a fight, vehicles before it while someone is aboard, verse before the Author whose brief asks for it), and the consent rule as the Assistant and a character have it. */
-const IN_FORCE = ["consent", "perceptions", "perceptions-owed", "perceptions-missing", "memory-owed", "memory-late", "memory-scene-end", "dream-due", "unsourced", "engine-silent", "intent-owed", "intent-owed-end", "press-owed", "growth-waiting", "reply-missing", "history-leaving", "window-heavy", "save-before-compaction", "fight-open", "aboard", "verse-in-brief", "assistant/consent", "character/consent"];
+/** The rules in force at the shipped level (E.1, E.2, E.3): the two for the agents, the reminders, the three of build 3.2.1.3 that put a skill before an agent (combat before the GM in a fight, vehicles before it while someone is aboard, verse before the Author whose brief asks for it), the consent rule as the Assistant and a character have it, and the four of the window and the skills: the Author's window trimmed as its turn begins (`window-open`) and kept clear of answers (`window-heavy`), the window of the agents that work for it (`window-working`), and the skills read against a turn (`skills-due`) or against a task (`skills-at-start`). */
+const IN_FORCE = ["consent", "perceptions", "perceptions-owed", "perceptions-missing", "memory-owed", "memory-late", "memory-scene-end", "dream-due", "unsourced", "engine-silent", "intent-owed", "intent-owed-end", "press-owed", "growth-waiting", "reply-missing", "history-leaving", "window-heavy", "save-before-compaction", "fight-open", "aboard", "verse-in-brief", "assistant/consent", "character/consent", "window-open", "window-working", "skills-due", "skills-at-start"];
 
 /** The examples the build added beyond E.3's four, for the owner's approval: two on the Author's record of a turn, one on what is left of its limits. */
 const BUILD_EXAMPLES = [".rules/examples/intent-missing.md", ".rules/examples/turn-unrecorded.md", ".rules/examples/limits-left.md"];
@@ -78,8 +78,8 @@ const EFFORTS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 /** The definitions told what of `ALL-AGENTS.md` they need in their own body, in their own terms, and so not reading it: the Assistant (item 3), who serves the user outside the story, and a character (item 6), who is a person in it. */
 const OWN_TERMS = ["assistant", "character"];
 
-/** What a definition holds of its own tools besides `skill_load`, which only brings a skill to mind: the narrator holds that alone, and reads the files of the agents that act no more than before it held it. */
-const acting = (tools: readonly string[]): boolean => tools.some((tool) => tool !== "skill_load");
+/** What a definition holds of its own tools besides `skill_load`, which only brings a skill to mind, and `window`, which acts on nothing but what its own agent carries: the narrator holds those two alone, and reads the files of the agents that act no more than before it held them. */
+const acting = (tools: readonly string[]): boolean => tools.some((tool) => tool !== "skill_load" && tool !== "window");
 
 /**
  * The header fields of a prompt part or a tool file that something reads besides a template of the file's
@@ -233,7 +233,7 @@ describe("the shipped set, as RPH's loader reads it, as RPE lays it", () => {
       const holds = acting(definition?.tools ?? []);
       expect({ name, holds, all: definition?.reads.includes("ALL-AGENTS"), rules: definition?.reads.includes("rules"), agents: definition?.reads.includes("AGENTS") }).toEqual({ name, holds, all: holds && !OWN_TERMS.includes(name), rules: holds, agents: holds });
     }
-    expect((await guidance.definition("narrator"))?.tools).toEqual(["skill_load"]);
+    expect((await guidance.definition("narrator"))?.tools).toEqual(["skill_load", "window"]);
   });
 
   test("only the Author's definition reaches the reply family, and the GM's and the keeper's searches find no `delegate` or `agent_message`", async () => {
@@ -317,16 +317,24 @@ test("the reader holds no tool and starts nobody, and the Author's assistant hol
   for (const tool of assistant?.tools ?? []) if (tool !== "ask_author") expect({ tool, authors: author?.tools.includes(tool) }).toEqual({ tool, authors: true });
 });
 
-test("the Author's fixed tools, as RPH's loader reads them, are §6.8's thirty with `window` and `task`, name for name", async () => {
+test("the Author's fixed tools, as RPH's loader reads them, are §6.8's thirty with `reply_edit`, `window` and `task`, name for name", async () => {
   const fixed = [
     "prompt", "chat_read", "chat_search", "lore_read", "lore_search", "archive_search", "web_search", "gap_check", "delegate", "agent_message",
     "write_reply", "reply_release", "file_read", "file_find", "file_write", "skill_load", "job_start", "suggest", "todo", "tool_search", "tool_use",
     "world_query", "world_search", "world_apply", "roll", "story_query", "story_record", "cast_query", "cast_update", "perceive",
+    // RPH 1.2.1.3.05: a part of the reply's draft mended in place.
+    "reply_edit",
     // Plan 3.2 §7.2 and §7.3: every agent's means over its own window, and of splitting its work.
     "window", "task",
   ];
-  expect(fixed).toHaveLength(32);
+  expect(fixed).toHaveLength(33);
   expect([...((await guidance.definition("author"))?.tools ?? [])].sort()).toEqual([...fixed].sort());
+});
+
+test("the author-assistant holds `reply_edit` by name, though its family `reply` is kept out of what its search finds", async () => {
+  const assistant = await guidance.definition("author-assistant");
+  expect({ held: assistant?.tools.includes("reply_edit"), kept: assistant?.outOfReach.includes("reply") }).toEqual({ held: true, kept: true });
+  expect(await guidance.problems()).toEqual([]);
 });
 
 test("the Author's search finds no character's own tool, nor the mapper's or the indexer's writer", async () => {

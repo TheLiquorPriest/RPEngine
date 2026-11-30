@@ -16,6 +16,8 @@ export interface Activity {
   cancellable?: boolean;
   /** While a turn runs, one row per agent at work (the live trace); absent when none is. */
   agents?: ActivityAgent[];
+  /** A failed line whose turn stopped before it finished and can be gone on with: the line offers Resume. */
+  halted?: { turn: string };
 }
 
 /**

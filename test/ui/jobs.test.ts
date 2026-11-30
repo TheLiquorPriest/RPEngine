@@ -57,6 +57,7 @@ function keptJobs(): JobsApi & { all: JobView[] } {
     answer: unreached,
     carryOn: unreached,
     resume: unreached,
+    resumable: unreached,
     tagCheck: unreached,
     tagChecks: unreached,
   };

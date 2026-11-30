@@ -20,7 +20,7 @@ import { startExtension } from "../../src/ext/start";
 import { hashJson } from "../../src/shared/hash";
 import type { WorldDoc } from "../../src/shared/world";
 import type { TurnRow } from "../../src/store";
-import type { Turns } from "../../src/turn";
+import type { Turns, TurnsOptions } from "../../src/turn";
 import { REAL_CLOCK } from "../ext/rig";
 import { StandInDb } from "../standin/db";
 import { LumiverseServer } from "../standin/http";
@@ -88,7 +88,17 @@ export interface TurnBedOptions {
   models?: "scripted" | "layer";
   /** The RPE the bed starts first runs as a build before RPH's seat did, keeping each session in its file; every RPE started after a restart runs on the seat. */
   earlierBuild?: true;
+  /** RPH's resume as the lane reaches it, in place of the seam over the pinned harness, which knows no turn to go on with. */
+  resumes?: TurnsOptions["resumes"];
 }
+
+/**
+ * A model window that holds the Author's requests whole: RPH starts no agent whose start (its opening block, its brief and its tools'
+ * declarations, some 51,000 tokens of the Author's as shipped) passes its window less the compaction reserve (16,384), and cuts a
+ * tool's answer to what still fits under that line; the bed's own 64,000 leaves 47,616. For a test of a job the Author leads (a
+ * bootstrap), or of what the Author's call is answered with.
+ */
+export const AUTHOR_WINDOW = 128_000;
 
 /** The Author's answer in one call: its intent record, then its reply. */
 export function replying(reply: string, intent = "One exchange."): Answer {
@@ -173,7 +183,7 @@ export async function openTurnBed(options: TurnBedOptions): Promise<TurnBed> {
     const startRpe = async (seat: boolean) => {
       // Each agent starts on the effort its definition names, as the model layer gives it: `auto` and `inherit` are the connection's own, which the one scripted model has none of.
       const scripted: Pick<CreateHarnessOptions, "models"> = { models: { agentModel: async (choice) => model.agentModel(choice.effort === undefined || choice.effort === "inherit" || choice.effort === "auto" ? "off" : choice.effort) } };
-      const composition = compose({ fetch: server.fetch, open: server.open, ...(options.models === "layer" ? {} : { harness: scripted }), ...(seat ? {} : { seat: false as const }) });
+      const composition = compose({ fetch: server.fetch, open: server.open, ...(options.models === "layer" ? {} : { harness: scripted }), ...(seat ? {} : { seat: false as const }), ...(options.resumes !== undefined ? { resumes: options.resumes } : {}) });
       const app = await openApp({ paths, config, version: "build-9", areas: [...composition.areas, ...(options.areas?.(composition) ?? [])], ui: null, log: recordingLog(logged) });
       cleanups.push(() => app.close());
       const turns = composition.turns();

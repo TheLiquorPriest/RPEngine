@@ -38,6 +38,7 @@ const NOTICES: Record<string, Record<string, unknown>> = {
   job_interrupted: { job: "j-1", agent: "mapper", brief: "Map the harbour." },
   job_off_path: { job: "j-1", agent: "mapper", brief: "Map the harbour." },
   run_resumed: { run: "job", agents: "assistant-1" },
+  resumed_turn: { is: { failed: true }, changed: { connection: "Spare", model: "m2" }, back: { call: 4, writes: 2 }, cutOff: true, lossy: true },
   panel_request: { what: "Add a quay", on: "the harbour", from: "palette", values: "name: Quay", action: "add-place", sent: true },
   player_edit: { is: { action: true }, what: "Pay, on Wren, 5 coin", changes: ["Wren's coin went from 3 to 5."], not_applied: ["A fact sealed."], unworded: 1 },
   player_inserted: { message: 7, new: "Wren walks in." },
@@ -356,6 +357,25 @@ describe("a row each of E.6: present, laid out as its row says, asking for nothi
     expect(replyErrorWords({ code: "provider", broke: { failure: "too-long", tries: 2 } }, part)).toBe("The model's provider failed before a reply was written, after 2 tries; the last time the prompt was too long for the model.");
     // Made once, the line is as it was.
     expect(replyErrorWords({ code: "provider", detail: "401: invalid x-api-key", broke: { failure: "key", tries: 1 } }, part)).toBe("The model's provider failed before a reply was written: 401: invalid x-api-key");
+  });
+
+  test("reply-errors.md tells a provider's refusal with its words, its category and its connection, says the turn's work is kept, and reads whole without them; a resume refused says why", async () => {
+    const part = await lines("reply-errors");
+    const refused = { code: "provider" as const, detail: "This request was blocked under the provider's usage policy.", broke: { failure: "refused" as const, tries: 2, category: "policy", connection: "Spare" } };
+    expect(replyErrorWords(refused, part)).toBe(
+      'The model\'s provider refused this turn\'s request under its own policy, after 2 tries, the last on Spare (its category: policy). In its words: "This request was blocked under the provider\'s usage policy." The turn\'s work is kept: go on with it from the line under this reply, on another connection if you like. To have a refused call go on elsewhere by itself, name a connection for refused calls in the settings; or change the model the Author runs on.',
+    );
+    // Made once, with no words kept: what the thinking block keeps reads whole.
+    expect(replyErrorWords({ code: "provider", broke: { failure: "refused", tries: 1 } }, part)).toBe(
+      "The model's provider refused this turn's request under its own policy. The turn's work is kept: go on with it from the line under this reply, on another connection if you like. To have a refused call go on elsewhere by itself, name a connection for refused calls in the settings; or change the model the Author runs on.",
+    );
+    expect(replyErrorWords({ code: "provider", broke: refused.broke }, part, true)).toBe(
+      "The model's provider refused a request of this turn under its own policy after its reply had begun to go out, after 2 tries (its category: policy). What went out stands, and the turn's work is kept: go on with it from the line under this reply, on another connection if you like.",
+    );
+    expect(replyErrorWords({ code: "stopped" }, part, false, true)).toBe("The turn was stopped before a reply was written. The turn's work is kept: go on with it from the line under this reply.");
+    expect(replyErrorWords({ code: "stopped" }, part)).toBe("The turn was stopped before a reply was written.");
+    expect(replyErrorWords({ code: "resume", resume: { refused: "point", call: 7 } }, part)).toBe("The turn has no call 7 to go back to.");
+    expect(replyErrorWords({ code: "resume", resume: { refused: "left" } }, part)).toBe("This turn can no longer be gone on with: it left the chat's path, or a later run took its place.");
   });
 
   test("reply-errors.md tells a turn stopped with too little left under a limit for an answer by what was left, the least room, and that the call was not made; a limit reached as it was", async () => {

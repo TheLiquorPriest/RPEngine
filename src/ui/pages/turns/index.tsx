@@ -24,6 +24,7 @@ import type { PageEntry } from "../../page-entry";
 import { type JobsReader, type JobsShown, JobsView, NO_JOBS, readJobs } from "../jobs";
 import { callsOf } from "../run-usage";
 import { useRead } from "../../reading";
+import { HaltedOffer, type HaltedOfferProps } from "../../halted";
 import { readFolder } from "./folder";
 import { turnFolderWords } from "../files/kinds";
 import { laterWords, LaterRuns } from "./later";
@@ -488,6 +489,8 @@ export interface TurnViewProps {
   sections?: readonly TurnSection[];
   /** Settle now, where this turn is the newest on the chat's path: what came of the last press, and whether a run of the chat goes on. */
   settle?: { shown: SettleShown; running: boolean; onSettle(): void };
+  /** Where the turn stopped before it finished and its work is kept: the offer to go on with it (`HaltedOffer`). */
+  halted?: Omit<HaltedOfferProps, "onOpenTurn">;
 }
 
 export function TurnView(props: TurnViewProps) {
@@ -544,6 +547,11 @@ export function TurnView(props: TurnViewProps) {
       {failure === null ? null : (
         <Banner tone="neg" icon="alert" title={replied ? "Why its run ended after the reply" : "Why it ended"}>
           <span>{failure}</span>
+        </Banner>
+      )}
+      {props.halted === undefined ? null : (
+        <Banner tone="warn" icon="route" title="Go on with this turn">
+          <HaltedOffer {...props.halted} />
         </Banner>
       )}
       {turn.emptyReply === null ? null : (
@@ -631,6 +639,10 @@ export function TurnPage(props: { chat: string; turn: string }) {
   const loreRead = useRead(gateOpen ? async () => replyOf(await app.client.call("GET /api/v1/chats/:chat/turns/:turn/lore", { chat, turn })).entries : null, [chat, turn, gateOpen, reads]);
   const stageRead = useRead(async () => replyOf(await app.client.call("GET /api/v1/chats/:chat/perceptions", { chat }, { query: { turn, count: 1 } })).turns.at(-1) ?? null, [chat, turn, reads]);
   const review = useReview(chat, turn, watched.detail?.carried != null, gateOpen, reads, () => setReads((n) => n + 1));
+  // Where the turn stopped before it finished and its work is kept: read with the turn, and again as a turn of the chat stops or is let go.
+  const [haltedAt, setHaltedAt] = useState(0);
+  useEffect(() => onChatChange(app.client, chat, () => setHaltedAt((n) => n + 1)), [chat]);
+  const halted = useRead(async () => replyOf(await app.client.call("GET /api/v1/chats/:chat/turns/:turn/halted", { chat, turn })).halted[0] ?? null, [chat, turn, reads, haltedAt]);
   const runs = runsOf(watched.model, turn);
   const latest = watched.detail === null ? runs.at(-1) : latestOf(watched.detail, runs);
   const detail = watched.detail === null ? null : liveTurn(watched.detail, latest);
@@ -692,6 +704,7 @@ export function TurnPage(props: { chat: string; turn: string }) {
                 }),
             }
       }
+      {...(halted.value == null ? {} : { halted: { halted: halted.value, chat, client: app.client, onOpenJob: (job: string) => app.go({ page: "jobs", chat, at: [job] }), onDone: () => setReads((n) => n + 1) } })}
     />
   );
 }

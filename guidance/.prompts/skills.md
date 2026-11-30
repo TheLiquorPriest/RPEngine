@@ -4,7 +4,7 @@ description: How the skills in force are laid out for an agent, at the end of th
 {{#listed}}
 ## Skills
 
-These skills are how this table does each kind of work. Each description says the moment it is for: when your work comes to that moment, load the skill with skill_load, by its name, before you go on.
+These skills are how this table does each kind of work. Each description says the moment it is for: when your work comes to that moment, load the skill with skill_load, by its name, before you go on. A skill set out whole below is already before you: work by it, and do not load it again.
 
 {{/listed}}
 {{#skills}}

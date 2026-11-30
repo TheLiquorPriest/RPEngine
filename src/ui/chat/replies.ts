@@ -100,8 +100,8 @@ export function repliesOf(env: FrameEnv): Replies | null {
   };
   const unfollow = env.client.follow(chat, {
     events(events) {
-      // A swipe flipped or a turn ended.
-      if (events.some((event) => event.kind === "state")) askAgain();
+      // A swipe flipped or a turn ended; or a turn stopped and is kept to go on with, or no longer is.
+      if (events.some((event) => event.kind === "state" || event.kind === "turn_halted")) askAgain();
     },
     // Following began (at the start, or once RPE is found again after it was not reached): the rows on the page with no line and none
     // being read are asked, the lines of a read RPE's stop cut among them.

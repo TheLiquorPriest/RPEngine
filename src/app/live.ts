@@ -119,8 +119,8 @@ export const limitHit = shape.named(
 );
 const release = shape.named(
   "Release",
-  "The reply's release: whose text, in which form, the file for a file released, and its length.",
-  shape.object({ by: agentRef, form: shape.oneOf("tags", "message", "narrator", "narrator-live", "file"), path: opt(T), length: N }),
+  "The reply's release: whose text, in which form, the file for a file released, its length, and for the reply draft released its parts' names in the order they were sent.",
+  shape.object({ by: agentRef, form: shape.oneOf("tags", "message", "narrator", "narrator-live", "file"), path: opt(T), length: N, parts: opt(shape.list(T)) }),
 );
 const approvalAnswer = shape.union(shape.object({ go: shape.literal(true) }), shape.object({ go: shape.literal(false), reason: opt(T) }));
 const callPermission = shape.named(
@@ -228,27 +228,43 @@ export const jobRefusal = shape.named(
     shape.object({ refused: shape.literal("hook"), hook: T, reason: T }),
     shape.object({ refused: shape.literal("connection"), connection: T }),
     shape.object({ refused: shape.literal("part"), part: shape.oneOf("tag-check", "reply-contract") }),
+    shape.object({ refused: shape.literal("point"), id: T, call: N }),
   ),
 );
 type RefusalMirrored = Holds<Exactly<Infer<typeof jobRefusal>, JobRefusal>>;
 const callFailureKind = shape.named(
   "CallFailureKind",
-  "What broke a model call that failed. Made again as the settings say: connection (refused, reset, cut, or the stream ended early), timeout (timed out, or went silent too long), overloaded (the provider is busy or asks to slow down), server (a fault of the provider's server), other. Never made again: credit, key, invalid, too-long, unmade (never sent).",
-  shape.oneOf("connection", "timeout", "overloaded", "server", "other", "credit", "key", "invalid", "too-long", "unmade"),
+  "What broke a model call that failed. Made again as the settings say: connection (refused, reset, cut, or the stream ended early), timeout (timed out, or went silent too long), overloaded (the provider is busy or asks to slow down), server (a fault of the provider's server), other. Never made again: credit, key, invalid, too-long, unmade (never sent). refused (the provider refused the request under its own policy) is made again as its own settings say, then goes on on the connection named for refused calls, where one is.",
+  shape.oneOf("connection", "timeout", "overloaded", "server", "other", "credit", "key", "invalid", "too-long", "unmade", "refused"),
 );
 const callBreakPoint = shape.named(
   "CallBreakPoint",
   "Where in a model call it broke: before any answer came, while it thought, while it wrote a tool call, while it wrote text none of which was shown, or after some of the reply was shown.",
   shape.oneOf("before", "thinking", "tool-call", "text", "shown"),
 );
+export const resumeRefusal = shape.named(
+  "ResumeRefusal",
+  "Why going on with a turn did not go on: nothing of the turn can be gone on with; it left the chat's path or a later run let it go; a run of its session is under way; no such point; a connection that names none of his.",
+  shape.union(
+    shape.object({ refused: shape.literal("none") }),
+    shape.object({ refused: shape.literal("left") }),
+    shape.object({ refused: shape.literal("running") }),
+    shape.object({ refused: shape.literal("point"), call: N }),
+    shape.object({ refused: shape.literal("connection"), connection: T }),
+  ),
+);
 export const replyError = shape.object({
-  code: shape.oneOf("no-reply", "limit", "provider", "stopped", "failed", "no-definition", "no-tags", "hook"),
+  code: shape.oneOf("no-reply", "limit", "provider", "stopped", "failed", "no-definition", "no-tags", "hook", "resume"),
+  resume: opt(resumeRefusal, "For resume: why the request's going on with its turn did not go on; nothing of the turn ran."),
   hook: opt(T, "For hook: the turn-start hook that blocked the turn; detail is its reason."),
   limit: opt(limitHit),
   detail: opt(T),
   agent: opt(T, "For no-definition and no-tags: the agent definition the turn named as its lead."),
   text: opt(T),
-  broke: opt(shape.object({ failure: callFailureKind, tries: N }), "For provider: what broke the lead's last call, and how many times that call was made, its retries among them."),
+  broke: opt(
+    shape.object({ failure: callFailureKind, tries: N, category: opt(T), connection: opt(T) }),
+    "For provider: what broke the lead's last call, and how many times that call was made, its retries among them; for refused, the category the provider gave where one came, and the connection the last try was made on.",
+  ),
 });
 const runOutcome = shape.named(
   "RunOutcome",
@@ -290,7 +306,15 @@ const traceEvent = shape.named(
   "What RPH did; each kind's fields are the facts of it.",
   shape.union(
     shape.object({ kind: shape.literal("run_started"), run: shape.oneOf("turn", "job", "talk"), turn: opt(shape.named("TurnKind", "What a generation asks for.", shape.oneOf("new", "swipe", "regenerate", "continue", "impersonate"))), lead: T }),
-    shape.object({ kind: shape.literal("resumed"), run: shape.oneOf("turn", "job", "talk"), agents: shape.list(T), after: shape.literal("restart") }),
+    shape.object({
+      kind: shape.literal("resumed"),
+      run: shape.oneOf("turn", "job", "talk"),
+      agents: shape.list(T),
+      after: shape.oneOf("restart", "failed", "stopped", "limit", "cancelled"),
+      changed: opt(shape.object({ connection: opt(T), model: opt(T), effort: opt(effort) }), "What the press changed for the run's main agent."),
+      back: opt(shape.object({ call: N, writes: N }), "The point of its work it went back to, and how many writes of tools after it stand."),
+      whole: opt(shape.literal(false), "The work was rebuilt without its thinking."),
+    }),
     shape.object({
       kind: shape.literal("agent_started"),
       definition: T,
@@ -327,7 +351,15 @@ const traceEvent = shape.named(
       sinceLast: opt(N, "Milliseconds since this agent's last request ended; absent on its first."),
     }),
     shape.object({ kind: shape.literal("call_ended"), call: N, model: T, text: T, thinking: opt(T), toolCalls: shape.list(toolCall), stop: T, usage, ms: N, error: opt(T), cache: opt(callCache) }),
-    shape.object({ kind: shape.literal("call_failed"), call: N, failure: callFailureKind, words: T, at: callBreakPoint, status: opt(N), tries: N, retries: N, retried: shape.yesNo(), wait: opt(N), asked: opt(N) }),
+    shape.object({ kind: shape.literal("call_failed"), call: N, failure: callFailureKind, words: T, at: callBreakPoint, status: opt(N), tries: N, retries: N, retried: shape.yesNo(), wait: opt(N), asked: opt(N), category: opt(T), kept: opt(T) }),
+    shape.object({
+      kind: shape.literal("call_fallback"),
+      call: N,
+      failure: callFailureKind,
+      from: shape.object({ connection: T, model: T }),
+      to: opt(shape.object({ connection: T, model: T })),
+      error: opt(T, "Why the connection named for it could not be had; the work ended on the failure."),
+    }),
     shape.object({ kind: shape.literal("connection_wait"), connection: T, for: shape.oneOf("minute", "place"), ms: opt(N) }),
     shape.object({ kind: shape.literal("waiting"), for: shape.oneOf("tool", "agent"), callId: T, tool: T, ms: opt(N) }),
     shape.object({ kind: shape.literal("connection_stand_in"), named: T, used: T }),
@@ -359,6 +391,16 @@ const traceEvent = shape.named(
     shape.object({ kind: shape.literal("resumed"), call: N, ms: N }),
     shape.object({ kind: shape.literal("said"), call: N, text: T }),
     shape.object({ kind: shape.literal("released"), release }),
+    shape.object({
+      kind: shape.literal("reply_part"),
+      part: T,
+      order: shape.whole({ least: 1 }),
+      op: shape.oneOf("written", "rewritten", "edited"),
+      by: agentRef,
+      callId: T,
+      length: N,
+      file: opt(T, "The file of the turn's folder that holds the part whole, in the agents' view."),
+    }),
     shape.object({ kind: shape.literal("progress_missing"), time: N }),
     shape.object({
       kind: shape.literal("compacted"),

@@ -13,8 +13,11 @@ import type { Writes } from "./kv";
 /** Where a run stands: going on, or how it ended. */
 export type RunState = RunStatus | "running";
 
-/** A run's kind: the kind of turn Lumiverse asked for, or a Settle now run (`TurnLane.settle`), which writes nothing into the chat. */
-export type RunKind = TurnKind | "settle";
+/**
+ * A run's kind: the kind of turn Lumiverse asked for, a Settle now run (`TurnLane.settle`), which writes nothing into the chat, or a run
+ * that goes on with its turn's work where an earlier run of it stopped before it finished (`TurnLane.goOn`).
+ */
+export type RunKind = TurnKind | "settle" | "resume";
 
 /** A stretch of a run's time between two of its moments, epoch milliseconds, on the clock its other moments are read by. */
 export interface Stretch {
@@ -168,6 +171,8 @@ export interface RunRecord {
    * it extended, and never written over that turn's own. Null for any other run, whose record is its turn's.
    */
   intentRecord: string | null;
+  /** The Lumiverse connection its generation came on, which a resume of its turn asks again; absent or null for one kept before it was kept, or a run of no generation. */
+  lvConnection?: string | null;
 }
 
 /** A run's lore lookups: its `lore_search` calls and its `lore_read` calls. */
@@ -238,6 +243,7 @@ interface RunRow {
   held: string | null;
   mark: number | null;
   intent_record: string | null;
+  lv_connection: string | null;
   // Its `usage` row, null where it has none.
   calls: number | null;
   input: number | null;
@@ -291,6 +297,7 @@ function recordOf(user: string, r: RunRow): RunRecord {
     held: r.held,
     mark: r.mark,
     intentRecord: r.intent_record,
+    lvConnection: r.lv_connection,
   };
 }
 
@@ -362,13 +369,13 @@ export class Runs {
    */
   put(into: Database, r: RunRecord): void {
     into.run(
-      `INSERT INTO turn_run (user, id, trace_run, turn, chat, session, generation, target, swipe, kind, status, received, started, first_word, released, finished, ended, intent_time, thinking, without_intent, intake, wait, folder, reply, progress, error, stopped_by, last_text, not_given, base, saved, settled, held, mark, intent_record)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO turn_run (user, id, trace_run, turn, chat, session, generation, target, swipe, kind, status, received, started, first_word, released, finished, ended, intent_time, thinking, without_intent, intake, wait, folder, reply, progress, error, stopped_by, last_text, not_given, base, saved, settled, held, mark, intent_record, lv_connection)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (user, id) DO UPDATE SET trace_run = excluded.trace_run, session = excluded.session, generation = excluded.generation, target = excluded.target, swipe = excluded.swipe, kind = excluded.kind,
          status = excluded.status, received = excluded.received, started = excluded.started, first_word = excluded.first_word, released = excluded.released, finished = excluded.finished, ended = excluded.ended,
          intent_time = excluded.intent_time, thinking = excluded.thinking, without_intent = excluded.without_intent, intake = excluded.intake, wait = excluded.wait, folder = excluded.folder,
          reply = excluded.reply, progress = excluded.progress, error = excluded.error, stopped_by = excluded.stopped_by, last_text = excluded.last_text, not_given = excluded.not_given, base = excluded.base, saved = excluded.saved,
-         settled = COALESCE(turn_run.settled, excluded.settled), mark = excluded.mark, intent_record = COALESCE(excluded.intent_record, turn_run.intent_record)`,
+         settled = COALESCE(turn_run.settled, excluded.settled), mark = excluded.mark, intent_record = COALESCE(excluded.intent_record, turn_run.intent_record), lv_connection = COALESCE(excluded.lv_connection, turn_run.lv_connection)`,
       [
         r.user,
         r.id,
@@ -405,6 +412,7 @@ export class Runs {
         r.held,
         r.mark,
         r.intentRecord,
+        r.lvConnection ?? null,
       ],
     );
     const { usage } = r;

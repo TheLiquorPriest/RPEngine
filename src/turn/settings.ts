@@ -95,6 +95,13 @@ const LEAD =
     throw new Error("rp-harness declares no turn.lead setting.");
   })();
 
+/** RPH's switch for going on with a turn that stopped (`resume.turns`), read so that the line of a stopped turn says its work is kept only where it is. */
+const RESUME_TURNS =
+  RPH_SETTINGS.find((s) => s.key === "resume.turns") ??
+  (() => {
+    throw new Error("rp-harness declares no resume.turns setting.");
+  })();
+
 /** RPH's ratio of characters to a token (`tokens.charsPerToken`), at which its model layer counts a prompt (`ModelsApi.count`): every budget a turn fills is counted at it. */
 const CHARS_PER_TOKEN =
   RPH_SETTINGS.find((s) => s.key === "tokens.charsPerToken") ??
@@ -105,6 +112,8 @@ const CHARS_PER_TOKEN =
 export interface TurnSettings {
   /** The agent definition that leads a turn, as the config names it; null where no level does, and no turn is played. */
   lead: string | null;
+  /** Whether a turn that stopped before it finished is kept to go on with (RPH's `resume.turns`). */
+  resumeTurns: boolean;
   carry: Carry;
   /** How long a turn waits for the previous turn's run, in milliseconds; null: until it ends. */
   previousRunMs: number | null;
@@ -181,6 +190,8 @@ export const LANE_PERMISSIONS: readonly LanePermission[] = ["auto", "confirm", "
 export const TURN_DEFAULTS: Readonly<TurnSettings> = Object.freeze({
   // Plan §13.1, §17.2: who leads is the shipped config's line (`RPE-global.yml` `turn.lead: author`), never code's choice.
   lead: null,
+  // RPH's own default (`resume.turns`), read from its file where a level sets it.
+  resumeTurns: true,
   // Appendix D.1: continuing, until the session measurement says otherwise.
   carry: "continuing",
   // §2.1 point 4 (17 Nov): the next turn waits for the previous turn's run to end.
@@ -680,12 +691,13 @@ export function usageWeights(read: ConfigRead, connections: readonly { id: strin
 
 /** The turn's settings for a scope, as its levels' config files set them over the defaults. */
 export async function turnSettings(files: FilesPort, scope: Scope, log: Log): Promise<TurnSettings> {
-  const read = readConfig(await portTexts(files, scope), log, [...TURN_SETTINGS, LEAD]);
+  const read = readConfig(await portTexts(files, scope), log, [...TURN_SETTINGS, LEAD, RESUME_TURNS]);
   read.retired(STORY_SETTINGS_RETIRED);
   const previousRun = read.value(DEFS.previousRun) as number | null;
   // Each value is one its setting takes, so it is of the type the setting's `takes` says.
   return {
     lead: read.value(LEAD) as string | null,
+    resumeTurns: read.value(RESUME_TURNS) === true,
     carry: read.value(DEFS.carry) as Carry,
     previousRunMs: previousRun === null ? null : previousRun * 1000,
     hiddenReadable: read.value(DEFS.hiddenReadable) as boolean,

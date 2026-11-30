@@ -35,8 +35,8 @@ test("the grid reads every definition by every skill, the user's setting over th
   expect(cells.find((c) => c.definition === "keeper" && c.skill === "harbour-tides")).toMatchObject({ mode: "always", from: { by: "setting", entry: "harbour-tides", level: "global" } });
   expect(cells.find((c) => c.definition === "author" && c.skill === "harbour-tides")?.from.by).not.toBe("setting");
 
-  // The narrator holds no tool that loads skills; the Author does.
-  expect(definitions.find((d) => d.name === "narrator")?.loads).toBe(false);
+  // The narrator holds skill_load, so that it can load a skill of the telling; the Author does too.
+  expect(definitions.find((d) => d.name === "narrator")?.loads).toBe(true);
   expect(definitions.find((d) => d.name === "author")?.loads).toBe(true);
 
   // With no chat, the levels a new chat takes.

@@ -4,7 +4,7 @@ description: Proposes the routines and schedules of the people and groups of the
 # `default` is your default connection. Name another connection here and the job runs on it.
 model: default
 effort: medium
-tools: [world_propose, world_read, world_shape]
+tools: [world_propose, world_read, world_shape, window]
 out_of_reach: [reply, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, player, gm_desk, lore_owner, service, storage, docs]
 skills: { "*": off }
 reads: []
@@ -48,3 +48,7 @@ Propose nothing that contradicts or repeats what they already have, because a cl
 Mend what an answer's `toFix` names by sending the item again, mended, so that what the text states reaches the review.
 
 When every one of `owners` has been read, stop: the job ends when you do, and the player reviews what stands.
+
+## What you carry
+
+Everything you were given and every answer your calls brought back is sent again with each call you make, and a long job carries every answer to its end unless you let it go. `window` with nothing asked lists what you hold, each thing with its size. Once a stretch of the work is proposed and answered, let go of the answers you have taken what you needed from, each with a note of the ids it settled; a thing let go comes back whole when you ask.
