@@ -350,12 +350,20 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
         break;
       }
       if (only !== undefined && !only.match(below(at, f.rest))) continue;
-      const bytes = (await stat(f.disk)).size;
-      if (bytes > grepBytes) {
-        large += 1;
-        continue;
+      // A file renamed away since the listing, as a temporary file of an atomic write is, is passed over.
+      let bytes: number;
+      let data: Buffer;
+      try {
+        bytes = (await stat(f.disk)).size;
+        if (bytes > grepBytes) {
+          large += 1;
+          continue;
+        }
+        data = await readFile(f.disk);
+      } catch (error) {
+        if (isMissing(error)) continue;
+        throw error;
       }
-      const data = await readFile(f.disk);
       if (data.includes(0)) continue;
       const left = stopAt - performance.now();
       if (left <= 0) {
