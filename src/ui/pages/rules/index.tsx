@@ -9,7 +9,6 @@ import { useApp } from "../../app";
 import { Badge, Banner, Button, Empty, PageHeader, Section } from "../../../frontend/components";
 import type { PageEntry } from "../../page-entry";
 import { usePaged, useRead } from "../../reading";
-import { useSelect } from "../../store";
 import { useUiSetting } from "../../ui-settings";
 import type { FactShown, RuleView } from "../../../shared/api";
 import { counted, LEVEL_WORDS } from "../../words";
@@ -107,18 +106,12 @@ function LogPart(props: { chat: string; rule: string | null; onRule(rule: string
   const app = useApp();
   const { chat } = props;
   const perPage = useUiSetting("rowsAtOnce");
-  const gate = useSelect(app.gate, (open) => open.has(chat));
   const list = usePaged(
     (cursor) => app.client.call("GET /api/v1/chats/:chat/rules/firings", { chat }, { query: { ...(props.rule === null ? {} : { rule: props.rule }), limit: perPage, ...(cursor === undefined ? {} : { cursor }) } }),
     [chat, props.rule],
   );
   return (
     <Section id="log" title={props.rule === null ? "What fired" : `What ${props.rule} fired`}>
-      {gate ? null : (
-        <Banner tone="gm" icon="eye-off" title="What was matched and what the agent did next are hidden" actions={<Button onClick={() => app.gate.open(chat)}>Show them for this chat</Button>}>
-          <span>They can give away what comes next.</span>
-        </Banner>
-      )}
       {list.problem === null ? null : (
         <Banner tone="neg" icon="alert" title="The log could not be read">
           <span>{list.problem}</span>
@@ -129,7 +122,7 @@ function LogPart(props: { chat: string; rule: string | null; onRule(rule: string
       ) : (
         <ul class="rpe-plain lre-stack" data-log>
           {list.items.map((f) => (
-            <FiringLine key={f.id} firing={f.firing} placed={f} gate={gate} onRule={props.onRule} onTurn={props.onTurn} />
+            <FiringLine key={f.id} firing={f.firing} placed={f} onRule={props.onRule} onTurn={props.onTurn} />
           ))}
         </ul>
       )}

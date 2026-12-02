@@ -24,6 +24,5 @@ export const section: TurnSection = {
   id: "quests",
   order: 108,
   title: "Quests it touched",
-  spoiler: true,
   body: ({ turn, onOpenQuest }) => (turn.quests.length === 0 ? null : <TouchedQuests quests={turn.quests} onOpen={onOpenQuest} />),
 };

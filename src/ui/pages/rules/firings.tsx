@@ -1,6 +1,5 @@
 // A rule's firings as the log and the tester show them (plan §14 Rules, App. A "ruleFired"): which rule, in which run, on what, what happened
-// and what the agent did next. What was matched and what the agent did next can give away what comes, so they show behind the chat's
-// spoiler gate; the rule, the moment and what happened do not.
+// and what the agent did next.
 
 import type { RuleFiring } from "../../../shared/api";
 import { Badge } from "../../../frontend/components";
@@ -45,7 +44,7 @@ export function factWords(fact: NonNullable<RuleFiring["fact"]>): string {
   return `${fact.name} was ${fact.value.count}${groups}${names}`;
 }
 
-export function FiringLine(props: { firing: RuleFiring; placed?: FiringShown; gate: boolean; onRule?: (rule: string) => void; onTurn?: (turn: string) => void }) {
+export function FiringLine(props: { firing: RuleFiring; placed?: FiringShown; onRule?: (rule: string) => void; onTurn?: (turn: string) => void }) {
   const f = props.firing;
   const placed = props.placed ?? null;
   const then = thenWords(f.then);
@@ -74,15 +73,9 @@ export function FiringLine(props: { firing: RuleFiring; placed?: FiringShown; ga
         ) : null}
       </p>
       <p class="rpe-line" data-action>{ACTION_WORDS[f.action]}{f.dropped === undefined ? "" : `; ${f.dropped}`}</p>
-      {!props.gate ? (
-        <p class="lre-muted rpe-meta" data-hidden>What it matched and what the agent did next are behind the spoiler gate.</p>
-      ) : (
-        <div class="lre-stack" data-gated>
-          {f.matched === undefined ? null : <p class="rpe-pre" data-matched>{f.matched}</p>}
-          {f.fact === undefined ? null : <p class="rpe-meta" data-fact>{factWords(f.fact)}</p>}
-          {then === null ? null : <p class="rpe-meta" data-then>Then {then}.</p>}
-        </div>
-      )}
+      {f.matched === undefined ? null : <p class="rpe-pre" data-matched>{f.matched}</p>}
+      {f.fact === undefined ? null : <p class="rpe-meta" data-fact>{factWords(f.fact)}</p>}
+      {then === null ? null : <p class="rpe-meta" data-then>Then {then}.</p>}
     </li>
   );
 }

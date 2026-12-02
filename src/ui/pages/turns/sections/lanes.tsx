@@ -6,7 +6,6 @@ export const section: TurnSection = {
   id: "lanes",
   order: 101,
   title: "The changes, lane by lane",
-  spoiler: true,
   body: ({ turn }) => {
     const extra = turn.changes.filter((l) => !LANES.some((known) => known.lane === l.lane)).map((l) => ({ lane: l.lane, words: `The ${l.lane} lane` }));
     return (

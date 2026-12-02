@@ -1,7 +1,7 @@
 // What he does on a running turn from Live (plan §14 Live, R-24): Pause holds it before its next model call and Resume lets it go on (Stop still stops
 // it); a line said to the Author is heard by its lead at its next call and shows in the trace where it arrived; the turn's files are listed as they
 // are written, each opened on demand; and each agent's session opens on the Sessions page from here. Pause and a line are his own presses, through
-// RPE's routes; the files and the sessions sit behind the spoiler gate, since what they hold can give away what comes.
+// RPE's routes.
 
 import { useEffect, useRef, useState } from "preact/hooks";
 import { useApp } from "../../app";
@@ -26,7 +26,7 @@ export function sessionsOf(run: RunNode): { session: string; agent: string }[] {
   return out;
 }
 
-export function RunExtras(props: { chat: string; run: RunNode; gateOpen: boolean }) {
+export function RunExtras(props: { chat: string; run: RunNode }) {
   const app = useApp();
   const { chat, run } = props;
   const turn = run.turn;
@@ -43,7 +43,7 @@ export function RunExtras(props: { chat: string; run: RunNode; gateOpen: boolean
   const paused = pausedIn(run) ?? held ?? state.value?.paused ?? false;
   // A file written or changed in the turn's folder is read afresh: the live view says so, nothing polls.
   useEffect(() => {
-    if (!running || !props.gateOpen) return;
+    if (!running) return;
     return app.client.follow(chat, {
       events(events) {
         if (events.some((event) => event.kind === "folder" && event.data.turn === turn)) setStamp((n) => n + 1);
@@ -51,17 +51,17 @@ export function RunExtras(props: { chat: string; run: RunNode; gateOpen: boolean
       reset: () => setStamp((n) => n + 1),
       refused: () => undefined,
     });
-  }, [chat, turn, running, props.gateOpen]);
+  }, [chat, turn, running]);
   useEffect(() => {
     setFolder(NO_FOLDER);
-    if (turn === null || !props.gateOpen) return;
+    if (turn === null) return;
     const reading = readFolder(app.client, chat, turn, setFolder);
     reader.current = reading;
     return () => {
       reading.stop();
       reader.current = null;
     };
-  }, [chat, turn, props.gateOpen, stamp]);
+  }, [chat, turn, stamp]);
   if (!running || turn === null) return null;
   const act = (what: string, go: () => Promise<unknown>, done: () => void): void => {
     if (busy !== null) return;
@@ -118,20 +118,18 @@ export function RunExtras(props: { chat: string; run: RunNode; gateOpen: boolean
           <span data-problem>{problem}</span>
         </Banner>
       )}
-      {!props.gateOpen ? null : (
-        <div class="lre-stack" data-live-files>
-          <Folder folder={folder} onOpenFile={(name) => reader.current?.open(name)} onCloseFile={() => reader.current?.close()} />
-          {sessions.length === 0 ? null : (
-            <div class="lre-inline rpe-wrap" data-sessions>
-              {sessions.map((s) => (
-                <Button key={s.session} size="sm" variant="ghost" onClick={() => app.go({ page: "sessions", chat, at: [s.session] })}>
-                  {s.agent}'s session
-                </Button>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
+      <div class="lre-stack" data-live-files>
+        <Folder folder={folder} onOpenFile={(name) => reader.current?.open(name)} onCloseFile={() => reader.current?.close()} />
+        {sessions.length === 0 ? null : (
+          <div class="lre-inline rpe-wrap" data-sessions>
+            {sessions.map((s) => (
+              <Button key={s.session} size="sm" variant="ghost" onClick={() => app.go({ page: "sessions", chat, at: [s.session] })}>
+                {s.agent}'s session
+              </Button>
+            ))}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

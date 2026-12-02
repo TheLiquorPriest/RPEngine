@@ -64,9 +64,9 @@ export interface Desk {
   /** Reads the next page of a list. */
   more(list: ListName): void;
   /** Starts a thread of the chat (`inChat`) or of no chat with its first message; `opened` hears its id. */
-  start(message: string, inChat: boolean, gate: boolean, opened: (id: string) => void): void;
+  start(message: string, inChat: boolean, opened: (id: string) => void): void;
   /** Sends a message to the open thread: a run of its own, or, while it works, into that work; `sent` hears that RPE took it. */
-  say(message: string, gate: boolean, sent: () => void): void;
+  say(message: string, sent: () => void): void;
   stop(): void;
   close(): void;
   undo(change: number): void;
@@ -254,9 +254,9 @@ export function openDesk(client: DeskClient, chat: string | null, onChange: (sho
       const next = shown.lists[list].next;
       if (next !== null) readList(list, next);
     },
-    start(message, inChat, gate, opened) {
+    start(message, inChat, opened) {
       publish({ ...shown, sending: true, sendProblem: null });
-      client.call("POST /api/v1/talks", {}, { body: { chat: inChat ? chat : null, message, gate } }).then(
+      client.call("POST /api/v1/talks", {}, { body: { chat: inChat ? chat : null, message } }).then(
         (reply) => {
           publish({ ...shown, sending: false });
           standing(reply.talk);
@@ -268,13 +268,13 @@ export function openDesk(client: DeskClient, chat: string | null, onChange: (sho
         },
       );
     },
-    say(message, gate, sent) {
+    say(message, sent) {
       const thread = shown.thread;
       if (thread === null) return;
       const id = thread.talk.id;
       const working = atWork(thread.talk);
       publish({ ...shown, sending: true, sendProblem: null });
-      client.call("POST /api/v1/talks/:talk/messages", { talk: id }, { body: { message, gate } }).then(
+      client.call("POST /api/v1/talks/:talk/messages", { talk: id }, { body: { message } }).then(
         (reply) => {
           publish({ ...shown, sending: false });
           sent();

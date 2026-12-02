@@ -25,11 +25,11 @@ export interface KeptChunk {
   mountPlay(root: HTMLElement, mount: PlayMount): () => void;
   /** Today's Build mode in `root`. */
   mountBuild(root: HTMLElement, mount: BuildMount): () => void;
-  /** The things browser of a chat in `root` (the World page's, behind its spoiler gate). */
+  /** The things browser of a chat in `root` (the World page's). */
   mountThings(root: HTMLElement, mount: ThingsMount): () => void;
-  /** The GM view of a chat in `root` (the GM page's, behind its spoiler gate), at the section and id `mount.place` names. */
+  /** The GM view of a chat in `root` (the GM page's), at the section and id `mount.place` names. */
   mountGm(root: HTMLElement, mount: GmMount): () => void;
-  /** A character's money with the GM's controls in `root` (the Cast page's, behind its spoiler gate), for the world's person `mount.party`. */
+  /** A character's money with the GM's controls in `root` (the Cast page's), for the world's person `mount.party`. */
   mountMoney(root: HTMLElement, mount: MoneyMount): () => void;
   /** The Files page's text editor in `root` (emptied first), showing `props`; what it gives back changes what it shows and takes it away (`code-editor/types.ts`). */
   mountEditor(root: HTMLElement, props: CodeEditorProps): CodeEditor;

@@ -2,8 +2,7 @@
 // records, quests), each a list of rows read a page at a time from the tree at the chosen turn or at the head,
 // narrowed by what is here, what is within a place, what one holds, a tier and whether it is gone; a search box
 // that asks the world's own search (the one the Author's `world_search` runs) in their place; and a row opens the
-// detail of the thing (`detail.tsx`), or its level in the tree. It reads everything, secrets included, so the
-// page shows it behind its spoiler gate.
+// detail of the thing (`detail.tsx`), or its level in the tree. It reads everything, secrets included.
 
 import { useRef, useState } from "preact/hooks";
 import type { WorldKindRow, WorldSearchReply } from "../../../shared/api";

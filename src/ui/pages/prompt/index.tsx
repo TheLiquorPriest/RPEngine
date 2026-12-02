@@ -1,6 +1,6 @@
 // Prompt (plan §4.8, §14): how this chat's preset is cut into named parts. Every part of the preset's prompt
 // map in order with its marker, kind, line, how it behaves, how it was found in the turn's prompt and
-// whether the chat application's breakdown confirmed or corrected it, with its text behind the spoiler gate;
+// whether the chat application's breakdown confirmed or corrected it, with its text;
 // text no part claims; and the owner's five edits to the map (rename, merge, split, correct a line, change a
 // kind), which RPH keeps with the preset. Turn by turn it lists what changed in the prompt's shape, one line
 // each in the notices file's words, and how much of the prompt's front stayed the same and which part broke
@@ -12,12 +12,11 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import type { TurnId } from "../../../shared/api";
 import { useApp } from "../../app";
-import { Banner, Button, Empty, Gated, PageHeader, Section } from "../../../frontend/components";
+import { Banner, Button, Empty, PageHeader, Section } from "../../../frontend/components";
 import { onChatChange } from "../../live-watch";
 import { type NoticeLines, useNoticeLines } from "../../notice-words";
 import type { PageEntry } from "../../page-entry";
 import { usePaged, useRead } from "../../reading";
-import { useSelect } from "../../store";
 import type { PromptShown, PromptTurnShown } from "../../../shared/api";
 import { clock } from "../../words";
 import { MapAgain } from "./map-again";
@@ -25,17 +24,12 @@ import { readPrompt, readPromptHistory } from "./read";
 import { ClippedNote, FrontLine, NoticeList, OldBlocks, SliceCard, type SliceSlots, ThinkingBackNote, Unclaimed } from "./slices";
 import { SliceTools } from "./tools";
 
-const GATE_WHY = "The text of the prompt's parts holds the persona, the card and the lore the model was given, which can give away what comes next.";
-
 export interface PromptViewProps {
   shown: PromptShown | null;
   loading: boolean;
   problem: string | null;
   lines: NoticeLines;
   history: { items: readonly PromptTurnShown[]; more: boolean; loading: boolean; problem: string | null; onOlder(): void };
-  gateOpen: boolean;
-  onOpenGate(): void;
-  onCloseGate(): void;
   /** The turn the parts were found in, when it is not the chat's newest. */
   turn: TurnId | null;
   onPickTurn(turn: TurnId | null): void;
@@ -75,9 +69,6 @@ export function PromptView(props: PromptViewProps) {
   return (
     <div class="lre-stack rpe-page" data-page="prompt">
       <PageHeader title="Prompt" subtitle="How this chat's preset is cut into named parts." actions={props.actions} />
-      <Gated open={props.gateOpen} onOpen={props.onOpenGate} onClose={props.onCloseGate} why={GATE_WHY}>
-        {null}
-      </Gated>
       {props.problem === null ? null : (
         <Banner tone="neg" icon="alert" title="The prompt could not be read">
           <span>{props.problem}</span>
@@ -124,11 +115,11 @@ export function PromptView(props: PromptViewProps) {
             ) : (
               <ul class="rpe-plain lre-stack">
                 {shown.slices.map((slice) => (
-                  <SliceCard key={slice.marker} slice={slice} all={shown.slices} gateOpen={props.gateOpen} slots={slots} />
+                  <SliceCard key={slice.marker} slice={slice} all={shown.slices} slots={slots} />
                 ))}
               </ul>
             )}
-            <Unclaimed unclaimed={shown.unclaimed} gateOpen={props.gateOpen} />
+            <Unclaimed unclaimed={shown.unclaimed} />
           </Section>
           <Section id="front" title="How much of the front stayed the same">
             <FrontLine front={shown.front} />
@@ -171,7 +162,6 @@ export function PromptView(props: PromptViewProps) {
 export function PromptPage(props: { chat: string; actions?: ComponentChildren }) {
   const app = useApp();
   const { chat } = props;
-  const gateOpen = useSelect(app.gate, (opened) => opened.has(chat));
   const lines = useNoticeLines(chat);
   const [turn, setTurn] = useState<TurnId | null>(null);
   const [edited, setEdited] = useState<PromptShown | null>(null);
@@ -198,9 +188,6 @@ export function PromptPage(props: { chat: string; actions?: ComponentChildren })
       problem={read.problem}
       lines={lines}
       history={{ items: history.items, more: history.more, loading: history.loading, problem: history.problem, onOlder: history.older }}
-      gateOpen={gateOpen}
-      onOpenGate={() => app.gate.open(chat)}
-      onCloseGate={() => app.gate.close(chat)}
       turn={turn}
       onPickTurn={setTurn}
       onOpenTurn={(id) => app.go({ page: "turns", chat, at: [id] })}

@@ -7,7 +7,6 @@ export const section: TurnSection = {
   id: "front",
   order: 56,
   title: "The prompt's front, and what changed in it",
-  spoiler: false,
   body: ({ turn, notices }) => {
     const prompt = turn.prompt;
     if (prompt === null) return null;

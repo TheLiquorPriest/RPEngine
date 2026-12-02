@@ -6,10 +6,8 @@
 // migration carried word for word with whether each is filed, while a principal is away where it is and what it
 // means to do, its game side by reference to the world's person, and that person's money and economy with the GM's controls (the
 // kept chunk's `mountMoney`, `kept/money.tsx`). Every list is read a page at a time. A
-// record holds a character's secrets and the Author's plans for it, so the record opened, the Author's casting
-// line in the list, and what a strike let go sit behind the spoiler gate; the names, kinds of casting and counts
-// do not. Behind it everything is shown: struck entries are marked struck, and nothing is cut by what a
-// character knows. An entry can be struck, or its strike taken back; a perception can be written for a turn the
+// record holds a character's secrets and the Author's plans for it, and all of it is shown: struck entries are marked struck, and nothing is
+// cut by what a character knows. An entry can be struck, or its strike taken back; a perception can be written for a turn the
 // character was on stage in and has none of; its casting can be set or pinned, its base redrawn, a source bound,
 // said again or taken away, and the person it is named; and the page says what the cast did with each. A
 // character can be read as it stood at a turn (the turn a perception was missed in); a turn that was joined to
@@ -20,11 +18,10 @@
 
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { useSelect } from "../store";
 import type { CharacterReply, CharacterListName, DefinitionRun, EntryRow, EntryCounts, EntryItems, CastReply, CastMemberRow, CastStrikeReply, CastRole, JobView, MemoryBand, PerceptionRecordReply } from "../../shared/api";
 import { isRecord } from "../../shared/json";
 import { useApp } from "../app";
-import { Badge, Banner, Button, Disclosure, Empty, Gated, PageHeader, Pre, Row, Section } from "../../frontend/components";
+import { Badge, Banner, Button, Disclosure, Empty, PageHeader, Pre, Row, Section } from "../../frontend/components";
 import { isJoined, replyOf, type RpeClient } from "../client";
 import { onChatChange } from "../live-watch";
 import { EntryCard, type EntryCardProps, type StrikeAsk, writeWords } from "../records";
@@ -453,7 +450,7 @@ function WaitsForAll(props: { members: readonly CastMemberRow[]; takeIn: TakeInS
   );
 }
 
-function MemberLine(props: { member: CastMemberRow; gateOpen: boolean; onOpen(): void }) {
+function MemberLine(props: { member: CastMemberRow; onOpen(): void }) {
   const { member } = props;
   return (
     <li class="lre-listrow">
@@ -461,7 +458,7 @@ function MemberLine(props: { member: CastMemberRow; gateOpen: boolean; onOpen():
         <span class="lre-listrow-content">
           <span class="lre-listrow-text">
             <span class="lre-listrow-title">{member.name}</span>
-            {!props.gateOpen || member.casting?.line == null ? null : <span class="lre-listrow-sub">{member.casting.line}</span>}
+            {member.casting?.line == null ? null : <span class="lre-listrow-sub">{member.casting.line}</span>}
             <span class="lre-listrow-sub">
               {originWords(member)}
               {countWords(member) === "" ? "" : ` · ${countWords(member)}`}
@@ -537,9 +534,6 @@ function Pager(props: { id: CharacterListName; items: { total: number; before: n
 
 export interface CastViewProps {
   shown: CastShown;
-  gateOpen: boolean;
-  onOpenGate(): void;
-  onCloseGate(): void;
   /** Opens a character, at the chat's newest turn or at a turn. */
   onOpen(character: string, at?: string): void;
   onClose(): void;
@@ -554,9 +548,6 @@ export interface CastViewProps {
   /** The money of the world's person a character is (Cast → Money), drawn by the kept chunk; absent, the record shows no Money section. */
   money?(party: string): ComponentChildren;
 }
-
-/** Why the record sits behind the gate. */
-const GATE_WHY = "A character's mind, knowledge, memories, relationships and perceptions, and the Author's castings, hold its secrets and what the Author has in mind for it, and can give away what comes next.";
 
 /** What a casting write said, as words: its size, whether it is pinned, its line and why. */
 function castingWords(wrote: Record<string, unknown>): string {
@@ -895,11 +886,6 @@ export function CastView(props: CastViewProps) {
         <span>{shown.problem}</span>
       </Banner>
     );
-  const gate = (children: ComponentChildren) => (
-    <Gated open={props.gateOpen} onOpen={props.onOpenGate} onClose={props.onCloseGate} why={GATE_WHY}>
-      {children}
-    </Gated>
-  );
   if (shown.open !== null) {
     return (
       <div class="lre-stack rpe-page" data-page="cast" data-character={shown.open}>
@@ -910,13 +896,8 @@ export function CastView(props: CastViewProps) {
             <span>{shown.strikeProblem}</span>
           </Banner>
         )}
-        {/* What a strike let go names secrets, so it shows with the record. */}
-        {gate(
-          <>
-            {shown.struck === null ? null : <StruckBanner struck={shown.struck} />}
-            {shown.character === null ? shown.problem === null ? <p class="lre-muted rpe-line">Reading its record…</p> : null : <CharacterView {...props} character={shown.character} />}
-          </>,
-        )}
+        {shown.struck === null ? null : <StruckBanner struck={shown.struck} />}
+        {shown.character === null ? shown.problem === null ? <p class="lre-muted rpe-line">Reading its record…</p> : null : <CharacterView {...props} character={shown.character} />}
       </div>
     );
   }
@@ -925,7 +906,6 @@ export function CastView(props: CastViewProps) {
     <div class="lre-stack rpe-page" data-page="cast">
       <PageHeader title="Cast" subtitle="Every character this chat knows, with its casting and what its record holds." />
       {problem}
-      {shown.list === null || characters.length === 0 ? null : gate(null)}
       {shown.list === null ? null : <WaitsForAll members={characters} takeIn={shown.takeIn} onTakeIn={props.onTakeIn} />}
       {shown.list === null ? (
         shown.loading ? (
@@ -939,7 +919,7 @@ export function CastView(props: CastViewProps) {
         <div class="lre-section flush">
           <ul class="lre-section-body lre-rowlist">
             {characters.map((m) => (
-              <MemberLine key={m.id} member={m} gateOpen={props.gateOpen} onOpen={() => props.onOpen(m.id)} />
+              <MemberLine key={m.id} member={m} onOpen={() => props.onOpen(m.id)} />
             ))}
           </ul>
         </div>
@@ -966,7 +946,6 @@ export function CastPage(props: { chat: string }) {
   const { chat } = props;
   const [shown, setShown] = useState<CastShown>(NO_CAST);
   const reader = useRef<CastReader | null>(null);
-  const gateOpen = useSelect(app.gate, (opened) => opened.has(chat));
   useEffect(() => {
     setShown(NO_CAST);
     const reading = readCast(app.client, chat, setShown);
@@ -981,9 +960,6 @@ export function CastPage(props: { chat: string }) {
   return (
     <CastView
       shown={shown}
-      gateOpen={gateOpen}
-      onOpenGate={() => app.gate.open(chat)}
-      onCloseGate={() => app.gate.close(chat)}
       onOpen={(id, at) => reader.current?.open(id, at)}
       onClose={() => reader.current?.close()}
       onStrike={(ask) => reader.current?.strike(ask)}

@@ -1,8 +1,8 @@
-// The World page's things browser, kept behind its spoiler gate (plan §14 l.1539; PlanChatUI-P6, -P7): today's
+// The World page's things browser (plan §14 l.1539; PlanChatUI-P6, -P7): today's
 // Things (Here, By place, By owner, Find, a thing's page, a person's things, Select and the bulk bar, + Add, Tidy up and Keep
 // in the world), over a kept App of its own for the chat (`app.ts`) whose call files read RPE's typed routes. It sends through the
 // GM's editor the GM page shares (`editor.tsx`): the GM view's things parts, every change his own edit with one Undo, the notice
-// saying what it did. The World page shows it only with its gate open (`things-page.tsx`), which loads the kept chunk (`chunk.ts`)
+// saying what it did. The World page shows it (`things-page.tsx`), which loads the kept chunk (`chunk.ts`)
 // that mounts it here.
 
 import { Empty } from "../../frontend/components";

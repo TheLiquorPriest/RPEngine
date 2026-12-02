@@ -1,4 +1,4 @@
-// The GM page's view (plan §14, the GM view; PlanChatUI-P6, -P7), kept behind the page's spoiler gate: a section bar over the
+// The GM page's view (plan §14, the GM view; PlanChatUI-P6, -P7): a section bar over the
 // sections of this folder (`list.ts`, one module each, `section.ts`), and the open section over the GM's editor the things browser
 // shares (`../editor.tsx`), which reads the section's parts of the GM view and sends every change as his own edit with its Undo.
 // Where it stands (a section, an id in it) is the page's address: the page moves it in `place` and the view moves `place` back, as

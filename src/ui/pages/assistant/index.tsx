@@ -1,7 +1,7 @@
 // The Assistant page (DESIGN-agents item 3, "Page Assistant"): the user talks with his own agent outside the story, in threads of
 // the chat that is open and of no chat (a world is built before any chat exists). The page lists both, starts a thread, opens one
 // as a conversation that streams as the agent writes, sends into a thread at work (the message joins that work), stops and closes
-// one, undoes what its tool calls changed, answers its run's approval asks, and carries the chat's spoiler gate with each message.
+// one, undoes what its tool calls changed, and answers its run's approval asks.
 // Its address is the thread open (`at: [id]`, or `["new"]` while one is started), so a reload or Back returns to it. A message being
 // written is kept for its thread (a new one by where it goes) in the browser's storage, through a reload and the app closed, until RPE
 // took it (`composer.ts`). The page opens a thread at its latest words and follows what comes while he is at the bottom; reading
@@ -10,7 +10,6 @@
 // work with RPE is `desk.ts`; the drawing is `view.tsx`.
 
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { LIVE_JOBS } from "../../../shared/api";
 import { useApp } from "../../app";
 import type { PageEntry } from "../../page-entry";
 import { useSelect } from "../../store";
@@ -98,8 +97,6 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
   const [draft, setDraft] = useState(() => DRAFTS.get(key));
   const shownKey = useRef(key);
   shownKey.current = key;
-  const gateKey = shown.thread !== null ? (shown.thread.talk.chat ?? LIVE_JOBS) : starting ? (inChat && chat !== null ? chat : LIVE_JOBS) : (chat ?? LIVE_JOBS);
-  const gateOpen = useSelect(app.gate, (opened) => opened.has(gateKey));
   const offline = useSelect(app.client.state, (s) => (s.phase === "failed" ? s.error : s.phase === "signed-out" ? "You are signed out of RPE." : null));
   const [touch] = useState(() => touchFirst());
   const [enterMode, setEnterMode] = useState<EnterMode>("device");
@@ -257,8 +254,6 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
       <AssistantView
         shown={shown}
         starting={starting}
-        gateOpen={gateOpen}
-        gateOfChat={gateKey !== LIVE_JOBS}
         draft={draft}
         inChat={inChat}
         offline={offline}
@@ -288,7 +283,6 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
           setBehind(false);
           toLatest(s);
         }}
-        onGate={(to) => (to ? app.gate.open(gateKey) : app.gate.close(gateKey))}
         onDraft={write}
         onInChat={setInChat}
         onOpen={go}
@@ -307,11 +301,11 @@ export function AssistantPage(props: { chat: string | null; at?: readonly string
           };
           following.current = true;
           if (starting)
-            desk.current?.start(text, inChat, gateOpen, (id) => {
+            desk.current?.start(text, inChat, (id) => {
               taken();
               go(id);
             });
-          else desk.current?.say(text, gateOpen, taken);
+          else desk.current?.say(text, taken);
         }}
         onMore={(list) => desk.current?.more(list)}
         onEarlier={() => desk.current?.earlier()}

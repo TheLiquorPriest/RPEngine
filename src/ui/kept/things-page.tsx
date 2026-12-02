@@ -1,4 +1,4 @@
-// The things browser as the World page shows it (plan §14 l.1539): below the tree, behind its spoiler gate, for the
+// The things browser as the World page shows it (plan §14 l.1539): below the tree, for the
 // chat the page is about. The browser itself (`things.tsx`) is in the kept chunk, loaded when it is first shown.
 
 import { useApp } from "../app";

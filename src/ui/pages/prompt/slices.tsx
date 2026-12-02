@@ -26,8 +26,8 @@ export interface SliceSlots {
   tools?(slice: PromptSliceShown, all: readonly PromptSliceShown[]): ComponentChildren;
 }
 
-/** One slice: what it is, where and how it was found, and its text when the spoiler gate is open. */
-export function SliceCard(props: { slice: PromptSliceShown; all: readonly PromptSliceShown[]; gateOpen: boolean; slots: SliceSlots }) {
+/** One slice: what it is, where and how it was found, and its text. */
+export function SliceCard(props: { slice: PromptSliceShown; all: readonly PromptSliceShown[]; slots: SliceSlots }) {
   const { slice } = props;
   // A part is in the prompt where it has a place there, found by a finder or known only by its place in the chat application's layout (a preset with no map yet): the route gives no `found` for the latter.
   const inPrompt = slice.found !== undefined || slice.at.length > 0;
@@ -51,12 +51,10 @@ export function SliceCard(props: { slice: PromptSliceShown; all: readonly Prompt
               : "Not found in this prompt."}
           {slice.at.length === 0 ? "" : ` In ${slice.at.map((at) => `message ${at.message}, ${at.start} to ${at.end}`).join("; ")}.`}
         </p>
-        {!inPrompt ? null : props.gateOpen ? (
+        {!inPrompt ? null : (
           <Disclosure summary="Its text" class="rpe-open">
             <Pre text={slice.text} mono={false} />
           </Disclosure>
-        ) : (
-          <p class="rpe-meta">Open the spoiler gate to read its text.</p>
         )}
         {props.slots.tools?.(slice, props.all)}
       </div>
@@ -65,7 +63,7 @@ export function SliceCard(props: { slice: PromptSliceShown; all: readonly Prompt
 }
 
 /** Text that belongs to no slice, each stretch by where it is. */
-export function Unclaimed(props: { unclaimed: PromptShown["unclaimed"]; gateOpen: boolean }) {
+export function Unclaimed(props: { unclaimed: PromptShown["unclaimed"] }) {
   if (props.unclaimed.length === 0) return null;
   return (
     <div class="lre-stack" data-unclaimed>
@@ -73,7 +71,7 @@ export function Unclaimed(props: { unclaimed: PromptShown["unclaimed"]; gateOpen
       {props.unclaimed.map((u) => (
         <div key={`${u.message}-${u.start}`} class="lre-stack">
           <p class="rpe-meta">{`Message ${u.message}, characters ${u.start} to ${u.end} (${counted(u.end - u.start, "character")}).`}</p>
-          {props.gateOpen ? <Pre text={u.text} mono={false} /> : null}
+          <Pre text={u.text} mono={false} />
         </div>
       ))}
     </div>

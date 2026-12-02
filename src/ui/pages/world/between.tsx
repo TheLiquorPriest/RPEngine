@@ -2,8 +2,7 @@
 // chat's head (his own edits since the newest turn among them): two pickers for the turns, and the changes grouped by
 // the level of the world each is about, in the order each level was first written, each change worded by its kind,
 // with its turn, who made it, whether it applies at the later turn, and for each part of the level it wrote a way
-// into that value's history. A level opens in the tree. It reads everything, secrets included, so the page shows it
-// behind its spoiler gate.
+// into that value's history. A level opens in the tree. It reads everything, secrets included.
 
 import type { ComponentChildren } from "preact";
 import type { BetweenChange, TurnId, TurnRow, WorldBetweenReply } from "../../../shared/api";

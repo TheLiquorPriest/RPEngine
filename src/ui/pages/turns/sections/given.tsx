@@ -76,7 +76,6 @@ export const section: TurnSection = {
   id: "given",
   order: 50,
   title: "What the Author was given",
-  spoiler: true,
   body: ({ turn, runs, folder, lead, loreRows, onOpenFile, onOpenFolder, onOpenRequest, onCloseFile }) => (
     <div class="lre-stack">
       <PromptBySlice prompt={turn.prompt} lead={lead} />

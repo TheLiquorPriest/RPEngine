@@ -31,7 +31,6 @@ export const section: TurnSection = {
   id: "reply-parts",
   order: 41,
   title: "The reply's parts",
-  spoiler: true,
   body: ({ turn, runs }) => {
     const drafted = runs.filter((run) => run.parts.length > 0 || (run.released?.parts?.length ?? 0) > 0);
     return drafted.length === 0 ? null : <EachRun runs={drafted} views={turn.runs} part={(run) => <RunParts run={run} />} />;

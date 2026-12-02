@@ -63,6 +63,5 @@ export const section: TurnSection = {
   id: "perceptions",
   order: 105,
   title: "Who perceived the turn",
-  spoiler: false,
   body: ({ stage }) => (stage === undefined || stage === null ? null : <Perceptions stage={stage} />),
 };

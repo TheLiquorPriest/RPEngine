@@ -1,22 +1,20 @@
 // Live (plan §14): watch what runs in a chat as it runs. Every run of the chat that is going on is on the
 // page at once, each by its own id (a turn, and a job that began beside it): its head (what it is, how it
-// stands, what it has spent) and Stop, what went to the chat as it streams, and behind the spoiler gate
+// stands, what it has spent) and Stop, what went to the chat as it streams, and
 // its intent record and the tree of its agents, each with its model calls, tool calls and results, its
 // `todo` list and the rules that fired. Nothing an agent did is left out of the tree. With nothing
 // running it shows the last runs, as they ended; the runs it keeps are a setting, and one let go is named
 // with a link to its Turn page. A turn whose limit on wall time was held for want of a keep-alive line
 // says so in the notices file's words. A job is read whole when the page opens, so all it did since it
 // began is there however late the page comes. With no chat open, the page watches his jobs of no chat
-// the same way, behind the one gate those jobs have.
+// the same way.
 
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { ComponentChildren, RefObject } from "preact";
-import { useSelect } from "../../store";
 import { useApp, useNow } from "../../app";
 import { replyOf } from "../../client";
-import { LIVE_JOBS } from "../../../shared/api";
 import { JOB_STATE_WORDS } from "../jobs/words";
-import { Banner, Button, Empty, Gated, PageHeader, Section } from "../../../frontend/components";
+import { Banner, Button, Empty, PageHeader, Section } from "../../../frontend/components";
 import { type Follow, useFollowNewest } from "../../live-follow";
 import { type RunNode, shownRuns, stopOf } from "../../live-model";
 import { type FailureShown, type LetGo, NOTHING_WATCHED, watchChat, type Watched } from "../../live-watch";
@@ -50,12 +48,9 @@ export interface LiveViewProps {
   loading: boolean;
   problem: string | null;
   now: number;
-  gateOpen: boolean;
   /** The Stops pressed on the page: each counts only for its run, in its chat, while that run goes on. */
   stops: readonly StopPress[];
   onStop(run: RunNode): void;
-  onOpenGate(): void;
-  onCloseGate(): void;
   onDismiss?(seq: number): void;
   onOpenTurn(turn: string): void;
   /** What stands under a running run's head: its controls, its files and sessions. The page's own; a plain draw has none. */
@@ -177,36 +172,34 @@ export function LiveView(props: LiveViewProps) {
             <RunBlock key={run.run} chat={props.chat} run={run} now={props.now} stops={props.stops} onStop={props.onStop} onOpenTurn={props.onOpenTurn} extras={props.extras} />
           ))}
           {props.letGo.length === 0 ? null : <LetGoList letGo={props.letGo} onOpenTurn={props.onOpenTurn} />}
-          <Gated open={props.gateOpen} onOpen={props.onOpenGate} onClose={props.onCloseGate}>
-            {follow === undefined || !going || !follow.scrollable || follow.atBottom ? null : (
-              <div class="lre-spread">
-                <span class="rpe-meta">New records are below.</span>
-                <Button size="sm" onClick={follow.toNewest}>
-                  Follow the newest
-                </Button>
-              </div>
-            )}
-            {runs.map((run) => (
-              <div key={run.run} class="lre-stack" data-run-tree={run.run}>
-                {runs.length < 2 ? null : <p class="rpe-caption">{runTitle(run)}</p>}
-                {run.intent === null ? null : (
-                  <Section id={`intent-${run.run}`} title="Intent record">
-                    <Written text={run.intent} />
-                  </Section>
-                )}
-                <Section id={`agents-${run.run}`} title="The agents">
-                  <AgentTree run={run} now={props.now} notices={props.notices} />
+          {follow === undefined || !going || !follow.scrollable || follow.atBottom ? null : (
+            <div class="lre-spread">
+              <span class="rpe-meta">New records are below.</span>
+              <Button size="sm" onClick={follow.toNewest}>
+                Follow the newest
+              </Button>
+            </div>
+          )}
+          {runs.map((run) => (
+            <div key={run.run} class="lre-stack" data-run-tree={run.run}>
+              {runs.length < 2 ? null : <p class="rpe-caption">{runTitle(run)}</p>}
+              {run.intent === null ? null : (
+                <Section id={`intent-${run.run}`} title="Intent record">
+                  <Written text={run.intent} />
                 </Section>
-              </div>
-            ))}
-            {follow === undefined || !follow.scrollable ? null : (
-              <div>
-                <Button size="sm" variant="ghost" onClick={() => follow.toFirst("details.rpe-agent")}>
-                  Back to top
-                </Button>
-              </div>
-            )}
-          </Gated>
+              )}
+              <Section id={`agents-${run.run}`} title="The agents">
+                <AgentTree run={run} now={props.now} notices={props.notices} />
+              </Section>
+            </div>
+          ))}
+          {follow === undefined || !follow.scrollable ? null : (
+            <div>
+              <Button size="sm" variant="ghost" onClick={() => follow.toFirst("details.rpe-agent")}>
+                Back to top
+              </Button>
+            </div>
+          )}
         </>
       )}
     </div>
@@ -219,9 +212,6 @@ export function LivePage(props: { chat: string | null }) {
   const [watched, setWatched] = useState<Watched>(NOTHING_WATCHED);
   const [stops, setStops] = useState<readonly StopPress[]>([]);
   const [dismissed, setDismissed] = useState<ReadonlySet<number>>(new Set());
-  // A job of no chat is behind the one gate the jobs of no chat have, as on the Jobs page.
-  const gated = chat ?? LIVE_JOBS;
-  const gateOpen = useSelect(app.gate, (opened) => opened.has(gated));
   const notices = useNoticeLines(chat);
   // What the watch is held to is read when it is used, so a setting changed meanwhile holds at once.
   const limits = useRef({ renderMs: 0, keepRuns: 0, keepFailures: 0 });
@@ -264,16 +254,13 @@ export function LivePage(props: { chat: string | null }) {
       loading={watched.loading}
       problem={watched.problem}
       now={Math.max(now, ...runs.map((run) => run.lastAt ?? 0))}
-      gateOpen={gateOpen}
       stops={stops}
       notices={notices}
       onStop={pressStop}
-      onOpenGate={() => app.gate.open(gated)}
-      onCloseGate={() => app.gate.close(gated)}
       onOpenTurn={(turn) => {
         if (chat !== null) app.go({ page: "turns", chat, at: [turn] });
       }}
-      extras={chat === null ? undefined : (run) => <RunExtras chat={chat} run={run} gateOpen={gateOpen} />}
+      extras={chat === null ? undefined : (run) => <RunExtras chat={chat} run={run} />}
       follow={follow}
       root={root}
     />

@@ -8,7 +8,7 @@
 // the player character may see the organization, opened on the tab its route
 // names (`orgRoute`), else on Overview. The header's overflow holds Rename where you may govern it
 // and Leave where you're a member of your own (each done at once, off screen, with Undo: DESIGN §11)
-// and Open in GM, which opens RPE's GM page at it (its Orgs section), behind the spoiler gate. Given the GM view's props (`gm`, GM →
+// and Open in GM, which opens RPE's GM page at it (its Orgs section). Given the GM view's props (`gm`, GM →
 // Orgs), each pack's tab draws its GM form (`OrgTabDef.gm`) where it has one, with the GM's edits.
 
 import type { ComponentChildren } from "preact";

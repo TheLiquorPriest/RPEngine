@@ -2,8 +2,8 @@
 // call, part by part. What each agent was handed as it started; each call's tokens and what they weigh; a call whose request went
 // out after the reply was released, marked so; a call that read nothing from the provider's cache and wrote it again, marked with
 // why; what an agent did to its own window (plan 3.2 §7.2), between the calls it fell between, with what it spares each later call
-// and what it took once; and the jobs the turn's runs started, each with its own use. It names the agents, so it sits behind the
-// spoiler gate, and is read from the turn's use route once the gate is open. Tokens, and tokens weighed: never money, and no figure
+// and what it took once; and the jobs the turn's runs started, each with its own use. It is read from the turn's use route. Tokens, and
+// tokens weighed: never money, and no figure
 // is called good or bad.
 
 import type { AgentUse, CallShown, JobUse, TurnReply, TurnUseReply } from "../../../../shared/api";
@@ -198,4 +198,4 @@ export function WhereTokens(props: { turn: TurnReply; use: TurnUseReply | null; 
   );
 }
 
-export const section: TurnSection = { id: "where-tokens", order: 71, title: "Where the tokens went", spoiler: true, body: ({ turn, use, onOpenSetting }) => (use === undefined ? null : <WhereTokens turn={turn} use={use} onOpenSetting={onOpenSetting} />) };
+export const section: TurnSection = { id: "where-tokens", order: 71, title: "Where the tokens went", body: ({ turn, use, onOpenSetting }) => (use === undefined ? null : <WhereTokens turn={turn} use={use} onOpenSetting={onOpenSetting} />) };

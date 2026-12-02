@@ -1,17 +1,16 @@
 // One job open (plan §13.5, §10.9, §14 Jobs), read whole by its id: what it is, its report and what it wrote, its work step by step as Live draws a
-// run (the trace view), behind the chat's spoiler gate, with its calls against its limit and each agent's window; and what he may do with it by where
-// it stands: Cancel while it waits or runs, Start again, Carry on at a limit with more, Hold and Let go, Pause and Resume, a word to its lead, and his
-// answer when it asks. Every refusal is shown in RPE's words. It is read again when RPE says a job changed. Below its work, what it changed, with Undo for
-// one change or all, whatever the gate (what each change set waits for it), and what it was told, behind the gate (`changes.tsx`).
+// run (the trace view), with its calls against its limit and each agent's window; and what he may do with it by where it stands: Cancel while it
+// waits or runs, Start again, Carry on at a limit with more, Hold and Let go, Pause and Resume, a word to its lead, and his answer when it asks.
+// Every refusal is shown in RPE's words. It is read again when RPE says a job changed. Below its work, what it changed, with Undo for one change or
+// all, and what it was told (`changes.tsx`).
 
 import { useEffect, useState } from "preact/hooks";
 import type { Effort, JobLimitsAsk, JobView } from "../../../shared/api";
 import { useApp, useNow } from "../../app";
-import { Badge, Banner, Button, Gated, Section } from "../../../frontend/components";
+import { Badge, Banner, Button, Section } from "../../../frontend/components";
 import { applyRecord, EMPTY_LIVE, type LiveModel } from "../../live-model";
 import { useNoticeLines } from "../../notice-words";
 import { useRead } from "../../reading";
-import { useSelect } from "../../store";
 import { Written } from "../../markdown";
 import { AgentTree, resumedWords } from "../../trace-view";
 import { counted, errorWords, limitCount, limitName, num, tokenWords, when } from "../../words";
@@ -69,11 +68,10 @@ export function JobOpen(props: JobOpenProps) {
 function JobShown(props: Omit<JobOpenProps, "id"> & { job: JobView }) {
   const app = useApp();
   const { job } = props;
-  // A job of a chat is watched behind that chat's gate; one of no chat behind the one gate the jobs have.
+  // A job of a chat is worded by that chat's notices; one of no chat by the jobs' own.
   const chat = typeof job.scope.chat === "string" ? job.scope.chat : "~jobs";
-  const gate = useSelect(app.gate, (open) => open.has(chat));
   const notices = useNoticeLines(chat);
-  const run = useRead(gate ? () => app.client.call("GET /api/v1/jobs/:job", { job: job.id }) : null, [job.id, gate, props.stamp, job.state]);
+  const run = useRead(() => app.client.call("GET /api/v1/jobs/:job", { job: job.id }), [job.id, props.stamp, job.state]);
   const model: LiveModel | null = run.value === null ? null : run.value.trace.reduce<LiveModel>((held, record) => applyRecord(held, record), EMPTY_LIVE);
   const running = job.state === "running" || job.state === "asking";
   const now = useNow(running);
@@ -270,30 +268,26 @@ function JobShown(props: Omit<JobOpenProps, "id"> & { job: JobView }) {
         </div>
       )}
       <Section id="work" title="Its work">
-        <Gated open={gate} onOpen={() => app.gate.open(chat)} onClose={() => app.gate.close(chat)} why="What the agents planned and did can give away what comes next.">
-          {run.problem === null ? null : <p class="rpe-line">{run.problem}</p>}
-          {model === null ? (
-            run.problem === null ? <p class="lre-muted rpe-line">Reading its work…</p> : null
-          ) : (
-            <div class="lre-stack">
-              {windows.map((w) => (
-                <WindowGauge key={w.agent} w={w} />
-              ))}
-              {run.value?.usage == null ? null : <p class="rpe-meta">{counted(run.value.usage.total.calls, "call")} in all, {tokenWords(run.value.usage.total)}.</p>}
-              {model.runs.map((r) => (
-                <AgentTree key={r.run} run={r} now={now} notices={notices} />
-              ))}
-            </div>
-          )}
-        </Gated>
+        {run.problem === null ? null : <p class="rpe-line">{run.problem}</p>}
+        {model === null ? (
+          run.problem === null ? <p class="lre-muted rpe-line">Reading its work…</p> : null
+        ) : (
+          <div class="lre-stack">
+            {windows.map((w) => (
+              <WindowGauge key={w.agent} w={w} />
+            ))}
+            {run.value?.usage == null ? null : <p class="rpe-meta">{counted(run.value.usage.total.calls, "call")} in all, {tokenWords(run.value.usage.total)}.</p>}
+            {model.runs.map((r) => (
+              <AgentTree key={r.run} run={r} now={now} notices={notices} />
+            ))}
+          </div>
+        )}
       </Section>
       <Section id="changes" title="What it changed">
-        <JobChanges job={job.id} stamp={props.stamp} gateOpen={gate} />
+        <JobChanges job={job.id} stamp={props.stamp} />
       </Section>
       <Section id="told" title="What it was told">
-        <Gated open={gate} onOpen={() => app.gate.open(chat)} onClose={() => app.gate.close(chat)} why="What the job was told as it went can give away what comes next.">
-          <JobTold job={job.id} stamp={props.stamp} />
-        </Gated>
+        <JobTold job={job.id} stamp={props.stamp} />
       </Section>
     </div>
   );

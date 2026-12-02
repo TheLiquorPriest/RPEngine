@@ -3,7 +3,7 @@
 // message marked as hidden, and the ones above the window counted only where the chat lets agents read hidden messages; and the story so far
 // exactly as the next briefing gives it, with its size against its budget and each stretch it had no room for. And the messages RPE hid
 // in Lumiverse past the chat's `history.hide` threshold (plan 3.2.1 item 11): how many and which, the setting in words, a hide going on or
-// the last one that failed, what he showed again himself, and Unhide all with what it did and what it cannot do. Behind the spoiler gate.
+// the last one that failed, what he showed again himself, and Unhide all with what it did and what it cannot do.
 
 import { useState } from "preact/hooks";
 import type { HistoryHidden, HistoryUnhidden, StoryCoverage } from "../../../shared/api";

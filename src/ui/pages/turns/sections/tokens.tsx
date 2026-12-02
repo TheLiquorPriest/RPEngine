@@ -7,7 +7,7 @@ import type { TurnSection } from "../types";
 /**
  * What the turn spent, all its runs together, and each run's own where there are several; what the kept rows of its calls weigh
  * (plan §4: the weighted figure beside the raw ones); and beside it the jobs its runs started, each with its own use, which is not
- * among the turn's. It shows with the spoiler gate shut, so no agent is named: who spent what is "Where the tokens went", behind it.
+ * among the turn's. No agent is named here: who spent what is "Where the tokens went".
  */
 function Tokens(props: { turn: TurnReply }) {
   const { usage, runs, jobs, weighted } = props.turn;
@@ -17,7 +17,7 @@ function Tokens(props: { turn: TurnReply }) {
       <Row k="Model calls" v={<span class="lre-num">{usage.calls}</span>} />
       <Row k="Tokens sent" v={<span class="lre-num">{usage.input.toLocaleString("en")}</span>} sub={`${usage.cacheRead.toLocaleString("en")} read from the provider's cache, ${usage.cacheWrite.toLocaleString("en")} written to it`} />
       <Row k="Tokens written" v={<span class="lre-num">{usage.output.toLocaleString("en")}</span>} sub={usage.reasoning === undefined ? undefined : `${usage.reasoning.toLocaleString("en")} of them reasoning`} />
-      {weighted === null ? null : <Row k="Weighs" v={<span class="lre-num" data-weighs>{num(weighted.runs)}</span>} sub="Its tokens as one figure, by the weights in your settings; never money. Where the tokens went, behind the spoiler gate, says what the weights are." />}
+      {weighted === null ? null : <Row k="Weighs" v={<span class="lre-num" data-weighs>{num(weighted.runs)}</span>} sub="Its tokens as one figure, by the weights in your settings; never money. Where the tokens went says what the weights are." />}
       {runs.length > 1 ? runs.map((run) => <Row key={run.id} k={`Run ${run.nth}, ${run.id}`} v={<span class="lre-num">{counted(run.usage.calls, "call")}</span>} sub={tokenWords(run.usage)} />) : null}
       {jobs.length === 0 ? null : <p class="rpe-meta">The jobs its runs started, each with its own use, which is not among the turn's.</p>}
       {jobs.map((job) => {
@@ -41,4 +41,4 @@ function Tokens(props: { turn: TurnReply }) {
 }
 
 
-export const section: TurnSection = { id: "tokens", order: 20, title: "Tokens", spoiler: false, body: ({ turn }) => <Tokens turn={turn} /> };
+export const section: TurnSection = { id: "tokens", order: 20, title: "Tokens", body: ({ turn }) => <Tokens turn={turn} /> };

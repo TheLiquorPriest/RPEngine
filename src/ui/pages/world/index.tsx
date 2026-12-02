@@ -4,8 +4,7 @@
 // the chat's head or as it stood at one of its turns. Each level shows what is beneath it, and its values,
 // each with where it comes from (its own, inherited from a level above, or kept by a game system) and the
 // change that last wrote it; beside each value stand the facts recorded on the level with the same key,
-// which never overwrite it (plan §6.6). The page opens behind the spoiler gate: shut, it shows and reads
-// nothing of the world, its counts included. Open, any value or fact can be changed or removed as the
+// which never overwrite it (plan §6.6). Any value or fact can be changed or removed as the
 // owner's own edit, any value's history is read turn by turn, a level's typed systems are read as each
 // keeps them, what a turn's time brought due is shown where it concerns, and an earlier reply showing
 // another swipe lists the later changes that no longer apply. Its address is a level and a value
@@ -15,10 +14,9 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { DueReply, LevelNode, TurnRow, WorldReply } from "../../../shared/api";
 import { useApp } from "../../app";
-import { Badge, Banner, Button, Gated, PageHeader } from "../../../frontend/components";
+import { Badge, Banner, Button, PageHeader } from "../../../frontend/components";
 import type { PageEntry } from "../../page-entry";
 import { useRead } from "../../reading";
-import { useSelect } from "../../store";
 import { KeptThings } from "../../kept/things-page";
 import { useUiSetting } from "../../ui-settings";
 import type { NotAppliedReply } from "../../../shared/api";
@@ -43,8 +41,6 @@ const VALUE_CHOICES: readonly { values: ValuesShown; words: string }[] = [
   { values: "own", words: "Its own" },
   { values: "none", words: "None" },
 ];
-
-const GATE_WHY = "The world holds its secrets as well as what the story has shown: every value and fact of it, and how many there are, can give away what comes next.";
 
 /** The later changes that no longer apply on the swipe an earlier reply now shows, each with its turn and why. */
 export function NotApplied(props: { read: NotAppliedReply | null }) {
@@ -101,14 +97,10 @@ export interface WorldViewProps {
   turns: readonly TurnRow[] | null;
   /** Older turns remain to be read for "As it stood", and the way to read them. */
   moreTurns?: { more: boolean; onMore(): void };
-  /** Whether the spoiler gate is open for this chat: shut, nothing of the world is shown. */
-  gateOpen: boolean;
-  onOpenGate(): void;
-  onCloseGate(): void;
   onQuery(next: WorldQuery): void;
   /** What stands beside the tree's values and levels, and above it. */
   slots?: WorldSlots;
-  /** What this chat plays by on its own, which stands above the tree and is not behind the gate. */
+  /** What this chat plays by on its own, which stands above the tree. */
   own?: ComponentChildren;
   notApplied?: NotAppliedReply | null;
   due?: DueReply | null;
@@ -126,77 +118,73 @@ export function WorldView(props: WorldViewProps) {
       <PageHeader title="World" subtitle="This chat's world as one tree: any level, to any depth." />
       {props.bar}
       {props.own}
-      <Gated open={props.gateOpen} onOpen={props.onOpenGate} onClose={props.onCloseGate} why={GATE_WHY}>
-        <NotApplied read={props.notApplied ?? null} />
-        <div class="lre-stack rpe-controls">
-          <form
-            class="rpe-point"
-            onSubmit={(event) => {
-              event.preventDefault();
-              const at = new FormData(event.currentTarget).get("at");
-              if (typeof at === "string" && at.trim() !== "") props.onQuery({ ...query, at: at.trim() });
-            }}
-          >
-            <label class="lre-field">
-              <span class="label">Level</span>
-              <input key={query.at} name="at" class="lre-input" defaultValue={query.at} spellcheck={false} autoComplete="off" />
-            </label>
-            <button type="submit" class="lre-btn">
-              Open
-            </button>
-          </form>
-          <div class="lre-inline rpe-wrap">
-            {parent === null ? null : (
-              <Button size="sm" onClick={() => props.onQuery({ ...query, at: parent })}>
-                Up a level
-              </Button>
-            )}
-            {query.at === "world" ? null : (
-              <Button size="sm" variant="ghost" onClick={() => props.onQuery({ ...query, at: "world" })}>
-                The whole world
-              </Button>
-            )}
-            <span class="lre-inline" aria-label="Depth">
-              <Button size="sm" variant="ghost" disabled={query.depth === 0} onClick={() => props.onQuery({ ...query, depth: query.depth - 1 })}>
-                Fewer levels
-              </Button>
-              <span class="lre-num rpe-meta">{counted(query.depth, "level")} down</span>
-              <Button size="sm" variant="ghost" onClick={() => props.onQuery({ ...query, depth: query.depth + 1 })}>
-                More levels
-              </Button>
-            </span>
-          </div>
-          <div class="lre-seg" role="group" aria-label="Values">
-            {VALUE_CHOICES.map((choice) => (
-              <button key={choice.values} type="button" aria-pressed={query.values === choice.values ? "true" : "false"} onClick={() => props.onQuery({ ...query, values: choice.values })}>
-                {choice.words}
-              </button>
-            ))}
-          </div>
-          <TurnPicker turn={query.turn} turns={props.turns} more={props.moreTurns} onTurn={(turn) => props.onQuery({ ...query, turn })} />
+      <NotApplied read={props.notApplied ?? null} />
+      <div class="lre-stack rpe-controls">
+        <form
+          class="rpe-point"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const at = new FormData(event.currentTarget).get("at");
+            if (typeof at === "string" && at.trim() !== "") props.onQuery({ ...query, at: at.trim() });
+          }}
+        >
+          <label class="lre-field">
+            <span class="label">Level</span>
+            <input key={query.at} name="at" class="lre-input" defaultValue={query.at} spellcheck={false} autoComplete="off" />
+          </label>
+          <button type="submit" class="lre-btn">
+            Open
+          </button>
+        </form>
+        <div class="lre-inline rpe-wrap">
+          {parent === null ? null : (
+            <Button size="sm" onClick={() => props.onQuery({ ...query, at: parent })}>
+              Up a level
+            </Button>
+          )}
+          {query.at === "world" ? null : (
+            <Button size="sm" variant="ghost" onClick={() => props.onQuery({ ...query, at: "world" })}>
+              The whole world
+            </Button>
+          )}
+          <span class="lre-inline" aria-label="Depth">
+            <Button size="sm" variant="ghost" disabled={query.depth === 0} onClick={() => props.onQuery({ ...query, depth: query.depth - 1 })}>
+              Fewer levels
+            </Button>
+            <span class="lre-num rpe-meta">{counted(query.depth, "level")} down</span>
+            <Button size="sm" variant="ghost" onClick={() => props.onQuery({ ...query, depth: query.depth + 1 })}>
+              More levels
+            </Button>
+          </span>
         </div>
-        {props.problem === null ? null : (
-          <Banner tone="neg" icon="alert" title="The world could not be read">
-            <span>{props.problem}</span>
-          </Banner>
-        )}
-        <DueSection read={props.due ?? null} />
-        {root === undefined ? props.loading ? <p class="lre-muted rpe-line">Reading the world…</p> : null : <NodeTree node={root} byRef={byRef} root query={query} slots={props.slots ?? {}} onQuery={props.onQuery} />}
-        {props.slots?.things === undefined ? null : <div data-slot="things">{props.slots.things}</div>}
-      </Gated>
+        <div class="lre-seg" role="group" aria-label="Values">
+          {VALUE_CHOICES.map((choice) => (
+            <button key={choice.values} type="button" aria-pressed={query.values === choice.values ? "true" : "false"} onClick={() => props.onQuery({ ...query, values: choice.values })}>
+              {choice.words}
+            </button>
+          ))}
+        </div>
+        <TurnPicker turn={query.turn} turns={props.turns} more={props.moreTurns} onTurn={(turn) => props.onQuery({ ...query, turn })} />
+      </div>
+      {props.problem === null ? null : (
+        <Banner tone="neg" icon="alert" title="The world could not be read">
+          <span>{props.problem}</span>
+        </Banner>
+      )}
+      <DueSection read={props.due ?? null} />
+      {root === undefined ? props.loading ? <p class="lre-muted rpe-line">Reading the world…</p> : null : <NodeTree node={root} byRef={byRef} root query={query} slots={props.slots ?? {}} onQuery={props.onQuery} />}
+      {props.slots?.things === undefined ? null : <div data-slot="things">{props.slots.things}</div>}
     </div>
   );
 }
 
-/** The page's header, its bar of views and the spoiler gate, round one of the views that is not the tree (which draws its own, with what it keeps above the gate). */
-export function WorldFrame(props: { subtitle: string; bar: ComponentChildren; gateOpen: boolean; onOpenGate(): void; onCloseGate(): void; children?: ComponentChildren }) {
+/** The page's header and its bar of views, round one of the views that is not the tree (which draws its own). */
+export function WorldFrame(props: { subtitle: string; bar: ComponentChildren; children?: ComponentChildren }) {
   return (
     <div class="lre-stack rpe-page" data-page="world">
       <PageHeader title="World" subtitle={props.subtitle} />
       {props.bar}
-      <Gated open={props.gateOpen} onOpen={props.onOpenGate} onClose={props.onCloseGate} why={GATE_WHY}>
-        {props.children}
-      </Gated>
+      {props.children}
     </div>
   );
 }
@@ -208,14 +196,13 @@ const VIEW_SUBTITLES: Readonly<Record<Exclude<WorldViewId, "tree">, string>> = {
   between: "What changed in the world between two turns.",
 };
 
-/** The World page of a chat: the bar of views, the turn they share, and the view chosen, read again whenever where it looks changes, once the spoiler gate is open. */
+/** The World page of a chat: the bar of views, the turn they share, and the view chosen, read again whenever where it looks changes. */
 export function WorldPage(props: { chat: string; at?: readonly string[] }) {
   const app = useApp();
   const { chat } = props;
   const level = props.at?.[0] ?? WORLD_START.at;
   const focus = props.at?.[1] ?? null;
   const turnsAtATime = useUiSetting("turnsAtATime");
-  const gateOpen = useSelect(app.gate, (opened) => opened.has(chat));
   const [view, setView] = useState<WorldViewId>(props.at === undefined ? START_VIEW : "tree");
   // The thing Browse has open (from its list, or from a line of the Overview).
   const [detail, setDetail] = useState<DetailTarget | null>(null);
@@ -251,16 +238,16 @@ export function WorldPage(props: { chat: string; at?: readonly string[] }) {
   }, [chat, turnsAtATime]);
   const tree = view === "tree";
   useEffect(() => {
-    if (!gateOpen || !tree) {
+    if (!tree) {
       setShown({ answer: null, loading: false, problem: null });
       return;
     }
     setShown((held) => ({ ...held, loading: true }));
     return readWorld(app.client, chat, query, (result) => setShown((held) => ({ answer: result.answer ?? held.answer, loading: false, problem: result.problem })));
-  }, [chat, gateOpen, tree, level, rest.depth, rest.values, rest.turn, changes]);
+  }, [chat, tree, level, rest.depth, rest.values, rest.turn, changes]);
   const head = rest.turn === null;
-  const notApplied = useRead(gateOpen && tree && head ? () => readNotApplied(app.client, chat) : null, [chat, gateOpen, tree, head, changes]);
-  const due = useRead(gateOpen && tree ? () => readDue(app.client, chat, rest.turn) : null, [chat, gateOpen, tree, rest.turn, changes]);
+  const notApplied = useRead(tree && head ? () => readNotApplied(app.client, chat) : null, [chat, tree, head, changes]);
+  const due = useRead(tree ? () => readDue(app.client, chat, rest.turn) : null, [chat, tree, rest.turn, changes]);
   const dueAt = (ref: string) => (due.value?.items ?? []).filter((item) => item.at === ref);
   const onChanged = (): void => setChanges((n) => n + 1);
   const slots: WorldSlots = {
@@ -278,8 +265,6 @@ export function WorldPage(props: { chat: string; at?: readonly string[] }) {
       }}
     />
   );
-  const onOpenGate = (): void => app.gate.open(chat);
-  const onCloseGate = (): void => app.gate.close(chat);
   if (tree) {
     return (
       <WorldView
@@ -287,9 +272,6 @@ export function WorldPage(props: { chat: string; at?: readonly string[] }) {
         {...shown}
         turns={turns}
         moreTurns={{ more, onMore: () => reader.current?.more() }}
-        gateOpen={gateOpen}
-        onOpenGate={onOpenGate}
-        onCloseGate={onCloseGate}
         slots={slots}
         own={<OwnValuesSection chat={chat} />}
         notApplied={notApplied.value}
@@ -316,7 +298,7 @@ export function WorldPage(props: { chat: string; at?: readonly string[] }) {
   };
   const picker = <TurnPicker turn={rest.turn} turns={turns} more={{ more, onMore: () => reader.current?.more() }} onTurn={(turn) => setRest((held) => ({ ...held, turn }))} />;
   return (
-    <WorldFrame subtitle={VIEW_SUBTITLES[view as Exclude<WorldViewId, "tree">]} bar={bar} gateOpen={gateOpen} onOpenGate={onOpenGate} onCloseGate={onCloseGate}>
+    <WorldFrame subtitle={VIEW_SUBTITLES[view as Exclude<WorldViewId, "tree">]} bar={bar}>
       {view === "between" ? null : picker}
       {view === "between" ? (
         <BetweenPane chat={chat} turns={turns} onLevel={openLevel} />

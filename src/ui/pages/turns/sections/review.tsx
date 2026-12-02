@@ -151,7 +151,6 @@ export const section: TurnSection = {
   id: "review",
   order: 102,
   title: "The review card",
-  spoiler: true,
   body: ({ review }) => {
     if (review === undefined) return null;
     if (review.card === null) return review.problem === null ? <p class="lre-muted rpe-line">{review.loading ? "Reading the card…" : "No card is read."}</p> : <p class="rpe-line" data-problem>{review.problem}</p>;

@@ -1,6 +1,6 @@
-// The Story page (plan §14 Story, §8.1): a chat's story record as stored. What the Author keeps of the story is behind the spoiler gate, for one
-// chat, and nothing of it is read while the gate is shut: the timeline (chapters, scenes and beats in the chat's order, each beat beside the
-// prose it stands for), what the record covers of the whole chat, the story so far as the Author is given it, and the story model's parts, the
+// The Story page (plan §14 Story, §8.1): a chat's story record as stored, everything the Author keeps of the story: the timeline (chapters,
+// scenes and beats in the chat's order, each beat beside the prose it stands for), what the record covers of the whole chat, the story so far
+// as the Author is given it, and the story model's parts, the
 // horizon and the futures. Each list gives the newest of it, as many as the story's own bound allows, and reads further back by the route's own
 // paging; what the record no longer holds leaves the page at the next read. Every item can be struck, or corrected, as his own change. Above the
 // record, the chat's bootstrap (bootstrap.tsx): the six facts, its jobs, and the way to start one. The page reads when it opens and when the
@@ -10,12 +10,11 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { StoryItemRow, StoryItems, StoryPartName, StoryReply, StoryStrikeReply } from "../../../shared/api";
 import { useApp } from "../../app";
-import { Banner, Gated, PageHeader, Row, Section } from "../../../frontend/components";
+import { Banner, PageHeader, Row, Section } from "../../../frontend/components";
 import { replyOf, type RpeClient } from "../../client";
 import { onChatChange } from "../../live-watch";
 import type { PageEntry } from "../../page-entry";
 import type { CorrectAsk, StrikeAsk } from "../../records";
-import { useSelect } from "../../store";
 import { errorWords } from "../../words";
 import { type BootstrapReader, type BootstrapShown, BootstrapView, type BootstrapViewProps, NO_BOOTSTRAP, readBootstrap } from "../bootstrap";
 import { CoverageSection, HiddenByRpeSection, SoFarSection } from "./coverage";
@@ -159,16 +158,13 @@ export function readStory(client: Pick<RpeClient, "call">, chat: string, onChang
 
 export interface StoryViewProps {
   shown: StoryShown;
-  gateOpen: boolean;
-  onOpenGate(): void;
-  onCloseGate(): void;
   onFurther(part: StoryListPart): void;
   onStrike(ask: StrikeAsk): void;
   onCorrect?(ask: CorrectAsk): Promise<string[]>;
   /** The chat's bootstrap, drawn above the record it builds. */
   bootstrap?: BootstrapViewProps;
-  /** What the gate holds before the story model's parts: the timeline, what the record covers, the story so far. */
-  gated?: ComponentChildren;
+  /** What comes before the story model's parts: the timeline, what the record covers, the story so far. */
+  before?: ComponentChildren;
 }
 
 function Item(props: StoryViewProps & { item: StoryItemRow }) {
@@ -224,40 +220,38 @@ export function StoryView(props: StoryViewProps) {
       )}
       {shown.struck === null ? null : <Banner tone="info" icon="check" title={!shown.struck.answer.changed ? "Nothing changed: it already stood so" : shown.struck.ask.struck ? "Struck" : "Its strike was taken back"} />}
       {props.bootstrap === undefined ? null : <BootstrapView {...props.bootstrap} />}
-      <Gated open={props.gateOpen} onOpen={props.onOpenGate} onClose={props.onCloseGate} why="The Author's timeline and summaries, the story model, the horizon and the futures are what it plans and has understood, and can give away what comes next.">
-        {props.gated}
-        {answer === null || lists === null ? (
-          shown.loading ? (
-            <p class="lre-muted rpe-line">Reading the story record…</p>
-          ) : null
-        ) : (
-          <>
-            <Section id="premise" title="Premise">
-              {answer.model.premise === null ? (
-                <p class="lre-muted rpe-line">None recorded.</p>
-              ) : (
-                <ul class="lre-stack rpe-plain">
-                  <Item {...props} item={answer.model.premise} />
-                </ul>
-              )}
-            </Section>
-            <ListSection {...props} part="thread" id="threads" title="Threads" none="None recorded." />
-            <ListSection {...props} part="arc" id="arcs" title="Arcs" none="None recorded." />
-            <ListSection {...props} part="player" id="player" title="You, as the Author reads you" none="None recorded." />
-            <ListSection {...props} part="canon" id="canon" title="Canon" none="None recorded." />
-            <ListSection {...props} part="retcon" id="retcons" title="Retcons" none="None recorded." />
-            <ListSection {...props} part="record" id="records" title="The Author's records" none="None recorded." />
-            <Section id="horizon" title={`Horizon (${answer.horizon.length})`}>
-              {answer.horizon.length === 0 ? (
-                <p class="lre-muted rpe-line">Nothing is on the horizon.</p>
-              ) : (
-                answer.horizon.map((h, i) => <Row key={i} k={h.at} v={h.name ?? "names no place or thing in the world now"} sub={h.depth === "full" ? "shown in full" : `shown ${h.depth} ${h.depth === 1 ? "level" : "levels"} deep`} />)
-              )}
-            </Section>
-            <ListSection {...props} part="future" id="futures" title="Futures" none="None drafted." />
-          </>
-        )}
-      </Gated>
+      {props.before}
+      {answer === null || lists === null ? (
+        shown.loading ? (
+          <p class="lre-muted rpe-line">Reading the story record…</p>
+        ) : null
+      ) : (
+        <>
+          <Section id="premise" title="Premise">
+            {answer.model.premise === null ? (
+              <p class="lre-muted rpe-line">None recorded.</p>
+            ) : (
+              <ul class="lre-stack rpe-plain">
+                <Item {...props} item={answer.model.premise} />
+              </ul>
+            )}
+          </Section>
+          <ListSection {...props} part="thread" id="threads" title="Threads" none="None recorded." />
+          <ListSection {...props} part="arc" id="arcs" title="Arcs" none="None recorded." />
+          <ListSection {...props} part="player" id="player" title="You, as the Author reads you" none="None recorded." />
+          <ListSection {...props} part="canon" id="canon" title="Canon" none="None recorded." />
+          <ListSection {...props} part="retcon" id="retcons" title="Retcons" none="None recorded." />
+          <ListSection {...props} part="record" id="records" title="The Author's records" none="None recorded." />
+          <Section id="horizon" title={`Horizon (${answer.horizon.length})`}>
+            {answer.horizon.length === 0 ? (
+              <p class="lre-muted rpe-line">Nothing is on the horizon.</p>
+            ) : (
+              answer.horizon.map((h, i) => <Row key={i} k={h.at} v={h.name ?? "names no place or thing in the world now"} sub={h.depth === "full" ? "shown in full" : `shown ${h.depth} ${h.depth === 1 ? "level" : "levels"} deep`} />)
+            )}
+          </Section>
+          <ListSection {...props} part="future" id="futures" title="Futures" none="None drafted." />
+        </>
+      )}
     </div>
   );
 }
@@ -270,7 +264,6 @@ export function StoryPage(props: { chat: string }) {
   const [stamp, setStamp] = useState(0);
   const reader = useRef<StoryReader | null>(null);
   const starter = useRef<BootstrapReader | null>(null);
-  const gateOpen = useSelect(app.gate, (opened) => opened.has(chat));
   useEffect(() => {
     setShown(NO_STORY);
     setBootstrap(NO_BOOTSTRAP);
@@ -296,9 +289,6 @@ export function StoryPage(props: { chat: string }) {
   return (
     <StoryView
       shown={shown}
-      gateOpen={gateOpen}
-      onOpenGate={() => app.gate.open(chat)}
-      onCloseGate={() => app.gate.close(chat)}
       onFurther={(part) => reader.current?.further(part)}
       onStrike={(ask) => reader.current?.strike(ask)}
       onCorrect={(ask) => reader.current?.correct(ask) ?? Promise.resolve([])}
@@ -313,7 +303,7 @@ export function StoryPage(props: { chat: string }) {
           setStamp((n) => n + 1);
         },
       }}
-      gated={
+      before={
         <>
           <TimelineSection chat={chat} current={current} stamp={stamp} />
           <CoverageSection chat={chat} stamp={stamp} />
