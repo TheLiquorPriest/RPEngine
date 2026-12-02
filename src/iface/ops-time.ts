@@ -26,7 +26,7 @@ import type { DueItem, DueListing } from "./kit";
 import type { Reading } from "./reading";
 import { findOptional, isUnread, named, notAs, type OpContext, type OpDef, type Unread } from "./ops";
 import { roundsClock } from "./map/time";
-import { classOf, firstStop, listedOf, PRESS_ARGS, readInterrupts, readRoutine, readTarget, timelapsePass } from "./time-press";
+import { classOf, firstStop, listedOf, PRESS_ARGS, readInterrupts, readRoutine, readTarget, timelapsePass, withPress } from "./time-press";
 import type { Lines } from "./texts";
 
 /** The clock a date and time of the calendar (`YYYY-MM-DD HH:MM`) names at `place`; null when `said` is not one. */
@@ -157,7 +157,8 @@ function ranOver(o: OpContext, made: readonly LedgerEvent[]): { lines: JsonObjec
  * a trip's end, the next interruption), `routine` (false: the player holds their character where the story has them, so where their own
  * routine would put them is not listed) and `interrupts` (what the player set to stop a skip, class by class: the clock stops where the
  * first thing of a class set to stop falls due, and what a class set to ignore is not listed). Given `interrupts`, the call is a skip
- * of theirs (`time-press.ts`); without it, no setting of theirs is applied.
+ * of theirs (`time-press.ts`); without it, no setting of theirs is applied. A call that names the player as its source reads what the
+ * turn's press of a skip set for it, where it gives none of its own (`withPress`).
  */
 const passTime: OpDef = {
   name: "pass_time",
@@ -165,7 +166,8 @@ const passTime: OpDef = {
   needs: [],
   takes: ["minutes", "seconds", "rounds", "for", "until", "at", ...PRESS_ARGS],
   example: { op: "pass_time", for: "two hours", at: "thornbury", source: { from: "prose", message: "m-0017" } },
-  run(o) {
+  run(sent) {
+    const o = withPress(sent);
     const w = o.draft.w;
     const now = w.state.clock;
     // The scene the call is about: the place `at` names, or the one someone or something it names is at, else where the story's point of view is.
