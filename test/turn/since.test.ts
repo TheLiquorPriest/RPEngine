@@ -43,7 +43,7 @@ const press = (b: TurnBed, label: string) => b.page<{ request: { id: string } | 
 
 /** What a press is told to the Author as, in the notices part's words. */
 const pressedAs = (label: string): string =>
-  `From a panel (palette): ${label}. This is a skip of time, and the pass_time operation of world_apply carries it out: ${JSON.stringify({ op: "pass_time", minutes: 60, source: { from: "player" } })}. With the player as its source, it reads from this press what the player set to stop the skip and whether their routine runs; it moves the clock as asked and lists what falls due.`;
+  `From a panel (palette): ${label}. This is a skip of time, and the pass_time operation of world_apply carries it out: ${JSON.stringify({ op: "pass_time", minutes: 60, source: { from: "player" } })}. Sent with the player as its source, it takes from this press what the player set to stop the skip and whether their routine runs, so neither is sent again. It moves the clock as asked and lists what falls due.`;
 
 const CARRIED = "This chat was carried over from the earlier build.";
 
@@ -196,7 +196,7 @@ describe("the turn before, told and kept", () => {
   test("the empty message Lumiverse keeps of a generation stopped before its first word is no reply, and is never told as one", async () => {
     const hold = gate();
     // Dropped as it ends, where turns are not kept to go on with (resume.turns off; `resume.test.ts` keeps one).
-    const b = await bed({ answers: [replying("The lamp turns."), { pieces: [{ hold }, { text: "<reply>Too late.</reply>" }] }, replying("Wren looks up."), replying("Wren nods.")], global: "resume:\n  turns: false\n" });
+    const b = await bed({ answers: [replying("The lamp turns."), { pieces: [{ hold }, { text: "<reply>Too late.</reply>" }] }, replying("Wren looks up."), replying("Wren nods.")], global: "resume:\n  turns: false\nlumiverse:\n  reply:\n    removeEmpty: false\n" });
     await settledTurn(b, await play(b, "normal", "I climb the stairs."));
     b.host.send(CHAT, "I listen at the door.");
     const generating = b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });

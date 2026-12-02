@@ -29,7 +29,7 @@ unsourced: Operation {{n}} ({{op}}) names no source, so it is marked unsourced.
 invented_unchecked: Operation {{n}} ({{op}}) is recorded as invented and names no gap check, so it is marked so.
 invented_unconsented: Operation {{n}} ({{op}}) is recorded as invented and names no consent, so it is marked so.
 already_closed: Operation {{n}} ({{op}}): {{id}} was already closed.
-stands_already: Operation {{n}} ({{op}}): this turn already holds it, word for word, as {{id}}, so nothing was written again; {{id}} stands as it is.
+stands_already: Operation {{n}} ({{op}}): this turn already holds this item, word for word, as {{id}}. Nothing was written a second time, and {{id}} stands as it is.
 due_now: Operation {{n}} ({{op}}): it falls due at {{due}}, which is not after now ({{now}}), so it is due at once.
 due_now_undated: Operation {{n}} ({{op}}): it falls due no later than now, so it is due at once.
 overlay_unknown: Operation {{n}} (overlay): there is no lore entry {{entry}}.{{#near}} Near: {{near}}.{{/near}}

@@ -248,7 +248,7 @@ describe("story_record on a turn gone on with", () => {
     expect(again.ops[0]).toMatchObject({ n: 1, op: "scene", id: sceneId, stands: true });
     expect(again.ops[1]).toMatchObject({ n: 2, op: "beat", id: beatId, stands: true, now: { text: "Hale names his price: two silver." } });
     expect(again.ops[2]?.stands).toBeUndefined();
-    expect((again.result.reports ?? []).filter((r) => r.includes("this turn already holds it"))).toHaveLength(2);
+    expect((again.result.reports ?? []).filter((r) => r.includes("this turn already holds this item"))).toHaveLength(2);
     const held = t.record(turn);
     expect(held.of("scene")).toHaveLength(1);
     expect(held.of("beat").map((b) => b.fields.text)).toEqual(["Hale names his price: two silver.", "Wren pays one and keeps one back."]);
