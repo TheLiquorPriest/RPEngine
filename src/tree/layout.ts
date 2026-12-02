@@ -68,6 +68,16 @@ export const SESSION_WRITABLE = ["scratch"] as const;
 export const TURN_TRANSCRIPTS = "transcripts";
 /** RPE's trace of the turn at the top of its folder (or of a session's, for a job of no turn): each record as RPH gave it, its agent's traffic left to the transcripts. */
 export const TURN_TRACE = "trace.jsonl";
+/**
+ * The folders of a turn's (a session's, for a run with no turn) where the whole of a tool's answer is kept, a file to a call named by
+ * its id (`keptAnswerFile`): RPH's gate keeps an answer it clipped in `cache/results/`, and RPE's receipts (`src/iface/receipt.ts`)
+ * theirs in `cache/answers/`.
+ */
+export const KEPT_ANSWER_FOLDERS = ["cache/results/", "cache/answers/"] as const;
+/** The file a call's kept answer is in, in each of `KEPT_ANSWER_FOLDERS`: its id, any character but a letter, a digit, `.`, `_` or `-` made a `_`. */
+export function keptAnswerFile(callId: string): string {
+  return `${callId.replace(/[^A-Za-z0-9._-]/g, "_")}.md`;
+}
 /** Generated files at the top of a chat's folder (plan §5.1). */
 export const GENERATED_FILES: readonly string[] = ["LORE-INDEX.md", "PROMPT-MAP.md"];
 

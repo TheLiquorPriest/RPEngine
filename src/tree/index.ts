@@ -22,4 +22,4 @@ export { CHAT_DEFAULTS, layShipped, layShippedChanges, RPE_GUIDANCE, type Shippe
 export { type ChatStorage, ChatMeasurer, type MeasurerDeps, measureFolder, type NoteFile, type NoteFiles, noteFiles, type StorageDeps, treeStorage, type TreeStorage } from "./storage";
 export { SUGGESTION_STATES, type SuggestionFiled, type SuggestionState, type SuggestionsDeps, type TreeSuggestion, TreeSuggestions } from "./suggestions";
 export { mergedTurnRecord, mergeTurnRecord, receivedOf, TURN_RECORD, type TurnRecordChange, type TurnRecordMessage, type TurnRecordRun, type TurnRecordTokens } from "./turn-record";
-export { type ChatLocation, locate, placesOf, treeLayers } from "./view";
+export { CharacterCalls, type ChatLocation, locate, placesOf, treeLayers } from "./view";

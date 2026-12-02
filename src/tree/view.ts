@@ -15,8 +15,8 @@
 import { lstat, readdir } from "node:fs/promises";
 import type { BigIntStats } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import type { FileKind, Layer, LayerLevel, OwnerWrite, Places, RefusalReason, RunScope, Writer } from "rp-harness/contract";
-import { AGENTS_WORKSPACE, CAST_WORKSPACE, CHARACTER_CONFIG, CHARACTER_FOLDERS, CHAT_CONFIG, CHAT_FOLDERS, CHATS_FOLDER, GENERATED_FILES, GLOBAL_CONFIG, GLOBAL_FOLDERS, JOBS_FOLDER, MOUNTS, NOTES_FOLDER, SESSION_WRITABLE, SESSIONS_FOLDER, SHARED_WORKSPACE, SHIPPED_FOLDER, TURN_WRITABLE, TURNS_FOLDER, WORKSPACE_FOLDER } from "./layout";
+import type { AgentRef, FileKind, Layer, LayerLevel, OwnerWrite, Places, RefusalReason, RunScope, TraceRecord, Writer } from "rp-harness/contract";
+import { AGENTS_WORKSPACE, CAST_WORKSPACE, CHARACTER_CONFIG, CHARACTER_FOLDERS, CHAT_CONFIG, CHAT_FOLDERS, CHATS_FOLDER, GENERATED_FILES, GLOBAL_CONFIG, GLOBAL_FOLDERS, JOBS_FOLDER, KEPT_ANSWER_FOLDERS, keptAnswerFile, MOUNTS, NOTES_FOLDER, SESSION_WRITABLE, SESSIONS_FOLDER, SHARED_WORKSPACE, SHIPPED_FOLDER, TURN_WRITABLE, TURNS_FOLDER, WORKSPACE_FOLDER } from "./layout";
 
 /** The levels, farthest first, as every chat has them. */
 export function treeLayers(): Layer[] {
@@ -36,10 +36,11 @@ export function safeId(what: string, id: string): string {
   return id;
 }
 
-/** Whom a scope's places are asked for (`FilesPort.places(scope, agent)`): its definition, and for an agent that plays a character the folder name of that cast character (`id8` of its id), null where the cast holds no character of the name it plays. */
+/** Whom a scope's places are asked for (`FilesPort.places(scope, agent)`): its definition, and for an agent that plays a character the folder name of that cast character (`id8` of its id), null where the cast holds no character of the name it plays, with the ids of its tool calls in the run (`CharacterCalls`). */
 export interface PlacesFor {
   definition: string;
   character?: string | null;
+  calls?: readonly string[];
 }
 
 /**
@@ -47,9 +48,11 @@ export interface PlacesFor {
  * agents may also write in its lasting workspace's shared folder (item 10); a job of no chat's are under `jobs/`, which has its notes
  * and sessions alone. Asked for an agent of a chat (item 10): the agent that plays a cast character reads and writes its character's
  * own folder of the workspace and nothing else of the chat's level (`own`, `reads`; none at all while the cast holds no such
- * character), so no character reaches another's keeping, the notes, the shared workspace or a turn's folders; every other agent writes
- * in its definition's own folder of the workspace as well (`own`), reads the whole workspace, and reads and writes the characters'
- * folders (`workspace/cast/`), so that the story's other agents may leave a character something to find.
+ * character) but the whole of its own calls' answers, kept in its turn's folder (its session's, with no turn) when they were clipped or
+ * given as a receipt, so the path such an answer names is one it may follow; no character reaches another's keeping, the notes, the
+ * shared workspace or the rest of a turn's folders. Every other agent writes in its definition's own folder of the workspace as well
+ * (`own`), reads the whole workspace, and reads and writes the characters' folders (`workspace/cast/`), so that the story's other
+ * agents may leave a character something to find.
  */
 export function placesOf(scope: RunScope, turnFolder: string | null, agent?: PlacesFor): Places {
   const notes = `${NOTES_FOLDER}/`;
@@ -63,11 +66,52 @@ export function placesOf(scope: RunScope, turnFolder: string | null, agent?: Pla
   if (agent.character !== undefined) {
     if (agent.character === null) return { ...places, writable: [], reads: [] };
     const own = `${WORKSPACE_FOLDER}/${CAST_WORKSPACE}/${agent.character}/`;
-    return { ...places, writable: [own], own, reads: [own] };
+    const answers = (agent.calls ?? []).flatMap((call) => KEPT_ANSWER_FOLDERS.map((folder) => `${turn ?? session}${folder}${keptAnswerFile(call)}`));
+    return { ...places, writable: [own], own, reads: [own, ...answers] };
   }
   const own = `${WORKSPACE_FOLDER}/${AGENTS_WORKSPACE}/${agent.definition.replace(/[^A-Za-z0-9_-]/g, "-")}/`;
   return { ...places, writable: [...lasting, own, `${WORKSPACE_FOLDER}/${CAST_WORKSPACE}/`, ...working], own };
 }
+
+/**
+ * The tool calls of each agent that plays a character, by its run, as the trace hears each start (before the tool runs, so before its
+ * answer is clipped or kept): what `placesOf` reads of a character's own answers. A run's calls are let go when it ends, a turn's with
+ * its `run_ended`, a job's with the view that says it ended.
+ */
+export class CharacterCalls {
+  /** Each run going on, by RPH's id for it: each of its agents that plays a character (`keyOf`), with the ids of its calls. */
+  readonly #runs = new Map<string, Map<string, Set<string>>>();
+
+  /** Takes a trace record: a tool call's start by an agent that plays a character, or a run's end. */
+  heard(record: TraceRecord): void {
+    const { event, agent } = record;
+    if (event.kind === "tool_started") {
+      if (agent?.plays === undefined) return;
+      const key = keyOf(record.scope, agent);
+      let run = this.#runs.get(record.run);
+      if (run === undefined) this.#runs.set(record.run, (run = new Map()));
+      let calls = run.get(key);
+      if (calls === undefined) run.set(key, (calls = new Set()));
+      calls.add(event.callId);
+      return;
+    }
+    const ended = event.kind === "run_ended" ? record.run : event.kind === "job" && event.job.ended !== undefined ? event.job.id : null;
+    if (ended !== null) this.#runs.delete(ended);
+  }
+
+  /** The ids of the calls `agent` made at `scope` in a run going on; none where it made none. */
+  of(scope: RunScope, agent: AgentRef): string[] {
+    const key = keyOf(scope, agent);
+    for (const run of this.#runs.values()) {
+      const calls = run.get(key);
+      if (calls !== undefined) return [...calls];
+    }
+    return [];
+  }
+}
+
+/** An agent of a run, by its scope and its handle. */
+const keyOf = (scope: RunScope, agent: AgentRef): string => JSON.stringify([scope.user, scope.chat ?? null, scope.session, scope.turn ?? null, agent.id]);
 
 /** Where a writer may write: its places, and for RPH itself the session's folder too (`Writer`); the owner's own press (`OwnerWrite`) is listed as an agent is. */
 export function writableFor(places: Places, writer: Writer | OwnerWrite): string[] {

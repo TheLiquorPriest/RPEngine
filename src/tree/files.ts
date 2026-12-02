@@ -16,7 +16,7 @@ import { areaOf, id8, MOUNTS, NO_CHAT } from "./layout";
 import { TREE_DEFAULTS, treeSettingsOf } from "./settings";
 import { scan } from "./ranged";
 import { linesOf, RunningFiles } from "./running";
-import { type ChatLocation, entriesOf, fileKey, followsTurn, kindOf, type Located, locate, type Lookup, ownerRefusalFor, placesOf, refusalFor, safeId, treeLayers, viewPath, writableFor } from "./view";
+import { type CharacterCalls, type ChatLocation, entriesOf, fileKey, followsTurn, kindOf, type Located, locate, type Lookup, ownerRefusalFor, placesOf, refusalFor, safeId, treeLayers, viewPath, writableFor } from "./view";
 
 /** The levels every chat shares, which a scope that names only the user sees. */
 const SHARED: readonly LayerLevel[] = ["shipped", "global"];
@@ -48,6 +48,8 @@ export interface TreeFilesDeps {
    * (a test's own tree), and every agent is given the places of one that plays nobody.
    */
   castCharacter?(scope: Scope, plays: string): Promise<string | null>;
+  /** The tool calls of the agents that play a character, as the trace hears them: each reads its own calls' kept answers. Absent: none does. */
+  characterCalls?: CharacterCalls;
   writes: TreeWrites;
   now(): number;
   /** The pool the pattern of a grep runs on, so that one that never returns holds up no one: its thread is ended when the grep's time is out. Without one a grep runs where it is called and stops between lines. */
@@ -251,7 +253,7 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
     if (agent === undefined || !namesChat(scope)) return placesOf(scope, turnFolder);
     if (agent.plays === undefined || deps.castCharacter === undefined) return placesOf(scope, turnFolder, { definition: agent.definition });
     const character = await deps.castCharacter(scope, agent.plays);
-    return placesOf(scope, turnFolder, { definition: agent.definition, character: character === null ? null : id8(character) });
+    return placesOf(scope, turnFolder, { definition: agent.definition, character: character === null ? null : id8(character), calls: deps.characterCalls?.of(scope, agent) });
   }
 
   async function refusal(scope: RunScope | UserScope, path: string, reason: Refused["reason"], writer: Writer | OwnerWrite | undefined): Promise<Refused> {
