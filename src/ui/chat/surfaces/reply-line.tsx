@@ -144,7 +144,7 @@ function Line(props: { env: FrameEnv; message: string; line: ReplyLine | undefin
     return (
       <div class="lre rpe-chat-line" data-rpe-line="empty">
         <span class="rpe-chat-line-unfinished">An empty reply: its turn ended before a word of it went out, and its thinking block says why. Swipe it or delete it in Lumiverse.</span>
-        <button type="button" class="rpe-chat-line-btn" title="RPE takes such replies away itself where you switch this on: a write to your chat it otherwise never makes." onClick={() => props.env.open({ page: "settings", chat: null, at: ["lumiverse.reply.removeEmpty"] })}>
+        <button type="button" class="rpe-chat-line-btn" title="Where this is on (as shipped), RPE takes such replies away itself once Lumiverse says their generation ended; one a restart cut off, or one it could not delete, stays for you to swipe or delete." onClick={() => props.env.open({ page: "settings", chat: null, at: ["lumiverse.reply.removeEmpty"] })}>
           Take away an empty reply a failed or stopped turn left
         </button>
       </div>

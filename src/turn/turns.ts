@@ -74,8 +74,8 @@ import { guidanceTexts } from "./texts";
 
 /**
  * A turn ended before a word of its reply went out, and the empty reply Lumiverse kept for it (for the progress lines in its thinking)
- * stays in the chat: `lumiverse.reply.removeEmpty` is off, as shipped, or the reply could not be taken away. The chat's page says what to
- * do with it.
+ * stays in the chat: `lumiverse.reply.removeEmpty` is off (it is on as shipped), or the reply could not be taken away. The chat's page
+ * says what to do with it.
  */
 export const EMPTY_REPLY_KIND = liveKind("empty_reply", {
   data: shape.object({ turn: shape.text(), message: shape.text(), off: shape.yesNo() }),
@@ -2486,9 +2486,9 @@ export class TurnLane implements TurnPlayer, ChatChanges {
    * looks at now, or, saving nothing, left an attempt with no state. A reply not released whole (stopped, failed, or RPE stopped during
    * it) is tied as cut short. Where which swipe it wrote cannot be told, the turn is left open, and the next intake looks again. A
    * continue's run that held its changes on a turn of its own is tied where its end names the message (`#continued`). An attempt
-   * dropped with no text saved leaves an empty reply Lumiverse kept only for the progress lines in its thinking: it stays, as the plan's
-   * table of what RPE writes in Lumiverse has it, and the chat's page is told so; where he switched `lumiverse.reply.removeEmpty` on, it is
-   * taken away, so the chat is left as a provider that failed, or a generation stopped, before its first word leaves it (plan §10.10).
+   * dropped with no text saved leaves an empty reply Lumiverse kept only for the progress lines in its thinking: where
+   * `lumiverse.reply.removeEmpty` is on (as shipped) it is taken away, so the chat is left as a provider that failed, or a generation
+   * stopped, before its first word leaves it (plan §10.10); else it stays, and the chat's page is told so.
    */
   async #ended(user: string, change: Ended): Promise<void> {
     const run: RunRecord | null = this.#d.runs.byGeneration(user, change.generation);
@@ -2717,7 +2717,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
    * away its staged message, and its page a staged swipe, when a generation fails or is stopped before its first word, but keeps either
    * once thinking went out (`services/generate.service.ts:3590-3615`, `ws/useWebSocket.ts:258-266`), and the turn's progress lines are
    * thinking. Where `lumiverse.reply.removeEmpty` is on, a message of one swipe goes whole and a swipe of a message that has others goes
-   * alone. One that stays (the setting off, as shipped, or a removal that failed, logged) is told on the chat's live socket, so its page
+   * alone. One that stays (the setting off, or a removal that failed, logged) is told on the chat's live socket, so its page
    * says what to do with it.
    */
   async #dropEmpty(user: string, run: RunRecord, saved: LvMessage, written: LvMessage["saves"][number]): Promise<void> {

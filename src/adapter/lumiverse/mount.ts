@@ -138,8 +138,8 @@ export interface Lumiverse {
    */
   stopGeneration(generation: string): Promise<boolean>;
   /**
-   * The empty reply a turn's generation left in the chat, taken away (`Writes.dropEmptyReply`), only where he switched
-   * `lumiverse.reply.removeEmpty` on: a write the plan's table of what RPE writes in Lumiverse does not hold, off as shipped. Null where
+   * The empty reply a turn's generation left in the chat, taken away (`Writes.dropEmptyReply`), only where
+   * `lumiverse.reply.removeEmpty` is on (as shipped): a write the plan's table of what RPE writes in Lumiverse does not hold. Null where
    * it is off and nothing was asked of Lumiverse; else whether the reply was taken away.
    */
   removeEmptyReply(user: string, chat: string, message: string, swipe: number | null): Promise<boolean | null>;

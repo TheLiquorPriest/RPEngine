@@ -92,6 +92,8 @@ test("a failed swipe taken away leaves RPE holding the reply as it shows again, 
 test("a failed swipe's empty swipe that stays has its line at once, and the swipe after it is not told it as another swipe", async () => {
   const { b, first } = await played(["The lamp turns.", "The lamp gutters."]);
   await set(b, "resume.turns", false, "global");
+  // With the setting off, the empty swipe stays.
+  await set(b, "lumiverse.reply.removeEmpty", false, "global");
   await set(b, "limits.turn.calls", 0, "chat");
   await staged(b, first.message!, "swipe");
 

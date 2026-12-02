@@ -10,7 +10,7 @@
 // is the line while no run goes on, until a hide ends well or the next run begins. Nothing is read on a timer.
 
 import type { Activity } from "../../../shared/turn-activity";
-import type { LiveEvent, TurnReply, TurnRow, TurnState } from "../../../shared/api";
+import type { HaltedTurn, LiveEvent, TurnReply, TurnRow, TurnState } from "../../../shared/api";
 import { endedWords } from "../../trace-view";
 
 /**
@@ -31,21 +31,24 @@ export interface RunLine {
 export const NO_RUN: RunLine = { activity: null, held: false };
 
 /**
- * What a turn's read tells, as the events a follower would have heard: each record of its trace, its newest progress line, and the empty
- * reply it left standing in the chat (where it stands, the setting that takes such replies away is taken to be off, as shipped).
+ * What a turn's read tells, as the events a follower would have heard: each record of its trace, its newest progress line, the empty
+ * reply it left standing in the chat, and each turn of the chat kept to go on with (`halted`, the chat's halted list, newest first), so
+ * the line offers Resume whenever a turn is kept, whichever page read it last. Whether the setting that takes empty replies away is on is
+ * not known here: the reply stands, so it did not take it, and the line says what to do with it either way.
  */
-export function toldOfTurn(chat: string, turn: TurnReply): LiveEvent[] {
+export function toldOfTurn(chat: string, turn: TurnReply, halted: readonly HaltedTurn[] = []): LiveEvent[] {
   const events: LiveEvent[] = turn.trace.map((record) => ({ chat, seq: 0, kind: "trace", at: record.at, data: record }));
   const last = turn.trace.at(-1);
   const progress = turn.reply.progress.at(-1);
   if (last !== undefined && progress !== undefined) events.push({ chat, seq: 0, kind: "reply", at: last.at, data: { run: last.run, line: turn.reply.progress.length - 1, progress } });
   if (turn.emptyReply !== null) events.push({ chat, seq: 0, kind: "empty_reply", at: last?.at ?? 0, data: { turn: turn.id, message: turn.emptyReply, off: true } });
+  for (const h of [...halted].reverse()) events.push({ chat, seq: 0, kind: "turn_halted", at: h.at, data: { turn: h.turn, message: h.message, cause: h.cause } });
   return events;
 }
 
-/** A turn's read folded as if heard: a run its trace leaves going on that the turn no longer runs (its end was never told) shows nothing. */
-export function runOfTurn(chat: string, turn: TurnReply): RunLine {
-  const line = foldRun(chat, NO_RUN, toldOfTurn(chat, turn));
+/** A turn's read folded as if heard, with the chat's halted list: a run its trace leaves going on that the turn no longer runs (its end was never told) shows nothing. */
+export function runOfTurn(chat: string, turn: TurnReply, halted: readonly HaltedTurn[] = []): RunLine {
+  const line = foldRun(chat, NO_RUN, toldOfTurn(chat, turn, halted));
   return line.activity?.state === "running" && turn.status !== "running" && turn.status !== "released" ? NO_RUN : line;
 }
 
@@ -100,8 +103,9 @@ export function foldRun(chat: string, before: RunLine, events: readonly LiveEven
     }
     if (event.kind === "empty_reply") {
       const { turn, off } = event.data;
+      // Told as it happened, `off` says the setting was off; read late it is not known, and the reply stands all the same: the offer holds either way.
       const words = off
-        ? "Its empty reply stays in your chat: swipe it or delete it in Lumiverse, or switch on “Take away an empty reply a failed or stopped turn left” in Settings."
+        ? "Its empty reply stays in your chat: swipe it or delete it in Lumiverse. RPE takes such replies away itself only where “Take away an empty reply a failed or stopped turn left” is on in Settings, and only once Lumiverse says their generation ended."
         : "Its empty reply stays in your chat, as RPE could not take it away: swipe it or delete it in Lumiverse.";
       const ended = line.activity?.state === "failed" && line.activity.turn === turn ? line.activity.label : ENDED_EMPTY;
       line = { held: false, activity: { chatId: chat, turn, state: "failed", label: `${ended} ${words}`, since: event.at }, empty: { turn, words } };

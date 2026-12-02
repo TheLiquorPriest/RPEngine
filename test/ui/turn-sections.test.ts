@@ -5,12 +5,14 @@
 import { describe, expect, test } from "bun:test";
 import { h } from "preact";
 import { sectionListSource, sectionModules } from "../../scripts/ui/pages";
-import type { TurnReply } from "../../src/shared/api";
-import { applyRead, EMPTY_LIVE, runsOf } from "../../src/ui/live-model";
+import type { HaltedTurn, TurnReply } from "../../src/shared/api";
+import { HaltedOffer } from "../../src/ui/halted";
+import { applyRead, EMPTY_LIVE, type RunNode, runsOf } from "../../src/ui/live-model";
 import { parseNoticeLines } from "../../src/ui/notice-words";
-import { NO_FOLDER, TURN_SECTIONS, TurnView, type TurnViewProps } from "../../src/ui/pages/turns";
+import { NO_FOLDER, TURN_SECTIONS, turnKindWords, TurnView, type TurnViewProps } from "../../src/ui/pages/turns";
+import { turnRunTitle } from "../../src/ui/pages/turns/parts";
 import { spansOf } from "../../src/ui/turn-model";
-import { AUTHOR, T0, turnAt } from "./recorded";
+import { AUTHOR, earlierTurn, T0, turnAt } from "./recorded";
 import { expand, textOf } from "./vnodes";
 
 function view(turn: TurnReply, over: Partial<TurnViewProps> = {}): string {
@@ -185,5 +187,25 @@ describe("who perceived the turn", () => {
     expect(text).toContain("The previous build played this turn, and the migration carried it, so no perception is owed for it.");
     expect(text).toContain("old mind files carried: core.md (filed), minds (not filed yet)");
     expect(text).not.toContain("no perception of this turn");
+  });
+});
+
+describe("a turn that stopped and was gone on with", () => {
+  const halted: HaltedTurn = { turn: "turn-28", message: "msg-0408", cause: "stopped", at: T0, calls: 2, usage: { calls: 2, input: 11_920, cacheRead: 8_192, cacheWrite: 301, output: 64 }, ms: 7_760, shown: "", lead: { definition: "author", connection: "Main", model: "m1" }, points: [], whole: true, tried: null };
+
+  test("its heading names the message the halted record keeps where its run's record holds none", () => {
+    const stopped = earlierTurn("turn-28");
+    if (stopped === null) throw new Error("no turn-28");
+    const turn: TurnReply = { ...stopped, message: null };
+    const props: TurnViewProps = { turn, runs: [], problem: null, now: T0, folder: NO_FOLDER, onBack: () => undefined, onLive: () => undefined, onRead: () => undefined, onOpenFile: () => undefined, onOpenRequest: () => undefined, onCloseFile: () => undefined };
+    const drawn = (over: Partial<TurnViewProps>) => textOf(expand(h(TurnView, { ...props, ...over }), new Map([[HaltedOffer, () => null]])));
+    expect(drawn({ halted: { halted, chat: "chat-1", client: { call: async () => Promise.reject(new Error("not called")) } } })).toContain("message msg-0408");
+    expect(drawn({})).toContain("no message");
+  });
+
+  test("a run that went on with it is named as gone on with, not as the reply it began as", () => {
+    expect(turnKindWords({ kind: "new", runs: [{ kind: "new" }, { kind: "resume" }] })).toBe("New reply, gone on with");
+    expect(turnKindWords({ kind: "new", runs: [{ kind: "new" }] })).toBe("New reply");
+    expect(turnRunTitle({ kind: "resume" }, { started: { run: "turn", turn: "new", lead: "author" } as RunNode["started"] })).toBe("Gone on with, led by author");
   });
 });

@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import type { JsonObject, ToolResult } from "rp-harness/contract";
+import { shippedTexts } from "../../src/iface/texts";
 import { StoreInputError } from "../../src/store";
+import { storyTools } from "../../src/story/index";
 import { storyAt } from "../../src/story/path";
 import { keyedItemId, STORY_PARTS, StoryRecord, type StoryWrite, writeStory } from "../../src/story/record";
 import { CHAT, openTable, USER } from "./rig";
@@ -219,5 +222,44 @@ describe("the story record", () => {
     await t.writes.run(() => t.s.branchChat({ id: "chat-branch", from: CHAT, map: Object.fromEntries(t.shown.map((m) => [m.id, `b-${m.id}`])) }));
     expect(await t.writes.run(() => t.s.deleteChat(CHAT))).toEqual({ kept: true });
     expect(rowsOf(CHAT)).toBe(1);
+  });
+});
+
+describe("story_record on a turn gone on with", () => {
+  test("a new item the turn already holds word for word is answered with that item: no second item, and the rest of the call is written", async () => {
+    const t = await openTable();
+    const tools = new Map((await storyTools({ store: t.store, writes: t.writes, files: shippedTexts(), overlay: () => ({ unknown: "no lore here" }), now: () => 7 })).map((x) => [x.name, x]));
+    const record = async (turn: string, operations: JsonObject[]): Promise<{ result: ToolResult; ops: JsonObject[] }> => {
+      const tool = tools.get("story_record");
+      if (tool === undefined) throw new Error("no story_record");
+      const result = await tool.run({ operations }, { scope: { user: USER, chat: CHAT, session: "s-1", turn }, agent: { id: "author-1", definition: "author" }, run: "run-1", callId: "call-1", signal: new AbortController().signal, onUpdate: () => undefined });
+      const data = result.content.flatMap((p) => (p.type === "text" && p.text.startsWith("{") ? [JSON.parse(p.text) as JsonObject] : []))[0];
+      return { result, ops: (data?.operations ?? []) as JsonObject[] };
+    };
+    const scene = { op: "scene", new: true, title: "The toll bridge", who: ["Wren", "Hale"] };
+    const beat = { op: "beat", text: "Hale names his price: two silver.", who: ["Hale"] };
+    const turn = await t.begin();
+    const first = await record(turn.id, [scene, beat]);
+    const [sceneId, beatId] = first.ops.map((o) => o.id);
+
+    // The turn goes on from an earlier point and writes the same scene and beat again, and one beat more.
+    const again = await record(turn.id, [scene, beat, { op: "beat", text: "Wren pays one and keeps one back." }]);
+    expect(again.result.error).toBeUndefined();
+    expect(again.ops[0]).toMatchObject({ n: 1, op: "scene", id: sceneId, stands: true });
+    expect(again.ops[1]).toMatchObject({ n: 2, op: "beat", id: beatId, stands: true, now: { text: "Hale names his price: two silver." } });
+    expect(again.ops[2]?.stands).toBeUndefined();
+    expect((again.result.reports ?? []).filter((r) => r.includes("this turn already holds it"))).toHaveLength(2);
+    const held = t.record(turn);
+    expect(held.of("scene")).toHaveLength(1);
+    expect(held.of("beat").map((b) => b.fields.text)).toEqual(["Hale names his price: two silver.", "Wren pays one and keeps one back."]);
+    expect(held.items.get(String(beatId))?.rows).toHaveLength(1);
+
+    // Words that differ, or a later turn's write of the same words, make a new item.
+    expect((await record(turn.id, [{ ...beat, who: ["Hale", "Wren"] }])).ops[0]?.stands).toBeUndefined();
+    await t.tie(turn);
+    const next = await t.begin();
+    const later = await record(next.id, [beat]);
+    expect(later.ops[0]?.stands).toBeUndefined();
+    expect(t.record(next).of("beat")).toHaveLength(4);
   });
 });

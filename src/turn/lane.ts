@@ -23,7 +23,7 @@ import { createHarness, type CreateHarnessOptions } from "rp-harness";
 import { SETTINGS as RPH_SETTINGS } from "rp-harness/helpers";
 import { type LinesPart, loadGuidance } from "../app/guidance";
 import { type AssistantDeps, assistantToolNames, assistantTools, isTalk } from "../assistant";
-import type { AgentRef, AttachMoment, Clock, Environment, GapQuery, Harness, HostTool, JobState, JobView, JsonValue, RunScope, Scope, StoresPort, UserScope, UserSessionScope } from "rp-harness/contract";
+import type { AgentRef, AttachMoment, Clock, Environment, GapQuery, Harness, HostTool, JobRefusal, JobStart, JobState, JobView, JsonValue, RunScope, Scope, StoresPort, UserScope, UserSessionScope } from "rp-harness/contract";
 import type { ChatReads } from "../adapter/lumiverse/chat";
 import { forkOf } from "../adapter/lumiverse/events";
 import type { Hide } from "../adapter/lumiverse/hide";
@@ -121,12 +121,19 @@ function servedFiles(owner: () => string | null, make: (user: string) => TreeFil
 }
 
 /**
+ * The harness as the turn lane hands it on: its jobs' start takes, for a start of his, the registration that claims the job as his
+ * (`OwnJobs.expect`), which it makes once the chat is placed and immediately before RPH's start, so no other job of the chat that RPH
+ * builds while the chat is being placed can take his start's place.
+ */
+export type PlacingHarness = Harness & { jobs: { start(scope: Scope | UserScope, start: JobStart, his?: () => void): Promise<JobView | JobRefusal> } };
+
+/**
  * The harness, its jobs placing the chat a job is started in before it starts (`chatPlacer`), so a job started before the chat's first
  * message (the lore's indexing, the prompt's mapper, a bootstrap, the Jobs page's own form) has its chat's folder for its session, its
  * transcripts and the results it keeps; a chat Lumiverse does not have starts no job and is refused in words. A job of no chat places
  * nothing.
  */
-function placingJobs(harness: Harness, place: (user: string, chat: string) => Promise<unknown>): Harness {
+export function placingJobs(harness: Harness, place: (user: string, chat: string) => Promise<unknown>): PlacingHarness {
   const { jobs } = harness;
   return {
     ...harness,
@@ -135,8 +142,10 @@ function placingJobs(harness: Harness, place: (user: string, chat: string) => Pr
       get: (user, id) => jobs.get(user, id),
       switches: (user) => jobs.switches(user),
       dayCount: (scope, connection) => jobs.dayCount(scope, connection),
-      start: async (scope, start) => {
+      start: async (scope: Scope | UserScope, start: JobStart, his?: () => void) => {
         if ("chat" in scope && scope.chat !== NO_CHAT) await place(scope.user, scope.chat);
+        // Nothing awaited between his start's registration and RPH's start.
+        his?.();
         return await jobs.start(scope, start);
       },
       cancel: (user, id) => jobs.cancel(user, id),
@@ -338,7 +347,7 @@ export interface TurnsOptions {
 export interface Turns {
   lane: TurnLane;
   store: Store;
-  harness: Harness;
+  harness: PlacingHarness;
   env: Environment;
   facts: FactsRegistry;
   files: TreeFiles;

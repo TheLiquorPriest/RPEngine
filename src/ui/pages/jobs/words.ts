@@ -3,7 +3,7 @@
 import type { JobRefusal, JobState, JobStopper, JobView } from "../../../shared/api";
 import type { Tone } from "../../../frontend/components";
 
-/** How a job stands, as a badge says it. */
+/** How a job stands, as a badge says it. A job RPH kept as interrupted was stopped by RPE's stop or a restart, and can be resumed: the line of who stopped it says which. */
 export const JOB_STATE_WORDS: Readonly<Record<JobState, { words: string; tone?: Tone }>> = {
   queued: { words: "queued", tone: "accent" },
   held: { words: "held", tone: "warn" },
@@ -13,7 +13,7 @@ export const JOB_STATE_WORDS: Readonly<Record<JobState, { words: string; tone?: 
   failed: { words: "failed", tone: "neg" },
   cancelled: { words: "cancelled", tone: "warn" },
   "off-path": { words: "off the path", tone: "warn" },
-  interrupted: { words: "interrupted", tone: "warn" },
+  interrupted: { words: "stopped", tone: "warn" },
 };
 
 /** Whether a Cancel can do anything: the job has not ended (waiting, held, running, or asking). */

@@ -16,6 +16,7 @@ import { type RunNode, runsOf } from "../../live-model";
 import { NOTHING_WATCHED, onChatChange, watchTurn, type WatchLimits, type Watched } from "../../live-watch";
 import { type NoticeLines, useNoticeLines } from "../../notice-words";
 import { answeringRun, statusWords, TURN_KIND_WORDS, whyEnded } from "../../trace-view";
+import { GONE_ON_WORDS } from "./parts";
 import { latestOf, liveTurn } from "../../turn-model";
 import { useUiSetting } from "../../ui-settings";
 import { counted, duration, errorWords, num, tokenWords, when } from "../../words";
@@ -48,10 +49,11 @@ export function carriedWords(row: CarriedRow): string {
 /** The setting that has RPE take away the empty reply a failed or stopped turn left (`lumiverse.reply.removeEmpty`, the door's settings). */
 const REMOVE_EMPTY_SETTING = "lumiverse.reply.removeEmpty";
 
-/** What a turn is, in words: the kind of the run that made it, and "continued" where a continue joined its reply (plan §10.10: the same turn, extended). */
+/** What a turn is, in words: the kind of the run that made it, "continued" where a continue joined its reply (plan §10.10: the same turn, extended), and "gone on with" where a Resume went on with it after it stopped. */
 export function turnKindWords(turn: { kind: TurnRow["kind"]; runs: readonly { kind: TurnRow["kind"] }[] }): string {
   const continued = turn.kind !== "continue" && turn.runs.some((run) => run.kind === "continue");
-  return `${TURN_KIND_WORDS[turn.kind]}${continued ? ", continued" : ""}`;
+  const resumed = turn.kind !== "resume" && turn.runs.some((run) => run.kind === "resume");
+  return `${turn.kind === "resume" ? GONE_ON_WORDS : TURN_KIND_WORDS[turn.kind]}${continued ? ", continued" : ""}${resumed ? `, ${GONE_ON_WORDS.toLowerCase()}` : ""}`;
 }
 
 /**
@@ -496,6 +498,8 @@ export function TurnView(props: TurnViewProps) {
   const reached = head?.stoppedBy != null && "limit" in head.stoppedBy ? head.stoppedBy.limit : undefined;
   const failure = kind === "settle" && (head?.status ?? turn.status) === "no-reply" ? null : whyEnded(error, head?.status ?? turn.status, reached);
   const later = answering === undefined ? [] : turn.runs.filter((r) => r.nth > answering.nth);
+  // A stopped turn's reply is the halted record's: RPH keeps the message it went to there, where the run's record may hold none.
+  const message = turn.message ?? props.halted?.halted.message ?? null;
   const parts: TurnParts = { turn, runs: props.runs, now: props.now, folder: props.folder, notices: props.notices, lead: props.lead, loreRows: props.loreRows, stage: props.stage, review: props.review, use: props.use, onOpenQuest: props.onOpenQuest, onOpenSetting: props.onOpenSetting, onOpenFile: props.onOpenFile, onOpenFolder: props.onOpenFolder, onOpenRequest: props.onOpenRequest, onCloseFile: props.onCloseFile };
   return (
     <div class="lre-stack rpe-page" data-page="turn" data-turn={turn.id}>
@@ -505,7 +509,7 @@ export function TurnView(props: TurnViewProps) {
           <span class="lre-inline">
             <span class={`lre-badge ${status.tone}`}>{status.words}</span>
             {turn.onPath ? null : <span class="lre-badge">off the path</span>}
-            {turn.message !== null ? <span class="lre-id">message {turn.message}</span> : turn.status === "running" || turn.timings.released !== null ? <span>not tied to a message yet</span> : <span>no message</span>}
+            {message !== null ? <span class="lre-id">message {message}</span> : turn.status === "running" || turn.timings.released !== null ? <span>not tied to a message yet</span> : <span>no message</span>}
           </span>
         }
         onBack={props.onBack}
@@ -550,7 +554,7 @@ export function TurnView(props: TurnViewProps) {
           actions={props.onOpenSetting === undefined ? undefined : <Button onClick={() => props.onOpenSetting?.(REMOVE_EMPTY_SETTING)}>Take away an empty reply a failed or stopped turn left</Button>}
         >
           <span data-empty-reply={turn.emptyReply}>
-            This turn ended before a word of its reply went out, and Lumiverse kept an empty reply for it, whose thinking holds RPE's progress lines and why it ended. Swipe it or delete it in Lumiverse. If you would rather RPE took such replies away itself, switch that setting on: it is a write to your chat that RPE otherwise never makes.
+            This turn ended before a word of its reply went out, and Lumiverse kept an empty reply for it, whose thinking holds RPE's progress lines and why it ended. Swipe it or delete it in Lumiverse. Where that setting is on (as shipped), RPE takes such replies away itself once Lumiverse says their generation ended; this one it did not take, because a restart cut its turn, the delete failed, or the setting is off.
           </span>
         </Banner>
       )}

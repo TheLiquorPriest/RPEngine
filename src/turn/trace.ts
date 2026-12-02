@@ -162,14 +162,49 @@ interface Open {
   writes: number;
 }
 
+/**
+ * What RPH's `run_started` says of a run that goes on with a stopped one: a Resume pressed by hand, why the run had stopped (`after`)
+ * and the call it goes on from where one was named. Read as optional: a harness before it gives none.
+ */
+export interface RunResumes {
+  after: string;
+  from?: number;
+}
+
+/** The `resumes` a `run_started` record carries; none where it carries none. */
+function resumesOf(event: TraceRecord["event"]): RunResumes | undefined {
+  if (event.kind !== "run_started" || !("resumes" in event)) return undefined;
+  const said = event.resumes;
+  if (!isRecord(said) || typeof said.after !== "string") return undefined;
+  return { after: said.after, ...(typeof said.from === "number" ? { from: said.from } : {}) };
+}
+
+type Resumed = Extract<TraceRecord["event"], { kind: "resumed"; run: unknown }>;
+
+/** Why a run had stopped, as the log says it after "after it had". */
+const AFTER_WORDS: Readonly<Record<string, string>> = { restart: "been cut off by a restart", stopped: "been stopped", failed: "failed", limit: "reached one of its limits", cancelled: "been cancelled" };
+
+/**
+ * RPE's log line for a run that went on: a Resume pressed by hand as such, with why the run had stopped and the call it went back to,
+ * and a run RPH took up again by itself after a restart as a restart. A turn only ever goes on by a press; a job's `run_started` says
+ * no `resumes`, so a job whose `resumed` says `after: "restart"` is the one RPH took up after a restart.
+ */
+export function resumedLogWords(event: Resumed, resumes: RunResumes | undefined): string {
+  const after = resumes?.after ?? event.after;
+  if (resumes === undefined && event.run !== "turn" && after === "restart") return `A ${event.run} goes on after a restart, from where its record kept it; nothing it had already done is done again.`;
+  const from = resumes?.from ?? event.back?.call;
+  return `A ${event.run} was gone on with by hand (Resume), after it had ${AFTER_WORDS[after] ?? `stopped (${after})`}${from !== undefined ? `, from its call ${from}` : ""}.`;
+}
+
 export function turnTrace(deps: TraceDeps): TurnTrace {
   /**
    * Each folder records are being written to, by its scope: kept while a run's records go there or an append to it is not settled, then
    * let go, so nothing is held for a turn whose run has ended. A past turn's folder is looked up again when it is read.
    */
   const open = new Map<string, Open>();
-  /** Each run going on, by RPH's id for it, from its records: where the live hub tells it (its chat, or `LIVE_JOBS`) and the folder its records go to; let go when the run ends. */
   const going = new Map<string, { to: string; key: string }>();
+  /** What each run going on that resumes a stopped one said of it in its `run_started`, by RPH's id for it, until its `resumed` is told. */
+  const resuming = new Map<string, RunResumes>();
   const pending = new Set<Promise<unknown>>();
 
   const keyOf = (scope: RunScope): string => JSON.stringify([scope.user, scope.chat ?? null, scope.session, scope.turn ?? null]);
@@ -236,10 +271,14 @@ export function turnTrace(deps: TraceDeps): TurnTrace {
       deps.calls.record(record);
       deps.characters?.heard(record);
       const { scope, event } = record;
-      // A run RPH took up again after RPE started: told once in RPE's log, with whose it is.
+      // A run that went on, by a Resume pressed by hand or taken up by RPH after a restart: told once in RPE's log, as which, with whose it is.
+      const resumes = resumesOf(event);
+      if (resumes !== undefined) resuming.set(record.run, resumes);
       if (event.kind === "resumed" && "run" in event) {
-        deps.log.info(`A ${event.run} goes on after a restart, from where its record kept it; nothing it had already done is done again.`, { [event.run]: record.run, chat: scope.chat ?? null, turn: scope.turn ?? null, agent: record.agent?.definition ?? null, agents: event.agents });
+        deps.log.info(resumedLogWords(event, resuming.get(record.run)), { [event.run]: record.run, chat: scope.chat ?? null, turn: scope.turn ?? null, agent: record.agent?.definition ?? null, agents: event.agents });
+        resuming.delete(record.run);
       }
+      if (event.kind === "run_ended") resuming.delete(record.run);
       const to = scope.chat ?? LIVE_JOBS;
       const key = keyOf(scope);
       let at = open.get(key);

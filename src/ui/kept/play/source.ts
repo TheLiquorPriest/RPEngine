@@ -100,11 +100,12 @@ export function chatState(client: Pick<RpeClient, "call" | "follow">, chat: stri
       }
     };
     void (async (): Promise<RunLine | null> => {
-      const newest = replyOf(await client.call("GET /api/v1/chats/:chat/turns", { chat }, { query: { limit: 1 } })).turns[0];
+      // The turns kept to go on with are read from the chat's halted list, so Resume is offered whichever page last opened the turn.
+      const [newest, halted] = await Promise.all([client.call("GET /api/v1/chats/:chat/turns", { chat }, { query: { limit: 1 } }).then((r) => replyOf(r).turns[0]), client.call("GET /api/v1/chats/:chat/halted", { chat }).then((r) => replyOf(r).halted)]);
       if (newest === undefined) return null;
       // A turn whose runs all ended with their reply out (or owed none) folds to no line: its whole record, often large, is not read for it.
-      if (quietRow(newest)) return NO_RUN;
-      return runOfTurn(chat, replyOf(await client.call("GET /api/v1/chats/:chat/turns/:turn", { chat, turn: newest.id })));
+      if (quietRow(newest) && halted.length === 0) return NO_RUN;
+      return runOfTurn(chat, replyOf(await client.call("GET /api/v1/chats/:chat/turns/:turn", { chat, turn: newest.id })), halted);
     })().then(
       (told) => {
         const meanwhile = heardMeanwhile;

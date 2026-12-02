@@ -23,6 +23,7 @@ import { harnessSettings } from "../app/setting-list";
 import { toldRows } from "./events";
 import { jobRowOf } from "./jobs";
 import type { Turns } from "./lane";
+import type { Expected } from "./own-jobs";
 import { ownerJobRoutes } from "./owner-jobs";
 import { jobsPage } from "./settings";
 import { jobToldReply, resumePoint } from "./shapes";
@@ -195,19 +196,26 @@ export function jobOps(deps: JobRoutesDeps) {
    * RPH claims (`OwnJobs`).
    */
   const start = async (scope: Scope | UserScope, ask: Infer<typeof jobStartAsk>): Promise<{ job: JobView }> => {
-    const expected = turns.ownJobs.expect({ user: scope.user, chat: "chat" in scope ? scope.chat : null, agent: ask.definition });
+    // Claimed as his only once the chat is placed, as RPH starts it: no other job of the chat built meanwhile takes his start's place.
+    let expected: Expected | undefined;
     try {
-      const view = await jobs.start(scope, {
-        agent: ask.definition,
-        brief: ask.brief,
-        ...(ask.given !== undefined ? { attach: ask.given } : {}),
-        ...(ask.for !== undefined && ask.for.trim() !== "" ? { for: ask.for.trim() } : {}),
-        ...(ask.leave !== undefined && ask.leave.length > 0 ? { leave: ask.leave } : {}),
-        ...(ask.limits !== undefined ? { limits: ask.limits } : {}),
-      });
+      const view = await jobs.start(
+        scope,
+        {
+          agent: ask.definition,
+          brief: ask.brief,
+          ...(ask.given !== undefined ? { attach: ask.given } : {}),
+          ...(ask.for !== undefined && ask.for.trim() !== "" ? { for: ask.for.trim() } : {}),
+          ...(ask.leave !== undefined && ask.leave.length > 0 ? { leave: ask.leave } : {}),
+          ...(ask.limits !== undefined ? { limits: ask.limits } : {}),
+        },
+        () => {
+          expected = turns.ownJobs.expect({ user: scope.user, chat: "chat" in scope ? scope.chat : null, agent: ask.definition });
+        },
+      );
       return { job: viewOrThrow(view, "No job was started") };
     } finally {
-      turns.ownJobs.forget(expected);
+      if (expected !== undefined) turns.ownJobs.forget(expected);
     }
   };
 
