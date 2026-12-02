@@ -12,7 +12,8 @@ export function laterWords(run: TurnRunRow): string {
   const from = run.timings.started ?? run.timings.received;
   const took = run.timings.ended === null ? "" : `, ${duration(run.timings.ended - from)}`;
   const failure = settle && run.status === "no-reply" ? null : whyEnded(run.error, run.status);
-  return `Then ${settle ? "a settle run" : `a ${TURN_KIND_WORDS[run.kind].toLowerCase()} run`}${settle ? ` (${SETTLE_WHY})` : ""}: ${ending.charAt(0).toLowerCase()}${ending.slice(1)}${took}, ${counted(run.usage.calls, "call")}, ${tokenWords(run.usage)}${failure === null ? "" : `; ${failure.replace(/\.$/, "")}`}.`;
+  const what = settle ? "a settle run" : run.kind === "resume" ? "a run that went on with it" : `a ${TURN_KIND_WORDS[run.kind].toLowerCase()} run`;
+  return `Then ${what}${settle ? ` (${SETTLE_WHY})` : ""}: ${ending.charAt(0).toLowerCase()}${ending.slice(1)}${took}, ${counted(run.usage.calls, "call")}, ${tokenWords(run.usage)}${failure === null ? "" : `; ${failure.replace(/\.$/, "")}`}.`;
 }
 
 /** The runs after the one that answered, one line each; nothing where there are none. */

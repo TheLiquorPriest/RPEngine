@@ -80,7 +80,7 @@ An empty reply, which Lumiverse keeps when a turn ended before a word of its rep
 
 - **Resume** goes on with the turn's work from where it stopped; nothing is played again from the start. Lumiverse is asked for the reply again: where part of it had gone out and still shows as it was, the rest is written after it; otherwise it is written whole. At a limit it is **Resume with more**, which gives the turn more of the limit it reached.
 - **Resume on…** goes on on another connection, model or effort.
-- **From an earlier point…** goes back to one of the lead's calls, each listed with its time and the tools it called. What its tools wrote after that point stays written.
+- **From an earlier point…** goes back to one of the lead's calls, each listed with its time and the tools it called. What its tools wrote after that point stays written, and the Author is told so; a story item it writes again word for word is kept once, not twice.
 - **Discard this attempt** says in place what it drops, and **Discard it** lets the turn go: an attempt that saved nothing is dropped with its changes that were not yet applied; one whose reply went out in part keeps that reply and its changes, and only the offer ends.
 - Or start over as before: swipe the reply for a new attempt, or delete it.
 
@@ -403,7 +403,7 @@ Replies written while the chat was on another connection, after RPE's first turn
 
 ### The Turns page
 
-**Turns** lists every turn RPE has played in the chat, newest first: what it was (**New reply**, **Swipe**, **Regenerate**, **Continue**, **Impersonation**, **Settle run**), when, how long it took, its calls and tokens and what they weigh (see [What is spent](#what-is-spent)), the jobs it started with what they spent, its marks, and how it ended (**Reply released**, **No reply**, **Stopped**, **Stopped at a limit**, **Failed**). A turn the migration carried is marked **carried**, and opens to what the old engine recorded.
+**Turns** lists every turn RPE has played in the chat, newest first: what it was (**New reply**, **Swipe**, **Regenerate**, **Continue**, **Impersonation**, **Settle run**, with **gone on with** where a Resume went on with it after it stopped), when, how long it took, its calls and tokens and what they weigh (see [What is spent](#what-is-spent)), the jobs it started with what they spent, its marks, and how it ended (**Reply released**, **No reply**, **Stopped**, **Stopped at a limit**, **Failed**). A turn the migration carried is marked **carried**, and opens to what the old engine recorded.
 
 A turn's own page has its sections:
 

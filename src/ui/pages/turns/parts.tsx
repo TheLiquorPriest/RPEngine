@@ -45,6 +45,19 @@ export function RunCaption(props: { nth: number; of: number; id: string | null; 
   );
 }
 
+/** What a resumed run is called on the Turn page: the turn gone on with, not the kind of reply it began as. */
+export const GONE_ON_WORDS = "Gone on with";
+
+/**
+ * A run of the turn, in a few words: a settle run as one, a resumed run as the turn gone on with (the harness starts it as the turn's own
+ * kind), any other as the trace names it; by its kind alone where the trace holds no run for it.
+ */
+export function turnRunTitle(view: Pick<RunShown, "kind">, run: Pick<RunNode, "started"> | undefined): string {
+  if (view.kind === "settle") return TURN_KIND_WORDS.settle;
+  if (view.kind === "resume") return run?.started == null ? GONE_ON_WORDS : `${GONE_ON_WORDS}, led by ${run.started.lead}`;
+  return run === undefined ? TURN_KIND_WORDS[view.kind] : runTitle(run);
+}
+
 /** Each run's own part, under its caption where the turn has run more than once; a run no view of the turn names (a job the turn started) is captioned by what it is. */
 export function EachRun(props: { runs: readonly RunNode[]; views: readonly RunShown[]; part: (run: RunNode, view: RunShown | undefined) => ComponentChildren }) {
   return (
@@ -53,7 +66,7 @@ export function EachRun(props: { runs: readonly RunNode[]; views: readonly RunSh
         const view = viewOf(props.views, run);
         return (
           <div key={run.run} class="lre-stack" data-run-of={run.run}>
-            {view === undefined ? <p class="rpe-caption">{runTitle(run)}</p> : <RunCaption nth={view.nth} of={props.views.length} id={view.id} title={view.kind === "settle" ? TURN_KIND_WORDS.settle : runTitle(run)} />}
+            {view === undefined ? <p class="rpe-caption">{runTitle(run)}</p> : <RunCaption nth={view.nth} of={props.views.length} id={view.id} title={turnRunTitle(view, run)} />}
             {props.part(run, view)}
           </div>
         );
