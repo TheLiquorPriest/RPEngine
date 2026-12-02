@@ -109,7 +109,9 @@ export const SCENE_WINDOW = "scene-window";
  * holds open at `turn`'s own reading (the chat's head for null) to the end of that line's messages, so a swipe's scene is the one its
  * parent left and never one the replaced attempt opened; and `scene-window`, the part of it the prompt held: from `kept`, the first
  * message that prompt's window kept, where that lies inside the scene, and the whole scene where the window cut nothing (null) or
- * cut before it. None while no scene is open, or for a scene whose start the record cannot place.
+ * cut before it; and always from the first message the prompt holds, so past the messages he hid at that start (a hidden message is
+ * never in the prompt, and an agent is not handed one it may not read). None while no scene is open, or for a scene whose start the
+ * record cannot place.
  */
 export function namedStretches(store: Store, user: string, chat: string, turn: string | null, kept: string | null = null): Record<string, HistoryRange> {
   if (store.user(user).chat(chat) === null) return {};
@@ -119,7 +121,9 @@ export function namedStretches(store: Store, user: string, chat: string, turn: s
   if (from === null) return {};
   const to = record.at.messages.length;
   const keptAt = kept === null ? null : record.numberOf(kept);
-  return { scene: { from, to }, [SCENE_WINDOW]: { from: keptAt === null ? from : Math.min(Math.max(from, keptAt), to), to } };
+  let held = keptAt === null ? from : Math.min(Math.max(from, keptAt), to);
+  while (held < to && record.at.messages[held]?.hidden === true) held++;
+  return { scene: { from, to }, [SCENE_WINDOW]: { from: held, to } };
 }
 
 /**
