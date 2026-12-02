@@ -13,8 +13,8 @@ An operation whose entry says it takes its provenance takes these three argument
 | Argument | Shape | What it is |
 |---|---|---|
 | `source` | one of prose, lore, author, gm, character, player, default, invented, or object: from, lore, message, roll, gap_check, consent | Where it comes from (horizon takes none). lore, message and roll cite an entry, message or roll by id; an invention cites its gap_check and consent. |
-| `precision` | one of exact, approximate, vague, unknown |  |
-| `standing` | one of established, proposed, assumed |  |
+| `precision` | one of exact, approximate, vague, unknown | How exact what you write is: exact, approximate, vague or unknown. |
+| `standing` | one of established, proposed, assumed | How sure what you write is: established, proposed or assumed. |
 
 A scene set from nothing in one call (an island, a kitchen on it, two people there, a lamp):
 
@@ -75,17 +75,19 @@ A scene set from nothing in one call (an island, a kitchen on it, two people the
 
 ### move
 
+go somewhere, others along
+
 Lane: engine. Needs: `who`, `to`. Takes its provenance.
 
 | Argument | Shape | What it is |
 |---|---|---|
-| `who` | text |  |
-| `to` | text |  |
-| `with` | list of text |  |
-| `square` | list of whole number |  |
-| `near` | text |  |
-| `zone` | text |  |
-| `why` | text |  |
+| `who` | text | who or what goes. |
+| `to` | text | the place. |
+| `with` | list of text | others who go along. |
+| `square` | list of whole number | the square on the map, [column, row] from 1 at the top left as the map prints it. |
+| `near` | text | who or what to stand beside on the map. |
+| `zone` | text | a zone of the place's map. |
+| `why` | text | the reason, kept with the change. |
 
 Reports its code (`src/iface/ops-things.ts`) can give: `kept_nowhere`, `not_holding`, `not_to_hand`, `not_wearable`.
 
@@ -113,26 +115,28 @@ Worked example:
 
 ### place
 
+set a thing down or pick it up; or make a place
+
 Lane: engine. Takes its provenance.
 
 | Argument | Shape | What it is |
 |---|---|---|
-| `what` | text |  |
-| `at` | text |  |
-| `on` | text |  |
-| `by` | text |  |
-| `square` | list of whole number |  |
-| `near` | text |  |
-| `zone` | text |  |
-| `why` | text |  |
-| `name` | text |  |
-| `kind` | text |  |
-| `in` | text |  |
-| `sources` | list of text, or object: entry, aspect |  |
-| `description` | text |  |
-| `base` | text |  |
-| `fields` | object |  |
-| `owner` | text |  |
+| `what` | text | the thing, or the person. Leave it out, and give a name, to make a place. |
+| `at` | text | the place (a place made with place: the place it is inside). |
+| `on` | text | what it is set on, a table or shelf. |
+| `by` | text | who picks it up. |
+| `square` | list of whole number | the square on the map, [column, row] from 1 at the top left as the map prints it. |
+| `near` | text | who or what to stand beside on the map. |
+| `zone` | text | a zone of the place's map. |
+| `why` | text | the reason, kept with the change. |
+| `name` | text | the name of the place made. |
+| `kind` | text | making a place: place (a place of this world's own, inside another or in none; needs only its name), or room, spot or venue (made in play inside a place, which at gives). |
+| `in` | text | making a place: the place it is inside, as at. |
+| `sources` | list of text, or object: entry, aspect | the lore entries the place comes from, each an entry id or {entry, aspect}, the aspect of the place it defines (its layout, its history). |
+| `description` | text | what the place is and looks like, its base; the same as base. |
+| `base` | text | what the place is and looks like, its base, written in the same call it is made in and drawn against the entries in sources. Lore stays the authority for what it defines: a base older than an entry bound to the place is marked so. |
+| `fields` | object | its sheet values, or a place's own fields, as field: value. |
+| `owner` | text | who owns it. |
 
 Reports its code (`src/iface/ops-things.ts`) can give: `kept_nowhere`, `not_holding`, `not_to_hand`, `not_wearable`.
 
@@ -156,16 +160,18 @@ Worked example:
 
 ### give
 
+a thing passes between people
+
 Lane: engine. Needs: `what`, `to`, `how`. Takes its provenance.
 
 | Argument | Shape | What it is |
 |---|---|---|
-| `what` | text |  |
-| `to` | text |  |
-| `from` | text |  |
-| `how` | text |  |
-| `until` | text |  |
-| `why` | text |  |
+| `what` | text | the thing. |
+| `to` | text | who receives it. |
+| `from` | text | who gives it. |
+| `how` | text | handed, lent, returned, given, sold, traded or stolen. Given, sold and traded change whose it is. |
+| `until` | text | when a loan ends. |
+| `why` | text | the reason, kept with the change. |
 
 Reports its code (`src/iface/ops-things.ts`) can give: `kept_nowhere`, `not_holding`, `not_to_hand`, `not_wearable`.
 
@@ -192,14 +198,16 @@ Worked example:
 
 ### wear
 
+put on, ready, take off
+
 Lane: engine. Needs: `what`, `who`. Takes its provenance.
 
 | Argument | Shape | What it is |
 |---|---|---|
-| `what` | text |  |
-| `who` | text |  |
-| `off` | true or false |  |
-| `slot` | text |  |
+| `what` | text | the thing. |
+| `who` | text | who wears it. |
+| `off` | true or false | true to take it off. |
+| `slot` | text | ready, or a slot such as holster, sheath or back. |
 
 Reports its code (`src/iface/ops-things.ts`) can give: `kept_nowhere`, `not_holding`, `not_to_hand`, `not_wearable`.
 
@@ -224,15 +232,17 @@ Worked example:
 
 ### store
 
+put into something, or back where it is kept
+
 Lane: engine. Needs: `what`. Takes its provenance.
 
 | Argument | Shape | What it is |
 |---|---|---|
-| `what` | text |  |
-| `in` | text |  |
-| `away` | true or false |  |
-| `driving` | true or false |  |
-| `why` | text |  |
+| `what` | text | the thing, or the person. |
+| `in` | text | what it goes into (a bag, drawer, vehicle, room). |
+| `away` | true or false | true to put it back where it is kept. |
+| `driving` | true or false | true when a person put into a vehicle drives it. |
+| `why` | text | the reason, kept with the change. |
 
 Reports its code (`src/iface/ops-things.ts`) can give: `kept_nowhere`, `not_holding`, `not_to_hand`, `not_wearable`.
 
@@ -256,19 +266,21 @@ Worked example:
 
 ### pay
 
+money and goods
+
 Lane: engine. Needs: `who`, `amount`. Takes its provenance.
 
 | Argument | Shape | What it is |
 |---|---|---|
-| `who` | text |  |
-| `to` | text |  |
-| `amount` | number |  |
+| `who` | text | who pays. |
+| `to` | text | who is paid (none: no one in the world). |
+| `amount` | number | how much, in the world's main coin. |
 | `for` | text | pay: what it was for. pass_time: how long, in words. |
-| `goods` | text |  |
-| `qty` | whole number |  |
-| `reason` | text |  |
-| `method` | text |  |
-| `world_terms` | true or false |  |
+| `goods` | text | what was bought, paid and handed over as one change. |
+| `qty` | whole number | how many. |
+| `reason` | text | purchase, gift, bribe, fine, loss, wage or debt. |
+| `method` | text | cash, card, credit, debit, charge, checking, savings, account, or the payer's own account or card by id or exact name. |
+| `world_terms` | true or false | true to add the economy's own sums, as assumed changes. |
 
 Reports its code (`src/iface/ops-values.ts`) can give: `fact_lane_default`, `goods_words`, `level_offers`, `money_untracked`, `not_applied`, `not_holding`, `off_path`, `off_the_sheet`, `paid_past_held`, `paid_past_owed`, `quest_world_part`, `terms_added`, `way_not_held`.
 
@@ -296,19 +308,21 @@ Worked example:
 
 ### pass_time
 
+the clock moves on; what accounts and jobs arrange for the span, pay and bills, happens and is recorded, and the rest that falls due is listed for you to decide
+
 Lane: engine. Takes its provenance.
 
 | Argument | Shape | What it is |
 |---|---|---|
-| `minutes` | number |  |
-| `seconds` | number |  |
-| `rounds` | whole number |  |
+| `minutes` | number | how many minutes. |
+| `seconds` | number | how many seconds. |
+| `rounds` | whole number | rounds of a fight on a room grid, counted in seconds; leave it out on a map that does not. |
 | `for` | text | pay: what it was for. pass_time: how long, in words. |
-| `until` | text |  |
-| `at` | text |  |
-| `target` | object |  |
-| `routine` | true or false |  |
-| `interrupts` | object |  |
+| `until` | text | until when: YYYY-MM-DD HH:MM, a time of day (22:00, noon), or words (two days). |
+| `at` | text | the scene it passes at: a place, or someone or something there; left out, where the point of view is. |
+| `target` | object | where a skip of time the player asked for from a sheet goes, as it was pressed: {"type": "day_part", "dayPart": the part's id}, {"type": "shift"} (their next shift), {"type": "commitment"}, {"type": "arrival"} (the end of the trip they are on), {"type": "interrupt"} (to the first time something the player set to stop a skip comes due, by their own settings or by interrupts; where nothing does within the next week the clock stands and the answer says so), {"type": "at", "at": a clock reading}, or {"type": "duration", "minutes": n}. |
+| `routine` | true or false | false when the player holds their character where the story has them over a skip they asked for, so where their own routine would put them is not listed; true, it is. Left out on an operation whose source is the player, the press of a skip the turn was told decides it; else it is listed. |
+| `interrupts` | object | what the player set to stop a skip they asked for, as class: stop, note or ignore (an object, empty for none changed from their own settings). Given, the clock stops where the first thing of a class set to stop falls due, and what a class set to ignore is not listed. Left out on an operation whose source is the player, what the press of a skip the turn was told set is read; else no setting of theirs is applied. |
 
 Reports its code (`src/iface/ops-time.ts`) can give: `before_start`, `clock_paused`, `standing_cut`, `time_back`, `time_differs`, `time_interrupted`, `time_left_out`, `time_stopped`.
 
@@ -332,14 +346,16 @@ Worked example:
 
 ### set
 
+a value on someone, something, a place or the time
+
 Lane: engine. Needs: `at`, `key`. Takes its provenance.
 
 | Argument | Shape | What it is |
 |---|---|---|
-| `at` | text |  |
-| `key` | text |  |
-| `value` | any value |  |
-| `add` | number |  |
+| `at` | text | someone, something, a place, or world for the time. |
+| `key` | text | the value's name (hp, mood; time on the world). |
+| `value` | any value | the new value. |
+| `add` | number | a number to add (negative to take away). A gauge such as hit points is held to its bounds, and the answer says what was asked past them. |
 
 Reports its code (`src/iface/ops-values.ts`) can give: `fact_lane_default`, `goods_words`, `level_offers`, `money_untracked`, `not_applied`, `not_holding`, `off_path`, `off_the_sheet`, `paid_past_held`, `paid_past_owed`, `quest_world_part`, `terms_added`, `way_not_held`.
 
@@ -365,16 +381,18 @@ Worked example:
 
 ### fact
 
+a statement; about a place, one part of its record
+
 Lane: engine. Needs: `about`, `key`, `value`. Takes its provenance.
 
 | Argument | Shape | What it is |
 |---|---|---|
-| `about` | text |  |
-| `key` | text |  |
-| `value` | any value |  |
-| `replaces` | text |  |
-| `part` | text |  |
-| `beat` | text |  |
+| `about` | text | who, what or place it is about. |
+| `key` | text | your own key; the same key replaces. |
+| `value` | any value | the statement. |
+| `replaces` | text | the id of a standing fact this one replaces. |
+| `part` | text | about a place: the part of its record the fact belongs to: since (what the story changed there), feature or access (who may enter and how it stands). Left out, a plain fact. |
+| `beat` | text | the id of the story's beat that caused it, kept with the fact. |
 
 Reports its code (`src/iface/ops-values.ts`) can give: `fact_lane_default`, `goods_words`, `level_offers`, `money_untracked`, `not_applied`, `not_holding`, `off_path`, `off_the_sheet`, `paid_past_held`, `paid_past_owed`, `quest_world_part`, `terms_added`, `way_not_held`.
 
@@ -400,28 +418,30 @@ Worked example:
 
 ### quest
 
+a quest moves
+
 Lane: engine. Needs: `quest`. Takes its provenance.
 
 | Argument | Shape | What it is |
 |---|---|---|
-| `quest` | text |  |
-| `open` | any value |  |
-| `stage` | text |  |
-| `outcome` | text |  |
-| `why` | text |  |
-| `reveal` | true or false |  |
-| `show` | any value |  |
-| `close` | any value |  |
-| `objective` | any value |  |
-| `matters` | any value |  |
-| `stakes` | any value |  |
-| `rewards` | any value |  |
-| `thread` | any value |  |
-| `stages` | any value |  |
-| `who` | text |  |
-| `where` | any value |  |
-| `things` | any value |  |
-| `unbind` | any value |  |
+| `quest` | text | the quest, secret, puzzle or agenda. |
+| `open` | any value | to open one, its kind: quest, secret, puzzle or agenda. |
+| `stage` | text | the stage a quest the world built moves to (the one it stands on, to call that one); the stage called, for a quest opened in play. |
+| `outcome` | text | met or failed: how the stage a move leaves went, with why, or the stage named when the quest stands on it or was opened in play. |
+| `why` | text | the reason, kept with the change. |
+| `reveal` | true or false | true to show the player. |
+| `show` | any value | what the player may see of it: all, none, a list of stage ids, or default to leave it as the quest itself has it. |
+| `close` | any value | how it ended (met, failed, or in a word of your own), with the reason in why; reopen opens it again. |
+| `objective` | any value | what it is. |
+| `matters` | any value | why it matters. |
+| `stakes` | any value | its stakes. |
+| `rewards` | any value | its rewards. |
+| `thread` | any value | the id of its thread in the story record. |
+| `stages` | any value | a list, each {stage, label, condition, after}, after being the stage it follows. |
+| `who` | text | who it involves, by name. |
+| `where` | any value | where it involves, by name. |
+| `things` | any value | the things it involves, by name. |
+| `unbind` | any value | true with who, where or things takes those off it. |
 
 Reports its code (`src/iface/ops-values.ts`) can give: `fact_lane_default`, `goods_words`, `level_offers`, `money_untracked`, `not_applied`, `not_holding`, `off_path`, `off_the_sheet`, `paid_past_held`, `paid_past_owed`, `quest_world_part`, `terms_added`, `way_not_held`.
 
@@ -448,15 +468,17 @@ Worked example:
 
 ### relate
 
+how someone regards another
+
 Lane: story. Needs: `who`, `to`, `change`. Takes its provenance.
 
 | Argument | Shape | What it is |
 |---|---|---|
-| `who` | text |  |
-| `to` | text |  |
-| `axis` | text |  |
-| `change` | number |  |
-| `why` | text |  |
+| `who` | text | whose regard changes. |
+| `to` | text | whom they regard. |
+| `axis` | text | the regard that changes (trust, liking); leave it out for all. |
+| `change` | number | how much, up or down. |
+| `why` | text | the reason, kept with the change. |
 
 Reports its code (`src/iface/ops-values.ts`) can give: `fact_lane_default`, `goods_words`, `level_offers`, `money_untracked`, `not_applied`, `not_holding`, `off_path`, `off_the_sheet`, `paid_past_held`, `paid_past_owed`, `quest_world_part`, `terms_added`, `way_not_held`.
 
@@ -483,24 +505,26 @@ Worked example:
 
 ### spawn
 
+someone or something is made
+
 Lane: engine. Needs: `name`. Takes its provenance.
 
 | Argument | Shape | What it is |
 |---|---|---|
-| `name` | text |  |
-| `kind` | text |  |
-| `at` | text |  |
-| `in` | text |  |
-| `on` | text |  |
-| `tier` | text |  |
-| `fields` | object |  |
-| `bestiary` | text |  |
-| `type` | text |  |
-| `class` | text |  |
-| `qty` | whole number |  |
-| `owner` | text |  |
-| `description` | text |  |
-| `why` | text |  |
+| `name` | text | its name. |
+| `kind` | text | person (or the world's own kind), item, container, or a vehicle or group kind. |
+| `at` | text | the place. |
+| `in` | text | the place or holder it is made in. |
+| `on` | text | what it is set on, a table or shelf. |
+| `tier` | text | a person's tier among the world's tiers; left out, the bestiary row's. |
+| `fields` | object | its sheet values, as field: value. |
+| `bestiary` | text | a bestiary row to take the sheet from. |
+| `type` | text | a thing's catalog type. |
+| `class` | text | a vehicle's class. |
+| `qty` | whole number | how many. |
+| `owner` | text | who owns it. |
+| `description` | text | what it is and looks like; left out, the bestiary row's. |
+| `why` | text | the reason, kept with the change. |
 
 Reports its code (`src/iface/ops-things.ts`) can give: `kept_nowhere`, `not_holding`, `not_to_hand`, `not_wearable`.
 
@@ -525,11 +549,13 @@ Worked example:
 
 ### horizon
 
+what the next turn needs
+
 Lane: story. Needs: `list`.
 
 | Argument | Shape | What it is |
 |---|---|---|
-| `list` | list of text, or object: at, depth |  |
+| `list` | list of text, or object: at, depth | the list the next turn needs: places, people and things by name, or place:<id> / entity:<id>; else your own words. An entry may be {at, depth}: how many levels of it the world state prints, a whole number or full. The scene is always printed in full. |
 
 Reports its code (`src/iface/ops-values.ts`) can give: `fact_lane_default`, `goods_words`, `level_offers`, `money_untracked`, `not_applied`, `not_holding`, `off_path`, `off_the_sheet`, `paid_past_held`, `paid_past_owed`, `quest_world_part`, `terms_added`, `way_not_held`.
 
@@ -555,14 +581,16 @@ Worked example:
 
 ### act
 
+one of the world's actions is carried out: eat, sleep, org_admit, or any other that world_query at ruleset lists
+
 Lane: engine. Needs: `action`. Takes its provenance.
 
 | Argument | Shape | What it is |
 |---|---|---|
-| `action` | text |  |
-| `who` | text |  |
-| `params` | object |  |
-| `outcome` | text |  |
+| `action` | text | the action, by its id. |
+| `who` | text | who takes the action; left out, the player's character. |
+| `params` | object | the action's own arguments, as name: value: a person, thing or place by name; an amount in the world's main coin; a list of words or ids, read as if joined by commas; a list or object the argument holds (payment tiers), as it is. |
+| `outcome` | text | the outcome you ruled, one of the action's own; left out, an action of one outcome takes it, one with a check has its check rolled by the world's rules, and one of the tabletop rules' works its outcome out itself. |
 
 Reports its code (`src/iface/ops-act.ts`) can give: `fight_cost_not_left`.
 
@@ -603,10 +631,10 @@ Reads; changes nothing.
 |---|---|---|---|
 | `at` | text | yes | The point of the tree: a place, someone or something (by name or id), world, groups or elsewhere; or ruleset for the world's ruleset and its bestiary; or quests for one line of data on each quest, or a quest by its name, its id or quest:<id> for its record whole. |
 | `depth` | whole number, or one of full |  | How many levels below the point to show, or full for everything beneath it. |
-| `due` | text |  |  |
-| `map` | true or false |  |  |
-| `part` | one of since, feature, access |  |  |
-| `how` | one of gist, whole |  |  |
+| `due` | text |  | A span ahead (two hours, until 22:00, until a part of the world's day by its name, or a date and time YYYY-MM-DD HH:MM): what falls due in it at that part of the tree. |
+| `map` | true or false |  | true to add the place's map as text. |
+| `part` | one of since, feature, access |  | For a place: since, feature or access, to read that part of its record whole (what the story changed there, its features, who may enter and how it stands) in place of the newest few the place's lines show. |
+| `how` | one of gist, whole |  | Where you name no depth. gist: the point alone, with one line on what is beneath it. whole: everything beneath it, as depth full. |
 | `question` | text |  | A question about what this call reads. A reader answers it: you are given its answer and none of the tree. |
 
 Worked example:

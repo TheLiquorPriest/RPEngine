@@ -97,7 +97,9 @@ A call of several operations:
 - `with`: the person it is toward, by name or id. A character or the world's person it names is followed through a rename.
 - `text`: how they feel about the person, in their voice.
 - `trust`: from -100 to 100 by default (the scale is a setting), when useful. A value past it is kept and said to be past.
-- `warmth`, `respect`, `fear`: the same scale, when useful.
+- `warmth`: the same scale, when useful.
+- `respect`: the same scale, when useful.
+- `fear`: the same scale, when useful.
 - `drop`: true to strike it; say why.
 
 ```json
@@ -123,10 +125,10 @@ A call of several operations:
 - `text`: one short statement of what they know.
 - `how`: how they learned it.
 - `secret`: a secret the lore marks that they hold, by the id the lore map shows. It is theirs from now on, as when a perception names it; given in place of another, the other is theirs no longer, unless other knowledge of theirs still gives it. A new entry needs text, a secret, or both.
-- `told_by`, of a secret: who told them, by name or id; left out, they found it out themselves. Named as themselves, it is kept as first hand and said.
-- `learned`, of a secret: how they came by it: authored, witnessed, told, inferred or guessed. Left out: told when someone told them, else witnessed.
-- `belief`, of a secret: what they take it to be: true, false or uncertain. Left out: true.
-- `sure`, of a secret: how sure they are, from 0 to 1. Left out: the setting cast.secretConfidence.
+- `told_by`: of a secret: who told them, by name or id; left out, they found it out themselves. Named as themselves, it is kept as first hand and said.
+- `learned`: of a secret: how they came by it: authored, witnessed, told, inferred or guessed. Left out: told when someone told them, else witnessed.
+- `belief`: of a secret: what they take it to be: true, false or uncertain. Left out: true.
+- `sure`: of a secret: how sure they are, from 0 to 1. Left out: the setting cast.secretConfidence.
 - `about`: the people, places, things, quests or quest stages of the world it is about, by name or id (a stage as quest:<id>/<stage>). Each is kept by its reference, so the record follows it through a rename; a name the world does not hold is kept as you wrote it and answered with the nearest.
 - `drop`: true to strike it; say why. Struck knowledge of a secret takes the secret back from them, unless other knowledge of theirs still gives it.
 

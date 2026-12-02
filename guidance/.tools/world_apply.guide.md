@@ -1,5 +1,5 @@
 ---
-description: world_apply's guide as the model reads it on need - what a call does and is answered with, and each operation with each argument it takes and a worked call.
+description: "world_apply's guide as the model reads it on need - what a call does and is answered with, and each operation with each argument it takes and a worked call. Each operation is a heading ### op (its one line), and each argument a line - `name`: what it is; docs/operations.md reads them by name."
 ---
 # world_apply: the guide
 
@@ -15,10 +15,8 @@ act applies the outcome's effects as the action defines them, sets the activity 
 
 - `operations`: The operations, applied in order. A later one may name what an earlier one made.
 - `source`: Where it comes from (horizon takes none). lore, message and roll cite an entry, message or roll by id; an invention cites its gap_check and consent.
-- `why` (move, place, give, store, quest, relate): the reason, kept with the change.
-- `square` (move, place): the square on the map, [column, row] from 1 at the top left as the map prints it.
-- `near` (move, place): who or what to stand beside on the map.
-- `zone` (move, place): a zone of the place's map.
+- `precision`: How exact what you write is: exact, approximate, vague or unknown.
+- `standing`: How sure what you write is: established, proposed or assumed.
 
 A scene set from nothing in one call (an island, a kitchen on it, two people there, a lamp):
 
@@ -39,7 +37,10 @@ A scene set from nothing in one call (an island, a kitchen on it, two people the
 - `who`: who or what goes.
 - `to`: the place.
 - `with`: others who go along.
-- `square`, `near`, `zone`, `why`: as for every operation above.
+- `square`: the square on the map, [column, row] from 1 at the top left as the map prints it.
+- `near`: who or what to stand beside on the map.
+- `zone`: a zone of the place's map.
+- `why`: the reason, kept with the change.
 
 ```json
 {"op": "move", "who": "bram", "to": "market_square", "with": ["odile"], "source": {"from": "prose", "message": "m-0012"}, "standing": "established"}
@@ -47,19 +48,22 @@ A scene set from nothing in one call (an island, a kitchen on it, two people the
 
 ### place (set a thing down or pick it up; or make a place)
 
-- `what`: the thing (for place and store, or the person). Leave it out, and give a name, to make a place.
+- `what`: the thing, or the person. Leave it out, and give a name, to make a place.
 - `at`: the place (a place made with place: the place it is inside).
 - `on`: what it is set on, a table or shelf.
 - `by`: who picks it up.
-- `in`, making a place: the place it is inside, as at.
+- `square`: the square on the map, [column, row] from 1 at the top left as the map prints it.
+- `near`: who or what to stand beside on the map.
+- `zone`: a zone of the place's map.
+- `why`: the reason, kept with the change.
 - `name`: the name of the place made.
-- `kind`, making a place: place (a place of this world's own, inside another or in none; needs only its name), or room, spot or venue (made in play inside a place, which at gives).
+- `kind`: making a place: place (a place of this world's own, inside another or in none; needs only its name), or room, spot or venue (made in play inside a place, which at gives).
+- `in`: making a place: the place it is inside, as at.
+- `sources`: the lore entries the place comes from, each an entry id or {entry, aspect}, the aspect of the place it defines (its layout, its history).
 - `description`: what the place is and looks like, its base; the same as base.
 - `base`: what the place is and looks like, its base, written in the same call it is made in and drawn against the entries in sources. Lore stays the authority for what it defines: a base older than an entry bound to the place is marked so.
-- `sources`: the lore entries the place comes from, each an entry id or {entry, aspect}, the aspect of the place it defines (its layout, its history).
 - `fields`: its sheet values, or a place's own fields, as field: value.
 - `owner`: who owns it.
-- `square`, `near`, `zone`, `why`: as for every operation above.
 
 ```json
 {"op": "place", "what": "lantern", "on": "table", "source": {"from": "prose", "message": "m-0013"}}
@@ -91,7 +95,7 @@ A scene set from nothing in one call (an island, a kitchen on it, two people the
 
 ### store (put into something, or back where it is kept)
 
-- `what`: the thing (for place and store, or the person).
+- `what`: the thing, or the person.
 - `in`: what it goes into (a bag, drawer, vehicle, room).
 - `away`: true to put it back where it is kept.
 - `driving`: true when a person put into a vehicle drives it.
@@ -124,6 +128,7 @@ A scene set from nothing in one call (an island, a kitchen on it, two people the
 - `rounds`: rounds of a fight on a room grid, counted in seconds; leave it out on a map that does not.
 - `for`: how long, in words.
 - `until`: until when: YYYY-MM-DD HH:MM, a time of day (22:00, noon), or words (two days).
+- `at`: the scene it passes at: a place, or someone or something there; left out, where the point of view is.
 - `target`: where a skip of time the player asked for from a sheet goes, as it was pressed: {"type": "day_part", "dayPart": the part's id}, {"type": "shift"} (their next shift), {"type": "commitment"}, {"type": "arrival"} (the end of the trip they are on), {"type": "interrupt"} (to the first time something the player set to stop a skip comes due, by their own settings or by interrupts; where nothing does within the next week the clock stands and the answer says so), {"type": "at", "at": a clock reading}, or {"type": "duration", "minutes": n}.
 - `routine`: false when the player holds their character where the story has them over a skip they asked for, so where their own routine would put them is not listed; true, it is. Left out on an operation whose source is the player, the press of a skip the turn was told decides it; else it is listed.
 - `interrupts`: what the player set to stop a skip they asked for, as class: stop, note or ignore (an object, empty for none changed from their own settings). Given, the clock stops where the first thing of a class set to stop falls due, and what a class set to ignore is not listed. Left out on an operation whose source is the player, what the press of a skip the turn was told set is read; else no setting of theirs is applied.
@@ -149,7 +154,7 @@ A scene set from nothing in one call (an island, a kitchen on it, two people the
 - `key`: your own key; the same key replaces.
 - `value`: the statement.
 - `replaces`: the id of a standing fact this one replaces.
-- `part`, about a place: the part of its record the fact belongs to: since (what the story changed there), feature or access (who may enter and how it stands). Left out, a plain fact.
+- `part`: about a place: the part of its record the fact belongs to: since (what the story changed there), feature or access (who may enter and how it stands). Left out, a plain fact.
 - `beat`: the id of the story's beat that caused it, kept with the fact.
 
 ```json
@@ -159,10 +164,25 @@ A scene set from nothing in one call (an island, a kitchen on it, two people the
 ### quest (a quest moves)
 
 - `quest`: the quest, secret, puzzle or agenda.
+- `open`: to open one, its kind: quest, secret, puzzle or agenda.
 - `stage`: the stage a quest the world built moves to (the one it stands on, to call that one); the stage called, for a quest opened in play.
 - `outcome`: met or failed: how the stage a move leaves went, with why, or the stage named when the quest stands on it or was opened in play.
-- `reveal`: true to show the player.
 - `why`: the reason, kept with the change.
+- `reveal`: true to show the player.
+- `show`: what the player may see of it: all, none, a list of stage ids, or default to leave it as the quest itself has it.
+- `close`: how it ended (met, failed, or in a word of your own), with the reason in why; reopen opens it again.
+- `objective`: what it is.
+- `matters`: why it matters.
+- `stakes`: its stakes.
+- `rewards`: its rewards.
+- `thread`: the id of its thread in the story record.
+- `stages`: a list, each {stage, label, condition, after}, after being the stage it follows.
+- `who`: who it involves, by name.
+- `where`: where it involves, by name.
+- `things`: the things it involves, by name.
+- `unbind`: true with who, where or things takes those off it.
+
+A quest the world defines takes only its stages, show and close: what else you send it is left out and said.
 
 ```json
 {"op": "quest", "quest": "errand", "stage": "done", "outcome": "met", "why": "The letter reached the warden's hand.", "reveal": true, "source": {"from": "prose", "message": "m-0020"}}
@@ -187,12 +207,15 @@ A scene set from nothing in one call (an island, a kitchen on it, two people the
 - `at`: the place.
 - `in`: the place or holder it is made in.
 - `on`: what it is set on, a table or shelf.
+- `tier`: a person's tier among the world's tiers; left out, the bestiary row's.
 - `fields`: its sheet values, as field: value.
 - `bestiary`: a bestiary row to take the sheet from.
 - `type`: a thing's catalog type.
 - `class`: a vehicle's class.
 - `qty`: how many.
 - `owner`: who owns it.
+- `description`: what it is and looks like; left out, the bestiary row's.
+- `why`: the reason, kept with the change.
 
 ```json
 {"op": "spawn", "name": "Gate guard", "bestiary": "town_guard", "at": "market_square", "source": {"from": "default"}, "standing": "assumed"}
