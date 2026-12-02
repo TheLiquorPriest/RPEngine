@@ -3707,7 +3707,7 @@ Worked example:
 
 #### gm_read
 
-Reads the GM view of the chat as it stands at its latest message: everything, secrets included, as the GM page shows it to the user. Read the outline first: the whole view is large, so name one part, and one person or party in it, or a path, or a page. Each answer says what it holds and where to read on. It shows what the player's character does not know (own_values is the player's own settings). The characters' minds are not in this view: the Cast page shows them. Nothing is changed.
+Reads the GM view of the chat as it stands at its latest message: everything, secrets included, as the GM page shows it to the user. Read the outline first: the whole view is large, so name one part, and one person or party in it, or a path, or a page. Each answer says what it holds and where to read on. It shows what the player's character does not know; `own_values` is the player's own settings. The characters' minds are not in this view: the Cast page shows them. Nothing is changed.
 
 Reads; changes nothing.
 
