@@ -1,6 +1,6 @@
 // Shipped defaults and the user's own files beside them (plan §5.2, §5.4 "Defaults"). The shipped level
 // is laid out again at every start; every change an update made to it is kept (`tree_default`, one row
-// for each file an update changed or took away, with the file's text before and when), and so is when
+// for each file an update changed, took away or brought new, with the file's text before and when), and so is when
 // the user wrote each of their own files through RPE (`tree_written`, with how many updates there had
 // been). The Files page then says, of a file of the user's that replaces a default, every change made
 // to that default since they last wrote theirs, as one difference from the default as it stood when
@@ -14,9 +14,22 @@
 import type { Database } from "bun:sqlite";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
+import type { Migration } from "../app/migrations";
 import type { TreeWrites } from "./chats";
 import { GLOBAL_FOLDERS, MOUNTS, NOTES_FOLDER } from "./layout";
 import { layShippedChanges, type ShippedChange } from "./shipped";
+
+/**
+ * The files area's step that lets `tree_default` keep an update that brought a shipped file new: its `before` refuses null, so the step
+ * only adds a column, `added` (1: the file was not there before, and `before` holds nothing), and every row kept before reads as it did.
+ */
+export const DEFAULT_ADDED_MIGRATION: Migration = {
+  version: 15,
+  name: "shipped files an update brought new",
+  sql: `
+ALTER TABLE tree_default ADD COLUMN added INTEGER NOT NULL DEFAULT 0;
+`,
+};
 
 export interface DefaultsDeps {
   /** The tree's folder: the global level. */
@@ -50,9 +63,9 @@ export interface DefaultStanding {
   written: ReadonlyMap<string, FileWritten>;
 }
 
-/** An update's change to a shipped default with its text before: what the difference of the default as it was is made from. */
+/** An update's change to a shipped default with its text before: what the difference of the default as it was is made from; null where the update brought the file new. */
 export interface DefaultUpdateText extends DefaultUpdate {
-  before: string;
+  before: string | null;
 }
 
 /** How far after RPE wrote a file its time of change may be and the file still be as RPE wrote it, in milliseconds: a disk keeps its times coarsely, and the write is recorded just after it lands. */
@@ -74,7 +87,7 @@ export async function layDefaults(deps: DefaultsDeps): Promise<ShippedChange[]> 
   if (changes.length > 0) {
     const at = deps.now();
     await deps.writes.run((db) => {
-      for (const c of changes) db.run("INSERT INTO tree_default (user, path, before, removed, at) VALUES (?, ?, ?, ?, ?)", [deps.user, c.path, c.before, c.removed === true ? 1 : 0, at]);
+      for (const c of changes) db.run("INSERT INTO tree_default (user, path, before, removed, added, at) VALUES (?, ?, ?, ?, ?, ?)", [deps.user, c.path, c.before ?? "", c.removed === true ? 1 : 0, c.before === null ? 1 : 0, at]);
     }, "keeping what an update changed of the shipped files");
   }
   return changes;
@@ -91,10 +104,13 @@ export function defaultStanding(db: Database, user: string): DefaultStanding {
   return { updates, written };
 }
 
-/** Every change updates made to one shipped default (by its path in the view), with its text before, oldest first. */
+/** Every change updates made to one shipped default (by its path in the view), with its text before (null where it brought the file new), oldest first. */
 export function defaultUpdateTexts(db: Database, user: string, path: string): DefaultUpdateText[] {
   const below = path.slice(MOUNTS.shipped.length);
-  return db.query<{ seq: number; at: number; removed: number; before: string }, [string, string]>("SELECT seq, at, removed, before FROM tree_default WHERE user = ? AND path = ? ORDER BY seq").all(user, below).map((r) => ({ seq: r.seq, at: r.at, removed: r.removed === 1, before: r.before }));
+  return db
+    .query<{ seq: number; at: number; removed: number; added: number; before: string }, [string, string]>("SELECT seq, at, removed, added, before FROM tree_default WHERE user = ? AND path = ? ORDER BY seq")
+    .all(user, below)
+    .map((r) => ({ seq: r.seq, at: r.at, removed: r.removed === 1, before: r.added === 1 ? null : r.before }));
 }
 
 /**
@@ -117,6 +133,11 @@ export async function recordWritten(writes: TreeWrites, user: string, file: stri
 /** Up to which update the user settled what updates changed of the shipped file under each of their own files (`tree_settled`), by the file's place below the tree's folder: the last `seq` there had been, and when. */
 export function settledOf(db: Database, user: string): Map<string, FileWritten> {
   return new Map(db.query<{ file: string; seq: number; at: number }, [string]>("SELECT file, seq, at FROM tree_settled WHERE user = ?").all(user).map((r) => [r.file, { seen: r.seq, at: r.at }]));
+}
+
+/** What the user settled since the last update that changed any shipped file (`tree_settled` rows at the newest `seq`), by file, oldest first. */
+export function settledSinceLast(db: Database, user: string): { file: string; at: number }[] {
+  return db.query<{ file: string; at: number }, [string]>("SELECT file, at FROM tree_settled WHERE user = ?1 AND seq >= COALESCE((SELECT MAX(seq) FROM tree_default WHERE user = ?1), 0) ORDER BY at").all(user);
 }
 
 /** Keeps that the user settled, now, what the updates there have been changed under their file `file`: taken into it, or left out of it on their word. */

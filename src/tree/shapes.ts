@@ -14,7 +14,7 @@ import type { TidyRun } from "./tidy";
 import type { Pruned } from "./retention";
 import type { ChatStorage, NoteFile, NoteFiles, TreeStorage } from "./storage";
 import type { SuggestionState, TreeSuggestion } from "./suggestions";
-import type { FileUpdate, UpdateDid, UpdateHow } from "./updates";
+import type { FileUpdate, SettledFile, UpdateDid, UpdateHow } from "./updates";
 import type { FileVersionRow } from "./versions";
 
 const T = shape.text();
@@ -281,6 +281,7 @@ const fileUpdate = shape.named(
     since: field(N, "When the update came that first changed the shipped file from the text this copy was made from."),
     updates: field(N, "How many updates changed the shipped file since that text."),
     gone: field(shape.yesNo(), "An update took the shipped file away: there is nothing to merge, and taking the shipped file is taking this one away too."),
+    arrived: field(shape.yesNo(), "An update brought the shipped file new under the name of this file, made before it came: there is no shipped text it was made from and nothing to merge; compare the two, take the shipped file, or keep this one."),
     untouched: field(shape.yesNo(), "The copy is byte for byte the shipped file as it was before the update of `since`: nothing in it is the user's."),
     base: field(shape.yesNo(), "Whether the copy is enough of a shipped text to have been made from it (the setting `files.updateAlike`); where it is not, no merge is offered."),
     added: field(N, "Lines the updates added to the shipped file since the text this copy was made from."),
@@ -308,10 +309,29 @@ export const fileUpdatesQuery = {
   path: opt(T, "One file alone, by its path in the chat's view: answered with what the updates changed line by line and what a merge would come to."),
   level: opt(ownLevel, "With `path`: the level the user's own file of that name is at, where the path names another level's file of the name (the shipped one's)."),
 };
+const settledFile = shape.named(
+  "SettledFile",
+  "A file of the user's whose update he settled since the last update (took it into his file, kept his as it is, or wrote it as he settled it), as RPE keeps it: where it is, and when. One that is gone since is not listed.",
+  shape.object({
+    path: field(T, "Its path in the view of the chat that holds it, as the file routes take it."),
+    level: ownLevel,
+    chat: field(nullable(T), "A chat whose view names the file by `path`; null for a file of every chat."),
+    chats: field(shape.list(T), "Every chat whose view holds the file: none for a file of every chat."),
+    character: field(nullable(T), "The folder of the character (or group) its level is or sits in; null for a file of every chat."),
+    folder: field(nullable(T), "For a chat's own file, the chat's folder; null otherwise."),
+    at: field(N, "When he settled it, epoch milliseconds."),
+  }),
+);
+type SettledMirrored = Holds<Exactly<Infer<typeof settledFile>, SettledFile>>;
+
 export const fileUpdatesReply = shape.named(
   "FileUpdatesReply",
-  "The user's own files that stand behind the shipped files of their names, those he settled among them, and how many wait.",
-  shape.object({ waiting: field(N, "How many of them wait: are not settled."), files: shape.list(fileUpdate) }),
+  "The user's own files that stand behind the shipped files of their names, those he settled among them, how many wait, and what he settled since the last update.",
+  shape.object({
+    waiting: field(N, "How many of them wait: are not settled."),
+    files: shape.list(fileUpdate),
+    done: field(shape.list(settledFile), "Every file whose update he settled since the last update that changed a shipped file, oldest first, whether or not it still stands behind; none where one file alone was asked for."),
+  }),
 );
 /** A file of the user's that stands behind the shipped file of its name, as the Files page lists it. */
 export type FileUpdateRow = Infer<typeof fileUpdate>;

@@ -4,7 +4,7 @@
 // default), with the agents' suggestions and an agent's stack. The page shows what RPE answers, in its
 // words: what RPH does with a file is RPH's own list, never worked out here from names.
 
-import type { LayerLevel, ApplyNowReply, DiffRow, FilePinAsk, FileSwitchAsk, FilePins, FileUpdate, FileUpdateApplied, FileUpdateHow, FileUpdatesReply, FileVersionRow, FileVersionsReply, FileWrittenReply, StackReply, SuggestionAcceptedReply, SuggestionDismissedReply, SuggestionsReply, SuggestionShown, TreeDiffReply, TreeFileReply, TreeFileRow, TreeListed, TreeListedReply, VersionedFilesReply } from "../../../shared/api";
+import type { LayerLevel, ApplyNowReply, DiffRow, FilePinAsk, FileSwitchAsk, FilePins, FileUpdate, FileUpdateApplied, FileUpdateHow, FileUpdatesReply, FileVersionRow, FileVersionsReply, FileWrittenReply, SettledFile, StackReply, SuggestionAcceptedReply, SuggestionDismissedReply, SuggestionsReply, SuggestionShown, TreeDiffReply, TreeFileReply, TreeFileRow, TreeListed, TreeListedReply, VersionedFilesReply } from "../../../shared/api";
 import { RpeError, type RpeClient } from "../../client";
 import { inViewOf, updateKey } from "../../updates";
 import { bytesWords, errorWords, when } from "../../words";
@@ -192,8 +192,10 @@ export interface UpdatesShown {
   problem: string | null;
   /** The file whose difference is open: what the update changed of the shipped file, line by line, once read. */
   open: { key: string; lines: DiffRow[] | null; problem: string | null } | null;
-  /** What was done since the page opened, by file (`updateKey`). */
+  /** What was done since the page opened, by file (`updateKey`): the way back where there is one. */
   done: Readonly<Record<string, UpdateDone>>;
+  /** What he settled since the last update, as RPE keeps it, as last read: each file still there. */
+  settledSince: readonly SettledFile[];
   /** The files a press is out for. */
   busy: readonly string[];
   /** What RPE refused, in its words, by file. */
@@ -344,7 +346,7 @@ export interface FilesShown {
 
 export const NO_BROWSE: BrowseShown = { folder: "", search: "", items: [], next: null, loading: true, problem: null, levels: [], stopped: null };
 export const NO_APPLY: ApplyShown = { busy: false, note: null, problem: null };
-export const NO_UPDATES: UpdatesShown = { viewing: false, files: null, loading: false, problem: null, open: null, done: {}, busy: [], refused: {} };
+export const NO_UPDATES: UpdatesShown = { viewing: false, files: null, loading: false, problem: null, open: null, done: {}, settledSince: [], busy: [], refused: {} };
 export const NO_FILES: FilesShown = { browse: NO_BROWSE, tabs: [], active: null, open: null, closing: null, tree: {}, acting: null, pins: null, versioned: null, uploadLimit: null, suggestions: { list: null, problem: null, editing: null, levels: {} }, agents: null, stack: null, apply: NO_APPLY, busy: false, refusal: null, deleting: null, pinning: { agent: "", level: null }, updates: NO_UPDATES };
 
 /** The entry the listing holds for a path, among those read. */
@@ -569,7 +571,7 @@ export function filesControl(
   const readUpdates = (): void => {
     updates({ loading: true, problem: null });
     calls.updates().then(
-      (got) => updates({ files: got.files, loading: false, problem: null }),
+      (got) => updates({ files: got.files, settledSince: got.done, loading: false, problem: null }),
       (error: unknown) => updates({ loading: false, problem: errorWords(error) }),
     );
   };

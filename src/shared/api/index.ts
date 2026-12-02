@@ -1163,6 +1163,8 @@ export interface FileUpdate {
   updates: number;
   /** An update took the shipped file away: there is nothing to merge, and taking the shipped file is taking this one away too. */
   gone: boolean;
+  /** An update brought the shipped file new under the name of this file, made before it came: there is no shipped text it was made from and nothing to merge; compare the two, take the shipped file, or keep this one. */
+  arrived: boolean;
   /** The copy is byte for byte the shipped file as it was before the update of `since`: nothing in it is the user's. */
   untouched: boolean;
   /** Whether the copy is enough of a shipped text to have been made from it (the setting `files.updateAlike`); where it is not, no merge is offered. */
@@ -1219,11 +1221,13 @@ export interface FileUpdateApplyAsk {
 /** What is done with an update that waits for a file of the user's: `merge` brings its changes into his file, `shipped` takes his file away so the shipped one is taken, `keep` leaves his as it is, `text` writes a text he settled by hand. */
 export type FileUpdateHow = "merge" | "shipped" | "keep" | "text";
 
-/** The user's own files that stand behind the shipped files of their names, those he settled among them, and how many wait. */
+/** The user's own files that stand behind the shipped files of their names, those he settled among them, how many wait, and what he settled since the last update. */
 export interface FileUpdatesReply {
   /** How many of them wait: are not settled. */
   waiting: number;
   files: FileUpdate[];
+  /** Every file whose update he settled since the last update that changed a shipped file, oldest first, whether or not it still stands behind; none where one file alone was asked for. */
+  done: SettledFile[];
 }
 
 /** One earlier version of a file of the user's: when it was kept, its size and its hash. */
@@ -3600,6 +3604,23 @@ export interface SettingView {
   advice: Advice[];
   /** A value a file sets that the setting does not take, and why: the default holds in its place. */
   passed: { value: JsonValue; why: string } | null;
+}
+
+/** A file of the user's whose update he settled since the last update (took it into his file, kept his as it is, or wrote it as he settled it), as RPE keeps it: where it is, and when. One that is gone since is not listed. */
+export interface SettledFile {
+  /** Its path in the view of the chat that holds it, as the file routes take it. */
+  path: string;
+  level: "global" | "character" | "chat";
+  /** A chat whose view names the file by `path`; null for a file of every chat. */
+  chat: string | null;
+  /** Every chat whose view holds the file: none for a file of every chat. */
+  chats: string[];
+  /** The folder of the character (or group) its level is or sits in; null for a file of every chat. */
+  character: string | null;
+  /** For a chat's own file, the chat's folder; null otherwise. */
+  folder: string | null;
+  /** When he settled it, epoch milliseconds. */
+  at: number;
 }
 
 /** The newest turn, and the Settle now run begun on it. */

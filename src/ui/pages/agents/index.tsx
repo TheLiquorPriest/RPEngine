@@ -5,6 +5,7 @@
 // before each agent, changed in place.
 
 import type { ListedDefinition } from "rp-harness/contract";
+import type { FileUpdate } from "../../../shared/api";
 import { useState } from "preact/hooks";
 import { useApp } from "../../app";
 import { Badge, Banner, Button, Empty, PageHeader } from "../../../frontend/components";
@@ -34,8 +35,8 @@ export function runsWords(agent: ListedDefinition): string {
   return `${connection.name}${model === null ? "" : ` · ${model}`}${effort === null ? "" : ` · ${effort}`}${sent !== null && sent !== effort ? ` (sent ${sent})` : ""}`;
 }
 
-/** A definition in the list; `waits`: it is a file of his own that an update changed the shipped definition under, not yet settled. */
-export function AgentLine(props: { agent: ListedDefinition; open: boolean; waits?: boolean; onOpen(): void }) {
+/** A definition in the list; `waits`: it is a file of his own that an update changed the shipped definition under, not yet settled, in the words that say where (with no chat open, the chats whose copies wait). */
+export function AgentLine(props: { agent: ListedDefinition; open: boolean; waits?: string | null; onOpen(): void }) {
   const { agent } = props;
   return (
     <li class="lre-listrow">
@@ -52,12 +53,30 @@ export function AgentLine(props: { agent: ListedDefinition; open: boolean; waits
           <span class="lre-inline">
             <Badge>{LEVEL_WORDS[agent.level]}</Badge>
             {agent.off ? <Badge tone="warn">off</Badge> : null}
-            {props.waits === true ? <Badge tone="warn">an update waits</Badge> : null}
+            {props.waits === undefined || props.waits === null ? null : <Badge tone="warn">{props.waits}</Badge>}
           </span>
         </span>
       </button>
     </li>
   );
+}
+
+/** A path in a view with its level's mount taken off: the name a file has at whichever level it stands, as a chat's copy and the shipped file share it. */
+function belowLevel(path: string): string {
+  return path.replace(/^@(shipped|global|character)\//, "");
+}
+
+/** The chats each name below its level has a copy waiting in, by the words that name each chat (its folder, or every chat of its character). */
+function chatsWaiting(files: readonly FileUpdate[]): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  for (const f of files) {
+    const where = f.level === "character" ? `every chat of ${f.character ?? "a character"}` : (f.folder ?? f.chat ?? "a chat");
+    const name = belowLevel(f.path);
+    const named = out.get(name) ?? [];
+    if (!named.includes(where)) named.push(where);
+    out.set(name, named);
+  }
+  return out;
 }
 
 export function AgentsPage(props: { chat: string | null; at: readonly string[] | undefined }) {
@@ -77,9 +96,17 @@ export function AgentsPage(props: { chat: string | null; at: readonly string[] |
   const open = name === null || skillsOpen ? null : (list.find((a) => a.name === name) ?? null);
   const go = (to: string | null): void => app.go({ page: "agents", chat, at: to === null ? [] : [to] });
   // His own definitions that an update changed the shipped one under (D58), as every page shares them: marked here, and taken on the Files page's list.
+  // With no chat open, every definition with a copy waiting in any chat is marked too, naming the chats; the copy itself is a chat's.
   const watch = updatesWatch(app.client);
   const waits = useSelect(watch.held, (reply) => reply);
-  const waiting = new Set((waits?.files ?? []).filter((f) => f.settled === null && inViewOf(f, chat)).map((f) => f.path));
+  const unsettled = (waits?.files ?? []).filter((f) => f.settled === null);
+  const waiting = new Set(unsettled.filter((f) => inViewOf(f, chat)).map((f) => f.path));
+  const elsewhere = chat === null ? chatsWaiting(unsettled.filter((f) => !inViewOf(f, null))) : new Map<string, string[]>();
+  const waitsWords = (path: string): string | null => {
+    if (waiting.has(path)) return "an update waits";
+    const chats = elsewhere.get(belowLevel(path));
+    return chats === undefined ? null : `an update waits in ${chats.join(", ")}`;
+  };
   return (
     <div class="lre-stack rpe-page" data-page="agents">
       <PageHeader
@@ -120,7 +147,7 @@ export function AgentsPage(props: { chat: string | null; at: readonly string[] |
             ) : (
               <ul class="lre-list" data-agents>
                 {list.map((a) => (
-                  <AgentLine key={`${a.level}:${a.path}`} agent={a} open={open?.name === a.name} waits={waiting.has(a.path)} onOpen={() => go(a.name)} />
+                  <AgentLine key={`${a.level}:${a.path}`} agent={a} open={open?.name === a.name} waits={waitsWords(a.path)} onOpen={() => go(a.name)} />
                 ))}
               </ul>
             )}
@@ -135,6 +162,10 @@ export function AgentsPage(props: { chat: string | null; at: readonly string[] |
                   {waiting.has(open.path) ? (
                     <Banner tone="warn" icon="alert" title={`An update changed the shipped ${open.name} under your own`} actions={<Button onClick={() => app.go({ page: "files", chat, at: [UPDATES_VIEW] })}>See what it brought</Button>}>
                       <span data-update-waits={open.name}>Your definition stands as you left it, so what the update brought does not reach this agent until you take it.</span>
+                    </Banner>
+                  ) : elsewhere.has(belowLevel(open.path)) ? (
+                    <Banner tone="warn" icon="alert" title={`An update changed the shipped ${open.name} under a chat's own`} actions={<Button onClick={() => app.go({ page: "files", chat, at: [UPDATES_VIEW] })}>See what it brought</Button>}>
+                      <span data-update-waits={open.name}>{`The copy of ${open.name} in ${(elsewhere.get(belowLevel(open.path)) ?? []).join(", ")} stands as it was left, so what the update brought does not reach this agent there until it is taken.`}</span>
                     </Banner>
                   ) : null}
                   <AgentOpen

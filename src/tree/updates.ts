@@ -67,6 +67,8 @@ export interface UpdateStanding {
   changes: DiffLine[];
   /** What merging those changes into the copy comes to; null where no merge is offered: the copy is not known to be made from a shipped text, or the shipped file is gone. */
   merged: Merged | null;
+  /** An update brought the shipped file new under the name of his file, after he wrote it: there is no shipped text it was made from, nothing to merge, `base` is empty, and `changes` run from his file to the shipped one. */
+  arrived: boolean;
 }
 
 export interface StandingAsk {
@@ -92,7 +94,18 @@ export interface StandingAsk {
 export function standingOf(ask: StandingAsk): UpdateStanding | null {
   const last = ask.history.at(-1);
   if (last === undefined) return null;
-  const texts = [...ask.history.map((u) => ({ text: u.before, until: u.at as number | null })), ...(ask.now === null ? [] : [{ text: ask.now, until: null }])];
+  // The latest update that brought the shipped file new: what came before it is no history of a file of his of that name.
+  const brought = ask.history.findLastIndex((u) => u.before === null);
+  if (brought >= 0) {
+    const arrival = ask.history[brought];
+    // Written after it came, his file was written with the shipped one there: it stands against the updates since alone.
+    if (arrival === undefined || !updatesSince(ask.history, ask.written, ask.changed).includes(arrival)) return standingOf({ ...ask, history: ask.history.slice(brought + 1) });
+    // Written before it came, against no shipped file: it is offered as such, to compare (its changes are from his file to the shipped
+    // one), take the shipped file or keep, unless the two are one text.
+    if (ask.now === null || plainText(ask.mine) === plainText(ask.now)) return null;
+    return { base: "", since: arrival.at, at: last.at, updates: ask.history.length - brought, theirs: ask.now, untouched: false, known: false, changes: diffOf(linesOf(plainText(ask.mine)), linesOf(plainText(ask.now)), ask.cells), merged: null, arrived: true };
+  }
+  const texts = [...ask.history.map((u) => ({ text: u.before ?? "", until: u.at as number | null })), ...(ask.now === null ? [] : [{ text: ask.now, until: null }])];
   // The text the shipped file held when he last wrote his: after as many updates as came before that.
   const pointed = Math.min(ask.history.length - updatesSince(ask.history, ask.written, ask.changed).length, texts.length - 1);
   let at = nearestText(ask.mine, texts.map((t) => t.text), pointed, ask.cells);
@@ -125,6 +138,7 @@ export function standingOf(ask: StandingAsk): UpdateStanding | null {
     known,
     changes: diffOf(linesOf(plainText(made.text)), ask.now === null ? [] : linesOf(plainText(ask.now)), ask.cells),
     merged: ask.now === null || !known ? null : merge(made.text, ask.mine, ask.now, { cells: ask.cells, ...(ask.marks === undefined ? {} : { marks: ask.marks }) }),
+    arrived: false,
   };
 }
 
@@ -151,6 +165,7 @@ export interface FileUpdate {
   since: number;
   updates: number;
   gone: boolean;
+  arrived: boolean;
   untouched: boolean;
   base: boolean;
   added: number;
@@ -159,6 +174,17 @@ export interface FileUpdate {
   settled: number | null;
   lines?: DiffLine[];
   merged?: { text: string; conflicts: MergeConflict[] } | null;
+}
+
+/** A file of the user's whose update he settled since the last update, as the list of updates gives it: where it is, and when he settled it. */
+export interface SettledFile {
+  path: string;
+  level: "global" | "character" | "chat";
+  chat: string | null;
+  chats: string[];
+  character: string | null;
+  folder: string | null;
+  at: number;
 }
 
 /** What an apply did. `none`: a merge that left places to settle, so nothing was written and the merged text is answered. */

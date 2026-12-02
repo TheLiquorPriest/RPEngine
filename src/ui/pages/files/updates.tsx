@@ -1,11 +1,12 @@
 // What an update left waiting for the user's own files, on the Files page (D58): the list of his copies that stand behind the shipped
 // files of their names, each with where it is, what the update changed (folded, opened on a press) and what can be done with it, in
-// plain words: the update's changes brought into his copy, the shipped file taken in its place, or his kept as it is. An update never
-// changes a file of his by itself; every press here is his own. After a press the row says what was done and offers the way back,
-// and the copies he chose to keep stay listed below, where the update can still be taken. The same choices stand beside a file of
-// his that is open (`UpdateNote`).
+// plain words: the update's changes brought into his copy, the shipped file taken in its place, or his kept as it is. A shipped file
+// an update brought new under the name of a file he made before is offered too, to compare, take or keep. An update never changes a
+// file of his by itself; every press here is his own. After a press the row says what was done and offers the way back; what he
+// settled since the last update is listed from what RPE keeps, a file gone since left out, and the copies he chose to keep stay listed
+// below, where the update can still be taken. The same choices stand beside a file of his that is open (`UpdateNote`).
 
-import type { FileUpdate } from "../../../shared/api";
+import type { FileUpdate, SettledFile } from "../../../shared/api";
 import { Badge, Banner, Button, Disclosure, Empty } from "../../../frontend/components";
 import { inViewOf, updateKey } from "../../updates";
 import { counted, when } from "../../words";
@@ -36,14 +37,16 @@ export function whereWords(file: Pick<FileUpdate, "level" | "chat" | "chats" | "
 }
 
 /** What the update did to the shipped file, in a sentence. */
-export function changedWords(file: Pick<FileUpdate, "gone" | "at" | "updates" | "added" | "removed">): string {
+export function changedWords(file: Pick<FileUpdate, "gone" | "arrived" | "at" | "since" | "updates" | "added" | "removed">): string {
   if (file.gone) return `An update took the shipped file away on ${when(file.at)}.`;
+  if (file.arrived) return `An update brought a shipped file under your file's name on ${when(file.since)}: ${counted(file.added, "line")} of it are not in yours, and ${counted(file.removed, "line")} of yours are not in it.`;
   const count = `${counted(file.added, "line")} added, ${counted(file.removed, "line")} taken out`;
   return file.updates === 1 ? `An update changed the shipped file on ${when(file.at)}: ${count}.` : `${counted(file.updates, "update")} changed the shipped file, the latest on ${when(file.at)}: ${count}.`;
 }
 
 /** What his copy is against the shipped file it was made from, in a sentence. */
-export function copyWords(file: Pick<FileUpdate, "untouched" | "base" | "since">): string {
+export function copyWords(file: Pick<FileUpdate, "untouched" | "base" | "since" | "arrived">): string {
+  if (file.arrived) return "Your file was made before the shipped one came, so there is nothing to bring into it: compare the two, take the shipped file in its place, or keep yours.";
   if (file.untouched) return `You changed nothing in this copy: it is the shipped file as it was before the update of ${when(file.since)}.`;
   if (!file.base) return "This copy is not made from any shipped file RPE has a record of, so RPE cannot bring the update's changes into it for you: take from the shipped file what you want by hand, take the shipped file in its place, or keep yours.";
   return `Your copy is the shipped file as it was before the update of ${when(file.since)}, with changes of your own.`;
@@ -135,7 +138,7 @@ function UpdateItem(props: UpdateActions & { file: FileUpdate; chat: string | nu
         <code class="lre-id rpe-strong">{file.path}</code> <Badge>{whereWords(file, props.chat)}</Badge>
       </p>
       <p class="rpe-line">{changedWords(file)}</p>
-      <p class="rpe-line" data-copy={file.untouched ? "untouched" : file.base ? "changed" : "unknown"}>
+      <p class="rpe-line" data-copy={file.arrived ? "arrived" : file.untouched ? "untouched" : file.base ? "changed" : "unknown"}>
         {copyWords(file)}
       </p>
       {file.settled === null ? null : <p class="rpe-meta">You settled this on {when(file.settled)}: it stands as you left it, and waits again only when a later update changes the shipped file.</p>}
@@ -147,7 +150,7 @@ function UpdateItem(props: UpdateActions & { file: FileUpdate; chat: string | nu
       <UpdateChoices file={file} busy={updates.busy.includes(key)} onUpdate={(how) => props.onUpdate(key, how)} />
       <div class="lre-inline rpe-wrap">
         <Button size="sm" variant="ghost" current={open !== null} onClick={() => props.onUpdateLines(key)}>
-          What the update changed
+          {file.arrived ? "Compare with the shipped file" : "What the update changed"}
         </Button>
         {inViewOf(file, props.chat) ? (
           <Button size="sm" variant="ghost" onClick={() => props.onOpen(file.path)}>
@@ -163,7 +166,7 @@ function UpdateItem(props: UpdateActions & { file: FileUpdate; chat: string | nu
         <p class="lre-muted rpe-line">Reading what it changed…</p>
       ) : (
         <div class="lre-stack" data-update-lines={file.path}>
-          <p class="rpe-meta">{file.gone ? "The shipped file as your copy was made from it, all of it taken away:" : "From the shipped file as your copy was made from it to the shipped file now:"}</p>
+          <p class="rpe-meta">{file.gone ? "The shipped file as your copy was made from it, all of it taken away:" : file.arrived ? "From your file to the shipped file:" : "From the shipped file as your copy was made from it to the shipped file now:"}</p>
           <DiffLines lines={open.lines} />
         </div>
       )}
@@ -171,13 +174,36 @@ function UpdateItem(props: UpdateActions & { file: FileUpdate; chat: string | nu
   );
 }
 
-/** The list: the files an update waits for, what was done since the page opened, and the files he settled. */
+/** A file whose update he settled since the last update, as RPE keeps it, that no press of this page's covers: where it is, and when. */
+function SettledItem(props: { file: SettledFile; chat: string | null; onOpen(path: string): void }) {
+  const { file } = props;
+  return (
+    <li class="lre-stack rpe-suggestion" data-update-settled={file.path}>
+      <p class="rpe-line">
+        <code class="lre-id rpe-strong">{file.path}</code> <Badge>{whereWords(file, props.chat)}</Badge>
+      </p>
+      <p class="rpe-line">You settled the update for this file on {when(file.at)}.</p>
+      {inViewOf(file, props.chat) ? (
+        <div class="lre-inline rpe-wrap">
+          <Button size="sm" variant="ghost" onClick={() => props.onOpen(file.path)}>
+            Open my file
+          </Button>
+        </div>
+      ) : null}
+    </li>
+  );
+}
+
+/** The list: the files an update waits for, what was done since the last update, and the files he settled that still stand behind. */
 export function UpdatesList(props: UpdateActions & { chat: string | null; updates: UpdatesShown; onOpen(path: string): void }) {
   const { updates } = props;
   const files = updates.files ?? [];
   const waiting = files.filter((f) => f.settled === null && updates.done[updateKey(f)] === undefined);
   const settled = files.filter((f) => f.settled !== null);
   const done = Object.entries(updates.done);
+  // What RPE keeps of what he settled since the last update, but for a file a press here covers or one listed among those settled below.
+  const shown = new Set([...done.map(([key]) => key), ...settled.map(updateKey)]);
+  const kept = updates.settledSince.filter((f) => !shown.has(updateKey(f)));
   const clean = waiting.filter(appliesCleanly);
   return (
     <div class="lre-stack" data-updates={waiting.length}>
@@ -202,7 +228,7 @@ export function UpdatesList(props: UpdateActions & { chat: string | null; update
         </Banner>
       )}
       {updates.files === null && updates.problem === null ? <p class="lre-muted rpe-line">Reading your files against the shipped ones…</p> : null}
-      {updates.files !== null && waiting.length === 0 && done.length === 0 && settled.length === 0 ? (
+      {updates.files !== null && waiting.length === 0 && done.length === 0 && kept.length === 0 && settled.length === 0 ? (
         <Empty icon="check" title="Nothing waits">
           <span>No file of your own stands behind a shipped file an update changed.</span>
         </Empty>
@@ -224,12 +250,15 @@ export function UpdatesList(props: UpdateActions & { chat: string | null; update
           ))}
         </ul>
       )}
-      {done.length === 0 ? null : (
+      {done.length === 0 && kept.length === 0 ? null : (
         <div class="lre-stack" data-updates-done>
-          <span class="rpe-caption">Done since you opened this page</span>
+          <span class="rpe-caption">Done since the last update</span>
           <ul class="lre-stack rpe-plain">
             {done.map(([key, d]) => (
               <DoneItem key={key} done={d} chat={props.chat} busy={updates.busy.includes(key)} refused={updates.files?.some((f) => updateKey(f) === key) === true ? undefined : updates.refused[key]} onBack={() => props.onUpdateBack(key)} />
+            ))}
+            {kept.map((file) => (
+              <SettledItem key={updateKey(file)} file={file} chat={props.chat} onOpen={props.onOpen} />
             ))}
           </ul>
         </div>
@@ -256,7 +285,7 @@ export function UpdateNote(props: { file: FileUpdate; busy: boolean; refused: st
   return (
     <div class="lre-stack" data-update-note={file.path}>
       <p class="rpe-line" data-default-changed="true">
-        {file.gone ? `An update took away the default this file stands in place of, on ${when(file.at)}.` : `An update changed the shipped default on ${when(file.at)}. Your file is as you left it, so what the update brought is not in it.`}
+        {file.gone ? `An update took away the default this file stands in place of, on ${when(file.at)}.` : file.arrived ? `An update brought a shipped file under this file's name on ${when(file.since)}. Your file is as you made it.` : `An update changed the shipped default on ${when(file.at)}. Your file is as you left it, so what the update brought is not in it.`}
       </p>
       <p class="rpe-meta">{copyWords(file)}</p>
       {file.settled === null ? null : <p class="rpe-meta">You settled this on {when(file.settled)}; the update can still be taken.</p>}
