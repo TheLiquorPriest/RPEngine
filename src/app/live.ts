@@ -306,7 +306,16 @@ const traceEvent = shape.named(
   "TraceEvent",
   "What RPH did; each kind's fields are the facts of it.",
   shape.union(
-    shape.object({ kind: shape.literal("run_started"), run: shape.oneOf("turn", "job", "talk"), turn: opt(shape.named("TurnKind", "What a generation asks for.", shape.oneOf("new", "swipe", "regenerate", "continue", "impersonate"))), lead: T }),
+    shape.object({
+      kind: shape.literal("run_started"),
+      run: shape.oneOf("turn", "job", "talk"),
+      turn: opt(shape.named("TurnKind", "What a generation asks for.", shape.oneOf("new", "swipe", "regenerate", "continue", "impersonate"))),
+      lead: T,
+      resumes: opt(
+        shape.object({ after: shape.named("HaltCause", "Why a turn's run ended without finishing its work: a failure after its tries (a provider's refusal among them), a stop, one of the turn's limits, a restart that cut it off.", shape.oneOf("failed", "stopped", "limit", "restart")), from: opt(N, "The lead's call it goes back to, where the request named one.") }),
+        "The run goes on with a turn's run that ended unfinished: why that one had stopped, and the lead's call it goes back to.",
+      ),
+    }),
     shape.object({
       kind: shape.literal("resumed"),
       run: shape.oneOf("turn", "job", "talk"),
