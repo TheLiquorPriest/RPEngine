@@ -264,6 +264,16 @@ export class Requests {
       .all(user, turn)
       .map(recordOf);
   }
+
+  /** The panel's presses of an action told to `turn` that he did not drop, answered or not, oldest first: what `pass_time` reads a skip's press from. */
+  pressesTold(user: string, turn: string): RequestRecord[] {
+    return this.db
+      .query<RequestRow, [string, string]>(
+        "SELECT r.* FROM request_told t JOIN request r ON r.user = t.user AND r.id = t.request WHERE t.user = ? AND t.turn = ? AND r.kind = 'panel' AND json_extract(r.asked, '$.action') IS NOT NULL AND r.dropped = 0 ORDER BY r.at, r.rowid",
+      )
+      .all(user, turn)
+      .map(recordOf);
+  }
 }
 
 /** A request held, inside the caller's write: one that waits replaces one of its kind that waited; one played now replaces nothing. */

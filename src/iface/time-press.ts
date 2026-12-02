@@ -1,7 +1,9 @@
 // A skip of time the player asked for from a sheet (the palette's Timelapse, the HUD's), carried out by `pass_time`, the one operation that
 // moves the clock: its `target` is the sheet's own (`{type: "shift"}`, `{type: "day_part", dayPart}`), its `routine` is Follow my routine, and
-// its `interrupts` are what the player set to stop a skip, class by class. The sheet's press reaches the Author as these arguments
-// (`timelapsePass`), and `act` with the timelapse action reads the press's own values to the same place (`ops-act.ts`): one road.
+// its `interrupts` are what the player set to stop a skip, class by class. The sheet's press reaches the Author as the span it goes
+// (`timelapseOperation`); a `pass_time` that names the player as its source reads the rest, what stops the skip and whether their routine
+// runs, from the press the turn was told (`withPress`), and `act` with the timelapse action reads the press's own values to the same place
+// (`ops-act.ts`): one road.
 //
 // What a stop and a held routine can mean here is what this build lists. Nothing steps a person or raises an interrupt as a run goes (the
 // engine's `advance` does that, and no turn runs it), so what the player can stop for is the part of what falls due that has a class: an
@@ -27,32 +29,56 @@ const CLASS_OF_KIND: Readonly<Record<string, InterruptClass>> = { arrival: "arri
 /** The kinds of what falls due that are where a person's routine puts them or what it has them doing: the player's character's are held back when they hold their routine. */
 const ROUTINE_KINDS: ReadonlySet<string> = new Set(["place", "activity"]);
 
-/**
- * The arguments of `pass_time` that carry out a timelapse as a sheet presses it (`target`, `overrides`, `followRoutine`, `label`): a
- * duration as its minutes, any other target as it is, what stops it as `interrupts` (always given, which is what has the skip stop where
- * the player set it to), and Follow my routine as `routine`. What `pass_time` reads for itself (`minutes`, `until`, `for`…) goes as it is,
- * the way an Author may have put the span; the label is only the press's own name for itself.
- */
-export function timelapsePass(values: JsonObject): JsonObject {
+/** Where a sheet's press goes, as `pass_time` reads it: a duration as its minutes, any other target as it is, and what `pass_time` reads for itself (`minutes`, `until`, `for`…) as it is, the way an Author may have put the span. */
+function spanOf(values: JsonObject): JsonObject {
   const out: JsonObject = {};
   const said = values.target;
   const target = parseTarget(said);
   if (target?.type === "duration") out.minutes = target.minutes;
   else if (said !== undefined && said !== null) out.target = target === null ? said : { ...target };
   for (const field of ["minutes", "seconds", "rounds", "for", "until", "at"]) if (values[field] !== undefined && out[field] === undefined) out[field] = values[field];
+  return out;
+}
+
+/** What a sheet's press sets for its skip, as `pass_time` reads it: what stops it as `interrupts` (always given, which is what has the skip stop where the player set it to), and Follow my routine as `routine`. */
+function stopsOf(values: JsonObject): JsonObject {
   const stops = values.interrupts ?? values.overrides;
-  out.interrupts = isRecord(stops) ? (stops as JsonObject) : stops === undefined || stops === null ? {} : stops;
+  const out: JsonObject = { interrupts: isRecord(stops) ? (stops as JsonObject) : stops === undefined || stops === null ? {} : stops };
   const routine = values.routine ?? values.followRoutine;
   if (routine !== undefined && routine !== null) out.routine = routine;
   return out;
 }
 
 /**
- * The `pass_time` operation the Author is told to send for a press of a skip of time (the notices part's `panel_request`): the press's own
- * values as the operation reads them, from the player. None for a press of any other action.
+ * The arguments of `pass_time` that carry out a timelapse as a sheet presses it (`target`, `overrides`, `followRoutine`, `label`): where it
+ * goes (`spanOf`) and what it sets for the skip (`stopsOf`); the label is only the press's own name for itself.
+ */
+export function timelapsePass(values: JsonObject): JsonObject {
+  return { ...spanOf(values), ...stopsOf(values) };
+}
+
+/**
+ * The `pass_time` operation the Author is told to send for a press of a skip of time (the notices part's `panel_request`): where the press
+ * goes, from the player. What stops it and whether their routine runs, `pass_time` reads from the press itself (`withPress`). None for a
+ * press of any other action.
  */
 export function timelapseOperation(action: string | null, values: JsonObject): JsonObject | null {
-  return action === TIMELAPSE_ACTION ? { op: "pass_time", ...timelapsePass(values), source: { from: "player" } } : null;
+  return action === TIMELAPSE_ACTION ? { op: "pass_time", ...spanOf(values), source: { from: "player" } } : null;
+}
+
+/**
+ * The operation as `pass_time` reads it: where it names the player as its source and the turn was told a press of a skip of time, what
+ * the newest such press set for the skip (`interrupts`, `routine`), each where the call gives none of its own; else as it was sent.
+ */
+export function withPress(o: OpContext): OpContext {
+  const turn = o.call.scope.turn;
+  if (o.prov.source?.from !== "player" || turn === undefined || o.call.deps.presses === undefined) return o;
+  const press = o.call.deps.presses(o.call.scope.user, turn).findLast((p) => p.action?.toLowerCase() === TIMELAPSE_ACTION);
+  if (press === undefined) return o;
+  const own = stopsOf(press.values);
+  const args: JsonObject = { ...o.args };
+  for (const field of ["interrupts", "routine"]) if ((args[field] === undefined || args[field] === null) && own[field] !== undefined) args[field] = own[field];
+  return { ...o, args };
 }
 
 /** Where a sheet's target lands: the clock reading, and for the next interruption the thing that the skip goes to. */
@@ -107,15 +133,20 @@ export function readRoutine(o: OpContext): boolean | Unread | undefined {
 
 /**
  * The first thing in the span, soonest first, of a class the player set to stop a skip, where the player's character is (or at `at`, the part
- * of the tree the call names); none where nothing of that class falls due in it.
+ * of the tree the call names); none where nothing of that class falls due in it. It is looked for in the whole of what falls due, never in an
+ * answer's listing, which the `dueItems` setting cuts: a week at a time, so a long skip that stops early makes no more of the list than that.
  */
 export function firstStop(o: OpContext, policy: Readonly<Record<InterruptClass, InterruptPolicy>>, span: { from: number; to: number }, at: string | null): DueItem | undefined {
   if (!INTERRUPT_CLASSES.some((c) => policy[c] === "stop")) return undefined;
-  const listing = o.call.deps.due.due(o.reading.state, span, at, o.call.settings.dueItems);
-  return listing.items.find((item) => {
-    const cls = CLASS_OF_KIND[item.kind];
-    return cls !== undefined && policy[cls] === "stop" && item.at > span.from && item.at <= span.to;
-  });
+  for (let from = span.from; from < span.to; from += DEFAULT_HORIZON) {
+    const to = Math.min(span.to, from + DEFAULT_HORIZON);
+    const found = o.call.deps.due.due(o.reading.state, { from, to }, at, Number.POSITIVE_INFINITY).items.find((item) => {
+      const cls = CLASS_OF_KIND[item.kind];
+      return cls !== undefined && policy[cls] === "stop" && item.at > from && item.at <= to;
+    });
+    if (found !== undefined) return found;
+  }
+  return undefined;
 }
 
 /** The class of interrupt a thing that falls due is; none for one that has none. */

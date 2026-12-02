@@ -171,6 +171,12 @@ export interface CarriedPort {
   record(user: string, turn: string): CarriedRecord | null;
 }
 
+/** A panel's press as the turn lane keeps it (`src/turn/requests.ts`): its action, where it has one, and the values the player gave it. */
+export interface Press {
+  action: string | null;
+  values: JsonObject;
+}
+
 /** What the engine's tools are given by the host (the turn, `src/turn/`). */
 export interface EngineDeps {
   /** The store's user API, for the scope's user. */
@@ -207,6 +213,8 @@ export interface EngineDeps {
   placeSources?: PlaceSourcesReader;
   /** What an earlier build recorded on a migrated turn, read-only, for `turn_carried`: given by the application, which holds the migration's records. Absent: none is held. */
   carried?: CarriedPort;
+  /** The panel's presses told to a turn, oldest first (the turn lane's requests), for `pass_time` that names the player's press as its source. Absent: no press is read. */
+  presses?(user: string, turn: string): readonly Press[];
   /** The world service Build's routes call (`src/worlds/service.ts`), for the tools that read and change a world's document and move a chat on to another revision of it. Absent: the user's worlds are not reachable from this run. */
   worlds?: Pick<WorldService, "list" | "read" | "draft" | "commit" | "lint" | "chats">;
   /** Keeps the values each line the call said was filled with, as the answers part's last use in the call's chat (the Prompts preview reads them). Absent: none is kept. */
