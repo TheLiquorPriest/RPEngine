@@ -13,6 +13,7 @@
 // its description, never loaded; HTML stays the text it is; and anything else stays as written.
 
 import type { ComponentChildren, VNode } from "preact";
+import { drawnOnChange } from "../frontend/components";
 
 /** A table column's alignment (null: none written, the page's own). */
 export type TableAlign = "left" | "center" | "right" | null;
@@ -378,7 +379,10 @@ export function markdown(text: string, className: string): VNode {
   return <div class={`lre-md ${className}`}>{blocksView(markdownBlocks(text))}</div>;
 }
 
+/** `markdown` as a part of a page: read again only when its text or class changes, so a redraw of a page whose text stands still parses nothing. */
+export const Markdown = drawnOnChange((props: { text: string; class: string }) => markdown(props.text, props.class), (before, after) => before.text === after.text && before.class === after.class);
+
 /** Text an agent wrote for the person (a job's report, a delegate's or a job's answer, an intent record, a note), drawn as the Markdown it is, as a model's reply is. */
 export function Written(props: { text: string }) {
-  return markdown(props.text, "rpe-written-text");
+  return <Markdown text={props.text} class="rpe-written-text" />;
 }

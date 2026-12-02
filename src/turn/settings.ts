@@ -39,6 +39,8 @@
 //     jobReportChars: 1500       characters of each finished job's report it carries; past them, job_read reads the rest
 //   reply:
 //     lastText: false            a turn that ends with no reply sends the Author's last plain text in place of the error line
+//     thinkingEveryMs: 250       milliseconds the agents' thinking is gathered before it goes to the chat's thinking block
+//     thinkingChars: ~           characters of a turn's thinking the chat's thinking block is given; none: all of it
 //   tools:
 //     receiptTokens: 1500        tokens a tool that writes answers with at most, as a receipt: what it wrote, under which ids, and what
 //                                did not add up; the whole answer is kept in a file of the turn the receipt names; null: every tool
@@ -102,6 +104,13 @@ const RESUME_TURNS =
     throw new Error("rp-harness declares no resume.turns setting.");
   })();
 
+/** RPH's silence before a progress line (`progress.silenceSeconds`): while the chat's block is given no more thinking, RPE keeps the turn alive by it. */
+const SILENCE =
+  RPH_SETTINGS.find((s) => s.key === "progress.silenceSeconds") ??
+  (() => {
+    throw new Error("rp-harness declares no progress.silenceSeconds setting.");
+  })();
+
 /** RPH's ratio of characters to a token (`tokens.charsPerToken`), at which its model layer counts a prompt (`ModelsApi.count`): every budget a turn fills is counted at it. */
 const CHARS_PER_TOKEN =
   RPH_SETTINGS.find((s) => s.key === "tokens.charsPerToken") ??
@@ -120,6 +129,12 @@ export interface TurnSettings {
   hiddenReadable: boolean;
   /** A turn that ends with no reply sends the Author's last plain text to Lumiverse in place of the error line (plan §10.7). */
   lastText: boolean;
+  /** The most milliseconds the agents' thinking is gathered before it goes to the chat's thinking block. */
+  thinkingEveryMs: number;
+  /** The characters of a turn's thinking the chat's thinking block is given; null: all of it. */
+  thinkingChars: number | null;
+  /** RPH's silence before its progress line (`progress.silenceSeconds`), in milliseconds: the same silence keeps a turn alive while the chat is given no thinking. */
+  silenceMs: number;
   /** Tokens the replies edited after their turns may take in full in a briefing; null for no bound. */
   editedBudget: number | null;
   /** Tokens the briefing spends quoting the first words of the replies of turns a delete took. */
@@ -200,6 +215,13 @@ export const TURN_DEFAULTS: Readonly<TurnSettings> = Object.freeze({
   hiddenReadable: false,
   // Appendix D.1: "When the Author ends with no reply: a plain error line in Lumiverse".
   lastText: false,
+  // Lumiverse lays its thinking block out again at each piece: gathered over a quarter of a second, it is sent at most four times a
+  // second, which a reader cannot tell from as it is written (measured, release 3.2.2 build 1: 15 ms a piece at 300K characters).
+  thinkingEveryMs: 250,
+  // The owner's word: an agent's thinking reaches him as it arrives. All of it goes to the chat as shipped; a bound is his to set.
+  thinkingChars: null,
+  // RPH's own default (`progress.silenceSeconds`), read from its file where a level sets it.
+  silenceMs: (SILENCE.default as number) * 1000,
   // Plan §6.3 l.628: every edited reply is told with its old and new text whole, however many a carried chat brings to its first turn.
   // A bound is his to set, off as shipped.
   editedBudget: null,
@@ -290,6 +312,34 @@ const DEFS = {
     about: "A turn that ends with no reply sends the Author's last plain text in place of the error line.",
     effect: "turn",
     row: "When the Author ends with no reply",
+  },
+  thinkingEveryMs: {
+    key: "reply.thinkingEveryMs",
+    default: TURN_DEFAULTS.thinkingEveryMs,
+    takes: { type: "whole", least: 1 },
+    advice: [
+      { below: 50, says: "The thinking goes to the chat almost as it is written: Lumiverse lays its thinking block out again at each piece, and a long turn's thinking makes the chat's page slow." },
+      { above: 10_000, says: "The chat's thinking block moves only every ten seconds or more." },
+    ],
+    perConnection: false,
+    name: "Thinking sent to the chat every",
+    about: "Milliseconds the agents' thinking is gathered before it goes to the chat's thinking block, in order and whole; a progress line or the reply's text sends what is gathered at once.",
+    effect: "turn",
+    row: "Thinking block in the chat",
+  },
+  thinkingChars: {
+    key: "reply.thinkingChars",
+    default: TURN_DEFAULTS.thinkingChars,
+    takes: { type: "whole", least: 0 },
+    orNone: true,
+    none: "all of it",
+    advice: [{ above: 400_000, says: "Lumiverse lays its whole thinking block out again at each piece it is sent: past a few hundred thousand characters, each costs the chat's page tens of milliseconds." }],
+    perConnection: false,
+    name: "Thinking the chat's block is given",
+    about:
+      "Characters of a turn's thinking the chat's thinking block is given; past them it says once that the thinking goes on and shows only the progress lines. None, as shipped: all of it. Lumiverse lays the whole block out again at each piece it is sent, so with the thinking sent every quarter of a second the block costs the chat's page about 6% of its time once it holds 300,000 characters, a fifth at a million and two fifths at two million: set a number here if the chat's page grows slow in long turns. The Live and Turn pages hold the thinking whole either way.",
+    effect: "turn",
+    row: "Thinking block in the chat",
   },
   editedBudget: {
     key: "briefing.editedTokens",
@@ -691,7 +741,7 @@ export function usageWeights(read: ConfigRead, connections: readonly { id: strin
 
 /** The turn's settings for a scope, as its levels' config files set them over the defaults. */
 export async function turnSettings(files: FilesPort, scope: Scope, log: Log): Promise<TurnSettings> {
-  const read = readConfig(await portTexts(files, scope), log, [...TURN_SETTINGS, LEAD, RESUME_TURNS]);
+  const read = readConfig(await portTexts(files, scope), log, [...TURN_SETTINGS, LEAD, RESUME_TURNS, SILENCE]);
   read.retired(STORY_SETTINGS_RETIRED);
   const previousRun = read.value(DEFS.previousRun) as number | null;
   // Each value is one its setting takes, so it is of the type the setting's `takes` says.
@@ -702,6 +752,9 @@ export async function turnSettings(files: FilesPort, scope: Scope, log: Log): Pr
     previousRunMs: previousRun === null ? null : previousRun * 1000,
     hiddenReadable: read.value(DEFS.hiddenReadable) as boolean,
     lastText: read.value(DEFS.lastText) as boolean,
+    thinkingEveryMs: read.value(DEFS.thinkingEveryMs) as number,
+    thinkingChars: read.value(DEFS.thinkingChars) as number | null,
+    silenceMs: (read.value(SILENCE) as number) * 1000,
     editedBudget: read.value(DEFS.editedBudget) as number | null,
     deletedBudget: read.value(DEFS.deletedBudget) as number,
     deletedWords: read.value(DEFS.deletedWords) as number,

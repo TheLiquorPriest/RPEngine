@@ -5,7 +5,7 @@
 // buttons, the shared focus ring.
 
 import type { ComponentChildren } from "preact";
-import { createContext } from "preact";
+import { Component, createContext, type FunctionComponent } from "preact";
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { JsonValue } from "../shared/json";
 import { isRecord } from "../shared/json";
@@ -499,6 +499,22 @@ export function Disclosure(props: { summary: ComponentChildren; defaultOpen?: bo
       {props.open === false ? null : <div class="lre-disclosure-body">{props.children}</div>}
     </details>
   );
+}
+
+/**
+ * `draw` as a part drawn again only when `same` says its props changed: one whose props are what they
+ * were at the last redraw (a finished step of a run that goes on) costs a redraw nothing, its subtree
+ * neither built nor compared. Preact draws a function part as a component of its own, which is told
+ * so; a call of it with no page to draw in just draws.
+ */
+export function drawnOnChange<P extends object>(draw: (props: P) => ComponentChildren, same: (before: P, after: P) => boolean): FunctionComponent<P> {
+  return function Drawn(this: Component<P> | void, props: P) {
+    if (this instanceof Component) {
+      const part = this;
+      part.shouldComponentUpdate ??= (next: P) => !same(part.props, next);
+    }
+    return draw(props);
+  };
 }
 
 /**
