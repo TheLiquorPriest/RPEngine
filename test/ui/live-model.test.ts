@@ -3,9 +3,12 @@
 // tree the page draws, in order, with nothing dropped, however the page came to hear it.
 
 import { describe, expect, test } from "bun:test";
+import { h, options, render } from "preact";
 import type { TraceRecord } from "rp-harness/contract";
 import { type AgentNode, applyLive, applyRead, applyRecord, EMPTY_LIVE, holeIn, type LiveModel, type RunNode, runsOf, runTotals, shownRuns } from "../../src/ui/live-model";
-import { CHAT, CONTINUED, CONTINUED_RECORDS, CONTINUED_REPLY, continuedTurn, INTENT, PROGRESS, RECORDED, RECORDS, REPLY, RUN, RUN_FIRST, RUN_SECOND, TOTAL, turnAt } from "./recorded";
+import { AgentTree } from "../../src/ui/trace-view";
+import { openPage } from "./kept/dom";
+import { CHAT, CONTINUED, CONTINUED_RECORDS, CONTINUED_REPLY, continuedTurn, INTENT, PROGRESS, RECORDED, RECORDS, REPLY, RUN, RUN_FIRST, RUN_SECOND, T0, TOTAL, turnAt } from "./recorded";
 
 function fold(events: readonly (typeof RECORDED)[number][], from: LiveModel = EMPTY_LIVE): LiveModel {
   return events.reduce((model, event) => applyLive(model, event), from);
@@ -178,5 +181,34 @@ describe("a turn a continue runs again", () => {
     expect(runsShape(read)).toEqual(both);
     expect(runsOf(read, RUN).at(-1)?.reply.text).toBe(CONTINUED_REPLY);
     expect([...CONTINUED_RECORDS, ...RECORDS].reduce(applyRecord, read)).toBe(read);
+  });
+});
+
+describe("the tree a long run draws", () => {
+  test("a piece of streaming text redraws the call it is of, and no Markdown already read is read again", () => {
+    const at = RECORDED.findIndex((e) => e.kind === "delta" && e.data.agent === "a1" && e.data.call === 2);
+    const before = only(fold(RECORDED.slice(0, at)));
+    const after = only(fold(RECORDED.slice(at, at + 1), { runs: [before] }));
+    const page = openPage();
+    const read: string[] = [];
+    const diffed = options.diffed;
+    options.diffed = (vnode) => {
+      const { class: drawn } = vnode.props as { class?: unknown };
+      if (vnode.type === "div" && typeof drawn === "string" && drawn.startsWith("lre-md")) read.push(drawn);
+      diffed?.(vnode);
+    };
+    try {
+      const root = page.document.createElement("div") as unknown as HTMLElement;
+      render(h(AgentTree, { run: before, now: T0 }), root);
+      expect(read.length).toBeGreaterThan(0);
+      expect(root.textContent).not.toContain("<reply>");
+      read.length = 0;
+      render(h(AgentTree, { run: after, now: T0 }), root);
+      expect(read).toEqual([]);
+      expect(root.textContent).toContain("<reply>");
+    } finally {
+      options.diffed = diffed;
+      page.close();
+    }
   });
 });
