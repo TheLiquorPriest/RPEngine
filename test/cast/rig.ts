@@ -23,7 +23,7 @@ import { CAST_VIEWS, type CastViewName } from "../../src/cast/views";
 import { Lines, SHIPPED_GUIDANCE, shippedTexts } from "../../src/iface/texts";
 import { hashJson } from "../../src/shared/hash";
 import type { WorldDoc } from "../../src/shared/world";
-import { migrateStore, openStore, type ShownMessage, type Store, type TurnRow, type UserStore } from "../../src/store";
+import { migrateStore, openStore, type ShownMessage, type Store, type StoreOptions, type TurnRow, type UserStore } from "../../src/store";
 import { asHarnessPasses } from "../story/rig";
 import { hashOf, inventedWorld, registry } from "../store/fixtures";
 
@@ -79,14 +79,20 @@ export interface Table {
   record(turn?: TurnRow | null): CastRecord;
 }
 
+/** How a table's store is opened, where a test needs it otherwise: a database file (`file`, in memory without one) and the store's own options. */
+export interface TableOptions {
+  file?: string;
+  store?: Omit<Partial<StoreOptions>, "db" | "registry" | "worlds" | "now" | "areas">;
+}
+
 /**
  * The invented chat, on `world`: the invented one unless a test gives its own (more lore, other
  * people); null, the chat names none and plays on the blank world. The store's clock moves on by one
  * at each of its writes, so whatever it dates (a turn begun, a job's end) is ordered as it was done.
  */
-export async function openTable(world: WorldDoc | null = inventedWorld()): Promise<Table> {
+export async function openTable(world: WorldDoc | null = inventedWorld(), options: TableOptions = {}): Promise<Table> {
   const revision = world === null ? null : hashJson(world);
-  const db = new Database(":memory:");
+  const db = new Database(options.file ?? ":memory:");
   migrateStore(db);
   for (const m of CAST_MIGRATIONS) {
     if ("sql" in m) db.run(m.sql);
@@ -95,7 +101,7 @@ export async function openTable(world: WorldDoc | null = inventedWorld()): Promi
   // The lore keeps the bindings of lore entries, which the cast binds a character to.
   for (const m of LORE_MIGRATIONS) if ("sql" in m) db.run(m.sql);
   let clock = 0;
-  const store = openStore({ db, registry: registry(), worlds: (r) => (world !== null && r === revision ? world : undefined), now: () => ++clock, areas: [CAST_STORE_AREA, STORY_STORE_AREA] });
+  const store = openStore({ db, registry: registry(), worlds: (r) => (world !== null && r === revision ? world : undefined), now: () => ++clock, areas: [CAST_STORE_AREA, STORY_STORE_AREA], ...options.store });
   const writes = new WriteQueue(db, 10);
   const s = store.user(USER);
   await writes.run(() => s.createChat(world === null ? { id: CHAT } : { id: CHAT, world: world.id, revision }));
@@ -209,8 +215,8 @@ export interface Bench {
 }
 
 /** The cast's tools over a fresh table, with the shipped words; `world` is the chat's world, the invented one unless given (null: none, the blank one played). */
-export async function openBench(more: Partial<CastDeps> = {}, world?: WorldDoc | null): Promise<Bench> {
-  const t = await openTable(world);
+export async function openBench(more: Partial<CastDeps> = {}, world?: WorldDoc | null, table: TableOptions = {}): Promise<Bench> {
+  const t = await openTable(world, table);
   const deps: CastDeps = { store: t.store, writes: t.writes, files: shippedTexts(), sources: t.shelf.reader, now: () => 7, ...more };
   const tools = new Map((await castTools(deps)).map((x) => [x.name, x]));
   let calls = 0;

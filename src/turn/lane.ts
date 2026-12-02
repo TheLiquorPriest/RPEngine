@@ -75,7 +75,7 @@ import { afterTurns } from "../store/turn-reads";
 import { RunTimes } from "./spans";
 import { globalConfig, turnSettings, usageRowsKeptDays } from "./settings";
 import { SinceKept } from "./since";
-import { closedScenesAt, countedOn, scenesAcross, scenesOf, stagesAt } from "./stage";
+import { closedScenesAt, countedOn, type SceneRef, scenesAcross, scenesOf, type Stage, stagesAt } from "./stage";
 import { guidanceTexts } from "./texts";
 import { OwnJobs } from "./own-jobs";
 import { Talks } from "./talk";
@@ -674,12 +674,20 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
   };
   // Who was on stage at each turn the cast counts, and how that was read (R-56, `countedOn`): the open scene's own list of who is in it; with none recorded, who the state places where the owner's character stands; with neither, nobody. With the place and the story's time there.
   // The scene each turn was played in, and those closed at the reading, from the story record. Whether his own character has a mind is his setting for the chat (`cast.playerMind`), read at each use; the cast's settings are the chat's.
+  // The facts are read inside a turn, which nothing could wait in for a worker thread: these reads wait for one themselves, a long fold of a state they read run there (`Store.afar`), each made again going on from the turn it stopped at.
   facts.add(
     castFacts({
       store,
       sources,
-      onStage: async ({ user, chat }, turns) => new Map([...stagesAt(store, user, chat, turns)].map(([turn, stage]) => [turn, countedOn(stage)])),
-      scenes: async ({ user, chat }, turns, at) => ({ of: scenesOf(store, user, chat, turns), closed: closedScenesAt(store, user, chat, at) }),
+      onStage: async ({ user, chat }, turns) => {
+        const read = new Map<string, Stage>();
+        await store.afar(() => stagesAt(store, user, chat, turns, read));
+        return new Map([...read].map(([turn, stage]) => [turn, countedOn(stage)]));
+      },
+      scenes: ({ user, chat }, turns, at) => {
+        const of = new Map<string, SceneRef | null>();
+        return store.afar(() => ({ of: scenesOf(store, user, chat, turns, of), closed: closedScenesAt(store, user, chat, at) }));
+      },
       jobs: castJobs,
       playerMind: async (scope) => playerMindOf(readConfig(await portTexts(files, scope), app.log, [CAST_PLAYER_MIND])),
       settings: async (scope) => (await turnSettings(files, scope, app.log)).cast,
