@@ -129,8 +129,16 @@ function sizeWords(n: number): string {
   return `${(n / 1024 ** 3).toFixed(1)} GB`;
 }
 
-/** Where a check's scratch copy of the data folder is made: inside the data folder, so that it takes room on the disk the room is measured on. */
+/**
+ * Where a check's scratch copy of the data folder is made: inside the data folder, so that it takes room on the disk the room is measured on.
+ * Nothing that lists, backs up or prunes reads the data folder's top for a chat's data: those read `files/` and `backups/` alone.
+ */
 const CHECK_PREFIX = "rpe-check-";
+
+/** Removes what a check left in the data folder `data` when it died with the RPE that asked it: before the next check, and at every start. */
+export async function removeLeftChecks(data: string): Promise<void> {
+  for (const name of await readdir(data)) if (name.startsWith(CHECK_PREFIX)) await rm(join(data, name), { recursive: true, force: true });
+}
 
 /**
  * Whether the app file `file` starts on RPE's data folder `data`, as far as can be told without
@@ -143,7 +151,7 @@ const CHECK_PREFIX = "rpe-check-";
 export async function startCheck(bun: string, file: string, data: string, waitMs: number): Promise<string | null> {
   let into: string | null = null;
   try {
-    for (const name of await readdir(data)) if (name.startsWith(CHECK_PREFIX)) await rm(join(data, name), { recursive: true, force: true });
+    await removeLeftChecks(data);
     const room = await updateRoom(data);
     if (room.free < room.needed) return `there is no room for its check: it needs ${sizeWords(room.needed)} for one copy of the database with its log, and the data folder's disk has ${sizeWords(room.free)} free`;
     into = await mkdtemp(join(data, CHECK_PREFIX));

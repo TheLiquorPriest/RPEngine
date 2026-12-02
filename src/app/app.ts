@@ -28,7 +28,7 @@ import { guardSwitches, Switches } from "./switches";
 import { RPE_UI, uiRoute } from "./ui";
 import { ServiceLog } from "./service-log";
 import { KeptCounts } from "./service-memory";
-import { type AppFile, Builds, type BuildsStatus } from "./update";
+import { type AppFile, Builds, type BuildsStatus, removeLeftChecks } from "./update";
 import { defaultThreads, Workers } from "./workers/pool";
 
 /** Public: that RPE answers here, and its build; nothing more, and no work to say it. */
@@ -250,6 +250,8 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
   const user = config.lumiverse.user;
   if (user === null || user === "") throw new Error(NO_OWNER);
   await prepareDataFolder(paths);
+  // A check of a new build that died with the RPE that asked it left its scratch copy of the database here: it goes before anything else.
+  await removeLeftChecks(paths.root);
   // An earlier build's config.json limits become settings in RPE-global.yml before RPE listens; until then the ones loaded are in force.
   await moveLimits(paths, log);
   const migrations = new Migrations();
