@@ -1,14 +1,15 @@
-// One definition open (plan §5.2, §5.4, §14 Agents, §2.1 point 5): which connection, model and effort it will really run with; its
-// effort, its limits and its sampling as settings, each changed for every chat or this chat with what its header says beside it and the
-// way back to it; its tools (each with its family, a tool nobody registers marked), what it reads (its stack in the chat open, part by
-// part, each with its file and level), and what it is given by name with what provides each; and the change form: its header as fields
-// (model from the connections, tools from what is registered, what it reads, what it is given) and its text, saved as his own file at a
-// level, a shipped one reset to its default, a copy of it made as a new agent, its file opened on Files. A change to its tools or to
-// what it is given holds from the next session, or at once by Apply now.
+// One definition open (plan §5.2, §5.4, §14 Agents, §2.1 point 5; Q5): which connection, model and effort it will really run with and
+// where each comes from; its connection, model, effort, limits and sampling as settings, each changed for every chat or this chat with
+// what its header says beside it and the way back to it; its tools (each with its family, a tool nobody registers marked), what it reads
+// (its stack in the chat open, part by part, each with its file and level), and what it is given by name with what provides each; and the
+// change form: its tools from what is registered, what it reads, what it is given, and its text, saved as his own file at a level, a
+// shipped one reset to its default, a copy of it made as a new agent, its file opened on Files. Its connection and model are settings,
+// set here or for many agents at once from the table, never written into a copy of its file. A change to its tools or to what it is
+// given holds from the next session, or at once by Apply now.
 
 import type { ListedDefinition } from "rp-harness/contract";
 import { useState } from "preact/hooks";
-import type { ConnectionShown, GivenName, RegisteredTool, StackReply } from "../../../shared/api";
+import type { ConnectionShown, GivenName, RegisteredTool, SettingView, StackReply } from "../../../shared/api";
 import { useApp } from "../../app";
 import { Badge, Banner, Button, Disclosure, Section } from "../../../frontend/components";
 import { useRead } from "../../reading";
@@ -22,6 +23,7 @@ import type { RowActions } from "../settings/row";
 import { SettingName } from "../settings/names";
 import { windowOfModel } from "../run-usage";
 import { listLine, rewrite, splitFile } from "../../../shared/definition-file";
+import { type Field, ownLevel, sourceWords } from "./profiles";
 import { AgentSettings } from "./settings";
 
 /** What a name in `given:` is, in words, by the kind the route gives it. */
@@ -58,24 +60,24 @@ export function toolStanding(name: string, registered: readonly RegisteredTool[]
   return { tool, text: tool === null ? "nobody registers it, so it is not offered" : `${tool.family}, ${tool.from === "rph" ? "RPH's own" : tool.from === "host" ? "the host's" : "your own"}` };
 }
 
-function ModelSection(props: { agent: ListedDefinition; connections: readonly ConnectionShown[]; onConnection(id: string): void }) {
+function ModelSection(props: { agent: ListedDefinition; settings: readonly SettingView[]; connections: readonly ConnectionShown[]; onConnection(id: string): void }) {
   const { agent } = props;
   const run = agent.runsOn;
   const connection = run.connection;
   const window = connection === null || run.model === null ? null : windowOfModel(props.connections, connection.id, run.model);
+  const from = (field: Field): string => sourceWords(run.from[field], ownLevel(props.settings, agent.name, field));
   return (
     <Section id="model" title="What it runs on">
-      <p class="rpe-line" data-profile>
-        {agent.model === undefined || agent.model === "default" ? "Its header names no profile: it runs on your default connection." : `Its header names the connection ${agent.model}.`}
-      </p>
       {connection === null ? (
-        <p class="rpe-line" data-no-connection>No connection resolves for it: add one on Connections, or name one of yours in its header.</p>
+        <p class="rpe-line" data-no-connection>
+          No connection resolves for it ({from("connection")}): add one on Connections, or choose one of yours for it below or in the table.
+        </p>
       ) : (
         <p class="rpe-line" data-runs-on>
           <Button size="sm" variant="ghost" onClick={() => props.onConnection(connection.id)}>
             {connection.name}
           </Button>{" "}
-          {run.model === null ? "(no model named)" : <code>{run.model}</code>}
+          <span class="rpe-meta">({from("connection")})</span> {run.model === null ? "(no model named)" : <code>{run.model}</code>} <span class="rpe-meta">({from("model")})</span>
           {window === null ? "" : `, a window of ${num(window)} tokens`}
         </p>
       )}
@@ -90,9 +92,11 @@ function ModelSection(props: { agent: ListedDefinition; connections: readonly Co
           <>
             It is set to think at <strong>{run.effort}</strong>
           </>
-        )}
-        {agent.effort === undefined ? ". Its definition sets none." : `. Its definition says ${agent.effort}.`} An effort set for its connection on the Settings page stands over its definition's, and one set below, for every chat or this one, over both.
+        )}{" "}
+        <span class="rpe-meta">({from("effort")})</span>.{agent.model === undefined || agent.model === "default" ? "" : ` Its header names the connection ${agent.model}.`}
+        {agent.effort === undefined ? "" : ` Its header says ${agent.effort}.`}
       </p>
+      <p class="rpe-meta">Its own setting stands over the profile in force, the profile over the effort set for its connection, and that over its definition.</p>
     </Section>
   );
 }
@@ -237,7 +241,6 @@ function ChangeSection(props: AgentOpenProps) {
   const piece = useUiSetting("filePieceBytes");
   const file = useRead(() => files.read(agent.path, 0, piece), [agent.path, chat]);
   const tools = useRead(() => app.client.call("GET /api/v1/agents/:agent/tools", { agent: agent.name }, { query: chat === null ? {} : { chat } }), [agent.name, chat]);
-  const [model, setModel] = useState(agent.model ?? "default");
   const [picked, setPicked] = useState<readonly string[]>(agent.tools);
   const [reads, setReads] = useState(agent.reads.join(", "));
   const [given, setGiven] = useState(agent.given.join(", "));
@@ -267,7 +270,7 @@ function ChangeSection(props: AgentOpenProps) {
   const save = (): void =>
     press("save", async () => {
       if (file.value === null) return;
-      const { text, kept } = rewrite(file.value.text, { model: model === "" ? null : model, tools: listLine(picked), reads: listLine(names(reads)), given: listLine(names(given)) }, bodyText);
+      const { text, kept } = rewrite(file.value.text, { tools: listLine(picked), reads: listLine(names(reads)), given: listLine(names(given)) }, bodyText);
       await files.save(agent.path, level, text);
       setSaid(`Saved as your own file ${level === "global" ? "for every chat" : level === "chat" ? "for this chat" : "for this character"}.${kept.length === 0 ? "" : ` ${kept.join(", ")} is written over several lines in its file and was left as it is: change it on Files.`} A change to its tools or to what it is given holds from the next session, or at once with Apply now.`);
       file.again();
@@ -301,19 +304,6 @@ function ChangeSection(props: AgentOpenProps) {
         <p class="lre-muted rpe-line">{file.value === null ? "Reading its file…" : "Its file is longer than a piece: change it on Files."}</p>
       ) : (
         <div class="lre-stack" data-form>
-          <label class="lre-field">
-            <span class="label">Connection</span>
-            <select class="lre-input" value={model} onChange={(e) => setModel((e.currentTarget as HTMLSelectElement).value)}>
-              <option value="default">your default connection</option>
-              {props.connections.map((c) => (
-                <option key={c.id} value={c.name}>
-                  {c.name}
-                  {c.model === undefined ? "" : ` · ${c.model}`}
-                </option>
-              ))}
-              {model !== "default" && !props.connections.some((c) => c.name === model) ? <option value={model}>{model} (not one of yours)</option> : null}
-            </select>
-          </label>
           <Disclosure summary={`Tools (${picked.length})`}>
             <ul class="rpe-plain lre-stack" data-tool-picks>
               {offered.map((name) => (
@@ -416,8 +406,8 @@ export function AgentOpen(props: AgentOpenProps) {
         {agent.replaces.length === 0 ? "" : ` replaces ${agent.replaces.map((r) => LEVEL_WORDS[r.level].toLowerCase()).join(", ")}`}
       </p>
       <p class="rpe-line">{agent.description}</p>
-      <ModelSection agent={agent} connections={props.connections} onConnection={props.onConnection} />
-      <AgentSettings chat={props.chat} agent={agent} shown={props.settings} onWrite={props.onWrite} onTakeAway={props.onTakeAway} />
+      <ModelSection agent={agent} settings={props.settings.reply?.settings ?? []} connections={props.connections} onConnection={props.onConnection} />
+      <AgentSettings chat={props.chat} agent={agent} shown={props.settings} connections={props.connections.map((c) => c.name)} onWrite={props.onWrite} onTakeAway={props.onTakeAway} />
       <ToolsSection chat={props.chat} agent={agent} />
       <StackSection chat={props.chat} agent={agent.name} />
       <GivenSection chat={props.chat} agent={agent} />

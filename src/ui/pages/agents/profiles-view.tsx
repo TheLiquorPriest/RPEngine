@@ -1,0 +1,289 @@
+// Profiles on the Agents page (Q5): the profile in force for every chat and for the chat open; the table saved as a profile; and each
+// profile with its rows (an agent's, a lane's, a tier's, or every agent's), a row added or taken away, the profile copied, renamed
+// (every level the page reads whose `profile` names it moved with it) or removed (those levels taken back on the same press). Every
+// change is one press, written through the many-write route.
+
+import type { ListedDefinition } from "rp-harness/contract";
+import { useState } from "preact/hooks";
+import { Badge, Banner, Button, Disclosure, Section } from "../../../frontend/components";
+import type { ConnectionShown, SettingView } from "../../../shared/api";
+import type { JsonValue } from "../../../shared/json";
+import { EFFORTS } from "../../halted";
+import { errorWords } from "../../words";
+import { copyWrites, FIELDS, type Field, type LevelWrites, type ManyWrite, namingWords, PROFILE_KEY, profileNameProblem, profileSetAt, profilesOf, removeWrites, renameWrites, type RowFields, rowKey, savedWrites, selectorProblem, selectorWords } from "./profiles";
+
+export interface ProfilesSectionProps {
+  chat: string | null;
+  agents: readonly ListedDefinition[];
+  settings: readonly SettingView[];
+  connections: readonly ConnectionShown[];
+  onWrite(writes: readonly LevelWrites[]): Promise<readonly ListedDefinition[]>;
+}
+
+/** A field of a row as its cell says it: what it sets, `~` as the next row's, nothing set as a dash. */
+function cellWords(value: JsonValue | undefined): string {
+  if (value === undefined) return "—";
+  if (value === null) return "as the next row says";
+  return typeof value === "string" ? value : JSON.stringify(value);
+}
+
+/** One profile opened: its rows, a row added, and the profile copied, renamed or removed. */
+function ProfileOpen(props: ProfilesSectionProps & { name: string; rows: ReadonlyMap<string, RowFields>; names: ReadonlySet<string>; press(what: string, writes: () => LevelWrites[], done: string): void; busy: string | null }) {
+  const { name, rows } = props;
+  const [selector, setSelector] = useState("");
+  const [row, setRow] = useState<Record<Field, string>>({ connection: "", model: "", effort: "" });
+  const [copyAs, setCopyAs] = useState("");
+  const [renameTo, setRenameTo] = useState("");
+  const [asking, setAsking] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const naming = namingWords(props.settings, name);
+  const add = (): void => {
+    const wanted = selector.trim();
+    const why = selectorProblem(wanted) ?? (FIELDS.every((f) => row[f].trim() === "") ? "Set at least one of its connection, model and effort." : null);
+    setProblem(why);
+    if (why !== null) return;
+    const writes = FIELDS.flatMap((f): ManyWrite[] => (row[f].trim() === "" ? [] : [{ key: rowKey(name, wanted, f), value: row[f].trim() }]));
+    props.press(`add:${name}`, () => [{ level: "global", writes }], `The row for ${wanted} is written in ${name}.`);
+    setSelector("");
+    setRow({ connection: "", model: "", effort: "" });
+  };
+  const named = (wanted: string, then: (to: string) => void): void => {
+    const why = profileNameProblem(wanted.trim(), props.names);
+    setProblem(why);
+    if (why === null) then(wanted.trim());
+  };
+  return (
+    <div class="lre-stack" data-profile-open={name}>
+      <div class="rpe-set-tablewrap">
+        <table class="rpe-set-table" data-profile-rows={name}>
+          <thead>
+            <tr>
+              <th scope="col">Row</th>
+              <th scope="col">Connection</th>
+              <th scope="col">Model</th>
+              <th scope="col">Effort</th>
+              <th scope="col">
+                <span class="rpe-meta">Take away</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {[...rows].map(([sel, fields]) => (
+              <tr key={sel} data-profile-row={sel}>
+                <th scope="row">
+                  <span class="lre-stack">
+                    <code>{sel}</code>
+                    <span class="rpe-meta">{selectorWords(sel)}</span>
+                  </span>
+                </th>
+                {FIELDS.map((f) => (
+                  <td key={f}>{cellWords(fields[f])}</td>
+                ))}
+                <td>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    icon="close"
+                    label={`Take away the row ${sel}`}
+                    busy={props.busy === `row:${name}:${sel}`}
+                    onClick={() => props.press(`row:${name}:${sel}`, () => [{ level: "global", writes: FIELDS.flatMap((f): ManyWrite[] => (fields[f] === undefined ? [] : [{ key: rowKey(name, sel, f), value: null, remove: true }])) }], `The row ${sel} is taken out of ${name}.`)}
+                  />
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div class="lre-inline rpe-wrap" data-row-add>
+        <label class="lre-field">
+          <span class="label">A row for</span>
+          <input class="lre-input" list={`rpe-selectors-${name}`} value={selector} spellcheck={false} placeholder="an agent, lane:…, tier:… or *" onInput={(e) => setSelector((e.currentTarget as HTMLInputElement).value)} />
+          <datalist id={`rpe-selectors-${name}`}>
+            {["*", "lane:", "tier:", ...props.agents.map((a) => a.name)].map((s) => (
+              <option key={s} value={s} />
+            ))}
+          </datalist>
+        </label>
+        <label class="lre-field">
+          <span class="label">Connection</span>
+          <select class="lre-input" value={row.connection} onChange={(e) => setRow({ ...row, connection: (e.currentTarget as HTMLSelectElement).value })}>
+            <option value="">not set</option>
+            <option value="default">your default connection</option>
+            {props.connections.map((c) => (
+              <option key={c.id} value={c.name}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label class="lre-field">
+          <span class="label">Model</span>
+          <input class="lre-input" value={row.model} spellcheck={false} placeholder="not set" onInput={(e) => setRow({ ...row, model: (e.currentTarget as HTMLInputElement).value })} />
+        </label>
+        <label class="lre-field">
+          <span class="label">Effort</span>
+          <select class="lre-input" value={row.effort} onChange={(e) => setRow({ ...row, effort: (e.currentTarget as HTMLSelectElement).value })}>
+            <option value="">not set</option>
+            {EFFORTS.map((e) => (
+              <option key={e} value={e}>
+                {e}
+              </option>
+            ))}
+          </select>
+        </label>
+        <Button size="sm" busy={props.busy === `add:${name}`} onClick={add}>
+          Write the row
+        </Button>
+      </div>
+      <p class="rpe-meta">A row for an agent stands over its lane's, its tier's and every agent's. A lane: or tier: row matches no agent yet: agents are given lanes and tiers in a later update. A row written again for the same agent replaces the fields it sets.</p>
+      <div class="lre-inline rpe-wrap">
+        <label class="lre-field">
+          <span class="label">Copy it as</span>
+          <input class="lre-input" value={copyAs} spellcheck={false} onInput={(e) => setCopyAs((e.currentTarget as HTMLInputElement).value)} />
+        </label>
+        <Button size="sm" variant="ghost" busy={props.busy === `copy:${name}`} onClick={() => named(copyAs, (to) => props.press(`copy:${name}`, () => copyWrites(rows, to), `${name} is copied as ${to}.`))}>
+          Copy
+        </Button>
+        <label class="lre-field">
+          <span class="label">Rename it to</span>
+          <input class="lre-input" value={renameTo} spellcheck={false} onInput={(e) => setRenameTo((e.currentTarget as HTMLInputElement).value)} />
+        </label>
+        <Button size="sm" variant="ghost" busy={props.busy === `rename:${name}`} onClick={() => named(renameTo, (to) => props.press(`rename:${name}`, () => renameWrites(props.settings, rows, name, to), `${name} is now ${to}${naming.length === 0 ? "" : `, and ${naming.join(" and ")} now name ${to}`}.`))}>
+          Rename
+        </Button>
+        {asking ? null : (
+          <Button size="sm" variant="ghost" onClick={() => setAsking(true)}>
+            Remove it
+          </Button>
+        )}
+      </div>
+      {asking ? (
+        <Banner tone="warn" icon="alert" title={`Remove the profile ${name}?`}>
+          <span>{naming.length === 0 ? "Its rows go. No level here names it." : `Its rows go, and ${naming.join(" and ")} ${naming.length === 1 ? "names" : "name"} it: ${naming.length === 1 ? "that is" : "those are"} taken back to no profile on the same press.`}</span>
+          <div class="lre-inline">
+            <Button variant="danger" busy={props.busy === `remove:${name}`} onClick={() => props.press(`remove:${name}`, () => removeWrites(props.settings, rows, name), `${name} is removed${naming.length === 0 ? "" : `, and ${naming.join(" and ")} no longer name it`}.`)}>
+              Remove
+            </Button>
+            <Button variant="ghost" onClick={() => setAsking(false)}>
+              Keep it
+            </Button>
+          </div>
+        </Banner>
+      ) : null}
+      {problem === null ? null : <p class="lre-neg rpe-meta">{problem}</p>}
+    </div>
+  );
+}
+
+export function ProfilesSection(props: ProfilesSectionProps) {
+  const profiles = profilesOf(props.settings);
+  const names = new Set(profiles.keys());
+  const set = profileSetAt(props.settings);
+  const global = set.find((at) => at.level === "global")?.value;
+  const own = set.find((at) => at.level === "chat")?.value;
+  const inForce = props.agents[0]?.runsOn.profile ?? null;
+  const [saveAs, setSaveAs] = useState("");
+  const [busy, setBusy] = useState<string | null>(null);
+  const [said, setSaid] = useState<string | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const press = (what: string, writes: () => LevelWrites[], done: string): void => {
+    if (busy !== null) return;
+    setBusy(what);
+    setSaid(null);
+    setProblem(null);
+    props.onWrite(writes().filter((lw) => lw.writes.length > 0)).then(
+      () => {
+        setBusy(null);
+        setSaid(done);
+      },
+      (error: unknown) => {
+        setBusy(null);
+        setProblem(errorWords(error));
+      },
+    );
+  };
+  const inForceAt = (level: "global" | "chat", value: string): void => {
+    const write: ManyWrite = value === "" ? { key: PROFILE_KEY, value: null, remove: true } : value === "~" ? { key: PROFILE_KEY, value: null } : { key: PROFILE_KEY, value };
+    const where = level === "global" ? "every chat" : "this chat";
+    press(`in-force:${level}`, () => [{ level, writes: [write] }], value === "" ? (level === "global" ? "No profile is in force for every chat." : "This chat takes every chat's profile.") : value === "~" ? "No profile is in force for this chat." : `${value} is in force for ${where}.`);
+  };
+  const save = (): void => {
+    const name = saveAs.trim();
+    const why = profileNameProblem(name, names);
+    setProblem(why);
+    if (why !== null) return;
+    press("save", () => [{ level: "global", writes: savedWrites(name, props.agents) }], `The table is saved as ${name}: a row for each of its ${props.agents.length} agents. Choose it below to put it in force.`);
+    setSaveAs("");
+  };
+  return (
+    <Section id="profiles" title="Profiles">
+      <p class="rpe-meta">A profile sets the connection, model and effort of many agents at once: a row for an agent, a lane, a tier, or * for every agent. An agent's own setting stands over it; where a row sets nothing, the next row, then the agent's definition, holds.</p>
+      <div class="lre-inline rpe-wrap" data-in-force>
+        <label class="lre-field">
+          <span class="label">In force for every chat</span>
+          <select class="lre-input" value={typeof global === "string" ? global : ""} disabled={busy !== null} onChange={(e) => inForceAt("global", (e.currentTarget as HTMLSelectElement).value)}>
+            <option value="">no profile</option>
+            {[...names].map((n) => (
+              <option key={n} value={n}>
+                {n}
+              </option>
+            ))}
+            {typeof global === "string" && !names.has(global) ? <option value={global}>{`${global} (no such profile)`}</option> : null}
+          </select>
+        </label>
+        {props.chat === null ? null : (
+          <label class="lre-field">
+            <span class="label">In force for this chat</span>
+            <select class="lre-input" value={own === undefined ? "" : own === null ? "~" : String(own)} disabled={busy !== null} onChange={(e) => inForceAt("chat", (e.currentTarget as HTMLSelectElement).value)}>
+              <option value="">as every chat</option>
+              <option value="~">no profile</option>
+              {[...names].map((n) => (
+                <option key={n} value={n}>
+                  {n}
+                </option>
+              ))}
+              {typeof own === "string" && !names.has(own) ? <option value={own}>{`${own} (no such profile)`}</option> : null}
+            </select>
+          </label>
+        )}
+        <span class="rpe-meta" data-profile-now>
+          {inForce === null ? "No profile is in force here now." : `In force here now: ${inForce}.`}
+        </span>
+      </div>
+      <div class="lre-inline rpe-wrap" data-save-profile>
+        <label class="lre-field">
+          <span class="label">Save the table as a profile named</span>
+          <input class="lre-input" value={saveAs} spellcheck={false} onInput={(e) => setSaveAs((e.currentTarget as HTMLInputElement).value)} />
+        </label>
+        <Button size="sm" busy={busy === "save"} disabled={props.agents.length === 0} onClick={save}>
+          Save as a profile
+        </Button>
+      </div>
+      {names.size === 0 ? <p class="lre-muted rpe-line">No profile yet. Save the table as one, or set the agents first and save it then.</p> : null}
+      {[...profiles].map(([name, rows]) => (
+        <Disclosure
+          key={name}
+          summary={
+            <span class="lre-inline">
+              <strong>{name}</strong>
+              <span class="rpe-meta">{`${rows.size} ${rows.size === 1 ? "row" : "rows"}`}</span>
+              {inForce === name ? <Badge tone="pos">in force here</Badge> : null}
+            </span>
+          }
+        >
+          <ProfileOpen {...props} name={name} rows={rows} names={names} press={press} busy={busy} />
+        </Disclosure>
+      ))}
+      {said === null ? null : (
+        <Banner tone="info" icon="check" title="Done">
+          <span data-said>{said}</span>
+        </Banner>
+      )}
+      {problem === null ? null : (
+        <Banner tone="neg" icon="alert" title="Nothing was written">
+          <span data-problem>{problem}</span>
+        </Banner>
+      )}
+    </Section>
+  );
+}

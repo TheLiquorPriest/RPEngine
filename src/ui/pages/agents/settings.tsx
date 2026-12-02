@@ -1,7 +1,8 @@
-// An agent's effort and limits, and its sampling, as settings (plan §2.1 point 5, §14 Agents): each setting set per agent, for the
-// definition open, with the control that fits it, written for every chat or for this chat alone; what its definition's header says
-// beside it, which holds where no level sets one; and the way back to it. A value set at any level stands over the header. The same
-// settings are side by side for every agent on the Settings page, a row for each.
+// An agent's connection, model, effort and limits, and its sampling, as settings (plan §2.1 point 5, §14 Agents; Q5): each setting set
+// per agent, for the definition open, with the control that fits it (a connection chosen among his), written for every chat or for this
+// chat alone; what its definition's header says beside it, which holds where no level and no profile sets one; and the way back to it.
+// A value set at any level stands over the profile in force and the header. The same settings are side by side for every agent on the
+// Settings page, a row for each, and the connection, model and effort of many agents are set at once from the Agents page's table.
 
 import type { ListedDefinition } from "rp-harness/contract";
 import { useState } from "preact/hooks";
@@ -35,6 +36,7 @@ function headerWords(agent: ListedDefinition, s: SettingView): string | undefine
   const parts = s.pattern.split(".");
   const [first, second] = parts.slice(parts.indexOf("<definition>") + 1);
   if (first === "effort" && second === undefined) return `Its definition: ${agent.effort ?? "none, so its connection's own"}`;
+  if (first === "connection" && second === undefined) return `Its definition: ${agent.model === undefined || agent.model === "default" ? "your default connection" : agent.model}`;
   const limit = first === "limits" && second !== undefined ? HEADER_LIMITS[second] : undefined;
   if (limit === undefined) return undefined;
   const set = agent.limits?.[limit];
@@ -45,6 +47,8 @@ export interface AgentSettingsProps extends RowActions {
   chat: string | null;
   agent: ListedDefinition;
   shown: SettingsShown;
+  /** His connections' names, which its connection is chosen among. */
+  connections: readonly string[];
 }
 
 export function AgentSettings(props: AgentSettingsProps) {
@@ -54,7 +58,7 @@ export function AgentSettings(props: AgentSettingsProps) {
   const mine = (shown.reply?.settings ?? []).filter((s) => s.setFor?.kind === "definition" && s.setFor.key === agent.name);
   const groups = [...new Set(mine.map((s) => s.group))];
   return (
-    <Section id="settings" title="Effort and limits">
+    <Section id="settings" title="Its settings">
       {props.chat === null ? <p class="rpe-meta">A change here is for every chat; open a chat to make one for it alone.</p> : <LevelBar level={level} onLevel={setLevel} />}
       {shown.problem === null ? null : (
         <Banner tone="neg" icon="alert" title="Its settings could not be read">
@@ -76,7 +80,7 @@ export function AgentSettings(props: AgentSettingsProps) {
                   level={level}
                   busy={shown.busy}
                   refusal={shown.refusal !== null && shown.refusal.key === s.key ? shown.refusal.words : null}
-                  choices={null}
+                  choices={s.pattern.endsWith(".<definition>.connection") ? ["default", ...props.connections] : null}
                   books={null}
                   shipped={headerWords(agent, s)}
                   onWrite={props.onWrite}

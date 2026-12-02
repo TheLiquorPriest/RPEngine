@@ -1,22 +1,25 @@
-// Agents (plan §14, App. C, §2.1 point 5): every definition in force for the chat open (or, with none open, as a new chat takes them), each with
-// which connection, model and effort it will really run with, its effort and limits as settings, its tools, what it reads and what it is given;
-// one open by address (`agents/<name>`), the list beside it at desktop width and gone for it, with Back, on a phone. He changes any of it there:
-// a setting for every chat or this chat, and the definition saved as his own file at a level. Skills (`agents/~skills`): how each skill stands
-// before each agent, changed in place.
+// Agents (plan §14, App. C, §2.1 point 5; Q5): every definition in force for the chat open (or, with none open, as a new chat takes them) as
+// a table: which connection, model and effort each will really run with and where each comes from, its level, whether it is off and
+// whether an update waits; rows chosen and changed together in one press, and profiles that set many agents at once. One open by
+// address (`agents/<name>`), the table beside it at desktop width and gone for it, with Back, on a phone: its effort and limits as
+// settings, its tools, what it reads and what it is given, and the definition saved as his own file at a level. Skills
+// (`agents/~skills`): how each skill stands before each agent, changed in place.
 
 import type { ListedDefinition } from "rp-harness/contract";
 import type { FileUpdate } from "../../../shared/api";
 import { useState } from "preact/hooks";
 import { useApp } from "../../app";
-import { Badge, Banner, Button, Empty, PageHeader } from "../../../frontend/components";
+import { Banner, Button, Empty, PageHeader } from "../../../frontend/components";
 import type { PageEntry } from "../../page-entry";
 import { useRead } from "../../reading";
 import { useSelect } from "../../store";
 import { inViewOf, UPDATES_VIEW, updatesWatch } from "../../updates";
-import { LEVEL_WORDS } from "../../words";
 import { useSettings } from "../settings";
 import { AgentOpen } from "./open";
+import type { LevelWrites } from "./profiles";
+import { ProfilesSection } from "./profiles-view";
 import { AgentSkills } from "./skills";
+import { AgentsTable } from "./table";
 
 /** The address of the Skills view: no definition is named so (a name of the tree never begins with `~`). */
 const SKILLS = "~skills";
@@ -26,39 +29,6 @@ export { toolStanding } from "./open";
 /** The definitions in force first, those switched off after, each by name. */
 export function sortedAgents(agents: readonly ListedDefinition[]): ListedDefinition[] {
   return [...agents].sort((a, b) => Number(a.off) - Number(b.off) || a.name.localeCompare(b.name));
-}
-
-/** What an agent runs on, in a few words, for the list: the level its model is sent beside the effort set, where they differ. */
-export function runsWords(agent: ListedDefinition): string {
-  const { connection, model, effort, sent } = agent.runsOn;
-  if (connection === null) return "no connection resolves";
-  return `${connection.name}${model === null ? "" : ` · ${model}`}${effort === null ? "" : ` · ${effort}`}${sent !== null && sent !== effort ? ` (sent ${sent})` : ""}`;
-}
-
-/** A definition in the list; `waits`: it is a file of his own that an update changed the shipped definition under, not yet settled, in the words that say where (with no chat open, the chats whose copies wait). */
-export function AgentLine(props: { agent: ListedDefinition; open: boolean; waits?: string | null; onOpen(): void }) {
-  const { agent } = props;
-  return (
-    <li class="lre-listrow">
-      <button type="button" class="lre-listrow-hit" onClick={props.onOpen} data-agent-line={agent.name} aria-current={props.open ? "page" : undefined}>
-        <span class="lre-listrow-content">
-          <span class="lre-listrow-text">
-            <span class="lre-listrow-title">{agent.name}</span>
-            <span class="lre-listrow-sub">
-              {agent.description === "" ? "its header gives no description" : agent.description}
-              {" · "}
-              {runsWords(agent)}
-            </span>
-          </span>
-          <span class="lre-inline">
-            <Badge>{LEVEL_WORDS[agent.level]}</Badge>
-            {agent.off ? <Badge tone="warn">off</Badge> : null}
-            {props.waits === undefined || props.waits === null ? null : <Badge tone="warn">{props.waits}</Badge>}
-          </span>
-        </span>
-      </button>
-    </li>
-  );
 }
 
 /** A path in a view with its level's mount taken off: the name a file has at whichever level it stands, as a chat's copy and the shipped file share it. */
@@ -107,6 +77,17 @@ export function AgentsPage(props: { chat: string | null; at: readonly string[] |
     const chats = elsewhere.get(belowLevel(path));
     return chats === undefined ? null : `an update waits in ${chats.join(", ")}`;
   };
+  // One press of the table or of a profile: each level's writes in one write of its file, in order; then the agents as they now stand,
+  // which the table says what changed by, and every read of the page again.
+  const writeMany = async (writes: readonly LevelWrites[]): Promise<readonly ListedDefinition[]> => {
+    try {
+      for (const at of writes) await app.client.call("PUT /api/v1/settings/many", {}, { body: { level: at.level, chat, writes: at.writes } });
+      return sortedAgents((await app.client.call("GET /api/v1/agents", {}, { query: chat === null ? {} : { chat } })).agents);
+    } finally {
+      setChanged((n) => n + 1);
+    }
+  };
+  const reading = settings.shown.reply?.settings ?? [];
   return (
     <div class="lre-stack rpe-page" data-page="agents">
       <PageHeader
@@ -145,11 +126,10 @@ export function AgentsPage(props: { chat: string | null; at: readonly string[] |
                 <span>No agent definition is in force.</span>
               </Empty>
             ) : (
-              <ul class="lre-list" data-agents>
-                {list.map((a) => (
-                  <AgentLine key={`${a.level}:${a.path}`} agent={a} open={open?.name === a.name} waits={waitsWords(a.path)} onOpen={() => go(a.name)} />
-                ))}
-              </ul>
+              <>
+                <AgentsTable chat={chat} agents={list} settings={reading} connections={connections.value?.connections ?? []} open={open?.name ?? null} waits={waitsWords} onOpen={(a) => go(open?.name === a ? null : a)} onWrite={writeMany} />
+                <ProfilesSection chat={chat} agents={list} settings={reading} connections={connections.value?.connections ?? []} onWrite={writeMany} />
+              </>
             )}
             {agents.loading && agents.value === null ? <p class="lre-muted rpe-line">Reading the definitions…</p> : null}
           </div>
