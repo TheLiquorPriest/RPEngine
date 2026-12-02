@@ -13,7 +13,7 @@ import { SHIPPED_GUIDANCE } from "rp-harness/helpers";
 import type { JsonValue } from "rp-harness/contract";
 import { configFacts, renderSettingsDoc, settingsRegistry } from "../../scripts/settings/generate";
 import { runCli } from "../../src/app/cli";
-import { CONNECTION_PART } from "../../src/app/setting-list";
+import { isNamedPart } from "../../src/app/setting-list";
 import { CHAT_DEFAULTS } from "../../src/tree/shipped";
 
 const ROOT = join(import.meta.dir, "../..");
@@ -106,13 +106,13 @@ function commandLines(): { path: string; line: string; words: string[] }[] {
   return [...fromSpans, ...fromBlocks];
 }
 
-/** A setting's key as a page may write it: a per-connection key with any connection's name in its place, or one entry of a table. */
+/** A setting's key as a page may write it: a key with any name in place of each named part (a connection's, a definition's, a profile and its row's), or one entry of a table. */
 function settingMatches(key: string): boolean {
   const parts = key.split(".");
   return SETTINGS.some((def) => {
     const wanted = def.key.split(".");
     const entry = def.takes.type === "table" && parts.length === wanted.length + 1;
-    return (wanted.length === parts.length || entry) && wanted.every((w, i) => w === CONNECTION_PART || w === parts[i]);
+    return (wanted.length === parts.length || entry) && wanted.every((w, i) => isNamedPart(w) || w === parts[i]);
   });
 }
 

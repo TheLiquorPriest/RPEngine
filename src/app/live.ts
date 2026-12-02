@@ -215,7 +215,7 @@ export const jobRow = shape.named(
 );
 export const jobRefusal = shape.named(
   "JobRefusal",
-  "Why a job was not started or a control did not apply: jobs switched off; the day's count or tokens reached; a limit that is no whole number above 0; no such agent or no model for it; no such job; a job not in a state the control applies to, or not stopped at one of its own limits; his job-start hook, with its reason; a tag check of none of his connections, or whose part is missing or not as it needs.",
+  "Why a job was not started or a control did not apply: jobs switched off; the day's count or tokens reached; a limit that is no whole number above 0; no such agent or no model for it; no such job; a job not in a state the control applies to, or not stopped at one of its own limits; his job-start hook, with its reason; a tag check of none of his connections, or whose part is missing or not as it needs; a point the job's work does not hold; or a lead whose start is larger than its model's window less the room kept for the answer, with both sizes in tokens.",
   shape.union(
     shape.object({ refused: shape.literal("off") }),
     shape.object({ refused: shape.literal("day-count"), max: N, value: N, connection: opt(T) }),
@@ -229,6 +229,7 @@ export const jobRefusal = shape.named(
     shape.object({ refused: shape.literal("connection"), connection: T }),
     shape.object({ refused: shape.literal("part"), part: shape.oneOf("tag-check", "reply-contract") }),
     shape.object({ refused: shape.literal("point"), id: T, call: N }),
+    shape.object({ refused: shape.literal("too-large"), agent: T, start: N, room: N }),
   ),
 );
 type RefusalMirrored = Holds<Exactly<Infer<typeof jobRefusal>, JobRefusal>>;
@@ -305,7 +306,16 @@ const traceEvent = shape.named(
   "TraceEvent",
   "What RPH did; each kind's fields are the facts of it.",
   shape.union(
-    shape.object({ kind: shape.literal("run_started"), run: shape.oneOf("turn", "job", "talk"), turn: opt(shape.named("TurnKind", "What a generation asks for.", shape.oneOf("new", "swipe", "regenerate", "continue", "impersonate"))), lead: T }),
+    shape.object({
+      kind: shape.literal("run_started"),
+      run: shape.oneOf("turn", "job", "talk"),
+      turn: opt(shape.named("TurnKind", "What a generation asks for.", shape.oneOf("new", "swipe", "regenerate", "continue", "impersonate"))),
+      lead: T,
+      resumes: opt(
+        shape.object({ after: shape.named("HaltCause", "Why a turn's run ended without finishing its work: a failure after its tries (a provider's refusal among them), a stop, one of the turn's limits, a restart that cut it off.", shape.oneOf("failed", "stopped", "limit", "restart")), from: opt(N, "The lead's call it goes back to, where the request named one.") }),
+        "The run goes on with a turn's run that ended unfinished: why that one had stopped, and the lead's call it goes back to.",
+      ),
+    }),
     shape.object({
       kind: shape.literal("resumed"),
       run: shape.oneOf("turn", "job", "talk"),

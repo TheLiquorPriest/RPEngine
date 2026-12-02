@@ -144,7 +144,11 @@ export interface SettingsViewProps extends RowActions {
 
 function SectionBody(props: SettingsViewProps & { shownSection: SectionShown }) {
   const section = props.shownSection;
+  // The profiles a file sets, which `profile` is chosen among; a connection an agent or a profile's row runs on, among his and `default`.
+  const profiles = [...new Set((props.shown.reply?.settings ?? []).flatMap((s) => (s.setFor?.kind === "profile" && s.setFor.names?.[0] !== undefined ? [s.setFor.names[0]] : [])))];
   const choices = (s: SettingView): readonly string[] | null => {
+    if (s.key === "profile") return profiles.length === 0 ? null : profiles;
+    if (s.pattern.endsWith(".<definition>.connection") || s.pattern.endsWith(".<selector>.connection")) return props.connections === null ? null : ["default", ...props.connections];
     const from = NAMES[s.key];
     return from === undefined ? null : from === "connections" ? props.connections : props.definitions;
   };
@@ -157,7 +161,7 @@ function SectionBody(props: SettingsViewProps & { shownSection: SectionShown }) 
       </div>
       {section.title === "Agents" ? (
         <p class="rpe-line rpe-meta">
-          Each agent's effort and limits are also on its page.{" "}
+          Each agent's connection, model, effort and limits are also on its page, and many agents and profiles are set at once there.{" "}
           <Button size="sm" variant="ghost" onClick={() => props.onGo("agents")}>
             Agents
           </Button>{" "}

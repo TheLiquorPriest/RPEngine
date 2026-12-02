@@ -67,6 +67,8 @@ export function refusalWords(refusal: JobRefusal): string {
       return `the part ${refusal.part} is missing, switched off, or not as a tag check needs it.`;
     case "point":
       return `job ${refusal.id}'s work holds no call ${refusal.call} to go back to.`;
+    case "too-large":
+      return `the ${refusal.agent}'s start is ${refusal.start} tokens and its model has room for ${refusal.room}: give it a connection with a larger window, or a smaller start.`;
   }
 }
 
@@ -78,6 +80,7 @@ export function refusalStatus(refusal: JobRefusal): number {
       return 404;
     case "limit":
     case "agent":
+    case "too-large":
       return 400;
     default:
       return 409;

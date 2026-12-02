@@ -4,7 +4,7 @@
 // so a tool nobody registers is plain. Its stack is the Files page's `files-stack`; its edits are the tree's own file routes. Every route is a
 // page's: it answers only for the user this RPE belongs to.
 
-import type { DeclaredTools, DefinitionRun, DefinitionSkill, LayerLevel, ListedDefinition, RegisteredTool, Scope } from "rp-harness/contract";
+import type { DeclaredTools, DefinitionRun, DefinitionSkill, LayerLevel, ListedDefinition, RegisteredTool, RunSource, Scope } from "rp-harness/contract";
 import { type Exactly, type Holds, type Infer, route, shape } from "../app";
 import { effort, layerLevel } from "../app/live";
 
@@ -33,10 +33,33 @@ const definitionLimits = shape.named(
   }),
 );
 
+const runSource = shape.named(
+  "RunSource",
+  "Where one of what an agent runs on comes from: its own setting (`agents.<definition>.connection`, `.model` or `.effort`, at the nearest level that sets it); the profile in force, by the row of its table that named it (`profiles.<profile>.<selector>`, the selector a definition's name, `lane:<lane>`, `tier:<tier>` or `*`); its connection's effort setting (`connections.<connection>.effort`, effort only); its definition's header; the user's default connection (connection only); the connection's own model or effort; or the provider's own (effort only).",
+  shape.union(
+    shape.object({ by: shape.literal("setting") }),
+    shape.object({ by: shape.literal("profile"), profile: T, selector: T }),
+    shape.object({ by: shape.literal("connection-setting") }),
+    shape.object({ by: shape.literal("definition") }),
+    shape.object({ by: shape.literal("default") }),
+    shape.object({ by: shape.literal("connection") }),
+    shape.object({ by: shape.literal("provider") }),
+  ),
+);
+type SourceMirrored = Holds<Exactly<Infer<typeof runSource>, RunSource>>;
+
 const runsOn = shape.named(
   "DefinitionRun",
-  "What a definition runs on, resolved among the user's connections for the chat it is listed for, with what the settings there set for it standing over its header: the connection its header names (his default where it names none), that connection's model, the effort it thinks at (the settings' for its definition, else the settings' for its connection, else its definition's, else its connection's own), the level its model is really sent for that effort (the nearest it has where it has none so high; null where its provider's own default stands or no connection resolves), and the limits it is held to (its header's, each one the settings set standing over it; absent where none holds).",
-  shape.object({ connection: nullable(shape.object({ id: T, name: T })), model: nullable(T), effort: nullable(effort), sent: nullable(effort), limits: opt(definitionLimits) }),
+  "What a definition runs on, resolved among the user's connections for the chat it is listed for, each of the three field by field: the connection (its own setting, else the profile in force's nearest row that names one, else its header's `model:`, else his default), the model on it (its own setting, else the profile's, else the connection's own), and the effort it thinks at (its own setting, else the profile's, else the setting for its connection, else its definition's, else its connection's own); the level its model is really sent for that effort (the nearest it has where it has none so high; null where its provider's own default stands or no connection resolves); the limits it is held to (its header's, each one the settings set standing over it; absent where none holds); where each of the three comes from; and the profile in force for the chat (null where none is named, or the name is no profile).",
+  shape.object({
+    connection: nullable(shape.object({ id: T, name: T })),
+    model: nullable(T),
+    effort: nullable(effort),
+    sent: nullable(effort),
+    limits: opt(definitionLimits),
+    from: shape.object({ connection: runSource, model: runSource, effort: runSource }),
+    profile: nullable(T),
+  }),
 );
 type RunMirrored = Holds<Exactly<Infer<typeof runsOn>, DefinitionRun>>;
 
@@ -116,7 +139,7 @@ const skillsReply = shape.named(
   }),
 );
 
-export type Mirrors = [RunMirrored, AgentMirrored, RegisteredMirrored, SkillMirrored];
+export type Mirrors = [SourceMirrored, RunMirrored, AgentMirrored, RegisteredMirrored, SkillMirrored];
 
 /** A skill's file as it stands at a scope: its description, the level that holds it, and its whole text's size in tokens. */
 export interface SkillSize {

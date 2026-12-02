@@ -240,7 +240,7 @@ export function readCast(client: Pick<RpeClient, "call">, chat: string, onChange
         // What the character definition runs on in this chat, for the confirm: the Agents page's own reading.
         client.call("GET /api/v1/agents", {}, { query: { chat } }).then(replyOf).then(
           (agents) => {
-            const run = agents.agents.find((a) => a.name === "character")?.runsOn ?? { connection: null, model: null, effort: null, sent: null };
+            const run = agents.agents.find((a) => a.name === "character")?.runsOn ?? { connection: null, model: null, effort: null, sent: null, from: { connection: { by: "default" }, model: { by: "connection" }, effort: { by: "provider" } }, profile: null };
             if (shown.takeIn?.stage === "asked") show({ takeIn: { ...shown.takeIn, runsOn: run } });
           },
           (error: unknown) => show({ takeIn: { ...asked, stage: "refused", problem: errorWords(error) } }),

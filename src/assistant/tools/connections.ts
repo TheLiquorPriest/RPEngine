@@ -4,7 +4,7 @@
 // writes or says a key or a sign-in's token: a connection is listed with whether a key is set, and a key or a sign-in is the
 // user's to give on the Connections page, which the tools' words say.
 
-import type { JsonValue } from "rp-harness/contract";
+import type { DefinitionRun, JsonValue } from "rp-harness/contract";
 import { type ConnectionShown, type ConnectionsService, connectionsService } from "../../app";
 import { TEXT } from "../../iface/kit";
 import { NO_CHAT } from "../../tree";
@@ -12,6 +12,9 @@ import { NO_SESSION } from "../../turn";
 import { webShownOf } from "../../turn/web";
 import { type AssistantCall, type AssistantFamily, receipt } from "../kit";
 import { refusing } from "../refused";
+
+/** Where each of what an agent runs on comes from. */
+type RunFrom = DefinitionRun["from"];
 
 function text(value: JsonValue | undefined): string {
   return typeof value === "string" ? value.trim() : "";
@@ -23,10 +26,10 @@ function serviceOf(call: AssistantCall): ConnectionsService {
   return connectionsService(turns.harness.models, turns.harness.jobs, () => call.deps.app.config.lumiverse.user ?? call.scope.user, call.deps.app.log);
 }
 
-/** Which agent of the thread's chat (or of the shared levels, in a talk of no chat) runs on which connection and model, as the Agents page says it. */
-async function agentsOf(call: AssistantCall): Promise<{ agent: string; off: boolean; connection: { id: string; name: string } | null; model: string | null; effort: string | null }[]> {
+/** Which agent of the thread's chat (or of the shared levels, in a talk of no chat) runs on which connection and model, as the Agents page says it: each of the three with where it comes from, and the profile in force. */
+async function agentsOf(call: AssistantCall): Promise<{ agent: string; off: boolean; connection: { id: string; name: string } | null; model: string | null; effort: string | null; from: RunFrom; profile: string | null }[]> {
   const found = await call.deps.turns().harness.definitions.list({ user: call.scope.user, chat: call.scope.chat ?? NO_CHAT, session: NO_SESSION });
-  return found.map((d) => ({ agent: d.name, off: d.off, connection: d.runsOn.connection === null ? null : { id: d.runsOn.connection.id, name: d.runsOn.connection.name }, model: d.runsOn.model, effort: d.runsOn.effort }));
+  return found.map((d) => ({ agent: d.name, off: d.off, connection: d.runsOn.connection === null ? null : { id: d.runsOn.connection.id, name: d.runsOn.connection.name }, model: d.runsOn.model, effort: d.runsOn.effort, from: d.runsOn.from, profile: d.runsOn.profile }));
 }
 
 /** A connection as the tool tells it: the page's view, whose key is only whether one is set. */

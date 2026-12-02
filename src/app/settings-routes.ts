@@ -20,7 +20,7 @@ import type { InstallFact } from "./config";
 import { diskTexts, type LevelFile, readConfig } from "./config-read";
 import { oneFileAtATime, readText, writeWhole } from "./disk";
 import { type Exactly, type Holds, type Infer, type Mutually, route, RouteError, shape } from "./routes";
-import { type Effect, EFFECT_WORDS, groupOf, isMapping, keyFor, type Mapping, pathOf, SECTIONS, type Setting, type SettingAdvice, setFor, settingOfKey, type Takes, takenValue, takesWords, unitOf, valueAt } from "./setting-list";
+import { type Effect, EFFECT_WORDS, groupOf, isMapping, keyFor, type Mapping, type Names, pathOf, SECTIONS, type Setting, type SettingAdvice, setFor, settingOfKey, type Takes, takenValue, takesWords, unitOf, valueAt } from "./setting-list";
 import { LayoutRefused, withKeyAt, yamlMapping } from "./yaml";
 
 export const SETTINGS_PATH = "/api/v1/settings";
@@ -33,12 +33,19 @@ export interface SettingsDeps {
    * left out, unless `make` asks for it: a write at a chat's level makes the chat's folder as its first turn would, so that turn reads it.
    */
   levels(chat: string | null, make?: boolean): Promise<LevelFile[]>;
+  /** Every level's config file there is, whichever chat is open: the user's own, then each character's and each chat's, with where each is in words. */
+  everyLevel(): Promise<LevelFound[]>;
   /** The model layer's connections, for the settings set per connection. */
   connections(): Promise<{ id: string; name: string }[]>;
   /** The names of the agent definitions in force for a chat (null: as a new chat takes them), for the settings set per agent. */
   definitions(user: string, chat: string | null): Promise<string[]>;
   /** The install's facts, as config.json and the environment give them: listed, never written here. */
   facts(): InstallFact[];
+}
+
+/** A level's config file, with where it is in words: every chat, a character's chats, a chat. */
+export interface LevelFound extends LevelFile {
+  readonly where: string;
 }
 
 const T = shape.text();
@@ -81,8 +88,8 @@ type AdviceMirrored = Holds<Mutually<Infer<typeof advice>, Written<SettingAdvice
 
 const setForView = shape.named(
   "SetFor",
-  "What a setting set for one connection or one agent at a time is set for here: a connection or an agent definition, the name or id its key writes, the name the page shows, and whether one is in force now by that name.",
-  shape.object({ kind: shape.oneOf("connection", "definition"), key: T, name: T, known: shape.yesNo() }),
+  "What a setting set for one connection, one agent or one row of a profile at a time is set for here: a connection, an agent definition or a profile's row; the name or id its key writes (a profile's row: the profile and the selector, joined by a dot); the name the page shows; whether one is in force now by that name (a profile's row: its selector is `*` or a definition in force); and, for a key with more than one name, each name in turn (the profile, then the selector).",
+  shape.object({ kind: shape.oneOf("connection", "definition", "profile"), key: T, name: T, known: shape.yesNo(), names: shape.optional(shape.list(T)) }),
 );
 
 const settingView = shape.named(
@@ -90,7 +97,7 @@ const settingView = shape.named(
   "A setting as the Settings page shows it.",
   shape.object({
     key: shape.field(T, "As a config file writes it; one set for a connection or an agent names it."),
-    pattern: shape.field(T, "The key as declared, with `<connection>` or `<definition>` where it names one: the same for every connection's or agent's."),
+    pattern: shape.field(T, "The key as declared, with `<connection>`, `<definition>`, `<profile>` or `<selector>` where it names one: the same for every connection's, agent's or profile's row."),
     name: shape.field(T, "What the page calls it."),
     about: shape.field(T, "One line on what it does."),
     section: shape.field(T, "The section of the page it is shown in."),
@@ -145,6 +152,17 @@ const settingsWrite = shape.named(
 );
 export type SettingsWrite = Infer<typeof settingsWrite>;
 
+const settingsWriteMany = shape.named(
+  "SettingsWriteMany",
+  "Many keys written at one level in one write of its config file, a chat's or a character's naming the chat (a character's: any chat of that character): each key with its value (null sets `~`), or `remove: true` to take the key away at that level. Each value is checked as one write is; all are written, or none.",
+  shape.object({
+    level: layerLevel,
+    chat: shape.optional(shape.nullable(shape.text({ blank: false }))),
+    writes: shape.list(shape.object({ key: shape.text({ blank: false }), value: shape.field(shape.nullable(shape.json()), "The value; null sets `~`. Passed over where `remove` is true."), remove: shape.optional(shape.literal(true)) })),
+  }),
+);
+export type SettingsWriteMany = Infer<typeof settingsWriteMany>;
+
 /** Every setting as the levels' files stand now, for a chat's levels (null: those every chat shares). */
 async function settingsNow(deps: SettingsDeps, user: string, chat: string | null): Promise<SettingsReply> {
   const files = await deps.levels(chat);
@@ -152,11 +170,15 @@ async function settingsNow(deps: SettingsDeps, user: string, chat: string | null
   const read = readConfig(await diskTexts(files), null, deps.settings);
   const [connections, definitions] = await Promise.all([deps.connections(), deps.definitions(user, chat)]);
   const settings: SettingView[] = [];
+  // Every row of every profile a file sets any field of, by the profile and then the selector: each field shown on each row.
+  const profileRows = new Map<string, string[]>();
+  for (const def of deps.settings) if (setFor(def) === "profile") for (const names of read.namedAll(def)) profileRows.set(names.join("\n"), names);
+  const rows = [...profileRows.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([, names]) => names);
   // In the order of the page's sections and of the groups within each; the registry's order within a group (`sort` keeps it).
   for (const def of [...deps.settings].sort((a, b) => groupOf(a).order - groupOf(b).order)) {
     const { section, group } = groupOf(def);
     const view = (named?: Infer<typeof setForView>): SettingView => {
-      const name = named?.key;
+      const name = named?.names ?? named?.key;
       const deciding = read.deciding(def, name);
       const { value, passed } = read.read(def, name);
       return {
@@ -191,7 +213,7 @@ async function settingsNow(deps: SettingsDeps, user: string, chat: string | null
       };
     };
     const kind = setFor(def);
-    const named = new Set(kind === null ? [] : read.named(def));
+    const named = new Set(kind === null || kind === "profile" ? [] : read.named(def));
     if (kind === null) settings.push(view());
     else if (kind === "connection") {
       // Each connection under each name or id a file sets it by, or by its id where none does; then the names no connection has.
@@ -201,14 +223,92 @@ async function settingsNow(deps: SettingsDeps, user: string, chat: string | null
       }
       const known = new Set(connections.flatMap((c) => [c.id, c.name]));
       for (const key of [...named].filter((key) => !known.has(key)).sort()) settings.push(view({ kind, key, name: key, known: false }));
-    } else {
+    } else if (kind === "definition") {
       // Each definition in force, by its name; then the names a file sets it for that no definition in force has.
       for (const d of definitions) settings.push(view({ kind, key: d, name: d, known: true }));
       const known = new Set(definitions);
       for (const key of [...named].filter((key) => !known.has(key)).sort()) settings.push(view({ kind, key, name: key, known: false }));
+    } else {
+      const known = new Set(["*", ...definitions]);
+      for (const names of rows) settings.push(view({ kind, key: names.join("."), name: names.join(" · "), known: known.has(names[1] ?? ""), names }));
     }
   }
   return { chat, sections: SECTIONS.map((s) => ({ ...s })), files: read.levels.map((l) => ({ level: l.level, file: l.file, problem: l.problem })), settings, facts: deps.facts() };
+}
+
+/** A key checked for a level: its setting, the names its key writes, and what is written there; undefined takes the key away. */
+interface CheckedWrite {
+  key: string;
+  def: Setting;
+  name: Names | undefined;
+  value: JsonValue | undefined;
+}
+
+/** Refused, in RPE's words, for the shipped file and for a chat's or a character's level with no chat named. */
+function checkedLevel(level: LayerLevel, chat: string | null): void {
+  if (level === "shipped") throw new RouteError(400, "The shipped file is never written: set the value at the global level, a character's or a chat's.");
+  if ((level === "chat" || level === "character") && chat === null) throw new RouteError(400, level === "chat" ? 'Name the chat whose level this is: "chat": "<its id>".' : 'Name a chat of the character whose level this is: "chat": "<its id>".');
+}
+
+/** A key to write at `level`: `value` written (null takes it away, unless `none`), or `~` with `none`. Refused for a key no setting has, a level it is not read from, and a value it does not take. */
+function checkedWrite(settings: readonly Setting[], level: LayerLevel, key: string, value: JsonValue, none: boolean): CheckedWrite {
+  const found = settingOfKey(settings, key);
+  if (found === null) throw new RouteError(400, `RPE reads no setting "${key}".`);
+  const { def, name } = found;
+  if (def.levels !== undefined && !def.levels.includes(level)) throw new RouteError(400, `${key} is read from the ${def.levels.filter((l) => l !== "shipped").join(" and ")} level alone.`);
+  if (none) {
+    if (def.orNone !== true) throw new RouteError(400, `${key} takes no ~: it takes ${takesWords(def)}.`);
+    return { key, def, name, value: null };
+  }
+  if (value === null) return { key, def, name, value: undefined };
+  const taken = takenValue(def, value, key, true);
+  if (!taken.ok) throw new RouteError(400, taken.why);
+  return { key, def, name, value: taken.value };
+}
+
+/** A config file's text with one key written, only its own lines changed. */
+function splicedWith(settings: readonly Setting[], text: string, file: string, write: CheckedWrite): string {
+  let doc: Record<string, unknown>;
+  try {
+    doc = yamlMapping(text, file);
+  } catch (error) {
+    throw new RouteError(409, error instanceof Error ? error.message : String(error));
+  }
+  const full = pathOf(write.def, write.name);
+  const parent = full.slice(0, -1);
+  let path = full;
+  let written = write.value;
+  // A key written short at this level (`hold: true` for `hold: { on: true }`): its own setting is written in its place, and
+  // another key of that mapping is written with the short one's value kept beside it.
+  const above = valueAt(doc as Mapping, parent);
+  if (above !== undefined && !isMapping(above)) {
+    const short = settings.find((d) => d.short === true && JSON.stringify(pathOf(d).slice(0, -1)) === JSON.stringify(parent));
+    if (short === write.def) path = parent;
+    else if (short !== undefined) {
+      path = parent;
+      written = { [pathOf(short).at(-1) ?? ""]: above, ...(write.value === undefined ? {} : { [full.at(-1) ?? ""]: write.value }) };
+    }
+  }
+  try {
+    return withKeyAt(text, path, written, file);
+  } catch (error) {
+    // His file in a layout the splice does not follow: nothing is written, and the answer names the line.
+    if (error instanceof LayoutRefused) throw new RouteError(409, error.message);
+    throw error;
+  }
+}
+
+/** Writes checked keys into one level's config file in one write: each key's own lines change, in order; any refused, nothing is written. */
+async function writeAt(deps: Pick<SettingsDeps, "settings" | "levels">, level: LayerLevel, chat: string | null, writes: readonly CheckedWrite[]): Promise<void> {
+  const target = (await deps.levels(chat, level === "chat" || level === "character")).find((l) => l.level === level);
+  if (target === undefined) throw new RouteError(409, `The ${level} level has no config file.`);
+  await oneFileAtATime(target.disk, async () => {
+    const before = (await readText(target.disk)) ?? "";
+    const text = writes.reduce((at, write) => splicedWith(deps.settings, at, target.file, write), before);
+    if (text === before) return;
+    await mkdir(dirname(target.disk), { recursive: true });
+    await writeWhole(target.disk, text);
+  });
 }
 
 /**
@@ -218,58 +318,123 @@ async function settingsNow(deps: SettingsDeps, user: string, chat: string | null
  */
 export async function writeSetting(deps: Pick<SettingsDeps, "settings" | "levels">, asked: SettingsWrite): Promise<void> {
   if (asked.value === undefined && asked.none !== true) throw new RouteError(400, 'Send the setting\'s "value" (null takes the key away at that level), or "none": true to set ~.');
-  const body = { level: asked.level, chat: asked.chat ?? null, key: asked.key, value: asked.value ?? null, none: asked.none === true };
-  if (body.level === "shipped") throw new RouteError(400, "The shipped file is never written: set the value at the global level, a character's or a chat's.");
-  if ((body.level === "chat" || body.level === "character") && body.chat === null) throw new RouteError(400, body.level === "chat" ? 'Name the chat whose level this is: "chat": "<its id>".' : 'Name a chat of the character whose level this is: "chat": "<its id>".');
-  const found = settingOfKey(deps.settings, body.key);
-  if (found === null) throw new RouteError(400, `RPE reads no setting "${body.key}".`);
-  const { def, name } = found;
-  if (def.levels !== undefined && !def.levels.includes(body.level)) throw new RouteError(400, `${body.key} is read from the ${def.levels.filter((l) => l !== "shipped").join(" and ")} level alone.`);
-  let value: JsonValue | undefined;
-  if (body.none) {
-    if (def.orNone !== true) throw new RouteError(400, `${body.key} takes no ~: it takes ${takesWords(def)}.`);
-    value = null;
-  } else if (body.value !== null) {
-    const taken = takenValue(def, body.value, body.key, true);
-    if (!taken.ok) throw new RouteError(400, taken.why);
-    value = taken.value;
+  const chat = asked.chat ?? null;
+  checkedLevel(asked.level, chat);
+  await writeAt(deps, asked.level, chat, [checkedWrite(deps.settings, asked.level, asked.key, asked.value ?? null, asked.none === true)]);
+}
+
+/**
+ * Writes many settings into one level's config file in one write, each checked as one write is, in order: all of them, or none,
+ * refused naming the first key that cannot be written.
+ */
+export async function writeSettings(deps: Pick<SettingsDeps, "settings" | "levels">, asked: SettingsWriteMany): Promise<void> {
+  const chat = asked.chat ?? null;
+  checkedLevel(asked.level, chat);
+  const writes = asked.writes.map((w) => (w.remove === true ? checkedWrite(deps.settings, asked.level, w.key, null, false) : checkedWrite(deps.settings, asked.level, w.key, w.value, w.value === null)));
+  if (writes.length === 0) return;
+  await writeAt(deps, asked.level, chat, writes);
+}
+
+// ---------------------------------------------------------------- a profile renamed or removed, at every level
+
+const profileNaming = shape.named("ProfileNaming", "A level whose config file names a profile as the one in force: its level, and where it is in words (every chat, a character's chats, a chat).", shape.object({ level: layerLevel, where: T }));
+
+const profileNamingReply = shape.named("ProfileNamingReply", "Every level, of every character and every chat whether open or not, whose config file names the profile as the one in force.", shape.object({ profile: T, levels: shape.list(profileNaming) }));
+
+const profileChange = shape.named(
+  "ProfileChange",
+  "A profile renamed (`to`: its new name, which holds no dot and no other profile has) or removed (`to`: null).",
+  shape.object({ profile: shape.text({ blank: false }), to: shape.nullable(shape.text({ blank: false })) }),
+);
+
+const profileChanged = shape.named(
+  "ProfileChanged",
+  "The profile renamed or removed, and every level whose `profile` named it: renamed, each now names the new name; removed, each is taken back to no profile.",
+  shape.object({ profile: T, to: shape.nullable(T), levels: shape.list(profileNaming) }),
+);
+
+/** A level's file as read for a change at every level: its text (null where there is none) and what it holds. Refused, naming it, where it does not read: what it names cannot be known. */
+async function readLevel(found: LevelFound): Promise<{ found: LevelFound; text: string | null; doc: Mapping }> {
+  const text = await readText(found.disk);
+  if (text === null) return { found, text, doc: {} };
+  try {
+    return { found, text, doc: yamlMapping(text, found.file) as Mapping };
+  } catch (error) {
+    throw new RouteError(409, `The file of ${found.where} does not read, so whether it names the profile cannot be known; nothing was changed. ${error instanceof Error ? error.message : String(error)}`);
   }
-  const target = (await deps.levels(body.chat, body.level === "chat" || body.level === "character")).find((l) => l.level === body.level);
-  if (target === undefined) throw new RouteError(409, `The ${body.level} level has no config file.`);
-  await oneFileAtATime(target.disk, async () => {
-    const text = (await readText(target.disk)) ?? "";
-    let doc: Record<string, unknown>;
-    try {
-      doc = yamlMapping(text, target.file);
-    } catch (error) {
-      throw new RouteError(409, error instanceof Error ? error.message : String(error));
+}
+
+/** Every level whose config file names `profile` as the one in force, with its text. */
+async function levelsNaming(deps: Pick<SettingsDeps, "everyLevel">, profile: string): Promise<{ found: LevelFound; text: string | null; doc: Mapping }[]> {
+  const read = await Promise.all((await deps.everyLevel()).map(readLevel));
+  return read.filter((l) => l.doc.profile === profile);
+}
+
+/** A file's text with the key at `path` written (undefined takes it away), refused where his layout does not let it be. */
+function spliced(text: string, path: readonly string[], value: JsonValue | undefined, file: string): string {
+  try {
+    return withKeyAt(text, path, value, file);
+  } catch (error) {
+    if (error instanceof LayoutRefused) throw new RouteError(409, `${error.message} Nothing was changed.`);
+    throw error;
+  }
+}
+
+interface FileEdit {
+  found: LevelFound;
+  before: string | null;
+  after: string;
+}
+
+/**
+ * Writes each file's new text, all of them or none: a file changed since it was read is refused, and each file written before the
+ * refusal, or before a write that failed, gets its old text back.
+ */
+async function writeAll(edits: readonly FileEdit[]): Promise<void> {
+  const done: FileEdit[] = [];
+  try {
+    for (const edit of edits) {
+      await oneFileAtATime(edit.found.disk, async () => {
+        if ((await readText(edit.found.disk)) !== edit.before) throw new RouteError(409, `The file of ${edit.found.where} changed while this was written; nothing was changed. Try again.`);
+        await mkdir(dirname(edit.found.disk), { recursive: true });
+        await writeWhole(edit.found.disk, edit.after);
+      });
+      done.push(edit);
     }
-    const full = pathOf(def, name);
-    const parent = full.slice(0, -1);
-    let path = full;
-    let written = value;
-    // A key written short at this level (`hold: true` for `hold: { on: true }`): its own setting is written in its place, and
-    // another key of that mapping is written with the short one's value kept beside it.
-    const above = valueAt(doc as Mapping, parent);
-    if (above !== undefined && !isMapping(above)) {
-      const short = deps.settings.find((d) => d.short === true && JSON.stringify(pathOf(d).slice(0, -1)) === JSON.stringify(parent));
-      if (short === def) path = parent;
-      else if (short !== undefined) {
-        path = parent;
-        written = { [pathOf(short).at(-1) ?? ""]: above, ...(value === undefined ? {} : { [full.at(-1) ?? ""]: value }) };
-      }
-    }
-    let spliced: string;
-    try {
-      spliced = withKeyAt(text, path, written, target.file);
-    } catch (error) {
-      // His file in a layout the splice does not follow: nothing is written, and the answer names the line.
-      if (error instanceof LayoutRefused) throw new RouteError(409, error.message);
-      throw error;
-    }
-    await mkdir(dirname(target.disk), { recursive: true });
-    await writeWhole(target.disk, spliced);
-  });
+  } catch (error) {
+    for (const edit of done.reverse()) await oneFileAtATime(edit.found.disk, () => writeWhole(edit.found.disk, edit.before ?? ""));
+    throw error;
+  }
+}
+
+/**
+ * Renames a profile (its table moved under the new name) or removes it (its table taken away), and moves every level whose `profile`
+ * names it, of every character and every chat whether open or not, to the new name, or takes it back to no profile: every file
+ * written, or none.
+ */
+export async function changeProfile(deps: Pick<SettingsDeps, "levels" | "everyLevel">, asked: Infer<typeof profileChange>): Promise<Infer<typeof profileChanged>> {
+  const { profile, to } = asked;
+  const global = (await deps.levels(null)).find((l) => l.level === "global");
+  if (global === undefined) throw new RouteError(409, "Your own level has no config file.");
+  const own = await readLevel({ ...global, where: "every chat" });
+  const tables = own.doc.profiles;
+  if (!isMapping(tables) || !Object.hasOwn(tables, profile)) throw new RouteError(404, `There is no profile ${profile}.`);
+  if (to !== null) {
+    if (to.includes(".")) throw new RouteError(400, `A profile's name holds no dot, and ${to} has one: choose a name without.`);
+    if (Object.hasOwn(tables, to)) throw new RouteError(400, `A profile named ${to} is there already: choose another name, or remove it first.`);
+  }
+  const naming = await levelsNaming(deps, profile);
+  // Each file's new text, the user's own first: its table moved or taken away, then each file's own `profile` where it names the profile.
+  const edits = new Map<string, FileEdit>();
+  let ownText = own.text ?? "";
+  if (to !== null) ownText = spliced(ownText, ["profiles", to], tables[profile] ?? null, own.found.file);
+  edits.set(own.found.disk, { found: own.found, before: own.text, after: spliced(ownText, ["profiles", profile], undefined, own.found.file) });
+  for (const level of naming) {
+    const held = edits.get(level.found.disk);
+    edits.set(level.found.disk, { found: held?.found ?? level.found, before: held?.before ?? level.text, after: spliced(held?.after ?? level.text ?? "", ["profile"], to ?? undefined, level.found.file) });
+  }
+  await writeAll([...edits.values()]);
+  return { profile, to, levels: naming.map((l) => ({ level: l.found.level, where: l.found.where })) };
 }
 
 const settingsValues = shape.named(
@@ -304,7 +469,7 @@ export function settingsService(deps: SettingsDeps): SettingsService {
   };
 }
 
-/** `GET` and `PUT /api/v1/settings`, and `GET /api/v1/settings/values`. */
+/** `GET` and `PUT /api/v1/settings`, `PUT /api/v1/settings/many`, and `GET /api/v1/settings/values`. */
 export function settingsRoutes(deps: SettingsDeps) {
   const service = settingsService(deps);
   return [
@@ -340,6 +505,39 @@ export function settingsRoutes(deps: SettingsDeps) {
       body: settingsWrite,
       reply: settingsReply,
       handle: ({ user, body }) => service.write(user, body),
+    }),
+    route({
+      method: "PUT",
+      path: `${SETTINGS_PATH}/many`,
+      access: "page",
+      group: "settings",
+      does: "Writes many settings into one level's config file in one write, as the user would write them (each key's own lines changed, in order), each value checked as one write is: all of them, or none, refused naming the first key that cannot be written. Answers every setting as it then stands. The Agents page sets many agents and saves profiles through it.",
+      body: settingsWriteMany,
+      reply: settingsReply,
+      handle: async ({ user, body }) => {
+        await writeSettings(deps, body);
+        return await settingsNow(deps, user, body.chat ?? null);
+      },
+    }),
+    route({
+      method: "GET",
+      path: `${SETTINGS_PATH}/profile/naming`,
+      access: "page",
+      group: "settings",
+      does: "Every level whose config file names a profile as the one in force (`profile`): yours, and every character's and every chat's, open or not, each with where it is in words. The Agents page names them before a profile is removed.",
+      query: { profile: shape.field(shape.text({ blank: false }), "The profile's name.") },
+      reply: profileNamingReply,
+      handle: async ({ query }) => ({ profile: query.profile, levels: (await levelsNaming(deps, query.profile)).map((l) => ({ level: l.found.level, where: l.found.where })) }),
+    }),
+    route({
+      method: "PUT",
+      path: `${SETTINGS_PATH}/profile`,
+      access: "page",
+      group: "settings",
+      does: "Renames a profile (`to` its new name) or removes it (`to` null): its table moved or taken away in your own file, and every level whose `profile` names it, of every character and every chat whether open or not, moved to the new name or taken back to no profile. Every file is written, or none; refused in plain words for a name with a dot, a name another profile has, a profile that is not there, and a file that does not read. Answers the levels it moved or took back.",
+      body: profileChange,
+      reply: profileChanged,
+      handle: ({ body }) => changeProfile(deps, body),
     }),
   ] as const;
 }

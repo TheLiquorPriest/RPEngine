@@ -1,9 +1,11 @@
 // The Agents page: a definition's file made again from the form (fields set, added or taken out, the rest of the header and the comments left as they
-// were, a field over several lines left alone), what a definition runs on in words, and a tool nobody registers marked.
+// were, a field over several lines left alone), what a definition runs on and where each comes from in words, the writes of the table and of a
+// profile, and a tool nobody registers marked.
 
 import { describe, expect, test } from "bun:test";
 import type { ListedDefinition, RegisteredTool } from "rp-harness/contract";
-import { runsWords, sortedAgents, toolStanding } from "../../src/ui/pages/agents";
+import { sortedAgents, toolStanding } from "../../src/ui/pages/agents";
+import { chosenWrites, fieldWords, levelsWords, profileNameProblem, sourceWords } from "../../src/ui/pages/agents/profiles";
 import { listLine, rewrite, splitFile } from "../../src/shared/definition-file";
 
 const FILE = `---\nname: gm\ndescription: Runs the world.\nmodel: default\n# the effort\neffort: medium\ntools: [world_apply, archive_search]\nreads:\n  - ALL-AGENTS\n---\nYou run the world.\n`;
@@ -24,12 +26,28 @@ describe("a definition's file made again", () => {
 });
 
 describe("what a definition runs on", () => {
-  const agent = (over: Partial<ListedDefinition> = {}): ListedDefinition => ({ name: "gm", description: "", path: "p", level: "shipped", replaces: [], off: false, tools: [], reads: [], given: [], runsOn: { connection: { id: "c1", name: "Flash" }, model: "deepseek-v4-flash", effort: "medium", sent: "medium" }, ...over });
+  const agent = (over: Partial<ListedDefinition> = {}): ListedDefinition => ({ name: "gm", description: "", path: "p", level: "shipped", replaces: [], off: false, tools: [], reads: [], given: [], runsOn: { connection: { id: "c1", name: "Flash" }, model: "deepseek-v4-flash", effort: "medium", sent: "medium", from: { connection: { by: "setting" }, model: { by: "connection" }, effort: { by: "definition" } }, profile: null }, ...over });
 
-  test("the connection, model and effort are said, and a definition with no connection says so; those in force come first", () => {
-    expect(runsWords(agent())).toBe("Flash · deepseek-v4-flash · medium");
-    expect(runsWords(agent({ runsOn: { connection: null, model: null, effort: null, sent: null } }))).toBe("no connection resolves");
+  test("the connection, model and effort are said with where each comes from, and a definition with no connection says so; those in force come first", () => {
+    expect(["connection", "model", "effort"].map((f) => fieldWords(agent(), f as "connection"))).toEqual(["Flash", "deepseek-v4-flash", "medium"]);
+    expect(fieldWords(agent({ runsOn: { ...agent().runsOn, effort: "max", sent: "high" } }), "effort")).toBe("max (sent high)");
+    expect(fieldWords(agent({ runsOn: { connection: null, model: null, effort: null, sent: null, from: { connection: { by: "default" }, model: { by: "connection" }, effort: { by: "provider" } }, profile: null } }), "connection")).toBe("none resolves");
+    expect(sourceWords({ by: "setting" }, "chat")).toBe("its own setting, for this chat");
+    expect(sourceWords({ by: "profile", profile: "quick", selector: "*" }, null)).toBe("the profile quick, every agent's row");
     expect(sortedAgents([agent({ name: "b", off: true }), agent({ name: "c" }), agent({ name: "a" })]).map((a) => a.name)).toEqual(["a", "c", "b"]);
+  });
+
+  test("three agents chosen and one press set nine keys; a field left as it is writes nothing, and back takes each away", () => {
+    const set = chosenWrites(["a", "b", "c"], { connection: { do: "set", value: "Flash" }, model: { do: "none" }, effort: { do: "set", value: "low" } });
+    expect(set.length).toBe(9);
+    expect(set.slice(0, 3)).toEqual([{ key: "agents.a.connection", value: "Flash" }, { key: "agents.a.model", value: null }, { key: "agents.a.effort", value: "low" }]);
+    expect(chosenWrites(["a"], { connection: { do: "leave" }, model: { do: "leave" }, effort: { do: "back" } })).toEqual([{ key: "agents.a.effort", value: null, remove: true }]);
+  });
+
+  test("a profile's name with a dot is refused in plain words; the levels moved are counted and named", () => {
+    expect(profileNameProblem("quick.2", new Set())).toBe("A profile's name can't hold a dot: leave the dot out.");
+    expect(profileNameProblem("quick", new Set(["quick"]))).toContain("is there already");
+    expect(levelsWords([{ where: "every chat" }, { where: "the chat The quay" }])).toBe("2 levels: every chat, the chat The quay");
   });
 
   test("a tool nobody registers is marked, one the registry holds says its family and whose it is", () => {

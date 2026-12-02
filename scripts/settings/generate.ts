@@ -85,7 +85,7 @@ A value a setting does not take is passed over, with a line in RPE's log naming 
 
 Each row says when a change is in force: at the setting's next use, from the next turn, or from RPE's next start. The Settings page lists every setting with its value, its default and the file it comes from, and writes one key into a file at a level, keeping your comments.
 
-**Per connection, per agent.** A key with \`<connection>\` in it is set for one model connection at a time, named by its name or its id; one with \`<definition>\`, for one agent definition, named by its name. The Settings page shows each as a table, a row for each connection or agent.
+**Per connection, per agent, per profile.** A key with \`<connection>\` in it is set for one model connection at a time, named by its name or its id; one with \`<definition>\`, for one agent definition, named by its name. A key with \`<profile>\` and \`<selector>\` is a row of a profile: \`<profile>\` is the profile's name (it holds no dot), and \`<selector>\` what the row is for: an agent definition by its name, \`lane:<lane>\`, \`tier:<tier>\` or \`*\` for every agent. The setting \`profile\` names the profile in force, in your global file for every chat or in a chat's for that chat alone. The Settings page shows each as a table, a row for each connection, agent or profile's row; the Agents page sets many agents and their profiles at once.
 
 **No hard cap.** A setting takes any value that has a meaning. Past what is usual, its row says what such a value does, and the value is taken.
 `;
