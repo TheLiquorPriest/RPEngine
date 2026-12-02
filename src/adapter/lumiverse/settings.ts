@@ -17,7 +17,7 @@
 //     reads: { rereads: 3, breakdownReplies: 10, keepSeconds: 15, kept: 32 }  a changing chat's rereads; newest replies asked for a stored breakdown; seconds a read over HTTP is held; chats, books and presets held at once
 //     dryRun: { waitSeconds: 10 }        seconds a dry run is waited for before the reply goes on without its names
 //     stream: { commentSeconds: 5 }      seconds a reply's stream may send nothing before a comment line keeps its connection
-//     reply: { holdSeconds: 540, removeEmpty: false }  seconds after a reply asked for whole arrives at which its turn stops with what it has;
+//     reply: { holdSeconds: 540, removeEmpty: true }  seconds after a reply asked for whole arrives at which its turn stops with what it has;
 //                                        whether RPE deletes the empty reply a turn left when it failed or was stopped before its first word
 //     relay:
 //       flushSeconds: 0.25               seconds between a page's frames
@@ -160,13 +160,14 @@ export const UNTAGGED_WHILE_AWAITED = {
 } as const satisfies Setting;
 
 /**
- * `lumiverse.reply.removeEmpty`: off as shipped, which is the plan's own behaviour (§4.2's table of what RPE writes in Lumiverse is closed):
- * the empty reply Lumiverse keeps when a turn fails or is stopped before its first word stays, its thinking saying why. On, RPE deletes
- * it (the message, or the swipe the turn added), only while its text is still empty: a write to his chat RPE otherwise never makes.
+ * `lumiverse.reply.removeEmpty`: on as shipped, past the plan's §4.2 table of what RPE writes in Lumiverse: the
+ * empty reply Lumiverse keeps when a turn fails or is stopped before its first word is deleted (the message, or the swipe the turn added),
+ * once Lumiverse says the generation ended and only while its text is still empty. One it did not take (a restart cut the turn, or the
+ * removal failed) stays, and its line says what to do with it. Off, every such reply stays, its thinking saying why.
  */
 export const REMOVE_EMPTY_REPLY = {
   key: "lumiverse.reply.removeEmpty",
-  default: false,
+  default: true,
   takes: { type: "yesNo" },
   levels: GLOBAL,
   perConnection: false,

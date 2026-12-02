@@ -554,7 +554,7 @@ export function TurnView(props: TurnViewProps) {
           actions={props.onOpenSetting === undefined ? undefined : <Button onClick={() => props.onOpenSetting?.(REMOVE_EMPTY_SETTING)}>Take away an empty reply a failed or stopped turn left</Button>}
         >
           <span data-empty-reply={turn.emptyReply}>
-            This turn ended before a word of its reply went out, and Lumiverse kept an empty reply for it, whose thinking holds RPE's progress lines and why it ended. Swipe it or delete it in Lumiverse. If you would rather RPE took such replies away itself, switch that setting on: it is a write to your chat that RPE otherwise never makes.
+            This turn ended before a word of its reply went out, and Lumiverse kept an empty reply for it, whose thinking holds RPE's progress lines and why it ended. Swipe it or delete it in Lumiverse. Where that setting is on (as shipped), RPE takes such replies away itself once Lumiverse says their generation ended; this one it did not take, because a restart cut its turn, the delete failed, or the setting is off.
           </span>
         </Banner>
       )}

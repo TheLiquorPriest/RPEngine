@@ -36,8 +36,8 @@ test("a turn that reaches a limit after its reply went out names the limit and i
 });
 
 test("the empty reply a turn that failed before its first word left in the chat has its line as soon as the turn's end is recorded", async () => {
-  // Let go as it ends, where turns are not kept to go on with (resume.turns off): its empty reply stays with its line.
-  const b = await openTurnBed({ global: "limits:\n  turn:\n    calls: 0\nresume:\n  turns: false\n", answers: [] });
+  // Let go as it ends, where turns are not kept to go on with (resume.turns off), with the setting that takes it away off: its empty reply stays with its line.
+  const b = await openTurnBed({ global: "limits:\n  turn:\n    calls: 0\nresume:\n  turns: false\nlumiverse:\n  reply:\n    removeEmpty: false\n", answers: [] });
   beds.push(b);
   b.host.send(CHAT, "I climb the stairs.");
   const out = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });

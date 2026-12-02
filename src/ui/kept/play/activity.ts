@@ -100,8 +100,9 @@ export function foldRun(chat: string, before: RunLine, events: readonly LiveEven
     }
     if (event.kind === "empty_reply") {
       const { turn, off } = event.data;
+      // Told as it happened, `off` says the setting was off; read late it is not known, and the reply stands all the same: the offer holds either way.
       const words = off
-        ? "Its empty reply stays in your chat: swipe it or delete it in Lumiverse, or switch on “Take away an empty reply a failed or stopped turn left” in Settings."
+        ? "Its empty reply stays in your chat: swipe it or delete it in Lumiverse. RPE takes such replies away itself only where “Take away an empty reply a failed or stopped turn left” is on in Settings, and only once Lumiverse says their generation ended."
         : "Its empty reply stays in your chat, as RPE could not take it away: swipe it or delete it in Lumiverse.";
       const ended = line.activity?.state === "failed" && line.activity.turn === turn ? line.activity.label : ENDED_EMPTY;
       line = { held: false, activity: { chatId: chat, turn, state: "failed", label: `${ended} ${words}`, since: event.at }, empty: { turn, words } };
