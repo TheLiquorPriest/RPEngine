@@ -6,6 +6,7 @@
 // the pill's details share one content: time, place, scene, weather and cash with ✎ fixes, this
 // turn's calls, the clock toggle, Map and Actions.
 
+import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { FixTarget, HudView, StateView } from "../shared/state-view";
 import { useApp, useView } from "./app";
@@ -332,26 +333,32 @@ export function WorldSheet(props: { desk: boolean; onClose(): void; onHeight(hei
   );
 }
 
+/** Whether the phone's status line draws in full for `view`: the chat plays a world whose HUD has its values. */
+export function statusLineFull(view: StateView | null): view is StateView & { hud: HudView } {
+  return view !== null && view.hud !== null && view.status !== "not_world";
+}
+
 /**
  * The phone's status line, docked above the message input: time · place · cash, the engine
- * working or paused, and Act for the action sheet. Tapping the line opens the World sheet. It shows
- * in world chats on mobile only; on wider screens the floating pill does this job.
+ * working or paused, `extra` (the composer's controls), and Act for the action sheet. Tapping the line
+ * opens the World sheet. It shows in world chats on mobile only; on wider screens the floating pill does
+ * this job.
  */
-export function StatusLine(props: { waiting?: string | null }) {
+export function StatusLine(props: { waiting?: string | null; extra?: ComponentChildren }) {
   const waiting = props.waiting ?? null;
   const app = useApp();
   const view = useView();
   const mobile = useSelect(app.host.viewport, (vp) => isMobile(vp));
-  const hud = view?.hud ?? null;
   const activity = useSelect(app.sync, (state) => state.activity);
-  if (mobile && waiting !== null && (!view || !hud))
+  if (mobile && waiting !== null && !view?.hud)
     return (
       <div class="lre-chat-status" data-lre-status role="status" aria-live="polite">
         <span class="lre-chat-pulse" aria-hidden="true" />
         <span class="lre-chat-status-text">{waiting}</span>
       </div>
     );
-  if (!mobile || !view || !hud || view.status === "not_world") return null;
+  if (!mobile || !statusLineFull(view)) return null;
+  const hud = view.hud;
   const cash = cashText(hud.cash);
   const said = [clockText(hud), hud.clock.paused ? "clock paused" : null, hud.place?.name ?? null, cash, view.status === "paused" ? "paused" : view.status === "in_flight" ? "a turn is in progress" : null].filter((part) => part !== null);
   return (
@@ -383,6 +390,7 @@ export function StatusLine(props: { waiting?: string | null }) {
       {activity?.state === "failed" ? <ActivityLine compact /> : null}
       <NotCarriedPresses view={view} />
       <WaitingPress view={view} />
+      {props.extra}
       <Button variant="primary" size="sm" icon="bolt" title="Actions" onClick={() => void app.overlays.openPalette("actions")}>
         Act
       </Button>

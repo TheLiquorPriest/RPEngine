@@ -17,8 +17,13 @@ export const CHAT_SURFACES_CSS = `
 .rpe-chat-ctl-btn[data-set=true]{border-color:var(--lre-accent);background:var(--lre-accent-soft)}
 .rpe-chat-ctl-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .rpe-chat-ctl-value{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:9em}
-.rpe-chat-pop{position:fixed;z-index:2147483000;box-sizing:border-box;width:min(20rem,calc(100vw - 16px));max-height:min(60vh,26rem);overflow:auto;overscroll-behavior:contain;padding:var(--lre-s2);border-radius:var(--lre-r-lg);border:1px solid var(--lre-border);background:var(--lre-surface);color:var(--lre-fg);box-shadow:var(--lre-shadow-lg);display:flex;flex-direction:column;gap:var(--lre-s1)}
+.rpe-chat-fold{flex:none;position:relative;width:var(--lre-tap);height:var(--lre-tap);padding:0;justify-content:center}
+.rpe-chat-fold[data-set=true]::after{content:"";position:absolute;top:var(--lre-s1);right:var(--lre-s1);width:var(--lre-s2);height:var(--lre-s2);border-radius:50%;background:var(--lre-accent)}
+.lre-chat-status>.rpe-chat-controls{flex:none}
+.rpe-chat-pop{position:fixed;z-index:2147483000;box-sizing:border-box;width:min(20rem,calc(100vw - 16px));max-height:min(60vh,26rem,var(--rpe-pop-room,100vh));overflow:auto;overscroll-behavior:contain;padding:var(--lre-s2);border-radius:var(--lre-r-lg);border:1px solid var(--lre-border);background:var(--lre-bar-bg);color:var(--lre-fg);box-shadow:var(--lre-shadow-lg);display:flex;flex-direction:column;gap:var(--lre-s1)}
 .rpe-chat-pop-head{font-size:var(--lre-fs-xs);font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--lre-muted);padding:0 var(--lre-s1)}
+.rpe-chat-pop-part{display:flex;flex-direction:column;gap:var(--lre-s1)}
+.rpe-chat-pop-part+.rpe-chat-pop-part{margin-top:var(--lre-s1);padding-top:var(--lre-s2);border-top:1px solid var(--lre-hairline)}
 .rpe-chat-opt{display:flex;flex-direction:column;align-items:flex-start;gap:0;min-height:var(--lre-tap);padding:var(--lre-s1) var(--lre-s2);border-radius:var(--lre-r);border:1px solid transparent;background:transparent;text-align:left;width:100%}
 .rpe-chat-opt:hover{background:var(--lre-hover)}
 .rpe-chat-opt[aria-checked=true]{border-color:var(--lre-accent);background:var(--lre-accent-soft)}
