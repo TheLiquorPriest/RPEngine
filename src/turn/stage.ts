@@ -125,12 +125,13 @@ export function namedStretches(store: Store, user: string, chat: string, turn: s
 /**
  * The stage at each of `turns`, each read from the state the store folded at that turn, laid over the line of the deepest one so the
  * line's messages are worked out once. A turn asked for that its own reading does not hold (one the store has no line to) is left out.
+ * `out` holds what an earlier attempt at the same read found, and gains each turn as it is read: a read made again after a fold was
+ * refused (`Store.afar`) goes on from the turn it stopped at, what it read before not folded again.
  */
-export function stagesAt(store: Store, user: string, chat: string, turns: readonly string[]): Map<string, Stage> {
-  const out = new Map<string, Stage>();
+export function stagesAt(store: Store, user: string, chat: string, turns: readonly string[], out = new Map<string, Stage>()): Map<string, Stage> {
   const u = store.user(user);
   if (u.chat(chat) === null) return out;
-  const left = new Set(turns);
+  const left = new Set(turns.filter((t) => !out.has(t)));
   for (const deepest of [...turns].reverse()) {
     if (!left.has(deepest)) continue;
     const at = storyAt(u, chat, deepest);
@@ -158,12 +159,12 @@ function sceneRef(scene: { id: string; fields: Readonly<Record<string, unknown>>
 /**
  * The scene each of `turns` was played in, read from the state the store folded at that turn as `stagesAt` reads it: the scene the record
  * holds open there, or the one that turn closed; null for a turn played in none. A turn its own reading does not hold is left out.
+ * `out`, as `stagesAt`'s: what an earlier attempt at the same read found, its turns not read again.
  */
-export function scenesOf(store: Store, user: string, chat: string, turns: readonly string[]): Map<string, SceneRef | null> {
-  const out = new Map<string, SceneRef | null>();
+export function scenesOf(store: Store, user: string, chat: string, turns: readonly string[], out = new Map<string, SceneRef | null>()): Map<string, SceneRef | null> {
   const u = store.user(user);
   if (u.chat(chat) === null) return out;
-  const left = new Set(turns);
+  const left = new Set(turns.filter((t) => !out.has(t)));
   for (const deepest of [...turns].reverse()) {
     if (!left.has(deepest)) continue;
     const at = storyAt(u, chat, deepest);

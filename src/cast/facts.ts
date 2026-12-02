@@ -289,7 +289,7 @@ export function castFacts(deps: {
           }
         }
         // The moments of the other turns on the path they hold perceptions of, read once.
-        const others = [...new Set([...out.values()].flatMap((g) => [...(g.character === null ? [] : (perceivedIn.get(g.character) ?? []))].filter((t) => !stage.has(t) && at.order.has(t))))];
+        const others = [...new Set([...out.values()].flatMap((g) => [...(g.character === null ? [] : (perceivedIn.get(g.character) ?? []))].filter((t) => !stage.has(t) && at.order.has(t))))].sort((a, b) => (at.order.get(a) ?? 0) - (at.order.get(b) ?? 0));
         const more = others.length === 0 ? new Map<string, StageRead>() : await deps.onStage({ user: scope.user, chat: scope.chat }, others);
         const moment = (t: string): string | null => momentOf(stage.get(t) ?? more.get(t));
         return [...out.values()].flatMap((g) => {
