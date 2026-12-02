@@ -9,8 +9,10 @@
 // answers the whole call, and nothing is recorded. The user's setting for the story lane is not asked
 // here: the tool is a write to that lane, so the harness's gate holds the call by it before it runs,
 // once. What goes ahead is recorded in one queued write, the lore lane's overlays included, and the
-// answer says what each operation wrote, how its item now stands, and what did not add up. Its receipt
-// (plan §5.2) is each operation's number, its op and the id it wrote under.
+// answer says what each operation wrote, how its item now stands, and what did not add up. A new item the
+// turn already holds word for word (a turn gone on with writes again what it wrote before it stopped) is
+// not written again: the answer names that item and says it stands. Its receipt (plan §5.2) is each
+// operation's number, its op and the id it wrote under.
 
 import type { AgentRef, JsonObject, JsonValue } from "rp-harness/contract";
 import type { Reply } from "../iface/kit";
@@ -18,6 +20,7 @@ import { MARKS, type Provenance, provenanceData, provenanceLeniently, type Stamp
 import { type Fields, type Lines, textOf } from "../iface/texts";
 import { DRAFT_TIERS } from "../shared/ledger";
 import { isRecord } from "../shared/json";
+import { jsonEqual } from "../shared/json-patch";
 import { type Lane, STANDINGS, type Standing, type TreeView } from "../store";
 import { questRefOf } from "../quests/read";
 import { allSpans, itemView, nearIds, placeRefOf, recordOr, STORY_DEFAULTS, type StoryCall, type StoryClock, storyClock, type StoryToolSpec, treeOf, valueView } from "./kit";
@@ -104,6 +107,8 @@ interface Planned {
   reports: Unread[];
   /** Where it comes from, how exact and how sure; none for a page's correction, which is the player's. */
   prov?: Provenance;
+  /** A new item the turn already holds word for word: `item` is that item, and nothing is written. */
+  stands?: true;
 }
 
 interface PlannedOverlay {
@@ -216,6 +221,9 @@ function readArg(r: Reading, n: number, op: string, field: string, kind: Kind, s
   }
 }
 
+/** The stand-in id a new item of a call is held by until it is written. */
+const STAND_IN = "new:";
+
 /** The item an operation writes: one named by id, a new one, the current scene or chapter, or the one its key names. */
 function findItem(r: Reading, def: OpDef, n: number, raw: JsonObject, value: JsonObject): { item: string; fresh: boolean } | Unread {
   const named = raw.id;
@@ -227,12 +235,12 @@ function findItem(r: Reading, def: OpDef, n: number, raw: JsonObject, value: Jso
     case "new-or-id": {
       if (named !== undefined && named !== null) return byId();
       const missing = (def.needs ?? []).filter((f) => value[f] === undefined);
-      return missing.length > 0 ? { line: "needs", fields: { n, op: def.name, fields: missing } } : { item: `new:${n}`, fresh: true };
+      return missing.length > 0 ? { line: "needs", fields: { n, op: def.name, fields: missing } } : { item: `${STAND_IN}${n}`, fresh: true };
     }
     case "span": {
       const fresh = readArg(r, n, def.name, "new", "flag", raw.new);
       if (isUnread(fresh)) return fresh;
-      if (fresh === true) return { item: `new:${n}`, fresh: true };
+      if (fresh === true) return { item: `${STAND_IN}${n}`, fresh: true };
       if (named !== undefined && named !== null) return byId();
       const current = r.record.current(def.part as "scene" | "chapter");
       if (current === null) return { line: "no_current", fields: { n, op: def.name, part: def.part } };
@@ -295,6 +303,15 @@ function provenanceFor(r: Reading, n: number, op: string, given: JsonObject, out
   return futureStanding !== undefined ? { ...prov, standing: futureStanding } : prov;
 }
 
+/**
+ * The item of `part` this turn already holds whose first write said `value` word for word: a turn that goes on after it stopped
+ * writes again what it wrote before, and that is the item it means. None for a call of no turn, whose writes belong to none.
+ */
+function heldAlready(r: Reading, part: StoryPart, value: JsonObject): StoryItem | undefined {
+  if (r.turn === null) return undefined;
+  return r.record.of(part).find((item) => item.opened === r.turn && !item.id.startsWith(STAND_IN) && jsonEqual(item.rows[0]?.value, value));
+}
+
 /** One operation read, and applied to the record the next one is read against. */
 function readOp(r: Reading, n: number, raw: JsonValue): OpRead {
   const given = isRecord(raw) ? (raw as JsonObject) : null;
@@ -351,6 +368,11 @@ function readOp(r: Reading, n: number, raw: JsonValue): OpRead {
     if (refs.length > 0) value.quest_refs = refs;
   }
   const before = r.record.items.get(found.item);
+  const held = found.fresh ? heldAlready(r, def.part, value) : undefined;
+  if (held !== undefined) {
+    out.read = { n, op, part: def.part, item: held.id, fresh: false, value, reports: [], stands: true };
+    return out;
+  }
   if (value.close === true && before !== undefined && before.closedBy !== null) reports.push({ line: "already_closed", fields: { n, op, id: found.item } });
   // Said with both times; on a clock play has not set, which shows no date, said with neither: the future is due all the same.
   if (typeof value.due === "number" && r.clock !== null && value.due <= r.clock.now) {
@@ -443,13 +465,14 @@ async function recordOperations(args: JsonObject, call: StoryCall): Promise<Repl
     }
     return reply.line("nothing_recorded", {}).fail();
   }
-  const read = ops.flatMap((o) => (o.read === undefined ? [] : [o.read]));
+  // What the turn already holds word for word is not written again: the answer names the item that stands.
+  const read = ops.flatMap((o) => (o.read === undefined || (o.read as Planned).stands === true ? [] : [o.read]));
 
   const writer = { user: call.scope.user, chat: call.scope.chat, turn, by: call.agent.definition, agent: call.agent.id, job: call.agent.job ?? null };
   const overlay = call.deps.overlay;
   let recorded: StoryRecorded[];
   try {
-    recorded = await writes.run((db) => {
+    recorded = read.length === 0 ? [] : await writes.run((db) => {
       // The lore lane's word on every overlay's entry comes first: one it does not know refuses the call whole, and nothing is recorded; one it knows by another id is kept under that id.
       for (const r of read) {
         if (r.op !== OVERLAY) continue;
@@ -500,6 +523,13 @@ async function recordOperations(args: JsonObject, call: StoryCall): Promise<Repl
       continue;
     }
     const p = r as Planned;
+    if (p.stands === true) {
+      const held = after.items.get(p.item);
+      reply.report("stands_already", { n: p.n, op: p.op, id: p.item });
+      operations.push({ n: p.n, op: p.op, id: p.item, stands: true, now: held === undefined ? null : itemView(after, held, reading.clock, spans) });
+      receipt.push({ n: p.n, op: p.op, id: p.item, stands: true });
+      continue;
+    }
     const row = written.get(p.n);
     const item = row?.item == null ? undefined : after.items.get(row.item);
     for (const report of p.reports) reply.report(report.line, report.fields);
