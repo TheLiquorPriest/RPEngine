@@ -110,7 +110,7 @@ type JobLimitsMirrored = Holds<Exactly<Infer<typeof jobLimitsAsk>, JobLimits>>;
 
 const jobStartAsk = shape.named(
   "JobStartAsk",
-  "A job he starts: the agent definition it runs as, what it is to do, what it is given by name, limits of its own, and whether spoilers are open for it.",
+  "A job he starts: the agent definition it runs as, what it is to do, what it is given by name, and limits of its own.",
   shape.object({
     definition: shape.text({ blank: false }),
     brief: T,
@@ -118,7 +118,6 @@ const jobStartAsk = shape.named(
     for: opt(T, "The purpose it is started for, one its definition names under `purposes:`: its agent is handed that list in place of what the definition gives every start. One the definition does not have hands it what every start is given."),
     leave: opt(shape.list(T), "Names of what it would be handed that this start leaves out."),
     limits: opt(jobLimitsAsk, "Limits of its own: each holds in place of the setting's for this job."),
-    gate: opt(shape.yesNo(), "Whether spoilers are open for it: the Assistant's gated reads and the view talk:gate answer the job by this, as a thread's by its page's gate. Left out, shut."),
   }),
 );
 
@@ -192,11 +191,11 @@ export function jobOps(deps: JobRoutesDeps) {
   };
 
   /**
-   * He starts a job, as his own and tied to no turn (R-27): of the chat the scope names, or of none, with its spoiler gate (shut where
-   * none is given), which the job's first word from RPH takes with it (`OwnJobs`).
+   * He starts a job, as his own and tied to no turn (R-27): of the chat the scope names, or of none, which the job's first word from
+   * RPH claims (`OwnJobs`).
    */
   const start = async (scope: Scope | UserScope, ask: Infer<typeof jobStartAsk>): Promise<{ job: JobView }> => {
-    const expected = turns.ownJobs.expect({ user: scope.user, chat: "chat" in scope ? scope.chat : null, agent: ask.definition, gate: ask.gate === true });
+    const expected = turns.ownJobs.expect({ user: scope.user, chat: "chat" in scope ? scope.chat : null, agent: ask.definition });
     try {
       const view = await jobs.start(scope, {
         agent: ask.definition,
@@ -268,9 +267,9 @@ export function jobOps(deps: JobRoutesDeps) {
     },
     /** Starts again a job that was interrupted by a restart, failed or was cancelled: a new job of his with the same agent, brief, attachments and limits, tied to no turn. */
     again: async (user: string, id: string) => {
-      // Started again, it is a job of his with the gate the job it repeats was started with.
+      // Started again, it is a job of his.
       const old = await jobOf(user, id);
-      const expected = turns.ownJobs.expect({ user, chat: old.scope.chat ?? null, agent: old.agent, gate: turns.ownJobs.gateOfJob(user, old.id) });
+      const expected = turns.ownJobs.expect({ user, chat: old.scope.chat ?? null, agent: old.agent });
       try {
         return await control(jobs.again(user, id));
       } finally {
@@ -450,7 +449,7 @@ export function jobRoutes(deps: JobRoutesDeps) {
       path: "/api/v1/jobs/:job/record",
       access: "page",
       group: "jobs",
-      does: "One job whole, as RPH keeps it, without its run's work: what a page shows of a job it opens, its trace read behind the chat's gate.",
+      does: "One job whole, as RPH keeps it, without its run's work: what a page shows of a job it opens, its trace read apart.",
       reply: jobReply,
       handle: async ({ user, params }) => ({ job: await jobOf(user, params.job) }),
     }),

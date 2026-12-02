@@ -9,7 +9,7 @@ import { type Infer, route, RouteError, shape } from "../app";
 import { agentRef } from "../app/live";
 import type { Turns } from "./lane";
 import { undoAnswer, undoReply } from "./review";
-import { changeWords, type ChangeWords } from "../play/gm-read";
+import { changeWords } from "../play/gm-read";
 import { talkShown } from "./talk";
 
 const T = shape.text();
@@ -25,8 +25,8 @@ const talkShape = shape.named(
 
 const wordedShape = shape.named(
   "TalkChangeWords",
-  "One change a tool call made, as its Undo names it: its id, its kind (the store's op), its own words as GM → Edits words it (null where no line words it: a change of no chat, or of a kind no line tells), whether those words may hold what the player's character does not know (an event's author line; a marker's line is his own, save a realism level set for one person), and the changes of this call that one Undo takes with it (the edit or the unit it was made in), itself first.",
-  shape.object({ change: N, op: T, words: nullable(T), secret: shape.yesNo(), with: shape.list(N) }),
+  "One change a tool call made, as its Undo names it: its id, its kind (the store's op), its own words as GM → Edits words it (null where no line words it: a change of no chat, or of a kind no line tells), and the changes of this call that one Undo takes with it (the edit or the unit it was made in), itself first.",
+  shape.object({ change: N, op: T, words: nullable(T), with: shape.list(N) }),
 );
 
 const entryShape = shape.named(
@@ -41,15 +41,15 @@ const entryShape = shape.named(
 
 const talkReply = shape.named("TalkReply", "A thread as it stands.", shape.object({ talk: talkShape }));
 const talkRead = shape.named("TalkRead", "A thread and a page of its entries, oldest first, ending before the entry `before` asked for; `before`, where the page before this one ends, while earlier entries are left.", shape.object({ talk: talkShape, entries: shape.list(entryShape), before: nullable(T) }));
-const opening = shape.named("TalkOpen", "A new thread: the chat it is of (null: of no chat), his first message, and whether spoilers are open in the chat as the page has its gate.", shape.object({ chat: nullable(T), message: shape.text({ blank: false }), gate: shape.yesNo() }));
-const message = shape.named("TalkMessage", "A message to a thread, and whether spoilers are open in the chat as the page has its gate.", shape.object({ message: shape.text({ blank: false }), gate: shape.yesNo() }));
+const opening = shape.named("TalkOpen", "A new thread: the chat it is of (null: of no chat) and his first message.", shape.object({ chat: nullable(T), message: shape.text({ blank: false }) }));
+const message = shape.named("TalkMessage", "A message to a thread.", shape.object({ message: shape.text({ blank: false }) }));
 const stopped = shape.named("TalkStopped", "Whether a run of the thread was going on (or one a restart cut off had not been followed by another) and was stopped, and the thread as it stands.", shape.object({ stopped: shape.yesNo(), talk: talkShape }));
 
 /** What the page is given of the thread's changes: those taken back already, each change's kind and words, and what goes with each. */
 interface ChangesKnown {
   undone: ReadonlySet<number>;
   ops: ReadonlyMap<number, string>;
-  words: ReadonlyMap<number, ChangeWords>;
+  words: ReadonlyMap<number, string>;
   together: ReadonlyMap<number, readonly number[]>;
 }
 
@@ -57,10 +57,7 @@ interface ChangesKnown {
 function entryShown(entry: TalkEntry, changes: ReadonlyMap<string, readonly number[]>, known: ChangesKnown): Infer<typeof entryShape> {
   if (entry.kind !== "tool") return { ...entry };
   const made = [...(changes.get(entry.call) ?? [])];
-  const worded = made.map((id) => {
-    const words = known.words.get(id);
-    return { change: id, op: known.ops.get(id) ?? "", words: words?.words ?? null, secret: words?.secret ?? false, with: [id, ...(known.together.get(id) ?? []).filter((m) => m !== id && made.includes(m))] };
-  });
+  const worded = made.map((id) => ({ change: id, op: known.ops.get(id) ?? "", words: known.words.get(id) ?? null, with: [id, ...(known.together.get(id) ?? []).filter((m) => m !== id && made.includes(m))] }));
   return { ...entry, changes: made, undone: made.filter((id) => known.undone.has(id)), worded };
 }
 
@@ -99,10 +96,10 @@ export function talkRoutes(turns: Turns) {
       path: "/api/v1/talks",
       access: "page",
       group: "talks",
-      does: "Opens a new thread with his Assistant (the agent `assistant.agent` names), of a chat or of no chat, and sends it his first message with the chat's spoiler gate as the page has it. Answers the thread at once; the agent's answer comes on the live socket as it is written.",
+      does: "Opens a new thread with his Assistant (the agent `assistant.agent` names), of a chat or of no chat, and sends it his first message. Answers the thread at once; the agent's answer comes on the live socket as it is written.",
       body: opening,
       reply: talkReply,
-      handle: async ({ user, body }) => ({ talk: await turns.talks.open(user, body.chat, body.message, body.gate) }),
+      handle: async ({ user, body }) => ({ talk: await turns.talks.open(user, body.chat, body.message) }),
     }),
     route({
       method: "GET",
@@ -129,13 +126,13 @@ export function talkRoutes(turns: Turns) {
       path: "/api/v1/talks/:talk/messages",
       access: "page",
       group: "talks",
-      does: "Sends a message to one of his threads with the chat's spoiler gate as the page has it: a run of its own where the agent is idle (a closed thread opens again), or, where it is at work, a message into that work as `talk.whileBusy` says. Taken at once (202); the answer comes on the live socket.",
+      does: "Sends a message to one of his threads: a run of its own where the agent is idle (a closed thread opens again), or, where it is at work, a message into that work as `talk.whileBusy` says. Taken at once (202); the answer comes on the live socket.",
       body: message,
       reply: talkReply,
       accepted: true,
       handle: async ({ user, params, body }) => {
         const { scope } = await thread(user, params.talk);
-        return { talk: await turns.talks.send(scope, body.message, body.gate) };
+        return { talk: await turns.talks.send(scope, body.message) };
       },
     }),
     route({

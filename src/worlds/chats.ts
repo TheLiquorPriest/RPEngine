@@ -186,7 +186,7 @@ export class WorldChats {
 
   /**
    * What moving the chat to `to` would bring in, entity by entity and part by part, each with the pick it defaults to and why (a secret row
-   * marked behind the spoiler gate). `unmade` is the document `to` names while it is no revision yet (a draft), to show what a commit and
+   * marked out of the player's sight). `unmade` is the document `to` names while it is no revision yet (a draft), to show what a commit and
    * the Upgrade after it bring before either is made.
    */
   async preview(user: UserId, chat: string, to: RevisionId, unmade?: WorldDoc): Promise<UpgradePreview> {

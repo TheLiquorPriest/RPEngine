@@ -1,4 +1,4 @@
-// The GM view of a chat, read from RPE's store at its head (plan §14: the World page's pieces, behind the spoiler gate,
+// The GM view of a chat, read from RPE's store at its head (plan §14: the World page's pieces,
 // PlanChatUI-P6, -P7, -P4 item 4): one part of today's GM view at a time (`lre.gm.part`'s answer), built by the kept engine's own
 // builders over the played world and the head's state; the Things reads with what the GM's add (where the player character is and
 // why each thing is had; a thing's rest, history and findings, over the events on the chat's path); Tidy up's run of what does not add
@@ -82,20 +82,13 @@ function editsOf(s: UserStore, chat: string, ctx: ReadContext): GmView["edits"] 
     .map(([tap, e], i) => ({ messageId: e.message, seq: i, lines: [...markerLines(ctx.state, e.markers), ...authorLines(ctx.registry, ctx.world, ctx.state, e.events, 12)], undo: tap }));
 }
 
-/** A change of the store in words, as GM → Edits words it, and whether the words may hold what the player's character does not know. */
-export interface ChangeWords {
-  words: string;
-  secret: boolean;
-}
-
 /**
  * Each of `ids` in its own words, by the road GM → Edits words an edit (`editsOf`): a marker of his by its `mark_*` line, an event by its
- * author line, read on the head of the chat it was made in. A marker's words are not secret, save a realism level set for one person,
- * which names them; an event's may be (the author's line says secrets too). A change of no chat, of a chat that plays no world, or one no
- * line words, is left out.
+ * author line, read on the head of the chat it was made in. A change of no chat, of a chat that plays no world, or one no line words, is
+ * left out.
  */
-export function changeWords(store: Store, user: string, ids: readonly number[]): Map<number, ChangeWords> {
-  const out = new Map<number, ChangeWords>();
+export function changeWords(store: Store, user: string, ids: readonly number[]): Map<number, string> {
+  const out = new Map<number, string>();
   const s = store.user(user);
   const contexts = new Map<string, ReadContext | null>();
   const contextOf = (chat: string): ReadContext | null => {
@@ -118,12 +111,12 @@ export function changeWords(store: Store, user: string, ids: readonly number[]):
       if (c.op === STORE_OPS.marker && isRecord(c.value)) {
         const marker = c.value as unknown as MarkerBody;
         const words = markerLines(ctx.state, [marker])[0];
-        if (words !== undefined) out.set(id, { words, secret: marker.kind === "resolve" && !("all" in marker.scope) && !("tier" in marker.scope) });
+        if (words !== undefined) out.set(id, words);
         continue;
       }
       const event = eventOf(c.op, c.value);
       const words = event === null ? undefined : authorLines(ctx.registry, ctx.world, ctx.state, [event], 1)[0];
-      if (words !== undefined) out.set(id, { words, secret: true });
+      if (words !== undefined) out.set(id, words);
     }
   });
   return out;

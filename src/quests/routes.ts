@@ -1,6 +1,6 @@
 // The Quests page's routes (plan §8.3, §14): the player's journal, at the chat's newest turn or as it stood at one of its turns; the
 // chat's quests in brief, a page at a time; and one quest in full with its history. The journal draws only what the player may see;
-// the records give all of it (the Quests page keeps them behind its spoiler gate). Every route is a page's: it answers only for the
+// the records give all of it. Every route is a page's: it answers only for the
 // user this RPE belongs to. The words of every refusal are lines of `.prompts/story-answers.md`, as the chat has them.
 
 import { route, RouteError, shape } from "../app";

@@ -3,7 +3,7 @@
 // the chat's things (the list, a thing's page, the catalog the + Add offers), the GM's own reading of its things, and Tidy up (what does not add up,
 // and Leave it, which writes the chat's leave list). Each calls the functions the page's routes call (`stateOps`, `worldOps`, `systemsAt`,
 // `thingsOps`, `gmThingsOps`), so each does what the page does, in its own words of refusal. Everything is read as it stands, secrets included: the
-// page opens these behind its spoiler gate, and the thread's definition says what the Assistant may say while that gate is shut. Words:
+// page shows them as they are. Words:
 // `.tools/<tool>.md`, `.tools/world_pages.md`, `.prompts/world_pages-answers.md`.
 
 import type { JsonValue } from "rp-harness/contract";

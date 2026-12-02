@@ -243,7 +243,7 @@ export interface ChatExport {
 
 /**
  * The World page's Sections' preview (DESIGN §6.11): every section as the next turn would give it to
- * the narrator now, built the way a turn builds it. Behind the spoiler gate: it holds marked facts.
+ * the narrator now, built the way a turn builds it. It holds marked facts.
  */
 export interface SectionsRequest extends Request<"lre.sections"> {
   chatId: ChatId;

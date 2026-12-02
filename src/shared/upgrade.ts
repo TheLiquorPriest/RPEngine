@@ -26,7 +26,7 @@ export interface UpgradeChange {
   why: "changed in play" | "unchanged" | "new" | "removed";
   /** Where a pick is written: both sides of a symmetric or inverse pair, which change together. */
   targets: UpgradeTarget[];
-  /** It names someone or somewhere the POV can't see: shown as "A hidden change" until the owner opens the spoiler gate. */
+  /** It names someone or somewhere the POV can't see: shown as it is, marked out of the player's sight. */
   secret?: true;
 }
 
@@ -37,7 +37,7 @@ export interface UpgradeEntityRow {
   kind: string;
   status: "new" | "removed" | "changed";
   changes: UpgradeChange[];
-  /** Someone or something the POV can't see: the whole row waits behind the spoiler gate. */
+  /** Someone or something the POV can't see: the whole row is shown, marked out of the player's sight. */
   secret?: true;
 }
 

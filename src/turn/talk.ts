@@ -1,14 +1,14 @@
 // The Assistant's threads (DESIGN-agents item 3): the user talks with his own agent outside the story, in threads that persist, of a
 // chat or of no chat. RPH keeps each thread (`harness.talk`, `harness.talks`: its conversation, its record, its run); RPE mints its
 // id (`TALK_SESSION`, so the turn lane offers it the Assistant's families), keeps which chat each id is of, tells the page what the
-// agent writes as it writes it, gives the agent the spoiler gate's state as the view `talk:gate`, and keeps the ids of the store's
+// agent writes as it writes it, tells the agent by the view `talk:gate` whether it runs in a thread or a job, and keeps the ids of the store's
 // changes each tool call in it made, so the thread's Undo undoes those and nothing else.
 //
 // The agent talked with is the user's `assistant.agent` at the thread's levels. A message's sink publishes to the live socket of the
 // thread's chat (of a thread of no chat, `LIVE_JOBS`, where its run's trace goes too): the agent's progress, thinking and words as
 // they come, and its end. A talk's writes land as the owner's own changes, no turn being named (`store.writeTarget`). A job he
-// starts himself reaches the same families (`own-jobs.ts`): its gate is its own, and what its tools change is kept by its session here
-// as a thread's is, for its page. Words a model reads are in `.prompts/talk-gate.md` alone; code adds none.
+// starts himself reaches the same families (`own-jobs.ts`), and what its tools change is kept by its session here as a thread's is,
+// for its page. Words a model reads are in `.prompts/talk-gate.md` alone; code adds none.
 
 import type { Database } from "bun:sqlite";
 import type { AgentRef, FilesPort, Harness, JsonObject, JsonValue, Log, ReplyError, ReplySink, RunScope, TalkView, ToolResult, Usage } from "rp-harness/contract";
@@ -21,14 +21,13 @@ import { Lines } from "../iface";
 import type { Report, Store } from "../store";
 import type { Writes } from "./kv";
 import { guidanceTexts } from "./texts";
-import type { OwnJobs } from "./own-jobs";
 
 const T = shape.text();
 
-/** The view the gate's state is given as. */
+/** The view that tells an agent whether it runs in a thread or in a job of his (its name kept: his own copies of the guidance name it). */
 export const TALK_GATE = "talk:gate";
 
-/** The part the gate's state, and a chat's view asked for in a thread of no chat, are worded by. */
+/** The part `talk:gate`, and a chat's view asked for in a run of no chat, are worded by. */
 export const TALK_GATE_PART = "talk-gate";
 
 /** What a thread's agent writes, as the page is told it while it writes: a progress line, a piece of its thinking or of its words, its end, or its failure. */
@@ -61,8 +60,6 @@ export interface TalksDeps {
    * folder, which must stand before the thread's first message opens it. A chat Lumiverse does not have is refused in words.
    */
   place(user: string, chat: string): Promise<unknown>;
-  /** His own jobs (`own-jobs.ts`), which reach the Assistant's families as a thread does, each by a spoiler gate of its own. */
-  jobs: OwnJobs;
 }
 
 /** A thread as a page is given it: its id, its chat (null: of no chat), its agent, when it opened and was last at work, open or closed, its run while one goes on, its first line. */
@@ -94,8 +91,6 @@ function changesOf(result: ToolResult): { ids: number[]; receipted: boolean } {
 
 export class Talks {
   readonly #d: TalksDeps;
-  /** The gate as each thread's newest message came with it, by user and thread; a thread no message reached since RPE started is shut. */
-  readonly #gates = new Map<string, boolean>();
 
   constructor(deps: TalksDeps) {
     this.#d = deps;
@@ -109,24 +104,23 @@ export class Talks {
   }
 
   /** A new thread of the chat (null: of no chat), opened by its first message; answered once RPH has the thread. */
-  async open(user: string, chat: string | null, message: string, gate: boolean): Promise<TalkShown> {
+  async open(user: string, chat: string | null, message: string): Promise<TalkShown> {
     if (chat !== null) await this.#d.place(user, chat);
     const id = `${TALK_SESSION}${crypto.randomUUID()}`;
     await this.#d.writes.run((db) => db.run("INSERT INTO talk (user, id, chat, opened) VALUES (?, ?, ?, ?)", [user, id, chat, this.#d.now()]), "opening a thread of the Assistant");
     const scope: RunScope = chat === null ? { user, session: id } : { user, chat, session: id };
-    return await this.send(scope, message, gate);
+    return await this.send(scope, message);
   }
 
   /**
-   * A message to the thread, with the gate as the page has it: RPH runs it, or, where the agent is at work, gives it to that work as
+   * A message to the thread: RPH runs it, or, where the agent is at work, gives it to that work as
    * `talk.whileBusy` says. Answered once RPH has the message's thread written (its record made, or opened again), not when the run ends.
    */
-  async send(scope: RunScope, message: string, gate: boolean): Promise<TalkShown> {
+  async send(scope: RunScope, message: string): Promise<TalkShown> {
     const { harness, log } = this.#d;
     const talk = harness().talk;
     const talks = harness().talks;
     if (talk === undefined || talks === undefined) throw new Error("RPH gives no talks: the Assistant needs RPH's build 3.");
-    this.#gates.set(`${scope.user}\u0000${scope.session}`, gate);
     const agent = await this.agent(scope);
     const sent = this.#d.now();
     let settled = false;
@@ -166,18 +160,9 @@ export class Talks {
   }
 
   /**
-   * Whether the spoiler gate is open in a run the Assistant's families reach: a thread's as its newest message came with it (shut for a
-   * thread no message reached since RPE started); a job of his own by the gate its start chose. Shut for any other run.
-   */
-  gate(scope: RunScope): boolean {
-    if (scope.session.startsWith(TALK_SESSION)) return this.#gates.get(`${scope.user}\u0000${scope.session}`) === true;
-    return this.#d.jobs.gate(scope);
-  }
-
-  /**
-   * A view given by name (the turn lane's views hook): the gate's state to any run that is given it, a thread's in the thread's words
-   * and any other run's in a job's (its own gate, shut for a run that is no job of his), so the agent can tell which kind of run it is
-   * in; and to a run of no chat, a thread's or a job's, a chat's own view, said to have no chat. Null for any other name.
+   * A view given by name (the turn lane's views hook): `talk:gate` to any run that is given it, in a thread's words or in a job's, so the
+   * agent can tell which kind of run it is in; and to a run of no chat, a thread's or a job's, a chat's own view, said to have no chat.
+   * Null for any other name.
    */
   async view(scope: RunScope, ref: string): Promise<string | null> {
     const gate = ref === TALK_GATE;
@@ -185,8 +170,7 @@ export class Talks {
     const text = await guidanceTexts(this.#d.files, scope.chat === undefined ? { user: scope.user } : scope, this.#d.log).read("prompts", TALK_GATE_PART);
     const lines = text === undefined ? Lines.none() : Lines.parse(text, `.prompts/${TALK_GATE_PART}.md`);
     if (!gate) return lines.line("no_chat", { view: ref }) ?? null;
-    const open = this.gate(scope);
-    return (scope.session.startsWith(TALK_SESSION) ? lines.line(open ? "gate_open" : "gate_shut") : lines.line(open ? "job_gate_open" : "job_gate_shut")) ?? null;
+    return lines.line(scope.session.startsWith(TALK_SESSION) ? "thread" : "job") ?? null;
   }
 
   /**

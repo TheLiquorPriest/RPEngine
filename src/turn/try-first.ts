@@ -55,8 +55,8 @@ async function start(deps: TryFirstDeps, row: HaltedRow): Promise<void> {
     return;
   }
   const agent = String(read.value(ASSISTANT_AGENT));
-  // His own job, its spoiler gate shut as a job he starts is unless he opens it: what it is given of the turn is given by name.
-  const expected = deps.ownJobs.expect({ user: row.user, chat: row.chat, agent, gate: false });
+  // His own job: what it is given of the turn is given by name.
+  const expected = deps.ownJobs.expect({ user: row.user, chat: row.chat, agent });
   try {
     const job = await deps.harness().jobs.start({ user: row.user, chat: row.chat, session: NO_SESSION }, { agent, brief, for: MEND_PURPOSE, attach: [`turn:halted(${row.turn})`] });
     if ("refused" in job) {

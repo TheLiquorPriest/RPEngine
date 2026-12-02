@@ -66,7 +66,7 @@ export function chatsRoutes(service: WorldService) {
       path: CHAT_UPGRADE_PATH,
       access: "page",
       group: "worlds",
-      does: "What moving the chat to a revision of its world would bring in, entity by entity and part by part, each with the pick it defaults to and why; a secret row is marked behind the spoiler gate.",
+      does: "What moving the chat to a revision of its world would bring in, entity by entity and part by part, each with the pick it defaults to and why; a secret row is marked out of the player's sight.",
       query: { to: field(T, "The revision to move to.") },
       reply: shape.json(),
       handle: ({ params, query, user }) => guarded(async () => (await service.chats.preview(user, params.chat, query.to)) as never),

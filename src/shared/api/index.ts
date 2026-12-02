@@ -1584,7 +1584,7 @@ export interface JobShownReply {
   windows: { agent: AgentRef; gauge: WindowGauge }[];
 }
 
-/** A job he starts: the agent definition it runs as, what it is to do, what it is given by name, limits of its own, and whether spoilers are open for it. */
+/** A job he starts: the agent definition it runs as, what it is to do, what it is given by name, and limits of its own. */
 export interface JobStartAsk {
   definition: string;
   brief: string;
@@ -1596,8 +1596,6 @@ export interface JobStartAsk {
   leave?: string[];
   /** Limits of its own: each holds in place of the setting's for this job. */
   limits?: JobLimitsAsk;
-  /** Whether spoilers are open for it: the Assistant's gated reads and the view talk:gate answer the job by this, as a thread's by its page's gate. Left out, shut. */
-  gate?: boolean;
 }
 
 /** Where a job stands. */
@@ -2967,7 +2965,7 @@ export interface QuestRecord {
   history: ({ turn: TurnId | null; by: string | null; op: string; value: { [key: string]: JsonValue } })[];
 }
 
-/** A quest of the chat as the record holds it, whatever the player may see (the Quests page keeps it behind its spoiler gate): what it is, its stages with their calls, who and where, its stakes, how it was shown to the player and where it came from. */
+/** A quest of the chat as the record holds it, whatever the player may see: what it is, its stages with their calls, who and where, its stakes, how it was shown to the player and where it came from. */
 export interface QuestRecordRow {
   id: string;
   kind: "quest" | "secret" | "puzzle" | "agenda";
@@ -4138,29 +4136,26 @@ export interface TakenKeyAsk {
 /** What a level may set a setting to: one of RPH's shapes; a table of names, each to a value of `of` (with `whole`, such a value alone for every name); or a list of records, each holding every field. */
 export type Takes = SettingTakes | { type: "table"; of: SettingTakes; whole?: true } | { type: "records"; fields: readonly { name: string; takes: SettingTakes; about: string }[] };
 
-/** One change a tool call made, as its Undo names it: its id, its kind (the store's op), its own words as GM → Edits words it (null where no line words it: a change of no chat, or of a kind no line tells), whether those words may hold what the player's character does not know (an event's author line; a marker's line is his own, save a realism level set for one person), and the changes of this call that one Undo takes with it (the edit or the unit it was made in), itself first. */
+/** One change a tool call made, as its Undo names it: its id, its kind (the store's op), its own words as GM → Edits words it (null where no line words it: a change of no chat, or of a kind no line tells), and the changes of this call that one Undo takes with it (the edit or the unit it was made in), itself first. */
 export interface TalkChangeWords {
   change: number;
   op: string;
   words: string | null;
-  secret: boolean;
   with: number[];
 }
 
 /** One entry of a thread, oldest first: his message (`steer` or `followUp` where it joined the agent's work; `unanswered` where no run took it, stopped before its run took it or with the run failed or cut off first, so the thread's next run takes it first), the agent's answer with its thinking (`error` where it failed or was stopped), or one of its tool calls with its arguments, its answer (empty while it runs), `error` where it failed, the ids of the store's changes it made, which Undo takes, those of them taken back already (an Undo of it, or of another change of the edit or the unit it was made in, which goes with it), and each in its own words. */
 export type TalkEntryShown = { kind: "user"; id: string; at: number; text: string; steer?: true; followUp?: true; unanswered?: true } | { kind: "agent"; id: string; at: number; agent: AgentRef; text: string; thinking?: string; error?: true } | { kind: "tool"; id: string; at: number; agent: AgentRef; call: string; tool: string; arguments: JsonValue; answer: string; error?: true; changes: number[]; undone: number[]; worded: TalkChangeWords[] };
 
-/** A message to a thread, and whether spoilers are open in the chat as the page has its gate. */
+/** A message to a thread. */
 export interface TalkMessage {
   message: string;
-  gate: boolean;
 }
 
-/** A new thread: the chat it is of (null: of no chat), his first message, and whether spoilers are open in the chat as the page has its gate. */
+/** A new thread: the chat it is of (null: of no chat) and his first message. */
 export interface TalkOpen {
   chat: string | null;
   message: string;
-  gate: boolean;
 }
 
 /** A thread and a page of its entries, oldest first, ending before the entry `before` asked for; `before`, where the page before this one ends, while earlier entries are left. */
@@ -4529,7 +4524,7 @@ export interface TurnReply {
   /** What the kept rows of its calls weigh, whole numbers: each token sent fresh counted 1 and the rest by the weights the settings hold as this is read (`usage.weights.*`, a connection's own over them). Tokens weighed, never money. Null where no row of its calls is kept: a turn played before the rows were, and not read in. */
   weighted: { runs: number; jobs: { [key: string]: number } } | null;
   chat: string;
-  /** The lead's intent record as it was written (plan §10.3); null when it wrote none. Shown behind the spoiler gate. */
+  /** The lead's intent record as it was written (plan §10.3); null when it wrote none. */
   intent: string | null;
   /** What its latest run sent to the chat so far. */
   reply: ReplySoFar;
@@ -6557,7 +6552,7 @@ export interface ApiRoutes {
     long: false;
     joined: true;
   };
-  /** What moving the chat to a revision of its world would bring in, entity by entity and part by part, each with the pick it defaults to and why; a secret row is marked behind the spoiler gate. */
+  /** What moving the chat to a revision of its world would bring in, entity by entity and part by part, each with the pick it defaults to and why; a secret row is marked out of the player's sight. */
   "GET /api/v1/chats/:chat/upgrade": {
     params: { chat: string };
     query: { to: string };
@@ -7117,7 +7112,7 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
-  /** One job whole, as RPH keeps it, without its run's work: what a page shows of a job it opens, its trace read behind the chat's gate. */
+  /** One job whole, as RPH keeps it, without its run's work: what a page shows of a job it opens, its trace read apart. */
   "GET /api/v1/jobs/:job/record": {
     params: { job: string };
     query: Record<string, never>;
@@ -7737,7 +7732,7 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
-  /** Opens a new thread with his Assistant (the agent `assistant.agent` names), of a chat or of no chat, and sends it his first message with the chat's spoiler gate as the page has it. Answers the thread at once; the agent's answer comes on the live socket as it is written. */
+  /** Opens a new thread with his Assistant (the agent `assistant.agent` names), of a chat or of no chat, and sends it his first message. Answers the thread at once; the agent's answer comes on the live socket as it is written. */
   "POST /api/v1/talks": {
     params: Record<string, never>;
     query: Record<string, never>;
@@ -7777,7 +7772,7 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
-  /** Sends a message to one of his threads with the chat's spoiler gate as the page has it: a run of its own where the agent is idle (a closed thread opens again), or, where it is at work, a message into that work as `talk.whileBusy` says. Taken at once (202); the answer comes on the live socket. */
+  /** Sends a message to one of his threads: a run of its own where the agent is idle (a closed thread opens again), or, where it is at work, a message into that work as `talk.whileBusy` says. Taken at once (202); the answer comes on the live socket. */
   "POST /api/v1/talks/:talk/messages": {
     params: { talk: string };
     query: Record<string, never>;

@@ -1,5 +1,5 @@
 // The Assistant's `gm_desk` family: what the user does on the GM page, for a user who asks the Assistant to do it. The reads are the GM
-// view of the chat (everything as it stands, secrets included, so behind the thread's spoiler gate: `call.gate`), a person's day and
+// view of the chat (everything as it stands, secrets included), a person's day and
 // the edits he made; the writes are the page's own edits, each one edit of his with its Undo: the operations (a field, a spawn, a
 // money correction, an organization, a track's stage, a character's mind, a routine), a time control, and what the chat plays by from
 // now on. Each calls the service the GM routes call (`src/play/desk.ts`), which the play area gives once its routes are made. There is
@@ -61,11 +61,6 @@ async function acting(call: AssistantCall, work: (desk: GmDesk, chat: string) =>
   }
 }
 
-/** The answer of a tool whose answer holds what the player is not meant to know, while the thread's gate is shut: nothing was read. */
-function shut(call: AssistantCall): Reply {
-  return call.reply().line("gate_shut", { tool: call.tool }).fail();
-}
-
 /** The keys or indexes a value holds, for the answer that finds nothing where a path points. */
 function holdsOf(value: JsonValue): string {
   if (Array.isArray(value)) return value.length === 0 ? "it is an empty list" : `indexes 0 to ${value.length - 1}`;
@@ -111,8 +106,6 @@ const gmRead: AssistantSpec = {
   example: { part: "money", id: "danny_okafor", path: "/0/accounts" },
   async run(args, call) {
     const part = textOf(args, "part") ?? GM_OUTLINE;
-    // What the chat plays by is the player's own setting, not a spoiler; every other read is the GM's, everything as it stands.
-    if (part !== "own_values" && !call.gate) return shut(call);
     return await acting(call, async (desk, chat) => {
       const { user } = call.scope;
       const reply = call.reply();
@@ -157,7 +150,6 @@ const gmEditsList: AssistantSpec = {
   required: [],
   example: {},
   async run(_args, call) {
-    if (!call.gate) return shut(call);
     return await acting(call, async (desk, chat) => {
       const read = await desk.part(call.scope.user, chat, { part: "edits" }, null);
       if ("same" in read) return call.reply().line("edits_none").data({ edits: [] });
