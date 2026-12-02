@@ -2,7 +2,7 @@
 
 import type { Area } from "../app";
 import { stateChanged } from "../play/live";
-import { countedOn, stagesAt } from "../turn/stage";
+import { countedOn, type Stage, stagesAt } from "../turn/stage";
 import type { OnStage } from "./facts";
 import { CAST_SETTINGS } from "./kit";
 import { castOps, type CastOps, castRoutes, type CastRoutesDeps } from "./routes";
@@ -30,7 +30,13 @@ export function castArea(takes: () => CastTakes): Area {
     mounted: (at) => {
       const taken = takes();
       // Who was on stage, and how that was read, is the one reading of a stage the cast's facts count by (`src/turn/stage.ts`, `countedOn`).
-      const onStage: OnStage = async ({ user, chat }, turns) => new Map([...stagesAt(taken.store, user, chat, turns)].map(([turn, stage]) => [turn, countedOn(stage)]));
+      // Read for the Cast page and the Assistant's cast desk over a stretch of turns: a long fold of a state it reads runs on a worker thread
+      // (`Store.afar`), the read made again going on from the turn it stopped at.
+      const onStage: OnStage = async ({ user, chat }, turns) => {
+        const read = new Map<string, Stage>();
+        await taken.store.afar(() => stagesAt(taken.store, user, chat, turns, read));
+        return new Map([...read].map(([turn, stage]) => [turn, countedOn(stage)]));
+      };
       const deps: CastRoutesDeps = { ...taken, onStage, writes: at.writes, changed: (chat) => stateChanged(at.live, chat) };
       ops = castOps(deps);
       at.routes.add("cast", castRoutes(deps));
