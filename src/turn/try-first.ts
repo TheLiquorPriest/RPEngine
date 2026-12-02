@@ -14,7 +14,8 @@ import type { FilesPort, Harness, JsonValue, Log, ResumableTurn, TraceRecord } f
 import { type Fields, loadGuidance } from "../app/guidance";
 import { portTexts, readConfig } from "../app/config-read";
 import { ASSISTANT_AGENT, ASSISTANT_TRY_FIRST, ASSISTANT_TRY_FIRST_EVENTS } from "../assistant/settings";
-import type { OwnJobs } from "./own-jobs";
+import type { PlacingHarness } from "./lane";
+import type { Expected, OwnJobs } from "./own-jobs";
 import type { HaltedRow, HaltedTurns } from "./resume";
 import type { Runs } from "./runs";
 import { NO_SESSION } from "./turns";
@@ -29,7 +30,7 @@ export const TURN_HALTED_ITEM = /^turn:halted\(([^)]+)\)$/;
 
 export interface TryFirstDeps {
   files: FilesPort;
-  harness(): Harness;
+  harness(): PlacingHarness;
   ownJobs: Pick<OwnJobs, "expect" | "forget">;
   halted: Pick<HaltedTurns, "tried">;
   /** Told once a job is started for a turn, so the line under its reply says the Assistant is trying. */
@@ -55,10 +56,12 @@ async function start(deps: TryFirstDeps, row: HaltedRow): Promise<void> {
     return;
   }
   const agent = String(read.value(ASSISTANT_AGENT));
-  // His own job: what it is given of the turn is given by name.
-  const expected = deps.ownJobs.expect({ user: row.user, chat: row.chat, agent });
+  // His own job, claimed as his only once its chat is placed, as RPH starts it: what it is given of the turn is given by name.
+  let expected: Expected | undefined;
   try {
-    const job = await deps.harness().jobs.start({ user: row.user, chat: row.chat, session: NO_SESSION }, { agent, brief, for: MEND_PURPOSE, attach: [`turn:halted(${row.turn})`] });
+    const job = await deps.harness().jobs.start({ user: row.user, chat: row.chat, session: NO_SESSION }, { agent, brief, for: MEND_PURPOSE, attach: [`turn:halted(${row.turn})`] }, () => {
+      expected = deps.ownJobs.expect({ user: row.user, chat: row.chat, agent });
+    });
     if ("refused" in job) {
       deps.log.warn("The Assistant was not started to try a stopped turn first: jobs refused it.", { chat: row.chat, turn: row.turn, refused: JSON.stringify(job) });
       return;
@@ -66,7 +69,7 @@ async function start(deps: TryFirstDeps, row: HaltedRow): Promise<void> {
     await deps.halted.tried(row.user, row.turn, job.id);
     deps.told(row);
   } finally {
-    deps.ownJobs.forget(expected);
+    if (expected !== undefined) deps.ownJobs.forget(expected);
   }
 }
 
