@@ -13,25 +13,23 @@ const change = (id: string, over: Partial<JobChange> = {}): JobChange => ({ id, 
 const OFF = "A change to the cast's records stays as it is, because the turn it belongs to is no longer part of this chat's story.";
 
 describe("what a job changed", () => {
-  test("a change reads as its operation and, with spoilers open, its value, a missing value as nothing", () => {
-    expect(changeWords(change("1"), true)).toBe("story.note: Wren keeps the ferry log.");
-    expect(changeWords(change("2", { value: null }), true)).toBe("story.note: nothing");
-    expect(changeWords(change("3", { op: "engine.set", value: { field: "mood", to: "calm" } }), true)).toBe('engine.set: {"field":"mood","to":"calm"}');
-    expect(changeWords(change("1"), false)).toBe("story.note");
+  test("a change reads as its operation and its value, a missing value as nothing", () => {
+    expect(changeWords(change("1"))).toBe("story.note: Wren keeps the ferry log.");
+    expect(changeWords(change("2", { value: null }))).toBe("story.note: nothing");
+    expect(changeWords(change("3", { op: "engine.set", value: { field: "mood", to: "calm" } }))).toBe('engine.set: {"field":"mood","to":"calm"}');
   });
 
-  test("with spoilers shut a change is listed by its number, its kind and the tool that made it, with its Undo; what it set waits for them", () => {
+  test("a change is listed by its number, its kind, the tool that made it and what it set, with its Undo", () => {
     const pause = change("22429", { lane: "engine", op: "store.marker", value: { kind: "time", control: "pause", to: true, secret: "Wren hid the key" }, by: "player", source: "player", tool: "gm_time", together: ["22430"] });
     const pressed: string[] = [];
-    const shut = expand(h(ChangeLine, { change: pause, gateOpen: false, busy: null, onUndo: (id: string) => pressed.push(id) }));
-    expect(textOf(shut)).toContain("store.marker");
-    expect(textOf(shut)).toContain("Change 22429 · by its call of gm_time");
-    expect(textOf(shut)).not.toContain("Wren hid the key");
-    press(shut, "Undo this");
+    const row = expand(h(ChangeLine, { change: pause, busy: null, onUndo: (id: string) => pressed.push(id) }));
+    expect(textOf(row)).toContain("store.marker");
+    expect(textOf(row)).toContain("Change 22429 · by its call of gm_time");
+    expect(textOf(row)).toContain("Wren hid the key");
+    press(row, "Undo this");
     expect(pressed).toEqual(["22429"]);
-    expect(textOf(expand(h(ChangeLine, { change: pause, gateOpen: true, busy: null, onUndo: () => undefined })))).toContain("Wren hid the key");
     // Taken back with the rest of its edit: no Undo, and the thread's words.
-    const gone = expand(h(ChangeLine, { change: { ...pause, undone: true, undo: { ops: [], left: [], leftWords: [] } }, gateOpen: false, busy: null, onUndo: () => undefined }));
+    const gone = expand(h(ChangeLine, { change: { ...pause, undone: true, undo: { ops: [], left: [], leftWords: [] } }, busy: null, onUndo: () => undefined }));
     expect(textOf(gone)).toContain("Undone already: it was taken back with the rest of its edit.");
     expect(elements(gone).some((e) => e.type === "button")).toBe(false);
   });

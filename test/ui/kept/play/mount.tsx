@@ -8,7 +8,6 @@ import { createStore } from "../../../../src/ui/store";
 import { AppContext, type Route, type UiApp } from "../../../../src/ui/app";
 import type { RpeClient } from "../../../../src/ui/client";
 import { PageFor } from "../../../../src/ui/frame";
-import { createGate } from "../../../../src/ui/gate";
 import { webHost } from "../../../../src/ui/kept/host";
 import type { HandTimers } from "../bed";
 import type { PageDocument, PageElement } from "../dom";
@@ -54,7 +53,7 @@ export async function openPlay(document: PageDocument, client: Pick<RpeClient, "
   const root = document.createElement("div");
   document.body.append(root);
   const route = createStore<Route>({ page: "play", chat });
-  const app: UiApp = { shell: "web", client: client as RpeClient, gate: createGate(), route, timers, keptHost: () => webHost({ revokeMs: () => 1000 }), kept: () => import("../../../../src/ui/kept/chunk"), go: (next) => route.set(next) };
+  const app: UiApp = { shell: "web", client: client as RpeClient, route, timers, keptHost: () => webHost({ revokeMs: () => 1000 }), kept: () => import("../../../../src/ui/kept/chunk"), go: (next) => route.set(next) };
   await act(() => {
     render(
       <AppContext.Provider value={app}>

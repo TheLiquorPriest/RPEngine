@@ -7,7 +7,6 @@ import { h, render } from "preact";
 import { act } from "preact/test-utils";
 import { AppContext, type UiApp } from "../../src/ui/app";
 import type { RpeClient } from "../../src/ui/client";
-import { createGate } from "../../src/ui/gate";
 import { parseNoticeLines } from "../../src/ui/notice-words";
 import { PromptView, type PromptViewProps } from "../../src/ui/pages/prompt";
 import { SliceTools } from "../../src/ui/pages/prompt/tools";
@@ -37,21 +36,19 @@ const SHOWN: PromptShown = {
 const LINES = parseNoticeLines("---\nformat: lines\n---\nnotice_changed: The text of {{marker}}, which the map says is fixed, has changed.\nnotice_unclaimed: Text that belongs to no part: in message[{{message}}], {{length}} characters.\ncut_clipped_context_size: {{count}} of the messages in the window are not in the prompt.\n");
 
 function view(over: Partial<PromptViewProps> = {}) {
-  const props: PromptViewProps = { shown: SHOWN, loading: false, problem: null, lines: LINES, history: { items: [], more: false, loading: false, problem: null, onOlder: () => undefined }, gateOpen: false, onOpenGate: () => undefined, onCloseGate: () => undefined, turn: null, onPickTurn: () => undefined, onOpenTurn: () => undefined, ...over };
+  const props: PromptViewProps = { shown: SHOWN, loading: false, problem: null, lines: LINES, history: { items: [], more: false, loading: false, problem: null, onOlder: () => undefined }, turn: null, onPickTurn: () => undefined, onOpenTurn: () => undefined, ...over };
   return expand(h(PromptView, props));
 }
 
 describe("the Prompt page", () => {
-  test("a mapped chat lists its parts with their kinds and how each was found, its text only behind the gate", () => {
+  test("a mapped chat lists its parts with their kinds, how each was found and its text", () => {
     const tree = view();
     const text = textOf(tree);
     expect(elements(tree).filter((e) => typeof e.props["data-slice"] === "string").map((e) => e.props["data-slice"])).toEqual(["preset.style", "persona"]);
-    expect(text).toContain("Open the spoiler gate to read its text.");
     expect(text).toContain("20 characters, found by a signature of its text; the chat application's breakdown confirmed it.");
     expect(text).toContain("found by the chat application's block name; the chat application's breakdown corrected it.");
     expect(text).toContain("edited by you");
-    expect(text).not.toContain("The words of persona.");
-    expect(textOf(view({ gateOpen: true }))).toContain("The words of persona.");
+    expect(text).toContain("The words of persona.");
   });
 
   test("the notices stand in the notices file's words, the front says which part broke it, and the old engines' blocks and Lumiverse's clipping are flagged", () => {
@@ -94,14 +91,12 @@ describe("the Prompt page's edits", () => {
         return refuse ? Promise.reject(new Error("The map has no part called nowhere.")) : Promise.resolve(SHOWN);
       }) as RpeClient["call"],
     };
-    const gate = createGate();
-    gate.open(CHAT);
     const page = openPage();
     try {
       const root = page.document.createElement("div") as PageElement;
       const edited: PromptShown[] = [];
       await act(() => {
-        render(h(AppContext.Provider, { value: { client, gate } as unknown as UiApp }, h(SliceTools, { chat: CHAT, turn: null, slice: slice("persona"), all: SHOWN.slices, onEdited: (s) => edited.push(s) })), root as unknown as HTMLElement);
+        render(h(AppContext.Provider, { value: { client } as unknown as UiApp }, h(SliceTools, { chat: CHAT, turn: null, slice: slice("persona"), all: SHOWN.slices, onEdited: (s) => edited.push(s) })), root as unknown as HTMLElement);
       });
       const click = async (label: string): Promise<void> => {
         const button = root.querySelectorAll("button").find((b) => b.textContent.trim() === label);

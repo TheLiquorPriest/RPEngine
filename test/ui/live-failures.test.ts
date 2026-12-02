@@ -41,7 +41,7 @@ const limits = () => ({ renderMs: 0, keepRuns: 4, keepFailures: 2 });
 const failure = (seq: number, chat: string): LiveEvent => ({ chat, seq, kind: "handler_failed", at: 1_700_000_000_000 + seq, data: { op: "pay", error: "The purse named holds no coin.", turn: "turn-harbor", change: 7 } });
 
 function viewOf(failures: Watched["failures"], over: Partial<LiveViewProps> = {}) {
-  const props: LiveViewProps = { chat: CHAT, runs: [], letGo: [], behind: 0, loading: false, problem: null, now: 0, gateOpen: false, stops: [], failures, onStop: () => undefined, onOpenGate: () => undefined, onCloseGate: () => undefined, onOpenTurn: () => undefined, ...over };
+  const props: LiveViewProps = { chat: CHAT, runs: [], letGo: [], behind: 0, loading: false, problem: null, now: 0, stops: [], failures, onStop: () => undefined, onOpenTurn: () => undefined, ...over };
   return expand(h(LiveView, props));
 }
 

@@ -25,7 +25,7 @@ function talk(over: Partial<TalkShown> = {}): TalkShown {
 const ENTRIES: TalkEntryShown[] = [
   { kind: "user", id: "e1", at: 1_000, text: "Build me a harbour town" },
   { kind: "agent", id: "e2", at: 1_100, agent: AGENT, text: "I will start with **the docks**.", thinking: "He wants a town by the sea." },
-  { kind: "tool", id: "e3", at: 1_200, agent: AGENT, call: "c1", tool: "world_create", arguments: { name: "Saltmere" }, answer: 'Made the world Saltmere.{"receipt":{"changed":["world Saltmere"],"changes":[7,8]}}', changes: [7, 8], undone: [], worded: [{ change: 7, op: "world.create", words: null, secret: false, with: [7] }, { change: 8, op: "world.lore", words: null, secret: false, with: [8] }] },
+  { kind: "tool", id: "e3", at: 1_200, agent: AGENT, call: "c1", tool: "world_create", arguments: { name: "Saltmere" }, answer: 'Made the world Saltmere.{"receipt":{"changed":["world Saltmere"],"changes":[7,8]}}', changes: [7, 8], undone: [], worded: [{ change: 7, op: "world.create", words: null, with: [7] }, { change: 8, op: "world.lore", words: null, with: [8] }] },
   { kind: "tool", id: "e3s", at: 1_210, agent: AGENT, call: "c2", tool: "tool_search", arguments: { words: "list the worlds" }, answer: "worlds_list (worlds): Your worlds.", changes: [], undone: [], worded: [] },
   { kind: "tool", id: "e3u", at: 1_220, agent: AGENT, call: "c3", tool: "tool_use", arguments: { name: "worlds_list", args: {} }, answer: "Saltmere.", changes: [], undone: [], worded: [] },
   { kind: "user", id: "e4", at: 1_300, text: "Add a lighthouse too", steer: true },
@@ -37,12 +37,9 @@ function view(shown: AssistantShown, over: Partial<AssistantViewProps> = {}) {
   const props: AssistantViewProps = {
     shown,
     starting: false,
-    gateOpen: true,
-    gateOfChat: true,
     draft: "",
     inChat: true,
     offline: null,
-    onGate: (open) => pressed.push(["gate", open]),
     onDraft: (text) => pressed.push(["draft", text]),
     onInChat: (v) => pressed.push(["in chat", v]),
     onOpen: (id) => pressed.push(["open", id]),
@@ -141,11 +138,9 @@ describe("the Assistant page", () => {
     expect(elements(tree).filter((e) => e.props["data-unanswered"] === "true").map((e) => e.props["data-entry"])).toEqual(["e4b"]);
     expect(text).toContain("Not answered: your next message takes it up.");
     expect(elements(tree).filter((e) => e.type === "button" && textOf(e.props.children) === "Undo")).toHaveLength(2);
-    // With spoilers shut, its thinking and what a tool was asked wait behind the gate; what changed and its Undo do not.
-    const shut = view(t.now(), { gateOpen: false });
-    expect(shut.text).not.toContain("He wants a town by the sea.");
-    expect(shut.text).not.toContain("Saltmere\"");
-    expect(shut.text).toContain("It changed: world Saltmere.");
+    // Its thinking and what a tool was asked show as they are.
+    expect(text).toContain("He wants a town by the sea.");
+    expect(text).toContain("Saltmere\"");
   });
 
   test("an answer streams in from the live socket after the entries, and once they are read with it, it shows once", async () => {
@@ -179,9 +174,9 @@ describe("the Assistant page", () => {
   test("a message while the agent works joins its work, and the page says how", async () => {
     const t = await opened(true);
     let taken = false;
-    t.d.say("Make the lighthouse red", true, () => (taken = true));
+    t.d.say("Make the lighthouse red", () => (taken = true));
     const sent = t.ask("POST /api/v1/talks/:talk/messages");
-    expect(sent.body).toEqual({ message: "Make the lighthouse red", gate: true });
+    expect(sent.body).toEqual({ message: "Make the lighthouse red" });
     sent.answer({ talk: talk({ run: "run-1" }) });
     await settle();
     expect(taken).toBe(true);
@@ -220,14 +215,12 @@ describe("the Assistant page", () => {
 });
 
 describe("the Assistant page's model", () => {
-  test("a tool reached through tool_use is named in its row, with what it went through, and a search says what it looked for, the gate shut or open", async () => {
+  test("a tool reached through tool_use is named in its row, with what it went through, and a search says what it looked for", async () => {
     const t = await opened(false);
-    for (const gateOpen of [false, true]) {
-      const { tree } = view(t.now(), { gateOpen });
-      const row = (id: string) => elements(tree).find((e) => e.props["data-entry"] === id);
-      expect(textOf(row("e3u"))).toStartWith("worlds_listthrough tool_use");
-      expect(textOf(row("e3s"))).toStartWith("tool_searchLooked for tools: “list the worlds”");
-    }
+    const { tree } = view(t.now());
+    const row = (id: string) => elements(tree).find((e) => e.props["data-entry"] === id);
+    expect(textOf(row("e3u"))).toStartWith("worlds_listthrough tool_use");
+    expect(textOf(row("e3s"))).toStartWith("tool_searchLooked for tools: “list the worlds”");
   });
 
   test("the tail keeps only what came after a read was asked; a tool's answer gives up its receipt; asks take the waiting questions in order", () => {
@@ -249,7 +242,7 @@ describe("the Assistant page's model", () => {
     expect(asks.map((a) => a.approval)).toEqual(["ap-1", "ap-2"]);
   });
 
-  test("a tool call's Undo rows: one per edit, in the change's own words, a wording that may hold a secret said only with the gate open", () => {
+  test("a tool call's Undo rows: one per edit, in the change's own words", () => {
     const call: Extract<TalkEntryShown, { kind: "tool" }> = {
       kind: "tool",
       id: "e9",
@@ -262,17 +255,16 @@ describe("the Assistant page's model", () => {
       changes: [1, 2, 3],
       undone: [3],
       worded: [
-        { change: 1, op: "store.marker", words: "Paused the clock", secret: false, with: [1, 2] },
-        { change: 2, op: "engine.pause", words: null, secret: false, with: [2, 1] },
-        { change: 3, op: "set", words: "Mara: secret is now the heir", secret: true, with: [3] },
+        { change: 1, op: "store.marker", words: "Paused the clock", with: [1, 2] },
+        { change: 2, op: "engine.pause", words: null, with: [2, 1] },
+        { change: 3, op: "set", words: "Mara: secret is now the heir", with: [3] },
       ],
     };
-    expect(changeRows(call, call.changes, false)).toEqual([
+    expect(changeRows(call, call.changes)).toEqual([
       { change: 1, ids: [1, 2], words: "Paused the clock", own: true, undone: false },
-      { change: 3, ids: [3], words: "set, by its call of gm_time", own: false, undone: true },
+      { change: 3, ids: [3], words: "Mara: secret is now the heir", own: true, undone: true },
     ]);
-    expect(changeRows(call, call.changes, true).map((r) => r.words)).toEqual(["Paused the clock", "Mara: secret is now the heir"]);
     // Changes the read did not word (a receipt's alone) keep a row each, named by kind.
-    expect(changeRows({ ...call, worded: [] }, [4], false)).toEqual([{ change: 4, ids: [4], words: "a change, by its call of gm_time", own: false, undone: false }]);
+    expect(changeRows({ ...call, worded: [] }, [4])).toEqual([{ change: 4, ids: [4], words: "a change, by its call of gm_time", own: false, undone: false }]);
   });
 });

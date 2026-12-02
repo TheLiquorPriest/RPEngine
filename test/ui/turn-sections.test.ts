@@ -14,7 +14,7 @@ import { AUTHOR, T0, turnAt } from "./recorded";
 import { expand, textOf } from "./vnodes";
 
 function view(turn: TurnReply, over: Partial<TurnViewProps> = {}): string {
-  const props: TurnViewProps = { turn, runs: runsOf(applyRead(EMPTY_LIVE, turn), turn.id), problem: null, now: turn.timings.ended ?? 0, gateOpen: true, folder: NO_FOLDER, onOpenGate: () => undefined, onCloseGate: () => undefined, onBack: () => undefined, onLive: () => undefined, onRead: () => undefined, onOpenFile: () => undefined, onOpenRequest: () => undefined, onCloseFile: () => undefined, ...over };
+  const props: TurnViewProps = { turn, runs: runsOf(applyRead(EMPTY_LIVE, turn), turn.id), problem: null, now: turn.timings.ended ?? 0, folder: NO_FOLDER, onBack: () => undefined, onLive: () => undefined, onRead: () => undefined, onOpenFile: () => undefined, onOpenRequest: () => undefined, onCloseFile: () => undefined, ...over };
   return textOf(expand(h(TurnView, props)));
 }
 

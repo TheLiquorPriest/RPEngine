@@ -1,5 +1,5 @@
 // The Assistant's `gm_desk` family, what the user does on the GM page: a talk of a chat and a talk of no chat each find the tools in
-// their family; the reads give the GM view only while the thread's spoiler gate is open and say so when it is shut; each write is one
+// their family; the reads give the GM view at once, everything as it stands; each write is one
 // edit of his with an Undo that a receipt names and `gm_edit_undo` takes. Every name is invented.
 
 import { afterEach, expect, test } from "bun:test";
@@ -21,13 +21,6 @@ async function bed(): Promise<TurnBed> {
   return b;
 }
 
-/** Opens the spoiler gate of the thread of a chat as the page does, with a message given with the gate open, and waits for its run to end. */
-async function openGate(b: TurnBed): Promise<void> {
-  b.model.add({ pieces: [{ text: "The gate is open." }], end: "stop" });
-  await b.turns.talks.send(TALK_OF_CHAT, "Open the gate.", true);
-  await b.until("the thread's run to end", async () => ((await b.turns.harness.talks?.get(TALK_OF_CHAT))?.run === undefined ? true : null));
-}
-
 /** The receipt a write's answer kept for the page. */
 function receiptOf(result: { details?: unknown } | undefined): { changed: string[]; changes: number[] } {
   return (result?.details as { receipt: { changed: string[]; changes: number[] } }).receipt;
@@ -44,20 +37,13 @@ test("a talk of a chat and a talk of no chat each find every tool of the GM page
   expect(linesOf(lost)[0]).toContain("works on a chat");
 });
 
-test("the GM view is read only while the gate is open, and the thread's gate shut says so; what the chat plays by is read either way", async () => {
+test("the GM view is read at once, as is what the chat plays by", async () => {
   const b = await bed();
   const offer = await talkOffer(b, TALK_OF_CHAT);
-  for (const tool of ["gm_read", "gm_edits_list"]) {
-    const shut = await offer.call(tool, tool === "gm_read" ? { part: "entities", id: "bram" } : {});
-    expect(shut?.error).toBeDefined();
-    expect(linesOf(shut)[0]).toContain("the spoiler gate is shut in this thread: nothing was read");
-    expect(dataOf(shut)).toEqual([]);
-  }
   const own = await offer.call("gm_read", { part: "own_values" });
   expect(own?.error).toBeUndefined();
   expect(dataOf(own)[0]).toMatchObject({ part: "own_values", value: { world: true, realism: { levels: { gear: 1 } } } });
 
-  await openGate(b);
   const outline = await offer.call("gm_read");
   expect(outline?.error).toBeUndefined();
   expect((dataOf(outline)[0] as { value: { part: string }[] }).value.map((p) => p.part)).toEqual(expect.arrayContaining(["roster", "entities", "money", "tracks", "orgs", "edits"]));
@@ -80,7 +66,6 @@ test("the GM view is read only while the gate is open, and the thread's gate shu
 
 test("an edit of the GM page is one edit with an Undo: set, spawn and a money correction applied, listed, read back and taken back", async () => {
   const b = await bed();
-  await openGate(b);
   const offer = await talkOffer(b, TALK_OF_CHAT);
   const edit = await offer.call("gm_edit", { ops: [{ op: "set", entity: "bram", field: "description", value: "Keeps the inn, and the peace." }, { op: "spawn", kind: "character", name: "Pip", id: "pip" }, { op: "adjust", account: "acct_wren", cents: 500 }] });
   expect(edit?.error).toBeUndefined();
@@ -132,7 +117,6 @@ test("a time control and a change to how the chat plays are edits of his, each w
   expect(receiptOf(paused).changed).toEqual([`edit ${pausedUndo}`]);
   expect(linesOf(await offer.call("gm_time", { control: "pause", to: "yes" }))[0]).toContain("was not set");
   expect(linesOf(await offer.call("gm_time", { control: "tick" }))[0]).toContain("takes `control` and `to`");
-  await openGate(b);
   // A time control is listed among his edits, worded as what it did.
   const listedPause = ((dataOf(await offer.call("gm_edits_list"))[0]) as { edits: { undo: string; lines: string[] }[] }).edits.find((e) => e.undo === pausedUndo);
   expect(listedPause?.lines).toContain("Paused the clock");
@@ -157,7 +141,7 @@ test("a time control and a change to how the chat plays are edits of his, each w
   expect((await own()).realism.levels.gear).toBe(1);
 });
 
-test("the edits of a character's mind and of a routine go through the same one edit with its Undo, and a person's day is read behind the gate", async () => {
+test("the edits of a character's mind and of a routine go through the same one edit with its Undo, and a person's day is read", async () => {
   const b = await bed();
   const offer = await talkOffer(b, TALK_OF_CHAT);
   const mind = await offer.call("gm_mind_edit", { ops: [{ op: "mind_pin", entity: "bram", level: "live" }] });
@@ -167,8 +151,6 @@ test("the edits of a character's mind and of a routine go through the same one e
   expect(routine?.error).toBeUndefined();
   expect(receiptOf(routine).changed).toEqual([`edit ${(dataOf(routine)[0] as { undo: string }).undo}`]);
 
-  expect(linesOf(await offer.call("gm_read", { part: "day", id: "bram" }))[0]).toContain("spoiler gate is shut");
-  await openGate(b);
   const day = await offer.call("gm_read", { part: "day", id: "bram" });
   expect(day?.error).toBeUndefined();
   expect(Object.keys((dataOf(day)[0] as { value: object }).value)).toEqual(["gm"]);

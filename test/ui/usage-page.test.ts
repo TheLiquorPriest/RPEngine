@@ -3,7 +3,7 @@
 // what the calls were for and by part, each with what it weighs, set against the span before so that what grew and what shrank
 // shows; the weights with the word that other providers' terms differ; never money); a weight changed in the settings changing the
 // weighted figure at the next read; the press that reads in what was played before, with how long rows are kept beside it; the
-// Turn page's section, a turn's calls by agent and by part behind the spoiler gate, with a call after the reply and a cold write
+// Turn page's section, a turn's calls by agent and by part, with a call after the reply and a cold write
 // marked, and the job it started with its own use; the turn's line with its jobs beside it; and the preview's stand-in answers,
 // held to the routes' declarations. Every name and every figure is invented.
 
@@ -17,7 +17,6 @@ import { readInReply, turnUseReply, usageReply } from "../../src/turn/usage-rout
 import { AppContext, type Route, type Shell, type UiApp } from "../../src/ui/app";
 import type { RpeClient } from "../../src/ui/client";
 import { PageFor, routeFor } from "../../src/ui/frame";
-import { createGate } from "../../src/ui/gate";
 import { PAGES } from "../../src/ui/page-list";
 import { NO_FOLDER, TURN_SECTIONS, TurnsView, TurnView, type TurnViewProps } from "../../src/ui/pages/turns";
 import { changeWords, type TokensCounted, tokensLine } from "../../src/ui/pages/usage/words";
@@ -87,7 +86,7 @@ async function drawn(p: UsagePages, shell: Shell, chat: string | null = CHAT) {
   page ??= openPage();
   const { client, asked } = clientOver(p);
   const gone: Route[] = [];
-  const app = { shell, client, gate: createGate(), go: (route: Route) => gone.push(route) } as unknown as UiApp;
+  const app = { shell, client, go: (route: Route) => gone.push(route) } as unknown as UiApp;
   const root = page.document.createElement("div") as PageElement;
   await act(() => {
     render(h(AppContext.Provider, { value: app }, h(PageFor, { route: routeFor("usage", chat) })), root as unknown as HTMLElement);
@@ -276,7 +275,7 @@ function ferryTurn(use: TurnUseReply): TurnReply {
 
 function turnView(turn: TurnReply, over: Partial<TurnViewProps>): { text: string; tree: unknown } {
   const none = (): void => undefined;
-  const props: TurnViewProps = { turn, runs: runsOf(applyRead(EMPTY_LIVE, turn), turn.id), problem: null, now: turn.timings.ended ?? 0, gateOpen: true, folder: NO_FOLDER, onOpenGate: none, onCloseGate: none, onBack: none, onLive: none, onRead: none, onOpenFile: none, onOpenRequest: none, onCloseFile: none, ...over };
+  const props: TurnViewProps = { turn, runs: runsOf(applyRead(EMPTY_LIVE, turn), turn.id), problem: null, now: turn.timings.ended ?? 0, folder: NO_FOLDER, onBack: none, onLive: none, onRead: none, onOpenFile: none, onOpenRequest: none, onCloseFile: none, ...over };
   const tree = expand(h(TurnView, props));
   return { text: textOf(tree).replace(/\s+/g, " "), tree };
 }
@@ -288,7 +287,7 @@ describe("where a turn's tokens went, on the Turn page", () => {
     p.keeps([recorder(RUN, SCOPE, T0)({ id: "agent-author", definition: "author" }, 4_500, { kind: "window", action: "let_go", items: [{ id: "lore:e-12", tokens: 1_840 }], sparedTokens: 1_820, costTokens: 2_300 })]);
     const use = await p.use(TURN);
     const turn = ferryTurn(use);
-    expect(TURN_SECTIONS.find((section) => section.id === "where-tokens")).toMatchObject({ title: "Where the tokens went", spoiler: true });
+    expect(TURN_SECTIONS.find((section) => section.id === "where-tokens")).toMatchObject({ title: "Where the tokens went" });
     const { text, tree } = turnView(turn, { use });
     const sectionDrawn = (drawing: unknown): boolean => elements(drawing).some((e) => e.props["data-section"] === "where-tokens");
     expect(sectionDrawn(tree)).toBe(true);
@@ -339,15 +338,9 @@ describe("where a turn's tokens went, on the Turn page", () => {
     expect(text).toContain(`Its own runs, every agent together${tokensWeighed(3, { input: 22_800, cacheRead: 8_200, cacheWrite: 9_100, cacheWriteLong: 9_100, output: 1_350, reasoning: 120 }, 31_270)}31,270`);
     expect(text).toContain("other providers' terms differ");
     expect(text).not.toMatch(/\$|USD|dollar|price|cost/i);
-
-    // It names the agents: with the spoiler gate shut none of it shows, and the turn's own figures still do.
-    const shut = turnView(turn, { use, gateOpen: false });
-    expect(sectionDrawn(shut.tree)).toBe(false);
-    expect(shut.text).not.toContain("historian");
-    expect(shut.text).not.toContain("Handed as it started");
-    expect(textOf(elements(shut.tree).find((e) => e.props["data-weighs"] !== undefined)?.props.children)).toBe("31,270");
-    expect(shut.text).toContain("The jobs its runs started, each with its own use, which is not among the turn's.");
-    expect(shut.text).toContain("done2,500 in · 800 out · weighs 6,5001 call");
+    expect(textOf(elements(tree).find((e) => e.props["data-weighs"] !== undefined)?.props.children)).toBe("31,270");
+    expect(text).toContain("The jobs its runs started, each with its own use, which is not among the turn's.");
+    expect(text).toContain("done2,500 in · 800 out · weighs 6,5001 call");
   });
 
   test("a turn none of whose calls is kept says so, and one whose rows were read in says each call carries its totals alone", async () => {

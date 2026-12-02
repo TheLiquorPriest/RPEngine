@@ -35,10 +35,7 @@ function turnView(over: Partial<TurnViewProps> = {}): { text: string; tree: unkn
     runs: runsOf(applyRead(EMPTY_LIVE, turn), turn.id),
     problem: null,
     now: turn.timings.ended ?? 0,
-    gateOpen: false,
     folder: NO_FOLDER,
-    onOpenGate: () => pressed.push("open"),
-    onCloseGate: () => pressed.push("close"),
     onBack: () => pressed.push("back"),
     onLive: () => pressed.push("live"),
     onRead: () => pressed.push("read"),
@@ -52,25 +49,16 @@ function turnView(over: Partial<TurnViewProps> = {}): { text: string; tree: unkn
 }
 
 describe("the Turn page", () => {
-  test("the intent record is hidden until the gate is opened", () => {
-    const shut = turnView({ gateOpen: false });
-    for (const line of INTENT.split("\n")) expect(shut.text).not.toContain(line);
-    expect(shut.text).not.toContain(RULING);
-    expect(shut.text).not.toContain(THINKING);
-    expect(shut.text).toContain("Spoilers are hidden");
-    press(shut.tree, "Show them for this chat");
-    expect(shut.pressed).toEqual(["open"]);
-
-    const open = turnView({ gateOpen: true });
+  test("the intent record shows as the page opens", () => {
+    const open = turnView();
     expect(open.text).toContain("Intent record");
     for (const line of INTENT.split("\n")) expect(open.text).toContain(line);
     expect(open.text).toContain(RULING);
-    press(open.tree, "Hide them");
-    expect(open.pressed).toEqual(["close"]);
+    expect(open.text).not.toContain("Spoilers are hidden");
   });
 
-  test("its timings, token counts and what went to the chat show with the gate shut", () => {
-    const { text } = turnView({ gateOpen: false });
+  test("its timings, token counts and what went to the chat show", () => {
+    const { text } = turnView();
     for (const label of ["Reached RPE", "The lead began", "First words to the chat", "Reply released", "The run ended", "Before the first words"]) expect(text).toContain(label);
     expect(text).toContain("35,690");
     expect(text).toContain("857");
@@ -90,12 +78,8 @@ describe("the Turn page", () => {
     expect(turnView({ turn: { ...turnAt(40), message: null } }).text).toContain("not tied to a message yet");
   });
 
-  test("behind the gate: what the Author was given by name and its prompt's lore by id; nothing the page says of RPE's routes", () => {
-    const shut = turnView({ gateOpen: false });
-    expect(shut.text).not.toContain("prompt:all");
-    expect(shut.text).not.toContain(LORE.map[1]);
-    expect(shut.text).not.toContain("world-state.md");
-    const open = turnView({ gateOpen: true });
+  test("what the Author was given by name and its prompt's lore by id; nothing the page says of RPE's routes", () => {
+    const open = turnView();
     expect(open.text).toContain("What the Author was given");
     expect(open.text).toContain("author was given: prompt:all, story:brief, world:scene.");
     expect(open.text).toContain(`Lumiverse activated for its prompt: ${LORE.activated.join(", ")}`);
@@ -108,13 +92,13 @@ describe("the Turn page", () => {
     // A turn whose prompt had no lore says so.
     const earlier = earlierTurn("turn-30");
     if (earlier === null) throw new Error("the fixture has no turn-30");
-    const bare = turnView({ turn: earlier, gateOpen: true }).text;
+    const bare = turnView({ turn: earlier }).text;
     expect(bare).toContain("Lumiverse activated for its prompt: no entry.");
     expect(bare).toContain("Its lore map showed the Author: no entry.");
   });
 
-  test("with the gate open, every agent of the run is drawn, with its tokens", () => {
-    const { text, tree } = turnView({ gateOpen: true });
+  test("every agent of the run is drawn, with its tokens", () => {
+    const { text, tree } = turnView();
     const agents = elements(tree).filter((e) => e.type === "details" && typeof e.props["data-agent"] === "string").map((e) => e.props["data-agent"]);
     expect(agents).toEqual(["a1", "a2", "a3"]);
     expect(text).toContain("Tokens by agent");
@@ -122,15 +106,14 @@ describe("the Turn page", () => {
     expect(text).toContain("Rule fired: rolls-say-why");
   });
 
-  test("a section a later lane adds as a spoiler stays behind the gate", () => {
-    const sections = [...TURN_SECTIONS, { id: "lanes", order: 999, title: "Changes in each lane", spoiler: true, body: () => "The lamp room's door: shut to open." }];
-    expect(turnView({ sections, gateOpen: false }).text).not.toContain("The lamp room's door");
-    expect(turnView({ sections, gateOpen: true }).text).toContain("The lamp room's door");
+  test("a section a later lane adds is drawn with the rest", () => {
+    const sections = [...TURN_SECTIONS, { id: "lanes", order: 999, title: "Changes in each lane", body: () => "The lamp room's door: shut to open." }];
+    expect(turnView({ sections }).text).toContain("The lamp room's door");
   });
 
-  test("a turn a continue ran again shows each of its runs by its own id, what each sent to the chat, and each run's agents behind the gate", () => {
+  test("a turn a continue ran again shows each of its runs by its own id, what each sent to the chat, and each run's agents", () => {
     const turn = continuedTurn();
-    const shut = turnView({ turn, gateOpen: false });
+    const shut = turnView({ turn });
     expect(shut.text).toContain("Its runs");
     expect(shut.text).toContain(`Run 1 of 2, ${RUN}.1: New reply, led by author`);
     expect(shut.text).toContain(`Run 2 of 2, ${RUN}.2: Continue, led by author`);
@@ -138,7 +121,7 @@ describe("the Turn page", () => {
     expect(shut.text).toContain(REPLY.split("\n")[0] as string);
     expect(shut.text).toContain(CONTINUED_REPLY);
     expect(shut.text).not.toContain("is not shown");
-    const open = turnView({ turn, gateOpen: true });
+    const open = turnView({ turn });
     const byRun = elements(open.tree)
       .filter((e) => e.props["data-run-of"] !== undefined && elements(e.props.children).some((c) => c.props["data-agent"] !== undefined))
       .map((e) => [e.props["data-run-of"], elements(e.props.children).flatMap((c) => (c.type === "details" && typeof c.props["data-agent"] === "string" ? [c.props["data-agent"]] : []))]);
@@ -148,7 +131,7 @@ describe("the Turn page", () => {
     ]);
   });
 
-  test("behind the gate: the turn's folder as RPE lists it, each file opened on demand, and what each agent's first call was sent", () => {
+  test("the turn's folder as RPE lists it, each file opened on demand, and what each agent's first call was sent", () => {
     const files = [
       { name: "briefing.md", bytes: 2_048, folder: false },
       { name: "transcripts", bytes: 900, folder: true },
@@ -156,8 +139,7 @@ describe("the Turn page", () => {
       { name: "world-state.md", bytes: 512, folder: false },
     ];
     const folder: FolderShown = { files, problem: null, open: null };
-    expect(turnView({ folder, gateOpen: false }).text).not.toContain("world-state.md");
-    const open = turnView({ folder, gateOpen: true });
+    const open = turnView({ folder });
     for (const name of ["briefing.md", "world-state.md", requestFile(AUTHOR, 1)]) expect(open.text).toContain(name);
     press(open.tree, "world-state.md");
     // Each agent's first call, by the request file the run names for it: its request is rebuilt by RPE, not read as a file.
@@ -173,19 +155,19 @@ describe("the Turn page", () => {
       ],
       tools: [{ name: "todo" }],
     };
-    const sent = turnView({ gateOpen: true, folder: { ...folder, open: { name: requestFile(AUTHOR, 1), text: null, request, problem: null } } });
+    const sent = turnView({ folder: { ...folder, open: { name: requestFile(AUTHOR, 1), text: null, request, problem: null } } });
     expect(sent.text).toContain("systemaddedopeningYou are the Author of this story.");
     expect(sent.text).toContain("userthe turn's filespromptAsh: Why did the lamp go dark?");
     // One that does not rebuild to what was sent shows none of it.
-    const unsure = turnView({ gateOpen: true, folder: { ...folder, open: { name: requestFile(AUTHOR, 1), text: null, request: { ...request, same: false, messages: [] }, problem: null } } });
+    const unsure = turnView({ folder: { ...folder, open: { name: requestFile(AUTHOR, 1), text: null, request: { ...request, same: false, messages: [] }, problem: null } } });
     expect(unsure.text).toContain("This request cannot be shown as it was sent");
     // Any other file is its text as written; one RPE would not give says why in its words.
-    const state = turnView({ gateOpen: true, folder: { ...folder, open: { name: "world-state.md", text: "## The lamp room\nDusk; wind from the north.", request: null, problem: null } } });
+    const state = turnView({ folder: { ...folder, open: { name: "world-state.md", text: "## The lamp room\nDusk; wind from the north.", request: null, problem: null } } });
     expect(state.text).toContain("## The lamp room\nDusk; wind from the north.");
     press(state.tree, "Close");
     expect(state.pressed).toEqual(["close-file"]);
     const refused = "Turn turn-31's folder has no file notes.md.";
-    expect(turnView({ gateOpen: true, folder: { ...folder, open: { name: "notes.md", text: null, request: null, problem: refused } } }).text).toContain(refused);
+    expect(turnView({ folder: { ...folder, open: { name: "notes.md", text: null, request: null, problem: refused } } }).text).toContain(refused);
   });
 
   test("the turn's folder is read when asked for, a file by its path; only the file open now is shown, and nothing once the page has left", async () => {
@@ -235,7 +217,7 @@ describe("the Turn page", () => {
     const midway = liveTurn(read, runOf(RECORDED.slice(20, 54).reduce(applyLive, applyRead(EMPTY_LIVE, read)), RUN_FIRST));
     expect(midway.status).toBe("running");
     expect(midway.usage.calls).toBe(4);
-    expect(turnView({ turn: shown, gateOpen: false }).text).toContain("Reply released");
+    expect(turnView({ turn: shown }).text).toContain("Reply released");
   });
 });
 

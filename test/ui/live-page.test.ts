@@ -6,7 +6,6 @@ import { h, render } from "preact";
 import { act } from "preact/test-utils";
 import { type Route, AppContext, type UiApp } from "../../src/ui/app";
 import type { LiveListener, RpeClient } from "../../src/ui/client";
-import { createGate } from "../../src/ui/gate";
 import { LivePage } from "../../src/ui/pages/live";
 import { PAGE_DEFAULTS } from "../../src/shared/page-settings";
 import type { Timers } from "../../src/ui/roads";
@@ -40,7 +39,7 @@ describe("the Live page on a run with an id of its own", () => {
         clearTimeout: () => undefined,
       };
       const gone: Route[] = [];
-      const app = { client, gate: createGate(), timers, go: (route: Route) => gone.push(route) } as unknown as UiApp;
+      const app = { client, timers, go: (route: Route) => gone.push(route) } as unknown as UiApp;
       const events = underRun(RECORDED, "run-31a");
       const hear = async (from: number, to?: number): Promise<void> => {
         await act(() => {

@@ -1,8 +1,8 @@
 // The Cast page, read from its view as drawn and from its reads: every character with its casting and
 // counts; one opened shows its whole record, struck entries marked struck, memories with their tier,
 // strength and fading, and the mind files a migration carried word for word with whether each is
-// filed; the record, the Author's casting lines and what a strike let go stay behind the spoiler gate
-// until it is opened; a strike posts to the route, shows what the cast did, and reads the record again;
+// filed; the record, the Author's casting lines and what a strike let go show at once; a strike posts to
+// the route, shows what the cast did, and reads the record again;
 // a refusal is shown in RPE's words. And the page has its place in both shells and in the web address.
 
 import { describe, expect, test } from "bun:test";
@@ -15,14 +15,11 @@ import { askingClient, settle } from "./asking";
 import { CARRIED_FILE, CAST, CHAT, MARKUP, ODILE, ODILE_RECORD } from "./records-recorded";
 import { banners, elements, expand, press, textOf } from "./vnodes";
 
-function view(shown: Partial<CastShown>, gateOpen = false, money?: (party: string) => string) {
+function view(shown: Partial<CastShown>, money?: (party: string) => string) {
   const pressed: unknown[] = [];
   const tree = expand(
     h(CastView, {
       shown: { ...NO_CAST, loading: false, ...shown },
-      gateOpen,
-      onOpenGate: () => pressed.push("open gate"),
-      onCloseGate: () => pressed.push("close gate"),
       onOpen: (id, at) => pressed.push(at === undefined ? ["open", id] : ["open", id, at]),
       onClose: () => pressed.push("close"),
       onStrike: (ask) => pressed.push(ask),
@@ -64,7 +61,7 @@ const RICH: CharacterReply = {
 
 describe("the Cast page", () => {
   test("lists every character with its casting, where its record came from and what it holds, struck counted apart", () => {
-    const { tree, text, pressed } = view({ list: CAST }, true);
+    const { tree, text, pressed } = view({ list: CAST });
     expect(text).toContain("Odile Holt");
     expect(text).toContain("principal, pinned by you");
     expect(text).toContain("Runs the ferry, owes nobody.");
@@ -79,24 +76,24 @@ describe("the Cast page", () => {
 
   test("a principal opened shows what waits for its own agent, and a press that asks first, saying what it runs and on which connection, then starts it", () => {
     const opened = { list: CAST, open: ODILE.id, character: ODILE_RECORD };
-    const first = view(opened, true);
+    const first = view(opened);
     expect(section(first.tree, "waits")).toContain("1 perception its own agent has not taken in, the oldest of message 4 (2 turns ago) · never dreamt");
     press(first.tree, "Have its agent take them in now");
     expect(first.pressed).toEqual([["take in", "ask"]]);
 
-    const asked = view({ ...opened, takeIn: { who: ["Odile Holt"], stage: "asked", runsOn: { connection: { id: "conn-1", name: "Ferry deep" }, model: "model-a", effort: null, sent: null }, jobs: [], refused: [], problem: null } }, true);
+    const asked = view({ ...opened, takeIn: { who: ["Odile Holt"], stage: "asked", runsOn: { connection: { id: "conn-1", name: "Ferry deep" }, model: "model-a", effort: null, sent: null }, jobs: [], refused: [], problem: null } });
     expect(section(asked.tree, "waits")).toContain("This starts a job of yours: the character definition, playing Odile Holt, on connection Ferry deep, model model-a. Its agent is given the 1 perception it has not taken in and writes from them; what it writes counts from the next turn.");
     press(asked.tree, "Start it");
     press(asked.tree, "Not now");
     expect(asked.pressed).toEqual([["take in", "go"], ["take in", "cancel"]]);
 
     // No connection resolves for the definition: it is said, and Start it is not live.
-    const none = view({ ...opened, takeIn: { who: ["Odile Holt"], stage: "asked", runsOn: { connection: null, model: null, effort: null, sent: null }, jobs: [], refused: [], problem: null } }, true);
+    const none = view({ ...opened, takeIn: { who: ["Odile Holt"], stage: "asked", runsOn: { connection: null, model: null, effort: null, sent: null }, jobs: [], refused: [], problem: null } });
     expect(section(none.tree, "waits")).toContain("on no connection: none resolves for it in this chat, so it will not start.");
     expect(elements(none.tree).find((e) => e.type === "button" && textOf(e.props.children) === "Start it")?.props.disabled).toBe(true);
 
     // Read at an earlier turn, there is no press.
-    expect(elements(view({ ...opened, at: "turn-3" }, true).tree).some((e) => e.type === "button" && textOf(e.props.children) === "Have its agent take them in now")).toBe(false);
+    expect(elements(view({ ...opened, at: "turn-3" }).tree).some((e) => e.type === "button" && textOf(e.props.children) === "Have its agent take them in now")).toBe(false);
   });
 
   test("the list says which principals hold perceptions not taken in and how large they are, and one press starts a job for each: it asks first, naming each with its size, then says what was started and what was not", () => {
@@ -107,13 +104,13 @@ describe("the Cast page", () => {
       characters: CAST.characters.map((m, at) => ({ ...m, casting: m.casting ?? principal, waits: at === 0 ? { ...m.waits, perceptions: 412, tokens: 41000, batches: 2 } : { ...m.waits, perceptions: 3, tokens: 900, batches: 1 } })),
     };
     const [first, second] = list.characters.map((m) => m.name) as [string, string];
-    const shown = view({ list }, true);
+    const shown = view({ list });
     expect(section(shown.tree, "waits-all")).toContain("2 principals hold 415 perceptions their own agents have not taken in, about 41,900 tokens.");
     press(shown.tree, "Have their agents take them in now");
     expect(shown.pressed).toEqual([["take in", "ask", [first, second]]]);
 
     const runsOn = { connection: { id: "conn-1", name: "Ferry deep" }, model: "model-a", effort: null, sent: null };
-    const asked = view({ list, takeIn: { who: [first, second], stage: "asked", runsOn, jobs: [], refused: [], problem: null } }, true);
+    const asked = view({ list, takeIn: { who: [first, second], stage: "asked", runsOn, jobs: [], refused: [], problem: null } });
     const words = section(asked.tree, "waits-all");
     expect(words).toContain("This starts 2 jobs of yours, one for each character: the character definition, playing it, on connection Ferry deep, model model-a.");
     expect(words).toContain(`${first}: 412 perceptions, about 41,000 tokens, which its agent hands to instances of itself in 2 batches`);
@@ -123,17 +120,17 @@ describe("the Cast page", () => {
 
     // One started and one not: both are said, the one not started with why.
     const job = { id: "job-7" } as JobView;
-    const done = view({ list, takeIn: { who: [first, second], stage: "started", runsOn: null, jobs: [{ character: first, job }], refused: [{ character: second, why: "Jobs are switched off." }], problem: null } }, true);
+    const done = view({ list, takeIn: { who: [first, second], stage: "started", runsOn: null, jobs: [{ character: first, job }], refused: [{ character: second, why: "Jobs are switched off." }], problem: null } });
     expect(banners(done.tree).map((b) => b.title)).toEqual(["Job job-7 started", "Not started for everyone"]);
     expect(section(done.tree, "waits-all")).toContain(`${second}: Jobs are switched off.`);
 
     // No principal holds anything: the list shows no such section. One who is no principal is started from its own page.
-    const quiet = view({ list: { ...CAST, characters: CAST.characters.map((m, at) => ({ ...m, casting: at === 0 ? null : m.casting, waits: { ...m.waits, perceptions: at === 0 ? 5 : 0 } })) } }, true);
+    const quiet = view({ list: { ...CAST, characters: CAST.characters.map((m, at) => ({ ...m, casting: at === 0 ? null : m.casting, waits: { ...m.waits, perceptions: at === 0 ? 5 : 0 } })) } });
     expect(elements(quiet.tree).some((e) => e.props["data-section"] === "waits-all")).toBe(false);
   });
 
   test("one character opened shows its whole record: the base in force and its earlier versions, memories with tier, strength and fading, struck entries as struck, and every carried mind file word for word with its filed mark", () => {
-    const { tree, text } = view({ list: CAST, open: ODILE.id, character: ODILE_RECORD }, true);
+    const { tree, text } = view({ list: CAST, open: ODILE.id, character: ODILE_RECORD });
     expect(section(tree, "base")).toContain("A ferrywoman who keeps the crossing open, toll or no toll.");
     expect(section(tree, "base")).toContain("Earlier versions (1)");
     const memories = section(tree, "memories");
@@ -164,7 +161,7 @@ describe("the Cast page", () => {
   });
 
   test("Strike sends the entry and which; what the cast did comes back in its own terms, and a refusal in RPE's words", () => {
-    const opened = view({ list: CAST, open: ODILE.id, character: ODILE_RECORD }, true);
+    const opened = view({ list: CAST, open: ODILE.id, character: ODILE_RECORD });
     press(entry(opened.tree, "mind-1"), "Strike");
     press(entry(opened.tree, "mind-2"), "Take back the strike");
     expect(opened.pressed).toEqual([
@@ -172,43 +169,26 @@ describe("the Cast page", () => {
       { id: "mind-2", struck: false },
     ]);
     const answer: CastStrikeReply = { changed: true, entry: ODILE_RECORD.perceptions.items[0] as CastStrikeReply["entry"], alsoStruck: ["know-1"], letGo: ["fact-toll"], alsoStood: [], heldAgain: [], notes: ["No one else holds it."] };
-    expect(banners(view({ open: ODILE.id, character: ODILE_RECORD, struck: { ask: { id: "perc-1", struck: true }, answer } }, true).tree)).toEqual([
+    expect(banners(view({ open: ODILE.id, character: ODILE_RECORD, struck: { ask: { id: "perc-1", struck: true }, answer } }).tree)).toEqual([
       { title: "Struck", text: "StruckStruck with it, the knowledge it gave: know-1.Secrets it no longer holds: fact-toll.No one else holds it." },
     ]);
     // Its strike taken back: the knowledge it struck stands again, and the secrets it gives are held again.
     const back: CastStrikeReply = { ...answer, alsoStruck: [], letGo: [], alsoStood: ["know-1"], heldAgain: ["fact-toll"], notes: [] };
-    expect(banners(view({ open: ODILE.id, character: ODILE_RECORD, struck: { ask: { id: "perc-1", struck: false }, answer: back } }, true).tree)).toEqual([
+    expect(banners(view({ open: ODILE.id, character: ODILE_RECORD, struck: { ask: { id: "perc-1", struck: false }, answer: back } }).tree)).toEqual([
       { title: "Its strike was taken back", text: "Its strike was taken backStanding again with it, the knowledge its strike struck: know-1.Secrets it holds again: fact-toll." },
     ]);
-    expect(banners(view({ open: ODILE.id, character: ODILE_RECORD, struck: { ask: { id: "perc-1", struck: false }, answer: { ...back, changed: false, alsoStood: [], heldAgain: [] } } }, true).tree)[0]?.title).toBe("Nothing changed: it already stood so");
-    expect(banners(view({ open: ODILE.id, character: ODILE_RECORD, strikeProblem: "A turn of this chat is running; strike it once it ends." }, true).tree)).toEqual([
+    expect(banners(view({ open: ODILE.id, character: ODILE_RECORD, struck: { ask: { id: "perc-1", struck: false }, answer: { ...back, changed: false, alsoStood: [], heldAgain: [] } } }).tree)[0]?.title).toBe("Nothing changed: it already stood so");
+    expect(banners(view({ open: ODILE.id, character: ODILE_RECORD, strikeProblem: "A turn of this chat is running; strike it once it ends." }).tree)).toEqual([
       { title: "Not done", text: "Not doneA turn of this chat is running; strike it once it ends." },
     ]);
   });
 
-  test("with the spoiler gate shut the cast shows names and counts and nothing of a record: no casting line, no opened record, no strike's answer; Show them opens it", () => {
-    const list = view({ list: CAST });
-    expect(list.text).toContain("Odile Holt");
-    expect(list.text).toContain("Tobin Reede");
-    expect(list.text).not.toContain("Runs the ferry, owes nobody.");
-    expect(list.text).toContain("hold its secrets and what the Author has in mind for it");
-    press(list.tree, "Show them for this chat");
-    expect(list.pressed).toEqual(["open gate"]);
-
+  test("an opened record shows with what a strike let go, and nothing asks to be opened first", () => {
     const answer: CastStrikeReply = { changed: true, entry: ODILE_RECORD.perceptions.items[0] as CastStrikeReply["entry"], alsoStruck: ["know-1"], letGo: ["fact-toll"], alsoStood: [], heldAgain: [], notes: [] };
-    const opened = view({ list: CAST, open: ODILE.id, character: ODILE_RECORD, struck: { ask: { id: "perc-1", struck: true }, answer } });
-    expect(opened.text).toContain("Odile Holt");
-    for (const id of ["base", "castings", "memories", "mind", "knowledge", "relationships", "perceptions", "files", "sources"]) expect(section(opened.tree, id)).toBe("");
-    expect(opened.text).not.toContain("Tired of the reeve.");
-    expect(opened.text).not.toContain(CARRIED_FILE);
-    expect(opened.text).not.toContain("fact-toll");
-    expect(banners(opened.tree).map((b) => b.title)).toEqual(["Spoilers are hidden"]);
-    // Open, what it shows is what it showed, and the gate can be shut again.
-    const shown = view({ list: CAST, open: ODILE.id, character: ODILE_RECORD, struck: { ask: { id: "perc-1", struck: true }, answer } }, true);
+    const shown = view({ list: CAST, open: ODILE.id, character: ODILE_RECORD, struck: { ask: { id: "perc-1", struck: true }, answer } });
     expect(shown.text).toContain("Tired of the reeve.");
     expect(shown.text).toContain("Secrets it no longer holds: fact-toll.");
-    press(shown.tree, "Hide them");
-    expect(shown.pressed).toEqual(["close gate"]);
+    expect(banners(shown.tree).map((b) => b.title)).not.toContain("Spoilers are hidden");
   });
 
   test("it reads the cast, then the character opened; a strike posts to the route and reads both again; a refusal is kept apart; what comes back once the page has left is let go", async () => {
@@ -286,7 +266,7 @@ describe("the Cast page", () => {
   });
 
   test("the base shows the growth laid over it, each source its title and how it stands against the base, an away principal where it is and what it means to do, its game side, its castings in words, its memories by tier and its mind by kind", () => {
-    const { tree, text } = view({ list: CAST, open: ODILE.id, character: RICH }, true);
+    const { tree, text } = view({ list: CAST, open: ODILE.id, character: RICH });
     expect(section(tree, "base")).toContain("Growth laid over it");
     expect(section(tree, "base")).toContain("Distrusts the reeve.");
     expect(section(tree, "base")).toContain("because The toll.");
@@ -309,7 +289,7 @@ describe("the Cast page", () => {
   });
 
   test("a list the record holds more of is read further back a page at a time", () => {
-    const { tree, pressed } = view({ list: CAST, open: ODILE.id, character: RICH, skips: { memories: 20 } }, true);
+    const { tree, pressed } = view({ list: CAST, open: ODILE.id, character: RICH, skips: { memories: 20 } });
     expect(section(tree, "memories")).toContain("40 entries of the 60 the record holds are not shown here.");
     press(tree, "Earlier ones");
     press(tree, "Later ones");
@@ -322,7 +302,7 @@ describe("the Cast page", () => {
   test("setting a casting, redrawing the base, binding a source, naming the person and writing a perception each send their edit with what is typed", () => {
     const stage: PerceptionRecordReply = { chat: CHAT, turns: [{ turn: "turn-9", message: 12, carried: false, read: "scene", people: [{ name: "Odile Holt", character: ODILE.id, casting: "principal", perceptions: [], untaken: [], files: [] }] }] };
     const drafts = { "casting.as": "extra", "casting.pin": true, "base.part": "soul", "base.text.soul": "Wants the crossing quiet.", "source.kind": "entry", "source.ref": "e-1", "source.defines": "her voice", person: "Tam", "perception.turn-9": "She saw him pay in copper." };
-    const { tree, pressed } = view({ list: CAST, open: ODILE.id, character: RICH, stage, drafts }, true);
+    const { tree, pressed } = view({ list: CAST, open: ODILE.id, character: RICH, stage, drafts });
     for (const words of ["Set casting", "Save as the next version", "Bind it", "Say who", "Write it"]) press(tree, words);
     expect(pressed).toEqual([
       { what: "casting", body: { as: "extra", pin: true, line: "Runs the ferry, owes nobody." } },
@@ -338,7 +318,7 @@ describe("the Cast page", () => {
   });
 
   test("a turn joined to another is shown at the turn it joined, and said so, with the way back to the newest", () => {
-    const { tree, text, pressed } = view({ list: CAST, open: ODILE.id, character: RICH, at: "turn-9", joined: { turn: "turn-8", joined: "turn-9" } }, true);
+    const { tree, text, pressed } = view({ list: CAST, open: ODILE.id, character: RICH, at: "turn-9", joined: { turn: "turn-8", joined: "turn-9" } });
     expect(text).toContain("Turn turn-8 was joined to turn turn-9, so the record is shown at turn turn-9.");
     press(tree, "Back to the newest");
     expect(pressed).toEqual(["newest"]);
@@ -389,19 +369,17 @@ describe("the Cast page", () => {
     expect(routeOfHash(hashOf({ page: "cast", chat: CHAT }))).toEqual({ page: "cast", chat: CHAT });
   });
 
-  test("a character's Money, behind the gate: the world's person's money where it is one, and a plain line where it is none", () => {
+  test("a character's Money: the world's person's money where it is one, and a plain line where it is none", () => {
     const asked: string[] = [];
     const money = (party: string) => {
       asked.push(party);
       return `the money of ${party}`;
     };
-    const none = view({ list: CAST, open: ODILE.id, character: { ...ODILE_RECORD, character: { ...ODILE_RECORD.character, person: null } } }, true, money);
+    const none = view({ list: CAST, open: ODILE.id, character: { ...ODILE_RECORD, character: { ...ODILE_RECORD.character, person: null } } }, money);
     expect(section(none.tree, "money")).toContain("is none of the world's people yet, so no money is kept for them");
     expect(asked).toEqual([]);
-    const one = view({ list: CAST, open: ODILE.id, character: { ...ODILE_RECORD, character: { ...ODILE_RECORD.character, person: "odile_holt" } } }, true, money);
+    const one = view({ list: CAST, open: ODILE.id, character: { ...ODILE_RECORD, character: { ...ODILE_RECORD.character, person: "odile_holt" } } }, money);
     expect(section(one.tree, "money")).toBe("Moneythe money of odile_holt");
     expect(asked).toEqual(["odile_holt"]);
-    // Shut, the gate shows none of it.
-    expect(view({ list: CAST, open: ODILE.id, character: ODILE_RECORD }, false, money).text).not.toContain("Money");
   });
 });
