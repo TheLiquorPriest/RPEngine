@@ -66,7 +66,3 @@ Every character's agent reads it. A secret written there is known to every chara
 A chat carried from the previous build brought each character's old mind files, word for word, and the notes the older minds pack kept of them. Until they are filed, their agent is given them by name and size, and `cast_query` (part `mind`) reads them.
 
 Filing them is the bootstrap job's work. It files what belongs to the base and the history itself, and has the character's own agent file the rest into its memories and relationships, in its own voice. Start one for the chat (the skill `rpe-bootstrap` says how). Once what matters in them is filed, they are marked filed (`cast_update`, `filed`, naming each file, and `minds` for the pack's notes). They stay on the record. The same operation with `drop` takes the mark away, and the agent is given them once more.
-
-## Spoilers
-
-A record holds what the user's character may not know: secrets, what another character believes, its plans. With the gate shut, say what kind of thing is there without what it is, and tell the user the gate opens it.

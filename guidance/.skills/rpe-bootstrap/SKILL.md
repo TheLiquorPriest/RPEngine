@@ -59,7 +59,3 @@ Ask the user what they remember that the record lacks or gets wrong. Correct it 
 ## A chat carried from the previous build
 
 For such a chat the job also files what the previous build left: its notebook into the story model, each character's old mind files into its base, history, memories and relationships (the character's own agent files its memories, in its own voice), and its loose beats into scenes and chapters. A character's old files stay on its record after they are filed. Until they are, they are listed to its agent and given to it by name. The Migration page offers a start for every chat the migration carried. Starting one for each chat is the same as starting one here.
-
-## Spoilers
-
-The job's work and many of its records hold what the user's character does not know. Report them as the gate allows. With the gate shut, say what kind of thing was recorded (three threads, a secret held by two people) without what it is, and tell the user the gate opens it.

@@ -58,7 +58,7 @@ A secret is a line in the entry's own text, which Lumiverse leaves out of every 
 - `{{// Secret (known to Name): …}}` is known to those named;
 - `{{// Secret (kept from Name): …}}` is kept from those named.
 
-Secret lines are written in the entry's text. The user writes them in Build's World Info (Make this entry secret, Add a secret line), or approves an edit you offer that holds them. Never move a secret into text a character reads, and never show a secret line to the user while the spoiler gate is shut.
+Secret lines are written in the entry's text. The user writes them in Build's World Info (Make this entry secret, Add a secret line), or approves an edit you offer that holds them. Never move a secret into text a character reads.
 
 ## Settings the user may ask about
 
