@@ -16,7 +16,7 @@
 // was sent, which a kept request points into.
 
 import type { Fields, Guidance, LinesPart, TemplatePart } from "../app/guidance";
-import type { JsonValue, LiveApi, PromptMessage, Scope, TurnRequest } from "rp-harness/contract";
+import type { JsonValue, LiveApi, PromptMessage, RawLayout, Scope, TurnRequest } from "rp-harness/contract";
 import type { TaggedTurn } from "../adapter/lumiverse/provider";
 import type { CastView } from "../cast";
 import type { ActivatedLore } from "rp-harness/contract";
@@ -130,6 +130,18 @@ function loreFields(ask: FolderAsk, loreMap: string | undefined): Fields {
   return { ...(loreMap !== undefined ? { lore_map: loreMap } : {}), entries, ...(entries.length > 0 ? { listed: true } : {}), ...(ask.sceneList !== undefined ? { scene_list: ask.sceneList } : {}) };
 }
 
+/**
+ * The first history message the prompt holds, as its layout lists it: the window's cut, or past it where the messages at the cut were
+ * hidden (Lumiverse leaves a hidden message out of the prompt) or left out; a summary standing in for messages is no message held.
+ * Null where the layout tells no history message apart.
+ */
+function firstHeld(layout: RawLayout): { id: string; index: number } | null {
+  for (const m of layout.messages) {
+    for (const p of m.parts) if (p.kind === "history" && p.source !== undefined && p.summarized !== true) return { id: p.source.id, index: p.source.index };
+  }
+  return null;
+}
+
 /** What intake gives the turn's record (`turn.json`): the turn's facts as data, `received` among them, which retention orders folders by. */
 function turnData(ask: FolderAsk, written: readonly string[]): Record<string, JsonValue> {
   const { tag, cut } = ask.tagged;
@@ -146,7 +158,7 @@ function turnData(ask: FolderAsk, written: readonly string[]): Record<string, Js
     preset: tag.preset,
     persona: tag.persona,
     received: ask.received,
-    prompt: { messages: ask.messages.length, keptFrom: cut.keep, leftOut: ask.request.leftOut ?? [] },
+    prompt: { messages: ask.messages.length, keptFrom: firstHeld(ask.tagged.layout) ?? cut.keep, leftOut: ask.request.leftOut ?? [] },
     lore: ask.tagged.lore.map((l) => l.id),
     loreMap: ask.loreMap,
     files: written,

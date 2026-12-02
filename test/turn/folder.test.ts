@@ -124,6 +124,17 @@ describe("the turn's folder", () => {
     expect(await text(b, scope, `${folder}${BRIEFING_FILE}`)).toBe(briefing);
   });
 
+  test("records in turn.json the first message the prompt holds, past the messages he hid at the start of the history, where the window cut nothing", async () => {
+    const b = await bed({ answers: [replying("The lamp turns."), replying("Wren points at the stairs.")] });
+    await settledTurn(b, await play(b, "normal", "I climb the stairs."));
+    const [greeting, said, reply] = b.host.chats.get(CHAT)!.messages;
+    b.host.hideMessages(CHAT, [greeting!.id, said!.id], true);
+    const turn = await settledTurn(b, await play(b, "normal", "I ask where the oil is kept."));
+    const { scope, folder } = await folderOf(b, turn.id);
+    const data = JSON.parse(await text(b, scope, `${folder}${TURN_FILES.turn}`)) as { prompt: { keptFrom: { id: string } | null } };
+    expect(data.prompt.keptFrom?.id).toBe(reply!.id);
+  });
+
   test("a swipe's folder holds each earlier attempt at the reply, with its intent record", async () => {
     const b = await bed({ answers: [replying("The lamp turns.", "Show the light first."), replying("Wren trims the wick.", "Show her hands."), replying("Wren hums at the brass.")] });
     const first = await settledTurn(b, await play(b, "normal", "I climb the stairs."));
