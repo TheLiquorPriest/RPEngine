@@ -3555,6 +3555,13 @@ export interface SettingsWrite {
   none?: boolean;
 }
 
+/** Many keys written at one level in one write of its config file, a chat's or a character's naming the chat (a character's: any chat of that character): each key with its value (null sets `~`), or `remove: true` to take the key away at that level. Each value is checked as one write is; all are written, or none. */
+export interface SettingsWriteMany {
+  level: LayerLevel;
+  chat?: string | null;
+  writes: ({ key: string; value: JsonValue | null; remove?: true })[];
+}
+
 /** One of RPH's shapes of a value: a whole number, at least `least` and at most `most` where it has one; a number, at least `least` where it has one and at most `most` where it has one; one of `values`; yes or no; a line of text that is not blank; a list of names; or a mapping of names, each to one of `values`. */
 export type SettingTakes = { type: "whole"; least: number; most?: number } | { type: "number"; least?: number; most?: number } | { type: "oneOf"; values: readonly string[] } | { type: "yesNo" } | { type: "text" } | { type: "texts" } | { type: "choices"; values: readonly string[] };
 
@@ -7582,6 +7589,16 @@ export interface ApiRoutes {
     params: Record<string, never>;
     query: Record<string, never>;
     body: SettingsWrite;
+    reply: SettingsReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Writes many settings into one level's config file in one write, as the user would write them (each key's own lines changed, in order), each value checked as one write is: all of them, or none, refused naming the first key that cannot be written. Answers every setting as it then stands. The Agents page sets many agents and saves profiles through it. */
+  "PUT /api/v1/settings/many": {
+    params: Record<string, never>;
+    query: Record<string, never>;
+    body: SettingsWriteMany;
     reply: SettingsReply;
     paged: false;
     long: false;

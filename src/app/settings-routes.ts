@@ -20,7 +20,7 @@ import type { InstallFact } from "./config";
 import { diskTexts, type LevelFile, readConfig } from "./config-read";
 import { oneFileAtATime, readText, writeWhole } from "./disk";
 import { type Exactly, type Holds, type Infer, type Mutually, route, RouteError, shape } from "./routes";
-import { type Effect, EFFECT_WORDS, groupOf, isMapping, keyFor, type Mapping, pathOf, SECTIONS, type Setting, type SettingAdvice, setFor, settingOfKey, type Takes, takenValue, takesWords, unitOf, valueAt } from "./setting-list";
+import { type Effect, EFFECT_WORDS, groupOf, isMapping, keyFor, type Mapping, type Names, pathOf, SECTIONS, type Setting, type SettingAdvice, setFor, settingOfKey, type Takes, takenValue, takesWords, unitOf, valueAt } from "./setting-list";
 import { LayoutRefused, withKeyAt, yamlMapping } from "./yaml";
 
 export const SETTINGS_PATH = "/api/v1/settings";
@@ -145,6 +145,17 @@ const settingsWrite = shape.named(
 );
 export type SettingsWrite = Infer<typeof settingsWrite>;
 
+const settingsWriteMany = shape.named(
+  "SettingsWriteMany",
+  "Many keys written at one level in one write of its config file, a chat's or a character's naming the chat (a character's: any chat of that character): each key with its value (null sets `~`), or `remove: true` to take the key away at that level. Each value is checked as one write is; all are written, or none.",
+  shape.object({
+    level: layerLevel,
+    chat: shape.optional(shape.nullable(shape.text({ blank: false }))),
+    writes: shape.list(shape.object({ key: shape.text({ blank: false }), value: shape.field(shape.nullable(shape.json()), "The value; null sets `~`. Passed over where `remove` is true."), remove: shape.optional(shape.literal(true)) })),
+  }),
+);
+export type SettingsWriteMany = Infer<typeof settingsWriteMany>;
+
 /** Every setting as the levels' files stand now, for a chat's levels (null: those every chat shares). */
 async function settingsNow(deps: SettingsDeps, user: string, chat: string | null): Promise<SettingsReply> {
   const files = await deps.levels(chat);
@@ -218,6 +229,81 @@ async function settingsNow(deps: SettingsDeps, user: string, chat: string | null
   return { chat, sections: SECTIONS.map((s) => ({ ...s })), files: read.levels.map((l) => ({ level: l.level, file: l.file, problem: l.problem })), settings, facts: deps.facts() };
 }
 
+/** A key checked for a level: its setting, the names its key writes, and what is written there; undefined takes the key away. */
+interface CheckedWrite {
+  key: string;
+  def: Setting;
+  name: Names | undefined;
+  value: JsonValue | undefined;
+}
+
+/** Refused, in RPE's words, for the shipped file and for a chat's or a character's level with no chat named. */
+function checkedLevel(level: LayerLevel, chat: string | null): void {
+  if (level === "shipped") throw new RouteError(400, "The shipped file is never written: set the value at the global level, a character's or a chat's.");
+  if ((level === "chat" || level === "character") && chat === null) throw new RouteError(400, level === "chat" ? 'Name the chat whose level this is: "chat": "<its id>".' : 'Name a chat of the character whose level this is: "chat": "<its id>".');
+}
+
+/** A key to write at `level`: `value` written (null takes it away, unless `none`), or `~` with `none`. Refused for a key no setting has, a level it is not read from, and a value it does not take. */
+function checkedWrite(settings: readonly Setting[], level: LayerLevel, key: string, value: JsonValue, none: boolean): CheckedWrite {
+  const found = settingOfKey(settings, key);
+  if (found === null) throw new RouteError(400, `RPE reads no setting "${key}".`);
+  const { def, name } = found;
+  if (def.levels !== undefined && !def.levels.includes(level)) throw new RouteError(400, `${key} is read from the ${def.levels.filter((l) => l !== "shipped").join(" and ")} level alone.`);
+  if (none) {
+    if (def.orNone !== true) throw new RouteError(400, `${key} takes no ~: it takes ${takesWords(def)}.`);
+    return { key, def, name, value: null };
+  }
+  if (value === null) return { key, def, name, value: undefined };
+  const taken = takenValue(def, value, key, true);
+  if (!taken.ok) throw new RouteError(400, taken.why);
+  return { key, def, name, value: taken.value };
+}
+
+/** A config file's text with one key written, only its own lines changed. */
+function splicedWith(settings: readonly Setting[], text: string, file: string, write: CheckedWrite): string {
+  let doc: Record<string, unknown>;
+  try {
+    doc = yamlMapping(text, file);
+  } catch (error) {
+    throw new RouteError(409, error instanceof Error ? error.message : String(error));
+  }
+  const full = pathOf(write.def, write.name);
+  const parent = full.slice(0, -1);
+  let path = full;
+  let written = write.value;
+  // A key written short at this level (`hold: true` for `hold: { on: true }`): its own setting is written in its place, and
+  // another key of that mapping is written with the short one's value kept beside it.
+  const above = valueAt(doc as Mapping, parent);
+  if (above !== undefined && !isMapping(above)) {
+    const short = settings.find((d) => d.short === true && JSON.stringify(pathOf(d).slice(0, -1)) === JSON.stringify(parent));
+    if (short === write.def) path = parent;
+    else if (short !== undefined) {
+      path = parent;
+      written = { [pathOf(short).at(-1) ?? ""]: above, ...(write.value === undefined ? {} : { [full.at(-1) ?? ""]: write.value }) };
+    }
+  }
+  try {
+    return withKeyAt(text, path, written, file);
+  } catch (error) {
+    // His file in a layout the splice does not follow: nothing is written, and the answer names the line.
+    if (error instanceof LayoutRefused) throw new RouteError(409, error.message);
+    throw error;
+  }
+}
+
+/** Writes checked keys into one level's config file in one write: each key's own lines change, in order; any refused, nothing is written. */
+async function writeAt(deps: Pick<SettingsDeps, "settings" | "levels">, level: LayerLevel, chat: string | null, writes: readonly CheckedWrite[]): Promise<void> {
+  const target = (await deps.levels(chat, level === "chat" || level === "character")).find((l) => l.level === level);
+  if (target === undefined) throw new RouteError(409, `The ${level} level has no config file.`);
+  await oneFileAtATime(target.disk, async () => {
+    const before = (await readText(target.disk)) ?? "";
+    const text = writes.reduce((at, write) => splicedWith(deps.settings, at, target.file, write), before);
+    if (text === before) return;
+    await mkdir(dirname(target.disk), { recursive: true });
+    await writeWhole(target.disk, text);
+  });
+}
+
 /**
  * Writes one setting into one level's config file, as the user would write it: only the key's own
  * lines change. Refused, in RPE's words, for a key no setting has, a level it is not read from, a value
@@ -225,58 +311,21 @@ async function settingsNow(deps: SettingsDeps, user: string, chat: string | null
  */
 export async function writeSetting(deps: Pick<SettingsDeps, "settings" | "levels">, asked: SettingsWrite): Promise<void> {
   if (asked.value === undefined && asked.none !== true) throw new RouteError(400, 'Send the setting\'s "value" (null takes the key away at that level), or "none": true to set ~.');
-  const body = { level: asked.level, chat: asked.chat ?? null, key: asked.key, value: asked.value ?? null, none: asked.none === true };
-  if (body.level === "shipped") throw new RouteError(400, "The shipped file is never written: set the value at the global level, a character's or a chat's.");
-  if ((body.level === "chat" || body.level === "character") && body.chat === null) throw new RouteError(400, body.level === "chat" ? 'Name the chat whose level this is: "chat": "<its id>".' : 'Name a chat of the character whose level this is: "chat": "<its id>".');
-  const found = settingOfKey(deps.settings, body.key);
-  if (found === null) throw new RouteError(400, `RPE reads no setting "${body.key}".`);
-  const { def, name } = found;
-  if (def.levels !== undefined && !def.levels.includes(body.level)) throw new RouteError(400, `${body.key} is read from the ${def.levels.filter((l) => l !== "shipped").join(" and ")} level alone.`);
-  let value: JsonValue | undefined;
-  if (body.none) {
-    if (def.orNone !== true) throw new RouteError(400, `${body.key} takes no ~: it takes ${takesWords(def)}.`);
-    value = null;
-  } else if (body.value !== null) {
-    const taken = takenValue(def, body.value, body.key, true);
-    if (!taken.ok) throw new RouteError(400, taken.why);
-    value = taken.value;
-  }
-  const target = (await deps.levels(body.chat, body.level === "chat" || body.level === "character")).find((l) => l.level === body.level);
-  if (target === undefined) throw new RouteError(409, `The ${body.level} level has no config file.`);
-  await oneFileAtATime(target.disk, async () => {
-    const text = (await readText(target.disk)) ?? "";
-    let doc: Record<string, unknown>;
-    try {
-      doc = yamlMapping(text, target.file);
-    } catch (error) {
-      throw new RouteError(409, error instanceof Error ? error.message : String(error));
-    }
-    const full = pathOf(def, name);
-    const parent = full.slice(0, -1);
-    let path = full;
-    let written = value;
-    // A key written short at this level (`hold: true` for `hold: { on: true }`): its own setting is written in its place, and
-    // another key of that mapping is written with the short one's value kept beside it.
-    const above = valueAt(doc as Mapping, parent);
-    if (above !== undefined && !isMapping(above)) {
-      const short = deps.settings.find((d) => d.short === true && JSON.stringify(pathOf(d).slice(0, -1)) === JSON.stringify(parent));
-      if (short === def) path = parent;
-      else if (short !== undefined) {
-        path = parent;
-        written = { [pathOf(short).at(-1) ?? ""]: above, ...(value === undefined ? {} : { [full.at(-1) ?? ""]: value }) };
-      }
-    }
-    let spliced: string;
-    try {
-      spliced = withKeyAt(text, path, written, target.file);
-    } catch (error) {
-      // His file in a layout the splice does not follow: nothing is written, and the answer names the line.
-      if (error instanceof LayoutRefused) throw new RouteError(409, error.message);
-      throw error;
-    }
-    await mkdir(dirname(target.disk), { recursive: true });
-    await writeWhole(target.disk, spliced);
-  });
+  const chat = asked.chat ?? null;
+  checkedLevel(asked.level, chat);
+  await writeAt(deps, asked.level, chat, [checkedWrite(deps.settings, asked.level, asked.key, asked.value ?? null, asked.none === true)]);
+}
+
+/**
+ * Writes many settings into one level's config file in one write, each checked as one write is, in order: all of them, or none,
+ * refused naming the first key that cannot be written.
+ */
+export async function writeSettings(deps: Pick<SettingsDeps, "settings" | "levels">, asked: SettingsWriteMany): Promise<void> {
+  const chat = asked.chat ?? null;
+  checkedLevel(asked.level, chat);
+  const writes = asked.writes.map((w) => (w.remove === true ? checkedWrite(deps.settings, asked.level, w.key, null, false) : checkedWrite(deps.settings, asked.level, w.key, w.value, w.value === null)));
+  if (writes.length === 0) return;
+  await writeAt(deps, asked.level, chat, writes);
 }
 
 const settingsValues = shape.named(
@@ -311,7 +360,7 @@ export function settingsService(deps: SettingsDeps): SettingsService {
   };
 }
 
-/** `GET` and `PUT /api/v1/settings`, and `GET /api/v1/settings/values`. */
+/** `GET` and `PUT /api/v1/settings`, `PUT /api/v1/settings/many`, and `GET /api/v1/settings/values`. */
 export function settingsRoutes(deps: SettingsDeps) {
   const service = settingsService(deps);
   return [
@@ -347,6 +396,19 @@ export function settingsRoutes(deps: SettingsDeps) {
       body: settingsWrite,
       reply: settingsReply,
       handle: ({ user, body }) => service.write(user, body),
+    }),
+    route({
+      method: "PUT",
+      path: `${SETTINGS_PATH}/many`,
+      access: "page",
+      group: "settings",
+      does: "Writes many settings into one level's config file in one write, as the user would write them (each key's own lines changed, in order), each value checked as one write is: all of them, or none, refused naming the first key that cannot be written. Answers every setting as it then stands. The Agents page sets many agents and saves profiles through it.",
+      body: settingsWriteMany,
+      reply: settingsReply,
+      handle: async ({ user, body }) => {
+        await writeSettings(deps, body);
+        return await settingsNow(deps, user, body.chat ?? null);
+      },
     }),
   ] as const;
 }

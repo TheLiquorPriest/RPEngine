@@ -3277,6 +3277,19 @@ Writes one setting into one level's config file, as the user would write it, and
 | Body | [`SettingsWrite`](#settingswrite) |
 | Reply | [`SettingsReply`](#settingsreply) |
 
+### `PUT /api/v1/settings/many`
+
+Writes many settings into one level's config file in one write, as the user would write them (each key's own lines changed, in order), each value checked as one write is: all of them, or none, refused naming the first key that cannot be written. Answers every setting as it then stands. The Agents page sets many agents and saves profiles through it.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | none |
+| Query | none |
+| Body | [`SettingsWriteMany`](#settingswritemany) |
+| Reply | [`SettingsReply`](#settingsreply) |
+
 ### `GET /api/v1/settings/values`
 
 The values in force of the settings whose keys begin with `under` (a page's own: `pages.`), for a chat or for every chat, and the install's facts: what a page reads of its own settings at its start, without each setting's words, levels and advice.
@@ -9872,6 +9885,18 @@ export interface SettingsWrite {
   key: string;
   value?: JsonValue;
   none?: boolean;
+}
+```
+
+### `SettingsWriteMany`
+
+Many keys written at one level in one write of its config file, a chat's or a character's naming the chat (a character's: any chat of that character): each key with its value (null sets `~`), or `remove: true` to take the key away at that level. Each value is checked as one write is; all are written, or none.
+
+```ts
+export interface SettingsWriteMany {
+  level: LayerLevel;
+  chat?: string | null;
+  writes: ({ key: string; value: JsonValue | null; remove?: true })[];
 }
 ```
 
