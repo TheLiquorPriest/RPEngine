@@ -431,19 +431,22 @@ describe("story_query", () => {
 });
 
 describe("the story tools' files", () => {
-  test("each tool's description and every argument's text come from its file", async () => {
+  test("each tool's description comes from its file, and each argument's words from its file or, where the schema leaves them out, its guide", async () => {
     const b = await bench();
     expect([...b.tools.keys()]).toEqual(STORY_TOOLS.map((s) => s.name));
     for (const spec of STORY_TOOLS) {
-      const file = readFileSync(join(SHIPPED_GUIDANCE, ".tools", `${spec.name}.md`), "utf8");
+      const at = join(SHIPPED_GUIDANCE, ".tools", spec.name);
+      const file = readFileSync(`${at}.md`, "utf8");
       const tool = b.tools.get(spec.name);
       expect(file).toContain(tool?.description ?? "-");
-      const walk = (schema: JsonObject, path: string): void => {
-        expect({ path, described: typeof schema.description === "string" }).toEqual({ path, described: true });
+      let guide: string | undefined;
+      const walk = (schema: JsonObject, path: string, name: string): void => {
+        if (typeof schema.description === "string") expect(file).toContain(schema.description);
+        else expect({ path, inGuide: (guide ??= readFileSync(`${at}.guide.md`, "utf8")).includes(`\`${name}\``) }).toEqual({ path, inGuide: true });
         const props = (schema.items as JsonObject | undefined)?.properties ?? schema.properties;
-        if (props && typeof props === "object" && !Array.isArray(props)) for (const [name, inner] of Object.entries(props)) walk(inner as JsonObject, `${path}.${name}`);
+        if (props && typeof props === "object" && !Array.isArray(props)) for (const [inner, sub] of Object.entries(props)) walk(sub as JsonObject, `${path}.${inner}`, inner);
       };
-      for (const [name, inner] of Object.entries((tool?.parameters.properties ?? {}) as Record<string, JsonObject>)) walk(inner, name);
+      for (const [name, inner] of Object.entries((tool?.parameters.properties ?? {}) as Record<string, JsonObject>)) walk(inner, name, name);
     }
   });
 });
