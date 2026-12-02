@@ -84,14 +84,22 @@ test("closed sessions go past Closed sessions kept, newest closed kept first, ea
     session("s-c", { opened: 3, closedAt: 300 }),
     session("s-agent", { kind: "agent", opened: 4, closedAt: 50 }),
   ];
-  // As shipped, all are kept.
-  expect((await planPrune(deps(), user, { what: "closed-sessions" })).items).toEqual([]);
+  // As shipped, all are kept, and the plan goes by no number.
+  const shipped = await planPrune(deps(), user, { what: "closed-sessions" });
+  expect(shipped.items).toEqual([]);
+  expect(shipped.sessionsKept).toBeNull();
+  // The chat's own press goes by the setting as the prune of every chat does, and says how many it keeps.
+  await global("retention:\n  closedSessions: 2\n");
+  const ofChat = await planPrune(deps(), user, { what: "closed-sessions", chat });
+  expect(ofChat.items.map((i) => i.path.split("/").at(-1))).toEqual(["s-a"]);
+  expect(ofChat.sessionsKept).toBe(2);
   await global("retention:\n  closedSessions: 1\n");
   const plan = await planPrune(deps(), user, { what: "closed-sessions" });
   expect(plan.items.map((i) => [i.kind, i.path.split("/").at(-1)])).toEqual([
     ["session", "s-b"],
     ["session", "s-a"],
   ]);
+  expect(plan.sessionsKept).toBe(1);
   expect(plan.chats).toEqual([chat]);
   turning = true;
   expect((await planPrune(deps(), user, { what: "closed-sessions" })).items).toEqual([]);

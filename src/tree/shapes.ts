@@ -501,8 +501,15 @@ export const storagePruneBody = shape.named(
 );
 export const storagePruneReply = shape.named(
   "StoragePruneReply",
-  "What a prune would take (its places, files and bytes, and the `plan` that stands for exactly that), or, when asked with the plan, took.",
-  shape.object({ plan: T, removed: field(shape.yesNo(), "False: this is what would go. True: this went."), files: N, bytes: N, items: shape.list(pruneItem) }),
+  "What a prune would take (its places, files and bytes, and the `plan` that stands for exactly that), or, when asked with the plan, took; and how many closed sessions Closed sessions kept keeps where the plan goes by it.",
+  shape.object({
+    plan: T,
+    removed: field(shape.yesNo(), "False: this is what would go. True: this went."),
+    files: N,
+    bytes: N,
+    items: shape.list(pruneItem),
+    sessionsKept: field(nullable(N), "Where the plan goes by `retention.closedSessions` (of a chat whose setting keeps a number): how many closed sessions that setting keeps, which stay; those spared whatever it says (open, at work, the newest scene's, a sub-agent's) are not counted. Null where the plan goes by no such setting."),
+  }),
 );
 
 const stackPartRow = shape.named(

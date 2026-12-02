@@ -10,7 +10,7 @@ import { elements, expand, press, textOf } from "../vnodes";
 
 const KINDS: StorageKindsReply = { kinds: [{ kind: "turn-folders", name: "Turn folders kept whole", count: 50, bytes: 4_000_000, oldest: Date.UTC(2026, 9, 1), kept: { by: "setting", setting: "retention.turnFolders", value: 50 } }, { kind: "notes", name: "Agents' notes", count: 3, bytes: 900, oldest: null, kept: { by: "chat" } }], lastPrune: null, lastTidy: null };
 const CHATS = (names: string[], next: string | null): StorageReply => ({ chats: names.map((n) => ({ chat: n, folder: `${n}-f`, bytes: 1000, areas: { notes: 1, workspace: 0, turns: 2, sessions: 3, files: 4 }, rows: 500, measured: 1 })), next, global: 10, globalNotes: 1, shipped: 20, database: 30, rest: 5 });
-const PLAN: StoragePruneReply = { plan: "plan-1", removed: false, files: 12, bytes: 3_000_000, items: [{ kind: "turn-folder", path: "turns/0001", files: 12, bytes: 3_000_000 }] };
+const PLAN: StoragePruneReply = { plan: "plan-1", removed: false, files: 12, bytes: 3_000_000, items: [{ kind: "turn-folder", path: "turns/0001", files: 12, bytes: 3_000_000 }], sessionsKept: null };
 
 /** The two settings the kinds name, as the Settings page's route gives them: a name, and what no value means. */
 const SETTINGS = new Map<string, SettingView>([
@@ -79,6 +79,24 @@ describe("the Storage page", () => {
     control.stop();
   });
 
+  test("a chat's closed sessions are pruned past Closed sessions kept, and the question says how many the setting keeps", async () => {
+    const page = view({ chats: CHATS(["a"], null) });
+    press(page.tree, "Prune closed sessions past what is kept");
+    expect(page.calls).toEqual(["prune:closed-sessions"]);
+    const { client, asked } = askingClient();
+    let last: StorageShown = NO_STORAGE;
+    const control = storageControl(storageCalls(client), () => 50, (s) => (last = s));
+    control.ask({ what: "closed-sessions", chat: "a" }, "Closed sessions of a-f past the number kept");
+    const dry = asked.filter((a) => a.key === "POST /api/v1/storage-prune").at(-1);
+    expect(dry?.body).toEqual({ what: "closed-sessions", chat: "a" });
+    dry?.answer({ plan: "p-5", removed: false, files: 3, bytes: 900, items: [{ kind: "session", path: "chats/w/a-f/sessions/s-old", files: 3, bytes: 900 }], sessionsKept: 2 });
+    await settle();
+    const question = view({ prune: last.prune }).text;
+    expect(question).toContain("This would take 3 files, 900 bytes");
+    expect(question).toContain("Closed sessions kept keeps 2 closed sessions, which stay, as does any session open, at work, or holding the newest scene.");
+    control.stop();
+  });
+
   test("the three things the page describes each have a press, and each says first what it would take or make, with a count and a size", async () => {
     const chat = CHATS(["a"], null).chats;
     const buttons = textOf(view({ chats: { ...CHATS(["a"], null), chats: chat } }).tree);
@@ -89,7 +107,7 @@ describe("the Storage page", () => {
     let last: StorageShown = NO_STORAGE;
     const control = storageControl(storageCalls(client), () => 50, (s) => (last = s));
     control.ask({ what: "versions", chat: "a" }, "Note versions of a-f past how far back they are kept");
-    asked.filter((a) => a.key === "POST /api/v1/storage-prune").at(-1)?.answer({ plan: "p-2", removed: false, files: 7, bytes: 2_048, items: [{ kind: "note-versions", path: "note versions of a", files: 7, bytes: 2_048 }] });
+    asked.filter((a) => a.key === "POST /api/v1/storage-prune").at(-1)?.answer({ plan: "p-2", removed: false, files: 7, bytes: 2_048, items: [{ kind: "note-versions", path: "note versions of a", files: 7, bytes: 2_048 }], sessionsKept: null });
     await settle();
     const question = view({ prune: last.prune }).text;
     expect(question).toContain("This would take 7 note versions, 2.0 KB");
@@ -136,13 +154,13 @@ describe("the Storage page", () => {
     control.ask({ what: "empty-folders" }, "Empty folders RPE drew past what is kept");
     const dry = asked.filter((a) => a.key === "POST /api/v1/storage-prune").at(-1);
     expect(dry?.body).toEqual({ what: "empty-folders" });
-    dry?.answer({ plan: "p-3", removed: false, files: 0, bytes: 0, items: [{ kind: "empty-folder", path: "chats/w/c/sessions/s-1/scratch", files: 0, bytes: 0 }] });
+    dry?.answer({ plan: "p-3", removed: false, files: 0, bytes: 0, items: [{ kind: "empty-folder", path: "chats/w/c/sessions/s-1/scratch", files: 0, bytes: 0 }], sessionsKept: null });
     await settle();
     const question = view({ prune: last.prune }).text;
     expect(question).toContain("This would take 1 empty folder, 0 bytes");
     expect(question).toContain("chats/w/c/sessions/s-1/scratch · empty");
     control.ask({ what: "tidy" }, "Every kind, as its setting keeps it");
-    asked.filter((a) => a.key === "POST /api/v1/storage-prune").at(-1)?.answer({ plan: "p-4", removed: false, files: 0, bytes: 0, items: [] });
+    asked.filter((a) => a.key === "POST /api/v1/storage-prune").at(-1)?.answer({ plan: "p-4", removed: false, files: 0, bytes: 0, items: [], sessionsKept: null });
     await settle();
     expect(view({ prune: last.prune }).text).toContain("Nothing would go: every kind is within what its setting keeps.");
     control.stop();

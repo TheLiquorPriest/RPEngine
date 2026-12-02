@@ -3785,7 +3785,7 @@ export interface StoragePruneAsk {
   plan?: string;
 }
 
-/** What a prune would take (its places, files and bytes, and the `plan` that stands for exactly that), or, when asked with the plan, took. */
+/** What a prune would take (its places, files and bytes, and the `plan` that stands for exactly that), or, when asked with the plan, took; and how many closed sessions Closed sessions kept keeps where the plan goes by it. */
 export interface StoragePruneReply {
   plan: string;
   /** False: this is what would go. True: this went. */
@@ -3793,6 +3793,8 @@ export interface StoragePruneReply {
   files: number;
   bytes: number;
   items: PruneItem[];
+  /** Where the plan goes by `retention.closedSessions` (of a chat whose setting keeps a number): how many closed sessions that setting keeps, which stay; those spared whatever it says (open, at work, the newest scene's, a sub-agent's) are not counted. Null where the plan goes by no such setting. */
+  sessionsKept: number | null;
 }
 
 /** A page of chats, each with what its folder takes by area and what its rows take of the database; the user's own level, its notes and the shipped level; and RPE's database file, with its write-ahead log and what no chat's rows take of it. */
