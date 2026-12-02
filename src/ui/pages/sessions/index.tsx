@@ -7,7 +7,7 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import type { SessionShown, StoryItemRow } from "../../../shared/api";
 import { useApp } from "../../app";
-import { Badge, Empty, PageHeader } from "../../../frontend/components";
+import { Badge, Disclosure, Empty, PageHeader } from "../../../frontend/components";
 import type { PageEntry } from "../../page-entry";
 import { usePaged, useRead } from "../../reading";
 import { useUiSetting } from "../../ui-settings";
@@ -110,16 +110,14 @@ export function SessionsView(props: SessionsViewProps) {
                 ))}
               </ul>
               {groups.others.map((g) => (
-                <details key={g.turn ?? "none"} class="lre-disclosure" data-under={g.turn ?? "none"}>
-                  <summary>
-                    <span class="lre-disclosure-label">{g.turn === null ? "Started by you, or by no turn" : "Started in a turn"} · {counted(g.sessions.length, "session")}</span>
-                  </summary>
-                  <ul class="lre-list">
+                // The app's one disclosure: its label a line of its own above the group's rows, which sit in its body below it.
+                <Disclosure key={g.turn ?? "none"} summary={`${g.turn === null ? "Started by you, or by no turn" : "Started in a turn"} · ${counted(g.sessions.length, "session")}`}>
+                  <ul class="lre-list" data-under={g.turn ?? "none"}>
                     {g.sessions.map((s) => (
                       <SessionLine key={s.id} session={s} name={sessionName(s, props.scenes, 0)} open={props.openId === s.id} onOpen={() => props.onOpen(s.id)} />
                     ))}
                   </ul>
-                </details>
+                </Disclosure>
               ))}
             </>
           )}
