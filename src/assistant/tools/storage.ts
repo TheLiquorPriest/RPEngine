@@ -53,9 +53,14 @@ function tookOf(items: readonly PruneItem[]): string[] {
   return [...by].map(([kind, n]) => `${kind}:${n}`);
 }
 
+/** How many closed sessions Closed sessions kept keeps, where the plan goes by it, as the fields of the family's lines. */
+function keptOf(answer: { sessionsKept: number | null }): { keptSaid: boolean; kept: number; oneKept: boolean } {
+  return { keptSaid: answer.sessionsKept !== null, kept: answer.sessionsKept ?? 0, oneKept: answer.sessionsKept === 1 };
+}
+
 /** What a plan or a prune names, as the fields of the family's lines. */
-function countsOf(answer: { items: readonly PruneItem[]; files: number; bytes: number }): { n: number; one: boolean; files: number; oneFile: boolean; bytes: number } {
-  return { n: answer.items.length, one: answer.items.length === 1, files: answer.files, oneFile: answer.files === 1, bytes: answer.bytes };
+function countsOf(answer: { items: readonly PruneItem[]; files: number; bytes: number; sessionsKept: number | null }): { n: number; one: boolean; files: number; oneFile: boolean; bytes: number; keptSaid: boolean; kept: number; oneKept: boolean } {
+  return { n: answer.items.length, one: answer.items.length === 1, files: answer.files, oneFile: answer.files === 1, bytes: answer.bytes, ...keptOf(answer) };
 }
 
 export const family: AssistantFamily = {
@@ -103,7 +108,7 @@ export const family: AssistantFamily = {
           const what = PRUNE_WHATS.find((w) => w === args.what);
           if (what === undefined) return reply.line("storage_what_needed", { whats: PRUNE_WHATS.join(", ") }).fail();
           const answer = await storage.prune(call.scope.user, { what, chat: textOf(args, "chat"), name: textOf(args, "name") });
-          if (answer.items.length === 0) return reply.line("storage_planned_empty", { what }).data(plain(answer));
+          if (answer.items.length === 0) return reply.line("storage_planned_empty", { what, ...keptOf(answer) }).data(plain(answer));
           return reply.line("storage_planned", { what, ...countsOf(answer), plan: answer.plan, tidy: what === "tidy" }).data(plain(answer));
         });
       },
