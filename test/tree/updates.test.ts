@@ -89,6 +89,17 @@ describe("how a copy of the user's stands behind the shipped file of its name", 
     expect(standingOf({ ...ask, mine: GM_MINE, history: [row(1, GM, true)], now: null })).toMatchObject({ theirs: null, merged: null, untouched: false, known: true, at: 100 });
     expect(standingOf({ ...ask, mine: GM, history: [row(1, GM, true)], now: null })).toMatchObject({ theirs: null, merged: null, untouched: true });
   });
+
+  test("a copy nearest the shipped file now still waits where an update since he wrote it added lines it lacks: its base is the text he wrote against, and the merge brings them in", () => {
+    // Written against the first text, then changed by his own hand toward what the update brought, all but its last line.
+    const near = GM_NEW.replace("Say what was rolled.\n", "");
+    const written = { written: { seen: 0, at: 50 }, changed: 50 };
+    const standing = standingOf({ ...ask, ...written, mine: near, history: [row(1, GM)], now: GM_NEW });
+    expect(standing).toMatchObject({ base: GM, since: 100, updates: 1, untouched: false, known: true });
+    expect(standing?.merged).toMatchObject({ clean: true, text: GM_NEW });
+    // One that holds every line the update added has nothing waiting.
+    expect(standingOf({ ...ask, ...written, mine: `${GM_NEW}My own closing line.\n`, history: [row(1, GM)], now: GM_NEW })).toBeNull();
+  });
 });
 
 const CHAT = "chat-bell";
