@@ -58,3 +58,17 @@ test("thinking goes to the chat gathered, in order and whole, and past its share
   clock.pass(120_000);
   expect(sent).toHaveLength(7);
 });
+
+test("as shipped, with no bound, every piece of thinking reaches the chat, gathered, and nothing says it was held back", () => {
+  const clock = handClock();
+  const sent: string[] = [];
+  const out = new ThinkingOut({ reasoning: (text) => sent.push(text), progress: (line) => sent.push(`> ${line}`) }, { clock, everyMs: 250, chars: null, held: "The rest is on the Turn page.", still: () => "Still.", silenceMs: 60_000 });
+  const pieces = Array.from({ length: 4000 }, (_, i) => `piece ${i} of the tide tables; `);
+  for (const piece of pieces) {
+    out.thinking(piece, undefined);
+    clock.pass(5);
+  }
+  out.end();
+  expect(sent.join("")).toBe(pieces.join(""));
+  expect(sent.length).toBeLessThanOrEqual(Math.ceil((4000 * 5) / 250) + 1);
+});

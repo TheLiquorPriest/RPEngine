@@ -40,7 +40,7 @@
 //   reply:
 //     lastText: false            a turn that ends with no reply sends the Author's last plain text in place of the error line
 //     thinkingEveryMs: 250       milliseconds the agents' thinking is gathered before it goes to the chat's thinking block
-//     thinkingChars: 200000      characters of a turn's thinking the chat's thinking block is given; null: all of it
+//     thinkingChars: ~           characters of a turn's thinking the chat's thinking block is given; none: all of it
 //   tools:
 //     receiptTokens: 1500        tokens a tool that writes answers with at most, as a receipt: what it wrote, under which ids, and what
 //                                did not add up; the whole answer is kept in a file of the turn the receipt names; null: every tool
@@ -218,8 +218,8 @@ export const TURN_DEFAULTS: Readonly<TurnSettings> = Object.freeze({
   // Lumiverse lays its thinking block out again at each piece: gathered over a quarter of a second, it is sent at most four times a
   // second, which a reader cannot tell from as it is written (measured, release 3.2.2 build 1: 15 ms a piece at 300K characters).
   thinkingEveryMs: 250,
-  // At four pieces a second, 200K characters cost the chat's page about 10 ms a piece, 4% of its time; 1M would cost 50 ms, a fifth.
-  thinkingChars: 200_000,
+  // The owner's word: an agent's thinking reaches him as it arrives. All of it goes to the chat as shipped; a bound is his to set.
+  thinkingChars: null,
   // RPH's own default (`progress.silenceSeconds`), read from its file where a level sets it.
   silenceMs: (SILENCE.default as number) * 1000,
   // Plan §6.3 l.628: every edited reply is told with its old and new text whole, however many a carried chat brings to its first turn.
@@ -336,7 +336,8 @@ const DEFS = {
     advice: [{ above: 400_000, says: "Lumiverse lays its whole thinking block out again at each piece it is sent: past a few hundred thousand characters, each costs the chat's page tens of milliseconds." }],
     perConnection: false,
     name: "Thinking the chat's block is given",
-    about: "Characters of a turn's thinking the chat's thinking block is given; past them it says once that the thinking goes on, whole on the Turn and Live pages, and shows only the progress lines. None: all of it.",
+    about:
+      "Characters of a turn's thinking the chat's thinking block is given; past them it says once that the thinking goes on and shows only the progress lines. None, as shipped: all of it. Lumiverse lays the whole block out again at each piece it is sent, so with the thinking sent every quarter of a second the block costs the chat's page about 6% of its time once it holds 300,000 characters, a fifth at a million and two fifths at two million: set a number here if the chat's page grows slow in long turns. The Live and Turn pages hold the thinking whole either way.",
     effect: "turn",
     row: "Thinking block in the chat",
   },
