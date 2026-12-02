@@ -7,6 +7,7 @@ import type { TreeFileRow, TreeListed } from "../../../src/shared/api";
 import { NO_FILES, startOf, addressOf } from "../../../src/ui/pages/files";
 import { listed, openFile, row, view } from "./bed";
 import { importedTarget, KINDS, ownWordingOf, viewPathAt } from "../../../src/ui/pages/files/kinds";
+import { fileKindOf } from "../../../src/ui/pages/files/open";
 import { filesControl, type FilesShown } from "../../../src/ui/pages/files/model";
 import { standingOf, unreadIn } from "../../../src/ui/pages/files/standing";
 import { askingClient, settle } from "../asking";
@@ -92,14 +93,42 @@ describe("the Files page", () => {
     expect(page.text).toContain("for character");
   });
 
-  test("a file says which agents it is pinned for, unpinning takes one away, and a pin is made for the agent chosen at the level chosen", () => {
+  test("a file says which agents it is pinned for, unpinning takes one away, and one press pins it for every agent ticked, one pin after another", async () => {
     const opened = openFile("persistent-workspace/tide-table.md", { level: "chat" });
     const entry = row("persistent-workspace/tide-table.md", { pinnedFor: [{ agent: "gm", level: "chat" }] });
-    const page = view({ open: opened, agents: ["gm", "keeper"], pinning: { agent: "keeper", level: "global" }, browse: { ...NO_FILES.browse, loading: false, items: [listed(entry)] } });
+    const page = view({ open: opened, agents: ["gm", "keeper", "narrator"], pinning: { agents: ["keeper", "narrator"], typed: "", level: "global" }, browse: { ...NO_FILES.browse, loading: false, items: [listed(entry)] } });
     expect(page.text).toContain("Pinned for gm, in the config of this chat's");
     press(page.tree, "Unpin");
-    press(page.tree, "Pin");
-    expect(page.calls).toEqual(["pin:persistent-workspace/tide-table.md:chat:gm:false", "pin:persistent-workspace/tide-table.md:global:keeper:true"]);
+    press(page.tree, "Pin it for keeper and narrator");
+    expect(page.calls).toEqual(["pin:persistent-workspace/tide-table.md:chat:gm:false", "pin:persistent-workspace/tide-table.md:global:keeper,narrator:true"]);
+
+    const { client, asked } = askingClient();
+    let last: FilesShown = NO_FILES;
+    const control = filesControl(filesCalls(client, "chat-calder"), () => ({ entries: 5, bytes: 10 }), (s) => (last = s));
+    control.pinning({ agents: ["keeper", "narrator"], typed: "", level: "global" });
+    control.pin("WORLD.md", "global", ["keeper", "narrator"], true);
+    const pins = (): typeof asked => asked.filter((a) => a.key === "PUT /api/v1/files-pin/*");
+    expect(pins().map((a) => a.body)).toEqual([{ level: "global", agent: "keeper", pinned: true, chat: "chat-calder" }]);
+    pins()[0]?.answer({ path: "WORLD.md", file: null });
+    await settle();
+    expect(pins().map((a) => a.body)).toMatchObject([{ agent: "keeper" }, { agent: "narrator" }]);
+    pins()[1]?.answer({ path: "WORLD.md", file: null });
+    await settle();
+    expect(last.pinning.agents).toEqual([]);
+    expect(last.busy).toBe(false);
+  });
+
+  test("a row names the kind of file in words, and an open file says what it is for from its own header and whose stacks it is in", () => {
+    const kind = (path: string, over: Partial<TreeFileRow> = {}): string => fileKindOf(path, { kind: "yours", ...over }).words;
+    expect([kind("@shipped/.rules/aboard.md"), kind("rules/examples/quiet.md"), kind("@global/.skills/combat/SKILL.md"), kind("@shipped/.agents/gm.md"), kind("workflows/swipe.md"), kind("@shipped/TURN.md"), kind("@global/RPE-global.yml", { isConfig: true })]).toEqual(["rule", "example rule", "skill", "agent's definition", "workflow", "instruction file", "config of its level"]);
+    const path = "workflows/lantern.md";
+    const opened = openFile(path, { level: "chat", text: "---\ndescription: How a lantern-lit turn goes.\nwhen: the player lights a lantern\nsituations:\n  - dusk\n  - cellar\n---\nSteps." });
+    const page = view({ open: opened, browse: { ...NO_FILES.browse, loading: false, items: [listed(row(path, { level: "chat", joins: ["author", "gm"] }))] } });
+    expect(page.text).toContain("A workflow: the steps of one kind of turn");
+    expect(page.text).toContain("How a lantern-lit turn goes.");
+    expect(page.text).toContain("When it fits: the player lights a lantern");
+    expect(page.text).toContain("Handed whole in these situations: dusk, cellar.");
+    expect(page.text).toContain("It is in the stack of author and gm.");
   });
 
   test("a folder of his is deleted from its row: at once where it is empty; where it holds anything the page asks, in what RPE says it holds, and sends it again with contents", async () => {

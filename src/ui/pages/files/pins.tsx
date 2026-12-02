@@ -1,45 +1,54 @@
-// Pins (R-174): a file says which agents it is pinned for, and a pin is made or taken away here: a pinned file is
-// handed to that agent whole at the start of each of its runs. A pin is written in the `stack.pins` list of his own
-// config, or of the chat's with one open; RPE refuses a path its view does not hold in its words.
+// Pins (R-174): a file says which agents it is pinned for, and pins are made or taken away here, for several agents in one action: a pinned
+// file is handed to that agent whole at the start of each of its runs. A pin is written in the `stack.pins` list of his own config, or of the
+// chat's with one open, one agent after another; RPE refuses a path its view does not hold in its words.
 
 import type { LayerLevel, TreeFileRow } from "../../../shared/api";
 import { Badge, Banner, Button } from "../../../frontend/components";
+import { listWords } from "../../../shared/words";
 import { LEVEL_WORDS } from "../../words";
 import type { FilesShown, PinsShown } from "./model";
 
 type PinLevel = "global" | "chat";
 
 export interface PinActions {
-  onPin(path: string, level: PinLevel, agent: string, pinned: boolean): void;
+  onPin(path: string, level: PinLevel, agents: readonly string[], pinned: boolean): void;
   onPinning(next: FilesShown["pinning"]): void;
 }
 
 const pinLevelWords = (level: LayerLevel): string => LEVEL_WORDS[level].toLowerCase();
 
-/** The pin form: the agent to pin it for, among those the page knows, or typed where it knows none, and the level whose config holds the pin. */
+/** The names typed where the page knows no agent, separated by commas or spaces. */
+const typedNames = (typed: string): string[] => [...new Set(typed.split(/[\s,]+/).filter((n) => n !== ""))];
+
+/** The pin form: a box for each agent the page knows that the file is not pinned for yet (names typed where it knows none), and the level whose config holds the pins; one press pins it for every agent ticked. */
 function PinForm(props: PinActions & { path: string; chat: string | null; agents: readonly string[] | null; taken: readonly string[]; busy: boolean; pinning: FilesShown["pinning"] }) {
   const { pinning } = props;
   const level: PinLevel = pinning.level ?? (props.chat === null ? "global" : "chat");
   const choices = (props.agents ?? []).filter((a) => !props.taken.includes(a));
+  const chosen = props.agents === null ? typedNames(pinning.typed) : pinning.agents.filter((a) => choices.includes(a));
+  const tick = (name: string, on: boolean): void => props.onPinning({ ...pinning, agents: on ? [...pinning.agents, name] : pinning.agents.filter((a) => a !== name) });
   return (
     <div class="lre-stack" data-pin-form>
-      <label class="lre-field">
-        <span class="label">Pin it for</span>
-        {props.agents === null ? (
-          <input class="lre-input" type="text" value={pinning.agent} autoComplete="off" spellcheck={false} onInput={(event) => props.onPinning({ ...pinning, agent: (event.currentTarget as HTMLInputElement).value })} />
-        ) : (
-          <select class="lre-input" onChange={(event) => props.onPinning({ ...pinning, agent: (event.currentTarget as HTMLSelectElement).value })}>
-            <option value="" selected={pinning.agent === ""}>
-              Choose an agent
-            </option>
+      {props.agents === null ? (
+        <label class="lre-field">
+          <span class="label">Pin it for (names, separated by commas)</span>
+          <input class="lre-input" type="text" value={pinning.typed} autoComplete="off" spellcheck={false} onInput={(event) => props.onPinning({ ...pinning, typed: (event.currentTarget as HTMLInputElement).value })} />
+        </label>
+      ) : choices.length === 0 ? (
+        <p class="rpe-meta">It is pinned for every agent the page knows.</p>
+      ) : (
+        <div class="lre-field" role="group" aria-label="Pin it for" data-pin-choices>
+          <span class="label">Pin it for</span>
+          <div class="lre-stack">
             {choices.map((name) => (
-              <option key={name} value={name} selected={name === pinning.agent}>
-                {name}
-              </option>
+              <label key={name} class="lre-inline" data-pin-choice={name}>
+                <input type="checkbox" checked={chosen.includes(name)} onChange={(event) => tick(name, event.currentTarget.checked)} />
+                <span>{name}</span>
+              </label>
             ))}
-          </select>
-        )}
-      </label>
+          </div>
+        </div>
+      )}
       {props.chat === null ? null : (
         <label class="lre-field">
           <span class="label">In the config of</span>
@@ -52,9 +61,11 @@ function PinForm(props: PinActions & { path: string; chat: string | null; agents
           </select>
         </label>
       )}
-      <Button size="sm" busy={props.busy} disabled={pinning.agent.trim() === ""} onClick={() => props.onPin(props.path, level, pinning.agent.trim(), true)}>
-        Pin
-      </Button>
+      {props.agents !== null && choices.length === 0 ? null : (
+        <Button size="sm" busy={props.busy} disabled={chosen.length === 0} onClick={() => props.onPin(props.path, level, chosen, true)}>
+          {chosen.length === 0 ? "Pin" : `Pin it for ${listWords(chosen)}`}
+        </Button>
+      )}
     </div>
   );
 }
@@ -72,7 +83,7 @@ export function PinPanel(props: PinActions & { entry: TreeFileRow; chat: string 
             <li key={`${pin.level}:${pin.agent}`} class="lre-inline rpe-wrap" data-pinned-for={pin.agent}>
               <span class="rpe-line">{`Pinned for ${pin.agent}, in the config of ${pinLevelWords(pin.level)}`}</span>
               {pin.level === "global" || pin.level === "chat" ? (
-                <Button size="sm" variant="ghost" busy={props.busy} onClick={() => props.onPin(props.entry.path, pin.level as PinLevel, pin.agent, false)}>
+                <Button size="sm" variant="ghost" busy={props.busy} onClick={() => props.onPin(props.entry.path, pin.level as PinLevel, [pin.agent], false)}>
                   Unpin
                 </Button>
               ) : null}
@@ -97,7 +108,7 @@ export function pinStanding(pin: PinRow): { words: string; tone: "pos" | "warn" 
 export interface PinsActions {
   onReadPins(): void;
   onOpen(path: string): void;
-  onPin(path: string, level: PinLevel, agent: string, pinned: boolean): void;
+  onPin(path: string, level: PinLevel, agents: readonly string[], pinned: boolean): void;
 }
 
 /** The pins of every level, each with whether it stands: a pin of a file that is gone, or of an agent no definition names, is listed as such, never dropped. */
@@ -134,7 +145,7 @@ export function PinsSection(props: PinsActions & { pins: PinsShown | null; busy:
                       </Button>
                     ) : null}
                     {pin.level === "global" || pin.level === "chat" ? (
-                      <Button size="sm" variant="ghost" busy={props.busy} onClick={() => props.onPin(pin.file, pin.level as PinLevel, pin.agent, false)}>
+                      <Button size="sm" variant="ghost" busy={props.busy} onClick={() => props.onPin(pin.file, pin.level as PinLevel, [pin.agent], false)}>
                         Unpin
                       </Button>
                     ) : null}

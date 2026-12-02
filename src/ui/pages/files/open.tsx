@@ -17,9 +17,50 @@ import { PinPanel } from "./pins";
 import { isPart, PartPreview } from "./preview";
 import { standingOf } from "./standing";
 import { ownWordingOf } from "./kinds";
+import { namesOf, ruleFileOf } from "../rules/header";
+import { listWords } from "../../../shared/words";
 
 export const WRITE_WORDS: Readonly<Record<WriteLevel, string>> = { global: "Yours, for every chat", character: "This character's", chat: "This chat's" };
 export const KIND_WORDS: Readonly<Record<TreeFileRow["kind"], string>> = { yours: "guidance", notes: "agents' notes", generated: "generated" };
+
+/** A kind of file by where it lies, as its row names it and what it is for in one line. */
+export interface FileKindShown {
+  words: string;
+  about: string | null;
+}
+
+const FOLDER_KINDS: Readonly<Record<string, FileKindShown>> = {
+  rules: { words: "rule", about: "A rule: text put before the agents it is for while its trigger holds." },
+  agents: { words: "agent's definition", about: "An agent's definition: what the agent does, the tools it holds, what it reads and what it is handed." },
+  prompts: { words: "prompt part", about: "A prompt part: a piece of what an agent is handed, filled in for each call." },
+  hooks: { words: "hook file", about: "Hooks: commands run at moments of a run, once the server allows them." },
+  workflows: { words: "workflow", about: "A workflow: the steps of one kind of turn, followed phase by phase when its situation holds." },
+};
+
+/** What a file is, by where it lies in its level: a rule, a skill, an agent's definition, a prompt part, a tool's text…; else the kind the listing gives it. */
+export function fileKindOf(path: string, entry: Pick<TreeFileRow, "kind" | "isConfig">): FileKindShown {
+  const below = path.replace(/^@[a-z]+\//, "");
+  const [top = "", second = "", ...rest] = below.split("/");
+  const folder = top.replace(/^\./, "");
+  if (below.startsWith("workspace/")) return { words: "lasting workspace", about: "A working file its agents keep across swipes, turns and sessions." };
+  if (entry.isConfig === true) return { words: "config of its level", about: "The config of its level: what is switched off and pinned there, and its settings for the agents." };
+  if (entry.kind !== "yours") return { words: KIND_WORDS[entry.kind], about: null };
+  if (below === "AGENTS.md") return { words: "AGENTS.md", about: "Guidance read by each agent whose definition lists AGENTS." };
+  if (below === "ALL-AGENTS.md") return { words: "guidance for every agent", about: "Guidance every agent of a turn reads." };
+  if (folder === "rules" && second === "examples") return { words: "example rule", about: "An example of a rule: never in force where it is; copy it into rules/ to use it." };
+  if (folder === "skills") return rest.length === 1 && rest[0] === "SKILL.md" ? { words: "skill", about: "A skill: know-how an agent loads when its work needs it." } : { words: second === "" ? "skill's file" : `file of the skill ${second}`, about: null };
+  if (folder === "tools") return below.endsWith(".json") ? { words: "tool manifest", about: "A tool of yours: how RPE reaches it and what it takes." } : { words: "tool's description", about: "What an agent is told about a tool: what it does and what each of its arguments is." };
+  const known = FOLDER_KINDS[folder];
+  if (known !== undefined && second !== "") return known;
+  if (second === "" && /^[A-Z][A-Z0-9-]*\.md$/.test(top)) return { words: "instruction file", about: "An instruction file: guidance the agents whose definitions read it by name are given." };
+  return { words: KIND_WORDS[entry.kind], about: null };
+}
+
+/** What a file's own header says it is for: its description, a workflow's `when:` and the situations it is handed in; none where it has no header. */
+export function purposeOf(text: string): { description: string | null; when: string | null; situations: string[] } {
+  const fields = ruleFileOf(text).fields;
+  return { description: fields.get("description") || null, when: fields.get("when") || null, situations: namesOf(fields.get("situations")) };
+}
 
 const MARKS: Readonly<Record<DiffRow["op"], string>> = { same: "  ", added: "+ ", removed: "- " };
 
@@ -124,7 +165,7 @@ export interface OpenActions {
   onTakeTheirs(): void;
   onRemove(): void;
   onSwitch(path: string, level: "global" | "chat", off: boolean): void;
-  onPin(path: string, level: "global" | "chat", agent: string, pinned: boolean): void;
+  onPin(path: string, level: "global" | "chat", agents: readonly string[], pinned: boolean): void;
   onPinning(next: FilesShown["pinning"]): void;
   onDiff(): void;
   onPiece(): void;
@@ -213,6 +254,9 @@ export function OpenPanel(props: OpenActions & { chat: string | null; shown: Fil
   const conflict = open.conflict;
   /** The definition this file is the own wording of, where it is one. */
   const wordedFor = ownWordingOf(open.path);
+  const kind = fileKindOf(open.path, entry ?? file ?? { kind: "yours" });
+  // What the file's own header says it is for, from the text as it was last read or saved; a file of no header says nothing.
+  const purpose = open.path.endsWith(".md") ? purposeOf(open.saved) : { description: null, when: null, situations: [] };
   return (
     <div class="lre-stack rpe-open" data-open={open.path}>
       <div class="lre-spread">
@@ -273,7 +317,7 @@ export function OpenPanel(props: OpenActions & { chat: string | null; shown: Fil
               ) : (
                 <>
                   <p class="rpe-meta">
-                    {LEVEL_WORDS[file.level]} · {KIND_WORDS[file.kind]} · {bytesWords(file.bytes)}
+                    {LEVEL_WORDS[file.level]} · {kind.words} · {bytesWords(file.bytes)}
                     {file.lines === undefined ? "" : ` · ${counted(file.lines, "line")}`}
                     {file.more === true ? ` · ${bytesWords(file.to ?? 0)} read` : ""}
                   </p>
@@ -406,15 +450,22 @@ export function OpenPanel(props: OpenActions & { chat: string | null; shown: Fil
           {open.diff === null ? null : <DiffShown diff={open.diff} onCompareUpdate={props.onCompareUpdate} />}
         </div>
         <aside class="lre-stack rpe-open-side" data-rph>
-          <span class="rpe-caption">What RPH does with this file</span>
+          <span class="rpe-caption">What it is for</span>
+          <p class="rpe-line" data-kind>
+            {kind.about ?? `${kind.words.charAt(0).toUpperCase()}${kind.words.slice(1)}.`}
+          </p>
+          {purpose.description === null ? null : <p class="rpe-line" data-for-what>{purpose.description}</p>}
+          {purpose.when === null ? null : <p class="rpe-line" data-when>When it fits: {purpose.when}</p>}
+          {purpose.situations.length === 0 ? null : <p class="rpe-line" data-situations>Handed whole in these situations: {purpose.situations.join(", ")}.</p>}
+          <span class="rpe-caption">Where it is used</span>
           {standing === null || entry === undefined ? null : (
             <p class="lre-inline rpe-wrap" data-standing>
               <Badge tone={standing.tone}>{standing.words}</Badge>
               {wordedFor === null ? null : <span class="rpe-meta" data-own-wording>for {wordedFor}: its agents read it in place of the general file of its name</span>}
               {entry.defaultChanged === null ? null : <Badge tone="warn">the default changed</Badge>}
-              {entry.joins === undefined || entry.joins.length === 0 ? null : <span class="rpe-meta">in the stack of {entry.joins.join(", ")}</span>}
             </p>
           )}
+          {entry?.joins === undefined || entry.joins.length === 0 ? null : <p class="rpe-line" data-joins>{`It is in the stack of ${listWords(entry.joins)}.`}</p>}
           {props.updateNote ?? (
             <>
               {entry === undefined || entry.defaultChanged === null ? null : (

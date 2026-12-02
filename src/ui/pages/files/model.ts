@@ -339,15 +339,15 @@ export interface FilesShown {
   refusal: { at: "file" | "make" | number; words: string } | null;
   /** A folder that holds files, asked about before it is deleted: its path, and what RPE says it holds. */
   deleting: { path: string; words: string } | null;
-  /** The pin form: the agent chosen or typed, and the level of the config that holds the pin (null: the default for the chat). */
-  pinning: { agent: string; level: "global" | "chat" | null };
+  /** The pin form: the agents ticked, or the names typed where the page knows none, and the level of the config that holds the pins (null: the default for the chat). */
+  pinning: { agents: string[]; typed: string; level: "global" | "chat" | null };
   updates: UpdatesShown;
 }
 
 export const NO_BROWSE: BrowseShown = { folder: "", search: "", items: [], next: null, loading: true, problem: null, levels: [], stopped: null };
 export const NO_APPLY: ApplyShown = { busy: false, note: null, problem: null };
 export const NO_UPDATES: UpdatesShown = { viewing: false, files: null, loading: false, problem: null, open: null, done: {}, settledSince: [], busy: [], refused: {} };
-export const NO_FILES: FilesShown = { browse: NO_BROWSE, tabs: [], active: null, open: null, closing: null, tree: {}, acting: null, pins: null, versioned: null, uploadLimit: null, suggestions: { list: null, problem: null, editing: null, levels: {} }, agents: null, stack: null, apply: NO_APPLY, busy: false, refusal: null, deleting: null, pinning: { agent: "", level: null }, updates: NO_UPDATES };
+export const NO_FILES: FilesShown = { browse: NO_BROWSE, tabs: [], active: null, open: null, closing: null, tree: {}, acting: null, pins: null, versioned: null, uploadLimit: null, suggestions: { list: null, problem: null, editing: null, levels: {} }, agents: null, stack: null, apply: NO_APPLY, busy: false, refusal: null, deleting: null, pinning: { agents: [], typed: "", level: null }, updates: NO_UPDATES };
 
 /** The entry the listing holds for a path, among those read. */
 export function entryOf(browse: BrowseShown, path: string): TreeFileRow | undefined {
@@ -390,9 +390,9 @@ export interface FilesControl {
   /** Leaves the folder asked about where it is. */
   keepFolder(): void;
   switchName(path: string, level: FileSwitchAsk["level"], off: boolean): void;
-  /** Pins the file for an agent at a level, or takes the pin away. */
-  pin(path: string, level: FilePinAsk["level"], agent: string, pinned: boolean): void;
-  /** What the pin form holds: the agent chosen or typed, and the level (null: this chat's, or his own with none open). */
+  /** Pins the file for each agent at a level, or takes each pin away: one pin after another, so that each is written in the config the last one left. */
+  pin(path: string, level: FilePinAsk["level"], agents: readonly string[], pinned: boolean): void;
+  /** What the pin form holds: the agents ticked or typed, and the level (null: this chat's, or his own with none open). */
   pinning(next: FilesShown["pinning"]): void;
   diff(): void;
   /** Shows the shipped file of the open file's name beside its text. */
@@ -856,12 +856,14 @@ export function filesControl(
     switchName(path, level, off) {
       ask("file", () => calls.switchName(path, level, off), () => undefined);
     },
-    pin(path, level, agent, pinned) {
+    pin(path, level, agents, pinned) {
       ask(
         "file",
-        () => calls.pin(path, level, agent, pinned),
+        async () => {
+          for (const agent of agents) await calls.pin(path, level, agent, pinned);
+        },
         () => {
-          if (pinned) show({ ...shown, pinning: { ...shown.pinning, agent: "" } });
+          if (pinned) show({ ...shown, pinning: { ...shown.pinning, agents: [], typed: "" } });
         },
       );
     },
