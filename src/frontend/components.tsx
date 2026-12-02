@@ -880,31 +880,3 @@ export function Pre(props: { text: string; mono?: boolean; live?: boolean }) {
   const classes = ["rpe-pre", props.mono === false ? "prose" : undefined, props.live === true ? "rpe-stream" : undefined].filter((c) => c !== undefined).join(" ");
   return <pre class={classes}>{props.text}</pre>;
 }
-
-/**
- * What sits behind the spoiler gate (`ui/gate.ts`): while it is shut, a notice and the one button that opens
- * it, and nothing of what it holds; once open, what it holds, and a way to shut it again. `why` says what
- * it hides could give away; the Turn and Live pages' sentence when absent.
- */
-export function Gated(props: { open: boolean; onOpen: () => void; onClose: () => void; why?: string; children: ComponentChildren }) {
-  if (!props.open) {
-    return (
-      <div data-gate="shut">
-        <Banner tone="gm" icon="eye-off" title="Spoilers are hidden" actions={<Button onClick={props.onOpen}>Show them for this chat</Button>}>
-          <span>{props.why ?? "The intent record and what the agents planned and did can give away what comes next."}</span>
-        </Banner>
-      </div>
-    );
-  }
-  return (
-    <div class="lre-stack" data-gate="open">
-      <div class="lre-spread rpe-gatebar">
-        <Badge tone="gm">Spoilers shown for this chat</Badge>
-        <Button size="sm" variant="ghost" onClick={props.onClose}>
-          Hide them
-        </Button>
-      </div>
-      {props.children}
-    </div>
-  );
-}

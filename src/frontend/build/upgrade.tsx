@@ -1,9 +1,9 @@
 // Build → a world → its chats → Upgrade (DESIGN §4.3 `migrate`, §12; PlanChatUI-B4): what the Upgrade brings into the chat, entity by
 // entity. Each change shows the chat's value, the revision's, and why it defaults to take (unchanged in play) or keep (changed in
-// play); the owner flips any of them, and the Upgrade goes out with the picks that differ from the defaults. Changes that would give a
-// secret away wait behind their own spoiler gate, as the World page's truth does: each reads "A hidden change", with its pick still there,
-// until the owner shows the spoilers. A move takes effect from the chat's next turn (a turn that runs now keeps the revision it
-// started with), and Undo takes it back whole. The world home lists each of the world's chats and the Upgrade of the ones behind.
+// play); the owner flips any of them, and the Upgrade goes out with the picks that differ from the defaults. Every change shows as it is;
+// one that names someone or something out of the player's sight is marked so. A move takes effect from the chat's next turn (a turn that
+// runs now keeps the revision it started with), and Undo takes it back whole. The world home lists each of the world's chats and the
+// Upgrade of the ones behind.
 
 import { useEffect, useState } from "preact/hooks";
 import type { WorldId } from "../../shared/ids";
@@ -11,27 +11,25 @@ import type { EntityUpgradePick } from "../../shared/ledger";
 import type { WorldChatInfo } from "../../shared/protocol";
 import type { UpgradeChange, UpgradePreview } from "../../shared/upgrade";
 import { useApp, useView } from "../app";
-import { Badge, Banner, Button, List, ListRow, Section, Seg, useBusy } from "../components";
+import { Badge, Button, List, ListRow, Section, Seg, useBusy } from "../components";
 import { ActionRow, ActionRows, GmCard } from "../gm/ui";
 import { upgradeRequest } from "../requests";
 
 const PICK_LABEL: Record<EntityUpgradePick, string> = { take: "Take", keep: "Keep", remove: "Remove" };
 const WHY_LABEL: Record<UpgradeChange["why"], string> = { "changed in play": "Changed in play", unchanged: "Unchanged in play", new: "New in this revision", removed: "Gone from this revision" };
 const STATUS_LABEL: Record<UpgradePreview["entities"][number]["status"], string> = { new: "New", changed: "Changed", removed: "Gone" };
-/** What a change behind the spoiler gate reads as. */
-const HIDDEN = "A hidden change";
+/** The mark of a row, a change or a track line that names someone or something the player's character can't see. */
+const UNSEEN = "Out of the player's sight";
 
 export function UpgradePanel(props: { chatId: string; preview: UpgradePreview; onDone(done?: { edit: string | null }): void }) {
   const app = useApp();
   const [choices, setChoices] = useState<Record<string, EntityUpgradePick>>({});
   const [inPlayOnly, setInPlayOnly] = useState(false);
-  const [spoilers, setSpoilers] = useState(false);
   const [busy, run] = useBusy();
   const all = props.preview.entities.flatMap((row) => row.changes);
   const choiceOf = (c: UpgradeChange): EntityUpgradePick => choices[c.id] ?? c.pick;
   const inPlay = all.filter((c) => c.why === "changed in play").length;
   const taking = all.filter((c) => choiceOf(c) !== "keep").length;
-  const secrets = props.preview.entities.some((row) => row.secret === true || row.changes.some((c) => c.secret === true)) || props.preview.tracks.some((t) => t.secret === true);
   const rows = props.preview.entities.map((row) => ({ ...row, changes: inPlayOnly ? row.changes.filter((c) => c.why === "changed in play") : row.changes })).filter((row) => row.changes.length > 0);
   const to = props.preview.to.slice(0, 8);
   const takeUnchanged = (): void =>
@@ -55,20 +53,6 @@ export function UpgradePanel(props: { chatId: string; preview: UpgradePreview; o
           {all.length === 0 ? "No person, thing or account changes; rules, schedules and tables apply from the next turn." : `${all.length} ${all.length === 1 ? "change" : "changes"} to people, things and accounts, ${inPlay} changed in play. ${taking} will be taken.`} Earlier turns keep what they showed.
         </p>
       </div>
-      {secrets ? (
-        <Banner
-          tone="gm"
-          icon={spoilers ? "eye" : "eye-off"}
-          title={spoilers ? "Spoilers are shown" : "Some changes are hidden"}
-          actions={
-            <button type="button" class="lre-btn small" aria-pressed={spoilers} disabled={busy} onClick={() => setSpoilers(!spoilers)} data-lre-upgrade-spoilers>
-              {spoilers ? "Hide spoilers" : "Show spoilers"}
-            </button>
-          }
-        >
-          {spoilers ? "Every change shows as it is." : "Changes that would give a secret away read as hidden; their picks still apply."}
-        </Banner>
-      ) : null}
       {all.length > 0 ? (
         <div class="lre-inline">
           <Button size="sm" icon="check" disabled={busy} onClick={takeUnchanged}>
@@ -79,31 +63,35 @@ export function UpgradePanel(props: { chatId: string; preview: UpgradePreview; o
           </button>
         </div>
       ) : null}
-      {rows.map((row, index) => {
-        const rowHidden = row.secret === true && !spoilers;
-        return (
-          <div key={`${row.entity}:${row.secret === true ? "hidden" : "shown"}`} data-lre-upgrade-entity={rowHidden ? `hidden-${index}` : row.entity}>
-            <GmCard title={rowHidden ? HIDDEN : row.name} subtitle={rowHidden ? undefined : row.kind} id={rowHidden ? undefined : row.entity} badges={rowHidden ? undefined : <Badge>{STATUS_LABEL[row.status]}</Badge>}>
-              <ActionRows label={rowHidden ? HIDDEN : row.name}>
-                {row.changes.map((c, i) => {
-                  const hidden = rowHidden || (c.secret === true && !spoilers);
-                  return (
-                    <ActionRow key={c.id} title={hidden ? HIDDEN : c.label} subtitle={hidden ? undefined : `${c.from} → ${c.to}`} value={WHY_LABEL[c.why]} tone={c.why === "changed in play" ? "warn" : "muted"}>
-                      <div class="lre-gm-upgrade-pick" data-lre-upgrade-change={hidden ? `hidden-${index}-${i}` : c.id}>
-                        <Seg<EntityUpgradePick> label={hidden ? HIDDEN : `${row.name}: ${c.label}`} value={choiceOf(c)} disabled={busy} options={c.options.map((o) => ({ value: o, label: PICK_LABEL[o] }))} onChange={(v) => setChoices((prev) => ({ ...prev, [c.id]: v }))} />
-                      </div>
-                    </ActionRow>
-                  );
-                })}
-              </ActionRows>
-            </GmCard>
-          </div>
-        );
-      })}
+      {rows.map((row) => (
+        <div key={row.entity} data-lre-upgrade-entity={row.entity}>
+          <GmCard
+            title={row.name}
+            subtitle={row.kind}
+            id={row.entity}
+            badges={
+              <>
+                <Badge>{STATUS_LABEL[row.status]}</Badge>
+                {row.secret === true ? <Badge tone="gm">{UNSEEN}</Badge> : null}
+              </>
+            }
+          >
+            <ActionRows label={row.name}>
+              {row.changes.map((c) => (
+                <ActionRow key={c.id} title={c.label} subtitle={c.secret === true && row.secret !== true ? `${c.from} → ${c.to} · ${UNSEEN}` : `${c.from} → ${c.to}`} value={WHY_LABEL[c.why]} tone={c.why === "changed in play" ? "warn" : "muted"}>
+                  <div class="lre-gm-upgrade-pick" data-lre-upgrade-change={c.id}>
+                    <Seg<EntityUpgradePick> label={`${row.name}: ${c.label}`} value={choiceOf(c)} disabled={busy} options={c.options.map((o) => ({ value: o, label: PICK_LABEL[o] }))} onChange={(v) => setChoices((prev) => ({ ...prev, [c.id]: v }))} />
+                  </div>
+                </ActionRow>
+              ))}
+            </ActionRows>
+          </GmCard>
+        </div>
+      ))}
       {props.preview.tracks.length > 0 ? (
         <ul class="lre-gm-lines">
           {props.preview.tracks.map((line, i) => (
-            <li key={`${i}`}>{line.secret === true && !spoilers ? HIDDEN : line.text}</li>
+            <li key={`${i}`}>{line.secret === true ? `${line.text} (${UNSEEN.toLowerCase()})` : line.text}</li>
           ))}
         </ul>
       ) : null}

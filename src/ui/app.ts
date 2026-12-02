@@ -1,4 +1,4 @@
-// What every page is given, whichever shell it runs in: the client, the spoiler gate, where the page
+// What every page is given, whichever shell it runs in: the client, where the page
 // stands (its route), time, and a way to go elsewhere. The web shell keeps the route in the page's
 // address; the drawer keeps it in memory, since Lumiverse owns the address.
 
@@ -6,7 +6,6 @@ import { createContext } from "preact";
 import { useContext, useEffect, useState } from "preact/hooks";
 import { type Readable, useSelect } from "./store";
 import type { RpeClient } from "./client";
-import type { Gate } from "./gate";
 import type { Overlays } from "../frontend/app";
 import type { KeptChunk } from "./kept/chunk-api";
 import type { KeptHost } from "./kept/host";
@@ -33,7 +32,6 @@ export interface Route {
 export interface UiApp {
   readonly shell: Shell;
   readonly client: RpeClient;
-  readonly gate: Gate;
   readonly route: Readable<Route>;
   readonly timers: Timers;
   /** What today's Build mode is given of the page it runs in, made fresh for each visit to Build (kept/host.ts): Lumiverse's own in the drawer, the page's own in the web shell. */

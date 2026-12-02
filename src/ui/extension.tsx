@@ -21,7 +21,6 @@ import { CHAT_FRAME_CSS } from "./chat/styles";
 import type { KeptChunk } from "./kept/chunk-api";
 import { importHostFile, once } from "./kept/host-file";
 import { Frame, PagesBar, routeFor } from "./frame";
-import { createGate } from "./gate";
 import { type LumiverseContext, type LumiverseHost, lumiverseHost } from "../frontend/host";
 import { createGuard } from "./guard";
 import { browserDeps, type RelayChannel, type RoadDeps } from "./roads";
@@ -124,7 +123,6 @@ export function mount(shell: ShellMount, deps: RoadDeps = browserDeps()): Mounte
   const stopSettings = settings.follow(client);
   // At once, not when a page first asks: with no chat open no page asks, and the drawer should still say how RPE stands.
   client.connect();
-  const gate = createGate();
   const active = createStore<string | null>(ctx.getActiveChat().chatId);
   // Where the drawer was, for the chat open now: a chat's own inner place (its turn, its folder) is of the chat it was in.
   const kept = remembered;
@@ -132,11 +130,10 @@ export function mount(shell: ShellMount, deps: RoadDeps = browserDeps()): Mounte
   const remember = route.subscribe((next) => {
     remembered = next;
   });
-  // Another chat: the same page for it (its inner place gone: a turn of the other chat is not this one's), and the spoiler gate shut. A page about no chat stays.
+  // Another chat: the same page for it (its inner place gone: a turn of the other chat is not this one's). A page about no chat stays.
   const place = (chat: string | null): void => {
     if (active.get() === chat) return;
     active.set(chat);
-    gate.closeAll();
     const current = route.get();
     if (current.chat !== undefined) route.set({ page: current.page, chat });
   };
@@ -156,7 +153,6 @@ export function mount(shell: ShellMount, deps: RoadDeps = browserDeps()): Mounte
   const app: UiApp = {
     shell: "drawer",
     client,
-    gate,
     route,
     timers: deps.timers,
     keptHost,

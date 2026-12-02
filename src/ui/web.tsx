@@ -18,7 +18,6 @@ import type { PageEntry } from "./page-entry";
 import { PAGES } from "./page-list";
 import { once } from "./kept/host-file";
 import { webHost } from "./kept/host";
-import { createGate } from "./gate";
 import { createGuard } from "./guard";
 import { browserDeps, type RoadDeps } from "./roads";
 import { createSessions, type Sessions } from "./web-signin";
@@ -257,20 +256,13 @@ export function startWeb(root: HTMLElement, options: WebOptions): () => void {
   // What the browser kept is looked at first: a session past its end is let go, and a key an earlier build kept is traded for one.
   const sessions = createSessions(options.base, tokens, options.storage, deps, settings, () => client.reconnect());
   void sessions.resume().finally(() => client.connect());
-  const gate = createGate();
   const route = createStore<Route>(routeOfHash(location.hash));
   const guard = createGuard();
-  const onHash = (): void => {
-    const next = routeOfHash(location.hash);
-    // The spoiler gate holds for the chat the player is on, and shuts when they leave it.
-    if (chatOf(next) !== chatOf(route.get())) gate.closeAll();
-    route.set(next);
-  };
+  const onHash = (): void => route.set(routeOfHash(location.hash));
   window.addEventListener("hashchange", onHash);
   const app: UiApp = {
     shell: "web",
     client,
-    gate,
     route,
     timers: deps.timers,
     keptHost: () =>

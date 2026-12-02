@@ -37,9 +37,6 @@ const OWN_CSS = `
 .rpe-note{font-style:italic}
 .rpe-fact{padding-left:var(--lre-s3);font-size:var(--lre-fs-sm)}
 .rpe-plain{list-style:none;margin:0;padding:0}
-.rpe-gatebar{padding:0 var(--lre-s1);flex-wrap:nowrap}
-.rpe-gatebar>:first-child{min-width:0;flex:1 1 auto}
-.rpe-gatebar>.lre-btn{flex:none}
 .rpe-tree{display:flex;flex-direction:column;gap:var(--lre-s2);min-width:0}
 .rpe-agent{border:1px solid var(--lre-hairline);border-radius:var(--lre-r-lg);background:var(--lre-surface);min-width:0}
 .rpe-agent>summary{display:flex;flex-wrap:wrap;align-items:center;gap:var(--lre-s1) var(--lre-s2);min-height:var(--lre-tap);padding:var(--lre-s2) var(--lre-s3);cursor:pointer;list-style:none}
