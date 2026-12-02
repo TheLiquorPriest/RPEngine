@@ -11,6 +11,7 @@ import type { KitFile, KitSeed } from "rp-harness/testing/kit";
 import { openDatabase, WriteQueue } from "../../src/app/database";
 import { migrate, Migrations } from "../../src/app/migrations";
 import { CHATS_FOLDER, type ChatFolders, layShipped, SHIPPED_FOLDER, TREE_MIGRATIONS, TreeChats, type TreeFiles, treeFiles, turnFolderName } from "../../src/tree/index";
+import { GLOBAL_FOLDERS } from "../../src/tree/layout";
 
 /** The invented names the seed's chat and its character are placed under. */
 export const KIT_NAMES = { character: { id: "kit-wren", name: "Wren Alder" }, chat: { name: "The Drowned Bell" } } as const;
@@ -39,6 +40,18 @@ async function put(folder: string, path: string, text: string): Promise<void> {
   await writeFile(at, text);
 }
 
+/** The folder the kit's seed writes a workflow in; RPE's own is `workflows/` at every level (`GLOBAL_FOLDERS`). */
+const KIT_WORKFLOWS = ".workflows/";
+
+/**
+ * A seed file laid at its level: at its own path, which the kit's reads name, and a workflow of the kit's also in RPE's workflows
+ * folder, where RPH's loader finds it.
+ */
+async function lay(folder: string, file: KitFile): Promise<void> {
+  await put(folder, file.path, file.text);
+  if (file.path.startsWith(KIT_WORKFLOWS)) await put(folder, `${GLOBAL_FOLDERS.workflows}/${file.path.slice(KIT_WORKFLOWS.length)}`, file.text);
+}
+
 /**
  * Makes RPE's tree under `place` for `seed.scope.user`, the seed's files at their levels. The shipped
  * level is laid out from `sources` when given (the real shipped folders); otherwise from two folders
@@ -53,7 +66,7 @@ export async function layTree(seed: KitSeed, place: string, options: { rpe?: rea
   const sources = options.sources ?? own;
   if (options.sources === undefined && !(await stat(own.rph).then(() => true, () => false))) {
     for (const folder of [own.rph, own.rpe]) await mkdir(folder, { recursive: true });
-    for (const f of seed.files.filter((f) => f.level === "shipped")) await put(own.rph, f.path, f.text);
+    for (const f of seed.files.filter((f) => f.level === "shipped")) await lay(own.rph, f);
     for (const f of options.rpe ?? []) await put(own.rpe, f.path, f.text);
   }
 
@@ -69,7 +82,7 @@ export async function layTree(seed: KitSeed, place: string, options: { rpe?: rea
   const folders = await chats.place(seed.scope.user, seed.scope.chat, KIT_NAMES);
   const levelDir = (level: LayerLevel): string =>
     level === "shipped" ? join(files, SHIPPED_FOLDER) : level === "global" ? files : level === "character" ? join(files, CHATS_FOLDER, folders.character) : join(files, CHATS_FOLDER, folders.character, folders.chat);
-  if (known === null) for (const f of seed.files.filter((f) => f.level !== "shipped")) await put(levelDir(f.level), f.path, f.text);
+  if (known === null) for (const f of seed.files.filter((f) => f.level !== "shipped")) await lay(levelDir(f.level), f);
 
   let clock = 0;
   const port = treeFiles({

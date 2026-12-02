@@ -396,6 +396,7 @@ const traceEvent = shape.named(
     shape.object({ kind: shape.literal("approval_answered"), callId: T, tool: T, lane: T, answer: approvalAnswer }),
     shape.object({ kind: shape.literal("prompt_notices"), notices: shape.list(promptNotice), pictures: opt(shape.list(shape.object({ message: N, count: N }))) }),
     shape.object({ kind: shape.literal("todo"), items: shape.list(shape.object({ text: T, done: shape.yesNo() })) }),
+    shape.object({ kind: shape.literal("workflow"), workflow: T, by: shape.oneOf("chosen", "situation"), phase: opt(T), situations: opt(shape.list(T)), skills: opt(shape.list(T)) }),
     shape.object({ kind: shape.literal("limit"), hit: limitHit }),
     shape.object({ kind: shape.literal("paused"), call: N }),
     shape.object({ kind: shape.literal("resumed"), call: N, ms: N }),

@@ -83,12 +83,12 @@ export const CHARACTER_DEFINITION = "character";
 /** Generated files at the top of a chat's folder (plan §5.1). */
 export const GENERATED_FILES: readonly string[] = ["LORE-INDEX.md", "PROMPT-MAP.md"];
 
-/** The guidance folders of the shipped and global levels. */
-export const GLOBAL_FOLDERS = { agents: ".agents", skills: ".skills", rules: ".rules", hooks: ".hooks", prompts: ".prompts", tools: ".tools" } as const satisfies Record<GuidanceKind, string>;
-/** The guidance folders of a character level (plan §5: `AGENTS.md, rules/, agents/, skills/`). Its other folders are its chats. */
-export const CHARACTER_FOLDERS = { agents: "agents", rules: "rules", skills: "skills" } as const satisfies Partial<Record<GuidanceKind, string>>;
-/** The guidance folders of a chat (plan §5). */
-export const CHAT_FOLDERS = { agents: "agents", rules: "rules", skills: "skills", hooks: "hooks" } as const satisfies Partial<Record<GuidanceKind, string>>;
+/** The guidance folders of the shipped and global levels. A workflow's folder is `workflows/` at every level, as RPE's `chat-defaults/workflows/` lands at the shipped level's root. */
+export const GLOBAL_FOLDERS = { agents: ".agents", skills: ".skills", rules: ".rules", hooks: ".hooks", prompts: ".prompts", tools: ".tools", workflows: "workflows" } as const satisfies Record<GuidanceKind, string>;
+/** The guidance folders of a character level (plan §5: `AGENTS.md, rules/, agents/, skills/`, and `workflows/`). Its other folders are its chats. */
+export const CHARACTER_FOLDERS = { agents: "agents", rules: "rules", skills: "skills", workflows: "workflows" } as const satisfies Partial<Record<GuidanceKind, string>>;
+/** The guidance folders of a chat (plan §5): a prompt part and a tool's description written for the chat alone among them; a tool's manifest is read at the shipped and global levels only. */
+export const CHAT_FOLDERS = { agents: "agents", rules: "rules", skills: "skills", hooks: "hooks", prompts: "prompts", tools: "tools", workflows: "workflows" } as const satisfies Partial<Record<GuidanceKind, string>>;
 
 /** Fixed: how many characters of a name a folder keeps before its id. */
 const NAME_CHARS = 40;

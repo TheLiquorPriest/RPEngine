@@ -221,7 +221,7 @@ export const ruleView = shape.named("RuleView", "A rule as the Rules page lists 
 export const ruleSwitchBody = shape.named("RuleSwitch", "On or off, at which level, and the chat for the chat's level.", shape.object({ on: shape.yesNo(), level: shape.oneOf("chat", "global"), chat: opt(T) }));
 export const ruleSwitchedReply = shape.named("RuleSwitched", "The rule as it stands after the switch.", shape.object({ rule: ruleView }));
 
-const guidanceKind = shape.named("GuidanceKind", "A kind of guidance a folder of the tree holds: the agents' definitions, skills, rules, hooks, prompt parts or tools.", shape.oneOf("agents", "skills", "rules", "hooks", "prompts", "tools"));
+const guidanceKind = shape.named("GuidanceKind", "A kind of guidance a folder of the tree holds: the agents' definitions, skills, rules, hooks, prompt parts, tools or workflows.", shape.oneOf("agents", "skills", "rules", "hooks", "prompts", "tools", "workflows"));
 type GuidanceMirrored = Holds<Exactly<Infer<typeof guidanceKind>, GuidanceKind>>;
 export const folderBody = shape.named("FolderAsk", "A folder of the user's to make, by its path in the chat's view; a chat's level names the chat.", shape.object({ chat: opt(nullable(T)), path: T }));
 export const folderMadeReply = shape.object({ path: field(T, "The path of the folder, as the view names it.") });
@@ -297,6 +297,19 @@ const fileUpdate = shape.named(
       "What merging the updates' changes into the copy would come to; null where no merge is offered (`base` false, or `gone`).",
     ),
     settled: field(nullable(N), "When the user settled it (took the update into it, or chose to keep it as it is), where no update changed the shipped file since; null while it waits."),
+    moved: opt(
+      shape.object({
+        to: field(T, "The new place of the file at the user's own level, in that chat's view."),
+        shipped: field(T, "The shipped file at the new place."),
+        taken: field(shape.yesNo(), "A file of the user's own stands at the new place already."),
+        configs: field(
+          shape.list(shape.object({ level: layerLevel, key: shape.oneOf("stack.off", "stack.pins"), entry: T })),
+          "Each entry of his own configs that names the old item: the level whose config holds it, the key, and the entry as written.",
+        ),
+      }),
+      "Where an update moved the shipped file to a new name (the shippers' moves lists): the new place, and what carrying the copy there would take with it.",
+    ),
+    splitInto: opt(shape.list(T), "Where an update split the shipped file into others (the shippers' moves lists): the shipped files its parts went to. Said, never carried."),
     lines: opt(shape.list(diffRow), "Asked for one file: what the updates changed of the shipped file, line by line, from the text the copy was made from to the shipped file now."),
     merged: opt(nullable(mergedText), "Asked for one file: the merged text, with the places left to settle marked; null where no merge is offered."),
   }),
@@ -338,8 +351,8 @@ export type FileUpdateRow = Infer<typeof fileUpdate>;
 
 const updateHow = shape.named(
   "FileUpdateHow",
-  "What is done with an update that waits for a file of the user's: `merge` brings its changes into his file, `shipped` takes his file away so the shipped one is taken, `keep` leaves his as it is, `text` writes a text he settled by hand.",
-  shape.oneOf("merge", "shipped", "keep", "text"),
+  "What is done with an update that waits for a file of the user's: `merge` brings its changes into his file, `shipped` takes his file away so the shipped one is taken, `keep` leaves his as it is, `text` writes a text he settled by hand, `carry` takes a moved file's copy to its new name with the update's changes merged in.",
+  shape.oneOf("merge", "shipped", "keep", "text", "carry"),
 );
 type HowMirrored = Holds<Exactly<Infer<typeof updateHow>, UpdateHow>>;
 const updateDid = shape.oneOf("merged", "shipped", "kept", "written", "none");
@@ -532,19 +545,25 @@ export const storagePruneReply = shape.named(
   }),
 );
 
+/** What a part of an agent's stack is, as RPH's `StackPartKind` names it. */
+export const stackPartKind = shape.named(
+  "StackPartKind",
+  "What a part of an agent's stack is: its definition, an instruction file, an always-on rule, the reply contract, a family's guide, a held tool's description, the skills' index, what `opening:` names (`given`), the workflows' index (`workflows`), or a workflow the briefing is handed whole for the situations it names (`workflow`).",
+  shape.oneOf("definition", "instruction", "rule", "contract", "guide", "description", "skills", "given", "workflows", "workflow"),
+);
 const stackPartRow = shape.named(
   "StackPartRow",
   "One part of an agent's stack: its kind, which part, the file it came from, its level, whether it sits in the opening block or comes with the briefing, its text, and the situations that hand it to the briefing; a part left out is listed with why.",
   shape.object({
-    kind: field(shape.oneOf("definition", "instruction", "rule", "contract", "guide", "description", "skills", "given"), "What the part is."),
-    part: field(T, "Its name as `stack.off` lists name it; for `given`, the item as `opening:` writes it."),
+    kind: field(stackPartKind, "What the part is."),
+    part: field(T, "Its name as `stack.off` lists name it (a workflow's `workflows/<name>`); for `given`, the item as `opening:` writes it."),
     path: field(T, "The file it came from; for a part left out as `missing`, where it would be; for `given`, the definition that names it."),
     level: layerLevel,
     hash: opt(T, "SHA-256 of the file (for `given`, of its text), lower-case hex; absent for a part left out as `missing`."),
     where: field(shape.oneOf("opening", "briefing"), "Where it sits, or for a part left out, where it would."),
     left: opt(shape.oneOf("missing", "off", "empty", "broken", "needs"), "Why it is left out; absent for a part in the stack."),
     text: opt(T, "Its text as the agent gets it; absent when left out, and for `given` outside a session."),
-    situations: opt(shape.list(T), "For a part the briefing is handed: the situations that add it."),
+    situations: opt(shape.list(T), "For a part the briefing is handed: the situations that add it (a workflow's own `situations:` among them)."),
   }),
 );
 const stackHandedRow = shape.named(

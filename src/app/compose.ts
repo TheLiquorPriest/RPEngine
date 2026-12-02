@@ -377,8 +377,9 @@ export function compose(options: ComposeOptions = {}): Composition {
       },
     })),
     turn.area,
-    // The Agents page: his definitions with what each runs on, the tools an agent's requests declare, and how each skill stands before each, as the harness gives them;
-    // each skill's whole text counted in tokens as the chat counts them, which is what `always` adds to every call.
+    // The Agents page: his definitions with what each runs on, the tools an agent's requests declare, how each skill stands before each, the workflows in force
+    // and what each agent is handed, as the harness gives them; each skill's whole text counted in tokens as the chat counts them, which is what `always` adds
+    // to every call, and its brief's, which is what `brief` adds.
     agentsArea(() => ({
       definitions: made().harness.definitions,
       scope: (user, chat) => scope(user, chat ?? NO_CHAT),
@@ -386,7 +387,14 @@ export function compose(options: ComposeOptions = {}): Composition {
         const guidance = loadGuidance(made().files, scope(user, chat ?? NO_CHAT));
         const count = tokenCount((await settings(user, chat ?? NO_CHAT)).charsPerToken);
         const found = await Promise.all(names.map(async (name) => [name, await guidance.skill(name)] as const));
-        return new Map(found.flatMap(([name, skill]) => (skill === undefined ? [] : [[name, { description: skill.description, level: skill.source.level, tokens: count(skill.body) }] as const])));
+        return new Map(
+          found.flatMap(([name, skill]) => {
+            if (skill === undefined) return [];
+            // A brief as RPH reads it (`Skill.brief`): its header's `brief:`, trimmed, where it holds any words.
+            const brief = typeof skill.header.brief === "string" ? skill.header.brief.trim() : "";
+            return [[name, { description: skill.description, level: skill.source.level, tokens: count(skill.body), ...(brief !== "" ? { briefTokens: count(brief) } : {}) }] as const];
+          }),
+        );
       },
     })),
     bootstrapArea({

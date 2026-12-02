@@ -9,6 +9,7 @@
 // nearest the shipped file as it is now holds what the updates brought, and nothing waits for it, unless an update since he wrote it
 // added lines his copy lacks: then the text he wrote against is its base, and a merge brings them in.
 
+import type { LayerLevel } from "rp-harness/contract";
 import { type DefaultUpdateText, diffOf, type DiffLine, type FileWritten, linesOf, updatesSince } from "./defaults";
 import { merge, type MergeConflict, type Merged, type MergeMarks, plainText } from "./merge";
 
@@ -142,8 +143,8 @@ export function standingOf(ask: StandingAsk): UpdateStanding | null {
   };
 }
 
-/** What can be done with an update that waits for a file of the user's: merged into it, the shipped file taken in its place, the file kept as it is, or a text he settled by hand written as it. */
-export const UPDATE_HOWS = ["merge", "shipped", "keep", "text"] as const;
+/** What can be done with an update that waits for a file of the user's: merged into it, the shipped file taken in its place, the file kept as it is, a text he settled by hand written as it, or a moved file's copy carried to its new name with the update's changes merged in. */
+export const UPDATE_HOWS = ["merge", "shipped", "keep", "text", "carry"] as const;
 export type UpdateHow = (typeof UPDATE_HOWS)[number];
 
 /** One of the user's own files that stands behind the shipped file of its name, as the Files page's list of updates gives it. */
@@ -172,6 +173,13 @@ export interface FileUpdate {
   removed: number;
   merge: { clean: boolean; conflicts: number; same: boolean } | null;
   settled: number | null;
+  /**
+   * Where the shippers' moves lists move the shipped file to a new name: the new place at his own level (`to`), the shipped file
+   * there, whether his own file stands there already, and each entry of his own configs that names the old item.
+   */
+  moved?: { to: string; shipped: string; taken: boolean; configs: { level: LayerLevel; key: "stack.off" | "stack.pins"; entry: string }[] };
+  /** Where the moves lists split the shipped file into others: the shipped files its parts went to. Said, never carried. */
+  splitInto?: string[];
   lines?: DiffLine[];
   merged?: { text: string; conflicts: MergeConflict[] } | null;
 }

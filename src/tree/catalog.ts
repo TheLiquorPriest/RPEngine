@@ -131,7 +131,7 @@ export const OFF_KEY = FILE_KEYS.off;
 const LAYERED_KEY = FILE_KEYS.layered;
 export const PINS_KEY = FILE_KEYS.pins;
 
-const KINDS: readonly GuidanceKind[] = ["agents", "skills", "rules", "hooks", "prompts", "tools"];
+const KINDS: readonly GuidanceKind[] = ["agents", "skills", "rules", "hooks", "prompts", "tools", "workflows"];
 
 /** The folder of the rules that are never in force (RPH: "Under `<rules>/examples/` a rule is listed and never in force"). */
 const EXAMPLES = "examples";

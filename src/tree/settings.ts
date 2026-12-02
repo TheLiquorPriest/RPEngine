@@ -146,8 +146,8 @@ export const FILE_SETTINGS = [
     default: {},
     takes: { type: "table", of: NAMES },
     perConnection: false,
-    name: "Files added for a kind of turn",
-    about: "For each kind of turn (swipe, regenerate, delete), the instruction files added to its briefing beside TURN.md; a nearer level's entry for a kind replaces the farther one's.",
+    name: "Files added for a situation",
+    about: "For each situation of a turn (its kind, such as swipe or regenerate; what happened since, such as an edit or a delete; or one RPE names, such as group), the instruction files added to its briefing beside TURN.md; a nearer level's entry for a situation replaces the farther one's. A workflow names its own situations in its header and needs no entry here.",
     effect: "turn",
   },
   {

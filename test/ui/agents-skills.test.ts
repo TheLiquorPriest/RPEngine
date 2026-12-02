@@ -10,7 +10,7 @@ import type { AgentSkillsReply, DefinitionSkill, JsonValue, LayerLevel, SettingV
 import { backWrites, cellWrite, costWords, fromWords, SkillsView, type SkillsViewProps } from "../../src/ui/pages/agents/skills";
 import { elements, expand, press, textOf } from "./vnodes";
 
-const shipped = (definition: string, skill: string, mode: DefinitionSkill["mode"], rules: DefinitionSkill["rules"] = []): DefinitionSkill => ({ definition, skill, mode, from: { by: "header", entry: skill, level: "shipped", path: `.agents/${definition}.md` }, rules });
+const shipped = (definition: string, skill: string, mode: DefinitionSkill["mode"], rules: DefinitionSkill["rules"] = []): DefinitionSkill => ({ definition, skill, mode, from: { by: "header", entry: skill, level: "shipped", path: `.agents/${definition}.md` }, rules, phases: [] });
 
 const REPLY: AgentSkillsReply = {
   chat: "chat-harbour",
@@ -23,7 +23,7 @@ const REPLY: AgentSkillsReply = {
     { name: "narrator", loads: false },
   ],
   cells: [
-    { definition: "keeper", skill: "tides", mode: "always", from: { by: "setting", entry: "tides", level: "chat", path: "RPE.yml" }, rules: [] },
+    { definition: "keeper", skill: "tides", mode: "always", from: { by: "setting", entry: "tides", level: "chat", path: "RPE.yml" }, rules: [], phases: [] },
     shipped("keeper", "voice", "listed"),
     shipped("narrator", "tides", "off"),
     shipped("narrator", "voice", "when", [{ name: "speak-in-verse", path: ".rules/speak-in-verse.md", level: "shipped", trigger: "pattern" }]),

@@ -7493,7 +7493,7 @@ Changes what its receipt names.
 | Argument | Shape | Needed | What it is |
 |---|---|---|---|
 | `path` | text | yes | The user's file, by its path as file_updates_list gives it. |
-| `how` | one of merge, shipped, keep, text | yes | merge: write his file with the update's changes and his own. shipped: take his file away, so that the shipped file of its name is in force. keep: leave his file as it is and settle the update for it, so that it is not offered again. text: write the text given in `text`, where a merge left places to settle. |
+| `how` | one of merge, shipped, keep, text, carry | yes | merge: write his file with the update's changes and his own. shipped: take his file away, so that the shipped file of its name is in force. keep: leave his file as it is and settle the update for it, so that it is not offered again. text: write the text given in `text`, where a merge left places to settle. |
 | `hash` | text | yes | The hash file_updates_list gave for the file. A file that has changed since is neither written nor taken away, and the answer gives its hash now. |
 | `text` | text |  | With `how` text: the file's whole text as the user settled it, every place decided and no marker line left in it. |
 | `chat` | text |  | The chat it works on, by its id (chats_list gives them). Leave it out to work on this thread's chat. |

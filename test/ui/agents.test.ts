@@ -26,7 +26,7 @@ describe("a definition's file made again", () => {
 });
 
 describe("what a definition runs on", () => {
-  const agent = (over: Partial<ListedDefinition> = {}): ListedDefinition => ({ name: "gm", description: "", path: "p", level: "shipped", replaces: [], off: false, tools: [], reads: [], given: [], runsOn: { connection: { id: "c1", name: "Flash" }, model: "deepseek-v4-flash", effort: "medium", sent: "medium", from: { connection: { by: "setting" }, model: { by: "connection" }, effort: { by: "definition" } }, profile: null }, ...over });
+  const agent = (over: Partial<ListedDefinition> = {}): ListedDefinition => ({ name: "gm", description: "", path: "p", level: "shipped", replaces: [], off: false, tools: [], reads: [], given: [], outOfReach: [], runsOn: { connection: { id: "c1", name: "Flash" }, model: "deepseek-v4-flash", effort: "medium", sent: "medium", from: { connection: { by: "setting" }, model: { by: "connection" }, effort: { by: "definition" } }, profile: null }, ...over });
 
   test("the connection, model and effort are said with where each comes from, and a definition with no connection says so; those in force come first", () => {
     expect(["connection", "model", "effort"].map((f) => fieldWords(agent(), f as "connection"))).toEqual(["Flash", "deepseek-v4-flash", "medium"]);

@@ -21,7 +21,7 @@ type SkillRow = AgentSkillsReply["skills"][number];
 /** The modes a cell is changed among here; `when` is a rule's, changed on the Rules page. */
 export const SET_MODES: readonly Mode[] = ["off", "listed", "always"];
 
-export const MODE_WORDS: Readonly<Record<Mode, string>> = { off: "Off", listed: "Listed", always: "Always", when: "When a rule puts it" };
+export const MODE_WORDS: Readonly<Record<Mode, string>> = { off: "Off", listed: "Listed", brief: "In brief", always: "Always", when: "When a rule puts it" };
 
 /** The setting that holds an agent's choices of skills. */
 export function skillsKey(definition: string): string {
