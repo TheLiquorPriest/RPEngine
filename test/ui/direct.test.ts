@@ -88,7 +88,7 @@ beforeAll(async () => {
     version: "1.0.0",
     areas: [
       { name: "turns", mount: (at) => at.routes.add("turns", [turnsRoute]) },
-      { name: "settings", mount: (at) => at.routes.add("settings", settingsRoutes({ settings: [CALLS], levels: async () => [global], connections: async () => [], definitions: async () => [], facts: () => [] })) },
+      { name: "settings", mount: (at) => at.routes.add("settings", settingsRoutes({ settings: [CALLS], levels: async () => [global], everyLevel: async () => [{ ...global, where: "every chat" }], connections: async () => [], definitions: async () => [], facts: () => [] })) },
       { name: "connections", mount: (at) => at.routes.add("connections", connectionRoutes(testModelLayer(at.models), NO_TAG_CHECKS, () => at.config.lumiverse.user ?? "", at.log)) },
       { name: "probe", mount: (at) => at.routes.add("probe", [places]) },
       // The proof a page asks for before it sends its token is the sign-in routes', which the app's own area mounts.

@@ -33,12 +33,19 @@ export interface SettingsDeps {
    * left out, unless `make` asks for it: a write at a chat's level makes the chat's folder as its first turn would, so that turn reads it.
    */
   levels(chat: string | null, make?: boolean): Promise<LevelFile[]>;
+  /** Every level's config file there is, whichever chat is open: the user's own, then each character's and each chat's, with where each is in words. */
+  everyLevel(): Promise<LevelFound[]>;
   /** The model layer's connections, for the settings set per connection. */
   connections(): Promise<{ id: string; name: string }[]>;
   /** The names of the agent definitions in force for a chat (null: as a new chat takes them), for the settings set per agent. */
   definitions(user: string, chat: string | null): Promise<string[]>;
   /** The install's facts, as config.json and the environment give them: listed, never written here. */
   facts(): InstallFact[];
+}
+
+/** A level's config file, with where it is in words: every chat, a character's chats, a chat. */
+export interface LevelFound extends LevelFile {
+  readonly where: string;
 }
 
 const T = shape.text();
@@ -328,6 +335,108 @@ export async function writeSettings(deps: Pick<SettingsDeps, "settings" | "level
   await writeAt(deps, asked.level, chat, writes);
 }
 
+// ---------------------------------------------------------------- a profile renamed or removed, at every level
+
+const profileNaming = shape.named("ProfileNaming", "A level whose config file names a profile as the one in force: its level, and where it is in words (every chat, a character's chats, a chat).", shape.object({ level: layerLevel, where: T }));
+
+const profileNamingReply = shape.named("ProfileNamingReply", "Every level, of every character and every chat whether open or not, whose config file names the profile as the one in force.", shape.object({ profile: T, levels: shape.list(profileNaming) }));
+
+const profileChange = shape.named(
+  "ProfileChange",
+  "A profile renamed (`to`: its new name, which holds no dot and no other profile has) or removed (`to`: null).",
+  shape.object({ profile: shape.text({ blank: false }), to: shape.nullable(shape.text({ blank: false })) }),
+);
+
+const profileChanged = shape.named(
+  "ProfileChanged",
+  "The profile renamed or removed, and every level whose `profile` named it: renamed, each now names the new name; removed, each is taken back to no profile.",
+  shape.object({ profile: T, to: shape.nullable(T), levels: shape.list(profileNaming) }),
+);
+
+/** A level's file as read for a change at every level: its text (null where there is none) and what it holds. Refused, naming it, where it does not read: what it names cannot be known. */
+async function readLevel(found: LevelFound): Promise<{ found: LevelFound; text: string | null; doc: Mapping }> {
+  const text = await readText(found.disk);
+  if (text === null) return { found, text, doc: {} };
+  try {
+    return { found, text, doc: yamlMapping(text, found.file) as Mapping };
+  } catch (error) {
+    throw new RouteError(409, `The file of ${found.where} does not read, so whether it names the profile cannot be known; nothing was changed. ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+/** Every level whose config file names `profile` as the one in force, with its text. */
+async function levelsNaming(deps: Pick<SettingsDeps, "everyLevel">, profile: string): Promise<{ found: LevelFound; text: string | null; doc: Mapping }[]> {
+  const read = await Promise.all((await deps.everyLevel()).map(readLevel));
+  return read.filter((l) => l.doc.profile === profile);
+}
+
+/** A file's text with the key at `path` written (undefined takes it away), refused where his layout does not let it be. */
+function spliced(text: string, path: readonly string[], value: JsonValue | undefined, file: string): string {
+  try {
+    return withKeyAt(text, path, value, file);
+  } catch (error) {
+    if (error instanceof LayoutRefused) throw new RouteError(409, `${error.message} Nothing was changed.`);
+    throw error;
+  }
+}
+
+interface FileEdit {
+  found: LevelFound;
+  before: string | null;
+  after: string;
+}
+
+/**
+ * Writes each file's new text, all of them or none: a file changed since it was read is refused, and each file written before the
+ * refusal, or before a write that failed, gets its old text back.
+ */
+async function writeAll(edits: readonly FileEdit[]): Promise<void> {
+  const done: FileEdit[] = [];
+  try {
+    for (const edit of edits) {
+      await oneFileAtATime(edit.found.disk, async () => {
+        if ((await readText(edit.found.disk)) !== edit.before) throw new RouteError(409, `The file of ${edit.found.where} changed while this was written; nothing was changed. Try again.`);
+        await mkdir(dirname(edit.found.disk), { recursive: true });
+        await writeWhole(edit.found.disk, edit.after);
+      });
+      done.push(edit);
+    }
+  } catch (error) {
+    for (const edit of done.reverse()) await oneFileAtATime(edit.found.disk, () => writeWhole(edit.found.disk, edit.before ?? ""));
+    throw error;
+  }
+}
+
+/**
+ * Renames a profile (its table moved under the new name) or removes it (its table taken away), and moves every level whose `profile`
+ * names it, of every character and every chat whether open or not, to the new name, or takes it back to no profile: every file
+ * written, or none.
+ */
+export async function changeProfile(deps: Pick<SettingsDeps, "levels" | "everyLevel">, asked: Infer<typeof profileChange>): Promise<Infer<typeof profileChanged>> {
+  const { profile, to } = asked;
+  const global = (await deps.levels(null)).find((l) => l.level === "global");
+  if (global === undefined) throw new RouteError(409, "Your own level has no config file.");
+  const own = await readLevel({ ...global, where: "every chat" });
+  const tables = own.doc.profiles;
+  if (!isMapping(tables) || !Object.hasOwn(tables, profile)) throw new RouteError(404, `There is no profile ${profile}.`);
+  if (to !== null) {
+    if (to.includes(".")) throw new RouteError(400, `A profile's name holds no dot, and ${to} has one: choose a name without.`);
+    if (Object.hasOwn(tables, to)) throw new RouteError(400, `A profile named ${to} is there already: choose another name, or remove it first.`);
+  }
+  const naming = await levelsNaming(deps, profile);
+  // Each file's new text, the user's own first: its table moved or taken away, then each file's own `profile` where it names the profile.
+  const edits = new Map<string, FileEdit>();
+  let ownText = own.text ?? "";
+  if (to !== null) ownText = spliced(ownText, ["profiles", to], tables[profile] ?? null, own.found.file);
+  edits.set(own.found.disk, { found: own.found, before: own.text, after: spliced(ownText, ["profiles", profile], undefined, own.found.file) });
+  for (const level of naming) {
+    const held = edits.get(level.found.disk);
+    edits.set(level.found.disk, { found: held?.found ?? level.found, before: held?.before ?? level.text, after: spliced(held?.after ?? level.text ?? "", ["profile"], to ?? undefined, level.found.file) });
+  }
+  await writeAll([...edits.values()]);
+  return { profile, to, levels: naming.map((l) => ({ level: l.found.level, where: l.found.where })) };
+}
+
 const settingsValues = shape.named(
   "SettingsValues",
   "The values in force of the settings whose keys begin with what was asked, by key, and the install's facts: what a page reads of its own settings, without the rest of each setting.",
@@ -409,6 +518,26 @@ export function settingsRoutes(deps: SettingsDeps) {
         await writeSettings(deps, body);
         return await settingsNow(deps, user, body.chat ?? null);
       },
+    }),
+    route({
+      method: "GET",
+      path: `${SETTINGS_PATH}/profile/naming`,
+      access: "page",
+      group: "settings",
+      does: "Every level whose config file names a profile as the one in force (`profile`): yours, and every character's and every chat's, open or not, each with where it is in words. The Agents page names them before a profile is removed.",
+      query: { profile: shape.field(shape.text({ blank: false }), "The profile's name.") },
+      reply: profileNamingReply,
+      handle: async ({ query }) => ({ profile: query.profile, levels: (await levelsNaming(deps, query.profile)).map((l) => ({ level: l.found.level, where: l.found.where })) }),
+    }),
+    route({
+      method: "PUT",
+      path: `${SETTINGS_PATH}/profile`,
+      access: "page",
+      group: "settings",
+      does: "Renames a profile (`to` its new name) or removes it (`to` null): its table moved or taken away in your own file, and every level whose `profile` names it, of every character and every chat whether open or not, moved to the new name or taken back to no profile. Every file is written, or none; refused in plain words for a name with a dot, a name another profile has, a profile that is not there, and a file that does not read. Answers the levels it moved or took back.",
+      body: profileChange,
+      reply: profileChanged,
+      handle: ({ body }) => changeProfile(deps, body),
     }),
   ] as const;
 }

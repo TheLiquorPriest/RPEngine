@@ -1,16 +1,16 @@
 // Profiles on the Agents page (Q5): the profile in force for every chat and for the chat open; the table saved as a profile; and each
-// profile with its rows (an agent's, a lane's, a tier's, or every agent's), a row added or taken away, the profile copied, renamed
-// (every level the page reads whose `profile` names it moved with it) or removed (those levels taken back on the same press). Every
-// change is one press, written through the many-write route.
+// profile with its rows (an agent's, a lane's, a tier's, or every agent's), a row added or taken away, the profile copied, renamed or
+// removed. A rename or a removal is the server's, which finds every level that names the profile (every character's and every chat's,
+// open or not): renamed, each names the new name; removed, each is named before he confirms and taken back on the same press.
 
 import type { ListedDefinition } from "rp-harness/contract";
 import { useState } from "preact/hooks";
 import { Badge, Banner, Button, Disclosure, Section } from "../../../frontend/components";
-import type { ConnectionShown, SettingView } from "../../../shared/api";
+import type { ConnectionShown, ProfileChanged, ProfileNaming, SettingView } from "../../../shared/api";
 import type { JsonValue } from "../../../shared/json";
 import { EFFORTS } from "../../halted";
 import { errorWords } from "../../words";
-import { copyWrites, FIELDS, type Field, type LevelWrites, type ManyWrite, namingWords, PROFILE_KEY, profileNameProblem, profileSetAt, profilesOf, removeWrites, renameWrites, type RowFields, rowKey, savedWrites, selectorProblem, selectorWords } from "./profiles";
+import { copyWrites, dotProblem, FIELDS, type Field, type LevelWrites, levelsWords, type ManyWrite, PROFILE_KEY, profileNameProblem, profileSetAt, profilesOf, type RowFields, rowKey, savedWrites, selectorProblem, selectorWords } from "./profiles";
 
 export interface ProfilesSectionProps {
   chat: string | null;
@@ -18,6 +18,10 @@ export interface ProfilesSectionProps {
   settings: readonly SettingView[];
   connections: readonly ConnectionShown[];
   onWrite(writes: readonly LevelWrites[]): Promise<readonly ListedDefinition[]>;
+  /** Renames a profile (`to` its new name) or removes it (`to` null), with every level that names it. */
+  onProfile(profile: string, to: string | null): Promise<ProfileChanged>;
+  /** Every level that names a profile as the one in force, whichever chat it is. */
+  naming(profile: string): Promise<ProfileNaming[]>;
 }
 
 /** A field of a row as its cell says it: what it sets, `~` as the next row's, nothing set as a dash. */
@@ -27,16 +31,38 @@ function cellWords(value: JsonValue | undefined): string {
   return typeof value === "string" ? value : JSON.stringify(value);
 }
 
+/** A name typed for a profile, with what is wrong with it said beside the field as it is typed. */
+function NameField(props: { label: string; value: string; onInput(value: string): void }) {
+  const dot = dotProblem(props.value);
+  return (
+    <label class="lre-field">
+      <span class="label">{props.label}</span>
+      <input class="lre-input" value={props.value} spellcheck={false} aria-invalid={dot === null ? undefined : "true"} onInput={(e) => props.onInput((e.currentTarget as HTMLInputElement).value)} />
+      {dot === null ? null : <span class="lre-neg rpe-meta">{dot}</span>}
+    </label>
+  );
+}
+
 /** One profile opened: its rows, a row added, and the profile copied, renamed or removed. */
-function ProfileOpen(props: ProfilesSectionProps & { name: string; rows: ReadonlyMap<string, RowFields>; names: ReadonlySet<string>; press(what: string, writes: () => LevelWrites[], done: string): void; busy: string | null }) {
+function ProfileOpen(props: ProfilesSectionProps & { name: string; rows: ReadonlyMap<string, RowFields>; names: ReadonlySet<string>; press(what: string, writes: () => LevelWrites[], done: string): void; act(what: string, go: () => Promise<string>): void; busy: string | null }) {
   const { name, rows } = props;
   const [selector, setSelector] = useState("");
   const [row, setRow] = useState<Record<Field, string>>({ connection: "", model: "", effort: "" });
   const [copyAs, setCopyAs] = useState("");
   const [renameTo, setRenameTo] = useState("");
-  const [asking, setAsking] = useState(false);
+  // Asked to remove it: the levels that name it, once read (null while they are read).
+  const [asking, setAsking] = useState<{ levels: ProfileNaming[] | null } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  const naming = namingWords(props.settings, name);
+  const ask = (): void => {
+    setAsking({ levels: null });
+    props.naming(name).then(
+      (levels) => setAsking({ levels }),
+      (error: unknown) => {
+        setAsking(null);
+        setProblem(errorWords(error));
+      },
+    );
+  };
   const add = (): void => {
     const wanted = selector.trim();
     const why = selectorProblem(wanted) ?? (FIELDS.every((f) => row[f].trim() === "") ? "Set at least one of its connection, model and effort." : null);
@@ -137,39 +163,55 @@ function ProfileOpen(props: ProfilesSectionProps & { name: string; rows: Readonl
       </div>
       <p class="rpe-meta">A row for an agent stands over its lane's, its tier's and every agent's. A lane: or tier: row matches no agent yet: agents are given lanes and tiers in a later update. A row written again for the same agent replaces the fields it sets.</p>
       <div class="lre-inline rpe-wrap">
-        <label class="lre-field">
-          <span class="label">Copy it as</span>
-          <input class="lre-input" value={copyAs} spellcheck={false} onInput={(e) => setCopyAs((e.currentTarget as HTMLInputElement).value)} />
-        </label>
+        <NameField label="Copy it as" value={copyAs} onInput={setCopyAs} />
         <Button size="sm" variant="ghost" busy={props.busy === `copy:${name}`} onClick={() => named(copyAs, (to) => props.press(`copy:${name}`, () => copyWrites(rows, to), `${name} is copied as ${to}.`))}>
           Copy
         </Button>
-        <label class="lre-field">
-          <span class="label">Rename it to</span>
-          <input class="lre-input" value={renameTo} spellcheck={false} onInput={(e) => setRenameTo((e.currentTarget as HTMLInputElement).value)} />
-        </label>
-        <Button size="sm" variant="ghost" busy={props.busy === `rename:${name}`} onClick={() => named(renameTo, (to) => props.press(`rename:${name}`, () => renameWrites(props.settings, rows, name, to), `${name} is now ${to}${naming.length === 0 ? "" : `, and ${naming.join(" and ")} now name ${to}`}.`))}>
+        <NameField label="Rename it to" value={renameTo} onInput={setRenameTo} />
+        <Button
+          size="sm"
+          variant="ghost"
+          busy={props.busy === `rename:${name}`}
+          onClick={() =>
+            named(renameTo, (to) =>
+              props.act(`rename:${name}`, async () => {
+                const changed = await props.onProfile(name, to);
+                return `${name} is now ${to}. ${changed.levels.length === 0 ? "No level named it." : `Moved to ${to}: ${levelsWords(changed.levels)}.`}`;
+              }),
+            )
+          }
+        >
           Rename
         </Button>
-        {asking ? null : (
-          <Button size="sm" variant="ghost" onClick={() => setAsking(true)}>
+        {asking !== null ? null : (
+          <Button size="sm" variant="ghost" onClick={ask}>
             Remove it
           </Button>
         )}
       </div>
-      {asking ? (
+      {asking === null ? null : (
         <Banner tone="warn" icon="alert" title={`Remove the profile ${name}?`}>
-          <span>{naming.length === 0 ? "Its rows go. No level here names it." : `Its rows go, and ${naming.join(" and ")} ${naming.length === 1 ? "names" : "name"} it: ${naming.length === 1 ? "that is" : "those are"} taken back to no profile on the same press.`}</span>
+          <span data-naming>{asking.levels === null ? "Reading which levels name it…" : asking.levels.length === 0 ? "Its rows go. No level names it." : `Its rows go, and ${levelsWords(asking.levels)} ${asking.levels.length === 1 ? "names" : "name"} it: each is taken back to no profile on the same press.`}</span>
           <div class="lre-inline">
-            <Button variant="danger" busy={props.busy === `remove:${name}`} onClick={() => props.press(`remove:${name}`, () => removeWrites(props.settings, rows, name), `${name} is removed${naming.length === 0 ? "" : `, and ${naming.join(" and ")} no longer name it`}.`)}>
+            <Button
+              variant="danger"
+              disabled={asking.levels === null}
+              busy={props.busy === `remove:${name}`}
+              onClick={() =>
+                props.act(`remove:${name}`, async () => {
+                  const changed = await props.onProfile(name, null);
+                  return `${name} is removed. ${changed.levels.length === 0 ? "No level named it." : `Taken back to no profile: ${levelsWords(changed.levels)}.`}`;
+                })
+              }
+            >
               Remove
             </Button>
-            <Button variant="ghost" onClick={() => setAsking(false)}>
+            <Button variant="ghost" onClick={() => setAsking(null)}>
               Keep it
             </Button>
           </div>
         </Banner>
-      ) : null}
+      )}
       {problem === null ? null : <p class="lre-neg rpe-meta">{problem}</p>}
     </div>
   );
@@ -186,13 +228,13 @@ export function ProfilesSection(props: ProfilesSectionProps) {
   const [busy, setBusy] = useState<string | null>(null);
   const [said, setSaid] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  const press = (what: string, writes: () => LevelWrites[], done: string): void => {
+  const act = (what: string, go: () => Promise<string>): void => {
     if (busy !== null) return;
     setBusy(what);
     setSaid(null);
     setProblem(null);
-    props.onWrite(writes().filter((lw) => lw.writes.length > 0)).then(
-      () => {
+    go().then(
+      (done) => {
         setBusy(null);
         setSaid(done);
       },
@@ -202,6 +244,11 @@ export function ProfilesSection(props: ProfilesSectionProps) {
       },
     );
   };
+  const press = (what: string, writes: () => LevelWrites[], done: string): void =>
+    act(what, async () => {
+      await props.onWrite(writes().filter((lw) => lw.writes.length > 0));
+      return done;
+    });
   const inForceAt = (level: "global" | "chat", value: string): void => {
     const write: ManyWrite = value === "" ? { key: PROFILE_KEY, value: null, remove: true } : value === "~" ? { key: PROFILE_KEY, value: null } : { key: PROFILE_KEY, value };
     const where = level === "global" ? "every chat" : "this chat";
@@ -251,10 +298,7 @@ export function ProfilesSection(props: ProfilesSectionProps) {
         </span>
       </div>
       <div class="lre-inline rpe-wrap" data-save-profile>
-        <label class="lre-field">
-          <span class="label">Save the table as a profile named</span>
-          <input class="lre-input" value={saveAs} spellcheck={false} onInput={(e) => setSaveAs((e.currentTarget as HTMLInputElement).value)} />
-        </label>
+        <NameField label="Save the table as a profile named" value={saveAs} onInput={setSaveAs} />
         <Button size="sm" busy={busy === "save"} disabled={props.agents.length === 0} onClick={save}>
           Save as a profile
         </Button>
@@ -271,7 +315,7 @@ export function ProfilesSection(props: ProfilesSectionProps) {
             </span>
           }
         >
-          <ProfileOpen {...props} name={name} rows={rows} names={names} press={press} busy={busy} />
+          <ProfileOpen {...props} name={name} rows={rows} names={names} press={press} act={act} busy={busy} />
         </Disclosure>
       ))}
       {said === null ? null : (

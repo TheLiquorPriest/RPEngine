@@ -2859,6 +2859,31 @@ export interface PlayedReply {
   request: string;
 }
 
+/** A profile renamed (`to`: its new name, which holds no dot and no other profile has) or removed (`to`: null). */
+export interface ProfileChange {
+  profile: string;
+  to: string | null;
+}
+
+/** The profile renamed or removed, and every level whose `profile` named it: renamed, each now names the new name; removed, each is taken back to no profile. */
+export interface ProfileChanged {
+  profile: string;
+  to: string | null;
+  levels: ProfileNaming[];
+}
+
+/** A level whose config file names a profile as the one in force: its level, and where it is in words (every chat, a character's chats, a chat). */
+export interface ProfileNaming {
+  level: LayerLevel;
+  where: string;
+}
+
+/** Every level, of every character and every chat whether open or not, whose config file names the profile as the one in force. */
+export interface ProfileNamingReply {
+  profile: string;
+  levels: ProfileNaming[];
+}
+
 /** Lumiverse's own clipping inside RPE's window: how many of the window's messages the prompt does not hold, and why (its memory's summary stands for them, its message limit, or the preset's context size; null where it could not be told). */
 export interface PromptClipped {
   count: number;
@@ -7600,6 +7625,26 @@ export interface ApiRoutes {
     query: Record<string, never>;
     body: SettingsWriteMany;
     reply: SettingsReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Renames a profile (`to` its new name) or removes it (`to` null): its table moved or taken away in your own file, and every level whose `profile` names it, of every character and every chat whether open or not, moved to the new name or taken back to no profile. Every file is written, or none; refused in plain words for a name with a dot, a name another profile has, a profile that is not there, and a file that does not read. Answers the levels it moved or took back. */
+  "PUT /api/v1/settings/profile": {
+    params: Record<string, never>;
+    query: Record<string, never>;
+    body: ProfileChange;
+    reply: ProfileChanged;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Every level whose config file names a profile as the one in force (`profile`): yours, and every character's and every chat's, open or not, each with where it is in words. The Agents page names them before a profile is removed. */
+  "GET /api/v1/settings/profile/naming": {
+    params: Record<string, never>;
+    query: { profile: string };
+    body: undefined;
+    reply: ProfileNamingReply;
     paged: false;
     long: false;
     joined: false;

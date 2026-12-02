@@ -11,10 +11,10 @@ import { NO_SESSION, turnSettings } from "../../src/turn";
 import { CHAT_CONFIG, CHATS_FOLDER, GLOBAL_CONFIG, SHIPPED_FOLDER } from "../../src/tree";
 import type { SettingsReply, SettingView } from "../../src/app/settings-routes";
 import { keyFor, type Setting, setFor } from "../../src/app/setting-list";
-import { backWrites, chosenWrites, profilesOf, renameWrites, savedWrites } from "../../src/ui/pages/agents/profiles";
+import { backWrites, chosenWrites, profilesOf, savedWrites } from "../../src/ui/pages/agents/profiles";
 import type { ListedDefinition } from "rp-harness/contract";
 import { loadConfig, SERVER_SETTINGS } from "../../src/app/config";
-import { CHAT, CONNECTION, openTurnBed, PRESET, replying, settledTurn, type TurnBed, USER } from "../turn/bed";
+import { CHAT, CHARACTER, CONNECTION, openTurnBed, PRESET, replying, settledTurn, type TurnBed, USER } from "../turn/bed";
 
 const beds: TurnBed[] = [];
 afterEach(async () => {
@@ -399,7 +399,7 @@ test("PUT /api/v1/settings/many writes the connection, model and effort of three
   expect(await readFile(chatFile(b), "utf8")).toBe(before);
 });
 
-test("a profile saved from the table runs every agent as the table did once it is in force and their own settings are gone; renamed, the level that named it names the new one", async () => {
+test("a profile saved from the table runs every agent as the table did once it is in force and their own settings are gone; renamed, every level that named it names the new one, a chat not open among them", async () => {
   const b = await playedBed("");
   const made = await b.page<{ id: string; error?: string }>("POST", "/api/v1/connections", { connection: { name: "Floor model", provider: "deepseek", auth: "key", model: "deepseek-v4-flash" }, key: "sk-invented-0000-1111" });
   expect(made.body.error).toBeUndefined();
@@ -415,13 +415,33 @@ test("a profile saved from the table runs every agent as the table did once it i
   for (const a of profiled.filter((d) => three.includes(d.name))) expect(a.runsOn.from.connection).toEqual({ by: "profile", profile: "quick", selector: a.name });
   expect(profiled.every((a) => a.runsOn.profile === "quick")).toBe(true);
 
-  // Renamed: the rows move, and the chat's `profile` names the new name.
-  const read = (await settings(b, "GET", `?chat=${CHAT}`)).body;
-  for (const at of renameWrites(read.settings, profilesOf(read.settings).get("quick")!, "quick", "brisk")) expect((await settings(b, "PUT", "/many", { level: at.level, chat: CHAT, writes: at.writes })).status).toBe(200);
+  // Another chat, not open in any request below, names the profile in its own file too.
+  b.host.addChat({ id: "chat-quay", user: USER, name: "The quay", character: CHARACTER, messages: [] });
+  expect((await settings(b, "PUT", "/many", { level: "chat", chat: "chat-quay", writes: [{ key: "profile", value: "quick" }] })).status).toBe(200);
+  const naming = await b.page<{ levels: { level: string; where: string }[] }>("GET", "/api/v1/settings/profile/naming?profile=quick");
+  expect(naming.body.levels.map((l) => l.level)).toEqual(["chat", "chat"]);
+
+  // A name with a dot is refused in plain words, and nothing moves.
+  const dotted = await b.page<{ error: string }>("PUT", "/api/v1/settings/profile", { profile: "quick", to: "quick.2" });
+  expect(dotted.status).toBe(400);
+  expect(dotted.body.error).toContain("holds no dot");
+
+  // Renamed on the server: the rows move, and both chats' `profile` names the new name.
+  const renamed = await b.page<{ levels: { level: string; where: string }[] }>("PUT", "/api/v1/settings/profile", { profile: "quick", to: "brisk" });
+  expect(renamed.status).toBe(200);
+  expect(renamed.body.levels.length).toBe(2);
   const after = (await settings(b, "GET", `?chat=${CHAT}`)).body;
   expect([...profilesOf(after.settings).keys()]).toEqual(["brisk"]);
   expect(setting(after, "profile")).toMatchObject({ value: "brisk", from: "chat" });
-  const renamed = await agentsOf(b);
-  expect(renamed.map(runOf)).toEqual(table.map(runOf));
-  expect(renamed.every((a) => a.runsOn.profile === "brisk")).toBe(true);
+  expect(setting((await settings(b, "GET", "?chat=chat-quay")).body, "profile")).toMatchObject({ value: "brisk", from: "chat" });
+  const moved = await agentsOf(b);
+  expect(moved.map(runOf)).toEqual(table.map(runOf));
+  expect(moved.every((a) => a.runsOn.profile === "brisk")).toBe(true);
+
+  // Removed: both chats are taken back to no profile on the same press.
+  const removed = await b.page<{ levels: unknown[] }>("PUT", "/api/v1/settings/profile", { profile: "brisk", to: null });
+  expect(removed.body.levels.length).toBe(2);
+  const gone = (await settings(b, "GET", "?chat=chat-quay")).body;
+  expect(profilesOf(gone.settings).size).toBe(0);
+  expect(setting(gone, "profile").from).toBeNull();
 });

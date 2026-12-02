@@ -128,7 +128,21 @@ export function AgentsPage(props: { chat: string | null; at: readonly string[] |
             ) : (
               <>
                 <AgentsTable chat={chat} agents={list} settings={reading} connections={connections.value?.connections ?? []} open={open?.name ?? null} waits={waitsWords} onOpen={(a) => go(open?.name === a ? null : a)} onWrite={writeMany} />
-                <ProfilesSection chat={chat} agents={list} settings={reading} connections={connections.value?.connections ?? []} onWrite={writeMany} />
+                <ProfilesSection
+                  chat={chat}
+                  agents={list}
+                  settings={reading}
+                  connections={connections.value?.connections ?? []}
+                  onWrite={writeMany}
+                  onProfile={async (profile, to) => {
+                    try {
+                      return await app.client.call("PUT /api/v1/settings/profile", {}, { body: { profile, to } });
+                    } finally {
+                      setChanged((n) => n + 1);
+                    }
+                  }}
+                  naming={async (profile) => (await app.client.call("GET /api/v1/settings/profile/naming", {}, { query: { profile } })).levels}
+                />
               </>
             )}
             {agents.loading && agents.value === null ? <p class="lre-muted rpe-line">Reading the definitions…</p> : null}

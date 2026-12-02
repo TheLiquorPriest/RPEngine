@@ -5,8 +5,7 @@
 import { describe, expect, test } from "bun:test";
 import type { ListedDefinition, RegisteredTool } from "rp-harness/contract";
 import { sortedAgents, toolStanding } from "../../src/ui/pages/agents";
-import { chosenWrites, fieldWords, removeWrites, renameWrites, sourceWords } from "../../src/ui/pages/agents/profiles";
-import type { SettingView } from "../../src/shared/api";
+import { chosenWrites, fieldWords, levelsWords, profileNameProblem, sourceWords } from "../../src/ui/pages/agents/profiles";
 import { listLine, rewrite, splitFile } from "../../src/shared/definition-file";
 
 const FILE = `---\nname: gm\ndescription: Runs the world.\nmodel: default\n# the effort\neffort: medium\ntools: [world_apply, archive_search]\nreads:\n  - ALL-AGENTS\n---\nYou run the world.\n`;
@@ -45,14 +44,10 @@ describe("what a definition runs on", () => {
     expect(chosenWrites(["a"], { connection: { do: "leave" }, model: { do: "leave" }, effort: { do: "back" } })).toEqual([{ key: "agents.a.effort", value: null, remove: true }]);
   });
 
-  test("a profile renamed moves every level that names it; removed, every level that names it is taken back on the same press", () => {
-    const profileSet = { key: "profile", set: [{ level: "global", file: "g", value: "quick" }, { level: "chat", file: "c", value: "quick" }] } as unknown as SettingView;
-    const rows = new Map([["*", { effort: "low" }]]);
-    expect(renameWrites([profileSet], rows, "quick", "brisk")).toEqual([
-      { level: "global", writes: [{ key: "profiles.brisk.*.effort", value: "low" }, { key: "profiles.quick.*.effort", value: null, remove: true }, { key: "profile", value: "brisk" }] },
-      { level: "chat", writes: [{ key: "profile", value: "brisk" }] },
-    ]);
-    expect(removeWrites([profileSet], rows, "quick").map((at) => at.writes.at(-1))).toEqual([{ key: "profile", value: null, remove: true }, { key: "profile", value: null, remove: true }]);
+  test("a profile's name with a dot is refused in plain words; the levels moved are counted and named", () => {
+    expect(profileNameProblem("quick.2", new Set())).toBe("A profile's name can't hold a dot: leave the dot out.");
+    expect(profileNameProblem("quick", new Set(["quick"]))).toContain("is there already");
+    expect(levelsWords([{ where: "every chat" }, { where: "the chat The quay" }])).toBe("2 levels: every chat, the chat The quay");
   });
 
   test("a tool nobody registers is marked, one the registry holds says its family and whose it is", () => {

@@ -3290,6 +3290,32 @@ Writes many settings into one level's config file in one write, as the user woul
 | Body | [`SettingsWriteMany`](#settingswritemany) |
 | Reply | [`SettingsReply`](#settingsreply) |
 
+### `PUT /api/v1/settings/profile`
+
+Renames a profile (`to` its new name) or removes it (`to` null): its table moved or taken away in your own file, and every level whose `profile` names it, of every character and every chat whether open or not, moved to the new name or taken back to no profile. Every file is written, or none; refused in plain words for a name with a dot, a name another profile has, a profile that is not there, and a file that does not read. Answers the levels it moved or took back.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | none |
+| Query | none |
+| Body | [`ProfileChange`](#profilechange) |
+| Reply | [`ProfileChanged`](#profilechanged) |
+
+### `GET /api/v1/settings/profile/naming`
+
+Every level whose config file names a profile as the one in force (`profile`): yours, and every character's and every chat's, open or not, each with where it is in words. The Agents page names them before a profile is removed.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | none |
+| Query | `profile`: `string`, The profile's name |
+| Body | none |
+| Reply | [`ProfileNamingReply`](#profilenamingreply) |
+
 ### `GET /api/v1/settings/values`
 
 The values in force of the settings whose keys begin with `under` (a page's own: `pages.`), for a chat or for every chat, and the install's facts: what a page reads of its own settings at its start, without each setting's words, levels and advice.
@@ -8799,6 +8825,51 @@ export interface PlayedReply {
   message: string;
   generation: string;
   request: string;
+}
+```
+
+### `ProfileChange`
+
+A profile renamed (`to`: its new name, which holds no dot and no other profile has) or removed (`to`: null).
+
+```ts
+export interface ProfileChange {
+  profile: string;
+  to: string | null;
+}
+```
+
+### `ProfileChanged`
+
+The profile renamed or removed, and every level whose `profile` named it: renamed, each now names the new name; removed, each is taken back to no profile.
+
+```ts
+export interface ProfileChanged {
+  profile: string;
+  to: string | null;
+  levels: ProfileNaming[];
+}
+```
+
+### `ProfileNaming`
+
+A level whose config file names a profile as the one in force: its level, and where it is in words (every chat, a character's chats, a chat).
+
+```ts
+export interface ProfileNaming {
+  level: LayerLevel;
+  where: string;
+}
+```
+
+### `ProfileNamingReply`
+
+Every level, of every character and every chat whether open or not, whose config file names the profile as the one in force.
+
+```ts
+export interface ProfileNamingReply {
+  profile: string;
+  levels: ProfileNaming[];
 }
 ```
 
