@@ -78,6 +78,8 @@ export const KEPT_ANSWER_FOLDERS = ["cache/results/", "cache/answers/"] as const
 export function keptAnswerFile(callId: string): string {
   return `${callId.replace(/[^A-Za-z0-9._-]/g, "_")}.md`;
 }
+/** The agent definition whose agents each play a character of the cast (`AgentRef.plays`): its own folder is that character's, `workspace/cast/<character id8>/`, and one that plays no one has none. */
+export const CHARACTER_DEFINITION = "character";
 /** Generated files at the top of a chat's folder (plan §5.1). */
 export const GENERATED_FILES: readonly string[] = ["LORE-INDEX.md", "PROMPT-MAP.md"];
 

@@ -12,7 +12,7 @@ import type { AgentRef, FileHit, FileOp, FileQuery, FileRead, FilesPort, FindSto
 import { type GrepLines, grepLines, TaskTimedOut, type Workers } from "../app";
 import { oneFileAtATime, writeWhole } from "../app/disk";
 import type { TreeChats, TreeWrites } from "./chats";
-import { areaOf, id8, MOUNTS, NO_CHAT } from "./layout";
+import { areaOf, CHARACTER_DEFINITION, id8, MOUNTS, NO_CHAT } from "./layout";
 import { TREE_DEFAULTS, treeSettingsOf } from "./settings";
 import { scan } from "./ranged";
 import { linesOf, RunningFiles } from "./running";
@@ -242,7 +242,8 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
   /**
    * The scope's places, for an agent where one is named: its session's and its turn's ids name folders, each no longer than the setting
    * `files.maxIdChars` at the chat's levels. An agent that plays a character, of a chat whose cast RPE reads, is given that character's
-   * own folder of the workspace (`placesOf`).
+   * own folder of the workspace (`placesOf`); one of the character definition that plays no one (the stack's view of the definition)
+   * is given none, as one whose character the cast does not hold.
    */
   async function places(scope: RunScope, agent?: AgentRef): Promise<Places> {
     const { idChars } = await treeSettingsOf(location(scope));
@@ -251,7 +252,8 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
     }
     const turnFolder = namesChat(scope) && scope.turn !== undefined ? await deps.turnFolder(scope) : null;
     if (agent === undefined || !namesChat(scope)) return placesOf(scope, turnFolder);
-    if (agent.plays === undefined || deps.castCharacter === undefined) return placesOf(scope, turnFolder, { definition: agent.definition });
+    if (deps.castCharacter === undefined) return placesOf(scope, turnFolder, { definition: agent.definition });
+    if (agent.plays === undefined) return placesOf(scope, turnFolder, { definition: agent.definition, ...(agent.definition === CHARACTER_DEFINITION ? { character: null } : {}) });
     const character = await deps.castCharacter(scope, agent.plays);
     return placesOf(scope, turnFolder, { definition: agent.definition, character: character === null ? null : id8(character), calls: deps.characterCalls?.of(scope, agent) });
   }
