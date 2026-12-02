@@ -67,6 +67,7 @@ import type { HaltedRow, HaltedTurns, ResumeSeam } from "./resume";
 import { maskWorldInfoScanExclusions, SCAN_SETTING, scannedSteps, scanSettingsOf } from "./scan";
 import type { Approvals } from "./approvals";
 import { type TurnSettings, turnSettings } from "./settings";
+import { ThinkingOut, type ThinkingOutOptions } from "./thinking-out";
 import { type FoundItem, foundItems, type GoneTurn, type KeptItem, type SinceKept } from "./since";
 import { stageAt, stageCues } from "./stage";
 import { generationStart, seenOf } from "./start";
@@ -211,14 +212,16 @@ export const NO_SESSION = "none";
 /**
  * How a run's reply ends where none went out whole: the reply-errors part's lines; whether `reply.lastText` sends the Author's last
  * plain text in their place; and, for a reply asked for whole, its hold in milliseconds from its arrival, null for none. And the line
- * that heads a stretch of an agent's thinking in the chat's thinking block; null where the run's reply goes to no chat (a Settle now),
- * which then takes no thinking. `resumes`: RPH keeps a turn that stopped to go on with (`resume.turns`), so its line can say so.
+ * that heads a stretch of an agent's thinking in the chat's thinking block, with how that thinking is gathered and how much of it the
+ * block is given (`thinking-out.ts`); null where the run's reply goes to no chat (a Settle now), which then takes no thinking.
+ * `resumes`: RPH keeps a turn that stopped to go on with (`resume.turns`), so its line can say so.
  */
 interface Ending {
   errors: LinesPart | undefined;
   lastText: boolean;
   hold: number | null;
   heading: ((agent: AgentRef) => string | undefined) | null;
+  thinking: Omit<ThinkingOutOptions, "clock"> | null;
   resumes: boolean;
 }
 
@@ -1035,9 +1038,10 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       const progressLines = lines(progress);
       const characterOf = characterName(this.#d.store, user, chat);
       const heading = (agent: AgentRef): string | undefined => thinkingHeading(progressLines, agent, characterOf);
+      const thinking = { everyMs: settings.thinkingEveryMs, chars: settings.thinkingChars, held: progressLines?.line("thinking_held", {}), still: (fields: { elapsed: string }) => progressLines?.line("still", fields), silenceMs: settings.silenceMs };
       // The intake's own line goes out before anything the harness says.
       await introduced;
-      await this.#run(run, request, out, signal, { errors: lines(errors), lastText: settings.lastText, hold: tagged.whole === true ? (tagged.hold ?? null) : null, heading, resumes: settings.resumeTurns }, afterFolder, resuming?.options);
+      await this.#run(run, request, out, signal, { errors: lines(errors), lastText: settings.lastText, hold: tagged.whole === true ? (tagged.hold ?? null) : null, heading, thinking, resumes: settings.resumeTurns }, afterFolder, resuming?.options);
       const early = this.#early.get(tag.generation);
       if (early !== undefined) {
         this.#early.delete(tag.generation);
@@ -1435,7 +1439,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       }
       void over.promise.then(() => this.#project(user, chat));
       // It writes nothing into the chat: never the Author's last text in place of a line either.
-      void this.#run(run, request, NO_CHAT, new AbortController().signal, { errors: lines(errors), lastText: false, hold: null, heading: null, resumes: false }, over).catch((error: unknown) => this.#d.log.error("A Settle now run failed.", { turn: run.turn, error: words(error) }));
+      void this.#run(run, request, NO_CHAT, new AbortController().signal, { errors: lines(errors), lastText: false, hold: null, heading: null, thinking: null, resumes: false }, over).catch((error: unknown) => this.#d.log.error("A Settle now run failed.", { turn: run.turn, error: words(error) }));
       return { turn: turn.id, run: run.id };
     } finally {
       intake.done();
@@ -2313,27 +2317,29 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       if (run.traceRun !== null) live.publish(run.chat, { kind: "released", data: { run: run.traceRun, at: run.released } });
     };
     const { heading } = ending;
+    // The thinking that goes to the chat is gathered and sent at most every so often, and only so much of it (`thinking-out.ts`); every
+    // other text sends what is gathered first, so the block reads in the order the harness gave it.
+    const thoughts = heading === null || ending.thinking === null ? null : new ThinkingOut(out, { clock, ...ending.thinking });
     const sink: ReplySink = {
       progress: (line) => {
-        out.progress(line);
+        if (thoughts === null) out.progress(line);
+        else thoughts.progress(line);
         piece({ line: run.progress.length, progress: line });
         run.progress.push(line);
       },
       // The agents' thinking goes into the chat's thinking block as it is written, a stretch at a time under its agent's name, as the
       // harness gives it (`progress.thinking`). It is not kept with the run's progress lines: each call's thinking is in the trace.
-      ...(heading === null
+      ...(heading === null || thoughts === null
         ? {}
         : {
-            thinking: (thought: ThinkingPiece) => {
-              const head = thought.first ? heading(thought.agent) : undefined;
-              if (head !== undefined) out.progress(head);
-              out.reasoning(thought.text);
-            },
+            thinking: (thought: ThinkingPiece) => thoughts.thinking(thought.text, thought.first ? heading(thought.agent) : undefined),
           }),
       content: (delta) => {
         if (run.firstWord === null) run.firstWord = clock.now();
         released();
+        thoughts?.send();
         out.content(delta);
+        thoughts?.sent();
         piece({ from: run.reply.length, text: delta });
         run.reply += delta;
       },
@@ -2343,11 +2349,13 @@ export class TurnLane implements TurnPlayer, ChatChanges {
         answered = true;
         // What went out is kept before Lumiverse is told the reply ended: should RPE stop before the run does, the next intake ties it.
         void this.#d.runs.save(run, "keeping a released reply").catch((error: unknown) => this.#d.log.error("A released reply could not be kept.", { turn: run.turn, error: words(error) }));
+        thoughts?.end();
         out.finish({ reason: "stop", usage: usageOut(usage) });
         replied.resolve();
       },
       error: (e: ReplyError) => {
         answered = true;
+        thoughts?.send();
         // A Settle now run owes no reply: ending with none is how it settles, its own end and no error, and nothing goes out.
         if (run.kind === "settle" && e.code === "no-reply") {
           replied.resolve();
@@ -2416,6 +2424,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       .finally(async () => {
         signal.removeEventListener("abort", onAbort);
         if (holding !== undefined) clock.clearTimeout(holding);
+        thoughts?.end();
         run.ended ??= clock.now();
         this.#runEnded(run, ending.errors);
         replied.resolve();
