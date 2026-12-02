@@ -10,7 +10,7 @@ import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import type { AgentRef, FileHit, FileOp, FileQuery, FileRead, FilesPort, FindStopped, Found, LayerLevel, OwnerWrite, Places, Range, Refused, RunScope, Scope, Unapplied, UserScope, Writer, Written } from "rp-harness/contract";
 import { type GrepLines, grepLines, TaskTimedOut, type Workers } from "../app";
-import { oneFileAtATime, writeWhole } from "../app/disk";
+import { isMissing, oneFileAtATime, writeWhole } from "../app/disk";
 import type { TreeChats, TreeWrites } from "./chats";
 import { areaOf, id8, MOUNTS, NO_CHAT } from "./layout";
 import { TREE_DEFAULTS, treeSettingsOf } from "./settings";
@@ -126,8 +126,14 @@ function below(at: Located, rest: readonly string[]): string {
   return at.is === "file" ? (rest.at(-1) ?? "") : rest.slice(at.rest.length).join("/");
 }
 
-async function fileHit(level: LayerLevel, rest: string[], disk: string): Promise<FileHit> {
-  return { path: viewPath(level, rest), type: "file", level, kind: kindOf(level, rest), bytes: (await stat(disk)).size };
+/** A file as a hit, with its size now; null for a file that is gone since its folder was listed, as the temporary file of an atomic write is when it is renamed to its name. */
+async function fileHit(level: LayerLevel, rest: string[], disk: string): Promise<FileHit | null> {
+  try {
+    return { path: viewPath(level, rest), type: "file", level, kind: kindOf(level, rest), bytes: (await stat(disk)).size };
+  } catch (error) {
+    if (isMissing(error)) return null;
+    throw error;
+  }
 }
 
 /** A file's size now; 0 for none. */
@@ -291,11 +297,19 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
     }
 
     if (query.by === "list") {
-      if (at.is === "file" && at.disk !== null) return found([await fileHit(at.level, at.rest, at.disk)]);
+      if (at.is === "file" && at.disk !== null) {
+        const hit = await fileHit(at.level, at.rest, at.disk);
+        return found(hit === null ? [] : [hit]);
+      }
       if (at.is === "folder" && at.disk !== null) {
         for await (const e of walk(loc, at.level, at.rest, at.disk, query.depth ?? 1)) {
           if (hits.length >= room) break;
-          hits.push(e.folder ? { path: viewPath(at.level, e.rest), type: "folder", level: at.level, kind: kindOf(at.level, e.rest) } : await fileHit(at.level, e.rest, e.disk));
+          if (e.folder) {
+            hits.push({ path: viewPath(at.level, e.rest), type: "folder", level: at.level, kind: kindOf(at.level, e.rest) });
+            continue;
+          }
+          const hit = await fileHit(at.level, e.rest, e.disk);
+          if (hit !== null) hits.push(hit);
         }
       }
       // The root shows where the other levels are mounted.
@@ -312,7 +326,9 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
       const glob = new Bun.Glob(query.pattern);
       for await (const f of filesAt(loc, within)) {
         if (hits.length >= room) break;
-        if (glob.match(below(at, f.rest))) hits.push(await fileHit(at.level, f.rest, f.disk));
+        if (!glob.match(below(at, f.rest))) continue;
+        const hit = await fileHit(at.level, f.rest, f.disk);
+        if (hit !== null) hits.push(hit);
       }
       return found(hits);
     }
@@ -334,12 +350,20 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
         break;
       }
       if (only !== undefined && !only.match(below(at, f.rest))) continue;
-      const bytes = (await stat(f.disk)).size;
-      if (bytes > grepBytes) {
-        large += 1;
-        continue;
+      // A file renamed away since the listing, as a temporary file of an atomic write is, is passed over.
+      let bytes: number;
+      let data: Buffer;
+      try {
+        bytes = (await stat(f.disk)).size;
+        if (bytes > grepBytes) {
+          large += 1;
+          continue;
+        }
+        data = await readFile(f.disk);
+      } catch (error) {
+        if (isMissing(error)) continue;
+        throw error;
       }
-      const data = await readFile(f.disk);
       if (data.includes(0)) continue;
       const left = stopAt - performance.now();
       if (left <= 0) {
