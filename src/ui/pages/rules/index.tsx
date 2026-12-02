@@ -1,20 +1,24 @@
-// Rules (plan §5.4, §14): every rule of the chat's stack, in force or not as RPH's own list says and why, who it is for and what triggers it in
-// words; the examples marked as examples; what waits for the server's command line (a hook, a rule's command); the facts a trigger can use with
-// their value for the chat open; and the log of what fired and what the agent did next. A rule is open by address (`rules/<name>`), the list
-// beside it at desktop width and gone for it, with Back, on a phone; `rules/~facts` and `rules/~log` are the other two views.
+// Rules (plan §5.4, §14): every rule of the chat's stack, in force or not as RPH's own list says and why, what each is for and where it is
+// used (whom it is for, what triggers it, what it needs and the skills it puts) in words; several chosen and switched on or off together at
+// the page's level; the examples marked as examples; what waits for the server's command line (a hook, a rule's command); the facts a
+// trigger can use with their value for the chat open; and the log of what fired and what the agent did next. A rule is open by address
+// (`rules/<name>`), the list beside it at desktop width and gone for it, with Back, on a phone; `rules/~facts` and `rules/~log` are the
+// other two views.
 
 import { useState } from "preact/hooks";
 import type { SwitchEntry } from "../../../shared/api";
 import { useApp } from "../../app";
 import { Badge, Banner, Button, Empty, PageHeader, Section } from "../../../frontend/components";
+import { replyOf } from "../../client";
 import type { PageEntry } from "../../page-entry";
 import { usePaged, useRead } from "../../reading";
 import { useUiSetting } from "../../ui-settings";
 import type { FactShown, RuleView } from "../../../shared/api";
-import { counted, LEVEL_WORDS } from "../../words";
+import { counted, errorWords, LEVEL_WORDS } from "../../words";
+import { filesCalls } from "../files/model";
 import { WaitingSection } from "../settings/waiting";
 import { FiringLine } from "./firings";
-import { namesOf } from "./header";
+import { ruleFileOf, whereWords } from "./header";
 import { hookAddress, hookAt, HookOpen, HOOKS, HooksList, useHooks } from "./hooks";
 import { RuleOpen, whyWords } from "./open";
 
@@ -29,22 +33,30 @@ export function sortedRules(rules: readonly RuleView[]): RuleView[] {
   return [...rules].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
 }
 
-function RuleLine(props: { rule: RuleView; open: boolean; onOpen(): void }) {
+/** Whether the rule's switch can move: one in force, or one switched off; an example or one held for another cause is not switched. */
+export const switchable = (rule: RuleView): boolean => rule.inForce || rule.why === "off";
+
+function RuleLine(props: { rule: RuleView; fields: ReadonlyMap<string, string> | null; open: boolean; chosen: boolean; onOpen(): void; onChoose(chosen: boolean): void }) {
   const { rule } = props;
   const why = whyWords(rule);
+  const label = rule.title ?? rule.name;
   return (
-    <li class="lre-listrow">
+    <li class="lre-listrow rpe-pick">
+      <label class="lre-check" title={switchable(rule) ? `Choose ${label} to switch it with others` : "This rule is not switched"}>
+        <input type="checkbox" checked={props.chosen} disabled={!switchable(rule)} aria-label={`Choose ${label}`} data-choose={rule.name} onChange={(event) => props.onChoose(event.currentTarget.checked)} />
+      </label>
       <button type="button" class="lre-listrow-hit" onClick={props.onOpen} data-rule-line={rule.name} aria-current={props.open ? "page" : undefined}>
         <span class="lre-listrow-content">
           <span class="lre-listrow-text">
             <span class="lre-listrow-title">
-              {rule.title ?? rule.name}
+              {label}
               {rule.title === undefined ? null : <span class="rpe-meta"> {rule.name}</span>}
             </span>
-            <span class="lre-listrow-sub">
-              {rule.description === "" ? "its header gives no description" : rule.description}
-              {" · "}
-              {rule.agents === "all" ? "for every agent" : `for ${namesOf(`[${rule.agents.join(",")}]`).join(", ")}`}
+            <span class="lre-listrow-sub" data-for-what>
+              {rule.description === "" ? "Its header says nothing of what it is for." : rule.description}
+            </span>
+            <span class="lre-listrow-sub" data-where>
+              {whereWords(rule, props.fields)}
               {why === null ? "" : ` · ${why}`}
             </span>
           </span>
@@ -56,6 +68,63 @@ function RuleLine(props: { rule: RuleView; open: boolean; onOpen(): void }) {
         </span>
       </button>
     </li>
+  );
+}
+
+/** The rules chosen in the list, switched on or off together at the page's level: the switch of each, one after the other. */
+function ChosenBar(props: { chat: string | null; chosen: readonly RuleView[]; onSwitched(rules: RuleView[]): void; onClear(): void }) {
+  const app = useApp();
+  const { chat, chosen } = props;
+  const [busy, setBusy] = useState(false);
+  const [said, setSaid] = useState<{ tone: "info" | "neg"; title: string; words: string } | null>(null);
+  const where = chat === null ? "for every chat" : "for this chat";
+  const switchAll = (on: boolean): void => {
+    if (busy) return;
+    setBusy(true);
+    setSaid(null);
+    void (async () => {
+      const done: RuleView[] = [];
+      let refused: string | null = null;
+      for (const rule of chosen) {
+        try {
+          const answer = await app.client.call("POST /api/v1/rules/:name/switch", { name: rule.name }, { body: { on, level: chat === null ? "global" : "chat", ...(chat === null ? {} : { chat }) } }).then(replyOf);
+          done.push(answer.rule);
+        } catch (error) {
+          refused = `${rule.name}: ${errorWords(error)}`;
+          break;
+        }
+      }
+      setBusy(false);
+      const names = done.map((r) => r.name).join(", ");
+      const still = done.filter((r) => r.inForce !== on).map((r) => `${r.name} (${whyWords(r) ?? "in force"})`);
+      if (refused !== null) setSaid({ tone: "neg", title: "Not all were switched", words: `${done.length === 0 ? "None was switched." : `Switched ${on ? "on" : "off"} ${where}: ${names}.`} Refused: ${refused}` });
+      else setSaid({ tone: "info", title: "Done", words: `Switched ${on ? "on" : "off"} ${where}: ${names}.${still.length === 0 ? "" : ` Still ${on ? "not in force" : "in force"}: ${still.join(", ")}.`}` });
+      props.onSwitched(done);
+    })();
+  };
+  if (chosen.length === 0 && said === null) return null;
+  return (
+    <div class="lre-stack" data-chosen={chosen.length}>
+      {said === null ? null : (
+        <Banner tone={said.tone} icon={said.tone === "neg" ? "alert" : "check"} title={said.title}>
+          <span data-said>{said.words}</span>
+        </Banner>
+      )}
+      {chosen.length === 0 ? null : (
+        <div class="lre-inline rpe-wrap">
+          <span class="rpe-line">{counted(chosen.length, "rule")} chosen:</span>
+          <Button size="sm" busy={busy} onClick={() => switchAll(false)}>
+            {`Switch them off ${where}`}
+          </Button>
+          <Button size="sm" busy={busy} onClick={() => switchAll(true)}>
+            {`Switch them on ${where}`}
+          </Button>
+          <Button size="sm" variant="ghost" onClick={props.onClear}>
+            Choose none
+          </Button>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -146,6 +215,25 @@ export function RulesPage(props: { chat: string | null; at: readonly string[] | 
   const go = (at: string[]): void => app.go({ page: "rules", chat, at });
   const [switched, setSwitched] = useState<ReadonlyMap<string, RuleView>>(new Map());
   const list = sortedRules((rules.value?.rules ?? []).map((r) => switched.get(r.name) ?? r));
+  const piece = useUiSetting("filePieceBytes");
+  // Each rule's header, read from its file, for where it is used: what triggers it and what it needs, which RPH's list does not carry.
+  const heads = useRead(
+    rules.value === null
+      ? null
+      : () => {
+          const files = filesCalls(app.client, chat);
+          return Promise.all((rules.value?.rules ?? []).map((r) => files.read(r.path, 0, piece).then((got): [string, ReadonlyMap<string, string>] => [r.path, ruleFileOf(got.text).fields], () => null))).then((read) => new Map(read.filter((r) => r !== null)));
+        },
+    [rules.value, piece],
+  );
+  const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
+  const choose = (name: string, on: boolean): void =>
+    setChosen((held) => {
+      const next = new Set(held);
+      if (on) next.add(name);
+      else next.delete(name);
+      return next;
+    });
   const open = view === null || view === FACTS || view === LOG || view === HOOKS ? null : (list.find((r) => r.name === view) ?? null);
   const hooks = useHooks(chat, changed);
   const openHook = view === HOOKS ? hookAt(hooks.value?.rows ?? [], props.at ?? []) : null;
@@ -154,12 +242,17 @@ export function RulesPage(props: { chat: string | null; at: readonly string[] | 
     if (rule !== null) setSwitched((held) => new Map(held).set(rule.name, rule));
     setChanged((n) => n + 1);
   };
+  const switchedMany = (rules: RuleView[]): void => {
+    setSwitched((held) => new Map([...held, ...rules.map((r): [string, RuleView] => [r.name, r])]));
+    setChosen(new Set());
+    setChanged((n) => n + 1);
+  };
   const detail = view !== null;
   return (
     <div class="lre-stack rpe-page" data-page="rules">
       <PageHeader
         title="Rules"
-        subtitle={chat === null ? "The rules every new chat takes: the shipped level and yours." : "Every rule and hook of this chat, and whether it holds."}
+        subtitle={`${chat === null ? "The rules every new chat takes: the shipped level and yours." : "Every rule and hook of this chat, and whether it holds."} Each says what it is for and where it is used; tick several to switch them together.`}
         {...(detail ? { onBack: () => go([]), backLabel: "all rules" } : {})}
         actions={
           <div class="lre-inline">
@@ -186,6 +279,7 @@ export function RulesPage(props: { chat: string | null; at: readonly string[] | 
                 <span>{rules.problem}</span>
               </Banner>
             )}
+            <ChosenBar chat={chat} chosen={list.filter((r) => chosen.has(r.name) && switchable(r))} onSwitched={switchedMany} onClear={() => setChosen(new Set())} />
             {list.length === 0 && !rules.loading && rules.problem === null ? (
               <Empty icon="scroll" title="No rule">
                 <span>No rule is in the stack of this chat.</span>
@@ -193,7 +287,7 @@ export function RulesPage(props: { chat: string | null; at: readonly string[] | 
             ) : (
               <ul class="lre-list" data-rules>
                 {list.map((r) => (
-                  <RuleLine key={`${r.level}:${r.path}`} rule={r} open={open?.name === r.name} onOpen={() => go([r.name])} />
+                  <RuleLine key={`${r.level}:${r.path}`} rule={r} fields={heads.value?.get(r.path) ?? null} open={open?.name === r.name} chosen={chosen.has(r.name)} onOpen={() => go([r.name])} onChoose={(on) => choose(r.name, on)} />
                 ))}
               </ul>
             )}

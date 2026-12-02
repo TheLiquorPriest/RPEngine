@@ -86,6 +86,8 @@ const OWN_CSS = `
 .rpe-hash{font-size:var(--lre-fs-xs);overflow-wrap:anywhere;word-break:break-all}
 .rpe-entry{border-top:1px solid var(--lre-hairline);padding-top:var(--lre-s2);min-width:0}
 .rpe-entry:first-child{border-top:0;padding-top:0}
+.rpe-pick{display:flex;align-items:center;min-width:0}
+.rpe-pick>.lre-listrow-hit{flex:1 1 auto;min-width:0}
 .rpe-struck{text-decoration:line-through;color:var(--lre-muted)}
 .rpe-fields{margin:0;display:flex;flex-direction:column;gap:var(--lre-s1);font-size:var(--lre-fs-sm);min-width:0}
 .rpe-field{display:flex;flex-wrap:wrap;gap:0 var(--lre-s2);min-width:0}
