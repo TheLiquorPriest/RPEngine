@@ -137,12 +137,10 @@ test("agent_save saves the user's own file at a level as the page's change form 
   const own = "@global/.agents/keeper.md";
   const lines = linesOf(saved);
   expect(lines[0]).toBe(`${AGENT} is saved as the user's own file ${own} at the global level.`);
-  // `given:` is a block of lines in the shipped file: the form leaves it as it is, and the answer says so.
-  expect(lines).toContain("given is written over several lines in its file and was left as it was.");
   const missing = asked.filter((t) => !registered.includes(t));
   expect(missing).toContain("no_such_tool");
   expect(lines).toContain(`Nobody registers ${missing.join(", ")}, so ${missing.join(", ")} is not offered to the agent.`);
-  expect(held(saved)).toMatchObject({ agent: AGENT, path: own, level: "global", kept: ["given"], unregistered: missing, before: { model: row?.model ?? null, tools: row?.tools, reads: row?.reads, given: row?.given } });
+  expect(held(saved)).toMatchObject({ agent: AGENT, path: own, level: "global", unregistered: missing, before: { model: row?.model ?? null, tools: row?.tools, reads: row?.reads, given: row?.given } });
   expect(receiptOf(saved)).toEqual({ changed: [own], changes: [] });
 
   // The user's own file: the header made again line by line, its comments and the other fields as they were, the text replaced.
@@ -151,7 +149,7 @@ test("agent_save saves the user's own file at a level as the page's change form 
   expect(text).toContain(`tools: [${asked.join(", ")}]\n`);
   expect(text).toContain("# The agents it may start with task: instances of itself, each for a part of what it was asked.\n");
   expect(text).toContain("out_of_reach: [reply, agents, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, player, gm_desk, lore_owner, service, storage, docs]\n");
-  expect(text).toContain("given:\n  - turn:reply(saved)\n");
+  expect(text).toContain("given:\n  - turn:result\n---\n");
   expect(text).toEndWith("---\nYou keep the books.\n");
   expect(await pageFile(b, row?.path ?? "")).toBe(shippedText);
   const after = (await pageAgents(b, null)).find((a) => a.name === AGENT);

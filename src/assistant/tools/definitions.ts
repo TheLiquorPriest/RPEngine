@@ -6,7 +6,7 @@
 import type { JsonValue } from "rp-harness/contract";
 import type { AgentsReads } from "../../agents/routes";
 import { TEXT, TEXTS, WHOLE } from "../../iface/kit";
-import { listLine, rewrite } from "../../shared/definition-file";
+import { type HeaderSet, rewrite } from "../../shared/definition-file";
 import { givenIn } from "../../turn/given-routes";
 import type { YourFiles } from "../../tree/service";
 import { type AssistantCall, type AssistantFamily, receipt } from "../kit";
@@ -99,11 +99,11 @@ export const family: AssistantFamily = {
         const reads = names(args.reads);
         const given = names(args.given);
         // What the page's form sets of the header: only what was given, the rest of the file as it stands.
-        const set: Record<string, string | null> = {
+        const set: HeaderSet = {
           ...(typeof args.model === "string" ? { model: text(args.model) === "" ? null : text(args.model) } : {}),
-          ...(tools === null ? {} : { tools: listLine(tools) }),
-          ...(reads === null ? {} : { reads: listLine(reads) }),
-          ...(given === null ? {} : { given: listLine(given) }),
+          ...(tools === null ? {} : { tools }),
+          ...(reads === null ? {} : { reads }),
+          ...(given === null ? {} : { given }),
         };
         const body = typeof args.body === "string" ? args.body : undefined;
         if (Object.keys(set).length === 0 && body === undefined) return call.reply().line("agent_nothing", { agent: name }).fail();
@@ -111,15 +111,14 @@ export const family: AssistantFamily = {
           const row = (await agents.list(call.scope.user, chat)).find((a) => a.name === name);
           if (row === undefined) return call.reply().line("agent_unknown", { agent: name }).fail();
           const file = await readWhole(files, call.scope.user, chat, row.path);
-          const { text: made, kept } = rewrite(file.text, set, body);
+          const made = rewrite(file.text, set, body);
           // A tool a definition lists that nobody registers is not offered, as the page marks it: the registry is a chat's, so it is looked at where a chat is known, and before anything is written.
           const registry = tools === null || call.chat === null ? null : new Set((await agents.tools(call.scope.user, call.chat, name)).registered.map((t) => t.name));
           const unregistered = tools === null || registry === null ? [] : tools.filter((t) => !registry.has(t));
           const written = await files.write(call.scope.user, { chat, path: row.path, level: call.level ?? "global", text: made, expect: file.hash });
           const reply = call.reply().line("agent_saved", { agent: name, path: written.path, level: written.level });
-          if (kept.length > 0) reply.line("agent_kept", { kept: kept.join(", ") });
           if (unregistered.length > 0) reply.line("agent_unregistered", { tools: unregistered.join(", ") });
-          reply.data({ agent: name, path: written.path, level: written.level, kept, unregistered, before: { model: row.model ?? null, tools: [...row.tools], reads: [...row.reads], given: [...row.given] } });
+          reply.data({ agent: name, path: written.path, level: written.level, unregistered, before: { model: row.model ?? null, tools: [...row.tools], reads: [...row.reads], given: [...row.given] } });
           // The page has no Undo of a save: the file's old text is read first (agent_read), and removing the user's own file brings the shipped one back.
           return receipt(reply, { changed: [written.path], changes: [] });
         });

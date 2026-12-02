@@ -21,7 +21,7 @@ import type { SettingsShown } from "../settings";
 import type { RowActions } from "../settings/row";
 import { SettingName } from "../settings/names";
 import { windowOfModel } from "../run-usage";
-import { listLine, rewrite, splitFile } from "../../../shared/definition-file";
+import { rewrite, splitFile } from "../../../shared/definition-file";
 import { AgentSettings } from "./settings";
 
 /** What a name in `given:` is, in words, by the kind the route gives it. */
@@ -267,9 +267,9 @@ function ChangeSection(props: AgentOpenProps) {
   const save = (): void =>
     press("save", async () => {
       if (file.value === null) return;
-      const { text, kept } = rewrite(file.value.text, { model: model === "" ? null : model, tools: listLine(picked), reads: listLine(names(reads)), given: listLine(names(given)) }, bodyText);
+      const text = rewrite(file.value.text, { model: model === "" ? null : model, tools: picked, reads: names(reads), given: names(given) }, bodyText);
       await files.save(agent.path, level, text);
-      setSaid(`Saved as your own file ${level === "global" ? "for every chat" : level === "chat" ? "for this chat" : "for this character"}.${kept.length === 0 ? "" : ` ${kept.join(", ")} is written over several lines in its file and was left as it is: change it on Files.`} A change to its tools or to what it is given holds from the next session, or at once with Apply now.`);
+      setSaid(`Saved as your own file ${level === "global" ? "for every chat" : level === "chat" ? "for this chat" : "for this character"}. A change to its tools or to what it is given holds from the next session, or at once with Apply now.`);
       file.again();
       props.onChanged();
     });
