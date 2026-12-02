@@ -36,14 +36,12 @@ describe("the list", () => {
     expect(sortedRules([rule("z", { inForce: false, why: "example" }), rule("m", { inForce: false, why: "off" }), rule("b")]).map((r) => r.name)).toEqual(["b", "m", "z"]);
   });
 
-  test("a firing says what happened, and what it matched and what the agent did next only behind the gate", () => {
+  test("a firing says what happened, what it matched and what the agent did next", () => {
     const firing = { rule: "banned-phrases", path: "rules/banned-phrases.md", level: "global" as const, moment: "stream" as const, watched: "reply" as const, agent: { id: "a1", definition: "author" }, matched: "a testament to", action: "cut" as const, then: { did: "wrote" as const } };
     expect(thenWords(firing.then)).toBe("it wrote on");
-    const shut = textOf(expand(h(FiringLine, { firing, gate: false })));
-    expect(shut).toContain("the call was stopped and its text added");
-    expect(shut).not.toContain("a testament to");
-    const open = textOf(expand(h(FiringLine, { firing, gate: true })));
-    expect(open).toContain("a testament to");
-    expect(open).toContain("Then it wrote on.");
+    const line = textOf(expand(h(FiringLine, { firing })));
+    expect(line).toContain("the call was stopped and its text added");
+    expect(line).toContain("a testament to");
+    expect(line).toContain("Then it wrote on.");
   });
 });

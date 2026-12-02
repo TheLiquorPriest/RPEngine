@@ -196,7 +196,7 @@ describe("the turn before, told and kept", () => {
   test("the empty message Lumiverse keeps of a generation stopped before its first word is no reply, and is never told as one", async () => {
     const hold = gate();
     // Dropped as it ends, where turns are not kept to go on with (resume.turns off; `resume.test.ts` keeps one).
-    const b = await bed({ answers: [replying("The lamp turns."), { pieces: [{ hold }, { text: "<reply>Too late.</reply>" }] }, replying("Wren looks up."), replying("Wren nods.")], global: "resume:\n  turns: false\n" });
+    const b = await bed({ answers: [replying("The lamp turns."), { pieces: [{ hold }, { text: "<reply>Too late.</reply>" }] }, replying("Wren looks up."), replying("Wren nods.")], global: "resume:\n  turns: false\nlumiverse:\n  reply:\n    removeEmpty: false\n" });
     await settledTurn(b, await play(b, "normal", "I climb the stairs."));
     b.host.send(CHAT, "I listen at the door.");
     const generating = b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
