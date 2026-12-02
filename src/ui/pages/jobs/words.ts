@@ -72,5 +72,7 @@ export function refusalWords(refusal: JobRefusal): string {
       return `The ${refusal.part === "tag-check" ? "tag check's" : "reply contract's"} part is missing or not as the check needs.`;
     case "point":
       return `Job ${refusal.id} has no call ${refusal.call} to go back to.`;
+    case "too-large":
+      return `The ${refusal.agent}'s start is ${refusal.start} tokens and its model has room for ${refusal.room}: give it a connection with a larger window, or a smaller start.`;
   }
 }

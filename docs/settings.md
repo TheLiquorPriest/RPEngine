@@ -22,7 +22,7 @@ A value a setting does not take is passed over, with a line in RPE's log naming 
 
 Each row says when a change is in force: at the setting's next use, from the next turn, or from RPE's next start. The Settings page lists every setting with its value, its default and the file it comes from, and writes one key into a file at a level, keeping your comments.
 
-**Per connection, per agent.** A key with `<connection>` in it is set for one model connection at a time, named by its name or its id; one with `<definition>`, for one agent definition, named by its name. The Settings page shows each as a table, a row for each connection or agent.
+**Per connection, per agent, per profile.** A key with `<connection>` in it is set for one model connection at a time, named by its name or its id; one with `<definition>`, for one agent definition, named by its name. A key with `<profile>` and `<selector>` is a row of a profile: `<profile>` is the profile's name (it holds no dot), and `<selector>` what the row is for: an agent definition by its name, `lane:<lane>`, `tier:<tier>` or `*` for every agent. The setting `profile` names the profile in force, in your global file for every chat or in a chat's for that chat alone. The Settings page shows each as a table, a row for each connection, agent or profile's row; the Agents page sets many agents and their profiles at once.
 
 **No hard cap.** A setting takes any value that has a meaning. Past what is usual, its row says what such a value does, and the value is taken.
 
@@ -30,11 +30,32 @@ Each row says when a change is in force: at the setting's next use, from the nex
 
 What each agent thinks at and may spend, its tools, and how its sessions are kept and compacted.
 
+### What each agent runs on
+
+| Setting | Default | Where | In force | Appendix D.1 | What it does |
+|---|---|---|---|---|---|
+| `agents.<definition>.connection` | none (as the profile in force, else its definition, says) | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Connection: The connection this agent runs on, by its name or id, in place of the profile's and its definition's; default for your default connection. |
+| `agents.<definition>.model` | none (its connection's own) | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Model: The model this agent is sent on its connection, by the model's id, in place of the profile's and the connection's own. |
+
+### The profile in force
+
+| Setting | Default | Where | In force | Appendix D.1 | What it does |
+|---|---|---|---|---|---|
+| `profile` | none (no profile) | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Profile: The profile your agents run by: their connection, model and effort, as its table sets them. Set in your global file for every chat, or in a chat's for that chat alone; a name no profile has is no profile. |
+
+### Profiles: what many agents run on
+
+| Setting | Default | Where | In force | Appendix D.1 | What it does |
+|---|---|---|---|---|---|
+| `profiles.<profile>.<selector>.connection` | none (as the profile's next row says) | RPE-global.yml | from the next turn | beyond Appendix D.1, for the owner's approval | Connection of a profile's row: The connection, by its name or id, the agents this row is for run on while the profile is in force (default for your default connection); an agent's own setting stands over it. A row is for an agent definition by its name, lane:<lane>, tier:<tier> or * for every agent; the nearest row that sets it holds: the definition's, its lane's, its tier's, then *. |
+| `profiles.<profile>.<selector>.model` | none (as the profile's next row says) | RPE-global.yml | from the next turn | beyond Appendix D.1, for the owner's approval | Model of a profile's row: The model, by its id, the agents this row is for are sent on their connection while the profile is in force, in place of the connection's own; an agent's own setting stands over it. |
+| `profiles.<profile>.<selector>.effort` | none (as the profile's next row says) | RPE-global.yml | from the next turn | beyond Appendix D.1, for the owner's approval | Effort of a profile's row: How hard the agents this row is for reason while the profile is in force, off to max, over their connection's effort setting and their definition's effort; an agent's own setting stands over it. |
+
 ### Effort and limits, for each agent
 
 | Setting | Default | Where | In force | Appendix D.1 | What it does |
 |---|---|---|---|---|---|
-| `agents.<definition>.effort` | none (its connection's) | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Effort: How hard this agent's model reasons, in place of its definition's effort: off to max; a level its model does not have is the nearest it has. |
+| `agents.<definition>.effort` | none (its connection's) | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Effort: How hard this agent's model reasons, in place of the profile's and its definition's effort: off to max; a level its model does not have is the nearest it has. |
 | `agents.<definition>.limits.calls` | none (no limit) | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Calls: Model calls this agent may make in one stretch of its work; past it its work ends at this limit. Below 1: At 0 this agent makes no call: its work ends as it starts. |
 | `agents.<definition>.limits.tokensIn` | none (no limit) | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Tokens sent: Tokens this agent's calls may send in one stretch of its work. Below 1: At 0 no call of this agent can be sent. |
 | `agents.<definition>.limits.tokensOut` | none (no limit) | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Tokens written: Tokens this agent's model may write in one stretch of its work. Below 1: At 0 this agent's model can write nothing. |
@@ -310,7 +331,7 @@ Each connection's own values, how a model call is made, tried again and throttle
 
 | Setting | Default | Where | In force | Appendix D.1 | What it does |
 |---|---|---|---|---|---|
-| `connections.<connection>.effort` | none (as each agent's definition says) | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Effort on a connection: How hard every agent on this connection reasons, in place of its definition's effort; an agent's own effort setting stands over it. |
+| `connections.<connection>.effort` | none (as each agent's definition says) | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Effort on a connection: How hard every agent on this connection reasons, in place of its definition's effort; an agent's own effort setting and the profile in force stand over it. |
 | `connections.<connection>.jobs.atOnce` | none (no limit of its own) | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Jobs at once on a connection: Jobs on this connection that run at the same time. |
 | `connections.<connection>.jobs.perDay` | none (no limit of its own) | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Jobs in a day on a connection: Jobs on this connection that may be started in a day. Below 1: At 0 no job starts on this connection. |
 | `connections.<connection>.cacheRetention` | none (as calls.cacheRetention says) | RPE-global.yml | from the next turn | beyond Appendix D.1, for the owner's approval | Prompt cache retention on a connection: How long this connection's provider is asked to keep a prompt, in place of calls.cacheRetention; an agent's own setting stands over it. Without it, calls.cacheRetention holds. |

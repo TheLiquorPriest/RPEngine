@@ -81,8 +81,8 @@ type AdviceMirrored = Holds<Mutually<Infer<typeof advice>, Written<SettingAdvice
 
 const setForView = shape.named(
   "SetFor",
-  "What a setting set for one connection or one agent at a time is set for here: a connection or an agent definition, the name or id its key writes, the name the page shows, and whether one is in force now by that name.",
-  shape.object({ kind: shape.oneOf("connection", "definition"), key: T, name: T, known: shape.yesNo() }),
+  "What a setting set for one connection, one agent or one row of a profile at a time is set for here: a connection, an agent definition or a profile's row; the name or id its key writes (a profile's row: the profile and the selector, joined by a dot); the name the page shows; whether one is in force now by that name (a profile's row: its selector is `*` or a definition in force); and, for a key with more than one name, each name in turn (the profile, then the selector).",
+  shape.object({ kind: shape.oneOf("connection", "definition", "profile"), key: T, name: T, known: shape.yesNo(), names: shape.optional(shape.list(T)) }),
 );
 
 const settingView = shape.named(
@@ -90,7 +90,7 @@ const settingView = shape.named(
   "A setting as the Settings page shows it.",
   shape.object({
     key: shape.field(T, "As a config file writes it; one set for a connection or an agent names it."),
-    pattern: shape.field(T, "The key as declared, with `<connection>` or `<definition>` where it names one: the same for every connection's or agent's."),
+    pattern: shape.field(T, "The key as declared, with `<connection>`, `<definition>`, `<profile>` or `<selector>` where it names one: the same for every connection's, agent's or profile's row."),
     name: shape.field(T, "What the page calls it."),
     about: shape.field(T, "One line on what it does."),
     section: shape.field(T, "The section of the page it is shown in."),
@@ -152,11 +152,15 @@ async function settingsNow(deps: SettingsDeps, user: string, chat: string | null
   const read = readConfig(await diskTexts(files), null, deps.settings);
   const [connections, definitions] = await Promise.all([deps.connections(), deps.definitions(user, chat)]);
   const settings: SettingView[] = [];
+  // Every row of every profile a file sets any field of, by the profile and then the selector: each field shown on each row.
+  const profileRows = new Map<string, string[]>();
+  for (const def of deps.settings) if (setFor(def) === "profile") for (const names of read.namedAll(def)) profileRows.set(names.join("\n"), names);
+  const rows = [...profileRows.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([, names]) => names);
   // In the order of the page's sections and of the groups within each; the registry's order within a group (`sort` keeps it).
   for (const def of [...deps.settings].sort((a, b) => groupOf(a).order - groupOf(b).order)) {
     const { section, group } = groupOf(def);
     const view = (named?: Infer<typeof setForView>): SettingView => {
-      const name = named?.key;
+      const name = named?.names ?? named?.key;
       const deciding = read.deciding(def, name);
       const { value, passed } = read.read(def, name);
       return {
@@ -191,7 +195,7 @@ async function settingsNow(deps: SettingsDeps, user: string, chat: string | null
       };
     };
     const kind = setFor(def);
-    const named = new Set(kind === null ? [] : read.named(def));
+    const named = new Set(kind === null || kind === "profile" ? [] : read.named(def));
     if (kind === null) settings.push(view());
     else if (kind === "connection") {
       // Each connection under each name or id a file sets it by, or by its id where none does; then the names no connection has.
@@ -201,11 +205,14 @@ async function settingsNow(deps: SettingsDeps, user: string, chat: string | null
       }
       const known = new Set(connections.flatMap((c) => [c.id, c.name]));
       for (const key of [...named].filter((key) => !known.has(key)).sort()) settings.push(view({ kind, key, name: key, known: false }));
-    } else {
+    } else if (kind === "definition") {
       // Each definition in force, by its name; then the names a file sets it for that no definition in force has.
       for (const d of definitions) settings.push(view({ kind, key: d, name: d, known: true }));
       const known = new Set(definitions);
       for (const key of [...named].filter((key) => !known.has(key)).sort()) settings.push(view({ kind, key, name: key, known: false }));
+    } else {
+      const known = new Set(["*", ...definitions]);
+      for (const names of rows) settings.push(view({ kind, key: names.join("."), name: names.join(" · "), known: known.has(names[1] ?? ""), names }));
     }
   }
   return { chat, sections: SECTIONS.map((s) => ({ ...s })), files: read.levels.map((l) => ({ level: l.level, file: l.file, problem: l.problem })), settings, facts: deps.facts() };

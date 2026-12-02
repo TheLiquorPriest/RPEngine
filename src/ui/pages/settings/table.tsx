@@ -1,7 +1,7 @@
-// The settings set for one connection or one agent at a time, as a table (plan §14, §5.4 "Config"): a row for each connection or
-// agent definition, a column for each setting, each cell its value, marked where he changed it. A press on a cell opens that one
-// setting under the table, with its control, its advice and its way back. The first column stays put while the rest scroll sideways,
-// so it reads on a phone as on a desktop.
+// The settings set for one connection, one agent or one row of a profile at a time, as a table (plan §14, §5.4 "Config"): a row for each
+// connection, agent definition or profile's row (the profile, then what the row is for: an agent, `lane:`, `tier:` or `*`), a column for each
+// setting, each cell its value, marked where he changed it. A press on a cell opens that one setting under the table, with its control, its
+// advice and its way back. The first column stays put while the rest scroll sideways, so it reads on a phone as on a desktop.
 
 import { useState } from "preact/hooks";
 import { Button, Disclosure } from "../../../frontend/components";
@@ -11,7 +11,7 @@ import { type RowActions, SettingRow } from "./row";
 
 export interface SettingsTableProps extends RowActions {
   settings: readonly SettingView[];
-  kind: "connection" | "definition";
+  kind: "connection" | "definition" | "profile";
   level: ChangeLevel;
   busy: string | null;
   refusal: { key: string; words: string } | null;
@@ -25,7 +25,7 @@ export function SettingsTable(props: SettingsTableProps) {
   const { columns, rows } = tableOf(props.settings);
   const [open, setOpen] = useState<string | null>(props.settings.some((s) => s.key === props.openKey) ? props.openKey : null);
   const opened = open === null ? undefined : props.settings.find((s) => s.key === open);
-  const rowWord = props.kind === "connection" ? "Connection" : "Agent";
+  const rowWord = props.kind === "connection" ? "Connection" : props.kind === "definition" ? "Agent" : "Profile · row";
   return (
     <div class="lre-stack" data-table={props.kind}>
       <div class="rpe-set-tablewrap">

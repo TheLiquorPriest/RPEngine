@@ -215,7 +215,7 @@ export const jobRow = shape.named(
 );
 export const jobRefusal = shape.named(
   "JobRefusal",
-  "Why a job was not started or a control did not apply: jobs switched off; the day's count or tokens reached; a limit that is no whole number above 0; no such agent or no model for it; no such job; a job not in a state the control applies to, or not stopped at one of its own limits; his job-start hook, with its reason; a tag check of none of his connections, or whose part is missing or not as it needs.",
+  "Why a job was not started or a control did not apply: jobs switched off; the day's count or tokens reached; a limit that is no whole number above 0; no such agent or no model for it; no such job; a job not in a state the control applies to, or not stopped at one of its own limits; his job-start hook, with its reason; a tag check of none of his connections, or whose part is missing or not as it needs; a point the job's work does not hold; or a lead whose start is larger than its model's window less the room kept for the answer, with both sizes in tokens.",
   shape.union(
     shape.object({ refused: shape.literal("off") }),
     shape.object({ refused: shape.literal("day-count"), max: N, value: N, connection: opt(T) }),
@@ -229,6 +229,7 @@ export const jobRefusal = shape.named(
     shape.object({ refused: shape.literal("connection"), connection: T }),
     shape.object({ refused: shape.literal("part"), part: shape.oneOf("tag-check", "reply-contract") }),
     shape.object({ refused: shape.literal("point"), id: T, call: N }),
+    shape.object({ refused: shape.literal("too-large"), agent: T, start: N, room: N }),
   ),
 );
 type RefusalMirrored = Holds<Exactly<Infer<typeof jobRefusal>, JobRefusal>>;

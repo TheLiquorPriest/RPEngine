@@ -93,7 +93,8 @@ test("every setting RPH and RPE read is listed for a chat: the value in force, i
 });
 
 test("GET /api/v1/settings offers every setting of RPH's exported list with its default and what it takes", async () => {
-  const b = await playedBed("");
+  // A profile's row is listed where a file sets one: this one sets every agent's row of a profile.
+  const b = await playedBed('profiles:\n  quick:\n    "*":\n      effort: low\n');
   const made = await b.page<{ id: string; error?: string }>("POST", "/api/v1/connections", { connection: { name: "Floor model", provider: "deepseek", auth: "key", model: "deepseek-v4-flash" }, key: "sk-invented-0000-1111" });
   expect(made.body.error).toBeUndefined();
 
@@ -101,7 +102,8 @@ test("GET /api/v1/settings offers every setting of RPH's exported list with its 
   expect(status).toBe(200);
   expect(HARNESS_SETTINGS.length).toBeGreaterThan(0);
   for (const def of HARNESS_SETTINGS) {
-    const shown = setting(body, keyFor(def, setFor(def) === "definition" ? body.settings.find((s) => s.pattern === def.key)?.setFor?.key : made.body.id));
+    const kind = setFor(def);
+    const shown = setting(body, keyFor(def, kind === "definition" ? body.settings.find((s) => s.pattern === def.key)?.setFor?.key : kind === "profile" ? ["quick", "*"] : made.body.id));
     expect({ key: def.key, default: shown.default, takes: shown.takes, none: shown.none, orNone: shown.orNone }).toEqual({ key: def.key, default: def.default, takes: def.takes, none: def.none ?? null, orNone: def.orNone === true });
   }
 });

@@ -16,7 +16,7 @@
 import { readFileSync } from "node:fs";
 import type { FilesPort, JsonValue, LayerLevel, Log, Scope, UserScope } from "rp-harness/contract";
 import { readText } from "./disk";
-import { type Declared, decidesAt, isMapping, isNamedPart, type Mapping, mergedConfig, namesSet, type NumberSettings, pathOf, type SettingRead, takenValue } from "./setting-list";
+import { type Declared, decidesAt, isMapping, isNamedPart, type Mapping, mergedConfig, type Names, namesSet, type NumberSettings, pathOf, type SettingRead, takenValue } from "./setting-list";
 import { yamlMapping } from "./yaml";
 
 /** One level's config file as a reader is given it: its level, its name in the agents' view (`@global/RPE-global.yml`, `RPE.yml`), and its text; null where there is none. */
@@ -104,14 +104,14 @@ export class ConfigRead {
   }
 
   /** The level whose file decides a setting's value: the nearest of its levels that sets it, or sets no mapping above it; null where none does. */
-  deciding(def: Declared, connection?: string): LevelConfig | null {
-    const path = pathOf(def, connection);
+  deciding(def: Declared, names?: Names): LevelConfig | null {
+    const path = pathOf(def, names);
     return this.levelsOf(def).findLast((l) => decidesAt(l.config, path)) ?? null;
   }
 
   /** What each of a setting's levels sets for it, farthest first; a level that sets nothing is left out. */
-  setAt(def: Declared, connection?: string): LevelValue[] {
-    const path = pathOf(def, connection);
+  setAt(def: Declared, names?: Names): LevelValue[] {
+    const path = pathOf(def, names);
     return this.levelsOf(def).flatMap((l) => {
       let at: JsonValue | undefined = l.config;
       for (const part of path) at = isMapping(at) ? at[part] : undefined;
@@ -119,9 +119,16 @@ export class ConfigRead {
     });
   }
 
-  /** The connections (by name or id) or the definitions a setting set for one at a time is set for, in the levels it is read from. */
+  /** The connections (by name or id) or the definitions a setting with one named part is set for, in the levels it is read from. */
   named(def: Declared): string[] {
-    return [...new Set(this.levelsOf(def).flatMap((l) => namesSet(l.config, def)))];
+    return [...new Set(this.namedAll(def).map((names) => names[0]!))];
+  }
+
+  /** Every name a setting set for one at a time is set for in the levels it is read from, each the names of its named parts in order (a profile's row: the profile, then the selector). */
+  namedAll(def: Declared): string[][] {
+    const seen = new Map<string, string[]>();
+    for (const l of this.levelsOf(def)) for (const names of namesSet(l.config, def)) seen.set(JSON.stringify(names), names);
+    return [...seen.values()];
   }
 
   /**
@@ -130,17 +137,17 @@ export class ConfigRead {
    * level's value taken in turn, the farther first: a list of names their names, a list of records
    * their records, and anything else each level's value in a list.
    */
-  read(def: Declared & { readonly joined?: true }, connection?: string): SettingRead {
+  read(def: Declared & { readonly joined?: true }, names?: Names): SettingRead {
     this.#unread(def);
-    if (def.joined === true) return this.#joined(def, connection);
-    const path = pathOf(def, connection);
+    if (def.joined === true) return this.#joined(def, names);
+    const path = pathOf(def, names);
     let at: JsonValue = this.configOf(def);
     for (const [i, part] of path.entries()) {
       if (!isMapping(at)) {
         const above = path.slice(0, i);
         // A short setting's own value, or a sibling's: the section holds that one setting, and the rest are at their defaults.
         if (i === path.length - 1 && (def.short === true || this.#short.has(above.join(".")))) {
-          if (def.short === true) return this.#taken(def, at, path, connection);
+          if (def.short === true) return this.#taken(def, at, path, names);
           return { value: def.default, passed: null };
         }
         return { value: def.default, passed: this.#notMapping(def, above, at) };
@@ -149,12 +156,12 @@ export class ConfigRead {
       if (next === undefined) return { value: def.default, passed: null };
       at = next;
     }
-    return this.#taken(def, at, path, connection);
+    return this.#taken(def, at, path, names);
   }
 
   /** A setting's value, as `read` gives it. */
-  value(def: Declared & { readonly joined?: true }, connection?: string): JsonValue {
-    return this.read(def, connection).value;
+  value(def: Declared & { readonly joined?: true }, names?: Names): JsonValue {
+    return this.read(def, names).value;
   }
 
   /** Each setting of a group of numbers, by the name the group gives it. */
@@ -174,19 +181,19 @@ export class ConfigRead {
     return merged;
   }
 
-  #taken(def: Declared, value: JsonValue, path: readonly string[], connection: string | undefined): SettingRead {
+  #taken(def: Declared, value: JsonValue, path: readonly string[], names: Names | undefined): SettingRead {
     const key = path.join(".");
     const taken = takenValue(def, value, key);
     if (taken.ok) return { value: taken.value, passed: null };
-    this.#pass(key, "A setting has a value it does not take; its default holds.", { setting: key, value, file: this.deciding(def, connection)?.file ?? null, why: taken.why });
+    this.#pass(key, "A setting has a value it does not take; its default holds.", { setting: key, value, file: this.deciding(def, names)?.file ?? null, why: taken.why });
     return { value: def.default, passed: { value, why: taken.why } };
   }
 
-  #joined(def: Declared, connection: string | undefined): SettingRead {
+  #joined(def: Declared, names: Names | undefined): SettingRead {
     const parts: JsonValue[] = [];
     let passed: SettingRead["passed"] = null;
-    const path = pathOf(def, connection);
-    for (const set of this.setAt(def, connection)) {
+    const path = pathOf(def, names);
+    for (const set of this.setAt(def, names)) {
       const key = path.join(".");
       const taken = takenValue(def, set.value, key);
       if (taken.ok) {
@@ -248,7 +255,7 @@ export class ConfigRead {
   }
 }
 
-/** Each value a config sets at a key's path, with the key it is set at: one for each connection or definition it names, where the path has `<connection>` or `<definition>`. */
+/** Each value a config sets at a key's path, with the key it is set at: one for each name it sets in place of each named part (`<connection>`, `<definition>`, `<profile>`, `<selector>`). */
 function valueAtPattern(config: JsonValue, parts: readonly string[], key: readonly string[] = []): { key: string; value: JsonValue }[] {
   if (parts.length === 0) return [{ key: key.join("."), value: config }];
   if (!isMapping(config)) return [];

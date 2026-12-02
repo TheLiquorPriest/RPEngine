@@ -893,13 +893,15 @@ export interface DefinitionLimitsView {
   messages?: number;
 }
 
-/** What a definition runs on, resolved among the user's connections for the chat it is listed for, with what the settings there set for it standing over its header: the connection its header names (his default where it names none), that connection's model, the effort it thinks at (the settings' for its definition, else the settings' for its connection, else its definition's, else its connection's own), the level its model is really sent for that effort (the nearest it has where it has none so high; null where its provider's own default stands or no connection resolves), and the limits it is held to (its header's, each one the settings set standing over it; absent where none holds). */
+/** What a definition runs on, resolved among the user's connections for the chat it is listed for, each of the three field by field: the connection (its own setting, else the profile in force's nearest row that names one, else its header's `model:`, else his default), the model on it (its own setting, else the profile's, else the connection's own), and the effort it thinks at (its own setting, else the profile's, else the setting for its connection, else its definition's, else its connection's own); the level its model is really sent for that effort (the nearest it has where it has none so high; null where its provider's own default stands or no connection resolves); the limits it is held to (its header's, each one the settings set standing over it; absent where none holds); where each of the three comes from; and the profile in force for the chat (null where none is named, or the name is no profile). */
 export interface DefinitionRun {
   connection: { id: string; name: string } | null;
   model: string | null;
   effort: Effort | null;
   sent: Effort | null;
   limits?: DefinitionLimitsView;
+  from: { connection: RunSource; model: RunSource; effort: RunSource };
+  profile: string | null;
 }
 
 /** How one skill stands before one definition's agents, as a run reads it: its mode; what says so, the first that names it (the setting `agents.<definition>.skills`'s entry for it at a level, the definition's `skills:` entry for it, the setting's `*`, the header's `*`; else the default, `listed`), with the entry (the skill's name or `*`) and the file that decides it; and the rules in force for the definition that put the skill before it when they fire. */
@@ -1549,8 +1551,8 @@ export interface JobLimitShown {
   window?: number;
 }
 
-/** Why a job was not started or a control did not apply: jobs switched off; the day's count or tokens reached; a limit that is no whole number above 0; no such agent or no model for it; no such job; a job not in a state the control applies to, or not stopped at one of its own limits; his job-start hook, with its reason; a tag check of none of his connections, or whose part is missing or not as it needs. */
-export type JobRefusal = { refused: "off" } | { refused: "day-count"; max: number; value: number; connection?: string } | { refused: "day-tokens"; max: number; value: number } | { refused: "limit"; limit: "calls" | "tokensIn" | "tokensOut" | "tokens" | "time" | "askAt"; value: number } | { refused: "agent"; agent: string } | { refused: "no-job"; id: string } | { refused: "state"; id: string; state: JobState; applies: JobState[] } | { refused: "not-at-limit"; id: string } | { refused: "hook"; hook: string; reason: string } | { refused: "connection"; connection: string } | { refused: "part"; part: "tag-check" | "reply-contract" } | { refused: "point"; id: string; call: number };
+/** Why a job was not started or a control did not apply: jobs switched off; the day's count or tokens reached; a limit that is no whole number above 0; no such agent or no model for it; no such job; a job not in a state the control applies to, or not stopped at one of its own limits; his job-start hook, with its reason; a tag check of none of his connections, or whose part is missing or not as it needs; a point the job's work does not hold; or a lead whose start is larger than its model's window less the room kept for the answer, with both sizes in tokens. */
+export type JobRefusal = { refused: "off" } | { refused: "day-count"; max: number; value: number; connection?: string } | { refused: "day-tokens"; max: number; value: number } | { refused: "limit"; limit: "calls" | "tokensIn" | "tokensOut" | "tokens" | "time" | "askAt"; value: number } | { refused: "agent"; agent: string } | { refused: "no-job"; id: string } | { refused: "state"; id: string; state: JobState; applies: JobState[] } | { refused: "not-at-limit"; id: string } | { refused: "hook"; hook: string; reason: string } | { refused: "connection"; connection: string } | { refused: "part"; part: "tag-check" | "reply-contract" } | { refused: "point"; id: string; call: number } | { refused: "too-large"; agent: string; start: number; room: number };
 
 /** A job as it stands after the call. */
 export interface JobReply {
@@ -3323,6 +3325,9 @@ export interface RunShown {
   requests: { agent: string; definition: string; call: number; file: string }[];
 }
 
+/** Where one of what an agent runs on comes from: its own setting (`agents.<definition>.connection`, `.model` or `.effort`, at the nearest level that sets it); the profile in force, by the row of its table that named it (`profiles.<profile>.<selector>`, the selector a definition's name, `lane:<lane>`, `tier:<tier>` or `*`); its connection's effort setting (`connections.<connection>.effort`, effort only); its definition's header; the user's default connection (connection only); the connection's own model or effort; or the provider's own (effort only). */
+export type RunSource = { by: "setting" } | { by: "profile"; profile: string; selector: string } | { by: "connection-setting" } | { by: "definition" } | { by: "default" } | { by: "connection" } | { by: "provider" };
+
 /** What a run spent, in all, by agent, and by what its agents' calls were for (an agent whose start named none counts in no operation; absent for a run kept before RPH split them). */
 export interface RunUsage {
   run: string;
@@ -3517,12 +3522,13 @@ export interface SessionUncompactAsk {
   id: string;
 }
 
-/** What a setting set for one connection or one agent at a time is set for here: a connection or an agent definition, the name or id its key writes, the name the page shows, and whether one is in force now by that name. */
+/** What a setting set for one connection, one agent or one row of a profile at a time is set for here: a connection, an agent definition or a profile's row; the name or id its key writes (a profile's row: the profile and the selector, joined by a dot); the name the page shows; whether one is in force now by that name (a profile's row: its selector is `*` or a definition in force); and, for a key with more than one name, each name in turn (the profile, then the selector). */
 export interface SetFor {
-  kind: "connection" | "definition";
+  kind: "connection" | "definition" | "profile";
   key: string;
   name: string;
   known: boolean;
+  names?: string[];
 }
 
 /** Each section of the page in order with one line on it; each level's config file, farthest first, with what is wrong with one that cannot be read (its settings are then passed over); every setting; and the install's facts. */
@@ -3556,7 +3562,7 @@ export type SettingTakes = { type: "whole"; least: number; most?: number } | { t
 export interface SettingView {
   /** As a config file writes it; one set for a connection or an agent names it. */
   key: string;
-  /** The key as declared, with `<connection>` or `<definition>` where it names one: the same for every connection's or agent's. */
+  /** The key as declared, with `<connection>`, `<definition>`, `<profile>` or `<selector>` where it names one: the same for every connection's, agent's or profile's row. */
   pattern: string;
   /** What the page calls it. */
   name: string;

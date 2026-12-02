@@ -34,17 +34,36 @@ export const CONNECTION_PART = "<connection>";
 /** Where a setting set per agent definition names the definition, by its name (`agents.<definition>.sampling.temperature`). */
 export const DEFINITION_PART = "<definition>";
 
-/** Whether a part of a key is where a connection or a definition is named. */
+/** Where a profile's setting names the profile (`profiles.<profile>.<selector>.effort`). A profile's name holds no dot: a key written dotted is read with its profile up to the first. */
+export const PROFILE_PART = "<profile>";
+
+/** Where a profile's setting names what its row is for: a definition's name, `lane:<lane>`, `tier:<tier>` or `*`. */
+export const SELECTOR_PART = "<selector>";
+
+/** Whether a part of a key is where a file chooses a name: a connection's, a definition's, a profile's or a profile row's. */
 export function isNamedPart(part: string): boolean {
-  return part === CONNECTION_PART || part === DEFINITION_PART;
+  return part === CONNECTION_PART || part === DEFINITION_PART || part === PROFILE_PART || part === SELECTOR_PART;
 }
 
-/** What a setting is set for one of at a time: a connection, an agent definition; null for neither. */
-export type SetFor = "connection" | "definition";
+/** What a setting is set for one of at a time: a connection, an agent definition, a profile's row; null for none. */
+export type SetFor = "connection" | "definition" | "profile";
 
 export function setFor(def: Pick<SettingDef, "key" | "perConnection">): SetFor | null {
   if (def.perConnection) return "connection";
-  return def.key.split(".").includes(DEFINITION_PART) ? "definition" : null;
+  const parts = def.key.split(".");
+  if (parts.includes(PROFILE_PART)) return "profile";
+  return parts.includes(DEFINITION_PART) ? "definition" : null;
+}
+
+/**
+ * The names a key is written with, in place of its named parts in order: one name for a key with one
+ * (a connection's, a definition's), a list for a key with more (a profile's row: the profile, then the selector).
+ */
+export type Names = string | readonly string[];
+
+/** The names in order, one for each named part. */
+export function namesOf(names: Names): readonly string[] {
+  return typeof names === "string" ? [names] : names;
 }
 
 export type Mapping = { [key: string]: JsonValue };
@@ -175,6 +194,10 @@ const CACHE_GROUP = "The provider's prompt cache";
 
 /** The group the page shows a key in, and that group's section, by the longest start of the key named here (its first part, or more of it); for a key set per agent, `agents.` and its part after the definition. */
 const GROUPS: Readonly<Record<string, readonly [group: string, section: string]>> = {
+  "agents.connection": ["What each agent runs on", "Agents"],
+  "agents.model": ["What each agent runs on", "Agents"],
+  profile: ["The profile in force", "Agents"],
+  profiles: ["Profiles: what many agents run on", "Agents"],
   "agents.effort": ["Effort and limits, for each agent", "Agents"],
   "agents.limits": ["Effort and limits, for each agent", "Agents"],
   "agents.sampling": ["Sampling, for each agent", "Agents"],
@@ -311,44 +334,75 @@ export function unitOf(def: Pick<Declared, "key" | "takes">): string | null {
 
 // ---------------------------------------------------------------- keys and paths
 
-/** A setting's key with a connection's or a definition's name in place of `<connection>` or `<definition>`; the key itself where it names neither, or no name is given. */
-export function keyFor(def: Declared, name?: string): string {
-  return pathOf(def, name).join(".");
+/** A setting's key with the names in place of its named parts (`<connection>`, `<definition>`, `<profile>`, `<selector>`); the key itself where it names none, or no names are given. */
+export function keyFor(def: Declared, names?: Names): string {
+  return pathOf(def, names).join(".");
 }
 
-/** A setting's key as the path of mappings a config file holds it at. A connection's or a definition's name stays whole, dots and all. */
-export function pathOf(def: Declared, name?: string): string[] {
-  const named = setFor(def) !== null && name !== undefined;
-  return def.key.split(".").map((part) => (named && isNamedPart(part) ? name : part));
+/** A setting's key as the path of mappings a config file holds it at, each named part the name given for it in turn. A name stays whole, dots and all. */
+export function pathOf(def: Declared, names?: Names): string[] {
+  const list = setFor(def) !== null && names !== undefined ? namesOf(names) : [];
+  let at = 0;
+  return def.key.split(".").map((part) => (isNamedPart(part) && at < list.length ? list[at++]! : part));
 }
 
-/** The keys before and after the part that names a connection or a definition, in the key of a setting set for one at a time. */
-function aroundName(def: Declared): { before: string[]; after: string[] } {
-  const parts = def.key.split(".");
-  const at = parts.findIndex(isNamedPart);
-  return { before: parts.slice(0, at), after: parts.slice(at + 1) };
+/** The key's literal parts between its named parts: one run more than it has named parts (`profiles.<profile>.<selector>.effort`: `profiles`, nothing, `effort`). */
+function runsAround(def: Declared): string[][] {
+  const runs: string[][] = [[]];
+  for (const part of def.key.split(".")) {
+    if (isNamedPart(part)) runs.push([]);
+    else runs.at(-1)!.push(part);
+  }
+  return runs;
 }
 
-/** The setting a key as a file writes it names, and the connection or definition it names; null for a key no setting of `defs` has. */
-export function settingOfKey<D extends Declared>(defs: readonly D[], key: string): { def: D; name?: string } | null {
+/**
+ * The setting a key as a file writes it names, and the names it writes in place of the setting's named parts (one name, or a list
+ * where the setting has more than one); null for a key no setting of `defs` has. Where two names meet, the first ends at the
+ * first dot: a profile's name holds none, and a selector may.
+ */
+export function settingOfKey<D extends Declared>(defs: readonly D[], key: string): { def: D; name?: Names } | null {
   for (const def of defs) {
     if (setFor(def) === null) {
       if (def.key === key) return { def };
       continue;
     }
-    const { before, after } = aroundName(def);
-    const head = before.length === 0 ? "" : `${before.join(".")}.`;
-    const tail = after.length === 0 ? "" : `.${after.join(".")}`;
-    if (key.length > head.length + tail.length && key.startsWith(head) && key.endsWith(tail)) return { def, name: key.slice(head.length, key.length - tail.length) };
+    const runs = runsAround(def);
+    const first = runs[0]!;
+    const last = runs.at(-1)!;
+    const head = first.length === 0 ? "" : `${first.join(".")}.`;
+    const tail = last.length === 0 ? "" : `.${last.join(".")}`;
+    if (key.length <= head.length + tail.length || !key.startsWith(head) || !key.endsWith(tail)) continue;
+    let rest = key.slice(head.length, key.length - tail.length);
+    const names: string[] = [];
+    for (const run of runs.slice(1, -1)) {
+      const between = run.length === 0 ? "." : `.${run.join(".")}.`;
+      const at = rest.indexOf(between);
+      if (at <= 0) break;
+      names.push(rest.slice(0, at));
+      rest = rest.slice(at + between.length);
+    }
+    if (names.length !== runs.length - 2 || rest === "") continue;
+    names.push(rest);
+    return { def, name: names.length === 1 ? names[0]! : names };
   }
   return null;
 }
 
-/** The connections or definitions a config sets a setting for, by the names (or a connection's ids) it writes. */
-export function namesSet(config: Mapping, def: Declared): string[] {
-  let at: JsonValue | undefined = config;
-  for (const part of aroundName(def).before) at = isMapping(at) ? at[part] : undefined;
-  return isMapping(at) ? Object.keys(at).filter((name) => decidesAt(config, pathOf(def, name))) : [];
+/** The names a config sets a setting for, each the names of its named parts in order (a connection's by its name or id, a definition's, a profile and a row of it). */
+export function namesSet(config: Mapping, def: Declared): string[][] {
+  const runs = runsAround(def);
+  const found: string[][] = [];
+  const walk = (at: JsonValue | undefined, run: number, names: string[]): void => {
+    for (const part of runs[run]!) at = isMapping(at) ? at[part] : undefined;
+    if (run === runs.length - 1) {
+      if (decidesAt(config, pathOf(def, names))) found.push(names);
+      return;
+    }
+    if (isMapping(at)) for (const [name, next] of Object.entries(at)) walk(next, run + 1, [...names, name]);
+  };
+  walk(config, 0, []);
+  return found;
 }
 
 /** What a config holds at `path`: undefined where nothing is set. With `short`, a value that is no mapping just above the last key is that key's. */
@@ -476,10 +530,10 @@ export interface SettingRead {
   passed: { value: JsonValue; why: string } | null;
 }
 
-export function settingIn(config: Mapping, def: Declared, connection?: string): SettingRead {
-  const set = valueAt(config, pathOf(def, connection), def.short === true);
+export function settingIn(config: Mapping, def: Declared, names?: Names): SettingRead {
+  const set = valueAt(config, pathOf(def, names), def.short === true);
   if (set === undefined) return { value: def.default, passed: null };
-  const taken = takenValue(def, set, keyFor(def, connection));
+  const taken = takenValue(def, set, keyFor(def, names));
   return taken.ok ? { value: taken.value, passed: null } : { value: def.default, passed: { value: set, why: taken.why } };
 }
 

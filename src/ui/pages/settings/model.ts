@@ -118,8 +118,8 @@ export function settingMatches(s: SettingView, query: string): boolean {
 
 export interface GroupShown {
   title: string;
-  /** Set for one connection or one agent at a time: shown as a table. */
-  table: "connection" | "definition" | null;
+  /** Set for one connection, one agent or one row of a profile at a time: shown as a table. */
+  table: "connection" | "definition" | "profile" | null;
   settings: SettingView[];
 }
 
@@ -172,7 +172,7 @@ export interface TableRow {
   cells: Map<string, SettingView>;
 }
 
-/** Settings set for one connection or one agent at a time as a table: a column for each setting, a row for each connection or definition. */
+/** Settings set for one connection, one agent or one row of a profile at a time as a table: a column for each setting, a row for each connection, definition or profile's row. */
 export function tableOf(settings: readonly SettingView[]): { columns: TableColumn[]; rows: TableRow[] } {
   const columns = new Map<string, TableColumn>();
   const rows = new Map<string, TableRow>();

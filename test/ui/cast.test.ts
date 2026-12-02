@@ -7,13 +7,16 @@
 
 import { describe, expect, test } from "bun:test";
 import { h } from "preact";
-import type { CastStrikeReply, CharacterReply, EntryRow, JobView, PerceptionRecordReply } from "../../src/shared/api";
+import type { CastStrikeReply, CharacterReply, DefinitionRun, EntryRow, JobView, PerceptionRecordReply } from "../../src/shared/api";
 import { PAGES } from "../../src/ui/page-list";
 import { type CastShown, CastView, NO_CAST, readCast } from "../../src/ui/pages/cast";
 import { hashOf, routeOfHash } from "../../src/ui/web";
 import { askingClient, settle } from "./asking";
 import { CARRIED_FILE, CAST, CHAT, MARKUP, ODILE, ODILE_RECORD } from "./records-recorded";
 import { banners, elements, expand, press, textOf } from "./vnodes";
+
+/** Where a fixture's run comes from: nothing set, the connection and model the user's default and its own, the provider's own effort. */
+const FROM: Pick<DefinitionRun, "from" | "profile"> = { from: { connection: { by: "default" }, model: { by: "connection" }, effort: { by: "provider" } }, profile: null };
 
 function view(shown: Partial<CastShown>, money?: (party: string) => string) {
   const pressed: unknown[] = [];
@@ -81,14 +84,14 @@ describe("the Cast page", () => {
     press(first.tree, "Have its agent take them in now");
     expect(first.pressed).toEqual([["take in", "ask"]]);
 
-    const asked = view({ ...opened, takeIn: { who: ["Odile Holt"], stage: "asked", runsOn: { connection: { id: "conn-1", name: "Ferry deep" }, model: "model-a", effort: null, sent: null }, jobs: [], refused: [], problem: null } });
+    const asked = view({ ...opened, takeIn: { who: ["Odile Holt"], stage: "asked", runsOn: { connection: { id: "conn-1", name: "Ferry deep" }, model: "model-a", effort: null, sent: null, ...FROM }, jobs: [], refused: [], problem: null } });
     expect(section(asked.tree, "waits")).toContain("This starts a job of yours: the character definition, playing Odile Holt, on connection Ferry deep, model model-a. Its agent is given the 1 perception it has not taken in and writes from them; what it writes counts from the next turn.");
     press(asked.tree, "Start it");
     press(asked.tree, "Not now");
     expect(asked.pressed).toEqual([["take in", "go"], ["take in", "cancel"]]);
 
     // No connection resolves for the definition: it is said, and Start it is not live.
-    const none = view({ ...opened, takeIn: { who: ["Odile Holt"], stage: "asked", runsOn: { connection: null, model: null, effort: null, sent: null }, jobs: [], refused: [], problem: null } });
+    const none = view({ ...opened, takeIn: { who: ["Odile Holt"], stage: "asked", runsOn: { connection: null, model: null, effort: null, sent: null, ...FROM }, jobs: [], refused: [], problem: null } });
     expect(section(none.tree, "waits")).toContain("on no connection: none resolves for it in this chat, so it will not start.");
     expect(elements(none.tree).find((e) => e.type === "button" && textOf(e.props.children) === "Start it")?.props.disabled).toBe(true);
 
@@ -109,7 +112,7 @@ describe("the Cast page", () => {
     press(shown.tree, "Have their agents take them in now");
     expect(shown.pressed).toEqual([["take in", "ask", [first, second]]]);
 
-    const runsOn = { connection: { id: "conn-1", name: "Ferry deep" }, model: "model-a", effort: null, sent: null };
+    const runsOn = { connection: { id: "conn-1", name: "Ferry deep" }, model: "model-a", effort: null, sent: null, ...FROM };
     const asked = view({ list, takeIn: { who: [first, second], stage: "asked", runsOn, jobs: [], refused: [], problem: null } });
     const words = section(asked.tree, "waits-all");
     expect(words).toContain("This starts 2 jobs of yours, one for each character: the character definition, playing it, on connection Ferry deep, model model-a.");
@@ -250,7 +253,7 @@ describe("the Cast page", () => {
     const start = async (answer: { jobs: { character: string; job: JobView }[]; refused: { character: string; why: string }[] }): Promise<string[]> => {
       const before = asked.length;
       reader.takeIn("ask");
-      asked.at(-1)?.answer({ chat: CHAT, agents: [{ name: "character", runsOn: { connection: { id: "conn-1", name: "Ferry deep" }, model: "model-a", effort: null, sent: null } }] });
+      asked.at(-1)?.answer({ chat: CHAT, agents: [{ name: "character", runsOn: { connection: { id: "conn-1", name: "Ferry deep" }, model: "model-a", effort: null, sent: null, ...FROM } }] });
       await settle();
       reader.takeIn("go");
       const post = asked.at(-1);
