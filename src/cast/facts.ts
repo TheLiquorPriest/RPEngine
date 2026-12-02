@@ -10,7 +10,7 @@
 // is the caller's to say. Code decides nothing about whose perceptions or memories matter, and holds nothing back for any of it: it counts.
 
 import type { FactDef, FactValue, JsonValue, Scope } from "rp-harness/contract";
-import type { Store } from "../store";
+import type { Store, UserStore } from "../store";
 import { type CastSettings, castClock } from "./kit";
 import { castAt, type CastAt } from "./path";
 import { perceivedTurn } from "./perceive";
@@ -369,8 +369,9 @@ async function waitingValues(input: WaitingInput): Promise<Record<string, FactVa
   if (waits.has("path.untaken")) out["path.untaken"] = heldValue(waiting.flatMap((w) => (earlierOf(w).length > 0 ? [rowOf(w, earlierOf(w))] : [])), "held");
 
   if (waits.has("path.untaken.turns") || waits.has("scene.untaken")) {
-    // The scene a perception is of is the scene of the turn it is of, whenever it was written.
-    const turns = [...new Set(waiting.flatMap((w) => w.untaken.map((u) => u.of)))].filter((t) => at.order.has(t));
+    // The scene a perception is of is the scene of the turn it is of, whenever it was written. In the path's order, so each state read
+    // there folds on from the one before it.
+    const turns = [...new Set(waiting.flatMap((w) => w.untaken.map((u) => u.of)))].filter((t) => at.order.has(t)).sort((a, b) => (at.order.get(a) ?? 0) - (at.order.get(b) ?? 0));
     const scenes = await input.deps.scenes({ user: scope.user, chat: scope.chat }, turns, scope.turn ?? null);
     const closedOf = (u: Untaken): string | null => {
       const scene = scenes.of.get(u.of) ?? null;
@@ -411,21 +412,22 @@ async function dreamDue(input: WaitingInput): Promise<FactValue> {
   const hours = (await deps.settings(scope)).dreamAfterHours;
   const now = castClock(deps.store, scope.user, scope.chat, scope.turn ?? null)?.now ?? null;
   const ctx = worldAt(deps.store, scope.user, scope.turn ?? null, null, scope.chat);
-  const asleepAt = (person: string, t: string): boolean => u.stateAt(t).state.world.entities[person]?.fields.activity === ASLEEP;
   const rows: { name: string; group: Group; held: JsonObject }[] = [];
-  for (const w of waiting) {
+  const asked = waiting.flatMap((w) => {
     // Where it is counted from: its last dream, else its first perception on a turn RPE played; a character that has perceived nothing has lived nothing to dream of.
     const from = w.dreamt ?? firstPerceived(input.record, w.character, played);
-    if (from === undefined) continue;
     // One run of its agent at a time: a job of its own agent going on, or not yet counted, has what it has lived in hand; the dream waits for it.
-    if (input.busy(w.character)) continue;
+    if (from === undefined || input.busy(w.character)) return [];
     // A dream of a job's that is placed on no turn of the path came after every turn but the one read.
     const index = at.order.get(from.turn) ?? at.turns.length - 2;
+    const found = ctx === null ? null : personOfCharacter(ctx, w.character);
+    return [{ w, from, index, person: found !== null && "id" in found ? found.id : null }];
+  });
+  const asleepAt = await sleepersAlong(deps.store, u, at, played, asked.flatMap((a) => (a.person === null ? [] : [{ person: a.person, after: a.index }])));
+  for (const { w, from, index, person } of asked) {
     const passed = now === null || from.at === null ? null : (now - from.at) / 60;
     let slept = false;
-    const found = ctx === null ? null : personOfCharacter(ctx, w.character);
-    if (found !== null && "id" in found) {
-      const person = found.id;
+    if (person !== null) {
       for (let i = Math.max(0, index + 1); i < at.turns.length && !slept; i++) {
         const t = at.turns[i] as string;
         if (!played.has(t) || !asleepAt(person, t)) continue;
@@ -438,6 +440,34 @@ async function dreamDue(input: WaitingInput): Promise<FactValue> {
     rows.push({ name: w.character.name, group: groupOf(w.character), held: { name: w.character.name, casting: groupOf(w.character), hours: passed === null ? null : Math.round(passed * 10) / 10, slept, dreamt } satisfies Record<string, JsonValue> });
   }
   return heldValue(rows, "due");
+}
+
+/**
+ * Whether each of the people asked has the world state put asleep at the turns `dream.due` reads for them: every turn RPE played after
+ * where each is counted from (`after`, its place on the path), and the turn before each. Read in one walk along the path, oldest first,
+ * each state folded on from the one before it, inside `Store.afar`: a fold too long for RPE's thread, or with no state held on its path,
+ * runs on a worker thread, and the walk goes on from the turn it was refused at, what it read before kept, for the store holds only a
+ * chat's few newest states.
+ */
+async function sleepersAlong(store: Store, u: UserStore, at: CastAt, played: ReadonlySet<string>, asked: readonly { person: string; after: number }[]): Promise<(person: string, turn: string) => boolean> {
+  const asleep = new Map<string, ReadonlySet<string>>();
+  if (asked.length === 0) return () => false;
+  const people = [...new Set(asked.map((a) => a.person))];
+  const turns = new Set<string>();
+  for (let i = Math.max(0, Math.min(...asked.map((a) => a.after + 1))); i < at.turns.length; i++) {
+    const t = at.turns[i] as string;
+    if (!played.has(t)) continue;
+    if (i > 0) turns.add(at.turns[i - 1] as string);
+    turns.add(t);
+  }
+  await store.afar(() => {
+    for (const t of turns) {
+      if (asleep.has(t)) continue;
+      const entities = u.stateAt(t).state.world.entities;
+      asleep.set(t, new Set(people.filter((p) => entities[p]?.fields.activity === ASLEEP)));
+    }
+  });
+  return (person, t) => asleep.get(t)?.has(person) === true;
 }
 
 /** A character's first perception standing on the record of a turn RPE played (or of a job's, placed on the path): its turn and story time. */
