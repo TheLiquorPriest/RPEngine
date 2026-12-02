@@ -1,6 +1,6 @@
 // One quest as the Author keeps it (plan §8.3, §14 Quests): what it is, its stages with the condition that moves it on, what was called on each and why,
 // who and where, its stakes and rewards, how it is shown to the player, where it came from, how it closed, and its history: each write made to it, in
-// the order made, with the turn that made it. Behind the spoiler gate: it can give away what comes.
+// the order made, with the turn that made it.
 
 import type { QuestRecord, QuestRecordRow } from "../../../shared/api";
 import { useApp } from "../../app";

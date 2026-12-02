@@ -3707,7 +3707,7 @@ Worked example:
 
 #### gm_read
 
-Reads the GM view of the chat as it stands at its latest message: everything, secrets included, as the GM page shows it to the user. Read the outline first: the whole view is large, so name one part, and one person or party in it, or a path, or a page. Each answer says what it holds and where to read on. This shows what the player's character does not know, so it is given only while the thread's spoiler gate is open; with the gate shut the answer says so and nothing is read (own_values is the player's own settings, and is given either way). The characters' minds are not in this view: the Cast page shows them. Nothing is changed.
+Reads the GM view of the chat as it stands at its latest message: everything, secrets included, as the GM page shows it to the user. Read the outline first: the whole view is large, so name one part, and one person or party in it, or a path, or a page. Each answer says what it holds and where to read on. It shows what the player's character does not know (own_values is the player's own settings). The characters' minds are not in this view: the Cast page shows them. Nothing is changed.
 
 Reads; changes nothing.
 
@@ -3735,7 +3735,7 @@ Worked example:
 
 #### gm_edits_list
 
-Lists the edits the user made to this chat on the GM page and through the Assistant, newest first, as the GM page's Edits lists them: each edit's changes worded as the GM view words them, and the id that takes it back (`undo`, which gm_edit_undo takes). An edit already taken back is left out. This shows what the player's character does not know, so it is given only while the thread's spoiler gate is open; with the gate shut the answer says so. Nothing is changed.
+Lists the edits the user made to this chat on the GM page and through the Assistant, newest first, as the GM page's Edits lists them: each edit's changes worded as the GM view words them, and the id that takes it back (`undo`, which gm_edit_undo takes). An edit already taken back is left out. It shows what the player's character does not know. Nothing is changed.
 
 Reads; changes nothing.
 
@@ -4515,7 +4515,7 @@ Worked example:
 
 #### owner_job_start
 
-Starts a job as the user's own, as the Jobs page does: tied to no turn, of a chat or of none, with any agent definition in force. It reaches the Assistant's tools as a thread does, and takes the spoiler gate of this thread or job: open here, open there. What it records are the user's own changes of the chat, which take effect before the first turn that begins after the job ends and stay when turns are swiped or deleted. A job spends tokens on the user's account: start one on their word, and tell them what limits it was given. Where RPE starts nothing (jobs are switched off, the day's count or tokens are reached, there is no such agent or no model for it, a limit is not a whole number above 0, or a hook of the user's keeps it from starting) the answer says why and nothing is started. The answer gives the job; follow it with owner_job_read, stop it with owner_job_cancel. RPH's own job_start starts jobs for an agent; this is the user's.
+Starts a job as the user's own, as the Jobs page does: tied to no turn, of a chat or of none, with any agent definition in force. It reaches the Assistant's tools as a thread does. What it records are the user's own changes of the chat, which take effect before the first turn that begins after the job ends and stay when turns are swiped or deleted. A job spends tokens on the user's account: start one on their word, and tell them what limits it was given. Where RPE starts nothing (jobs are switched off, the day's count or tokens are reached, there is no such agent or no model for it, a limit is not a whole number above 0, or a hook of the user's keeps it from starting) the answer says why and nothing is started. The answer gives the job; follow it with owner_job_read, stop it with owner_job_cancel. RPH's own job_start starts jobs for an agent; this is the user's.
 
 Changes what its receipt names.
 
@@ -6292,7 +6292,7 @@ Worked example:
 
 #### value_history
 
-Reads the World page's history of one value by turn: every change along the chat's path, at its head or up to a turn, that wrote the part asked for of the level asked for, newest first, a page at a time; each with its turn, lane, who made it, its marks and reports, and for a fact the later exact record that settled it. It holds everything, secrets included, so keep to what the player's character knows while the spoiler gate is shut. It changes nothing.
+Reads the World page's history of one value by turn: every change along the chat's path, at its head or up to a turn, that wrote the part asked for of the level asked for, newest first, a page at a time; each with its turn, lane, who made it, its marks and reports, and for a fact the later exact record that settled it. It holds everything, secrets included. It changes nothing.
 
 Reads; changes nothing.
 
@@ -6319,7 +6319,7 @@ Worked example:
 
 #### chat_between
 
-Reads the World page's Between: every change after the earlier of two turns, through the later (with no `to`, through the chat's head, the user's edits since the newest turn and the jobs ended since among them), the turns' own and what was placed before each, grouped by the level of the world each is about, with whether it applies at the later and the parts it wrote. It holds everything, secrets included, so keep to what the player's character knows while the spoiler gate is shut. It changes nothing.
+Reads the World page's Between: every change after the earlier of two turns, through the later (with no `to`, through the chat's head, the user's edits since the newest turn and the jobs ended since among them), the turns' own and what was placed before each, grouped by the level of the world each is about, with whether it applies at the later and the parts it wrote. It holds everything, secrets included. It changes nothing.
 
 Reads; changes nothing.
 
@@ -6359,7 +6359,7 @@ Worked example:
 
 #### level_systems
 
-Reads the World page's systems of a level: each game system that keeps something there as that system keeps it (accounts with their postings and balance, a thing's facts, a group's members, the calendar, the weather, vehicles, fights, sheets), each row with how exact and how sure it is where a change recorded it, and whether it is out of the player's sight. It holds everything, secrets included, so keep to what the player's character knows while the spoiler gate is shut. It changes nothing.
+Reads the World page's systems of a level: each game system that keeps something there as that system keeps it (accounts with their postings and balance, a thing's facts, a group's members, the calendar, the weather, vehicles, fights, sheets), each row with how exact and how sure it is where a change recorded it, and whether it is out of the player's sight. It holds everything, secrets included. It changes nothing.
 
 Reads; changes nothing.
 
@@ -6438,7 +6438,7 @@ Worked example:
 
 #### gm_things_list
 
-Reads GM → Things' list of the chat at its head: each thing with who has it and where, where the player's character is, and why each thing someone has is theirs. It holds everything, secrets included, so keep to what the player's character knows while the spoiler gate is shut. It changes nothing.
+Reads GM → Things' list of the chat at its head: each thing with who has it and where, where the player's character is, and why each thing someone has is theirs. It holds everything, secrets included. It changes nothing.
 
 Reads; changes nothing.
 
@@ -6456,7 +6456,7 @@ Worked example:
 
 #### gm_thing_page
 
-Reads a thing's page as the GM reads it: the page, the pickers, and what the GM adds (its rest, why it is had, its history in this chat over the path's events, its findings). It holds everything, secrets included, so keep to what the player's character knows while the spoiler gate is shut. It changes nothing.
+Reads a thing's page as the GM reads it: the page, the pickers, and what the GM adds (its rest, why it is had, its history in this chat over the path's events, its findings). It holds everything, secrets included. It changes nothing.
 
 Reads; changes nothing.
 

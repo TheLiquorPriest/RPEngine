@@ -4,7 +4,6 @@ format: lines
 ---
 unavailable: The GM page's work is not ready to be reached from this thread: nothing was done.
 refused: RPE did not do that: {{words}} Nothing was changed.
-gate_shut: {{tool}} gives what the GM sees, secrets included, and the spoiler gate is shut in this thread: nothing was read. The user opens the gate on the Assistant page; until he does, keep to what the player's character knows.
 gm_read: The GM view's {{part}}{{#has_at}}, at {{at}}{{/has_at}}{{#paged}}: entries {{from}} to {{to}} of {{count}}{{#more}}, and it goes on: read on with `from` {{to}}{{/more}}{{/paged}}.
 gm_nothing_at: Nothing is at {{at}} in the GM view's {{part}}; the deepest part that exists holds: {{holds}}.
 gm_bad_path: {{at}} is not a path: a path is a JSON pointer such as /0/name.

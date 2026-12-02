@@ -8,7 +8,6 @@ export const section: TurnSection = {
   id: "record",
   order: 62,
   title: "The Author's record of the turn",
-  spoiler: true,
   body: ({ turn }) => {
     const record = turn.record;
     if (record === null) return null;

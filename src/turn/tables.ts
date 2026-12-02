@@ -13,8 +13,8 @@
 // kept with the turn that answered it (`request`), what a comparison of a chat's path found (`since_found`), which of these a turn
 // was told (`since_told`), the marks each turn carries (`turn_mark`), each model call as a row of its own (`call`) and what each
 // agent was handed as it started (`agent_sent`), the Assistant's threads with the chat each is of (`talk`), the store's changes
-// the tool calls of a thread or of a job of his made, by its session (`talk_change`), the spoiler gate each job of his was started
-// with (`own_job`), and the turns that stopped before they finished and can be gone on with (`turn_halted`). A job's whole record is
+// the tool calls of a thread or of a job of his made, by its session (`talk_change`), each job he started
+// himself (`own_job`), and the turns that stopped before they finished and can be gone on with (`turn_halted`). A job's whole record is
 // one row of the store area's `job`.
 
 export type TableStep = { readonly version: number; readonly name: string; readonly sql: string };

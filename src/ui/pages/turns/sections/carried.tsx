@@ -47,7 +47,6 @@ export const section: TurnSection = {
   id: "carried",
   order: 106,
   title: "What the old engine recorded",
-  spoiler: true,
   body: ({ turn, review }) => {
     if (turn.carried === null) return null;
     if (review?.carried === null || review === undefined) return <p class="lre-muted rpe-line">{review?.problem ?? "Reading the old record…"}</p>;

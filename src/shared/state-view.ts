@@ -219,9 +219,9 @@ export interface Chip {
   swipeId?: number;
   label: string;
   detail?: string;
-  /** A suggestion carrying a secret (DESIGN §5.2, §7.1): its label a spoiler, collapsed until the player taps it open. */
+  /** A suggestion carrying a secret (DESIGN §5.2, §7.1), as a migrated chip marks it; it shows as any suggestion does. */
   spoiler?: true;
-  /** The lines of its detail carrying a secret (the outline gate's), each a spoiler collapsed until the player taps it open. */
+  /** The lines of its detail carrying a secret (the outline gate's), as a migrated chip keeps them; each shows as a plain line. */
   spoilers?: string[];
   actions: ChipAction[];
   /**

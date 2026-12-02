@@ -6,7 +6,6 @@ export const section: TurnSection = {
   id: "unsettled",
   order: 120,
   title: "Unsettled",
-  spoiler: true,
   body: ({ turn }) =>
     turn.unsettled.length === 0 ? null : (
       <ul class="rpe-plain lre-stack" data-unsettled>

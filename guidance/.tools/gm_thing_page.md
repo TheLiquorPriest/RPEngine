@@ -6,4 +6,4 @@ arguments:
   at: "A JSON pointer into the answer, to read a part of it; left out, the whole."
   offset: "Where to begin reading the answer's text, a piece at a time, when it is longer than one answer holds."
 ---
-Reads a thing's page as the GM reads it: the page, the pickers, and what the GM adds (its rest, why it is had, its history in this chat over the path's events, its findings). It holds everything, secrets included, so keep to what the player's character knows while the spoiler gate is shut. It changes nothing.
+Reads a thing's page as the GM reads it: the page, the pickers, and what the GM adds (its rest, why it is had, its history in this chat over the path's events, its findings). It holds everything, secrets included. It changes nothing.

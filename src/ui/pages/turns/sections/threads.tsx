@@ -6,7 +6,6 @@ export const section: TurnSection = {
   id: "threads",
   order: 109,
   title: "Threads it left open",
-  spoiler: true,
   body: ({ turn }) =>
     turn.threads.length === 0 ? null : (
       <ul class="rpe-plain lre-stack" data-open-threads>

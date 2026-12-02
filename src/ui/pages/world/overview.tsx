@@ -5,7 +5,7 @@
 // what the chat's clock and sky say and where the scene is, then Here (who is at hand and what they hold), what
 // is above it, what is due ahead and what fell due, what is open, what changed last turn (each level it
 // touched opens in the tree), and what is not yet sure, sourced or applied; the rest of the world in outline
-// is kept closed. It reads everything, secrets included, so the page shows it behind its spoiler gate.
+// is kept closed. It reads everything, secrets included.
 
 import { type ComponentChildren, Fragment } from "preact";
 import { useState } from "preact/hooks";

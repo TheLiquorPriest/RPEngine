@@ -1,18 +1,17 @@
 // A chat's turns, and one turn (plan §14, Turn): its timings and token counts, each of its runs by its
-// own id (a continue runs a turn again) and what each sent to the chat, and behind the spoiler gate its
+// own id (a continue runs a turn again) and what each sent to the chat, its
 // intent record, the trace of each run, what each agent's first call was sent, and the turn's folder,
 // each file opened on demand; kept up to date while it runs. The Turn page is a list of sections
 // (`TURN_SECTIONS`): what later lanes add (the prompt by slice, the changes in each lane, perceptions)
-// are sections of their own in that list, behind the gate or not as each says. Both pages offer Settle
+// are sections of their own in that list. Both pages offer Settle
 // now, the Turn page on the newest turn of the chat's path, which is the turn the settle route takes:
 // the Author settles an edit then, and nothing is written to the chat.
 
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { CarriedTurnsReply, SettleReply, StageTurn, TurnLoreRow, TurnReply, TurnRow, TurnUseReply, Usage } from "../../../shared/api";
-import { useSelect } from "../../store";
 import { useApp, useNow } from "../../app";
 import { replyOf, type RpeClient, RpeError } from "../../client";
-import { Badge, Banner, Button, Empty, Gated, PageHeader, Section } from "../../../frontend/components";
+import { Badge, Banner, Button, Empty, PageHeader, Section } from "../../../frontend/components";
 import { type RunNode, runsOf } from "../../live-model";
 import { NOTHING_WATCHED, onChatChange, watchTurn, type WatchLimits, type Watched } from "../../live-watch";
 import { type NoticeLines, useNoticeLines } from "../../notice-words";
@@ -65,8 +64,8 @@ export function weighsWords(turn: Pick<TurnRow, "weighted">, ofAll = true): stri
 
 /**
  * The jobs a turn's runs started, in one line beside the turn's own: how many, how many have not ended, what RPH counted for them
- * together, and what the kept rows of their calls weigh. A job has its own use: none of this is in the turn's figures. No agent is
- * named, since the line shows with the spoiler gate shut. Null for a turn that started none.
+ * together, and what the kept rows of their calls weigh. A job has its own use: none of this is in the turn's figures. Null for a turn
+ * that started none.
  */
 export function jobsWords(turn: Pick<TurnRow, "jobs" | "weighted">): string | null {
   const { jobs, weighted } = turn;
@@ -142,19 +141,11 @@ function TurnLine(props: { turn: TurnRow; carried?: CarriedRow | undefined; onOp
   );
 }
 
-/** What an old engine recorded on a carried turn, read when it is opened and the spoiler gate is open. */
+/** What an old engine recorded on a carried turn, read when it is opened. */
 function CarriedBody(props: { chat: string; turn: string }) {
   const app = useApp();
   const { chat, turn } = props;
-  const gate = useSelect(app.gate, (open) => open.has(chat));
-  const read = useRead(gate ? () => app.client.call("GET /api/v1/chats/:chat/turns/:turn/carried", { chat, turn }).then(replyOf) : null, [chat, turn, gate]);
-  if (!gate) {
-    return (
-      <Banner tone="gm" icon="eye-off" title="What the old engine recorded is hidden" actions={<Button onClick={() => app.gate.open(chat)}>Show it for this chat</Button>}>
-        <span>It can give away what comes next.</span>
-      </Banner>
-    );
-  }
+  const read = useRead(() => app.client.call("GET /api/v1/chats/:chat/turns/:turn/carried", { chat, turn }).then(replyOf), [chat, turn]);
   if (read.problem !== null) return <p class="rpe-line">{read.problem}</p>;
   return read.value === null ? <p class="lre-muted rpe-line">Reading the old record…</p> : <CarriedRecord carried={read.value} />;
 }
@@ -459,11 +450,8 @@ export interface TurnViewProps {
   now: number;
   /** What a later read could not read, in RPE's words; null when all was. */
   problem: string | null;
-  gateOpen: boolean;
-  /** The turn's folder, read once the spoiler gate is open. */
+  /** The turn's folder. */
   folder: FolderShown;
-  onOpenGate(): void;
-  onCloseGate(): void;
   onBack(): void;
   onLive(): void;
   onRead(): void;
@@ -471,15 +459,15 @@ export interface TurnViewProps {
   onOpenFolder?(): void;
   /** The notices file's words, for the records of a run's trace that are notices. */
   notices?: NoticeLines;
-  /** The lead's first request, rebuilt as it was sent, read once the spoiler gate is open; null until read. */
+  /** The lead's first request, rebuilt as it was sent; null until read. */
   lead?: RequestShown | null;
   /** The lore Lumiverse activated for the turn's prompt, entry by entry; null until read. */
   loreRows?: readonly TurnLoreRow[] | null;
   /** Who was on stage for the turn and who has a perception of it; null until read. */
   stage?: StageTurn | null;
-  /** The turn's review card and, for a turn carried in, the record an old engine kept; read once the gate is open. */
+  /** The turn's review card and, for a turn carried in, the record an old engine kept. */
   review?: ReviewShown;
-  /** Where the turn's tokens went, from the rows kept of its model calls, read once the gate is open; null until read. */
+  /** Where the turn's tokens went, from the rows kept of its model calls; null until read. */
   use?: TurnUseReply | null;
   onOpenQuest?(id: string): void;
   /** Opens a setting on the Settings page, by its key. */
@@ -566,15 +554,12 @@ export function TurnView(props: TurnViewProps) {
           </span>
         </Banner>
       )}
-      <SectionsOf parts={parts} sections={sections.filter((s) => !s.spoiler)} />
-      <Gated open={props.gateOpen} onOpen={props.onOpenGate} onClose={props.onCloseGate}>
-        <SectionsOf parts={parts} sections={sections.filter((s) => s.spoiler)} />
-      </Gated>
+      <SectionsOf parts={parts} sections={sections} />
     </div>
   );
 }
 
-/** One turn, kept up to date while it runs, and while a continue runs it again; its folder is read once the spoiler gate is open. */
+/** One turn, kept up to date while it runs, and while a continue runs it again, with its folder. */
 export function TurnPage(props: { chat: string; turn: string }) {
   const app = useApp();
   const { chat, turn } = props;
@@ -582,7 +567,6 @@ export function TurnPage(props: { chat: string; turn: string }) {
   const [reads, setReads] = useState(0);
   const [folder, setFolder] = useState<FolderShown>(NO_FOLDER);
   const reader = useRef<{ open(name: string): void; openRequest(name: string, held: string | null): void; close(): void } | null>(null);
-  const gateOpen = useSelect(app.gate, (opened) => opened.has(chat));
   const [newest, setNewest] = useState<Pick<TurnRow, "id" | "status"> | null>(null);
   const [settle, setSettle] = useState<SettleShown>(NO_SETTLE);
   const notices = useNoticeLines(chat);
@@ -615,30 +599,29 @@ export function TurnPage(props: { chat: string; turn: string }) {
   }, [chat, turn]);
   useEffect(() => {
     setFolder(NO_FOLDER);
-    if (!gateOpen) return;
     const reading = readFolder(app.client, chat, turn, setFolder);
     reader.current = reading;
     return () => {
       reading.stop();
       reader.current = null;
     };
-  }, [chat, turn, reads, gateOpen]);
-  // What the prompt's slices are made of: the lead's first request as it was sent, and the entries Lumiverse activated; read once the gate is open.
+  }, [chat, turn, reads]);
+  // What the prompt's slices are made of: the lead's first request as it was sent, and the entries Lumiverse activated.
   const firstRun = watched.detail?.runs[0];
   const leadFile = firstRun?.requests[0]?.file ?? null;
   const leadHeld = firstRun?.held ?? turn;
   const lead = useRead(
-    gateOpen && leadFile !== null
+    leadFile !== null
       ? async () => {
           const { same, messages, tools } = replyOf(await app.client.call("GET /api/v1/chats/:chat/turns/:turn/requests/*", { chat, turn: leadHeld, "*": leadFile as string }));
           return { same, messages, tools };
         }
       : null,
-    [chat, turn, leadHeld, leadFile, gateOpen],
+    [chat, turn, leadHeld, leadFile],
   );
-  const loreRead = useRead(gateOpen ? async () => replyOf(await app.client.call("GET /api/v1/chats/:chat/turns/:turn/lore", { chat, turn })).entries : null, [chat, turn, gateOpen, reads]);
+  const loreRead = useRead(async () => replyOf(await app.client.call("GET /api/v1/chats/:chat/turns/:turn/lore", { chat, turn })).entries, [chat, turn, reads]);
   const stageRead = useRead(async () => replyOf(await app.client.call("GET /api/v1/chats/:chat/perceptions", { chat }, { query: { turn, count: 1 } })).turns.at(-1) ?? null, [chat, turn, reads]);
-  const review = useReview(chat, turn, watched.detail?.carried != null, gateOpen, reads, () => setReads((n) => n + 1));
+  const review = useReview(chat, turn, watched.detail?.carried != null, reads, () => setReads((n) => n + 1));
   // Where the turn stopped before it finished and its work is kept: read with the turn, and again as a turn of the chat stops or is let go.
   const [haltedAt, setHaltedAt] = useState(0);
   useEffect(() => onChatChange(app.client, chat, () => setHaltedAt((n) => n + 1)), [chat]);
@@ -646,9 +629,9 @@ export function TurnPage(props: { chat: string; turn: string }) {
   const runs = runsOf(watched.model, turn);
   const latest = watched.detail === null ? runs.at(-1) : latestOf(watched.detail, runs);
   const detail = watched.detail === null ? null : liveTurn(watched.detail, latest);
-  // Where its tokens went, from the rows kept of its calls: read once the gate is open, and again as its runs make another call and as it ends (a call's row is kept as the call ends).
+  // Where its tokens went, from the rows kept of its calls: read with the turn, and again as its runs make another call and as it ends (a call's row is kept as the call ends).
   const calls = runs.reduce((sum, run) => sum + callsOf(run), 0);
-  const used = useRead(gateOpen ? async () => replyOf(await app.client.call("GET /api/v1/chats/:chat/turns/:turn/use", { chat, turn })) : null, [chat, turn, gateOpen, reads, calls, detail?.status]);
+  const used = useRead(async () => replyOf(await app.client.call("GET /api/v1/chats/:chat/turns/:turn/use", { chat, turn })), [chat, turn, reads, calls, detail?.status]);
   const now = useNow(detail?.status === "running");
   const back = (): void => app.go({ page: "turns", chat });
   if (detail === null) {
@@ -671,7 +654,6 @@ export function TurnPage(props: { chat: string; turn: string }) {
       runs={runs}
       now={Math.max(now, latest?.lastAt ?? 0)}
       problem={watched.problem}
-      gateOpen={gateOpen}
       folder={folder}
       notices={notices}
       lead={lead.value}
@@ -681,8 +663,6 @@ export function TurnPage(props: { chat: string; turn: string }) {
       use={used.value}
       onOpenQuest={(id) => app.go({ page: "quests", chat, at: [id] })}
       onOpenSetting={(key) => app.go({ page: "settings", chat: null, at: [key] })}
-      onOpenGate={() => app.gate.open(chat)}
-      onCloseGate={() => app.gate.close(chat)}
       onBack={back}
       onLive={() => app.go({ page: "live", chat })}
       onRead={() => setReads((n) => n + 1)}

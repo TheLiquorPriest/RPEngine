@@ -128,7 +128,7 @@ const HARNESS_WORDS: Readonly<Record<string, { readonly name: string; readonly a
   "progress.thinking": {
     name: "Thinking in the chat",
     about:
-      "Whose thinking goes into the chat's thinking block as it is written, between the progress lines: lines, the progress lines alone; lead, the Author's thinking; all, as shipped so that nothing runs silent, every agent's of the turn, each stretch under its name (the Author, the GM, a character by its name, the narrator). The engine's agents can think about what the story has not shown you yet, which RPE's own pages keep behind the spoiler gate, and Lumiverse keeps the thinking with the message.",
+      "Whose thinking goes into the chat's thinking block as it is written, between the progress lines: lines, the progress lines alone; lead, the Author's thinking; all, as shipped so that nothing runs silent, every agent's of the turn, each stretch under its name (the Author, the GM, a character by its name, the narrator). The engine's agents can think about what the story has not shown you yet, and Lumiverse keeps the thinking with the message.",
   },
 };
 

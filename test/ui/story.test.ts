@@ -1,7 +1,7 @@
 // The Story page, read from its view as drawn and from its reads: the timeline in the chat's order with
-// its summaries and what is current; the story model, the horizon and the futures behind the spoiler
-// gate; a list read further back by the route's own paging, the older items added before those held;
-// a strike shows the item as it stands now, in place; a refusal in RPE's words. And its place.
+// its summaries and what is current; the story model, the horizon and the futures, shown at once; a list
+// read further back by the route's own paging, the older items added before those held; a strike shows
+// the item as it stands now, in place; a refusal in RPE's words. And its place.
 
 import { describe, expect, test } from "bun:test";
 import type { ComponentChildren } from "preact";
@@ -16,17 +16,14 @@ import { askingClient, settle } from "./asking";
 import { CHAT, OLDER_BEATS, STORY, THREAD } from "./records-recorded";
 import { banners, elements, expand, press, textOf } from "./vnodes";
 
-function view(shown: Partial<StoryShown>, gateOpen = false, gated?: ComponentChildren) {
+function view(shown: Partial<StoryShown>, before?: ComponentChildren) {
   const pressed: unknown[] = [];
   const tree = expand(
     h(StoryView, {
       shown: { ...NO_STORY, loading: false, answer: STORY, lists: listsOf(STORY), ...shown },
-      gateOpen,
-      onOpenGate: () => pressed.push("open"),
-      onCloseGate: () => pressed.push("close"),
       onFurther: (part) => pressed.push(["further", part]),
       onStrike: (ask) => pressed.push(ask),
-      gated,
+      before,
     }),
   );
   return { tree, text: textOf(tree), pressed };
@@ -35,17 +32,9 @@ function view(shown: Partial<StoryShown>, gateOpen = false, gated?: ComponentChi
 const section = (tree: unknown, id: string): string => textOf(elements(tree).find((e) => e.props["data-section"] === id)?.props.children);
 
 describe("the Story page", () => {
-  test("what the Author keeps of the story stays behind the spoiler gate until it is opened: the timeline and what covers it, the model, the horizon and the futures", () => {
-    const gated = h("p", { "data-timeline-slot": true }, "THE TIMELINE");
-    const shut = view({}, false, gated);
-    expect(shut.text).not.toContain("THE TIMELINE");
-    expect(shut.text).not.toContain(THREAD);
-    expect(shut.text).not.toContain("The Reeve's Hall");
-    expect(shut.text).not.toContain("spring fair");
-    expect(shut.text).toContain("The Author's timeline and summaries, the story model");
-    press(shut.tree, "Show them for this chat");
-    expect(shut.pressed).toEqual(["open"]);
-    const open = view({}, true, gated);
+  test("what the Author keeps of the story shows as the page opens: the timeline and what covers it, the model, the horizon and the futures", () => {
+    const open = view({}, h("p", { "data-timeline-slot": true }, "THE TIMELINE"));
+    expect(open.text).not.toContain("Spoilers are hidden");
     expect(open.text).toContain("THE TIMELINE");
     expect(section(open.tree, "threads")).toContain(THREAD);
     expect(section(open.tree, "premise")).toContain("A river town and the one ferry across it.");

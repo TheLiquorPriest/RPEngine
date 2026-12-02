@@ -68,4 +68,4 @@ A person who went nowhere stays in the world; they are simply cast low.
 
 ## What this never does
 
-It never plans what the player's character does or becomes, and never forces the story back to a plan. It never pays off a setup with what a character could not know, nor plants one by revealing a secret. Where the Assistant is asked what is planned, its definition's line on spoilers says what it may show. The chat's `WRITING.md` binds every reply.
+It never plans what the player's character does or becomes, and never forces the story back to a plan. It never pays off a setup with what a character could not know, nor plants one by revealing a secret. Where the Assistant is asked what is planned, it tells the user. The chat's `WRITING.md` binds every reply.

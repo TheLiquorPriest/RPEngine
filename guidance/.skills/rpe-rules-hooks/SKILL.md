@@ -67,7 +67,7 @@ A rule replaces one of the same name farther up. The shipped examples (`.rules/e
 4. **Try it** on a turn already played (`rule_test`): it runs the rule as its file stands against that turn and writes nothing. Show the user whether it would have fired, and on what.
 5. Say what you saved and where, and how it is undone: deleting the file, or switching it off.
 
-`rule_switch` switches a rule off or on, for this chat or every chat. `rule_firings` is the log: which rule fired, in which run, on what, and what the agent did next. Read it when the user asks why an agent did something, or whether a rule works. Its entries show what the agents saw, so mind the spoiler gate.
+`rule_switch` switches a rule off or on, for this chat or every chat. `rule_firings` is the log: which rule fired, in which run, on what, and what the agent did next. Read it when the user asks why an agent did something, or whether a rule works. Its entries show what the agents saw.
 
 ## Hooks
 

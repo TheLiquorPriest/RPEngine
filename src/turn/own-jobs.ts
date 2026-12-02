@@ -6,20 +6,19 @@
 // that goes on after a restart) is found by its session in the job records RPH keeps in RPE's store. They are read there, never
 // through RPH's jobs: RPH builds the tools of a job a restart cut off while it finds those jobs, and its jobs wait for that finding.
 //
-// Each such job has a spoiler gate of its own, chosen at its start (`expect`, before RPH is asked to start it) and kept with it in the
-// harness area's `own_job` table: the Assistant's gated reads and the view `talk:gate` answer the job by it. A job with no gate kept (one
-// started before the patch, or by something that chose none) reads as shut.
+// Each such job is kept by its session in the harness area's `own_job` table from its first word (`expect` claims it, before RPH is
+// asked to start it), so it is known as his after a restart. The table's `gate` column is left from an earlier build, which kept a
+// choice there that nothing reads now: a new row writes 1.
 
 import type { Database } from "bun:sqlite";
 import type { JobRecords, JobView, Log, RunScope } from "rp-harness/contract";
 import type { Writes } from "./kv";
 
-/** A start that waits for RPH's first word of the job it starts: its gate goes with the first job of his of that chat and definition RPH tells of. */
+/** A start that waits for RPH's first word of the job it starts: it is claimed by the first job of his of that chat and definition RPH tells of. */
 export interface Expected {
   user: string;
   chat: string | null;
   agent: string;
-  gate: boolean;
 }
 
 export interface OwnJobsDeps {
@@ -38,15 +37,15 @@ export class OwnJobs {
   readonly #d: OwnJobsDeps;
   /** By user and session: whether the run is a job of his own, and its job. */
   readonly #known = new Map<string, { own: boolean; job: string }>();
-  /** The gates of the jobs told of since RPE started, before their rows are written. */
-  readonly #gates = new Map<string, boolean>();
+  /** The sessions a start of his claimed before RPH told of their job (`reaches`), until their rows are written. */
+  readonly #claimed = new Set<string>();
   readonly #expected: Expected[] = [];
 
   constructor(deps: OwnJobsDeps) {
     this.#d = deps;
   }
 
-  /** Before he starts a job (the Jobs page, or the Assistant's `owner_job_start`): the gate it is to have. Undo it with `forget` where RPH started nothing. */
+  /** Before he starts a job (the Jobs page, or the Assistant's `owner_job_start`). Undo it with `forget` where RPH started nothing. */
   expect(start: Expected): Expected {
     this.#expected.push(start);
     return start;
@@ -58,8 +57,8 @@ export class OwnJobs {
   }
 
   /**
-   * RPH's word of a job, as it changes: a job of his own is known from here, and its gate kept with it. Its first word comes as it is
-   * queued, after RPH has built its run's tools: a start of his claimed the session then (`reaches`), and the gate goes with it.
+   * RPH's word of a job, as it changes: a job of his own is known from here, and kept. Its first word comes as it is queued, after RPH
+   * has built its run's tools: a start of his claimed the session then (`reaches`), or claims it now.
    */
   told(view: JobView): void {
     const key = `${view.scope.user}\u0000${view.scope.session}`;
@@ -68,18 +67,11 @@ export class OwnJobs {
     if (known !== undefined && known.job !== "") return;
     this.#known.set(key, { own, job: view.id });
     if (!own) return;
-    let gate = this.#gates.get(key);
-    if (gate === undefined) {
-      const start = this.#claim(view.scope.user, view.scope.chat ?? null, view.agent);
-      if (start === undefined) return;
-      gate = start.gate;
-      this.#gates.set(key, gate);
-    }
+    if (!this.#claimed.delete(key) && this.#claim(view.scope.user, view.scope.chat ?? null, view.agent) === undefined) return;
     const { user, session } = view.scope;
-    const open = gate;
     this.#d.writes
-      .run((db) => db.run("INSERT OR IGNORE INTO own_job (user, session, job, gate, started) VALUES (?, ?, ?, ?, ?)", [user, session, view.id, open ? 1 : 0, this.#d.now()]), "keeping the spoiler gate of a job of yours")
-      .catch((error: unknown) => this.#d.log.error("A job's spoiler gate could not be kept; it reads as shut.", { job: view.id, error: error instanceof Error ? error.message : String(error) }));
+      .run((db) => db.run("INSERT OR IGNORE INTO own_job (user, session, job, gate, started) VALUES (?, ?, ?, 1, ?)", [user, session, view.id, this.#d.now()]), "keeping a job of yours")
+      .catch((error: unknown) => this.#d.log.error("A job of yours could not be kept: after a restart it is not known as yours.", { job: view.id, error: error instanceof Error ? error.message : String(error) }));
   }
 
   /** The first start of his waiting for its job of that chat (and definition, where known), taken from the waiting. */
@@ -92,7 +84,7 @@ export class OwnJobs {
   /**
    * Whether a run is a job of his own: a run tied to a turn never is; a thread is the threads' own to say. RPH builds a job's tools before
    * it tells of the job: a run of a session RPE does not know yet, while a start of his of that chat waits for its job, is that job, and
-   * takes the start's gate. Else RPH's records, newest first, say who started it (a job that goes on after a restart).
+   * claims the start. Else RPH's records, newest first, say who started it (a job that goes on after a restart).
    */
   async reaches(scope: RunScope): Promise<boolean> {
     if (scope.turn !== undefined) return false;
@@ -103,7 +95,7 @@ export class OwnJobs {
     const start = this.#claim(scope.user, scope.chat ?? null);
     if (start !== undefined) {
       this.#known.set(key, { own: true, job: "" });
-      this.#gates.set(key, start.gate);
+      this.#claimed.add(key);
       return true;
     }
     const jobs = this.#d.jobs();
@@ -119,19 +111,5 @@ export class OwnJobs {
       if (page.next === undefined) return false;
       cursor = page.next;
     }
-  }
-
-  /** The spoiler gate of a job of his, as its start chose it; shut for a run that is no job of his, or one that kept no gate. */
-  gate(scope: RunScope): boolean {
-    const key = `${scope.user}\u0000${scope.session}`;
-    const told = this.#gates.get(key);
-    if (told !== undefined) return told && this.#known.get(key)?.own !== false;
-    return this.#d.db.query<{ gate: number }, [string, string]>("SELECT gate FROM own_job WHERE user = ? AND session = ?").get(scope.user, scope.session)?.gate === 1;
-  }
-
-  /** The gate a job of his was started with, by its id; shut for one that kept none. */
-  gateOfJob(user: string, job: string): boolean {
-    for (const [key, at] of this.#known) if (at.job === job && key.startsWith(`${user}\u0000`)) return this.#gates.get(key) ?? this.gate({ user, session: key.slice(user.length + 1) });
-    return this.#d.db.query<{ gate: number }, [string, string]>("SELECT gate FROM own_job WHERE user = ? AND job = ?").get(user, job)?.gate === 1;
   }
 }

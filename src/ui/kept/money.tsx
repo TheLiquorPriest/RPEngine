@@ -1,4 +1,4 @@
-// Cast → Money (plan §14, the GM view; DESIGN §7, §25), kept behind the Cast page's spoiler gate: one character's money and economy
+// Cast → Money (plan §14, the GM view; DESIGN §7, §25), on the Cast page: one character's money and economy
 // as the world's person they are keeps it (cash, accounts, what they owe, income and standing payments, net worth: their
 // `FinanceView`, read by id from the GM view's money), drawn with the economy pack's GM hub and the GM's controls, each change his own
 // edit with its Undo. It runs over the GM's editor the GM page shares (`editor.tsx`), reading the roster, kinds and places its forms

@@ -42,7 +42,7 @@ A motif is a concrete thing that returns and gathers meaning: a cracked lantern,
 
 ## For the Assistant
 
-When the player asks what the story is about, answer from the record (the premise, the arcs) and from what has happened, and say which part is your reading. A principal's lie as it was drawn, and where an arc is headed, are behind your definition's line on spoilers.
+When the player asks what the story is about, answer from the record (the premise, the arcs) and from what has happened, and say which part is your reading. A principal's lie as it was drawn, and where an arc is headed, are told only where your definition says they may be.
 
 ## What this never does
 

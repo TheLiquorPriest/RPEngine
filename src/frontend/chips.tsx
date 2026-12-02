@@ -405,45 +405,22 @@ export function DefaultChip(props: ChipProps) {
   );
 }
 
-/**
- * A line carrying a secret on a player surface (DESIGN §7.1: secrecy is guidance, never a filter):
- * shown, but collapsed until the player taps it open, so it never spoils the story unasked.
- */
-export function Spoiler(props: { label: string; children: ComponentChildren }) {
-  return (
-    <details class="lre-spoiler" data-lre-spoiler>
-      <summary>
-        <Icon name="eye" size={14} />
-        {props.label}
-      </summary>
-      {props.children}
-    </details>
-  );
-}
-
-/** The lines a decision holds back as spoilers (`Chip.spoilers`: an outline gate's lines carrying a secret), each collapsed until tapped open; nothing when it holds none. */
-export function SpoilerLines(props: { lines: readonly string[] | undefined }) {
+/** The lines of a decision's detail a migrated chip carries apart (`Chip.spoilers`: an outline gate's lines carrying a secret), shown as plain lines; nothing when it holds none. */
+export function DetailLines(props: { lines: readonly string[] | undefined }) {
   const { lines } = props;
   if (!lines || lines.length === 0) return null;
   return (
-    <ul class="lre-chat-spoilers">
+    <ul class="lre-chat-lines">
       {lines.map((line, i) => (
-        <li key={i}>
-          <Spoiler label="A line with a spoiler: tap to show">
-            <span class="lre-spoiler-text">{line}</span>
-          </Spoiler>
+        <li key={i} class="lre-chat-line">
+          {line}
         </li>
       ))}
     </ul>
   );
 }
 
-/** A suggestion's pill, inside a spoiler when the suggestion carries a secret (`Chip.spoiler`). */
-export function SuggestionPill(props: { spoiler: boolean; children: ComponentChildren }) {
-  return props.spoiler ? <Spoiler label="A suggestion with a spoiler: tap to show">{props.children}</Spoiler> : <>{props.children}</>;
-}
-
-/** A decision the player owes: a card with its question, detail and answers (its detail's lines carrying a secret each a spoiler), marked when the next send lapses it. */
+/** A decision the player owes: a card with its question, detail and answers, marked when the next send lapses it. */
 function DecisionCard(props: ChipProps) {
   const { chip } = props;
   const controls = useChipControls(chip, props.chatId);
@@ -460,7 +437,7 @@ function DecisionCard(props: ChipProps) {
         <div class="lre-chat-decision-text">
           <strong class="lre-chat-decision-label">{chip.label}</strong>
           {chip.detail ? <span class="lre-chat-decision-detail">{chip.detail}</span> : null}
-          <SpoilerLines lines={chip.spoilers} />
+          <DetailLines lines={chip.spoilers} />
         </div>
       </div>
       {chip.actions.length > 0 ? (
@@ -478,8 +455,7 @@ function DecisionCard(props: ChipProps) {
 /**
  * An offer as compact pills: one action makes the whole pill its button ("Send: the
  * suggestion"), several sit as pills after the offer's label ("Swipe as… Re-narrate · Re-run"). The
- * detail follows in quiet text, so a touch screen loses none of it. A suggestion carrying a secret
- * (`Chip.spoiler`) is a spoiler: its pill shows once the player taps it open.
+ * detail follows in quiet text, so a touch screen loses none of it.
  */
 function OfferChip(props: ChipProps) {
   const { chip } = props;
@@ -508,7 +484,7 @@ function OfferChip(props: ChipProps) {
     );
     return (
       <div class={controls.busy ? "lre-chat-offer busy" : "lre-chat-offer"} data-kind={chip.kind}>
-        <SuggestionPill spoiler={chip.spoiler === true}>{pill}</SuggestionPill>
+        {pill}
         {detail}
         {controls.form}
       </div>

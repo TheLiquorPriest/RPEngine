@@ -2,10 +2,9 @@
 // chat, the one open as a conversation (his messages, the agent's words as Markdown, its thinking folded once its words come, each
 // tool call with its name, what it was asked, its answer, what it changed and an Undo per change, the calls that changed nothing
 // folded into one line; an error said plainly), what the agent writes as it comes, the approval asks of its run with their answers,
-// the spoiler gate with its control, and the message box: it grows with the draft, opens to take the page for a long one, says and
+// and the message box: it grows with the draft, opens to take the page for a long one, says and
 // sets what Enter does (`composer.ts`), stays live while the agent works with Stop beside Send, and carries the way to the latest
-// words when he reads further up. The thinking and a tool's arguments and answer can give away what is coming, so they show with the
-// gate open; the words he is given, what changed and its Undo show either way. Pure: the page gives it all.
+// words when he reads further up. Pure: the page gives it all.
 
 import type { TalkEntryShown, TalkShown } from "../../../shared/api";
 import { Badge, Banner, Button, Disclosure, Empty, IconButton, PageHeader, Pre, Section } from "../../../frontend/components";
@@ -28,15 +27,11 @@ export interface AssistantViewProps {
   shown: AssistantShown;
   /** The thread being started (no id yet) rather than one opened or none. */
   starting: boolean;
-  gateOpen: boolean;
-  /** Whose gate it is: this chat's, or the one of the work of no chat. */
-  gateOfChat: boolean;
   draft: string;
   /** A new thread goes into the chat (true) or into no chat. */
   inChat: boolean;
   /** No road to RPE, in words; null while there is one. */
   offline: string | null;
-  onGate(open: boolean): void;
   onDraft(text: string): void;
   onInChat(inChat: boolean): void;
   onOpen(id: string | null): void;
@@ -148,11 +143,11 @@ function ChangeLine(props: { row: ChangeRow; said: string | undefined; busy: boo
   );
 }
 
-function ToolEntry(props: { entry: Extract<TalkEntryShown, { kind: "tool" }>; thread: ThreadShown; gateOpen: boolean; onUndo(change: number): void }) {
+function ToolEntry(props: { entry: Extract<TalkEntryShown, { kind: "tool" }>; thread: ThreadShown; onUndo(change: number): void }) {
   const { entry, thread } = props;
   const { words, receipt } = answerParts(entry.answer);
   const running = entry.answer === "" && entry.error !== true && atWork(thread.talk);
-  const rows = changeRows(entry, entry.changes.length > 0 ? entry.changes : (receipt?.changes ?? []), props.gateOpen);
+  const rows = changeRows(entry, entry.changes.length > 0 ? entry.changes : (receipt?.changes ?? []));
   const title = toolTitle(entry.tool, entry.arguments);
   return (
     <li class="rpe-talk-tool lre-stack" data-entry={entry.id} data-tool={entry.tool}>
@@ -166,18 +161,14 @@ function ToolEntry(props: { entry: Extract<TalkEntryShown, { kind: "tool" }>; th
         </span>
         {entry.error === true ? <Badge tone="neg">failed</Badge> : running ? <Badge tone="accent">running</Badge> : null}
       </div>
-      {props.gateOpen ? (
-        <>
-          <Disclosure summary="What it was asked">
-            <Pre text={json(entry.arguments)} />
-          </Disclosure>
-          {words === "" ? null : (
-            <Disclosure summary={entry.error === true ? "How it failed" : "Its answer"}>
-              <Pre text={words} mono={false} />
-            </Disclosure>
-          )}
-        </>
-      ) : null}
+      <Disclosure summary="What it was asked">
+        <Pre text={json(entry.arguments)} />
+      </Disclosure>
+      {words === "" ? null : (
+        <Disclosure summary={entry.error === true ? "How it failed" : "Its answer"}>
+          <Pre text={words} mono={false} />
+        </Disclosure>
+      )}
       {receipt === null || receipt.changed.length === 0 || rows.some((row) => row.own) ? null : <p class="rpe-line" data-receipt>{`It changed: ${receipt.changed.join(", ")}.`}</p>}
       {rows.length === 0 ? null : (
         <ul class="rpe-plain lre-stack" data-changes>
@@ -190,10 +181,8 @@ function ToolEntry(props: { entry: Extract<TalkEntryShown, { kind: "tool" }>; th
   );
 }
 
-function Thinking(props: { text: string; open: boolean; live?: boolean; gateOpen: boolean }) {
+function Thinking(props: { text: string; open: boolean; live?: boolean }) {
   if (props.text === "") return null;
-  // Shut, a thinking that is over says nothing (the gate bar says what spoilers keep back); one under way says it is thinking.
-  if (!props.gateOpen) return props.live === true && props.open ? <p class="lre-muted rpe-line">It is thinking; its thinking shows with spoilers open.</p> : null;
   return (
     <Disclosure summary={props.live === true && props.open ? "Its thinking, as it comes" : "Its thinking"} defaultOpen={props.open}>
       <Pre text={props.text} mono={false} live={props.live} />
@@ -206,7 +195,7 @@ function answerer(definition: string | undefined): string {
   return definition === undefined || definition === "" || definition === "assistant" ? "Assistant" : definition;
 }
 
-function Entry(props: { entry: TalkEntryShown; thread: ThreadShown; gateOpen: boolean; onUndo(change: number): void }) {
+function Entry(props: { entry: TalkEntryShown; thread: ThreadShown; onUndo(change: number): void }) {
   const { entry } = props;
   if (entry.kind === "user") {
     const joined = joinedWords(entry);
@@ -225,24 +214,24 @@ function Entry(props: { entry: TalkEntryShown; thread: ThreadShown; gateOpen: bo
     return (
       <li class="rpe-talk-agent lre-stack" data-entry={entry.id}>
         {said ? <span class="rpe-meta rpe-talk-who">{`${answerer(entry.agent.definition)} · ${when(entry.at)}`}</span> : null}
-        <Thinking text={entry.thinking ?? ""} open={false} gateOpen={props.gateOpen} />
+        <Thinking text={entry.thinking ?? ""} open={false} />
         {entry.text === "" ? null : markdown(entry.text, "rpe-written-text")}
         {entry.error === true ? <p class="lre-neg rpe-line">This answer failed or was stopped before it was done.</p> : null}
       </li>
     );
   }
-  return <ToolEntry entry={entry} thread={props.thread} gateOpen={props.gateOpen} onUndo={props.onUndo} />;
+  return <ToolEntry entry={entry} thread={props.thread} onUndo={props.onUndo} />;
 }
 
 /** What the agent writes as it comes, after the entries read. */
-function TailView(props: { tail: Tail; gateOpen: boolean; working: boolean }) {
+function TailView(props: { tail: Tail; working: boolean }) {
   const { tail } = props;
   if (tail.thinking === "" && tail.content === "" && tail.progress === null && tail.error === null) return props.working ? <p class="lre-muted rpe-line" data-talk-working>It is at work…</p> : null;
   return (
     <li class="rpe-talk-agent lre-stack" data-talk-tail>
       {tail.content === "" ? null : <span class="rpe-meta rpe-talk-who">Assistant · writing now</span>}
       {tail.progress === null ? null : <p class="lre-muted rpe-line">{tail.progress}</p>}
-      <Thinking text={tail.thinking} open={tail.content === ""} live={tail.content === ""} gateOpen={props.gateOpen} />
+      <Thinking text={tail.thinking} open={tail.content === ""} live={tail.content === ""} />
       {tail.content === "" ? null : markdown(tail.content, "rpe-written-text rpe-stream")}
       {tail.error === null ? null : <p class="lre-neg rpe-line">{`Its answer failed: ${tail.error}`}</p>}
     </li>
@@ -277,64 +266,43 @@ function AskLine(props: { ask: Ask; busy: boolean; onAnswer(go: boolean): void }
   );
 }
 
-/** What the gate shut keeps back, in words. */
-function shutWords(ofChat: boolean): string {
-  return ofChat ? "Spoilers are hidden: it keeps back what your character does not know." : "Spoilers are hidden: it keeps back secrets of the chats it reads.";
-}
-
-function GateBar(props: { open: boolean; ofChat: boolean; onGate(open: boolean): void }) {
-  return (
-    <div class="lre-spread rpe-gatebar" data-gate={props.open ? "open" : "shut"}>
-      {props.open ? <Badge tone="gm">{props.ofChat ? "Spoilers shown for this chat" : "Spoilers shown for work of no chat"}</Badge> : <span class="rpe-meta">{shutWords(props.ofChat)}</span>}
-      <Button size="sm" variant="ghost" onClick={() => props.onGate(!props.open)}>
-        {props.open ? "Hide them" : "Show them"}
-      </Button>
-    </div>
-  );
-}
-
 /** Closes the menu a press in it came from. */
 function shutMenu(event: MouseEvent): void {
   (event.currentTarget as HTMLElement | null)?.closest("details")?.removeAttribute("open");
 }
 
-/** A thread's ⋯ menu in its header: the spoiler gate, with what it keeps back, and Close thread; out of the conversation's way. */
-function ThreadMenu(props: { gateOpen: boolean; gateOfChat: boolean; onGate(open: boolean): void; close: { busy: boolean; onClose(): void } | null }) {
+/** A thread's ⋯ menu in its header: Close thread, out of the conversation's way. It closes on Escape, giving the keys back to its button, and after any of its items is pressed. */
+function ThreadMenu(props: { close: { busy: boolean; onClose(): void } }) {
   return (
-    <details class="rpe-talk-menu" data-talk-menu data-gate={props.gateOpen ? "open" : "shut"}>
+    <details
+      class="rpe-talk-menu"
+      data-talk-menu
+      onKeyDown={(event) => {
+        const menu = event.currentTarget as HTMLDetailsElement;
+        if (event.key !== "Escape" || !menu.open) return;
+        event.preventDefault();
+        menu.removeAttribute("open");
+        menu.querySelector("summary")?.focus();
+      }}
+    >
       <summary class="lre-iconbtn ghost" aria-label="The thread's menu" title="The thread's menu">
         <Icon name="more" />
       </summary>
       <div class="rpe-talk-menu-list" role="group" aria-label="The thread's menu">
         <button
           type="button"
+          disabled={props.close.busy}
           onClick={(event) => {
             shutMenu(event);
-            props.onGate(!props.gateOpen);
+            props.close.onClose();
           }}
         >
-          <Icon name={props.gateOpen ? "eye-off" : "eye"} size={16} />
+          <Icon name="close" size={16} />
           <span class="rpe-talk-menu-words">
-            <span>{props.gateOpen ? "Hide spoilers" : "Show spoilers"}</span>
-            <span class="rpe-meta">{props.gateOpen ? (props.gateOfChat ? "They are shown for this chat." : "They are shown for work of no chat.") : shutWords(props.gateOfChat)}</span>
+            <span>Close thread</span>
+            <span class="rpe-meta">It stays listed, and a message opens it again.</span>
           </span>
         </button>
-        {props.close === null ? null : (
-          <button
-            type="button"
-            disabled={props.close.busy}
-            onClick={(event) => {
-              shutMenu(event);
-              props.close?.onClose();
-            }}
-          >
-            <Icon name="close" size={16} />
-            <span class="rpe-talk-menu-words">
-              <span>Close thread</span>
-              <span class="rpe-meta">It stays listed, and a message opens it again.</span>
-            </span>
-          </button>
-        )}
       </div>
     </details>
   );
@@ -465,20 +433,20 @@ function ThreadView(props: AssistantViewProps & { thread: ThreadShown }) {
       <ol class="rpe-plain lre-stack rpe-talk" data-talk-entries>
         {threadRows(thread.entries).map((row) =>
           "entry" in row ? (
-            <Entry key={row.entry.id} entry={row.entry} thread={thread} gateOpen={props.gateOpen} onUndo={props.onUndo} />
+            <Entry key={row.entry.id} entry={row.entry} thread={thread} onUndo={props.onUndo} />
           ) : (
             <li key={row.work[0]?.id} class="rpe-talk-work" data-talk-work={row.work.length}>
               <Disclosure summary={row.summary}>
                 <ol class="rpe-plain lre-stack rpe-talk">
                   {row.work.map((entry) => (
-                    <Entry key={entry.id} entry={entry} thread={thread} gateOpen={props.gateOpen} onUndo={props.onUndo} />
+                    <Entry key={entry.id} entry={entry} thread={thread} onUndo={props.onUndo} />
                   ))}
                 </ol>
               </Disclosure>
             </li>
           ),
         )}
-        <TailView tail={thread.tail} gateOpen={props.gateOpen} working={working} />
+        <TailView tail={thread.tail} working={working} />
       </ol>
       {thread.asks.length === 0 ? null : (
         <ul class="rpe-plain lre-stack" data-talk-asks-waiting>
@@ -517,7 +485,7 @@ export function AssistantView(props: AssistantViewProps) {
   return (
     <div class="lre-stack rpe-page" data-page="assistant">
       {opened ? (
-        // In a thread its title, the way back and its menu (the spoiler gate, Close thread) stay in reach at the top of the view, and
+        // In a thread its title, the way back and its menu (Close thread) stay in reach at the top of the view, and
         // nothing else stands above the conversation.
         <div class="rpe-talk-head">
           <PageHeader
@@ -525,12 +493,7 @@ export function AssistantView(props: AssistantViewProps) {
             {...(shown.thread === null ? {} : { subtitle: `${shown.thread.talk.chat === null ? "Of no chat" : "Of this chat"} · opened ${when(shown.thread.talk.opened)}${shown.thread.talk.state === "closed" ? " · closed" : ""}` })}
             onBack={() => props.onOpen(null)}
             backLabel="the threads"
-            actions={
-              <>
-                {props.gateOpen ? <Badge tone="gm">Spoilers shown</Badge> : null}
-                <ThreadMenu gateOpen={props.gateOpen} gateOfChat={props.gateOfChat} onGate={props.onGate} close={shown.thread !== null && shown.thread.talk.state === "open" ? { busy: shown.thread.busy === "close", onClose: props.onClose } : null} />
-              </>
-            }
+            actions={shown.thread !== null && shown.thread.talk.state === "open" ? <ThreadMenu close={{ busy: shown.thread.busy === "close", onClose: props.onClose }} /> : undefined}
           />
         </div>
       ) : (
@@ -546,7 +509,6 @@ export function AssistantView(props: AssistantViewProps) {
           <span>{shown.unavailable}</span>
         </Banner>
       )}
-      {opened ? null : <GateBar open={props.gateOpen} ofChat={props.gateOfChat} onGate={props.onGate} />}
       <div class="rpe-files-split" data-open={opened ? "yes" : "no"}>
         <div class="rpe-files-browser lre-stack" data-talk-lists>
           <Button variant="primary" icon="plus" onClick={props.onStart}>

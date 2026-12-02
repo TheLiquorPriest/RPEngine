@@ -393,7 +393,7 @@ export interface Turns {
   hide: HistoryHide;
   /** The Assistant's threads (`talk.ts`): opened and sent to, their ids and chats, what their tools changed, for the talk routes. */
   talks: Talks;
-  /** His own jobs (`own-jobs.ts`): which jobs the Assistant's families reach, and the gate each was started with. */
+  /** His own jobs (`own-jobs.ts`): which jobs the Assistant's families reach. */
   ownJobs: OwnJobs;
   /** Whether the Assistant's families reach a run: a thread, or a job he started himself. */
   reaches(scope: RunScope): Promise<boolean>;
@@ -761,9 +761,8 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     return into === null ? scope : { ...scope, turn: into };
   };
   const lorePorts = lorePort(lore, loreIndex);
-  // The Assistant's threads: their ids and chats, what their tools changed, the gate each message came with, given as `talk:gate`; and
-  // his own jobs, which reach the same families, each with a gate of its own.
-  const talks = new Talks({ db: app.db, writes: app.writes, store, files, live: app.live, log: app.log, now: () => clock.now(), harness: () => harness, place, jobs: ownJobs });
+  // The Assistant's threads: their ids and chats, what their tools changed, and `talk:gate`, which tells a thread from a job of his.
+  const talks = new Talks({ db: app.db, writes: app.writes, store, files, live: app.live, log: app.log, now: () => clock.now(), harness: () => harness, place });
   // A job's end is told through `events.job`, which records it; the lane, made below, brings the sessions of its turn up to date. Each
   // change of a job's state is told to every page that follows his jobs, by the job's row, its brief cut as the shared levels say now: a
   // page that has the job open reads it whole by its id. What tools an agent's definition holds is RPH's reading of the definition in

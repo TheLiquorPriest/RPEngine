@@ -357,7 +357,7 @@ export const turnReply = shape.named(
   shape.object({
     ...rowFields,
     chat: T,
-    intent: field(nullable(T), "The lead's intent record as it was written (plan §10.3); null when it wrote none. Shown behind the spoiler gate."),
+    intent: field(nullable(T), "The lead's intent record as it was written (plan §10.3); null when it wrote none."),
     reply: field(replySoFar, "What its latest run sent to the chat so far."),
     emptyReply: field(
       nullable(T),

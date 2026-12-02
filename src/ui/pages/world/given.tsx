@@ -1,7 +1,7 @@
 // The World page's As given (plan §6.9, §5.3): the world state exactly as the Author was given it at the start of a
 // turn, as the text kept in that turn's folder (`world-state.md`), for the turn the page's picker names (the newest
 // turn on the chat's path when none). A turn whose folder was pruned no longer holds it, and the page says so in a
-// line. The text is the layout's own words, secrets included, so the page shows it behind its spoiler gate.
+// line. The text is the layout's own words, secrets included.
 
 import type { TurnId, TurnRow } from "../../../shared/api";
 import { Banner, Pre } from "../../../frontend/components";

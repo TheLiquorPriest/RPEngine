@@ -32,4 +32,4 @@ function Runs(props: { views: readonly RunShown[]; runs: readonly RunNode[]; now
 }
 
 
-export const section: TurnSection = { id: "runs", order: 30, title: "Its runs", spoiler: false, body: ({ turn, runs, now }) => (turn.runs.length < 2 ? null : <Runs views={turn.runs} runs={runs} now={now} />) };
+export const section: TurnSection = { id: "runs", order: 30, title: "Its runs", body: ({ turn, runs, now }) => (turn.runs.length < 2 ? null : <Runs views={turn.runs} runs={runs} now={now} />) };

@@ -7,7 +7,6 @@ export const section: TurnSection = {
   id: "asked",
   order: 45,
   title: "What you asked for",
-  spoiler: false,
   body: ({ turn }) => {
     const again = turn.kind === "swipe" || turn.kind === "regenerate";
     const separated = turn.asked.some((line) => feedbackOf(line) !== null);

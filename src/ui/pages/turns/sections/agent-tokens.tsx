@@ -18,4 +18,4 @@ function TokensByAgent(props: { run: RunNode }) {
 }
 
 
-export const section: TurnSection = { id: "agent-tokens", order: 70, title: "Tokens by agent", spoiler: true, body: ({ turn, runs }) => (runs.some((run) => run.agents.size > 0) ? <EachRun runs={runs} views={turn.runs} part={(run) => <TokensByAgent run={run} />} /> : null) };
+export const section: TurnSection = { id: "agent-tokens", order: 70, title: "Tokens by agent", body: ({ turn, runs }) => (runs.some((run) => run.agents.size > 0) ? <EachRun runs={runs} views={turn.runs} part={(run) => <TokensByAgent run={run} />} /> : null) };

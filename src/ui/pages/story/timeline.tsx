@@ -1,7 +1,6 @@
 // The timeline (plan §8.1, §14 Story): the chat's chapters, scenes and beats as one list in the chat's order, a page at a time, each beat beside
 // the prose it stands for (the chat's own messages, read for the page's beats), so the Author's understanding is checked against the chat
-// itself. Each item can be struck, or corrected, as his own change. This sits behind the spoiler gate: the Author's summaries can give away
-// what it means to do next, and nothing of it is read while the gate is shut.
+// itself. Each item can be struck, or corrected, as his own change.
 
 import { useEffect, useState } from "preact/hooks";
 import type { ChatMessageShown, StoryItemRow, StoryTimelineRow } from "../../../shared/api";

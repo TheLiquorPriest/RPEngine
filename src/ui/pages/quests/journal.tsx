@@ -1,6 +1,6 @@
 // The player's journal (plan §8.3, §14 Quests, scenario 31): each quest he may see, drawn from the Author's records and cut by what each quest lets him
-// see: the whole quest, or only its name and the stages named, or nothing, and a quest that shows him nothing is absent, with no count. It stands
-// outside the spoiler gate, because the route gives only what he may see; the stage's condition is left to the record behind the gate.
+// see: the whole quest, or only its name and the stages named, or nothing, and a quest that shows him nothing is absent, with no count. The route
+// gives only what he may see; the stage's condition is left to the record.
 
 import type { Journal, JournalQuestRow, QuestStageRow } from "../../../shared/api";
 import { Badge, Banner, Row, Section } from "../../../frontend/components";

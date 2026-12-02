@@ -59,7 +59,7 @@ export type JournalAnswer = Infer<typeof journalReply>;
 
 const recordRow = shape.named(
   "QuestRecordRow",
-  "A quest of the chat as the record holds it, whatever the player may see (the Quests page keeps it behind its spoiler gate): what it is, its stages with their calls, who and where, its stakes, how it was shown to the player and where it came from.",
+  "A quest of the chat as the record holds it, whatever the player may see: what it is, its stages with their calls, who and where, its stakes, how it was shown to the player and where it came from.",
   shape.object({
     ...record,
     thread: nullable(T),

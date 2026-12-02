@@ -10,4 +10,4 @@ arguments:
   at: "A JSON pointer into the answer, to read a part of it; left out, the whole."
   offset: "Where to begin reading the answer's text, a piece at a time, when it is longer than one answer holds."
 ---
-Reads the World page's history of one value by turn: every change along the chat's path, at its head or up to a turn, that wrote the part asked for of the level asked for, newest first, a page at a time; each with its turn, lane, who made it, its marks and reports, and for a fact the later exact record that settled it. It holds everything, secrets included, so keep to what the player's character knows while the spoiler gate is shut. It changes nothing.
+Reads the World page's history of one value by turn: every change along the chat's path, at its head or up to a turn, that wrote the part asked for of the level asked for, newest first, a page at a time; each with its turn, lane, who made it, its marks and reports, and for a fact the later exact record that settled it. It holds everything, secrets included. It changes nothing.

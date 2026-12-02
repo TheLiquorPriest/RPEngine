@@ -1,7 +1,7 @@
 // What a user does on the GM page, as functions (plan §14): the GM reads (`gmReads`: the GM view of the chat, a person's day, whose
 // routines the chat changed), and his own edit, its Undo, a time control and a change to what the chat plays by. The GM routes and the
 // Assistant's `gm_desk` tools both call these, so the one read and the one write are never done twice. Reads are everything as it
-// stands, secrets included: the page keeps them behind its spoiler gate, and a tool behind the thread's.
+// stands, secrets included.
 
 import { type JsonValue, isRecord } from "../shared/json";
 import type { Store } from "../store";

@@ -12,7 +12,6 @@ export const section: TurnSection = {
   id: "open",
   order: 110,
   title: "What is still open",
-  spoiler: true,
   body: ({ turn }) => {
     const next = nextOf(turn.record);
     const reported = turn.changes.flatMap((l) => l.changes.filter((c) => c.reports.length > 0).map((c) => ({ lane: l.lane, change: c })));

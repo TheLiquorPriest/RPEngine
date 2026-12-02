@@ -244,7 +244,7 @@ export function popSheet(ui: UiState): UiState {
 /**
  * Opens the host's active chat. What was open over the last one closes first: the float overlays
  * and every Play sheet, since a sheet asks its chat for its entity's detail (`lre.view.open`) and
- * the new chat's player opened nothing. The World page closes its own spoiler gate on the change.
+ * the new chat's player opened nothing.
  */
 export function switchChat(app: Pick<App, "client" | "ui" | "overlays">, chatId: ChatId | null): void {
   const now = app.client.getState();

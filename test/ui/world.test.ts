@@ -9,7 +9,6 @@ import { act } from "preact/test-utils";
 import type { OwnValues, WorldBetweenReply, WorldOverviewReply, WorldReply, WorldStateLine } from "../../src/shared/api";
 import { AppContext, type UiApp } from "../../src/ui/app";
 import { RpeError, type RpeClient } from "../../src/ui/client";
-import { createGate } from "../../src/ui/gate";
 import { readWorld, WORLD_START, WorldPage, type WorldQuery, type WorldResult, WorldView, type WorldViewProps } from "../../src/ui/pages/world";
 import { BrowseView, type BrowseViewProps } from "../../src/ui/pages/world/browse";
 import { BetweenView, type BetweenViewProps, changeWords } from "../../src/ui/pages/world/between";
@@ -23,16 +22,9 @@ import { CHAT, EARLIER, worldAt } from "./recorded";
 import { banners, elements, expand, press, textOf } from "./vnodes";
 import { FOUND, NO_PEOPLE, OVERVIEW, PEOPLE_FIRST, PEOPLE_LAST, QUESTS } from "./world-state-recorded";
 
-/** A gate with this chat's spoilers shown. */
-function openGate() {
-  const gate = createGate();
-  gate.open(CHAT);
-  return gate;
-}
-
 function worldView(answer: WorldReply | null, over: Partial<WorldViewProps> = {}): { text: string; tree: unknown; asked: WorldQuery[] } {
   const asked: WorldQuery[] = [];
-  const props: WorldViewProps = { query: { ...WORLD_START, at: answer?.at ?? "world" }, answer, loading: false, problem: null, turns: EARLIER, gateOpen: true, onOpenGate: () => undefined, onCloseGate: () => undefined, onQuery: (next) => asked.push(next), ...over };
+  const props: WorldViewProps = { query: { ...WORLD_START, at: answer?.at ?? "world" }, answer, loading: false, problem: null, turns: EARLIER, onQuery: (next) => asked.push(next), ...over };
   const tree = expand(h(WorldView, props));
   return { text: textOf(tree), tree, asked };
 }
@@ -47,18 +39,12 @@ function partOf(tree: unknown, mark: string, value: string) {
 describe("the World page", () => {
   const point = worldAt("place:calder-point", 1);
 
-  test("nothing of the tree's values or counts shows until the gate is opened", () => {
-    const shut = worldView(point, { gateOpen: false });
-    expect(shut.text).toContain("Spoilers are hidden");
-    expect(shut.text).not.toContain("Calder Point");
-    expect(shut.text).not.toContain("2 people");
-    expect(elements(shut.tree).some((e) => typeof e.props["data-node"] === "string")).toBe(false);
-  });
-
-  test("the things browser mounts only with the gate open", () => {
+  test("the tree's values and the things browser show as the page opens", () => {
     const slots = { things: h("p", { "data-mark": "browser" }, "the things browser") };
-    expect(worldView(point, { gateOpen: false, slots }).text).not.toContain("the things browser");
-    expect(worldView(point, { slots }).text).toContain("the things browser");
+    const opened = worldView(point, { slots });
+    expect(opened.text).toContain("Calder Point");
+    expect(opened.text).toContain("the things browser");
+    expect(elements(opened.tree).some((e) => typeof e.props["data-node"] === "string")).toBe(true);
   });
 
   test("each value says where it comes from and what wrote it, and the facts under its key stand beside it, not in its place", () => {
@@ -164,7 +150,7 @@ describe("the World page as it reads the chat's turns", () => {
         };
         const root = page.document.createElement("div") as PageElement;
         await act(() => {
-          render(h(AppContext.Provider, { value: { client, gate: openGate(), kept: () => new Promise(() => undefined) } as unknown as UiApp }, h(WorldPage, { chat: CHAT, at: ["world"] })), root as unknown as HTMLElement);
+          render(h(AppContext.Provider, { value: { client, kept: () => new Promise(() => undefined) } as unknown as UiApp }, h(WorldPage, { chat: CHAT, at: ["world"] })), root as unknown as HTMLElement);
         });
         // The reads begin once the page is drawn; their answers are drawn once they are in.
         await act(() => settle());
@@ -199,11 +185,9 @@ class Caught extends Component<{ into: unknown[]; children?: ComponentChildren }
 
 describe("the World page as the web app draws it", () => {
   // The web app gives its pages the page's own app and none of the kept views' (`useApp` of the extension's frontend throws without it).
-  for (const [name, own, gate] of [
-    ["a chat that plays a world, spoilers hidden", PLAYED_OWN, false],
-    ["a chat that plays a world, spoilers shown", PLAYED_OWN, true],
-    ["a chat that plays no world, spoilers hidden", { world: false }, false],
-    ["a chat that plays no world, spoilers shown", { world: false }, true],
+  for (const [name, own] of [
+    ["a chat that plays a world", PLAYED_OWN],
+    ["a chat that plays no world", { world: false }],
   ] as const) {
     test(`${name}: its head and For this chat are drawn once, nothing throws while drawing, and leaving the page takes all of it away`, async () => {
       const page = openPage();
@@ -218,12 +202,10 @@ describe("the World page as the web app draws it", () => {
             return Promise.reject(new Error("not read here"));
           }) as RpeClient["call"],
         };
-        const opened = createGate();
-        if (gate) opened.open(CHAT);
         const errors: unknown[] = [];
         const root = page.document.createElement("div") as PageElement;
         await act(() => {
-          render(h(AppContext.Provider, { value: { client, gate: opened, kept: () => new Promise(() => undefined) } as unknown as UiApp }, h(Caught, { into: errors }, h(WorldPage, { chat: CHAT, at: ["world"] }))), root as unknown as HTMLElement);
+          render(h(AppContext.Provider, { value: { client, kept: () => new Promise(() => undefined) } as unknown as UiApp }, h(Caught, { into: errors }, h(WorldPage, { chat: CHAT, at: ["world"] }))), root as unknown as HTMLElement);
         });
         await act(() => settle());
         expect(errors.map(String)).toEqual([]);
@@ -346,7 +328,7 @@ describe("the World page's bar of views", () => {
       };
       const root = page.document.createElement("div") as PageElement;
       await act(() => {
-        render(h(AppContext.Provider, { value: { client, gate: openGate(), kept: () => new Promise(() => undefined) } as unknown as UiApp }, h(WorldPage, { chat: CHAT })), root as unknown as HTMLElement);
+        render(h(AppContext.Provider, { value: { client, kept: () => new Promise(() => undefined) } as unknown as UiApp }, h(WorldPage, { chat: CHAT })), root as unknown as HTMLElement);
       });
       await act(() => settle());
       const bar = () => root.querySelectorAll(".lre-seg").find((e) => e.getAttribute("aria-label") === "Views of the world")?.querySelectorAll("button") ?? [];
@@ -373,7 +355,7 @@ describe("the World page's bar of views", () => {
       expect(root.childNodes).toHaveLength(0);
       // A link that carries an address of a level lands in the tree, at that level.
       await act(() => {
-        render(h(AppContext.Provider, { value: { client, gate: openGate(), kept: () => new Promise(() => undefined) } as unknown as UiApp }, h(WorldPage, { chat: CHAT, at: ["world"] })), root as unknown as HTMLElement);
+        render(h(AppContext.Provider, { value: { client, kept: () => new Promise(() => undefined) } as unknown as UiApp }, h(WorldPage, { chat: CHAT, at: ["world"] })), root as unknown as HTMLElement);
       });
       await act(() => settle());
       expect(bar().map((b) => b.getAttribute("aria-pressed"))).toEqual(["false", "false", "true", "false", "false"]);
@@ -542,7 +524,7 @@ describe("the World page's Browse and the detail of a thing", () => {
       };
       const root = page.document.createElement("div") as PageElement;
       await act(() => {
-        render(h(AppContext.Provider, { value: { client, gate: openGate(), kept: () => new Promise(() => undefined) } as unknown as UiApp }, h(WorldPage, { chat: CHAT })), root as unknown as HTMLElement);
+        render(h(AppContext.Provider, { value: { client, kept: () => new Promise(() => undefined) } as unknown as UiApp }, h(WorldPage, { chat: CHAT })), root as unknown as HTMLElement);
       });
       await act(() => settle());
       const button = (words: string) => root.querySelectorAll("button").find((b) => b.textContent === words);

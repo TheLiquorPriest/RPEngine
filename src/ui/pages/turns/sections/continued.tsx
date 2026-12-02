@@ -14,7 +14,6 @@ export const section: TurnSection = {
   id: "continued",
   order: 35,
   title: "Where a continue went on from",
-  spoiler: false,
   body: ({ turn }) => {
     const lines = turn.runs.flatMap((run) => {
       const words = tieWords(run, turn.message);

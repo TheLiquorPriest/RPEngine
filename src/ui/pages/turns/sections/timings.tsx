@@ -29,4 +29,4 @@ function Timings(props: { turn: TurnReply }) {
 }
 
 
-export const section: TurnSection = { id: "timings", order: 10, title: "Timings", spoiler: false, body: ({ turn }) => <Timings turn={turn} /> };
+export const section: TurnSection = { id: "timings", order: 10, title: "Timings", body: ({ turn }) => <Timings turn={turn} /> };

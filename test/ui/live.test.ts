@@ -1,6 +1,6 @@
 // What the Live page shows, read from its view as drawn: for each run going on its head, Stop and the reply
-// as far as it has streamed, with the intent record and the agents behind the spoiler gate until the player
-// opens it; Stop is there while a run goes on, for that run alone, in its chat.
+// as far as it has streamed, with the intent record and the agents; Stop is there while a run goes on, for
+// that run alone, in its chat.
 
 import { describe, expect, test } from "bun:test";
 import { h } from "preact";
@@ -20,11 +20,8 @@ function liveView(runs: readonly (RunNode | null)[], over: Partial<LiveViewProps
     loading: false,
     problem: null,
     now: shown[0]?.lastAt ?? 0,
-    gateOpen: false,
     stops: [],
     onStop: () => pressed.push("stop"),
-    onOpenGate: () => pressed.push("open"),
-    onCloseGate: () => pressed.push("close"),
     onOpenTurn: () => pressed.push("turn"),
     ...over,
   };
@@ -39,19 +36,16 @@ describe("the Live page", () => {
   // Midway through the Author's writing: three pieces of the reply have gone to the chat.
   const midway = newest(RECORDED.slice(0, 54));
 
-  test("while a turn runs: its head, Stop, and the reply as far as it has streamed; the agents behind the gate", () => {
+  test("while a turn runs: its head, Stop, the reply as far as it has streamed, its intent record and its agents", () => {
     expect(midway?.outcome).toBeNull();
-    const shut = liveView([midway]);
-    expect(shut.text).toContain("Running now");
-    expect(shut.text).toContain(midway?.reply.text.slice(0, 20) ?? "");
-    expect(shut.text).not.toContain(INTENT.split("\n")[0] as string);
-    press(shut.tree, "Stop");
-    expect(shut.pressed).toEqual(["stop"]);
+    const shown = liveView([midway]);
+    expect(shown.text).toContain("Running now");
+    expect(shown.text).toContain(midway?.reply.text.slice(0, 20) ?? "");
+    expect(shown.text).toContain(INTENT.split("\n")[0] as string);
+    expect(elements(shown.tree).filter((e) => e.type === "details" && e.props["data-agent"] !== undefined).length).toBe(3);
+    press(shown.tree, "Stop");
+    expect(shown.pressed).toEqual(["stop"]);
     expect(liveView([midway], { stops: [{ chat: CHAT, run: RUN_FIRST, problem: null }] }).text).toContain("Stopping…");
-
-    const open = liveView([midway], { gateOpen: true });
-    expect(open.text).toContain(INTENT.split("\n")[0] as string);
-    expect(elements(open.tree).filter((e) => e.type === "details" && e.props["data-agent"] !== undefined).length).toBe(3);
   });
 
   test("once it has ended, it shows the run as it ended, with no Stop", () => {
@@ -98,7 +92,7 @@ describe("the Live page's Stop", () => {
     const refusal = "RPE answered 503.";
     const unread = "RPE has no turn turn-31 in this chat.";
     const shown = liveView([first], { stops: [pressed({ problem: refusal })], problem: unread });
-    const said = banners(shown.tree).filter((b) => b.title !== "Spoilers are hidden");
+    const said = banners(shown.tree);
     expect(said.map((b) => [b.title, b.text.includes(refusal), b.text.includes(unread)])).toEqual([
       ["Part of this chat could not be read", false, true],
       ["Stop did not go through", true, false],

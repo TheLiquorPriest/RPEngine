@@ -1,10 +1,10 @@
 // The Upgrade preview (DESIGN §4.3 `migrate`): what an Upgrade with picks would bring into the
 // chat, entity by entity and part by part, each with the pick it defaults to and why, worded for
 // the world's owner. It words the very plan the fold applies (`planUpgrade`), so the defaults shown
-// are the fold's. An Upgrade is the owner's tool, like the GM view, so secret entities are listed,
-// but behind the same kind of spoiler gate: a row, a change or a track line that would give a
-// secret away (someone or somewhere the POV can't see, a track it doesn't know) is marked `secret`,
-// and Settings shows it as "A hidden change" until the owner opens the gate. A company made a trust
+// are the fold's. An Upgrade is the owner's tool, like the GM view, so secret entities are listed
+// as they are: a row, a change or a track line that would give a secret away (someone or somewhere
+// the POV can't see, a track it doesn't know) is marked `secret`, which the preview shows as out of
+// the player's sight. A company made a trust
 // or a trust a company (Build's Change what it is, 6.16) is one change, "Change what it is": its
 // kind, its fields and the memberships that seat its trustees, taken or kept together.
 
@@ -46,7 +46,7 @@ function byDefault(touched: boolean): Pick<UpgradeChange, "pick" | "why" | "opti
 
 export function upgradePreview(reg: Registry, plan: UpgradePlan, state: Readonly<WorldState>, after: WorldDoc, inForce: WorldDoc): UpgradePreview {
   const pov = inForce.pov;
-  // What the POV may see, in both revisions: one hiding it is enough to keep it behind the gate.
+  // What the POV may see, in both revisions: one hiding it is enough to mark it.
   // Someone new is shown only when the revision makes them public: nobody can know them yet.
   const entityShown = (id: string): boolean => (own(state.entities, id) ? canSeeEntity(reg, inForce, state, pov, id) && canSeeEntity(reg, after, state, pov, id) : visibilityOf(own(after.entities, id)?.visibility) === "public");
   const placeShown = (id: string): boolean => [inForce, after].every((w) => !own(w.places, id) || canSeePlace(reg, w, state, pov, id));

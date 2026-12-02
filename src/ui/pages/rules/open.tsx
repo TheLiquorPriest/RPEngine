@@ -8,7 +8,6 @@ import { useApp } from "../../app";
 import { Badge, Banner, Button, Section } from "../../../frontend/components";
 import { replyOf } from "../../client";
 import { useRead } from "../../reading";
-import { useSelect } from "../../store";
 import { useUiSetting } from "../../ui-settings";
 import type { RuleView } from "../../../shared/api";
 import { counted, errorWords, LEVEL_WORDS, when } from "../../words";
@@ -51,7 +50,6 @@ function Tester(props: { chat: string; rule: RuleView; onTurn(turn: string): voi
   const app = useApp();
   const { chat, rule } = props;
   const perPage = useUiSetting("turnsAtATime");
-  const gate = useSelect(app.gate, (open) => open.has(chat));
   const turns = useRead(() => app.client.call("GET /api/v1/chats/:chat/turns", { chat }, { query: { limit: perPage } }).then((answer) => ("joined" in answer ? { turns: [] as TurnRow[], more: false } : answer)), [chat]);
   const [picked, setPicked] = useState("");
   const [busy, setBusy] = useState(false);
@@ -111,7 +109,7 @@ function Tester(props: { chat: string; rule: RuleView; onTurn(turn: string): voi
           </p>
           <ul class="rpe-plain lre-stack">
             {result.firings.map((f, i) => (
-              <FiringLine key={i} firing={f} gate={gate} />
+              <FiringLine key={i} firing={f} />
             ))}
           </ul>
         </div>

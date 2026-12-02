@@ -4,7 +4,7 @@
 // the facts recorded beside them, what it holds, its typed systems, and each value's history, turn by turn;
 // with the ways on: its level in the tree, its page for a person, a place or a quest, and the GM page to edit a
 // person. A quest is no level of the tree: its record is the Quests page's, so the detail names it and goes there.
-// It reads everything, secrets included, so the page shows it behind its spoiler gate.
+// It reads everything, secrets included.
 
 import { useEffect, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";

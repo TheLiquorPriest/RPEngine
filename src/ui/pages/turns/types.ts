@@ -43,9 +43,9 @@ export interface TurnParts {
   loreRows?: readonly TurnLoreRow[] | null;
   /** Who was on stage for the turn and who has a perception of it; null until read. */
   stage?: StageTurn | null;
-  /** The turn's review card and the record an old engine kept for a carried reply; read once the spoiler gate is open. */
+  /** The turn's review card and the record an old engine kept for a carried reply. */
   review?: ReviewShown;
-  /** Where the turn's tokens went, from the rows kept of its model calls, read once the spoiler gate is open; null until read. */
+  /** Where the turn's tokens went, from the rows kept of its model calls; null until read. */
   use?: TurnUseReply | null;
   onOpenQuest?(id: string): void;
   /** Opens a setting on the Settings page, by its key. */
@@ -57,12 +57,11 @@ export interface TurnParts {
   onCloseFile(): void;
 }
 
-/** One part of the Turn page, a module of its own under `sections/`: its place, its title, whether it sits behind the spoiler gate, and its body (null when the turn has nothing for it). */
+/** One part of the Turn page, a module of its own under `sections/`: its place, its title, and its body (null when the turn has nothing for it). */
 export interface TurnSection {
   id: string;
   /** Where it stands among the sections, the lowest first. */
   order: number;
   title: string;
-  spoiler: boolean;
   body(parts: TurnParts): ComponentChildren | null;
 }

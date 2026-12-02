@@ -30,4 +30,4 @@ function LaneSummary(props: { turn: TurnReply }) {
   );
 }
 
-export const section: TurnSection = { id: "lanes-summary", order: 100, title: "Changes by lane", spoiler: false, body: ({ turn }) => <LaneSummary turn={turn} /> };
+export const section: TurnSection = { id: "lanes-summary", order: 100, title: "Changes by lane", body: ({ turn }) => <LaneSummary turn={turn} /> };

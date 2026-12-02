@@ -1,7 +1,7 @@
 // Every view a shipped definition's `given:` names is served: at a chat's newest turn, the Agents page's read of what each definition is
 // given finds every name of RPE's that each shipped definition lists, none missing (RPH's own kinds it finds itself at the run). A job
-// he starts that runs the Assistant's definition, started with no gate, is given its `talk:gate` in a job's words and as shut, with no
-// warn, of a chat or of none. Played on the turn bed with the scripted model. Every name is invented.
+// he starts that runs the Assistant's definition is given its `talk:gate` in a job's words, with no warn, of a chat or of none. Played
+// on the turn bed with the scripted model. Every name is invented.
 
 import { afterEach, expect, test } from "bun:test";
 import { readdir } from "node:fs/promises";
@@ -48,7 +48,7 @@ async function played(b: TurnBed): Promise<void> {
   await settledTurn(b, out.generationId!);
 }
 
-test("a job that runs the Assistant's definition, of a chat or of none, is given the gate as shut and every view it names, with no warn", async () => {
+test("a job that runs the Assistant's definition, of a chat or of none, is told it is a job and given every view it names, with no warn", async () => {
   const b = await openTurnBed({ answers: [replying("The tide turns."), { pieces: [{ text: "Done." }], end: "stop" }, { pieces: [{ text: "Done too." }], end: "stop" }], off: ["rules/unsourced"] });
   beds.push(b);
   await playsWorld(b, inventedWorld());
@@ -61,7 +61,6 @@ test("a job that runs the Assistant's definition, of a chat or of none, is given
     expect({ at, missing: job.missing ?? [] }).toEqual({ at, missing: [] });
     const sent = JSON.stringify(b.model.requests.slice(before).map((r) => r.messages));
     expect(sent).toContain("This is a job, not a thread");
-    expect(sent).toContain("Spoilers are shut for it");
     // A job of no chat is told that the chat's own views have no chat to come from.
     if (at === "of no chat") expect(sent).toContain("There is no chat here, so there is no world:scene(full, map) to give.");
   }

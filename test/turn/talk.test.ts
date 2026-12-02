@@ -1,7 +1,7 @@
 // The Assistant's threads through their routes (DESIGN-agents item 3), played on the turn bed with the scripted model: a thread of a
 // chat and one of no chat, each opened, answered and listed; a message given while the agent works; Stop; Close and the message
 // that opens it again; a thread read a page at a time; a tool of the Assistant's `chats` family called in a thread; a change a tool of
-// a thread made undone through the thread; the spoiler gate's view given open and shut; another user's thread not there. Every
+// a thread made undone through the thread; the view `talk:gate` telling it is a thread; another user's thread not there. Every
 // name is invented.
 
 import { afterEach, describe, expect, test } from "bun:test";
@@ -39,10 +39,10 @@ async function answered(b: TurnBed, id: string, text: string): Promise<Read> {
 const sent = (b: TurnBed, from: number): string => JSON.stringify(b.model.requests.slice(from).map((r) => r.messages));
 
 describe("the Assistant's threads", () => {
-  test("a thread of a chat and one of no chat are each opened, answered, listed and given the gate; a tool of the chats family is called in one", async () => {
+  test("a thread of a chat and one of no chat are each opened, answered, listed and told it is a thread; a tool of the chats family is called in one", async () => {
     const b = await bed();
     b.model.add({ pieces: [{ call: "tool_use", args: { name: "chats_list", args: {} } }] }, { pieces: [{ text: "You have one chat." }], end: "stop" });
-    const opened = await b.page<Talk>("POST", "/api/v1/talks", { chat: CHAT, message: "Which chats do I have?", gate: false });
+    const opened = await b.page<Talk>("POST", "/api/v1/talks", { chat: CHAT, message: "Which chats do I have?" });
     expect(opened.status).toBe(200);
     expect(replyProblems(b.app, "POST /api/v1/talks", opened.body)).toEqual([]);
     expect(opened.body.talk).toMatchObject({ chat: CHAT, agent: "assistant", state: "open", first: "Which chats do I have?" });
@@ -52,16 +52,16 @@ describe("the Assistant's threads", () => {
     expect(ofChat.entries.map((e) => e.kind)).toEqual(["user", "tool", "agent"]);
     const call = ofChat.entries[1];
     expect(call?.kind === "tool" && call.answer).toContain("1 chat, the most recently played first");
-    // The gate shut, the scene of the chat given in full.
-    expect(sent(b, 0)).toContain("Spoilers are shut in this chat");
+    // Told it is a thread, the scene of the chat given in full.
+    expect(sent(b, 0)).toContain("This is a thread on the Assistant page");
     expect(sent(b, 0)).not.toContain("There is no chat here");
 
     const before = b.model.requests.length;
     b.model.add({ pieces: [{ text: "Nothing of a chat here." }], end: "stop" });
-    const none = await b.page<Talk>("POST", "/api/v1/talks", { chat: null, message: "Build me a world.", gate: true });
+    const none = await b.page<Talk>("POST", "/api/v1/talks", { chat: null, message: "Build me a world." });
     expect(none.body.talk).toMatchObject({ chat: null, agent: "assistant", state: "open" });
     await answered(b, none.body.talk.id, "Nothing of a chat here.");
-    expect(sent(b, before)).toContain("He has opened spoilers in this chat");
+    expect(sent(b, before)).toContain("This is a thread on the Assistant page");
     expect(sent(b, before)).toContain("There is no chat here, so there is no world:scene(full, map) to give.");
 
     const ofThisChat = await b.page<Listed>("GET", `/api/v1/talks?chat=${CHAT}`);
@@ -74,11 +74,11 @@ describe("the Assistant's threads", () => {
     const b = await bed();
     const held = b.model.gate();
     b.model.add({ pieces: [{ hold: held }, { text: "First answer." }], end: "stop" }, { pieces: [{ text: "And the second." }], end: "stop" });
-    const opened = await b.page<Talk>("POST", "/api/v1/talks", { chat: CHAT, message: "One.", gate: false });
+    const opened = await b.page<Talk>("POST", "/api/v1/talks", { chat: CHAT, message: "One." });
     const id = opened.body.talk.id;
     // Once its agent's first call is made, and held there.
     await b.until("the thread's first call", () => (b.model.requests.length > 0 ? true : null));
-    const more = await b.page<Talk>("POST", `/api/v1/talks/${id}/messages`, { message: "Two.", gate: false });
+    const more = await b.page<Talk>("POST", `/api/v1/talks/${id}/messages`, { message: "Two." });
     expect(more.status).toBe(202);
     expect(replyProblems(b.app, "POST /api/v1/talks/:talk/messages", more.body)).toEqual([]);
     held.open();
@@ -90,7 +90,7 @@ describe("the Assistant's threads", () => {
     const never = b.model.gate();
     b.model.add({ pieces: [{ hold: never }, { text: "Never said." }], end: "stop" });
     const calls = b.model.requests.length;
-    await b.page<Talk>("POST", `/api/v1/talks/${id}/messages`, { message: "Three.", gate: false });
+    await b.page<Talk>("POST", `/api/v1/talks/${id}/messages`, { message: "Three." });
     await b.until("the third run's call", () => (b.model.requests.length > calls ? true : null));
     const stop = await b.page<ApiRoutes["POST /api/v1/talks/:talk/stop"]["reply"]>("POST", `/api/v1/talks/${id}/stop`);
     expect(replyProblems(b.app, "POST /api/v1/talks/:talk/stop", stop.body)).toEqual([]);
@@ -104,7 +104,7 @@ describe("the Assistant's threads", () => {
     const closed = await b.page<Talk>("POST", `/api/v1/talks/${id}/close`);
     expect(closed.body.talk.state).toBe("closed");
     b.model.add({ pieces: [{ text: "Back again." }], end: "stop" });
-    const again = await b.page<Talk>("POST", `/api/v1/talks/${id}/messages`, { message: "Four.", gate: false });
+    const again = await b.page<Talk>("POST", `/api/v1/talks/${id}/messages`, { message: "Four." });
     expect(again.body.talk.state).toBe("open");
     const whole = await answered(b, id, "Back again.");
 
@@ -120,7 +120,7 @@ describe("the Assistant's threads", () => {
   test("a change a tool of a thread made is undone through the thread, and another user's thread is not there", async () => {
     const b = await bed();
     b.model.add({ pieces: [{ call: "world_apply", args: { operations: [{ op: "pass_time", minutes: 90, source: { from: "player" } }] } }] }, { pieces: [{ text: "An hour and a half went by." }], end: "stop" });
-    const opened = await b.page<Talk>("POST", "/api/v1/talks", { chat: CHAT, message: "Let an hour and a half go by.", gate: false });
+    const opened = await b.page<Talk>("POST", "/api/v1/talks", { chat: CHAT, message: "Let an hour and a half go by." });
     const id = opened.body.talk.id;
     const read = await answered(b, id, "An hour and a half went by.");
     const call = read.entries.find((e) => e.kind === "tool");
@@ -147,7 +147,7 @@ describe("the Assistant's threads", () => {
   test("an edit of two changes is one Undo: the first row's Undo takes the whole edit back, and the second says it is undone already", async () => {
     const b = await bed();
     b.model.add({ pieces: [{ call: "tool_use", args: { name: "gm_time", args: { control: "pause", scope: { all: true }, to: true } } }] }, { pieces: [{ text: "The clock is paused." }], end: "stop" });
-    const opened = await b.page<Talk>("POST", "/api/v1/talks", { chat: CHAT, message: "Pause the clock.", gate: false });
+    const opened = await b.page<Talk>("POST", "/api/v1/talks", { chat: CHAT, message: "Pause the clock." });
     const id = opened.body.talk.id;
     const read = await answered(b, id, "The clock is paused.");
     const call = read.entries.find((e) => e.kind === "tool");
@@ -155,10 +155,10 @@ describe("the Assistant's threads", () => {
     // A pause is the time control and the pin that holds the clock in its scene: two changes of one edit.
     expect(changes.length).toBe(2);
     // Each change in its own words, as GM → Edits words it, with the other of its edit that one Undo takes with it: the time control is
-    // his marker, worded and no secret; the pin has no line of its own.
+    // his marker, worded; the pin has no line of its own.
     expect(call?.kind === "tool" ? call.worded : []).toEqual([
-      { change: changes[0] as number, op: "store.marker", words: "Paused the clock", secret: false, with: changes },
-      { change: changes[1] as number, op: "engine.pause", words: null, secret: false, with: [changes[1] as number, changes[0] as number] },
+      { change: changes[0] as number, op: "store.marker", words: "Paused the clock", with: changes },
+      { change: changes[1] as number, op: "engine.pause", words: null, with: [changes[1] as number, changes[0] as number] },
     ]);
     const store = b.turns.store.user(USER);
     expect(store.headState(CHAT).state.world.time.paused).toBe(true);

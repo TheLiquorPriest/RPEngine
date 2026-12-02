@@ -19,7 +19,7 @@ export interface FolderReader {
  * and a model call's request each time one is, by the file the run names it by (the harness keeps it as
  * pointers into the turn's files, and RPE rebuilds it exactly). Only the one open now is shown: the answer
  * for one opened before it is let go, and so is all that comes back once `stop()` is called (the page has
- * left the turn, or shut the spoiler gate).
+ * left the turn).
  */
 export function readFolder(client: Pick<RpeClient, "call">, chat: string, turn: string, onChange: (folder: FolderShown) => void): FolderReader {
   let shown = NO_FOLDER;

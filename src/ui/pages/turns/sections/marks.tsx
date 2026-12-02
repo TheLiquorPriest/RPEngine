@@ -25,7 +25,6 @@ export const section: TurnSection = {
   id: "marks",
   order: 5,
   title: "Marks on this turn",
-  spoiler: false,
   body: ({ turn }) =>
     turn.marks.length === 0 ? null : (
       <ul class="rpe-plain lre-stack" data-marks>

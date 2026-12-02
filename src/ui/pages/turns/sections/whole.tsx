@@ -6,7 +6,6 @@ export const section: TurnSection = {
   id: "whole",
   order: 58,
   title: "A reply asked for whole",
-  spoiler: false,
   body: ({ turn }) => {
     const held = turn.runs.flatMap((run) => (run.stoppedBy !== null && "hold" in run.stoppedBy ? [{ run, hold: run.stoppedBy.hold }] : []));
     if (held.length === 0) return null;

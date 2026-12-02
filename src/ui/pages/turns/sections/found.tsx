@@ -5,7 +5,6 @@ export const section: TurnSection = {
   id: "found",
   order: 66,
   title: "Tools it found",
-  spoiler: false,
   body: ({ turn }) =>
     turn.found.length === 0 ? null : (
       <ul class="rpe-files" data-found>

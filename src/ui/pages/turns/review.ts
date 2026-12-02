@@ -1,6 +1,6 @@
 // What the Turn page's review card and carried record need beyond the turn: the turn's one card (its changes by lane, the questions asked on it, the
 // cards an earlier engine kept), what an old engine recorded on a carried reply, and the two things he does on the card, undo one change and answer
-// a question that waits. Read once the spoiler gate is open, for both can give away what the Author did.
+// a question that waits.
 
 import { useState } from "preact/hooks";
 import type { CarriedTurnReply, ReviewCardReply } from "../../../shared/api";
@@ -24,14 +24,14 @@ export interface ReviewShown {
   onAnswer(question: string, go: boolean): void;
 }
 
-/** Reads the card of `turn` (and the record an old engine kept, for a turn carried in) while `gateOpen`; `again` reads the turn itself afresh after a change on the card. */
-export function useReview(chat: string, turn: string, carried: boolean, gateOpen: boolean, stamp: number, again: () => void): ReviewShown {
+/** Reads the card of `turn` (and the record an old engine kept, for a turn carried in); `again` reads the turn itself afresh after a change on the card. */
+export function useReview(chat: string, turn: string, carried: boolean, stamp: number, again: () => void): ReviewShown {
   const app = useApp();
   const [nth, setNth] = useState(0);
   const [busy, setBusy] = useState<string | null>(null);
   const [said, setSaid] = useState<string | null>(null);
-  const card = useRead(gateOpen ? () => app.client.call("GET /api/v1/chats/:chat/turns/:turn/card", { chat, turn }).then(replyOf) : null, [chat, turn, gateOpen, stamp, nth]);
-  const record = useRead(gateOpen && carried ? () => app.client.call("GET /api/v1/chats/:chat/turns/:turn/carried", { chat, turn }).then(replyOf) : null, [chat, turn, gateOpen, carried]);
+  const card = useRead(() => app.client.call("GET /api/v1/chats/:chat/turns/:turn/card", { chat, turn }).then(replyOf), [chat, turn, stamp, nth]);
+  const record = useRead(carried ? () => app.client.call("GET /api/v1/chats/:chat/turns/:turn/carried", { chat, turn }).then(replyOf) : null, [chat, turn, carried]);
   const done = (words: string): void => {
     setBusy(null);
     setSaid(words);
