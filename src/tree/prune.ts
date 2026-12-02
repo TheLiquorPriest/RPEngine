@@ -93,6 +93,8 @@ export interface PrunePlan {
   plan: string;
   /** The chats it takes from, by id: each is measured again once it has. */
   chats: string[];
+  /** Where the plan goes by `retention.closedSessions` (of a chat whose setting keeps a number): how many closed sessions that setting keeps, which stay; null where it goes by none. Sessions spared whatever the setting (open, at work, the newest scene's, a sub-agent's) are not counted. */
+  sessionsKept: number | null;
   /** Takes them: on his press (kept as when he last pruned), or by the tidy that runs by itself, which keeps its own record. */
   take(by?: "you" | "tidy"): Promise<void>;
 }
@@ -147,8 +149,13 @@ async function plannedEmpty(deps: PruneDeps, root: string, skip: readonly string
   return (await emptyFolders(root)).filter(outside).map((dir) => ({ kind: "empty-folder", path: below(deps.files, dir), files: 0, bytes: 0, disks: [], run: () => removeIfEmpty(dir) }));
 }
 
+/** What the settings a plan goes by kept, counted as it is made: the closed sessions `retention.closedSessions` keeps, null until a chat's setting keeps a number. */
+interface Tally {
+  sessionsKept: number | null;
+}
+
 /** What `what` takes of one chat, by its setting or (for his presses of one chat) as asked; `taken`: folders already in the plan, which empty folders are not looked for inside. */
-async function planChat(deps: PruneDeps, user: string, chat: string, what: PruneWhat, taken: readonly string[] = []): Promise<Planned[]> {
+async function planChat(deps: PruneDeps, user: string, chat: string, what: PruneWhat, tally: Tally, taken: readonly string[] = []): Promise<Planned[]> {
   const { loc, disk } = chatFolder(deps, user, chat);
   const sessions = join(disk, SESSIONS_FOLDER);
   switch (what) {
@@ -173,6 +180,7 @@ async function planChat(deps: PruneDeps, user: string, chat: string, what: Prune
       // Root sessions closed, newest closed first: a sub-agent's session keeps its lines in its root's database.
       const closed = listed.filter((s) => s.state === "closed" && s.kind !== "agent" && !skip.has(s.id) && on.has(s.id)).sort((a, b) => (b.closedAt ?? b.opened) - (a.closedAt ?? a.opened));
       const out: Planned[] = [];
+      tally.sessionsKept = (tally.sessionsKept ?? 0) + Math.min(kept, closed.length);
       for (const s of closed.slice(kept)) {
         const one = await measure(join(sessions, s.id));
         out.push({ kind: "session", path: below(deps.files, join(sessions, s.id)), files: one.files, bytes: one.bytes, disks: [join(sessions, s.id)] });
@@ -283,7 +291,7 @@ function everyChat(deps: PruneDeps, user: string): string[] {
  * What `kinds` take by their settings of every chat, each chat's in turn, its empty folders looked for outside what the plan takes
  * already; and of the jobs of no chat, `jobs`: none, their empty folders, or (a tidy) their sessions by their setting and then those.
  */
-async function planEvery(deps: PruneDeps, user: string, kinds: readonly PruneWhat[], jobs: "none" | "empty" | "all"): Promise<{ planned: Planned[]; chats: string[] }> {
+async function planEvery(deps: PruneDeps, user: string, kinds: readonly PruneWhat[], jobs: "none" | "empty" | "all", tally: Tally): Promise<{ planned: Planned[]; chats: string[] }> {
   const planned: Planned[] = [];
   const chats: string[] = [];
   for (const chat of everyChat(deps, user)) {
@@ -291,7 +299,7 @@ async function planEvery(deps: PruneDeps, user: string, kinds: readonly PruneWha
     for (const what of kinds) {
       const taken = planned.flatMap((p) => p.disks);
       const inside = (disk: string): boolean => taken.some((t) => disk === t || disk.startsWith(`${t}/`));
-      for (const p of await planChat(deps, user, chat, what, taken)) if (p.disks.length === 0 || !p.disks.every(inside)) planned.push(p);
+      for (const p of await planChat(deps, user, chat, what, tally, taken)) if (p.disks.length === 0 || !p.disks.every(inside)) planned.push(p);
     }
     if (planned.length > before) chats.push(chat);
   }
@@ -305,6 +313,7 @@ export async function planPrune(deps: PruneDeps, user: string, ask: PruneAsk): P
   let planned: Planned[] = [];
   let chats: string[] = [];
   let backup: { name: string; bytes: number } | null = null;
+  const tally: Tally = { sessionsKept: null };
   if (ask.what === "backup") {
     const name = ask.name;
     const found = (await listBackups(deps.backups)).find((b) => b.name === name);
@@ -313,13 +322,13 @@ export async function planPrune(deps: PruneDeps, user: string, ask: PruneAsk): P
   } else if (ask.what === "job-sessions") {
     planned = await planJobSessions(deps, user);
   } else if (ask.what === "tidy") {
-    ({ planned, chats } = await planEvery(deps, user, TIDIED, "all"));
+    ({ planned, chats } = await planEvery(deps, user, TIDIED, "all", tally));
   } else if (BY_SETTING.includes(ask.what) && (ask.chat === undefined || ask.chat === null)) {
-    ({ planned, chats } = await planEvery(deps, user, [ask.what], ask.what === "empty-folders" ? "empty" : "none"));
+    ({ planned, chats } = await planEvery(deps, user, [ask.what], ask.what === "empty-folders" ? "empty" : "none", tally));
   } else {
     const chat = chatNamed(ask);
     if (deps.turning(user, chat)) throw new RouteError(409, "A turn of this chat is going on: prune once it is over.");
-    planned = await planChat(deps, user, chat, ask.what);
+    planned = await planChat(deps, user, chat, ask.what, tally);
     chats = [chat];
   }
   const items: PruneItem[] = backup === null ? planned.map(({ kind, path, files, bytes }) => ({ kind, path, files, bytes })) : [{ kind: "backup", path: backup.name, files: 1, bytes: backup.bytes }];
@@ -330,6 +339,7 @@ export async function planPrune(deps: PruneDeps, user: string, ask: PruneAsk): P
     bytes: items.reduce((n, i) => n + i.bytes, 0),
     plan,
     chats,
+    sessionsKept: tally.sessionsKept,
     take: async (by = "you") => {
       if (backup !== null) await rm(join(deps.backups, backup.name), { force: true });
       else await takePlanned(planned);

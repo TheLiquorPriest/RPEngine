@@ -127,8 +127,8 @@ function ChatLine(props: { chat: ChatStorageRow; open: boolean; onNotes(chat: st
             <Button size="sm" onClick={() => props.onPrune({ what: "turns", chat: chat.chat }, `Old turn folders of ${chat.folder}`)}>
               Prune old turn folders
             </Button>
-            <Button size="sm" variant="ghost" onClick={() => props.onPrune({ what: "sessions", chat: chat.chat }, `Closed sessions' files of ${chat.folder}`)}>
-              Prune closed sessions' files
+            <Button size="sm" variant="ghost" onClick={() => props.onPrune({ what: "closed-sessions", chat: chat.chat }, `Closed sessions of ${chat.folder} past the number kept`)}>
+              Prune closed sessions past what is kept
             </Button>
             <Button size="sm" variant="ghost" onClick={() => props.onPrune({ what: "versions", chat: chat.chat }, `Note versions of ${chat.folder} past how far back they are kept`)}>
               Prune note versions past what is kept
@@ -180,6 +180,18 @@ function amountOf(plan: { files: number; items: readonly { kind: string }[] }): 
   return plan.files === 0 ? counted(plan.items.length, unitOf(plan.items)) : counted(plan.files, unitOf(plan.items.filter((i) => i.kind !== "empty-folder")));
 }
 
+/** How many closed sessions Closed sessions kept keeps, where the plan goes by it; those spared whatever it says are said to stay too. */
+function SessionsKept(props: { kept: number | null }) {
+  if (props.kept === null) return null;
+  return (
+    <span data-prune-kept>
+      {props.kept === 0
+        ? "Closed sessions kept keeps no closed session; any session open, at work, or holding the newest scene stays all the same."
+        : `Closed sessions kept keeps ${counted(props.kept, "closed session")}, which ${props.kept === 1 ? "stays" : "stay"}, as does any session open, at work, or holding the newest scene.`}
+    </span>
+  );
+}
+
 function PruneQuestion(props: { prune: PruneShown; onConfirm(): void; onDismiss(): void }) {
   const { prune } = props;
   const plan = prune.done ?? prune.plan;
@@ -187,6 +199,7 @@ function PruneQuestion(props: { prune: PruneShown; onConfirm(): void; onDismiss(
     <Banner tone={prune.done === null ? "warn" : "info"} icon={prune.done === null ? "alert" : "check"} title={prune.done === null ? `Prune: ${prune.title}` : "Pruned"}>
       <div class="lre-stack" data-prune>
         {prune.problem === null ? null : <span data-prune-problem>{prune.problem}</span>}
+        {plan === null ? null : <SessionsKept kept={plan.sessionsKept} />}
         {plan === null ? (
           prune.busy ? (
             <span>Asking RPE what it would take…</span>

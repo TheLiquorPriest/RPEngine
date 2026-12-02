@@ -17,7 +17,7 @@ import { join } from "node:path";
 import type { AgentRef, JsonValue, Log, RunScope, ToolContent, TraceDelta, TracePort, TraceRecord } from "rp-harness/contract";
 import { LIVE_JOBS, type LiveHub } from "../app";
 import { isRecord } from "../shared/json";
-import { type TreeFiles, TURN_TRACE, TURN_TRANSCRIPTS } from "../tree";
+import { type CharacterCalls, type TreeFiles, TURN_TRACE, TURN_TRANSCRIPTS } from "../tree";
 import type { RunTimes } from "./spans";
 import type { CallRows } from "./usage";
 
@@ -133,6 +133,8 @@ function withTraffic(record: TraceRecord, lines: Lines): TraceRecord {
 export interface TraceDeps {
   live: LiveHub;
   files: TreeFiles;
+  /** The tool calls of the agents that play a character, given every record as it comes, before the call runs: each such agent reads its own calls' kept answers (`CharacterCalls`). Absent: none is followed. */
+  characters?: Pick<CharacterCalls, "heard">;
   /** The turn's runs, given every record and piece as it comes: they take RPH's own id for each of theirs, and the times of its lead's writing (`spans.ts`). */
   runs: Pick<RunTimes, "record" | "delta">;
   /** The rows of the model calls, given every record as it comes: each call's row is queued as its end passes, and the trace never waits for it (`usage.ts`). */
@@ -232,6 +234,7 @@ export function turnTrace(deps: TraceDeps): TurnTrace {
     event(record) {
       deps.runs.record(record);
       deps.calls.record(record);
+      deps.characters?.heard(record);
       const { scope, event } = record;
       // A run RPH took up again after RPE started: told once in RPE's log, with whose it is.
       if (event.kind === "resumed" && "run" in event) {

@@ -35,16 +35,16 @@ export interface ReceiptKeeper {
   keep(scope: Scope, callId: string, text: string, agent: AgentRef): Promise<string | undefined>;
 }
 
-/** Whether an agent's file tools reach a folder of the chat's level, by its places (`reads`, `unreached`). */
-function reached(places: Places, folder: string): boolean {
-  if (places.unreached?.some((out) => folder.startsWith(out)) === true) return false;
-  return places.reads === undefined || places.reads.some((into) => folder.startsWith(into));
+/** Whether an agent's file tools reach a file of the chat's level, by its places (`reads`, `unreached`): a character's own agent reads its own calls' answers alone. */
+function reached(places: Places, path: string): boolean {
+  if (places.unreached?.some((out) => path.startsWith(out)) === true) return false;
+  return places.reads === undefined || places.reads.some((into) => path.startsWith(into));
 }
 
 /**
  * A keeper over the host's files: each whole answer written as the harness, in the `cache/answers/` of its turn. One that cannot be
- * kept is logged, and its answer is given whole; so is one whose caller's file tools do not reach that folder (a character's own agent
- * reads only its own folder, item 10), so no receipt names a file its caller cannot open.
+ * kept is logged, and its answer is given whole; so is one whose caller's file tools do not reach its file (a character's own agent
+ * reads only its own folder and its own calls' answers, item 10), so no receipt names a file its caller cannot open.
  */
 export function receiptKeeper(files: Pick<FilesPort, "places" | "write">, chars: number, log: Pick<Log, "warn">): ReceiptKeeper {
   const failed = "The whole of a tool's answer could not be kept in the turn's folder; the answer was given whole, with no receipt.";
@@ -53,9 +53,9 @@ export function receiptKeeper(files: Pick<FilesPort, "places" | "write">, chars:
     async keep(scope, callId, text, agent) {
       try {
         const places = await files.places(scope);
-        const folder = `${places.turn ?? places.session}${KEPT_ANSWERS}`;
-        if (!reached(await files.places(scope, agent), folder)) return undefined;
-        const written = await files.write(scope, `${folder}${callId.replace(/[^A-Za-z0-9._-]/g, "_")}.md`, { op: "write", text }, "harness");
+        const path = `${places.turn ?? places.session}${KEPT_ANSWERS}${callId.replace(/[^A-Za-z0-9._-]/g, "_")}.md`;
+        if (!reached(await files.places(scope, agent), path)) return undefined;
+        const written = await files.write(scope, path, { op: "write", text }, "harness");
         if (written.status === "written") return written.path;
         log.warn(failed, { callId, path: written.path, status: written.status, reason: written.reason });
       } catch (error) {

@@ -15,13 +15,14 @@ export interface PruneRequest extends PruneAsk {
   plan?: string | undefined;
 }
 
-/** What a prune answers: the places it would take (`removed` false) or took (`removed` true), how many files and bytes, and the plan standing for exactly them. */
+/** What a prune answers: the places it would take (`removed` false) or took (`removed` true), how many files and bytes, the plan standing for exactly them, and how many closed sessions `retention.closedSessions` keeps where the plan goes by it. */
 export interface PruneAnswer {
   plan: string;
   removed: boolean;
   files: number;
   bytes: number;
   items: PruneItem[];
+  sessionsKept: number | null;
 }
 
 /** The Storage page's work as functions. */
@@ -54,12 +55,12 @@ export function storageService(kit: RouteKit): StorageService {
     },
     async prune(user, ask) {
       const planned = await planPrune(deps, user, ask);
-      const { plan, items, files, bytes } = planned;
-      if (ask.plan === undefined) return { plan, removed: false, files, bytes, items };
+      const { plan, items, files, bytes, sessionsKept } = planned;
+      if (ask.plan === undefined) return { plan, removed: false, files, bytes, items, sessionsKept };
       if (ask.plan !== plan) throw new RouteError(409, "What there is to prune has changed since you asked: ask again, and prune what that says.");
       await planned.take();
       for (const chat of planned.chats) deps.measurer.request(user, chat);
-      return { plan, removed: true, files, bytes, items };
+      return { plan, removed: true, files, bytes, items, sessionsKept };
     },
   };
 }

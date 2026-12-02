@@ -11,6 +11,9 @@ import type { ApplyShown, FilesShown } from "./model";
 /** Why a part is left out of an agent's stack, in the words of RPH's contract. */
 const LEFT_WORDS: Readonly<Record<StackLeft, string>> = { missing: "no file at any level", off: "switched off", empty: "nothing in it but headings and comments", broken: "its header or text does not parse", needs: "a file its needs: names is not in force" };
 
+/** The definition whose agents each play a character of the cast (the tree's `CHARACTER_DEFINITION`): its own folder is that character's, which no stack of the definition can name. */
+const CHARACTER_DEFINITION = "character";
+
 /** What "Apply now" came to: the session it started afresh, or that none was open and the next one opens with the files as they stand. */
 function ApplyNote(props: { apply: ApplyShown }) {
   const { apply } = props;
@@ -110,6 +113,11 @@ export function StackSection(props: { chat: string | null; shown: FilesShown; on
               </li>
             ))}
           </ol>
+          {stack.agent === CHARACTER_DEFINITION ? (
+            <p class="rpe-meta" data-own-place>
+              Each agent of {stack.agent} plays one character of the cast, and its own folder is that character's: {"workspace/cast/<character>/"}, named by the first eight letters and digits of the character's id. Its opening names that folder when it runs, and no other character's agent reaches it.
+            </p>
+          ) : null}
           <Handed agent={stack.agent} handed={stack.handed ?? []} />
         </>
       )}
