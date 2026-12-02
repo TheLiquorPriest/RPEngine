@@ -20,10 +20,10 @@
 // restart and a refused one beside the build that goes on running.
 
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdtemp, readdir, readFile, realpath, rm, stat, statfs } from "node:fs/promises";
 import { basename, dirname, join, sep } from "node:path";
 import type { JsonValue, Log } from "rp-harness/contract";
+import { DATABASE_FILE } from "./config";
 import type { ConfigRead } from "./config-read";
 import type { Setting } from "./setting-list";
 
@@ -105,16 +105,48 @@ export async function versionOf(bun: string, file: string, waitMs: number): Prom
 }
 
 /**
+ * The room an update needs, in bytes: one copy of the database with its log (the check starts the new build on one, and the real start after
+ * the swap takes one before its migrations, never both at once), against what the data folder's disk has free for RPE now.
+ */
+export interface UpdateRoom {
+  needed: number;
+  free: number;
+}
+
+/** The room an update needs on the data folder `data`'s disk, and what it has free (`statfs`). */
+export async function updateRoom(data: string): Promise<UpdateRoom> {
+  const size = (file: string): Promise<number> => stat(file).then((s) => s.size, () => 0);
+  const database = join(data, DATABASE_FILE);
+  const [main, wal, disk] = await Promise.all([size(database), size(`${database}-wal`), statfs(data)]);
+  return { needed: main + wal, free: disk.bavail * disk.bsize };
+}
+
+/** A size in words: "512 bytes", "2.0 KB", "1.4 MB", "2.0 GB". */
+function sizeWords(n: number): string {
+  if (n < 1024) return `${n} bytes`;
+  if (n < 1024 ** 2) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 ** 3) return `${(n / 1024 ** 2).toFixed(1)} MB`;
+  return `${(n / 1024 ** 3).toFixed(1)} GB`;
+}
+
+/** Where a check's scratch copy of the data folder is made: inside the data folder, so that it takes room on the disk the room is measured on. */
+const CHECK_PREFIX = "rpe-check-";
+
+/**
  * Whether the app file `file` starts on RPE's data folder `data`, as far as can be told without
  * serving: `bun <file> check`, which reads RPE's config and applies the file's migrations to a copy
- * of RPE's database, in a folder made here for it and removed once it ends, whichever way it ends. A
- * check that hasn't ended within `waitMs` is stopped, and counts as failed. Null where it starts;
- * else why not.
+ * of RPE's database, in a folder made here for it inside the data folder and removed once it ends,
+ * whichever way it ends (one left by a check RPE did not see end is removed before the next). A check
+ * that hasn't ended within `waitMs` is stopped, and counts as failed; one the data folder's disk has
+ * no room for is not begun, and says both figures. Null where it starts; else why not.
  */
 export async function startCheck(bun: string, file: string, data: string, waitMs: number): Promise<string | null> {
   let into: string | null = null;
   try {
-    into = await mkdtemp(join(tmpdir(), "rpe-check-"));
+    for (const name of await readdir(data)) if (name.startsWith(CHECK_PREFIX)) await rm(join(data, name), { recursive: true, force: true });
+    const room = await updateRoom(data);
+    if (room.free < room.needed) return `there is no room for its check: it needs ${sizeWords(room.needed)} for one copy of the database with its log, and the data folder's disk has ${sizeWords(room.free)} free`;
+    into = await mkdtemp(join(data, CHECK_PREFIX));
     const proc = Bun.spawn([bun, file, "check", "--data", data, "--into", into, "--within", String(Math.max(1, Math.floor(waitMs / 1000) - 1))], { stdout: "pipe", stderr: "pipe", stdin: "ignore", timeout: waitMs, killSignal: "SIGKILL" });
     const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
     if (code === 0) return null;
@@ -355,6 +387,25 @@ export class Builds {
     });
   }
 
+  /**
+   * The extension's word that a new app file has arrived, answered at once (the route the extension calls): its request waits a short time on
+   * the relay's one-request road, and the check that the build starts takes longer. A word RPE cannot take is refused in the answer, with why;
+   * any other is taken in hand, and `arrived` checks it after the answer, its stages kept for the Runtime page and how it ended in RPE's log.
+   */
+  told(hash: string | null): { taken: boolean; words: string } {
+    const refused = this.#refusal(hash);
+    void this.arrived(hash).catch((error: unknown) => this.deps.log.error("RPE could not take the app file the extension brought", { error: error instanceof Error ? error.message : String(error) }));
+    if (refused !== null) return { taken: false, words: `RPE takes no app file: ${refused}.` };
+    return { taken: true, words: "RPE checks the app file the extension brought against the hash stated for it, and that it starts on a copy of its data, after this answer: the Runtime page shows each stage, and RPE's log says how it ended." };
+  }
+
+  /** Why a word that an app file arrived cannot be taken at all, whatever else stands; null where it can be checked. */
+  #refusal(hash: string | null): string | null {
+    if (this.deps.file?.copy === undefined) return "RPE runs from no installed copy of its own, so it takes no app file the extension brings: restart it onto a new one by hand";
+    if (hash === null || hash === "") return "the extension said an app file arrived and stated no hash for it, so RPE takes none";
+    return null;
+  }
+
   /** A remembered press of Update now is let go: the build it waited for was not taken, so there is nothing to restart onto. */
   #unpress(): void {
     if (!this.#pressed) return;
@@ -370,15 +421,11 @@ export class Builds {
       if (!taken) this.#unpress();
       return { taken, words: this.status().words };
     };
-    if (file === null || copy === undefined) {
-      this.#refused = "RPE runs from no installed copy of its own, so it takes no app file the extension brings: restart it onto a new one by hand";
-      this.#arrivedNow(this.#refused);
-      return answer(false);
-    }
-    if (hash === null || hash === "") {
-      this.#refused = "the extension said an app file arrived and stated no hash for it, so RPE takes none";
-      this.#arrivedNow(this.#refused);
-      log.warn("RPE did not take the app file the extension brought: no hash was stated for it.");
+    const refused = this.#refusal(hash);
+    if (file === null || copy === undefined || hash === null || refused !== null) {
+      this.#refused = refused;
+      this.#arrivedNow(refused);
+      if (copy !== undefined) log.warn("RPE did not take the app file the extension brought: no hash was stated for it.");
       return answer(false);
     }
     const settings = await file.settings();

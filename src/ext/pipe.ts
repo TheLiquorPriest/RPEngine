@@ -217,14 +217,14 @@ export function startPipe(deps: PipeDeps): Pipe {
 
   /** The users RPE was told, in this worker's life, which app file the extension carries. */
   const arrivedTold = new Set<string>();
-  /** The update's word on the extension's road (§4.3 l.288): the app file in its folder, by the hash the build stated for it; RPE's update does the rest. */
+  /** The update's word on the extension's road (§4.3 l.288): the app file in its folder, by the hash the build stated for it; RPE answers at once and checks the build after, its stages on its Runtime page. */
   const arrived = (user: string, hash: string): void => {
     void (async () => {
       const road = await deps.registrations.road(user);
       if (road === null) return;
       const answer = await call(road, ARRIVED_PATH, { hash });
       const said = isRecord(answer.body) && typeof answer.body.words === "string" ? answer.body.words : `RPE answered ${answer.status}.`;
-      deps.log(`RPE was told the app file this extension carries${isRecord(answer.body) && answer.body.taken === true ? ", and took it" : ""}: ${said}`);
+      deps.log(`RPE was told the app file this extension carries${isRecord(answer.body) && answer.body.taken === true ? ", and checks it" : ""}: ${said}`);
     })().catch((error: unknown) => {
       arrivedTold.delete(user);
       deps.log(`RPE was not told the app file this extension carries: ${words(error)}`);

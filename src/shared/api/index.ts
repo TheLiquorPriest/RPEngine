@@ -121,11 +121,11 @@ export interface ApprovalAnswerReply {
   state: "answered" | "settled" | "unknown";
 }
 
-/** Whether RPE took the build, and where it stands, in words. */
+/** Whether RPE took the word in hand, and what it does, in words. */
 export interface Arrived {
-  /** Whether RPE took the build: every file matched, and it starts. */
+  /** Whether RPE took the word in hand: it runs as its installed copy and a hash was stated, so it checks the build after this answer. */
   taken: boolean;
-  /** Where it stands. */
+  /** What RPE does, or why it takes nothing. */
   words: string;
 }
 
@@ -3363,7 +3363,7 @@ export interface SentItem {
   from: "definition" | "caller" | "pin" | "opening" | "again";
 }
 
-/** How RPE runs now: under its service (the unit's name) or started by hand, since when, the addresses it listens on, the build it runs, whether its service put the known-good copy back, where a restart stands, and the memory it holds. */
+/** How RPE runs now: under its service (the unit's name) or started by hand, since when, the addresses it listens on, the build it runs, whether its service put the known-good copy back, where a restart stands, the memory it holds, and the room an update needs. */
 export interface ServiceHow {
   /** Under RPE's own service unit, which starts it again when it exits, or started by hand, which nothing starts again. */
   runs: "service" | "by hand";
@@ -3379,6 +3379,8 @@ export interface ServiceHow {
   fellBack: string | null;
   restart: RestartState;
   memory: ServiceMemory;
+  /** The room an update needs on the data folder's disk, and what it has free now. */
+  room: UpdateRoom;
 }
 
 /** RPE's own newest log lines. */
@@ -4656,6 +4658,12 @@ export interface UpdateProgress {
   /** The build it brings, once its check said it. */
   build: string | null;
   stages: UpdateStage[];
+}
+
+/** The room an update needs, in bytes: one copy of the database with its log (its check starts the new build on one, and the start after the swap takes one before its migrations, never both at once), and what the data folder's disk has free. */
+export interface UpdateRoom {
+  needed: number;
+  free: number;
 }
 
 /** One stage an update reached: its arrival (the extension's word with the hash stated, or the app file on disk found changed), its check (every file against that hash, or the file asked its build), its start (for real on a scratch copy of RPE's data), or the restart onto it; under way, passed, or where the update stopped, and why. */
@@ -6777,7 +6785,7 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
-  /** The extension's word that a new app file has arrived, with the hash stated for it: RPE reads the source it was set up from, takes the build only when every file matches, starts it for real on a scratch copy of its data, and swaps onto it once no turn or job runs. */
+  /** The extension's word that a new app file has arrived, with the hash stated for it, answered at once: after the answer RPE reads the source it was set up from, takes the build only when every file matches, starts it for real on a scratch copy of its data, and swaps onto it once no turn or job runs; the Runtime page shows each stage. */
   "POST /api/v1/ext/arrived": {
     params: Record<string, never>;
     query: Record<string, never>;

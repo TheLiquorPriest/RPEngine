@@ -13,7 +13,7 @@ import { appliedMigrations } from "./migrations";
 import { type Infer, route, shape } from "./routes";
 import { freeNow, memoryHeld } from "./service-memory";
 import { acrossTurns, type TurnTimes } from "./service-timings";
-import type { BuildsStatus } from "./update";
+import { type BuildsStatus, updateRoom } from "./update";
 
 /** Where the extension says a new app file has arrived (the extension's road, open to the extension's key alone). */
 export const ARRIVED_PATH = "/api/v1/ext/arrived";
@@ -55,7 +55,7 @@ const memory = shape.named(
 
 const howRuns = shape.named(
   "ServiceHow",
-  "How RPE runs now: under its service (the unit's name) or started by hand, since when, the addresses it listens on, the build it runs, whether its service put the known-good copy back, where a restart stands, and the memory it holds.",
+  "How RPE runs now: under its service (the unit's name) or started by hand, since when, the addresses it listens on, the build it runs, whether its service put the known-good copy back, where a restart stands, the memory it holds, and the room an update needs.",
   shape.object({
     runs: shape.field(shape.oneOf("service", "by hand"), "Under RPE's own service unit, which starts it again when it exits, or started by hand, which nothing starts again."),
     unit: shape.field(shape.nullable(T), "The service unit's name, where it runs as one."),
@@ -65,6 +65,10 @@ const howRuns = shape.named(
     fellBack: shape.field(shape.nullable(T), "What the service's pre-start step did when a build swapped in did not come up, in words; null where it did nothing."),
     restart: restartState,
     memory,
+    room: shape.field(
+      shape.named("UpdateRoom", "The room an update needs, in bytes: one copy of the database with its log (its check starts the new build on one, and the start after the swap takes one before its migrations, never both at once), and what the data folder's disk has free.", shape.object({ needed: N, free: N })),
+      "The room an update needs on the data folder's disk, and what it has free now.",
+    ),
   }),
 );
 
@@ -147,6 +151,7 @@ export function serviceOps(at: Pick<App, "builds" | "version" | "config" | "list
         fellBack: runs.fellBack,
         restart: builds.status().restart,
         memory: await memoryHeld(at.workers.running + at.index.threads, runs.service, at.kept.read()),
+        room: await updateRoom(at.paths.root),
       };
     },
     log: (ask) => ({ lines: at.serviceLog.lines({ ...ask, limit: Math.min(ask.limit ?? at.config.service.logLines, at.config.service.logLines) }), kept: at.config.service.logLines }),
@@ -182,10 +187,10 @@ export function serviceRoutes(at: Pick<App, "builds" | "version" | "config" | "l
       path: ARRIVED_PATH,
       access: "extension",
       group: "service",
-      does: "The extension's word that a new app file has arrived, with the hash stated for it: RPE reads the source it was set up from, takes the build only when every file matches, starts it for real on a scratch copy of its data, and swaps onto it once no turn or job runs.",
+      does: "The extension's word that a new app file has arrived, with the hash stated for it, answered at once: after the answer RPE reads the source it was set up from, takes the build only when every file matches, starts it for real on a scratch copy of its data, and swaps onto it once no turn or job runs; the Runtime page shows each stage.",
       body: shape.object({ hash: shape.optional(shape.text(), "The hash stated for the new app file, as the build states it (the hash of its statement of its files).") }),
-      reply: shape.named("Arrived", "Whether RPE took the build, and where it stands, in words.", shape.object({ taken: shape.field(shape.yesNo(), "Whether RPE took the build: every file matched, and it starts."), words: shape.field(T, "Where it stands.") })),
-      handle: ({ body }) => builds.arrived(body.hash ?? null),
+      reply: shape.named("Arrived", "Whether RPE took the word in hand, and what it does, in words.", shape.object({ taken: shape.field(shape.yesNo(), "Whether RPE took the word in hand: it runs as its installed copy and a hash was stated, so it checks the build after this answer."), words: shape.field(T, "What RPE does, or why it takes nothing.") })),
+      handle: ({ body }) => builds.told(body.hash ?? null),
     }),
     route({
       method: "GET",

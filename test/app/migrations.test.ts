@@ -7,10 +7,12 @@
 
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { existsSync } from "node:fs";
 import { mkdir, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { App, Area, Migration } from "../../src/app";
-import { MigrationError } from "../../src/app";
+import { lineLog, MigrationError, openApp } from "../../src/app";
+import { dataPaths } from "../../src/app/config";
 import { secretHash } from "../../src/app/auth";
 import { APP_MIGRATIONS } from "../../src/app/schema";
 import { STORE_MIGRATIONS } from "../../src/store";
@@ -118,6 +120,30 @@ describe("migrations", () => {
     expect((await run("1.2.0", areas([STORE_1, STORE_2], [CAST_1]))).migrated.backup).toBeNull();
     expect((await run("1.3.0", areas([STORE_1, STORE_2], [CAST_1, noting("cast", 2)]))).migrated.backup).not.toBeNull();
     expect(await readdir(bed.paths.backups)).toHaveLength(2);
+  });
+
+  test("a start that is a check, on a scratch copy of the data folder, takes no copy of that copy before its migrations; the real start after it still takes its own", async () => {
+    await run("1.0.0", areas([STORE_1], [CAST_1]));
+    const scratch = dataPaths(join(bed.root, "check", "data"));
+    await mkdir(scratch.root, { recursive: true });
+    const live = new Database(bed.paths.database, { readonly: true });
+    try {
+      live.run("VACUUM INTO ?", [scratch.database]);
+    } finally {
+      live.close();
+    }
+    const next = areas([STORE_1, STORE_2], [CAST_1]);
+    const checked = await openApp({ paths: scratch, config: bed.config(), version: "1.1.0", areas: next, ui: null, check: true, now: () => bed.clock.now, log: lineLog(() => undefined) });
+    try {
+      expect(checked.migrated.applied.map((m) => `${m.area} ${m.version}`)).toEqual(["store 2"]);
+      expect(checked.migrated.backup).toBeNull();
+      expect(existsSync(scratch.backups) ? await readdir(scratch.backups) : []).toEqual([]);
+    } finally {
+      await checked.close();
+    }
+    const real = await run("1.1.0", next);
+    expect(real.migrated.backup).not.toBeNull();
+    expect(await readdir(bed.paths.backups)).toHaveLength(1);
   });
 
   test("a database a newer build brought further is refused, as is a migration numbered below one that ran", async () => {

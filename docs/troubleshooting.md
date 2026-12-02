@@ -141,6 +141,8 @@ To see what RPE's memory is made of as chats are played, run `bun scripts/perf/m
 
 Before RPE restarts onto a new build, the new build checks that it starts on RPE's data (`rpe check`: its config read, its changes to the database tried on a copy). A build that fails the check, or does not finish it within `update.checkWaitSeconds` seconds, is never restarted onto: RPE goes on with the build it runs, and the `Builds:` line says why. Update the extension again, or report it.
 
+An update needs room on the data folder's disk for one copy of RPE's database with its log: the check makes one in a scratch folder inside the data folder and removes it when it ends, and the start of the new build then takes its own copy into `backups/` before it changes the database. The **Runtime** page says how much an update needs and how much the disk has free, and warns where it has too little. A check the disk has no room for is not begun: the update's **started** stage says both figures. Make room on that disk (old copies under `backups/` are listed on the **Storage** page), then choose **Update now**.
+
 Should a build start and then keep failing all the same, RPE's service stops starting it after `update.startTries` starts within `update.startWindowSeconds` seconds, and `systemctl --user status rpe-<name>.service` says it failed. Its log says why (`journalctl --user -u rpe-<name>.service`).
 
 ## The migration and the switch

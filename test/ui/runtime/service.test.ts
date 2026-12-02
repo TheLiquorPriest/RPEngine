@@ -31,6 +31,7 @@ const HOW: ServiceHow = {
     kept: [{ name: "Session files kept read", count: 3, chars: 1200 }],
     service: { holds: 512 * MIB, peak: 700 * MIB, limit: 2048 * MIB },
   },
+  room: { needed: 40 * MIB, free: 9000 * MIB },
 };
 
 describe("how RPE runs", () => {

@@ -272,6 +272,23 @@ test("rpe check reads the config and applies this build's migrations to a copy o
   }
 });
 
+test("rpe check with migrations pending makes one copy of the database in its scratch folder, and takes no copy of that copy before them", async () => {
+  await rpe();
+  const into = await mkdtemp(join(tmpdir(), "rpe-check-test-"));
+  try {
+    // A pending step of this build that notes the database files under the scratch folder as it runs: after any copy taken before it.
+    const seen: string[] = [];
+    const noting: Area = { name: "noting", tables: [{ area: "build", migrations: [{ version: 1, name: "notes the copies", up: () => seen.push(...readdirSync(into, { recursive: true }).map(String).filter((path) => path.endsWith(".db") && !path.includes("-wal"))) }] }] };
+    const io = { ...cliIo(), env: { RPE_DATA: bed.paths.root } };
+    expect(await runCli(["check", "--into", into], io, { version: NEW, areas: [noting] })).toBe(0);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toEndWith("rpe.db");
+    expect(readdirSync(into)).toEqual([]);
+  } finally {
+    await rm(into, { recursive: true, force: true });
+  }
+});
+
 test("with update.restart off nothing exits, and rpe status says a restart is needed", async () => {
   // The user's own RPE-global.yml switches it off, over the shipped default.
   stand.settings = updateSettings(readConfig([{ level: "global", file: "RPE-global.yml", text: "# Mine.\nupdate:\n  restart: false\n" }], lineLog(() => undefined), UPDATE_SETTINGS));
