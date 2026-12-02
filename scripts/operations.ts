@@ -57,27 +57,70 @@ function shapeOf(schema: JsonObject): string {
 /** A table cell: one line, with its bars kept as text. */
 const cell = (text: string): string => text.replace(/\s+/g, " ").replace(/\|/g, "\\|").trim();
 
-/** Each tool's file, read: its words for the model and for each argument. */
-async function textsOf(names: readonly string[]): Promise<Map<string, ToolText>> {
+/**
+ * A tool's guide (`guidance/.tools/<tool>.guide.md`), read for the words its file no longer holds: the line of each
+ * heading `### name (its one line)`, and each argument's line `- \`name\`: what it is`, by the section it stands in.
+ */
+class Guide {
+  /** Each section's argument lines, by the section's name (`move`, `Every operation`). */
+  private readonly sections = new Map<string, Map<string, string>>();
+  /** Each heading's one line, by its name (`move` → `go somewhere, others along`). */
+  readonly lines = new Map<string, string>();
+
+  constructor(text: string) {
+    let section = new Map<string, string>();
+    for (const line of text.split("\n")) {
+      const heading = /^#{2,3} ([^(]+?)(?: \((.*)\))?$/.exec(line);
+      if (heading?.[1] !== undefined) {
+        section = new Map();
+        this.sections.set(heading[1], section);
+        if (heading[2] !== undefined) this.lines.set(heading[1], heading[2]);
+        continue;
+      }
+      const argument = /^- `([A-Za-z_]+)`: (.+)$/.exec(line);
+      if (argument?.[1] !== undefined && argument[2] !== undefined && !section.has(argument[1])) section.set(argument[1], argument[2]);
+    }
+  }
+
+  /** An argument's line in a section, else in the guide's `Every operation`. */
+  in(name: string, arg: string): string | undefined {
+    return this.sections.get(name)?.get(arg) ?? this.sections.get("Every operation")?.get(arg);
+  }
+
+  /** An argument's first line anywhere in the guide. */
+  first(arg: string): string | undefined {
+    for (const section of this.sections.values()) if (section.has(arg)) return section.get(arg);
+    return undefined;
+  }
+}
+
+/** A tool's file read, with its guide (empty where it has none). */
+type Worded = ToolText & { guide: Guide };
+
+/** Each tool's file, read: its words for the model and for each argument, and its guide. */
+async function textsOf(names: readonly string[]): Promise<Map<string, Worded>> {
   const files = shippedTexts();
-  const out = new Map<string, ToolText>();
+  const out = new Map<string, Worded>();
   for (const name of names) {
     const text = await files.read("tools", name);
     if (text === undefined) throw new Error(`guidance/.tools/${name}.md is missing`);
-    out.set(name, toolText(text, `${name}.md`));
+    out.set(name, { ...toolText(text, `${name}.md`), guide: new Guide((await files.read("tools", `${name}.guide`)) ?? "") });
   }
   return out;
 }
 
-/** What each operation is, by operation: the parenthesis after its name in `world_apply`'s `op` argument (`move (go somewhere, others along)`). */
-function operationLines(apply: ToolText): Map<string, string> {
+/** What each operation is, by operation: the parenthesis after its name in `world_apply`'s `op` argument (`move (go somewhere, others along)`), else the one line of its heading in the guide. */
+function operationLines(apply: Worded): Map<string, string> {
   const out = new Map<string, string>();
   for (const m of (apply.arguments["operations.op"] ?? "").matchAll(/([a-z_]+) \(([^()]+)\)/g)) if (m[1] !== undefined && m[2] !== undefined) out.set(m[1], m[2]);
+  for (const [name, line] of apply.guide.lines) if (!out.has(name)) out.set(name, line);
   return out;
 }
 
-function everydaySection(apply: ToolText, said: ReadonlyMap<string, string>, sources: ReadonlyMap<string, string>): string[] {
+function everydaySection(apply: Worded, said: ReadonlyMap<string, string>, sources: ReadonlyMap<string, string>): string[] {
   const of = apply.arguments;
+  /** An argument's words for an operation: the file's, else the guide's for that operation. */
+  const words = (op: string, arg: string): string => of[`operations.${arg}`] ?? apply.guide.in(op, arg) ?? "";
   const lines = [
     "## Everyday operations",
     "",
@@ -87,7 +130,7 @@ function everydaySection(apply: ToolText, said: ReadonlyMap<string, string>, sou
     "",
     "| Argument | Shape | What it is |",
     "|---|---|---|",
-    ...Object.entries(PROVENANCE_PROPERTIES).map(([arg, schema]) => `| \`${arg}\` | ${cell(shapeOf(OPERATION_PROPERTIES[arg] ?? schema))} | ${cell(of[`operations.${arg}`] ?? "")} |`),
+    ...Object.entries(PROVENANCE_PROPERTIES).map(([arg, schema]) => `| \`${arg}\` | ${cell(shapeOf(OPERATION_PROPERTIES[arg] ?? schema))} | ${cell(words("Every operation", arg))} |`),
     "",
     "A scene set from nothing in one call (an island, a kitchen on it, two people there, a lamp):",
     "",
@@ -102,7 +145,7 @@ function everydaySection(apply: ToolText, said: ReadonlyMap<string, string>, sou
     if (what !== undefined) lines.push(what, "");
     lines.push(`Lane: ${op.lane}.${op.needs.length > 0 ? ` Needs: ${op.needs.map((n) => `\`${n}\``).join(", ")}.` : ""}${op.provenance === false ? "" : " Takes its provenance."}`, "");
     lines.push("| Argument | Shape | What it is |", "|---|---|---|");
-    for (const arg of op.takes) lines.push(`| \`${arg}\` | ${cell(shapeOf(OPERATION_PROPERTIES[arg] ?? {}))} | ${cell(of[`operations.${arg}`] ?? "")} |`);
+    for (const arg of op.takes) lines.push(`| \`${arg}\` | ${cell(shapeOf(OPERATION_PROPERTIES[arg] ?? {}))} | ${cell(words(op.name, arg))} |`);
     lines.push("", ...reportsLine(op.name, sources), "Worked example:", "", "```json", JSON.stringify({ operations: [op.example] }, null, 2), "```", "");
   }
   return lines;
@@ -129,13 +172,13 @@ function reportsLine(name: string, sources: ReadonlyMap<string, string>): string
   return reports.length === 0 ? [] : [`Reports its code (\`${file[0]}\`) can give: ${reports.map((r) => `\`${r}\``).join(", ")}.`, ""];
 }
 
-function toolEntry(spec: ToolSpec, text: ToolText, sources: ReadonlyMap<string, string>): string[] {
+function toolEntry(spec: ToolSpec, text: Worded, sources: ReadonlyMap<string, string>): string[] {
   const own = Object.entries(spec.properties).filter(([arg]) => !(spec.tier === "write" && Object.hasOwn(PROVENANCE_PROPERTIES, arg)));
   const sourced = Object.keys(PROVENANCE_PROPERTIES).every((arg) => Object.hasOwn(spec.properties, arg));
   const lines = [`#### ${spec.name}`, "", text.description, "", spec.tier === "write" ? `Writes the ${spec.lane ?? "engine"} lane.${sourced ? "" : " Takes no provenance."}` : "Reads; changes nothing.", ""];
   if (own.length > 0) {
     lines.push("| Argument | Shape | Needed | What it is |", "|---|---|---|---|");
-    for (const [arg, schema] of own) lines.push(`| \`${arg}\` | ${cell(shapeOf(schema))} | ${spec.required.includes(arg) ? "yes" : ""} | ${cell(text.arguments[arg] ?? "")} |`);
+    for (const [arg, schema] of own) lines.push(`| \`${arg}\` | ${cell(shapeOf(schema))} | ${spec.required.includes(arg) ? "yes" : ""} | ${cell(text.arguments[arg] ?? text.guide.first(arg) ?? "")} |`);
     lines.push("");
   }
   return [...lines, ...reportsLine(spec.name, sources), "Worked example:", "", "```json", JSON.stringify(spec.example, null, 2), "```", ""];
@@ -144,22 +187,22 @@ function toolEntry(spec: ToolSpec, text: ToolText, sources: ReadonlyMap<string, 
 /** The fixed tools besides `world_apply`, which the everyday operations are: reading the world, finding in it, and rolling. */
 const FIXED_BESIDES_APPLY = FIXED_TOOLS.filter((t) => t.name !== "world_apply");
 
-function fixedSection(texts: ReadonlyMap<string, ToolText>, sources: ReadonlyMap<string, string>): string[] {
-  return ["## Fixed tools", "", "The agents' own list holds these with `world_apply`: read the tree at a point and depth, find by words, and roll.", "", ...FIXED_BESIDES_APPLY.flatMap((spec) => toolEntry(spec, texts.get(spec.name) as ToolText, sources))];
+function fixedSection(texts: ReadonlyMap<string, Worded>, sources: ReadonlyMap<string, string>): string[] {
+  return ["## Fixed tools", "", "The agents' own list holds these with `world_apply`: read the tree at a point and depth, find by words, and roll.", "", ...FIXED_BESIDES_APPLY.flatMap((spec) => toolEntry(spec, texts.get(spec.name) as Worded, sources))];
 }
 
-function searchableSection(texts: ReadonlyMap<string, ToolText>, sources: ReadonlyMap<string, string>): string[] {
+function searchableSection(texts: ReadonlyMap<string, Worded>, sources: ReadonlyMap<string, string>): string[] {
   const lines = ["## Searchable tools", "", "Found by `tool_search` and called through `tool_use`, family by family. Every write also takes the provenance of an everyday operation (`source`, `precision`, `standing`), unless its entry says it takes none.", ""];
   const families = [...new Set(SEARCHABLE_TOOLS.map((t) => t.family))];
   for (const family of families) {
     lines.push(`### ${family}`, "");
-    for (const spec of SEARCHABLE_TOOLS.filter((t) => t.family === family)) lines.push(...toolEntry(spec, texts.get(spec.name) as ToolText, sources));
+    for (const spec of SEARCHABLE_TOOLS.filter((t) => t.family === family)) lines.push(...toolEntry(spec, texts.get(spec.name) as Worded, sources));
   }
   return lines;
 }
 
-function mapSection(texts: ReadonlyMap<string, ToolText>, sources: ReadonlyMap<string, string>): string[] {
-  return ["## Map tools", "", "Found by `tool_search` as the searchable tools are: lay a room, place people and things on its squares, edit it, work its doors, show it and measure on it.", "", ...MAP_TOOLS.flatMap((spec) => toolEntry(spec, texts.get(spec.name) as ToolText, sources))];
+function mapSection(texts: ReadonlyMap<string, Worded>, sources: ReadonlyMap<string, string>): string[] {
+  return ["## Map tools", "", "Found by `tool_search` as the searchable tools are: lay a room, place people and things on its squares, edit it, work its doors, show it and measure on it.", "", ...MAP_TOOLS.flatMap((spec) => toolEntry(spec, texts.get(spec.name) as Worded, sources))];
 }
 
 /** The Assistant's tools (`src/assistant/tools/`), family by family: offered to a talk alone, each with the kit's `chat` and `level` where it acts at one. */
@@ -229,7 +272,7 @@ export async function buildOperations(): Promise<string> {
     "",
     `${OPERATIONS.length} everyday operations, ${FIXED_BESIDES_APPLY.length} more fixed tools, ${SEARCHABLE_TOOLS.length} searchable tools and ${MAP_TOOLS.length} map tools; and ${FAMILIES.flatMap((f) => f.tools).length} of the Assistant's tools.`,
     "",
-    ...everydaySection(texts.get("world_apply") as ToolText, operationLines(texts.get("world_apply") as ToolText), sources),
+    ...everydaySection(texts.get("world_apply") as Worded, operationLines(texts.get("world_apply") as Worded), sources),
     ...fixedSection(texts, sources),
     ...searchableSection(texts, sources),
     ...mapSection(texts, sources),
