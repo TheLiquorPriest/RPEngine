@@ -4,7 +4,8 @@
 // runs, its folder's files, the world's tree, and the refusals a page can meet are checked as the page
 // would meet them; a token of anyone but the user this RPE belongs to reads nothing. Every name is invented.
 
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import * as fsp from "node:fs/promises";
 import { join } from "node:path";
 import { insertPageToken } from "../../src/app/auth";
 import type { NodeView } from "../../src/store";
@@ -222,6 +223,46 @@ describe("a turn's runs, its folder, and the world", () => {
     expect((await b.page("GET", filePath(turn, "transcripts"))).status).toBe(404);
     expect((await b.page("GET", filePath(turn, "nothing.md"))).status).toBe(404);
     expect((await b.page("GET", `/api/v1/chats/chat-elsewhere/turns/${turn}/files`)).status).toBe(404);
+  });
+
+  test("a temporary file of an atomic write renamed away while the folder is listed is left out, and the listing is the folder as it stands", async () => {
+    const b = await openTurnBed({ answers: [replying("The lamp turns.")] });
+    beds.push(b);
+    const turn = await played(b, "I climb the stairs.");
+    const run = b.turns.runs.record(USER, turn)!;
+    const disk = (await b.turns.files.turnDisk({ user: USER, chat: CHAT, session: run.session, turn }))!;
+    // A tool call's kept result is being written: the file that stays, and the temporary file beside it that the write renames to its name.
+    const queries = join(disk, "queries");
+    const temporary = join(queries, "lore_read.md.c8d84d3793a0.tmp");
+    await fsp.mkdir(queries, { recursive: true });
+    await Bun.write(join(queries, "kept.md"), "kept");
+    await Bun.write(temporary, "half");
+
+    // The rename lands after the folder is read and before its entries are looked at.
+    const readdir = fsp.readdir;
+    let renamed = false;
+    const spy = spyOn(fsp, "readdir").mockImplementation((async (path: string, options: never) => {
+      const entries = await readdir(path, options);
+      if (path === queries && !renamed) {
+        renamed = true;
+        await fsp.rename(temporary, join(queries, "lore_read.md"));
+      }
+      return entries;
+    }) as never);
+    let listing;
+    try {
+      listing = await b.page<{ files: TurnFileEntry[] }>("GET", `/api/v1/chats/${CHAT}/turns/${turn}/files`);
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(renamed).toBe(true);
+    expect(listing.status).toBe(200);
+    const byName = new Map(listing.body.files.map((f) => [f.name, f]));
+    expect(byName.has("queries/lore_read.md.c8d84d3793a0.tmp")).toBe(false);
+    expect(byName.get("queries/kept.md")).toEqual({ name: "queries/kept.md", folder: false, bytes: 4 });
+    expect(byName.get("queries")).toEqual({ name: "queries", folder: true, bytes: 4 });
+    expect(byName.get("briefing.md")).toMatchObject({ folder: false });
   });
 
   test("a trace line torn by a crash costs that line, not the turn's page: the page still shows every whole record", async () => {
