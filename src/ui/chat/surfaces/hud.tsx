@@ -1,6 +1,7 @@
 // The HUD over the chat (plan §14, PlanChatUI-2 items 1 and 4): today's pill in a float widget while the
 // open chat plays a world, sized by its content and placed where Lumiverse keeps it, and on a phone the
-// status line above the composer doing the pill's job (the pill hides where a status line is mounted).
+// status line above the composer doing the pill's job (the pill hides where a status line is mounted),
+// with the composer's controls in it so that the input row is the reply box's (`./composer.tsx`).
 // While the chat's world cannot be drawn yet, both say why in its place (`../wait-words.ts`): RPE gets
 // the chat ready for its build, with how far it is, or works out its world and lines. Phone and desktop
 // each save the pill's place under their own key, so crossing the phone's width makes a new widget under
@@ -14,6 +15,7 @@ import { hudCentreX, hudFloatRect, isMobile } from "../../../frontend/layout";
 import { chatPlay } from "../chat-play";
 import type { FloatHandle, FrameEnv, SurfaceDef } from "../surface";
 import { waitWords } from "../wait-words";
+import { Composer } from "./composer";
 
 /** What the HUD's place says while the chat's world cannot be drawn yet, read again as it changes. */
 function useWaiting(env: FrameEnv): string | null {
@@ -30,8 +32,8 @@ function Pill(props: { env: FrameEnv; resize(size: HudSize): void }) {
   return <Hud resize={props.resize} waiting={useWaiting(props.env)} />;
 }
 
-function Line(props: { env: FrameEnv }) {
-  return <StatusLine waiting={useWaiting(props.env)} />;
+function Line(props: { env: FrameEnv; chat: string }) {
+  return <StatusLine waiting={useWaiting(props.env)} extra={<Composer env={props.env} chat={props.chat} place="line" />} />;
 }
 
 /** Whether the pill shows: the chat plays a world and the state has its values, or the HUD's place says why not yet; and a phone's status line does not already say it. */
@@ -102,7 +104,7 @@ export const surface: SurfaceDef = {
             render(
               <AppContext.Provider value={play.app}>
                 <div class="lre">
-                  <Line env={env} />
+                  <Line env={env} chat={play.chat} />
                 </div>
               </AppContext.Provider>,
               root,

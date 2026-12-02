@@ -1,6 +1,6 @@
 // The composer's two controls (src/ui/chat/surfaces/composer.tsx): they offer what the shipped files list
 // (none of it in code), choosing a depth sends one ask and it shows as set until RPE says the turn took it,
-// and a swipe's mode and feedback go in one ask.
+// a swipe's mode and feedback go in one ask, and on a phone both fold into one button whose panel holds them.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { render } from "preact";
@@ -8,6 +8,7 @@ import { act } from "preact/test-utils";
 import type { LiveEvent, RequestShown } from "../../../src/shared/api";
 import { choicesOf } from "../../../src/ui/chat/choices";
 import { chatOfScope, Composer } from "../../../src/ui/chat/surfaces/composer";
+import type { Viewport } from "../../../src/frontend/layout";
 import type { FrameEnv } from "../../../src/ui/chat/surface";
 import type { LiveListener, RpeClient } from "../../../src/ui/client";
 import { createStore } from "../../../src/ui/store";
@@ -23,7 +24,14 @@ afterAll(() => page.close());
 const TURN = "---\ndepths:\n  direct: no look-up, ruling or invention\n  assisted: one look-up, then write\n  deep: several minds\n---\n# How a turn is run\n";
 const SWIPE = "---\nmodes:\n  another-telling: the same outcomes, told differently\n  afresh: the turn run again\n---\n# Swipe\n";
 
-function recorded(): { env: FrameEnv; posted: unknown[]; deleted: string[]; publish(events: Pick<LiveEvent, "kind">[]): void } {
+interface Recorded {
+  env: FrameEnv;
+  posted: unknown[];
+  deleted: string[];
+  publish(events: Pick<LiveEvent, "kind">[]): void;
+}
+
+function recorded(viewport: Viewport = { width: 1280, height: 800, coarse: false }): Recorded {
   const posted: unknown[] = [];
   const deleted: string[] = [];
   let waiting: RequestShown[] = [];
@@ -52,7 +60,7 @@ function recorded(): { env: FrameEnv; posted: unknown[]; deleted: string[]; publ
       return () => listeners.delete(listener);
     },
   } as unknown as RpeClient;
-  const env: FrameEnv = { client, chat: createStore<string | null>("c1"), open: () => undefined, settings: createUiSettings(null), timers: { now: () => 0, setTimeout: () => 0, clearTimeout: () => undefined }, host: {} as FrameEnv["host"], kept: (() => new Promise(() => undefined)) as FrameEnv["kept"] };
+  const env: FrameEnv = { client, chat: createStore<string | null>("c1"), open: () => undefined, settings: createUiSettings(null), timers: { now: () => 0, setTimeout: () => 0, clearTimeout: () => undefined }, host: { viewport: createStore(viewport) } as unknown as FrameEnv["host"], kept: (() => new Promise(() => undefined)) as FrameEnv["kept"] };
   return {
     env,
     posted,
@@ -73,6 +81,27 @@ async function settle(): Promise<void> {
 
 const words = (el: PageElement | null): string => (el?.textContent ?? "").replace(/\s+/g, " ").trim();
 
+async function mounted(rpe: Recorded) {
+  const root = page.document.createElement("div");
+  page.document.body.append(root);
+  await act(() => render(<Composer env={rpe.env} chat="c1" />, root as unknown as HTMLElement));
+  await settle();
+  // The panels are drawn in the page's body, beside the composer rather than in it.
+  const body = page.document.body;
+  return {
+    root,
+    body,
+    async press(el: PageElement | undefined): Promise<void> {
+      if (el === undefined) throw new Error("no such control");
+      await act(() => el.click());
+      await settle();
+    },
+    button: (label: string): PageElement | undefined => body.querySelectorAll("button").find((b) => words(b) === label || b.getAttribute("aria-label") === label),
+    option: (name: string): PageElement | undefined => body.querySelectorAll('[role="radio"]').find((b) => words(b.querySelector(".rpe-chat-opt-name")) === name),
+    unmount: () => act(() => render(null, root as unknown as HTMLElement)),
+  };
+}
+
 describe("the composer's controls", () => {
   test("the choices are what the files list, in their order; the chat is the anchor's own", () => {
     expect(choicesOf(TURN, "depths").map((c) => c.name)).toEqual(["direct", "assisted", "deep"]);
@@ -87,20 +116,10 @@ describe("the composer's controls", () => {
 
   test("choosing a depth sends one ask and shows it set, until RPE says the turn took it; a depth the file adds is offered; a swipe's mode and feedback go in one ask", async () => {
     const rpe = recorded();
-    const root = page.document.createElement("div");
-    page.document.body.append(root);
-    await act(() => render(<Composer env={rpe.env} chat="c1" />, root as unknown as HTMLElement));
-    await settle();
-    const press = async (el: PageElement | undefined): Promise<void> => {
-      if (el === undefined) throw new Error("no such control");
-      await act(() => el.click());
-      await settle();
-    };
-    const button = (label: string): PageElement | undefined => root.querySelectorAll("button").find((b) => words(b) === label || b.getAttribute("aria-label") === label);
-    const option = (name: string): PageElement | undefined => root.querySelectorAll('[role="radio"]').find((b) => words(b.querySelector(".rpe-chat-opt-name")) === name);
+    const { body, press, button, option, unmount } = await mounted(rpe);
 
     await press(button("Depth for the next message"));
-    expect(root.querySelectorAll('[role="radio"]').map((b) => words(b.querySelector(".rpe-chat-opt-name")))).toEqual(["None", "direct", "assisted", "deep"]);
+    expect(body.querySelectorAll('[role="radio"]').map((b) => words(b.querySelector(".rpe-chat-opt-name")))).toEqual(["None", "direct", "assisted", "deep"]);
     await press(option("assisted"));
     expect(rpe.posted).toEqual([{ kind: "depth", choice: "assisted" }]);
     expect(button("Depth for the next message: assisted")).toBeDefined();
@@ -111,7 +130,7 @@ describe("the composer's controls", () => {
 
     await press(button("How the next swipe is played"));
     await press(option("afresh"));
-    const feedback = root.querySelectorAll("textarea")[0];
+    const feedback = body.querySelectorAll("textarea")[0];
     if (feedback === undefined) throw new Error("no feedback field");
     feedback.value = "Too slow to start.";
     await act(() => {
@@ -120,6 +139,24 @@ describe("the composer's controls", () => {
     await press(button("Set for the next swipe"));
     expect(rpe.posted.at(-1)).toEqual({ kind: "swipe", choice: "afresh", words: "Too slow to start." });
     expect(rpe.posted).toHaveLength(2);
-    await act(() => render(null, root as unknown as HTMLElement));
+    await unmount();
+  });
+
+  test("on a phone the input row holds one button, and its panel both controls: a depth is held without closing it, and Set holds the swipe", async () => {
+    const rpe = recorded({ width: 390, height: 844, coarse: true });
+    const { root, body, press, button, option, unmount } = await mounted(rpe);
+    expect(root.querySelectorAll("button").map((b) => b.getAttribute("aria-label"))).toEqual(["Depth and swipe for the next message"]);
+
+    await press(button("Depth and swipe for the next message"));
+    await press(option("deep"));
+    expect(rpe.posted).toEqual([{ kind: "depth", choice: "deep" }]);
+    expect(body.querySelectorAll('[role="radiogroup"]').map((g) => g.getAttribute("aria-label"))).toEqual(["Depth", "Swipe mode"]);
+
+    await press(option("afresh"));
+    await press(button("Set for the next swipe"));
+    expect(rpe.posted.at(-1)).toEqual({ kind: "swipe", choice: "afresh" });
+    expect(body.querySelectorAll('[role="dialog"]')).toHaveLength(0);
+    expect(button("Depth and swipe for the next message: depth deep, swipe afresh")).toBeDefined();
+    await unmount();
   });
 });
