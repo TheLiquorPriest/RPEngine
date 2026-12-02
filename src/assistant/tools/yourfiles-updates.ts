@@ -39,7 +39,7 @@ const fileUpdatesList: AssistantSpec = {
         if (one === undefined) return reply.line("update_none_for", { path });
         const places = one.merged?.conflicts.length ?? 0;
         return reply
-          .line("update_read", { path: one.path, level: one.level, hash: one.hash, added: one.added, removed: one.removed, gone: one.gone, untouched: one.untouched, offered: one.merge !== null, clean: one.merge?.clean === true, same: one.merge?.same === true, n: places, one: places === 1, settled: one.settled !== null, ...markFields(marks) })
+          .line("update_read", { path: one.path, level: one.level, hash: one.hash, added: one.added, removed: one.removed, gone: one.gone, arrived: one.arrived, untouched: one.untouched, offered: one.merge !== null, clean: one.merge?.clean === true, same: one.merge?.same === true, n: places, one: places === 1, settled: one.settled !== null, ...markFields(marks) })
           .data(jsonOf(one));
       }
       const everywhere = flagOf(args, "all") || chat === null;

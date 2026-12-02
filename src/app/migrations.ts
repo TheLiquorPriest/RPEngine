@@ -1,6 +1,7 @@
 // The database's migrations (plan §4.6, Appendix B): forward only, each in one transaction, and a
 // copy of the file taken before the first migration of a new version; the copies are kept to the
-// setting `database.copiesKept`, the oldest removed once the new version has started (`pruneCopies`).
+// setting `database.copiesKept`, the oldest removed once the new version has started (`pruneCopies`). A database that is
+// itself a disposable copy (the one `rpe check` starts a new build on) is given no folder for copies, and none is taken of it.
 // Every area brings its own
 // tables as migrations through one registry; they run area by area in the order of
 // `MIGRATION_AREAS`, and within an area by version. An area's tables may name an earlier area's,
@@ -80,8 +81,8 @@ export interface MigrateOptions {
   user: string | null;
   /** This build's version: a copy is taken before its first migration. */
   version: string;
-  /** Where copies go. */
-  backups: string;
+  /** Where copies go; null where the database is itself a disposable copy (`rpe check`'s): none is taken, and the version is not marked as copied for. */
+  backups: string | null;
   now: () => number;
 }
 
@@ -224,7 +225,7 @@ export function migrate(db: Database, migrations: Migrations, options: MigrateOp
   });
   let backup: string | null = null;
   const holdsTables = [...applied.values()].some((versions) => versions.size > 0);
-  if ((pending.length > 0 || older) && holdsTables && meta.get("copied_for") !== options.version) {
+  if (options.backups !== null && (pending.length > 0 || older) && holdsTables && meta.get("copied_for") !== options.version) {
     if (!existsSync(options.backups)) mkdirSync(options.backups, { recursive: true, mode: OWNER_ONLY_FOLDER });
     backup = join(options.backups, copyName(options.version, options.now()));
     // A copy taken by SQLite itself: whole and consistent, the log's committed pages included.

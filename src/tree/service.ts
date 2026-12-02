@@ -10,7 +10,7 @@ import type { LayerLevel, RuleView } from "rp-harness/contract";
 import { RouteError } from "../app";
 import { isMissing, readText } from "../app/disk";
 import { inForceOf, itemOf, kindAt, listingContext, namesInForce, placeAt, type TreeFileEntry, userMayWrite, writtenKey } from "./catalog";
-import { type DefaultStanding, defaultStanding, defaultUpdateTexts, type FileWritten, lineDiff, recordSettled, settledOf, updatesSince } from "./defaults";
+import { type DefaultStanding, defaultStanding, defaultUpdateTexts, type FileWritten, lineDiff, recordSettled, settledOf, settledSinceLast, updatesSince } from "./defaults";
 import { walk } from "./files";
 import { CHATS_FOLDER, MOUNTS, SHIPPED_FOLDER } from "./layout";
 import { listFolder, searchTree } from "./listing";
@@ -22,7 +22,7 @@ import { treeSettingsOf } from "./settings";
 import { rphStanding, withStanding } from "./standing";
 import type { TreeFileDiff } from "./shapes";
 import type { TreeSuggestion } from "./suggestions";
-import { type FileUpdate, standingOf, type UpdateDid, type UpdateHow, type UpdateStanding } from "./updates";
+import { type FileUpdate, type SettledFile, standingOf, type UpdateDid, type UpdateHow, type UpdateStanding } from "./updates";
 import { heldOf } from "./versions";
 import { type ChatLocation, entriesOf, kindOf, levelBase, locate, treeLayers, viewPath } from "./view";
 
@@ -68,7 +68,7 @@ async function handedOf(loc: ChatLocation, agent: string, given: readonly string
  * A kept file's name (its place below the tree's folder, `writtenKey`) as the chat's view names it: its path at the level it stands at,
  * and whether the file is gone. Null for a file of another chat, or of a level this view does not have.
  */
-async function viewNameOf(loc: ChatLocation, key: string): Promise<{ path: string; gone: boolean } | null> {
+async function viewNameOf(loc: ChatLocation, key: string): Promise<{ path: string; level: "global" | "character" | "chat"; gone: boolean } | null> {
   const names = key.split("/");
   for (const level of ["chat", "character", "global"] as const) {
     const base = levelBase(loc, level);
@@ -76,7 +76,7 @@ async function viewNameOf(loc: ChatLocation, key: string): Promise<{ path: strin
     // The global level's own files are those that stand in neither the chats' folders nor the shipped level's.
     if (level === "global" && (names[0] === CHATS_FOLDER || names[0] === SHIPPED_FOLDER)) continue;
     const found = await locate(loc, viewPath(level, names.slice(base.length)));
-    if (found.ok && found.at.disk === join(loc.files, ...names)) return { path: found.at.path, gone: found.at.is !== "file" };
+    if (found.ok && found.at.disk === join(loc.files, ...names)) return { path: found.at.path, level, gone: found.at.is !== "file" };
   }
   return null;
 }
@@ -296,6 +296,7 @@ export function yourFiles(kit: RouteKit) {
       since: b.standing.since,
       updates: b.standing.updates,
       gone: theirs === null,
+      arrived: b.standing.arrived,
       untouched: b.standing.untouched,
       base: b.standing.known,
       added: changes.filter((line) => line.op === "added").length,
@@ -304,6 +305,31 @@ export function yourFiles(kit: RouteKit) {
       settled: b.settled,
       ...(detail ? { lines: changes, merged: merged === null ? null : { text: merged.text, conflicts: merged.conflicts } } : {}),
     };
+  };
+
+  /**
+   * What he settled since the last update, as `tree_settled` keeps it (an update taken into his file, kept as it is, or written as he
+   * settled it), at his own level and at the levels of `chat` and its character, or of every chat of his where none is named: each file
+   * by its path in the view that holds it, and when. A file that is gone since is left out: its row stays, and says nothing to him.
+   */
+  const settledSince = async (user: string, chat: string | null): Promise<SettledFile[]> => {
+    const rows = settledSinceLast(deps.db, user);
+    if (rows.length === 0) return [];
+    const placed = deps.chats.placed(user).filter((c) => c.deleted === null);
+    const views: Where[] = [{ loc: { files: deps.files, character: null, chat: null }, chat: null, chats: [] }, ...(chat === null ? placed : placed.filter((c) => c.chat === chat)).map((c) => ({ loc: { files: deps.files, character: c.character, chat: c.folder }, chat: c.chat, chats: [c.chat] }))];
+    const out: SettledFile[] = [];
+    for (const row of rows) {
+      for (const view of views) {
+        const named = await viewNameOf(view.loc, row.file);
+        if (named === null) continue;
+        if (!named.gone) {
+          const chats = named.level === "global" ? [] : named.level === "chat" ? view.chats : placed.filter((c) => c.character === view.loc.character).map((c) => c.chat);
+          out.push({ path: named.path, level: named.level, chat: named.level === "global" ? null : view.chat, chats, character: named.level === "global" ? null : view.loc.character, folder: named.level === "chat" ? view.loc.chat : null, at: row.at });
+        }
+        break;
+      }
+    }
+    return out;
   };
 
   return {
@@ -371,7 +397,7 @@ export function yourFiles(kit: RouteKit) {
       const standing = defaultStanding(deps.db, user);
       const since = new Set(updatesSince(standing.updates.get(entry.shipped) ?? [], standing.written.get(writtenKey(deps.files, at.disk)), (await stat(at.disk)).mtimeMs).map((u) => u.seq));
       const texts = defaultUpdateTexts(deps.db, user, entry.shipped);
-      const changes = texts.flatMap((u, i) => (since.has(u.seq) && !u.removed ? [{ at: u.at, before: u.before, after: texts[i + 1]?.before ?? shipped }] : []));
+      const changes = texts.flatMap((u, i) => (since.has(u.seq) && !u.removed ? [{ at: u.at, before: u.before ?? "", after: texts[i + 1]?.before ?? shipped }] : []));
       const first = changes[0];
       const last = changes.at(-1);
       if (first !== undefined && last !== undefined) {
@@ -582,7 +608,7 @@ export function yourFiles(kit: RouteKit) {
       const marks = ask.marks ?? PAGE_MARKS;
       const one = ask.path === undefined ? null : (await behindAt(user, { chat: ask.chat, path: ask.path, level: ask.level }, marks)).behind;
       const files = ask.path === undefined ? (await behindAll(user, ask.chat, marks)).map((b) => updateOf(b, false)) : one === null ? [] : [updateOf(one, true)];
-      return { waiting: files.filter((f) => f.settled === null).length, files };
+      return { waiting: files.filter((f) => f.settled === null).length, files, done: ask.path === undefined ? await settledSince(user, ask.chat) : [] };
     },
 
     /**

@@ -12,6 +12,7 @@ import { beginRun, endRun, type EndingAsk, readRun, startedLine } from "../run-r
 import { runLine } from "./run-line";
 import { updateSettingsOf } from "./update-settings";
 import { takeLock } from "./writer";
+import { CHECK_ENV } from "./check";
 
 /** Whether this process is the one RPE's service runs (its unit's main process), which the account's manager starts again when it exits. */
 async function runByService(paths: DataPaths, io: CliIO): Promise<boolean> {
@@ -74,7 +75,7 @@ async function serving(paths: DataPaths, config: AppConfig, io: CliIO, options: 
   const failed = (error: unknown): EndingAsk => ({ why: "failed", error: error instanceof Error ? error.message : String(error) });
   let app: App;
   try {
-    app = await openApp({ paths, config, version: options.version, areas: options.areas ?? [], now: io.now, log, appFile, started });
+    app = await openApp({ paths, config, version: options.version, areas: options.areas ?? [], now: io.now, log, appFile, started, check: io.env[CHECK_ENV] === "1" });
   } catch (error) {
     await endRun(paths.root, failed(error), io.now());
     throw error;

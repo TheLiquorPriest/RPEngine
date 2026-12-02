@@ -19,7 +19,7 @@ const UPDATED = Date.UTC(2026, 10, 22, 17, 55);
 const MADE = Date.UTC(2026, 10, 14, 9, 0);
 
 function waits(path: string, over: Partial<FileUpdate> = {}): FileUpdate {
-  return { chat: null, chats: [], path, level: "global", character: null, folder: null, shipped: path.replace("@global/", "@shipped/"), hash: `hash-of-${path}`, at: UPDATED, since: MADE, updates: 1, gone: false, untouched: false, base: true, added: 12, removed: 3, merge: { clean: true, conflicts: 0, same: false }, settled: null, ...over };
+  return { chat: null, chats: [], path, level: "global", character: null, folder: null, shipped: path.replace("@global/", "@shipped/"), hash: `hash-of-${path}`, at: UPDATED, since: MADE, updates: 1, gone: false, arrived: false, untouched: false, base: true, added: 12, removed: 3, merge: { clean: true, conflicts: 0, same: false }, settled: null, ...over };
 }
 
 const SCRIBE = waits("@global/.agents/scribe.md");
@@ -71,7 +71,7 @@ describe("what an update left waiting, on the pages", () => {
     // The list is asked for every chat's levels, whatever chat the page is on.
     expect(lists()).toHaveLength(1);
     expect(lists()[0]?.query).toBeUndefined();
-    lists()[0]?.answer({ waiting: 5, files: ALL });
+    lists()[0]?.answer({ waiting: 5, files: ALL, done: [] });
     await settle();
     expect(last.updates.viewing).toBe(true);
 
@@ -107,7 +107,7 @@ describe("what an update left waiting, on the pages", () => {
     applies().at(-1)?.answer(applied(SCRIBE, "merged"));
     await settle();
     expect(lists()).toHaveLength(2);
-    lists()[1]?.answer({ waiting: 4, files: ALL.filter((f) => f !== SCRIBE) });
+    lists()[1]?.answer({ waiting: 4, files: ALL.filter((f) => f !== SCRIBE), done: [] });
     await settle();
     page = view(last, CHAT);
     expect(textOf(rowOf(page.tree, "data-update-done", SCRIBE.path))).toContain("Applied: your file now holds the update's changes with your own. Its text as it was is kept as an earlier version.");
@@ -174,7 +174,7 @@ describe("what an update left waiting, on the pages", () => {
     let last: FilesShown = NO_FILES;
     const elsewhere: string[] = [];
     const control = filesControl(filesCalls(client, null), () => ({ entries: 5, bytes: 1000 }), (s) => (last = s), { folder: "", file: null, updates: true }, () => undefined, (file) => elsewhere.push(file.path));
-    asked.find((a) => a.key === "GET /api/v1/files-updates")?.answer({ waiting: 5, files: ALL });
+    asked.find((a) => a.key === "GET /api/v1/files-updates")?.answer({ waiting: 5, files: ALL, done: [] });
     await settle();
     control.applyClean();
     const applies = () => asked.filter((a) => a.key === "POST /api/v1/files-updates/apply");

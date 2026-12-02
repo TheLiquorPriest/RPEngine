@@ -121,11 +121,11 @@ export interface ApprovalAnswerReply {
   state: "answered" | "settled" | "unknown";
 }
 
-/** Whether RPE took the build, and where it stands, in words. */
+/** Whether RPE took the word in hand, and what it does, in words. */
 export interface Arrived {
-  /** Whether RPE took the build: every file matched, and it starts. */
+  /** Whether RPE took the word in hand: it runs as its installed copy and a hash was stated, so it checks the build after this answer. */
   taken: boolean;
-  /** Where it stands. */
+  /** What RPE does, or why it takes nothing. */
   words: string;
 }
 
@@ -1163,6 +1163,8 @@ export interface FileUpdate {
   updates: number;
   /** An update took the shipped file away: there is nothing to merge, and taking the shipped file is taking this one away too. */
   gone: boolean;
+  /** An update brought the shipped file new under the name of this file, made before it came: there is no shipped text it was made from and nothing to merge; compare the two, take the shipped file, or keep this one. */
+  arrived: boolean;
   /** The copy is byte for byte the shipped file as it was before the update of `since`: nothing in it is the user's. */
   untouched: boolean;
   /** Whether the copy is enough of a shipped text to have been made from it (the setting `files.updateAlike`); where it is not, no merge is offered. */
@@ -1219,11 +1221,13 @@ export interface FileUpdateApplyAsk {
 /** What is done with an update that waits for a file of the user's: `merge` brings its changes into his file, `shipped` takes his file away so the shipped one is taken, `keep` leaves his as it is, `text` writes a text he settled by hand. */
 export type FileUpdateHow = "merge" | "shipped" | "keep" | "text";
 
-/** The user's own files that stand behind the shipped files of their names, those he settled among them, and how many wait. */
+/** The user's own files that stand behind the shipped files of their names, those he settled among them, how many wait, and what he settled since the last update. */
 export interface FileUpdatesReply {
   /** How many of them wait: are not settled. */
   waiting: number;
   files: FileUpdate[];
+  /** Every file whose update he settled since the last update that changed a shipped file, oldest first, whether or not it still stands behind; none where one file alone was asked for. */
+  done: SettledFile[];
 }
 
 /** One earlier version of a file of the user's: when it was kept, its size and its hash. */
@@ -3361,7 +3365,7 @@ export interface SentItem {
   from: "definition" | "caller" | "pin" | "opening" | "again";
 }
 
-/** How RPE runs now: under its service (the unit's name) or started by hand, since when, the addresses it listens on, the build it runs, whether its service put the known-good copy back, where a restart stands, and the memory it holds. */
+/** How RPE runs now: under its service (the unit's name) or started by hand, since when, the addresses it listens on, the build it runs, whether its service put the known-good copy back, where a restart stands, the memory it holds, and the room an update needs. */
 export interface ServiceHow {
   /** Under RPE's own service unit, which starts it again when it exits, or started by hand, which nothing starts again. */
   runs: "service" | "by hand";
@@ -3377,6 +3381,8 @@ export interface ServiceHow {
   fellBack: string | null;
   restart: RestartState;
   memory: ServiceMemory;
+  /** The room an update needs on the data folder's disk, and what it has free now. */
+  room: UpdateRoom;
 }
 
 /** RPE's own newest log lines. */
@@ -3596,6 +3602,23 @@ export interface SettingView {
   advice: Advice[];
   /** A value a file sets that the setting does not take, and why: the default holds in its place. */
   passed: { value: JsonValue; why: string } | null;
+}
+
+/** A file of the user's whose update he settled since the last update (took it into his file, kept his as it is, or wrote it as he settled it), as RPE keeps it: where it is, and when. One that is gone since is not listed. */
+export interface SettledFile {
+  /** Its path in the view of the chat that holds it, as the file routes take it. */
+  path: string;
+  level: "global" | "character" | "chat";
+  /** A chat whose view names the file by `path`; null for a file of every chat. */
+  chat: string | null;
+  /** Every chat whose view holds the file: none for a file of every chat. */
+  chats: string[];
+  /** The folder of the character (or group) its level is or sits in; null for a file of every chat. */
+  character: string | null;
+  /** For a chat's own file, the chat's folder; null otherwise. */
+  folder: string | null;
+  /** When he settled it, epoch milliseconds. */
+  at: number;
 }
 
 /** The newest turn, and the Settle now run begun on it. */
@@ -4651,6 +4674,12 @@ export interface UpdateProgress {
   /** The build it brings, once its check said it. */
   build: string | null;
   stages: UpdateStage[];
+}
+
+/** The room an update needs, in bytes: one copy of the database with its log (its check starts the new build on one, and the start after the swap takes one before its migrations, never both at once), and what the data folder's disk has free. */
+export interface UpdateRoom {
+  needed: number;
+  free: number;
 }
 
 /** One stage an update reached: its arrival (the extension's word with the hash stated, or the app file on disk found changed), its check (every file against that hash, or the file asked its build), its start (for real on a scratch copy of RPE's data), or the restart onto it; under way, passed, or where the update stopped, and why. */
@@ -6772,7 +6801,7 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
-  /** The extension's word that a new app file has arrived, with the hash stated for it: RPE reads the source it was set up from, takes the build only when every file matches, starts it for real on a scratch copy of its data, and swaps onto it once no turn or job runs. */
+  /** The extension's word that a new app file has arrived, with the hash stated for it, answered at once: after the answer RPE reads the source it was set up from, takes the build only when every file matches, starts it for real on a scratch copy of its data, and swaps onto it once no turn or job runs; the Runtime page shows each stage. */
   "POST /api/v1/ext/arrived": {
     params: Record<string, never>;
     query: Record<string, never>;

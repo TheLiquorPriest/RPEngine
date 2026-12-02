@@ -89,6 +89,17 @@ describe("how a copy of the user's stands behind the shipped file of its name", 
     expect(standingOf({ ...ask, mine: GM_MINE, history: [row(1, GM, true)], now: null })).toMatchObject({ theirs: null, merged: null, untouched: false, known: true, at: 100 });
     expect(standingOf({ ...ask, mine: GM, history: [row(1, GM, true)], now: null })).toMatchObject({ theirs: null, merged: null, untouched: true });
   });
+
+  test("a copy nearest the shipped file now still waits where an update since he wrote it added lines it lacks: its base is the text he wrote against, and the merge brings them in", () => {
+    // Written against the first text, then changed by his own hand toward what the update brought, all but its last line.
+    const near = GM_NEW.replace("Say what was rolled.\n", "");
+    const written = { written: { seen: 0, at: 50 }, changed: 50 };
+    const standing = standingOf({ ...ask, ...written, mine: near, history: [row(1, GM)], now: GM_NEW });
+    expect(standing).toMatchObject({ base: GM, since: 100, updates: 1, untouched: false, known: true });
+    expect(standing?.merged).toMatchObject({ clean: true, text: GM_NEW });
+    // One that holds every line the update added has nothing waiting.
+    expect(standingOf({ ...ask, ...written, mine: `${GM_NEW}My own closing line.\n`, history: [row(1, GM)], now: GM_NEW })).toBeNull();
+  });
 });
 
 const CHAT = "chat-bell";
@@ -158,7 +169,7 @@ describe("the updates that wait for the user's own files, over a real tree", () 
     await files.write(OWNER, { chat: null, path: "@shipped/.agents/gm.md", level: "global", text: GM_MINE });
     await files.write(OWNER, { chat: null, path: "@shipped/ALL-AGENTS.md", level: "global", text: SHIPPED["ALL-AGENTS.md"] ?? "" });
     await files.write(OWNER, { chat: null, path: "@shipped/.rules/quiet.md", level: "global", text: "---\ndescription: A rule of my own under its name.\nagents: [gm]\n---\nThe harbour never sleeps.\nBells at every hour.\n" });
-    expect(await files.updatesWaiting(OWNER, { chat: null })).toEqual({ waiting: 0, files: [] });
+    expect(await files.updatesWaiting(OWNER, { chat: null })).toEqual({ waiting: 0, files: [], done: [] });
 
     await update({ ".agents/gm.md": GM_NEW, "ALL-AGENTS.md": "Every agent reads this, at every turn.\n", ".rules/quiet.md": QUIET.replace("No bells after dusk.", "No bells after the evening gun.") });
     const listed = await files.updatesWaiting(OWNER, { chat: null });
@@ -199,6 +210,26 @@ describe("the updates that wait for the user's own files, over a real tree", () 
     expect((await files.inForce(OWNER, { chat: null, path: "@shipped/ALL-AGENTS.md" })).text).toBe("Every agent reads this, at every turn.\n");
     expect((await files.versionsOf(OWNER, { chat: null, path: "@global/ALL-AGENTS.md", at: taken.version ?? -1 })).version?.text).toBe("Every agent reads this.\n");
     expect([...(await waiting()).keys()]).toEqual(["@global/.rules/quiet.md"]);
+  });
+
+  test("a shipped file an update brings new under the name of a file he made before is offered to compare, take or keep; what he settled since the last update is listed, and a file gone since is not", async () => {
+    await files.write(OWNER, { chat: null, path: "@global/.rules/tides.md", level: "global", text: "---\ndescription: My tides.\nagents: all\n---\nHigh water at noon.\n" });
+    await files.write(OWNER, { chat: null, path: "@global/.rules/lamps.md", level: "global", text: "---\ndescription: My lamps.\nagents: all\n---\nNo lamps on the quay.\n" });
+    await update({ ".rules/tides.md": "---\ndescription: The tides.\nagents: all\n---\nHigh water at dawn.\nLow water at dusk.\n", ".rules/lamps.md": "---\ndescription: The lamps.\nagents: all\n---\nLamps lit at dusk.\n" });
+    const rows = await waiting();
+    expect(rows.get("@global/.rules/tides.md")).toMatchObject({ shipped: "@shipped/.rules/tides.md", arrived: true, gone: false, untouched: false, base: false, merge: null, settled: null });
+    // Compared from his file to the shipped one; nothing to merge.
+    const one = (await files.updatesWaiting(OWNER, { chat: null, path: "@global/.rules/tides.md" })).files[0];
+    expect(one?.lines?.filter((line) => line.op === "added").map((line) => line.text)).toContain("Low water at dusk.");
+    expect(one?.lines?.filter((line) => line.op === "removed").map((line) => line.text)).toContain("High water at noon.");
+
+    await files.updateApply(OWNER, { chat: null, path: "@global/.rules/tides.md", how: "keep" });
+    await files.updateApply(OWNER, { chat: null, path: "@global/.rules/lamps.md", how: "keep" });
+    await rm(join(app.paths.files, ".rules", "lamps.md"));
+    const after = await files.updatesWaiting(OWNER, { chat: null });
+    expect(after.waiting).toBe(0);
+    expect(after.done.map((d) => d.path)).toEqual(["@global/.rules/tides.md"]);
+    expect(after.done[0]).toMatchObject({ level: "global", chat: null, chats: [] });
   });
 
   test("a merge that leaves a place to settle writes nothing until he settles it; a file he keeps waits again only when the shipped file changes again; taking the shipped file removes his", async () => {
@@ -243,7 +274,7 @@ describe("the updates that wait for the user's own files, over a real tree", () 
     expect(existsSync(join(app.paths.files, ".agents", "gm.md"))).toBe(false);
     expect((await files.inForce(OWNER, { chat: CHAT, path: "@shipped/.agents/gm.md" })).path).toBe("@shipped/.agents/gm.md");
     expect((await files.versionsOf(OWNER, { chat: null, path: "@global/.agents/gm.md", at: shipped.version ?? -1 })).version?.text).toBe(GM_MINE);
-    expect(await files.updatesWaiting(OWNER, { chat: null })).toEqual({ waiting: 0, files: [] });
+    expect(await files.updatesWaiting(OWNER, { chat: null })).toMatchObject({ waiting: 0, files: [] });
   });
 
   test("a shipped file an update took away is offered to be taken away too or kept, and both routes answer what they declare", async () => {

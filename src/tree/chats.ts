@@ -13,6 +13,7 @@ import type { AreaTables } from "../app/app";
 import type { Migration } from "../app/migrations";
 import { CHARACTER_FOLDERS, CHAT_FOLDERS, CHATS_FOLDER, folderFor, id8, NOTE_FOLDERS, NOTES_FOLDER, SESSIONS_FOLDER, type StorageArea, WORKSPACE_FOLDER, WORKSPACE_FOLDERS } from "./layout";
 import { treeSettingsOf } from "./settings";
+import { DEFAULT_ADDED_MIGRATION } from "./defaults";
 import { FILE_VERSIONS_MIGRATION } from "./versions";
 
 /** How RPE's database takes a write: the application's write queue. */
@@ -240,6 +241,7 @@ CREATE TABLE tree_settled (
 );
 `,
   },
+  DEFAULT_ADDED_MIGRATION,
 ];
 
 /** The tree's tables, under its one name among the migration areas: the application and the command line open them by this. */

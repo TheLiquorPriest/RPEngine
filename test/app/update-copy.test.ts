@@ -192,6 +192,21 @@ describe("RPE's own copy takes a new build", () => {
     expect(state.restarts).toBe(1);
   });
 
+  test("the extension's word is answered at once, before the check that the build starts, which runs after it; a word with no hash is refused in the answer", async () => {
+    const stated = await build("new2");
+    const gate = Promise.withResolvers<void>();
+    const checking = Promise.withResolvers<void>();
+    const { builds, state } = running({ why: null }, { gate: gate.promise, checking: checking.resolve });
+    await builds.start();
+    expect(builds.told(null)).toMatchObject({ taken: false, words: expect.stringContaining("no hash") });
+    expect(builds.told(stated)).toMatchObject({ taken: true });
+    await checking.promise;
+    expect(builds.status().update?.stages.at(-1)).toMatchObject({ stage: "started", state: "going" });
+    gate.resolve();
+    await state.restarted.promise;
+    expect(await current()).toContain("new2");
+  });
+
   test("a swapped-in build that never comes up is replaced by the known-good copy after update.startTries starts, and status says what happened", async () => {
     const stated = await build("new2");
     const { builds, state, copy } = running({ why: null });

@@ -8,13 +8,16 @@ import { join } from "node:path";
 import { isRecord } from "../../shared/json";
 import type { CliIO, CliOptions } from "../cli";
 import type { AppConfig, DataPaths } from "../config";
-import { BACKUPS_FOLDER, DATABASE_FILE, FILES_FOLDER, SHIPPED_FOLDER } from "../config";
+import { DATABASE_FILE, FILES_FOLDER, SHIPPED_FOLDER } from "../config";
 import { openDatabase } from "../database";
 import { migrate, Migrations } from "../migrations";
 import { APP_MIGRATIONS } from "../schema";
 import { guardSwitches } from "../switches";
 import { STATUS_PATH } from "../app";
 import { portFree } from "./ports";
+
+/** Set to "1" in the environment of the `serve` a check starts: its data folder is a scratch copy, so its start takes no copy of the database before its migrations. */
+export const CHECK_ENV = "RPE_CHECK";
 
 /** A copy of RPE's database made in `to`: where a running RPE has its log beside the file, copied whole under SQLite's locks. */
 async function copyDatabase(paths: DataPaths, to: string): Promise<void> {
@@ -39,10 +42,10 @@ function freeLoopbackPort(): number {
   }
 }
 
-/** The environment a scratch RPE is started with: this process's, except that it listens where it is told and reaches no Lumiverse. */
+/** The environment a scratch RPE is started with: this process's, except that it listens where it is told, reaches no Lumiverse, and knows it is a check. */
 function scratchEnv(env: CliIO["env"], port: number, user: string): Record<string, string> {
   const own = Object.fromEntries(Object.entries(env).filter((e): e is [string, string] => e[1] !== undefined && !e[0].startsWith("RPE_")));
-  return { ...own, RPE_PORT: String(port), RPE_LUMIVERSE_URL: "", RPE_LUMIVERSE_USER: user };
+  return { ...own, RPE_PORT: String(port), RPE_LUMIVERSE_URL: "", RPE_LUMIVERSE_USER: user, [CHECK_ENV]: "1" };
 }
 
 /**
@@ -50,12 +53,13 @@ function scratchEnv(env: CliIO["env"], port: number, user: string): Record<strin
  * starts" before it swaps onto a new build): a copy of the database, a fresh file tree, no Lumiverse
  * to reach, on a free loopback port. It passes only once the build has mounted every area, laid its
  * shipped files and answered its status with its own build, within `withinMs`; then it is stopped.
+ * The copy is the only one: the start, told it is a check, takes none of it before its migrations.
  */
 async function startsForReal(work: string, paths: DataPaths, config: AppConfig, appFile: string, version: string, withinMs: number, io: CliIO): Promise<string> {
   const user = config.lumiverse.user;
   if (user === null) throw new Error("RPE's config names no Lumiverse user, so there is nothing to start on.");
   const scratch = join(work, "data");
-  await mkdir(join(scratch, BACKUPS_FOLDER), { recursive: true });
+  await mkdir(scratch, { recursive: true });
   await copyDatabase(paths, join(scratch, DATABASE_FILE));
   const port = freeLoopbackPort();
   await writeFile(join(scratch, "config.json"), JSON.stringify({ v: 1, port, lumiverse: { url: null, user, database: null, connections: [], models: config.lumiverse.models } }));
@@ -92,7 +96,7 @@ async function startsForReal(work: string, paths: DataPaths, config: AppConfig, 
  * folder where none is given) and removed once the check ends, whichever way it ends. A running RPE
  * asks it of a new app file before it swaps onto it (update.ts). Run from its sources, where there is
  * no app file to start, it applies the build's migrations to the copy of the database and starts
- * nothing.
+ * nothing. Either way one copy of the database stands at once: the migrations take no copy of a copy.
  */
 export async function checkCommand(paths: DataPaths, config: AppConfig, into: string | undefined, within: number | undefined, io: CliIO, options: CliOptions): Promise<number> {
   const work = await mkdtemp(join(into ?? tmpdir(), "rpe-check-"));
@@ -108,7 +112,7 @@ export async function checkCommand(paths: DataPaths, config: AppConfig, into: st
     for (const area of options.areas ?? []) for (const tables of area.tables ?? []) migrations.add(tables.area, tables.migrations);
     const db = openDatabase(copy, config.database.busyMs);
     try {
-      const done = migrate(db, migrations, { user: config.lumiverse.user, version: options.version, backups: join(work, BACKUPS_FOLDER), now: io.now });
+      const done = migrate(db, migrations, { user: config.lumiverse.user, version: options.version, backups: null, now: io.now });
       guardSwitches(db);
       io.out(`RPE ${options.version} starts on the data folder ${paths.root}: its config reads, and its database takes this build's tables (${done.applied.length} migration(s), applied to a copy that is gone again).`);
     } finally {

@@ -28,7 +28,7 @@ import { guardSwitches, Switches } from "./switches";
 import { RPE_UI, uiRoute } from "./ui";
 import { ServiceLog } from "./service-log";
 import { KeptCounts } from "./service-memory";
-import { type AppFile, Builds, type BuildsStatus } from "./update";
+import { type AppFile, Builds, type BuildsStatus, removeLeftChecks } from "./update";
 import { defaultThreads, Workers } from "./workers/pool";
 
 /** Public: that RPE answers here, and its build; nothing more, and no work to say it. */
@@ -135,6 +135,8 @@ export interface OpenAppOptions {
   appFile?: AppFile | null;
   /** The first line of this run's log: that RPE started, on which build and why, in words to its owner, with the fields that say it plainly. */
   started?: { message: string; fields: Record<string, JsonValue> };
+  /** This start is `rpe check`'s, on a scratch copy of the data folder: its database is itself a disposable copy, so no copy of it is taken before its migrations. */
+  check?: boolean;
 }
 
 /** A log of plain lines to `write` (standard error, in the server). Fields carry ids and counts, never a secret. */
@@ -248,6 +250,8 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
   const user = config.lumiverse.user;
   if (user === null || user === "") throw new Error(NO_OWNER);
   await prepareDataFolder(paths);
+  // A check of a new build that died with the RPE that asked it left its scratch copy of the database here: it goes before anything else.
+  await removeLeftChecks(paths.root);
   // An earlier build's config.json limits become settings in RPE-global.yml before RPE listens; until then the ones loaded are in force.
   await moveLimits(paths, log);
   const migrations = new Migrations();
@@ -256,7 +260,7 @@ export async function openApp(options: OpenAppOptions): Promise<App> {
   const db = openDatabase(paths.database, config.database.busyMs);
   let migrated: MigrationOutcome;
   try {
-    migrated = migrate(db, migrations, { user, version, backups: paths.backups, now });
+    migrated = migrate(db, migrations, { user, version, backups: options.check === true ? null : paths.backups, now });
     guardSwitches(db);
   } catch (error) {
     db.close();

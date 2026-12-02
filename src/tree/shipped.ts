@@ -10,7 +10,8 @@
 // It is laid out again at every start, so an update's defaults reach the tree; a file the user put at
 // another level is never touched. The new copy is made beside the data folder's tree, out of the
 // agents' view, and moved in whole. What it changed of the files laid out before is given back, so the
-// Files page can say which default changed under the user's own file (`defaults.ts`).
+// Files page can say which default changed under the user's own file (`defaults.ts`), and so is each file
+// it brings new where a level was laid before, which may land under the name of a file of his.
 
 import { chmod, cp, mkdir, readdir, readFile, rename, rm, stat } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
@@ -102,10 +103,13 @@ async function exists(path: string): Promise<boolean> {
   );
 }
 
-/** A shipped file an update changed or took away: its path below the shipped level, its text before, and whether the update removed it. */
+/**
+ * A shipped file an update changed, took away or brought new: its path below the shipped level, its text before (null where the update
+ * brought the file new), and whether the update removed it.
+ */
 export interface ShippedChange {
   path: string;
-  before: string;
+  before: string | null;
   removed?: true;
 }
 
@@ -134,7 +138,10 @@ export async function layShipped(files: string, scratch: string, sources: { rph:
   await layShippedChanges(files, scratch, sources);
 }
 
-/** Lays the shipped level as `layShipped` does, and gives back each file laid out before whose text this copy changes, and each it no longer has. */
+/**
+ * Lays the shipped level as `layShipped` does, and gives back each file laid out before whose text this copy changes, each it no longer
+ * has, and, where a level was laid out before, each file it brings new.
+ */
 export async function layShippedChanges(files: string, scratch: string, sources: { rph: string; rpe: string }): Promise<ShippedChange[]> {
   const next = join(scratch, "shipped.next");
   const old = join(scratch, "shipped.old");
@@ -159,6 +166,8 @@ export async function layShippedChanges(files: string, scratch: string, sources:
   const target = join(files, SHIPPED_FOLDER);
   const [was, now] = await Promise.all([textsBelow(target), textsBelow(next)]);
   const changed = [...was].flatMap(([path, before]): ShippedChange[] => (!now.has(path) ? [{ path, before, removed: true }] : now.get(path) !== before ? [{ path, before }] : []));
+  // A level laid for the first time brings nothing new under a file of his: there was none to stand in place of.
+  if (was.size > 0) for (const path of now.keys()) if (!was.has(path)) changed.push({ path, before: null });
   await mkdir(files, { recursive: true });
   if (await exists(target)) await rename(target, old);
   await rename(next, target);

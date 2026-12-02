@@ -1,18 +1,19 @@
-// Runtime (plan §4.4, §4.6, §14): how RPE runs. How it runs and a Restart that waits for what is running; its builds,
-// the newest update stage by stage (read again while one goes on) and "Update now", and, in the web shell, what this browser
-// signs in with (the session it holds and when it ends, and the web key); RPE's own log, a page at a time, narrowed by level, area, chat, turn and job (the
+// Runtime (plan §4.4, §4.6, §14): how RPE runs. How it runs and a Restart that waits for what is running; the room an update
+// needs on the data folder's disk, read again as an update goes on; its builds, the newest update stage by stage (read again
+// while one goes on) and "Update now", and, in the web shell, what this browser signs in with (the session it holds and when
+// it ends, and the web key); RPE's own log, a page at a time, narrowed by level, area, chat, turn and job (the
 // narrowing is in the address: `runtime/log/job/<id>`); and where the time goes across the latest turns.
 
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { BuildsStatus, SessionReply } from "../../../shared/api";
+import type { BuildsStatus, SessionReply, UpdateRoom } from "../../../shared/api";
 import { type Route, useApp } from "../../app";
-import { PageHeader } from "../../../frontend/components";
+import { Banner, PageHeader } from "../../../frontend/components";
 import type { PageEntry } from "../../page-entry";
 import { useRead } from "../../reading";
 import { useUiSetting } from "../../ui-settings";
 import { useSettingView } from "../settings/names";
-import { errorWords } from "../../words";
+import { bytesWords, errorWords } from "../../words";
 import { type BuildsReader, type BuildsShown, BuildsView, NO_BUILDS, readBuilds, readSession, SessionLine } from "./builds";
 import { type LogFilter, logAt, logFilterOf, LogView } from "./logs";
 import { type FreedShown, NO_RESTART, NOT_FREED, type RestartShown, ServiceView, watchRestart } from "./service";
@@ -46,9 +47,27 @@ export function RuntimeView(props: RuntimeViewProps) {
   );
 }
 
-function ServicePart(props: { onBack(): void }) {
+/** The room an update needs (one copy of the database with its log) beside what the data folder's disk has free: a warning where it has too little, for its check is refused until there is room. */
+export function RoomLine(props: { room: UpdateRoom }) {
+  const { needed, free } = props.room;
+  const words = `An update needs ${bytesWords(needed)} on the data folder's disk, for one copy of the database with its log; the disk has ${bytesWords(free)} free.`;
+  if (free >= needed)
+    return (
+      <p class="lre-muted rpe-line" data-update-room>
+        {words}
+      </p>
+    );
+  return (
+    <Banner tone="neg" icon="alert" title="No room for an update">
+      <span data-update-room>{words} An update's check is refused until the disk has room for that copy.</span>
+    </Banner>
+  );
+}
+
+function ServicePart(props: { onBack(): void; update: string }) {
   const app = useApp();
-  const service = useRead(() => app.client.call("GET /api/v1/service", {}), []);
+  // Read again as an update goes on, so the room it needs is said when one waits as well as before.
+  const service = useRead(() => app.client.call("GET /api/v1/service", {}), [props.update]);
   const [restart, setRestart] = useState<RestartShown>(NO_RESTART);
   const pollMs = useUiSetting("jobPollMs");
   const watching = useRef<(() => void) | null>(null);
@@ -88,7 +107,12 @@ function ServicePart(props: { onBack(): void }) {
       (error: unknown) => setFreed({ busy: false, answer: null, problem: errorWords(error) }),
     );
   };
-  return <ServiceView how={service.value} problem={service.problem} restart={restart} onRestart={restartNow} freed={freed} onFree={freeNow} />;
+  return (
+    <>
+      <ServiceView how={service.value} problem={service.problem} restart={restart} onRestart={restartNow} freed={freed} onFree={freeNow} />
+      {service.value === null ? null : <RoomLine room={service.value.room} />}
+    </>
+  );
 }
 
 function LogPart(props: { route: Route; reload: number }) {
@@ -142,8 +166,10 @@ export function RuntimePage(props: { route?: Route }) {
       forget();
     };
   }, [restarted]);
+  // Where the newest update stands, stage by stage: the service (and the room an update needs) is read again each time it moves.
+  const update = JSON.stringify((builds.updated ?? builds.reply?.builds ?? null)?.update?.stages.map((s) => `${s.stage} ${s.state}`) ?? []);
   return (
-    <RuntimeView builds={builds} onUpdate={() => reader?.update()} session={session} names={names} service={<ServicePart onBack={() => setRestarted((n) => n + 1)} />}>
+    <RuntimeView builds={builds} onUpdate={() => reader?.update()} session={session} names={names} service={<ServicePart update={update} onBack={() => setRestarted((n) => n + 1)} />}>
       <LogPart route={route} reload={restarted} />
       <TimingsPart chat={route.chat ?? null} />
     </RuntimeView>
