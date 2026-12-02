@@ -30,7 +30,7 @@ function turnRead(status: string, trace: Record<string, unknown>[], progress: st
 function opened(newest: TurnReply | null) {
   const rpe = recordedRpe(CHAT, VIEW);
   rpe.answer = (key) => {
-    if (key === TURNS) return { turns: newest === null ? [] : [{ id: newest.id }], more: false };
+    if (key === TURNS) return { turns: newest === null ? [] : [{ id: newest.id, status: newest.status, runs: [] }], more: false };
     if (key === TURN && newest !== null) return newest;
     throw new Error(`No route ${key}.`);
   };
