@@ -3,7 +3,7 @@
 // ended while it was closed, from the chat's newest turn as the Live view reads it.
 
 import { describe, expect, test } from "bun:test";
-import type { LiveEvent, TurnReply } from "../../../../src/shared/api";
+import type { HaltedTurn, LiveEvent, TurnReply } from "../../../../src/shared/api";
 import { chatState } from "../../../../src/ui/kept/play/source";
 import { whyEnded } from "../../../../src/ui/trace-view";
 import { recordedRpe } from "./bed";
@@ -16,6 +16,7 @@ async function settle(): Promise<void> {
 const VIEW = await recordedView();
 const TURNS = "GET /api/v1/chats/:chat/turns";
 const TURN = "GET /api/v1/chats/:chat/turns/:turn";
+const HALTED = "GET /api/v1/chats/:chat/halted";
 
 /** A record of the newest turn's run, as RPH's trace gives it. */
 function record(seq: number, at: number, event: Record<string, unknown>): Record<string, unknown> {
@@ -27,10 +28,11 @@ function turnRead(status: string, trace: Record<string, unknown>[], progress: st
   return { id: "turn-1", status, trace, reply: { text: "", progress }, emptyReply } as unknown as TurnReply;
 }
 
-function opened(newest: TurnReply | null) {
+function opened(newest: TurnReply | null, halted: readonly HaltedTurn[] = []) {
   const rpe = recordedRpe(CHAT, VIEW);
   rpe.answer = (key) => {
-    if (key === TURNS) return { turns: newest === null ? [] : [{ id: newest.id }], more: false };
+    if (key === TURNS) return { turns: newest === null ? [] : [{ id: newest.id, status: newest.status, runs: [] }], more: false };
+    if (key === HALTED) return { halted };
     if (key === TURN && newest !== null) return newest;
     throw new Error(`No route ${key}.`);
   };
@@ -54,6 +56,21 @@ describe("the HUD's run line", () => {
     expect(activity?.label).toStartWith("The model's provider failed. The model could not be reached.");
     expect(activity?.label).toContain("Its empty reply stays in your chat");
     state.stop();
+  });
+
+  test("a turn kept to go on with offers Resume whenever the page reads the chat again, from the chat's halted list", async () => {
+    // The turn was stopped; whichever page opened it last, a page that reads the chat afresh finds it on the halted list.
+    const stopped = turnRead("stopped", [record(1, 1000, { kind: "run_started", run: "turn", lead: "author" }), record(2, 2000, { kind: "run_ended", outcome: { status: "stopped" } })]);
+    const halted = { turn: "turn-1", message: "msg-9", cause: "stopped", at: 2100 } as HaltedTurn;
+    const { state } = opened(stopped, [halted]);
+    await settle();
+    expect(state.get().activity).toMatchObject({ state: "failed", turn: "turn-1", label: "The turn was stopped before it finished. Its work is kept.", halted: { turn: "turn-1" } });
+    state.stop();
+    // Not on the list: no Resume.
+    const gone = opened(stopped);
+    await settle();
+    expect(gone.state.get().activity).toBeNull();
+    gone.state.stop();
   });
 
   test("a run the trace leaves going on that its turn no longer runs shows nothing; a turn that starts while the page is open shows at once", async () => {

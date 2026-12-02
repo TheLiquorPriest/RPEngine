@@ -1,8 +1,9 @@
 // The activity line of a chat's turn (plan §14, PlanChatUI-P1): who is at work and the newest progress
 // line it gave, and for how long, read from RPE's live trace (`ui/kept/play/activity.ts`); and a run that
-// failed, which says so and opens the turn's page, with Resume where the turn stopped before it finished
-// and its work is kept (it goes on with the turn as it stood; the line under its reply offers the rest).
-// It takes the place of the earlier engine's line, which opened that engine's Diagnostics.
+// failed, which says so and opens the turn's page. Where the turn stopped before it finished and its work
+// is kept (read from the chat's halted list, whichever page opened it last), it offers Resume as it stood,
+// and More ways…, which opens the turn's page at its offer of the rest. It takes the place of the earlier
+// engine's line, which opened that engine's Diagnostics.
 
 import { useEffect, useState } from "preact/hooks";
 import { HALTED_CHIP } from "../../shared/state-view";
@@ -54,19 +55,24 @@ export function ActivityLine(props: { compact?: boolean }) {
           {props.compact ? null : <span class="lre-activity-label">{activity.label}</span>}
         </button>
         {halted === undefined ? null : (
-          <button
-            type="button"
-            class="lre-activity"
-            data-lre-activity="resume"
-            title="Go on with this turn where it stopped, as it stood"
-            onClick={() => {
-              void app.request({ type: "lre.chip", chatId: activity.chatId, chip: `${HALTED_CHIP}${halted.turn}`, choice: "resume" }).then((answer) => {
-                if (answer?.said !== undefined) app.toast(answer.said, answer.applied ? "info" : "error");
-              });
-            }}
-          >
-            Resume
-          </button>
+          <>
+            <button
+              type="button"
+              class="lre-activity"
+              data-lre-activity="resume"
+              title="Go on with this turn where it stopped, as it stood"
+              onClick={() => {
+                void app.request({ type: "lre.chip", chatId: activity.chatId, chip: `${HALTED_CHIP}${halted.turn}`, choice: "resume" }).then((answer) => {
+                  if (answer?.said !== undefined) app.toast(answer.said, answer.applied ? "info" : "error");
+                });
+              }}
+            >
+              Resume as it stood
+            </button>
+            <button type="button" class="lre-activity" data-lre-activity="more" title="Resume on another connection, model or effort, from an earlier point, or let the turn go: the turn's page" onClick={() => open?.({ page: "turns", chat: activity.chatId, at: [halted.turn] })} disabled={open === undefined}>
+              More ways…
+            </button>
+          </>
         )}
       </span>
     );
