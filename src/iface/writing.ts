@@ -6,7 +6,7 @@
 
 import type { JsonObject, JsonValue } from "rp-harness/contract";
 import { hashParts } from "../shared/hash";
-import type { DomainId, EntityId } from "../shared/ids";
+import type { DomainId, EntityId, InterruptClass, InterruptPolicy } from "../shared/ids";
 import { isRecord } from "../shared/json";
 import type { ClockEvent, LedgerEvent } from "../shared/ledger";
 import { FINANCE_EVENTS } from "../shared/finance";
@@ -16,6 +16,7 @@ import { materializeIfNeeded } from "../engine/materialize";
 import { own } from "../engine/pack-kit";
 import { playedWorld } from "../engine/places-in-play";
 import type { Advice, Rejection } from "../engine/registry";
+import { advance, type AdvanceResult, timedProcesses } from "../engine/simulate";
 import { standingRun, type StandingResult } from "../engine/standing";
 import type { EntityState, WorldState } from "../engine/state";
 import { waysOpened, wayOnFields } from "../engine/tracks";
@@ -113,6 +114,23 @@ export class Draft {
     } catch (error) {
       this.w.restore(mark);
       this.broke("standing", error);
+      return { code: "failed", reason: "" };
+    }
+  }
+
+  /**
+   * Moves the clock to `to` on the working copy by the engine's whole step over the span (`advance`, as a timelapse runs it): the world's
+   * processes, every LOD1 agent and the POV through their routines, slot and day rules, then tracks, stopped where `interrupts` or the
+   * world's unit cap stops it. Its processes are timed as Check world times them, so the result names each that ran. A handler that throws
+   * is met as in `runStanding`.
+   */
+  runStep(n: number, to: number, opts: { povRoutine: boolean; interrupts: Partial<Record<InterruptClass, InterruptPolicy>> }): AdvanceResult | Rejection {
+    const mark = this.w.lightMark();
+    try {
+      return timedProcesses(() => performance.now(), () => advance(this.base.registry, this.w, to, { runSeed: this.seed(n), mode: "timelapse", cause: "advance", includePov: true, ...opts }));
+    } catch (error) {
+      this.w.restore(mark);
+      this.broke("step", error);
       return { code: "failed", reason: "" };
     }
   }

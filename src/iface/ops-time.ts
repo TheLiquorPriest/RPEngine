@@ -1,7 +1,9 @@
 // Time (the time skill): `pass_time` moves the clock and answers with what the span brings due, from
 // the store's list (`src/store/due.ts`), and with what the world's own records did over it (`ran`): pay,
 // bills, standing payments and the rest of what a record arranges happen in their order as the clock passes
-// them (`standingRun`, `src/engine/standing.ts`). The list itself is applied by no one (plan §6.1, §6.4: what
+// them (`standingRun`, `src/engine/standing.ts`). Asked for (`step: "world"`), the span is run by the engine's whole step instead
+// (`advance`, as a timelapse runs it): the world's processes, everyone through their routines, rules and tracks, each event recorded as the
+// call's changes, and the answer says what ran (`stepped`). The list itself is applied by no one (plan §6.1, §6.4: what
 // it holds is for the Author to decide). A time is read as it is written (`writtenTime`, `src/engine/time.ts`): a date and time of the
 // world's calendar, a clock time or a part of the world's own day by its name ("22:00", "midnight", "evening") as the next
 // time the clock shows it, or a counted span ("two hours"). Nothing else is a time: a vague span or a turn of the day the
@@ -11,12 +13,15 @@
 
 import type { JsonObject, JsonValue } from "rp-harness/contract";
 import { calendarOf, clockOfSeconds, clockOfStamp, clockPlus, clockSeconds, formatClock, placeOffset } from "../engine/calendar";
+import { own } from "../engine/pack-kit";
 import { authorLines } from "../engine/player-events";
 import { ENGINE_EVENTS } from "../engine/engine-pack";
 import { placeOfEntity } from "../engine/scope";
 import { clockPaused, writtenTime } from "../engine/time";
+import { ALL_NOTE, type AdvanceResult } from "../engine/simulate";
 import { minutesBetween } from "../engine/world-state";
 import type { WorldState } from "../engine/state";
+import type { InterruptClass, InterruptPolicy } from "../shared/ids";
 import type { LedgerEvent } from "../shared/ledger";
 import { isRecord } from "../shared/json";
 import type { WorldDoc } from "../shared/world";
@@ -26,7 +31,7 @@ import type { DueItem, DueListing } from "./kit";
 import type { Reading } from "./reading";
 import { findOptional, isUnread, named, notAs, type OpContext, type OpDef, type Unread } from "./ops";
 import { roundsClock } from "./map/time";
-import { classOf, firstStop, listedOf, PRESS_ARGS, readInterrupts, readRoutine, readTarget, timelapsePass, withPress } from "./time-press";
+import { classOf, firstStop, listedOf, PRESS_ARGS, readInterrupts, readRoutine, readStep, readTarget, timelapsePass, withPress } from "./time-press";
 import type { Lines } from "./texts";
 
 /** The clock a date and time of the calendar (`YYYY-MM-DD HH:MM`) names at `place`; null when `said` is not one. */
@@ -151,6 +156,74 @@ function ranOver(o: OpContext, made: readonly LedgerEvent[]): { lines: JsonObjec
   return { lines: all.slice(0, most), total, more: Math.max(0, all.length - most) };
 }
 
+/** What the engine's whole step did over a span: its run, and who and what it moved, from where to where. */
+interface Stepped {
+  run: AdvanceResult;
+  moved: { id: string; from: string | null; to: string }[];
+}
+
+/**
+ * The clock moved to `to` by the engine's whole step over the span (`Draft.runStep`). The POV follows their routine where `routine` says
+ * so, else where the call is a skip of the player's (`interrupts` given) and not where the story tells the span; the step stops where the
+ * first thing of a class set to stop comes due, by the player's settings for a skip of theirs, every class only noted for any other span,
+ * or where the world's unit cap stops it. A clock paused for the scene is moved as `setClock` moves it, and a time named as a date and
+ * time sets the clock as well. `asked` is the end the call asked for, which an answer names where the step stopped short of it.
+ */
+function stepWorld(o: OpContext, to: number, asked: number, policy: Record<InterruptClass, InterruptPolicy> | undefined, routine: boolean | undefined): Stepped | Unread {
+  const w = o.draft.w;
+  if (clockPaused(w.ctx.world, w.state)) o.reply.report("clock_paused", { n: o.n, op: o.op });
+  if (namesDate(o, to)) {
+    const bad = o.draft.applyAll([settingClock({ type: "clock", minutes: 0, cause: "advance" })]);
+    if (bad) return { line: "not_applicable", fields: { n: o.n, op: o.op, code: bad.code } };
+  }
+  const was = new Map<string, unknown>();
+  for (const [id, e] of Object.entries(w.state.entities)) was.set(id, e.fields.place);
+  const run = o.draft.runStep(o.n, to, { povRoutine: routine ?? policy !== undefined, interrupts: policy ?? ALL_NOTE });
+  if ("code" in run) return { line: "not_applicable", fields: { n: o.n, op: o.op, code: run.code } };
+  const moved: Stepped["moved"] = [];
+  for (const [id, e] of Object.entries(w.state.entities)) {
+    const from = was.get(id);
+    const at = e.fields.place;
+    if (was.has(id) && typeof at === "string" && at !== from) moved.push({ id, from: typeof from === "string" ? from : null, to: at });
+  }
+  const reached = clockText(o, w.state.clock);
+  if (run.stop === "interrupt") o.reply.report("step_stopped", { n: o.n, op: o.op, reached, asked: clockText(o, asked), kind: run.stoppedBy ?? "", what: run.stops[0]?.text ?? "" });
+  else if (run.stop === "cap") o.reply.report("step_cut", { n: o.n, op: o.op, reached, asked: clockText(o, asked) });
+  return { run, moved };
+}
+
+/** Each of `keys` once, with how many times it came where more than once, under `name`. */
+function tallied(name: string, keys: readonly string[]): JsonObject[] {
+  const times = new Map<string, number>();
+  for (const k of keys) times.set(k, (times.get(k) ?? 0) + 1);
+  return [...times].map(([k, n]): JsonObject => (n === 1 ? { [name]: k } : { [name]: k, times: n }));
+}
+
+/**
+ * What the engine's whole step ran, as an answer says it: how many parts of the day it stepped, the processes that ran, who and what it
+ * moved (where from, where to), the rules that fired, the tracks that moved (stage to stage) and what it noted that a player's setting
+ * would stop or note; each list but the processes cut at the `dueItems` setting, `more` how many entries were left out in all.
+ */
+function steppedOf(o: OpContext, s: Stepped): { said: JsonObject; more: number } {
+  const most = o.call.settings.dueItems;
+  const tracks = o.draft.w.world.tracks;
+  let more = 0;
+  const cut = (all: JsonObject[]): JsonObject[] => {
+    more += Math.max(0, all.length - most);
+    return all.slice(0, most);
+  };
+  const stage = (track: string, id: string): string => own(own(tracks, track)?.stages ?? {}, id)?.label ?? id;
+  const lists: [string, JsonObject[]][] = [
+    ["moved", s.moved.map((m): JsonObject => ({ who: named(o.reading, m.id), ...(m.from !== null ? { from: named(o.reading, m.from) } : {}), to: named(o.reading, m.to) }))],
+    ["rules", tallied("rule", s.run.rules.map((f) => f.rule))],
+    ["tracks", s.run.tracks.map((t): JsonObject => ({ track: `${own(tracks, t.track)?.label ?? t.track} [${t.track}]`, from: stage(t.track, t.from), to: stage(t.track, t.to) }))],
+    ["noted", tallied("line", s.run.notes.map((n) => n.text))],
+  ];
+  const said: JsonObject = { day_parts: s.run.slots, processes: Object.keys(s.run.processMs ?? {}) };
+  for (const [key, all] of lists) if (all.length > 0) said[key] = cut(all);
+  return { said, more };
+}
+
 /**
  * `pass_time`: the one operation that moves the clock. A span is said as a count (`minutes`, `seconds`, `rounds`), in words (`for`, `until`),
  * or as a skip the player asked for from a sheet: its `target` (the sheet's own: a duration, a part of the day, the next shift or commitment,
@@ -158,13 +231,14 @@ function ranOver(o: OpContext, made: readonly LedgerEvent[]): { lines: JsonObjec
  * routine would put them is not listed) and `interrupts` (what the player set to stop a skip, class by class: the clock stops where the
  * first thing of a class set to stop falls due, and what a class set to ignore is not listed). Given `interrupts`, the call is a skip
  * of theirs (`time-press.ts`); without it, no setting of theirs is applied. A call that names the player as its source reads what the
- * turn's press of a skip set for it, where it gives none of its own (`withPress`).
+ * turn's press of a skip set for it, where it gives none of its own (`withPress`). `step` says how far the span is run: on the world's own
+ * records alone (`books`, the default), or by the engine's whole step (`world`, `stepWorld`); nothing runs the whole step unless it asks.
  */
 const passTime: OpDef = {
   name: "pass_time",
   lane: "engine",
   needs: [],
-  takes: ["minutes", "seconds", "rounds", "for", "until", "at", ...PRESS_ARGS],
+  takes: ["minutes", "seconds", "rounds", "for", "until", "at", ...PRESS_ARGS, "step"],
   example: { op: "pass_time", for: "two hours", at: "thornbury", source: { from: "prose", message: "m-0017" } },
   run(sent) {
     const o = withPress(sent);
@@ -203,11 +277,13 @@ const passTime: OpDef = {
     }
     const [used, ...others] = read;
     if (used === undefined) return unread[0] ?? { line: "needs_any", fields: { n: o.n, op: o.op, fields: ["minutes", "seconds", "rounds", "for", "until", "target"] } };
-    // What the player set for a skip: what stops it and whether their routine runs; read before anything is applied.
+    // What the player set for a skip: what stops it and whether their routine runs, and how far the span is run; read before anything is applied.
     const policy = readInterrupts(o);
     if (isUnread(policy)) return policy;
     const routine = readRoutine(o);
     if (isUnread(routine)) return routine;
+    const step = readStep(o);
+    if (isUnread(step)) return step;
     // What could be read is applied; what could not, or reads as another time, is reported with what was applied.
     for (const u of unread) o.reply.report("time_left_out", { ...u.fields, used: used.field });
     for (const other of others) if (other.to !== used.to) o.reply.report("time_differs", { n: o.n, op: o.op, field: other.field, other: clockText(o, other.to), used: used.field, to: clockText(o, used.to) });
@@ -216,16 +292,26 @@ const passTime: OpDef = {
     const stop = used.item !== undefined || policy === undefined || asked <= now ? undefined : firstStop(o, policy, { from: now, to: asked }, sceneRef);
     const to = stop === undefined ? asked : stop.at;
     const from = w.events.length;
-    const failed = setClock(o, to);
-    if (failed) return failed;
+    // The engine's whole step runs only where the call asks for it, and only forward; else the clock moves on the world's own records.
+    let stepped: Stepped | undefined;
+    if (step === "world" && to > now) {
+      const done = stepWorld(o, to, asked, policy, routine);
+      if (isUnread(done)) return done;
+      stepped = done;
+    } else {
+      const failed = setClock(o, to);
+      if (failed) return failed;
+    }
     o.draft.record(o.n, o.op, "engine", o.prov, from);
     const reached = w.state.clock;
     if (used.item !== undefined && reached === used.item.at) o.reply.report("time_interrupted", { n: o.n, op: o.op, reached: clockText(o, reached), kind: classOf(used.item) ?? used.item.kind });
     else if (stop !== undefined && stop.at < asked && reached === stop.at) o.reply.report("time_stopped", { n: o.n, op: o.op, reached: clockText(o, reached), asked: clockText(o, asked), kind: classOf(stop) ?? stop.kind });
     if (routine === false) o.reply.line("time_routine_held", { n: o.n, op: o.op });
-    // What the world's own records did over the span, in the words the GM view words a change in; the Author is told, and decides none of it.
+    // What the world's own records (or its whole step) did over the span, in the words the GM view words a change in; the Author is told, and decides none of it.
     const ran = ranOver(o, w.events.slice(from).filter((e) => e.type !== "clock"));
-    if (ran.total > 0) o.reply.line("ran_said", { n: o.n, op: o.op, total: ran.total, one: ran.total === 1 });
+    const told = stepped === undefined ? undefined : steppedOf(o, stepped);
+    if (told !== undefined) o.reply.line("step_ran", { n: o.n, op: o.op, total: ran.total, one: ran.total === 1, more: told.more });
+    else if (ran.total > 0) o.reply.line("ran_said", { n: o.n, op: o.op, total: ran.total, one: ran.total === 1 });
     if (ran.more > 0) o.reply.line("ran_more", { n: o.n, op: o.op, listed: ran.lines.length, more: ran.more });
     const due = o.call.deps.due;
     const pov = w.ctx.world.pov;
@@ -235,9 +321,9 @@ const passTime: OpDef = {
       const found = due.due(state, { from: Math.min(now, reached), to: Math.max(now, reached) }, at?.ref ?? null, o.call.settings.dueItems);
       const listing = { items: listedOf(found.items, policy, routine, pov), more: found.more };
       const listed = listDue(o, listing, { n: o.n, op: o.op }, state);
-      // What is listed has not happened: the Author is told which of it is its own to record.
-      if (listing.items.length > 0) o.reply.line("due_open", { n: o.n, op: o.op });
-      return { span, ...(ran.lines.length > 0 ? { ran: ran.lines } : {}), due: listed };
+      // What is listed has not happened, or (after the whole step) happened only as far as the step carried it: the Author is told which of it is its own to record.
+      if (listing.items.length > 0) o.reply.line(told === undefined ? "due_open" : "step_due_open", { n: o.n, op: o.op });
+      return { span, ...(told !== undefined ? { stepped: told.said } : {}), ...(ran.lines.length > 0 ? { ran: ran.lines } : {}), due: listed };
     });
     return undefined;
   },
