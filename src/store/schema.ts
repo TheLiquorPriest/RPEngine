@@ -359,6 +359,16 @@ CREATE TABLE turn_read (
 );
 `,
   },
+  {
+    version: 18,
+    name: "each change with its reality",
+    // The reality a change belongs to (plan §6.6): null is the chat's first, so every change of an existing chat belongs to its first
+    // reality, as it always did. Nothing else is written; no row is changed. A reality opened from another keeps that reality, as it
+    // stood, in a snapshot row of kind `reality` named by its change (`change:<id>`), which needs no table of its own.
+    sql: `
+ALTER TABLE change ADD COLUMN reality TEXT;
+`,
+  },
 ];
 
 /** The tables the store reads and writes, all made by its migrations. */

@@ -5,11 +5,12 @@
 // with the one before it every part that did not change, so a chat's snapshots take the room of what changed between them. Each
 // part counts the snapshots that name it (the table's triggers), and goes with the last of them.
 //
-// A row stored before the store kept parts holds the whole state, and is read as it was.
+// A row stored before the store kept parts holds the whole state, and is read as it was. Each reality other than the scene's (plan
+// §6.6) is stored as the scene's is, its parts named under `r:<id>/`; a snapshot that names none reads as a chat of one reality.
 
 import type { JsonObject } from "../shared/json";
 import type { WorldState } from "../engine/state";
-import type { NotApplied, StoreState } from "./types";
+import type { NotApplied, RealityState, StoreState } from "./types";
 
 /** What a snapshot keeps: the state after its node, with what did not apply and what stood rebased on the path to it. */
 export interface SnapshotDoc {
@@ -47,7 +48,7 @@ function runOf(ids: readonly string[], entities: WorldState["entities"]): { body
   return made;
 }
 
-/** A snapshot of `doc`, as parts. */
+/** A snapshot of `doc`, as parts. Each other reality's world and records are parts of their own, named under `r:<id>/`, as the scene's are. */
 export function snapshotRows(doc: SnapshotDoc): SnapshotRows {
   const parts: Record<string, string> = {};
   const given = new Map<string, string>();
@@ -55,17 +56,25 @@ export function snapshotRows(doc: SnapshotDoc): SnapshotRows {
     parts[key] = hash;
     given.set(hash, body);
   };
-  const { world, areas, ...beside } = doc.state;
-  const ids = Object.keys(world.entities);
-  put("w", JSON.stringify({ ...world, entities: Math.ceil(ids.length / RUN), packs: Object.keys(world.packs) }));
-  for (let r = 0; r * RUN < ids.length; r++) {
-    const run = runOf(ids.slice(r * RUN, (r + 1) * RUN), world.entities);
-    put(`e${r}`, run.body, run.hash);
-  }
-  for (const [id, slice] of Object.entries(world.packs)) put(`p:${id}`, JSON.stringify(slice));
+  const putWorld = (at: string, world: WorldState): void => {
+    const ids = Object.keys(world.entities);
+    put(`${at}w`, JSON.stringify({ ...world, entities: Math.ceil(ids.length / RUN), packs: Object.keys(world.packs) }));
+    for (let r = 0; r * RUN < ids.length; r++) {
+      const run = runOf(ids.slice(r * RUN, (r + 1) * RUN), world.entities);
+      put(`${at}e${r}`, run.body, run.hash);
+    }
+    for (const [id, slice] of Object.entries(world.packs)) put(`${at}p:${id}`, JSON.stringify(slice));
+  };
+  const { world, areas, others, ...beside } = doc.state;
+  putWorld("", world);
   // Each area's slice a part of its own: one that did not change is the part before.
   for (const [id, slice] of Object.entries(areas ?? {})) put(`a:${id}`, sliceText(slice));
-  put("s", JSON.stringify(areas === undefined ? beside : { ...beside, areas: Object.keys(areas) }));
+  for (const [id, { world: theirs, ...records }] of Object.entries(others ?? {})) {
+    putWorld(`r:${id}/`, theirs);
+    put(`r:${id}/s`, JSON.stringify(records));
+  }
+  // A state of one reality names neither `reality` nor `others`: its parts are those an earlier build wrote.
+  put("s", JSON.stringify({ ...beside, ...(areas === undefined ? {} : { areas: Object.keys(areas) }), ...(others === undefined ? {} : { others: Object.keys(others) }) }));
   return { manifest: JSON.stringify({ parts, notApplied: doc.notApplied, rebased: doc.rebased }), parts: [...given] };
 }
 
@@ -97,17 +106,21 @@ export function readSnapshot(text: string, bodies: (hashes: string[]) => Map<str
     if (text === undefined) throw new Error(`a snapshot's part ${key} is not stored`);
     return text;
   };
-  const world = JSON.parse(body("w")) as Omit<WorldState, "entities" | "packs"> & { entities: number; packs: string[] };
-  const entries: string[] = [];
-  for (let r = 0; r < world.entities; r++) {
-    const run = body(`e${r}`);
-    if (run !== "") entries.push(run);
-  }
-  const packs: Record<string, unknown> = {};
-  for (const id of world.packs) packs[id] = JSON.parse(body(`p:${id}`));
-  const whole = { ...world, entities: JSON.parse(`{${entries.join(",")}}`) as WorldState["entities"], packs: packs as WorldState["packs"] };
-  const { areas: names, ...beside } = JSON.parse(body("s")) as Omit<StoreState, "world" | "areas"> & { areas?: string[] };
-  const state: StoreState = { world: whole, ...beside };
+  const readWorld = (at: string): WorldState => {
+    const world = JSON.parse(body(`${at}w`)) as Omit<WorldState, "entities" | "packs"> & { entities: number; packs: string[] };
+    const entries: string[] = [];
+    for (let r = 0; r < world.entities; r++) {
+      const run = body(`${at}e${r}`);
+      if (run !== "") entries.push(run);
+    }
+    const packs: Record<string, unknown> = {};
+    for (const id of world.packs) packs[id] = JSON.parse(body(`${at}p:${id}`));
+    return { ...world, entities: JSON.parse(`{${entries.join(",")}}`) as WorldState["entities"], packs: packs as WorldState["packs"] };
+  };
+  const { areas: names, others: realities, ...beside } = JSON.parse(body("s")) as Omit<StoreState, "world" | "areas" | "others"> & { areas?: string[]; others?: string[] };
+  const state: StoreState = { world: readWorld(""), ...beside };
   if (names !== undefined) state.areas = Object.fromEntries(names.map((id) => [id, JSON.parse(body(`a:${id}`)) as JsonObject]));
+  // A snapshot an earlier build stored names no other reality: it reads as a chat of one.
+  if (realities !== undefined) state.others = Object.fromEntries(realities.map((id) => [id, { world: readWorld(`r:${id}/`), ...(JSON.parse(body(`r:${id}/s`)) as Omit<RealityState, "world">) }]));
   return { state, notApplied: doc.notApplied, rebased: doc.rebased };
 }
