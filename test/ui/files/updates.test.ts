@@ -1,7 +1,8 @@
 // What an update left waiting for the user's own files, as the pages show it (D58): the notice above every page with its count and the
 // way to the list; the list on the Files page, each file with where it is, what the update changed and what his copy is; and a press of
 // each kind, with the call it makes and what its row says after: the update applied, the shipped file taken, his kept, every clean one at
-// once, and a merge with places to settle opened in the editor and saved as settled. Every reply, name and text is invented.
+// once, and a merge with places to settle opened in the editor and saved as settled; a copy of a shipped file that moved, carried to its
+// new name at his press, or not offered where a file of his stands there. Every reply, name and text is invented.
 
 import { describe, expect, test } from "bun:test";
 import { h } from "preact";
@@ -71,7 +72,7 @@ describe("what an update left waiting, on the pages", () => {
     // The list is asked for every chat's levels, whatever chat the page is on.
     expect(lists()).toHaveLength(1);
     expect(lists()[0]?.query).toBeUndefined();
-    lists()[0]?.answer({ waiting: 5, files: ALL, done: [] });
+    lists()[0]?.answer({ waiting: 5, files: ALL, done: [], moveProblems: [] });
     await settle();
     expect(last.updates.viewing).toBe(true);
 
@@ -107,7 +108,7 @@ describe("what an update left waiting, on the pages", () => {
     applies().at(-1)?.answer(applied(SCRIBE, "merged"));
     await settle();
     expect(lists()).toHaveLength(2);
-    lists()[1]?.answer({ waiting: 4, files: ALL.filter((f) => f !== SCRIBE), done: [] });
+    lists()[1]?.answer({ waiting: 4, files: ALL.filter((f) => f !== SCRIBE), done: [], moveProblems: [] });
     await settle();
     page = view(last, CHAT);
     expect(textOf(rowOf(page.tree, "data-update-done", SCRIBE.path))).toContain("Applied: your file now holds the update's changes with your own. Its text as it was is kept as an earlier version.");
@@ -146,7 +147,7 @@ describe("what an update left waiting, on the pages", () => {
     control.applyUpdate(updateKey(TIDES), "merge");
     const detail = asked.filter((a) => a.key === "GET /api/v1/files-updates" && sent(a.query, "path") === TIDES.path).at(-1);
     expect(detail?.query).toEqual({ chat: CHAT, path: TIDES.path, level: "chat" });
-    detail?.answer({ waiting: 1, files: [{ ...TIDES, lines: [], merged: { text: merged, conflicts: [{ line: 2, part: "body", mine: ["Mine at ebb."], theirs: ["Theirs at ebb."] }, { line: 8, part: "body", mine: ["Mine at flood."], theirs: ["Theirs at flood."] }] } }] });
+    detail?.answer({ waiting: 1, files: [{ ...TIDES, lines: [], merged: { text: merged, conflicts: [{ line: 2, part: "body", mine: ["Mine at ebb."], theirs: ["Theirs at ebb."] }, { line: 8, part: "body", mine: ["Mine at flood."], theirs: ["Theirs at flood."] }] } }], done: [], moveProblems: [] });
     asked.filter((a) => a.key === "GET /api/v1/files/*" && a.params["*"] === TIDES.path).at(-1)?.answer({ path: TIDES.path, level: "chat", kind: "yours", bytes: mine.length, hash: TIDES.hash, editable: true, text: mine, more: false });
     await settle();
     expect(last.updates.viewing).toBe(false);
@@ -174,7 +175,7 @@ describe("what an update left waiting, on the pages", () => {
     let last: FilesShown = NO_FILES;
     const elsewhere: string[] = [];
     const control = filesControl(filesCalls(client, null), () => ({ entries: 5, bytes: 1000 }), (s) => (last = s), { folder: "", file: null, updates: true }, () => undefined, (file) => elsewhere.push(file.path));
-    asked.find((a) => a.key === "GET /api/v1/files-updates")?.answer({ waiting: 5, files: ALL, done: [] });
+    asked.find((a) => a.key === "GET /api/v1/files-updates")?.answer({ waiting: 5, files: ALL, done: [], moveProblems: [] });
     await settle();
     control.applyClean();
     const applies = () => asked.filter((a) => a.key === "POST /api/v1/files-updates/apply");
@@ -194,9 +195,65 @@ describe("what an update left waiting, on the pages", () => {
     expect(elsewhere).toEqual([TIDES.path]);
     // What the update changed is read for one file when it is opened, and shown line by line.
     control.updateLines(updateKey(OWN));
-    asked.filter((a) => a.key === "GET /api/v1/files-updates" && sent(a.query, "path") === OWN.path).at(-1)?.answer({ waiting: 1, files: [{ ...OWN, lines: [{ op: "removed", text: "No bells after dusk." }, { op: "added", text: "No bells after the evening gun." }], merged: null }] });
+    asked.filter((a) => a.key === "GET /api/v1/files-updates" && sent(a.query, "path") === OWN.path).at(-1)?.answer({ waiting: 1, files: [{ ...OWN, lines: [{ op: "removed", text: "No bells after dusk." }, { op: "added", text: "No bells after the evening gun." }], merged: null }], done: [], moveProblems: [] });
     await settle();
     expect(textOf(rowOf(view(last, null).tree, "data-update", OWN.path))).toContain("+ No bells after the evening gun.");
     control.stop();
   });
+
+  test("a copy of a shipped file that moved is counted in the notice, offered carried to its new name, and settled there; one whose new name he already uses is not offered it", async () => {
+    const moved = { shipped: "@shipped/workflows/swipe.md", taken: false, placed: true, configs: [{ level: "chat" as const, key: "stack.off" as const, entry: "SWIPE", to: "workflows/swipe" }], readBy: [] };
+    const SWIPE = waits("SWIPE.md", { chat: CHAT, chats: [CHAT], level: "chat", character: "wren-alder-charwren", folder: "the-drowned-bell-chatcald", shipped: null, gone: true, merge: { clean: false, conflicts: 1, same: false }, moved: { ...moved, to: "workflows/swipe.md" } });
+    const DELETE = waits("@global/DELETE.md", { shipped: null, gone: true, moved: { ...moved, shipped: "@shipped/workflows/delete.md", to: "@global/.workflows/delete.md", configs: [] } });
+    const TAKEN = waits("@global/SWIPE.md", { shipped: null, gone: true, moved: { ...moved, to: "@global/.workflows/swipe.md", taken: true, configs: [], readBy: ["author"] } });
+    const TURN = waits("@global/TURN.md", { splitInto: ["@shipped/workflows/full.md", "@shipped/workflows/direct.md"] });
+    const notice = textOf(expand(h(UpdatesNotice, { waiting: 4, moved: 3, onList: () => undefined })));
+    expect(notice).toContain("An update changed 4 shipped files you keep your own copy of; 3 of them moved to a new name");
+
+    const { client, asked } = askingClient();
+    let last: FilesShown = NO_FILES;
+    const control = filesControl(filesCalls(client, CHAT), () => ({ entries: 5, bytes: 1000 }), (s) => (last = s), { folder: "", file: null, updates: true });
+    asked.find((a) => a.key === "GET /api/v1/files-updates")?.answer({ waiting: 4, files: [SWIPE, DELETE, TAKEN, TURN], done: [], moveProblems: [{ list: "moves/rpe.yml", from: "OLD.md", kind: "loop", detail: null }] });
+    await settle();
+    const page = view(last, CHAT);
+    expect(page.text).toContain("The moves of OLD.md in moves/rpe.yml come back on themselves");
+    const swipe = textOf(rowOf(page.tree, "data-update", SWIPE.path));
+    expect(swipe).toContain("An update moved the shipped file to @shipped/workflows/swipe.md");
+    expect(swipe).toContain("Its new place at the same level is workflows/swipe.md.");
+    expect(swipe).toContain("Carrying it writes workflows/swipe in place of SWIPE in stack.off of your config.");
+    expect(swipe).toContain("1 place to settle");
+    const taken = textOf(rowOf(page.tree, "data-update", TAKEN.path));
+    expect(taken).toContain("You have a file of your own at @global/.workflows/swipe.md already, so this copy is not carried over it.");
+    expect(taken).not.toContain("Carry it to the new name");
+    expect(taken).toContain("Kept where it is, it is read there by author.");
+    expect(textOf(rowOf(page.tree, "data-update", TURN.path))).toContain("Parts of this shipped file went to other shipped files: @shipped/workflows/full.md, @shipped/workflows/direct.md.");
+    press(rowOf(page.tree, "data-update", DELETE.path), "Carry it to the new name");
+    expect(page.calls).toEqual(["update:carry:|@global/DELETE.md"]);
+
+    // Every clean one at one press: the moved copy that merges cleanly is carried, the one whose new name is taken is not.
+    control.applyClean();
+    const applies = () => asked.filter((a) => a.key === "POST /api/v1/files-updates/apply");
+    expect(applies().map((a) => [sent(a.body, "path"), sent(a.body, "how")])).toEqual([[DELETE.path, "carry"]]);
+    applies()[0]?.answer({ ...applied(DELETE, "merged"), did: "carried", to: "@global/.workflows/delete.md", names: 0 });
+    await settle();
+    expect(applies().map((a) => sent(a.body, "path"))).toEqual([DELETE.path, TURN.path]);
+    expect(textOf(rowOf(view(last, CHAT).tree, "data-update-done", DELETE.path))).toContain("Carried to @global/.workflows/delete.md");
+    expect(textOf(rowOf(view(last, CHAT).tree, "data-update-done", DELETE.path))).toContain("Bring my copy back at its old name");
+
+    // A carry with a place to settle opens the merge in the editor, and saving it carries what he settled to the new name.
+    control.applyUpdate(updateKey(SWIPE), "carry");
+    asked.filter((a) => a.key === "GET /api/v1/files-updates" && sent(a.query, "path") === SWIPE.path).at(-1)?.answer({ waiting: 1, files: [{ ...SWIPE, lines: [], merged: { text: "<<<<<<< yours\nMine.\n=======\nTheirs.\n>>>>>>> the update\n", conflicts: [{ line: 1, part: "body", mine: ["Mine."], theirs: ["Theirs."] }] } }], done: [], moveProblems: [] });
+    asked.filter((a) => a.key === "GET /api/v1/files/*" && a.params["*"] === SWIPE.path).at(-1)?.answer({ path: SWIPE.path, level: "chat", kind: "yours", bytes: 6, hash: SWIPE.hash, editable: true, text: "Mine.\n", more: false });
+    await settle();
+    expect(last.open).toMatchObject({ path: SWIPE.path, settling: { places: 1, carry: true } });
+    control.draft({ text: "Mine and theirs.\n", level: "chat" });
+    control.save();
+    expect(applies().at(-1)?.body).toEqual({ chat: CHAT, path: SWIPE.path, level: "chat", how: "carry", expect: SWIPE.hash, text: "Mine and theirs.\n" });
+    applies().at(-1)?.answer({ ...applied(SWIPE, "merged"), did: "carried", to: "workflows/swipe.md", names: 1 });
+    await settle();
+    expect(last.open).toMatchObject({ path: "workflows/swipe.md", settling: null });
+    expect(last.updates.done[updateKey(SWIPE)]).toMatchObject({ did: "carried", version: 4242 });
+    control.stop();
+  });
 });
+
