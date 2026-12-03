@@ -34,6 +34,32 @@ export interface ChatState extends Readable<SyncState> {
   stop(): void;
 }
 
+/** Each client's reads of a chat's state: the one out now, and the one asked for after it. */
+const FLIGHTS = new WeakMap<object, Map<string, { now: Promise<StateView>; after: Promise<StateView> | null }>>();
+
+/**
+ * The chat's state, read once at a time however many of the page's parts ask (the chat's own surfaces and a page of the drawer each
+ * hold one): one asked while a read is out is answered by one read after it, which every part that asked meanwhile shares, since the
+ * read out may have begun before the change that made them ask.
+ */
+function stateRead(client: Pick<RpeClient, "call">, chat: string): Promise<StateView> {
+  let flights = FLIGHTS.get(client);
+  if (flights === undefined) FLIGHTS.set(client, (flights = new Map()));
+  const out = flights;
+  const begin = (): Promise<StateView> => {
+    const flight = { now: client.call("GET /api/v1/chats/:chat/state", { chat }).then(replyOf), after: null as Promise<StateView> | null };
+    out.set(chat, flight);
+    const over = (): void => {
+      if (out.get(chat) === flight && flight.after === null) out.delete(chat);
+    };
+    flight.now.then(over, over);
+    return flight.now;
+  };
+  const flight = out.get(chat);
+  if (flight === undefined) return begin();
+  return (flight.after ??= flight.now.then(begin, begin));
+}
+
 export function chatState(client: Pick<RpeClient, "call" | "follow">, chat: string, heard?: (events: readonly LiveEvent[]) => void): ChatState {
   // Before anything is read: no view, and a read on its way.
   const state = createStore<SyncState>({ chatId: chat, rev: null, view: null, status: "syncing", resyncs: 0, activity: null, canStop: null, failed: null });
@@ -53,7 +79,7 @@ export function chatState(client: Pick<RpeClient, "call" | "follow">, chat: stri
     }
     reading = true;
     if (state.get().view !== null) state.update((held) => ({ ...held, status: "resyncing" }));
-    client.call("GET /api/v1/chats/:chat/state", { chat }).then(replyOf).then(
+    stateRead(client, chat).then(
       (view) => {
         reading = false;
         if (!alive) return;
@@ -83,6 +109,8 @@ export function chatState(client: Pick<RpeClient, "call" | "follow">, chat: stri
   let catching = false;
   let catchAgain = false;
   let heardMeanwhile: LiveEvent[] = [];
+  /** The newest turn as it stood when it was last read whole: its id and how it and each of its runs stood. */
+  let caught: string | null = null;
   const catchUp = (): void => {
     if (!alive) return;
     if (catching) {
@@ -105,7 +133,13 @@ export function chatState(client: Pick<RpeClient, "call" | "follow">, chat: stri
       if (newest === undefined) return null;
       // A turn whose runs all ended with their reply out (or owed none) folds to no line: its whole record, often large, is not read for it.
       if (quietRow(newest) && halted.length === 0) return NO_RUN;
-      return runOfTurn(chat, replyOf(await client.call("GET /api/v1/chats/:chat/turns/:turn", { chat, turn: newest.id })), halted);
+      // The turn read whole before, standing as it stood then with the same turns kept to go on with: the line folded from it and the live
+      // trace since holds; it is not read again.
+      const standing = `${newest.id} ${newest.status} ${newest.runs.map((r) => r.status).join(" ")} ${halted.map((h) => `${h.turn}@${h.at}`).join(" ")}`;
+      if (standing === caught) return null;
+      const told = runOfTurn(chat, replyOf(await client.call("GET /api/v1/chats/:chat/turns/:turn", { chat, turn: newest.id })), halted);
+      caught = standing;
+      return told;
     })().then(
       (told) => {
         const meanwhile = heardMeanwhile;

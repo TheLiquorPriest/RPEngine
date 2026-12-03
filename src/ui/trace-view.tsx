@@ -6,9 +6,9 @@
 import type { ComponentChildren } from "preact";
 import type { ReleaseForm, RunStatus } from "rp-harness/contract";
 import { Icon, type IconName } from "./icons";
-import { markdown, Written } from "./markdown";
+import { Markdown, Written } from "./markdown";
 import type { LimitHit, PromptNotice, RunOutcome, ToolResult, TraceRecord, TurnRunKind } from "../shared/api";
-import { Badge, Disclosure, Pre, type Tone } from "../frontend/components";
+import { Badge, Disclosure, drawnOnChange, Pre, type Tone } from "../frontend/components";
 import { type AgentNode, type AgentState, agentState, agentUsage, type CallStep, type EventOf, type NoteStep, type RunNode, runTotals, type Step, type ToolStep } from "./live-model";
 import { type NoticeLines, NO_NOTICES, noticeLine } from "./notice-words";
 import { JOB_STATE_WORDS, stoppedByWords } from "./pages/jobs/words";
@@ -335,12 +335,32 @@ function TodoList(props: { items: readonly { text: string; done: boolean }[] }) 
   );
 }
 
-export function StepView(props: { step: Step; run: RunNode; now: number; depth: number; last: boolean; notices: NoticeLines }) {
-  const { step } = props;
-  if (step.kind === "call") return <CallView step={step} open={props.last} now={props.now} />;
-  if (step.kind === "tool") return <ToolView step={step} run={props.run} now={props.now} depth={props.depth} notices={props.notices} />;
-  return <NoteView step={step} notices={props.notices} />;
+/** Whether a step's words still move with the clock: a call not yet answered, a tool not yet ended. */
+function moving(step: Step): boolean {
+  return step.kind === "call" ? step.answer === null : step.kind === "tool" && step.ended === null;
 }
+
+/**
+ * One step of an agent. A run changes only along the path of what came (live-model.ts), so a step that
+ * is the same object as at the last redraw, and does not move with the clock, is not drawn again: a
+ * redraw of a long run costs what changed in it, not all it holds. A tool call that started agents is
+ * drawn again with its run, since those agents' steps live in the run beside it.
+ */
+export const StepView = drawnOnChange(
+  (props: { step: Step; run: RunNode; now: number; depth: number; last: boolean; notices: NoticeLines }) => {
+    const { step } = props;
+    if (step.kind === "call") return <CallView step={step} open={props.last} now={props.now} />;
+    if (step.kind === "tool") return <ToolView step={step} run={props.run} now={props.now} depth={props.depth} notices={props.notices} />;
+    return <NoteView step={step} notices={props.notices} />;
+  },
+  (before, after) =>
+    before.step === after.step &&
+    before.last === after.last &&
+    before.depth === after.depth &&
+    before.notices === after.notices &&
+    (before.now === after.now || !moving(after.step)) &&
+    (before.run === after.run || after.step.kind !== "tool" || after.step.agents.length === 0),
+);
 
 function CallView(props: { step: CallStep; open: boolean; now: number }) {
   const { step } = props;
@@ -371,7 +391,7 @@ function CallView(props: { step: CallStep; open: boolean; now: number }) {
         step.streamed.text === "" ? null : <Pre text={step.streamed.text} mono={false} live />
       ) : answer.text === "" ? null : (
         <Disclosure summary="What it wrote" defaultOpen={props.open}>
-          {markdown(answer.text, "lre-md rpe-written")}
+          <Markdown text={answer.text} class="lre-md rpe-written" />
         </Disclosure>
       )}
       {answer === null || answer.toolCalls.length === 0 ? null : <p class="rpe-meta">Asked for: {answer.toolCalls.map((c) => c.name).join(", ")}</p>}

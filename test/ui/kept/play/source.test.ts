@@ -108,3 +108,32 @@ describe("the chat's state from RPE", () => {
     expect(state.get().view).toBeNull();
   });
 });
+
+describe("the chat's state, held by two parts of the page", () => {
+  test("is never read twice at once: one part asking while the other's read is out is answered by one read after it", async () => {
+    const rpe = recordedRpe(CHAT, FIRST);
+    let out = 0;
+    let most = 0;
+    const call = ((key: string, ...rest: unknown[]) => {
+      const answer = (rpe.client.call as (key: string, ...rest: unknown[]) => Promise<unknown>)(key, ...rest);
+      if (key !== "GET /api/v1/chats/:chat/state") return answer;
+      out += 1;
+      most = Math.max(most, out);
+      return answer.finally(() => {
+        out -= 1;
+      });
+    }) as typeof rpe.client.call;
+    const client = { ...rpe.client, call };
+    const surfaces = chatState(client, CHAT);
+    const drawer = chatState(client, CHAT);
+    await settle();
+    rpe.state = SECOND;
+    rpe.publish([{ kind: "state", data: {} }]);
+    await settle();
+    expect(most).toBe(1);
+    expect(surfaces.get().view?.hud?.clock.label).toBe(SECOND.hud?.clock.label);
+    expect(drawer.get().view?.hud?.clock.label).toBe(SECOND.hud?.clock.label);
+    surfaces.stop();
+    drawer.stop();
+  });
+});
