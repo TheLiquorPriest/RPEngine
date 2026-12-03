@@ -5647,7 +5647,7 @@ export interface CastSession {
   /** Words said to it that no stretch has taken yet, and payloads among what waits. */
   inbox: { words: number; payloads: number };
   /** Its newest stretch on the chat's line that has ended. */
-  last: { stretch: string; turn: string; job: string | null; status: StretchStatus; began: number; ended: number | null; calls: number; tokensIn: number; tokensOut: number; text: string } | null;
+  last: { stretch: string; turn: string; job: string | null; status: StretchStatus; began: number; ended: number | null; calls: number; tokensIn: number; tokensOut: number; text: string; error: string | null } | null;
   settings: { profile: string | null; line: boolean; offscreen: OffscreenMode | null; group: string | null; parked: boolean };
   /** Every profile the settings hold, by name. */
   profiles: string[];
@@ -10850,7 +10850,7 @@ export interface StandingShown {
   /** Stretches recorded, on every line. */
   stretches: number;
   /** Its newest stretch on the chat's line at its head that has ended, whole. */
-  last?: { stretch: string; turn: string; job?: string; status: StretchStatus; began: number; ended?: number; usage: Usage; words: string };
+  last?: { stretch: string; turn: string; job?: string; status: StretchStatus; began: number; ended?: number; usage: Usage; words: string; error?: string };
   /** The tokens of its own work at that stretch's last request, and its model's window (null: not known). */
   window?: { tokens: number; of: number | null };
   /** Words no stretch took that stand on the chat's line at its head. */

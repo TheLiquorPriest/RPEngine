@@ -52,7 +52,7 @@ export const castSessionReply = shape.named(
     window: field(nullable(shape.object({ tokens: N, of: field(nullable(N), "Its model's window; null where it is not known.") })), "The tokens of its own work at its last stretch's last request."),
     inbox: field(shape.object({ words: N, payloads: N }), "Words said to it that no stretch has taken yet, and payloads among what waits."),
     last: field(
-      nullable(shape.object({ stretch: T, turn: T, job: nullable(T), status: stretchStatus, began: N, ended: nullable(N), calls: N, tokensIn: N, tokensOut: N, text: field(T, "Its last words at that stretch.") })),
+      nullable(shape.object({ stretch: T, turn: T, job: nullable(T), status: stretchStatus, began: N, ended: nullable(N), calls: N, tokensIn: N, tokensOut: N, text: field(T, "Its last words at that stretch."), error: field(nullable(T), "Where it failed, its cause, whole, as its record keeps it; null where it did not fail.") })),
       "Its newest stretch on the chat's line that has ended.",
     ),
     settings: shape.object({ profile: nullable(T), line: shape.yesNo(), offscreen: nullable(offscreenMode), group: nullable(T), parked: shape.yesNo() }),
@@ -109,7 +109,7 @@ export function sessionOps(deps: SessionRoutesDeps) {
         last:
           last === undefined
             ? null
-            : { stretch: last.stretch, turn: last.turn, job: last.job ?? null, status: last.status, began: last.began, ended: last.ended ?? null, calls: last.usage.calls, tokensIn: last.usage.input, tokensOut: last.usage.output, text: last.words },
+            : { stretch: last.stretch, turn: last.turn, job: last.job ?? null, status: last.status, began: last.began, ended: last.ended ?? null, calls: last.usage.calls, tokensIn: last.usage.input, tokensOut: last.usage.output, text: last.words, error: last.error ?? null },
         settings: { profile: typeof profile === "string" ? profile : null, line: sheet.line, offscreen: sheet.offscreen, group: casting?.group ?? null, parked: casting?.parked === true },
         profiles,
       };
