@@ -163,7 +163,7 @@ describe("a row each of E.6: present, laid out as its row says, asking for nothi
     expect(part.render({ ...full, hooks: undefined }).text).not.toContain("player's hooks");
     expect(part.render({ ...full, prompt_cut: undefined }).text).not.toContain("as it arrived");
     expect(part.render({ ...full, not_given: undefined }).text).not.toContain("Not given to you");
-    expect(text).toContain("The same material is on disk for agents you delegate to: sessions/s-1/turns/t-1/");
+    expect(text).toContain("This turn's folder: sessions/s-1/turns/t-1/. The same material is on disk there for agents you delegate to; your working files go in its `scratch/`, written by the whole path (sessions/s-1/turns/t-1/scratch/ and the file's name).");
     expect(text).toContain("This turn's intent file: `sessions/s-1/turns/t-1/scratch/intent.md`");
     expect(text).toContain("## How the reply is marked\n\nCONTRACT TEXT");
     expect(text).not.toContain("COUNT LINE");

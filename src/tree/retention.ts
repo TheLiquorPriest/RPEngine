@@ -17,7 +17,7 @@ import type { TreeChats } from "./chats";
 import { SESSIONS_FOLDER, TURN_TRACE, TURN_TRANSCRIPTS, TURNS_FOLDER, WINDOWS_FOLDER } from "./layout";
 import { type TreeSettings, treeSettingsOf } from "./settings";
 import { receivedOf, TURN_RECORD } from "./turn-record";
-import { type ChatLocation, locate } from "./view";
+import { type ChatLocation, isOsDropping, locate } from "./view";
 
 /** What an older turn folder keeps (plan §5.5): its record, what it released, its transcripts, the trace that reads them, and its shared windows; never a snapshot that can be made again. */
 export const KEPT_IN_OLD_TURNS: readonly string[] = [TURN_RECORD, "output", TURN_TRANSCRIPTS, TURN_TRACE, WINDOWS_FOLDER];
@@ -90,6 +90,7 @@ export async function emptyFolders(disk: string): Promise<string[]> {
     const empty: string[] = [];
     let holds = false;
     for (const e of entries) {
+      if (isOsDropping(e.name)) continue;
       const at = join(dir, e.name);
       if (e.isDirectory() && !e.isSymbolicLink() && (await bare(at))) empty.push(at);
       else holds = true;

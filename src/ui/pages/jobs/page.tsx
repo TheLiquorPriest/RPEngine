@@ -77,7 +77,14 @@ export function JobsPage(props: { chat: string | null; at: readonly string[] | u
   useEffect(
     () =>
       app.client.follow("~jobs", {
-        events(events) {
+        events(events, missed) {
+          // Words the hub dropped while the page fell behind (a running job's streamed text can put it there) may have been of any job: all is read again.
+          if (missed !== null) {
+            setStamp((n) => n + 1);
+            setTold((n) => n + 1);
+            setHeard((n) => n + 1);
+            return;
+          }
           const rows = events.flatMap((event) => (event.kind === "job" ? [event.data.job] : []));
           if (rows.length === 0) return;
           if (rows.every((row) => held.current.has(row.id))) setChanged((now) => rows.reduce((next, row) => next.set(row.id, row), new Map(now)));

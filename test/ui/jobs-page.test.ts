@@ -1,8 +1,8 @@
 // The Jobs page: which jobs it lists, what he may do with a job where it stands, and the limits he types for one.
 
 import { describe, expect, test } from "bun:test";
-import type { JobView } from "../../src/shared/api";
-import { controlsOf } from "../../src/ui/pages/jobs/open";
+import type { JobView, LiveEvent } from "../../src/shared/api";
+import { controlsOf, jobHeard } from "../../src/ui/pages/jobs/open";
 import { listedJobs } from "../../src/ui/pages/jobs/page";
 import { limitsOf } from "../../src/ui/pages/jobs/start";
 
@@ -15,6 +15,17 @@ describe("the jobs listed", () => {
     expect(listedJobs(all, null, null).map((j) => j.id)).toEqual(["a", "b", "c"]);
     expect(listedJobs(all, "c1", null).map((j) => j.id)).toEqual(["a"]);
     expect(listedJobs(all, null, "done").map((j) => j.id)).toEqual(["a", "c"]);
+  });
+});
+
+describe("the job open follows its end", () => {
+  test("its run's end or a change of it on its chat's channel, RPE's word of it, or words dropped before a batch read it again; another run's records do not", () => {
+    const traced = (run: string, kind: string): LiveEvent => ({ chat: "c1", seq: 5, kind: "trace", at: 0, data: { seq: 3, run, at: 0, scope: { user: "u", chat: "c1", session: "s" }, event: { kind } } }) as unknown as LiveEvent;
+    expect(jobHeard([traced("job-1", "run_ended")], null, "job-1")).toBe(true);
+    expect(jobHeard([traced("job-1", "job")], null, "job-1")).toBe(true);
+    expect(jobHeard([{ chat: "~jobs", seq: 2, kind: "job", at: 0, data: { job: job("job-1", "done") } } as unknown as LiveEvent], null, "job-1")).toBe(true);
+    expect(jobHeard([traced("job-1", "call_started"), traced("job-2", "run_ended")], null, "job-1")).toBe(false);
+    expect(jobHeard([], { from: 4, to: 9 }, "job-1")).toBe(true);
   });
 });
 

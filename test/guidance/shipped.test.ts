@@ -344,7 +344,7 @@ test("the mapper and Build's five hold `task`, and start only themselves", async
 });
 
 /** The tools the Author reaches with `tool_search` and `tool_use` and does not hold (plan 3.2.2.2 §2.0): none of their families is out of its reach. */
-const AUTHOR_SEARCHED = ["chat_read", "chat_search", "lore_search", "archive_search", "web_search", "agent_message", "file_read", "file_find", "job_start", "suggest", "world_search", "roll"];
+const AUTHOR_SEARCHED = ["chat_read", "chat_search", "lore_search", "archive_search", "web_search", "file_read", "file_find", "job_start", "suggest", "world_search", "roll"];
 
 test("the reader holds no tool and starts nobody, and the Author's assistant holds no tool that writes to the player or starts another kind of agent", async () => {
   const reader = await guidance.definition("reader");
@@ -357,14 +357,14 @@ test("the reader holds no tool and starts nobody, and the Author's assistant hol
   for (const tool of assistant?.tools ?? []) if (tool !== "ask_author") expect({ tool, authors: author?.tools.includes(tool) === true || AUTHOR_SEARCHED.includes(tool) }).toEqual({ tool, authors: true });
 });
 
-test("the Author's fixed tools, as RPH's loader reads them, are the twenty-two its turns use most, the reply's three among them, name for name", async () => {
+test("the Author's fixed tools, as RPH's loader reads them, are the twenty-three its turns use most, the reply's three among them, name for name", async () => {
   const fixed = [
-    "window", "workflow", "skill_load", "todo", "tool_search", "tool_use", "delegate", "task",
+    "window", "workflow", "skill_load", "todo", "tool_search", "tool_use", "delegate", "task", "agent_message",
     // The reply's three stay declared (the lead's ruling): a reply that cannot be released costs more than the tokens.
     "write_reply", "reply_edit", "reply_release",
     "gap_check", "prompt", "lore_read", "file_write", "world_query", "world_apply", "story_query", "story_record", "cast_query", "cast_update", "perceive",
   ];
-  expect(fixed).toHaveLength(22);
+  expect(fixed).toHaveLength(23);
   const author = await guidance.definition("author");
   expect([...(author?.tools ?? [])].sort()).toEqual([...fixed].sort());
   for (const tool of AUTHOR_SEARCHED) expect({ tool, held: author?.tools.includes(tool) }).toEqual({ tool, held: false });

@@ -336,7 +336,20 @@ export async function locate(loc: ChatLocation, path: string): Promise<Lookup> {
   return { ok: true, at: { path: normalized, level, rest, disk, kind, is } };
 }
 
-/** The entries of a folder in the view, by name, links and anything but files and folders left out; at a mounted level's top, only what is part of the view. */
+/** What an operating system leaves in a folder of its own accord, compared without case: Finder's `.DS_Store`, Windows' `Thumbs.db` and `desktop.ini`. */
+const OS_DROPPINGS: Readonly<Record<string, true>> = { ".ds_store": true, "thumbs.db": true, "desktop.ini": true };
+
+/**
+ * Whether a name is an operating system's own dropping and no file of the user's or of guidance: one of `OS_DROPPINGS`, or an AppleDouble
+ * file (`._` and a name) that macOS writes beside a file on a disk that cannot hold its attributes. The tree's entries leave them out
+ * (`entriesOf`), so no listing, count, stack or update holds one, at any level; nothing of RPE's deletes one but the removal of an empty
+ * folder, which takes a folder that holds only droppings with them.
+ */
+export function isOsDropping(name: string): boolean {
+  return name.startsWith("._") || OS_DROPPINGS[name.toLowerCase()] === true;
+}
+
+/** The entries of a folder in the view, by name, links, anything but files and folders, and an operating system's droppings (`isOsDropping`) left out; at a mounted level's top, only what is part of the view. */
 export async function entriesOf(loc: ChatLocation, level: LayerLevel, rest: readonly string[], disk: string): Promise<{ name: string; folder: boolean }[]> {
   let found;
   try {
@@ -346,7 +359,7 @@ export async function entriesOf(loc: ChatLocation, level: LayerLevel, rest: read
     if (code === "ENOENT" || code === "ENOTDIR") return [];
     throw error;
   }
-  const plain = found.filter((d) => !d.isSymbolicLink() && (d.isDirectory() || d.isFile()));
+  const plain = found.filter((d) => !d.isSymbolicLink() && (d.isDirectory() || d.isFile()) && !isOsDropping(d.name));
   const top = rest.length === 0 ? await topRule(loc, level) : null;
   if (top === null) return plain.map((d) => ({ name: d.name, folder: d.isDirectory() }));
   const kept: { name: string; folder: boolean }[] = [];

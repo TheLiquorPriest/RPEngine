@@ -139,4 +139,16 @@ describe("RPE's tree keeps a chat to its own view", () => {
     }
     expect(await stat(join(tree.levelDir("chat"), "persistent-workspace", "planted.md")).catch(() => null)).toBeNull();
   });
+
+  test("an operating system's droppings are no file of anyone's: listed and found at no level, and left on disk", async () => {
+    const listed = async (at: string): Promise<string[]> => {
+      const found = await tree.port.find(scope, { by: "list", depth: 6, path: at });
+      return found.status === "found" ? found.hits.map((h) => h.path) : [];
+    };
+    const before = { chat: await listed(""), character: await listed("@character/"), global: await listed("@global/") };
+    const dropped = [join(tree.levelDir("character"), ".DS_Store"), join(tree.levelDir("global"), "Thumbs.db"), join(tree.levelDir("chat"), "desktop.ini"), join(tree.levelDir("chat"), "persistent-workspace", "._threads.md")];
+    for (const disk of dropped) await Bun.write(disk, "dropped\n");
+    expect({ chat: await listed(""), character: await listed("@character/"), global: await listed("@global/") }).toEqual(before);
+    for (const disk of dropped) expect(await readFile(disk, "utf8")).toBe("dropped\n");
+  });
 });

@@ -43,11 +43,11 @@ export interface AgentRef {
   tier?: string;
 }
 
-/** What every definition in force for a chat (or for none) is handed before it does anything, in tokens, for the Agents page's table: its opening block, its fixed list (to hold against `most`, the user's `tools.fixedTokens`), their sum, and for a lead whose session in the chat is open what its kept block and list come to. `most` is null where no definition is in force. */
+/** What every definition in force for a chat (or for none) is handed before it does anything, in tokens, for the Agents page's table: its opening block, its fixed list whole, what of the list is held against `most` (the user's `tools.fixedTokens`: the list less the tools that write the reply, `toolMark`), their sum, and for a lead whose session in the chat is open what its kept block and list come to. `most` is null where no definition is in force. */
 export interface AgentsHandedReply {
   chat: string | null;
   most: number | null;
-  agents: { agent: string; opening: number; tools: number; total: number; kept?: { opening: number; tools: number } }[];
+  agents: { agent: string; opening: number; tools: number; held: number; total: number; kept?: { opening: number; tools: number } }[];
 }
 
 /** A definition in force for a chat, as RPH lists it: its file and level, the farther files it replaces, whether it is switched off, its profile, effort and limits as its header says them, how its tools are offered, its fixed tools and the families its search does not reach, the instruction files it reads, what it is given at a run's start and what it is given for each purpose a start may name, the definition its reply goes to a writer through, its tier and lane as its header names them, whether its agents are standing sessions of the chat and whom they may speak to, and what it runs on. */

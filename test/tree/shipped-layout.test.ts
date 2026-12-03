@@ -8,6 +8,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/
 import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { SHIPPED_FOLDER } from "../../src/tree/layout";
+import { emptyFolders } from "../../src/tree/retention";
 import { layShipped, RPE_GUIDANCE, shippedPlaces } from "../../src/tree/shipped";
 
 const REPO = join(import.meta.dir, "../..");
@@ -104,5 +105,13 @@ describe("the shipped level's one rule", () => {
     const said = await saidOf(RPH_GUIDANCE, RPE_GUIDANCE);
     expect(said.has("TURN.md")).toBe(true);
     expect(sorted(await textsOf(shipped))).toEqual(sorted(said));
+  });
+
+  test("an operating system's droppings in a shipped folder are not laid, and a folder holding only droppings is counted empty", async () => {
+    const rph = await folderOf({ "TURN.md": "rph turn", ".DS_Store": "finder", "._TURN.md": "apple double" });
+    const rpe = await folderOf({ "chat-defaults/WORLD.md": "rpe world", "chat-defaults/Thumbs.db": "windows", ".rules/desktop.ini": "windows" });
+    expect([...(await textsOf(await laid(rph, rpe))).keys()].sort()).toEqual(["TURN.md", "WORLD.md"]);
+    const root = await folderOf({ "bare/.DS_Store": "finder", "held/note.md": "a note" });
+    expect(await emptyFolders(root)).toEqual([join(root, "bare")]);
   });
 });

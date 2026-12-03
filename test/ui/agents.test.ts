@@ -189,6 +189,25 @@ describe("what an agent is handed", () => {
     expect(done).toEqual([["apply"]]);
   });
 
+  test("a lead's list is shown whole, the reply's tools are left out of what counts against the mark, and it is marked only where what counts passes it", () => {
+    const tools = (most: number): Handed["tools"] => ({
+      list: [
+        { name: "roll", family: "dice", chars: 2400, tokens: 700 },
+        { name: "write_reply", family: "reply", chars: 1200, tokens: 300 },
+        { name: "reply_release", family: "reply", chars: 800, tokens: 200 },
+      ],
+      chars: 4400,
+      tokens: 1200,
+      most,
+    });
+    const under = view({ handed: { ...HANDED, tools: tools(1000) } });
+    expect(under.text).toContain("Its list whole: 3 tools, 1,200 tokens, all of it sent with every call.");
+    expect(under.text).toContain("The tools that write the reply (write_reply, reply_release), 500 tokens, do not count against your mark, since every lead holds them; the rest counts: 700 of the 1,000 you allow");
+    expect(under.text).not.toContain(" over");
+    const past = view({ handed: { ...HANDED, tools: tools(600) } });
+    expect(past.text).toContain("100 over");
+  });
+
   test("a prompt part and a tool's description are offered as his own; another part is not", () => {
     const { tree, done } = view();
     const writes = elements(tree).filter((e) => e.type === "button" && textOf(e.props.children) === "Write it as yours");
