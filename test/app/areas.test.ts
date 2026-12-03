@@ -18,6 +18,7 @@ import { UPDATE_SETTINGS } from "../../src/app/update";
 import { SERVER_SETTINGS } from "../../src/app/config";
 import { PAGE_SETTINGS } from "../../src/app/page-settings";
 import { CAST_SETTINGS } from "../../src/cast";
+import { COMPANY_SETTINGS } from "../../src/company/settings";
 import { IFACE_SETTINGS } from "../../src/iface";
 import { LORE_SETTINGS } from "../../src/lore";
 import { STORE_SETTINGS } from "../../src/store";
@@ -50,6 +51,7 @@ const OWN: Readonly<Record<string, { file: string; settings: readonly Setting[] 
   turn: { file: "turn/area.ts", settings: [...harnessSettings(), ...TURN_SETTINGS, ...Object.values(WEB_SETTING_DEFS)] },
   bootstrap: { file: "turn/bootstrap/area.ts", settings: BOOTSTRAP_SETTINGS },
   cast: { file: "cast/area.ts", settings: CAST_SETTINGS },
+  company: { file: "company/area.ts", settings: COMPANY_SETTINGS },
   story: { file: "story/area.ts", settings: [...STORY_SETTINGS, ...PLACES_SETTINGS, ...QUESTS_SETTINGS] },
   build: { file: "build/area.ts", settings: JOB_SETTINGS },
   play: { file: "play/area.ts", settings: [] },
@@ -170,6 +172,7 @@ function namedTimes(source: string): Record<string, number> {
     turn: times(/\bturnArea\(/g) + times(/\bturn\.area\b/g) - 1,
     bootstrap: times(/\bbootstrapArea\(/g),
     cast: times(/\bcastArea\(/g),
+    company: times(/\bcompanyArea\(/g),
     story: times(/\bstoryArea\(/g),
     build: times(/\bbuildArea\(/g),
     play: times(/\bplayArea\(/g),

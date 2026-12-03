@@ -270,6 +270,8 @@ const GROUPS: Readonly<Record<string, readonly [group: string, section: string]>
   bootstrap: ["Bootstrap", "Jobs"],
   story: ["The story record", "Story and characters"],
   cast: ["Characters and their memories", "Story and characters"],
+  // What a head's standing session is given whole of what changed: beside what a character's session is given whole of what it perceived.
+  "briefing.sessionSinceTokens": ["Characters and their memories", "Story and characters"],
   places: ["Places", "Story and characters"],
   quests: ["Quests", "Story and characters"],
   worldState: ["The world state in the briefing", "Story and characters"],
