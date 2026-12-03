@@ -217,7 +217,7 @@ test("a continue that saves nothing new takes back what it wrote to the cast and
   expect(rowsOf(b, turn.id)).toEqual(before);
 });
 
-test("the Author's briefing holds the views of those on stage its header names: the history of a principal, not of a supporting character", async () => {
+test("the Author's briefing holds the views of those on stage its header names: the history of a principal, not of a supporting character, and how each stands in the company", async () => {
   // The rules that ask for the perceptions of those on stage would ask for calls this test does not script.
   const b = await openTurnBed({
     off: ["rules/unsourced", "rules/turn-unrecorded", "rules/perceptions-missing", "rules/perceptions-owed"],
@@ -243,10 +243,13 @@ test("the Author's briefing holds the views of those on stage its header names: 
   await settledTurn(b, await play(b, "normal", "I climb the stairs."));
   await settledTurn(b, await play(b, "normal", "I watch them work."));
 
-  // The first turn began with no scene open, so nobody was on stage; the second has both, and is given Wren's history alone.
+  // The first turn began with no scene open, so nobody was on stage; the second has both, and is given Wren's history alone, and the
+  // role of each (plan 3.2.2.4 §2.1.1: the briefing's on-stage block holds each character's `role` view).
   const onStage = b.requests.map((r) => r.briefing.find((block) => block.name === "on-stage")?.text ?? null);
   expect(onStage[0]).toBeNull();
-  expect(onStage[1]).toBe("### Wren Hale's history in the story\n- HISTORY-WREN She lit the lamp the night the Mary Bell went down.");
+  expect(onStage[1]).toBe(
+    "### Wren Hale's history in the story\n- HISTORY-WREN She lit the lamp the night the Mary Bell went down.\n\n### Wren Hale's role\n\n- Cast as principal.\n- Played by the session character:c-1.\n\n### Bram Coyle's role\n\n- Cast as supporting.\n- Played by the session character:c-2.",
+  );
   const seen = JSON.stringify(b.model.requests.at(-1)?.messages);
   expect(seen).toContain("## On stage");
   expect(seen).toContain("HISTORY-WREN");
