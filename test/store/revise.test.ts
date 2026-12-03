@@ -173,4 +173,35 @@ describe("taking copied changes out", () => {
     s.tieTurn(rev.id, { message: "m2", hash: hashOf("Nothing remembered."), date: 3 });
     expect(() => s.dropCopied(rev.id, [])).toThrow(StoreInputError);
   });
+
+  test("checks what is left again: a copy that stood on one taken out falls with its reason, and one that fell because of it now applies", () => {
+    const ts = chat();
+    const { s } = ts;
+    play(s, "c", "m1", "Rain on the roof.", 1, engine(tick(5)));
+    const unlink = { type: "unlink", rel: "in", from: "knife", to: "satchel" } as never;
+    // A lamp she lights, and the knife taken out of the satchel twice: the second time there is nothing to take out.
+    const t2 = play(s, "c", "m2", "She lights a lamp and takes out the knife.", 2, engine(make("lamp", "Brass lamp", POV), { type: "set", entity: "lamp", field: "lit", value: true } as never, unlink, unlink));
+    expect(s.changes(t2.id).map((c) => [c.op, c.applied])).toEqual([
+      ["spawn", true],
+      ["set", true],
+      ["unlink", true],
+      ["unlink", false],
+    ]);
+    const rev = s.reviseTurn(t2.id);
+    const [spawn, lit, first, second] = s.changes(rev.id);
+
+    // There was no lamp: lighting it no longer applies, with the reason the store gives, and the attempt's world has no lamp.
+    s.dropCopied(rev.id, [spawn!.id]);
+    expect(s.changes(rev.id).find((c) => c.id === lit!.id)).toMatchObject({ applied: false, reports: [{ code: "missing_entity" }] });
+    expect(s.stateAt(rev.id).state.world.entities.lamp).toBeUndefined();
+    // She took the knife out once: the copy that fell because the first stood in its place now applies, and the knife is out.
+    s.dropCopied(rev.id, [first!.id]);
+    expect(s.changes(rev.id).map((c) => [c.id, c.applied, c.reports])).toEqual([
+      [lit!.id, false, [{ code: "missing_entity" }]],
+      [second!.id, true, []],
+    ]);
+    expect(carried(s.stateAt(rev.id).state.world, "satchel")).not.toContain("knife");
+    // The revised turn's own rows stand as they were.
+    expect(s.changes(t2.id).map((c) => c.applied)).toEqual([true, true, true, false]);
+  });
 });

@@ -2510,9 +2510,10 @@ export class UserStore {
   }
 
   /**
-   * Takes copied changes out of an open revision's attempt (`reviseTurn`): what no longer happened. Its folds are renewed as `dropStaged`
-   * renews them, and a reality kept for a change taken out goes with it. Refused: a turn that is not an open revision's attempt, and a
-   * change that is not one of its own, before anything is taken out. How many went.
+   * Takes copied changes out of an open revision's attempt (`reviseTurn`): what no longer happened. Each copy left is checked again where
+   * it lands without them (`reland`), its outcome rewritten; its folds are renewed as `dropStaged` renews them, and a reality kept for a
+   * change taken out goes with it. Refused: a turn that is not an open revision's attempt, and a change that is not one of its own,
+   * before anything is taken out. How many went.
    */
   dropCopied(turnId: string, changes: readonly number[]): number {
     const turn = this.turnToWrite(turnId);
@@ -2524,8 +2525,28 @@ export class UserStore {
       const r = this.db.run("DELETE FROM change WHERE user = ?1 AND turn = ?2 AND id IN (SELECT value FROM json_each(?3))", [this.id, turnId, ids]);
       this.store.dropRealities(this.id);
       this.dropSnapshotsThrough(turnId);
+      this.reland(turn);
       return r.changes;
     }, this.nodesThrough(turnId));
+  }
+
+  /**
+   * Inside a write that took rows out of an open turn, after its snapshots were let go: what each row left now comes to, checked again
+   * in order where it lands (`landing`) on the state inside the turn without the rows taken out, its outcome (whether it applies, and
+   * the store's reports) rewritten. A row that applied only because one taken out did no longer applies, with its reason; one that fell
+   * only because of one taken out now applies.
+   */
+  private reland(turn: TurnRow): void {
+    const left = this.changes(turn.id);
+    if (left.length === 0) return;
+    // The fold replays only a turn's applied rows: with none marked applied, the state at its node is the one its first row lands on.
+    this.db.run("UPDATE change SET applied = 0 WHERE user = ? AND turn = ?", [this.id, turn.id]);
+    const outcomes = this.landing(turn, [], left);
+    const put = this.db.query<unknown, [number, string | null, string, number]>("UPDATE change SET applied = ?, reports = ? WHERE user = ? AND id = ?");
+    left.forEach((c, i) => {
+      const o = outcomes[i] ?? { applied: false, reports: [] };
+      put.run(o.applied ? 1 : 0, o.reports.length > 0 ? JSON.stringify(o.reports) : null, this.id, c.id);
+    });
   }
 
   /**
