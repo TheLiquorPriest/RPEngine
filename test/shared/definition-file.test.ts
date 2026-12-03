@@ -59,6 +59,8 @@ const CHANGES: Record<string, (was: HeaderValue | null | undefined) => { value: 
   limits: () => ({ value: { calls: 12, time: 30 }, read: (d) => d.limits, expected: { calls: 12, time: 30000 } }),
   skills: (was) => ({ value: { ...((was as HeaderMap | null | undefined) ?? {}), "new-skill": "always" }, read: (d) => d.skills }),
   writer: (was) => ({ value: was === "narrator" ? "keeper" : "narrator", read: (d) => d.writer }),
+  tier: (was) => ({ value: was === "staff" ? "head" : "staff", read: (d) => d.tier }),
+  lane: (was) => ({ value: was === "record" ? "reply" : "record", read: (d) => d.lane }),
 };
 
 describe("every shipped definition", () => {
