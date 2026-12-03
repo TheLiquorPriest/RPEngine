@@ -63,7 +63,7 @@ import type { ComposerAsk, PanelAsk, Requests } from "./requests";
 import { writeTurnRecord } from "./record";
 import { leftOutOf, maxTokensOf, prefillOf, promptOf, samplingOf, summarizedOf } from "./request";
 import { livedText, placeAttempt, type Refused, REVISE_ASKED, REVISE_LINES, REVISE_SITUATION, revisedText, type RevisionViewDeps } from "./revise";
-import { endRevision, keepRevision, type RevisionReport, type RevisionRow, revisionOf, revisionsToFinish, runningRevisions } from "./revisions";
+import { endRevision, keepRevision, type RevisionReport, type RevisionRow, revisionFor, revisionOf, revisionsToFinish, runningRevisions } from "./revisions";
 import { CARRIED_SESSION, endedError, type IntakeStep, type NotGiven, type Run, type RunRecord, type Runs, type Stretch } from "./runs";
 import type { HaltedRow, HaltedTurns, ResumeSeam } from "./resume";
 import { maskWorldInfoScanExclusions, SCAN_SETTING, scannedSteps, scanSettingsOf } from "./scan";
@@ -1517,10 +1517,17 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       if (revised === null) return await refused(REVISE_LINES.noTurn, { turn: ask.turn });
       if (!store.line(chat).some((l) => l.turn === revised.id)) return await refused(REVISE_LINES.offPath, { turn: revised.id });
       if (revised.chat !== chat) return await refused(REVISE_LINES.shared, { turn: revised.id });
-      // The reply is written again on the prompt the turn was played on (its preset, its card, the chat as it then stood): where that prompt
-      // was pruned with the turn's folder, nothing is begun, since no other prompt is that turn's.
-      const kept = this.#d.prompts.carried(user, revised.id)?.prompt ?? null;
-      if (kept === null) return await refused(REVISE_LINES.noPrompt, { turn: revised.id });
+      // The reply is written again on the prompt the turn was played on (its preset, its card, the chat as it then stood): a revision's
+      // attempt keeps none of its own and was played on the prompt of the turn it revised, and so on back. Where that prompt was pruned
+      // with its turn's folder, nothing is begun, since no other prompt is that turn's.
+      let playedOn: string | null = revised.id;
+      for (const seen = new Set<string>(); playedOn !== null && !seen.has(playedOn) && store.turn(playedOn)?.kind === REVISE_TURN; ) {
+        seen.add(playedOn);
+        playedOn = revisionFor(this.#d.store.db, user, playedOn)?.revises ?? null;
+      }
+      const kept = playedOn === null ? null : (this.#d.prompts.carried(user, playedOn)?.prompt ?? null);
+      if (kept === null || playedOn === null) return await refused(REVISE_LINES.noPrompt, { turn: revised.id });
+      const keptFrom = this.#d.prompts.keptFrom(user, playedOn);
 
       const base: Scope = { user, chat, session: NO_SESSION };
       const guidance = loadGuidance(this.#d.files, base);
@@ -1617,7 +1624,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
         const pictured = kept.some((m) => typeof m.content !== "string" && m.content.some((part) => isRecord(part) && part.type === "image_url"));
         const { messages, left } = promptOf(kept as TaggedTurn["prompt"], pictured && (await limits())?.pictures?.takes === true);
         // The briefing reads it as a swipe of the reply it revises (`REVISE_TURN`).
-        const at: BriefingFor = { kind: "swipe", speaker: null, message: revised.message, writing: null, keep: this.#d.prompts.keptFrom(user, revised.id), limits, notGiven: left, cut: { notices: [], clipped: null }, held: null };
+        const at: BriefingFor = { kind: "swipe", speaker: null, message: revised.message, writing: null, keep: keptFrom, limits, notGiven: left, cut: { notices: [], clipped: null }, held: null };
         const row = revisionOf(this.#d.store.db, user, id);
         if (row === null) throw new Error(`The revision ${id} was not kept.`);
         const viewDeps = this.revisionViewDeps();
