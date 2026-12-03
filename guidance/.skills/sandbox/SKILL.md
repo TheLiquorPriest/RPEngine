@@ -4,7 +4,7 @@ description: Run a moment with the characters and the GM. Stage it, let each act
 ---
 # Running a moment at the table
 
-1. **Write the scene sheet** to `scratch/scene.md`:
+1. **Write the scene sheet** to `scratch/scene.md` of the turn's folder (the folder as the briefing names it, then `scratch/scene.md`, is the path `file_write` takes):
    - where and when;
    - who is on stage, where they stand, what state they are in;
    - what the player's character does, in order, which is binding;

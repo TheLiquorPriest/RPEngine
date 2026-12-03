@@ -160,7 +160,7 @@ It is kept in the session's cache folder, {{cache.folder}}, to be read from ther
 {{/cache}}
 {{#turn_files}}
 
-The same material is on disk for agents you delegate to: {{turn_files}}
+This turn's folder: {{turn_files}}. The same material is on disk there for agents you delegate to; your working files go in its `scratch/`, written by the whole path ({{turn_files}}scratch/ and the file's name).
 {{/turn_files}}
 {{#reply_contract}}
 

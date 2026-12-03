@@ -128,7 +128,7 @@ test("the reply contract is in the Author's opening block and again at the end o
   expect(first.split("# The reply contract").length - 1).toBe(2);
   expect(first).toContain("## How the reply is marked");
   expect(first).toContain("# Briefing for this turn");
-  expect(first).toContain("The same material is on disk for agents you delegate to:");
+  expect(first).toContain("This turn's folder: sessions/");
 });
 
 /** The turn of a bed, played with a picture added to the player's last message, which the stand-in's model does not take; the Author's first request, as text. */
