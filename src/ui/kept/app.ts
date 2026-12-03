@@ -84,6 +84,8 @@ export interface KeptDeps {
   catalog?: UiCatalog;
   /** What keeps Build's draft current as pushes move it (`frontend/build/draft.ts`); the Build view gives it, no other has a draft. */
   draft?: (app: App, clock: { set(run: () => void, ms: number): unknown; clear(handle: unknown): void }) => () => void;
+  /** What keeps Build's jobs current (`frontend/build/jobs.tsx`): their updates as they come, and `again` once the user's channel dropped words or began again. The Build view gives it. */
+  jobs?: (app: App) => { stop(): void; again(): void };
 }
 
 export interface Kept {
@@ -306,13 +308,18 @@ export function keptApp(deps: KeptDeps): Kept {
   // A push that the draft moved past the one Build holds has it read again (DESIGN §23).
   if (deps.mode === "build") {
     if (deps.draft !== undefined) stops.push(deps.draft(app, clock));
-    // What concerns the user and no one chat (a world's draft moved) is told on the user's own channel, which Build hears whether or not a chat is open.
+    const jobs = deps.jobs?.(app);
+    if (jobs !== undefined) stops.push(jobs.stop);
+    // What concerns the user and no one chat (a world's draft moved, a job's progress and end) is told on the user's own channel, which Build
+    // hears whether or not a chat is open. Words the hub dropped while the page fell behind (a running job's progress can put it there), or a
+    // following begun again, may have held a job's end: the jobs are read again.
     stops.push(
       deps.client.follow(USER_CHANNEL, {
-        events: (events) => {
+        events: (events, missed) => {
+          if (missed !== null) jobs?.again();
           for (const event of events) transport.live(event);
         },
-        reset: () => undefined,
+        reset: () => jobs?.again(),
         refused: () => undefined,
       }),
     );

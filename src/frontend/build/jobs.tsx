@@ -26,7 +26,6 @@ import { strings } from "../decode";
 import { humanize } from "../format";
 import type { IconName } from "../../ui/icons";
 import { Icon } from "../../ui/icons";
-import type { ProtocolClient } from "../protocol-client";
 import type { Req } from "../requests";
 import { createStore, useSelect } from "../../ui/store";
 import { bookLabels } from "./book-lore";
@@ -58,9 +57,13 @@ export interface JobState {
 /** Jobs by `${worldId}:${kind}`, the latest run of each. */
 export const jobStore = createStore<Record<string, JobState>>({});
 
-/** Folds job updates into `jobStore`; installed once at setup. */
-export function trackJobs(client: ProtocolClient): () => void {
-  return client.onJob((update) => {
+/**
+ * Keeps `jobStore` current while Build is open: each job update folds in as it comes, and `again` reads the kept jobs of every world the
+ * store holds once more, for when the live feed dropped words while the page fell behind, or began again (a word of a job's end may be
+ * among those lost). Build's mount installs it.
+ */
+export function trackJobs(app: App): { stop(): void; again(): void } {
+  const stop = app.client.onJob((update) => {
     jobStore.update((all) => {
       const entry = Object.entries(all).find(([, job]) => job.jobId === update.jobId);
       if (!entry) return all;
@@ -68,6 +71,15 @@ export function trackJobs(client: ProtocolClient): () => void {
       return { ...all, [key]: { ...job, status: update.status, progress: update.progress, message: update.message, result: update.result ?? job.result } };
     });
   });
+  const again = (): void => {
+    for (const worldId of new Set(Object.values(jobStore.get()).map((job) => job.worldId))) {
+      void app.request({ type: "lre.job", op: "list", worldId }).then((body) => {
+        const jobs = body?.jobs;
+        if (jobs) jobStore.update((all) => keptJobs(all, worldId, jobs));
+      });
+    }
+  };
+  return { stop, again };
 }
 
 /** The world's kept jobs (oldest first) as the store holds them: the latest of each kind. */
