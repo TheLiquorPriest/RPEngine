@@ -2,14 +2,18 @@
 // row for every definition in force, with its connection, model and effort and where each comes from, its level, whether it is off
 // and whether an update waits; rows chosen by a box each, every row the filter shows, or all; and one form that sets the connection,
 // model and effort of the chosen rows at a level in one press (one write of that level's file), or takes their own settings away so
-// the profile, else the definition, holds. What changed is said after it, agent by agent. A row's name opens the agent.
+// the profile, else the definition, holds. What changed is said after it, agent by agent. A row's name opens the agent. The rows are
+// grouped by the tier their headers name (Top, Heads, Staff, Cast, Outside the company) and within a tier by the agent's lane, each
+// group's rows chosen together by its heading; a column says what each agent is handed before it does anything, in tokens (build 2's
+// 2.11), its tools marked where they pass `tools.fixedTokens`.
 
 import type { ListedDefinition } from "rp-harness/contract";
+import { Fragment } from "preact";
 import { useState } from "preact/hooks";
 import { Badge, Banner, Button, SearchField, Section } from "../../../frontend/components";
-import type { ConnectionShown, SettingView } from "../../../shared/api";
+import type { AgentsHandedReply, ConnectionShown, SettingView } from "../../../shared/api";
 import { EFFORTS } from "../../halted";
-import { errorWords, LEVEL_WORDS } from "../../words";
+import { counted, errorWords, LEVEL_WORDS, num } from "../../words";
 import { LevelBar } from "../settings/levelbar";
 import { type ChangeLevel, SET_AT_WORDS } from "../settings/model";
 import { agentMatches, backWrites, changedWords, chosenWrites, FIELDS, type Field, type FieldChoice, fieldWords, LEAVE, type LevelWrites, ownLevel, sourceWords } from "./profiles";
@@ -27,6 +31,88 @@ const BACK_WORDS: Readonly<Record<Field, string>> = {
 /** What `~` means for the model and the effort: the connection's own, over the profile and the definition. */
 const CONNECTION_OWN = "its connection's own";
 
+/** The tiers in the order the table groups them, each with its heading; a tier no definition of the design names is headed by its name, after these. */
+const TIER_WORDS: readonly (readonly [string, string])[] = [
+  ["top", "Top"],
+  ["head", "Heads"],
+  ["staff", "Staff"],
+  ["cast", "Cast"],
+  ["none", "Outside the company"],
+];
+
+/** The agent's lanes in the order a tier's rows are grouped by them; another lane follows these by its name. */
+const LANE_ORDER: readonly string[] = ["gm", "story", "record", "reply", "cast", "world", "build", "none"];
+
+/** A tier's heading, or a lane's within it: its name in words, and the agents under it in the table's order. */
+export interface AgentGroup {
+  /** The tier or lane as the header names it; null where it names none. */
+  name: string | null;
+  words: string;
+  agents: ListedDefinition[];
+}
+
+/** Where a name stands in an order: its place among those named, else after them all. */
+function rank(order: readonly string[], name: string | null): number {
+  if (name === null) return order.length + 1;
+  const at = order.indexOf(name);
+  return at < 0 ? order.length : at;
+}
+
+/** The agents in their tiers, in the tiers' order, and within each tier in their lanes; the agents keep the order they were given in. */
+export function agentGroups(agents: readonly ListedDefinition[]): (AgentGroup & { lanes: AgentGroup[] })[] {
+  const by = <K extends "tier" | "lane">(list: readonly ListedDefinition[], key: K): Map<string | null, ListedDefinition[]> => {
+    const out = new Map<string | null, ListedDefinition[]>();
+    for (const a of list) out.set(a[key] ?? null, [...(out.get(a[key] ?? null) ?? []), a]);
+    return out;
+  };
+  const tierOrder = TIER_WORDS.map(([t]) => t);
+  const sorted = <T,>(map: Map<string | null, T>, order: readonly string[]): [string | null, T][] => [...map].sort(([a], [b]) => rank(order, a) - rank(order, b) || (a ?? "").localeCompare(b ?? ""));
+  return sorted(by(agents, "tier"), tierOrder).map(([tier, list]) => ({
+    name: tier,
+    words: tier === null ? "No tier in its header" : (TIER_WORDS.find(([t]) => t === tier)?.[1] ?? `The tier ${tier}`),
+    agents: list,
+    lanes: sorted(by(list, "lane"), LANE_ORDER).map(([lane, under]) => ({ name: lane, words: lane === null ? "No lane in its header" : lane === "none" ? "No lane" : `The agent's lane: ${lane}`, agents: under })),
+  }));
+}
+
+/** What each agent is handed, by its name, as the table's column reads it. */
+export type HandedRows = { most: number | null; rows: ReadonlyMap<string, AgentsHandedReply["agents"][number]> };
+
+/** One agent's handed cell: its total, its opening and its tools, the tools marked where they pass what he allows. */
+function HandedCell(props: { handed: HandedRows | null; agent: string }) {
+  const row = props.handed?.rows.get(props.agent);
+  if (row === undefined) return <td data-field="handed">{props.handed === null ? "…" : ""}</td>;
+  const most = props.handed?.most ?? null;
+  const over = most !== null && row.tools > most;
+  return (
+    <td data-field="handed" data-total={row.total}>
+      <span class="lre-stack">
+        <span>{counted(row.total, "token")}</span>
+        <span class="rpe-meta">{`${num(row.opening)} opening · ${num(row.tools)} tools`}</span>
+        {over ? <Badge tone="warn" title={`Its tools pass the ${num(most)} you allow; nothing is refused.`}>{`tools ${num(row.tools - most)} over`}</Badge> : null}
+        {row.kept === undefined || (row.kept.opening === row.opening && row.kept.tools === row.tools) ? null : <span class="rpe-meta">{`its open session sends ${num(row.kept.opening + row.kept.tools)}`}</span>}
+      </span>
+    </td>
+  );
+}
+
+/** A tier's or a lane's heading row: its words, how many agents are under it, and a box that chooses them all, or none where all are chosen. */
+function GroupHead(props: { group: AgentGroup; depth: "tier" | "lane"; chosen: ReadonlySet<string>; onChoose(names: readonly string[], on: boolean): void }) {
+  const names = props.group.agents.map((a) => a.name);
+  const all = names.every((n) => props.chosen.has(n));
+  return (
+    <tr class="rpe-group-row" data-group={`${props.depth}:${props.group.name ?? ""}`}>
+      <th scope="rowgroup" colSpan={5}>
+        <label class={`lre-inline rpe-group-head${props.depth === "lane" ? " rpe-group-lane" : ""}`}>
+          <input type="checkbox" aria-label={`Choose every agent of ${props.group.words}`} checked={all} onChange={() => props.onChoose(names, !all)} />
+          <span class={props.depth === "tier" ? "rpe-strong" : undefined}>{props.group.words}</span>
+          <span class="rpe-meta">{counted(names.length, "agent")}</span>
+        </label>
+      </th>
+    </tr>
+  );
+}
+
 export interface AgentsTableProps {
   chat: string | null;
   agents: readonly ListedDefinition[];
@@ -37,6 +123,8 @@ export interface AgentsTableProps {
   /** Where an update waits for an agent's file, in words; null where none does. */
   waits(path: string): string | null;
   onOpen(name: string): void;
+  /** What each agent is handed, in tokens; null while it is read. */
+  handed: HandedRows | null;
   /** Sends the writes, level by level, and answers the agents as they then stand. */
   onWrite(writes: readonly LevelWrites[]): Promise<readonly ListedDefinition[]>;
 }
@@ -60,7 +148,8 @@ export function AgentsTable(props: AgentsTableProps) {
   const [busy, setBusy] = useState<"set" | "back" | null>(null);
   const [said, setSaid] = useState<{ lead: string; lines: string[] } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  const shown = agents.filter((a) => agentMatches(a, query, settings));
+  const shown = agents.filter((a) => agentMatches(a, query, settings) || (query.trim() !== "" && [a.tier, a.lane].some((n) => n !== undefined && n.toLowerCase().includes(query.trim().toLowerCase()))));
+  const groups = agentGroups(shown);
   const names = agents.map((a) => a.name).filter((n) => chosen.has(n));
   const allShown = shown.length > 0 && shown.every((a) => chosen.has(a.name));
   const choices = { connection: choiceOf(held.connection, ""), model: choiceOf(held.model, model), effort: choiceOf(held.effort, "") };
@@ -98,7 +187,7 @@ export function AgentsTable(props: AgentsTableProps) {
   };
   return (
     <div class="lre-stack" data-agents-table>
-      <SearchField value={query} label="Find an agent" placeholder="Find an agent by its name, connection, model or effort" status={query.trim() === "" ? undefined : `${shown.length} shown`} onInput={setQuery} />
+      <SearchField value={query} label="Find an agent" placeholder="Find an agent by its name, tier, lane, connection, model or effort" status={query.trim() === "" ? undefined : `${shown.length} shown`} onInput={setQuery} />
       <p class="rpe-line rpe-meta lre-inline" data-chosen>
         <span>{`${names.length} of ${agents.length} chosen.`}</span>
         <Button size="sm" variant="ghost" disabled={names.length === agents.length} onClick={() => choose(agents.map((a) => a.name), true)}>
@@ -123,6 +212,9 @@ export function AgentsTable(props: AgentsTableProps) {
                   Agent
                 </label>
               </th>
+              <th scope="col" title="What it is handed before it does anything: its opening block and its tools">
+                Handed
+              </th>
               {FIELDS.map((f) => (
                 <th key={f} scope="col">
                   {FIELD_WORDS[f]}
@@ -130,38 +222,47 @@ export function AgentsTable(props: AgentsTableProps) {
               ))}
             </tr>
           </thead>
-          <tbody>
-            {shown.map((a) => {
-              const waits = props.waits(a.path);
-              return (
-                <tr key={`${a.level}:${a.path}`} data-agent-row={a.name} aria-current={props.open === a.name ? "true" : undefined}>
-                  <th scope="row">
-                    <span class="lre-inline">
-                      <input type="checkbox" aria-label={`Choose ${a.name}`} checked={chosen.has(a.name)} onChange={() => choose([a.name], !chosen.has(a.name))} />
-                      <Button size="sm" variant="ghost" current={props.open === a.name} onClick={() => props.onOpen(a.name)}>
-                        {a.name}
-                      </Button>
-                    </span>
-                    <span class="lre-inline">
-                      <Badge>{LEVEL_WORDS[a.level]}</Badge>
-                      {a.off ? <Badge tone="warn">off</Badge> : null}
-                      {waits === null ? null : <Badge tone="warn">{waits}</Badge>}
-                    </span>
-                  </th>
-                  {FIELDS.map((f) => (
-                    <td key={f} data-field={f}>
-                      <span class="lre-stack">
-                        <span>{fieldWords(a, f)}</span>
-                        <span class="rpe-meta" data-from={a.runsOn.from[f].by}>
-                          {sourceWords(a.runsOn.from[f], ownLevel(settings, a.name, f))}
-                        </span>
-                      </span>
-                    </td>
-                  ))}
-                </tr>
-              );
-            })}
-          </tbody>
+          {groups.map((tier) => (
+            <tbody key={`tier:${tier.name ?? ""}`} data-tier={tier.name ?? ""}>
+              <GroupHead group={tier} depth="tier" chosen={chosen} onChoose={choose} />
+              {tier.lanes.map((lane) => (
+                <Fragment key={`lane:${lane.name ?? ""}`}>
+                  {tier.lanes.length === 1 && lane.name === null ? null : <GroupHead group={lane} depth="lane" chosen={chosen} onChoose={choose} />}
+                  {lane.agents.map((a) => {
+                    const waits = props.waits(a.path);
+                    return (
+                      <tr key={`${a.level}:${a.path}`} data-agent-row={a.name} aria-current={props.open === a.name ? "true" : undefined}>
+                        <th scope="row">
+                          <span class="lre-inline">
+                            <input type="checkbox" aria-label={`Choose ${a.name}`} checked={chosen.has(a.name)} onChange={() => choose([a.name], !chosen.has(a.name))} />
+                            <Button size="sm" variant="ghost" current={props.open === a.name} onClick={() => props.onOpen(a.name)}>
+                              {a.name}
+                            </Button>
+                          </span>
+                          <span class="lre-inline">
+                            <Badge>{LEVEL_WORDS[a.level]}</Badge>
+                            {a.off ? <Badge tone="warn">off</Badge> : null}
+                            {waits === null ? null : <Badge tone="warn">{waits}</Badge>}
+                          </span>
+                        </th>
+                        <HandedCell handed={props.handed} agent={a.name} />
+                        {FIELDS.map((f) => (
+                          <td key={f} data-field={f}>
+                            <span class="lre-stack">
+                              <span>{fieldWords(a, f)}</span>
+                              <span class="rpe-meta" data-from={a.runsOn.from[f].by}>
+                                {sourceWords(a.runsOn.from[f], ownLevel(settings, a.name, f))}
+                              </span>
+                            </span>
+                          </td>
+                        ))}
+                      </tr>
+                    );
+                  })}
+                </Fragment>
+              ))}
+            </tbody>
+          ))}
         </table>
       </div>
       {shown.length === 0 && agents.length > 0 ? <p class="lre-muted rpe-line">No agent matches that.</p> : null}

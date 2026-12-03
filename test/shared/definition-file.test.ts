@@ -7,7 +7,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { FileText } from "rp-harness/contract";
 import { DEFINITION_FIELDS, parseDefinition } from "rp-harness/helpers";
-import { type HeaderMap, type HeaderValue, readHeader, rewrite, splitFile } from "../../src/shared/definition-file";
+import { type HeaderMap, type HeaderValue, readHeader, renamed, rewrite, splitFile } from "../../src/shared/definition-file";
 
 const DIR = join(import.meta.dir, "../../guidance/.agents");
 const SHIPPED = readdirSync(DIR)
@@ -149,6 +149,11 @@ describe("a header made again", () => {
   test("a field set is changed where it stands with its comment, a new one goes at the end, one taken out loses its own lines only", () => {
     const made = rewrite(FILE, { model: "Flash", effort: null, tools: ["world_apply"], given: ["world:scene"] });
     expect(made).toBe(FILE.replace("model: default #", "model: Flash #").replace("effort: medium\n", "").replace("[world_apply, archive_search]", "[world_apply]").replace("custom: kept as it is\n", "custom: kept as it is\ngiven: [world:scene]\n"));
+  });
+
+  test("a copy under a new name carries that name where the old one stood, every other line as it was; a header with none gains it", () => {
+    expect(renamed(FILE, "gm-quick")).toBe(FILE.replace("name: gm\n", "name: gm-quick\n"));
+    expect(readHeader(renamed("---\ndescription: x\n---\nBody\n", "scout")).fields).toEqual({ description: "x", name: "scout" });
   });
 
   test("a list keeps its form, and one line that cannot hold a name plain becomes a block", () => {
