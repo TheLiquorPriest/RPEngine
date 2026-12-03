@@ -145,6 +145,11 @@ export function snake(key: string): string {
     .slice(0, 64);
 }
 
+/** The id a proposal's key is checked as: itself where it is snake_case already, else made so. Two proposals of one collection and id are one thing, and the later stands. */
+export function proposalKey(key: string): string {
+  return SNAKE.test(key) ? key : snake(key);
+}
+
 function fieldValue(def: FieldDef, value: JsonValue, known: (id: string) => boolean): JsonValue | undefined {
   switch (def.type) {
     case "number":
@@ -227,7 +232,7 @@ export function checkProposals(world: WorldDoc, registry: Registry, raw: readonl
   const drop = (why: string, fields?: Record<string, string | number>): void => addDrop(drops, why, fields);
   const byKey = new Map<string, JobProposal>();
   for (const p of raw) {
-    const key = SNAKE.test(p.key) ? p.key : snake(p.key);
+    const key = proposalKey(p.key);
     if (!key || !safeKey(key)) {
       drop("no_id");
       continue;
