@@ -14,7 +14,7 @@ import { useRead } from "../../reading";
 import { useUiSetting } from "../../ui-settings";
 import { useSettingView } from "../settings/names";
 import { bytesWords, errorWords } from "../../words";
-import { type BuildsReader, type BuildsShown, BuildsView, NO_BUILDS, readBuilds, readSession, SessionLine } from "./builds";
+import { type BuildsReader, type BuildsShown, BuildsView, NO_BUILDS, readBuilds, readSession, SessionLine, SkewLine } from "./builds";
 import { type LogFilter, logAt, logFilterOf, LogView } from "./logs";
 import { type FreedShown, NO_RESTART, NOT_FREED, type RestartShown, ServiceView, watchRestart } from "./service";
 import { TimingsView } from "./timings";
@@ -33,12 +33,15 @@ export interface RuntimeViewProps {
   service?: ComponentChildren;
   /** The sections the service's routes give after the builds: the log and the timings. */
   children?: ComponentChildren;
+  /** The build these pages are, where it can differ from RPE's (the drawer's: `UiApp.build`). */
+  build?: string;
 }
 
 export function RuntimeView(props: RuntimeViewProps) {
   return (
     <div class="lre-stack rpe-page" data-page="runtime">
       <PageHeader title="Runtime" subtitle="How RPE runs, and which build." />
+      <SkewLine shown={props.builds} build={props.build} onUpdate={props.onUpdate} />
       {props.service}
       <SessionLine session={props.session} names={props.names} />
       <BuildsView shown={props.builds} onUpdate={props.onUpdate} />
@@ -110,7 +113,8 @@ function ServicePart(props: { onBack(): void; update: string }) {
   return (
     <>
       <ServiceView how={service.value} problem={service.problem} restart={restart} onRestart={restartNow} freed={freed} onFree={freeNow} />
-      {service.value === null ? null : <RoomLine room={service.value.room} />}
+      {/* An RPE before 3.2.2 says nothing of the room an update needs: the line is left out, and Update works as it did there. */}
+      {service.value?.room === undefined ? null : <RoomLine room={service.value.room} />}
     </>
   );
 }
@@ -169,7 +173,7 @@ export function RuntimePage(props: { route?: Route }) {
   // Where the newest update stands, stage by stage: the service (and the room an update needs) is read again each time it moves.
   const update = JSON.stringify((builds.updated ?? builds.reply?.builds ?? null)?.update?.stages.map((s) => `${s.stage} ${s.state}`) ?? []);
   return (
-    <RuntimeView builds={builds} onUpdate={() => reader?.update()} session={session} names={names} service={<ServicePart update={update} onBack={() => setRestarted((n) => n + 1)} />}>
+    <RuntimeView builds={builds} onUpdate={() => reader?.update()} session={session} names={names} {...(app.build === undefined ? {} : { build: app.build })} service={<ServicePart update={update} onBack={() => setRestarted((n) => n + 1)} />}>
       <LogPart route={route} reload={restarted} />
       <TimingsPart chat={route.chat ?? null} />
     </RuntimeView>

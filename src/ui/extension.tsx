@@ -154,6 +154,7 @@ export function mount(shell: ShellMount, deps: RoadDeps = browserDeps()): Mounte
     shell: "drawer",
     client,
     route,
+    build: process.env.LRE_BUILD_ID ?? "dev",
     timers: deps.timers,
     keptHost,
     kept: keptChunk,

@@ -33,6 +33,8 @@ export interface UiApp {
   readonly shell: Shell;
   readonly client: RpeClient;
   readonly route: Readable<Route>;
+  /** The build these pages are, where it can differ from RPE's on the server: the drawer's are the extension's, which Lumiverse updates before RPE restarts onto the build it brought. Absent in the web shell, which RPE serves itself. */
+  readonly build?: string;
   readonly timers: Timers;
   /** What today's Build mode is given of the page it runs in, made fresh for each visit to Build (kept/host.ts): Lumiverse's own in the drawer, the page's own in the web shell. */
   keptHost(): KeptHost;
