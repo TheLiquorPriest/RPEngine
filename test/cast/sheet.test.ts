@@ -12,7 +12,7 @@ import type { CastNoteWritten, SheetSettingsEdited, SheetSettingsShown } from ".
 import { sheetRoutes } from "../../src/cast/sheet-routes";
 import { Lines, SHIPPED_GUIDANCE, shippedTexts } from "../../src/iface/texts";
 import { callRoute } from "../app/call";
-import { CHAT, openTable, type Table, USER } from "./rig";
+import { CHAT, dataOf, openBench, openTable, type Table, texts, USER } from "./rig";
 
 const LINES = Lines.parse(readFileSync(join(SHIPPED_GUIDANCE, ".prompts", "cast-answers.md"), "utf8"), "cast-answers.md");
 
@@ -147,5 +147,47 @@ describe("a character's sheet", () => {
     expect(got.notes).toEqual({ items: [], total: 0, before: 0, after: 0 });
     expect(got.character.counts.knowledge).toEqual({ held: 1, struck: 0 });
     expect(await page.settings("Odile")).toEqual({ line: false, offscreen: null });
+  });
+
+  test("the keeper's notes are read back through cast_query by the Author, and an agent that plays a character is given none of anyone's", async () => {
+    const b = await openBench();
+    const turn = await b.t.begin();
+    await b.call("cast_update", { operations: [{ op: "cast", who: "Bram", as: "supporting" }, { op: "cast", who: "Wren", as: "principal" }] }, turn.id);
+    const keeper = { id: "keeper-1", definition: "keeper" };
+    const wrote = await b.call("cast_update", { operations: [{ op: "note", who: "Bram", text: "Lies badly about the cellar.", about: "the cellar" }] }, turn.id, keeper);
+    expect(texts(wrote).join(" ")).not.toContain(LINES.line("nothing_recorded") ?? "");
+    await b.t.tie(turn);
+
+    const notes = (dataOf(await b.call("cast_query", { who: "Bram", part: "notes" }, null)).notes ?? []) as { text?: string; about?: string }[];
+    expect(notes.map((n) => [n.text, n.about])).toEqual([["Lies badly about the cellar.", "the cellar"]]);
+
+    const wren = { id: "wren-1", definition: "character", plays: "Wren" };
+    const asked = await b.call("cast_query", { who: "Bram", part: "notes" }, null, wren);
+    expect(texts(asked)).toEqual([LINES.line("notes_kept", { tool: "cast_query" }) ?? ""]);
+    const whole = await b.call("cast_query", { who: "Bram" }, null, wren);
+    expect(dataOf(whole).notes).toBeUndefined();
+    expect(JSON.stringify(whole.content)).not.toContain("Lies badly");
+  });
+
+  test("cast takes a group or a parked mark alone for someone cast, leaving the casting as it is, and refuses it for someone not cast", async () => {
+    const b = await openBench();
+    const turn = await b.t.begin();
+    await b.call("cast_update", { operations: [{ op: "cast", who: "Hale", as: "supporting", line: "The ferryman's son." }] }, turn.id);
+    const alone = await b.call("cast_update", { operations: [{ op: "cast", who: "Hale", group: "The Harlow Household" }] }, turn.id);
+    expect(texts(alone).join(" ")).not.toContain(LINES.line("nothing_recorded") ?? "");
+    const hale = charactersOf(b.t.db, USER, [CHAT]).find((c) => c.name === "Hale");
+    if (hale === undefined) throw new Error("no Hale");
+    expect(castingInForce(b.t.record(turn), hale)).toEqual({ as: "supporting", pinned: false, line: "The ferryman's son.", group: "The Harlow Household", parked: false });
+
+    const uncast = await b.call("cast_update", { operations: [{ op: "cast", who: "Odile", parked: true }] }, turn.id);
+    expect(texts(uncast)).toEqual([LINES.line("cast_needs_as", { n: 1, op: "cast", who: "Odile" }) ?? "", expect.stringContaining("cast reads"), LINES.line("nothing_recorded") ?? ""]);
+    expect(charactersOf(b.t.db, USER, [CHAT]).map((c) => c.name)).toEqual(["Hale"]);
+  });
+
+  test("a group's key keeps every letter of any script: names that differ only outside a to z are two groups", () => {
+    expect(groupKey("Café Crew")).toBe("café-crew");
+    expect(groupKey("Café Crew")).not.toBe(groupKey("Cafè Crew"));
+    expect(groupKey("Дом Орловых")).toBe("дом-орловых");
+    expect(groupKey("The Harlow Household")).toBe("the-harlow-household");
   });
 });

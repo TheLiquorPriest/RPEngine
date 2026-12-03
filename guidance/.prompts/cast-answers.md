@@ -26,6 +26,7 @@ past_scale: Operation {{n}} ({{op}}): {{field}} runs from {{min}} to {{max}}, an
 no_ref: Operation {{n}} ({{op}}): {{said}} names nothing in the world{{#near}}; the nearest are {{near}}{{/near}}. It was kept as you wrote it, without a reference.
 no_person: Operation {{n}} ({{op}}): no one in the world is named {{said}}{{#near}}; the nearest are {{near}}{{/near}}. The character was not tied to anyone.
 needs: Operation {{n}} ({{op}}) needs {{fields}}.
+cast_needs_as: Operation {{n}} ({{op}}): {{who}} is not cast on this path, so a group or a parked mark alone has no casting to go with. Send as too.
 needs_one: Operation {{n}} ({{op}}) needs at least one of {{fields}}.
 added: {{who}} was not in the cast, so they were added to it, not yet cast.
 one_source: Operation {{n}} ({{op}}) binds one source: one of {{choices}}.
@@ -42,6 +43,7 @@ pinned: Operation {{n}} (cast): the player pinned {{who}} as {{as}}, and that st
 no_cast: No one is cast on this path yet.
 no_character: There is no {{who}} in the cast{{#near}}; the nearest names are {{near}}{{/near}}.
 no_knowers: No one the cast holds knows that.
+notes_kept: The notes kept on a character are for those who run the story, and {{tool}} gives none to an agent that plays a character.
 not_cast: {{who}} has no casting on this path.
 more: {{count}} more in {{part}}{{#tokens}}, {{tokens}} tokens whole{{/tokens}}. Ask again with skip {{skip}} to see them.
 gists: {{#one}}This is its gist{{/one}}{{^one}}These are {{items}} gists{{/one}}: what the record holds that stands for each entry{{#first}}; where one has none, first is the first line of its text, which is no gist{{/first}}.{{#whole}} This shows {{shown}} tokens of {{whole}}; tokens is the size of each whole.{{/whole}} cast_query with the same who and part and no how reads them whole, and words narrows it.

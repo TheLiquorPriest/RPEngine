@@ -3264,6 +3264,8 @@ Changes what its receipt names.
 | `soul` | text |  | The soul document's whole new text. |
 | `inner_voice` | text |  | The inner voice document's whole new text. |
 | `background` | text |  | The background document's whole new text. |
+| `appearance` | text |  | The appearance document's whole new text: how they look. |
+| `lines` | text |  | The lines document's whole new text: lines of their own, as they say them. |
 | `chat` | text | yes | The chat it works on, by its id (chats_list gives them). Leave it out to work on this thread's chat. |
 
 Worked example:

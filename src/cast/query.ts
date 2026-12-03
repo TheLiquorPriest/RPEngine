@@ -20,11 +20,11 @@ import { towardOf } from "./refs";
 import { type GistOf, gistOf, GISTS, sizeOf } from "./zoom";
 
 /** The parts a query can ask for, as the record's table names them. */
-export const QUERY_PARTS = ["sources", "base", "casting", "growth", "mind", "relationships", "knowledge", "history", "perceptions", "away"] as const;
+export const QUERY_PARTS = ["sources", "base", "casting", "growth", "mind", "relationships", "knowledge", "history", "perceptions", "away", "notes"] as const;
 type QueryPart = (typeof QUERY_PARTS)[number];
 
 /** The parts kept as rows, by the name a query gives them. */
-const ROWS: Readonly<Partial<Record<QueryPart, RowPart>>> = { growth: "growth", mind: "mind", relationships: "relationship", knowledge: "knowledge", history: "history", perceptions: "perception", away: "away" };
+const ROWS: Readonly<Partial<Record<QueryPart, RowPart>>> = { growth: "growth", mind: "mind", relationships: "relationship", knowledge: "knowledge", history: "history", perceptions: "perception", away: "away", notes: "note" };
 
 /** What stands for an entry of each of those parts, asked by gist (`GISTS`). */
 const ROW_GISTS: Readonly<Partial<Record<RowPart, GistOf>>> = { growth: GISTS.growth, mind: GISTS.mind, relationship: GISTS.relationship, knowledge: GISTS.knowledge, history: GISTS.history, perception: GISTS.perception, away: GISTS.away };
@@ -70,6 +70,9 @@ async function query(args: JsonObject, call: CastCall): Promise<Reply> {
   if (args.history !== undefined && typeof args.history !== "boolean") return unreadable("history", args.history, [true, false]);
   if (args.skip !== undefined && !(typeof args.skip === "number" && Number.isInteger(args.skip) && args.skip >= 0)) return unreadable("skip", args.skip);
   if (args.how !== undefined && !(HOWS as readonly JsonValue[]).includes(args.how)) return unreadable("how", args.how, HOWS);
+  // A note is kept about a character for the Author, the keeper and the owner: an agent that plays a character, or a group of them, is given none of anyone's.
+  const playing = call.agent.plays !== undefined;
+  if (playing && part === "notes") return reply.line("notes_kept", { tool: call.tool }).fail();
 
   const reading = readingOr(call, reply);
   if (reading === null) return reply;
@@ -97,7 +100,7 @@ async function query(args: JsonObject, call: CastCall): Promise<Reply> {
   const castingNow: JsonObject | null = casting === null ? null : { as: casting.as, ...(casting.pinned ? { pinned: true } : {}), ...(casting.line !== null ? { line: casting.line } : {}) };
   const data: JsonObject = { character: { ...whoView(character), casting: castingNow } };
   if (casting === null) reply.line("not_cast", { who: character.name });
-  const parts = part === undefined ? QUERY_PARTS : [part as QueryPart];
+  const parts = (part === undefined ? QUERY_PARTS : [part as QueryPart]).filter((p) => !(playing && p === "notes"));
   // Asked by gist: each entry by what the record holds that stands for it, and the same entries whole, for the line that says how much this shows of how much.
   const gists = args.how === "gist";
   const { tokens } = call.deps;

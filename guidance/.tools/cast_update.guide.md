@@ -36,7 +36,7 @@ A call of several operations:
 
 ### cast
 
-- `as`: principal, supporting or extra.
+- `as`: principal, supporting or extra. For someone cast already it may be left out to change only their group or parked mark; their casting stands as it is.
 - `person`: the world's person this character is, by name or id, when the world spells their name otherwise or two people share it. Left out, the one their name finds is kept.
 - `line`: who they are, in one line. All an extra has.
 - `group`: the group they belong to, by its name, whose ensemble's session plays them all (a household, a crew). Name a group for what its members share, never as a person is named. null takes them out of their group.

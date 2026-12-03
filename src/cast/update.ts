@@ -323,9 +323,9 @@ function readsOf(op: string): Reads {
   return {
     // The source, precision and standing belong to the operations written as changes: a binding and a base are written beside them.
     reads: ["who", ...Object.keys(ARGS[name]), ...(name === "bind" || name === "base" ? [] : PROVENANCE_READS)],
-    needs: name === "cast" ? ["who", "as"] : name === "relationship" ? ["who", "with"] : name === "filed" ? ["who", "files"] : ["who"],
-    // Knowledge is words, a secret, or both: a new one needs one of them, which `readOp` says when it has neither.
-    newNeeds: name === "growth" || name === "history" || name === "note" ? ["text"] : [],
+    needs: name === "relationship" ? ["who", "with"] : name === "filed" ? ["who", "files"] : ["who"],
+    // Knowledge is words, a secret, or both: a new one needs one of them, which `readOp` says when it has neither. A casting needs `as` where none is in force.
+    newNeeds: name === "growth" || name === "history" || name === "note" ? ["text"] : name === "cast" ? ["as"] : [],
   };
 }
 
@@ -396,7 +396,12 @@ async function readOp(r: Reading, n: number, raw: JsonValue): Promise<OpRead> {
 
   switch (name) {
     case "cast": {
-      if (value.as === undefined) return needed(out, ["as"]);
+      if (value.as === undefined) {
+        // A group or a parked mark alone, for someone cast already: the casting in force stands as it is.
+        if ((given.as !== undefined && given.as !== null) || (value.group === undefined && value.parked === undefined && given.group !== null)) return needed(out, ["as"]);
+        const held = character.id.startsWith("new:") ? null : findCharacter(r.call.deps.store.db, r.call.scope.user, r.cast.chats, character.id);
+        if (held === null || castingInForce(r.cast.record, held) === null) return unreadable({ line: "cast_needs_as", fields: { n, op, who: character.name } });
+      }
       planned.part = "casting";
       // A group sent as null takes the character out of its group.
       if (given.group === null) value.group = null;
@@ -702,7 +707,7 @@ async function update(args: JsonObject, call: CastCall): Promise<Reply> {
       const character = findCharacter(store.db, user, after.chats, id) as Character;
       const casting = castingInForce(after.record, character);
       done.now = casting === null ? null : { as: casting.as, ...(casting.pinned ? { pinned: true } : {}), ...(casting.line !== null ? { line: casting.line } : {}), ...(casting.group !== null ? { group: casting.group } : {}), ...(casting.parked ? { parked: true } : {}) };
-      if (casting?.pinned === true && casting.as !== p.value.as) reply.report("pinned", { n: p.n, who: p.name, as: casting.as });
+      if (casting?.pinned === true && p.value.as !== undefined && casting.as !== p.value.as) reply.report("pinned", { n: p.n, who: p.name, as: casting.as });
     } else if (p.op === "bind" || p.op === "base") {
       const states = await sourcesNow((_s, src) => read(src.kind, src.ref), scope, bindingsOf(store.db, user, id), baseOf(store.db, user, id, scope.chat).values());
       if (p.op === "bind") {

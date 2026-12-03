@@ -62,9 +62,12 @@ export function nameKey(name: string): string {
   return name.trim().toLowerCase().replace(/\s+/g, " ");
 }
 
-/** The key of a group's ensemble (its session is `ensemble:<key>`): its name in lower case, anything outside `[a-z0-9-]` as `-`. */
+/**
+ * The key of a group's ensemble (its session is `ensemble:<key>`): its name normalised (NFKC) and in lower case, every letter, mark and
+ * digit of any script kept, and anything else as `-`; so names that differ in a letter outside a to z stay two groups.
+ */
 export function groupKey(name: string): string {
-  return name.trim().toLowerCase().replace(/[^a-z0-9-]/g, "-");
+  return name.trim().normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{M}\p{N}]/gu, "-");
 }
 
 // ---------------------------------------------------------------- characters
