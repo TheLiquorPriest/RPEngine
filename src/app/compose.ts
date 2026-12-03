@@ -26,6 +26,7 @@ import { buildArea } from "../build/area";
 import { worldsArea } from "../worlds/area";
 import type { WorldService } from "../worlds/service";
 import { castArea } from "../cast/area";
+import { companyArea } from "../company/area";
 import { installHistoryLines, isHistoryFile, shippedTexts } from "../iface";
 import { ifaceArea } from "../iface/area";
 import { assistantArea } from "../assistant/area";
@@ -410,6 +411,17 @@ export function compose(options: ComposeOptions = {}): Composition {
       tokens: async (user, chat) => tokenCount((await settings(user, chat)).charsPerToken),
       // The chat's jobs, as the cast's facts read them: what a job of a character's own agent has in hand is not shown as waiting.
       jobs: made().castJobs,
+    })),
+    // What changed since a head of the company last worked, as its standing session is handed it at each stretch: from the store, a turn's reply as saved by its runs, and the chat as the agents' chat_read reads it.
+    companyArea(() => ({
+      store: made().store,
+      files: made().files,
+      reply: (user, turn) => {
+        const run = made().runs.reply(user, turn);
+        return run === null || run.released === null ? null : { text: run.saved ?? run.base + run.reply, at: run.released };
+      },
+      chat: () => door.lumiverse()?.chat ?? null,
+      log: made().env.log,
     })),
     storyArea(() => ({
       store: made().store,

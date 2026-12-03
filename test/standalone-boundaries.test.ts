@@ -55,6 +55,8 @@ const RULES: Record<Zone, Rule> = {
   iface: { zones: ["app", "store", "worlds"], carried: PURE, harness: true },
   cast: { zones: ["app", "store", "iface"], carried: PURE, harness: true },
   story: { zones: ["app", "store", "iface", "cast"], carried: PURE, harness: true },
+  // The company's views read what the cast, the story, the turn lane and the play panels keep, over the store and the tree's guidance, as the turn lane's own views do.
+  company: { zones: ["app", "store", "tree", "iface", "cast", "story", "play", "turn"], carried: PURE, harness: true },
   // The migration's database is whole: the story's writes count the lore's overlays, so it lays the lore's tables too. It reads Lumiverse through the adapter's door alone (R-2).
   migrate: { zones: ["app", "adapter", "store", "cast", "story", "build", "lore", "worlds"], carried: [...PURE, "backend"], helpers: true },
   turn: { zones: ["app", "adapter", "store", "tree", "lore", "iface", "cast", "story", "assistant"], carried: PURE, harness: true },
