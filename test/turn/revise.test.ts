@@ -20,8 +20,12 @@ afterEach(async () => {
   for (const b of beds.splice(0)) await b.close();
 });
 
+/**
+ * A bed whose failed model calls are not tried again: a revision made to fail here runs the scripted model dry, and RPH's retries of
+ * that call, with their waits, would spend the test's limit on a machine under load.
+ */
 async function bed(options: TurnBedOptions): Promise<TurnBed> {
-  const b = await openTurnBed(options);
+  const b = await openTurnBed({ global: "calls:\n  retries: 0\n", ...options });
   beds.push(b);
   return b;
 }
