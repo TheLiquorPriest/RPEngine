@@ -1678,9 +1678,10 @@ export class UserStore {
   /**
    * Starts a turn: staged until it is tied to a saved reply. It stands after the chat's head, or,
    * for a swipe or a regenerate of `target`, after the turn before that message on the path; an
-   * importer gives the path node itself (`on`).
+   * importer gives the path node itself (`on`). Its id is new, or the one a caller that keeps its own
+   * names (`id`: a host's check of RPE plays its turns under the ids it gives them).
    */
-  beginTurn(input: { chat: string; kind: string; imported?: boolean; generation?: string | null; target?: string | null; on?: string | null; intent?: string | null }): TurnRow {
+  beginTurn(input: { chat: string; kind: string; id?: string; imported?: boolean; generation?: string | null; target?: string | null; on?: string | null; intent?: string | null }): TurnRow {
     const chat = this.chatOrThrow(input.chat);
     let on: string | null = chat.head;
     if (input.on !== undefined) on = input.on;
@@ -1689,7 +1690,7 @@ export class UserStore {
       const at = path.findIndex((e) => e.message === input.target);
       if (at >= 0) on = path.slice(0, at).findLast((e) => e.node !== null)?.node ?? null;
     }
-    const id = crypto.randomUUID();
+    const id = input.id ?? crypto.randomUUID();
     const base = on === null ? null : this.db.query<{ turn: string; depth: number }, [string, string]>("SELECT turn, depth FROM path_node WHERE user = ? AND key = ?").get(this.id, on);
     if (on !== null && !base) throw new StoreInputError(`no path node ${on}`);
     const node = nodeKey(on, id);

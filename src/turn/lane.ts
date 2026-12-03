@@ -814,6 +814,20 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       read: async (scope, range) => (await chatNow(scope)).read(scope, range),
       position: async (scope, id) => (await chatNow(scope)).position(scope, id),
       search: async (scope, query) => (await chatNow(scope)).search(scope, query),
+      // A standing session's work follows the chat's line as the cast reads it (`castAt`): the turns a turn was made after and itself, or
+      // the chat's path at its head; a swipe or a delete takes back what a session lived there. A continue's turn stands where the turn it
+      // joined stands.
+      line: async (scope, turns) => {
+        const u = store.user(scope.user);
+        const into = (turn: string): string => (u.turn(turn) === null ? turn : (u.joinedTo(turn) ?? turn));
+        const { order } = castAt(u, scope.chat, scope.turn === undefined ? null : into(scope.turn));
+        return turns.map((turn) => order.get(into(turn)) ?? null);
+      },
+      // The chat a branch was made from, as the store took it on: its sessions begin as that chat's stood where it branched.
+      source: async (scope) => {
+        const from = store.user(scope.user).chat(scope.chat)?.sourceChat ?? null;
+        return from === null ? undefined : { chat: from };
+      },
     },
     lore: { ...lorePorts, read: (scope, ids, reader) => lorePorts.read(joined(scope), ids, reader), search: (scope, query, reader) => lorePorts.search(joined(scope), query, reader) },
     prompt: prompts,
@@ -865,7 +879,16 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     approvals: { permission: (scope, lane) => approvals.permission(joined(scope), lane), ask: (scope, ask, signal) => approvals.ask(joined(scope), ask, signal) },
     switches: app.switches,
     // An agent named in RPH's progress lines as the thinking block's headings name it: a character by the name the cast gives it in the chat.
-    names: { agent: (scope, agent) => agentNaming(agent, scope.chat === undefined ? () => null : characterName(store, scope.user, scope.chat)) },
+    // What an agent's `plays` names, by the character's id or its name, the chats this one carries on from among them: a standing session
+    // of a definition that plays someone is keyed by that id, so a session is one character's whichever way a call names it. Every
+    // definition plays characters here; a group is named by none (build 4's).
+    names: {
+      agent: (scope, agent) => agentNaming(agent, scope.chat === undefined ? () => null : characterName(store, scope.user, scope.chat)),
+      played: async (scope, plays) => {
+        const found = findCharacter(store.db, scope.user, chatLine(store.user(scope.user), scope.chat), plays);
+        return found === null ? undefined : { id: found.id, name: found.name };
+      },
+    },
     store: durable,
     trace,
     events: {
