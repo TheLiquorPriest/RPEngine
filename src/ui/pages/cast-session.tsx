@@ -5,14 +5,21 @@
 // own press through the route that keeps it, and the panel reads again after each write and when the chat's live view says it changed.
 
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { CastRole, JsonValue } from "../../shared/api";
+import type { CastingAsk, CastRole, JsonValue, OffscreenMode } from "../../shared/api";
 import { Badge, Banner, Button, Disclosure, Meter, Pre } from "../../frontend/components";
 import { useApp } from "../app";
 import type { RpeClient } from "../client";
 import { onChatChange } from "../live-watch";
 import { counted, errorWords, num, when } from "../words";
 import { SettingName } from "./settings/names";
-import { OFFSCREEN_MODES, type OffscreenMode, offscreenDials, type SessionReply, type SessionState, sheetCall, type StretchStatus } from "./cast-routes";
+import { type SessionReply, type SessionState, sheetCall, type StretchStatus } from "./cast-routes";
+
+const OFFSCREEN_MODES: readonly OffscreenMode[] = ["played", "told", "engine", "off"];
+
+/** The casting dials a character's off-screen play follows where its sheet sets none. */
+function offscreenDials(casting: CastRole): string[] {
+  return casting === "principal" ? ["offscreen.principals.together", "offscreen.principals.alone"] : casting === "supporting" ? ["offscreen.supporting"] : ["offscreen.extras"];
+}
 
 /** One write of the panel, by what it sets. */
 export type SessionWrite =
@@ -53,8 +60,9 @@ export interface SessionReader {
 
 /**
  * Reads a character's session and the settings it is shown beside, and writes its settings: the profile through the session's route, trust
- * and off-screen play through the sheet's settings, group and parking through the casting (sent with the casting as it stands, `as` and its
- * pin, so nothing else of it changes). Each write is read again after; an answer that comes after a newer read, or after `stop()`, is let go.
+ * and off-screen play through the sheet's settings, group and parking through the casting. The casting route takes a pin away from a write
+ * that names no casting, so a pinned one's group or parking is sent with its casting and pin as they stand, and an unpinned one's alone.
+ * Each write is read again after; an answer that comes after a newer read, or after `stop()`, is let go.
  */
 export function readSession(client: Pick<RpeClient, "call">, chat: string, character: string, casting: { as: CastRole; pinned: boolean }, onChange: (shown: SessionShown) => void): SessionReader {
   let shown = NO_SESSION;
@@ -100,21 +108,22 @@ export function readSession(client: Pick<RpeClient, "call">, chat: string, chara
         read();
       };
       const failed = (error: unknown): void => show({ writing: null, writeProblem: errorWords(error) });
+      const kept: Pick<CastingAsk, "as" | "pin"> = casting.pinned ? { as: casting.as, pin: true } : { as: null, pin: false };
       switch (write.what) {
         case "profile":
           sheetCall(client, "PUT /api/v1/chats/:chat/cast/:character/session/profile", params, { body: { profile: write.profile } }).then(() => done([]), failed);
           break;
         case "line":
-          sheetCall(client, "PUT /api/v1/chats/:chat/cast/:character/settings", params, { body: { line: write.line } }).then(() => done([]), failed);
+          client.call("PUT /api/v1/chats/:chat/cast/:character/settings", params, { body: { line: write.line } }).then((answer) => done(answer.notes), failed);
           break;
         case "offscreen":
-          sheetCall(client, "PUT /api/v1/chats/:chat/cast/:character/settings", params, { body: { offscreen: write.offscreen } }).then(() => done([]), failed);
+          client.call("PUT /api/v1/chats/:chat/cast/:character/settings", params, { body: { offscreen: write.offscreen } }).then((answer) => done(answer.notes), failed);
           break;
         case "group":
-          sheetCall(client, "POST /api/v1/chats/:chat/cast/:character/casting", params, { body: { as: casting.as, pin: casting.pinned, group: write.group } }).then((answer) => done(answer.notes), failed);
+          client.call("POST /api/v1/chats/:chat/cast/:character/casting", params, { body: { ...kept, group: write.group } }).then((answer) => done(answer.notes), failed);
           break;
         case "parked":
-          sheetCall(client, "POST /api/v1/chats/:chat/cast/:character/casting", params, { body: { as: casting.as, pin: casting.pinned, parked: write.parked } }).then((answer) => done(answer.notes), failed);
+          client.call("POST /api/v1/chats/:chat/cast/:character/casting", params, { body: { ...kept, parked: write.parked } }).then((answer) => done(answer.notes), failed);
           break;
       }
     },
@@ -335,7 +344,7 @@ export function SessionView(props: SessionViewProps) {
 
 /**
  * The session panel of a character's sheet, read when it opens, after each write and on the chat's live change. `pinned` is whether its
- * casting is pinned by him: a group or parking is written with the casting as it stands, so the pin stays where it is.
+ * casting is pinned by him: the casting route takes a pin away from a write that names no casting, so a pinned one's group or parking goes with its pin.
  */
 export function SessionPanel(props: { chat: string; character: string; casting: CastRole; pinned?: boolean }) {
   const app = useApp();

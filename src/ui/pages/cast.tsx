@@ -15,7 +15,7 @@
 
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { CharacterListName, DefinitionRun, EntryRow, EntryCounts, EntryItems, CastStrikeReply, CastRole, JobView, MemoryBand, PerceptionRecordReply } from "../../shared/api";
+import type { CastMemberRow, CastReply, BaseDocument, CharacterListName, CharacterReply, DefinitionRun, EntryRow, EntryCounts, EntryItems, CastStrikeReply, CastRole, JobView, MemoryBand, PerceptionRecordReply } from "../../shared/api";
 import { isRecord } from "../../shared/json";
 import { useApp } from "../app";
 import { Badge, Banner, Button, Disclosure, Empty, PageHeader, Pre, Row, SearchField, Section } from "../../frontend/components";
@@ -27,7 +27,7 @@ import type { PageEntry } from "../page-entry";
 import { KeptSlot } from "../kept/slot";
 import { useUiSettings } from "../ui-settings";
 import { BASE_WORDS, BaseEditor, CastingEditor, type CastEdit, type Drafts, NoteLine, NoteWriter, PerceptionWriter, PersonEditor, SourceBinder, SourceLine } from "./cast-edit";
-import { groupKey, type SessionState, type SheetBaseDocument, type SheetCastReply, type SheetCharacterReply, type SheetMemberRow, sheetCall } from "./cast-routes";
+import { type SessionState, sheetCall } from "./cast-routes";
 import { SessionPanel } from "./cast-session";
 
 /** How many of the latest turns the page looks through for one a character was on stage in and has no perception of. */
@@ -35,13 +35,13 @@ const STAGE_TURNS = 12;
 
 /** What the page shows: the cast, the character open with its record, what is being read, and the last strike and edit with what came of them. */
 export interface CastShown {
-  list: SheetCastReply | null;
-  /** The state of each group's ensemble, by the group's key (`groupKey`); null where it could not be read. */
+  list: CastReply | null;
+  /** The state of each group's ensemble, by the group's name; null where it could not be read. */
   ensembles: Readonly<Record<string, SessionState | null>>;
   /** What the list is narrowed to: words a name, a line or a group holds. */
   find: string;
   open: string | null;
-  character: SheetCharacterReply | null;
+  character: CharacterReply | null;
   loading: boolean;
   /** What could not be read, in RPE's words. */
   problem: string | null;
@@ -120,21 +120,21 @@ export function readCast(client: Pick<RpeClient, "call">, chat: string, onChange
     onChange(shown);
   };
   // The state of each group's ensemble, read from the session of one of its members (every member's is the ensemble's).
-  const readEnsembles = (list: SheetCastReply): void => {
+  const readEnsembles = (list: CastReply): void => {
     const groups = new Map<string, string>();
     for (const m of list.characters) {
       const group = m.casting?.as === "supporting" ? (m.casting.group ?? null) : null;
-      if (group !== null && !groups.has(groupKey(group))) groups.set(groupKey(group), m.id);
+      if (group !== null && !groups.has(group)) groups.set(group, m.id);
     }
-    for (const [key, character] of groups) {
+    for (const [group, character] of groups) {
       sheetCall(client, "GET /api/v1/chats/:chat/cast/:character/session", { chat, character }).then(
-        (session) => show({ ensembles: { ...shown.ensembles, [key]: session.state } }),
-        () => show({ ensembles: { ...shown.ensembles, [key]: null } }),
+        (session) => show({ ensembles: { ...shown.ensembles, [group]: session.state } }),
+        () => show({ ensembles: { ...shown.ensembles, [group]: null } }),
       );
     }
   };
   const readList = (): void => {
-    sheetCall(client, "GET /api/v1/chats/:chat/cast", { chat }).then(replyOf).then(
+    client.call("GET /api/v1/chats/:chat/cast", { chat }).then(replyOf).then(
       (list) => {
         show({ list, loading: false, problem: null });
         readEnsembles(list);
@@ -142,7 +142,7 @@ export function readCast(client: Pick<RpeClient, "call">, chat: string, onChange
       (error: unknown) => show({ loading: false, problem: errorWords(error) }),
     );
   };
-  const ask = (character: string, at: string | null, more: { part?: CharacterListName; skip?: number }) => sheetCall(client, "GET /api/v1/chats/:chat/cast/:character", { chat, character }, { query: { ...(at === null ? {} : { turn: at }), ...more } });
+  const ask = (character: string, at: string | null, more: { part?: CharacterListName; skip?: number }) => client.call("GET /api/v1/chats/:chat/cast/:character", { chat, character }, { query: { ...(at === null ? {} : { turn: at }), ...more } });
   const readOne = (character: string): void => {
     const at = shown.at;
     const current = (): boolean => shown.open === character && shown.at === at;
@@ -155,7 +155,7 @@ export function readCast(client: Pick<RpeClient, "call">, chat: string, onChange
           readOne(character);
           return;
         }
-        let read: SheetCharacterReply = answer;
+        let read: CharacterReply = answer;
         // The lists he read further back stay where he left them.
         for (const [list, skip] of Object.entries(shown.skips) as [CharacterListName, number][]) {
           if (skip <= 0) continue;
@@ -215,13 +215,13 @@ export function readCast(client: Pick<RpeClient, "call">, chat: string, onChange
       const failed = (error: unknown): void => show({ editing: null, editProblem: errorWords(error) });
       switch (edit.what) {
         case "casting":
-          sheetCall(client, "POST /api/v1/chats/:chat/cast/:character/casting", params, { body: edit.body }).then(done, failed);
+          client.call("POST /api/v1/chats/:chat/cast/:character/casting", params, { body: edit.body }).then(done, failed);
           break;
         case "base":
-          sheetCall(client, "POST /api/v1/chats/:chat/cast/:character/base", params, { body: edit.body }).then(done, failed);
+          client.call("POST /api/v1/chats/:chat/cast/:character/base", params, { body: edit.body }).then(done, failed);
           break;
         case "note":
-          sheetCall(client, "POST /api/v1/chats/:chat/cast/:character/notes", params, { body: edit.body }).then(done, failed);
+          client.call("POST /api/v1/chats/:chat/cast/:character/notes", params, { body: edit.body }).then(done, failed);
           break;
         case "sources":
           client.call("POST /api/v1/chats/:chat/cast/:character/sources", params, { body: edit.body }).then(done, failed);
@@ -326,7 +326,7 @@ const KIND_WORDS: readonly [CastKind, string][] = [
 ];
 
 /** "mind 3 · memories 2 (1 struck) · carried mind files 2 (1 filed)": every kind that holds anything. */
-export function countWords(member: SheetMemberRow): string {
+export function countWords(member: CastMemberRow): string {
   return KIND_WORDS.flatMap(([kind, words]) => {
     const held = member.counts[kind];
     if (held.held === 0 && held.struck === 0) return [];
@@ -335,7 +335,7 @@ export function countWords(member: SheetMemberRow): string {
   }).join(" · ");
 }
 
-function CastingBadge(props: { member: SheetMemberRow }) {
+function CastingBadge(props: { member: CastMemberRow }) {
   const { casting } = props.member;
   if (casting === null) return <Badge>not cast</Badge>;
   return (
@@ -347,13 +347,13 @@ function CastingBadge(props: { member: SheetMemberRow }) {
 }
 
 /** Where a character's record came from. */
-function originWords(member: SheetMemberRow): string {
+function originWords(member: CastMemberRow): string {
   const { carried, played } = member.from;
   return carried && played ? "carried by the migration, and played on RPE" : carried ? "carried by the migration" : played ? "played on RPE" : "nothing written yet";
 }
 
 /** What waits for a character's own agent, in one line: the perceptions it has not taken in and when it last dreamt. Empty for one that is no principal and has nothing waiting. */
-export function waitsWords(member: SheetMemberRow): string {
+export function waitsWords(member: CastMemberRow): string {
   const { waits } = member;
   if (member.casting?.as !== "principal" && waits.perceptions === 0) return "";
   const held =
@@ -372,7 +372,7 @@ function runsOnWords(run: DefinitionRun | null): string {
 }
 
 /** How large what waits for a character is, in words after its count: about how many tokens, and in how many batches its agent hands it to instances of itself where it is more than one. Nothing where no size is at hand. */
-export function sizeWords(waits: SheetMemberRow["waits"]): string {
+export function sizeWords(waits: CastMemberRow["waits"]): string {
   if (waits.tokens === undefined) return "";
   return `, about ${counted(waits.tokens, "token")}${waits.batches !== undefined && waits.batches > 1 ? `, which its agent hands to instances of itself in ${num(waits.batches)} batches` : ""}`;
 }
@@ -381,7 +381,7 @@ export function sizeWords(waits: SheetMemberRow["waits"]): string {
  * The press that starts the jobs in which characters' own agents take in what waits, for the characters `members` holds: it asks him
  * first, saying what it will run, for whom and on which connection, then says what was started and what was not.
  */
-function TakeInPress(props: { members: readonly SheetMemberRow[]; label: string; takeIn: TakeInShown | null; onTakeIn(step: TakeInStep): void }) {
+function TakeInPress(props: { members: readonly CastMemberRow[]; label: string; takeIn: TakeInShown | null; onTakeIn(step: TakeInStep): void }) {
   const { members, takeIn } = props;
   const one = members.length === 1 ? members[0] : undefined;
   if (takeIn?.stage === "asked" || takeIn?.stage === "out") {
@@ -442,7 +442,7 @@ function TakeInPress(props: { members: readonly SheetMemberRow[]; label: string;
  * What waits for the open character's own agent, and the press that starts the job in which its agent takes it in. Read at the chat's
  * newest turn only: at an earlier turn there is no press.
  */
-function WaitsSection(props: { member: SheetMemberRow; at: string | null; takeIn: TakeInShown | null; onTakeIn(step: TakeInStep): void }) {
+function WaitsSection(props: { member: CastMemberRow; at: string | null; takeIn: TakeInShown | null; onTakeIn(step: TakeInStep): void }) {
   const { member } = props;
   const words = waitsWords(member);
   return (
@@ -460,7 +460,7 @@ function WaitsSection(props: { member: SheetMemberRow; at: string | null; takeIn
  * job for each. A principal is the casting that is run as an agent of its own; another character's is started from its own page.
  * Nothing where no principal holds any.
  */
-function WaitsForAll(props: { members: readonly SheetMemberRow[]; takeIn: TakeInShown | null; onTakeIn(step: TakeInStep, who?: readonly string[]): void }) {
+function WaitsForAll(props: { members: readonly CastMemberRow[]; takeIn: TakeInShown | null; onTakeIn(step: TakeInStep, who?: readonly string[]): void }) {
   const holding = props.members.filter((m) => m.casting?.as === "principal" && m.waits.perceptions > 0);
   if (holding.length === 0) return null;
   const perceptions = holding.reduce((n, m) => n + m.waits.perceptions, 0);
@@ -483,7 +483,7 @@ function WaitsForAll(props: { members: readonly SheetMemberRow[]; takeIn: TakeIn
   );
 }
 
-function MemberLine(props: { member: SheetMemberRow; onOpen(): void }) {
+function MemberLine(props: { member: CastMemberRow; onOpen(): void }) {
   const { member } = props;
   return (
     <li class="lre-listrow">
@@ -688,7 +688,7 @@ const SHARE_WORDS: Readonly<Record<CastRole, string>> = {
 const WANTS_FIRST: readonly string[] = ["want", "plan"];
 
 /** One character's sheet. */
-function CharacterView(props: CastViewProps & { character: SheetCharacterReply }) {
+function CharacterView(props: CastViewProps & { character: CharacterReply }) {
   const { character: c, shown } = props;
   const busy = shown.editing !== null;
   const form = { drafts: shown.drafts, onDraft: props.onDraft, busy, onEdit: props.onEdit };
@@ -720,7 +720,7 @@ function CharacterView(props: CastViewProps & { character: SheetCharacterReply }
     </div>
   );
   // The base's documents of a section: each in force, its earlier versions, and the way to redraw them.
-  const base = (parts: readonly SheetBaseDocument[], summary: string) => {
+  const base = (parts: readonly BaseDocument[], summary: string) => {
     const standing = c.now.parts.filter((b) => parts.includes(b.part));
     const older = c.base.filter((b) => parts.includes(b.part) && !b.standing);
     return (
@@ -753,7 +753,7 @@ function CharacterView(props: CastViewProps & { character: SheetCharacterReply }
       </div>
     );
   };
-  const written = (part: SheetBaseDocument): boolean => c.base.some((b) => b.part === part);
+  const written = (part: BaseDocument): boolean => c.base.some((b) => b.part === part);
   // The mind by kind, what they want and plan first, then the rest in the order of their entries' first appearance.
   const kinds = [...new Set([...WANTS_FIRST.filter((k) => c.mind.items.some((m) => m.fields.kind === k)), ...c.mind.items.map((m) => String(m.fields.kind ?? "other"))])];
   // The memories by tier; a struck one has none.
@@ -787,7 +787,7 @@ function CharacterView(props: CastViewProps & { character: SheetCharacterReply }
     remembers: c.memories.total > 0 || c.character.waits.perceptions > 0,
     owns: c.character.person !== null || c.game !== null || c.away !== null,
     lore: c.sources.length > 0,
-    notes: c.notes.length > 0 || c.files.total > 0,
+    notes: c.notes.total > 0 || c.files.total > 0,
     casting: true,
     session: false,
   };
@@ -961,15 +961,19 @@ function CharacterView(props: CastViewProps & { character: SheetCharacterReply }
       case "notes":
         return (
           <>
-            {c.notes.length === 0 ? (
-              <p class="lre-muted rpe-line">No note kept yet.</p>
-            ) : (
-              <ul class="lre-stack rpe-plain" data-list="notes">
-                {c.notes.map((n) => (
-                  <NoteLine key={`${n.id}-${n.writes.length}`} {...form} note={n} />
-                ))}
-              </ul>
-            )}
+            <div class="lre-stack" data-list="notes">
+              <span class="rpe-caption">{`Notes (${c.notes.total})`}</span>
+              {c.notes.items.length === 0 ? (
+                <p class="lre-muted rpe-line">No note kept yet.</p>
+              ) : (
+                <ul class="lre-stack rpe-plain">
+                  {c.notes.items.map((n) => (
+                    <NoteLine key={`${n.id}-${n.writes.length}-${n.struck}`} {...form} note={n} />
+                  ))}
+                </ul>
+              )}
+              {pager("notes", c.notes)}
+            </div>
             <NoteWriter {...form} />
             {c.files.total === 0 ? null : (
               <div class="lre-stack" data-list="files">
@@ -1098,21 +1102,20 @@ export function CastView(props: CastViewProps) {
   const words = shown.find.trim().toLowerCase();
   const found = words === "" ? characters : characters.filter((m) => [m.name, m.casting?.line ?? "", m.casting?.group ?? ""].some((t) => t.toLowerCase().includes(words)));
   const of = (as: CastRole | null) => found.filter((m) => (m.casting?.as ?? null) === as);
-  // The supporting characters by group, each group by its key, in the order its first member comes.
-  const groups = new Map<string, { name: string; members: SheetMemberRow[] }>();
-  const ungrouped: SheetMemberRow[] = [];
+  // The supporting characters by group, each group by its name as the cast holds it, in the order its first member comes.
+  const groups = new Map<string, CastMemberRow[]>();
+  const ungrouped: CastMemberRow[] = [];
   for (const m of of("supporting")) {
     const group = m.casting?.group ?? null;
     if (group === null) {
       ungrouped.push(m);
       continue;
     }
-    const key = groupKey(group);
-    const held = groups.get(key);
-    if (held === undefined) groups.set(key, { name: group, members: [m] });
-    else held.members.push(m);
+    const held = groups.get(group);
+    if (held === undefined) groups.set(group, [m]);
+    else held.push(m);
   }
-  const part = (id: string, title: string, members: readonly SheetMemberRow[], aside?: ComponentChildren) =>
+  const part = (id: string, title: string, members: readonly CastMemberRow[], aside?: ComponentChildren) =>
     members.length === 0 ? null : (
       <Section key={id} id={id} title={`${title} (${members.length})`} aside={aside} flush>
         <ul class="lre-rowlist">
@@ -1140,7 +1143,7 @@ export function CastView(props: CastViewProps) {
           <SearchField value={shown.find} label="Find a character" placeholder="A name, a line or a group" status={words === "" ? undefined : counted(found.length, "character")} onInput={props.onFind} />
           {found.length === 0 ? <p class="lre-muted rpe-line">No character's name, line or group holds those words.</p> : null}
           {part("principals", "Principals", of("principal"))}
-          {[...groups].map(([key, g]) => part(`group:${key}`, `Supporting: ${g.name}`, g.members, <span class="rpe-meta" data-ensemble={key}>{ensembleWords(shown.ensembles[key])}</span>))}
+          {[...groups].map(([group, members]) => part(`group:${group}`, `Supporting: ${group}`, members, <span class="rpe-meta" data-ensemble={group}>{ensembleWords(shown.ensembles[group])}</span>))}
           {part("supporting", groups.size === 0 ? "Supporting" : "Supporting, in no group", ungrouped)}
           {part("extras", "Extras", of("extra"))}
           {part("uncast", "Not cast yet", of(null))}

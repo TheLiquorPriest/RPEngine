@@ -7,21 +7,16 @@
 
 import { describe, expect, test } from "bun:test";
 import { h } from "preact";
-import type { CastStrikeReply, CharacterReply, DefinitionRun, EntryRow, JobView, PerceptionRecordReply } from "../../src/shared/api";
-import type { NoteRow, SheetCastingRow, SheetCharacterReply } from "../../src/ui/pages/cast-routes";
+import type { CastingRow, CastStrikeReply, CharacterReply, DefinitionRun, EntryRow, JobView, PerceptionRecordReply } from "../../src/shared/api";
 import { PAGES } from "../../src/ui/page-list";
 import { type CastShown, CastView, NO_CAST, readCast } from "../../src/ui/pages/cast";
 import { hashOf, routeOfHash } from "../../src/ui/web";
 import { askingClient, settle } from "./asking";
-import { CARRIED_FILE, CAST, CHAT, MARKUP, ODILE, ODILE_RECORD as RECORDED } from "./records-recorded";
+import { CARRIED_FILE, CAST, CHAT, MARKUP, ODILE, ODILE_RECORD } from "./records-recorded";
 import { banners, elements, expand, press, textOf } from "./vnodes";
 
 /** Where a fixture's run comes from: nothing set, the connection and model the user's default and its own, the provider's own effort. */
 const FROM: Pick<DefinitionRun, "from" | "profile"> = { from: { connection: { by: "default" }, model: { by: "connection" }, effort: { by: "provider" } }, profile: null };
-
-/** A record as the character route answers it now: with the notes kept on it. */
-const sheet = (record: CharacterReply, notes: NoteRow[] = []): SheetCharacterReply => ({ ...record, notes });
-const ODILE_RECORD = sheet(RECORDED);
 
 function view(shown: Partial<CastShown>, money?: (party: string) => string, session?: (character: string, casting: string, pinned: boolean) => string) {
   const pressed: unknown[] = [];
@@ -51,7 +46,7 @@ const entry = (tree: unknown, id: string) => elements(tree).find((e) => e.props[
 const WHEREABOUTS: EntryRow = { ...(ODILE_RECORD.knowledge.items[0] as EntryRow), id: "away:odile", part: "away", fields: { whereabouts: "At the toll house.", intention: "Wait for the reeve to leave." } };
 
 /** Odile's record with what the base, the sources, the Author's castings, an away principal, the game side and a long list add. */
-const RICH: SheetCharacterReply = {
+const RICH: CharacterReply = {
   ...ODILE_RECORD,
   now: { parts: ODILE_RECORD.now.parts, growth: [{ id: "g-1", text: "Distrusts the reeve.", cause: "The toll.", date: "5 Thawmonth" }] },
   sources: [
@@ -311,7 +306,7 @@ describe("the Cast page", () => {
 
   test("setting a casting with its group and parking, redrawing the base, writing how they look and lines of their own, binding a source, naming the person, writing a perception and keeping, changing or taking away a note each send their edit with what is typed", () => {
     const stage: PerceptionRecordReply = { chat: CHAT, turns: [{ turn: "turn-9", message: 12, carried: false, read: "scene", people: [{ name: "Odile Holt", character: ODILE.id, casting: "principal", perceptions: [], untaken: [], files: [] }] }] };
-    const note: NoteRow = { ...(RECORDED.knowledge.items[0] as EntryRow), id: "n-1", part: "edit", fields: { text: "Owes the miller.", about: "money" } };
+    const note: EntryRow = { ...(ODILE_RECORD.knowledge.items[0] as EntryRow), id: "n-1", part: "note", fields: { text: "Owes the miller.", about: "money" } };
     const drafts = {
       "casting.as": "extra",
       "casting.pin": true,
@@ -331,7 +326,7 @@ describe("the Cast page", () => {
       "note.about": "habits",
       "note.text.n-1": "Owes the miller two coppers.",
     };
-    const { tree, pressed } = view({ list: CAST, open: ODILE.id, character: { ...RICH, notes: [note] }, stage, drafts });
+    const { tree, pressed } = view({ list: CAST, open: ODILE.id, character: { ...RICH, notes: { items: [note], total: 1, before: 0, after: 0 } }, stage, drafts });
     const within = (id: string) => elements(tree).find((e) => e.props["data-section"] === id);
     press(tree, "Set casting");
     for (const id of ["who", "looks", "speaks"]) press(within(id), "Save as the next version");
@@ -423,25 +418,26 @@ describe("the Cast page", () => {
   });
 
   test("the list is by casting: principals, supporting characters under their group with their ensemble's state, extras with their line, those not cast; words narrow it", () => {
-    const as = (id: string, name: string, casting: SheetCastingRow | null) => ({ ...ODILE, id, name, casting });
+    const as = (id: string, name: string, casting: CastingRow | null) => ({ ...ODILE, id, name, casting });
     const list = {
       ...CAST,
       characters: [
-        { ...ODILE, casting: { as: "principal" as const, pinned: false, line: null, group: null, parked: true } },
+        { ...ODILE, casting: { as: "principal" as const, pinned: false, line: null, parked: true } },
         as("char-wren", "Wren Miller", { as: "supporting", pinned: false, line: null, group: "The Mill" }),
         as("char-ash", "Ash Miller", { as: "supporting", pinned: false, line: null, group: "the mill" }),
-        as("char-pell", "Pell", { as: "supporting", pinned: false, line: null, group: null }),
+        as("char-pell", "Pell", { as: "supporting", pinned: false, line: null }),
         as("char-guard", "A toll guard", { as: "extra", pinned: false, line: "Waves carts through." }),
         as("char-tobin", "Tobin Reede", null),
       ],
     };
-    const { tree } = view({ list, ensembles: { "the-mill": "working" } });
+    const { tree } = view({ list, ensembles: { "The Mill": "working" } });
     expect(section(tree, "principals")).toContain("Odile Holt");
     expect(section(tree, "principals")).toContain("parked");
-    const mill = section(tree, "group:the-mill");
-    expect(mill).toContain("Supporting: The Mill (2)");
+    const mill = section(tree, "group:The Mill");
+    expect(mill).toContain("Supporting: The Mill (1)");
     expect(mill).toContain("its ensemble: at work");
-    expect(mill).toContain("Ash Miller");
+    expect(mill).toContain("Wren Miller");
+    expect(section(tree, "group:the mill")).toContain("its ensemble: being read");
     expect(section(tree, "supporting")).toContain("Supporting, in no group (1)Pell");
     expect(section(tree, "extras")).toContain("Waves carts through.");
     expect(section(tree, "uncast")).toContain("Tobin Reede");
@@ -458,7 +454,7 @@ describe("the Cast page", () => {
       return "the session panel";
     };
     const none = <T extends { items: unknown[]; total: number }>(list: T): T => ({ ...list, items: [], total: 0 });
-    const bare = sheet({ ...RECORDED, character: { ...supporting, person: null }, sources: [], history: none(RECORDED.history), knowledge: none(RECORDED.knowledge), perceptions: none(RECORDED.perceptions), files: none(RECORDED.files) });
+    const bare: CharacterReply = { ...ODILE_RECORD, character: { ...supporting, person: null }, sources: [], history: none(ODILE_RECORD.history), knowledge: none(ODILE_RECORD.knowledge), perceptions: none(ODILE_RECORD.perceptions), files: none(ODILE_RECORD.files) };
     const ids = (tree: unknown) => elements(tree).filter((e) => e.type === "section" && typeof e.props["data-section"] === "string" && !["castings", "waits"].includes(e.props["data-section"] as string)).map((e) => e.props["data-section"]);
     const shown = view({ list: CAST, open: ODILE.id, character: bare }, undefined, session);
     expect(ids(shown.tree)).toEqual(["who", "looks", "speaks", "wants", "people", "remembers", "casting", "session"]);
@@ -476,10 +472,10 @@ describe("the Cast page", () => {
     ]);
     expect(ids(view({ list: CAST, open: ODILE.id, character: bare, drafts: { "add.past": true } }, undefined, session).tree)).toContain("past");
     // What a section outside its share holds is shown all the same.
-    expect(ids(view({ list: CAST, open: ODILE.id, character: { ...bare, sources: RECORDED.sources } }, undefined, session).tree)).toContain("lore");
+    expect(ids(view({ list: CAST, open: ODILE.id, character: { ...bare, sources: ODILE_RECORD.sources } }, undefined, session).tree)).toContain("lore");
     // An extra has its casting; the rest is offered.
     const extraOf = { ...bare.character, casting: { as: "extra" as const, pinned: false, line: "Waves carts through." }, waits: { ...bare.character.waits, perceptions: 0 } };
-    const extra = view({ list: CAST, open: ODILE.id, character: { ...bare, character: extraOf, now: { parts: [], growth: [] }, base: [], mind: none(RECORDED.mind), memories: none(RECORDED.memories), relationships: none(RECORDED.relationships), growth: none(RECORDED.growth) } }, undefined, session);
+    const extra = view({ list: CAST, open: ODILE.id, character: { ...bare, character: extraOf, now: { parts: [], growth: [] }, base: [], mind: none(ODILE_RECORD.mind), memories: none(ODILE_RECORD.memories), relationships: none(ODILE_RECORD.relationships), growth: none(ODILE_RECORD.growth) } }, undefined, session);
     expect(ids(extra.tree)).toEqual(["casting"]);
     expect(extra.text).toContain("An extra has its line");
     press(extra.tree, "Their session");
@@ -492,7 +488,7 @@ describe("the Cast page", () => {
     const list = { ...CAST, characters: [{ ...ODILE, casting: { as: "supporting" as const, pinned: false, line: null, group: "The Mill" } }, { ...ODILE, id: "char-ash", casting: { as: "supporting" as const, pinned: false, line: null, group: "the mill" } }] };
     asked[0]?.answer(list);
     await settle();
-    expect(asked.slice(1).map((a) => [a.key, a.params.character])).toEqual([["GET /api/v1/chats/:chat/cast/:character/session", ODILE.id]]);
+    expect(asked.slice(1).map((a) => [a.key, a.params.character])).toEqual([["GET /api/v1/chats/:chat/cast/:character/session", ODILE.id], ["GET /api/v1/chats/:chat/cast/:character/session", "char-ash"]]);
     reader.open(ODILE.id);
     asked.find((a) => a.key === "GET /api/v1/chats/:chat/cast/:character")?.answer(ODILE_RECORD);
     await settle();

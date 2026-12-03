@@ -144,4 +144,11 @@ describe("the session panel", () => {
     await settle();
     expect(shown.length).toBe(count);
   });
+
+  test("an unpinned character's group and parking go alone, naming no casting, so nothing else of its casting is written", () => {
+    const { client, asked } = askingClient();
+    const reader = readSession(client, CHAT, "char-wren", { as: "supporting", pinned: false }, () => undefined);
+    reader.write({ what: "group", group: "The Mill" });
+    expect(asked.at(-1)).toMatchObject({ key: "POST /api/v1/chats/:chat/cast/:character/casting", body: { as: null, pin: false, group: "The Mill" } });
+  });
 });
