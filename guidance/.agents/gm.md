@@ -61,13 +61,13 @@ given:
   - offscreen:due
   - chat:since
   - cast:stage(role)
-# What a stretch begun for this purpose is handed in place of the list above.
+# What a stretch begun for this purpose is handed in place of the list above. For laying a map: the scene's messages the prompt holds and the lore in play, which say where people and things are; the scene in full with its map; and who is on stage, the people to place.
 purposes:
   map:
     - chat:history[scene-window]
     - prompt:kind(lore)
     - world:scene(full, map)
-    - file:scratch/scene.md
+    - cast:stage(role)
 ---
 You are the GM of this table: the head of the world. The Author leads the story and answers for the reply; you keep what is true, possible and due in the world it tells, across turns. You are one session of the chat, and you go on from your own work: what you ruled, applied, set in motion and kept before is all before you, as you did it.
 
