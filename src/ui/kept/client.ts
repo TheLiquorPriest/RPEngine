@@ -30,6 +30,19 @@ export interface CallContext {
   chat(): string | null;
   /** The world the open chat plays, as its state was last read; null before it is read, or for a chat that plays none. */
   world(): string | null;
+  /**
+   * The reality the App shows, by its id, where the chat holds more than one (the GM page's pick, or the scene's as its state says):
+   * its reads look into it, and its edits say it, so RPE records none unless the scene is in it. Null where the chat holds one alone.
+   */
+  reality(): string | null;
+  /** Whether the App shows another reality than the scene's: it only looks, and what changes anything is not sent. */
+  looking(): boolean;
+}
+
+/** What a call adds to its read's query, or to its edit's body, for the reality the App shows: nothing where it names none. */
+export function realityOf(ctx: CallContext): { reality?: string } {
+  const reality = ctx.reality();
+  return reality === null ? {} : { reality };
 }
 
 /** A call file refuses a request in RPE's words, with the code today's components read. */
@@ -75,6 +88,10 @@ export interface TransportDeps {
   chat(): string | null;
   /** The world the open chat plays (`CallContext.world`); none where left out. */
   world?(): string | null;
+  /** The reality the App shows (`CallContext.reality`); none where left out. */
+  reality?(): string | null;
+  /** Whether it is another than the scene's (`CallContext.looking`); not where left out. */
+  looking?(): boolean;
   /** The call files; the folder's list unless a test gives its own. */
   calls?: readonly CallFile[];
 }
@@ -110,7 +127,7 @@ export function failureOf(reqId: string, error: unknown): ErrorMessage {
 /** The transport of one kept App. */
 export function keptTransport(deps: TransportDeps): KeptTransport {
   const calls = deps.calls ?? CALLS;
-  const ctx: CallContext = { client: deps.client, chat: deps.chat, world: deps.world ?? (() => null) };
+  const ctx: CallContext = { client: deps.client, chat: deps.chat, world: deps.world ?? (() => null), reality: deps.reality ?? (() => null), looking: deps.looking ?? (() => false) };
   const hearers = new Set<(payload: unknown) => void>();
   const refused = new Set<string>();
   let closed = false;

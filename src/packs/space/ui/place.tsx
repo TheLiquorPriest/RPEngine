@@ -61,18 +61,22 @@ export function tripWords(option: Pick<TravelWay, "minutes" | "parts">): string 
   return parts.length === 0 ? whole : `${whole}: ${parts.map((p) => `${formatMinutes(p.minutes)} ${p.words}`).join(", ")}`;
 }
 
-/** A place's details: where you stand with it, its travel options (read when the details open: the ways are no part of the state view) and its map actions. */
-export function PlaceDetail(props: { view: MapView; place: MapPlaceView; chatId: string; onOpen(): void; onShow?: () => void; onTravelled(): void }) {
+/**
+ * A place's details: where you stand with it, its travel options (read when the details open: the ways are no part of the state view) and
+ * its map actions; no travel options on a map that looks into another reality than the scene's (`looking`), where nobody goes from here.
+ */
+export function PlaceDetail(props: { view: MapView; place: MapPlaceView; chatId: string; looking?: boolean; onOpen(): void; onShow?: () => void; onTravelled(): void }) {
   const app = useApp();
   const [busy, run] = useBusy();
   const { view, place } = props;
+  const looking = props.looking === true;
   const status = placeStatus(view, place);
   const there = place.id === view.here || view.path.includes(place.id);
   // Every way there, worked out for this place alone; none shown until it is read.
   const [options, setOptions] = useState<readonly TravelWay[] | null>(null);
   useEffect(() => {
     setOptions(null);
-    if (there || !place.known) return;
+    if (there || !place.known || looking) return;
     let live = true;
     app.request({ type: "lre.map", op: "travel", chatId: props.chatId, to: place.id }).then(
       (result) => {
@@ -85,7 +89,7 @@ export function PlaceDetail(props: { view: MapView; place: MapPlaceView; chatId:
     return () => {
       live = false;
     };
-  }, [props.chatId, place.id, place.known, there, view]);
+  }, [props.chatId, place.id, place.known, there, view, looking]);
   if (!place.known) {
     return (
       <Empty icon="help" title="Somewhere">

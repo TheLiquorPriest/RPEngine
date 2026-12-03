@@ -18,6 +18,7 @@ import { chatDraftOf } from "../../engine/world-draft";
 import { MAP_SIDE_MAX, squareEditsOf, whereOf } from "../../packs/space/core/grid-play";
 import { doorState, drawnOf, indexOf, movingOf, roomAt, squareAt, squareOf as squareOfCell, standsAt, type Drawn, type Square } from "../../packs/space/core/grid-model";
 import { type Head, recordOwnerEdit, Refused } from "../../play/owner-edits";
+import { stateIn } from "../../play/realities";
 import { type MapConfig, METRES_PER_FOOT } from "../../shared/map-config";
 import type { JsonObject, JsonValue } from "../../shared/json";
 import { doorTerrainsOf, entranceCell, gridOf } from "../../shared/grid";
@@ -38,6 +39,10 @@ const opt = shape.optional;
 const nullable = shape.nullable;
 /** A square as the tools take it: [column, row], counted from 1 at the top left. */
 const SQUARE = shape.list(shape.whole({ least: 1 }));
+/** A reality the chat holds, by its id, that a read looks into. */
+const looked = opt(T, "A reality the chat holds, by its id: the grid as it is there, which the page only looks at. Left out, the scene's.");
+/** The reality the page showed when he made an edit, by its id. */
+const shown = opt(T, "The reality the page showed when he made it, by its id: refused, with nothing changed, unless the scene is in it, for an edit is made only where the scene is. Left out where the page names none.");
 
 const mapListed = shape.named(
   "MapListed",
@@ -137,16 +142,16 @@ export function mapRoutes(deps: MapRoutesDeps) {
     return s;
   };
 
-  /** The chat's world as it plays at its head, or at `turn`: the revision it plays, the state, and the world as played. */
-  const played = (s: UserStore, chat: string, turn?: string): { doc: WorldDoc; state: WorldState; world: WorldDoc } => {
-    const state = (turn === undefined ? s.headState(chat) : s.stateAt(turn)).state.world;
+  /** The chat's world as it plays at its head, or at `turn`, in the scene's reality or the one looked into: the revision it plays, the state, and the world as played. */
+  const played = (s: UserStore, chat: string, turn?: string, reality?: string): { doc: WorldDoc; state: WorldState; world: WorldDoc } => {
+    const state = stateIn((turn === undefined ? s.headState(chat) : s.stateAt(turn)).state, chat, reality, deps.store.env.worlds).world;
     const doc = deps.store.env.worlds(state.revision);
     if (doc === undefined) throw new RouteError(409, `The world revision ${state.revision} of chat ${chat} is not to hand.`);
     return { doc, state, world: playedWorld(doc, state) };
   };
 
-  /** Records an edit of his, as every page's edit is; a refusal the one way gives is the route's. */
-  const edited = async (user: string, chat: string, request: JsonObject, tell: boolean | undefined, resolve: (head: Head, doc: WorldDoc) => { events: LedgerEvent[]; advised?: Report[] }) => {
+  /** Records an edit of his, as every page's edit is, refused unless the scene is in the reality the page showed (`shown`, where it names one); a refusal the one way gives is the route's. */
+  const edited = async (user: string, chat: string, request: JsonObject, tell: boolean | undefined, resolve: (head: Head, doc: WorldDoc) => { events: LedgerEvent[]; advised?: Report[] }, shown?: string) => {
     try {
       const out = await recordOwnerEdit(
         { store: deps.store, writes: deps.writes, live: deps.live },
@@ -160,6 +165,7 @@ export function mapRoutes(deps: MapRoutesDeps) {
           const done = resolve(head, doc);
           return { opened: [], events: done.events, ...(done.advised !== undefined && done.advised.length > 0 ? { advised: done.advised } : {}) };
         },
+        shown,
       );
       return { undo: out.undo, advised: out.advised.map((r): JsonObject => ({ code: r.code, ...(r.values !== undefined ? { values: r.values } : {}) })) };
     } catch (error) {
@@ -180,11 +186,12 @@ export function mapRoutes(deps: MapRoutesDeps) {
       path: "/api/v1/chats/:chat/maps",
       access: "page",
       group: "places",
-      does: "The grids of a chat: each place that has one, the grid's id and the map that draws it, whether it is the world's own, laid in play or the world's own changed in play, its size and how wide a square is.",
+      does: "The grids of a chat: each place that has one, the grid's id and the map that draws it, whether it is the world's own, laid in play or the world's own changed in play, its size and how wide a square is; in the scene's reality, or one looked into.",
+      query: { reality: looked },
       reply: mapsReply,
-      handle: async ({ user, params }) => {
+      handle: async ({ user, params, query }) => {
         const s = held(user, params.chat);
-        const { state, world } = played(s, params.chat);
+        const { state, world } = played(s, params.chat, undefined, query.reality);
         const config = await deps.config(params.chat);
         const maps = Object.keys(world.places)
           .sort()
@@ -200,13 +207,13 @@ export function mapRoutes(deps: MapRoutesDeps) {
       path: "/api/v1/chats/:chat/maps/:place",
       access: "page",
       group: "places",
-      does: "One grid in full, both layers as data: what is drawn with the squares the chat changed laid over, everyone and everything on it, the doors as they stand, what the chat changed, the scale and the time step; at the chat's head, or at a turn.",
-      query: { turn: opt(shape.turnId(), "Read the grid as the chat stood at this turn; at its head when left out.") },
+      does: "One grid in full, both layers as data: what is drawn with the squares the chat changed laid over, everyone and everything on it, the doors as they stand, what the chat changed, the scale and the time step; at the chat's head, or at a turn; in the scene's reality, or one looked into.",
+      query: { turn: opt(shape.turnId(), "Read the grid as the chat stood at this turn; at its head when left out."), reality: looked },
       joined: true,
       reply: mapGridReply,
       handle: async ({ user, params, query }) => {
         const s = held(user, params.chat, query.turn);
-        const { state, world } = played(s, params.chat, query.turn);
+        const { state, world } = played(s, params.chat, query.turn, query.reality);
         const config = await deps.config(params.chat);
         const drawn = drawnOf(world, params.place, config, state);
         if (drawn === null) throw new RouteError(404, `Place ${params.place} has no grid in chat ${params.chat}.`);
@@ -241,7 +248,7 @@ export function mapRoutes(deps: MapRoutesDeps) {
       access: "page",
       group: "places",
       does: "Drags someone or something to a square of the grid of a place: his own change, applied at once on the chat's line, with an Undo, told to the Author at the next turn unless he says not to. Dropped on the area of another room of the place, it is in that room (at the room's entrance when the room has a grid of its own); one that lies on or in something is taken off it and stands on the square.",
-      body: shape.object({ who: shape.field(T, "Who or what is moved: its id, or its name."), square: shape.field(SQUARE, "Where: [column, row], counted from 1 at the top left."), tell: opt(shape.yesNo(), "Whether the Author is told; the chat's setting when left out.") }),
+      body: shape.object({ who: shape.field(T, "Who or what is moved: its id, or its name."), square: shape.field(SQUARE, "Where: [column, row], counted from 1 at the top left."), tell: opt(shape.yesNo(), "Whether the Author is told; the chat's setting when left out."), reality: shown }),
       reply: wroteReply,
       handle: async ({ user, params, body }) => {
         held(user, params.chat);
@@ -269,7 +276,7 @@ export function mapRoutes(deps: MapRoutesDeps) {
           const entry = inner ? entranceCell(inner, doorTerrainsOf(world)) : null;
           const stands = inner ? (entry ? positionEvent({ scope: room }, who, squareOfCell(entry), null) : null) : positionEvent(drawn, who, to, null);
           return { events: [...moved, ...(stands ? [stands as unknown as LedgerEvent] : [])] };
-        });
+        }, body.reality);
       },
     }),
     route({
@@ -282,6 +289,7 @@ export function mapRoutes(deps: MapRoutesDeps) {
         strokes: shape.field(shape.list(shape.object({ symbol: T, squares: opt(shape.list(SQUARE)), rect: opt(shape.list(SQUARE)), line: opt(shape.list(SQUARE)) })), "The strokes, drawn in order: a symbol over each square, a rectangle's two corners, or a line's two ends."),
         legend: opt(shape.record(shape.json()), "What symbols stand for: a symbol to what the map's format holds for it, or null to take it out."),
         tell: opt(shape.yesNo(), "Whether the Author is told; the chat's setting when left out."),
+        reality: shown,
       }),
       reply: wroteReply,
       handle: async ({ user, params, body }) => {
@@ -290,7 +298,7 @@ export function mapRoutes(deps: MapRoutesDeps) {
         return edited(user, params.chat, { squares: params.place, strokes: body.strokes }, body.tell, (head, doc) => {
           const laid = editMap(doc, head.state, params.place, strokes, (body.legend ?? {}) as Record<string, MapCellDef | null>);
           return { events: eventsOf(laid), advised: laid.reports };
-        });
+        }, body.reality);
       },
     }),
     route({
@@ -311,6 +319,7 @@ export function mapRoutes(deps: MapRoutesDeps) {
         over: opt(T, "The place whose coarser map this lies over one square of."),
         square: opt(SQUARE, "With `over`: that square of the coarser map."),
         tell: opt(shape.yesNo(), "Whether the Author is told; the chat's setting when left out."),
+        reality: shown,
       }),
       reply: wroteReply,
       handle: async ({ user, params, body }) => {
@@ -334,7 +343,7 @@ export function mapRoutes(deps: MapRoutesDeps) {
           const at = known(body.place);
           if (at === undefined) throw new RouteError(404, `There is no place ${body.place}.`);
           return { events: eventsOf(layForPlace(doc, head.state, at, laying, config)) };
-        });
+        }, body.reality);
       },
     }),
     route({

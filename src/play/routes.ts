@@ -11,7 +11,7 @@ import type { OrgView } from "../shared/org-view";
 import { ACCESS_BASES } from "../shared/things";
 import { route, shape, stateView } from "../app";
 import { requestShown } from "../turn/shapes";
-import type { PlayService } from "./service";
+import type { PlayService, TapAsk } from "./service";
 
 export const STATE_PATH = "/api/v1/chats/:chat/state";
 export const ORG_PAGE_PATH = "/api/v1/chats/:chat/state/orgs/:org";
@@ -23,10 +23,18 @@ export const EDIT_UNDO_PATH = "/api/v1/chats/:chat/edits/:edit/undo";
 export const TIME_PATH = "/api/v1/chats/:chat/time";
 export const PANEL_REQUEST_PATH = "/api/v1/chats/:chat/requests/panel";
 export const PLAYS_PATH = "/api/v1/chats/:chat/plays";
+export const REALITIES_PATH = "/api/v1/chats/:chat/realities";
 
 const T = shape.text();
 const opt = shape.optional;
 const tell = opt(shape.yesNo(), "Whether the next turn's briefing tells the Author of it (his \"Tell the story\" choice); left out, the tap's group decides.");
+const shown = opt(T, "The reality the page showed when he made it, by its id: refused, with nothing changed, unless the scene is in it, for an edit is made only where the scene is. Left out where the page names none.");
+const looked = opt(T, "A reality the chat holds, by its id: the world as it is there, which a page only looks at. Left out, the scene's.");
+const realityShown = shape.named(
+  "RealityShown",
+  "One reality of a chat as the pages offer it: its id, its name, the name of the world it is of, and whether the scene is in it.",
+  shape.object({ id: T, name: T, world: T, scene: shape.yesNo() }),
+);
 const editOpAsk = shape.named(
   "EditOpAsk",
   "One field of the World page's edit: a value or a fact at a level (world, place:<id>, entity:<id>), set or removed, with how exact and how sure he says a fact is.",
@@ -44,7 +52,7 @@ const tapAsk = shape.named(
   "TapAsk",
   "A tap that manages, recorded at once as his own edit: one of the world's actions done at once (money, a group, gear, a vehicle); one ✎ form (a hint, the time, a thing, things with a label, or a field); the World page's edit of values and facts; or an edit of operations (\"Make this a property\").",
   shape.union(
-    shape.object({ kind: shape.literal("action"), action: T, params: shape.record(shape.json()), source: T, text: opt(T), now: opt(shape.yesNo()), tell }),
+    shape.object({ kind: shape.literal("action"), action: T, params: shape.record(shape.json()), source: T, text: opt(T), now: opt(shape.yesNo()), tell, reality: shown }),
     shape.object({
       kind: shape.literal("fix"),
       fix: shape.union(
@@ -55,9 +63,10 @@ const tapAsk = shape.named(
         shape.object({ entity: T, field: T, value: shape.json() }),
       ),
       tell,
+      reality: shown,
     }),
-    shape.object({ kind: shape.literal("edit"), ops: shape.list(editOpAsk), tell }),
-    shape.object({ kind: shape.literal("ops"), ops: shape.list(shape.json()), tell }),
+    shape.object({ kind: shape.literal("edit"), ops: shape.list(editOpAsk), tell, reality: shown }),
+    shape.object({ kind: shape.literal("ops"), ops: shape.list(shape.json()), tell, reality: shown }),
   ),
 );
 const values = shape.record(shape.json());
@@ -128,11 +137,22 @@ export function playRoutes(play: PlayService) {
       path: STATE_PATH,
       access: "page",
       group: "state",
-      does: "A chat's state view, at its head or as it stood at one of its turns, in the shape the previous build's pages take.",
-      query: { turn: shape.optional(shape.turnId(), "A turn's id: the state as it stood at that turn; left out, at the chat's head.") },
+      does: "A chat's state view, at its head or as it stood at one of its turns, in the shape the previous build's pages take; in the scene's reality, or looking into another the chat holds.",
+      query: { turn: shape.optional(shape.turnId(), "A turn's id: the state as it stood at that turn; left out, at the chat's head."), reality: looked },
       reply: stateView,
       joined: true,
-      handle: ({ user, params, query }) => play.state(user, params.chat, query.turn ?? null),
+      handle: ({ user, params, query }) => play.state(user, params.chat, query.turn ?? null, query.reality ?? null),
+    }),
+    route({
+      method: "GET",
+      path: REALITIES_PATH,
+      access: "page",
+      group: "state",
+      does: "The realities a chat holds at its head, or as it stood at one of its turns, the scene's first: what the World, GM and Map pages offer to look into. One alone for a chat that never opened another; none for a chat that plays no world.",
+      query: { turn: shape.optional(shape.turnId(), "A turn's id: the realities as they stood at that turn; left out, at the chat's head.") },
+      reply: shape.object({ realities: shape.list(realityShown) }),
+      joined: true,
+      handle: ({ user, params, query }) => ({ realities: play.realities(user, params.chat, query.turn ?? null) }),
     }),
     route({
       method: "GET",
@@ -167,9 +187,9 @@ export function playRoutes(play: PlayService) {
       access: "page",
       group: "state",
       does: "One of the HUD's time controls (Pause clock, Resume clock, and the others the clock's controls carry), at its scope and with its value, recorded at once as his own edit; a refusal is answered in words with nothing changed.",
-      body: shape.object({ control: T, scope: shape.field(shape.json(), "Where it holds: every scene, a kind of scene, an activity, or an interrupt."), to: shape.json() }),
+      body: shape.object({ control: T, scope: shape.field(shape.json(), "Where it holds: every scene, a kind of scene, an activity, or an interrupt."), to: shape.json(), reality: shown }),
       reply: tapReply,
-      handle: ({ user, params, body }) => play.time(user, params.chat, body),
+      handle: ({ user, params, body }) => play.time(user, params.chat, { control: body.control, scope: body.scope, to: body.to }, body.reality ?? null),
     }),
     route({
       method: "GET",
@@ -190,7 +210,11 @@ export function playRoutes(play: PlayService) {
       does: "A tap that manages, or a correction from any page, recorded at once as his own edit; what the world's rules turn down is applied with its report; a refusal is answered in words with nothing changed. A tap of one of the world's actions that does not manage is held for his next message, taken back, or played now, as the panel's own routes do it, and the answer says which.",
       body: tapAsk,
       reply: tapReply,
-      handle: ({ user, params, body }) => play.tap(user, params.chat, body),
+      handle: ({ user, params, body }) => {
+        // The reality the page showed is said of the edit, not part of what he asked.
+        const { reality, ...ask } = body;
+        return play.tap(user, params.chat, ask as TapAsk, reality ?? null);
+      },
     }),
     route({
       method: "POST",

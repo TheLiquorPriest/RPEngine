@@ -25,7 +25,8 @@ import { linesGiven } from "../shared/lines";
 import type { OffstageSettings } from "../shared/offstage";
 import type { CallMeterView, Chip, PendingMark, StagedPress, StateView } from "../shared/state-view";
 import type { RequestRecord } from "../turn/requests";
-import { inStretches, type Folded, type Store, type UserStore } from "../store";
+import { inStretches, type Folded, inReality, type Store, type UserStore } from "../store";
+import { realitiesHeld, stateIn } from "./realities";
 import { questSliceOf, questViews } from "../quests/record";
 import { trailsOf, withPast, withTrails } from "../quests/trail";
 import { replyClocks } from "./panel-reads";
@@ -41,6 +42,8 @@ export interface ChatViewInput {
   chat: string;
   /** A turn of the chat to read the state at; null for the chat's head. */
   turn: string | null;
+  /** The reality the view looks into (`stateIn`); none, or null, the scene's. The chat's own parts (its chips, replies, what waits) are the same in every one. */
+  reality?: string | null;
   /** Whether a turn of the chat runs now. */
   turning: boolean;
   /** The chat's out-of-play settings (`taps.tell.*`), which preset the controls' Tell switch. */
@@ -94,8 +97,12 @@ export function headTurn(s: UserStore, chat: string): string | null {
 interface Built extends ViewParts {
   world: WorldDoc;
   revision: string;
+  /** The world the state shown plays: the chat's own, or the world of the reality looked into. */
+  worldId: string | null;
   lag: ReturnType<typeof definitionsLag>;
   place: string | null;
+  /** How many realities the chat holds and the scene's, where it holds more than one (`StateView.realities`). */
+  held: StateView["realities"];
   /**
    * The read pass the parts were built in, which an item read apart of the same state reads in (`chatViewItem`), so what the parts
    * worked out (a company's valuation, the money's flows) it finds and works out nothing again: kept under the very state and world
@@ -221,15 +228,17 @@ export async function chatView(input: ChatViewInput): Promise<StateView> {
     built.set(key, kept);
   } else {
     const folded = input.turn === null ? s.headState(chat) : s.stateAt(input.turn);
-    const state = folded.state.world;
-    const doc = store.env.worlds(state.revision) ?? (row.revision === null ? undefined : store.env.worlds(row.revision));
+    const reality = input.reality ?? null;
+    const looked = stateIn(folded.state, chat, reality, store.env.worlds);
+    const state = looked.world;
+    const doc = store.env.worlds(state.revision) ?? (row.revision === null || state !== folded.state.world ? undefined : store.env.worlds(row.revision));
     if (doc === undefined) return notWorldView(chat);
     // The world as the state plays it (ITEMS-SPEC §6.2): with the places play made.
     const world = playedWorld(doc, state);
-    // The scene's elapsed time is what the turn shown moved the clock by.
+    // The scene's elapsed time is what the turn shown moved the clock by: in a reality looked into, its own clock, from where it stood when the turn began (none where it opened in the turn).
     const at = input.turn ?? headTurn(s, chat);
-    const elapsed = at === null ? 0 : state.clock - s.startOf(at).state.world.clock;
-    kept = { ...(await buildParts(input, s, folded, world, state, elapsed)), world, revision: state.revision, lag: definitionsLag(state), place: placeOfEntity(state, world.pov) };
+    const elapsed = at === null ? 0 : state.clock - (inReality(s.startOf(at).state, reality)?.world.clock ?? state.clock);
+    kept = { ...(await buildParts(input, s, folded, world, state, elapsed)), world, revision: state.revision, worldId: looked.reality?.world.id ?? row.world, lag: definitionsLag(state), place: placeOfEntity(state, world.pov), held: realitiesHeld(folded.state) };
     // A view whose stretches the lines were given again between is answered once and not kept: some of it may be worded with the old ones.
     if (linesGiven() === lines) {
       built.set(key, kept);
@@ -244,7 +253,7 @@ export async function chatView(input: ChatViewInput): Promise<StateView> {
   return {
     v: 1,
     chatId: chat,
-    worldId: row.world,
+    worldId: kept.worldId,
     revision: kept.revision,
     ...(kept.lag !== null ? { definitionsFrom: kept.lag } : {}),
     status: input.turning ? "in_flight" : "idle",
@@ -262,15 +271,16 @@ export async function chatView(input: ChatViewInput): Promise<StateView> {
     meter: input.meter,
     packs,
     currency: kept.world.currency,
+    ...(kept.held === undefined ? {} : { realities: kept.held }),
   };
 }
 
 /** What shapes a view's parts beside the state they show: an item read apart (`chatViewItem`) is kept under the key its view is. */
-export type ViewKeyInput = Pick<ChatViewInput, "store" | "user" | "chat" | "turn" | "map" | "knowledge" | "offstage">;
+export type ViewKeyInput = Pick<ChatViewInput, "store" | "user" | "chat" | "turn" | "map" | "knowledge" | "offstage" | "reality">;
 
 /** The key a view's parts are kept under (`built`): the store's key for the state, and what else shaped them. */
 function viewKey(s: UserStore, row: { head: string | null; revision: string | null }, lines: number, input: ViewKeyInput): string {
-  return JSON.stringify([s.stateKey(input.chat, input.turn), row.head, row.revision, lines, input.map, input.knowledge, input.offstage]);
+  return JSON.stringify([s.stateKey(input.chat, input.turn), row.head, row.revision, lines, input.map, input.knowledge, input.offstage, input.reality ?? null]);
 }
 
 /** The key the chat's view of `input` is kept under now (`built`): what names a view being built, for a caller that shares one. */

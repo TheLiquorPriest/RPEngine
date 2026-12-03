@@ -3,7 +3,7 @@
 
 import type { UiPackDef } from "../../../frontend/registry";
 import { GridEditor, PlaceEditor } from "./editors";
-import { MapPanel } from "./map";
+import { MAP_PANEL, MapPanel } from "./map";
 import { MapEditor } from "./map-editor";
 import { MapProposalPreview } from "./map-preview";
 import { PlaceSheet } from "./place";
@@ -11,7 +11,7 @@ import { PlaceSheet } from "./place";
 const space: UiPackDef = {
   id: "space",
   register(r) {
-    r.panel({ id: "space.map", label: "Map", order: 15, home: "places", component: MapPanel });
+    r.panel({ id: MAP_PANEL, label: "Map", order: 15, home: "places", component: MapPanel });
     r.sheet("place", PlaceSheet);
     r.editor({ collection: "grids", label: "Grids", component: GridEditor });
     r.editor({ collection: "places", label: "Places", component: PlaceEditor });

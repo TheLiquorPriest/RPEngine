@@ -21,7 +21,7 @@ import type { ReadContext } from "./registry";
 import type { Registry } from "./registry-impl";
 import { lifeAwareness, lifeOf } from "./life";
 import { buildEntitySheet, levelProgression } from "./ruleset";
-import { fieldDef, GONE_FIELD, isGone, kindFields, kindIs, kindParent, placeOfEntity, scopeEnv } from "./scope";
+import { AWAY_FIELD, awayTo, fieldDef, GONE_FIELD, isGone, kindFields, kindIs, kindParent, placeOfEntity, scopeEnv } from "./scope";
 import { classValues, tagsOf } from "./selector";
 import type { WorldState } from "./state";
 import { entityVisibility, isDiscoverable, knows } from "./visibility";
@@ -55,7 +55,8 @@ function entityOf(reg: Registry, ctx: ReadContext, id: string): GmEntity | null 
   for (const [field, value] of Object.entries(e.fields)) {
     // The engine's own records of a span (the activity it was given for, a Speed through offered to
     // it): the GM edits the activity and its end, and an edit of the end stamps it (`resolveEdit`).
-    if (field === GONE_FIELD || hasOwn(ENGINE_FIELDS, field) || own(defs, field)) continue;
+    // Where it travelled to is said by its `away`, and only travel sets it.
+    if (field === GONE_FIELD || field === AWAY_FIELD || hasOwn(ENGINE_FIELDS, field) || own(defs, field)) continue;
     // A value the kind doesn't declare is edited as what it holds.
     fields.push({ id: field, label: field.replace(/_/g, " "), type: typeof value === "number" ? "number" : typeof value === "boolean" ? "bool" : Array.isArray(value) ? "list" : "text", value, extra: true });
   }
@@ -74,6 +75,7 @@ function entityOf(reg: Registry, ctx: ReadContext, id: string): GmEntity | null 
     pov: id === world.pov,
     person: kindIs(reg, world, e.kind, "person"),
     gone: isGone(state, id),
+    ...(awayTo(e) !== null ? { away: awayTo(e) as string } : {}),
     spawned: !own(world.entities, id),
     // A discoverable thing reads as itself, with whether the player character has found it, not as the secret every other reader takes it for.
     ...(isDiscoverable(world, state, id) ? { visibility: "discoverable", found: knows(state, world.pov, id) } : { visibility: entityVisibility(world, state, id) }),
@@ -138,6 +140,7 @@ function rosterOf(reg: Registry, ctx: ReadContext, id: string): GmRosterEntry | 
     ...(kindIs(reg, world, e.kind, "person") ? { person: true as const } : {}),
     ...(e.agent ? { agent: true as const } : {}),
     ...(isGone(state, id) ? { gone: true as const } : {}),
+    ...(awayTo(e) !== null ? { away: awayTo(e) as string } : {}),
     ...(!own(world.entities, id) ? { spawned: true as const } : {}),
     ...(e.fields.claimed === true ? { claimed: true as const } : {}),
   };

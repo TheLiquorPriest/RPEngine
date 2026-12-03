@@ -12,14 +12,19 @@ import { readPass } from "../engine/read-pass";
 import type { ReadContext } from "../engine/registry";
 import type { JsonValue } from "../shared/json";
 import type { Store } from "../store";
+import { stateIn } from "./realities";
 
-/** The context a chat is read in at its head: its played world and its state (the things, and the walk the map panel's dock shows). */
-export function chatContext(store: Store, user: string, chat: string): ReadContext {
+/**
+ * The context a chat is read in at its head: its played world and its state (the things, and the walk the map panel's dock shows); with
+ * `reality`, as it is in that reality, which a page only looks at (`stateIn`).
+ */
+export function chatContext(store: Store, user: string, chat: string, reality: string | null = null): ReadContext {
   const s = store.user(user);
   const row = s.chat(chat);
   if (row === null || row.world === null) throw new RouteError(404, `Chat ${chat} plays no world of yours.`);
-  const state = s.headState(chat).state.world;
-  const doc = store.env.worlds(state.revision) ?? (row.revision === null ? undefined : store.env.worlds(row.revision));
+  const head = s.headState(chat).state;
+  const state = stateIn(head, chat, reality, store.env.worlds).world;
+  const doc = store.env.worlds(state.revision) ?? (row.revision === null || state !== head.world ? undefined : store.env.worlds(row.revision));
   if (doc === undefined) throw new RouteError(404, `Chat ${chat}'s world is not kept.`);
   return store.env.registry.context(playedWorld(doc, state), state);
 }

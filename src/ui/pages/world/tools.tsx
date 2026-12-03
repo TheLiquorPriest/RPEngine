@@ -2,7 +2,8 @@
 // history by turn, change or remove it as his own edit (with its Undo), add a value or a fact to a level,
 // and read the level's typed systems. The page fills the parts' slots with these (parts.tsx).
 
-import { useState } from "preact/hooks";
+import { createContext } from "preact";
+import { useContext, useState } from "preact/hooks";
 import type { DueShown, EditOpAsk, FactPrecision, LevelNode, TapReply, TurnId } from "../../../shared/api";
 import { useApp } from "../../app";
 import { Badge, Banner, Button, Row } from "../../../frontend/components";
@@ -11,6 +12,12 @@ import { usePaged, useRead } from "../../reading";
 import type { ValueChangeShown } from "../../../shared/api";
 import { errorWords, when } from "../../words";
 import { readHistory, readSystems, sendEdit, sendUndo } from "./read";
+
+/**
+ * The reality the World page shows while it offers edits, by its id: the scene's, where the chat holds more than one (an edit says it, so
+ * RPE refuses one made after the scene moved); null where it holds one alone. The page offers no edit while it looks into another.
+ */
+export const EditReality = createContext<string | null>(null);
 
 /** One change of a value's history: its turn, lane, who, what it left, and how exact and sure; a fact says which later exact record settled it. */
 function ChangeLine(props: { change: ValueChangeShown }) {
@@ -90,6 +97,7 @@ function EditResult(props: { done: TapReply; busy: boolean; onUndo(): void }) {
 /** The form of an edit: what to write, how exact it is, whether the Author is told; sent as the owner's change. */
 function EditForm(props: { chat: string; level: string; as: "value" | "fact"; part: string | null; current: string; remove?: boolean; onDone(): void; onClose(): void }) {
   const app = useApp();
+  const reality = useContext(EditReality);
   const [key, setKey] = useState(props.part ?? "");
   const [as, setAs] = useState(props.as);
   const [value, setValue] = useState(props.current);
@@ -103,7 +111,7 @@ function EditForm(props: { chat: string; level: string; as: "value" | "fact"; pa
     setBusy(true);
     setProblem(null);
     const op: EditOpAsk = removing ? { op: "remove", at: props.level, key, as } : { op: "set", at: props.level, key: key.trim(), as, value, precision };
-    sendEdit(app.client, props.chat, op, tell).then(
+    sendEdit(app.client, props.chat, op, tell, reality).then(
       (reply) => {
         setBusy(false);
         setDone(reply);

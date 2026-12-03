@@ -40,27 +40,29 @@ const FLIGHTS = new WeakMap<object, Map<string, { now: Promise<StateView>; after
 /**
  * The chat's state, read once at a time however many of the page's parts ask (the chat's own surfaces and a page of the drawer each
  * hold one): one asked while a read is out is answered by one read after it, which every part that asked meanwhile shares, since the
- * read out may have begun before the change that made them ask.
+ * read out may have begun before the change that made them ask. A read of another reality (the GM page's pick) is a read of its own.
  */
-function stateRead(client: Pick<RpeClient, "call">, chat: string): Promise<StateView> {
+function stateRead(client: Pick<RpeClient, "call">, chat: string, reality: string | null): Promise<StateView> {
   let flights = FLIGHTS.get(client);
   if (flights === undefined) FLIGHTS.set(client, (flights = new Map()));
   const out = flights;
+  const key = reality === null ? chat : `${chat}\u0000${reality}`;
   const begin = (): Promise<StateView> => {
-    const flight = { now: client.call("GET /api/v1/chats/:chat/state", { chat }).then(replyOf), after: null as Promise<StateView> | null };
-    out.set(chat, flight);
+    const flight = { now: (reality === null ? client.call("GET /api/v1/chats/:chat/state", { chat }) : client.call("GET /api/v1/chats/:chat/state", { chat }, { query: { reality } })).then(replyOf), after: null as Promise<StateView> | null };
+    out.set(key, flight);
     const over = (): void => {
-      if (out.get(chat) === flight && flight.after === null) out.delete(chat);
+      if (out.get(key) === flight && flight.after === null) out.delete(key);
     };
     flight.now.then(over, over);
     return flight.now;
   };
-  const flight = out.get(chat);
+  const flight = out.get(key);
   if (flight === undefined) return begin();
   return (flight.after ??= flight.now.then(begin, begin));
 }
 
-export function chatState(client: Pick<RpeClient, "call" | "follow">, chat: string, heard?: (events: readonly LiveEvent[]) => void): ChatState {
+/** The chat's state as the page shows it: the scene's reality's, or, with `reality`, that one's (the GM page's pick), which the page only looks at. */
+export function chatState(client: Pick<RpeClient, "call" | "follow">, chat: string, heard?: (events: readonly LiveEvent[]) => void, reality: string | null = null): ChatState {
   // Before anything is read: no view, and a read on its way.
   const state = createStore<SyncState>({ chatId: chat, rev: null, view: null, status: "syncing", resyncs: 0, activity: null, canStop: null, failed: null });
   let alive = true;
@@ -79,7 +81,7 @@ export function chatState(client: Pick<RpeClient, "call" | "follow">, chat: stri
     }
     reading = true;
     if (state.get().view !== null) state.update((held) => ({ ...held, status: "resyncing" }));
-    stateRead(client, chat).then(
+    stateRead(client, chat, reality).then(
       (view) => {
         reading = false;
         if (!alive) return;
