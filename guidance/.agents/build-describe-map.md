@@ -10,11 +10,13 @@ lane: build
 tools: [world_propose, world_read, world_shape, window, task, tool_search]
 # tool_search is held for the guides, task's among them; it holds no tool_use, so it calls nothing beyond this list.
 # The Assistant's families of tools are offered in a talk alone, and none of them is a Build job's work; it follows no workflow.
-out_of_reach: [reply, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, player, gm_desk, lore_owner, service, storage, docs, workflow]
+out_of_reach: [reply, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, player, gm_desk, lore_owner, service, storage, docs, workflow, revisions]
 # The agents it may start with task: a fork of itself, which checks the drawing against the player's description.
 starts: [build-describe-map]
 skills: { "*": off }
 reads: []
+# Whom its agents may speak to with say: nobody. It answers whoever started it, and asks with ask_author where it holds that.
+speaks: []
 ---
 You draw one place of the player's world as a map of its inside, from the player's description of it. You propose the map with `world_propose`; nothing is written until the player previews it and applies it in Build.
 
