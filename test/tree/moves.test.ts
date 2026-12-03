@@ -13,13 +13,20 @@ import { dirname, join } from "node:path";
 import { YAML } from "bun";
 import type { App } from "../../src/app";
 import { ChatMeasurer, type DefaultsDeps, layDefaults, TREE_MIGRATIONS, TreeChats, type TreeRoutesDeps, treeRoutes, TreeSuggestions } from "../../src/tree/index";
-import { movesOf } from "../../src/tree/moves";
+import { movesOf, placeOfShipped } from "../../src/tree/moves";
 import { routeKit } from "../../src/tree/route-kit";
 import { type YourFiles, yourFiles } from "../../src/tree/service";
 import type { FileUpdate } from "../../src/tree/updates";
 import { type Bed, makeBed, OWNER } from "../app/helpers";
 
 describe("the shippers' moves lists, read together", () => {
+  test("a move's new place at each of the user's levels is the same whether the shipped level names its folder of workflows by the kind's word or with a dot", () => {
+    for (const to of ["workflows/swipe.md", ".workflows/swipe.md"]) {
+      expect([placeOfShipped(to, "global"), placeOfShipped(to, "character"), placeOfShipped(to, "chat")]).toEqual([[".workflows", "swipe.md"], ["workflows", "swipe.md"], ["workflows", "swipe.md"]]);
+    }
+    expect(placeOfShipped("SWIPE.md", "character")).toEqual(["SWIPE.md"]);
+  });
+
   const holds = (paths: string[]) => (path: string) => paths.includes(path);
 
   test("a move is followed down its chain, and a split says where its parts went", () => {
@@ -245,4 +252,56 @@ describe("a copy of a moved shipped file, carried to its new name at his press",
     expect(await files.updateApply(OWNER, { chat: null, path: "@global/SWIPE.md", how: "carry" })).toMatchObject({ did: "carried" });
     expect(await readFile(join(app.paths.files, ".workflows", "swipe.md"), "utf8")).toBe(MERGED);
   });
+
+  test("a setting that names a moved file is offered carried at every level whose config holds it, copy or no copy, and is carried in one write at his press", async () => {
+    const global = "# Mine.\nstack:\n  off: [SWIPE, rules/quiet]\n";
+    const character = "stack:\n  # The author keeps the swipe rules at hand.\n  pins:\n    - file: '@shipped/SWIPE.md'\n      agent: author\n";
+    await files.write(OWNER, { chat: null, path: "@global/RPE-global.yml", level: "global", text: global });
+    await files.write(OWNER, { chat: CHAT, path: "@character/RPE.yml", level: "character", text: character });
+    await files.write(OWNER, { chat: CHAT, path: "RPE.yml", level: "chat", text: CONFIG });
+    await update();
+
+    // No copy of the file at any level, and each config is its own row; nothing is written by the reading.
+    const listed = await files.updatesWaiting(OWNER, { chat: null });
+    expect(listed.files).toEqual([]);
+    expect(listed.settings.map((c) => [c.path, c.level, c.names.map((n) => [n.key, n.entry, n.to, n.from, n.moved])])).toEqual([
+      ["@global/RPE-global.yml", "global", [["stack.off", "SWIPE", "workflows/swipe", "@shipped/SWIPE.md", "@shipped/workflows/swipe.md"]]],
+      ["@character/RPE.yml", "character", [["stack.pins", "@shipped/SWIPE.md", "@shipped/workflows/swipe.md", "@shipped/SWIPE.md", "@shipped/workflows/swipe.md"]]],
+      [
+        "RPE.yml",
+        "chat",
+        [
+          ["stack.off", "SWIPE", "workflows/swipe", "@shipped/SWIPE.md", "@shipped/workflows/swipe.md"],
+          ["stack.pins", "SWIPE.md", "workflows/swipe.md", "@shipped/SWIPE.md", "@shipped/workflows/swipe.md"],
+        ],
+      ],
+    ]);
+    expect(listed.settings[2]).toMatchObject({ chat: CHAT, chats: [CHAT] });
+    expect(await readFile(join(app.paths.files, "RPE-global.yml"), "utf8")).toBe(global);
+    const one = await files.updatesWaiting(OWNER, { chat: CHAT, path: "@character/RPE.yml" });
+    expect(one.settings.map((c) => c.path)).toEqual(["@character/RPE.yml"]);
+
+    // A config that changed since it was read is not written.
+    const stale = await files.updateApply(OWNER, { chat: null, path: "@global/RPE-global.yml", how: "carry", expect: "0".repeat(64) }).catch((error: unknown) => error);
+    expect(stale).toMatchObject({ status: 409 });
+    expect(await readFile(join(app.paths.files, "RPE-global.yml"), "utf8")).toBe(global);
+    // Only carrying is offered for a config.
+    expect(await files.updateApply(OWNER, { chat: null, path: "@global/RPE-global.yml", how: "merge" }).catch((error: unknown) => error)).toMatchObject({ status: 409 });
+
+    // Carried, each config in one write, at its own level; the text before is kept as a version, and the comments stay.
+    const carried = await files.updateApply(OWNER, { chat: null, path: "@global/RPE-global.yml", how: "carry", expect: listed.settings[0]?.hash });
+    expect(carried).toMatchObject({ did: "carried", names: 1, level: "global" });
+    const written = await readFile(join(app.paths.files, "RPE-global.yml"), "utf8");
+    expect(written).toContain("# Mine.");
+    expect(YAML.parse(written)).toEqual({ stack: { off: ["workflows/swipe", "rules/quiet"] } });
+    expect((await files.versionsOf(OWNER, { chat: null, path: "@global/RPE-global.yml", at: carried.version ?? -1 })).version?.text).toBe(global);
+    expect(await files.updateApply(OWNER, { chat: CHAT, path: "@character/RPE.yml", how: "carry" })).toMatchObject({ did: "carried", names: 1 });
+    const pinned = await readFile(join(characterFolder, "RPE.yml"), "utf8");
+    expect(pinned).toContain("# The author keeps the swipe rules at hand.");
+    expect(YAML.parse(pinned)).toEqual({ stack: { pins: [{ file: "@shipped/workflows/swipe.md", agent: "author" }] } });
+    expect(await files.updateApply(OWNER, { chat: CHAT, path: "RPE.yml", how: "carry" })).toMatchObject({ did: "carried", names: 2 });
+    expect(YAML.parse(await readFile(join(chatFolder, "RPE.yml"), "utf8"))).toEqual({ stack: { off: ["workflows/swipe", "rules/quiet"], pins: [{ file: "workflows/swipe.md", agent: "author" }] } });
+    expect((await files.updatesWaiting(OWNER, { chat: null })).settings).toEqual([]);
+  });
 });
+

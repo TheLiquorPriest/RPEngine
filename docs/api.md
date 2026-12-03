@@ -6383,7 +6383,7 @@ export interface FileUpdateApplied {
   merged: MergedText | null;
   /** For a moved file carried or taken away: where the file in force now is, the user's at the new name (`carried`) or the shipped one there (`shipped`). */
   to?: string;
-  /** For a moved file carried or taken away: how many entries of the user's config at its level that named the old item now name the new one. */
+  /** For a moved file carried or taken away: how many entries of the user's config at its level that named the old item now name the new one. For a config's settings carried: how many were. */
   names?: number;
 }
 ```
@@ -6396,7 +6396,7 @@ One of the user's own files that stands behind the shipped file of its name, and
 export interface FileUpdateApplyAsk {
   /** The chat whose view names the file; none for a file of every chat. */
   chat?: string | null;
-  /** The file's path in that view, as the list gives it. */
+  /** The file's path in that view, as the list gives it; with `carry`, a config's path to carry its settings that name moved files. */
   path: string;
   /** The level the user's own file is at, where `path` names another level's file of its name; left out, the file at `path` itself. */
   level?: "global" | "character" | "chat";
@@ -6427,6 +6427,8 @@ export interface FileUpdatesReply {
   files: FileUpdate[];
   /** Every file whose update he settled since the last update that changed a shipped file, oldest first, whether or not it still stands behind; none where one file alone was asked for. */
   done: SettledFile[];
+  /** Each config of the user's, at his global level and the levels read, whose settings name shipped files that moved, waiting to be carried to the new names; with `path` naming a config, that one. */
+  settings: MovedSettings[];
   /** Each entry of the shippers' moves lists (`@shipped/moves/*.yml`) that is offered nothing, with why: a copy of the file it names is listed as its shipped file being taken away, with nothing to carry it to. */
   moveProblems: MoveProblem[];
 }
@@ -8388,6 +8390,30 @@ Whether a model takes pictures, and where that came from.
 export interface ModelPictures {
   takes: boolean;
   from: "user" | "pi" | "connection";
+}
+```
+
+### `MovedSettings`
+
+One of the user's configs whose settings name shipped files the shippers' moves lists moved: until he carries them, those settings no longer reach the files under their new names. Carrying them (an apply of the config's path with `carry`) writes each new name in place of the old in one write, the config's old text kept as an earlier version.
+
+```ts
+export interface MovedSettings {
+  /** A chat whose view names the config by `path`, to send with it; null for the global level's. */
+  chat: string | null;
+  /** Every chat whose view holds the config: none for the global level's, one for a chat's, each chat of the character for a character's. */
+  chats: string[];
+  /** The config's path in that chat's view. */
+  path: string;
+  level: "global" | "character" | "chat";
+  /** The folder of the character (or group) its level is or sits in; null for the global level's. */
+  character: string | null;
+  /** For a chat's config, the chat's folder; null otherwise. */
+  folder: string | null;
+  /** The SHA-256 of the config now: send it as an apply's `expect`. */
+  hash: string;
+  /** Each setting of the config that names a moved file. */
+  names: ({ key: "stack.off" | "stack.pins"; entry: string; to: string; from: string; moved: string })[];
 }
 ```
 

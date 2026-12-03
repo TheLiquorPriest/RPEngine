@@ -4,7 +4,7 @@
 // default), with the agents' suggestions and an agent's stack. The page shows what RPE answers, in its
 // words: what RPH does with a file is RPH's own list, never worked out here from names.
 
-import type { LayerLevel, ApplyNowReply, DiffRow, FilePinAsk, FileSwitchAsk, FilePins, FileUpdate, FileUpdateApplied, FileUpdateHow, FileUpdatesReply, FileVersionRow, FileVersionsReply, FileWrittenReply, MoveProblem, SettledFile, StackReply, SuggestionAcceptedReply, SuggestionDismissedReply, SuggestionsReply, SuggestionShown, TreeDiffReply, TreeFileReply, TreeFileRow, TreeListed, TreeListedReply, VersionedFilesReply } from "../../../shared/api";
+import type { LayerLevel, ApplyNowReply, DiffRow, FilePinAsk, FileSwitchAsk, FilePins, FileUpdate, FileUpdateApplied, FileUpdateHow, FileUpdatesReply, FileVersionRow, FileVersionsReply, FileWrittenReply, MovedSettings, MoveProblem, SettledFile, StackReply, SuggestionAcceptedReply, SuggestionDismissedReply, SuggestionsReply, SuggestionShown, TreeDiffReply, TreeFileReply, TreeFileRow, TreeListed, TreeListedReply, VersionedFilesReply } from "../../../shared/api";
 import { RpeError, type RpeClient } from "../../client";
 import { inViewOf, updateKey } from "../../updates";
 import { bytesWords, errorWords, when } from "../../words";
@@ -198,6 +198,10 @@ export interface UpdatesShown {
   settledSince: readonly SettledFile[];
   /** What of the shippers' moves lists is offered nothing, and why, as last read. */
   moveProblems: readonly MoveProblem[];
+  /** His configs whose settings name shipped files that moved, as last read. */
+  settings: readonly MovedSettings[];
+  /** The configs whose settings he carried since the page opened, by `updateKey`: the config as the list gave it, and the earlier version that keeps its text as it was. */
+  settingsDone: Readonly<Record<string, { settings: MovedSettings; version: number | null }>>;
   /** The files a press is out for. */
   busy: readonly string[];
   /** What RPE refused, in its words, by file. */
@@ -354,7 +358,7 @@ export interface FilesShown {
 
 export const NO_BROWSE: BrowseShown = { folder: "", search: "", items: [], next: null, loading: true, problem: null, levels: [], stopped: null };
 export const NO_APPLY: ApplyShown = { busy: false, note: null, problem: null };
-export const NO_UPDATES: UpdatesShown = { viewing: false, files: null, loading: false, problem: null, open: null, done: {}, settledSince: [], moveProblems: [], busy: [], refused: {} };
+export const NO_UPDATES: UpdatesShown = { viewing: false, files: null, loading: false, problem: null, open: null, done: {}, settledSince: [], moveProblems: [], settings: [], settingsDone: {}, busy: [], refused: {} };
 export const NO_FILES: FilesShown = { browse: NO_BROWSE, tabs: [], active: null, open: null, closing: null, tree: {}, acting: null, pins: null, versioned: null, uploadLimit: null, suggestions: { list: null, problem: null, editing: null, levels: {} }, agents: null, stack: null, apply: NO_APPLY, busy: false, refusal: null, deleting: null, pinning: { agents: [], typed: "", level: null }, updates: NO_UPDATES };
 
 /** The entry the listing holds for a path, among those read. */
@@ -579,7 +583,7 @@ export function filesControl(
   const readUpdates = (): void => {
     updates({ loading: true, problem: null });
     calls.updates().then(
-      (got) => updates({ files: got.files, settledSince: got.done, moveProblems: got.moveProblems, loading: false, problem: null }),
+      (got) => updates({ files: got.files, settledSince: got.done, moveProblems: got.moveProblems, settings: got.settings, loading: false, problem: null }),
       (error: unknown) => updates({ loading: false, problem: errorWords(error) }),
     );
   };
@@ -704,13 +708,13 @@ export function filesControl(
   const fileOf = (key: string): FileUpdate | undefined => shown.updates.files?.find((f) => updateKey(f) === key);
   const refuse = (key: string, error: unknown): void => updates({ busy: shown.updates.busy.filter((k) => k !== key), refused: { ...shown.updates.refused, [key]: errorWords(error) } });
   /** Says, under a file's row, that it is open here with text not saved, and whether it is: no update is brought into such a file, nor is it taken away, under his hands. */
-  const heldOpen = (file: FileUpdate): boolean => {
+  const heldOpen = (file: Pick<FileUpdate, "chat" | "path" | "level" | "chats">): boolean => {
     const held = inViewOf(file, calls.chat) && shown.tabs.some((t) => t.path === file.path && unsaved(t));
     if (held) refuse(updateKey(file), new Error(`${file.path} is open with changes you have not saved: save them or close it first.`));
     return held;
   };
   /** A tab of a file of this view whose text RPE has just changed or taken away, where it holds nothing unsaved: read again where it stands, or closed. */
-  const reread = (file: FileUpdate, gone: boolean): void => {
+  const reread = (file: Pick<FileUpdate, "path" | "level" | "chats">, gone: boolean): void => {
     const tab = shown.tabs.find((t) => t.path === file.path);
     if (tab === undefined || unsaved(tab) || !inViewOf(file, calls.chat)) return;
     const was = shown.active;
@@ -734,6 +738,22 @@ export function filesControl(
           updates({ busy, done: { ...shown.updates.done, [key]: { file, did: got.did, version: got.version } } });
           if (got.did !== "kept") reread(file, got.did === "shipped" || got.did === "carried");
         }
+      } catch (error) {
+        refuse(key, error);
+      }
+    }
+    refresh();
+  };
+  /** Carries the settings of each of `configs` that name moved files to the new names, one after another; each row then says so, and the list is read again. */
+  const carrying = async (configs: readonly MovedSettings[]): Promise<void> => {
+    const keys = configs.map(updateKey);
+    updates({ busy: [...shown.updates.busy, ...keys] });
+    for (const config of configs) {
+      const key = updateKey(config);
+      try {
+        const got = await calls.applyUpdate(config, "carry", config.hash);
+        updates({ busy: shown.updates.busy.filter((k) => k !== key), settingsDone: { ...shown.updates.settingsDone, [key]: { settings: config, version: got.version } } });
+        reread(config, false);
       } catch (error) {
         refuse(key, error);
       }
@@ -1092,6 +1112,11 @@ export function filesControl(
       );
     },
     applyUpdate(key, how) {
+      const named = shown.updates.settings.find((c) => updateKey(c) === key);
+      if (named !== undefined) {
+        if (how === "carry" && !shown.updates.busy.includes(key) && !heldOpen(named)) void carrying([named]);
+        return;
+      }
       const file = fileOf(key);
       if (file === undefined || shown.updates.busy.includes(key) || (how !== "keep" && heldOpen(file))) return;
       // Places both changed are his to settle, in the editor; everything else is done at the press.
@@ -1101,6 +1126,9 @@ export function filesControl(
     applyClean() {
       const clean = (shown.updates.files ?? []).filter((f) => f.settled === null && shown.updates.done[updateKey(f)] === undefined && !shown.updates.busy.includes(updateKey(f)) && appliesCleanly(f) && !heldOpen(f));
       if (clean.length > 0) void applying(clean, (f) => (f.moved === undefined ? "merge" : "carry"));
+      // Settings that name moved files carry with nothing to settle: they go at the same press.
+      const named = shown.updates.settings.filter((c) => shown.updates.settingsDone[updateKey(c)] === undefined && !shown.updates.busy.includes(updateKey(c)) && !heldOpen(c));
+      if (named.length > 0) void carrying(named);
     },
     putBack(key) {
       const done = shown.updates.done[key];

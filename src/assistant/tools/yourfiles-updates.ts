@@ -8,7 +8,7 @@
 
 import { oneOf, TEXT, YES_NO } from "../../iface/kit";
 import { MERGE_MARKS, type MergeMarks } from "../../tree/merge";
-import { UPDATE_HOWS, type FileUpdate } from "../../tree/updates";
+import { UPDATE_HOWS, type FileUpdate, type MovedSettings } from "../../tree/updates";
 import { type AssistantCall, type AssistantSpec, receipt } from "../kit";
 import { acting, flagOf, jsonOf, problemsOf, textOf } from "./yourfiles-support";
 
@@ -20,6 +20,11 @@ function marksOf(call: AssistantCall): MergeMarks {
 /** The marks as an answer's line names them, each with its words. */
 function markFields(marks: MergeMarks) {
   return { open: `${MERGE_MARKS.open} ${marks.mine}`.trimEnd(), middle: MERGE_MARKS.middle, close: `${MERGE_MARKS.close} ${marks.theirs}`.trimEnd() };
+}
+
+/** A config's settings that name moved files, as a line says them: each entry, the file it named, and what carrying writes. */
+function namesOf(settings: MovedSettings): string {
+  return settings.names.map((n) => `${n.key} ${n.entry} (${n.from}, moved to ${n.moved}) → ${n.to}`).join("; ");
 }
 
 /** What a moved file's line says after the line of one file read alone: the new place, whether it can be carried there, the names of his config it carries, and what reads the copy where it stands. Null for a file that did not move. */
@@ -44,7 +49,10 @@ const fileUpdatesList: AssistantSpec = {
       const marks = marksOf(call);
       const reply = call.reply();
       if (path !== undefined && path !== "") {
-        const one = (await files.updatesWaiting(call.scope.user, { chat, path, marks })).files[0];
+        const read = await files.updatesWaiting(call.scope.user, { chat, path, marks });
+        const one = read.files[0];
+        const named = read.settings[0];
+        if (named !== undefined) return reply.line("settings_read", { path: named.path, level: named.level, hash: named.hash, n: named.names.length, one: named.names.length === 1, names: namesOf(named) }).data(jsonOf(named));
         if (one === undefined) return reply.line("update_none_for", { path });
         const places = one.merged?.conflicts.length ?? 0;
         const moved = movedFields(one);
@@ -55,12 +63,14 @@ const fileUpdatesList: AssistantSpec = {
       }
       const everywhere = flagOf(args, "all") || chat === null;
       const listed = await files.updatesWaiting(call.scope.user, { chat: everywhere ? null : chat, marks });
-      if (listed.files.length === 0) return reply.line("updates_none", { everywhere });
+      const configs = listed.settings.length;
+      if (listed.files.length === 0 && configs === 0) return reply.line("updates_none", { everywhere });
       const settled = listed.files.length - listed.waiting;
       const moved = listed.files.filter((f) => f.moved !== undefined && f.settled === null).length;
       const problems = listed.moveProblems.length;
-      reply.line("updates_listed", { n: listed.files.length, one: listed.files.length === 1, waiting: listed.waiting, one_waiting: listed.waiting === 1, settled, any_settled: settled > 0, everywhere });
+      if (listed.files.length > 0) reply.line("updates_listed", { n: listed.files.length, one: listed.files.length === 1, waiting: listed.waiting, one_waiting: listed.waiting === 1, settled, any_settled: settled > 0, everywhere });
       if (moved > 0) reply.line("updates_moved", { n: moved, one: moved === 1 });
+      if (configs > 0) reply.line("settings_moved", { n: configs, one: configs === 1, configs: listed.settings.map((c) => `${c.path} (${namesOf(c)})`).join("; ") });
       if (problems > 0) reply.line("moves_problems", { n: problems, one: problems === 1 });
       return reply.data(jsonOf(listed));
     });
@@ -94,7 +104,8 @@ const fileUpdateApply: AssistantSpec = {
         return reply.line("update_unsettled", { ...said, n: places, one: places === 1, carry: how === "carry", ...markFields(marks) }).data(jsonOf({ ...data, merged: done.merged }));
       }
       // A merge asked for that took the file away: the copy held nothing of the user's, or came out the shipped file itself. A moved file's copy taken so leaves the shipped file at the new name in force.
-      const lines = { merged: "update_merged", shipped: done.to === undefined ? "update_shipped" : "update_shipped_moved", kept: "update_kept", written: "update_written", carried: "update_carried" } as const;
+      // A config's settings carried answer with no new place: the config itself was written.
+      const lines = { merged: "update_merged", shipped: done.to === undefined ? "update_shipped" : "update_shipped_moved", kept: "update_kept", written: "update_written", carried: done.to === undefined ? "settings_carried" : "update_carried" } as const;
       return receipt(reply.line(lines[done.did], { ...said, asked_merge: how === "merge" || how === "carry" }).data(data), { changed: done.did === "carried" && done.to !== undefined ? [done.path, done.to] : [done.path], changes: [] });
     });
   },

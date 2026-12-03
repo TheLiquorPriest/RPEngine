@@ -200,18 +200,24 @@ export class OwnFiles {
   }
 
   /**
-   * Carries the names of a moved file in the config of `level`, in one write: each `stack.off` entry that names the item `off.from`
-   * names `off.to` in its place, and each `stack.pins` entry whose file is written as a key of `pins` names that key's value; each stays
-   * where it stands in its list, and the rest of the config, its comments and its layout, is kept. The config's text before is kept as an
-   * earlier version, as a save keeps it. Nothing named changes nothing. The config's path, where it was written.
+   * Carries the names of moved files in the config of `level`, in one write: each `stack.off` entry that names an item that is a key of
+   * `off` names that key's value in its place, and each `stack.pins` entry whose file is written as a key of `pins` names that key's value;
+   * each stays where it stands in its list, and the rest of the config, its comments and its layout, is kept. The config's text before is
+   * kept as an earlier version, as a save keeps it. With `expect`, the hash a read of the config gave, only if it is still as that read
+   * found it: else nothing is written and the refusal is a 409 that names its hash now. Nothing named changes nothing. The config's path,
+   * where it was written.
    */
-  async carryNames(user: string, loc: ChatLocation, level: LayerLevel, off: { from: string; to: string }, pins: ReadonlyMap<string, string>): Promise<string | null> {
+  async carryNames(user: string, loc: ChatLocation, level: LayerLevel, off: ReadonlyMap<string, string>, pins: ReadonlyMap<string, string>, expect?: string): Promise<string | null> {
     const layers = treeLayers();
     const config = await this.#config(loc, level, OFF_KEY);
     return await oneFileAtATime(config.disk, async () => {
       const text = (await readText(config.disk)) ?? "";
+      if (expect !== undefined) {
+        const now = await hashOf(config.disk);
+        if (now !== expect) throw new RouteError(409, `${config.path} ${now === null ? "is gone" : "has changed"} since it was read: nothing was written.`, { hash: now });
+      }
       const offs = changedList(text, config.path, OFF_KEY, nameList, "a list of names", (names) => {
-        const carried = names.map((n) => (writtenItem(n, layers) === off.from ? off.to : n));
+        const carried = names.map((n) => off.get(writtenItem(n, layers)) ?? n);
         return carried.filter((n, i) => carried.findIndex((m) => writtenItem(m, layers) === writtenItem(n, layers)) === i);
       });
       const withOffs = offs ?? text;

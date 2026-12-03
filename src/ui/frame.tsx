@@ -314,21 +314,23 @@ export function lackedBy(word: ExtensionWord): readonly MissingPermissionShown[]
  * a copy of his own of, that his copies stand as he left them, and the way to the list of them, where each is taken or kept.
  * Nothing while none waits. `onList` is null on the list itself.
  */
-export function UpdatesNotice(props: { waiting: number; moved?: number; onList: (() => void) | null }) {
+export function UpdatesNotice(props: { waiting: number; moved?: number; settings?: number; onList: (() => void) | null }) {
   const { onList } = props;
-  if (props.waiting === 0) return null;
-  const one = props.waiting === 1;
   const moved = props.moved ?? 0;
-  // The copies of shipped files that moved to a new name are counted among those changed.
+  const settings = props.settings ?? 0;
+  if (props.waiting === 0 && settings === 0) return null;
+  const one = props.waiting === 1;
+  // The copies of shipped files that moved to a new name are counted among those changed; his settings that name such files beside them.
   const movedWords = moved === 0 ? "" : one ? "; it moved to a new name" : moved === props.waiting ? "; all of them moved to new names" : `; ${num(moved)} of them moved to a new name`;
+  const settingsWords = settings === 1 ? "the settings of one of your configs name a shipped file that moved to a new name" : `the settings of ${num(settings)} of your configs name shipped files that moved to new names`;
+  const files = props.waiting === 0 ? "" : `${one ? "An update changed a shipped file you keep your own copy of" : `An update changed ${num(props.waiting)} shipped files you keep your own copy of`}${movedWords}`;
+  const title = settings === 0 ? files : files === "" ? `${settingsWords.charAt(0).toUpperCase()}${settingsWords.slice(1)}` : `${files}; ${settingsWords}`;
   return (
-    <Banner
-      tone="warn"
-      icon="alert"
-      title={`${one ? "An update changed a shipped file you keep your own copy of" : `An update changed ${num(props.waiting)} shipped files you keep your own copy of`}${movedWords}`}
-      {...(onList === null ? {} : { actions: <Button onClick={onList}>{one ? "See it" : "See them"}</Button> })}
-    >
-      <span data-updates-waiting={props.waiting}>{one ? "Your copy stands as you left it" : "Your copies stand as you left them"}, so what the update brought does not reach your agents until you take it.</span>
+    <Banner tone="warn" icon="alert" title={title} {...(onList === null ? {} : { actions: <Button onClick={onList}>{props.waiting + settings === 1 ? "See it" : "See them"}</Button> })}>
+      <span data-updates-waiting={props.waiting}>
+        {props.waiting === 0 ? "" : `${one ? "Your copy stands as you left it" : "Your copies stand as you left them"}, so what the update brought does not reach your agents until you take it.`}
+        {settings === 0 ? "" : `${props.waiting === 0 ? "" : " "}Settings that name a file that moved no longer reach it under its new name until you carry them.`}
+      </span>
     </Banner>
   );
 }
@@ -367,7 +369,7 @@ export function Frame(props: { route: Route; pages?: readonly PageEntry[] }) {
         {/* The web app is always on the direct road (plan §4.3): it says its road only while it is not on it. */}
         {app.shell === "web" && state.phase === "direct" ? null : <RoadLine state={state} onRetry={() => app.client.reconnect()} />}
         {blocked ? null : notice}
-        {blocked || updates === null ? null : <UpdatesNotice waiting={updates.waiting} moved={movedWaiting(updates)} onList={listing ? null : () => app.go({ page: "files", chat: props.route.chat ?? null, at: [UPDATES_VIEW] })} />}
+        {blocked || updates === null ? null : <UpdatesNotice waiting={updates.waiting} moved={movedWaiting(updates)} settings={updates.settings.length} onList={listing ? null : () => app.go({ page: "files", chat: props.route.chat ?? null, at: [UPDATES_VIEW] })} />}
       </div>
       <div class="rpe-frame" data-blocked={blocked ? "yes" : "no"}>
         <div class="rpe-frame-page" aria-hidden={blocked ? "true" : undefined} {...(blocked ? { inert: true } : {})}>

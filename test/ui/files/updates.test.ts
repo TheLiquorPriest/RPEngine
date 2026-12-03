@@ -72,7 +72,7 @@ describe("what an update left waiting, on the pages", () => {
     // The list is asked for every chat's levels, whatever chat the page is on.
     expect(lists()).toHaveLength(1);
     expect(lists()[0]?.query).toBeUndefined();
-    lists()[0]?.answer({ waiting: 5, files: ALL, done: [], moveProblems: [] });
+    lists()[0]?.answer({ waiting: 5, files: ALL, done: [], moveProblems: [], settings: [] });
     await settle();
     expect(last.updates.viewing).toBe(true);
 
@@ -108,7 +108,7 @@ describe("what an update left waiting, on the pages", () => {
     applies().at(-1)?.answer(applied(SCRIBE, "merged"));
     await settle();
     expect(lists()).toHaveLength(2);
-    lists()[1]?.answer({ waiting: 4, files: ALL.filter((f) => f !== SCRIBE), done: [], moveProblems: [] });
+    lists()[1]?.answer({ waiting: 4, files: ALL.filter((f) => f !== SCRIBE), done: [], moveProblems: [], settings: [] });
     await settle();
     page = view(last, CHAT);
     expect(textOf(rowOf(page.tree, "data-update-done", SCRIBE.path))).toContain("Applied: your file now holds the update's changes with your own. Its text as it was is kept as an earlier version.");
@@ -147,7 +147,7 @@ describe("what an update left waiting, on the pages", () => {
     control.applyUpdate(updateKey(TIDES), "merge");
     const detail = asked.filter((a) => a.key === "GET /api/v1/files-updates" && sent(a.query, "path") === TIDES.path).at(-1);
     expect(detail?.query).toEqual({ chat: CHAT, path: TIDES.path, level: "chat" });
-    detail?.answer({ waiting: 1, files: [{ ...TIDES, lines: [], merged: { text: merged, conflicts: [{ line: 2, part: "body", mine: ["Mine at ebb."], theirs: ["Theirs at ebb."] }, { line: 8, part: "body", mine: ["Mine at flood."], theirs: ["Theirs at flood."] }] } }], done: [], moveProblems: [] });
+    detail?.answer({ waiting: 1, files: [{ ...TIDES, lines: [], merged: { text: merged, conflicts: [{ line: 2, part: "body", mine: ["Mine at ebb."], theirs: ["Theirs at ebb."] }, { line: 8, part: "body", mine: ["Mine at flood."], theirs: ["Theirs at flood."] }] } }], done: [], moveProblems: [], settings: [] });
     asked.filter((a) => a.key === "GET /api/v1/files/*" && a.params["*"] === TIDES.path).at(-1)?.answer({ path: TIDES.path, level: "chat", kind: "yours", bytes: mine.length, hash: TIDES.hash, editable: true, text: mine, more: false });
     await settle();
     expect(last.updates.viewing).toBe(false);
@@ -175,7 +175,7 @@ describe("what an update left waiting, on the pages", () => {
     let last: FilesShown = NO_FILES;
     const elsewhere: string[] = [];
     const control = filesControl(filesCalls(client, null), () => ({ entries: 5, bytes: 1000 }), (s) => (last = s), { folder: "", file: null, updates: true }, () => undefined, (file) => elsewhere.push(file.path));
-    asked.find((a) => a.key === "GET /api/v1/files-updates")?.answer({ waiting: 5, files: ALL, done: [], moveProblems: [] });
+    asked.find((a) => a.key === "GET /api/v1/files-updates")?.answer({ waiting: 5, files: ALL, done: [], moveProblems: [], settings: [] });
     await settle();
     control.applyClean();
     const applies = () => asked.filter((a) => a.key === "POST /api/v1/files-updates/apply");
@@ -195,7 +195,7 @@ describe("what an update left waiting, on the pages", () => {
     expect(elsewhere).toEqual([TIDES.path]);
     // What the update changed is read for one file when it is opened, and shown line by line.
     control.updateLines(updateKey(OWN));
-    asked.filter((a) => a.key === "GET /api/v1/files-updates" && sent(a.query, "path") === OWN.path).at(-1)?.answer({ waiting: 1, files: [{ ...OWN, lines: [{ op: "removed", text: "No bells after dusk." }, { op: "added", text: "No bells after the evening gun." }], merged: null }], done: [], moveProblems: [] });
+    asked.filter((a) => a.key === "GET /api/v1/files-updates" && sent(a.query, "path") === OWN.path).at(-1)?.answer({ waiting: 1, files: [{ ...OWN, lines: [{ op: "removed", text: "No bells after dusk." }, { op: "added", text: "No bells after the evening gun." }], merged: null }], done: [], moveProblems: [], settings: [] });
     await settle();
     expect(textOf(rowOf(view(last, null).tree, "data-update", OWN.path))).toContain("+ No bells after the evening gun.");
     control.stop();
@@ -213,7 +213,7 @@ describe("what an update left waiting, on the pages", () => {
     const { client, asked } = askingClient();
     let last: FilesShown = NO_FILES;
     const control = filesControl(filesCalls(client, CHAT), () => ({ entries: 5, bytes: 1000 }), (s) => (last = s), { folder: "", file: null, updates: true });
-    asked.find((a) => a.key === "GET /api/v1/files-updates")?.answer({ waiting: 4, files: [SWIPE, DELETE, TAKEN, TURN], done: [], moveProblems: [{ list: "moves/rpe.yml", from: "OLD.md", kind: "loop", detail: null }] });
+    asked.find((a) => a.key === "GET /api/v1/files-updates")?.answer({ waiting: 4, files: [SWIPE, DELETE, TAKEN, TURN], done: [], moveProblems: [{ list: "moves/rpe.yml", from: "OLD.md", kind: "loop", detail: null }], settings: [] });
     await settle();
     const page = view(last, CHAT);
     expect(page.text).toContain("The moves of OLD.md in moves/rpe.yml come back on themselves");
@@ -242,7 +242,7 @@ describe("what an update left waiting, on the pages", () => {
 
     // A carry with a place to settle opens the merge in the editor, and saving it carries what he settled to the new name.
     control.applyUpdate(updateKey(SWIPE), "carry");
-    asked.filter((a) => a.key === "GET /api/v1/files-updates" && sent(a.query, "path") === SWIPE.path).at(-1)?.answer({ waiting: 1, files: [{ ...SWIPE, lines: [], merged: { text: "<<<<<<< yours\nMine.\n=======\nTheirs.\n>>>>>>> the update\n", conflicts: [{ line: 1, part: "body", mine: ["Mine."], theirs: ["Theirs."] }] } }], done: [], moveProblems: [] });
+    asked.filter((a) => a.key === "GET /api/v1/files-updates" && sent(a.query, "path") === SWIPE.path).at(-1)?.answer({ waiting: 1, files: [{ ...SWIPE, lines: [], merged: { text: "<<<<<<< yours\nMine.\n=======\nTheirs.\n>>>>>>> the update\n", conflicts: [{ line: 1, part: "body", mine: ["Mine."], theirs: ["Theirs."] }] } }], done: [], moveProblems: [], settings: [] });
     asked.filter((a) => a.key === "GET /api/v1/files/*" && a.params["*"] === SWIPE.path).at(-1)?.answer({ path: SWIPE.path, level: "chat", kind: "yours", bytes: 6, hash: SWIPE.hash, editable: true, text: "Mine.\n", more: false });
     await settle();
     expect(last.open).toMatchObject({ path: SWIPE.path, settling: { places: 1, carry: true } });
@@ -253,6 +253,36 @@ describe("what an update left waiting, on the pages", () => {
     await settle();
     expect(last.open).toMatchObject({ path: "workflows/swipe.md", settling: null });
     expect(last.updates.done[updateKey(SWIPE)]).toMatchObject({ did: "carried", version: 4242 });
+    control.stop();
+  });
+
+  test("a config whose settings name a file that moved is its own row, counted in the notice, and carried at his press or with every clean one", async () => {
+    const CONFIG = { chat: null, chats: [], path: "@global/RPE-global.yml", level: "global" as const, character: null, folder: null, hash: "hash-of-config", names: [{ key: "stack.off" as const, entry: "SWIPE", to: "workflows/swipe", from: "@shipped/SWIPE.md", moved: "@shipped/workflows/swipe.md" }] };
+    const notice = textOf(expand(h(UpdatesNotice, { waiting: 0, settings: 1, onList: () => undefined })));
+    expect(notice).toContain("The settings of one of your configs name a shipped file that moved to a new name");
+    expect(notice).toContain("no longer reach it under its new name until you carry them");
+    expect(textOf(expand(h(UpdatesNotice, { waiting: 2, settings: 3, onList: () => undefined })))).toContain("An update changed 2 shipped files you keep your own copy of; the settings of 3 of your configs name shipped files that moved to new names");
+
+    const { client, asked } = askingClient();
+    let last: FilesShown = NO_FILES;
+    const control = filesControl(filesCalls(client, CHAT), () => ({ entries: 5, bytes: 1000 }), (s) => (last = s), { folder: "", file: null, updates: true });
+    asked.find((a) => a.key === "GET /api/v1/files-updates")?.answer({ waiting: 0, files: [], done: [], moveProblems: [], settings: [CONFIG] });
+    await settle();
+    const page = view(last, CHAT);
+    const row = textOf(elements(page.tree).find((e) => e.props["data-update-settings"] === CONFIG.path));
+    expect(row).toContain("Your settings here name SWIPE (in stack.off), which moved to @shipped/workflows/swipe.md.");
+    expect(row).toContain("Until you carry it, this setting no longer reaches its file under the new name.");
+    expect(page.text).toContain("Apply to all that merge cleanly (1)");
+    press(page.tree, "Carry to the new names");
+    expect(page.calls).toEqual(["update:carry:|@global/RPE-global.yml"]);
+
+    control.applyClean();
+    const applies = asked.filter((a) => a.key === "POST /api/v1/files-updates/apply");
+    expect(applies.map((a) => a.body)).toEqual([{ path: CONFIG.path, level: "global", how: "carry", expect: CONFIG.hash }]);
+    applies[0]?.answer({ path: CONFIG.path, level: "global", chat: null, did: "carried", hash: "hash-after", gone: false, version: 77, file: null, merged: null, names: 1 });
+    await settle();
+    expect(last.updates.settingsDone[updateKey(CONFIG)]).toMatchObject({ version: 77 });
+    expect(view(last, CHAT).text).toContain("Your settings here now name the files under their new names.");
     control.stop();
   });
 });

@@ -15,7 +15,7 @@ import type { Pruned } from "./retention";
 import type { ChatStorage, NoteFile, NoteFiles, TreeStorage } from "./storage";
 import type { SuggestionState, TreeSuggestion } from "./suggestions";
 import type { MovesProblem } from "./moves";
-import type { FileUpdate, SettledFile, UpdateDid, UpdateHow } from "./updates";
+import type { FileUpdate, MovedSettings, SettledFile, UpdateDid, UpdateHow } from "./updates";
 import type { FileVersionRow } from "./versions";
 
 const T = shape.text();
@@ -352,6 +352,33 @@ const moveProblem = shape.named(
 );
 type MoveProblemMirrored = Holds<Exactly<Infer<typeof moveProblem>, MovesProblem>>;
 
+const movedSettings = shape.named(
+  "MovedSettings",
+  "One of the user's configs whose settings name shipped files the shippers' moves lists moved: until he carries them, those settings no longer reach the files under their new names. Carrying them (an apply of the config's path with `carry`) writes each new name in place of the old in one write, the config's old text kept as an earlier version.",
+  shape.object({
+    chat: field(nullable(T), "A chat whose view names the config by `path`, to send with it; null for the global level's."),
+    chats: field(shape.list(T), "Every chat whose view holds the config: none for the global level's, one for a chat's, each chat of the character for a character's."),
+    path: field(T, "The config's path in that chat's view."),
+    level: ownLevel,
+    character: field(nullable(T), "The folder of the character (or group) its level is or sits in; null for the global level's."),
+    folder: field(nullable(T), "For a chat's config, the chat's folder; null otherwise."),
+    hash: field(T, "The SHA-256 of the config now: send it as an apply's `expect`."),
+    names: field(
+      shape.list(
+        shape.object({
+          key: shape.oneOf("stack.off", "stack.pins"),
+          entry: field(T, "The entry as written."),
+          to: field(T, "What carrying writes in its place: the new name, or for a pin the file at the new place."),
+          from: field(T, "The shipped file the entry names, which moved."),
+          moved: field(T, "The shipped file it moved to."),
+        }),
+      ),
+      "Each setting of the config that names a moved file.",
+    ),
+  }),
+);
+type SettingsMirrored = Holds<Exactly<Infer<typeof movedSettings>, MovedSettings>>;
+
 export const fileUpdatesReply = shape.named(
   "FileUpdatesReply",
   "The user's own files that stand behind the shipped files of their names, those he settled among them, how many wait, what he settled since the last update, and what of the shippers' moves lists is offered nothing.",
@@ -359,6 +386,7 @@ export const fileUpdatesReply = shape.named(
     waiting: field(N, "How many of them wait: are not settled."),
     files: shape.list(fileUpdate),
     done: field(shape.list(settledFile), "Every file whose update he settled since the last update that changed a shipped file, oldest first, whether or not it still stands behind; none where one file alone was asked for."),
+    settings: field(shape.list(movedSettings), "Each config of the user's, at his global level and the levels read, whose settings name shipped files that moved, waiting to be carried to the new names; with `path` naming a config, that one."),
     moveProblems: field(shape.list(moveProblem), "Each entry of the shippers' moves lists (`@shipped/moves/*.yml`) that is offered nothing, with why: a copy of the file it names is listed as its shipped file being taken away, with nothing to carry it to."),
   }),
 );
@@ -379,7 +407,7 @@ export const fileUpdateApplyBody = shape.named(
   "One of the user's own files that stands behind the shipped file of its name, and what to do with the update that waits for it.",
   shape.object({
     chat: opt(nullable(T), "The chat whose view names the file; none for a file of every chat."),
-    path: field(T, "The file's path in that view, as the list gives it."),
+    path: field(T, "The file's path in that view, as the list gives it; with `carry`, a config's path to carry its settings that name moved files."),
     level: opt(ownLevel, "The level the user's own file is at, where `path` names another level's file of its name; left out, the file at `path` itself."),
     how: updateHow,
     expect: opt(T, "The `hash` the list gave for the file. Nothing is written or removed unless the file is still as it was then: if it has changed since (or is gone), the answer is 409 with `hash`, the file's hash now (null where it is gone). Left out, the file as this call reads it."),
@@ -403,7 +431,7 @@ export const fileUpdateAppliedReply = shape.named(
     file: field(nullable(treeFileRow), "The file as the listing now shows it (for `carried`, the file at the new name); null where it was taken away."),
     merged: field(nullable(mergedText), "For `none`: the merged text with the places to settle marked; null otherwise."),
     to: opt(T, "For a moved file carried or taken away: where the file in force now is, the user's at the new name (`carried`) or the shipped one there (`shipped`)."),
-    names: opt(N, "For a moved file carried or taken away: how many entries of the user's config at its level that named the old item now name the new one."),
+    names: opt(N, "For a moved file carried or taken away: how many entries of the user's config at its level that named the old item now name the new one. For a config's settings carried: how many were."),
   }),
 );
 

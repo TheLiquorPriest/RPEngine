@@ -169,7 +169,7 @@ describe("the updates that wait for the user's own files, over a real tree", () 
     await files.write(OWNER, { chat: null, path: "@shipped/.agents/gm.md", level: "global", text: GM_MINE });
     await files.write(OWNER, { chat: null, path: "@shipped/ALL-AGENTS.md", level: "global", text: SHIPPED["ALL-AGENTS.md"] ?? "" });
     await files.write(OWNER, { chat: null, path: "@shipped/.rules/quiet.md", level: "global", text: "---\ndescription: A rule of my own under its name.\nagents: [gm]\n---\nThe harbour never sleeps.\nBells at every hour.\n" });
-    expect(await files.updatesWaiting(OWNER, { chat: null })).toEqual({ waiting: 0, files: [], done: [], moveProblems: [] });
+    expect(await files.updatesWaiting(OWNER, { chat: null })).toEqual({ waiting: 0, files: [], done: [], moveProblems: [], settings: [] });
 
     await update({ ".agents/gm.md": GM_NEW, "ALL-AGENTS.md": "Every agent reads this, at every turn.\n", ".rules/quiet.md": QUIET.replace("No bells after dusk.", "No bells after the evening gun.") });
     const listed = await files.updatesWaiting(OWNER, { chat: null });

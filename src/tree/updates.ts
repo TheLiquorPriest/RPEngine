@@ -194,6 +194,31 @@ export interface MovedName {
   to: string;
 }
 
+/** A setting of the user's that names a shipped file the moves lists moved: the key, the entry as written, what carrying writes in its place, and the shipped file it named and the one it moved to, by their paths in the view. */
+export interface SettingName {
+  key: "stack.off" | "stack.pins";
+  entry: string;
+  to: string;
+  from: string;
+  moved: string;
+}
+
+/**
+ * One of the user's configs whose settings name shipped files the moves lists moved, as the list of updates gives it: where it is (as a
+ * file of the list is), its hash (an apply's `expect`), and each such name. Until he carries them, those settings no longer reach the
+ * files under their new names.
+ */
+export interface MovedSettings {
+  chat: string | null;
+  chats: string[];
+  path: string;
+  level: "global" | "character" | "chat";
+  character: string | null;
+  folder: string | null;
+  hash: string;
+  names: SettingName[];
+}
+
 /** A file of the user's whose update he settled since the last update, as the list of updates gives it: where it is, and when he settled it. */
 export interface SettledFile {
   path: string;

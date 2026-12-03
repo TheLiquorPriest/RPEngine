@@ -9,7 +9,7 @@
 // names carried, the copy taken away and kept as an earlier version), kept where it is, or taken away; where a file of his stands at
 // the new name already, carrying is not offered and the row says why. A copy of a file whose parts went to other files says where.
 
-import type { FileUpdate, MoveProblem, SettledFile } from "../../../shared/api";
+import type { FileUpdate, MovedSettings, MoveProblem, SettledFile } from "../../../shared/api";
 import { Badge, Banner, Button, Disclosure, Empty } from "../../../frontend/components";
 import { inViewOf, updateKey } from "../../updates";
 import { counted, when } from "../../words";
@@ -182,9 +182,9 @@ const DONE_WORDS: Readonly<Record<UpdateDone["did"], string>> = {
 /** What a row says was done with a file's update. */
 function doneWords(done: UpdateDone): string {
   const moved = done.file.moved;
-  if (done.did === "carried" && moved !== undefined) return `Carried to ${moved.to}, with the update's changes and your own. Your copy at the old name is taken away; what it held is kept as an earlier version.`;
+  if (done.did === "carried" && moved !== undefined) return `Carried to ${moved.to}, with the update's changes and your own. Your copy at the old name is taken away; what it held is kept as an earlier version. Bringing it back does not take away the file at the new name, nor put your settings back to the old name.`;
   if (done.did === "shipped" && moved !== undefined) return `${DONE_WORDS.shipped} The shipped file at ${moved.shipped} is in force.`;
-  if (done.did === "back" && moved !== undefined) return "Your copy is back at its old name. Anything written at the new name stays there.";
+  if (done.did === "back" && moved !== undefined) return "Your copy is back at its old name; the file at the new name and the settings carried to it stay as they are.";
   return done.did === "shipped" && !done.file.gone ? `${DONE_WORDS.shipped} The shipped file is in force.` : DONE_WORDS[done.did];
 }
 
@@ -263,6 +263,37 @@ function UpdateItem(props: UpdateActions & { file: FileUpdate; chat: string | nu
   );
 }
 
+/** One of his configs whose settings name shipped files that moved: what each names and where its file went, that they no longer reach it until carried, and the press that carries them. */
+function SettingsItem(props: { settings: MovedSettings; chat: string | null; busy: boolean; refused: string | undefined; onCarry(): void }) {
+  const { settings } = props;
+  return (
+    <li class="lre-stack rpe-suggestion" data-update-settings={settings.path} data-update-level={settings.level}>
+      <p class="rpe-line">
+        <code class="lre-id rpe-strong">{settings.path}</code> <Badge>{whereWords(settings, props.chat)}</Badge>
+      </p>
+      <ul class="rpe-plain">
+        {settings.names.map((n) => (
+          <li key={`${n.key}\n${n.entry}`} class="rpe-line">
+            Your settings here name <code class="lre-id">{n.entry}</code> (in <code class="lre-id">{n.key}</code>), which moved to <code class="lre-id">{n.moved}</code>.
+          </li>
+        ))}
+      </ul>
+      <p class="rpe-line">Until you carry {settings.names.length === 1 ? "it" : "them"}, {settings.names.length === 1 ? "this setting no longer reaches its file" : "these settings no longer reach their files"} under the new name.</p>
+      {props.refused === undefined ? null : (
+        <Banner tone="neg" icon="alert" title="RPE did not do that">
+          <span>{props.refused}</span>
+        </Banner>
+      )}
+      <div class="lre-inline rpe-wrap">
+        <Button size="sm" variant="primary" busy={props.busy} onClick={props.onCarry}>
+          Carry to the new names
+        </Button>
+      </div>
+      <p class="rpe-meta">Carrying writes {settings.names.map((n) => n.to).join(", ")} in place of the old, in one write; your comments stay, and the config's text as it was is kept as an earlier version.</p>
+    </li>
+  );
+}
+
 /** Where the parts of a shipped file that was split went: said, never carried. */
 function SplitLine(props: { parts: readonly string[] }) {
   return (
@@ -326,6 +357,9 @@ export function UpdatesList(props: UpdateActions & { chat: string | null; update
   const shown = new Set([...done.map(([key]) => key), ...settled.map(updateKey)]);
   const kept = updates.settledSince.filter((f) => !shown.has(updateKey(f)));
   const clean = waiting.filter(appliesCleanly);
+  const named = updates.settings.filter((c) => updates.settingsDone[updateKey(c)] === undefined);
+  const carried = Object.entries(updates.settingsDone);
+  const presses = clean.length + named.length;
   return (
     <div class="lre-stack" data-updates={waiting.length}>
       <div class="lre-spread">
@@ -359,19 +393,19 @@ export function UpdatesList(props: UpdateActions & { chat: string | null; update
         </Banner>
       )}
       {updates.files === null && updates.problem === null ? <p class="lre-muted rpe-line">Reading your files against the shipped ones…</p> : null}
-      {updates.files !== null && waiting.length === 0 && done.length === 0 && kept.length === 0 && settled.length === 0 ? (
+      {updates.files !== null && waiting.length === 0 && done.length === 0 && kept.length === 0 && settled.length === 0 && named.length === 0 && carried.length === 0 ? (
         <Empty icon="check" title="Nothing waits">
           <span>No file of your own stands behind a shipped file an update changed.</span>
         </Empty>
       ) : null}
-      {clean.length === 0 ? null : (
-        <div class="lre-stack" data-updates-clean={clean.length}>
+      {presses === 0 ? null : (
+        <div class="lre-stack" data-updates-clean={presses}>
           <div class="lre-inline rpe-wrap">
-            <Button variant="primary" busy={clean.some((f) => updates.busy.includes(updateKey(f)))} onClick={props.onUpdatesClean}>
-              {`Apply to all that merge cleanly (${clean.length})`}
+            <Button variant="primary" busy={[...clean, ...named].some((f) => updates.busy.includes(updateKey(f)))} onClick={props.onUpdatesClean}>
+              {`Apply to all that merge cleanly (${presses})`}
             </Button>
           </div>
-          <p class="rpe-meta">Each is written with the update's changes and your own, a copy of a file that moved written at its new name and taken away where it stood; a copy you changed nothing in is taken away for the shipped file, since nothing in it is yours. The text each held is kept as an earlier version.</p>
+          <p class="rpe-meta">Each is written with the update's changes and your own, a copy of a file that moved written at its new name and taken away where it stood; a copy you changed nothing in is taken away for the shipped file, since nothing in it is yours; settings that name a file that moved are carried to its new name. The text each held is kept as an earlier version.</p>
         </div>
       )}
       {waiting.length === 0 ? null : (
@@ -381,7 +415,14 @@ export function UpdatesList(props: UpdateActions & { chat: string | null; update
           ))}
         </ul>
       )}
-      {done.length === 0 && kept.length === 0 ? null : (
+      {named.length === 0 ? null : (
+        <ul class="lre-stack rpe-plain" data-updates-settings={named.length}>
+          {named.map((c) => (
+            <SettingsItem key={updateKey(c)} settings={c} chat={props.chat} busy={updates.busy.includes(updateKey(c))} refused={updates.refused[updateKey(c)]} onCarry={() => props.onUpdate(updateKey(c), "carry")} />
+          ))}
+        </ul>
+      )}
+      {done.length === 0 && kept.length === 0 && carried.length === 0 ? null : (
         <div class="lre-stack" data-updates-done>
           <span class="rpe-caption">Done since the last update</span>
           <ul class="lre-stack rpe-plain">
@@ -390,6 +431,14 @@ export function UpdatesList(props: UpdateActions & { chat: string | null; update
             ))}
             {kept.map((file) => (
               <SettledItem key={updateKey(file)} file={file} chat={props.chat} onOpen={props.onOpen} />
+            ))}
+            {carried.map(([key, c]) => (
+              <li key={key} class="lre-stack rpe-suggestion" data-update-settings-done={c.settings.path}>
+                <p class="rpe-line">
+                  <code class="lre-id rpe-strong">{c.settings.path}</code> <Badge>{whereWords(c.settings, props.chat)}</Badge>
+                </p>
+                <p class="rpe-line">Your settings here now name the files under their new names. The config's text as it was is kept as an earlier version.</p>
+              </li>
             ))}
           </ul>
         </div>
