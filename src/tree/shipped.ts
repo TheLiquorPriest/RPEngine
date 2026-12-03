@@ -17,6 +17,7 @@ import { chmod, cp, mkdir, readdir, readFile, rename, rm, stat } from "node:fs/p
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SHIPPED_FOLDER } from "./layout";
+import { isOsDropping } from "./view";
 
 /** RPE's own shipped folder: the repository's `guidance/`, or where the build put it (`scripts/build.ts` stamps `RPE_GUIDANCE_DIR`, relative to the bundle). */
 export const RPE_GUIDANCE = fileURLToPath(new URL(process.env.RPE_GUIDANCE_DIR ?? "../../guidance/", import.meta.url));
@@ -60,6 +61,7 @@ async function entriesBelow(folder: string): Promise<{ folders: string[]; copied
   const copied: string[] = [];
   const walk = async (at: string): Promise<void> => {
     for (const entry of await readdir(join(folder, at), { withFileTypes: true })) {
+      if (isOsDropping(entry.name)) continue;
       const path = at === "" ? entry.name : `${at}/${entry.name}`;
       if (entry.isDirectory()) {
         folders.push(path);
@@ -123,7 +125,7 @@ async function textsBelow(folder: string): Promise<Map<string, string>> {
     return out;
   }
   for (const d of found) {
-    if (!d.isFile()) continue;
+    if (!d.isFile() || isOsDropping(d.name)) continue;
     const at = join(d.parentPath, d.name);
     out.set(relative(folder, at).split(sep).join("/"), await readFile(at, "utf8"));
   }
