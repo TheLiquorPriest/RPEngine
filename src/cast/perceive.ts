@@ -127,7 +127,7 @@ async function readPerception(call: CastCall, cast: CastReading, world: SecretWo
   const out: PerceptionRead = { n, op: OP, fatal: [], unread: [], ignored: ignoredOf(given, READS.reads) };
   const value: JsonObject = {};
   for (const [field, kind] of Object.entries(ARGS)) {
-    const got = readArg(call.lines, n, OP, field, kind, given[field]);
+    const got = readArg(call.lines, n, OP, field, kind, given[field], nearOf(call));
     if (isUnread(got)) out.unread.push(got);
     else if (got !== undefined) value[field] = got;
   }
@@ -164,7 +164,7 @@ async function readPerception(call: CastCall, cast: CastReading, world: SecretWo
   const turnRow = said.length === 0 || of === null ? null : call.deps.store.user(call.scope.user).turn(of);
   // How the secrets were learned, whether they believe them and how sure, as the writer says; what is left out is the default (the setting's sureness).
   const holding: HoldingGiven = { ...(typeof fields.learned === "string" ? { how: fields.learned as HoldingHow } : {}), ...(typeof fields.belief === "string" ? { belief: fields.belief as HoldingBelief } : {}), ...(typeof fields.sure === "number" ? { sure: fields.sure } : {}) };
-  const held = said.length > 0 ? await secretsHeld(world, { n, op: OP, field: "secrets" }, character, fields.told_by, turnRow, said, call.settings.secretConfidence, trouble, holding) : [];
+  const held = said.length > 0 ? await secretsHeld(world, { n, op: OP, field: "secrets" }, character, fields.told_by, turnRow, said, call.settings.secretConfidence, trouble, nearOf(call), holding) : [];
   // A secret that cannot be held is left out; while another is held, the perception still holds secrets.
   out.unread.push(...trouble.map((u) => (held.length > 0 ? { ...u, kept: true } : u)));
   // The knowledge it gave that stands. Struck, the perception takes all of it along; corrected with what they now know or with the
@@ -189,7 +189,7 @@ async function readPerception(call: CastCall, cast: CastReading, world: SecretWo
     const fact = secretOf(k);
     if (fact === null || asked.has(fact)) return [];
     asked.add(fact);
-    return secretsHeldAgain(world.ctx, { n, op: OP, field: "secrets" }, character, k.fields.told_by, call.deps.store.user(call.scope.user).turn(k.opened), [fact], call.settings.secretConfidence, out.unread);
+    return secretsHeldAgain(world.ctx, { n, op: OP, field: "secrets" }, character, k.fields.told_by, call.deps.store.user(call.scope.user).turn(k.opened), [fact], call.settings.secretConfidence, out.unread, nearOf(call));
   });
   if (back !== null && back.apart.length > 0) {
     const given = new Set([...cast.record.of(character.id, "knowledge"), ...stands].flatMap((k) => secretOf(k) ?? []));

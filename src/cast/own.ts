@@ -15,7 +15,7 @@ import type { JsonObject } from "rp-harness/contract";
 import type { ReadContext } from "../engine/registry";
 import type { Reply } from "../iface/kit";
 import { isRecord } from "../shared/json";
-import { type CastCall, type CastToolSpec, itemView, readingOr } from "./kit";
+import { type CastCall, type CastToolSpec, itemView, nearOf, readingOr } from "./kit";
 import { type CastRow, type CastWrite, type CastWriter, MIND_KINDS, RELATIONSHIP_DIMENSIONS, relationshipItemId, writeCast } from "./record";
 import { PROVENANCE_READS, readOwnSource, sourceLines, sourceShown, stampOn } from "./source";
 import { towardOf } from "./refs";
@@ -133,7 +133,7 @@ async function relate(args: JsonObject, call: CastCall): Promise<Reply> {
     items.push(it);
     const value: JsonObject = {};
     readFields(call, it, given, RELATIONSHIP, value);
-    outsideDimensions(it, given);
+    outsideDimensions(it, given, nearOf(call));
     readOwnSource(call, it, given);
     if (typeof value.with !== "string") {
       needed(it, ["with"]);

@@ -14,6 +14,7 @@ import { type CastCharacter, type CastEdited, type CastList, type CastPerception
 import { addCharacter, type CastWrite, pinCasting } from "../../src/cast/record";
 import type { BookReader } from "../../src/cast/secrets";
 import { knowersOf } from "../../src/packs/minds/core/knowledge";
+import { IFACE_DEFAULTS } from "../../src/iface/kit";
 import { Lines, SHIPPED_GUIDANCE, shippedTexts } from "../../src/iface/texts";
 import type { ShownMessage, TurnRow } from "../../src/store";
 import { hashOf } from "../store/fixtures";
@@ -55,8 +56,8 @@ function ownChanges(t: Table): { op: string; source: string | null }[] {
 }
 
 /** The Cast page over a table: the routes as the application mounts them, called through each route's own reader and handler; the chat's jobs are `jobs`, none unless given. */
-function pageOn(t: Table, onStage: CastRoutesDeps["onStage"] = async () => new Map(), jobs: readonly JobRead[] = []): Page {
-  const deps: CastRoutesDeps = { store: t.store, writes: t.writes, files: () => shippedTexts(), settings: async () => ({}), onStage, sources: t.shelf.reader, changed: (chat) => told.push(chat), now: () => 7, jobs: async () => jobs };
+function pageOn(t: Table, onStage: CastRoutesDeps["onStage"] = async () => new Map(), jobs: readonly JobRead[] = [], near?: CastRoutesDeps["near"]): Page {
+  const deps: CastRoutesDeps = { store: t.store, writes: t.writes, files: () => shippedTexts(), settings: async () => ({}), onStage, sources: t.shelf.reader, changed: (chat) => told.push(chat), now: () => 7, jobs: async () => jobs, ...(near !== undefined ? { near } : {}) };
   const [listRoute, oneRoute, strikeRoute, recordRoute, perceiveRoute, castingRoute, baseRoute, sourcesRoute, personRoute] = castRoutes(deps);
   return {
     t,
@@ -551,6 +552,14 @@ describe("the owner's own edits of a character", () => {
     // Each is his own change in the story lane, which the briefing tells the Author of; the pages were told each time.
     expect(parts()).toEqual(["casting", "casting", "casting", "edit", "edit", "edit", "edit", "edit"]);
     expect(told.length - told0).toBe(8);
+  });
+
+  test("a person the world lacks is refused naming as many of the nearest as the chat's engine.nearMatches says", async () => {
+    const t = await openTable();
+    const odile = (await t.writes.run((db) => addCharacter(db, USER, CHAT, "Odile", 1))).id;
+    const refusal = (page: Page): Promise<string> => page.edit("person", odile, { person: "Tamm Nowhere" }).then(() => "", (error: unknown) => (error instanceof Error ? error.message : String(error)));
+    expect(await refusal(pageOn(t))).toMatch(/the nearest are [^.]*, /);
+    expect(await refusal(pageOn(t, undefined, [], async () => ({ nearMatches: 1, nearDistance: IFACE_DEFAULTS.nearDistance })))).toMatch(/^Operation 1 \(cast\): no one in the world is named Tamm Nowhere; the nearest are [^,]+\. The character was not tied to anyone\.$/);
   });
 
   test("a character's page bounds each list and reads further back with part and skip: 600 memories", async () => {

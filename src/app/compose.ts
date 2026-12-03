@@ -407,6 +407,8 @@ export function compose(options: ComposeOptions = {}): Composition {
       store: made().store,
       files,
       settings: async (user, chat) => (await settings(user, chat)).cast,
+      // How a refusal of a name the world lacks offers the nearest, as the chat sets it for the engine's tools.
+      near: async (user, chat) => (await settings(user, chat)).engine,
       sources: made().sources,
       // How large what waits for a character's agent is, counted as the chat counts tokens.
       tokens: async (user, chat) => tokenCount((await settings(user, chat)).charsPerToken),

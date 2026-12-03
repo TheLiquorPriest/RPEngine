@@ -8,6 +8,7 @@ import type { JsonObject } from "rp-harness/contract";
 import type { BookReader } from "../../src/cast/secrets";
 import { knowersOf } from "../../src/packs/minds/core/knowledge";
 import { heldSecrets } from "../../src/shared/minds";
+import { IFACE_DEFAULTS } from "../../src/iface/kit";
 import { type Bench, CHAT, dataOf, openBench, texts, wordsFromFiles } from "./rig";
 import { inventedWorld } from "../store/fixtures";
 
@@ -239,6 +240,18 @@ describe("a holding written through cast_update", () => {
     await b.t.tie(third);
     expect((dataOf(await b.call("cast_query", { who: "Odile", part: "knowledge" }, null)).knowledge as JsonObject[]).map((k) => k.text)).toEqual(["The cellar floods in spring."]);
     expect(heldSecrets(minds(b), "odile").lore).toEqual([]);
+  });
+
+  test("a secret the chat does not hold names as many of the nearest it holds as the chat's engine.nearMatches says", async () => {
+    const b = await openBench({ books: shelf().read, near: { nearMatches: 1, nearDistance: IFACE_DEFAULTS.nearDistance } });
+    await cast(b);
+    const first = await b.t.begin();
+    const held = await b.call("cast_update", { operations: [{ op: "knowledge", who: "Bram", text: "Someone forged a seal.", secret: SECRET }, { op: "knowledge", who: "Odile", text: "Odile has a key.", secret: KEY }] }, first.id);
+    expect(held.error).toBeUndefined();
+    await b.t.tie(first);
+    const second = await b.t.begin();
+    const half = await b.call("cast_update", { operations: [{ op: "knowledge", who: "Odile", text: "The cellar floods in spring.", secret: "wi:vale-book:e-7:5" }] }, second.id);
+    expect(half.reports).toContain("Operation 1 (knowledge): this chat holds no secret wi:vale-book:e-7:5; the nearest it holds are wi:vale-book:e-7:0.");
   });
 });
 

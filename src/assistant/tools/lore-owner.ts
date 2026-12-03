@@ -1,10 +1,11 @@
 // The Assistant's `lore_owner` family: the user's lore, as Build → Lore and the chat's lore pages let him work with it. The reads are his World
 // Info books and their entries (one whole), the pins of a world's draft or of the revision a chat plays, and a world's lore index; the writes
 // are RPE's own fields on an entry of his (its visibility, links and aliases), a passage of the chat saved as a new lore entry in the world's
-// draft, and what the turn proposed for his books, accepted (as it is or edited) or dismissed. Each calls the service the routes call
-// (`src/build/lore/owner.ts`, `src/lore/owner.ts`), which the build and lore areas give once their routes are made. RPE writes the user's lore
-// only on his word: each writing tool's text says he is asked first, with what will be written before him. Words: `.tools/<tool>.md`,
-// `.tools/lore_owner.md`, `.prompts/lore_owner-answers.md`.
+// draft, and what the turn proposed for his books, accepted (as it is or edited) or dismissed; and Index now starts a chat's lore indexing job.
+// Each calls the service the routes call (`src/build/lore/owner.ts`, `src/lore/owner.ts`, the lore index's `loreIndexOps`), which the build
+// and lore areas give once their routes are made. RPE writes the user's lore, and starts a job on his account, only on his word: each such
+// tool's text says he is asked first, with what will be done before him. Words: `.tools/<tool>.md`, `.tools/lore_owner.md`,
+// `.prompts/lore_owner-answers.md`.
 
 import type { JsonObject, JsonValue } from "rp-harness/contract";
 import { RouteError } from "../../app";
@@ -152,6 +153,22 @@ const loreIndexRead: AssistantSpec = {
   },
 };
 
+const loreIndexNow: AssistantSpec = {
+  name: "lore_index_now",
+  tier: "write",
+  at: "chat",
+  properties: {},
+  required: [],
+  example: {},
+  async run(_args, call) {
+    const chat = call.chat ?? "";
+    return await acting(call, call.deps.services.loreindex?.(), async (index) => {
+      const started = await index.start(call.scope.user, chat);
+      return receipt(call.reply().line("index_started", { job: started.job, chat, state: started.state }).data(started), { changed: [`job:${started.job}`], changes: [] });
+    });
+  },
+};
+
 const lorePinsRead: AssistantSpec = {
   name: "lore_pins_read",
   tier: "read",
@@ -233,5 +250,5 @@ const loreProposalAnswer: AssistantSpec = {
 
 export const family: AssistantFamily = {
   name: "lore_owner",
-  tools: [loreBooksList, loreEntriesList, loreEntryRead, loreFieldsSet, loreIndexRead, lorePinsRead, loreSave, loreProposalsList, loreProposalAnswer],
+  tools: [loreBooksList, loreEntriesList, loreEntryRead, loreFieldsSet, loreIndexRead, loreIndexNow, lorePinsRead, loreSave, loreProposalsList, loreProposalAnswer],
 };

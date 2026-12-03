@@ -35,10 +35,11 @@ export interface InHand {
   turn: string | null;
 }
 
-/** A job of the chat, as what waits reads it: its id, whom its agent plays (by name; null: no one), its state, when it started and ended, and the turn that started it (null: none). */
+/** A job of the chat, as what waits reads it: its id, whom its agent plays (by name; null: no one), the purpose its start named (absent: none), its state, when it started and ended, and the turn that started it (null: none). */
 export interface JobRead {
   id: string;
   plays: string | null;
+  for?: string;
   state: JobState;
   started: number;
   ended: number | null;

@@ -15,7 +15,7 @@ import type { JobView, Log, RunScope, TraceRecord } from "rp-harness/contract";
 import { agentOperation, callCache, effort, type Exactly, type Holds, type Infer, jobRow, requestPart, requestPartKind, route, RouteError, sentItem, shape } from "../app";
 import type { ConfigRead } from "../app/config-read";
 import { JoinedTurnError } from "../store";
-import { jobRowOf, jobsOfTurns, jobsWithoutCalls } from "./jobs";
+import { jobRowOf, jobsOfTurns, jobsShortOfCalls } from "./jobs";
 import { playedUnder, type Runs } from "./runs";
 import { USAGE_ROWS_KEPT, usageRowsKeptDays } from "./settings";
 import { type CallRow, type CallRows, type SentRow, type Spent, spentBy, type UsageWeights, weighedCall, type Weights } from "./usage";
@@ -307,7 +307,7 @@ export function usageOps(deps: UsageRoutesDeps) {
       const sums = calls.sums(user, { ...(chat !== undefined ? { chat } : {}), ...(from !== undefined ? { from } : {}), ...(to !== undefined ? { to } : {}) }, offset, weights);
       return { from: from ?? null, to: to ?? null, turns: null, ...sums, ...beside };
     },
-    /** On his press, reads in what was played before each model call was kept as a row: every turn folder of his whose runs have no row yet, and the own trace of every job that ended with none. */
+    /** On his press, reads in what was played before each model call was kept as a row, and the rows lost since: every turn folder of his whose runs keep fewer rows than their use tells (none, where no run told it), and the own trace of every job that ended so. */
     async readIn(user: string) {
       const read = { turns: 0, jobs: 0, unread: 0, calls: 0, sent: 0, withoutParts: 0 };
       /** Reads one kept trace in; one that cannot be read is counted and logged, and the next press tries it again. */
@@ -323,13 +323,13 @@ export function usageOps(deps: UsageRoutesDeps) {
           deps.log.error("A kept trace could not be read in as rows of its model calls; the next reading in tries it again.", { ...of, error: error instanceof Error ? error.message : String(error) });
         }
       };
-      // The turns' own runs, each in the folder it played in.
+      // The turns' own runs, each in the folder it played in: one that keeps every call its runs told, or one going on, is not read.
       for (const folder of runs.playedFolders(user)) {
-        if (runs.running(user, folder.turn) !== undefined || calls.hasOfTurn(user, folder.turn)) continue;
+        if (runs.running(user, folder.turn) !== undefined || calls.keptOfTurn(user, folder.turn) >= (folder.told ?? 1)) continue;
         await take("turns", { chat: folder.chat, turn: folder.turn }, () => deps.kept({ user, chat: folder.chat, session: folder.session, turn: folder.turn }));
       }
       // The jobs, each under its own session: its run's records are those that name it.
-      for (const job of jobsWithoutCalls(deps.db, user)) await take("jobs", { job: job.id }, async () => (await deps.kept(job.scope)).filter((record) => record.run === job.id));
+      for (const job of jobsShortOfCalls(deps.db, user)) await take("jobs", { job: job.id }, async () => (await deps.kept(job.scope)).filter((record) => record.run === job.id));
       return read;
     },
   };
@@ -373,7 +373,7 @@ export function usageRoutes(deps: UsageRoutesDeps) {
       path: "/api/v1/usage/read-in",
       access: "page",
       group: "turns",
-      does: "On his press, reads in what was played before each model call was kept as a row: every turn folder of his whose runs have no row yet, and the own trace of every job that ended with none, each read from the trace it keeps, and each call found added with its totals. A trace kept before RPH told a request by part gives no parts, and the answer says how many calls were added without them. A row kept as its call ran is never written over, and a turn or a job going on now is left to its own records.",
+      does: "On his press, reads in what was played before each model call was kept as a row, and a row lost since: every turn folder of his whose runs keep fewer rows than the calls their use tells (none, where no run told it), and the own trace of every job that ended so, each read from the trace it keeps, and each call found added with its totals. A trace kept before RPH told a request by part gives no parts, and the answer says how many calls were added without them. A row kept as its call ran is never written over, and a turn or a job going on now is left to its own records.",
       reply: readInReply,
       long: true,
       handle: ({ user }) => ops.readIn(user),

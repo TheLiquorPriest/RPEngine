@@ -6039,7 +6039,7 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
-  /** He starts jobs of the chat, as his own and tied to no turn, one for each character he names: in each, the character's own agent (the character definition, playing that character, started for the purpose take-in) takes in what it has perceived and not yet taken in, briefed by the line take_in of `.prompts/cast-jobs.md`. Where a great deal waits, its agent hands it out in batches to instances of itself (the setting cast.takeInTokens). Each name is found as the cast finds it, and two names of one character start one job. A character whose job was not started is answered with why, in the words of `.prompts/cast-answers.md` or RPE's own: a name the cast does not hold (no_character), or one whose own agent is at work already in a job of the chat, which is named (page_take_in_going); the others' jobs are started all the same. */
+  /** He starts jobs of the chat, as his own and tied to no turn, one for each character he names: in each, the character's own agent (the character definition, playing that character, started for the purpose take-in) takes in what it has perceived and not yet taken in, briefed by the line take_in of `.prompts/cast-jobs.md`. Where a great deal waits, its agent hands it out in batches to instances of itself (the setting cast.takeInTokens). Each name is found as the cast finds it, and two names of one character start one job. A character whose job was not started is answered with why, in the words of `.prompts/cast-answers.md` or RPE's own: a name the cast does not hold (no_character), or one a take-in of which is going on already in a job of the chat, which is named (page_take_in_going; a job of its own agent for anything else holds nothing back); the others' jobs are started all the same. */
   "POST /api/v1/chats/:chat/jobs/take-in": {
     params: { chat: string };
     query: Record<string, never>;
@@ -8419,7 +8419,7 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
-  /** On his press, reads in what was played before each model call was kept as a row: every turn folder of his whose runs have no row yet, and the own trace of every job that ended with none, each read from the trace it keeps, and each call found added with its totals. A trace kept before RPH told a request by part gives no parts, and the answer says how many calls were added without them. A row kept as its call ran is never written over, and a turn or a job going on now is left to its own records. */
+  /** On his press, reads in what was played before each model call was kept as a row, and a row lost since: every turn folder of his whose runs keep fewer rows than the calls their use tells (none, where no run told it), and the own trace of every job that ended so, each read from the trace it keeps, and each call found added with its totals. A trace kept before RPH told a request by part gives no parts, and the answer says how many calls were added without them. A row kept as its call ran is never written over, and a turn or a job going on now is left to its own records. */
   "POST /api/v1/usage/read-in": {
     params: Record<string, never>;
     query: Record<string, never>;

@@ -1,8 +1,9 @@
 // The Assistant's `service` family: how RPE runs, as the Runtime page and the `rpe status` command say it. The tools call the very
 // functions the page's routes call (`ServiceOps`, `src/app/service-routes.ts`, which the app area gives once its routes are made):
 // how it runs, its log, its timings, and the builds it knows of as it knows them now. What the data folder and the database hold, and
-// the Lumiverse RPE is set to, are the same service's; how its extension in Lumiverse stands is the door's own. Every tool here only
-// reads. Restarting RPE, stopping it and the Update itself are not tools: a text sends the user to the page or the command.
+// the Lumiverse RPE is set to, are the same service's; how its extension in Lumiverse stands is the door's own. Every tool here but one
+// only reads; memory_free frees what RPE's memory can give back now, as the page's press does, on the user's word. Restarting RPE,
+// stopping it and the Update itself are not tools: a text sends the user to the page or the command.
 
 import type { ExtensionStatus } from "../../adapter/lumiverse/pipe-wire";
 import type { ServiceOps } from "../../app";
@@ -120,6 +121,20 @@ export const family: AssistantFamily = {
         const builds = ops.builds();
         const newer = (builds.disk !== null && builds.disk !== builds.running) || (builds.extension !== null && builds.extension !== builds.running);
         return reply.line(newer ? "update_newer" : "update_none", { running: builds.running, words: builds.words }).data(plain({ newer, ...builds }));
+      },
+    },
+    {
+      name: "memory_free",
+      tier: "write",
+      properties: {},
+      required: [],
+      example: {},
+      async run(_args, call) {
+        const ops = call.deps.services.service?.();
+        const reply = call.reply();
+        if (ops === undefined) return reply.line("unavailable").fail();
+        const freed = ops.free();
+        return reply.line("memory_freed", { ms: freed.ms, before: freed.before.holds, after: freed.after.holds, heapBefore: freed.before.heap.used, heapAfter: freed.after.heap.used }).data(plain(freed));
       },
     },
   ],

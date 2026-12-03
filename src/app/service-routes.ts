@@ -11,7 +11,7 @@ import { buildsStatus, restartState } from "./app";
 import { COMMAND_PATHS } from "./command-routes";
 import { appliedMigrations } from "./migrations";
 import { type Infer, route, shape } from "./routes";
-import { freeNow, memoryHeld } from "./service-memory";
+import { freeNow, type MemoryFigures, memoryHeld } from "./service-memory";
 import { acrossTurns, type TurnTimes } from "./service-timings";
 import { type BuildsStatus, updateRoom } from "./update";
 
@@ -132,6 +132,8 @@ export interface ServiceOps {
   /** The builds that meet at RPE as it knows them now: no file is read, so nothing is restarted onto. */
   builds(): BuildsStatus;
   standing(): Promise<ServiceStanding>;
+  /** "Free what can be freed now": a full collection of the engine's heap, with the memory outside it freed too, and the process's figures before and after. */
+  free(): { before: MemoryFigures; after: MemoryFigures; ms: number };
 }
 
 export function serviceOps(at: Pick<App, "builds" | "version" | "config" | "listening" | "serviceLog" | "now" | "workers" | "index" | "kept" | "paths" | "db" | "migrated">, turns?: TurnsTimed): ServiceOps {
@@ -176,6 +178,7 @@ export function serviceOps(at: Pick<App, "builds" | "version" | "config" | "list
         lumiverse: { url: at.config.lumiverse.url, user: at.config.lumiverse.user },
       };
     },
+    free: freeNow,
   };
 }
 
@@ -217,7 +220,7 @@ export function serviceRoutes(at: Pick<App, "builds" | "version" | "config" | "l
       group: "service",
       does: "\"Free what can be freed now\": a full collection of the engine's heap, with the memory outside it freed too, and the process's figures before and after. Where they fall far, the engine was slow to collect; where they do not, something holds the memory.",
       reply: shape.named("MemoryFreed", "The process's figures before and after a full collection, and how long it took in milliseconds.", shape.object({ before: memoryFiguresShape, after: memoryFiguresShape, ms: N })),
-      handle: () => freeNow(),
+      handle: () => ops.free(),
     }),
     route({
       method: "POST",

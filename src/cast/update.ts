@@ -29,11 +29,10 @@ import { isRecord } from "../shared/json";
 import type { LedgerEvent } from "../shared/ledger";
 import { type FactId, HOLDING_BELIEFS, HOLDING_HOWS, type HoldingBelief, type HoldingHow } from "../shared/minds";
 import type { Lane } from "../store";
-import { IFACE_DEFAULTS } from "../iface/kit";
 import { nearestOf } from "../iface/reading";
 import { type Provenance, provenanceData } from "../iface/source";
 import { type Beat, beatsAt, resolveBeats } from "./beats";
-import { baseView, type CastCall, type CastReading, type CastToolSpec, growthOver, itemView, nearIds, nearOf, readingOr, sourceView, whoView } from "./kit";
+import { baseView, type CastCall, type CastReading, type CastToolSpec, growthOver, itemView, nearIds, nearOf, type NearSettings, readingOr, sourceView, whoView } from "./kit";
 import { LORE_STAMP, PROVENANCE_READS, readSource, shownReads, sourceLines, stampOn } from "./source";
 import {
   addCharacter,
@@ -233,9 +232,10 @@ interface OpRead extends ItemRead {
 
 /**
  * One argument of the `n`th item of a call (`op` names what kind of item) read as its kind, in any
- * shape that says it; undefined when it is not given. `lines` give the words for what a value takes.
+ * shape that says it; undefined when it is not given. `lines` give the words for what a value takes;
+ * a word outside a fixed list is answered with the list ranked by `near`, the chat's near-match settings.
  */
-export function readArg(lines: Lines, n: number, op: string, field: string, kind: Kind, said: JsonValue | undefined, scale = 100): JsonValue | Unread | undefined {
+export function readArg(lines: Lines, n: number, op: string, field: string, kind: Kind, said: JsonValue | undefined, near: NearSettings, scale = 100): JsonValue | Unread | undefined {
   if (said === undefined || said === null) return undefined;
   const unreadable = (choices: readonly JsonValue[] = [], wants?: string): Unread => ({
     line: "unreadable_op",
@@ -247,7 +247,7 @@ export function readArg(lines: Lines, n: number, op: string, field: string, kind
     // A word outside a fixed list is answered with the list, nearest first, and with where whatever was meant by it is recorded (D-169).
     const records = typeof said === "string" ? RECORDED_IN[`${op}.${field}`] : undefined;
     if (typeof said !== "string" || records === undefined) return unreadable(kind);
-    return { line: "outside_list", fields: { n, op, field, value: JSON.stringify(said), choices: textOf(nearestOf(said, kind, IFACE_DEFAULTS)), records } };
+    return { line: "outside_list", fields: { n, op, field, value: JSON.stringify(said), choices: textOf(nearestOf(said, kind, near)), records } };
   }
   if (kind === "dimension") {
     // A dimension past its scale is applied as it was sent, and said to be past it; only what is no number at all is left out.
@@ -297,15 +297,16 @@ const RECORDED_IN: Readonly<Record<string, string>> = {
 };
 
 /**
- * A number sent under a name that is none of a relationship's dimensions is a dimension outside the list: answered with the list
- * and with where what was meant is written (the relationship's own `text`), kept apart from what the item does not read.
+ * A number sent under a name that is none of a relationship's dimensions is a dimension outside the list: answered with the list,
+ * ranked by `near` (the chat's near-match settings), and with where what was meant is written (the relationship's own `text`), kept
+ * apart from what the item does not read.
  */
-export function outsideDimensions(it: ItemRead, given: JsonObject): void {
+export function outsideDimensions(it: ItemRead, given: JsonObject, near: NearSettings): void {
   for (const key of [...it.ignored]) {
     const said = given[key];
     const number = typeof said === "number" ? said : typeof said === "string" && said.trim() !== "" && Number.isFinite(Number(said)) ? Number(said) : null;
     if (number === null) continue;
-    it.unread.push({ line: "outside_list", fields: { n: it.n, op: it.op ?? "relationship", field: "dimension", value: JSON.stringify(key), choices: textOf(nearestOf(key, RELATIONSHIP_DIMENSIONS, IFACE_DEFAULTS)), records: "text" }, kept: true });
+    it.unread.push({ line: "outside_list", fields: { n: it.n, op: it.op ?? "relationship", field: "dimension", value: JSON.stringify(key), choices: textOf(nearestOf(key, RELATIONSHIP_DIMENSIONS, near)), records: "text" }, kept: true });
     it.ignored = it.ignored.filter((k) => k !== key);
   }
 }
@@ -376,7 +377,7 @@ async function readOp(r: Reading, n: number, raw: JsonValue): Promise<OpRead> {
     return out;
   };
 
-  const who = readArg(r.call.lines, n, op, "who", "name", given.who);
+  const who = readArg(r.call.lines, n, op, "who", "name", given.who, nearOf(r.call));
   let character: { id: string; name: string; person: string | null } | null = null;
   if (isUnread(who)) out.fatal.push(who);
   else if (who === undefined) out.fatal.push({ line: "needs", fields: { n, op, fields: ["who"] } });
@@ -384,7 +385,7 @@ async function readOp(r: Reading, n: number, raw: JsonValue): Promise<OpRead> {
 
   const value: JsonObject = {};
   for (const [field, kind] of Object.entries(ARGS[name])) {
-    const got = readArg(r.call.lines, n, op, field, kind, given[field], r.call.settings.dimensionScale);
+    const got = readArg(r.call.lines, n, op, field, kind, given[field], nearOf(r.call), r.call.settings.dimensionScale);
     if (isUnread(got)) {
       out.unread.push(got);
       if (got.applied !== undefined) value[field] = got.applied;
@@ -456,7 +457,7 @@ async function readOp(r: Reading, n: number, raw: JsonValue): Promise<OpRead> {
       return out;
     }
     case "relationship": {
-      outsideDimensions(out, given);
+      outsideDimensions(out, given, nearOf(r.call));
       if (typeof value.with !== "string") return needed(out, ["with"]);
       if (Object.keys(value).length === 1) return unreadable({ line: "needs_one", fields: { n, op, fields: ["text", ...RELATIONSHIP_DIMENSIONS, "drop"] } });
       // Toward a person by reference: a rename follows, and the id or a nickname joins the same relationship.
@@ -552,7 +553,7 @@ async function readOp(r: Reading, n: number, raw: JsonValue): Promise<OpRead> {
         // How it was learned, whether they believe it and how sure, as the writer says; who told them, if one did.
         const v = planned.value;
         const given: HoldingGiven = { ...(typeof v.learned === "string" ? { how: v.learned as HoldingHow } : {}), ...(typeof v.belief === "string" ? { belief: v.belief as HoldingBelief } : {}), ...(typeof v.sure === "number" ? { sure: v.sure } : {}) };
-        const [held] = await secretsHeld(r.world, { n, op, field: "secret" }, character, v.told_by, learned, [secret], r.call.settings.secretConfidence, out.unread, given);
+        const [held] = await secretsHeld(r.world, { n, op, field: "secret" }, character, v.told_by, learned, [secret], r.call.settings.secretConfidence, out.unread, nearOf(r.call), given);
         if (held === undefined) delete planned.value.secret;
         else {
           planned.value.secret = held.fact;
