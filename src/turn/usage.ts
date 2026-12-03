@@ -2,7 +2,7 @@
 // was, what it was for, on what, when, its tokens, its request by part and what it asked of the provider's cache), and a row for each
 // item an agent was handed as it started, both written from RPH's trace as its records pass. The trace never waits for a row: each is
 // queued on the application's write queue as its record passes, and a write that fails is logged and costs that row alone. The call
-// stays in the trace its run keeps; a reading in (`readIn`, on the Usage page's press) adds it only where its turn or job has no row.
+// stays in the trace its run keeps; a reading in (`readIn`, on the Usage page's press) adds it where its turn or job keeps fewer rows than its runs told.
 //
 // A row is keyed by its run (RPH's own id for it; a job's run is the job's id), its agent's handle, the call's number and when its
 // request went out, and carries its chat and the turn its run played in as its records' scope named them (a continue's own held
@@ -503,9 +503,9 @@ export class CallRows {
       .map(({ chosen, ...row }) => ({ ...row, from: chosen }));
   }
 
-  /** Whether a call of the turn's own runs is kept: one recorded under the turn by an agent of no job (a job's calls are its own run's). */
-  hasOfTurn(user: string, turn: string): boolean {
-    return this.db.query<{ n: number }, [string, string]>("SELECT EXISTS(SELECT 1 FROM call WHERE user = ? AND turn = ? AND job IS NULL) AS n").get(user, turn)?.n === 1;
+  /** How many calls of the turn's own runs are kept: those recorded under the turn by an agent of no job (a job's calls are its own run's). */
+  keptOfTurn(user: string, turn: string): number {
+    return this.db.query<{ n: number }, [string, string]>("SELECT count(*) AS n FROM call WHERE user = ? AND turn = ? AND job IS NULL").get(user, turn)?.n ?? 0;
   }
 
   /**

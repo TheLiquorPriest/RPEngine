@@ -112,16 +112,16 @@ export function jobsOfTurns(db: Database, user: string, turns: readonly string[]
 }
 
 /**
- * The user's jobs that ended and have no row of a model call kept (`usage.ts`), the first started first, each as RPH last kept it:
- * the jobs whose own kept traces a reading in of past use has still to read. A job runs in a session of its own, and its records are
- * kept under that session (in the turn's folder there, for a job a turn started), apart from the records of the turn's own runs. A
- * job a migration carried has no trace of RPE's, and is none of them.
+ * The user's jobs that ended and keep fewer rows of model calls (`usage.ts`) than the calls their use tells (none, where a job told no
+ * use), the first started first, each as RPH last kept it: the jobs whose own kept traces a reading in of past use has still to read.
+ * A job runs in a session of its own, and its records are kept under that session (in the turn's folder there, for a job a turn
+ * started), apart from the records of the turn's own runs. A job a migration carried has no trace of RPE's, and is none of them.
  */
-export function jobsWithoutCalls(db: Database, user: string): JobView[] {
+export function jobsShortOfCalls(db: Database, user: string): JobView[] {
   return db
     .query<{ value: string }, [string]>(
       `SELECT j.value AS value FROM job j WHERE j.user = ? AND j.value IS NOT NULL AND json_extract(j.value, '$.ended') IS NOT NULL AND json_extract(j.value, '$.carried') IS NULL
-         AND NOT EXISTS (SELECT 1 FROM call c WHERE c.user = j.user AND c.run = j.id) ORDER BY j.started, j.id`,
+         AND (SELECT count(*) FROM call c WHERE c.user = j.user AND c.run = j.id) < COALESCE(json_extract(j.value, '$.usage.calls'), 1) ORDER BY j.started, j.id`,
     )
     .all(user)
     .map((r) => JSON.parse(r.value) as JobView);

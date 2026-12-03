@@ -659,7 +659,7 @@ What a span of his model calls spent, in tokens and as the weighted figure, in a
 
 ### `POST /api/v1/usage/read-in`
 
-On his press, reads in what was played before each model call was kept as a row: every turn folder of his whose runs have no row yet, and the own trace of every job that ended with none, each read from the trace it keeps, and each call found added with its totals. A trace kept before RPH told a request by part gives no parts, and the answer says how many calls were added without them. A row kept as its call ran is never written over, and a turn or a job going on now is left to its own records.
+On his press, reads in what was played before each model call was kept as a row, and a row lost since: every turn folder of his whose runs keep fewer rows than the calls their use tells (none, where no run told it), and the own trace of every job that ended so, each read from the trace it keeps, and each call found added with its totals. A trace kept before RPH told a request by part gives no parts, and the answer says how many calls were added without them. A row kept as its call ran is never written over, and a turn or a job going on now is left to its own records.
 
 | | |
 |---|---|

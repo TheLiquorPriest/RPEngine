@@ -10,7 +10,7 @@ import { afterEach, expect, test } from "bun:test";
 import { RouteError } from "../../src/app";
 import { JoinedTurnError } from "../../src/store";
 import { kvStore } from "../../src/turn";
-import { AUTHOR, before, CHAT, CLERK_1, GM, JOB, jobRecord, jobScope, recorder, RUN, SCOPE, SESSION, T0, TURN, turnRecords, USER, type UsagePages, usagePages } from "./usage-rig";
+import { AUTHOR, before, CHAT, CLERK_1, GM, GM_1, JOB, jobRecord, jobScope, LEAD_1, LEAD_2, recorder, RUN, SCOPE, SESSION, sum, T0, TURN, turnRecords, USER, type UsagePages, usagePages } from "./usage-rig";
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -237,6 +237,30 @@ test("what was played before the rows were kept is read in from the kept traces 
   expect(await p.readIn()).toEqual({ turns: 0, jobs: 0, unread: 1, calls: 0, sent: 0, withoutParts: 0 });
   expect(p.read.slice(readBefore)).toEqual([`${SESSION}/turn-torn`]);
   expect((await p.use("turn-old")).spent.calls).toBe(3);
+});
+
+test("a call's row lost while its turn kept the others is read in again on a press, and a turn whose rows its runs' use counts is not read", async () => {
+  const p = await page();
+  const jobs = kvStore(p.b.db, p.b.writes).jobs;
+  // Today's turn, its run telling the three calls it made, and its job; every row kept as they ran, then the GM's call lost.
+  await p.played({ id: "r-ferry", turn: TURN, received: T0 - 500, traceRun: RUN, usage: sum(LEAD_1, LEAD_2, GM_1) });
+  await jobs.set(SCOPE, jobRecord());
+  p.keeps(turnRecords());
+  for (const record of turnRecords()) p.b.calls.record(record);
+  await p.b.calls.settled();
+  await p.b.writes.run((db) => db.run("DELETE FROM call WHERE user = ? AND agent = ?", [USER, GM.id]));
+  expect((await p.use(TURN)).spent.calls).toBe(2);
+
+  // The press reads the turn's folder in, and adds the lost row alone; the job, whose row is kept, is not read.
+  const readBefore = p.read.length;
+  expect(await p.readIn()).toEqual({ turns: 1, jobs: 0, unread: 0, calls: 1, sent: 0, withoutParts: 0 });
+  expect(p.read.slice(readBefore)).toEqual([`${SESSION}/${TURN}`]);
+  expect((await p.use(TURN)).agents.map((a) => [a.definition, a.calls.length])).toEqual([["author", 2], ["gm", 1]]);
+
+  // With every call its run counts kept, the next press reads nothing.
+  const second = p.read.length;
+  expect(await p.readIn()).toEqual({ turns: 0, jobs: 0, unread: 0, calls: 0, sent: 0, withoutParts: 0 });
+  expect(p.read.slice(second)).toEqual([]);
 });
 
 test("what an agent did to its own window is read from the trace its turn's folder keeps, and set with the agent whose it is; a folder that cannot be read gives none", async () => {

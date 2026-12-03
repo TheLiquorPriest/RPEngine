@@ -241,20 +241,20 @@ test("the rows of calls that began before the days kept are removed, with what t
   const b = await bed();
   for (const record of turnRecords()) b.calls.record(record);
   await b.calls.settled();
-  expect(b.calls.hasOfTurn(USER, TURN)).toBe(true);
+  expect(b.calls.keptOfTurn(USER, TURN)).toBe(3);
   // Before the Author's second call: its first, the GM's and the job's go, with what the Author and the GM were handed.
   expect(await b.calls.prune(USER, T0 + 6_200)).toBe(7);
   expect(b.calls.ofTurns(USER, [TURN]).map((c) => [c.definition, c.n])).toEqual([["author", 2]]);
   expect(b.calls.sentOfTurns(USER, [TURN])).toEqual([]);
   expect(await b.calls.prune("user-other", T0 + 86_400_000)).toBe(0);
   expect(await b.calls.prune(USER, T0 + 86_400_000)).toBe(1);
-  expect(b.calls.hasOfTurn(USER, TURN)).toBe(false);
+  expect(b.calls.keptOfTurn(USER, TURN)).toBe(0);
 
   // A job's calls are its own run's: with only those kept, the turn's own runs have none.
   const jobs = await bed();
   for (const record of turnRecords().filter((r) => r.run === JOB)) jobs.calls.record(record);
   await jobs.calls.settled();
-  expect([jobs.calls.ofTurns(USER, [TURN]).length, jobs.calls.hasOfTurn(USER, TURN)]).toEqual([1, false]);
+  expect([jobs.calls.ofTurns(USER, [TURN]).length, jobs.calls.keptOfTurn(USER, TURN)]).toEqual([1, 0]);
 });
 
 test("the trace never waits for a row: a write that fails is logged, and the record goes on", async () => {

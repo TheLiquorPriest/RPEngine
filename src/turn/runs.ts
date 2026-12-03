@@ -575,12 +575,15 @@ export class Runs {
   }
 
   /**
-   * Every turn folder his runs played in, the oldest first: its chat, its session and the turn its records' scope names (a continue's
-   * own held turn, where its run played). A turn a migration carried has none.
+   * Every turn folder his runs played in, the oldest first: its chat, its session, the turn its records' scope names (a continue's
+   * own held turn, where its run played), and how many model calls its runs told they made (null where none told its use). A turn a
+   * migration carried has none.
    */
-  playedFolders(user: string): { chat: string; session: string; turn: string }[] {
+  playedFolders(user: string): { chat: string; session: string; turn: string; told: number | null }[] {
     return this.db
-      .query<{ chat: string; session: string; turn: string }, [string, string]>("SELECT chat, session, COALESCE(held, turn) AS turn FROM turn_run WHERE user = ? AND session <> ? GROUP BY chat, session, COALESCE(held, turn) ORDER BY min(received), 3")
+      .query<{ chat: string; session: string; turn: string; told: number | null }, [string, string]>(
+        "SELECT r.chat AS chat, r.session AS session, COALESCE(r.held, r.turn) AS turn, SUM(u.calls) AS told FROM turn_run r LEFT JOIN usage u ON u.user = r.user AND u.run = r.id WHERE r.user = ? AND r.session <> ? GROUP BY r.chat, r.session, COALESCE(r.held, r.turn) ORDER BY min(r.received), 3",
+      )
       .all(user, CARRIED_SESSION);
   }
 
