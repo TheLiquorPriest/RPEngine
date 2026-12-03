@@ -2,7 +2,7 @@
 description: relate as the model is told it - how a character feels about someone, in their terms, and what each of its arguments is.
 doing: sorting out feelings about people
 arguments:
-  who: "Playing a group: the member this is for, by name. Playing one person, leave it out."
+  who: "Only where you hold several people's minds at once: the one this is for, by name. Otherwise leave it out."
   relationships: How you feel about people, one for each person, all at once.
   relationships.with: "The person, by name."
   relationships.text: "How you feel about them, in your own words."

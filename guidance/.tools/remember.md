@@ -2,7 +2,7 @@
 description: remember as the model is told it - committing to memory, as a character does it, and what each of its arguments is.
 doing: writing down memories
 arguments:
-  who: "Playing a group: the member this is for, by name. Playing one person, leave it out."
+  who: "Only where you hold several people's minds at once: the one this is for, by name. Otherwise leave it out."
   memories: The memories, set down in order, all at once.
   memories.id: "A memory of yours to change, by its id. Leave it out to make a new one."
   memories.text: "What happened, as you lived it, in your own words."

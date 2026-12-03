@@ -12,7 +12,7 @@ arguments:
   tier: "memories: only those at the top of your mind (top), from lately (short) or from longer ago (long)."
   skip: "Pass over this many first, to read on in a long answer."
   how: "gist: each thing by what stands for it (a memory's gist, a perception's lines of what you came to know by it), with the size of the whole. whole, or left out: each thing whole."
-  who: "Playing one person, leave it out: you go back over your own life alone, and asked of anyone else it answers why not. Playing a group: the member whose life, by name."
+  who: "Leave it out: you go back over your own life alone. Asked of anyone else, it answers why not."
   question: "A question about what this reads. It is read for you, whole (each thing whole, unless you name a how), and you are given the answer and none of the rest."
 ---
 Goes back over what you have lived, as it stands now, and nobody else's. Your outline lists what you do not have to hand, each line with its size, and this opens it. Each thing comes with its id and, where the story keeps time, when it was. A size is in tokens, so you know how much a look brings before you take it. What you perceived comes as it reached you, and only while you have not taken it in: once you have, what you kept of it is in your memories. A memory that has faded comes by its gist, marked faint; recall is what brings one back in full. What you know comes as plain statements; a secret you hold is in the lore you are given as your own. An answer that does not hold everything it found says how much it shows of how much, and how to read on.
