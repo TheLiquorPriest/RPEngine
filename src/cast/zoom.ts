@@ -5,6 +5,9 @@
 //     else (`ownPerception`): what it missed, how reliable a telling was, why the Author corrected or struck it, the ids of the
 //     secrets it gave and anything a row gains later are the omniscient side's account, and are never copied. So no layout, tool,
 //     outline or reader of the character's can show them, whatever its words; `cast_query` is the omniscient side's;
+//   - what of it is new to a standing session (plan 3.2 §6.2): what it perceived since the stretch it goes on from (`perceivedSince`);
+//   - who is with it, as the world lets it see them (`presentSeen`): the people the stage names, by the world's own rules of what one
+//     person may see of another (`engine/visibility.ts`), and nothing of anyone's record or mind;
 //   - each entry's size, in tokens as the chat counts them: the host hands the count in, the cast keeps none of its own;
 //   - each entry by its gist (plan §7.1): a field the record holds, never a sentence made here; where the record holds none, the
 //     text itself where it is one line, else its first line that holds words, marked as no gist;
@@ -13,7 +16,12 @@
 
 import type { JsonObject, JsonValue } from "rp-harness/contract";
 import type { ReadContext } from "../engine/registry";
+import { lifeKnownTo } from "../engine/life";
+import { fieldDef, isGone } from "../engine/scope";
+import { contentsOf } from "../engine/things";
+import { canSeeEntity, canSeeField, canSeePlace, entityVisibility, isDiscoverable, visibilityOf } from "../engine/visibility";
 import { isRecord } from "../shared/json";
+import { ALIVE, type FieldDef, formatMoney, lifeStateOf } from "../shared/world";
 import type { Store } from "../store";
 import { beatsAt } from "./beats";
 import { gameSide } from "./game";
@@ -21,8 +29,9 @@ import { fileName, importedFiles, importedText, isFiled } from "./imported";
 import { type CastClock, datedAt } from "./kit";
 import { untakenPerceptions } from "./memory";
 import { perceivedTurn } from "./perceive";
-import { awayItemId, type CastItem, type CastRecord, type Character, RELATIONSHIP_DIMENSIONS } from "./record";
+import { awayItemId, type CastItem, type CastRecord, castingInForce, type Character, findCharacter, nameKey, RELATIONSHIP_DIMENSIONS } from "./record";
 import { towardName } from "./refs";
+import { personNamed, personOfCharacter, worldAt } from "./secrets";
 import type { Layout } from "./views";
 
 /** A text's tokens as the chat counts them: the host's count (the turn's, at the chat's characters to a token), handed in. */
@@ -85,6 +94,28 @@ export function untakenSized(reading: Pick<OwnReading, "record" | "clock">, char
   return untakenPerceptions(reading.record, character).map((item) => {
     const view = ownPerception(reading, item);
     return { item, view, tokens: tokens(JSON.stringify(view)) };
+  });
+}
+
+/**
+ * What a standing session's character perceived since the stretch it goes on from (plan 3.2 §6.2), oldest first, sized as
+ * `untakenSized` sizes them, and of those not yet taken in, as `self_read` reads them. `since` is the turn of that stretch and `sinceAt`
+ * when it began, in milliseconds. New is a perception first written under a turn after `since` on the reading's line, or first written
+ * after `sinceAt` whatever turn it was written under: what the keeper wrote under the stretch's own turn after the stretch read its
+ * views, and what a job of an earlier turn wrote late, are not missed. With no time given, a perception first written under `since`
+ * itself counts as new, since nothing says the stretch saw it. With no `since`, or one the line does not hold (the stretch's attempt
+ * is no longer shown), it is every perception not yet taken in: what a first stretch is given.
+ */
+export function perceivedSince(reading: Pick<OwnReading, "record" | "clock">, character: string, tokens: Tokens, since: string | null, sinceAt: number | null): OwnPerception[] {
+  const all = untakenSized(reading, character, tokens);
+  const { order } = reading.record.at;
+  const base = since === null ? undefined : order.get(since);
+  if (base === undefined) return all;
+  return all.filter(({ item }) => {
+    const first = item.rows[0];
+    if (first === undefined) return false;
+    if ((order.get(first.turn) ?? -1) > base) return true;
+    return sinceAt === null ? first.turn === since : first.when !== null && first.when > sinceAt;
   });
 }
 
@@ -190,6 +221,79 @@ export function sideFields(reading: OwnReading, character: Character): Record<st
   const away = gone === undefined || gone.dropped ? {} : Object.fromEntries(["whereabouts", "intention", "until"].flatMap((key) => (typeof gone.fields[key] === "string" ? [[key, gone.fields[key] as string]] : [])));
   const there = Object.keys(away).length > 0;
   return side === null && !there ? null : { ...(side ?? {}), ...(there ? { away } : {}) };
+}
+
+/**
+ * Each person the stage names, but the character itself, once, in the stage's order, by the name the stage gives them, with their
+ * casting where the cast holds them, and what the character can see of them as the world state holds them: the life state the
+ * character takes them to be in where it is not alive, each field of theirs the world shows the character (a name for a reference,
+ * where the character may see what it names), and the things on them the character may see, by name. What may be seen is the world's
+ * rule (`engine/visibility.ts`), read for the world's person the character is: a person of the world the character may not see is
+ * not given at all, as the player's views leave them out. A character the world holds no person for sees what is public and no more,
+ * and nobody's life state. A name the world holds nobody for, or several, is given by name and casting alone: the stage named them.
+ * Nothing of anyone's record is read but their casting: not their mind, not the Author's line for them.
+ */
+export function presentSeen(reading: OwnReading, character: Character, present: readonly string[]): JsonObject[] {
+  const { store, user, chats, record } = reading;
+  const ctx = worldAt(store, user, reading.turn, reading.job, reading.chat);
+  const self = ctx === null ? null : personOfCharacter(ctx, character);
+  const viewer = self !== null && "id" in self ? self.id : null;
+  const named = new Set([nameKey(character.name)]);
+  const out: JsonObject[] = [];
+  for (const said of present) {
+    if (named.has(nameKey(said))) continue;
+    named.add(nameKey(said));
+    const cast = findCharacter(store.db, user, chats, said);
+    if (cast?.id === character.id) continue;
+    const as = cast === null ? null : (castingInForce(record, cast)?.as ?? null);
+    const head: JsonObject = { who: said, ...(as !== null ? { as } : {}) };
+    const found = ctx === null ? null : cast !== null ? personOfCharacter(ctx, cast) : personNamed(ctx, said);
+    const them = found !== null && "id" in found ? found.id : null;
+    if (ctx === null || them === null) {
+      out.push(head);
+      continue;
+    }
+    if (them === viewer) continue;
+    const seen = seenOf(ctx, viewer, them);
+    if (seen !== null) out.push({ ...head, ...seen });
+  }
+  return out;
+}
+
+/** What `viewer` (null: nobody the world holds) can see of the world's person `them`, as layout fields; null where it may not see them at all. */
+function seenOf(ctx: ReadContext, viewer: string | null, them: string): JsonObject | null {
+  const { registry, world, state } = ctx;
+  const sees = (id: string): boolean => (viewer !== null ? canSeeEntity(registry, world, state, viewer, id) : Object.hasOwn(state.entities, id) && !isGone(state, id) && !isDiscoverable(world, state, id) && entityVisibility(world, state, id) === "public");
+  const person = state.entities[them];
+  if (person === undefined || !sees(them)) return null;
+  const life = viewer === null ? ALIVE : lifeKnownTo(state, them, viewer);
+  const words = (def: Pick<FieldDef, "type" | "of">, value: JsonValue | undefined): string | null => {
+    if (Array.isArray(value)) {
+      const each = value.flatMap((one) => words({ type: def.of ?? "text" }, one) ?? []);
+      return each.length === 0 ? null : each.join(", ");
+    }
+    if (def.type === "ref") {
+      if (typeof value !== "string") return null;
+      if (Object.hasOwn(state.entities, value)) return sees(value) ? (state.entities[value]?.name ?? null) : null;
+      return Object.hasOwn(world.places, value) && viewer !== null && canSeePlace(registry, world, state, viewer, value) ? (world.places[value]?.name ?? null) : null;
+    }
+    if (def.type === "money" && typeof value === "number") return formatMoney(value, world.currency);
+    if (typeof value === "string") return value.trim() === "" ? null : value;
+    return typeof value === "number" || typeof value === "boolean" ? String(value) : null;
+  };
+  const fields: JsonObject[] = Object.entries(person.fields).flatMap(([key, value]) => {
+    const def = fieldDef(registry, world, person.kind, key);
+    if (def === undefined || !(viewer !== null ? canSeeField(registry, world, state, viewer, them, key) : visibilityOf(def.visibility) === "public")) return [];
+    const said = words(def, value);
+    return said === null ? [] : [{ label: def.label ?? key, value: said }];
+  });
+  const on = contentsOf(state, them).flatMap((id) => (!isGone(state, id) && sees(id) ? (state.entities[id]?.name ?? []) : []));
+  return {
+    ...(life !== ALIVE ? { reads: lifeStateOf(world, life).reads } : {}),
+    ...(fields.length > 0 ? { seen: { items: fields } } : {}),
+    // A list given as an object's own value (`.`): a block on it shows once, and `{{on}}` puts it in joined.
+    ...(on.length > 0 ? { on: { ".": on } } : {}),
+  };
 }
 
 // ---------------------------------------------------------------- what a layout shows
@@ -381,7 +485,7 @@ function dayOf(clock: CastClock | null, p: OwnPerception): string | null {
  * A perception as a line of the outline: its id, its size, the moment as it is named, and the lines of what its character came to
  * know by it. Nothing of what reached them is put in a line: that is read whole, and a line stays a line however long it was.
  */
-function leafOf(p: OwnPerception): JsonObject {
+export function leafOf(p: OwnPerception): JsonObject {
   const knows = Array.isArray(p.view.knows) ? p.view.knows.filter((line): line is string => typeof line === "string" && line.trim() !== "") : [];
   const moment = typeof p.view.moment === "string" ? p.view.moment.trim() : "";
   // A list an item holds is put in as an object's own value (`.`), so that a block on it shows once and its name puts it in joined.
