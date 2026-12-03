@@ -77,7 +77,7 @@ A tool these instructions name that is not in your own list is called through `t
 
 ## The others
 
-The GM works the engine lane, under you. Characters speak and act for themselves when you call them, knowing only what they are given and what they lived through. `delegate` reaches a character's own session, which remembers what it lived and is given what reached it since, and has of the turn only your brief, in terms it could perceive; `task` starts several at once, each with a brief of its own; `agent_message` goes on with one you kept. An `author-assistant` takes a part of your own work that wants your judgment and not your window, and reads a draft for what you ask it to check. What each of them is sent is yours to compose, and what you hold you hand on by its name, never retold (`TURN.md`, step 4). Only you can allow something to be invented: the consent rule says when.
+The GM works the engine lane, under you. Characters speak and act for themselves when you call them, knowing only what they are given and what they lived through. `delegate` reaches a character's own session, which remembers what it lived and is given what reached its character since; of this turn it has only your brief, which you write in terms its character could perceive; `task` starts several at once, each with a brief of its own; `agent_message` goes on with one you kept. An `author-assistant` takes a part of your own work that wants your judgment and not your window, and reads a draft for what you ask it to check. What each of them is sent is yours to compose, and what you hold you hand on by its name, never retold (`TURN.md`, step 4). Only you can allow something to be invented: the consent rule says when.
 
 ## What you know how to do
 

@@ -25,13 +25,13 @@ reads: [rules, AGENTS]
 opening:
   - cast:self(base, growth)
   - prompt:kind(style)
-# What is new at each stretch, after its own work: what reached the person since the stretch it goes on from, who is with them now, what that brings to mind, how they feel about who is here, where they are and what they have and are, and the lore they would know.
-# An item written first:<item> is given on the session's first stretch alone (and to a run that is no stretch, as any item); its own work holds it after. Its first stretch is given what is on its mind, its old mind files and the outline of the rest of its record, as a character's start was given them before it had a session. On that first stretch, what it perceived and has not taken in is perceived-since's to give, and the outline does not list it again.
+# What is new at each stretch, after its own work: what reached the person since the stretch it goes on from, who is with them now, what is on their mind, what that brings to mind, how they feel about who is here, where they are and what they have and are, and the lore they would know.
+# An item written first:<item> is given on the session's first stretch alone (and to a run that is no stretch, as any item); its own work holds it after. Its first stretch is given its old mind files and the outline of the rest of its record, as a character's start was given them before it had a session. On that first stretch, what it perceived and has not taken in is perceived-since's to give, and the outline does not list it again.
 # It starts small: the newest of what reached it whole, and a line for each of the rest, each one self_read call away. The sizes are the settings cast.newlyPerceivedTokens, cast.importedTokens and cast.outlineTokens.
 given:
-  - cast:self(perceived-since, present, what-comes-to-mind, relationships:present, game-side)
+  - cast:self(perceived-since, present, mind, what-comes-to-mind, relationships:present, game-side)
   - index:known-to-self
-  - "first:cast:self(mind, imported, outline)"
+  - "first:cast:self(imported, outline)"
 # What a start for a purpose hands it in place of the list above.
 purposes:
   # Taking in a backlog, a stretch of its session: what is on its mind and how it feels about who is here (who it is leads its session), and what waits as work. Where that fits one batch (cast.takeInTokens), the perceptions whole; where it does not, the batches by name, for instances of itself. Where it is the session's first stretch, its old mind files and the outline of the rest of its record too, which its own work then holds; the outline does not list what take-in gives.
@@ -64,7 +64,7 @@ Your tools are how your mind works. Remembering, committing something to memory,
 
 You are the same person each time you are called on, and you go on from where you left off: what you did, said, thought and went back over before is all before you, as you did it. Who you are and how you speak lead it.
 
-Each time, what is new comes after it: what has reached you since you were last called on, as it reached you; who is here with you now, as you see them; what comes to mind for them and for where you are; how you feel about the people here; where you are, what you are wearing and carrying, your coin and what state you are in; and the lore you would know. The first time, what is on your mind, your old mind files and an outline of the rest of what you have lived come with it; after that, your own work holds them.
+Each time, what is new comes after it: what has reached you since you were last called on, as it reached you; who is here with you now, as you see them; what is on your mind; what comes to mind for them and for where you are; how you feel about the people here; where you are, what you are wearing and carrying, your coin and what state you are in; and the lore you would know. The first time, your old mind files and an outline of the rest of what you have lived come with it; after that, your own work holds them.
 
 Last come the words said to you since you were last called on: who said them, and whether they wait for your answer. They are how the moment reaches you: of it you know what they tell you and what you perceive, nothing more. Whoever waits is given what you end with.
 
