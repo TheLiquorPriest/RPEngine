@@ -47,6 +47,20 @@ export const STORE_OPS = {
    * level below takes it unless it sets its own.
    */
   value: "store.value",
+  /**
+   * A reality opened (plan §6.6): `{ id, name, world: { id, revision } }`, its first state made from that world revision as a chat's is,
+   * or `{ id, name, from: { reality, turn } }`, a copy of that reality as it stood at the end of that turn on the line the change is
+   * recorded on (kept with the change as a snapshot row of kind `reality`). The store makes `id` as it records the change.
+   */
+  realityOpen: "store.reality.open",
+  /** The scene moved to another open reality: `{ id }`. */
+  realityScene: "store.reality.scene",
+  /**
+   * Travel, one act (plan §6.6): `{ who, from, to, at, carry?, as?, scene? }`. `who` one id or a list; `at` the place in `to`; `carry` the
+   * things that go (absent: all each traveller wears and holds, with what is inside); `as` the id a traveller takes in `to` where another
+   * holds its own (one id for one traveller, or by traveller); `scene: true` moves the scene to `to` in the same act.
+   */
+  travel: "store.reality.travel",
 } as const;
 
 /** Why a change did not apply, or what it did not add up to: a code and its values, never words. */
@@ -79,6 +93,8 @@ export interface ChangeInput {
   job?: string | null;
   /** The reports its tool made for it (code and values, never words), kept beside the store's own. */
   reports?: Report[];
+  /** The reality it belongs to (plan §6.6); absent or null: the scene's where it is recorded. */
+  reality?: RealityId | null;
 }
 
 /**
@@ -105,6 +121,8 @@ export interface ChangeRow {
   /** The reports its tool made for it when it was recorded, then the store's own (codes and values, never words). */
   reports: Report[];
   created: number;
+  /** The reality it belongs to (plan §6.6): `FIRST_REALITY` for a row whose column is null (every change written before realities). */
+  reality: RealityId;
 }
 
 /** Who a change names as its maker (`by`) when a person made it: the owner, on any page or panel. */
@@ -151,6 +169,10 @@ export interface KeptOwn {
   /** When its job ended; null: no job, or one not ended. */
   ended: number | null;
   before: { message: string; hash: string | null; date: number | null } | null;
+  /** The reality it belongs to; absent: the first (`FIRST_REALITY`). */
+  reality?: RealityId;
+  /** For a reality it opened from another, that reality as it was kept with it (`STORE_OPS.realityOpen`), to keep again under its new id. */
+  opened?: RealityState;
 }
 
 export interface ChatRow {
@@ -385,7 +407,37 @@ export type Fact = {
   beat?: string;
 };
 
-/** The state the store folds: the engine's world state, and what the store keeps beside it. */
+/** A reality's id (plan §6.6): `FIRST_REALITY`, the chat's own, or one the store made when the reality was opened. */
+export type RealityId = string;
+
+/** The chat's first reality: the world it plays, and every change recorded before realities. */
+export const FIRST_REALITY: RealityId = "r1";
+
+/** What a reality is (plan §6.6): its id and name, the world it belongs to, and how it was opened (absent for the first). */
+export interface RealityMeta {
+  id: RealityId;
+  name: string;
+  /** The world it was opened from; the revision in force is its world state's own (`revision`). */
+  world: { id: WorldId; revision: RevisionId };
+  /** The turn whose change opened it ("" for his own change), and the reality and turn it was copied from. */
+  opened?: { turn: string; from?: { reality: RealityId; turn: string } };
+}
+
+/** A reality other than the scene's, as the state keeps it: what the scene's holds at the top of the state, for that reality. */
+export interface RealityState {
+  reality: RealityMeta;
+  world: WorldState;
+  notes: Record<string, NoteLine>;
+  touched: Record<string, Touched>;
+  marks: Record<string, Record<string, Mark>>;
+  facts: Record<string, Fact[]>;
+  values?: Record<string, JsonValue>;
+}
+
+/**
+ * The state the store folds: the engine's world state, and what the store keeps beside it. The world, notes, touched, marks, facts and
+ * values at the top are the scene's reality's; the areas are the chat's, one across realities.
+ */
 export interface StoreState {
   world: WorldState;
   /** Agents' own lines, by tree ref. */
@@ -400,6 +452,10 @@ export interface StoreState {
   areas?: Record<string, JsonObject>;
   /** The world's own values (`store.value`), by key; absent: none set. */
   values?: Record<string, JsonValue>;
+  /** The scene's reality (plan §6.6); absent: the first (`FIRST_REALITY`), and no other was ever opened on the path. */
+  reality?: RealityMeta;
+  /** Every other reality open on the path, by id; absent: none. */
+  others?: Record<RealityId, RealityState>;
 }
 
 /**

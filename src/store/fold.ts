@@ -11,6 +11,10 @@
 // today's fold re-applies a record that re-converges (validation is a function of the state). Any
 // other turn is checked change by change, and a change that no longer applies is listed, never
 // dropped silently. Nothing here throws on a change, and nothing refuses one.
+//
+// Each change belongs to a reality (plan §6.6; `routed`): the scene's is applied to the state itself, another's to that reality's
+// slice, through the same handlers, on a draft over the state as it would be were the scene there (`inReality`). A change of a
+// reality not open on the path is listed, never applied elsewhere. A chat that never opened a second reality folds as it always did.
 
 import type { JsonValue } from "../shared/json";
 import { isRecord } from "../shared/json";
@@ -24,10 +28,13 @@ import type { Registry } from "../engine/registry-impl";
 import type { WorldState } from "../engine/state";
 import { forgetWhereabouts } from "../engine/whereabouts";
 import { initialState, minutesBetween } from "../engine/world-state";
+import { travel, type Travelled, type TravelRefused } from "../engine/realities";
+import { AWAY_FIELD } from "../engine/scope";
 import { BLANK_REVISION, CLOCK_SET, setsClock, unsetsClock } from "./blank";
 import { applyFact } from "./facts";
-import { PRECISIONS, STORE_OPS, type Lane, type NotApplied, type Precision, type Report, type Source, type Standing, type StoreState } from "./types";
-import { claim, knownWrites, thawWorld, tryUnit } from "./working";
+import { firstMeta, inReality, sceneOf, sliceOf } from "./realities";
+import { FIRST_REALITY, PRECISIONS, STORE_OPS, type Lane, type NotApplied, type Precision, type RealityId, type RealityState, type Report, type Source, type Standing, type StoreState } from "./types";
+import { claim, draft, knownWrites, thawWorld, tryUnit } from "./working";
 import type { AreaOutcome, AreaPart, Areas, Away } from "./areas";
 
 /** A handler that threw while a change applied: the change's turn, and its id once it is kept (null before). */
@@ -49,6 +56,8 @@ export interface FoldEnv {
    * engine, whose text is for people (the log, the live view), never for a model.
    */
   failed?: (failure: FoldFailure) => void;
+  /** The reality a change opened from another (`STORE_OPS.realityOpen` with `from`), as its snapshot row of kind `reality` keeps it. */
+  reality?: (change: number) => RealityState | undefined;
 }
 
 /** How a change came to be, as its row records it: how exact, how sure, from where. Absent: none given. */
@@ -69,6 +78,8 @@ export interface StoredChange extends Provenance {
   cite?: JsonValue | null;
   /** Whether it applied when it was recorded, on its own path. */
   applied: boolean;
+  /** The reality it belongs to; absent or null: the first (`FIRST_REALITY`). */
+  reality?: RealityId | null;
 }
 
 /** A job's change, with the turn that started the job: recorded with that turn, it takes effect later (plan §10.9). */
@@ -108,7 +119,7 @@ export interface FoldStep {
  * placed anew is; what did not apply, listed. They belong to no turn: their marks name none.
  */
 export function applyOwner(env: FoldEnv, state: StoreState, owner: readonly OwnerChange[], n: number): NotApplied[] {
-  const items = owner.map((c): Item => ({ op: c.op, value: c.value, turn: "", n, by: c.by, cite: c.cite ?? null, change: c.id, precision: c.precision ?? null, standing: c.standing ?? null, source: c.source ?? null }));
+  const items = owner.map((c): Item => ({ op: c.op, value: c.value, turn: "", n, by: c.by, cite: c.cite ?? null, change: c.id, precision: c.precision ?? null, standing: c.standing ?? null, source: c.source ?? null, reality: c.reality ?? null }));
   const out: NotApplied[] = [];
   applyChecked(env, state, items, new Set()).forEach((o, k) => {
     const c = owner[k];
@@ -135,6 +146,13 @@ export interface Item extends Provenance {
   change?: number | null;
   /** Where its turn stands rebased, as its step says (`FoldStep.away`): an area's change is told it. */
   away?: Away;
+  /** The reality it belongs to; absent or null: the first (`FIRST_REALITY`). */
+  reality?: RealityId | null;
+  /**
+   * For a reality opened from another, the reality it copies, as found where the change is recorded (null: not open there); absent, it
+   * is read from the change's own snapshot row (`FoldEnv.reality`).
+   */
+  slice?: RealityState | null;
 }
 
 /** The state a chat starts from: the world revision's own, as today's engine builds it, and each area's starting slice. */
@@ -244,6 +262,7 @@ export function aboutOf(env: Pick<FoldEnv, "registry" | "areas">, op: string, va
     if (op === STORE_OPS.fact) return typeof v.about === "string" ? [v.about] : [];
     if (op === STORE_OPS.note) return typeof v.at === "string" ? [v.at] : [];
     if (op === STORE_OPS.value || op === STORE_OPS.marker) return ["world"];
+    if (op === STORE_OPS.travel) return travellersOf(v.who).map((id) => `entity:${id}`);
     const ev = eventOf(op, value);
     return ev ? [...new Set((env.registry.get(ev.type)?.touches?.(ev) ?? []).map((t) => `entity:${t.entity}`))] : [];
   } catch {
@@ -457,6 +476,14 @@ function applyStoreOp(env: FoldEnv, state: StoreState, item: Item): Outcome {
       markParts(state, [{ ref: "world", part: key }], item);
       return { applied: true, reports: [] };
     }
+    case STORE_OPS.realityOpen:
+      return openReality(env, state, item);
+    case STORE_OPS.realityScene: {
+      const id = typeof v.id === "string" ? v.id : "";
+      return moveScene(state, id) ? { applied: true, reports: [] } : { applied: false, reports: [unknownReality(id)] };
+    }
+    case STORE_OPS.travel:
+      return travelOp(env, state, item);
     default:
       return { applied: false, reports: [noHandler(item.op)] };
   }
@@ -471,6 +498,142 @@ function markParts(state: StoreState, parts: readonly AreaPart[], item: Item): v
     state.marks[ref] = { ...state.marks[ref], [part]: { ...mark, precision: item.precision ?? null, standing: item.standing ?? null, source: item.source ?? null, ...unchecked } };
   }
 }
+
+const unknownReality = (reality: string): Report => ({ code: "unknown_reality", values: { reality } });
+
+/** The travellers a travel names: one id, or a list of them. */
+export function travellersOf(who: JsonValue | undefined): string[] {
+  if (typeof who === "string") return who === "" ? [] : [who];
+  return Array.isArray(who) ? who.filter((w): w is string => typeof w === "string" && w !== "") : [];
+}
+
+/**
+ * Changes reality `id`'s slice through `change`: the scene's is the state itself; another's is changed on a draft over the state as it
+ * would be were the scene there (`inReality`), which then stands as that reality's slice. The reality must be open in the state.
+ */
+function inSlice<T>(state: StoreState, id: RealityId, change: (s: StoreState) => T): T {
+  if (id === sceneOf(state)) return change(state);
+  const view = draft(inReality(state, id) as StoreState);
+  const out = change(view);
+  state.others = { ...state.others, [id]: sliceOf(view) };
+  return out;
+}
+
+/** Opens a reality (`STORE_OPS.realityOpen`): from a world revision, made as a chat's first state is, or a copy of another as it stood at a turn. */
+function openReality(env: FoldEnv, state: StoreState, item: Item): Outcome {
+  const v = isRecord(item.value) ? item.value : {};
+  const id = typeof v.id === "string" ? v.id : "";
+  const name = typeof v.name === "string" ? v.name : "";
+  if (id === sceneOf(state) || state.others?.[id] !== undefined) return { applied: false, reports: [{ code: "reality_open", values: { reality: id } }] };
+  let slice: RealityState;
+  if (isRecord(v.from)) {
+    const from = { reality: String(v.from.reality), turn: String(v.from.turn) };
+    const found = item.slice !== undefined ? item.slice : item.change === null || item.change === undefined ? undefined : env.reality?.(item.change);
+    if (found === undefined || found === null) return { applied: false, reports: [{ code: "unknown_reality", values: from }] };
+    slice = { ...found, reality: { id, name, world: { id: found.reality.world.id, revision: found.world.revision }, opened: { turn: item.turn, from } } };
+  } else {
+    const w = isRecord(v.world) ? v.world : {};
+    const revision = typeof w.revision === "string" ? w.revision : "";
+    const doc = env.worlds(revision);
+    if (!doc) return { applied: false, reports: [noWorld(revision)] };
+    let world: WorldState;
+    try {
+      world = initialState(doc, revision, env.registry);
+    } catch (e) {
+      return { applied: false, reports: [failed(env, item.op, e, item)] };
+    }
+    slice = { reality: { id, name, world: { id: typeof w.id === "string" ? w.id : doc.id, revision }, opened: { turn: item.turn } }, world, notes: {}, touched: {}, marks: {}, facts: {} };
+  }
+  // The first reality is named where a second is opened: from then on every reality stands with its meta.
+  state.reality ??= firstMeta(state, env.worlds);
+  state.others = { ...state.others, [id]: slice };
+  return { applied: true, reports: [] };
+}
+
+/** Moves the scene to reality `id` (`STORE_OPS.realityScene`): its slice and the scene's change places, nothing copied. False: not open. */
+function moveScene(state: StoreState, id: RealityId): boolean {
+  if (id === sceneOf(state)) return true;
+  const there = inReality(state, id);
+  if (there === undefined) return false;
+  // The new top's world is the fold's to change from here on: a draft over the slice, copying what a change writes.
+  const own = draft(there);
+  state.reality = own.reality as StoreState["reality"];
+  state.world = own.world;
+  state.notes = own.notes;
+  state.touched = own.touched;
+  state.marks = own.marks;
+  state.facts = own.facts;
+  if (own.values === undefined) delete state.values;
+  else state.values = own.values;
+  state.others = there.others as NonNullable<StoreState["others"]>;
+  return true;
+}
+
+/** Applies a travel (`STORE_OPS.travel`): one act in both realities, by the engine's own (`travel`), or not at all. */
+function travelOp(env: FoldEnv, state: StoreState, item: Item): Outcome {
+  const v = isRecord(item.value) ? item.value : {};
+  const who = travellersOf(v.who);
+  const fromId = typeof v.from === "string" ? v.from : "";
+  const toId = typeof v.to === "string" ? v.to : "";
+  const at = typeof v.at === "string" ? v.at : "";
+  const as: Record<string, string> = typeof v.as === "string" ? (who.length === 1 ? { [who[0] as string]: v.as } : {}) : isRecord(v.as) ? Object.fromEntries(Object.entries(v.as).filter((e): e is [string, string] => typeof e[1] === "string")) : {};
+  const carry = Array.isArray(v.carry) ? v.carry.filter((c): c is string => typeof c === "string") : undefined;
+  if (fromId === toId) return { applied: false, reports: [{ code: "same_reality", values: { reality: toId } }] };
+  const from = inReality(state, fromId);
+  const to = inReality(state, toId);
+  if (from === undefined || to === undefined) return { applied: false, reports: [unknownReality(from === undefined ? fromId : toId)] };
+  const fromDoc = env.worlds(from.world.revision);
+  const toDoc = env.worlds(to.world.revision);
+  if (!fromDoc || !toDoc) return { applied: false, reports: [noWorld(fromDoc ? to.world.revision : from.world.revision)] };
+  let done: Travelled | TravelRefused;
+  try {
+    done = travel(env.registry, { id: fromId, world: from.world, doc: fromDoc }, { id: toId, world: to.world, doc: toDoc }, { who, at, ...(carry === undefined ? {} : { carry }), as });
+  } catch (e) {
+    return { applied: false, reports: [failed(env, item.op, e, item)] };
+  }
+  if ("code" in done) return { applied: false, reports: [done.values === undefined ? { code: done.code } : { code: done.code, values: done.values }] };
+  const { from: left, to: reached, moved } = done;
+  // Each reality's world as the act leaves it, the fold's to change from here on (a draft over it), with what went marked in each.
+  inSlice(state, fromId, (s) => {
+    s.world = draft({ ...s, world: left }).world;
+    markParts(s, moved.map((m) => ({ ref: `entity:${m.id}`, part: AWAY_FIELD })), item);
+  });
+  inSlice(state, toId, (s) => {
+    s.world = draft({ ...s, world: reached }).world;
+    markParts(s, moved.flatMap((m) => [{ ref: `entity:${m.as}`, part: AWAY_FIELD }, ...(who.includes(m.id) ? [{ ref: `entity:${m.as}`, part: "place" }] : [])]), item);
+  });
+  if (v.scene === true) moveScene(state, toId);
+  return { applied: true, reports: [] };
+}
+
+/**
+ * Applies changes, each in its reality (plan §6.6), by `apply`: the scene's, an area's and a reality's own operation on the state; another
+ * reality's on its slice (`inSlice`), in runs of consecutive changes of one reality; a change of a reality not open in the state is not
+ * applied, and says so. A state of one reality whose changes all belong to it is applied as it always was.
+ */
+function routed(env: FoldEnv, state: StoreState, items: readonly Item[], apply: (state: StoreState, items: readonly Item[]) => Outcome[]): Outcome[] {
+  const own = (item: Item): boolean => item.op.startsWith(REALITY_OPS);
+  // An area's operation and a reality's own belong to no reality: the areas are one across realities.
+  const target = (item: Item): RealityId | null => (own(item) || env.areas?.owns(item.op) === true ? null : (item.reality ?? FIRST_REALITY));
+  if (state.others === undefined && items.every((item) => !own(item) && (target(item) ?? FIRST_REALITY) === sceneOf(state))) return apply(state, items);
+  const out: Outcome[] = [];
+  let i = 0;
+  while (i < items.length) {
+    const first = items[i] as Item;
+    const at = target(first);
+    // A reality's own operation stands alone: it may move the scene, which the next run's target is read against.
+    let end = i + 1;
+    if (!own(first)) while (end < items.length && !own(items[end] as Item) && target(items[end] as Item) === at) end++;
+    const run = items.slice(i, end);
+    if (at === null || at === sceneOf(state)) out.push(...apply(state, run));
+    else if (state.others?.[at] === undefined) out.push(...run.map((): Outcome => ({ applied: false, reports: [unknownReality(at)] })));
+    else out.push(...inSlice(state, at, (s) => apply(s, run)));
+    i = end;
+  }
+  return out;
+}
+
+const REALITY_OPS = "store.reality.";
 
 /**
  * Applies an area's operation (`<area>.<op>`) by its area's reducer, to the area's slice: a new slice in its place, the parts it
@@ -507,21 +670,27 @@ function applyOther(env: FoldEnv, state: StoreState, item: Item): Outcome {
   return { applied: false, reports: [noHandler(item.op)] };
 }
 
-/** Applies changes as they were recorded: each one that applied then, unchecked. */
+/** Applies changes as they were recorded: each one that applied then, unchecked, in its reality. */
 export function applyUnchecked(env: FoldEnv, state: StoreState, items: readonly Item[]): Outcome[] {
-  return items.map((item) => {
-    const ev = eventIn(env, item);
-    return ev ? applyOne(env, state, ev, item, []) : applyOther(env, state, item);
-  });
+  return routed(env, state, items, (s, run) =>
+    run.map((item) => {
+      const ev = eventIn(env, item);
+      return ev ? applyOne(env, s, ev, item, []) : applyOther(env, s, item);
+    }),
+  );
 }
 
 /**
- * Applies changes checked one by one with today's validators, in order. A run of events that share
+ * Applies changes checked one by one with today's validators, in order, each in its reality. A run of events that share
  * a group is one unit and lands whole or not at all; a unit kept apart lands only with the unit it
  * stands with; a unit tied to one that did not land does not land either (today's rules, with
  * today's helpers). `fell` holds the groups that did not land so far in the turn, and grows.
  */
 export function applyChecked(env: FoldEnv, state: StoreState, items: readonly Item[], fell: Set<string>): Outcome[] {
+  return routed(env, state, items, (s, run) => checkedOn(env, s, run, fell));
+}
+
+function checkedOn(env: FoldEnv, state: StoreState, items: readonly Item[], fell: Set<string>): Outcome[] {
   const out: Outcome[] = new Array(items.length);
   let i = 0;
   while (i < items.length) {
@@ -591,7 +760,9 @@ export interface FoldResult {
  * The last change on record that wrote one of the parts a job's change writes, when a turn after the job's own wrote it: its value
  * stands. A pack that throws while what its event touches is read leaves the change failed, by its report.
  */
-export function laterWrite(env: FoldEnv, state: StoreState, c: JobChange): number | null | Report {
+export function laterWrite(env: FoldEnv, whole: StoreState, c: JobChange): number | null | Report {
+  // The marks and facts of the change's own reality; an area's are the chat's, at the top.
+  const state = env.areas?.owns(c.op) === true ? whole : (inReality(whole, c.reality ?? FIRST_REALITY) ?? whole);
   const ev = eventIn(env, c);
   const area = env.areas?.of(c.op) ?? null;
   const touched: { ref: string; part: string }[] = [];
@@ -644,7 +815,7 @@ function applyJobs(env: FoldEnv, state: StoreState, jobs: readonly JobChange[]):
     const fault = faulted.get(c.id);
     if (fault) out[k] = { applied: false, reports: [fault] };
     else if (at !== undefined) out[k] = { applied: false, reports: [{ code: "later_value", values: { turn: at } }] };
-    else go.push({ k, item: { op: c.op, value: c.value, turn: c.turn, n: c.from, by: c.by, cite: c.cite ?? null, change: c.id, precision: c.precision ?? null, standing: c.standing ?? null, source: c.source ?? null } });
+    else go.push({ k, item: { op: c.op, value: c.value, turn: c.turn, n: c.from, by: c.by, cite: c.cite ?? null, change: c.id, precision: c.precision ?? null, standing: c.standing ?? null, source: c.source ?? null, reality: c.reality ?? null } });
   });
   applyChecked(env, state, go.map((g) => g.item), new Set()).forEach((o, i) => {
     const k = go[i]?.k;
@@ -682,7 +853,7 @@ export function foldSteps(env: FoldEnv, start: { state: StoreState; upto: number
     // Recorded on this very path, after everything before it: it folds as it was recorded.
     const clean = step.own && upto < first;
     const live = step.changes.filter((c) => c.applied);
-    const items = live.map((c): Item => ({ op: c.op, value: c.value, turn: step.turn, n: step.n, by: c.by, cite: c.cite ?? null, change: c.id, precision: c.precision ?? null, standing: c.standing ?? null, source: c.source ?? null, ...(step.own || step.away === undefined ? {} : { away: step.away }) }));
+    const items = live.map((c): Item => ({ op: c.op, value: c.value, turn: step.turn, n: step.n, by: c.by, cite: c.cite ?? null, change: c.id, precision: c.precision ?? null, standing: c.standing ?? null, source: c.source ?? null, reality: c.reality ?? null, ...(step.own || step.away === undefined ? {} : { away: step.away }) }));
     const outcomes = clean ? applyUnchecked(env, state, items) : applyChecked(env, state, items, new Set());
     outcomes.forEach((o, k) => {
       const c = live[k];
