@@ -1,8 +1,9 @@
-// The composer's two controls (plan §10.3, §10.10, §14): the depth the next message is asked to be played
-// at, and how the next swipe is played with a line of feedback. What each offers is what the shipped file
-// lists (`../choices.ts`); an ask is held in RPE for the next message (`../asks.ts`), shown as set until the
-// turn takes it, and cleared with the control's own "none". Their panel opens above the control, kept on
-// the screen above the keyboard (`../popover.tsx`).
+// The composer's two controls (plan §10.3, §10.10, §14): the workflow the next message is asked to be
+// played by (Depth), and how the next swipe is played with a line of feedback. What each offers is what the
+// workflows in force list (`../choices.ts`): Depth, each that says when it fits; Swipe, the modes of the
+// workflow `swipe`. An ask is held in RPE for the next message (`../asks.ts`), shown as set until the turn
+// takes it, and cleared with the control's own "none". Their panel opens above the control, kept on the
+// screen above the keyboard (`../popover.tsx`).
 //
 // Where they stand follows the room the reply box has. On a wide screen they stand in Lumiverse's input
 // row (`chat_input_tools_right`), one button each. On a phone (Lumiverse's own mobile layout) that row is
@@ -165,12 +166,11 @@ export function Composer(props: { env: FrameEnv; chat: string; place?: "row" | "
   return <Controls env={props.env} chat={props.chat} folded={line || mobile} />;
 }
 
-/** The controls themselves, each offered only where its file lists choices. */
+/** The controls themselves, each offered only where the workflows in force give it choices. */
 function Controls(props: { env: FrameEnv; chat: string; folded: boolean }) {
   const { client } = props.env;
   const asks = useAsks(client, props.chat);
-  const depths = useChoices(client, props.chat, "depth");
-  const modes = useChoices(client, props.chat, "swipe");
+  const { depths, modes } = useChoices(client, props.chat);
   if (depths.length === 0 && modes.length === 0) return null;
   if (props.folded)
     return (

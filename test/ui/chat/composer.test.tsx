@@ -1,11 +1,12 @@
-// The composer's two controls (src/ui/chat/surfaces/composer.tsx): they offer what the shipped files list
-// (none of it in code), choosing a depth sends one ask and it shows as set until RPE says the turn took it,
+// The composer's two controls (src/ui/chat/surfaces/composer.tsx): they offer what the workflows in force list
+// (none of it in code): Depth each workflow that says when it fits, a user's own among them, and Swipe the
+// modes of the workflow `swipe`; choosing a depth sends one ask and it shows as set until RPE says the turn took it,
 // a swipe's mode and feedback go in one ask, and on a phone both fold into one button whose panel holds them.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { render } from "preact";
 import { act } from "preact/test-utils";
-import type { LiveEvent, RequestShown } from "../../../src/shared/api";
+import type { LiveEvent, RequestShown, WorkflowView } from "../../../src/shared/api";
 import { choicesOf } from "../../../src/ui/chat/choices";
 import { chatOfScope, Composer } from "../../../src/ui/chat/surfaces/composer";
 import type { Viewport } from "../../../src/frontend/layout";
@@ -21,8 +22,16 @@ beforeAll(() => {
 });
 afterAll(() => page.close());
 
-const TURN = "---\ndepths:\n  direct: no look-up, ruling or invention\n  assisted: one look-up, then write\n  deep: several minds\n---\n# How a turn is run\n";
-const SWIPE = "---\nmodes:\n  another-telling: the same outcomes, told differently\n  afresh: the turn run again\n---\n# Swipe\n";
+const flow = (name: string, also: Partial<WorkflowView> = {}): WorkflowView => ({ name, path: `workflows/${name}.md`, level: "shipped", replaces: [], phases: [], header: {}, ...also });
+// As the route lists them, by name: three chosen ones, one handed for a situation only, one the user added, and the swipe's.
+const WORKFLOWS: WorkflowView[] = [
+  flow("assisted", { when: "one look-up, then write", header: { when: "one look-up, then write" } }),
+  flow("direct", { when: "no look-up, ruling or invention" }),
+  flow("full", { when: "several minds" }),
+  flow("group", { situations: ["group"] }),
+  flow("heist", { level: "global", path: "files/workflows/heist.md", when: "a plan carried out in steps" }),
+  flow("swipe", { situations: ["swipe", "regenerate"], header: { situations: ["swipe", "regenerate"], modes: { "another-telling": "the same outcomes, told differently", afresh: "the turn run again" } } }),
+];
 
 interface Recorded {
   env: FrameEnv;
@@ -37,7 +46,7 @@ function recorded(viewport: Viewport = { width: 1280, height: 800, coarse: false
   let waiting: RequestShown[] = [];
   const listeners = new Set<LiveListener>();
   const call = async (key: string, params: Record<string, string>, options?: { body?: unknown }): Promise<unknown> => {
-    if (key === "GET /api/v1/files-in-force/*") return { text: params["*"] === "@shipped/TURN.md" ? TURN : SWIPE };
+    if (key === "GET /api/v1/agents/workflows") return { chat: "c1", workflows: WORKFLOWS };
     if (key === "GET /api/v1/chats/:chat/requests") return { requests: waiting };
     if (key === "POST /api/v1/chats/:chat/requests") {
       posted.push(options?.body);
@@ -103,23 +112,29 @@ async function mounted(rpe: Recorded) {
 }
 
 describe("the composer's controls", () => {
-  test("the choices are what the files list, in their order; the chat is the anchor's own", () => {
-    expect(choicesOf(TURN, "depths").map((c) => c.name)).toEqual(["direct", "assisted", "deep"]);
-    expect(choicesOf(SWIPE, "modes")).toEqual([
+  test("the choices are what the workflows in force list, in their order; the chat is the anchor's own", () => {
+    const { depths, modes } = choicesOf(WORKFLOWS);
+    expect(depths).toEqual([
+      { name: "assisted", about: "one look-up, then write" },
+      { name: "direct", about: "no look-up, ruling or invention" },
+      { name: "full", about: "several minds" },
+      { name: "heist", about: "a plan carried out in steps" },
+    ]);
+    expect(modes).toEqual([
       { name: "another-telling", about: "the same outcomes, told differently" },
       { name: "afresh", about: "the turn run again" },
     ]);
-    expect(choicesOf("# no front matter", "depths")).toEqual([]);
+    expect(choicesOf(WORKFLOWS.filter((w) => w.name !== "swipe")).modes).toEqual([]);
     expect(chatOfScope("chat:c-9:input-tools-right")).toBe("c-9");
     expect(chatOfScope("message:m1:bubble:body-after")).toBeNull();
   });
 
-  test("choosing a depth sends one ask and shows it set, until RPE says the turn took it; a depth the file adds is offered; a swipe's mode and feedback go in one ask", async () => {
+  test("choosing a depth sends one ask and shows it set, until RPE says the turn took it; a workflow the user adds is offered; a swipe's mode and feedback go in one ask", async () => {
     const rpe = recorded();
     const { body, press, button, option, unmount } = await mounted(rpe);
 
     await press(button("Depth for the next message"));
-    expect(body.querySelectorAll('[role="radio"]').map((b) => words(b.querySelector(".rpe-chat-opt-name")))).toEqual(["None", "direct", "assisted", "deep"]);
+    expect(body.querySelectorAll('[role="radio"]').map((b) => words(b.querySelector(".rpe-chat-opt-name")))).toEqual(["None", "assisted", "direct", "full", "heist"]);
     await press(option("assisted"));
     expect(rpe.posted).toEqual([{ kind: "depth", choice: "assisted" }]);
     expect(button("Depth for the next message: assisted")).toBeDefined();
@@ -148,15 +163,15 @@ describe("the composer's controls", () => {
     expect(root.querySelectorAll("button").map((b) => b.getAttribute("aria-label"))).toEqual(["Depth and swipe for the next message"]);
 
     await press(button("Depth and swipe for the next message"));
-    await press(option("deep"));
-    expect(rpe.posted).toEqual([{ kind: "depth", choice: "deep" }]);
+    await press(option("heist"));
+    expect(rpe.posted).toEqual([{ kind: "depth", choice: "heist" }]);
     expect(body.querySelectorAll('[role="radiogroup"]').map((g) => g.getAttribute("aria-label"))).toEqual(["Depth", "Swipe mode"]);
 
     await press(option("afresh"));
     await press(button("Set for the next swipe"));
     expect(rpe.posted.at(-1)).toEqual({ kind: "swipe", choice: "afresh" });
     expect(body.querySelectorAll('[role="dialog"]')).toHaveLength(0);
-    expect(button("Depth and swipe for the next message: depth deep, swipe afresh")).toBeDefined();
+    expect(button("Depth and swipe for the next message: depth heist, swipe afresh")).toBeDefined();
     await unmount();
   });
 });

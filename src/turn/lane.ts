@@ -944,6 +944,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     due,
     migrated: options.migrated,
     sources,
+    facts,
     search: memorySearch,
     live: app.live,
     reads: () => options.lumiverse()?.reads ?? null,
