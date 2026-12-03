@@ -4,6 +4,7 @@ format: lines
 ---
 no_chat: There is no chat {{id}} in the engine's records.{{#exist}} There are: {{exist}}.{{/exist}}
 no_turn: There is no turn {{id}} in this chat.{{#exist}} Its latest are: {{exist}}.{{/exist}}
+no_reality: There is no reality {{id}} in this chat that this call can reach.{{#exist}} There are: {{exist}}.{{/exist}} Nothing was read or written.
 scope_gone: This call belongs to {{what}} {{id}}, which takes no more changes: its staged changes were dropped, or its run has ended. Nothing was recorded.
 turn_joined: Turn {{id}} was joined to turn {{into}}, which holds its changes now; turn {{id}} itself is not read, so how things stand is not shown. Address turn {{into}}.
 engine_fault: {{tool}} failed in the engine, not in your call: the fault is in RPE's log. Nothing was recorded.
@@ -155,6 +156,11 @@ due_more_uncounted: {{#n}}Operation {{n}} ({{op}}): {{/n}}only the first {{liste
 ran_said: Operation {{n}} ({{op}}): what the world's own records arrange over this span (pay, bills, standing payments, interest and the rest of what an account or a job sets going) happened in its order, and {{total}} {{#one}}change is{{/one}}{{^one}}changes are{{/one}} recorded. ran says what they were, with times where one happened more than once. None of it needs a decision from you.
 ran_more: Operation {{n}} ({{op}}): only the first {{listed}} lines of what happened are in ran; {{more}} more lines are recorded all the same.
 due_open: Operation {{n}} ({{op}}): nothing in due has happened yet; where people went, what they did, a meal or a night's sleep, the weather and a quest stage met are yours to record, as the story says it went.
+step_ran: Operation {{n}} ({{op}}): the world's own step ran over this span (its processes, everyone through their routines, its rules and its tracks), and {{total}} {{#one}}change is{{/one}}{{^one}}changes are{{/one}} recorded. stepped says what ran: the parts of the day stepped, the processes, who and what moved, the rules that fired, the tracks that moved and what was noted; ran says what the changes were. None of it needs a decision from you; the story goes on from it.{{#more}} Only the first entries of each list in stepped are given; {{more}} more are recorded all the same.{{/more}}
+step_stopped: Operation {{n}} ({{op}}): the clock stopped at {{reached}}, short of {{asked}}, where the world's step came to something of a kind set to stop a skip of time ({{kind}}): {{what}}. What comes of it is the story's to play; the rest of the span has not passed, and another pass_time passes it.
+step_cut: Operation {{n}} ({{op}}): the clock stopped at {{reached}}, short of {{asked}}: the world's step ran as much as the world's unit cap allows in one call. The rest of the span has not passed, and another pass_time passes it.
+step_due_open: Operation {{n}} ({{op}}): the world's step carried out what stepped and ran say. due lists only what this span brought due that it did not carry out (what people did that no routine says, a meal or a night's sleep, the weather, a quest stage met): that is yours to record, as the story says it went; an entry of due that stepped also holds has happened already.
+wants_step: books or world
 no_map: {{at}} has no map to show.
 shown_of: This shows {{shown}} tokens of the {{whole}} that {{at}} holds in all. world_query at {{id}} with depth full reads all of it; at one of its levels, by name or id, that level alone.
 no_ruleset_entry: The ruleset's {{part}} has nothing called {{id}}{{#entries}} among its {{entries}} entries{{/entries}}. ruleset_read with the part alone reads all of it.
@@ -166,6 +172,21 @@ carried_unknown: Turn {{turn}}'s old record has no part {{part}}.{{#near}} Near:
 carried_cut: {{part}} goes on past {{to}} of {{of}} characters: send from {{to}} to read on.
 worlds_none: {{tool}} works on the player's worlds, and none can be reached from this run, so nothing was read or written.
 world_not_named: No world is named, and this chat plays none: name one with world.
+realities_scene: The scene is in {{reality}}.
+reality_open_one: reality_open opens a reality from a stored world (world) or as a copy of a reality as it stood at a turn (from): give one of the two.
+reality_no_world: There is no stored world {{world}}.{{#worlds}} There are: {{worlds}}.{{/worlds}}
+reality_no_turn: No turn of this line has ended yet, so {{reality}} cannot be copied as it stood after one.
+reality_opened: {{reality}} is open, {{#world}}as the world {{world}} starts{{/world}}{{#from}}a copy of {{from}} as it stood at the end of turn {{turn}}{{/from}}, with its own clock.{{#scene}} The scene is in it now.{{/scene}}{{^scene}} The scene stays where it was; travel brings people there.{{/scene}}
+reality_not_opened: {{name}} was not opened: nothing was recorded.
+travelled: Operation {{n}} ({{op}}): {{who}} went from {{from}} to {{to}}, arriving at {{at}}{{#carried}} with {{carried}}{{/carried}}. In {{from}} they stay known, marked away, and own what they owned there.{{#scene}} The scene is in {{to}} now.{{/scene}}
+travel_same: Operation {{n}} ({{op}}): {{reality}} is the reality this call is in, which they travel from; to names where they go.
+store_missing_kinds: {{#n}}Operation {{n}} ({{op}}): {{/n}}the world of {{reality}} defines no kind {{kinds}}, of which a traveller or a thing carried is, so nothing travelled. carry can leave such a thing behind.
+store_missing_traveller: {{#n}}Operation {{n}} ({{op}}): {{/n}}{{who}} is not present in {{reality}} to travel from it, so nothing travelled.
+store_not_carried: {{#n}}Operation {{n}} ({{op}}): {{/n}}no traveller wears or holds {{thing}}, so nothing travelled: carry names only what they wear or hold.
+store_id_taken: {{#n}}Operation {{n}} ({{op}}): {{/n}}in {{reality}} another already goes by {{id}}, so nothing travelled: as gives the traveller another id there.
+store_same_reality: {{#n}}Operation {{n}} ({{op}}): {{/n}}it goes from {{reality}} to {{reality}}, so it did not apply.
+store_unknown_reality: {{#n}}Operation {{n}} ({{op}}): {{/n}}the reality {{reality}} is not open on this line, so it did not apply.
+store_reality_open: {{#n}}Operation {{n}} ({{op}}): {{/n}}the reality {{reality}} is open already, so it did not apply.
 world_no_chat: {{tool}} read with source playing works on a chat's play, and this run belongs to no chat: read the draft or a revision of the world you name instead, or talk in a chat.
 world_not_found: {{why}}
 world_conflict: {{why}} The draft is as it now stands in the answer's data; write again on it.
@@ -176,6 +197,7 @@ world_nothing_at: The document holds nothing at {{at}}.{{#near}} What its parent
 world_outline: The value at {{at}} is {{size}} characters, more than one answer holds, so what it holds is outlined: read further into one member with at.
 rules_unknown: There is no rule set {{rules}}. The rule sets: {{choices}}.
 rules_no_world: This chat plays no world, so there is nothing to put rules on or add a row to.
+rules_chat_world: The scene is in another reality; the rules are this chat's own world's, in its first reality, and what this call does is recorded there.
 rules_behind: This chat plays an older revision of its world than the newest, which has changes this chat does not have yet. Move the chat to the newest first (world_upgrade), then try again. Nothing was changed.
 rules_draft_open: The world has changes in Build that are not kept yet, and a revision made for the rules would keep them too. Nothing was changed: whoever owns the world keeps them or discards them in Build first.
 rules_not_conflict: At {{paths}} the world has nothing of its own that {{rules}} would change, so there is nothing to take there. What {{rules}} would change: {{conflicts}}. Nothing was changed.

@@ -8,6 +8,8 @@ import { isRecord } from "../../shared/json";
 import { RulesRefused, addRow, applyRules, type RulesDeps } from "../../worlds/rules";
 import { type Call, OBJECT, type Reply, TEXT, TEXTS, type ToolSpec } from "../kit";
 import { textArg } from "../ops";
+import { sceneOf } from "../../store/realities";
+import { FIRST_REALITY } from "../../store/types";
 import { refused } from "./world";
 
 const FAMILY = "rules";
@@ -29,6 +31,8 @@ async function guarded(call: Call, run: (reply: Reply, deps: RulesDeps) => Promi
   const reply = call.reply();
   const deps = depsOf(call, reply);
   if (deps === null) return reply;
+  // The rules are the chat's own world's, its first reality's, wherever the scene stands: where it stands in another, said first.
+  if (deps.s.chat(deps.chat) !== null && sceneOf(deps.s.headState(deps.chat).state) !== FIRST_REALITY) reply.line("rules_chat_world", {});
   try {
     return await run(reply, deps);
   } catch (error) {
@@ -47,6 +51,7 @@ const apply: ToolSpec = {
   family: FAMILY,
   tier: "write",
   lane: "engine",
+  ownWorld: true,
   properties: { rules: TEXT, take: TEXTS, preview: FLAG },
   required: ["rules"],
   example: { rules: "srd35" },
@@ -72,6 +77,7 @@ const add: ToolSpec = {
   family: FAMILY,
   tier: "write",
   lane: "engine",
+  ownWorld: true,
   properties: { table: TEXT, id: TEXT, row: OBJECT },
   required: ["table", "id", "row"],
   example: { table: "trait", id: "power_attack", row: { label: "Power Attack", kind: "feat", text: "Take a penalty to hit, add it to damage." } },

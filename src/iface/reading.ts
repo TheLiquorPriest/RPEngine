@@ -18,7 +18,9 @@ import { holdsOf, isThing } from "../engine/things";
 import { findStage } from "../quests/read";
 import { openQuests, questSliceOf, questViews } from "../quests/record";
 import type { TreeView } from "../store/view";
-import { JoinedTurnError, type StoreState, type TurnRow } from "../store/types";
+import { JoinedTurnError, type RealityId, type StoreState, type TurnRow } from "../store/types";
+import { sceneOf } from "../store/realities";
+import { reachable, realityState, realityText } from "./reality";
 import type { Call, EngineDeps, IfaceSettings, Reply } from "./kit";
 import { type Lines, textOf } from "./texts";
 import { say } from "../shared/lines";
@@ -54,9 +56,10 @@ export interface Missed {
 
 /**
  * Why a call's scope has no state to read: the chat or the turn it names is not there (with what does exist), the turn's
- * staged changes were dropped, or the turn was joined to another (`into`), which holds its changes now.
+ * staged changes were dropped, the turn was joined to another (`into`), which holds its changes now, or the reality the call
+ * names is not open on its line (with those the call may reach).
  */
-export type Unreadable = { missing: "chat" | "turn"; id: string; exist: string[] } | { missing: "gone"; id: string; what: "turn" | "job" } | { missing: "joined"; id: string; into: string };
+export type Unreadable = { missing: "chat" | "turn" | "reality"; id: string; exist: string[] } | { missing: "gone"; id: string; what: "turn" | "job" } | { missing: "joined"; id: string; into: string };
 
 /** A scope found unreadable after a reading was made (a turn joined to another in between): thrown to the tool wrapper, which tells it as the fact. */
 export class ScopeError extends Error {
@@ -92,8 +95,8 @@ const wordsOf = (s: string): string[] =>
 /** The tree's own points besides places and entities. */
 const POINTS: Readonly<Record<string, string>> = { world: "world", groups: "groups", elsewhere: "elsewhere" };
 
-/** What a reading needs of a call: its scope and agent, the answers' lines, the store and what it folds with, and how near a near match is. A call of an engine tool fits it, and so does what another area makes to read the world by the same names. */
-export type ReadingCall = Pick<Call, "scope" | "agent" | "lines"> & { deps: Pick<EngineDeps, "store" | "env">; settings: Pick<IfaceSettings, "nearMatches" | "nearDistance"> };
+/** What a reading needs of a call: its scope and agent, the answers' lines, the reality it names (none: the scene's), the store and what it folds with, and how near a near match is. A call of an engine tool fits it, and so does what another area makes to read the world by the same names. */
+export type ReadingCall = Pick<Call, "scope" | "agent" | "lines" | "reality"> & { deps: Pick<EngineDeps, "store" | "env" | "person">; settings: Pick<IfaceSettings, "nearMatches" | "nearDistance"> };
 
 /** A quest as a reading lists them (`Reading.quests`). */
 export interface QuestListed {
@@ -113,6 +116,9 @@ export class Reading {
 
   private constructor(
     private readonly call: ReadingCall,
+    /** The state as the store folded it, the scene's reality at its top: every reality open on the line is in it. */
+    readonly whole: StoreState,
+    /** The state of the reality the call reads (`realityState`): `whole` itself for the scene's. */
     readonly state: StoreState,
     readonly doc: WorldDoc,
     readonly ctx: ReadContext,
@@ -120,15 +126,14 @@ export class Reading {
   ) {}
 
   /**
-   * The state the call reads: at its turn, with what the turn has staged, and for a job's agent with
-   * what the job has recorded so far (plan §10.9: nobody else sees that until the job ends), or at the
-   * chat's head when the call belongs to no turn (a job he started reads it with its own changes so far on top). When the scope has none, why: the chat or turn it names
-   * is an id the store does not have (with what does exist), its staged changes were dropped, or it was
-   * joined to another turn (the fact is told, never followed: PlanTurn's one place resolves a join). A
-   * chat's world revision that is kept is loaded; one that cannot be is a fault, and throws.
+   * The state the store folds for the call's scope, the scene's reality at its top, and its turn: at its turn, with what the turn has
+   * staged, and for a job's agent with what the job has recorded so far (plan §10.9: nobody else sees that until the job ends), or at
+   * the chat's head when the call belongs to no turn (a job he started reads it with its own changes so far on top). When the scope
+   * has none, why: the chat or turn it names is an id the store does not have (with what does exist), its staged changes were
+   * dropped, or it was joined to another turn (the fact is told, never followed: PlanTurn's one place resolves a join).
    */
-  static of(call: ReadingCall): Reading | Unreadable {
-    const { store, env } = call.deps;
+  static folded(call: ReadingCall): { state: StoreState; turn: TurnRow | null } | Unreadable {
+    const { store } = call.deps;
     const near = call.settings.nearMatches;
     if (store.chat(call.scope.chat) === null) return { missing: "chat", id: call.scope.chat, exist: store.chats().slice(-near).map((c) => c.id) };
     let turn: TurnRow | null = null;
@@ -138,22 +143,49 @@ export class Reading {
       if (turn.joined !== null) return { missing: "joined", id: turn.id, into: turn.joined };
       if (turn.status === "dropped") return { missing: "gone", id: turn.id, what: "turn" };
     }
-    let folded;
     try {
-      folded = turn ? store.stateFor(turn.id, call.agent.job ?? null) : store.headFor(call.scope.chat, call.agent.job ?? null);
+      return { state: (turn ? store.stateFor(turn.id, call.agent.job ?? null) : store.headFor(call.scope.chat, call.agent.job ?? null)).state, turn };
     } catch (error) {
       if (error instanceof JoinedTurnError) return { missing: "joined", id: error.turn, into: error.joined };
       throw error;
     }
-    const state = folded.state;
+  }
+
+  /**
+   * The reading the call makes: the state the store folds for its scope (`folded`), in the reality the call names (none: the scene's),
+   * with that reality's world. A reality not open on the line is told with those the call may reach (`reachable`). A world revision
+   * that is kept is loaded; one that cannot be is a fault, and throws.
+   */
+  static of(call: ReadingCall): Reading | Unreadable {
+    const { env } = call.deps;
+    const folded = Reading.folded(call);
+    if ("missing" in folded) return folded;
+    const whole = folded.state;
+    const state = call.reality === undefined ? whole : realityState(whole, call.reality);
+    if (state === undefined) return { missing: "reality", id: call.reality ?? "", exist: reachable(whole, call).map(realityText) };
     const doc = env.worlds(state.world.revision);
     if (doc === undefined) throw new Error(`the world revision ${state.world.revision} of chat ${call.scope.chat} cannot be loaded`);
-    return new Reading(call, state, doc, env.registry.context(doc, state.world), turn);
+    return new Reading(call, whole, state, doc, env.registry.context(doc, state.world), folded.turn);
   }
 
   /** This call's reading over another state of the same world: a draft's, as it stands, so a later operation finds what an earlier one made. */
   over(state: StoreState, ctx: ReadContext): Reading {
-    return new Reading(this.call, state, this.doc, ctx, this.turn);
+    return new Reading(this.call, this.whole, state, this.doc, ctx, this.turn);
+  }
+
+  /** This call's reading of another reality of the same state, with that reality's world, as a call that names it reads it; undefined for one not open. */
+  in(reality: RealityId): Reading | undefined {
+    const state = realityState(this.whole, reality);
+    if (state === undefined) return undefined;
+    const { env } = this.call.deps;
+    const doc = env.worlds(state.world.revision);
+    if (doc === undefined) throw new Error(`the world revision ${state.world.revision} of chat ${this.call.scope.chat} cannot be loaded`);
+    return new Reading({ ...this.call, reality }, this.whole, state, doc, env.registry.context(doc, state.world), this.turn);
+  }
+
+  /** The reality this reading reads: the one at the top of its state. */
+  get reality(): RealityId {
+    return sceneOf(this.state);
   }
 
   get registry(): Registry {
@@ -170,10 +202,16 @@ export class Reading {
     return this.ctx.world;
   }
 
-  /** The tree over this state. A turn joined to another since this reading was made is told as the fact (`ScopeError`), never thrown as the store's. */
+  /**
+   * The tree over this state, as the store holds it: the scene's at the call's turn, or the tree over the reality the call names. A turn
+   * joined to another since this reading was made is told as the fact (`ScopeError`), never thrown as the store's.
+   */
   view(): TreeView {
+    const { store } = this.call.deps;
+    const reality = this.call.reality;
     try {
-      this.tree ??= this.turn ? this.call.deps.store.viewFor(this.turn.id, this.call.agent.job ?? null) : this.call.deps.store.viewHeadFor(this.call.scope.chat, this.call.agent.job ?? null);
+      if (reality !== undefined) this.tree ??= store.viewIn(realityState(this.whole, reality) ?? this.whole);
+      else this.tree ??= this.turn ? store.viewFor(this.turn.id, this.call.agent.job ?? null) : store.viewHeadFor(this.call.scope.chat, this.call.agent.job ?? null);
     } catch (error) {
       if (error instanceof JoinedTurnError) throw new ScopeError({ missing: "joined", id: error.turn, into: error.joined });
       throw error;

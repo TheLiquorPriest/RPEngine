@@ -6,7 +6,7 @@
 
 import type { JsonObject, JsonValue } from "rp-harness/contract";
 import { hashParts } from "../shared/hash";
-import type { DomainId, EntityId } from "../shared/ids";
+import type { DomainId, EntityId, InterruptClass, InterruptPolicy } from "../shared/ids";
 import { isRecord } from "../shared/json";
 import type { ClockEvent, LedgerEvent } from "../shared/ledger";
 import { FINANCE_EVENTS } from "../shared/finance";
@@ -16,6 +16,7 @@ import { materializeIfNeeded } from "../engine/materialize";
 import { own } from "../engine/pack-kit";
 import { playedWorld } from "../engine/places-in-play";
 import type { Advice, Rejection } from "../engine/registry";
+import { advance, type AdvanceResult, timedProcesses } from "../engine/simulate";
 import { standingRun, type StandingResult } from "../engine/standing";
 import type { EntityState, WorldState } from "../engine/state";
 import { waysOpened, wayOnFields } from "../engine/tracks";
@@ -30,6 +31,7 @@ import { horizonOf, type TreeView } from "../store/view";
 import type { Call, KeptReport, Reply } from "./kit";
 import { fromNow } from "./ops-time";
 import { Reading, type Unreadable } from "./reading";
+import { realityState } from "./reality";
 import { citeOf, FILLED_IN, type Provenance, provenanceData } from "./source";
 import type { Lines } from "./texts";
 
@@ -113,6 +115,23 @@ export class Draft {
     } catch (error) {
       this.w.restore(mark);
       this.broke("standing", error);
+      return { code: "failed", reason: "" };
+    }
+  }
+
+  /**
+   * Moves the clock to `to` on the working copy by the engine's whole step over the span (`advance`, as a timelapse runs it): the world's
+   * processes, every LOD1 agent and the POV through their routines, slot and day rules, then tracks, stopped where `interrupts` or the
+   * world's unit cap stops it. Its processes are timed as Check world times them, so the result names each that ran. A handler that throws
+   * is met as in `runStanding`.
+   */
+  runStep(n: number, to: number, opts: { povRoutine: boolean; interrupts: Partial<Record<InterruptClass, InterruptPolicy>> }): AdvanceResult | Rejection {
+    const mark = this.w.lightMark();
+    try {
+      return timedProcesses(() => performance.now(), () => advance(this.base.registry, this.w, to, { runSeed: this.seed(n), mode: "timelapse", cause: "advance", includePov: true, ...opts }));
+    } catch (error) {
+      this.w.restore(mark);
+      this.broke("step", error);
       return { code: "failed", reason: "" };
     }
   }
@@ -269,10 +288,11 @@ export class Draft {
     return rec;
   }
 
-  /** One change of an operation, with who made it, its lane, its provenance and what it cites. */
+  /** One change of an operation, with who made it, its lane, its provenance and what it cites; and the reality the call names, where it names one (none: the store stamps the scene's). */
   private push(rec: Recorded, lane: Lane, prov: Provenance, change: Pick<ChangeInput, "op" | "value">): void {
     rec.inputs.push(this.inputs.length);
-    this.inputs.push({ lane, op: change.op, value: change.value, by: this.call.agent.definition, handle: this.call.agent.id, standing: prov.standing, precision: prov.precision, source: prov.source?.from ?? null, cite: citeOf(prov), job: this.call.agent.job ?? null });
+    const reality = this.call.reality;
+    this.inputs.push({ lane, op: change.op, value: change.value, by: this.call.agent.definition, handle: this.call.agent.id, standing: prov.standing, precision: prov.precision, source: prov.source?.from ?? null, cite: citeOf(prov), job: this.call.agent.job ?? null, ...(reality !== undefined ? { reality } : {}) });
   }
 
   /** A seed for what an operation draws (a made thing's id, a level-up's dice): the turn (a call of no turn: its job, else its session), the call and the operation. */
@@ -284,7 +304,10 @@ export class Draft {
 /** What recording a draft came to. */
 export interface Committed {
   rows: ChangeRow[];
+  /** The state after it, in the reality the draft was worked out in (`realityState`): `whole` itself where that is the scene's. */
   state: StoreState;
+  /** The state after it as the store folded it, the scene's reality at its top. */
+  whole: StoreState;
 }
 
 /** What working a call out inside its write came to: what the work gave, and what was recorded (null when it gave nothing to record, or the scope could not take it: `gone`). */
@@ -312,10 +335,12 @@ export async function commit<T>(call: Call, work: () => { out: T; draft: Draft |
     const turn = draft.base.turn;
     const job = call.agent.job ?? null;
     const chat = call.scope.chat;
+    // What the call is answered with is read in the reality it worked in, wherever the scene stands once it is recorded.
+    const done = (rows: ChangeRow[], whole: StoreState): Committed => ({ rows, state: realityState(whole, draft.base.reality) ?? whole, whole });
     try {
-      if (draft.inputs.length === 0) return { out, done: { rows: [], state: (turn === null ? store.headFor(chat, job) : store.stateFor(turn.id, job)).state } };
+      if (draft.inputs.length === 0) return { out, done: done([], (turn === null ? store.headFor(chat, job) : store.stateFor(turn.id, job)).state) };
       const { changes, state } = store.record(store.writeTarget({ chat, turn: turn?.id ?? null, job }), draft.inputs);
-      return { out, done: { rows: changes, state } };
+      return { out, done: done(changes, state) };
     } catch (error) {
       if (error instanceof JoinedTurnError) return { out, done: null, gone: { missing: "joined", id: error.turn, into: error.joined } };
       if (!(error instanceof StoreInputError)) throw error;
@@ -490,7 +515,9 @@ export function answerDraft(draft: Draft, done: Committed, reply: Reply, extra: 
   try {
     const turn = draft.base.turn;
     const job = draft.call.agent.job ?? null;
-    view = turn === null ? store.viewHeadFor(draft.call.scope.chat, job) : store.viewFor(turn.id, job);
+    // A call in a reality the scene is not in reads how things now stand there.
+    if (done.state !== done.whole) view = store.viewIn(done.state);
+    else view = turn === null ? store.viewHeadFor(draft.call.scope.chat, job) : store.viewFor(turn.id, job);
   } catch (error) {
     if (!(error instanceof JoinedTurnError)) throw error;
     reply.line("turn_joined", { id: error.turn, into: error.joined });

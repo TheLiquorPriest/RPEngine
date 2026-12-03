@@ -65,7 +65,9 @@ function targetOf(call: Call, reply: Reply, args: JsonObject): Target | null {
     return null;
   }
   const named = textArg(args, "world");
-  const world = named ?? (ofNoChat(call) ? null : (call.deps.store.chat(call.scope.chat)?.world ?? null));
+  // Left out, the world of the reality the call names, else the chat's own.
+  const playing = named === undefined && call.reality !== undefined ? Reading.of(call) : undefined;
+  const world = named ?? (playing instanceof Reading ? playing.doc.id : ofNoChat(call) ? null : (call.deps.store.chat(call.scope.chat)?.world ?? null));
   if (world === null) {
     reply.line("world_not_named", {}).fail();
     return null;

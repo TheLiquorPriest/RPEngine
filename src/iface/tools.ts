@@ -1,17 +1,21 @@
 // The engine's tools as the host hands them to RPH (plan §6.8, Appendix A `ToolsPort`): the four
 // fixed tools and the searchable ones, each with its words from its file. The list depends on no
-// turn, so it holds for a session; each call reads its chat and turn from its scope.
+// turn, so it holds for a session; each call reads its chat and turn from its scope. Every one of
+// them takes `reality` beside its own arguments (plan §6.6), added here, in the one place they are
+// built: which of the chat's realities the call reads and writes, the scene's where it names none.
+// A tool that acts on the chat's own world (`ToolSpec.ownWorld`) takes none.
 
 import type { HostTool } from "rp-harness/contract";
 import { JoinedTurnError } from "../store/types";
 import { readPart } from "../store/words";
 import { WORLD_APPLY } from "./apply";
 import { ROLL, WORLD_QUERY, WORLD_SEARCH } from "./fixed";
-import { ANSWERS_PART, type AreaWords, areaTools, type Call, type EngineDeps, IFACE_DEFAULTS, type IfaceSettings, type ToolSpec, type Words } from "./kit";
+import { ANSWERS_PART, type AreaWords, type Call, type EngineDeps, hostTool, IFACE_DEFAULTS, type IfaceSettings, TEXT, type ToolSpec, type Words } from "./kit";
 import { MAP_TOOLS } from "./maptools";
-import { saysUnreadable, ScopeError } from "./reading";
+import { Reading, saysUnreadable, ScopeError } from "./reading";
+import { reachable, realityNamed, realityText } from "./reality";
 import { SEARCHABLE_TOOLS } from "./searchable";
-import { Lines } from "./texts";
+import { Lines, textOf, toolText } from "./texts";
 
 export { ANSWERS_PART };
 
@@ -23,6 +27,46 @@ export const FIXED_TOOLS: readonly ToolSpec[] = [WORLD_QUERY, WORLD_SEARCH, WORL
 
 /** Every tool the engine registers, fixed first. */
 export const ENGINE_TOOLS: readonly ToolSpec[] = [...FIXED_TOOLS, ...SEARCHABLE_TOOLS, ...MAP_TOOLS];
+
+/** The prompt part whose words are the `reality` argument's, in every engine tool's schema. */
+export const REALITY_PART = "reality-argument";
+
+/** The argument every engine tool takes beside its own. */
+export const REALITY_ARG = "reality";
+
+/** The words of the `reality` argument in force for the chat; none when the part is switched off, and the argument is then given with none. */
+export async function realityWords(deps: Pick<EngineDeps, "files">): Promise<string | undefined> {
+  const text = await deps.files.read("prompts", REALITY_PART);
+  if (text === undefined) return undefined;
+  const said = readPart(text, `.prompts/${REALITY_PART}.md`).body.render().trim();
+  return said === "" ? undefined : said;
+}
+
+/**
+ * A tool that takes `reality`: named, the reality is found among those the caller may reach (`reachable`), by id or name, and the tool
+ * runs with it as the call's (`Call.reality`); one not there is answered with those there are, as a name that is not there is, and
+ * nothing is read or written. Left out, the tool runs as it always did, in the scene's reality.
+ */
+function withReality(spec: ToolSpec): ToolSpec {
+  return {
+    ...spec,
+    properties: { ...spec.properties, [REALITY_ARG]: TEXT },
+    async run(args, call) {
+      const { [REALITY_ARG]: said, ...rest } = args;
+      if (said === undefined || said === null || said === "") return spec.run(rest, call);
+      const reply = call.reply();
+      if (typeof said !== "string") return reply.line("unreadable", { field: REALITY_ARG, value: JSON.stringify(said) }).fail();
+      const folded = Reading.folded(call);
+      // A scope with no state to read is told by the tool itself, as for a call that names no reality.
+      if ("missing" in folded) return spec.run(rest, call);
+      const open = reachable(folded.state, call);
+      const found = realityNamed(open, said);
+      if (!Array.isArray(found)) return spec.run(rest, { ...call, reality: found.id });
+      if (found.length > 1) return reply.line("several", { field: REALITY_ARG, name: said, several: textOf(found.map(realityText)) }).fail();
+      return saysUnreadable(reply, { missing: "reality", id: said, exist: open.map(realityText) });
+    },
+  };
+}
 
 /** The answers' lines in force for the chat; none when the part is switched off, so every answer is given with no words. */
 export async function answerLines(deps: Pick<EngineDeps, "files">): Promise<Lines> {
@@ -38,13 +82,15 @@ export async function answerWords(deps: Pick<EngineDeps, "files">): Promise<Word
 
 /**
  * The engine's tools for a chat, as RPH holds them: each with its description and arguments' texts
- * from its file in `.tools/`, its answers worded from `.prompts/engine-answers.md`, and the tree it
- * shows worded by `.prompts/world-state.md`. A tool whose file is not in force for the chat
- * (switched off) is not offered. Each call works on the chat and the turn its scope names, and
+ * from its file in `.tools/`, and `reality` worded by `.prompts/reality-argument.md`; its answers
+ * worded from `.prompts/engine-answers.md`, and the tree it shows worded by
+ * `.prompts/world-state.md`. A tool whose file is not in force for the chat (switched off) is not
+ * offered. Each call works on the chat and the turn its scope names, in the reality it names, and
  * records through the write queue.
  */
 export async function engineTools(deps: EngineDeps): Promise<HostTool[]> {
   const words = await answerWords(deps);
+  const reality = await realityWords(deps);
   const settings: IfaceSettings = { ...IFACE_DEFAULTS, ...(deps.settings ?? {}) };
   const area: AreaWords<Call> = {
     part: ANSWERS_PART,
@@ -60,5 +106,17 @@ export async function engineTools(deps: EngineDeps): Promise<HostTool[]> {
       return undefined;
     },
   };
-  return areaTools(ENGINE_TOOLS, deps.files, area);
+  const out: HostTool[] = [];
+  for (const spec of ENGINE_TOOLS) {
+    const file = await deps.files.read("tools", spec.name);
+    if (file === undefined) continue;
+    const text = toolText(file, `.tools/${spec.name}.md`);
+    if (spec.ownWorld === true) {
+      out.push(hostTool(spec, text, area));
+      continue;
+    }
+    const worded = reality === undefined || Object.hasOwn(text.arguments, REALITY_ARG) ? text : { ...text, arguments: { ...text.arguments, [REALITY_ARG]: reality } };
+    out.push(hostTool(withReality(spec), worded, area));
+  }
+  return out;
 }

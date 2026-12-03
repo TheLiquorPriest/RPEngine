@@ -14,10 +14,11 @@ import type { MapConfig } from "../shared/map-config";
 import type { GridMoves, MapView } from "./map/ports";
 import type { UserStore } from "../store/store";
 import type { FoldEnv } from "../store/fold";
-import type { ChangeInput, Lane, StoreState } from "../store/types";
+import type { ChangeInput, Lane, RealityId, StoreState } from "../store/types";
 import type { Part } from "../store/words";
 import type { WorldService } from "../worlds/service";
 import { type ReceiptKeeper, receiptOf } from "./receipt";
+import type { BoundPerson } from "./reality";
 import { type Fields, type GuidanceFiles, type Lines, type ToolText, toolText } from "./texts";
 
 /** Every fixed value of the engine's tools, each a setting with this default. */
@@ -225,6 +226,8 @@ export interface EngineDeps {
   tokens?: (text: string) => number;
   /** Milliseconds since 1970, for an approval's question; `Date.now` when absent. */
   now?: () => number;
+  /** The world's person the cast binds the character an agent plays to, by its id, for the realities that agent may reach (`reachable`). Absent: none is bound. */
+  person?: BoundPerson;
 }
 
 // ---------------------------------------------------------------- answers
@@ -377,6 +380,11 @@ export interface Call extends AreaCall {
   settings: IfaceSettings;
   /** The words of the world's tree (the world state's part), for an answer that shows part of the tree. */
   tree: Part;
+  /**
+   * The reality the call reads and writes (plan §6.6), by id, where its `reality` argument named one (`withReality`); absent, the
+   * scene's, read and written as before realities.
+   */
+  reality?: RealityId;
 }
 
 /** The words every answer is given in, read once for the list of tools: the answers' lines and the tree's part. */
@@ -406,6 +414,8 @@ export interface AreaSpec<C extends AreaCall> {
 /** An engine tool as code holds it. */
 export interface ToolSpec extends AreaSpec<Call> {
   lane?: Lane;
+  /** True for a tool that acts on the chat's own world, its first reality, wherever the scene stands: it takes no `reality` (`engineTools`). */
+  ownWorld?: true;
 }
 
 /**

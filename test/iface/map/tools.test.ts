@@ -186,7 +186,7 @@ describe("map_door and map_measure", () => {
       const schema = t.tools.get(name)?.parameters;
       return isRecord(schema) && isRecord(schema.properties) ? Object.keys(schema.properties) : [];
     };
-    expect(takes("map_door")).toEqual(["at", "door", "state", "source", "precision", "standing"]);
+    expect(takes("map_door")).toEqual(["at", "door", "state", "source", "precision", "standing", "reality"]);
     // map_place keeps its reason with a thing that comes to someone by it, through today's item moves.
     expect(takes("map_place")).toContain("why");
   });

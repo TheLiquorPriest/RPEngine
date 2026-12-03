@@ -9,6 +9,7 @@ import type { Areas } from "./areas";
 
 const oneOf = (list: readonly string[], v: unknown): boolean => v === undefined || v === null || (typeof v === "string" && list.includes(v));
 const text = (v: unknown): boolean => v === undefined || v === null || typeof v === "string";
+const nonEmpty = (v: unknown): v is string => typeof v === "string" && v !== "";
 
 /** Throws `StoreInputError` when `c` cannot be read as a change: an area's operation (`areas`) by its own check. */
 export function checkChange(c: ChangeInput, index: number, areas?: Areas): void {
@@ -25,6 +26,7 @@ export function checkChange(c: ChangeInput, index: number, areas?: Areas): void 
   if (c.reports !== undefined && (!Array.isArray(c.reports) || !c.reports.every((r) => isRecord(r) && typeof r.code === "string" && r.code !== "" && (r.values === undefined || isRecord(r.values))))) {
     throw new StoreInputError(`${at}: reports are [{ code, values? }]`);
   }
+  if (c.reality !== undefined && c.reality !== null && (typeof c.reality !== "string" || c.reality === "")) throw new StoreInputError(`${at}: reality is a reality's id`);
   const v = c.value;
   const found = areas?.of(c.op);
   if (found) {
@@ -51,6 +53,29 @@ export function checkChange(c: ChangeInput, index: number, areas?: Areas): void 
     case STORE_OPS.value:
       if (!isRecord(v) || v.at !== "world" || typeof v.key !== "string" || v.key === "" || !("value" in v)) throw new StoreInputError(`${at}: a world value is { at: "world", key, value }`);
       return;
+    case STORE_OPS.realityOpen: {
+      const from = isRecord(v) ? v.from : undefined;
+      const world = isRecord(v) ? v.world : undefined;
+      const fromOk = isRecord(from) && nonEmpty(from.reality) && nonEmpty(from.turn);
+      const worldOk = isRecord(world) && nonEmpty(world.id) && nonEmpty(world.revision);
+      if (!isRecord(v) || !nonEmpty(v.name) || fromOk === worldOk || !(v.scene === undefined || typeof v.scene === "boolean")) throw new StoreInputError(`${at}: a reality opened is { name, world: { id, revision }, scene? } or { name, from: { reality, turn }, scene? }, scene true or false`);
+      if (v.id !== undefined) throw new StoreInputError(`${at}: the store makes a reality's id as it records it`);
+      return;
+    }
+    case STORE_OPS.realityScene:
+      if (!isRecord(v) || !nonEmpty(v.id)) throw new StoreInputError(`${at}: the scene moved is { id }`);
+      return;
+    case STORE_OPS.travel: {
+      const who = isRecord(v) ? v.who : undefined;
+      const many = Array.isArray(who) && who.length > 0 && who.every(nonEmpty);
+      const one = nonEmpty(who) || (many && (who as unknown[]).length === 1);
+      const as = isRecord(v) ? v.as : undefined;
+      const asOk = as === undefined || (nonEmpty(as) && one) || (isRecord(as) && Object.values(as).every(nonEmpty));
+      if (!isRecord(v) || !(nonEmpty(who) || many) || !nonEmpty(v.from) || !nonEmpty(v.to) || !nonEmpty(v.at) || !(v.carry === undefined || (Array.isArray(v.carry) && v.carry.every(nonEmpty))) || !asOk || !(v.scene === undefined || typeof v.scene === "boolean")) {
+        throw new StoreInputError(`${at}: a travel is { who: an id or ids, from, to, at, carry?: ids, as?: an id for one traveller or ids by traveller, scene?: true or false }`);
+      }
+      return;
+    }
     default:
       throw new StoreInputError(`${at}: the store has no operation ${c.op}`);
   }
