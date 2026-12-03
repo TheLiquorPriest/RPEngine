@@ -127,6 +127,14 @@ const OWN_CSS = `
 .rpe-set-table.rpe-skills-table th[scope=row]{vertical-align:top}
 .rpe-skill-name{width:17em;max-width:60vw}
 .rpe-skill-about{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+/* The Agents table's tier and lane headings: across the row, their words held at the left while the columns scroll under them. */
+.rpe-group-row>th{background:var(--lre-well);font-weight:400}
+.rpe-group-head{position:sticky;left:var(--lre-s2);display:inline-flex}
+.rpe-group-lane{padding-left:var(--lre-s3)}
+/* An agent's form: a long list of boxes or skills scrolls in its own box; the limits sit side by side as wide as the column lets them. */
+.rpe-picks{border:0;margin:0;padding:0;min-width:0}
+.rpe-pick-box{max-height:min(40vh,320px);overflow:auto;overscroll-behavior:contain;border:1px solid var(--lre-hairline);border-radius:var(--lre-r-sm);padding:var(--lre-s2);min-width:0}
+.rpe-limit{flex:1 1 10em;min-width:9em}
 .rpe-talk>li{min-width:0}
 /* His messages in a tinted bubble to the right, the answers on the ground with a quiet line naming whose they are: told apart at a
    glance. The tint is the accent over whatever ground the shell has (Lumiverse's theme, or the web app's), and the words keep the

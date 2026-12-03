@@ -1,9 +1,10 @@
-// Agents (plan §14, App. C, §2.1 point 5; Q5): every definition in force for the chat open (or, with none open, as a new chat takes them) as
-// a table: which connection, model and effort each will really run with and where each comes from, its level, whether it is off and
-// whether an update waits; rows chosen and changed together in one press, and profiles that set many agents at once. One open by
-// address (`agents/<name>`), the table beside it at desktop width and gone for it, with Back, on a phone: its effort and limits as
-// settings, its tools, what it reads and what it is given, and the definition saved as his own file at a level. Skills
-// (`agents/~skills`): how each skill stands before each agent, changed in place.
+// Agents (plan §14, App. C, §2.1 point 5; Q5; build 2's 2.11): every definition in force for the chat open (or, with none open, as a new
+// chat takes them) as a table grouped by tier and by the agent's lane: what each is handed before it does anything, in tokens; which
+// connection, model and effort each will really run with and where each comes from, its level, whether it is off and whether an update
+// waits; rows chosen and changed together in one press, a tier's or a lane's rows chosen by its heading, and profiles that set many agents
+// at once. One open by address (`agents/<name>`), the table beside it at desktop width and gone for it, with Back, on a phone: its effort
+// and limits as settings, what it is handed part by part, what it is given, and its whole form, saved as his own file at a level. Skills
+// (`agents/~skills`): how each skill stands before each agent, changed in place or for a row, a column or the agents chosen at once.
 
 import type { ListedDefinition } from "rp-harness/contract";
 import type { FileUpdate } from "../../../shared/api";
@@ -24,7 +25,7 @@ import { AgentsTable } from "./table";
 /** The address of the Skills view: no definition is named so (a name of the tree never begins with `~`). */
 const SKILLS = "~skills";
 
-export { toolStanding } from "./open";
+export { toolStanding } from "./handed";
 
 /** The definitions in force first, those switched off after, each by name. */
 export function sortedAgents(agents: readonly ListedDefinition[]): ListedDefinition[] {
@@ -62,6 +63,9 @@ export function AgentsPage(props: { chat: string | null; at: readonly string[] |
   const skillsOpen = name === SKILLS;
   // The grid is read while it is shown, and again after each setting written or file saved.
   const skills = useRead(skillsOpen ? () => app.client.call("GET /api/v1/agents/skills", {}, { query: chat === null ? {} : { chat } }) : null, [chat, skillsOpen, changed, settingsWritten]);
+  // What each agent is handed, for the table's column, read while the table is shown and again after each write (a setting may change what it is handed).
+  const handed = useRead(skillsOpen ? null : () => app.client.call("GET /api/v1/agents/handed", {}, { query: chat === null ? {} : { chat } }), [chat, skillsOpen, changed, settingsWritten]);
+  const handedRows = handed.value === null ? null : { most: handed.value.most, rows: new Map(handed.value.agents.map((a) => [a.agent, a])) };
   const list = sortedAgents(agents.value?.agents ?? []);
   const open = name === null || skillsOpen ? null : (list.find((a) => a.name === name) ?? null);
   const go = (to: string | null): void => app.go({ page: "agents", chat, at: to === null ? [] : [to] });
@@ -116,6 +120,7 @@ export function AgentsPage(props: { chat: string | null; at: readonly string[] |
           refusal={settings.shown.refusal}
           narrow={app.shell === "drawer"}
           {...settings.actions}
+          onWriteMany={(level, writes) => writeMany([{ level, writes }])}
           onRule={(rule) => app.go({ page: "rules", chat, at: rule === null ? [] : [rule] })}
         />
       ) : (
@@ -127,7 +132,8 @@ export function AgentsPage(props: { chat: string | null; at: readonly string[] |
               </Empty>
             ) : (
               <>
-                <AgentsTable chat={chat} agents={list} settings={reading} connections={connections.value?.connections ?? []} open={open?.name ?? null} waits={waitsWords} onOpen={(a) => go(open?.name === a ? null : a)} onWrite={writeMany} />
+                {handed.problem === null ? null : <p class="rpe-meta">{`What each agent is handed could not be counted: ${handed.problem}`}</p>}
+                <AgentsTable chat={chat} agents={list} settings={reading} connections={connections.value?.connections ?? []} open={open?.name ?? null} waits={waitsWords} handed={handedRows} onOpen={(a) => go(open?.name === a ? null : a)} onWrite={writeMany} />
                 <ProfilesSection
                   chat={chat}
                   agents={list}
@@ -166,7 +172,9 @@ export function AgentsPage(props: { chat: string | null; at: readonly string[] |
                     key={`${open.level}:${open.path}`}
                     chat={chat}
                     agent={open}
+                    agents={list}
                     connections={connections.value?.connections ?? []}
+                    changed={changed + settingsWritten}
                     settings={settings.shown}
                     {...settings.actions}
                     onChanged={() => {
