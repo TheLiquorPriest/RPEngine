@@ -12,7 +12,7 @@ import { RpeError, type RpeClient } from "../../src/ui/client";
 import { readWorld, WORLD_START, WorldPage, type WorldQuery, type WorldResult, WorldView, type WorldViewProps } from "../../src/ui/pages/world";
 import { BrowseView, type BrowseViewProps } from "../../src/ui/pages/world/browse";
 import { BetweenView, type BetweenViewProps, changeWords } from "../../src/ui/pages/world/between";
-import { type DetailActions, DetailView, type DetailViewProps } from "../../src/ui/pages/world/detail";
+import { type DetailActions, DetailView, type DetailViewProps, HistoryToggle } from "../../src/ui/pages/world/detail";
 import { GivenView, NOT_KEPT, readGivenOf } from "../../src/ui/pages/world/given";
 import { MISSING_WORDS, OverviewView, type OverviewViewProps } from "../../src/ui/pages/world/overview";
 import { NO_FILTER } from "../../src/ui/pages/world/read";
@@ -507,6 +507,18 @@ describe("the World page's Browse and the detail of a thing", () => {
     expect(banners(detail({ node: null, held: [], problem: "Nothing in the world is called place:x." }).tree)).toMatchObject([{ title: "It could not be read" }]);
   });
 
+  test("a thing's systems stand in a section of their own, named, right under its head and before its values; a quest has none", () => {
+    const moira = worldAt("entity:moira", 1);
+    const person = detail({ target: { ref: "entity:moira", name: "Moira Vell", kind: "people", row: null }, kind: "people", node: moira?.nodes[0] ?? null, held: [] });
+    const sections = elements(person.tree).filter((e) => e.type === "section").map((e) => e.props["data-section"]);
+    expect(sections.slice(0, 3)).toEqual(["detail", "systems", "values"]);
+    const systems = elements(person.tree).find((e) => e.props["data-section"] === "systems");
+    expect(textOf(systems?.props.children)).toStartWith("Systems");
+    expect(elements(systems?.props.children).some((e) => e.props["data-systems"] === "yes")).toBe(true);
+    const quest = detail({ target: { ref: "quest:lamp-fault", name: "The failing lamp", kind: "quests", row: QUESTS.items[0] ?? null }, kind: "quests", node: null, held: [] });
+    expect(elements(quest.tree).some((e) => e.props["data-section"] === "systems")).toBe(false);
+  });
+
   test("the page's Browse reads a sort a page at a time by the route's cursor, searches the world, and opens a detail from the tree's own read", async () => {
     const page = openPage();
     try {
@@ -619,6 +631,22 @@ describe("the World page's Between", () => {
     expect(changeWords({ op: "store.note", value: { at: "world", text: "the bell is cracked" }, parts: [] })).toBe("wrote a note: the bell is cracked");
     // A change of a kind the page has no words for is worded by its operation's name and what it carried.
     expect(changeWords({ op: "castlife.plan", value: { who: "tam" }, parts: [] })).toBe("castlife.plan: who: tam");
+  });
+
+  test("each part a change wrote has its own History button, named for the part, under the change", async () => {
+    const page = openPage();
+    try {
+      const root = page.document.createElement("div");
+      const props: BetweenViewProps = { read: BETWEEN, loading: false, problem: null, turns: EARLIER.filter((t) => t.onPath), from: "turn-28", to: null, onFrom: () => undefined, onTo: () => undefined, onLevel: () => undefined, history: (level, part, turn) => h(HistoryToggle, { chat: CHAT, level, part, turn }) };
+      await act(() => render(h(BetweenView, props), root as unknown as HTMLElement));
+      const named = (id: string) => (root.querySelector(`[data-change="${id}"]`) as PageElement).querySelectorAll("button").map((b) => b.textContent.trim());
+      expect(named("11")).toEqual(["History of lamp"]);
+      expect(named("12")).toEqual(["History of glass"]);
+      expect(named("13")).toEqual([]);
+      await act(() => render(null, root as unknown as HTMLElement));
+    } finally {
+      page.close();
+    }
   });
 
   test("it says when nothing changed, when no turn was played, and how a read was refused", () => {

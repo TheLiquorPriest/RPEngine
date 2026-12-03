@@ -238,6 +238,7 @@ textarea.lre-input.rpe-talk-input{flex:1;min-width:0;min-height:44px;max-height:
 .rpe-drawer{display:flex;flex-direction:column;gap:var(--lre-s3);padding-bottom:var(--lre-s4);min-width:0}
 .rpe-drawer-bar{position:sticky;top:var(--lre-stick-top,0px);z-index:20;display:flex;flex-direction:column;gap:var(--lre-s1);padding:var(--lre-s1) 0;background:var(--lre-bar-bg)}
 .rpe-drawer-nav{position:relative;z-index:20;min-width:0}
+.rpe-drawer-nav>.lre-tabs{flex-wrap:wrap;overflow-x:visible}
 
 .rpe-frame{display:grid;min-width:0}
 .rpe-frame>.rpe-frame-page,.rpe-frame>.rpe-frame-block{grid-area:1/1;min-width:0}
