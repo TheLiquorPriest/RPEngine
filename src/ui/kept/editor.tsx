@@ -53,12 +53,17 @@ export interface KeptEditor {
   page: GmPartsPage;
 }
 
-/** The editor over the kept App for `chat`, reading `parts` of the GM view (`edits` always, which the notice reads). */
-export function useKeptEditor(chat: string, limits: Limits, parts: readonly GmReadPart[]): KeptEditor {
+/**
+ * The editor over the kept App for `chat`, reading `parts` of the GM view (`edits` always, which the notice reads). While the view is
+ * `looking` into another reality than the scene's, it stands busy, so no control that changes anything is offered.
+ */
+export function useKeptEditor(chat: string, limits: Limits, parts: readonly GmReadPart[], looking = false): KeptEditor {
   const app = useToday();
   const view = useSelect(app.sync, (s) => s.view);
   const [notice, setNotice] = useState<EditNotice | null>(null);
-  const [busy, run] = useBusy();
+  const [sending, run] = useBusy();
+  // Busy while an edit is sent, and all the while the view looks into another reality: the GM's controls offer nothing while busy.
+  const busy = sending || looking;
   const read = parts.includes("edits") ? parts : [...parts, "edits" as const];
   const page = useGmParts(app, chat, true, read, view === null ? "" : (view.gmKey ?? gmReloadKey(view)), view?.status ?? "idle");
   const commit = (sendAll: (send: (ops: EditOp[]) => Promise<boolean>) => Promise<{ applied: number; of: number }>, done?: (count: number) => string) => {
@@ -121,8 +126,8 @@ export function useKeptEditor(chat: string, limits: Limits, parts: readonly GmRe
   return { editor, gm, notice: shown ? <EditNoticeBar notice={shown} busy={busy} onUndo={() => undo(shown.undo)} onDismiss={() => setNotice(null)} /> : null, page };
 }
 
-/** What a view over the editor is given to mount: what the Play view is. */
-export type KeptEditorMount = PlayMount;
+/** What a view over the editor is given to mount: what the Play view is, and the reality its App shows (`KeptDeps.reality`), where it names one. */
+export type KeptEditorMount = PlayMount & { reality?: string | null };
 
 /**
  * Mounts a view over the editor for `mount.chat` in `root`: a kept App of its own while it shows, taken away with all it started. It

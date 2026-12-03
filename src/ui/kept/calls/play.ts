@@ -18,7 +18,7 @@ import type { JsonValue } from "../../../shared/json";
 import type { NarratorView } from "../../../shared/narrator-view";
 import type { ResultBodies } from "../../../shared/protocol";
 import type { CallContext, CallFile, ServedBody } from "../client";
-import { Refusal } from "../client";
+import { realityOf, Refusal } from "../client";
 import { replyOf } from "../../client";
 import { HALTED_CHIP } from "../../../shared/state-view";
 import { goOnWords } from "../../halted";
@@ -41,9 +41,9 @@ function fixOf(request: Of<"lre.fix">): { hint: string } | { time: string } | { 
   return { entity: request.entity, field: request.field, value: request.value };
 }
 
-/** Sends a tap; its refusal, answered as `applied: false` with its words, is thrown as one. */
+/** Sends a tap, saying the reality the App shows where it names one; its refusal, answered as `applied: false` with its words, is thrown as one. */
 async function tap(ctx: CallContext, chat: string, body: TapAsk) {
-  const reply = await ctx.client.call("POST /api/v1/chats/:chat/taps", { chat }, { body });
+  const reply = await ctx.client.call("POST /api/v1/chats/:chat/taps", { chat }, { body: { ...body, ...realityOf(ctx) } });
   if (!reply.applied) throw new Refusal("bad_request", reply.words);
   return reply;
 }
@@ -123,7 +123,7 @@ export const calls: CallFile = {
         return await choices(ctx, chatOf(request, ctx), request);
       case "lre.marker": {
         if (request.kind !== "time") throw new Refusal("internal", "The play calls take the clock's time controls alone.");
-        const reply = await ctx.client.call("POST /api/v1/chats/:chat/time", { chat: chatOf(request, ctx) }, { body: { control: request.control, scope: request.scope, to: request.to } });
+        const reply = await ctx.client.call("POST /api/v1/chats/:chat/time", { chat: chatOf(request, ctx) }, { body: { control: request.control, scope: request.scope, to: request.to, ...realityOf(ctx) } });
         if (!reply.applied && reply.words !== "") throw new Refusal("bad_request", reply.words);
         return { pending: false, undo: reply.undo };
       }

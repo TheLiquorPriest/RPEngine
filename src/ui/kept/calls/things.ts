@@ -10,7 +10,7 @@
 import type { RequestBody } from "../../../frontend/registry";
 import type { ResultBodies } from "../../../shared/protocol";
 import type { CallContext, CallFile, ServedBody } from "../client";
-import { Refusal } from "../client";
+import { realityOf, Refusal } from "../client";
 
 type Things = Extract<RequestBody, { type: "lre.things" }>;
 type Body = ResultBodies["lre.things"];
@@ -50,7 +50,7 @@ export const calls: CallFile = {
     const { client } = ctx;
     switch (request.op) {
       case "list":
-        return (await client.call("GET /api/v1/chats/:chat/gm/things", { chat })) as unknown as Body;
+        return (await client.call("GET /api/v1/chats/:chat/gm/things", { chat }, { query: realityOf(ctx) })) as unknown as Body;
       case "types": {
         const catalog = (await client.call("GET /api/v1/chats/:chat/things/types", { chat })) as unknown as { types: NonNullable<Body["types"]> };
         return { types: catalog.types };
@@ -60,11 +60,11 @@ export const calls: CallFile = {
       case "find":
         return { found: (await client.call("GET /api/v1/chats/:chat/things/find", { chat }, { query: { words: request.words } })) as unknown as NonNullable<Body["found"]> };
       case "thing":
-        return (await client.call("GET /api/v1/chats/:chat/gm/things/:entity", { chat, entity: request.entity })) as unknown as Body;
+        return (await client.call("GET /api/v1/chats/:chat/gm/things/:entity", { chat, entity: request.entity }, { query: realityOf(ctx) })) as unknown as Body;
       case "person":
-        return (await client.call("GET /api/v1/chats/:chat/gm/people/:entity/things", { chat, entity: request.entity })) as unknown as Body;
+        return (await client.call("GET /api/v1/chats/:chat/gm/people/:entity/things", { chat, entity: request.entity }, { query: realityOf(ctx) })) as unknown as Body;
       case "tidy":
-        return (await client.call("GET /api/v1/chats/:chat/tidy", { chat })) as unknown as Body;
+        return (await client.call("GET /api/v1/chats/:chat/tidy", { chat }, { query: realityOf(ctx) })) as unknown as Body;
       case "leave":
         return (await client.call("POST /api/v1/chats/:chat/tidy/left", { chat }, { body: { key: request.key, left: request.left } })) as unknown as Body;
       case "made": {

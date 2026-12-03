@@ -220,10 +220,14 @@ export function DetailView(props: DetailViewProps) {
   );
 }
 
-/** The detail of one thing, read from the tree at the chosen turn (the chat's head when none), again when either changes. */
-export function DetailPane(props: DetailActions & { chat: string; turn: TurnId | null; target: DetailTarget; onBack(): void; onOpen(target: DetailTarget): void }) {
+/**
+ * The detail of one thing, read from the tree at the chosen turn (the chat's head when none), again when either changes; in `reality`
+ * where the page looks into another than the scene's, with no history or systems, which are read in the scene's.
+ */
+export function DetailPane(props: DetailActions & { chat: string; turn: TurnId | null; reality?: string | null; target: DetailTarget; onBack(): void; onOpen(target: DetailTarget): void }) {
   const app = useApp();
   const { chat, turn, target } = props;
+  const reality = props.reality ?? null;
   const quest = target.kind === "quests" || target.ref.startsWith("quest:");
   const [shown, setShown] = useState<{ answer: WorldReply | null; loading: boolean; problem: string | null }>({ answer: null, loading: !quest, problem: null });
   useEffect(() => {
@@ -232,21 +236,24 @@ export function DetailPane(props: DetailActions & { chat: string; turn: TurnId |
       return;
     }
     setShown({ answer: null, loading: true, problem: null });
-    return readWorld(app.client, chat, { at: target.ref, depth: 1, values: "all", turn }, (result) => setShown({ answer: result.answer, loading: false, problem: result.problem }));
-  }, [chat, turn, target.ref, quest]);
+    return readWorld(app.client, chat, { at: target.ref, depth: 1, values: "all", turn }, (result) => setShown({ answer: result.answer, loading: false, problem: result.problem }), reality);
+  }, [chat, turn, target.ref, quest, reality]);
   const byRef = new Map((shown.answer?.nodes ?? []).map((n) => [n.ref, n]));
   const node = shown.answer === null ? null : (byRef.get(shown.answer.at) ?? null);
   const held = (node?.children ?? []).flatMap((ref) => byRef.get(ref) ?? []);
   // What sort an entity is, where the list that opened it did not say: the world's search names the sort of what it finds.
   const nameToFind = node?.name ?? null;
-  const unknown = target.kind === null && !quest && target.ref.startsWith("entity:") && nameToFind !== null;
+  const unknown = target.kind === null && !quest && target.ref.startsWith("entity:") && nameToFind !== null && reality === null;
   const found = useRead(unknown ? () => readSearch(app.client, chat, nameToFind as string, undefined, undefined, turn) : null, [chat, turn, target.ref, nameToFind]);
   const hit = found.value?.hits.find((h) => h.ref === target.ref);
   const kind: KindTab | null = target.kind ?? (target.ref.startsWith("place:") ? "places" : quest ? "quests" : hit === undefined ? null : KIND_OF_FOUND[hit.kind]);
-  const slots: WorldSlots & { systems?: ComponentChildren } = {
-    value: (n, line) => <HistoryToggle key={line.key} chat={chat} level={n.ref} part={line.key} turn={turn} />,
-    fact: (n, fact) => <HistoryToggle key={fact.id} chat={chat} level={n.ref} part={fact.key} turn={turn} />,
-    systems: node === null ? undefined : <SystemsToggle chat={chat} level={node.ref} turn={turn} />,
-  };
+  const slots: WorldSlots & { systems?: ComponentChildren } =
+    reality !== null
+      ? {}
+      : {
+          value: (n, line) => <HistoryToggle key={line.key} chat={chat} level={n.ref} part={line.key} turn={turn} />,
+          fact: (n, fact) => <HistoryToggle key={fact.id} chat={chat} level={n.ref} part={fact.key} turn={turn} />,
+          systems: node === null ? undefined : <SystemsToggle chat={chat} level={node.ref} turn={turn} />,
+        };
   return <DetailView target={target} kind={kind} node={node} held={held} loading={shown.loading} problem={shown.problem} actions={props} onBack={props.onBack} onOpen={props.onOpen} slots={slots} />;
 }

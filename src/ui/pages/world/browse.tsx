@@ -72,7 +72,7 @@ function KindRowView(props: { row: WorldKindRow; kind: KindTab; onDetail(target:
             <span class="rpe-strong">{row.name}</span>
             {row.what === null ? null : <Badge>{row.what}</Badge>}
             {row.tier === null ? null : <Badge>{row.tier}</Badge>}
-            {row.gone ? <Badge tone="warn">gone</Badge> : null}
+            {row.away !== undefined ? <Badge tone="warn">{`away in ${row.away}`}</Badge> : row.gone ? <Badge tone="warn">gone</Badge> : null}
             {row.open === null ? null : <Badge tone={row.open ? "accent" : "neutral"}>{row.open ? "open" : "closed"}</Badge>}
           </span>
           {row.stage === null && where === "" ? null : <span class="rpe-meta">{[row.stage === null ? null : `stage: ${row.stage}`, where === "" ? null : where].filter((w) => w !== null).join(" · ")}</span>}
@@ -139,6 +139,8 @@ export interface BrowseViewProps {
   found: { reply: WorldSearchReply | null; loading: boolean; problem: string | null; onAll(): void };
   onDetail(target: DetailTarget): void;
   onTree(ref: string): void;
+  /** Where the search does not reach, the reason in words, and no search box: it finds in the scene's reality alone. */
+  noSearch?: string;
 }
 
 /** Browse as drawn from a page of one sort of the world, or from what a search found. */
@@ -147,27 +149,33 @@ export function BrowseView(props: BrowseViewProps) {
   const label = KIND_TABS.find((tab) => tab.value === props.kind)?.label.toLowerCase() ?? props.kind;
   return (
     <div class="lre-stack" data-view="browse">
-      <form
-        class="rpe-point"
-        data-search
-        onSubmit={(event) => {
-          event.preventDefault();
-          props.onSearch();
-        }}
-      >
-        <label class="lre-field">
-          <span class="label">Search the world</span>
-          <input class="lre-input" type="search" value={props.draft} placeholder="a name, a word of its description, a fact" spellcheck={false} autoComplete="off" onInput={(event) => props.onDraft(event.currentTarget.value)} />
-        </label>
-        <button type="submit" class="lre-btn" disabled={props.draft.trim() === ""}>
-          Search
-        </button>
-        {words === "" ? null : (
-          <Button variant="ghost" onClick={props.onClear}>
-            Clear
-          </Button>
-        )}
-      </form>
+      {props.noSearch !== undefined ? (
+        <p class="rpe-meta" data-no-search>
+          {props.noSearch}
+        </p>
+      ) : (
+        <form
+          class="rpe-point"
+          data-search
+          onSubmit={(event) => {
+            event.preventDefault();
+            props.onSearch();
+          }}
+        >
+          <label class="lre-field">
+            <span class="label">Search the world</span>
+            <input class="lre-input" type="search" value={props.draft} placeholder="a name, a word of its description, a fact" spellcheck={false} autoComplete="off" onInput={(event) => props.onDraft(event.currentTarget.value)} />
+          </label>
+          <button type="submit" class="lre-btn" disabled={props.draft.trim() === ""}>
+            Search
+          </button>
+          {words === "" ? null : (
+            <Button variant="ghost" onClick={props.onClear}>
+              Clear
+            </Button>
+          )}
+        </form>
+      )}
       {words === "" ? (
         <>
           <Seg label="Sort of thing" value={props.kind} options={KIND_TABS} onChange={props.onKind} />
@@ -255,15 +263,20 @@ export function BrowseView(props: BrowseViewProps) {
   );
 }
 
-/** Browse of a chat: a sort of its world a page at a time, or a search of it, and the detail of what is opened. */
-export function BrowsePane(props: DetailActions & { chat: string; turn: string | null; detail: DetailTarget | null; onDetail(target: DetailTarget | null): void }) {
+/**
+ * Browse of a chat: a sort of its world a page at a time, or a search of it, and the detail of what is opened. `reality` is another the
+ * page looks into than the scene's (null: the scene's): its sorts are read there, and the search, which finds in the scene's alone, is not offered.
+ */
+export function BrowsePane(props: DetailActions & { chat: string; turn: string | null; reality: string | null; detail: DetailTarget | null; onDetail(target: DetailTarget | null): void }) {
   const app = useApp();
-  const { chat, turn } = props;
+  const { chat, turn, reality } = props;
   const perPage = useUiSetting("rowsAtOnce");
   const [kind, setKind] = useState<KindTab>("people");
   const [filter, setFilter] = useState<KindsFilter>(NO_FILTER);
   const [draft, setDraft] = useState("");
-  const [words, setWords] = useState("");
+  const [typed, setWords] = useState("");
+  // A search finds in the scene's reality, so none is made while another is looked into.
+  const words = reality === null ? typed : "";
   const [searchKind, setSearchKind] = useState<SearchKind | "any">("any");
   const [limit, setLimit] = useState<number | undefined>(undefined);
   // The count of rows the filters leave comes with each page; it is held beside the rows it counts.
@@ -271,17 +284,17 @@ export function BrowsePane(props: DetailActions & { chat: string; turn: string |
   const list = usePaged(
     words === ""
       ? (cursor) =>
-          readKinds(app.client, chat, kind, filter, turn, perPage, cursor).then((page) => {
+          readKinds(app.client, chat, kind, filter, turn, perPage, cursor, reality).then((page) => {
             total.current = page.total;
             return { items: page.items, next: page.next };
           })
       : null,
-    [chat, kind, filter, turn, perPage, words === ""],
+    [chat, kind, filter, turn, perPage, words === "", reality],
   );
   const found = useRead(words === "" ? null : () => readSearch(app.client, chat, words, searchKind === "any" ? undefined : searchKind, limit, turn), [chat, words, searchKind, limit, turn]);
   if (props.detail !== null) {
     const { onLevel, onQuest, onPlace, onCast, onEdit } = props;
-    return <DetailPane chat={chat} turn={turn} target={props.detail} onBack={() => props.onDetail(null)} onOpen={props.onDetail} onLevel={onLevel} onQuest={onQuest} onPlace={onPlace} onCast={onCast} onEdit={onEdit} />;
+    return <DetailPane chat={chat} turn={turn} reality={reality} target={props.detail} onBack={() => props.onDetail(null)} onOpen={props.onDetail} onLevel={onLevel} onQuest={onQuest} onPlace={onPlace} onCast={onCast} onEdit={onEdit} />;
   }
   return (
     <BrowseView
@@ -310,6 +323,7 @@ export function BrowsePane(props: DetailActions & { chat: string; turn: string |
       found={{ reply: found.value, loading: found.loading, problem: found.problem, onAll: () => setLimit((found.value?.hits.length ?? 0) + (found.value?.more ?? 0)) }}
       onDetail={props.onDetail}
       onTree={props.onLevel}
+      {...(reality === null ? {} : { noSearch: "Search finds in the scene's reality: pick it to search. Here, pick a sort of thing to list it." })}
     />
   );
 }

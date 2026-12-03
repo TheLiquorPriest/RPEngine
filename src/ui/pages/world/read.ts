@@ -3,6 +3,7 @@
 // given it, what the world's search finds, what the chat plays by on its own, and the owner's own edit.
 
 import type { ApiRoutes, ChatUpgradeUndone, DueReply, EditOpAsk, FileReply, NotAppliedReply, OwnAnswer, OwnAsk, OwnValues, RulesAnswer, RulesAsk, SystemsReply, TapReply, TurnId, ValueChangeShown, WorldBetweenReply, WorldKindsReply, WorldOverviewReply, WorldReply, WorldSearchReply } from "../../../shared/api";
+import type { RealityOffered } from "../../../frontend/realities";
 import { replyOf, type RpeClient } from "../../client";
 import type { PageOf } from "../../reading";
 import { errorWords } from "../../words";
@@ -24,10 +25,13 @@ export const WORLD_START: WorldQuery = { at: "world", depth: 1, values: "all", t
 /** A read of the tree: RPE's answer, or its refusal in its own words. */
 export type WorldResult = { answer: WorldReply; problem: null } | { answer: null; problem: string };
 
-/** Reads the tree as `query` asks; what comes back after the returned function is called (the page asked again, or left) is let go. */
-export function readWorld(client: Pick<RpeClient, "call">, chat: string, query: WorldQuery, onResult: (result: WorldResult) => void): () => void {
+/**
+ * Reads the tree as `query` asks, in the reality looked into where one is named (none: the scene's); what comes back after the returned
+ * function is called (the page asked again, or left) is let go.
+ */
+export function readWorld(client: Pick<RpeClient, "call">, chat: string, query: WorldQuery, onResult: (result: WorldResult) => void, reality: string | null = null): () => void {
   let alive = true;
-  const asked = { at: query.at, depth: query.depth, values: query.values, ...(query.turn === null ? {} : { turn: query.turn }) };
+  const asked = { at: query.at, depth: query.depth, values: query.values, ...(query.turn === null ? {} : { turn: query.turn }), ...(reality === null ? {} : { reality }) };
   client.call("GET /api/v1/chats/:chat/world", { chat }, { query: asked }).then(replyOf).then(
     (answer) => {
       if (alive) onResult({ answer, problem: null });
@@ -105,18 +109,26 @@ export interface KindsFilter {
 
 export const NO_FILTER: KindsFilter = { at: "", held: "", here: false, tier: "", gone: "no" };
 
-/** One page of a sort of the world: `limit` rows from `cursor` on, narrowed by `filter`, as it stood at a turn or at the head. */
-export function readKinds(client: Pick<RpeClient, "call">, chat: string, kind: KindTab, filter: KindsFilter, turn: TurnId | null, limit: number, cursor: string | undefined): Promise<WorldKindsReply> {
+/** One page of a sort of the world: `limit` rows from `cursor` on, narrowed by `filter`, as it stood at a turn or at the head, in the reality looked into where one is named. */
+export function readKinds(client: Pick<RpeClient, "call">, chat: string, kind: KindTab, filter: KindsFilter, turn: TurnId | null, limit: number, cursor: string | undefined, reality: string | null = null): Promise<WorldKindsReply> {
   const at = filter.at.trim();
   const held = filter.held.trim();
   const tier = filter.tier.trim();
-  const query = { limit, ...(turn === null ? {} : { turn }), ...(at === "" ? {} : { at }), ...(held === "" ? {} : { held }), ...(filter.here ? { here: true } : {}), ...(tier === "" ? {} : { tier }), ...(filter.gone === "no" ? {} : { gone: filter.gone }), ...(cursor === undefined ? {} : { cursor }) };
+  const query = { limit, ...(turn === null ? {} : { turn }), ...(at === "" ? {} : { at }), ...(held === "" ? {} : { held }), ...(filter.here ? { here: true } : {}), ...(tier === "" ? {} : { tier }), ...(filter.gone === "no" ? {} : { gone: filter.gone }), ...(cursor === undefined ? {} : { cursor }), ...(reality === null ? {} : { reality }) };
   return client.call("GET /api/v1/chats/:chat/world/kinds/:kind", { chat, kind }, { query }).then(replyOf);
 }
 
-/** The owner's own edit of a value or a fact: recorded as his change (source `player`), told to the Author at the next turn when `tell`. */
-export function sendEdit(client: Pick<RpeClient, "call">, chat: string, op: EditOpAsk, tell: boolean): Promise<TapReply> {
-  return client.call("POST /api/v1/chats/:chat/taps", { chat }, { body: { kind: "edit", ops: [op], tell } }).then(replyOf);
+/**
+ * The owner's own edit of a value or a fact: recorded as his change (source `player`), told to the Author at the next turn when `tell`.
+ * `reality` is the one the page showed, where the chat holds more than one: RPE refuses the edit unless the scene is in it still.
+ */
+export function sendEdit(client: Pick<RpeClient, "call">, chat: string, op: EditOpAsk, tell: boolean, reality: string | null = null): Promise<TapReply> {
+  return client.call("POST /api/v1/chats/:chat/taps", { chat }, { body: { kind: "edit", ops: [op], tell, ...(reality === null ? {} : { reality }) } }).then(replyOf);
+}
+
+/** The realities the chat holds at its head, or as it stood at a turn, the scene's first: one alone for a chat that never opened another. */
+export function readRealities(client: Pick<RpeClient, "call">, chat: string, turn: TurnId | null): Promise<RealityOffered[]> {
+  return client.call("GET /api/v1/chats/:chat/realities", { chat }, { query: turn === null ? {} : { turn } }).then(replyOf).then((r) => r.realities);
 }
 
 /** Takes an edit back, by the id its answer gave. */

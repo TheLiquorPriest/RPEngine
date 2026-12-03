@@ -71,6 +71,11 @@ export interface KeptDeps {
   openBuild?(): void;
   /** Shows one of RPE's pages where the shell shows its pages (the Live page, a turn's page). */
   open?(route: { page: string; chat?: string | null; at?: readonly string[] }): void;
+  /**
+   * The reality the App shows, by its id, where the chat holds more than one (the GM page's pick, fixed for the App's life): its state
+   * and reads are that reality's, and its edits say it, so RPE records none unless the scene is in it. None: the scene's, as always.
+   */
+  reality?: string | null;
   /** The sheets the App's views open (the map, the actions sheet, the World sheet): the Play view's and the chat's surfaces' give theirs; an App whose views open none has none. */
   overlays?: Overlays;
   /** The call files; the folder's list unless a test gives its own. */
@@ -166,12 +171,18 @@ export function keptApp(deps: KeptDeps): Kept {
   const clock = { set: (run: () => void, ms: number) => timers.setTimeout(run, ms), clear: (handle: unknown) => timers.clearTimeout(handle) };
   const stops: (() => void)[] = [];
   // The world is read from the chat's state when a call asks for it, so it is the state's as it stands then (`state` is made below).
-  const transport = keptTransport({ client: deps.client, chat: () => deps.chat.get(), world: () => state.get().view?.worldId ?? null, ...(deps.calls === undefined ? {} : { calls: deps.calls }) });
+  const reality = deps.reality ?? null;
+  const transport = keptTransport({ client: deps.client, chat: () => deps.chat.get(), world: () => state.get().view?.worldId ?? null, reality: () => reality, ...(deps.calls === undefined ? {} : { calls: deps.calls }) });
   stops.push(() => transport.close());
   // What RPE's live feed says of the chat the App is for reaches today's client as the pushes today's backend sent (each call file's `live`).
-  const state = openChatState(deps.client, deps.chat, (events) => {
-    for (const event of events) transport.live(event);
-  });
+  const state = openChatState(
+    deps.client,
+    deps.chat,
+    (events) => {
+      for (const event of events) transport.live(event);
+    },
+    reality,
+  );
   stops.push(() => state.stop());
   const client = new KeptClient(transport, { timers: clock }, state);
   stops.push(() => client.dispose());

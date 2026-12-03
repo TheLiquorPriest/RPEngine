@@ -5,7 +5,7 @@
 
 import { createContext } from "preact";
 import { useContext, useEffect, useState } from "preact/hooks";
-import type { MapGridReply, MapWrote } from "../shared/api";
+import type { MapGridReply, MapWrote, RealityShown } from "../shared/api";
 import type { ChatId, MessageId, PanelId, RevisionId, WorldId } from "../shared/ids";
 import type { ResultBodies } from "../shared/protocol";
 import type { JobKind } from "../shared/jobs";
@@ -347,7 +347,8 @@ export interface MapLaying {
 /**
  * The owner's hand on a chat's map (plan §8.2; PlanChatUI-4): the grid of a place in full, someone dragged to a square, squares
  * changed, a grid laid, and the Undo of each. Each is his own change on the chat's line, told to the Author. Squares are counted
- * from 1 here, as RPE counts them. A refusal is thrown with RPE's words.
+ * from 1 here, as RPE counts them. A refusal is thrown with RPE's words. Beside them, what the map looks into where the chat holds
+ * more than one reality (plan §6.6): the realities, the scene's first, and the chat's state in another, which the map only shows.
  */
 export interface MapHand {
   grid(chat: ChatId, place: string): Promise<MapGridReply>;
@@ -357,6 +358,10 @@ export interface MapHand {
   undo(chat: ChatId, edit: string): Promise<void>;
   /** How the chat's map shows what its character knows: Known, or Fog; the chat's own setting (`map.display`), in force at once. */
   display(chat: ChatId, display: "knowledge" | "fog"): Promise<void>;
+  /** The realities the chat holds, the scene's first: one alone for a chat that never opened another. */
+  realities(chat: ChatId): Promise<RealityShown[]>;
+  /** The chat's state as it is in another reality than the scene's, by its id: what the map shows while it looks there. */
+  look(chat: ChatId, reality: string): Promise<StateView>;
 }
 
 /**

@@ -9,6 +9,7 @@
 // chat's (`lre.map`), and the backend builds the view for it, so what the display hides never
 // reaches the page. A list gives the scope's known places; Full screen opens the map overlay.
 
+import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { Cell } from "../../../shared/grid";
 import type { MapDisplay } from "../../../shared/world";
@@ -17,7 +18,8 @@ import { pushSheet, useApp, useView } from "../../../frontend/app";
 import { WaitingPress } from "../../../ui/kept/waiting";
 import { Empty, IconButton, JsonView, List, ListRow, Section, Seg, useBusy } from "../../../frontend/components";
 import { formatMinutes } from "../../../frontend/format";
-import { isRecord } from "../../../shared/json";
+import { isRecord, type JsonValue } from "../../../shared/json";
+import { LookingNote, RealityPicker, type RealityLook, realityLook, type RealityOffered } from "../../../frontend/realities";
 import type { MapWrote } from "../../../shared/api";
 import { Icon } from "../../../ui/icons";
 import { fit, GestureTracker, hitTest, IDENTITY, toWorld, zoomAt } from "../../../frontend/map-math";
@@ -238,11 +240,95 @@ export function MapStage(props: MapStageProps) {
   );
 }
 
+/** The id the map's panel goes by in the state view: the map reads it again from the chat's state in a reality it looks into. */
+export const MAP_PANEL = "space.map";
+
+/** What the map offers of the chat's realities: those it holds, the one shown, and the pick of one (null: the scene's). */
+interface RealityChoice {
+  offered: readonly RealityOffered[];
+  look: RealityLook;
+  onPick(id: string | null): void;
+}
+
+/** What stands round the map where it is not drawn (nothing yet, or nothing to draw): the choice of realities, where the chat offers one. */
+function Beside(props: { choice: RealityChoice | null; children: ComponentChildren }) {
+  const { choice } = props;
+  if (choice === null) return <>{props.children}</>;
+  return (
+    <div class="lre-stack">
+      <RealityPicker offered={choice.offered} look={choice.look} onPick={(id) => choice.onPick(id)} />
+      <LookingNote look={choice.look} onScene={() => choice.onPick(null)} />
+      {props.children}
+    </div>
+  );
+}
+
+/**
+ * The map of the scene's reality, as the state view holds it; where the chat holds more than one reality (plan §6.6), a choice of them
+ * too, and the map of the one picked, read from the chat's state there and again as the chat moves on, which the map only looks at.
+ */
 export function MapPanel(props: PanelProps) {
-  const view = useMemo(() => decodeMapView(props.view), [props.view]);
-  if (!view) return props.view === undefined || props.view === null ? <Empty icon="map">No map for this world yet.</Empty> : <JsonView value={props.view} />;
-  if (view.scopes.length === 0) return <Empty icon="map">No places on the map yet.</Empty>;
-  return <MapCanvas view={view} chatId={props.chatId} />;
+  const app = useApp();
+  const hand = app.maps;
+  // The chat's realities, read again as its state moves on (a turn may open one, or move the scene).
+  const [offered, setOffered] = useState<readonly RealityOffered[]>([]);
+  useEffect(() => {
+    if (hand === undefined) return;
+    let live = true;
+    hand.realities(props.chatId).then(
+      (read) => {
+        if (live) setOffered(read);
+      },
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [props.chatId, props.state]);
+  const [picked, setPicked] = useState<string | null>(null);
+  const look = realityLook(offered, picked);
+  const there = look.looking ? look.shown : null;
+  const [looked, setLooked] = useState<{ reality: string; view: JsonValue; problem: string | null } | null>(null);
+  useEffect(() => {
+    if (there === null || hand === undefined) return;
+    let live = true;
+    hand.look(props.chatId, there).then(
+      (state) => {
+        if (live) setLooked({ reality: there, view: state.panels[MAP_PANEL] ?? null, problem: null });
+      },
+      (error: unknown) => {
+        if (live) setLooked({ reality: there, view: null, problem: error instanceof Error ? error.message : String(error) });
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [props.chatId, there, props.state]);
+  const mine = there !== null && looked !== null && looked.reality === there ? looked : null;
+  const raw: JsonValue | undefined = there === null ? props.view : mine?.view;
+  const view = useMemo(() => decodeMapView(raw ?? null), [raw]);
+  const choice: RealityChoice | null = look.shown === null ? null : { offered, look, onPick: setPicked };
+  if (there !== null && mine === null) return <Beside choice={choice}><Empty icon="hourglass">{`Reading the map of ${look.named?.shown.name ?? there}…`}</Empty></Beside>;
+  if (mine?.problem) return <Beside choice={choice}><Empty icon="alert">{mine.problem}</Empty></Beside>;
+  if (!view) return <Beside choice={choice}>{raw === undefined || raw === null ? <Empty icon="map">No map for this world yet.</Empty> : <JsonView value={raw} />}</Beside>;
+  if (view.scopes.length === 0) return <Beside choice={choice}><Empty icon="map">No places on the map yet.</Empty></Beside>;
+  return <MapCanvas key={there ?? ""} view={view} chatId={props.chatId} choice={choice} />;
+}
+
+/** The chat's realities as a list over the map, the scene's first, the one shown marked: a pick shows that one's map. */
+function RealityList(props: { choice: RealityChoice; top: number; onPick(id: string | null): void }) {
+  const { offered, look } = props.choice;
+  return (
+    <div class="lre-world-maplist" style={{ top: `${props.top}px` }} data-lre-map-realities>
+      <Section title="Realities" flush>
+        <List>
+          {offered.map((r) => (
+            <ListRow key={r.id} id={r.id} icon="globe" title={r.name} subtitle={r.scene ? `${r.world} · the scene is here` : r.world} current={r.id === look.shown} onClick={() => props.onPick(r.scene ? null : r.id)} />
+          ))}
+        </List>
+      </Section>
+    </div>
+  );
 }
 
 /** The newest place-sheet request any map has taken: a map opened later doesn't take an old one again. */
@@ -258,12 +344,16 @@ function pieceWords(piece: MapPieceView, all: readonly MapPieceView[]): string {
   return parts.filter((p) => p !== "").join(" · ");
 }
 
-/** The scope's known places as a list: where the POV is first, then by name, each with its quickest way there, read when the list opens (the ways are no part of the state view). */
-function PlaceList(props: { view: MapView; scope: MapScopeView; top: number; chatId: string; onPick(place: MapPlaceView): void }) {
+/**
+ * The scope's known places as a list: where the POV is first, then by name, each with its quickest way there, read when the list opens
+ * (the ways are no part of the state view); none while the map looks into another reality, where no way is gone from here.
+ */
+function PlaceList(props: { view: MapView; scope: MapScopeView; top: number; chatId: string; looking: boolean; onPick(place: MapPlaceView): void }) {
   const app = useApp();
   const { view, scope } = props;
   const [quickest, setQuickest] = useState<ReadonlyMap<string, number>>(new Map());
   useEffect(() => {
+    if (props.looking) return;
     let live = true;
     app.request({ type: "lre.map", op: "ways", chatId: props.chatId }).then(
       (result) => {
@@ -274,7 +364,7 @@ function PlaceList(props: { view: MapView; scope: MapScopeView; top: number; cha
     return () => {
       live = false;
     };
-  }, [props.chatId, view]);
+  }, [props.chatId, view, props.looking]);
   const rank = (p: MapPlaceView): number => (p.id === view.here ? 0 : view.path.includes(p.id) ? 1 : 2);
   const places = scope.places.filter((p) => p.known).sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
   return (
@@ -296,14 +386,20 @@ function PlaceList(props: { view: MapView; scope: MapScopeView; top: number; cha
   );
 }
 
-function MapCanvas(props: { view: MapView; chatId: string }) {
+/**
+ * The map drawn, with what can be done on it. With `choice`, the chat's realities to pick from; while it shows another than the scene's
+ * it only looks: no square is changed, nobody moved, no way walked or travelled, and no sheet of the scene's opened from it.
+ */
+function MapCanvas(props: { view: MapView; chatId: string; choice: RealityChoice | null }) {
   const app = useApp();
-  const { view } = props;
+  const { view, choice } = props;
+  const looking = choice?.look.looking === true;
   // The scope the player opened; it follows the POV when the POV's own scope changes.
   const [opened, setOpened] = useState<string | null>(view.scope);
   const [selected, setSelected] = useState<string | null>(null);
   const [cell, setCell] = useState<Cell | null>(null);
   const [listing, setListing] = useState(false);
+  const [choosing, setChoosing] = useState(false);
   const [busy, run] = useBusy();
   const root = useRef<HTMLDivElement>(null);
   const bar = useRef<HTMLDivElement>(null);
@@ -355,7 +451,7 @@ function MapCanvas(props: { view: MapView; chatId: string }) {
   }, [scope?.id]);
   const grid = scope?.grid;
   // With the grid system on, the grid the POV stands on is walked: a tapped cell is somewhere to go.
-  const walkable = view.movement && grid?.pov !== undefined;
+  const walkable = view.movement && grid?.pov !== undefined && !looking;
   const pov = grid?.pov;
   // Walk here's way and minutes come from the backend, judged on the real ground as the step will
   // be: this grid is cut to the display, and under fog it lacks the walls the POV hasn't seen.
@@ -415,13 +511,13 @@ function MapCanvas(props: { view: MapView; chatId: string }) {
     setCell(null);
   };
   // What stands on the tapped square, and the sheet each opens.
-  const hand = app.maps;
+  const hand = looking ? undefined : app.maps;
   const placeId = scope.id;
   const cellPieces = cell && grid ? piecesAt(grid, cell) : [];
   // A being has a person's sheet and a thing an item's, where the page has them.
   const sheetKindOf = (p: MapPieceView): "person" | "item" | null => {
     const kind = isBeing(p.kind) ? "person" : "item";
-    return app.catalog.sheets.has(kind) ? kind : null;
+    return !looking && app.catalog.sheets.has(kind) ? kind : null;
   };
   const openPiece = (p: MapPieceView) => {
     const kind = sheetKindOf(p);
@@ -484,8 +580,8 @@ function MapCanvas(props: { view: MapView; chatId: string }) {
     });
   };
   const place = selected ? (scope.places.find((p) => p.id === selected) ?? null) : null;
-  // A place's details: its sheet in the drawer, a dock over the map in the overlay.
-  const docked = overlay || !app.catalog.sheets.has("place");
+  // A place's details: its sheet in the drawer, a dock over the map in the overlay, and over a map looked into (the sheet is the scene's).
+  const docked = overlay || looking || !app.catalog.sheets.has("place");
   const dockedPlace = docked ? place : null;
   const pick = (p: MapPlaceView | null) => {
     setSelected(p?.id ?? null);
@@ -539,7 +635,7 @@ function MapCanvas(props: { view: MapView; chatId: string }) {
         cell={cell ?? anchor ?? (editing ? null : waiting)}
         display={display}
         top={top}
-        hideZoom={listing || dockedPlace !== null || cell !== null || editing}
+        hideZoom={listing || choosing || dockedPlace !== null || cell !== null || editing}
       />
       <div class="lre-world-mapbar" ref={bar}>
         <nav class="lre-world-crumbs" ref={crumbs} aria-label="Map levels">
@@ -556,7 +652,28 @@ function MapCanvas(props: { view: MapView; chatId: string }) {
             {scope.id !== null && scope.id === view.here ? <span class="lre-world-pill-note"> · you are here</span> : null}
           </span>
         </nav>
-        <IconButton icon="list" label="List of places" variant="secondary" pressed={listing} onClick={() => setListing(!listing)} />
+        {choice !== null ? (
+          <IconButton
+            icon="globe"
+            label="Realities"
+            variant="secondary"
+            pressed={choosing}
+            onClick={() => {
+              setChoosing(!choosing);
+              setListing(false);
+            }}
+          />
+        ) : null}
+        <IconButton
+          icon="list"
+          label="List of places"
+          variant="secondary"
+          pressed={listing}
+          onClick={() => {
+            setListing(!listing);
+            setChoosing(false);
+          }}
+        />
         {hand && placeId !== null && grid ? (
           <IconButton
             icon="edit"
@@ -579,15 +696,30 @@ function MapCanvas(props: { view: MapView; chatId: string }) {
           scope={scope}
           top={top}
           chatId={props.chatId}
+          looking={looking}
           onPick={(p) => {
             if (docked) setListing(false);
             pick(p);
           }}
         />
       ) : null}
-      {!listing && dockedPlace === null && cell === null ? (
+      {choosing && choice !== null ? (
+        <RealityList
+          choice={choice}
+          top={top}
+          onPick={(id) => {
+            setChoosing(false);
+            choice.onPick(id);
+          }}
+        />
+      ) : null}
+      {!listing && !choosing && dockedPlace === null && cell === null ? (
         <div class="lre-world-mode">
-          <Seg<MapDisplay> label="The map shows" value={display} options={DISPLAYS} disabled={busy} onChange={(next) => run(async () => (hand ? hand.display(props.chatId, next).catch(told) : app.request({ type: "lre.map", chatId: props.chatId, display: next })))} />
+          {looking && choice !== null ? (
+            <LookingNote look={choice.look} onScene={() => choice.onPick(null)} />
+          ) : (
+            <Seg<MapDisplay> label="The map shows" value={display} options={DISPLAYS} disabled={busy} onChange={(next) => run(async () => (hand ? hand.display(props.chatId, next).catch(told) : app.request({ type: "lre.map", chatId: props.chatId, display: next })))} />
+          )}
           {marks.length > 0 ? (
             <ul class="lre-world-legend" aria-label="Marks" data-lre-map-legend>
               {marks.map((mark) => (
@@ -667,6 +799,7 @@ function MapCanvas(props: { view: MapView; chatId: string }) {
             view={view}
             place={dockedPlace}
             chatId={props.chatId}
+            looking={looking}
             onOpen={() => open(dockedPlace.id)}
             onTravelled={() => {
               setSelected(null);

@@ -7,15 +7,22 @@
 import { useId } from "preact/hooks";
 import { Empty, IdsSurface, Tabs, tabPanel } from "../../../frontend/components";
 import { useGmFocus } from "../../../frontend/gm/ui";
+import { RealityNames } from "../../../frontend/gm/entity";
 import type { Store } from "../../store";
 import { useSelect } from "../../store";
 import { type KeptEditorMount, type Limits, mountKept, useKeptEditor } from "../editor";
 import { GM_SECTIONS } from "./list";
 import type { GmPageSection, GmPlace } from "./section";
 
-/** What the GM view is given to mount: what the Play view is, and where the page's address stands. */
+/**
+ * What the GM view is given to mount: what the Play view is, and where the page's address stands; the reality it shows where the chat
+ * holds more than one (`reality`, fixed while it shows: the page mounts it again for another), whether that is another than the scene's
+ * (`looking`: it only looks, and offers no edit), and the chat's realities, to name where one away went.
+ */
 export interface GmMount extends KeptEditorMount {
   place: Store<GmPlace>;
+  looking?: boolean;
+  realities?: readonly { id: string; name: string }[];
 }
 
 /** The section the address names; the first when it names none, or one there is not. */
@@ -25,7 +32,7 @@ export function sectionAt(sections: readonly GmPageSection[], id: string | null)
 
 function GmBody(props: { mount: GmMount; limits: Limits; section: GmPageSection; place: GmPlace }) {
   const { mount, section, place } = props;
-  const { editor, gm, notice } = useKeptEditor(mount.chat, props.limits, section.parts);
+  const { editor, gm, notice } = useKeptEditor(mount.chat, props.limits, section.parts, mount.looking === true);
   const panel = useId();
   const go = (to: string, id: string | null = null) => mount.place.set({ section: to, id });
   useGmFocus((entity) => go("people", entity));
@@ -51,7 +58,9 @@ function GmView(props: { mount: GmMount; limits: Limits }) {
   if (section === undefined) return <Empty icon="sliders">This build has no GM sections.</Empty>;
   return (
     <IdsSurface.Provider value={true}>
-      <GmBody mount={props.mount} limits={props.limits} section={section} place={place} />
+      <RealityNames.Provider value={new Map((props.mount.realities ?? []).map((r) => [r.id, r.name]))}>
+        <GmBody mount={props.mount} limits={props.limits} section={section} place={place} />
+      </RealityNames.Provider>
     </IdsSurface.Provider>
   );
 }
