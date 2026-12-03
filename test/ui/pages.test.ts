@@ -5,7 +5,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { h } from "preact";
-import type { TurnsReply, TurnRow } from "../../src/shared/api";
+import type { RevisionShown, TurnsReply, TurnRow } from "../../src/shared/api";
 import type { Route } from "../../src/ui/app";
 import type { RpeClient } from "../../src/ui/client";
 import { applyLive, applyRead, EMPTY_LIVE, runOf, runsOf } from "../../src/ui/live-model";
@@ -226,6 +226,34 @@ describe("the Turns page", () => {
     const text = textOf(expand(h(TurnsView, { turns: [], more: false, loading: false, problem: "RPE did not answer: Failed to fetch", onOpen: () => undefined, onMore: () => undefined })));
     expect(text).toContain("RPE did not answer: Failed to fetch");
     expect(text).not.toContain("No turn played");
+  });
+
+  test("a revision's attempt is named a revision of the turn it revises, with his words, its state and its report: the text to paste with Lumiverse's refusal, what no longer applies and the sessions told", () => {
+    const [revised, attempt] = [EARLIER[1], { ...EARLIER[0], kind: "revise" }] as [TurnRow, TurnRow];
+    const revision: RevisionShown = {
+      id: "rev-1",
+      turn: attempt.id,
+      revises: revised.id,
+      asked: "She refuses the offer.",
+      status: "paste",
+      text: "She shakes her head and walks on.",
+      notApplied: [{ change: 41, turn: "turn-31", op: "cast.write", lane: "story", reports: [], about: ["Wren"], value: null }],
+      rebased: { from: revised.id, to: attempt.id, turns: ["turn-31"] },
+      told: ["character:wren"],
+      swipe: null,
+      error: "a content processor would not take it",
+      created: 1,
+      ended: 2,
+    };
+    const text = textOf(expand(h(TurnsView, { turns: [attempt, revised], revisions: [revision], more: false, loading: false, problem: null, onOpen: () => undefined, onMore: () => undefined })));
+    expect(text).toContain(`A revision of turn ${revised.id}`);
+    expect(text).toContain("You asked: She refuses the offer.");
+    expect(text).toContain("Waiting for you to paste");
+    expect(text).toContain("Lumiverse refused the swipe: a content processor would not take it");
+    expect(text).toContain("She shakes her head and walks on.");
+    expect(text).toContain("1 later change no longer applies on it");
+    expect(text).toContain("Turn turn-31: cast.write in the story, about Wren");
+    expect(text).toContain("Told what the turn was and what it is now: character:wren.");
   });
 
   test("a chat a migration imported and RPE has not played: the Chats page says so where a last turn's time would be and opens it, and its Turns page says no turn of it was played on RPE", () => {
