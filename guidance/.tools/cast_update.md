@@ -7,6 +7,6 @@ arguments:
   operations.id: "growth, history, knowledge: the entry to change, by its id. Leave it out to add one."
   operations.source: "Where it comes from (not for bind or base): its kind alone (prose, lore, author, gm, character, player, default or invented), or an object with the kind in from. lore, message and roll cite an entry, message or roll by id; an invention cites its gap_check and consent."
 ---
-Writes a character's record, as many operations as you need in one call: their casting, the sources bound to them, their base, their growth, history, relationships and knowledge, and which of the files carried over from the earlier build (their old mind files and the older minds pack's notes) have been filed. Every operation names its op and who; cast needs as, relationship with, filed files. The answer gives each operation's number, its op, the character and the id it wrote under.
+Writes a character's record, as many operations as you need in one call: their casting, the sources bound to them, their base, their growth, history, relationships and knowledge, and which of the files carried over from the earlier build (their old mind files and the older minds pack's notes) have been filed. Every operation names its op and who; the op cast also needs as, relationship needs with, and filed needs files. The answer gives each operation's number, its op, the character and the id it wrote under.
 
 Before an operation you have not made, read the guide (tool_search with guide "cast_update"): each operation's fields and what they mean, and a worked call.
