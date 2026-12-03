@@ -95,17 +95,22 @@ describe("a reality linked to another world", () => {
     expect(state.others?.r2?.reality.world).toEqual({ id: "world-thornbury", revision: ts.revision });
   });
 
-  test("the first reality may be linked too, and a reality not open, or a revision not stored, does not apply", () => {
-    const { ts, later } = linked();
+  test("the chat's first reality is never linked, wherever the scene is; a reality not open, or a revision not stored, does not apply", () => {
+    const { ts, later, grey } = linked();
+    const before = ts.s.headState("c").state;
     const t3 = play(ts.s, "c", "m3", "Home changes.", 3, [gm(STORE_OPS.realityLink, { id: FIRST_REALITY, world: later }), gm(STORE_OPS.realityLink, { id: "r9", world: later }), gm(STORE_OPS.realityLink, { id: "r2", world: { id: later.id, revision: "no-such-revision" } })]);
     expect(ts.s.changes(t3.id).map((c) => [c.applied, c.reports.map((r) => r.code)])).toEqual([
-      [true, []],
+      [false, ["reality_first"]],
       [false, ["unknown_reality"]],
       [false, ["unknown_revision"]],
     ]);
+    expect(hashJson(ts.s.headState("c").state)).toBe(hashJson(before));
+    // With the scene elsewhere, the first reality is still the chat's own.
+    const t4 = play(ts.s, "c", "m4", "Away from home.", 4, [gm(STORE_OPS.realityScene, { id: "r2" }), gm(STORE_OPS.realityLink, { id: FIRST_REALITY, world: grey })]);
+    expect(ts.s.changes(t4.id).map((c) => c.applied)).toEqual([true, false]);
     const state = ts.s.headState("c").state;
-    expect(state.world.revision).toBe(later.revision);
-    expect(state.reality).toMatchObject({ id: FIRST_REALITY, name: "The Hollow Vale", world: later });
+    expect(state.others?.[FIRST_REALITY]?.world.revision).toBe(ts.revision);
+    expect(state.others?.[FIRST_REALITY]?.reality.world).toEqual({ id: "world-thornbury", revision: ts.revision });
     expect(() => ts.s.addChanges(ts.s.beginTurn({ chat: "c", kind: "normal" }).id, [gm(STORE_OPS.realityLink, { id: "r2" })])).toThrow(StoreInputError);
   });
 });

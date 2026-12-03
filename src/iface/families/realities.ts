@@ -11,7 +11,7 @@ import { tierBand } from "../../shared/tiers";
 import { kindsNotDefined, travel as travelAct } from "../../engine/realities";
 import { isGone } from "../../engine/scope";
 import type { RealityListed } from "../../store/realities";
-import { type ChangeRow, STORE_OPS } from "../../store/types";
+import { type ChangeRow, FIRST_REALITY, STORE_OPS } from "../../store/types";
 import { readingOr, unreadable } from "../fixed";
 import { type Call, OBJECT, type Reply, TEXT, TEXTS, type ToolSpec, YES_NO } from "../kit";
 import { find, isUnread, missed, missedData, named, textArg, type OpContext, type Unread } from "../ops";
@@ -190,6 +190,10 @@ const realityLink: ToolSpec = {
     if ("field" in prov) return reply.line("unreadable", { field: prov.field, value: JSON.stringify(prov.value), choices: textOf(prov.choices) }).fail();
     const r = readingOr(call, reply);
     if (r === null) return reply;
+    const listed = reached(r, call).find((x) => x.id === r.reality) as RealityListed;
+    const reality = realityText(listed);
+    // The chat's own reality follows the chat's world, which only its owner moves, in Build: it is never linked.
+    if (listed.id === FIRST_REALITY) return reply.line("reality_link_own", { reality }).fail();
     const service = call.deps.worlds;
     if (service === undefined) return reply.line("worlds_none", { tool: call.tool }).fail();
     const stored = await service.list(call.scope.user);
@@ -208,8 +212,6 @@ const realityLink: ToolSpec = {
       return reply.line("nothing_recorded", {}).fail();
     }
     const revision = revisionSaid ?? found.head;
-    const listed = reached(r, call).find((x) => x.id === r.reality) as RealityListed;
-    const reality = realityText(listed);
     const head = revision === found.head ? { head: true } : {};
     if (listed.world.id === found.id && r.state.world.revision === revision) return reply.line("reality_linked_already", { reality, world, revision, ...head });
     const linked = await recordOne(call, r, prov, { op: STORE_OPS.realityLink, value: { id: listed.id, world: { id: found.id, revision } } });

@@ -183,6 +183,7 @@ reality_linked: {{reality}} is linked to the world {{world}} at revision {{revis
 reality_link_outside: The world defines no kind {{kinds}}, so {{things}} stay in {{reality}} as they are, listed as not applying while the link stands.
 reality_linked_already: {{reality}} is read against the world {{world}} at revision {{revision}} already: nothing was recorded.
 reality_not_linked: {{reality}} was not linked: nothing was recorded.
+reality_link_own: {{reality}} is the chat's own reality: it follows the chat's world, which the player moves in Build. To play another world or revision, open a reality from it with reality_open. Nothing was changed.
 travelled: Operation {{n}} ({{op}}): {{who}} went from {{from}} to {{to}}, arriving at {{at}}{{#carried}} with {{carried}}{{/carried}}. In {{from}} they stay known, marked away, and own what they owned there.{{#scene}} The scene is in {{to}} now.{{/scene}}
 travel_same: Operation {{n}} ({{op}}): {{reality}} is the reality this call is in, which they travel from; to names where they go.
 store_missing_kinds: {{#n}}Operation {{n}} ({{op}}): {{/n}}the world of {{reality}} defines no kind {{kinds}}, of which a traveller or a thing carried is, so nothing travelled. carry can leave such a thing behind.

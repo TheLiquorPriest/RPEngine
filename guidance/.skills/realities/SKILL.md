@@ -23,7 +23,7 @@ Nobody is in it but who its world or its copy holds. `scene: true` moves the sce
 
 ## Linking one to another world
 
-`reality_link` links a reality to a stored world, or to another revision of its own: from then on its state is read against that world, and its clock and everyone in it go on as they are. Link when the reality's world itself has moved on (a copy of the past brought up to the world's newest revision) or when the story turns it into another world.
+`reality_link` links a reality to a stored world, or to another revision of its own: from then on its state is read against that world, and its clock and everyone in it go on as they are. Link when the reality's world itself has moved on (a copy of the past brought up to the world's newest revision) or when the story turns it into another world. The chat's own reality is never linked: it follows the chat's world, which the player moves in Build; for another world or revision, open a reality from it.
 
 What the world linked to does not define the kind of stays there as it was, listed as not applying, and the answer names it. Look at what is named before the story leans on it. A swipe of the reply takes the link back.
 

@@ -83,33 +83,41 @@ describe("reality_link", () => {
 
   test("what the world does not define the kind of is named, stays, and realities lists it as not applying", async () => {
     const t = await table();
-    const r = await t.call("reality_link", { reality: "r1", world: "The Grey Vale", source: SOURCE });
+    await t.call("reality_open", { name: "Home again", world: "The Hollow Vale", source: SOURCE });
+    const r = await t.call("reality_link", { reality: "Home again", world: "The Grey Vale", source: SOURCE });
     wordsFromFiles(r);
     expect(r.error).toBeUndefined();
     expect(said(r)).toContain("The world defines no kind character, so ");
     expect(said(r)).toContain("Wren [wren]");
     expect((dataOf(r).not_applying as JsonObject).things).toContain(POV);
-    expect(t.state().world.entities[POV]?.kind).toBe("character");
+    expect(inReality(t.state(), "r2")?.world.entities[POV]?.kind).toBe("character");
     const listed = dataOf(await t.call("realities", {})).realities as JsonObject[];
-    expect(listed[0]).toMatchObject({ id: "r1", world: { id: "world-grey", name: "The Grey Vale" }, not_applying: { kinds: "character" } });
+    expect(listed[1]).toMatchObject({ id: "r2", world: { id: "world-grey", name: "The Grey Vale" }, not_applying: { kinds: "character" } });
     // Listed where he looks: the agent's link carries its report.
     const link = t.s.changes(t.turn.id).at(-1);
     expect(t.s.unsettledOf("chat-a", t.turn.id).find((u) => u.change.id === link?.id)?.why).toContain("reported");
   });
 
-  test("a world or a revision not stored, or no reality named, is answered and nothing is recorded", async () => {
+  test("the chat's own reality, a world or a revision not stored, or no reality named, is answered and nothing is recorded", async () => {
     const t = await table();
-    const none = await t.call("reality_link", { reality: "r1", world: "The Lost Vale", source: SOURCE });
+    for (const args of [{ world: "The Grey Vale" }, { world: "The Hollow Vale", revision: t.later }] as JsonObject[]) {
+      const own = await t.call("reality_link", { reality: "r1", ...args, source: SOURCE });
+      expect(own.error).toBe(true);
+      expect(said(own)).toContain("The Hollow Vale [r1] is the chat's own reality: it follows the chat's world, which the player moves in Build. To play another world or revision, open a reality from it with reality_open. Nothing was changed.");
+      wordsFromFiles(own);
+    }
+    await t.call("reality_open", { name: "As it was", world: "world-grey", source: SOURCE });
+    const none = await t.call("reality_link", { reality: "r2", world: "The Lost Vale", source: SOURCE });
     expect(none.error).toBe(true);
     expect(said(none)).toContain("There is no stored world The Lost Vale. There are: The Hollow Vale [world-thornbury], The Grey Vale [world-grey].");
     wordsFromFiles(none);
-    const old = await t.call("reality_link", { reality: "r1", world: "The Grey Vale", revision: "no-such-revision", source: SOURCE });
+    const old = await t.call("reality_link", { reality: "r2", world: "The Grey Vale", revision: "no-such-revision", source: SOURCE });
     expect(old.error).toBe(true);
     expect(said(old)).toContain(`The world The Grey Vale [world-grey] has no revision no-such-revision. Its newest: ${t.grey}.`);
     wordsFromFiles(old);
     const bare = await t.call("reality_link", { world: "The Grey Vale", source: SOURCE });
     expect(bare.error).toBe(true);
     expect(said(bare)).toContain("This call needs reality.");
-    expect(t.s.changes(t.turn.id)).toEqual([]);
+    expect(t.s.changes(t.turn.id).map((c) => c.op)).toEqual([STORE_OPS.realityOpen]);
   });
 });

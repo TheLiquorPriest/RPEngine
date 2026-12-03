@@ -72,6 +72,7 @@ export const STORE_OPS = {
    * A reality linked to another world, or to another revision of its own (plan 3.2.2.4 §2.1.9): `{ id, world: { id, revision } }`. From
    * the change on, the reality's meta names that world and its state is read against that revision. Nothing of its state is changed: a
    * thing of a kind the world does not define stays as it was, and the change lists it as not applying (its report `kinds_not_defined`).
+   * The chat's first reality is never linked: it follows the chat's own world, and such a change does not apply (`reality_first`).
    */
   realityLink: "store.reality.link",
 } as const;

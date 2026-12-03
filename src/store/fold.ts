@@ -33,7 +33,7 @@ import { AWAY_FIELD } from "../engine/scope";
 import { BLANK_REVISION, CLOCK_SET, setsClock, unsetsClock } from "./blank";
 import { applyFact } from "./facts";
 import { firstMeta, inReality, sceneOf, sliceOf } from "./realities";
-import { FIRST_REALITY, PRECISIONS, STORE_OPS, type Lane, type NotApplied, type Precision, type RealityId, type RealityState, type Report, type Source, type Standing, type StoreState } from "./types";
+import { FIRST_REALITY, PRECISIONS, STORE_OPS, type Lane, type NotApplied, type Precision, type RealityId, type RealityMeta, type RealityState, type Report, type Source, type Standing, type StoreState } from "./types";
 import { claim, draft, knownWrites, thawWorld, tryUnit } from "./working";
 import type { AreaOutcome, AreaPart, Areas, Away } from "./areas";
 
@@ -613,7 +613,8 @@ function travelOp(env: FoldEnv, state: StoreState, item: Item): Outcome {
 /**
  * Links reality `id` to a world revision (`STORE_OPS.realityLink`): from here on its meta names that world, and its state is read
  * against that revision. Nothing else of the state changes: a thing of a kind the world does not define stays as it is, and the change
- * lists those things as not applying (`kinds_not_defined`), so a swipe of its turn leaves the reality as it was before, whole.
+ * lists those things as not applying (`kinds_not_defined`), so a swipe of its turn leaves the reality as it was before, whole. The chat's
+ * first reality is never linked (`reality_first`): it follows the chat's own world, which only its owner moves, in Build.
  */
 function linkReality(env: FoldEnv, state: StoreState, item: Item): Outcome {
   const v = isRecord(item.value) ? item.value : {};
@@ -621,14 +622,13 @@ function linkReality(env: FoldEnv, state: StoreState, item: Item): Outcome {
   const w = isRecord(v.world) ? v.world : {};
   const revision = typeof w.revision === "string" ? w.revision : "";
   const world = { id: typeof w.id === "string" ? w.id : "", revision };
+  if (id === FIRST_REALITY) return { applied: false, reports: [{ code: "reality_first", values: { reality: id } }] };
   if (id !== sceneOf(state) && state.others?.[id] === undefined) return { applied: false, reports: [unknownReality(id)] };
   const doc = env.worlds(revision);
   if (!doc) return { applied: false, reports: [noWorld(revision)] };
-  // The first reality is named where it is linked, as where a second is opened: its meta then names the world it is read against.
-  state.reality ??= firstMeta(state, env.worlds);
   const outside = inSlice(state, id, (s) => {
     const listed = kindsNotDefined(env.registry, s.world, doc);
-    s.reality = { ...(s.reality ?? firstMeta(s, env.worlds)), world };
+    s.reality = { ...(s.reality as RealityMeta), world };
     s.world = draft({ ...s, world: { ...s.world, revision } }).world;
     s.touched.world = { turn: item.turn, n: item.n };
     return listed;
