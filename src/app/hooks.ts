@@ -5,13 +5,17 @@
 // edits it. The app gathers every area's here when it opens, and the area that owns a hook reads it
 // from the app when it is asked.
 
-import type { AgentRef, HostTool, RunScope, UserSessionScope } from "rp-harness/contract";
+import type { AgentRef, AttachMoment, HostTool, RunScope, UserSessionScope } from "rp-harness/contract";
 import type { ChatPreparing } from "../shared/preparing";
 import type { Setting } from "./setting-list";
 import type { NamedNow } from "./switches";
 
-/** A view an agent is given by name, beyond the turn's own: its text; null for a name that is none of the area's own. A job of no chat asks it too. */
-export type ViewHook = (scope: RunScope, agent: AgentRef, ref: string) => Promise<string | null>;
+/**
+ * A view an agent is given by name, beyond the turn's own: its text; null for a name that is none of the area's own. A job of no chat asks it too.
+ * Told the moment it is asked for (`AttachMoment`): for a standing session's stretch, `moment.stretch` says what the stretch goes on from
+ * (`since`, `sinceAt`), so that a view can give what is new since. A hook that takes three arguments stands as it is.
+ */
+export type ViewHook = (scope: RunScope, agent: AgentRef, ref: string, moment?: AttachMoment) => Promise<string | null>;
 
 /** The host's tools for a run of no chat: a job's (C-23: Build's model jobs) and a talk's, a thread of the Assistant kept at the user's level. */
 export type JobToolsHook = (scope: UserSessionScope) => Promise<HostTool[]>;
@@ -141,9 +145,9 @@ export function gatherHooks(areas: readonly Giving[]): Hooks {
     }
   }
   return {
-    views: async (scope, agent, ref) => {
+    views: async (scope, agent, ref, moment) => {
       for (const view of views) {
-        const text = await view(scope, agent, ref);
+        const text = await view(scope, agent, ref, moment);
         if (text !== null) return text;
       }
       return null;

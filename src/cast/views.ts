@@ -102,6 +102,8 @@ export interface CastViewInput {
    */
   since?: string | null;
   sinceAt?: number | null;
+  /** Where the agent is given `perceived-since` or `take-in` of the same character beside these views (a standing session's): the outline lists none of what the character perceived and has not taken in, which that view gives. */
+  perceivedApart?: boolean;
 }
 
 export interface CastView {
@@ -440,7 +442,7 @@ export async function castViews(names: readonly string[], input: CastViewInput):
           const who = String(held.with);
           return who === "" || here.has(nameKey(who)) ? [] : [{ who, tokens: size(held) }];
         });
-        const { whole, waiting } = perceived();
+        const { whole, waiting } = input.perceivedApart === true ? { whole: [], waiting: [] } : perceived();
         fields = outlineFields({
           head,
           earlier: waiting,
