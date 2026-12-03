@@ -430,14 +430,16 @@ describe("the Cast page", () => {
         as("char-tobin", "Tobin Reede", null),
       ],
     };
-    const { tree } = view({ list, ensembles: { "The Mill": "working" } });
+    const { tree } = view({ list, ensembles: { "the-mill": "working" } });
     expect(section(tree, "principals")).toContain("Odile Holt");
     expect(section(tree, "principals")).toContain("parked");
-    const mill = section(tree, "group:The Mill");
-    expect(mill).toContain("Supporting: The Mill (1)");
+    // "The Mill" and "the mill" differ only in case: one group, as the server keys its ensemble, named as its first member holds it.
+    const mill = section(tree, "group:the-mill");
+    expect(mill).toContain("Supporting: The Mill (2)");
     expect(mill).toContain("its ensemble: at work");
     expect(mill).toContain("Wren Miller");
-    expect(section(tree, "group:the mill")).toContain("its ensemble: being read");
+    expect(mill).toContain("Ash Miller");
+    expect(elements(tree).filter((e) => typeof e.props["data-section"] === "string" && (e.props["data-section"] as string).startsWith("group:")).length).toBe(1);
     expect(section(tree, "supporting")).toContain("Supporting, in no group (1)Pell");
     expect(section(tree, "extras")).toContain("Waves carts through.");
     expect(section(tree, "uncast")).toContain("Tobin Reede");
@@ -488,7 +490,7 @@ describe("the Cast page", () => {
     const list = { ...CAST, characters: [{ ...ODILE, casting: { as: "supporting" as const, pinned: false, line: null, group: "The Mill" } }, { ...ODILE, id: "char-ash", casting: { as: "supporting" as const, pinned: false, line: null, group: "the mill" } }] };
     asked[0]?.answer(list);
     await settle();
-    expect(asked.slice(1).map((a) => [a.key, a.params.character])).toEqual([["GET /api/v1/chats/:chat/cast/:character/session", ODILE.id], ["GET /api/v1/chats/:chat/cast/:character/session", "char-ash"]]);
+    expect(asked.slice(1).map((a) => [a.key, a.params.character])).toEqual([["GET /api/v1/chats/:chat/cast/:character/session", ODILE.id]]);
     reader.open(ODILE.id);
     asked.find((a) => a.key === "GET /api/v1/chats/:chat/cast/:character")?.answer(ODILE_RECORD);
     await settle();

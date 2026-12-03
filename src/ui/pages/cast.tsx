@@ -16,6 +16,7 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { CastMemberRow, CastReply, BaseDocument, CharacterListName, CharacterReply, DefinitionRun, EntryRow, EntryCounts, EntryItems, CastStrikeReply, CastRole, JobView, MemoryBand, PerceptionRecordReply } from "../../shared/api";
+import { groupKey } from "../../shared/cast-group";
 import { isRecord } from "../../shared/json";
 import { useApp } from "../app";
 import { Badge, Banner, Button, Disclosure, Empty, PageHeader, Pre, Row, SearchField, Section } from "../../frontend/components";
@@ -36,7 +37,7 @@ const STAGE_TURNS = 12;
 /** What the page shows: the cast, the character open with its record, what is being read, and the last strike and edit with what came of them. */
 export interface CastShown {
   list: CastReply | null;
-  /** The state of each group's ensemble, by the group's name; null where it could not be read. */
+  /** The state of each group's ensemble, by the group's key (`groupKey`, the server's rule); null where it could not be read. */
   ensembles: Readonly<Record<string, SessionState | null>>;
   /** What the list is narrowed to: words a name, a line or a group holds. */
   find: string;
@@ -124,12 +125,12 @@ export function readCast(client: Pick<RpeClient, "call">, chat: string, onChange
     const groups = new Map<string, string>();
     for (const m of list.characters) {
       const group = m.casting?.as === "supporting" ? (m.casting.group ?? null) : null;
-      if (group !== null && !groups.has(group)) groups.set(group, m.id);
+      if (group !== null && !groups.has(groupKey(group))) groups.set(groupKey(group), m.id);
     }
-    for (const [group, character] of groups) {
+    for (const [key, character] of groups) {
       sheetCall(client, "GET /api/v1/chats/:chat/cast/:character/session", { chat, character }).then(
-        (session) => show({ ensembles: { ...shown.ensembles, [group]: session.state } }),
-        () => show({ ensembles: { ...shown.ensembles, [group]: null } }),
+        (session) => show({ ensembles: { ...shown.ensembles, [key]: session.state } }),
+        () => show({ ensembles: { ...shown.ensembles, [key]: null } }),
       );
     }
   };
@@ -1102,8 +1103,9 @@ export function CastView(props: CastViewProps) {
   const words = shown.find.trim().toLowerCase();
   const found = words === "" ? characters : characters.filter((m) => [m.name, m.casting?.line ?? "", m.casting?.group ?? ""].some((t) => t.toLowerCase().includes(words)));
   const of = (as: CastRole | null) => found.filter((m) => (m.casting?.as ?? null) === as);
-  // The supporting characters by group, each group by its name as the cast holds it, in the order its first member comes.
-  const groups = new Map<string, CastMemberRow[]>();
+  // The supporting characters by group, one section for each group's key (the server's rule), named as the cast holds the group for its
+  // first member, in the order that member comes.
+  const groups = new Map<string, { name: string; members: CastMemberRow[] }>();
   const ungrouped: CastMemberRow[] = [];
   for (const m of of("supporting")) {
     const group = m.casting?.group ?? null;
@@ -1111,9 +1113,10 @@ export function CastView(props: CastViewProps) {
       ungrouped.push(m);
       continue;
     }
-    const held = groups.get(group);
-    if (held === undefined) groups.set(group, [m]);
-    else held.push(m);
+    const key = groupKey(group);
+    const held = groups.get(key);
+    if (held === undefined) groups.set(key, { name: group, members: [m] });
+    else held.members.push(m);
   }
   const part = (id: string, title: string, members: readonly CastMemberRow[], aside?: ComponentChildren) =>
     members.length === 0 ? null : (
@@ -1143,7 +1146,7 @@ export function CastView(props: CastViewProps) {
           <SearchField value={shown.find} label="Find a character" placeholder="A name, a line or a group" status={words === "" ? undefined : counted(found.length, "character")} onInput={props.onFind} />
           {found.length === 0 ? <p class="lre-muted rpe-line">No character's name, line or group holds those words.</p> : null}
           {part("principals", "Principals", of("principal"))}
-          {[...groups].map(([group, members]) => part(`group:${group}`, `Supporting: ${group}`, members, <span class="rpe-meta" data-ensemble={group}>{ensembleWords(shown.ensembles[group])}</span>))}
+          {[...groups].map(([key, g]) => part(`group:${key}`, `Supporting: ${g.name}`, g.members, <span class="rpe-meta" data-ensemble={key}>{ensembleWords(shown.ensembles[key])}</span>))}
           {part("supporting", groups.size === 0 ? "Supporting" : "Supporting, in no group", ungrouped)}
           {part("extras", "Extras", of("extra"))}
           {part("uncast", "Not cast yet", of(null))}

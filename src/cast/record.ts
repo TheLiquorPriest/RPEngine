@@ -27,6 +27,8 @@ import { CAST_WRITE, type CastSlice, fieldsOf, type RowPart, ROW_PARTS, type Row
 import type { CastAt } from "./path";
 
 export { ROW_PARTS, type RowPart };
+/** Which names are one group: one rule with the Cast page's (`src/shared/cast-group.ts`). */
+export { groupKey } from "../shared/cast-group";
 
 /** How large a part a character plays (§7.2). What each has is the casting skill's to say. */
 export const CASTINGS = ["principal", "supporting", "extra"] as const;
@@ -60,14 +62,6 @@ const PREFIX: Readonly<Record<"growth" | "mind" | "knowledge" | "history" | "per
 /** A name as the cast compares names: trimmed, spaces folded, case ignored (the story record's rule). */
 export function nameKey(name: string): string {
   return name.trim().toLowerCase().replace(/\s+/g, " ");
-}
-
-/**
- * The key of a group's ensemble (its session is `ensemble:<key>`): its name normalised (NFKC) and in lower case, every letter, mark and
- * digit of any script kept, and anything else as `-`; so names that differ in a letter outside a to z stay two groups.
- */
-export function groupKey(name: string): string {
-  return name.trim().normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{M}\p{N}]/gu, "-");
 }
 
 // ---------------------------------------------------------------- characters
