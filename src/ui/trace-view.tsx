@@ -9,7 +9,7 @@ import { Icon, type IconName } from "./icons";
 import { Markdown, Written } from "./markdown";
 import type { LimitHit, PromptNotice, RunOutcome, ToolResult, TraceRecord, TurnRunKind } from "../shared/api";
 import { Badge, Disclosure, drawnOnChange, Pre, type Tone } from "../frontend/components";
-import { type AgentNode, type AgentState, agentState, agentUsage, type CallStep, type EventOf, type NoteStep, type RunNode, runTotals, type Step, type ToolStep } from "./live-model";
+import { type AgentNode, type AgentState, agentState, agentUsage, byOf, type CallStep, type EventOf, lanesOf, type NoteStep, type RunNode, runTotals, type SessionNode, type Step, stretchState, type ToolStep } from "./live-model";
 import { type NoticeLines, NO_NOTICES, noticeLine } from "./notice-words";
 import { JOB_STATE_WORDS, stoppedByWords } from "./pages/jobs/words";
 import { counted, duration, json, limitCount, limitName, num, tokenWords } from "./words";
@@ -58,6 +58,11 @@ const AGENT_WORDS: Readonly<Record<AgentState, { words: string; tone?: Tone }>> 
   unfinished: { words: "did not finish", tone: "warn" },
 };
 
+/** How an agent or a stretch stands, as a mark. */
+export function AgentStateBadge(props: { state: AgentState }) {
+  return <Badge tone={AGENT_WORDS[props.state].tone}>{AGENT_WORDS[props.state].words}</Badge>;
+}
+
 const FORM_WORDS: Readonly<Record<ReleaseForm, string>> = { tags: "its own text, in the reply tags", message: "a message of its own", narrator: "the narrator's draft", "narrator-live": "the narrator, live", file: "a finished file" };
 
 /** A change to a part of the turn's reply draft: which part at which place, written, written again in its place or mended in place, its length after, and the file that holds it. */
@@ -79,52 +84,65 @@ const WINDOW_WORDS: Readonly<Record<EventOf<"window">["action"], string>> = { le
 
 const UNHELD_WORDS: Readonly<Record<EventOf<"tool_unheld">["reason"], string>> = { unregistered: "its definition lists it, and nobody registered it", shadowed: "a host's tool took a name of the harness's own and was left out", withdrawn: "the host withdrew it since the session opened, and it answers that it is gone" };
 
-/** What began a standing session's stretch, the stretch it goes on from, and what it took from its inbox. */
-function stretchWords(stretch: EventOf<"stretch_began">["stretch"]): string {
-  const cause = "owner" in stretch.cause ? "woken by your words" : stretch.cause.job !== undefined ? `for job ${stretch.cause.job}` : `for run ${stretch.cause.run}${stretch.cause.turn === undefined ? "" : ` of turn ${stretch.cause.turn}`}`;
-  const from = stretch.base === undefined ? "its first" : `going on from stretch ${stretch.base}`;
-  const replayed = stretch.replayed === undefined || stretch.replayed.length === 0 ? "" : `, ${counted(stretch.replayed.length, "stretch", "stretches")} of another line laid again after its start`;
-  return `Session ${stretch.key} began stretch ${stretch.id}, ${cause}, under turn ${stretch.turn} (${from}${replayed}); it took ${counted(stretch.took.words, "message")} that woke it and ${counted(stretch.took.payloads, "payload")}`;
+/** What began a stretch: the owner's words, a job, or a turn's run. */
+function stretchCauseWords(cause: EventOf<"stretch_began">["stretch"]["cause"]): string {
+  if ("owner" in cause) return "woken by your words";
+  if (cause.job !== undefined) return `for job ${cause.job}`;
+  return cause.turn === undefined ? `for run ${cause.run}` : `for turn ${cause.turn}`;
 }
 
-/** Words said to a session or into a shared window: to whom, and whether the speaker waited, woke it, and put them first. */
-function spokeWords(event: EventOf<"spoke">): string {
-  const who = event.from === "owner" ? "You said" : "Said";
+/** A stretch in a line: what caused it, the stretch it went on from, and what it took from its inbox. */
+export function stretchLineWords(stretch: EventOf<"stretch_began">["stretch"]): string {
+  const from = stretch.base === undefined ? "the session's first" : `going on from stretch ${stretch.base}`;
+  const replayed = stretch.replayed === undefined || stretch.replayed.length === 0 ? "" : `, ${counted(stretch.replayed.length, "stretch", "stretches")} of another line laid again after its start`;
+  return `Stretch ${stretch.id}, ${stretchCauseWords(stretch.cause)}, under turn ${stretch.turn} (${from}${replayed}); it took ${counted(stretch.took.words, "message")} that woke it and ${counted(stretch.took.payloads, "payload")}`;
+}
+
+/** Who did what a record says, in words: you for the host's word, else the agent's key or handle. */
+function whoWords(by: string): string {
+  return by === "owner" ? "You" : by;
+}
+
+/** Words said to a session or into a shared window: who said them to whom, whether they woke it or wait, put first, and whether the speaker waited for the answer. */
+export function spokeWords(event: EventOf<"spoke">, by: string): string {
+  const who = whoWords(event.from === "owner" ? "owner" : by);
   const to = event.window === true ? `into the window ${event.to}` : `to ${event.to}`;
-  const how = [event.wake ? "waking it" : "as a payload, waking nothing", ...(event.wait ? ["waiting for the answer"] : []), ...(event.urgent ? ["urgent, before it at its next request"] : [])];
-  return `${who} ${to}, ${how.join(", ")}${event.attach === undefined || event.attach.length === 0 ? "" : `; attached ${event.attach.join(", ")}`}`;
+  const wake = event.window === true ? (event.wake ? "waking its members" : "for its members to take, waking none") : event.wake ? "waking it" : "as a payload that waits, waking nothing";
+  const urgent = event.urgent ? ", urgent: before it at its next request" : "";
+  const attached = event.attach === undefined || event.attach.length === 0 ? "" : `; attached ${event.attach.join(", ")}`;
+  return `${who} said ${to}, ${wake}${urgent}, ${event.wait ? "and waited for the answer" : "and went on without waiting"}${attached}`;
 }
 
 const TAKEN_WORDS: Readonly<Record<EventOf<"heard">["taken"], string>> = { start: "as its stretch began", request: "at its next request", listen: "by listening" };
 
-/** One item a session heard: from whom, where it was said, and when it took it. */
-function heardWords(event: EventOf<"heard">): string {
+/** One item a session heard: who heard it, from whom, where it was said, and when it took it. */
+export function heardWords(event: EventOf<"heard">, by: string): string {
   const from = event.from === "owner" ? "your words" : `words from ${event.from}`;
-  return `Heard ${from}${event.window === undefined ? "" : ` in the window ${event.window}`}, ${TAKEN_WORDS[event.taken]}${event.wake ? "" : " (a payload)"}${event.urgent ? " (urgent)" : ""}`;
+  return `${whoWords(by)} heard ${from}${event.window === undefined ? "" : ` in the window ${event.window}`}, ${TAKEN_WORDS[event.taken]}${event.wake ? "" : " (a payload)"}${event.urgent ? " (urgent)" : ""}`;
 }
 
 const WINDOW_LIFE_WORDS: Readonly<Record<EventOf<"window_changed">["life"], string>> = { turn: "turn's", scene: "scene's", chat: "chat's" };
 const WINDOW_OP_WORDS: Readonly<Record<EventOf<"window_changed">["op"], string>> = {
-  made: "Made",
-  opened: "Opened",
-  closed: "Closed",
-  wrote: "Wrote in",
-  edited: "Mended",
-  locked: "Locked",
-  amended: "Amended",
-  said: "Spoke into",
-  members: "Changed the members of",
+  made: "made",
+  opened: "opened",
+  closed: "closed",
+  wrote: "wrote in",
+  edited: "mended",
+  locked: "locked",
+  amended: "amended",
+  said: "spoke into",
+  members: "changed the members of",
 };
 
-/** A shared window changed: what was done to which window, the part and its version, its length, and who joined or left. */
-function windowChangedWords(event: EventOf<"window_changed">): string {
-  const who = event.by === "owner" ? "You: " : "";
-  const part = event.part === undefined ? "" : `, part “${event.part}”${event.version === undefined ? "" : ` (version ${event.version})`}`;
+/** A shared window changed: who did what to which window, the part and its version, its length, who joined or left, and an amendment's reason. */
+export function windowChangedWords(event: EventOf<"window_changed">, by: string): string {
+  const who = whoWords(event.by === "owner" ? "owner" : by);
+  const part = event.part === undefined ? "" : `, part “${event.part}”${event.version === undefined ? "" : `, version ${event.version}`}`;
   const length = event.length === undefined ? "" : `, ${counted(event.length, "character")}`;
   const added = event.members?.added === undefined || event.members.added.length === 0 ? "" : `; joined: ${event.members.added.map((m) => `${m.who} as ${m.as}`).join(", ")}`;
   const removed = event.members?.removed === undefined || event.members.removed.length === 0 ? "" : `; left: ${event.members.removed.join(", ")}`;
-  const op = WINDOW_OP_WORDS[event.op];
-  return `${who}${who === "" ? op : op.toLowerCase()} the ${WINDOW_LIFE_WORDS[event.life]} window ${event.window}${part}${length}${added}${removed}${event.file === undefined ? "" : ` (${event.file})`}`;
+  const reason = event.reason === undefined ? "" : `; the reason given: “${event.reason}”`;
+  return `${who} ${WINDOW_OP_WORDS[event.op]} the ${WINDOW_LIFE_WORDS[event.life]} window ${event.window}${part}${length}${added}${removed}${reason}${event.file === undefined ? "" : ` (${event.file})`}`;
 }
 
 const REPLY_ERROR_WORDS: Readonly<Record<ReplyError["code"], string>> = {
@@ -312,63 +330,172 @@ export function ReplyBox(props: { run: RunNode }) {
 
 // ---------------------------------------------------------------- the tree
 
-/** The run's agents as a tree: the lead first, each agent under the one that started it. `notices` are the words of the notices file, for the records that are notices. */
+/**
+ * The run's agents as a tree, by lane and by standing session: each lane its definitions name (the lead's first), each session in
+ * it with its tier as a mark, its stretches in one place and the owner's words said to it, then its agents, each with the helpers it
+ * started under it. An agent of no session stands in its lane alone. A run whose agents name no session and no lane is the plain
+ * tree: the lead first, each agent under the one that started it. The owner's words in the run said to no session come first.
+ * `notices` are the words of the notices file, for the records that are notices.
+ */
 export function AgentTree(props: { run: RunNode; now: number; notices?: NoticeLines }) {
   const notices = props.notices ?? NO_NOTICES;
+  const { run, now } = props;
+  const lanes = lanesOf(run);
+  const plain = run.sessions.size === 0 && lanes.every((lane) => lane.lane === null);
+  const told = run.told.filter((note) => note.record.event.kind !== "spoke" || note.record.event.window === true);
   return (
     <div class="rpe-tree">
-      {props.run.roots.map((id) => (
-        <AgentBox key={id} run={props.run} id={id} now={props.now} depth={0} notices={notices} />
-      ))}
+      {told.length === 0 ? null : (
+        <ol class="rpe-steps" aria-label="Your words in this run">
+          {told.map((note) => (
+            <li key={note.key} class="rpe-step note" data-seqs={note.seqs.join(",")}>
+              <NoteView step={note} notices={notices} />
+            </li>
+          ))}
+        </ol>
+      )}
+      {plain
+        ? run.roots.map((id) => <AgentBox key={id} run={run} id={id} now={now} depth={0} notices={notices} />)
+        : lanes.map((lane) => (
+            <section key={lane.lane ?? ""} class="rpe-lane" data-lane={lane.lane ?? ""}>
+              <p class="rpe-caption">{lane.lane === null ? "No lane" : `Lane: ${lane.lane}`}</p>
+              {lane.items.map((item) =>
+                "session" in item ? <SessionBox key={`session:${item.session.key}`} run={run} session={item.session} now={now} notices={notices} /> : <AgentBox key={item.agent.ref.id} run={run} id={item.agent.ref.id} now={now} depth={0} notices={notices} />,
+              )}
+            </section>
+          ))}
     </div>
   );
 }
+
+/**
+ * One standing session in a run. It is made new whenever anything of it changes (live-model.ts), so one that is the same object as at
+ * the last redraw, and has no agent at work while the clock moves, is not drawn again: a redraw costs the session that changed.
+ */
+const SessionBox = drawnOnChange(
+  (props: { run: RunNode; session: SessionNode; now: number; notices: NoticeLines }) => {
+    const { run, session } = props;
+    const lead = run.started !== null && run.started.lead === session.key;
+    const what = session.definition === null ? null : session.plays === null ? session.definition : `${session.definition}, playing ${session.plays}`;
+    return (
+      <details class="rpe-session" open data-session={session.key}>
+        <summary class="rpe-session-head">
+          <Icon name={lead ? "wand" : "users"} size={18} />
+          <span class="rpe-agent-name">{session.key}</span>
+          {session.tier === null ? null : (
+            <Badge tone="gm" title="Its tier">
+              {session.tier}
+            </Badge>
+          )}
+          <span class="rpe-meta">
+            {[lead ? "the run's lead" : "standing session", what, session.stretches.length === 0 ? null : counted(session.stretches.length, "stretch", "stretches")].filter((part) => part !== null).join(" · ")}
+          </span>
+        </summary>
+        <div class="rpe-agent-body">
+          {session.stretches.length === 0 ? null : (
+            <ul class="rpe-reports" aria-label="Its stretches in this run" data-stretches>
+              {session.stretches.map((shown) => (
+                <li key={shown.stretch.id} data-stretch={shown.stretch.id}>
+                  {stretchLineWords(shown.stretch)}. <AgentStateBadge state={stretchState(run, shown)} />
+                </li>
+              ))}
+            </ul>
+          )}
+          {session.told.length === 0 ? null : (
+            <ol class="rpe-steps" aria-label="Your words to it">
+              {session.told.map((note) => (
+                <li key={note.key} class="rpe-step note" data-seqs={note.seqs.join(",")}>
+                  <NoteView step={note} notices={props.notices} />
+                </li>
+              ))}
+            </ol>
+          )}
+          {session.roots.map((id) => (
+            <AgentBox key={id} run={run} id={id} now={props.now} depth={0} notices={props.notices} />
+          ))}
+        </div>
+      </details>
+    );
+  },
+  (before, after) => before.session === after.session && before.notices === after.notices && before.run.outcome === after.run.outcome && (before.now === after.now || after.session.open === 0 || after.run.outcome !== null),
+);
 
 function agentName(agent: AgentNode): string {
   return agent.ref.plays === undefined ? agent.ref.definition : `${agent.ref.definition}, playing ${agent.ref.plays}`;
 }
 
-export function AgentBox(props: { run: RunNode; id: string; now: number; depth: number; notices: NoticeLines }) {
-  const agent = props.run.agents.get(props.id);
-  if (agent === undefined) return null;
-  const state = agentState(agent, props.run);
-  const usage = agentUsage(agent);
-  const calls = agent.steps.filter((s) => s.kind === "call").length;
-  const rules = agent.steps.filter((s) => s.kind === "note" && s.record.event.kind === "rule_fired").length;
-  const placed = new Set(agent.steps.flatMap((s) => (s.kind === "tool" ? s.agents : [])));
-  const loose = agent.children.filter((id) => !placed.has(id));
-  const last = agent.steps.findLast((s) => s.kind === "call")?.key;
-  return (
-    <details class="rpe-agent" open data-agent={agent.ref.id} data-depth={props.depth}>
-      <summary class="rpe-agent-head">
-        <Icon name={props.depth === 0 ? "wand" : agent.ref.plays === undefined ? "users" : "user"} size={18} />
-        <span class="rpe-agent-name">{agentName(agent)}</span>
-        <Badge tone={AGENT_WORDS[state].tone}>{AGENT_WORDS[state].words}</Badge>
-        <span class="rpe-meta lre-num">
-          {counted(calls, "call")}
-          {rules > 0 ? ` · ${counted(rules, "rule fired", "rules fired")}` : ""} · {tokenWords(usage)}
-        </span>
-      </summary>
-      <div class="rpe-agent-body">
-        {agent.todo === null || agent.todo.length === 0 ? null : <TodoList items={agent.todo} />}
-        <ol class="rpe-steps">
-          {agent.steps.map((step) => (
-            <li key={step.key} class={`rpe-step ${step.kind}`} data-seqs={step.seqs.join(",")}>
-              <StepView step={step} run={props.run} now={props.now} depth={props.depth} last={step.key === last} notices={props.notices} />
-            </li>
-          ))}
-        </ol>
-        {loose.length === 0 ? null : (
-          <div class="rpe-children">
-            {loose.map((id) => (
-              <AgentBox key={id} run={props.run} id={id} now={props.now} depth={props.depth + 1} notices={props.notices} />
-            ))}
-          </div>
-        )}
-      </div>
-    </details>
-  );
+/** An agent another started, under it: drawn whole where it works for the same session, else named, since it is drawn under its own session. */
+function Started(props: { run: RunNode; id: string; under: string | null; now: number; depth: number; notices: NoticeLines }) {
+  const session = props.run.agents.get(props.id)?.session ?? null;
+  if (session !== null && session !== props.under) return <p class="rpe-meta" data-elsewhere={props.id}>Started {props.id}, whose work is under the session {session}.</p>;
+  return <AgentBox run={props.run} id={props.id} now={props.now} depth={props.depth} notices={props.notices} />;
 }
+
+/**
+ * One agent, with the agents it started under it. A change to an agent makes it and every agent it works under new (live-model.ts),
+ * so one that is the same object as at the last redraw, and is not at work while the clock moves, is not drawn again.
+ */
+export const AgentBox = drawnOnChange(
+  (props: { run: RunNode; id: string; now: number; depth: number; notices: NoticeLines }) => {
+    const agent = props.run.agents.get(props.id);
+    if (agent === undefined) return null;
+    const state = agentState(agent, props.run);
+    const usage = agentUsage(agent);
+    const calls = agent.steps.filter((s) => s.kind === "call").length;
+    const rules = agent.steps.filter((s) => s.kind === "note" && s.record.event.kind === "rule_fired").length;
+    const placed = new Set(agent.steps.flatMap((s) => (s.kind === "tool" ? s.agents : [])));
+    const loose = agent.children.filter((id) => !placed.has(id));
+    const last = agent.steps.findLast((s) => s.kind === "call")?.key;
+    const tier = agent.ref.tier !== undefined && agent.session === null ? agent.ref.tier : null;
+    return (
+      <details class="rpe-agent" open data-agent={agent.ref.id} data-depth={props.depth}>
+        <summary class="rpe-agent-head">
+          <Icon name={props.depth === 0 ? "wand" : agent.ref.plays === undefined ? "users" : "user"} size={18} />
+          <span class="rpe-agent-name">{agentName(agent)}</span>
+          <Badge tone={AGENT_WORDS[state].tone}>{AGENT_WORDS[state].words}</Badge>
+          {agent.stretch === null ? null : <Badge>stretch {agent.stretch.id}</Badge>}
+          {tier === null ? null : (
+            <Badge tone="gm" title="Its tier">
+              {tier}
+            </Badge>
+          )}
+          <span class="rpe-meta lre-num">
+            {counted(calls, "call")}
+            {rules > 0 ? ` · ${counted(rules, "rule fired", "rules fired")}` : ""} · {tokenWords(usage)}
+          </span>
+        </summary>
+        <div class="rpe-agent-body">
+          {agent.todo === null || agent.todo.length === 0 ? null : <TodoList items={agent.todo} />}
+          <ol class="rpe-steps">
+            {agent.steps.map((step) => (
+              <li key={step.key} class={`rpe-step ${step.kind}`} data-seqs={step.seqs.join(",")}>
+                <StepView step={step} run={props.run} now={props.now} depth={props.depth} last={step.key === last} under={agent.session} notices={props.notices} />
+              </li>
+            ))}
+          </ol>
+          {loose.length === 0 ? null : (
+            <div class="rpe-children">
+              {loose.map((id) => (
+                <Started key={id} run={props.run} id={id} under={agent.session} now={props.now} depth={props.depth + 1} notices={props.notices} />
+              ))}
+            </div>
+          )}
+        </div>
+      </details>
+    );
+  },
+  (before, after) => {
+    const agent = after.run.agents.get(after.id);
+    return (
+      before.id === after.id &&
+      before.depth === after.depth &&
+      before.notices === after.notices &&
+      before.run.agents.get(before.id) === agent &&
+      before.run.outcome === after.run.outcome &&
+      (before.now === after.now || agent === undefined || agent.ended !== null || after.run.outcome !== null)
+    );
+  },
+);
 
 function TodoList(props: { items: readonly { text: string; done: boolean }[] }) {
   return (
@@ -392,22 +519,24 @@ function moving(step: Step): boolean {
  * One step of an agent. A run changes only along the path of what came (live-model.ts), so a step that
  * is the same object as at the last redraw, and does not move with the clock, is not drawn again: a
  * redraw of a long run costs what changed in it, not all it holds. A tool call that started agents is
- * drawn again with its run, since those agents' steps live in the run beside it.
+ * drawn again when one of those agents changed, since their steps live in the run beside it. `under` is
+ * the session the step's agent works for.
  */
 export const StepView = drawnOnChange(
-  (props: { step: Step; run: RunNode; now: number; depth: number; last: boolean; notices: NoticeLines }) => {
+  (props: { step: Step; run: RunNode; now: number; depth: number; last: boolean; under: string | null; notices: NoticeLines }) => {
     const { step } = props;
     if (step.kind === "call") return <CallView step={step} open={props.last} now={props.now} />;
-    if (step.kind === "tool") return <ToolView step={step} run={props.run} now={props.now} depth={props.depth} notices={props.notices} />;
+    if (step.kind === "tool") return <ToolView step={step} run={props.run} now={props.now} depth={props.depth} under={props.under} notices={props.notices} />;
     return <NoteView step={step} notices={props.notices} />;
   },
   (before, after) =>
     before.step === after.step &&
     before.last === after.last &&
     before.depth === after.depth &&
+    before.under === after.under &&
     before.notices === after.notices &&
     (before.now === after.now || !moving(after.step)) &&
-    (before.run === after.run || after.step.kind !== "tool" || after.step.agents.length === 0),
+    (after.step.kind !== "tool" || after.step.agents.length === 0 || (before.run.outcome === after.run.outcome && after.step.agents.every((id) => before.run.agents.get(id) === after.run.agents.get(id)))),
 );
 
 function CallView(props: { step: CallStep; open: boolean; now: number }) {
@@ -430,8 +559,9 @@ function CallView(props: { step: CallStep; open: boolean; now: number }) {
         </span>
       </div>
       {answer?.error === undefined ? null : <p class="lre-neg rpe-line">{answer.error}</p>}
+      {/* Thinking shows as it arrives, and stays open on an agent's latest call. */}
       {thinking === "" ? null : (
-        <Disclosure summary="Thinking">
+        <Disclosure summary="Thinking" defaultOpen={answer === null || props.open}>
           <Pre text={thinking} mono={false} live={answer === null} />
         </Disclosure>
       )}
@@ -452,7 +582,7 @@ export function resultText(result: ToolResult): string {
   return result.content.map((part) => (part.type === "text" ? part.text : `[a picture, ${part.mimeType}]`)).join("\n");
 }
 
-function ToolView(props: { step: ToolStep; run: RunNode; now: number; depth: number; notices: NoticeLines }) {
+function ToolView(props: { step: ToolStep; run: RunNode; now: number; depth: number; under: string | null; notices: NoticeLines }) {
   const { step } = props;
   const ended = step.ended;
   const result = ended?.result;
@@ -477,7 +607,7 @@ function ToolView(props: { step: ToolStep; run: RunNode; now: number; depth: num
       {step.agents.length === 0 ? null : (
         <div class="rpe-children">
           {step.agents.map((id) => (
-            <AgentBox key={id} run={props.run} id={id} now={props.now} depth={props.depth + 1} notices={props.notices} />
+            <Started key={id} run={props.run} id={id} under={props.under} now={props.now} depth={props.depth + 1} notices={props.notices} />
           ))}
         </div>
       )}
@@ -561,7 +691,8 @@ export function goneOnWords(event: Extract<TraceRecord["event"], { kind: "resume
   return `Went on with the ${RUN_WORDS[event.run].toLowerCase()}'s work after ${after}${on}${back}${event.whole === false ? ". Its work was rebuilt without its thinking" : ""}.`;
 }
 
-function NoteView(props: { step: NoteStep; notices: NoticeLines }) {
+/** One record drawn in its own words: a step of an agent, or a record of the host's word. */
+export function NoteView(props: { step: NoteStep; notices: NoticeLines }) {
   const record: TraceRecord = props.step.record;
   const { notices } = props;
   const event = record.event;
@@ -721,28 +852,23 @@ function NoteView(props: { step: NoteStep; notices: NoticeLines }) {
     case "agent_ended":
       return <NoteHead icon="check" title={`Ended: ${AGENT_WORDS[event.status].words}${event.limit === undefined ? "" : ` (at its limit on ${limitName(event.limit)}: ${limitCount(event.limit)})`}, ${counted(event.usage.calls, "call")}, ${tokenWords(event.usage)}`} />;
     case "stretch_began":
-      return <NoteHead icon="route" title={stretchWords(event.stretch)} />;
+      return <NoteHead icon="route" title={`Session ${event.stretch.key} began: ${stretchLineWords(event.stretch).replace(/^S/, "s")}`} />;
     case "spoke":
       return (
         <div class="lre-stack">
-          <NoteHead icon="send" title={spokeWords(event)} />
+          <NoteHead icon="send" title={spokeWords(event, byOf(record))} />
           <Written text={event.text} />
         </div>
       );
     case "heard":
       return (
         <div class="lre-stack">
-          <NoteHead icon="info" title={heardWords(event)} />
+          <NoteHead icon="info" title={heardWords(event, byOf(record))} />
           <Written text={event.text} />
         </div>
       );
     case "window_changed":
-      return (
-        <div class="lre-stack">
-          <NoteHead icon="edit" title={windowChangedWords(event)} />
-          {event.reason === undefined ? null : <p class="rpe-meta">Its owner's reason: {event.reason}</p>}
-        </div>
-      );
+      return <NoteHead icon="edit" title={windowChangedWords(event, byOf(record))} />;
     case "run_ended":
       return <NoteHead icon="flag" title={`The run ended: ${STATUS_WORDS[event.outcome.status].words.toLowerCase()}, ${counted(event.outcome.usage.calls, "call")}, ${tokenWords(event.outcome.usage)}`} />;
     default:

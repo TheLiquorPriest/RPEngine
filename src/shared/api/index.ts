@@ -1924,6 +1924,24 @@ export interface LiveMissed {
   to: number;
 }
 
+/** The chat's standing sessions, in the order the harness lists them. */
+export interface LiveSessions {
+  sessions: StandingShown[];
+}
+
+/** His words to a standing session or into a shared window: to as an agent's say writes it (@ and a session's key, or a window's name); wake false leaves them waiting without waking it (into a window, true wakes its members); urgent puts them before a session at work at its next request. */
+export interface LiveTell {
+  to: string;
+  words: string;
+  wake?: boolean;
+  urgent?: boolean;
+}
+
+/** What became of his words: at-work, heard at the session's next request; inbox, taken at its next stretch; woken, a stretch began for them; window, said into the window; null where to names no standing session and no window. */
+export interface LiveTold {
+  became: "at-work" | "inbox" | "woken" | "window" | null;
+}
+
 /** Where RPH found each slice of the preset's map in a turn's prompt: each slice's marker, kind, places and length; the text that belongs to no slice; the notices of what changed since the turn before; and how much of the prompt's front stayed the same. */
 export interface LocatedSlices {
   preset: { id: string; name?: string; revision?: string } | null;
@@ -3580,6 +3598,11 @@ export interface SessionCompactions {
   compactions: CompactionShown[];
 }
 
+/** Whether his press took: false where the session was held already (pause), was not held (let go), had no stretch at work (stop), or is not one of the chat's. */
+export interface SessionControlled {
+  done: boolean;
+}
+
 /** A session as it now stands. */
 export interface SessionOne {
   session: SessionShown;
@@ -3894,6 +3917,28 @@ export interface StageTurn {
   people: StagePerson[];
 }
 
+/** A standing session of the chat as Live shows it: as its records say it stands (its definition, what it plays, how many stretches, its last that ended, the words that wait for its next), and, while a stretch of it works in a run going on, that run and where the stretch stands. */
+export interface StandingShown {
+  key: string;
+  /** Its root session's id. */
+  session: string;
+  definition: string;
+  /** The host's id of the character or group it plays. */
+  plays?: string;
+  state: "idle" | "working" | "waiting" | "listening" | "paused";
+  /** Stretches recorded, on every line. */
+  stretches: number;
+  /** Its newest stretch on the chat's line at its head that has ended, whole. */
+  last?: { stretch: string; turn: string; job?: string; status: StretchStatus; began: number; ended?: number; usage: Usage; words: string };
+  /** The tokens of its own work at that stretch's last request, and its model's window (null: not known). */
+  window?: { tokens: number; of: number | null };
+  /** Words no stretch took that stand on the chat's line at its head. */
+  waiting: { words: number; payloads: number };
+  live?: true;
+  /** Where it works now: the run its stretch counts to, its agent there, and whether it works, waits, listens or is held. */
+  atWork?: { run: string; key: string; agent: string; agentLane?: string; tier?: string; state: "working" | "waiting" | "listening" | "paused"; stretch: string; since: number };
+}
+
 /** That RPE answers here, its build, and the address of the Lumiverse it belongs to (null where it is set to none): nothing more, so a client sends a saved sign-in only to its own RPE. */
 export interface Status {
   name: "rpe";
@@ -4136,6 +4181,9 @@ export interface StretchBegan {
 
 /** What began a standing session's stretch: a run (a turn's, a job's), or the owner's words. */
 export type StretchCause = { run: string; turn?: string; job?: string } | { owner: true };
+
+/** How a standing session's stretch ended, or that it is at work; cut: a restart cut it off, its work kept. */
+export type StretchStatus = "working" | "done" | "asked" | "limit" | "stopped" | "failed" | "cut";
 
 /** The text as accepted, when it was edited, and the level it is written at (absent: the file's own). */
 export interface SuggestionAcceptAsk {
@@ -5807,6 +5855,56 @@ export interface ApiRoutes {
     paged: false;
     long: false;
     joined: true;
+  };
+  /** The chat's standing sessions as Live shows them: each as its records say it stands, the words that wait for its next stretch, and, where a stretch of it works in a run going on, that run and whether it works, waits, listens or is held. */
+  "GET /api/v1/chats/:chat/live/sessions": {
+    params: { chat: string };
+    query: Record<string, never>;
+    body: undefined;
+    reply: LiveSessions;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Lets his hold of one standing session go: its agent goes on where it waited. */
+  "POST /api/v1/chats/:chat/live/sessions/:key/let-go": {
+    params: { chat: string; key: string };
+    query: Record<string, never>;
+    body: undefined;
+    reply: SessionControlled;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Holds one standing session: its agent waits before its next request, and a stretch begun meanwhile before its first. */
+  "POST /api/v1/chats/:chat/live/sessions/:key/pause": {
+    params: { chat: string; key: string };
+    query: Record<string, never>;
+    body: undefined;
+    reply: SessionControlled;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Stops the stretch of one standing session under way, and what it started; its inbox and its work so far stay. */
+  "POST /api/v1/chats/:chat/live/sessions/:key/stop": {
+    params: { chat: string; key: string };
+    query: Record<string, never>;
+    body: undefined;
+    reply: SessionControlled;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** His words to a standing session (@ and its key) or into a shared window (its name), as an agent's say puts words: to a session into its inbox, waking it unless wake is false, before it at its next request where urgent and it is at work; into a window as a line of its conversation. Answers what became of them once they are stored. */
+  "POST /api/v1/chats/:chat/live/tell": {
+    params: { chat: string };
+    query: Record<string, never>;
+    body: LiveTell;
+    reply: LiveTold;
+    paged: false;
+    long: false;
+    joined: false;
   };
   /** Every book of the user's by its id and name, for the Settings page's choice of the books the lore reads (`lore.books`): whether the chat has it attached, whether a character brought it, and when Lumiverse made it. */
   "GET /api/v1/chats/:chat/lore/books": {
