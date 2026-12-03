@@ -300,6 +300,19 @@ export const GONE_FIELD = "gone";
  */
 export const AWAY_FIELD = "reality_away";
 
+/**
+ * The field the store writes beside `AWAY_FIELD` where a traveller goes by another id in the reality it went to (travel's `as`): that id.
+ * Absent where it keeps its own; nothing else writes it.
+ */
+export const AWAY_AS_FIELD = "reality_away_as";
+
+/** The id entity `id`, away from this one, goes by in the reality it went to (`AWAY_AS_FIELD`, else its own); null where it is not away. */
+export function awayAs(id: EntityId, e: Pick<EntityState, "fields"> | undefined): EntityId | null {
+  if (awayTo(e) === null) return null;
+  const v = e?.fields[AWAY_AS_FIELD];
+  return typeof v === "string" && v !== "" ? v : id;
+}
+
 /** The reality an entity travelled to from this one, where it is away (`AWAY_FIELD`); null where it is not. */
 export function awayTo(e: Pick<EntityState, "fields"> | undefined): string | null {
   const v = e?.fields[AWAY_FIELD];

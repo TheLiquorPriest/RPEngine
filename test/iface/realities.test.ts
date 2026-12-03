@@ -36,6 +36,12 @@ function mirrorWithWren(): WorldDoc {
   return { ...w, id: "world-mirror-wren", name: "The Mirror Vale of Wrens", entities: { ...w.entities, wren_other: { id: "wren_other", kind: "character", name: "Wren", tier: "principal", fields: { place: "cellar" }, relations: [] } } };
 }
 
+/** The Mirror Vale where a stranger, Hale, goes by the id wren_here. */
+function mirrorWithStranger(): WorldDoc {
+  const w = mirrorWorld();
+  return { ...w, id: "world-mirror-hale", name: "The Mirror Vale of Hale", entities: { ...w.entities, wren_here: { id: "wren_here", kind: "character", name: "Hale", tier: "principal", fields: { place: "cellar" }, relations: [] } } };
+}
+
 /** A world that defines no kind of its own: no character can go there. */
 function barrenWorld(): WorldDoc {
   return { ...mirrorWorld(), id: "world-barren", name: "The Barren Vale", kinds: {} };
@@ -56,7 +62,7 @@ const BOUND: NonNullable<EngineDeps["person"]> = (_scope, plays) => (plays === "
 
 /** A chat of the Hollow Vale at its first turn, with the Mirror Vale, its Vale of Wrens and the Barren Vale stored beside it; calls numbered from one. */
 async function table(person: EngineDeps["person"] = BOUND): Promise<Table> {
-  const docs = [inventedWorld(), mirrorWorld(), barrenWorld(), mirrorWithWren()];
+  const docs = [inventedWorld(), mirrorWorld(), barrenWorld(), mirrorWithWren(), mirrorWithStranger()];
   const byRevision = new Map(docs.map((d) => [hashJson(d), d]));
   const db = new Database(":memory:");
   migrateStore(db);
@@ -214,5 +220,20 @@ describe("what a character's agent may know", () => {
     expect(await reached(unbound)).toEqual(["r1"]);
     await unbound.call("travel", { who: "wren", to: "r2", at: "market_square", as: "wren_here", source: SOURCE });
     expect(await reached(unbound)).toEqual(["r1"]);
+  });
+
+  test("a traveller under another id is the same person, through every trip; a stranger who merely has that id elsewhere is not", async () => {
+    const t = await table();
+    await t.call("reality_open", { name: "Through the door", world: "The Mirror Vale", source: SOURCE });
+    await t.call("reality_open", { name: "The far side", world: "The Mirror Vale of Hale", source: SOURCE });
+    const wren = { id: "wren-1", definition: "character", plays: "Wren" };
+    const reached = async (): Promise<unknown[]> => (dataOf(await t.call("realities", {}, wren)).realities as JsonObject[]).map((x) => x.id);
+    expect((await t.call("travel", { who: "wren", to: "r2", at: "market_square", as: "wren_here", source: SOURCE })).error).toBeUndefined();
+    // The copy left knows the id she goes by where she went.
+    expect(t.state().world.entities[POV]?.fields.reality_away_as).toBe("wren_here");
+    expect(await reached()).toEqual(["r1", "r2"]);
+    // Hale holds wren_here in the far side and is no one she is; once she goes there herself, under yet another id, it is hers too.
+    expect((await t.call("travel", { who: "wren_here", to: "r3", at: "market_square", as: "wren_far", reality: "r2", source: SOURCE })).error).toBeUndefined();
+    expect(await reached()).toEqual(["r1", "r2", "r3"]);
   });
 });

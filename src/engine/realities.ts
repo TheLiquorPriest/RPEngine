@@ -1,5 +1,6 @@
 // Travel between realities, the engine's side (plan §6.6). One act, whole or not at all: each traveller, and what it carries, is marked
-// away in the reality it leaves (`AWAY_FIELD`), where it stays known, owning what it owned; and is present in the reality it goes to,
+// away in the reality it leaves (`AWAY_FIELD`, with the id it goes by there in `AWAY_AS_FIELD` where `as` gives another), where it stays
+// known, owning what it owned; and is present in the reality it goes to,
 // the travellers at the place named, the things held as they were held. Where the reality it goes to holds no entity of its id, it is
 // made there from its state in the reality it leaves; where it holds its own, left there on an earlier travel, that one is brought back
 // as the traveller is now: every field its kind there defines taken from the reality it leaves (`broughtBack`).
@@ -10,7 +11,7 @@ import type { EntityId } from "../shared/ids";
 import type { RelationInstance, WorldDoc } from "../shared/world";
 import { own } from "./pack-kit";
 import type { Registry } from "./registry-impl";
-import { AWAY_FIELD, awayTo, isGone, kindDef, kindFields } from "./scope";
+import { AWAY_AS_FIELD, AWAY_FIELD, awayTo, isGone, kindDef, kindFields } from "./scope";
 import type { EntityState, WorldState } from "./state";
 
 /** One side of an act of travel: the reality's id, its world state and its world document. */
@@ -134,9 +135,11 @@ export function travel(registry: Registry, from: TravelSide, to: TravelSide, act
       if (mapped !== undefined) return [{ ...r, to: mapped }];
       return own(te, r.to) !== undefined ? [r] : [];
     });
-    const { [AWAY_FIELD]: _away, place: _place, ...fields } = back.has(id) ? broughtBack(registry, from.doc, to.doc, base, src) : base.fields;
+    const { [AWAY_FIELD]: _away, [AWAY_AS_FIELD]: _as, place: _place, ...fields } = back.has(id) ? broughtBack(registry, from.doc, to.doc, base, src) : base.fields;
     toEntities[target] = { ...base, fields: traveller ? { ...fields, place: act.at } : fields, relations: [...kept, ...holding] };
-    fromEntities[id] = { ...src, fields: { ...src.fields, [AWAY_FIELD]: to.id } };
+    // The copy left knows where it went, and the id it goes by there where that is not its own.
+    const { [AWAY_AS_FIELD]: _was, ...left } = src.fields;
+    fromEntities[id] = { ...src, fields: { ...left, [AWAY_FIELD]: to.id, ...(target !== id ? { [AWAY_AS_FIELD]: target } : {}) } };
   }
   return {
     from: { ...from.world, entities: fromEntities },

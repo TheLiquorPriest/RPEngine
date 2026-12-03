@@ -7,11 +7,13 @@
 // is the world's person the cast binds the character to, by that person's id: another of the same name elsewhere is someone else.
 
 import type { AgentRef, Scope } from "rp-harness/contract";
-import type { RevisionId } from "../shared/ids";
+import type { EntityId, RevisionId } from "../shared/ids";
 import type { WorldDoc } from "../shared/world";
 import { own } from "../engine/pack-kit";
-import { inReality, type RealityListed, realitiesOf } from "../store/realities";
-import type { RealityId, StoreState } from "../store/types";
+import { awayAs, awayTo } from "../engine/scope";
+import type { EntityState } from "../engine/state";
+import { inReality, type RealityListed, realitiesOf, sceneOf } from "../store/realities";
+import { FIRST_REALITY, type RealityId, type StoreState } from "../store/types";
 
 /** Each state's other realities as `realityState` made them, so the same state read in the same reality is the same object. */
 const made = new WeakMap<StoreState, Map<RealityId, StoreState>>();
@@ -43,8 +45,8 @@ export interface Reacher {
 
 /**
  * The realities a call may reach, the scene's first, as `realitiesOf` lists them. An agent that plays nobody reaches every one open. One
- * that plays a character reaches those that hold the person the cast binds it to (`deps.person`), by its id: present there, or left there
- * marked away by travel, which is that same person. Where the cast binds no person, the character is found by its name in the scene's
+ * that plays a character reaches those that hold the person the cast binds it to (`deps.person`): present there, or left there marked away
+ * by travel, which is that same person, under whatever id travel gave it (`standsIn`). Where the cast binds no person, the character is found by its name in the scene's
  * reality alone, since a name names nobody across realities.
  */
 export function reachable(state: StoreState, call: Reacher): RealityListed[] {
@@ -52,9 +54,38 @@ export function reachable(state: StoreState, call: Reacher): RealityListed[] {
   const plays = call.agent.plays;
   if (plays === undefined || plays.trim() === "") return all;
   const person = call.deps.person?.(call.scope, plays) ?? null;
-  if (person !== null) return all.filter((r) => own(realityState(state, r.id)?.world.entities ?? {}, person) !== undefined);
+  if (person !== null) {
+    const there = standsIn(state, all, person);
+    return all.filter((r) => there.has(r.id));
+  }
   const want = plays.trim().toLowerCase();
   return all.filter((r) => r.scene && Object.values(state.world.entities).some((e) => e.name.trim().toLowerCase() === want));
+}
+
+/**
+ * The realities a person stands in or left a copy in, by travel: from where the cast binds it by `person` (the first reality, else the
+ * scene's), along the away marks travel leaves (`awayTo`, under the id it goes by there, `awayAs`), forward from a copy left away and back
+ * to a copy left away towards where it is, through every trip. Another who merely has one of its ids elsewhere is not it.
+ */
+function standsIn(state: StoreState, open: readonly RealityListed[], person: EntityId): Set<RealityId> {
+  const entities = new Map(open.map((r) => [r.id, realityState(state, r.id)?.world.entities ?? {}]));
+  const held = (reality: RealityId, id: EntityId): EntityState | undefined => own(entities.get(reality) ?? {}, id);
+  const start = [FIRST_REALITY, sceneOf(state)].find((r) => held(r, person) !== undefined);
+  const reached = new Set<RealityId>();
+  if (start === undefined) return reached;
+  const seen = new Set<string>();
+  const next: [RealityId, EntityId][] = [[start, person]];
+  for (let step = next.pop(); step !== undefined; step = next.pop()) {
+    const [reality, id] = step;
+    const e = held(reality, id);
+    if (e === undefined || seen.has(`${reality}\u0000${id}`)) continue;
+    seen.add(`${reality}\u0000${id}`);
+    reached.add(reality);
+    const to = awayTo(e);
+    if (to !== null) next.push([to, awayAs(id, e) ?? id]);
+    for (const [other, all] of entities) for (const [oid, oe] of Object.entries(all)) if (awayTo(oe) === reality && awayAs(oid, oe) === id) next.push([other, oid]);
+  }
+  return reached;
 }
 
 /** The reality words name among `list`: by its id, then by its name, in any case; else every one of that name, none or several. */

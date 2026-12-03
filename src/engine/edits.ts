@@ -44,7 +44,7 @@ import type { Rejection } from "./registry";
 import type { Registry } from "./registry-impl";
 import { materializeIfNeeded } from "./materialize";
 import { createRng, type Rng } from "./rng";
-import { AWAY_FIELD, fieldDef, GONE_FIELD, isGone, kindDef, kindIs, placeOfEntity } from "./scope";
+import { AWAY_AS_FIELD, AWAY_FIELD, fieldDef, GONE_FIELD, isGone, kindDef, kindIs, placeOfEntity } from "./scope";
 import { classOf, classProblems, classValues, tagsOf } from "./selector";
 import type { WorldState } from "./state";
 import { clockFix } from "./time";
@@ -274,7 +274,7 @@ function writable(reg: Registry, w: Working, entity: EntityId, field: FieldId, o
   if (!safeKey(field)) return reject("bad_field", say("why_not_a_field_name"));
   // Remove and Restore own `gone`, so the GM view's lists and every filter agree on it; travel between realities owns `AWAY_FIELD`.
   if (field === GONE_FIELD) return reject("reserved", say("why_use_remove_or_restore"));
-  if (field === AWAY_FIELD) return reject("reserved", say("why_only_travel_sets_it"));
+  if (field === AWAY_FIELD || field === AWAY_AS_FIELD) return reject("reserved", say("why_only_travel_sets_it"));
   const def = fieldDef(reg, w.world, e.kind, field);
   const label = def?.label ?? field.replace(/_/g, " ");
   if (def?.derived !== undefined) return reject("derived", say("why_label_is_worked_out_from_other_values", { label: label }));
