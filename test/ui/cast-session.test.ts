@@ -22,7 +22,7 @@ const SESSION: SessionReply = {
   state: "idle",
   window: { tokens: 12400, of: 200000 },
   inbox: { words: 2, payloads: 1 },
-  last: { stretch: "st-4", turn: "turn-9", job: null, status: "done", began: Date.UTC(2026, 3, 1, 9, 0), ended: Date.UTC(2026, 3, 1, 9, 2), calls: 3, tokensIn: 14000, tokensOut: 820, text: "She keeps the pole across her knees and says nothing." },
+  last: { stretch: "st-4", turn: "turn-9", job: null, status: "done", began: Date.UTC(2026, 3, 1, 9, 0), ended: Date.UTC(2026, 3, 1, 9, 2), calls: 3, tokensIn: 14000, tokensOut: 820, text: "She keeps the pole across her knees and says nothing.", error: null },
   settings: { profile: null, line: false, offscreen: null, group: null, parked: false },
   profiles: ["deep", "quick"],
 };
