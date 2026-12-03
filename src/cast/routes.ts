@@ -31,14 +31,13 @@ import type { JsonObject } from "rp-harness/contract";
 import { type FormProblem, route, RouteError, shape } from "../app";
 import { gameSide } from "./game";
 import { IFACE_DEFAULTS, type Writes, Reply } from "../iface/kit";
-import { nearestOf } from "../iface/reading";
 import { type Fields, type GuidanceFiles, textOf } from "../iface/texts";
 import type { LedgerEvent } from "../shared/ledger";
 import { JoinedTurnError, type Store, type UserStore } from "../store";
 import { IMPORTED_KIND } from "./carried";
 import { fileName, importedFiles, importedText, isFiled } from "./imported";
 import type { OnStage, StageRead } from "./facts";
-import { CAST_DEFAULTS, type CastCall, type CastClock, castClock, castLines, type CastSettings, datedAt } from "./kit";
+import { CAST_DEFAULTS, type CastCall, type CastClock, castClock, castLines, type CastSettings, datedAt, nearIds, type NearSettings } from "./kit";
 import { memoriesNow, takenIn, type Tier } from "./memory";
 import { castAt } from "./path";
 import { perceivedTurn, perceiveAsPlayer, struckWith } from "./perceive";
@@ -149,6 +148,8 @@ export interface CastRoutesDeps {
   tokens?(user: string, chat: string): Promise<(text: string) => number>;
   /** The chat's jobs, as the cast's facts read them (`JobsOf`): what a job of a character's own agent has in hand is not shown as waiting. */
   jobs: JobsOf;
+  /** How an answer about a name that is not there offers the nearest (`engine.nearMatches`, `engine.nearDistance`), as the chat sets it; the shipped values where absent. */
+  near?(user: string, chat: string): Promise<NearSettings>;
 }
 
 /** Why a page's request is not done: its status, and the line of the cast's answers that says so. */
@@ -270,7 +271,7 @@ function strikeOf(body: CastStrike): StrikeAsked {
  * inside one queued write that reads the record it changes. It lands while a turn of the chat runs, and in a branch with no turn of its
  * own, as every edit of his does; the next briefing tells the Author of it.
  */
-function struck(deps: CastRoutesDeps, user: string, chat: string, said: string, ask: StrikeAsked, confidence: number): Promise<StrikeDone> {
+function struck(deps: CastRoutesDeps, user: string, chat: string, said: string, ask: StrikeAsked, confidence: number, near: NearSettings): Promise<StrikeDone> {
   return deps.writes.run((db) => {
     const r = readingAt(deps.store, user, chat, null);
     const character = findCharacter(db, user, r.chats, said);
@@ -311,7 +312,7 @@ function struck(deps: CastRoutesDeps, user: string, chat: string, said: string, 
       const fact = secretOf(k);
       if (fact === null || asked.has(fact)) return [];
       asked.add(fact);
-      return secretsHeldAgain(ctx, { n: 1, op: item.part, field: "secret" }, character, k.fields.told_by, r.s.turn(k.opened), [fact], confidence, unread);
+      return secretsHeldAgain(ctx, { n: 1, op: item.part, field: "secret" }, character, k.fields.told_by, r.s.turn(k.opened), [fact], confidence, unread, near);
     });
     record(holds.flatMap((h) => h.events));
     // What stays struck is said, with the secret it gave where no knowledge standing now gives that.
@@ -614,9 +615,9 @@ export function castOps(deps: CastRoutesDeps) {
       inWords(deps, user, chat, async (): Promise<CastStruck> => {
         chatHeld(deps.store, user, chat);
         const ask = strikeOf(body);
-        // How sure a secret held again is, as `cast_update` holds one.
+        // How sure a secret held again is, as `cast_update` holds one, and how many near matches a secret the chat lacks is said with.
         const { secretConfidence } = { ...CAST_DEFAULTS, ...(await deps.settings(user, chat)) };
-        const done = await struck(deps, user, chat, who, ask, secretConfidence);
+        const done = await struck(deps, user, chat, who, ask, secretConfidence, (await deps.near?.(user, chat)) ?? IFACE_DEFAULTS);
         if (done.changed) deps.changed(chat);
         const r = readingAt(deps.store, user, chat, null);
         const lines = await castLines(deps.files(user, chat));
@@ -787,10 +788,11 @@ export function castOps(deps: CastRoutesDeps) {
           return { changed: true };
         });
       }),
-    /** Says which of the world's people a character is, by the person's id or name (null takes the reference away), as the owner's own change. */
+    /** Says which of the world's people a character is, by the person's id or name (null takes the reference away), as the owner's own change; one the world lacks is refused with as many of the nearest names as the chat's settings list. */
     person: (user: string, chat: string, who: string, body: CastPersonAsk) =>
-      inWords(deps, user, chat, () =>
-        edited(deps, user, chat, who, "naming a character's person from the Cast page", (e): Edited => {
+      inWords(deps, user, chat, async () => {
+        const near = (await deps.near?.(user, chat)) ?? IFACE_DEFAULTS;
+        return edited(deps, user, chat, who, "naming a character's person from the Cast page", (e): Edited => {
           let person: string | null = null;
           if (body.person !== null) {
             const ctx = worldAt(deps.store, user, null, null, chat);
@@ -798,7 +800,7 @@ export function castOps(deps: CastRoutesDeps) {
             if (found !== null && "many" in found) throw new Refused(409, "many_named", { n: 1, op: "cast", who: body.person, count: found.many.length, ids: found.many });
             if (found === null || "none" in found) {
               const names = ctx === null ? [] : Object.values(ctx.state.entities).map((en) => en.name);
-              throw new Refused(404, "no_person", { n: 1, op: "cast", field: "person", said: body.person, near: textOf(nearestOf(body.person, names, IFACE_DEFAULTS).slice(0, IFACE_DEFAULTS.nearMatches)) });
+              throw new Refused(404, "no_person", { n: 1, op: "cast", field: "person", said: body.person, near: textOf(nearIds(body.person, names, near)) });
             }
             person = found.id;
           }
@@ -806,8 +808,8 @@ export function castOps(deps: CastRoutesDeps) {
           setPerson(e.db, user, e.character.id, person);
           writeCast(deps.store, e.writer, [{ character: e.character.id, part: "edit", item: null, value: { what: "person", person } }]);
           return { changed: true };
-        }),
-      ),
+        });
+      }),
   };
 }
 

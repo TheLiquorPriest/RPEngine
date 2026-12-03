@@ -17,8 +17,7 @@ import type { ChangeInput, Store } from "../store";
 import { applyEvent, validateEvent } from "../engine/events";
 import { kindIs } from "../engine/scope";
 import type { ReadContext } from "../engine/registry";
-import { IFACE_DEFAULTS } from "../iface/kit";
-import { nearestOf } from "../iface/reading";
+import { nearIds, type NearSettings } from "./kit";
 import { textOf } from "../iface/texts";
 import { PACK as MINDS_PACK, readKnowledge } from "../packs/minds/core/state";
 import type { WorldState } from "../engine/state";
@@ -264,11 +263,10 @@ function holderOf(ctx: ReadContext, where: SecretsSaid, holder: Holder, teller: 
   return { holder: mine, by: told };
 }
 
-/** Why a holding of `secret` could not be made, as the answers' line says it; one the chat does not hold names the nearest it does. */
-function heldNot(ctx: ReadContext, where: SecretsSaid, name: string, secret: string, code: string): Unread {
+/** Why a holding of `secret` could not be made, as the answers' line says it; one the chat does not hold names the nearest it does, as many as `near` lists. */
+function heldNot(ctx: ReadContext, where: SecretsSaid, name: string, secret: string, code: string, near: NearSettings): Unread {
   if (code !== "missing_fact") return { line: "secret_refused", fields: { ...where, who: name, secret, code } };
-  const near = nearestOf(secret, Object.keys(readKnowledge(ctx.state).facts), IFACE_DEFAULTS).slice(0, IFACE_DEFAULTS.nearMatches);
-  return { line: "unknown_secret", fields: { ...where, who: name, secret, code, near: textOf(near) } };
+  return { line: "unknown_secret", fields: { ...where, who: name, secret, code, near: textOf(nearIds(secret, Object.keys(readKnowledge(ctx.state).facts), near)) } };
 }
 
 /** What the writer says of how a secret was learned, beside who told it: how, whether they believe it, how sure; what is left out is the default. */
@@ -282,7 +280,8 @@ export interface HoldingGiven {
  * The secrets `said` names that the character `holder` can hold now, each with the events that
  * hold it: told by `teller` (absent: first hand), learned in `turn` (its message, and its story time,
  * the world's clock while it has none), as sure as `confidence` unless `given` says how sure. What keeps any of them from being
- * held goes to `unread`. A secret is named by the id the lore shows it by, or by one of today's own forms.
+ * held goes to `unread`, a secret the chat does not hold with as many of the nearest as `near` lists. A secret is named by the id
+ * the lore shows it by, or by one of today's own forms.
  */
 export async function secretsHeld(
   world: SecretWorld,
@@ -293,6 +292,7 @@ export async function secretsHeld(
   said: readonly string[],
   confidence: number,
   unread: Unread[],
+  near: NearSettings,
   given: HoldingGiven = {},
 ): Promise<{ fact: FactId; events: LedgerEvent[] }[]> {
   const held: { fact: FactId; events: LedgerEvent[] }[] = [];
@@ -312,7 +312,7 @@ export async function secretsHeld(
     // One told by themselves is first hand, so a holding said to be told is witnessed (a holding told names its teller).
     const how = who.self && given.how === "told" ? "witnessed" : given.how;
     const events = await world.hold({ holder: who.holder, fact, teller: who.by, since: { msg: turn?.message ?? null, at: turn?.storyTime ?? ctx.state.clock }, confidence: given.sure ?? confidence, ...(how !== undefined ? { how } : {}), ...(given.belief !== undefined ? { belief: given.belief } : {}) });
-    if ("code" in events) unread.push(heldNot(world.ctx ?? ctx, where, holderName(holder), secret, events.code));
+    if ("code" in events) unread.push(heldNot(world.ctx ?? ctx, where, holderName(holder), secret, events.code, near));
     else held.push({ fact, events });
   }
   return held;
@@ -323,7 +323,7 @@ export async function secretsHeld(
  * knowledge that gave them: by the same minds code as `secretsHeld`, from the facts the chat holds
  * (each was recorded when it was first held), so no lore is read and it can be worked out inside the
  * write that stands the knowledge. Told by `teller` (absent: first hand), learned in `turn`, as sure
- * as `confidence`; none for a holding they have now. What keeps one from being held goes to `unread`.
+ * as `confidence`; none for a holding they have now. What keeps one from being held goes to `unread`, with as many near matches as `near` lists.
  */
 export function secretsHeldAgain(
   ctx: ReadContext | null,
@@ -334,6 +334,7 @@ export function secretsHeldAgain(
   facts: readonly FactId[],
   confidence: number,
   unread: Unread[],
+  near: NearSettings,
 ): { fact: FactId; events: LedgerEvent[] }[] {
   if (facts.length === 0) return [];
   if (ctx === null) {
@@ -345,7 +346,7 @@ export function secretsHeldAgain(
   return facts.flatMap((fact) => {
     const events = holdingEvents(ctx, { holder: who.holder, fact, teller: who.by, since: { msg: turn?.message ?? null, at: turn?.storyTime ?? ctx.state.clock }, confidence });
     if (!("code" in events)) return [{ fact, events }];
-    unread.push(heldNot(ctx, where, holderName(holder), fact, events.code));
+    unread.push(heldNot(ctx, where, holderName(holder), fact, events.code, near));
     return [];
   });
 }
