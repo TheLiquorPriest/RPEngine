@@ -35,6 +35,7 @@ function everyRowPart(c: string): CastWrite[] {
     { character: c, part: "away", item: awayItemId(c), value: { whereabouts: "At the docks.", intention: "Find passage north.", place_ref: "place:docks", until: "nightfall" } },
     { character: c, part: "edit", item: null, value: { what: "person", person: "e-9" } },
     { character: c, part: "dream", item: dreamItemId(c), value: { moved: 1, connections: 0 } },
+    { character: c, part: "note", item: null, value: { text: "Answers slowly when asked about the cellar.", about: "the cellar" } },
   ];
 }
 

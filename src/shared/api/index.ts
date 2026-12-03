@@ -198,10 +198,12 @@ export interface BaseAsk {
   soul?: string;
   inner_voice?: string;
   background?: string;
+  appearance?: string;
+  lines?: string;
 }
 
-/** The base's four documents. */
-export type BaseDocument = "seed" | "soul" | "inner_voice" | "background";
+/** The base's documents: seed, soul, inner voice, background, appearance (how they look) and lines (lines of their own, how they speak). */
+export type BaseDocument = "seed" | "soul" | "inner_voice" | "background" | "appearance" | "lines";
 
 /** The base as it stands, each document in its newest version, with the accepted growth laid over it (growth is layered over the base wherever the base is shown). */
 export interface BaseNow {
@@ -535,19 +537,25 @@ export interface CastEditedReply {
   notes: string[];
 }
 
-/** The owner sets how large a part a character plays. `as` names the casting; `pin` true pins it, so it stands over the Author's (a casting of his own from then on, until he takes the pin away); false sets it as his casting alone, which the Author may change next turn, and takes any pin away. `as` null with `pin` false takes the pin away and leaves the casting as it is. `line` is the line of the character's part, where he gives one. */
+/** The owner sets how large a part a character plays. `as` names the casting; `pin` true pins it, so it stands over the Author's (a casting of his own from then on, until he takes the pin away); false sets it as his casting alone, which the Author may change next turn, and takes any pin away. `as` null with `pin` false takes the pin away and leaves the casting as it is. `line` is the line of the character's part, where he gives one. `group` names the group whose ensemble plays it (null takes it out of its group); `parked` true parks it, false lets it play again; left out, each stands as it is. */
 export interface CastingAsk {
   as: CastRole | null;
   pin: boolean;
   line?: string | null;
+  group?: string | null;
+  parked?: boolean;
 }
 
-/** A casting in force: the player's pin, else the Author's; with the Author's line for the character, where it wrote one. */
+/** A casting in force: the player's pin, else the Author's; with the Author's line for the character, where it wrote one; the group whose ensemble plays it, where it has one; and `parked` where it is parked. */
 export interface CastingRow {
   as: CastRole;
   /** The player pinned it; it stands over the Author's. */
   pinned: boolean;
   line: string | null;
+  /** The group it belongs to, by name, whose ensemble's session plays it (`ensemble:<the name's key>`); left out where it has none. */
+  group?: string;
+  /** True where it is parked: a principal resting, whose session nothing wakes; left out where it is not. */
+  parked?: boolean;
 }
 
 /** A character as the cast lists it: its casting (null: none yet), where its record came from (carried by a migration, played on RPE), its counts, and what waits for its own agent. */
@@ -614,7 +622,7 @@ export interface CastWaits {
 }
 
 /** The lists of a character's record the answer bounds. */
-export type CharacterListName = "growth" | "mind" | "memories" | "relationships" | "knowledge" | "history" | "perceptions" | "files";
+export type CharacterListName = "growth" | "mind" | "memories" | "relationships" | "knowledge" | "history" | "perceptions" | "files" | "notes";
 
 /** Everything on one character's record, by kind; `turn` null: at the chat's newest. Each list is bounded by cast.queryItems and read further back with `part` and `skip`. */
 export interface CharacterReply {
@@ -643,6 +651,8 @@ export interface CharacterReply {
   history: EntryItems;
   perceptions: PerceptionItems;
   files: MindFileItems;
+  /** The notes kept on it, by the owner or an agent: each note's `text` and what it is `about`. */
+  notes: EntryItems;
 }
 
 /** A chat's head as one document: the chat and the world it plays (null where it plays none), the revision in force, the engine that folded it, the run's seed, the clock in minutes since the world's epoch, the world as played (its document) and the engine's state as plain JSON. */
@@ -1032,7 +1042,7 @@ export interface EntryItems {
 }
 
 /** The parts of a character's record kept as rows tied to turns, the casting aside. */
-export type EntryPart = "growth" | "mind" | "relationship" | "knowledge" | "history" | "perception" | "memory" | "away" | "edit" | "dream";
+export type EntryPart = "growth" | "mind" | "relationship" | "knowledge" | "history" | "perception" | "memory" | "away" | "edit" | "dream" | "note";
 
 /** An entry of a character's record as it stands on the path read: its fields, story time of its first write, its first write, whether it is struck, and every write of it. */
 export interface EntryRow {
@@ -2626,6 +2636,15 @@ export interface NotCarriedShown {
   carried: { chat: string; line: string }[];
 }
 
+/** A note the owner keeps on a character: without `id` a new one, which needs `text`; with `id` that note changed (`text`, `about`; `about` null empties it), struck with `drop` true (and `why`), or its strike taken back with `drop` false. His own change, placed after the newest reply. */
+export interface NoteAsk {
+  id?: string;
+  text?: string;
+  about?: string | null;
+  drop?: boolean;
+  why?: string;
+}
+
 /** A note file of a chat: its path in the chat's view, its size now (0 for one no longer there), and how many times agents wrote it in turns. */
 export interface NoteRow {
   path: string;
@@ -2637,6 +2656,16 @@ export interface NoteRow {
 export interface NotesReply {
   largest: NoteRow[];
   rewritten: NoteRow[];
+}
+
+/** What writing a note did: whether anything changed, the note's id and the note as it stands now (null: none was written), the character as the cast lists it, and what it could not do or left as it was, in the cast's words. Told to the Author in the next briefing. */
+export interface NoteWritten {
+  /** False when the note already stood so. */
+  changed: boolean;
+  id: string | null;
+  entry: EntryRow | null;
+  character: CastMemberRow;
+  notes: string[];
 }
 
 /** Something a run's lead was not given, as a fact its briefing told: pictures its model does not take, or parts that are neither text nor a picture, with the messages of the prompt that held them; or a part of the briefing that could not be made, with why. */
@@ -2652,6 +2681,9 @@ export interface OffRpeShown {
   /** Whether it is done: its line is struck. */
   done: boolean;
 }
+
+/** How a character is played off-screen: its own session plays it (played), the gm lane settles it in a few lines (told), the engine's step alone (engine), or not at all (off). */
+export type OffscreenMode = "played" | "told" | "engine" | "off";
 
 /** What a change to a chat's own values came to: whether it was recorded, the id its Undo takes (null where nothing was recorded), and the answer in words. */
 export interface OwnAnswer {
@@ -3733,6 +3765,27 @@ export interface SettledFile {
 export interface SettleReply {
   turn: TurnId;
   run: string;
+}
+
+/** A character's sheet's settings in the chat, kept outside turns (a swipe changes none): `line`, whether its own words may go out as the reply (false where none is set); `offscreen`, how it is played off-screen (null: as its casting's dial says). */
+export interface SheetSettings {
+  line: boolean;
+  offscreen: OffscreenMode | null;
+}
+
+/** The owner sets settings of a character's sheet in this chat: `line` true or false, `offscreen` one of the modes; null takes a setting back (`line` to false, `offscreen` to its casting's dial); left out, a setting stands as it is. A chat branched from this one after keeps them; the chat it was branched from does not see them. */
+export interface SheetSettingsAsk {
+  line?: boolean | null;
+  offscreen?: OffscreenMode | null;
+}
+
+/** What setting a sheet's settings did: whether anything changed, the settings now, and what it left as it was, in the cast's words. A change is told to the Author in the next briefing. */
+export interface SheetSettingsEdited {
+  /** False when the settings already stood so. */
+  changed: boolean;
+  line: boolean;
+  offscreen: OffscreenMode | null;
+  notes: string[];
 }
 
 /** A sign-in started: its flow, to finish with what the user pastes back or to cancel; the address the user opens to sign in; and what to know first. */
@@ -5596,6 +5649,16 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
+  /** Writes a note on a character, changes one, strikes one or takes its strike back, as the owner's own change placed after the newest reply. Told to the Author in the next briefing. */
+  "POST /api/v1/chats/:chat/cast/:character/notes": {
+    params: { chat: string; character: string };
+    query: Record<string, never>;
+    body: NoteAsk;
+    reply: NoteWritten;
+    paged: false;
+    long: false;
+    joined: false;
+  };
   /** Writes a perception for a character, corrects one or strikes one, as the player's own change placed after the newest reply: it lands while a run goes on and in a branch with no turn of its own, and the Author is told of it at the next turn. `knows` as an empty list says the character now knows nothing from it. */
   "POST /api/v1/chats/:chat/cast/:character/perceptions": {
     params: { chat: string; character: string };
@@ -5612,6 +5675,26 @@ export interface ApiRoutes {
     query: Record<string, never>;
     body: PersonAsk;
     reply: CastEditedReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** The settings of a character's sheet as the chat sees them, kept outside turns: whether its own words may go out as the reply (`line`), and how it is played off-screen (`offscreen`, null: as its casting's dial says). */
+  "GET /api/v1/chats/:chat/cast/:character/settings": {
+    params: { chat: string; character: string };
+    query: Record<string, never>;
+    body: undefined;
+    reply: SheetSettings;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Sets settings of a character's sheet in the chat, or takes them back with null, as the owner's own change outside turns: a swipe changes none of them, and a chat branched from this one after keeps them. Told to the Author in the next briefing. */
+  "PUT /api/v1/chats/:chat/cast/:character/settings": {
+    params: { chat: string; character: string };
+    query: Record<string, never>;
+    body: SheetSettingsAsk;
+    reply: SheetSettingsEdited;
     paged: false;
     long: false;
     joined: false;

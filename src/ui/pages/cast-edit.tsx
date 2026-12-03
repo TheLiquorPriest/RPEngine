@@ -18,7 +18,7 @@ export type Drafts = Readonly<Record<string, string | boolean>>;
 
 export const CASTING_ROLES: readonly CastRole[] = ["principal", "supporting", "extra"];
 export const BASE_DOCUMENTS: readonly BaseDocument[] = ["seed", "soul", "inner_voice", "background"];
-export const BASE_WORDS: Readonly<Record<BaseDocument, string>> = { seed: "Seed", soul: "Soul", inner_voice: "Inner voice", background: "Background" };
+export const BASE_WORDS: Readonly<Record<BaseDocument, string>> = { seed: "Seed", soul: "Soul", inner_voice: "Inner voice", background: "Background", appearance: "Appearance", lines: "Lines" };
 export const SOURCE_KINDS: readonly SourceBindingKind[] = ["card", "persona", "entry", "memory"];
 export const SOURCE_WORDS: Readonly<Record<SourceBindingKind, string>> = { card: "character card", persona: "persona", entry: "lore entry", memory: "memory entity" };
 

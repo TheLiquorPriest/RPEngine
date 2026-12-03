@@ -126,7 +126,7 @@ export const PERCEPTIONS_PATH = "/api/v1/chats/:chat/perceptions";
 export const CHARACTER_PERCEPTIONS_PATH = "/api/v1/chats/:chat/cast/:character/perceptions";
 
 /** Who a change from the page is by, and where it came from: the player, as the store's sources name them and the play panels record their taps. */
-const PLAYER = "player";
+export const PLAYER = "player";
 
 export interface CastRoutesDeps {
   /** RPE's store: its database holds the cast. */
@@ -152,7 +152,7 @@ export interface CastRoutesDeps {
 }
 
 /** Why a page's request is not done: its status, and the line of the cast's answers that says so. */
-class Refused extends Error {
+export class Refused extends Error {
   constructor(
     readonly status: number,
     readonly line: string,
@@ -163,7 +163,7 @@ class Refused extends Error {
 }
 
 /** Runs a page's request; a refusal is answered in the cast's words as the chat has them, none when the user deleted the line. */
-async function inWords<T>(deps: CastRoutesDeps, user: string, chat: string, work: () => T | Promise<T>): Promise<T> {
+export async function inWords<T>(deps: CastRoutesDeps, user: string, chat: string, work: () => T | Promise<T>): Promise<T> {
   try {
     return await work();
   } catch (error) {
@@ -174,7 +174,7 @@ async function inWords<T>(deps: CastRoutesDeps, user: string, chat: string, work
 }
 
 /** The form's refusal of a page's query or body, in the cast's words as the chat has them: a field it could not read by `unreadable`, one it does not take by `page_not_taken`. */
-function formWords(deps: CastRoutesDeps) {
+export function formWords(deps: CastRoutesDeps) {
   return async (problem: FormProblem, { user, params }: { user: string; params: { readonly chat: string } }): Promise<string> => {
     const fields: Fields = { field: problem.field, ...(problem.value !== undefined ? { value: JSON.stringify(problem.value) } : {}), ...(problem.choices.length > 0 ? { choices: textOf(problem.choices) } : {}) };
     return (await castLines(deps.files(user, params.chat))).line(problem.kind === "not_taken" ? "page_not_taken" : "unreadable", fields) ?? "";
@@ -182,7 +182,7 @@ function formWords(deps: CastRoutesDeps) {
 }
 
 /** What a page reads: the chats whose characters the chat knows, the rows on the path read, story time there, and which turns a migration's import wrote. */
-interface Reading {
+export interface Reading {
   store: Store;
   user: string;
   s: UserStore;
@@ -193,7 +193,7 @@ interface Reading {
 }
 
 /** The cast at `turn` of the chat (null: its newest); a chat the user's store does not hold reads as an untouched one. */
-function readingAt(store: Store, user: string, chat: string, turn: string | null): Reading {
+export function readingAt(store: Store, user: string, chat: string, turn: string | null): Reading {
   const s = store.user(user);
   const known = new Map<string, boolean>();
   return {
@@ -212,7 +212,7 @@ function readingAt(store: Store, user: string, chat: string, turn: string | null
 }
 
 /** The user's store, holding the chat the path names: for a change of it, whose route took the chat on first. */
-function chatHeld(store: Store, user: string, chat: string): UserStore {
+export function chatHeld(store: Store, user: string, chat: string): UserStore {
   const s = store.user(user);
   if (s.chat(chat) === null) throw new Refused(404, "no_chat", { id: chat });
   return s;
@@ -331,6 +331,7 @@ function kindOf(item: CastItem): CastKind | null {
     case "away":
     case "edit":
     case "dream":
+    case "note":
       return null;
     case "mind":
       return item.fields.kind === IMPORTED_KIND ? "files" : "mind";
@@ -403,7 +404,7 @@ function membersOf(r: Reading, characters: readonly Character[], size: Sized, in
       name: c.name,
       chat: c.chat,
       person: c.person,
-      casting: casting === null ? null : { as: casting.as, pinned: casting.pinned, line: casting.line },
+      casting: casting === null ? null : { as: casting.as, pinned: casting.pinned, line: casting.line, ...(casting.group !== null ? { group: casting.group } : {}), ...(casting.parked ? { parked: true } : {}) },
       from: from.get(c.id) ?? { carried: false, played: false },
       counts: counts.get(c.id) ?? emptyCounts(),
       waits: {
@@ -421,7 +422,7 @@ function writeShown(r: Reading, row: CastRow): CastWriteShown {
   return { turn: row.turn === "" ? null : row.turn, message: r.record.at.replyOf(row.turn), imported: r.imported(row.turn), by: row.by, wrote: row.value };
 }
 
-function entryShown(r: Reading, item: CastItem): CastEntryShown {
+export function entryShown(r: Reading, item: CastItem): CastEntryShown {
   return {
     id: item.id,
     part: item.part as CastEntryShown["part"],
@@ -525,6 +526,7 @@ async function characterShown(deps: CastRoutesDeps, r: Reading, character: Chara
       const of = perceivedTurn(i);
       return { ...entryShown(r, i), of: { turn: of, message: r.record.at.replyOf(of) } };
     }),
+    notes: list("notes", all("note"), (i) => entryShown(r, i)),
     files: list(
       "files",
       carried,
@@ -534,7 +536,7 @@ async function characterShown(deps: CastRoutesDeps, r: Reading, character: Chara
 }
 
 /** What the owner's edit of a character works on: the database inside the queued write, the record as it stood, the character, and who writes. */
-interface Edit {
+export interface Edit {
   db: Parameters<Parameters<Writes["run"]>[0]>[0];
   r: Reading;
   character: Character;
@@ -543,7 +545,7 @@ interface Edit {
 }
 
 /** What an edit did: whether anything changed, and what it could not do or left as it was, in the cast's lines. */
-interface Edited {
+export interface Edited {
   changed: boolean;
   notes?: Unread[];
 }
@@ -553,7 +555,7 @@ interface Edited {
  * change of no turn, placed after the newest reply, so it lands while a run goes on and in a branch with no turn of its own, and the next
  * briefing tells the Author of it. The pages are told to read again when anything changed. The answer is the character as the cast lists it then.
  */
-async function edited(deps: CastRoutesDeps, user: string, chat: string, said: string, tool: string, make: (edit: Edit) => Edited): Promise<CastEdited> {
+export async function edited(deps: CastRoutesDeps, user: string, chat: string, said: string, tool: string, make: (edit: Edit) => Edited): Promise<CastEdited> {
   chatHeld(deps.store, user, chat);
   const done = await deps.writes.run((db) => {
     const r = readingAt(deps.store, user, chat, null);
@@ -708,26 +710,33 @@ export function castOps(deps: CastRoutesDeps) {
           notes: [...words, ...answer.reports],
         };
       }),
-    /** Sets how large a part a character plays, as the owner's own change: pinned, it stands over the Author's castings; or takes the pin away. */
+    /** Sets how large a part a character plays, as the owner's own change: pinned, it stands over the Author's castings; or takes the pin away. With it, or alone, the group whose ensemble plays it and whether it is parked. */
     casting: (user: string, chat: string, who: string, body: CastingAsk) =>
       inWords(deps, user, chat, () =>
         edited(deps, user, chat, who, "setting a casting from the Cast page", (e): Edited => {
           const id = e.character.id;
           const was = castingInForce(e.r.record, e.character);
           const pin = (casting: Casting | null): void => pinCasting(e.db, user, id, casting, { chat, now: e.now });
+          // The group and the parked mark he gives that differ from what stands; a blank group, as null, takes it out of its group.
+          const group = body.group === undefined ? undefined : body.group === null || body.group.trim() === "" ? null : body.group.trim();
+          const side: JsonObject = {};
+          if (group !== undefined && group !== (was?.group ?? null)) side.group = group;
+          if (body.parked !== undefined && body.parked !== (was?.parked ?? false)) side.parked = body.parked;
+          const sided = Object.keys(side).length > 0;
           if (body.as === null) {
             if (body.pin) throw new Refused(400, "page_pin_needs_casting", { who: e.character.name });
-            // Taking away a pin there is none of changes nothing.
-            if (e.character.pinned === null) return { changed: false };
-            pin(null);
-            writeCast(deps.store, e.writer, [{ character: id, part: "casting", item: castingItemId(id), value: { pinned: false } }]);
+            const unpin = e.character.pinned !== null;
+            // Taking away a pin there is none of, with nothing else changed, changes nothing.
+            if (!unpin && !sided) return { changed: false };
+            if (unpin) pin(null);
+            writeCast(deps.store, e.writer, [{ character: id, part: "casting", item: castingItemId(id), value: { ...(unpin ? { pinned: false } : {}), ...side } }]);
             return { changed: true };
           }
-          if (was !== null && was.as === body.as && was.pinned === body.pin && (body.line === undefined || was.line === body.line)) return { changed: false };
+          if (was !== null && was.as === body.as && was.pinned === body.pin && (body.line === undefined || was.line === body.line) && !sided) return { changed: false };
           // A pin is his alone: set without one, any he made stands no more.
           if (body.pin) pin(body.as);
           else if (e.character.pinned !== null) pin(null);
-          writeCast(deps.store, e.writer, [{ character: id, part: "casting", item: castingItemId(id), value: { as: body.as, pinned: body.pin, ...(body.line !== undefined ? { line: body.line } : {}) } }]);
+          writeCast(deps.store, e.writer, [{ character: id, part: "casting", item: castingItemId(id), value: { as: body.as, pinned: body.pin, ...(body.line !== undefined ? { line: body.line } : {}), ...side } }]);
           return { changed: true };
         }),
       ),

@@ -7,6 +7,7 @@ import type { OnStage } from "./facts";
 import { CAST_SETTINGS } from "./kit";
 import { castOps, type CastOps, castRoutes, type CastRoutesDeps } from "./routes";
 import { CAST_MIGRATIONS } from "./schema";
+import { sheetRoutes } from "./sheet-routes";
 
 /** What the cast takes from the turn lane: the store its records are in, the guidance files and the settings in force for a chat, and the sources as Lumiverse holds them now. */
 export type CastTakes = Omit<CastRoutesDeps, "writes" | "now" | "onStage" | "changed">;
@@ -39,7 +40,7 @@ export function castArea(takes: () => CastTakes): Area {
       };
       const deps: CastRoutesDeps = { ...taken, onStage, writes: at.writes, changed: (chat) => stateChanged(at.live, chat) };
       ops = castOps(deps);
-      at.routes.add("cast", castRoutes(deps));
+      at.routes.add("cast", [...castRoutes(deps), ...sheetRoutes(deps)]);
     },
   };
 }

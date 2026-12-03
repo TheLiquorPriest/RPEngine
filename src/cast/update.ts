@@ -1,7 +1,8 @@
 // `cast_update` (plan §7.1, §7.2, §6.8): the omniscient side's writes to the cast as named
-// operations, applied in order, one call writing many: casting, the sources bound, the base, growth,
-// history, relationships, knowledge, and the mark that a migrated character's old mind files have
-// been filed (§15.2). The schema holds nothing back, so every call reaches this
+// operations, applied in order, one call writing many: casting (with its group and whether it is
+// parked), the sources bound, the base, growth, history, relationships, where a principal is while
+// away, knowledge, notes kept on a character, and the mark that a migrated character's old mind files
+// have been filed (§15.2). The schema holds nothing back, so every call reaches this
 // code, which reads each operation itself, in whatever shape an argument was sent when what was meant
 // can be read. An argument an operation does not read, or whose value cannot be read (a number off
 // its scale), is left out: the operation is written with the rest, and the answer names what was left
@@ -71,7 +72,7 @@ import { type SourceNow, type SourceReader, sourcesNow } from "./sources";
 export const CAST_LANE: Lane = "story";
 
 /** Every operation, in the order the tool's file lists them. */
-export const UPDATE_OPERATIONS = ["cast", "bind", "base", "growth", "history", "relationship", "away", "knowledge", "filed"] as const;
+export const UPDATE_OPERATIONS = ["cast", "bind", "base", "growth", "history", "relationship", "away", "knowledge", "note", "filed"] as const;
 type Op = (typeof UPDATE_OPERATIONS)[number];
 
 /** How an argument is read: words; a name or an id; a list of them; true or false; a whole number from 0; a number in a range; a relationship's dimension (on the scale the setting `cast.dimensionScale` gives); one of a list. */
@@ -82,19 +83,20 @@ const DIMENSIONS = Object.fromEntries(RELATIONSHIP_DIMENSIONS.map((d) => [d, "di
 
 /** The arguments each operation takes besides `op` and `who`, each read as its kind. */
 const ARGS: Readonly<Record<Op, Readonly<Record<string, Kind>>>> = {
-  cast: { as: CASTINGS, line: "text", person: "name", why: "text" },
+  cast: { as: CASTINGS, line: "text", person: "name", group: "text", parked: "flag", why: "text" },
   bind: { card: "name", persona: "name", entry: "name", memory: "name", defines: "text", drop: "flag" },
-  base: { seed: "text", soul: "text", inner_voice: "text", background: "text" },
+  base: { seed: "text", soul: "text", inner_voice: "text", background: "text", appearance: "text", lines: "text" },
   growth: { id: "name", text: "text", cause: "text", accept: "flag", ...DROP },
   history: { id: "name", text: "text", beats: "texts", ...DROP },
   relationship: { with: "name", text: "text", ...DIMENSIONS, ...DROP },
-  away: { whereabouts: "text", place: "name", names: "texts", intention: "text", until: "text", ...DROP },
+  away: { whereabouts: "text", place: "name", names: "texts", intention: "text", until: "text", played_to: "text", ...DROP },
   knowledge: { id: "name", text: "text", secret: "name", told_by: "name", learned: HOLDING_HOWS, belief: HOLDING_BELIEFS, sure: { min: 0, max: 1 }, about: "texts", how: "text", ...DROP },
+  note: { id: "name", text: "text", about: "text", ...DROP },
   filed: { files: "texts", drop: "flag" },
 };
 
 /** The arguments an operation may carry, in the order the tool's file lists them. */
-const UPDATE_ARGUMENTS = ["op", "who", "id", "as", "line", "person", "card", "persona", "entry", "memory", "defines", "seed", "soul", "inner_voice", "background", "text", "cause", "beats", "with", ...RELATIONSHIP_DIMENSIONS, "whereabouts", "place", "names", "intention", "until", "how", "secret", "told_by", "learned", "belief", "sure", "about", "files", "accept", "drop", "why", ...PROVENANCE_READS];
+const UPDATE_ARGUMENTS = ["op", "who", "id", "as", "line", "person", "group", "parked", "card", "persona", "entry", "memory", "defines", "seed", "soul", "inner_voice", "background", "appearance", "lines", "text", "cause", "beats", "with", ...RELATIONSHIP_DIMENSIONS, "whereabouts", "place", "names", "intention", "until", "played_to", "how", "secret", "told_by", "learned", "belief", "sure", "about", "files", "accept", "drop", "why", ...PROVENANCE_READS];
 
 /**
  * The arguments an operation may carry, each once, whichever operations read it. None holds back a
@@ -323,7 +325,7 @@ function readsOf(op: string): Reads {
     reads: ["who", ...Object.keys(ARGS[name]), ...(name === "bind" || name === "base" ? [] : PROVENANCE_READS)],
     needs: name === "cast" ? ["who", "as"] : name === "relationship" ? ["who", "with"] : name === "filed" ? ["who", "files"] : ["who"],
     // Knowledge is words, a secret, or both: a new one needs one of them, which `readOp` says when it has neither.
-    newNeeds: name === "growth" || name === "history" ? ["text"] : [],
+    newNeeds: name === "growth" || name === "history" || name === "note" ? ["text"] : [],
   };
 }
 
@@ -396,6 +398,8 @@ async function readOp(r: Reading, n: number, raw: JsonValue): Promise<OpRead> {
     case "cast": {
       if (value.as === undefined) return needed(out, ["as"]);
       planned.part = "casting";
+      // A group sent as null takes the character out of its group.
+      if (given.group === null) value.group = null;
       // The world's person it is, kept on the character: the one named (an id or a name the world holds), else the one its name finds where it has none yet.
       const ctx = r.ctx();
       const held = findCharacter(r.call.deps.store.db, r.call.scope.user, r.cast.chats, character.id)?.person ?? null;
@@ -480,7 +484,12 @@ async function readOp(r: Reading, n: number, raw: JsonValue): Promise<OpRead> {
         const minutes = storyTimeOf(ctx, value.until);
         if (minutes !== null) value.until_at = minutes;
       }
-      if (!Object.keys(value).some((k) => k !== "drop" && k !== "why")) return unreadable({ line: "needs_one", fields: { n, op, fields: ["whereabouts", "intention", "place", "names", "until", "drop"] } });
+      // The story time its life off-screen has been played to, read as `until` is.
+      if (typeof value.played_to === "string" && ctx !== null) {
+        const minutes = storyTimeOf(ctx, value.played_to);
+        if (minutes !== null) value.played_to_at = minutes;
+      }
+      if (!Object.keys(value).some((k) => k !== "drop" && k !== "why")) return unreadable({ line: "needs_one", fields: { n, op, fields: ["whereabouts", "intention", "place", "names", "until", "played_to", "drop"] } });
       // Whose it is, for what time brings due (the store lists an arrival from the slice alone): the world's person the character is (the one its name finds where none is kept yet), and the name it is cast under, as they stand now.
       const found = ctx === null || character.person !== null ? null : personNamed(ctx, character.name);
       const person = character.person ?? (found !== null && "id" in found ? found.id : null);
@@ -491,7 +500,8 @@ async function readOp(r: Reading, n: number, raw: JsonValue): Promise<OpRead> {
     }
     case "growth":
     case "history":
-    case "knowledge": {
+    case "knowledge":
+    case "note": {
       planned.part = name;
       const { id, accept, ...fields } = value;
       // Accepting a growth a character's reflection proposed: it is growth from now on.
@@ -691,7 +701,7 @@ async function update(args: JsonObject, call: CastCall): Promise<Reply> {
     if (p.op === "cast") {
       const character = findCharacter(store.db, user, after.chats, id) as Character;
       const casting = castingInForce(after.record, character);
-      done.now = casting === null ? null : { as: casting.as, ...(casting.pinned ? { pinned: true } : {}), ...(casting.line !== null ? { line: casting.line } : {}) };
+      done.now = casting === null ? null : { as: casting.as, ...(casting.pinned ? { pinned: true } : {}), ...(casting.line !== null ? { line: casting.line } : {}), ...(casting.group !== null ? { group: casting.group } : {}), ...(casting.parked ? { parked: true } : {}) };
       if (casting?.pinned === true && casting.as !== p.value.as) reply.report("pinned", { n: p.n, who: p.name, as: casting.as });
     } else if (p.op === "bind" || p.op === "base") {
       const states = await sourcesNow((_s, src) => read(src.kind, src.ref), scope, bindingsOf(store.db, user, id), baseOf(store.db, user, id, scope.chat).values());

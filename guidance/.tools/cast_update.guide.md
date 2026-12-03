@@ -5,19 +5,19 @@ description: cast_update's guide as the model reads it on need - what a call kee
 
 ## What a call does
 
-Casting, growth, history, relationships, knowledge and filing belong to this turn: if the turn is swiped or deleted, they go with it, and so do the secrets their knowledge made theirs. The sources and the base stand outside turns, and every version of the base is kept.
+Casting, growth, history, relationships, knowledge, notes and filing belong to this turn: if the turn is swiped or deleted, they go with it, and so do the secrets their knowledge made theirs. The sources and the base stand outside turns, and every version of the base is kept.
 
 The answer gives each operation's number, its op, the character and the id it wrote under, with the secrets knowledge made theirs and those it let go, a bound source's title, and the sources a base is older than; given as a receipt, it leaves what each operation wrote and how that part of the record now stands to the file it names.
 
 ## Every operation
 
 - `operations`: The operations, written in order, in one write.
-- `op`: The operation: cast, bind, base, growth, history, relationship, away, knowledge or filed.
+- `op`: The operation: cast, bind, base, growth, history, relationship, away, knowledge, note or filed.
 - `who`: The character, by name or id. Someone the cast does not hold yet is added, and cast only by a cast operation.
 - `source`: Where it comes from (not for bind or base): its kind alone (prose, lore, author, gm, character, player, default or invented), or an object with the kind in from. lore, message and roll cite an entry, message or roll by id; an invention cites its gap_check and consent.
 - `precision`: How exact what you write is: exact, approximate, vague or unknown.
 - `standing`: How sure what you write is: established, proposed or assumed.
-- `drop`: growth, history, relationship, knowledge: true to strike it; say why. (bind, away and filed: below.)
+- `drop`: growth, history, relationship, knowledge, note: true to strike it; say why. (bind, away and filed: below.)
 - `why`: With drop: why it goes.
 
 A call of several operations:
@@ -39,6 +39,8 @@ A call of several operations:
 - `as`: principal, supporting or extra.
 - `person`: the world's person this character is, by name or id, when the world spells their name otherwise or two people share it. Left out, the one their name finds is kept.
 - `line`: who they are, in one line. All an extra has.
+- `group`: the group they belong to, by its name, whose ensemble's session plays them all (a household, a crew). Name a group for what its members share, never as a person is named. null takes them out of their group.
+- `parked`: true to park a principal: their session rests and nothing wakes it until it is false again.
 - `why`: why this casting. With drop: why it goes.
 
 ```json
@@ -64,6 +66,8 @@ A call of several operations:
 - `soul`: what drives them, and what they will not do.
 - `inner_voice`: how they think, and how they talk to themselves.
 - `background`: where they come from.
+- `appearance`: how they look.
+- `lines`: lines of their own, as they say them: how they speak.
 
 ```json
 {"op": "base", "who": "Bram", "seed": "An innkeeper who keeps his head down.", "background": "Born in the inn's cellar."}
@@ -113,6 +117,7 @@ A call of several operations:
 - `names`: the people, places or things of the world it names, by name or id.
 - `intention`: what it means to do, in your words.
 - `until`: the story time the intention is meant for (a time of day, a part of the day, a date, or a span like two hours).
+- `played_to`: the story time their life out of view has been played to, read as until is.
 - `drop`: true when the principal is back in view.
 
 ```json
@@ -134,6 +139,17 @@ A call of several operations:
 
 ```json
 {"op": "knowledge", "who": "Bram", "text": "The reeve's seal has a chipped corner.", "how": "He saw it on the letter."}
+```
+
+### note
+
+- `id`: the note to change, by its id. Leave it out to add one.
+- `text`: the note, in your words: what to keep in mind about them that has no other place on their record.
+- `about`: what the note is about, in a few words.
+- `drop`: true to strike it; say why.
+
+```json
+{"op": "note", "who": "Bram", "text": "Answers slowly when asked about the cellar.", "about": "the cellar"}
 ```
 
 ### filed

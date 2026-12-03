@@ -3131,7 +3131,7 @@ Reads; changes nothing.
 |---|---|---|---|
 | `who` | text |  | A character by name or id, to read its whole record; left out, the cast: every character the chat knows, with what each holds. |
 | `turn` | text |  | A turn's id: the cast as it stood at that turn; left out, at the chat's newest. |
-| `part` | one of growth, mind, memories, relationships, knowledge, history, perceptions, files |  | With a character: read this list further back (growth, mind, memories, relationships, knowledge, history, perceptions or files); left out, every list, each bounded by the setting cast.queryItems. |
+| `part` | one of growth, mind, memories, relationships, knowledge, history, perceptions, files, notes |  | With a character: read this list further back (growth, mind, memories, relationships, knowledge, history, perceptions or files); left out, every list, each bounded by the setting cast.queryItems. |
 | `skip` | whole number |  | How many of a list's newest entries to pass over; 0 when left out. |
 | `at` | text |  | A JSON pointer into the answer, to read a part of it; left out, the whole. |
 | `offset` | whole number |  | Where to begin reading the answer's text, a piece at a time, when it is longer than one answer holds. |
