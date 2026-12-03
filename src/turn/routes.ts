@@ -673,7 +673,7 @@ export function turnRoutes(deps: TurnRoutesDeps) {
         if (turn !== null) notJoined(user, params.chat, turn);
         const values: ValuesShown = query.values ?? WORLD_VIEW.values;
         const depth = query.depth ?? WORLD_VIEW.depth;
-        const view = query.reality === undefined ? (turn === null ? store.view(params.chat) : store.viewAt(turn)) : turns.store.viewOf(stateIn((turn === null ? store.headState(params.chat) : store.stateAt(turn)).state, params.chat, query.reality, turns.store.env.worlds));
+        const view = query.reality === undefined ? (turn === null ? store.view(params.chat) : store.viewAt(turn)) : store.viewIn(stateIn((turn === null ? store.headState(params.chat) : store.stateAt(turn)).state, params.chat, query.reality, turns.store.env.worlds));
         const at = query.at ?? WORLD_VIEW.at;
         const ref = view.resolve(at);
         if (ref === null) throw new RouteError(404, `Nothing in the world of chat ${params.chat} is called ${at}.`);

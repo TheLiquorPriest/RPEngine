@@ -335,7 +335,7 @@ export function worldRoutes(turns: Turns) {
         const sort = KINDS[tab as KindTab];
         const folded = query.turn === undefined ? s.headState(params.chat) : s.stateAt(query.turn);
         const looked = stateIn(folded.state, params.chat, query.reality, turns.store.env.worlds);
-        const view = looked === folded.state ? (query.turn === undefined ? s.view(params.chat) : s.viewAt(query.turn)) : turns.store.viewOf(looked);
+        const view = looked === folded.state ? (query.turn === undefined ? s.view(params.chat) : s.viewAt(query.turn)) : s.viewIn(looked);
         const world = looked.world;
         // Where one away went, by the name of the reality, as the pages offer them.
         const realities = new Map(realitiesShown(folded.state, turns.store.env.worlds).map((r) => [r.id, r.name]));
