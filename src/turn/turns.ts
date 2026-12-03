@@ -42,7 +42,7 @@ import { tidyHolds } from "../play/path-events";
 import type { ActivatedRead, TurnLoreMap } from "../lore/indexing";
 import { isRecord, type JsonValue } from "../shared/json";
 import { playAnswers } from "../play/service";
-import { type ChangeRow, clockRecorded, type DueSource, type MapText, type PathReport, type Report, type ShownMessage, type Store, type StoreState, type TreeView, type TurnRow, type UserStore, worldState, type WorldStateInput, worldStateFolds } from "../store";
+import { type ChangeRow, clockRecorded, type DueSource, type MapText, type PathReport, type Report, REVISE_TURN, type ShownMessage, type Store, type StoreState, type TreeView, type TurnRow, type UserStore, worldState, type WorldStateInput, worldStateFolds } from "../store";
 import { aboutOf } from "../store/fold";
 import { type SceneSession, sceneSession, storyBrief, storyCoverage, storyRecordParts } from "../story";
 import { storyAt } from "../story/path";
@@ -904,8 +904,8 @@ export class TurnLane implements TurnPlayer, ChatChanges {
         // The briefing's blocks, and what has happened since the last turn.
         const found = { steps, notices: lines(notices), guidance, last, again: named !== null || resuming !== null, replaced, hiddenReadable: settings.hiddenReadable, editedBudget: settings.editedBudget, deleted: { budget: settings.deletedBudget, words: settings.deletedWords }, notAppliedBudget: settings.notAppliedBudget, jobBudget: settings.jobBudget, jobReport: settings.jobReport, tokens: tokenCount(settings.charsPerToken), tell: settings.taps.tell };
         const writes = tag.target.message !== null && (tag.kind === "new" || tag.kind === "swipe" || tag.kind === "regenerate");
-        // A turn gone on with is its own kind still, whatever Lumiverse asked its reply as.
-        const kind: TurnKind = resuming !== null ? (begun.kind as TurnKind) : tag.kind;
+        // A turn gone on with is its own kind still, whatever Lumiverse asked its reply as; a revision's attempt is a swipe of its reply.
+        const kind: TurnKind = resuming === null ? tag.kind : begun.kind === REVISE_TURN ? "swipe" : (begun.kind as TurnKind);
         const at: BriefingFor = { kind, speaker: tag.speaker.name, message: target, writing: writes ? tag.target.message : null, keep: tagged.cut.keep?.id ?? null, limits, notGiven: left, cut: tagged.cut, held: { texts: tagged.lore.map((l) => l.text), parent: begun.parent } };
         // A continue whose tag names a turn's message is told what is new since that turn's runs were told, as a continue of it. The
         // situations the turn names are read beside them, at the turn (`situations.ts`).

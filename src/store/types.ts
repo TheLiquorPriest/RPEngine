@@ -29,6 +29,12 @@ export const TURN_STATUSES = ["open", "done", "cut", "dropped", "joined"] as con
 export type TurnStatus = (typeof TURN_STATUSES)[number];
 
 /**
+ * The kind of a revision's attempt (`UserStore.reviseTurn`): a new attempt at a reply already played, begun beside the turn it revises
+ * and holding a copy of its changes. Every reader of a turn's kind reads it as a swipe of that reply.
+ */
+export const REVISE_TURN = "revise";
+
+/**
  * The operations the store applies itself. Every other operation is an event type of the engine's
  * registry (the core types and every pack's), applied by that type's own handler.
  */
@@ -208,6 +214,7 @@ export interface TurnRow {
   node: string;
   /** Turns before it on that path. */
   depth: number;
+  /** What the turn was played as: Lumiverse's ask (`new`, `swipe`, `regenerate`, `continue`, `impersonate`), an import's, or `revise` (`REVISE_TURN`). */
   kind: string;
   /** Written by a migration's import, not played on RPE. */
   imported: boolean;
