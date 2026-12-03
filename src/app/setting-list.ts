@@ -15,7 +15,8 @@
 //
 // RPH's own list and the declaration it uses (`SettingDef`, `SettingTakes`) are RPH's
 // (`rp-harness/helpers`, `rp-harness/contract`). A key RPH declares is listed from RPH's list alone,
-// with RPH's default, and never declared again here (`harnessSettings`). RPE adds two shapes of its
+// with RPH's default but where RPE ships its own (`HARNESS_DEFAULTS`, set in the shipped RPE-global.yml
+// too), and never declared again here (`harnessSettings`). RPE adds two shapes of its
 // own beside RPH's (`Takes`): a table of names to values, and a list of records with named fields.
 //
 // The config files of a chat's levels are merged by RPH's merge of levels (`mergedConfig`), so RPE
@@ -140,8 +141,9 @@ const HARNESS_ROWS: Readonly<Record<string, string>> = Object.freeze({
 export const HARNESS_ROW_KEYS: readonly string[] = Object.keys(HARNESS_ROWS);
 
 /**
- * RPE's own words for a setting of RPH's whose words RPH must keep for any host: here, whose thinking goes into Lumiverse's
- * thinking block, named by RPE's own agents and what RPE's pages do with it (the owner's word of 18 Nov: nothing runs silent).
+ * RPE's own words for a setting of RPH's whose words RPH must keep for any host: whose thinking goes into Lumiverse's thinking block,
+ * named by RPE's own agents and what RPE's pages do with it (the owner's word of 18 Nov: nothing runs silent); and what of an agent's
+ * fixed list is counted against its mark, by RPE's rule (`toolMark`), and where the mark is shown.
  */
 const HARNESS_WORDS: Readonly<Record<string, { readonly name: string; readonly about: string }>> = {
   "progress.thinking": {
@@ -149,10 +151,24 @@ const HARNESS_WORDS: Readonly<Record<string, { readonly name: string; readonly a
     about:
       "Whose thinking goes into the chat's thinking block as it is written, between the progress lines: lines, the progress lines alone; lead, the Author's thinking; all, as shipped so that nothing runs silent, every agent's of the turn, each stretch under its name (the Author, the GM, a character by its name, the narrator). The engine's agents can think about what the story has not shown you yet, and Lumiverse keeps the thinking with the message.",
   },
+  "tools.fixedTokens": {
+    name: "Size of an agent's tool list",
+    about:
+      "Tokens an agent's fixed list of tools should come to, as its requests carry it, counted without the tools that write the reply (write_reply, reply_edit, reply_release), which every lead holds. The whole list is still sent with every call. A list past it is marked on the Agents page and still runs: this is advice shown beside the list, never a cap.",
+  },
 };
 
 /**
- * RPH's settings as the registry lists them: RPH's list as RPH exports it, each with its default,
+ * RPE's own default for a setting of RPH's, where RPE's agents want another than RPH's for any host. RPE's shipped `RPE-global.yml`
+ * sets the same value, so that RPH, which reads its own default, reads RPE's from the shipped level.
+ */
+export const HARNESS_DEFAULTS: Readonly<Record<string, JsonValue>> = {
+  // The shipped definitions' lists as they now are, the reply's tools left out (`toolMark`), with room to spare.
+  "tools.fixedTokens": 9_000,
+};
+
+/**
+ * RPH's settings as the registry lists them: RPH's list as RPH exports it, each with its default (RPE's own where it has one),
  * what it takes, its name and its line (RPE's own words where it has them), and when a change to it is
  * in force (a job's settings when the next job starts, every other at the next turn, since RPH reads its
  * settings as each begins).
@@ -161,8 +177,9 @@ export function harnessSettings(list: readonly SettingDef[] = RPH_SETTINGS): Set
   return list.map((def) => {
     const row = HARNESS_ROWS[def.key];
     const words = HARNESS_WORDS[def.key];
+    const own = HARNESS_DEFAULTS[def.key];
     // A job's settings, and how RPH keeps agents' work through a restart (read as a session's database is opened or a job goes on), hold at their next use.
-    return { ...def, name: words?.name ?? def.name ?? def.key, about: words?.about ?? def.about ?? "", effect: def.key.startsWith("jobs.") || def.key.startsWith("durable.") ? "use" : "turn", ...(row !== undefined ? { row } : {}) };
+    return { ...def, ...(own !== undefined ? { default: own } : {}), name: words?.name ?? def.name ?? def.key, about: words?.about ?? def.about ?? "", effect: def.key.startsWith("jobs.") || def.key.startsWith("durable.") ? "use" : "turn", ...(row !== undefined ? { row } : {}) };
   });
 }
 

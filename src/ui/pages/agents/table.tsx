@@ -5,13 +5,15 @@
 // the profile, else the definition, holds. What changed is said after it, agent by agent. A row's name opens the agent. The rows are
 // grouped by the tier their headers name (Top, Heads, Staff, Cast, Outside the company) and within a tier by the agent's lane, each
 // group's rows chosen together by its heading; a column says what each agent is handed before it does anything, in tokens (build 2's
-// 2.11), its tools marked where they pass `tools.fixedTokens`.
+// 2.11), its tools marked where what is held of them against `tools.fixedTokens` passes it (`toolMark`: the list less the tools that
+// write the reply).
 
 import type { ListedDefinition } from "rp-harness/contract";
 import { Fragment } from "preact";
 import { useState } from "preact/hooks";
 import { Badge, Banner, Button, SearchField, Section } from "../../../frontend/components";
 import type { AgentsHandedReply, ConnectionShown, SettingView } from "../../../shared/api";
+import { overMark } from "../../../shared/tool-mark";
 import { EFFORTS } from "../../halted";
 import { counted, errorWords, LEVEL_WORDS, num } from "../../words";
 import { LevelBar } from "../settings/levelbar";
@@ -78,18 +80,19 @@ export function agentGroups(agents: readonly ListedDefinition[]): (AgentGroup & 
 /** What each agent is handed, by its name, as the table's column reads it. */
 export type HandedRows = { most: number | null; rows: ReadonlyMap<string, AgentsHandedReply["agents"][number]> };
 
-/** One agent's handed cell: its total, its opening and its tools, the tools marked where they pass what he allows. */
+/** One agent's handed cell: its total, its opening and its tools whole, what of them is held against the mark where the reply's tools are left out, and a mark where that passes what he allows. */
 function HandedCell(props: { handed: HandedRows | null; agent: string }) {
   const row = props.handed?.rows.get(props.agent);
   if (row === undefined) return <td data-field="handed">{props.handed === null ? "…" : ""}</td>;
   const most = props.handed?.most ?? null;
-  const over = most !== null && row.tools > most;
+  const over = most === null ? 0 : overMark(row.held, most);
   return (
     <td data-field="handed" data-total={row.total}>
       <span class="lre-stack">
         <span>{counted(row.total, "token")}</span>
         <span class="rpe-meta">{`${num(row.opening)} opening · ${num(row.tools)} tools`}</span>
-        {over ? <Badge tone="warn" title={`Its tools pass the ${num(most)} you allow; nothing is refused.`}>{`tools ${num(row.tools - most)} over`}</Badge> : null}
+        {row.held === row.tools ? null : <span class="rpe-meta" data-held={row.held}>{`${num(row.held)} of the tools count against your mark; the ${num(row.tools - row.held)} of the reply's tools do not`}</span>}
+        {over > 0 ? <Badge tone="warn" title={`What counts of its tools passes the ${num(most ?? 0)} you allow; nothing is refused.`}>{`tools ${num(over)} over`}</Badge> : null}
         {row.kept === undefined || (row.kept.opening === row.opening && row.kept.tools === row.tools) ? null : <span class="rpe-meta">{`its open session sends ${num(row.kept.opening + row.kept.tools)}`}</span>}
       </span>
     </td>

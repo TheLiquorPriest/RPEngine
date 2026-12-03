@@ -1,7 +1,8 @@
 // What the open agent is handed before it does anything (plan §2.0 "What an agent is handed, counted"; build 2's 2.11), as RPH counts it
 // (`GET /api/v1/agents/:agent/handed`): every part of its opening block in order, with its kind, its file and level, its characters and
-// tokens; each tool of its fixed list with its tokens, one nobody registers marked, and the list whole against `tools.fixedTokens`, marked
-// where it passes it and refused nothing; the sum; the families of tools it reaches by search (the registry's, less those its
+// tokens; each tool of its fixed list with its tokens, one nobody registers marked, and the list whole, the share of it left out of the
+// count held against `tools.fixedTokens` (the tools that write the reply, `toolMark`) and that count, marked where it passes the mark and
+// refused nothing; the sum; the families of tools it reaches by search (the registry's, less those its
 // `out_of_reach:` names); what the briefing is handed, with the situations that hand it, not counted; the parts of its stack left out and
 // the files pinned for it; and for a lead whose session in this chat is open, what that session still sends, with Apply now. A prompt
 // part or a tool's description among them is written as his own, for this chat or for every chat, starting from the text in force.
@@ -9,6 +10,7 @@
 import type { ListedDefinition } from "rp-harness/contract";
 import { useState } from "preact/hooks";
 import type { Handed, LayerLevel, RegisteredTool, StackPartKind, StackReply } from "../../../shared/api";
+import { overMark, toolMark } from "../../../shared/tool-mark";
 import { useApp } from "../../app";
 import { Badge, Banner, Button, Section } from "../../../frontend/components";
 import { useRead } from "../../reading";
@@ -172,7 +174,8 @@ export function HandedView(props: HandedViewProps) {
   const { agent, handed, registered } = props;
   const opening = handed?.opening.parts.filter((p) => p.where === "opening") ?? [];
   const briefing = handed?.opening.parts.filter((p) => p.where === "briefing") ?? [];
-  const over = handed !== null && handed.tools.tokens > handed.tools.most;
+  const mark = toolMark(handed?.tools.list ?? [], handed?.tools.tokens ?? 0);
+  const over = handed === null ? 0 : overMark(mark.held, handed.tools.most);
   const reached = registered === null ? [] : reachedFamilies(agent, registered);
   const left = (props.stack?.parts ?? []).filter((p) => p.left !== undefined);
   return (
@@ -235,12 +238,15 @@ export function HandedView(props: HandedViewProps) {
               );
             })}
           </ul>
-          <p class="rpe-meta" data-handed-list>
-            {`Its list whole: ${counted(handed.tools.list.length, "tool")}, ${counted(handed.tools.tokens, "token")}; you allow ${num(handed.tools.most)} (`}
+          <p class="rpe-meta" data-handed-list data-held={mark.held}>
+            {`Its list whole: ${counted(handed.tools.list.length, "tool")}, ${counted(handed.tools.tokens, "token")}, all of it sent with every call. `}
+            {mark.left.names.length === 0
+              ? `All of it counts against your mark: ${num(mark.held)} of the ${num(handed.tools.most)} you allow (`
+              : `The tools that write the reply (${mark.left.names.join(", ")}), ${counted(mark.left.tokens, "token")}, do not count against your mark, since every lead holds them; the rest counts: ${num(mark.held)} of the ${num(handed.tools.most)} you allow (`}
             <SettingName settingKey="tools.fixedTokens" />
             {" on the Settings page). "}
-            {over ? <Badge tone="warn">{`${num(handed.tools.tokens - handed.tools.most)} over`}</Badge> : null}
-            {over ? " It is marked here and refused nothing: it is sent whole." : ""}
+            {over > 0 ? <Badge tone="warn">{`${num(over)} over`}</Badge> : null}
+            {over > 0 ? " It is marked here and refused nothing: it is sent whole." : ""}
           </p>
           <p class="rpe-meta" data-reached>
             {!agent.tools.includes("tool_search")

@@ -9,7 +9,9 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { TraceRecord } from "rp-harness/contract";
 import type { RecordedRequest } from "rp-harness/testing/rig";
-import type { TurnReply } from "../../src/shared/api";
+import type { AgentsHandedReply, Handed, TurnReply } from "../../src/shared/api";
+import { harnessSettings } from "../../src/app/setting-list";
+import { REPLY_TOOLS, toolMark } from "../../src/shared/tool-mark";
 import { CHAT, CONNECTION, openTurnBed, PRESET, replying, settledTurn, type TurnBed } from "../turn/bed";
 import { shippedTexts } from "./set";
 
@@ -93,32 +95,26 @@ test("`write_reply` hands the prose to the writer the Author's definition names"
   expect(narrator?.messages.at(-1)).toMatchObject({ role: "user" });
 });
 
-/** What the routes answer of what agents are handed: every definition's totals in tokens, and one agent's parts and tools. */
-interface HandedAll {
-  most: number | null;
-  agents: { agent: string; opening: number; tools: number; total: number }[];
-}
-interface HandedOne {
-  total: number;
-  tools: { list: { name: string; tokens: number }[]; tokens: number; most: number };
-}
+/** The mark's default as the registry lists it. */
+const MARK = harnessSettings().find((s) => s.key === "tools.fixedTokens")?.default;
 
-/** The Author's three reply tools, which stay declared by the lead's ruling though they carry its list past the mark. */
-const REPLY_TOOLS = ["write_reply", "reply_edit", "reply_release"];
-
-test("every shipped definition's fixed list is within `tools.fixedTokens`, the Author's less its three reply tools, and the Author is handed under 100,000 tokens before it does anything", async () => {
+test("every shipped definition's fixed list is held within the default of `tools.fixedTokens` by the Agents page's rule, and the Author is handed under 100,000 tokens before it does anything", async () => {
   const b = (bed = await openTurnBed({ answers: [] }));
-  const all = await b.page<HandedAll>("GET", `/api/v1/agents/handed?chat=${CHAT}`);
-  const most = all.body.most ?? 0;
-  expect(most).toBeGreaterThan(0);
-  const author = await b.page<HandedOne>("GET", `/api/v1/agents/author/handed?chat=${CHAT}`);
-  const replies = author.body.tools.list.filter((tool) => REPLY_TOOLS.includes(tool.name));
-  expect(replies.map((tool) => tool.name).sort()).toEqual([...REPLY_TOOLS].sort());
-  const over = all.body.agents
-    .map((a) => ({ agent: a.agent, tools: a.agent === "author" ? a.tools - replies.reduce((sum, tool) => sum + tool.tokens, 0) : a.tools }))
-    .filter((a) => a.tools > most);
+  const all = await b.page<AgentsHandedReply>("GET", `/api/v1/agents/handed?chat=${CHAT}`);
+  expect(typeof MARK).toBe("number");
+  expect(all.body.most).toBe(MARK as number);
+  const over: { agent: string; held: number }[] = [];
+  for (const row of all.body.agents) {
+    const one = await b.page<Handed>("GET", `/api/v1/agents/${row.agent}/handed?chat=${CHAT}`);
+    const mark = toolMark(one.body.tools.list, one.body.tools.tokens);
+    expect(row.held).toBe(mark.held);
+    if (mark.held > (MARK as number)) over.push({ agent: row.agent, held: mark.held });
+    if (row.agent === "author") {
+      expect(mark.left.names.sort()).toEqual([...REPLY_TOOLS].sort());
+      expect(one.body.total).toBeLessThan(100_000);
+    }
+  }
   expect(over).toEqual([]);
-  expect(author.body.total).toBeLessThan(100_000);
 });
 
 test("the reply contract is in the Author's opening block and again at the end of the briefing, as the files stand now, and the briefing names the turn's folder", async () => {

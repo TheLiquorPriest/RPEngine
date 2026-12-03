@@ -9,6 +9,7 @@ import type { DeclaredTools, DefinitionRun, DefinitionSkill, Handed, LayerLevel,
 import { type Exactly, type Holds, type Infer, route, shape } from "../app";
 import { effort, layerLevel } from "../app/live";
 import { stackPartKind } from "../tree/shapes";
+import { toolMark } from "../shared/tool-mark";
 
 const T = shape.text();
 const N = shape.number();
@@ -188,11 +189,11 @@ type HandedMirrored = Holds<Exactly<Infer<typeof handed>, Handed>>;
 
 const handedAllReply = shape.named(
   "AgentsHandedReply",
-  "What every definition in force for a chat (or for none) is handed before it does anything, in tokens, for the Agents page's table: its opening block, its fixed list (to hold against `most`, the user's `tools.fixedTokens`), their sum, and for a lead whose session in the chat is open what its kept block and list come to. `most` is null where no definition is in force.",
+  "What every definition in force for a chat (or for none) is handed before it does anything, in tokens, for the Agents page's table: its opening block, its fixed list whole, what of the list is held against `most` (the user's `tools.fixedTokens`: the list less the tools that write the reply, `toolMark`), their sum, and for a lead whose session in the chat is open what its kept block and list come to. `most` is null where no definition is in force.",
   shape.object({
     chat: nullable(T),
     most: nullable(N),
-    agents: shape.list(shape.object({ agent: T, opening: N, tools: N, total: N, kept: opt(shape.object({ opening: N, tools: N })) })),
+    agents: shape.list(shape.object({ agent: T, opening: N, tools: N, held: N, total: N, kept: opt(shape.object({ opening: N, tools: N })) })),
   }),
 );
 
@@ -321,7 +322,7 @@ export function agentsRoutes(deps: AgentsRoutesDeps) {
         return {
           chat,
           most: each[0]?.tools.most ?? null,
-          agents: each.map((h) => ({ agent: h.agent, opening: h.opening.tokens, tools: h.tools.tokens, total: h.total, ...(h.kept !== undefined ? { kept: h.kept } : {}) })),
+          agents: each.map((h) => ({ agent: h.agent, opening: h.opening.tokens, tools: h.tools.tokens, held: toolMark(h.tools.list, h.tools.tokens).held, total: h.total, ...(h.kept !== undefined ? { kept: h.kept } : {}) })),
         };
       },
     }),

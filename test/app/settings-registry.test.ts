@@ -13,7 +13,7 @@ import { QUESTION_PATH } from "../../src/adapter/lumiverse/wire";
 import { compose } from "../../src/app/compose";
 import { diskTexts, portTexts, readConfig } from "../../src/app/config-read";
 import { gatherSettings } from "../../src/app/hooks";
-import { EFFECT_WORDS, HARNESS_ROW_KEYS, type Setting } from "../../src/app/setting-list";
+import { EFFECT_WORDS, HARNESS_DEFAULTS, HARNESS_ROW_KEYS, type Setting } from "../../src/app/setting-list";
 import { STORY_SETTINGS_RETIRED, STORY_SO_FAR_SETTING_DEFS } from "../../src/story";
 import { CHAT_CONFIG, CHATS_FOLDER, type ChatLocation, levelFiles, levelTexts, treeSettingsOf } from "../../src/tree";
 import { NO_SESSION, turnSettings } from "../../src/turn";
@@ -55,8 +55,8 @@ test("every key RPH's reader takes is listed once, beside every RPE area's", () 
   expect(new Set(keys).size).toBe(keys.length);
   for (const def of RPH_SETTINGS) {
     expect(keys.filter((k) => k === def.key)).toEqual([def.key]);
-    // With RPH's own default and what it takes.
-    expect(listed.find((s) => s.key === def.key)).toMatchObject({ default: def.default, takes: def.takes, perConnection: def.perConnection });
+    // With RPH's own default, or RPE's where it ships its own, and what it takes.
+    expect(listed.find((s) => s.key === def.key)).toMatchObject({ default: HARNESS_DEFAULTS[def.key] ?? def.default, takes: def.takes, perConnection: def.perConnection });
   }
   for (const area of areas) for (const def of area.settings ?? []) expect(keys).toContain(def.key);
   // Each RPH key the registry gives a row of Appendix D.1 is one RPH reads.

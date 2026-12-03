@@ -4632,13 +4632,13 @@ export interface AgentRef {
 
 ### `AgentsHandedReply`
 
-What every definition in force for a chat (or for none) is handed before it does anything, in tokens, for the Agents page's table: its opening block, its fixed list (to hold against `most`, the user's `tools.fixedTokens`), their sum, and for a lead whose session in the chat is open what its kept block and list come to. `most` is null where no definition is in force.
+What every definition in force for a chat (or for none) is handed before it does anything, in tokens, for the Agents page's table: its opening block, its fixed list whole, what of the list is held against `most` (the user's `tools.fixedTokens`: the list less the tools that write the reply, `toolMark`), their sum, and for a lead whose session in the chat is open what its kept block and list come to. `most` is null where no definition is in force.
 
 ```ts
 export interface AgentsHandedReply {
   chat: string | null;
   most: number | null;
-  agents: { agent: string; opening: number; tools: number; total: number; kept?: { opening: number; tools: number } }[];
+  agents: { agent: string; opening: number; tools: number; held: number; total: number; kept?: { opening: number; tools: number } }[];
 }
 ```
 
