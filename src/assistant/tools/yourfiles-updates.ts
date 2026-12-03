@@ -97,8 +97,8 @@ const fileUpdateApply: AssistantSpec = {
       const done = await files.updateApply(call.scope.user, { chat: call.chat, path: textOf(args, "path") ?? "", how, expect: textOf(args, "hash"), ...(text === undefined ? {} : { text }), marks });
       const problems = problemsOf(done.file);
       const names = done.names ?? 0;
-      const said = { path: done.path, level: done.level, hash: done.hash ?? "", version: done.version ?? 0, kept_version: done.version !== null, gone: done.gone, found: problems.length > 0, n_problems: problems.length, one_problem: problems.length === 1, to: done.to ?? "", names, any_names: names > 0, one_name: names === 1 };
-      const data = { path: done.path, level: done.level, did: done.did, hash: done.hash, version: done.version, gone: done.gone, ...(done.to === undefined ? {} : { to: done.to, names }), ...(problems.length === 0 ? {} : { problems }) };
+      const said = { path: done.path, level: done.level, hash: done.hash ?? "", version: done.version ?? 0, kept_version: done.version !== null, gone: done.gone, found: problems.length > 0, n_problems: problems.length, one_problem: problems.length === 1, to: done.to ?? "", names, any_names: names > 0, one_name: names === 1, config: done.config ?? "" };
+      const data = { path: done.path, level: done.level, did: done.did, hash: done.hash, version: done.version, gone: done.gone, ...(done.to === undefined ? {} : { to: done.to, names }), ...(done.config === undefined ? {} : { config: done.config }), ...(problems.length === 0 ? {} : { problems }) };
       if (done.did === "none") {
         const places = done.merged?.conflicts.length ?? 0;
         return reply.line("update_unsettled", { ...said, n: places, one: places === 1, carry: how === "carry", ...markFields(marks) }).data(jsonOf({ ...data, merged: done.merged }));
@@ -106,7 +106,7 @@ const fileUpdateApply: AssistantSpec = {
       // A merge asked for that took the file away: the copy held nothing of the user's, or came out the shipped file itself. A moved file's copy taken so leaves the shipped file at the new name in force.
       // A config's settings carried answer with no new place: the config itself was written.
       const lines = { merged: "update_merged", shipped: done.to === undefined ? "update_shipped" : "update_shipped_moved", kept: "update_kept", written: "update_written", carried: done.to === undefined ? "settings_carried" : "update_carried" } as const;
-      return receipt(reply.line(lines[done.did], { ...said, asked_merge: how === "merge" || how === "carry" }).data(data), { changed: done.did === "carried" && done.to !== undefined ? [done.path, done.to] : [done.path], changes: [] });
+      return receipt(reply.line(lines[done.did], { ...said, asked_merge: how === "merge" || how === "carry" }).data(data), { changed: [done.path, ...(done.did === "carried" && done.to !== undefined ? [done.to] : []), ...(done.config === undefined ? [] : [done.config])], changes: [] });
     });
   },
 };

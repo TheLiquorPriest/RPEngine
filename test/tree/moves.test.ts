@@ -8,10 +8,10 @@
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { YAML } from "bun";
-import type { App } from "../../src/app";
+import { type App, RouteError } from "../../src/app";
 import { ChatMeasurer, type DefaultsDeps, layDefaults, TREE_MIGRATIONS, TreeChats, type TreeRoutesDeps, treeRoutes, TreeSuggestions } from "../../src/tree/index";
 import { movesOf, placeOfShipped } from "../../src/tree/moves";
 import { routeKit } from "../../src/tree/route-kit";
@@ -302,6 +302,64 @@ describe("a copy of a moved shipped file, carried to its new name at his press",
     expect(await files.updateApply(OWNER, { chat: CHAT, path: "RPE.yml", how: "carry" })).toMatchObject({ did: "carried", names: 2 });
     expect(YAML.parse(await readFile(join(chatFolder, "RPE.yml"), "utf8"))).toEqual({ stack: { off: ["workflows/swipe", "rules/quiet"], pins: [{ file: "workflows/swipe.md", agent: "author" }] } });
     expect((await files.updatesWaiting(OWNER, { chat: null })).settings).toEqual([]);
+  });
+
+  test("a carry whose config names cannot be written as the config stands writes nothing at all, and the row says why and what to mend", async () => {
+    const config = "stack: {off: [SWIPE,\n rules/quiet]}\n";
+    await files.write(OWNER, { chat: CHAT, path: "@shipped/SWIPE.md", level: "chat", text: MINE });
+    await files.write(OWNER, { chat: CHAT, path: "RPE.yml", level: "chat", text: config });
+    await update();
+    const row = (await waiting()).get("SWIPE.md");
+    expect(row?.moved?.configs.map((c) => c.entry)).toEqual(["SWIPE"]);
+    expect(row?.moved?.blocked).toContain("RPE cannot change stack.off without losing your comments");
+    const refused = await files.updateApply(OWNER, { chat: CHAT, path: "SWIPE.md", how: "carry", expect: row?.hash }).catch((error: unknown) => error);
+    expect(refused).toMatchObject({ status: 409 });
+    expect(String(refused)).toContain("nothing was written. Mend that in RPE.yml, then carry it again.");
+    expect(await readFile(join(chatFolder, "SWIPE.md"), "utf8")).toBe(MINE);
+    expect(existsSync(join(chatFolder, "workflows", "swipe.md"))).toBe(false);
+    expect(await readFile(join(chatFolder, "RPE.yml"), "utf8")).toBe(config);
+  });
+
+  test("a carry that stops after it wrote the file at the new name says by path what was written and what was not, and stays offered", async () => {
+    await files.write(OWNER, { chat: null, path: "@shipped/SWIPE.md", level: "global", text: MINE });
+    await files.write(OWNER, { chat: null, path: "@global/RPE-global.yml", level: "global", text: "stack:\n  off: [SWIPE]\n" });
+    await update();
+    const row = (await waiting()).get("@global/SWIPE.md");
+    expect(row?.moved).toMatchObject({ blocked: null, configs: [{ entry: "SWIPE" }] });
+    // The global level's own folder made read-only: the file in its folder of workflows is written, the config beside his copy is not.
+    await chmod(app.paths.files, 0o555);
+    let stopped: unknown;
+    try {
+      stopped = await files.updateApply(OWNER, { chat: null, path: "@global/SWIPE.md", how: "carry", expect: row?.hash }).catch((error: unknown) => error);
+    } finally {
+      await chmod(app.paths.files, 0o755);
+    }
+    expect(stopped).toBeInstanceOf(RouteError);
+    expect(stopped).toMatchObject({
+      fields: {
+        partway: {
+          written: [{ path: "@global/.workflows/swipe.md", what: "file" }],
+          left: [
+            { path: "@global/RPE-global.yml", what: "names" },
+            { path: "@global/SWIPE.md", what: "copy" },
+          ],
+        },
+      },
+    });
+    const words = String(stopped);
+    expect(words).toContain("Carrying @global/SWIPE.md stopped partway:");
+    expect(words).toContain("Written: @global/.workflows/swipe.md, the file at the new name.");
+    expect(words).toContain("Not done: the names in @global/RPE-global.yml were not carried; @global/SWIPE.md was not taken away and stands as it is.");
+    expect(await readFile(join(app.paths.files, ".workflows", "swipe.md"), "utf8")).toBe(MERGED);
+    expect(await readFile(join(app.paths.files, "SWIPE.md"), "utf8")).toBe(MINE);
+    expect(await readFile(join(app.paths.files, "RPE-global.yml"), "utf8")).toBe("stack:\n  off: [SWIPE]\n");
+    // Still offered: his copy is listed, and so are the config's names; taking the copy away and carrying the names finish it.
+    const after = await files.updatesWaiting(OWNER, { chat: null });
+    expect(after.files.map((f) => [f.path, f.moved?.taken])).toEqual([["@global/SWIPE.md", true]]);
+    expect(after.settings.map((c) => c.path)).toEqual(["@global/RPE-global.yml"]);
+    expect(await files.updateApply(OWNER, { chat: null, path: "@global/SWIPE.md", how: "shipped" })).toMatchObject({ did: "shipped" });
+    expect(await files.updateApply(OWNER, { chat: null, path: "@global/RPE-global.yml", how: "carry" })).toMatchObject({ did: "carried", names: 1 });
+    expect(await files.updatesWaiting(OWNER, { chat: null })).toMatchObject({ files: [], settings: [] });
   });
 });
 

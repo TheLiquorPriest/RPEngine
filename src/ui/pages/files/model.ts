@@ -182,6 +182,21 @@ export interface UpdateDone {
   version: number | null;
 }
 
+/** What a carry that stopped partway wrote (the file at the new name, a config's names) and left (the names, his copy where it stood), each by path. */
+export interface Partway {
+  written: readonly { path: string; what: string }[];
+  left: readonly { path: string; what: string }[];
+}
+
+/** The `partway` a refusal carries, where it carries one: a carry that stopped after it wrote something. */
+function partwayOf(error: unknown): Partway | null {
+  if (!(error instanceof RpeError)) return null;
+  const said = error.fields.partway;
+  if (typeof said !== "object" || said === null || !("written" in said) || !("left" in said)) return null;
+  const list = (value: unknown) => (Array.isArray(value) ? value.flatMap((v: unknown) => (typeof v === "object" && v !== null && "path" in v && "what" in v && typeof v.path === "string" && typeof v.what === "string" ? [{ path: v.path, what: v.what }] : [])) : []);
+  return { written: list(said.written), left: list(said.left) };
+}
+
 /** The user's own files that stand behind shipped files an update changed, on the Files page. */
 export interface UpdatesShown {
   /** Whether the list of them is shown in place of the folder. */
@@ -206,6 +221,8 @@ export interface UpdatesShown {
   busy: readonly string[];
   /** What RPE refused, in its words, by file. */
   refused: Readonly<Record<string, string>>;
+  /** A carry that stopped after it wrote something, by file: what it wrote and what it left, each by path, as RPE said. */
+  partway: Readonly<Record<string, Partway>>;
 }
 
 /** What he can press for an update that waits: the update merged into his copy, the shipped file taken in its place, his kept, or a moved file's copy carried to its new name. */
@@ -218,7 +235,7 @@ export type UpdatePress = "merge" | "shipped" | "keep" | "carry";
  * of his stands at it.
  */
 export function appliesCleanly(file: Pick<FileUpdate, "untouched" | "merge" | "gone" | "moved">): boolean {
-  if (file.moved !== undefined) return file.moved.placed && !file.moved.taken && (file.untouched || file.merge?.clean === true);
+  if (file.moved !== undefined) return file.moved.placed && !file.moved.taken && file.moved.blocked === null && (file.untouched || file.merge?.clean === true);
   return !file.gone && (file.untouched || file.merge?.clean === true);
 }
 
@@ -358,7 +375,7 @@ export interface FilesShown {
 
 export const NO_BROWSE: BrowseShown = { folder: "", search: "", items: [], next: null, loading: true, problem: null, levels: [], stopped: null };
 export const NO_APPLY: ApplyShown = { busy: false, note: null, problem: null };
-export const NO_UPDATES: UpdatesShown = { viewing: false, files: null, loading: false, problem: null, open: null, done: {}, settledSince: [], moveProblems: [], settings: [], settingsDone: {}, busy: [], refused: {} };
+export const NO_UPDATES: UpdatesShown = { viewing: false, files: null, loading: false, problem: null, open: null, done: {}, settledSince: [], moveProblems: [], settings: [], settingsDone: {}, busy: [], refused: {}, partway: {} };
 export const NO_FILES: FilesShown = { browse: NO_BROWSE, tabs: [], active: null, open: null, closing: null, tree: {}, acting: null, pins: null, versioned: null, uploadLimit: null, suggestions: { list: null, problem: null, editing: null, levels: {} }, agents: null, stack: null, apply: NO_APPLY, busy: false, refusal: null, deleting: null, pinning: { agents: [], typed: "", level: null }, updates: NO_UPDATES };
 
 /** The entry the listing holds for a path, among those read. */
@@ -706,7 +723,10 @@ export function filesControl(
     );
   };
   const fileOf = (key: string): FileUpdate | undefined => shown.updates.files?.find((f) => updateKey(f) === key);
-  const refuse = (key: string, error: unknown): void => updates({ busy: shown.updates.busy.filter((k) => k !== key), refused: { ...shown.updates.refused, [key]: errorWords(error) } });
+  const refuse = (key: string, error: unknown): void => {
+    const partway = partwayOf(error);
+    updates({ busy: shown.updates.busy.filter((k) => k !== key), refused: { ...shown.updates.refused, [key]: errorWords(error) }, ...(partway === null ? {} : { partway: { ...shown.updates.partway, [key]: partway } }) });
+  };
   /** Says, under a file's row, that it is open here with text not saved, and whether it is: no update is brought into such a file, nor is it taken away, under his hands. */
   const heldOpen = (file: Pick<FileUpdate, "chat" | "path" | "level" | "chats">): boolean => {
     const held = inViewOf(file, calls.chat) && shown.tabs.some((t) => t.path === file.path && unsaved(t));

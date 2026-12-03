@@ -309,6 +309,7 @@ const fileUpdate = shape.named(
           "Each entry of his own config at the copy's level that names the old item: the level whose config holds it, the key, the entry as written, and what carrying writes in its place.",
         ),
         readBy: field(shape.list(T), "The agents whose stacks the copy joins where it stands, as RPH says: what keeping it where it is keeps it for. None where nothing reads it there."),
+        blocked: field(nullable(T), "Why carrying cannot be done now, in RPE's words: the names of his config that carrying would write cannot be written as the config stands (a list that is not a plain list, a layout RPE cannot change without losing his comments). Nothing is carried until he mends it; null where carrying can be done."),
       }),
       "Where an update took the shipped file away and the shippers' moves lists move it to a new name: the new place, and what carrying the copy there would take with it. Carrying writes the merge at the new place, carries his config's names, and takes the copy away where it stood, its text kept as an earlier version.",
     ),
@@ -432,6 +433,7 @@ export const fileUpdateAppliedReply = shape.named(
     merged: field(nullable(mergedText), "For `none`: the merged text with the places to settle marked; null otherwise."),
     to: opt(T, "For a moved file carried or taken away: where the file in force now is, the user's at the new name (`carried`) or the shipped one there (`shipped`)."),
     names: opt(N, "For a moved file carried or taken away: how many entries of the user's config at its level that named the old item now name the new one. For a config's settings carried: how many were."),
+    config: opt(T, "For a moved file carried or taken away: the config whose names of the old file were carried to the new one, where any were."),
   }),
 );
 

@@ -177,9 +177,10 @@ export interface FileUpdate {
    * Where the shippers' moves lists move the shipped file an update took away to a new name: the new place at his own level (`to`; where
    * his level has no place for it, `placed` is false and `to` is the shipped file), the shipped file there, whether a file of his own
    * stands there already, each entry of his own config at the file's level that names the old item and what carrying writes in its
-   * place, and the agents whose stacks his copy joins where it stands.
+   * place, the agents whose stacks his copy joins where it stands, and why carrying cannot be done now (his config's names cannot be
+   * written as they stand; null where it can).
    */
-  moved?: { to: string; shipped: string; taken: boolean; placed: boolean; configs: MovedName[]; readBy: string[] };
+  moved?: { to: string; shipped: string; taken: boolean; placed: boolean; configs: MovedName[]; readBy: string[]; blocked: string | null };
   /** Where the moves lists split the shipped file into others: the shipped files its parts went to. Said, never carried. */
   splitInto?: string[];
   lines?: DiffLine[];

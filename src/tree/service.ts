@@ -17,7 +17,7 @@ import { CHATS_FOLDER, MOUNTS, SHIPPED_FOLDER } from "./layout";
 import { listFolder, searchTree } from "./listing";
 import type { Merged, MergeConflict, MergeMarks } from "./merge";
 import { carryMerge, type Moves, placeOfShipped, readMoves } from "./moves";
-import { OFF_LEVELS, type FoundFile } from "./own-files";
+import { carriedNamesText, OFF_LEVELS, type FoundFile } from "./own-files";
 import { hashOf, readBytes, readLines } from "./ranged";
 import { chatOf, LEVELS, levelOf, type RouteKit, viewPathOf } from "./route-kit";
 import { treeSettingsOf } from "./settings";
@@ -111,6 +111,34 @@ interface Applied {
   merged: { text: string; conflicts: MergeConflict[] } | null;
   to?: string;
   names?: number;
+  /** For a moved file carried or taken away: the config whose names were carried, where they were. */
+  config?: string;
+}
+
+/** The pins of a config to carry, as `carryNames` takes them: each entry as written, to the file at the new place. */
+function carriedPins(names: readonly MovedName[]): Map<string, string> {
+  return new Map(names.flatMap((n) => (n.key === "stack.pins" ? [[n.entry, n.to] as const] : [])));
+}
+
+/**
+ * A carry that stopped after it wrote something: the real cause, and by path what was written (the file at the new name, his config's
+ * names) and what was not (the names, his copy still standing where it was), and how to finish it or bring the written part back. His
+ * copy is still listed, so the carry stays offered. Its status is the cause's, else 500.
+ */
+function stoppedPartway(old: string, c: Carry, written: readonly { path: string; what: "file" | "names" }[], error: unknown): RouteError {
+  const cause = error instanceof Error ? error.message : String(error);
+  const file = written.find((w) => w.what === "file");
+  const names = written.find((w) => w.what === "names");
+  const left = [...(c.config !== null && names === undefined ? [{ path: c.config, what: "names" }] : []), { path: old, what: "copy" }];
+  const wrote = [...(file === undefined ? [] : [`${file.path}, the file at the new name`]), ...(names === undefined ? [] : [`the names in ${names.path}`])].join(" and ");
+  const notDone = [...(c.config !== null && names === undefined ? [`the names in ${c.config} were not carried`] : []), `${old} was not taken away and stands as it is`].join("; ");
+  const finish = [`take ${old} away`, ...(c.config !== null && names === undefined ? [`carry the names in ${c.config}`] : [])].join(" and ");
+  const back = [...(file === undefined ? [] : [`take ${file.path} away`]), ...(names === undefined ? [] : [`put ${names.path} back from its earlier version`])].join(" and ");
+  return new RouteError(
+    error instanceof RouteError ? error.status : 500,
+    `Carrying ${old} stopped partway: ${cause} Written: ${wrote}. Not done: ${notDone}. Nothing of yours is lost. To finish, ${finish}; to undo it, ${back}.`,
+    { partway: { written: written.map((w) => ({ path: w.path, what: w.what })), left } },
+  );
 }
 
 /** A move in force: the shipped file that moved and the one it moved to (below the shipped level), and the names RPH loads each by. */
@@ -142,6 +170,10 @@ interface Carry {
   item: { from: string; to: string | null };
   /** Each entry of his own config at the copy's level that names the old item, and what carrying writes in its place. */
   configs: MovedName[];
+  /** That config, by its path in the view, where it names the old item; null otherwise. */
+  config: string | null;
+  /** Why carrying cannot be done now, in RPE's words: his config's names of the old item cannot be written as they stand. Null where it can. */
+  blocked: string | null;
   /** The agents whose stacks the copy joins where it stands. */
   readBy: string[];
   changes: DiffLine[];
@@ -349,10 +381,19 @@ export function yourFiles(kit: RouteKit) {
       next,
       taken: placed && place !== null && place.ok && place.at.is !== "none",
       item: { from: item, to: placed ? target : null },
-      configs: await (async () => {
+      ...(await (async () => {
         const config = placed && target !== null ? await configOf(where.loc, at.level) : null;
-        return config === null || target === null ? [] : namesIn(config.text, config.at.path, at.level, [{ path: "", to, from: item, item: target }]).map(({ move: _, ...name }) => name);
-      })(),
+        const configs = config === null || target === null ? [] : namesIn(config.text, config.at.path, at.level, [{ path: "", to, from: item, item: target }]).map(({ move: _, ...name }) => name);
+        if (config === null || target === null || configs.length === 0) return { configs, config: null, blocked: null };
+        // Whether the names can be written as the config stands, asked before any press: a carry writes nothing it cannot finish for this cause.
+        try {
+          carriedNamesText(config.text, config.at.path, new Map([[item, target]]), carriedPins(configs));
+          return { configs, config: config.at.path, blocked: null };
+        } catch (error) {
+          if (!(error instanceof RouteError)) throw error;
+          return { configs, config: config.at.path, blocked: error.message };
+        }
+      })()),
       readBy,
       ...carryMerge({ base: standing.base, known: standing.known, mine, next, cells, marks }),
     };
@@ -489,7 +530,7 @@ export function yourFiles(kit: RouteKit) {
       removed: changes.filter((line) => line.op === "removed").length,
       merge: merged === null ? null : { clean: merged.clean, conflicts: merged.conflicts.length, same: merged.text === theirs },
       settled: b.settled,
-      ...(carry === undefined ? {} : { moved: { to: carry.to, shipped: carry.shipped, taken: carry.taken, placed: carry.rest !== null, configs: carry.configs, readBy: carry.readBy } }),
+      ...(carry === undefined ? {} : { moved: { to: carry.to, shipped: carry.shipped, taken: carry.taken, placed: carry.rest !== null, configs: carry.configs, readBy: carry.readBy, blocked: carry.blocked } }),
       ...(b.splitInto === undefined ? {} : { splitInto: b.splitInto }),
       ...(detail ? { lines: changes, merged: merged === null ? null : { text: merged.text, conflicts: merged.conflicts } } : {}),
     };
@@ -528,7 +569,7 @@ export function yourFiles(kit: RouteKit) {
   const carrySettings = async (user: string, loc: ChatLocation, at: FoundFile, settings: MovedSettings, chat: string | null, expect?: string): Promise<Applied> => {
     const layers = treeLayers();
     const off = new Map(settings.names.flatMap((n) => (n.key === "stack.off" ? [[writtenItem(n.entry, layers), n.to] as const] : [])));
-    const pins = new Map(settings.names.flatMap((n) => (n.key === "stack.pins" ? [[n.entry, n.to] as const] : [])));
+    const pins = carriedPins(settings.names.map((n) => ({ ...n, level: settings.level })));
     const written = await own.carryNames(user, loc, settings.level, off, pins, expect ?? settings.hash);
     if (written !== null) await kit.written(user, chat, written, settings.level);
     const now = await configOf(loc, settings.level);
@@ -851,7 +892,7 @@ export function yourFiles(kit: RouteKit) {
       if (behind === null) throw new RouteError(409, `No update waits for ${at.path}: it does not stand behind the shipped file of its name.`);
       const { standing, key, hash: before, carry } = behind;
       const offered = carry === undefined ? standing.merged : carry.merged;
-      const answered = async (did: UpdateDid, hash: string | null, moved?: { to: string; names: number }): Promise<Applied> => ({
+      const answered = async (did: UpdateDid, hash: string | null, moved?: { to: string; names: number; config?: string }): Promise<Applied> => ({
         path: at.path,
         level: behind.level,
         chat: behind.chat,
@@ -889,14 +930,26 @@ export function yourFiles(kit: RouteKit) {
         const expect = ask.expect ?? before;
         const now = await hashOf(at.disk);
         if (now !== expect) throw new RouteError(409, `${at.path} ${now === null ? "is gone" : "has changed"} since it was read: nothing was carried.`, { hash: now });
-        if (text !== null) await own.writeAsUser(user, loc, c.to, behind.level, text);
-        const pins = new Map(c.configs.flatMap((n) => (n.key === "stack.pins" ? [[n.entry, n.to] as const] : [])));
-        const config = c.configs.length === 0 ? null : await own.carryNames(user, loc, behind.level, new Map([[c.item.from, c.item.to]]), pins);
-        await own.remove(user, loc, at, false, expect);
+        if (c.blocked !== null) throw new RouteError(409, `${c.blocked} So nothing was carried: ${at.path} stays where it is, and nothing was written. Mend that in ${c.config ?? "the config"}, then carry it again.`);
+        // Three steps, the new file first so that his text is never only in a version: what one step wrote stands if a later one fails, and the answer says so by path.
+        const written: { path: string; what: "file" | "names" }[] = [];
+        if (text !== null) {
+          await own.writeAsUser(user, loc, c.to, behind.level, text);
+          written.push({ path: c.to, what: "file" });
+        }
+        let config: string | null = null;
+        try {
+          config = c.configs.length === 0 ? null : await own.carryNames(user, loc, behind.level, new Map([[c.item.from, c.item.to]]), carriedPins(c.configs));
+          if (config !== null) written.push({ path: config, what: "names" });
+          await own.remove(user, loc, at, false, expect);
+        } catch (error) {
+          if (written.length === 0) throw error;
+          throw stoppedPartway(at.path, c, written, error);
+        } finally {
+          for (const w of written) await kit.written(user, ask.chat, w.path, behind.level);
+        }
         await kit.written(user, ask.chat, at.path, at.level);
-        if (text !== null) await kit.written(user, ask.chat, c.to, behind.level);
-        if (config !== null) await kit.written(user, ask.chat, config, behind.level);
-        const moved = { to: text === null ? c.shipped : c.to, names: c.configs.length };
+        const moved = { to: text === null ? c.shipped : c.to, names: c.configs.length, ...(config === null ? {} : { config }) };
         return text === null ? await answered("shipped", null, moved) : await answered("carried", heldOf(Buffer.from(text)).hash, moved);
       };
       if (ask.how === "keep") {

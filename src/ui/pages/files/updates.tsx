@@ -67,12 +67,14 @@ function MovedLines(props: { moved: NonNullable<FileUpdate["moved"]> }) {
   const { moved } = props;
   return (
     <>
-      <p class="rpe-line" data-moved={moved.taken ? "taken" : moved.placed ? "carry" : "no-place"}>
+      <p class="rpe-line" data-moved={moved.taken ? "taken" : !moved.placed ? "no-place" : moved.blocked !== null ? "blocked" : "carry"}>
         {!moved.placed
           ? `Your copy's level has no place for a file of the new name, so it cannot be carried there: keep it where it is, or take it away.`
           : moved.taken
             ? `You have a file of your own at ${moved.to} already, so this copy is not carried over it. Move that file or take it away, then read the list again and carry this one; or keep this one where it is, or take it away.`
-            : `Its new place at the same level is ${moved.to}.`}
+            : moved.blocked !== null
+              ? `Its new place at the same level is ${moved.to}, but it cannot be carried now: ${moved.blocked} Nothing is carried until you mend that; then read the list again and carry it.`
+              : `Its new place at the same level is ${moved.to}.`}
       </p>
       {moved.configs.length === 0 || !moved.placed || moved.taken ? null : (
         <ul class="rpe-meta" data-moved-names>
@@ -90,7 +92,7 @@ function MovedLines(props: { moved: NonNullable<FileUpdate["moved"]> }) {
 /** The presses for a moved file's copy: carried to the new name (for a copy that holds nothing of his, taken away so the shipped file there is in force), kept where it is, or taken away. */
 function MovedChoices(props: { file: FileUpdate; moved: NonNullable<FileUpdate["moved"]>; busy: boolean; onUpdate(how: UpdateChoice): void }) {
   const { file, moved, busy } = props;
-  const carrying = moved.placed && !moved.taken;
+  const carrying = moved.placed && !moved.taken && moved.blocked === null;
   const nothingOfYours = file.untouched || file.merge?.same === true;
   const reads = moved.readBy.length === 0 ? "nothing reads it there now" : `it is read there by ${moved.readBy.join(", ")}`;
   return (
@@ -219,6 +221,7 @@ function UpdateItem(props: UpdateActions & { file: FileUpdate; chat: string | nu
   const key = updateKey(file);
   const open = updates.open?.key === key ? updates.open : null;
   const refused = updates.refused[key];
+  const partway = updates.partway[key];
   return (
     <li class="lre-stack rpe-suggestion" data-update={file.path} data-update-level={file.level}>
       <p class="rpe-line">
@@ -231,9 +234,25 @@ function UpdateItem(props: UpdateActions & { file: FileUpdate; chat: string | nu
       {file.moved === undefined ? null : <MovedLines moved={file.moved} />}
       {file.splitInto === undefined ? null : <SplitLine parts={file.splitInto} />}
       {file.settled === null ? null : <p class="rpe-meta">You settled this on {when(file.settled)}: it stands as you left it, and waits again only when a later update changes the shipped file.</p>}
-      {refused === undefined ? null : (
+      {refused === undefined ? null : partway === undefined ? (
         <Banner tone="neg" icon="alert" title="RPE did not do that">
           <span>{refused}</span>
+        </Banner>
+      ) : (
+        <Banner tone="warn" icon="alert" title="Carrying stopped partway">
+          <span data-partway>{refused}</span>
+          <ul class="rpe-plain">
+            {partway.written.map((w) => (
+              <li key={`w\n${w.path}`}>
+                Written: <code class="lre-id">{w.path}</code> {w.what === "file" ? "(the file at the new name)" : "(its names carried)"}
+              </li>
+            ))}
+            {partway.left.map((l) => (
+              <li key={`l\n${l.path}`}>
+                Not done: <code class="lre-id">{l.path}</code> {l.what === "copy" ? "(your copy, still where it was)" : "(its names, not carried)"}
+              </li>
+            ))}
+          </ul>
         </Banner>
       )}
       <UpdateChoices file={file} busy={updates.busy.includes(key)} onUpdate={(how) => props.onUpdate(key, how)} />

@@ -208,7 +208,6 @@ export class OwnFiles {
    * where it was written.
    */
   async carryNames(user: string, loc: ChatLocation, level: LayerLevel, off: ReadonlyMap<string, string>, pins: ReadonlyMap<string, string>, expect?: string): Promise<string | null> {
-    const layers = treeLayers();
     const config = await this.#config(loc, level, OFF_KEY);
     return await oneFileAtATime(config.disk, async () => {
       const text = (await readText(config.disk)) ?? "";
@@ -216,12 +215,7 @@ export class OwnFiles {
         const now = await hashOf(config.disk);
         if (now !== expect) throw new RouteError(409, `${config.path} ${now === null ? "is gone" : "has changed"} since it was read: nothing was written.`, { hash: now });
       }
-      const offs = changedList(text, config.path, OFF_KEY, nameList, "a list of names", (names) => {
-        const carried = names.map((n) => off.get(writtenItem(n, layers)) ?? n);
-        return carried.filter((n, i) => carried.findIndex((m) => writtenItem(m, layers) === writtenItem(n, layers)) === i);
-      });
-      const withOffs = offs ?? text;
-      const spliced = changedList(withOffs, config.path, PINS_KEY, pinRecords, "a list of records, each with a file and an agent", (list) => list.map((p) => ({ ...p, file: pins.get(p.file) ?? p.file }))) ?? withOffs;
+      const spliced = carriedNamesText(text, config.path, off, pins);
       if (spliced === text) return null;
       if (text !== "") await this.#d.versions?.keep(user, writtenKey(this.#d.files, config.disk), heldOf(Buffer.from(text)), await fileVersionsKeptOf(loc));
       await mkdir(dirname(config.disk), { recursive: true });
@@ -329,4 +323,21 @@ function changedList<T>(text: string, where: string, key: string, parse: (value:
     if (error instanceof LayoutRefused) throw new RouteError(409, error.message);
     throw error;
   }
+}
+
+/**
+ * A config's text (`where` its path) with the names of moved files carried, as `carryNames` writes it: each `stack.off` entry that names an
+ * item that is a key of `off` names that key's value in its place, each `stack.pins` entry whose file is written as a key of `pins` names
+ * that key's value, each where it stands in its list, and the rest of the text, its comments and its layout, kept. A list that is not a
+ * plain list of names or of pins, or a layout the splice does not follow, is refused in words naming the cause and the line; nothing is
+ * written, so a carry can ask this before it writes anything.
+ */
+export function carriedNamesText(text: string, where: string, off: ReadonlyMap<string, string>, pins: ReadonlyMap<string, string>): string {
+  const layers = treeLayers();
+  const withOffs =
+    changedList(text, where, OFF_KEY, nameList, "a list of names", (names) => {
+      const carried = names.map((n) => off.get(writtenItem(n, layers)) ?? n);
+      return carried.filter((n, i) => carried.findIndex((m) => writtenItem(m, layers) === writtenItem(n, layers)) === i);
+    }) ?? text;
+  return changedList(withOffs, where, PINS_KEY, pinRecords, "a list of records, each with a file and an agent", (list) => list.map((p) => ({ ...p, file: pins.get(p.file) ?? p.file }))) ?? withOffs;
 }

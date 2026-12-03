@@ -202,10 +202,11 @@ describe("what an update left waiting, on the pages", () => {
   });
 
   test("a copy of a shipped file that moved is counted in the notice, offered carried to its new name, and settled there; one whose new name he already uses is not offered it", async () => {
-    const moved = { shipped: "@shipped/workflows/swipe.md", taken: false, placed: true, configs: [{ level: "chat" as const, key: "stack.off" as const, entry: "SWIPE", to: "workflows/swipe" }], readBy: [] };
+    const moved = { shipped: "@shipped/workflows/swipe.md", taken: false, placed: true, configs: [{ level: "chat" as const, key: "stack.off" as const, entry: "SWIPE", to: "workflows/swipe" }], readBy: [], blocked: null };
     const SWIPE = waits("SWIPE.md", { chat: CHAT, chats: [CHAT], level: "chat", character: "wren-alder-charwren", folder: "the-drowned-bell-chatcald", shipped: null, gone: true, merge: { clean: false, conflicts: 1, same: false }, moved: { ...moved, to: "workflows/swipe.md" } });
     const DELETE = waits("@global/DELETE.md", { shipped: null, gone: true, moved: { ...moved, shipped: "@shipped/workflows/delete.md", to: "@global/.workflows/delete.md", configs: [] } });
     const TAKEN = waits("@global/SWIPE.md", { shipped: null, gone: true, moved: { ...moved, to: "@global/.workflows/swipe.md", taken: true, configs: [], readBy: ["author"] } });
+    const BLOCKED = waits("@character/SWIPE.md", { chat: CHAT, chats: [CHAT], level: "character", character: "wren-alder-charwren", shipped: null, gone: true, moved: { ...moved, to: "@character/workflows/swipe.md", blocked: "RPE cannot change stack.off without losing your comments." } });
     const TURN = waits("@global/TURN.md", { splitInto: ["@shipped/workflows/full.md", "@shipped/workflows/direct.md"] });
     const notice = textOf(expand(h(UpdatesNotice, { waiting: 4, moved: 3, onList: () => undefined })));
     expect(notice).toContain("An update changed 4 shipped files you keep your own copy of; 3 of them moved to a new name");
@@ -213,7 +214,7 @@ describe("what an update left waiting, on the pages", () => {
     const { client, asked } = askingClient();
     let last: FilesShown = NO_FILES;
     const control = filesControl(filesCalls(client, CHAT), () => ({ entries: 5, bytes: 1000 }), (s) => (last = s), { folder: "", file: null, updates: true });
-    asked.find((a) => a.key === "GET /api/v1/files-updates")?.answer({ waiting: 4, files: [SWIPE, DELETE, TAKEN, TURN], done: [], moveProblems: [{ list: "moves/rpe.yml", from: "OLD.md", kind: "loop", detail: null }], settings: [] });
+    asked.find((a) => a.key === "GET /api/v1/files-updates")?.answer({ waiting: 4, files: [SWIPE, DELETE, TAKEN, BLOCKED, TURN], done: [], moveProblems: [{ list: "moves/rpe.yml", from: "OLD.md", kind: "loop", detail: null }], settings: [] });
     await settle();
     const page = view(last, CHAT);
     expect(page.text).toContain("The moves of OLD.md in moves/rpe.yml come back on themselves");
@@ -226,6 +227,9 @@ describe("what an update left waiting, on the pages", () => {
     expect(taken).toContain("You have a file of your own at @global/.workflows/swipe.md already, so this copy is not carried over it.");
     expect(taken).not.toContain("Carry it to the new name");
     expect(taken).toContain("Kept where it is, it is read there by author.");
+    const blocked = textOf(rowOf(page.tree, "data-update", BLOCKED.path));
+    expect(blocked).toContain("it cannot be carried now: RPE cannot change stack.off without losing your comments. Nothing is carried until you mend that");
+    expect(blocked).not.toContain("Carry it to the new name");
     expect(textOf(rowOf(page.tree, "data-update", TURN.path))).toContain("Parts of this shipped file went to other shipped files: @shipped/workflows/full.md, @shipped/workflows/direct.md.");
     press(rowOf(page.tree, "data-update", DELETE.path), "Carry it to the new name");
     expect(page.calls).toEqual(["update:carry:|@global/DELETE.md"]);

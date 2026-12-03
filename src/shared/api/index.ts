@@ -1197,7 +1197,7 @@ export interface FileUpdate {
   /** When the user settled it (took the update into it, or chose to keep it as it is), where no update changed the shipped file since; null while it waits. */
   settled: number | null;
   /** Where an update took the shipped file away and the shippers' moves lists move it to a new name: the new place, and what carrying the copy there would take with it. Carrying writes the merge at the new place, carries his config's names, and takes the copy away where it stood, its text kept as an earlier version. */
-  moved?: { to: string; shipped: string; taken: boolean; placed: boolean; configs: ({ level: LayerLevel; key: "stack.off" | "stack.pins"; entry: string; to: string })[]; readBy: string[] };
+  moved?: { to: string; shipped: string; taken: boolean; placed: boolean; configs: ({ level: LayerLevel; key: "stack.off" | "stack.pins"; entry: string; to: string })[]; readBy: string[]; blocked: string | null };
   /** Where the shippers' moves lists split the shipped file into others: the shipped files its parts went to. Said, never carried. */
   splitInto?: string[];
   /** Asked for one file: what the updates changed of the shipped file, line by line, from the text the copy was made from to the shipped file now (for a moved file, to the shipped file at the new name). */
@@ -1228,6 +1228,8 @@ export interface FileUpdateApplied {
   to?: string;
   /** For a moved file carried or taken away: how many entries of the user's config at its level that named the old item now name the new one. For a config's settings carried: how many were. */
   names?: number;
+  /** For a moved file carried or taken away: the config whose names of the old file were carried to the new one, where any were. */
+  config?: string;
 }
 
 /** One of the user's own files that stands behind the shipped file of its name, and what to do with the update that waits for it. */
