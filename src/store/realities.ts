@@ -4,7 +4,10 @@
 // build folded. The areas (the story's record, the cast) are one across realities and stay at the top.
 
 import type { WorldDoc } from "../shared/world";
-import type { RevisionId } from "../shared/ids";
+import type { EntityId, RevisionId } from "../shared/ids";
+import { own } from "../engine/pack-kit";
+import { awayAs, awayTo } from "../engine/scope";
+import type { EntityState } from "../engine/state";
 import { FIRST_REALITY, type RealityId, type RealityMeta, type RealityState, type StoreState } from "./types";
 
 /** The id of the scene's reality. */
@@ -87,4 +90,50 @@ export function inCommon(state: StoreState, a: RealityId, b: RealityId, worlds: 
     return new Set([...(first ?? [])].filter((id) => rest.every((s) => s.has(id))));
   };
   return (id) => (shared ??= gather()).has(id);
+}
+
+/**
+ * The self, left away in reality `to`, of whoever is now `id` in reality `from` (the lead's ruling: one who comes back is the person they
+ * were there): each self left away in `to` is followed along the marks travel leaves, to the reality it went to under the id it went by
+ * there (`awayTo`, `awayAs`), and on from each self left away there, to where it stands now. Its id in `to` where exactly one trail ends
+ * at `id` in `from`; undefined where none does; null where that cannot be told: two do, or none does and a trail breaks off (a reality
+ * not open here, an id it does not hold, a trail that runs round). Followed once, at the first question.
+ */
+export function selfIn(state: StoreState, from: RealityId, to: RealityId): (id: EntityId) => EntityId | null | undefined {
+  let ends: { at: Map<EntityId, EntityId[]>; broken: boolean } | undefined;
+  const follow = (): { at: Map<EntityId, EntityId[]>; broken: boolean } => {
+    const held = new Map<RealityId, Record<EntityId, EntityState>>();
+    const entities = (r: RealityId): Record<EntityId, EntityState> => {
+      let e = held.get(r);
+      if (e === undefined) held.set(r, (e = inReality(state, r)?.world.entities ?? {}));
+      return e;
+    };
+    const at = new Map<EntityId, EntityId[]>();
+    let broken = false;
+    for (const [left, self] of Object.entries(entities(to))) {
+      if (awayTo(self) === null) continue;
+      let reality = to;
+      let id = left;
+      let now: EntityState | undefined = self;
+      const seen = new Set<string>();
+      for (let went = awayTo(now); went !== null && now !== undefined; went = awayTo(now)) {
+        if (seen.has(`${reality}\u0000${id}`)) now = undefined;
+        else {
+          seen.add(`${reality}\u0000${id}`);
+          id = awayAs(id, now) ?? id;
+          reality = went;
+          now = own(entities(reality), id);
+        }
+      }
+      if (now === undefined) broken = true;
+      else if (reality === from) at.set(id, [...(at.get(id) ?? []), left]);
+    }
+    return { at, broken };
+  };
+  return (id) => {
+    ends ??= follow();
+    const found = ends.at.get(id) ?? [];
+    if (found.length === 1) return found[0];
+    return found.length > 1 || ends.broken ? null : undefined;
+  };
 }

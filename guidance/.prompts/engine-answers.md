@@ -184,6 +184,7 @@ store_missing_kinds: {{#n}}Operation {{n}} ({{op}}): {{/n}}the world of {{realit
 store_missing_traveller: {{#n}}Operation {{n}} ({{op}}): {{/n}}{{who}} is not present in {{reality}} to travel from it, so nothing travelled.
 store_not_carried: {{#n}}Operation {{n}} ({{op}}): {{/n}}no traveller wears or holds {{thing}}, so nothing travelled: carry names only what they wear or hold.
 store_id_taken: {{#n}}Operation {{n}} ({{op}}): {{/n}}in {{reality}} another already goes by {{id}}, so nothing travelled: as gives the traveller another id there.
+store_self_unclear: {{#n}}Operation {{n}} ({{op}}): {{/n}}the marks travel leaves cannot be followed back from {{who}} to one self of theirs left in {{reality}}, so nothing travelled and nobody was made there a second time: as names the id they take there, their own self's or a new one.
 store_same_reality: {{#n}}Operation {{n}} ({{op}}): {{/n}}it goes from {{reality}} to {{reality}}, so it did not apply.
 store_unknown_reality: {{#n}}Operation {{n}} ({{op}}): {{/n}}the reality {{reality}} is not open on this line, so it did not apply.
 store_reality_open: {{#n}}Operation {{n}} ({{op}}): {{/n}}the reality {{reality}} is open already, so it did not apply.

@@ -111,4 +111,22 @@ describe("travel bringing someone back", () => {
     expect(world(state, "r2").entities[POV]?.fields.place).toBe("cellar");
     expect(world(state, "r2").entities.wren_b?.fields[AWAY_FIELD]).toBe("r1");
   });
+
+  test("home from a trip that took another id twice, she is her own self again, followed back along every self she left", async () => {
+    const t = await table();
+    const people = ids(t.state().world);
+    await t.call("reality_open", { name: "Through the door", world: "The Mirror Vale", source: SOURCE });
+    await t.call("reality_open", { name: "Further on", world: "The Mirror Vale", source: SOURCE });
+    expect((await t.call("travel", { who: "Wren", to: "r2", at: "market_square", as: "wren_b", source: SOURCE })).error).toBeUndefined();
+    expect((await t.call("travel", { who: "wren_b", to: "r3", at: "far_road", as: "wren_c", reality: "r2", source: SOURCE })).error).toBeUndefined();
+    const home = await t.call("travel", { who: "wren_c", to: "r1", at: "cellar", reality: "r3", source: SOURCE });
+    expect(home.error).toBeUndefined();
+    expect(t.s.changes(t.turn.id).at(-1)?.value).toMatchObject({ who: ["wren_c"], from: "r3", to: "r1", as: { wren_c: POV } });
+    const state = t.state();
+    expect(ids(state.world)).toEqual(people);
+    expect(state.world.entities[POV]?.fields.place).toBe("cellar");
+    expect(state.world.entities[POV]?.fields[AWAY_FIELD]).toBeUndefined();
+    expect(world(state, "r2").entities.wren_b?.fields[AWAY_FIELD]).toBe("r3");
+    expect(world(state, "r3").entities.wren_c?.fields[AWAY_FIELD]).toBe("r1");
+  });
 });

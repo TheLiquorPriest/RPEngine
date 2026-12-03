@@ -25,8 +25,10 @@ export interface TravelSide {
 
 /**
  * Who travels, to which place, with what (absent: all each one wears and holds), and the id each takes where another holds its own.
- * `selves`: an entity `as` does not name goes back to its own self left there under another id, where one such left there goes by its id
- * now (`awayAs`); the act then names that id in `moved`, so that what is recorded names each id in `as` and is read as it was recorded.
+ * `selves`: the id in `to` of an entity's own self left there away, followed along the marks travel leaves to where it is now; undefined
+ * where none is, null where that cannot be told. The one found is its own self there, under whatever ids it went by between. With
+ * `toSelves`, an entity `as` does not name takes that id, and the act names it in `moved`, so that what is recorded names each id in `as`
+ * and is read as it was recorded; one whose self cannot be told is refused (`self_unclear`), never made a second time.
  * `common`: whether an id was one and the same in both realities when they parted; absent, none was.
  */
 export interface TravelAct {
@@ -34,7 +36,8 @@ export interface TravelAct {
   at: string;
   carry?: readonly EntityId[];
   as?: Readonly<Record<EntityId, EntityId>>;
-  selves?: boolean;
+  selves?: (id: EntityId) => EntityId | null | undefined;
+  toSelves?: boolean;
   common?: (id: EntityId) => boolean;
 }
 
@@ -103,15 +106,19 @@ export function travel(registry: Registry, from: TravelSide, to: TravelSide, act
   const moving = [...act.who, ...things];
   const lacking = [...new Set(moving.map((id) => (fe[id] as EntityState).kind).filter((kind) => kindDef(registry, to.doc, kind) === undefined))].sort();
   if (lacking.length > 0) return { code: "missing_kinds", values: { kinds: lacking, reality: to.id } };
-  // The id each takes where it goes: the one `as` names, its own self's there (with `selves`), or its own; one held there by another than its own self is taken.
-  const selves = act.selves === true ? selvesLeft(te, moving) : new Map<EntityId, EntityId>();
-  const idOf = new Map(moving.map((id) => [id, act.as?.[id] ?? selves.get(id) ?? id] as const));
+  // The id each takes where it goes: the one `as` names, its own self's there (with `toSelves`), or its own; one held there by another than its own self is taken.
+  const idOf = new Map<EntityId, EntityId>();
+  for (const id of moving) {
+    const self = act.as?.[id] === undefined && act.toSelves === true ? act.selves?.(id) : undefined;
+    if (self === null) return { code: "self_unclear", values: { id, reality: to.id } };
+    idOf.set(id, act.as?.[id] ?? self ?? id);
+  }
   const common = from.doc.id === to.doc.id ? act.common : undefined;
   const back = new Set<EntityId>();
   for (const [id, target] of idOf) {
     const there = own(te, target);
     if (there === undefined) continue;
-    if (!ownSelf(there, target, id, from.id, common)) return { code: "id_taken", values: { id: target, reality: to.id } };
+    if (!ownSelf(there, target, id, from.id, common) && act.selves?.(id) !== target) return { code: "id_taken", values: { id: target, reality: to.id } };
     back.add(id);
   }
   if (new Set(idOf.values()).size !== idOf.size) return { code: "id_taken", values: { id: [...idOf.values()].find((t, i, all) => all.indexOf(t) !== i) ?? "", reality: to.id } };
@@ -170,17 +177,6 @@ function ownSelf(there: EntityState, target: EntityId, id: EntityId, fromId: str
   const went = awayTo(there);
   if (went === null) return target === id && common?.(id) === true;
   return went === fromId || awayAs(target, there) === id;
-}
-
-/** For each id moving, the one entity of `entities` left there away under another id that goes by that id now (`awayAs`), where exactly one does. */
-function selvesLeft(entities: Readonly<Record<EntityId, EntityState>>, moving: readonly EntityId[]): Map<EntityId, EntityId> {
-  const wanted = new Set(moving);
-  const found = new Map<EntityId, EntityId[]>();
-  for (const [eid, e] of Object.entries(entities)) {
-    const as = awayAs(eid, e);
-    if (as !== null && as !== eid && wanted.has(as)) found.set(as, [...(found.get(as) ?? []), eid]);
-  }
-  return new Map([...found].filter(([, ids]) => ids.length === 1).map(([as, ids]) => [as, ids[0] as EntityId]));
 }
 
 /**

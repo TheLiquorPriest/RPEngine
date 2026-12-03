@@ -10,7 +10,7 @@ import { isRecord } from "../../shared/json";
 import { tierBand } from "../../shared/tiers";
 import { travel as travelAct } from "../../engine/realities";
 import { isGone } from "../../engine/scope";
-import { inCommon, type RealityListed } from "../../store/realities";
+import { inCommon, type RealityListed, selfIn } from "../../store/realities";
 import { type ChangeRow, STORE_OPS } from "../../store/types";
 import { readingOr, unreadable } from "../fixed";
 import { type Call, OBJECT, type Reply, TEXT, TEXTS, type ToolSpec, YES_NO } from "../kit";
@@ -189,6 +189,8 @@ function travelRefused(o: OpContext, to: RealityListed, code: string, values: Js
       return { line: "store_not_carried", fields: { ...at, thing: name(v.thing) } };
     case "id_taken":
       return { line: "store_id_taken", fields: { ...at, id: textOf(v.id), reality: realityText(to) } };
+    case "self_unclear":
+      return { line: "store_self_unclear", fields: { ...at, who: name(v.id), reality: realityText(to) } };
     default:
       return { line: "not_applicable", fields: { ...at, code } };
   }
@@ -244,9 +246,10 @@ const travelDef: WriteDef = {
       }
     }
     // The act as the store will apply it, tried first on the state the call reads: refused here, nothing is recorded. One who goes back
-    // to a self left there under another id goes back to it (`selves`); the change names every such id in `as`, so the fold reads it so.
+    // to a self left there goes back to it, under whatever ids it went by between (`toSelves`); the change names every such id in `as`,
+    // so the fold reads it so.
     const common = inCommon(r.whole, from, to.id, o.call.deps.env.worlds, o.call.deps.env.took);
-    const act = travelAct(r.registry, { id: from, world: o.draft.w.state, doc: r.doc }, { id: to.id, world: there.state.world, doc: there.doc }, { who, at: place.id, ...(carry !== undefined ? { carry } : {}), as, selves: true, common });
+    const act = travelAct(r.registry, { id: from, world: o.draft.w.state, doc: r.doc }, { id: to.id, world: there.state.world, doc: there.doc }, { who, at: place.id, ...(carry !== undefined ? { carry } : {}), as, selves: selfIn(r.whole, from, to.id), toSelves: true, common });
     if ("code" in act) return travelRefused(o, to, act.code, act.values);
     const scene = o.args.scene === true;
     const taken = Object.fromEntries(act.moved.filter((m) => m.as !== m.id).map((m) => [m.id, m.as]));

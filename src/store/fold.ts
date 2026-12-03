@@ -32,7 +32,7 @@ import { travel, type Travelled, type TravelRefused } from "../engine/realities"
 import { AWAY_FIELD } from "../engine/scope";
 import { BLANK_REVISION, CLOCK_SET, setsClock, unsetsClock } from "./blank";
 import { applyFact } from "./facts";
-import { firstMeta, inCommon, inReality, sceneOf, sliceOf } from "./realities";
+import { firstMeta, inCommon, inReality, sceneOf, selfIn, sliceOf } from "./realities";
 import { FIRST_REALITY, PRECISIONS, STORE_OPS, type Lane, type NotApplied, type Precision, type RealityId, type RealityState, type Report, type Source, type Standing, type StoreState } from "./types";
 import { claim, draft, knownWrites, thawWorld, tryUnit } from "./working";
 import type { AreaOutcome, AreaPart, Areas, Away } from "./areas";
@@ -591,7 +591,7 @@ function travelOp(env: FoldEnv, state: StoreState, item: Item): Outcome {
   if (!fromDoc || !toDoc) return { applied: false, reports: [noWorld(fromDoc ? to.world.revision : from.world.revision)] };
   let done: Travelled | TravelRefused;
   try {
-    done = travel(env.registry, { id: fromId, world: from.world, doc: fromDoc }, { id: toId, world: to.world, doc: toDoc }, { who, at, ...(carry === undefined ? {} : { carry }), as, common: inCommon(state, fromId, toId, env.worlds, env.took) });
+    done = travel(env.registry, { id: fromId, world: from.world, doc: fromDoc }, { id: toId, world: to.world, doc: toDoc }, { who, at, ...(carry === undefined ? {} : { carry }), as, selves: selfIn(state, fromId, toId), common: inCommon(state, fromId, toId, env.worlds, env.took) });
   } catch (e) {
     return { applied: false, reports: [failed(env, item.op, e, item)] };
   }
