@@ -114,6 +114,19 @@ describe("the new fold", () => {
     expect(() => s.addChanges(open.id, engine(tick(1)))).toThrow(StoreInputError);
   });
 
+  test("what is left of a turn after one run's writes are taken back is checked again: a change that stood on them falls with its reason", () => {
+    const { s, revision } = testStore();
+    s.createChat({ id: "c", revision });
+    play(s, "c", "m1", "Morning.", 1, engine(tick(10)));
+    const open = s.beginTurn({ chat: "c", kind: "normal" });
+    s.addChanges(open.id, engine(make("lamp", "Brass lamp", POV)).map((c) => ({ ...c, handle: "helper" })));
+    s.addChanges(open.id, engine({ type: "set", entity: "lamp", field: "lit", value: true } as never));
+    expect(s.changes(open.id).map((c) => c.applied)).toEqual([true, true]);
+    expect(s.dropStaged(open.id, "helper")).toBe(1);
+    expect(s.changes(open.id).map((c) => [c.op, c.applied, c.reports])).toEqual([["set", false, [{ code: "missing_entity" }]]]);
+    expect(s.stateAt(open.id).state.world.entities.lamp).toBeUndefined();
+  });
+
   test("what a tied turn recorded after a mark is taken back, and the head state with it; what came before and a job's changes stay; a dropped turn is refused", () => {
     let at = 0;
     const { s, revision } = testStore({ now: () => ++at });

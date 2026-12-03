@@ -2450,7 +2450,10 @@ export class UserStore {
     return this.write(false, () => this.dropKept(this.nodesDown("SELECT id FROM turn WHERE user = ?1 AND chat = ?2", chat), "cache"));
   }
 
-  /** Takes back an open turn's staged changes, all or one run's (`handle`: the lead dropping a sub-agent's writes). How many went. */
+  /**
+   * Takes back an open turn's staged changes, all or one run's (`handle`: the lead dropping a sub-agent's writes). What is left is checked
+   * again where it lands without them (`reland`). How many went.
+   */
   dropStaged(turnId: string, handle?: string): number {
     const turn = this.turnToWrite(turnId);
     if (turn.status !== "open") throw new StoreInputError(`turn ${turnId} is ${turn.status}: only an open turn's staged changes can be taken back`);
@@ -2458,6 +2461,7 @@ export class UserStore {
       const r = handle === undefined ? this.db.run("DELETE FROM change WHERE user = ? AND turn = ?", [this.id, turnId]) : this.db.run("DELETE FROM change WHERE user = ? AND turn = ? AND handle = ?", [this.id, turnId, handle]);
       this.store.dropRealities(this.id);
       this.dropSnapshotsThrough(turnId);
+      this.reland(turn);
       return r.changes;
     }, this.nodesThrough(turnId));
   }
