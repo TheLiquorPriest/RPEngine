@@ -5,7 +5,7 @@ brief: >-
   The preset's instructions and the chat's notes on writing come first, and all of this bends to them.
   Tell what the point of view perceives, as who they are perceives it, and never a choice, a thought or
   a feeling of the player's character that the player did not write. Craft changes how it is told,
-  never what is told. Load the skill whole before you write a reply or judge a draft of one: it gives
+  never what is told. The whole skill is for writing a reply or judging a draft of one: it gives
   the distance to sit at, the filters to cut, dialogue and voices, how to keep it tight, rhythm, and
   reading it for the ear.
 ---

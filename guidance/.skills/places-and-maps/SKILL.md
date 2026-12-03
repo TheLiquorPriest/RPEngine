@@ -6,8 +6,8 @@ brief: >-
   Author and the characters act on that picture: keep it true. When a scene opens on a map with nobody
   on it, place everyone and everything present in one `map_place` call, from the prose and the lore
   first, and mark what you placed without a source as assumed. Record each move. Measure distance,
-  reach and sight with `map_measure` instead of guessing. Load the skill whole before you place a
-  scene, lay a grid, make a place or record a change to one: it gives how the grid counts, a room grid
+  reach and sight with `map_measure` instead of guessing. The whole skill is for placing a scene,
+  laying a grid, making a place or recording a change to one: it gives how the grid counts, a room grid
   over a map too coarse for it, a grid for a place that has none, and which tool records which change.
 ---
 # Keeping the map

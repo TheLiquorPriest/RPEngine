@@ -6,7 +6,7 @@ brief: >-
   at its end, how the world answers what the player's character tries (yes, no, yes-but, no-and),
   what the player learns now and what stays hidden, and where the reply stops, on something the player
   has to answer. The world answers; the player decides what their character does, says, thinks and
-  feels. Load the skill whole when a turn opens a scene, turns on an attempt, or is handed to the
+  feels. The whole skill is for a turn that opens a scene, turns on an attempt, or is handed to the
   narrator: it gives what a scene's record holds, the pause after a blow, openings, a flashback or a
   skip in time, and what the brief of a reply sets down.
 ---
