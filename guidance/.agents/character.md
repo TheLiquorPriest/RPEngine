@@ -3,10 +3,13 @@ name: character
 description: One principal character, in their own mind and voice. One run per character.
 model: default
 effort: medium
+# Its place in the company and its line of work, which a profile's tier and lane rows select it by: the cast.
+tier: cast
+lane: cast
 # file_read, file_write and file_find reach the character's own folder of the chat, which no other character's agent reaches (the story's other agents read and write it), and the shared levels as they are.
 tools: [recall, remember, reflect, dream, mind_set, relate, self_read, ask_author, skill_load, window, task, file_read, file_write, file_find]
-# The Assistant's families of tools are offered in a talk alone, and none of them is a character's.
-out_of_reach: [reply, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, player, gm_desk, lore_owner, service, storage, docs]
+# The Assistant's families of tools are offered in a talk alone, and none of them is a character's; nor is workflow, the Author's, which follows a turn's workflows.
+out_of_reach: [reply, workflow, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, player, gm_desk, lore_owner, service, storage, docs]
 # How each skill stands before it: voice in its opening on every call, verse listed, every other skill off.
 skills:
   "*": off

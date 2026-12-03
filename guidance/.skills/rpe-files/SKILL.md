@@ -16,8 +16,8 @@ Files are read at four levels, from far to near:
 |---|---|---|
 | Shipped | `defaults/` | every file RPE ships; read-only, laid out again at every start |
 | Yours | the root | your files for every chat, and `RPE-global.yml` |
-| A character's | `chats/<character>-<id>/` | your files for every chat with one character or group: its `RPE.yml`, `AGENTS.md` and other instruction files, `agents/`, `rules/`, `skills/` |
-| A chat's | `chats/<character>-<id>/<chat>-<id>/` | your files for one chat, its `RPE.yml`, `agents/`, `rules/`, `skills/`, `hooks/` |
+| A character's | `chats/<character>-<id>/` | your files for every chat with one character or group: its `RPE.yml`, `AGENTS.md` and other instruction files, `agents/`, `rules/`, `skills/`, `workflows/` |
+| A chat's | `chats/<character>-<id>/<chat>-<id>/` | your files for one chat, its `RPE.yml`, `agents/`, `rules/`, `skills/`, `workflows/`, `hooks/` |
 
 A file at a nearer level replaces the file of the same name farther up. The one exception is `AGENTS.md`: a character's and a chat's both apply. A shipped file can be switched off without being replaced. When an update changes a shipped file the user replaced, their file is kept as they left it, and what the update brought is not in it until they take it (below).
 
@@ -30,11 +30,20 @@ Plain markdown, read whole by the agents whose definitions name them (`reads:`).
 - **`WORLD.md`**: this story's world, its standing facts. Read by the Author, the GM and you. Left out while it holds nothing but headings.
 - **`SIMULATION.md`**: how the game side is run: what leads when the story, the lore and the rules disagree, how binding the rules are, what is tracked closely or loosely, when the dice are rolled. Read by the Author, the GM, the keeper and you.
 - **`WRITING.md`**: how the reply is written: the preset as its contract, its language, the chat's own notes on writing (tense, person, length, what to avoid), and when the Author hands the prose to the narrator. Read by the Author and the narrator.
-- **`TURN.md`**: how a turn is run, step by step. Read by the Author. The `depths:` in its header are the choices the composer's Depth control offers.
+- **`TURN.md`**: how a turn is run, step by step. Read by the Author. How each depth is run, and what a turn that is not an ordinary one asks, are workflows (below).
 - **`PRESET.md`**: how the preset's prompt is cut into parts and which parts suit whom. Read by the Author and the mapper.
-- **`SWIPE.md`** and **`DELETE.md`**: added to the Author's briefing on a swipe or regenerate, and when turns were deleted, read with `TURN.md`. The `modes:` in `SWIPE.md`'s header are the choices the swipe control offers.
 
 A definition's `reads:` can name a file of any name, and `stack.instructions` adds files to agents' stacks (below).
+
+## Workflows
+
+A workflow is a turn's instructions for one way of running it, or for one kind of turn, in a file of its own: `workflows/<name>.md` in the shipped level, `.workflows/<name>.md` in yours, `workflows/<name>.md` at a character's or a chat's level. The nearest file of a name is in force, as with every other file. Its header says how it reaches the Author:
+
+- `when:` one line on when it fits. Each workflow with one is listed in the Author's opening; the Author chooses one for the turn, loads it with `workflow`, and marks each of its phases as it enters it. The composer's Depth control offers these by name, each with its `when:` line, and the player's pick is told to the Author. Shipped: `direct`, `assisted` and `full`, the three depths.
+- `situations:` the situations that hand it whole to the Author's briefing: the kind of turn (`swipe`, `regenerate`, `continue`, `impersonate`), what happened since the last (`edit`, `delete`, `unplayed` and others), and those RPE names for a turn (`group`, `request`, `prefill`, `no-premise`, `base-older`, `growth`). Shipped: one for each turn that is not an ordinary one, `swipe` (on a swipe or a regenerate) and `delete` (when turns were deleted) among them.
+- `phases:` its phases in order, each a name and one line; a phase can name skills, which it gives the Author whole as it is entered.
+
+The `modes:` in the header of the workflow `swipe` are the choices the swipe control offers. A workflow is switched off like any other file, by `workflows/<name>`, and a rule's `needs:` can name one.
 
 ## A file for one world
 
@@ -51,7 +60,7 @@ The user's `RPE-global.yml` holds what is in force for every chat, a character's
 
 - `off`: what is switched off: an instruction file by its name (`WORLD`), anything else by folder and name (`rules/perceptions-owed`, `hooks/<name>`). Use `file_switch`, at the level the user chooses, rather than writing it by hand.
 - `layered`: instruction files read at every level that has one, farther first, not the nearest alone. Shipped: `[AGENTS]`.
-- `added`: the files a kind of turn adds to the briefing. Shipped: `swipe` and `regenerate` add `SWIPE`, `delete` adds `DELETE`.
+- `added`: files a situation of a turn adds to the briefing, each situation with its list. None ship: the shipped workflows name the situations they are handed for in their own headers.
 - `instructions`: files added to the stack of every agent that reads instruction files, or of one agent: `{ gm: [house/rules.md] }`.
 - `pins`: files handed whole to an agent at the start of each of its runs. Use `file_pin`.
 
@@ -99,7 +108,7 @@ What does not belong: the lore (it lives in the user's books and the world's lor
 `TURN.md` is the Author's process. Every turn runs by it, so a change here changes every turn of every chat at that level.
 
 - Change the one thing the user wants, in the shipped file's own manner, and leave the rest as it is.
-- Keep the `depths:` header, or the Depth control offers nothing. A depth added there is offered by the control.
+- The depths the Depth control offers are workflows (`direct`, `assisted`, `full`), not parts of `TURN.md`. To change how a depth is run, change its workflow; a workflow with a `when:` line added at a level is offered by the control there.
 - Several shipped reminders name `TURN.md` as the file they remind of. Switching it off, or cutting the step a reminder leans on, quietens that reminder. Say so when a change would.
 - Say a thing once. An instruction written in `TURN.md` and in another file says it twice, and the two drift apart.
 - What does not belong: the world's facts (`WORLD.md`), the prose (`WRITING.md`), the game's rules (`SIMULATION.md`), and direction for one turn, which the user gives in the chat.

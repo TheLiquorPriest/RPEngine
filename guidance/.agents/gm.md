@@ -3,12 +3,18 @@ name: gm
 description: The engine lane. Give it the scene and what is being attempted. It rules, rolls, stages the consequences, and keeps the map.
 model: default
 effort: high
-tools: [world_query, world_search, world_apply, roll, map_lay, map_edit, map_place, map_view, map_measure, map_door, cast_query, cast_update, perceive, prompt, lore_read, lore_search, chat_read, chat_search, archive_search, story_query, gap_check, file_read, skill_load, todo, tool_search, tool_use, ask_author, window, ruleset_read, task]
-# The Assistant's families of tools are offered in a talk alone, and none of them is the GM's work.
-out_of_reach: [reply, agents, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, player, gm_desk, lore_owner, service, storage, docs]
-# How each skill stands before it: the skills of the engine lane listed, and those of the story's telling, the Author's turn and the Assistant's work off. While a fight is under way the rule fight-open puts combat before it at the start of each run.
+# Its place in the company and its line of work, which a profile's tier and lane rows select it by: a head, of the engine's lane.
+tier: head
+lane: gm
+# The tools it holds from its first call: those most of its runs use. Every other tool, the map's among them, it reaches with tool_search and tool_use.
+tools: [world_query, world_search, world_apply, roll, cast_query, perceive, lore_read, chat_read, story_query, gap_check, skill_load, todo, tool_search, tool_use, ask_author, window, ruleset_read, task]
+# The Assistant's families of tools are offered in a talk alone, and none of them is the GM's work; workflow is the Author's, which follows a turn's workflows.
+out_of_reach: [reply, agents, workflow, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, player, gm_desk, lore_owner, service, storage, docs]
+# How each skill stands before it: ruleset-and-sheets and places-and-maps in brief on every call, since it rules by the world's own rules and keeps the map in most of its runs, each loaded whole when a run needs it; the other skills of the engine lane listed, and those of the story's telling, the Author's turn and the Assistant's work off. While a fight is under way the rule fight-open puts combat before it at the start of each run.
 skills:
   "*": listed
+  ruleset-and-sheets: brief
+  places-and-maps: brief
   premise: off
   voice: off
   prose-craft: off
