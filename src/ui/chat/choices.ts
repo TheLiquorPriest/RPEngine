@@ -1,63 +1,57 @@
-// The choices the composer's controls offer, read from the files that name them as the chat's agents are
-// given them (the shipped one, or the nearer one that replaces it): the depths a turn can be asked to run
-// at (`TURN.md`'s `depths:`) and the ways a swipe can be played (`SWIPE.md`'s `modes:`). Each is a map from
-// the choice's name to a line saying what it is, in the file's front matter; the control offers whatever
-// the file lists, in its order, so a choice added to the file is offered with no change here, and no name
-// is in code.
+// The choices the composer's controls offer, read from the workflows in force for the chat as its agents are
+// given them (`GET /api/v1/agents/workflows`): Depth offers each workflow that says when it fits (`when:`),
+// by its name with that line, in the order the route lists them; Swipe offers the ways a swipe can be played,
+// the `modes:` of the workflow `swipe` in force, each a name with a line saying what it is, in the order its
+// header writes them. A workflow a user adds, or a mode his own copy lists, is offered with no change here,
+// and no choice is named in code.
 
 import { useEffect, useState } from "preact/hooks";
+import type { WorkflowView } from "../../shared/api";
 import type { RpeClient } from "../client";
 import { replyOf } from "../client";
 
-/** One choice a file lists: its name, as the ask carries it, and the line saying what it is. */
+/** One choice: its name, as the ask carries it, and the line saying what it is. */
 export interface Choice {
   name: string;
   about: string;
 }
 
-/** The files and the front-matter key each control's choices are in, by the kind of ask: each named by its shipped file, whose name's file in force for the chat is read. */
-export const CHOICE_FILES = { depth: { file: "@shipped/TURN.md", key: "depths" }, swipe: { file: "@shipped/SWIPE.md", key: "modes" } } as const;
-
-function unquoted(text: string): string {
-  const value = text.trim();
-  return value.length >= 2 && (value.startsWith('"') || value.startsWith("'")) && value.endsWith(value[0] as string) ? value.slice(1, -1) : value;
+/** What each control offers: Depth's workflows and Swipe's modes. */
+export interface Choices {
+  depths: readonly Choice[];
+  modes: readonly Choice[];
 }
 
-/** The map under `key` in a file's front matter, in the order written; none where the file has no front matter or no such key. */
-export function choicesOf(text: string, key: string): Choice[] {
-  const lines = text.replace(/\r\n/g, "\n").split("\n");
-  if (lines[0]?.trim() !== "---") return [];
-  const end = lines.indexOf("---", 1);
-  const head = lines.slice(1, end === -1 ? lines.length : end);
-  const at = head.findIndex((line) => line.trimEnd() === `${key}:`);
-  if (at === -1) return [];
-  const out: Choice[] = [];
-  for (const line of head.slice(at + 1)) {
-    if (line.trim() === "") continue;
-    if (!/^\s/.test(line)) break;
-    const colon = line.indexOf(":");
-    if (colon === -1) continue;
-    out.push({ name: unquoted(line.slice(0, colon)), about: unquoted(line.slice(colon + 1)) });
-  }
-  return out;
+/** The workflow whose header's `modes:` the swipe control offers. */
+export const SWIPE_WORKFLOW = "swipe";
+
+const NONE: Choices = { depths: [], modes: [] };
+
+/** The choices the workflows in force give: each with `when:` for Depth; the `modes:` of the workflow `swipe` for Swipe (a map of a mode's name to its line). */
+export function choicesOf(workflows: readonly Pick<WorkflowView, "name" | "when" | "header">[]): Choices {
+  const depths = workflows.flatMap((w) => (w.when === undefined || w.when.trim() === "" ? [] : [{ name: w.name, about: w.when }]));
+  const modes = workflows.find((w) => w.name === SWIPE_WORKFLOW)?.header.modes;
+  return {
+    depths,
+    modes: modes !== null && typeof modes === "object" && !Array.isArray(modes) ? Object.entries(modes).flatMap(([name, about]) => (typeof about === "string" ? [{ name, about }] : [])) : [],
+  };
 }
 
-/** The choices of one kind of ask in force for `chat`, read when the control mounts and again when the chat changes; none until they are read, or where the file cannot be. */
-export function useChoices(client: Pick<RpeClient, "call">, chat: string, kind: keyof typeof CHOICE_FILES): readonly Choice[] {
-  const [choices, setChoices] = useState<readonly Choice[]>([]);
+/** The choices in force for `chat`, read when the controls mount and again when the chat changes; none until they are read, or where they cannot be. */
+export function useChoices(client: Pick<RpeClient, "call">, chat: string): Choices {
+  const [choices, setChoices] = useState<Choices>(NONE);
   useEffect(() => {
-    setChoices([]);
+    setChoices(NONE);
     let alive = true;
-    const { file, key } = CHOICE_FILES[kind];
-    client.call("GET /api/v1/files-in-force/*", { "*": file }, { query: { chat } }).then(
+    client.call("GET /api/v1/agents/workflows", {}, { query: { chat } }).then(
       (answer) => {
-        if (alive) setChoices(choicesOf(replyOf(answer).text, key));
+        if (alive) setChoices(choicesOf(replyOf(answer).workflows));
       },
       () => undefined,
     );
     return () => {
       alive = false;
     };
-  }, [chat, kind]);
+  }, [chat]);
   return choices;
 }
