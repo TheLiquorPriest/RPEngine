@@ -18,7 +18,7 @@ const reportShown = shape.object({ code: T, values: opt(shape.record(shape.json(
 
 const revisionShown = shape.named(
   "RevisionShown",
-  "A revision of a past turn he asked for: its id, the attempt begun for it and the turn it revises, his words, where it stands (running, applied as a new swipe, its text waiting for him to paste, failed, or discarded), the text its run wrote, what of the turns after it no longer applies on top of it, the stretch applied again on it, the sessions its run told, the swipe it stands as (its message and date), why it failed or the refusal of its swipe whole, and when it began and last ended.",
+  "A revision of a past turn he asked for: its id, the attempt begun for it and the turn it revises, his words, where it stands (running, applied as a new swipe, its text waiting for him to paste, failed, or discarded), the text its run wrote, what of the turns after it no longer applies on top of it, the stretch applied again on it, the sessions its run told, the swipe Lumiverse added for it (its message, its place among the message's swipes, its date and the hash of the text Lumiverse stored; one at most, ever), why it failed or the refusal of its swipe whole, and when it began and last ended.",
   shape.object({
     id: T,
     turn: shape.turnId(),
@@ -29,7 +29,7 @@ const revisionShown = shape.named(
     notApplied: shape.list(shape.object({ change: N, turn: T, op: T, lane: shape.oneOf(...LANES), reports: shape.list(reportShown), about: shape.list(T), value: shape.json() })),
     rebased: nullable(shape.object({ from: T, to: T, turns: shape.list(T) })),
     told: shape.list(T),
-    swipe: nullable(shape.object({ message: T, date: nullable(N) })),
+    swipe: nullable(shape.object({ message: T, index: shape.whole({ least: 0 }), date: nullable(N), hash: T })),
     error: nullable(T),
     created: N,
     ended: nullable(N),

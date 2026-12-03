@@ -48,7 +48,7 @@ test("step 30 adds the table of revisions and touches no row kept before; each r
     expect(pasted).toMatchObject({ status: "paste", text: "The lantern stays lit.", report: refused, ended: 150 });
     // Tried again: running once more, then applied with its swipe; the text it was given stays.
     expect(await writes.run((into) => endRevision(into, "user-ada", "rev-1", { status: "running" }, 160))).toMatchObject({ status: "running", text: "The lantern stays lit.", ended: null });
-    const applied: RevisionReport = { ...refused, swipe: { message: "m-reply", date: 170 }, error: null };
+    const applied: RevisionReport = { ...refused, swipe: { message: "m-reply", index: 1, date: 170, hash: "h-lantern" }, error: null };
     expect(await writes.run((into) => endRevision(into, "user-ada", "rev-1", { status: "applied", report: applied }, 170))).toEqual({ ...asked, id: "rev-1", status: "applied", text: "The lantern stays lit.", report: applied, created: 100, ended: 170 });
     // Another user's revision of that id is not touched; none by an id there is not.
     expect(await writes.run((into) => endRevision(into, "user-bo", "rev-1", { status: "discarded" }, 180))).toBeNull();

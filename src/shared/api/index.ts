@@ -3372,7 +3372,7 @@ export interface ReviewCardReply {
   imported: { id: string; kind: string; at: number; data: JsonValue }[];
 }
 
-/** A revision of a past turn he asked for: its id, the attempt begun for it and the turn it revises, his words, where it stands (running, applied as a new swipe, its text waiting for him to paste, failed, or discarded), the text its run wrote, what of the turns after it no longer applies on top of it, the stretch applied again on it, the sessions its run told, the swipe it stands as (its message and date), why it failed or the refusal of its swipe whole, and when it began and last ended. */
+/** A revision of a past turn he asked for: its id, the attempt begun for it and the turn it revises, his words, where it stands (running, applied as a new swipe, its text waiting for him to paste, failed, or discarded), the text its run wrote, what of the turns after it no longer applies on top of it, the stretch applied again on it, the sessions its run told, the swipe Lumiverse added for it (its message, its place among the message's swipes, its date and the hash of the text Lumiverse stored; one at most, ever), why it failed or the refusal of its swipe whole, and when it began and last ended. */
 export interface RevisionShown {
   id: string;
   turn: TurnId;
@@ -3383,7 +3383,7 @@ export interface RevisionShown {
   notApplied: ({ change: number; turn: string; op: string; lane: "story" | "engine"; reports: { code: string; values?: { [key: string]: JsonValue } }[]; about: string[]; value: JsonValue })[];
   rebased: { from: string; to: string; turns: string[] } | null;
   told: string[];
-  swipe: { message: string; date: number | null } | null;
+  swipe: { message: string; index: number; date: number | null; hash: string } | null;
   error: string | null;
   created: number;
   ended: number | null;

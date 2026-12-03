@@ -343,8 +343,12 @@ export function turnArea(takes: TurnTakes): TurnArea {
       await lane.preload();
       preparer = new Preparer({ store, user: owner, write: (write, label) => at.writes.run(() => write(), label), log: at.log });
     },
-    // Once RPE listens, the chats this build cannot fold from a snapshot yet are made ready, a stretch at a time.
-    started: () => preparer?.start(),
+    // Once RPE listens, the chats this build cannot fold from a snapshot yet are made ready, a stretch at a time; and a revision whose swipe
+    // Lumiverse added before RPE stopped is finished, each chat once it is ready, beside the rest of the start and never holding it.
+    started: () => {
+      preparer?.start();
+      void turns?.lane.finishRevisions(async (user, chat) => await preparer?.ready(user, chat));
+    },
     stopping: async () => {
       await preparer?.stop();
       // RPE's own stop: the runs RPH stops say so, and their wrap-up lands before the app closes its writes and its database.
