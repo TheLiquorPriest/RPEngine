@@ -2128,7 +2128,7 @@ The exact stack an agent gets in a chat, part by part, each with the file it com
 
 ### `GET /api/v1/files-updates`
 
-The user's own files that stand behind the shipped files of their names: each a copy made from a shipped text that updates have changed since or taken away, so what they brought is not in it and does not reach his agents. For each: where it is, when the update came, how much it changed, whether its changes would merge into the copy cleanly or leave places to settle, whether the copy is the shipped text unchanged, and whether he settled it already. Of the user's own level and the levels of the chat named, or of every chat's with none; only each level's top and its folders of guidance are read. With `path`, one file alone, with the update's changes line by line and the merged text. Nothing is written.
+The user's own files that stand behind the shipped files of their names: each a copy made from a shipped text that updates have changed since or taken away, so what they brought is not in it and does not reach his agents. For each: where it is, when the update came, how much it changed, whether its changes would merge into the copy cleanly or leave places to settle, whether the copy is the shipped text unchanged, and whether he settled it already. A copy of a shipped file the shippers' moves lists move to a new name is listed with the new place at its own level and what carrying it there comes to (whether a file of his stands there already, the names of his config it carries, the merge at the new name); one of a file they split, with where its parts went; and what of the lists is offered nothing, with why. Of the user's own level and the levels of the chat named, or of every chat's with none; only each level's top and its folders of guidance are read. With `path`, one file alone, with the update's changes line by line and the merged text. Nothing is written.
 
 | | |
 |---|---|
@@ -2141,7 +2141,7 @@ The user's own files that stand behind the shipped files of their names: each a 
 
 ### `POST /api/v1/files-updates/apply`
 
-Does with an update that waits for one of the user's own files what he chose: `merge` writes his file with the update's changes brought into it (the text before is kept as an earlier version), and where the merge leaves places to settle writes nothing and answers the merged text with them marked; `shipped` takes his file away so the shipped one is in force, his text kept as an earlier version; `keep` leaves his file as it is and settles the update for it, until a later one changes the shipped file; `text` writes a text he settled by hand. A copy he never changed, and a merge that comes out the shipped file itself, are taken away as `shipped` does. A file that changed since `expect` was read is answered 409 with its `hash` now, and nothing is done.
+Does with an update that waits for one of the user's own files what he chose: `merge` writes his file with the update's changes brought into it (the text before is kept as an earlier version), and where the merge leaves places to settle writes nothing and answers the merged text with them marked; `shipped` takes his file away so the shipped one is in force, his text kept as an earlier version; `keep` leaves his file as it is and settles the update for it, until a later one changes the shipped file; `text` writes a text he settled by hand; `carry`, for a copy of a shipped file the shippers' moves lists move to a new name, writes the merge (or with `text` the text he settled) at the new name at his own level, carries his config's names of the old item, and takes the copy away where it stood, its text kept as an earlier version; where the merge leaves places to settle it writes nothing and answers the merged text, and a file of his at the new place is never written over. A copy he never changed, and a merge that comes out the shipped file itself, are taken away as `shipped` does. A file that changed since `expect` was read is answered 409 with its `hash` now, and nothing is done.
 
 | | |
 |---|---|
@@ -6344,15 +6344,15 @@ export interface FileUpdate {
   added: number;
   /** Lines the updates took out of it. */
   removed: number;
-  /** What merging the updates' changes into the copy would come to; null where no merge is offered (`base` false, or `gone`). */
+  /** What merging the updates' changes into the copy would come to; null where no merge is offered (`base` false, or `gone`). For a moved file, what merging them into the copy at its new name comes to: the shipped text it was made from, the copy, and the shipped file at the new name. */
   merge: { clean: boolean; conflicts: number; same: boolean } | null;
   /** When the user settled it (took the update into it, or chose to keep it as it is), where no update changed the shipped file since; null while it waits. */
   settled: number | null;
-  /** Where an update moved the shipped file to a new name (the shippers' moves lists): the new place, and what carrying the copy there would take with it. */
-  moved?: { to: string; shipped: string; taken: boolean; configs: ({ level: LayerLevel; key: "stack.off" | "stack.pins"; entry: string })[] };
-  /** Where an update split the shipped file into others (the shippers' moves lists): the shipped files its parts went to. Said, never carried. */
+  /** Where an update took the shipped file away and the shippers' moves lists move it to a new name: the new place, and what carrying the copy there would take with it. Carrying writes the merge at the new place, carries his config's names, and takes the copy away where it stood, its text kept as an earlier version. */
+  moved?: { to: string; shipped: string; taken: boolean; placed: boolean; configs: ({ level: LayerLevel; key: "stack.off" | "stack.pins"; entry: string; to: string })[]; readBy: string[]; blocked: string | null };
+  /** Where the shippers' moves lists split the shipped file into others: the shipped files its parts went to. Said, never carried. */
   splitInto?: string[];
-  /** Asked for one file: what the updates changed of the shipped file, line by line, from the text the copy was made from to the shipped file now. */
+  /** Asked for one file: what the updates changed of the shipped file, line by line, from the text the copy was made from to the shipped file now (for a moved file, to the shipped file at the new name). */
   lines?: DiffRow[];
   /** Asked for one file: the merged text, with the places left to settle marked; null where no merge is offered. */
   merged?: MergedText | null;
@@ -6369,18 +6369,24 @@ export interface FileUpdateApplied {
   level: "global" | "character" | "chat";
   /** A chat whose view names the file; null for a file of every chat. */
   chat: string | null;
-  /** `merged`: the file was written with the update's changes brought into it. `shipped`: the file was taken away and the shipped one is in force (also where a merge came out the shipped file itself, or the copy was never changed). `kept`: the file stands as it was, and the update is settled for it. `written`: the text sent was written. `none`: the merge left places to settle, so nothing was written and `merged` holds the text with them marked. */
-  did: "merged" | "shipped" | "kept" | "written" | "none";
-  /** The file's hash now; null where it was taken away. */
+  /** `merged`: the file was written with the update's changes brought into it. `shipped`: the file was taken away and the shipped one is in force (also where a merge came out the shipped file itself, or the copy was never changed; for a moved file, the shipped file at the new name, `to`). `kept`: the file stands as it was, and the update is settled for it. `written`: the text sent was written. `carried`: a moved file's copy was written at its new name (`to`) with the update's changes, its config names carried, and the copy taken away where it stood. `none`: the merge left places to settle, so nothing was written and `merged` holds the text with them marked. */
+  did: "merged" | "shipped" | "kept" | "written" | "carried" | "none";
+  /** The file's hash now (for `carried`, the file at the new name's); null where it was taken away. */
   hash: string | null;
   /** Whether an update took away the shipped file this one stood in place of: where it did, no file of the name is in force once this one is taken away. */
   gone: boolean;
   /** The earlier version that keeps the file's text as it was before this (its time, as the versions route names it), where this replaced or removed that text; null otherwise. */
   version: number | null;
-  /** The file as the listing now shows it; null where it was taken away. */
+  /** The file as the listing now shows it (for `carried`, the file at the new name); null where it was taken away. */
   file: TreeFileRow | null;
   /** For `none`: the merged text with the places to settle marked; null otherwise. */
   merged: MergedText | null;
+  /** For a moved file carried or taken away: where the file in force now is, the user's at the new name (`carried`) or the shipped one there (`shipped`). */
+  to?: string;
+  /** For a moved file carried or taken away: how many entries of the user's config at its level that named the old item now name the new one. For a config's settings carried: how many were. */
+  names?: number;
+  /** For a moved file carried or taken away: the config whose names of the old file were carried to the new one, where any were. */
+  config?: string;
 }
 ```
 
@@ -6392,14 +6398,14 @@ One of the user's own files that stands behind the shipped file of its name, and
 export interface FileUpdateApplyAsk {
   /** The chat whose view names the file; none for a file of every chat. */
   chat?: string | null;
-  /** The file's path in that view, as the list gives it. */
+  /** The file's path in that view, as the list gives it; with `carry`, a config's path to carry its settings that name moved files. */
   path: string;
   /** The level the user's own file is at, where `path` names another level's file of its name; left out, the file at `path` itself. */
   level?: "global" | "character" | "chat";
   how: FileUpdateHow;
   /** The `hash` the list gave for the file. Nothing is written or removed unless the file is still as it was then: if it has changed since (or is gone), the answer is 409 with `hash`, the file's hash now (null where it is gone). Left out, the file as this call reads it. */
   expect?: string;
-  /** With `text`: the whole text to write, the merge as he settled it. */
+  /** With `text`: the whole text to write, the merge as he settled it. With `carry`: the whole text to write at the new name, as he settled it; left out, the merge. */
   text?: string;
 }
 ```
@@ -6414,7 +6420,7 @@ export type FileUpdateHow = "merge" | "shipped" | "keep" | "text" | "carry";
 
 ### `FileUpdatesReply`
 
-The user's own files that stand behind the shipped files of their names, those he settled among them, how many wait, and what he settled since the last update.
+The user's own files that stand behind the shipped files of their names, those he settled among them, how many wait, what he settled since the last update, and what of the shippers' moves lists is offered nothing.
 
 ```ts
 export interface FileUpdatesReply {
@@ -6423,6 +6429,10 @@ export interface FileUpdatesReply {
   files: FileUpdate[];
   /** Every file whose update he settled since the last update that changed a shipped file, oldest first, whether or not it still stands behind; none where one file alone was asked for. */
   done: SettledFile[];
+  /** Each config of the user's, at his global level and the levels read, whose settings name shipped files that moved, waiting to be carried to the new names; with `path` naming a config, that one. */
+  settings: MovedSettings[];
+  /** Each entry of the shippers' moves lists (`@shipped/moves/*.yml`) that is offered nothing, with why: a copy of the file it names is listed as its shipped file being taken away, with nothing to carry it to. */
+  moveProblems: MoveProblem[];
 }
 ```
 
@@ -8382,6 +8392,46 @@ Whether a model takes pictures, and where that came from.
 export interface ModelPictures {
   takes: boolean;
   from: "user" | "pi" | "connection";
+}
+```
+
+### `MovedSettings`
+
+One of the user's configs whose settings name shipped files the shippers' moves lists moved: until he carries them, those settings no longer reach the files under their new names. Carrying them (an apply of the config's path with `carry`) writes each new name in place of the old in one write, the config's old text kept as an earlier version.
+
+```ts
+export interface MovedSettings {
+  /** A chat whose view names the config by `path`, to send with it; null for the global level's. */
+  chat: string | null;
+  /** Every chat whose view holds the config: none for the global level's, one for a chat's, each chat of the character for a character's. */
+  chats: string[];
+  /** The config's path in that chat's view. */
+  path: string;
+  level: "global" | "character" | "chat";
+  /** The folder of the character (or group) its level is or sits in; null for the global level's. */
+  character: string | null;
+  /** For a chat's config, the chat's folder; null otherwise. */
+  folder: string | null;
+  /** The SHA-256 of the config now: send it as an apply's `expect`. */
+  hash: string;
+  /** Each setting of the config that names a moved file. */
+  names: ({ key: "stack.off" | "stack.pins"; entry: string; to: string; from: string; moved: string })[];
+}
+```
+
+### `MoveProblem`
+
+An entry of the shippers' moves lists that is offered nothing, and why: the list does not read (`unread`), an entry is not of the list's shape (`malformed`), a `from` is named twice (`twice`), a chain of moves comes back on itself (`loop`), or the shipped level does not hold the file a move ends at (`missing`).
+
+```ts
+export interface MoveProblem {
+  /** The list, by its path below the shipped level (`moves/rpe.yml`). */
+  list: string;
+  /** The entry's `from`; null for the list as a whole. */
+  from: string | null;
+  kind: "unread" | "malformed" | "twice" | "loop" | "missing";
+  /** For `unread`, the parser's words; for `missing`, the file the move ends at; for `malformed` of the list's `moves` or `splits`, that key; null otherwise. */
+  detail: string | null;
 }
 ```
 

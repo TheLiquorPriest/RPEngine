@@ -63,3 +63,8 @@ export function updateKey(file: Pick<FileUpdate, "chat" | "path">): string {
 export function inViewOf(file: Pick<FileUpdate, "level" | "chats">, chat: string | null): boolean {
   return file.level === "global" || (chat !== null && file.chats.includes(chat));
 }
+
+/** How many of those files that wait stand in place of a shipped file that moved to a new name: the notice counts them with the changed ones. */
+export function movedWaiting(reply: Pick<FileUpdatesReply, "files">): number {
+  return reply.files.filter((f) => f.settled === null && f.moved !== undefined).length;
+}

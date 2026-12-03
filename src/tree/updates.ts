@@ -174,14 +174,50 @@ export interface FileUpdate {
   merge: { clean: boolean; conflicts: number; same: boolean } | null;
   settled: number | null;
   /**
-   * Where the shippers' moves lists move the shipped file to a new name: the new place at his own level (`to`), the shipped file
-   * there, whether his own file stands there already, and each entry of his own configs that names the old item.
+   * Where the shippers' moves lists move the shipped file an update took away to a new name: the new place at his own level (`to`; where
+   * his level has no place for it, `placed` is false and `to` is the shipped file), the shipped file there, whether a file of his own
+   * stands there already, each entry of his own config at the file's level that names the old item and what carrying writes in its
+   * place, the agents whose stacks his copy joins where it stands, and why carrying cannot be done now (his config's names cannot be
+   * written as they stand; null where it can).
    */
-  moved?: { to: string; shipped: string; taken: boolean; configs: { level: LayerLevel; key: "stack.off" | "stack.pins"; entry: string }[] };
+  moved?: { to: string; shipped: string; taken: boolean; placed: boolean; configs: MovedName[]; readBy: string[]; blocked: string | null };
   /** Where the moves lists split the shipped file into others: the shipped files its parts went to. Said, never carried. */
   splitInto?: string[];
   lines?: DiffLine[];
   merged?: { text: string; conflicts: MergeConflict[] } | null;
+}
+
+/** An entry of the user's own config that names a moved file's old item: the level whose config holds it, the key, the entry as written, and what carrying writes in its place. */
+export interface MovedName {
+  level: LayerLevel;
+  key: "stack.off" | "stack.pins";
+  entry: string;
+  to: string;
+}
+
+/** A setting of the user's that names a shipped file the moves lists moved: the key, the entry as written, what carrying writes in its place, and the shipped file it named and the one it moved to, by their paths in the view. */
+export interface SettingName {
+  key: "stack.off" | "stack.pins";
+  entry: string;
+  to: string;
+  from: string;
+  moved: string;
+}
+
+/**
+ * One of the user's configs whose settings name shipped files the moves lists moved, as the list of updates gives it: where it is (as a
+ * file of the list is), its hash (an apply's `expect`), and each such name. Until he carries them, those settings no longer reach the
+ * files under their new names.
+ */
+export interface MovedSettings {
+  chat: string | null;
+  chats: string[];
+  path: string;
+  level: "global" | "character" | "chat";
+  character: string | null;
+  folder: string | null;
+  hash: string;
+  names: SettingName[];
 }
 
 /** A file of the user's whose update he settled since the last update, as the list of updates gives it: where it is, and when he settled it. */
@@ -195,5 +231,5 @@ export interface SettledFile {
   at: number;
 }
 
-/** What an apply did. `none`: a merge that left places to settle, so nothing was written and the merged text is answered. */
-export type UpdateDid = "merged" | "shipped" | "kept" | "written" | "none";
+/** What an apply did. `none`: a merge that left places to settle, so nothing was written and the merged text is answered. `carried`: a moved file's copy written at its new name, and taken away where it stood. */
+export type UpdateDid = "merged" | "shipped" | "kept" | "written" | "carried" | "none";
