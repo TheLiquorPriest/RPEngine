@@ -2778,7 +2778,7 @@ Worked example:
 
 #### reality_link
 
-Links the reality the call names (reality, which this tool needs) to a stored world, or to another revision of its own: from now on its state is read against that world, with its own clock and everyone in it as they are. The chat's own reality cannot be linked. A thing of a kind that world does not define stays there as it is, listed as not applying, and the answer names it. A swipe of this reply takes the link back.
+Links the reality the call names (reality, which this tool needs) to a stored world, or to another revision of its own: from now on its state is read against that world, with its own clock and everyone in it as they are. The chat's own reality cannot be linked. A thing of a kind that world does not define stays there as it is, listed as not applying: that world's rules pass over it, and what you set on it yourself still holds. A swipe of this reply takes the link back.
 
 What a reality is: the guide (tool_search with guide "realities").
 
