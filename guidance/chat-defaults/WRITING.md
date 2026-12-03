@@ -18,7 +18,7 @@ Where the turn was played, `scene` holds what happened, beat by beat, with the l
 
 ## For the Author: who writes
 
-Who writes a reply is yours to decide, reply by reply, and you say it in the line that follows your intent record (`TURN.md`, step 3). Your workflow mostly decides it, and then its length. Whoever writes, every word the player is shown is yours to answer for.
+Who writes a reply is yours to decide, reply by reply, and you say it in the line that follows your intent record (`TURN.md`, part 3). Your workflow mostly decides it, and then its length. Whoever writes, every word the player is shown is yours to answer for.
 
 - **`line`:** the character writes it, its person's words and nothing else, as the part `reply` of the reply's draft. A character's session speaks and acts; it never writes narration or prose, so a reply that wants a word of either is not `line`'s.
 - **`ruling`:** you write it, out of character, plainly.

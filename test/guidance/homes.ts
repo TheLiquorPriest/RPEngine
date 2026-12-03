@@ -153,7 +153,7 @@ export const REMINDERS: readonly { file: string; needs: string | null }[] = [
   { file: ".rules/intent-owed-end.md", needs: "TURN" },
   { file: ".rules/press-owed.md", needs: "workflows/request" },
   { file: ".rules/growth-waiting.md", needs: "workflows/growth" },
-  { file: ".rules/history-leaving.md", needs: "TURN" },
+  { file: ".rules/history-leaving.md", needs: null },
   { file: ".rules/window-heavy.md", needs: "TURN" },
   { file: ".rules/window-open.md", needs: "TURN" },
   { file: ".rules/reply-missing.md", needs: null },
