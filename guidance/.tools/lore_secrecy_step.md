@@ -6,4 +6,4 @@ arguments:
   book: "The book's id."
   version: "The version lore_secrecy_book gave: a book or move that changed since is refused as a conflict."
 ---
-Takes one step of a book's move to secret marks, as the secrecy page does: apply, confirm or restore secrecy as it was. Each step writes many entries of the user's own books. RPE writes the user's lore only on his word: ask him first, showing which entry and what will be written, and call this once he has said yes. Read the book with lore_secrecy_book first, and give the version you read.
+Takes one step of a book's move to secret marks, as the secrecy page does: apply, confirm or restore secrecy as it was. Each step writes many entries of the user's own books. RPE writes the user's lore only on their word: ask them first, showing which entry and what will be written, and call this once they have said yes. Read the book with lore_secrecy_book first, and give the version you read.

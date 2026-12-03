@@ -4075,7 +4075,7 @@ Worked example:
 
 #### lore_fields_set
 
-Sets RPE's own fields on one entry of the user's World Info books, as Build → Lore's Save does: its visibility, links and aliases. Nothing else of the entry is written: not its text, nor its keys, nor the rest of its extension data. RPE writes the user's lore only on his word, so ask him first, showing him which entry and the fields it will hold, and call this once he has said yes. An entry that changed in Lumiverse since you read it is not written, and the answer says so: read it again. The write is kept with the entry before and after, so the user can put it back from the Lore page.
+Sets RPE's own fields on one entry of the user's World Info books, as Build → Lore's Save does: its visibility, links and aliases. Nothing else of the entry is written: not its text, nor its keys, nor the rest of its extension data. RPE writes the user's lore only on their word, so ask them first, showing them which entry and the fields it will hold, and call this once they have said yes. An entry that changed in Lumiverse since you read it is not written, and the answer says so: read it again. The write is kept with the entry before and after, so the user can put it back from the Lore page.
 
 Changes what its receipt names.
 
@@ -4157,7 +4157,7 @@ Worked example:
 
 #### lore_save
 
-Saves a passage of the chat as a new lore entry in the draft of the world the chat plays, as the chat's Save to lore does: the entry's source is the message it came from, its title is its first words, and nothing is committed; the user edits it in Build. RPE writes the user's lore only on his word, so ask him first, showing him the passage that will be saved, and call this once he has said yes. A chat that plays no world is refused, and the same title twice gets a fresh id.
+Saves a passage of the chat as a new lore entry in the draft of the world the chat plays, as the chat's Save to lore does: the entry's source is the message it came from, its title is its first words, and nothing is committed; the user edits it in Build. RPE writes the user's lore only on their word, so ask them first, showing them the passage that will be saved, and call this once they have said yes. A chat that plays no world is refused, and the same title twice gets a fresh id.
 
 Changes what its receipt names.
 
@@ -4197,7 +4197,7 @@ Worked example:
 
 #### lore_proposal_answer
 
-Answers a proposal for the user's lore as his own act, as the Lore page does. Accepting writes one entry: a new one in his book, or an edit to one of his books' or his world's, checked against the entry as it stood when the draft was made. RPE writes the user's lore only on his word, so ask him first, showing him what will be written (the proposed text, with any edit of yours) and where, and call this once he has said yes. Dismissing writes nothing. An entry that changed meanwhile is not written, and the proposal then says why. A proposal already decided is not decided again. The user can put an accepted write back from the Lore page.
+Answers a proposal for the user's lore as their own act, as the Lore page does. Accepting writes one entry: a new one in their book, or an edit to one of their books' or their world's, checked against the entry as it stood when the draft was made. RPE writes the user's lore only on their word, so ask them first, showing them what will be written (the proposed text, with any edit of yours) and where, and call this once they have said yes. Dismissing writes nothing. An entry that changed meanwhile is not written, and the proposal then says why. A proposal already decided is not decided again. The user can put an accepted write back from the Lore page.
 
 Changes what its receipt names.
 
@@ -4223,7 +4223,7 @@ Worked example:
 
 #### lore_mark
 
-Does Make secret and Make public on one entry of the user's World Info books, as Build's Lore page does: the change is written as secret marks into the entry's text and nothing else of it. RPE writes the user's lore only on his word: ask him first, showing which entry and what will be written, and call this once he has said yes. An entry that changed in Lumiverse since you read it is not written, and the answer says so: read it again.
+Does Make secret and Make public on one entry of the user's World Info books, as Build's Lore page does: the change is written as secret marks into the entry's text and nothing else of it. RPE writes the user's lore only on their word: ask them first, showing which entry and what will be written, and call this once they have said yes. An entry that changed in Lumiverse since you read it is not written, and the answer says so: read it again.
 
 Changes what its receipt names.
 
@@ -4249,7 +4249,7 @@ Worked example:
 
 #### lore_index_entry_write
 
-Writes the world's lore index (lore_index_read) as an entry of the user's books, as Build's Lore page does: the entry written before, where it is still at the revision Build left it at (one changed in Lumiverse since is refused as a conflict), else a new entry of the book named. It is not the indexer's own lore_index_write, which records an indexing run's lines. RPE writes the user's lore only on his word: ask him first, showing which entry and what will be written, and call this once he has said yes.
+Writes the world's lore index (lore_index_read) as an entry of the user's books, as Build's Lore page does: the entry written before, where it is still at the revision Build left it at (one changed in Lumiverse since is refused as a conflict), else a new entry of the book named. It is not the indexer's own lore_index_write, which records an indexing run's lines. RPE writes the user's lore only on their word: ask them first, showing which entry and what will be written, and call this once they have said yes.
 
 Changes what its receipt names.
 
@@ -4305,7 +4305,7 @@ Worked example:
 
 #### lore_secrecy_step
 
-Takes one step of a book's move to secret marks, as the secrecy page does: apply, confirm or restore secrecy as it was. Each step writes many entries of the user's own books. RPE writes the user's lore only on his word: ask him first, showing which entry and what will be written, and call this once he has said yes. Read the book with lore_secrecy_book first, and give the version you read.
+Takes one step of a book's move to secret marks, as the secrecy page does: apply, confirm or restore secrecy as it was. Each step writes many entries of the user's own books. RPE writes the user's lore only on their word: ask them first, showing which entry and what will be written, and call this once they have said yes. Read the book with lore_secrecy_book first, and give the version you read.
 
 Changes what its receipt names.
 
@@ -4457,7 +4457,7 @@ Worked example:
 
 #### lore_put_back
 
-Puts an entry back as it was before one of RPE's writes (an entry RPE made is taken away; one of the user's world goes back as the world's next revision), under the same check as a write: it is refused where the entry changed since. RPE writes the user's lore only on his word: ask him first, showing which entry and what will be written, and call this once he has said yes.
+Puts an entry back as it was before one of RPE's writes (an entry RPE made is taken away; one of the user's world goes back as the world's next revision), under the same check as a write: it is refused where the entry changed since. RPE writes the user's lore only on their word: ask them first, showing which entry and what will be written, and call this once they have said yes.
 
 Changes what its receipt names.
 
@@ -4505,7 +4505,7 @@ Worked example:
 
 #### migration_switch_on
 
-Switches one of the user's attached files (from the previous build) on, as the Migration page's press does: GUIDANCE.md as AGENTS.md at the user's level, an agent where agents are read, a skill where skills are read; the attached file and its original stay under imported/ word for word. A file of that name already in force there is never written over: the answer says it was left off, with both texts, for the user to choose. These are the user's own acts on the Migration page: ask him first, say what will be written, and call this once he has said yes.
+Switches one of the user's attached files (from the previous build) on, as the Migration page's press does: GUIDANCE.md as AGENTS.md at the user's level, an agent where agents are read, a skill where skills are read; the attached file and its original stay under imported/ word for word. A file of that name already in force there is never written over: the answer says it was left off, with both texts, for the user to choose. These are the user's own acts on the Migration page: ask them first, say what will be written, and call this once they have said yes.
 
 Changes what its receipt names.
 
@@ -4523,7 +4523,7 @@ Worked example:
 
 #### migration_connection_pick
 
-Picks one of RPE's connections for the work one of the user's attached agents does, where the previous build's choice named a connection that lives in Lumiverse: written as the `model:` of the agent's attached file, and of the one in force where it is switched on, so that work uses it from then on. These are the user's own acts on the Migration page: ask him first, say what will be written, and call this once he has said yes.
+Picks one of RPE's connections for the work one of the user's attached agents does, where the previous build's choice named a connection that lives in Lumiverse: written as the `model:` of the agent's attached file, and of the one in force where it is switched on, so that work uses it from then on. These are the user's own acts on the Migration page: ask them first, say what will be written, and call this once they have said yes.
 
 Changes what its receipt names.
 
@@ -4543,7 +4543,7 @@ Worked example:
 
 #### migration_answer
 
-Answers the keep-or-discard question the previous build left a chat paused on: the answer is kept, and at once the held turns' changes land on their own turns with the later turns applied again on top, as the Migration page's press does. It is the user's choice and is answered once: an answered question is refused. These are the user's own acts on the Migration page: ask him first, say what will be written, and call this once he has said yes.
+Answers the keep-or-discard question the previous build left a chat paused on: the answer is kept, and at once the held turns' changes land on their own turns with the later turns applied again on top, as the Migration page's press does. It is the user's choice and is answered once: an answered question is refused. These are the user's own acts on the Migration page: ask them first, say what will be written, and call this once they have said yes.
 
 Changes what its receipt names.
 
@@ -4581,7 +4581,7 @@ Worked example:
 
 #### engine_book_remove
 
-Removes one engine book the previous build made for its worlds from Lumiverse, and takes it out of every chat it is attached to, through Lumiverse's own routes as the user, changing nothing else of any chat, as the Migration page's removal does. It cannot be undone, and RPE refuses it until the user has said, on the Migration page, that he will not go back: you never say that for him. These are the user's own acts on the Migration page: ask him first, say what will be written, and call this once he has said yes.
+Removes one engine book the previous build made for its worlds from Lumiverse, and takes it out of every chat it is attached to, through Lumiverse's own routes as the user, changing nothing else of any chat, as the Migration page's removal does. It cannot be undone, and RPE refuses it until the user has said, on the Migration page, that they will not go back: you never say that for them. These are the user's own acts on the Migration page: ask them first, say what will be written, and call this once they have said yes.
 
 Changes what its receipt names.
 
@@ -7354,7 +7354,7 @@ Worked example:
 
 #### files_list
 
-Lists a folder of the user's files, a page at a time, or searches them by name and by text, as the Files page does. Each entry says its name, its path, whether it is a folder, the level it stands at, and for a file its kind, its size, whether it applies to this chat, whether its name is switched off, whether the user may edit it, which shipped file it stands in place of, whether that shipped file has changed since the user wrote his, what RPH holds it out for, and what it found wrong in it. A page that does not reach the end gives `next`: ask again with it as `after`. Nothing is changed.
+Lists a folder of the user's files, a page at a time, or searches them by name and by text, as the Files page does. Each entry says its name, its path, whether it is a folder, the level it stands at, and for a file its kind, its size, whether it applies to this chat, whether its name is switched off, whether the user may edit it, which shipped file it stands in place of, whether that shipped file has changed since the user wrote theirs, what RPH holds it out for, and what it found wrong in it. A page that does not reach the end gives `next`: ask again with it as `after`. Nothing is changed.
 
 Reads; changes nothing.
 
@@ -7493,7 +7493,7 @@ Worked example:
 
 #### file_delete
 
-Deletes one of the user's own files or folders. This destroys, so ask the user before you call it: tell him which file, with its text before him (open it with file_open and show him what is in it), and call file_delete only once he has said yes. The earlier versions of the file are kept, unless you ask for them to go too. A shipped file cannot be deleted: its name is switched off at the level instead, and the shipped file stays. A folder that holds files is deleted only with `contents`.
+Deletes one of the user's own files or folders. This destroys, so ask the user before you call it: tell them which file, with its text before them (open it with file_open and show them what is in it), and call file_delete only once they have said yes. The earlier versions of the file are kept, unless you ask for them to go too. A shipped file cannot be deleted: its name is switched off at the level instead, and the shipped file stays. A folder that holds files is deleted only with `contents`.
 
 Changes what its receipt names.
 
@@ -7515,14 +7515,14 @@ Worked example:
 
 #### file_compare
 
-Compares one of the user's files with the shipped file of its name, with what an update changed in that shipped file since the user wrote his own, or with an earlier version of it. It gives every line that differs, as added or removed, with the line it stands at in the text that comes after. Nothing is changed.
+Compares one of the user's files with the shipped file of its name, with what an update changed in that shipped file since the user wrote their own, or with an earlier version of it. It gives every line that differs, as added or removed, with the line it stands at in the text that comes after. Nothing is changed.
 
 Reads; changes nothing.
 
 | Argument | Shape | Needed | What it is |
 |---|---|---|---|
 | `path` | text | yes | The path of the user's file, as files_list gives it. |
-| `with` | one of shipped, update, version |  | What to compare it with: shipped (the shipped file of its name), update (what updates changed in the shipped file since the user wrote his) or version (an earlier version of it kept). Left out, shipped. |
+| `with` | one of shipped, update, version |  | What to compare it with: shipped (the shipped file of its name), update (what updates changed in the shipped file since the user wrote theirs) or version (an earlier version of it kept). Left out, shipped. |
 | `at` | whole number |  | With `version`: the time of the version, as the list gives it. Left out, the versions kept are listed. |
 | `chat` | text |  | The chat it works on, by its id (chats_list gives them). Leave it out to work on this thread's chat. |
 | `level` | one of shipped, global, character, chat |  | Not used: the path names the level. |
@@ -7684,7 +7684,7 @@ Worked example:
 
 #### file_updates_list
 
-Lists the user's own files that stand behind the shipped file of their name. An update lays the shipped files again and never changes a file of the user's. So a copy the user made of a shipped file (a definition saved as his own, an instruction file, a rule) stands in its place as he left it: what later updates brought to the shipped file is not in it, and does not reach his agents. For each such file the answer's data says where it is, when the update came, how many lines it added to the shipped file and took out of it, whether his copy is the earlier shipped file with nothing of his own in it (`untouched`), whether the update's changes go into his file cleanly or leave places both he and the update changed (`merge`), whether RPE can tell which shipped text his copy was made from (`base`), whether it is a file he made before an update brought a shipped file under its name (`arrived`: nothing to merge; he can compare the two, take the shipped file in its place, or keep his), and when he settled it, where he has. A copy of a shipped file that moved to a new name has `moved`: its new place at its own level, whether a file of his stands there already (`taken`: it is not carried over it), the names of his config that carrying would change, and who reads the copy where it stands; its merge is the one at the new name. A copy of a shipped file whose parts went to other files has `splitInto`, those files: a split is said, never carried. Each config of his whose settings (`stack.off`, `stack.pins`) name a shipped file that moved is listed under `settings`, at every level that holds one, copy or no copy: until he carries them, those settings no longer reach the file under its new name. With `path` it gives one file's changes line by line and the merged text, each place to settle between marker lines. Nothing is changed.
+Lists the user's own files that stand behind the shipped file of their name. An update lays the shipped files again and never changes a file of the user's. So a copy the user made of a shipped file (a definition saved as their own, an instruction file, a rule) stands in its place as they left it: what later updates brought to the shipped file is not in it, and does not reach their agents. For each such file the answer's data says where it is, when the update came, how many lines it added to the shipped file and took out of it, whether their copy is the earlier shipped file with nothing of their own in it (`untouched`), whether the update's changes go into their file cleanly or leave places both the user and the update changed (`merge`), whether RPE can tell which shipped text their copy was made from (`base`), whether it is a file they made before an update brought a shipped file under its name (`arrived`: nothing to merge; they can compare the two, take the shipped file in its place, or keep theirs), and when they settled it, where they have. A copy of a shipped file that moved to a new name has `moved`: its new place at its own level, whether a file of theirs stands there already (`taken`: it is not carried over it), the names of the user's config that carrying would change, and who reads the copy where it stands; its merge is the one at the new name. A copy of a shipped file whose parts went to other files has `splitInto`, those files: a split is said, never carried. Each config of theirs whose settings (`stack.off`, `stack.pins`) name a shipped file that moved is listed under `settings`, at every level that holds one, copy or no copy: until the user carries them, those settings no longer reach the file under its new name. With `path` it gives one file's changes line by line and the merged text, each place to settle between marker lines. Nothing is changed.
 
 Reads; changes nothing.
 
@@ -7704,14 +7704,14 @@ Worked example:
 
 #### file_update_apply
 
-Does for one of the user's own files what he chose about an update that waits for it. An update never changes a file of the user's by itself, and neither do you. This writes over his file or takes it away, so ask him before you call it, with what would change before him: file_updates_list names the files, and with `path` gives what the update changed in one and what a merge comes to. Call this only once he has said which he wants for that file. `merge` writes his file with the update's changes and his own. Where both changed the same lines it writes nothing, and answers the merged text with each such place between marker lines: show him each place with his lines and the update's, and write what he decides with `how` text. A copy he changed nothing in holds nothing of his, so `merge` takes it away and leaves the shipped file in force, as `shipped` does. `carry` is for a copy whose shipped file moved to a new name (file_updates_list gives `moved`): it writes the merge at the new name, at the copy's own level, carries the names his config gives the old file, and takes the copy away where it stands; where both changed the same lines it writes nothing and answers the merged text, as `merge` does, and you write what he decides with `how` carry and `text`. It never writes over a file of his at the new name. `carry` with the path of one of his configs (file_updates_list gives them under `settings`) writes the new names of moved files in place of the old in that config's settings, in one write. `keep` changes no file. The text his file held is kept as an earlier version whenever it is written over or taken away, and the Files page's versions list brings it back.
+Does for one of the user's own files what they chose about an update that waits for it. An update never changes a file of the user's by itself, and neither do you. This writes over their file or takes it away, so ask them before you call it, with what would change before them: file_updates_list names the files, and with `path` gives what the update changed in one and what a merge comes to. Call this only once they have said which they want for that file. `merge` writes their file with the update's changes and their own. Where both changed the same lines it writes nothing, and answers the merged text with each such place between marker lines: show the user each place with their lines and the update's, and write what they decide with `how` text. A copy they changed nothing in holds nothing of theirs, so `merge` takes it away and leaves the shipped file in force, as `shipped` does. `carry` is for a copy whose shipped file moved to a new name (file_updates_list gives `moved`): it writes the merge at the new name, at the copy's own level, carries the names the user's config gives the old file, and takes the copy away where it stands; where both changed the same lines it writes nothing and answers the merged text, as `merge` does, and you write what they decide with `how` carry and `text`. It never writes over a file of theirs at the new name. `carry` with the path of one of their configs (file_updates_list gives them under `settings`) writes the new names of moved files in place of the old in that config's settings, in one write. `keep` changes no file. The text their file held is kept as an earlier version whenever it is written over or taken away, and the Files page's versions list brings it back.
 
 Changes what its receipt names.
 
 | Argument | Shape | Needed | What it is |
 |---|---|---|---|
-| `path` | text | yes | The user's file, by its path as file_updates_list gives it; with `how` carry, it may be one of his configs whose settings name moved files. |
-| `how` | one of merge, shipped, keep, text, carry | yes | merge: write his file with the update's changes and his own. shipped: take his file away, so that the shipped file of its name is in force. keep: leave his file as it is and settle the update for it, so that it is not offered again. text: write the text given in `text`, where a merge left places to settle. carry: for a copy of a shipped file that moved to a new name, write it at the new name at its own level with the update's changes and his own (or the text given in `text`), carry his config's names of the old file to the new one, and take his copy away where it stands. |
+| `path` | text | yes | The user's file, by its path as file_updates_list gives it; with `how` carry, it may be one of their configs whose settings name moved files. |
+| `how` | one of merge, shipped, keep, text, carry | yes | merge: write their file with the update's changes and their own. shipped: take their file away, so that the shipped file of its name is in force. keep: leave their file as it is and settle the update for it, so that it is not offered again. text: write the text given in `text`, where a merge left places to settle. carry: for a copy of a shipped file that moved to a new name, write it at the new name at its own level with the update's changes and their own (or the text given in `text`), carry their config's names of the old file to the new one, and take their copy away where it stands. |
 | `hash` | text | yes | The hash file_updates_list gave for the file. A file that has changed since is neither written nor taken away, and the answer gives its hash now. |
 | `text` | text |  | With `how` text or carry: the file's whole text as the user settled it, every place decided and no marker line left in it. |
 | `chat` | text |  | The chat it works on, by its id (chats_list gives them). Leave it out to work on this thread's chat. |
