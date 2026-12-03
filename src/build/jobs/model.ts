@@ -4,7 +4,9 @@
 // both his to edit at the global level; it is given its input by name (`build:job:` and the Build job's id, through the areas' `views` hook) and proposes
 // through `world_propose`, beside the world family's reads, which are Build's tools for a job of no chat (the `jobTools` hook). Each call
 // of `world_propose` is checked by the kind and kept with the job at once, and the job ends with what its agent proposed when RPH's job
-// ends, done or at one of its limits. A cancel in Build cancels RPH's job. Nothing here writes to a world: he reviews and applies.
+// ends, done or at one of its limits. A piece the agent starts with `task` runs in the same RPH job (its `AgentRef.job`) and proposes
+// through the same tool: the job keeps who made each proposal, and tells a call that stood over another agent's whose it was (`propose_replaced`).
+// A cancel in Build cancels RPH's job. Nothing here writes to a world: he reviews and applies.
 // What a job's kind checked of its calls lives in this process alone, so a restart that cuts a job off leaves it interrupted in Build
 // ("run it again"), and its RPH job is started never to go on by itself after a restart (`afterRestart`), so it spends no call whose
 // proposals nothing would keep.
@@ -176,12 +178,12 @@ export class ModelJobs {
     return live !== undefined && live.job.user === user ? live : null;
   }
 
-  /** One call of `world_propose`: checked by the job's kind, kept with the job at once, and answered as data with the line that says it. */
+  /** One call of `world_propose`: checked by the job's kind, kept with the job at once with who made it (the job's agent, or a piece it started), and answered as data with the line that says it. */
   private async propose(args: JsonValue, user: string, agent: AgentRef): Promise<ToolResult> {
     const live = await this.liveOf(user, agent);
     const lines = linesOf(await userGuidance(this.deps.rph.files, user).part(BUILD_JOBS_PART));
     if (live === null) return { content: [{ type: "text", text: lines?.line("propose_no_job") ?? JSON.stringify({ proposed: false }) }], error: true };
-    const { answer, unusable } = await live.run.propose(objectOf(args), (line, fields) => lines?.line(line, fields));
+    const { answer, unusable } = await live.run.propose(objectOf(args), (line, fields) => lines?.line(line, fields), agent.id);
     live.calls += 1;
     const proposals = live.run.proposals((line, fields) => lines?.line(line, fields));
     live.job.report(1 - 1 / (live.calls + 1), { proposals });

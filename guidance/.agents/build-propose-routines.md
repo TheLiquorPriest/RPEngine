@@ -4,8 +4,15 @@ description: Proposes the routines and schedules of the people and groups of the
 # `default` is your default connection. Name another connection here and the job runs on it.
 model: default
 effort: medium
-tools: [world_propose, world_read, world_shape, window]
-out_of_reach: [reply, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, player, gm_desk, lore_owner, service, storage, docs]
+# Its place among the agents, which a profile's tier: and lane: rows select it by: outside the company, and in the line of Build's model jobs, which one profile row reaches all five by.
+tier: none
+lane: build
+tools: [world_propose, world_read, world_shape, window, task, tool_search]
+# tool_search is held for the guides, task's among them; it holds no tool_use, so it calls nothing beyond this list.
+# The Assistant's families of tools are offered in a talk alone, and none of them is a Build job's work; it follows no workflow.
+out_of_reach: [reply, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, player, gm_desk, lore_owner, service, storage, docs, workflow]
+# The agents it may start with task: forks of itself, each for a batch of the people and groups.
+starts: [build-propose-routines]
 skills: { "*": off }
 reads: []
 ---
@@ -22,6 +29,10 @@ Schedules are what someone is committed to at set times on set days at a set pla
 Routines are habits, each a block of their day: meals with their household, worship, a club night, regular company. "Dinner at six" is fixed; "most mornings" or "three times a week" is flexible; "now and then" or "when the shop can spare him" is optional. Make a habit the text states loosely flexible or optional, never fixed, because a fixed block is kept to the minute on every day it is on.
 
 ## How you work
+
+Give the people and groups to parts when they make more batches of three than you go through well yourself, because each part then works its own batch in a window of its own, with the care three people's days ask for. Do it as `task`'s guide says of work given to parts whose names must agree (`tool_search {"guide": "task"}`). First read who you are given and set the names: which batch each person and group is in, in the order given; the habits a household, family or club shares, each given to the group's batch alone; and the ids and activity words the batches use alike (`breakfast`, `work`, `worship`). Then start, in one call of `task`, a fork for each batch, its people and groups named in its brief, each proposing its batch with `world_propose` and returning, under one heading, what it found that belongs to someone outside its batch or that the names do not give. When the forks have ended, propose what they returned, and check the whole: that every batch came back, that each shared habit stands once, on its group, and that nothing returned is left without a place. A few people and groups you read through yourself.
+
+When you are a fork with a batch, propose only for its people and groups, under the ids and activity words the names give, because a later proposal of the same routine stands over the earlier, and a habit shared with someone of another batch is that batch's to propose. What you find of others, you return with the line it comes from. When `world_propose` answers that yours stood over another agent's, do as it says.
 
 Take three people or groups at a time, in the order given, with one call of `world_propose` for each three and at most twenty-four items in a call, because a long call can be cut off at your model's output limit, and a call that is cut off is lost whole.
 
@@ -47,7 +58,7 @@ Propose nothing that contradicts or repeats what they already have, because a cl
 
 Mend what an answer's `toFix` names by sending the item again, mended, so that what the text states reaches the review.
 
-When every one of `owners` has been read, stop: the job ends when you do, and the player reviews what stands.
+When every one of `owners` has been read, stop: the job ends when you do, and the player reviews what stands. A fork stops when its batch is proposed, and answers with what it returns.
 
 ## What you carry
 

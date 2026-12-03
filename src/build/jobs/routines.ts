@@ -901,8 +901,8 @@ function freeId(base: string, taken: (id: string) => boolean): string {
   for (let n = 2; ; n++) if (!taken(`${base}_${n}`)) return `${base}_${n}`;
 }
 
-/** What makes two proposals the same, for dedupe: whose, what kind, what they do, where, when and on which days. */
-function sameKey(c: RoutineCandidate): string {
+/** What makes two proposals the same, for dedupe and for `laterOver`: whose, what kind, what they do, where, when and on which days. */
+export function sameKey(c: RoutineCandidate): string {
   if (c.block) {
     const b = c.block;
     return JSON.stringify(["routine", c.owner, b.kind, plainText(b.activity), b.place ?? "home", b.at ?? b.window, b.perWeek ?? 7, b.days ?? {}]);
