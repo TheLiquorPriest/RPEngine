@@ -27,8 +27,8 @@ const APPENDIX_E: readonly string[] = [
   "workflows/swipe.md",
   "workflows/delete.md",
   "PRESET.md",
-  // Plan 3.2.2.2 §2.0: today's turn as workflows, the three the Author chooses and those its briefing is handed for a situation.
-  ...["direct", "assisted", "full", "edited", "earlier", "unplayed", "continue", "impersonate", "group", "request", "prefill", "migrated", "no-premise", "base-older", "growth"].map((name) => `workflows/${name}.md`),
+  // Plan 3.2.2.4 §2.1.3: the turn's workflows, the five the Author chooses and those its briefing is handed for a situation.
+  ...["line", "scene", "production", "skip", "ruling", "edited", "earlier", "unplayed", "continue", "impersonate", "group", "request", "prefill", "migrated", "no-premise", "base-older", "growth"].map((name) => `workflows/${name}.md`),
   ".rules/perceptions.md",
   // E.3: in force, then the examples
   ".rules/perceptions-owed.md",
@@ -60,7 +60,7 @@ const APPENDIX_E: readonly string[] = [
   ".agents/mapper.md",
   ".agents/assistant.md",
   // E.5
-  ...["sandbox", "long-input", "scene-end", "chapter-pass", "bootstrap", "casting", "lore-proposals", "places-and-maps", "economy", "items-and-wardrobe", "vehicles", "ruleset-and-sheets", "combat", "quests", "time", "groups"].map((name) => `.skills/${name}/SKILL.md`),
+  ...["outline", "campfire", "long-input", "scene-end", "chapter-pass", "bootstrap", "casting", "lore-proposals", "places-and-maps", "economy", "items-and-wardrobe", "vehicles", "ruleset-and-sheets", "combat", "quests", "time", "groups"].map((name) => `.skills/${name}/SKILL.md`),
   // The craft skills adapted from story-skills.
   ...["scene-craft", "player-agency", "continuity", "story-arcs", "theme", "genre", "prose-craft", "voice", "verse", "research", "worldbuilding", "premise"].map((name) => `.skills/${name}/SKILL.md`),
   // The Assistant's own skills.

@@ -4,7 +4,9 @@ description: Shaping a story over many turns, and keeping that shape in the stor
 ---
 # Arcs over many turns
 
-A roleplay has no outline. It is found as it is played: the player brings the moves, and you bring a world that pushes back and remembers. This skill keeps the shape that makes a long story more than a run of scenes: arcs that move, setups that are paid, pressure that rises and rests.
+A long roleplay has no outline of its whole: each turn is planned, but the story is found as it is played. The player brings the moves, and the table brings a world that pushes back and remembers. This skill keeps the shape that makes a long story more than a run of scenes: arcs that move, setups that are paid, pressure that rises and rests.
+
+It is the director's work: the director keeps the arcs, threads and promises in the story record and in its window `plot`, across turns, and answers the Author, when the Author outlines a turn, with what the story needs now. The Author reads `plot` and weighs that answer; the turn stays the Author's.
 
 ## Where the long story is kept
 

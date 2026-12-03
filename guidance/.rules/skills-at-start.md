@@ -1,7 +1,7 @@
 ---
-description: Reminds an agent the Author starts, with the first call of each of its runs, to read its task against the skills listed for it and to load each whose moment the work holds before it begins. Each definition says how the skills stand before its agent; this only reminds, at the moment the work starts.
+description: Reminds an agent that works for the Author, with the first call of each of its runs (a head's stretch is a run), to read its task against the skills listed for it and to load each whose moment the work holds before it begins. Each definition says how the skills stand before its agent; this only reminds, at the moment the work starts.
 title: The skills this work calls for
-agents: [gm, author-assistant, keeper]
+agents: [gm, gm-assistant, director, author-assistant, keeper]
 at: run-start
 repeat: always
 ---

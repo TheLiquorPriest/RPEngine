@@ -6,7 +6,7 @@ situations: [delete]
 
 This is read with `TURN.md`, not in place of it.
 
-The briefing says which turns are gone. Everything they recorded has left with them: state, perceptions, memories, beats, your records, notes.
+The briefing says which turns are gone. Everything they recorded has left with them: state, perceptions, memories, beats, your records, notes. So has what every session of the company and the cast lived in them: the gm, the director, the keeper, the narrator and each character stand as they stood before those turns, and remember nothing of them.
 
 1. Do not refer to what was deleted. It did not happen.
 2. Check the horizon and the scene. They are as they were before those turns, so what you remember of them may no longer hold.
