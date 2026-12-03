@@ -47,8 +47,8 @@ export const OVERVIEW: WorldOverviewReply = {
       line("thread", 0, { id: "wreck", text: "The wreck's cargo", kind: "mystery", state: "open", hot: true, names: { names: ["Calder Point"] } }),
     ],
     changed: [
-      line("changed", 0, { lane: "story", n: 2, one: false, ops: { list: ["set", "move"] }, touched: { names: ["Moira Vell", "Calder Point"] }, by: { names: ["author"] } }),
-      line("changed_his", 0, { lane: "engine", n: 1, one: true, touched: { names: ["The Lamp Room"] }, unapplied: 1 }),
+      line("changed", 0, { lane: "story", n: 2, one: false, ops: { list: ["set", "move"] }, touched: { names: ["Moira Vell", "Calder Point"], refs: ["entity:moira", "place:calder-point"] }, by: { names: ["author"] } }),
+      line("changed_his", 0, { lane: "engine", n: 1, one: true, touched: { names: ["The Lamp Room"], refs: ["place:lamp-room"] }, unapplied: 1 }),
       line("changed_none", 0, { lane: "engine" }),
     ],
     unsettled: [

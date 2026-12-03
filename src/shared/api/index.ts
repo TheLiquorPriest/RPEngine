@@ -1907,6 +1907,8 @@ export interface LevelNode {
   facts: LevelFact[];
   children: string[];
   parent: string | null;
+  /** Where an entity is gone to another reality the chat holds, having travelled there from the one the tree is of: that reality's name. Left out where it is not away. */
+  away?: string;
 }
 
 /** What is beneath a level, made from recorded values. */

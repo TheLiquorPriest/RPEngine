@@ -545,10 +545,12 @@ const levelNode = shape.named(
     facts: shape.list(levelFact),
     children: shape.list(T),
     parent: nullable(T),
+    away: opt(T, "Where an entity is gone to another reality the chat holds, having travelled there from the one the tree is of: that reality's name. Left out where it is not away."),
   }),
 );
 // The store's node is made of intersections (`Mark` is `Touched` and more), which `Exactly` tells from the flat object the declaration makes.
-type NodeMirrored = Holds<Mutually<Infer<typeof levelNode>, NodeView>>;
+// `away` is the route's, beside the store's node.
+type NodeMirrored = Holds<Mutually<Omit<Infer<typeof levelNode>, "away">, NodeView>>;
 
 export const worldReply = shape.named("WorldReply", "The level asked for, then each level below it to the depth asked for, at the chat's head or as it stood at a turn.", shape.object({ at: T, nodes: shape.list(levelNode) }));
 
