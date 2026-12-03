@@ -697,6 +697,8 @@ export interface LiveReader {
    * is full now, and the hub holds what comes next until the following's `ready()`.
    */
   take(batch: LiveBatch, message: string): boolean;
+  /** A reader of RPE's own, no page: it is not counted among the pages that follow a chat (`LiveHub.presence`). */
+  readonly own?: true;
 }
 
 interface Held {
@@ -804,6 +806,9 @@ export class LiveHub {
   private readonly seqs = new Map<string, number>();
   private readonly followers = new Map<string, Set<Following>>();
   private readonly holders: AddressHolder[] = [];
+  /** How many pages follow each chat, RPE's own readers left out; and who is told when a chat gains its first or loses its last. */
+  private readonly pages = new Map<string, number>();
+  private readonly watchers: ((chat: string, present: boolean) => void)[] = [];
   /** Every kind the hub carries, the app's and the areas' own. */
   readonly kinds: Readonly<Record<string, LiveKindDeclaration>>;
   /** The live socket as a page meets it, over every kind the hub carries. */
@@ -857,13 +862,32 @@ export class LiveHub {
   follow(chat: string, reader: LiveReader): Following {
     let followers = this.followers.get(chat);
     if (followers === undefined) this.followers.set(chat, (followers = new Set()));
+    const page = reader.own !== true;
     const following = new Following(chat, reader, this.options.queueEvents, (done) => {
       const set = this.followers.get(chat);
       set?.delete(done);
       if (set?.size === 0) this.followers.delete(chat);
+      if (page) this.paged(chat, -1);
     });
     followers.add(following);
+    if (page) this.paged(chat, 1);
     return following;
+  }
+
+  /**
+   * Tells `watcher` each time a page begins to follow a chat (or a name) no page followed (`present` true), and each time the last page
+   * following one stops following it, its lease run out or let go (`present` false). RPE's own readers count for neither.
+   */
+  presence(watcher: (chat: string, present: boolean) => void): void {
+    this.watchers.push(watcher);
+  }
+
+  private paged(chat: string, by: 1 | -1): void {
+    const now = (this.pages.get(chat) ?? 0) + by;
+    if (now > 0) this.pages.set(chat, now);
+    else this.pages.delete(chat);
+    if (now === 1 && by === 1) for (const watcher of this.watchers) watcher(chat, true);
+    else if (now === 0) for (const watcher of this.watchers) watcher(chat, false);
   }
 
   /** What the hub holds now: every reader's follow of a chat, and the events held for readers that fell behind. */

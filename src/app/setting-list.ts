@@ -281,6 +281,7 @@ const GROUPS: Readonly<Record<string, readonly [group: string, section: string]>
   // What a standing session is given whole of what is new: a head's of what changed beside a character's of what it perceived.
   "briefing.sessionSinceTokens": ["What a session is given of what is new", "Story and characters"],
   "cast.newlyPerceivedTokens": ["What a session is given of what is new", "Story and characters"],
+  offscreen: ["Off-screen life", "Story and characters"],
   places: ["Places", "Story and characters"],
   quests: ["Quests", "Story and characters"],
   worldState: ["The world state in the briefing", "Story and characters"],
