@@ -742,7 +742,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     },
     { specs: STORY_TOOLS, make: ({ texts, settings, tokens, receipts }) => storyTools({ store, writes: app.writes, files: texts, overlay, settings: settings.story, lastUse, tokens, ...receipts }) },
     { specs: LORE_TOOLS, make: ({ scope }) => loreTools({ index: loreIndex, guidance: loadGuidance(files, scope), log: app.log }) },
-    { specs: REVISE_TOOLS, make: ({ scope }) => reviseTools({ store, writes: app.writes, guidance: loadGuidance(files, scope) }) },
+    { specs: REVISE_TOOLS, make: ({ scope, settings }) => reviseTools({ store, writes: app.writes, guidance: loadGuidance(files, scope), lead: settings.lead }) },
   ];
   /**
    * The host's tools for a scope: one list for its session (the contract's `ToolsPort`), every family's in it, each on the chat's own

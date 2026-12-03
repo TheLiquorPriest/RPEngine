@@ -265,6 +265,8 @@ export interface ReviseToolDeps {
   writes: Writes;
   /** The guidance in force for the chat: the tool's words from its file, its answers from `.prompts/turn-errors.md`. */
   guidance: Guidance;
+  /** The definition that leads the chat's turns (`turn.lead`): the one agent of a revision's run the tool answers. */
+  lead: string | null;
 }
 
 /** The answer's lines, the turn-errors part's; undefined where it is off. */
@@ -275,8 +277,11 @@ async function errorLines(guidance: Guidance): Promise<LinesPart | undefined> {
 
 /**
  * `revision_drop { changes, why }`: takes the named copies out of the revision's attempt the call's turn is (`UserStore.dropCopied`),
- * what no longer happened; `why` stays in the call's record. Refused, nothing taken out, outside a revision's run (the call's turn is
- * no open attempt of a revision) and where a change named is none of the attempt's. Answers how many went and the copies left.
+ * what no longer happened; `why` stays in the call's record. It answers the lead of the run alone (the agent the run started with, of
+ * the definition `turn.lead` names): any other agent of the run that finds it (a helper, a job, a session's stretch the run woke) is
+ * answered as one that calls a tool it does not hold, in the words of `.prompts/tool-notices.md`, and nothing is taken out. Refused,
+ * nothing taken out, outside a revision's run (the call's turn is no open attempt of a revision) and where a change named is none of
+ * the attempt's. Answers how many went and the copies left.
  */
 export async function reviseTools(deps: ReviseToolDeps): Promise<HostTool[]> {
   const file = await deps.guidance.tool(DROP.name);
@@ -297,6 +302,11 @@ export async function reviseTools(deps: ReviseToolDeps): Promise<HostTool[]> {
           const words = lines?.line(line, fields);
           return { content: [{ type: "text", text: [JSON.stringify(data), ...(words !== undefined && words.trim() !== "" ? [words] : [])].join("\n") }], ...(error ? { error: true as const } : {}) };
         };
+        // Only the run's lead revises: a helper has a parent, a job its job, and a standing session's stretch its own definition.
+        if (ctx.agent.parent !== undefined || ctx.agent.job !== undefined || deps.lead === null || ctx.agent.definition !== deps.lead) {
+          const notices = await deps.guidance.part("tool-notices");
+          return { content: [{ type: "text", text: (notices?.format === "lines" ? notices.line("not_held", { tool: DROP.name }) : undefined) ?? "" }], error: true };
+        }
         const turn = ctx.scope.turn;
         const u = deps.store.user(ctx.scope.user);
         const row: TurnRow | null = turn === undefined || ctx.scope.chat === undefined ? null : u.turn(turn);

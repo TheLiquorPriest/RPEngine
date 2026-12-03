@@ -6,6 +6,7 @@
 // the message's earlier swipe stand as they were. Every name is invented.
 
 import { afterEach, expect, test } from "bun:test";
+import type { AgentRef, ToolCtx } from "rp-harness/contract";
 import type { Answer } from "rp-harness/testing/rig";
 import { loadGuidance } from "../../src/app/guidance";
 import { reviseTools, type RevisionShown } from "../../src/turn/revise";
@@ -160,9 +161,8 @@ test("a swipe Lumiverse refuses keeps the text to paste with the refusal whole, 
   const failed = await ended(b, second.revision);
   expect(failed).toMatchObject({ status: "failed", text: null, swipe: null, error: expect.any(String) });
   expect(store.turn(failed.turn)?.status).toBe("open");
-  const [drop] = await reviseTools({ store: b.turns.store, writes: b.app.writes, guidance: loadGuidance(b.turns.files, { user: USER, chat: CHAT, session: "s" }) });
-  const ctx = (turnId: string) => ({ scope: { user: USER, chat: CHAT, session: "s", turn: turnId }, callId: "c1" }) as unknown as Parameters<NonNullable<typeof drop>["run"]>[1];
-  expect((await drop!.run({ changes: [1], why: "not a revision" }, ctx(turn.id))).error).toBe(true);
+  const [drop] = await dropTool(b);
+  expect((await drop.run({ changes: [1], why: "not a revision" }, dropCtx(turn.id, { id: "a1", definition: "author" }))).error).toBe(true);
   expect(await b.turns.lane.reviseApply(USER, CHAT, second.revision)).toEqual({ refused: expect.stringContaining("ended with no reply") });
 
   // Discarded: its attempt is dropped, its row kept; the message's swipes and the attempts it revised stand as they were.
@@ -288,4 +288,32 @@ test("a start that finds a revision holding the swipe Lumiverse added and its at
   const store = b.turns.store.user(USER);
   expect(store.turn(failed.turn)).toMatchObject({ status: "done", hash: swipe.hash, date });
   expect(store.line(CHAT).map((l) => l.turn)).toContain(failed.turn);
+});
+
+/** `revision_drop` as the chat's tools give it, and a call's context for an agent of a turn. */
+async function dropTool(b: TurnBed) {
+  const tools = await reviseTools({ store: b.turns.store, writes: b.app.writes, guidance: loadGuidance(b.turns.files, { user: USER, chat: CHAT, session: "s" }), lead: "author" });
+  if (tools[0] === undefined) throw new Error("revision_drop is not offered");
+  return tools as [NonNullable<(typeof tools)[0]>];
+}
+const dropCtx = (turn: string, agent: AgentRef) => ({ scope: { user: USER, chat: CHAT, session: "s", turn }, agent, run: "r1", callId: "c1" }) as unknown as ToolCtx;
+
+test("revision_drop answers the revision run's lead alone: a helper, a job or a woken session is answered as for a tool it does not hold, and nothing is taken out", async () => {
+  const b = await bed({ answers: [passing(30, "Half an hour at the lamp."), replying("The lamp turns."), ...Array.from({ length: 4 }, (): Answer => ({ pieces: [{ text: "Nothing to write." }] }))] });
+  await playsWorld(b, world());
+  const turn = await settledTurn(b, await play(b, "I climb the stairs."));
+  const failed = await ended(b, await revising(b, turn.id, "Let the lamp gutter."));
+  const store = b.turns.store.user(USER);
+  const copies = store.changes(failed.turn).map((c) => c.id);
+  expect(copies.length).toBeGreaterThan(0);
+  const [drop] = await dropTool(b);
+  for (const agent of [{ id: "a2", definition: "author", parent: "a1" }, { id: "a3", definition: "gm", key: "gm" }, { id: "a4", definition: "author", job: "j1" }] satisfies AgentRef[]) {
+    const said = await drop.run({ changes: [copies[0]!], why: "it never happened" }, dropCtx(failed.turn, agent));
+    expect(said).toEqual({ content: [{ type: "text", text: "You hold no tool named revision_drop." }], error: true });
+  }
+  expect(store.changes(failed.turn).map((c) => c.id)).toEqual(copies);
+  const dropped = await drop.run({ changes: [copies[0]!], why: "it never happened" }, dropCtx(failed.turn, { id: "a1", definition: "author", key: "author" }));
+  expect(dropped.error).toBeUndefined();
+  expect(store.changes(failed.turn).map((c) => c.id)).toEqual(copies.slice(1));
+  expect(store.changes(turn.id).length).toBe(copies.length);
 });
