@@ -21,10 +21,13 @@ describe("the shipped character definition", () => {
     expect(["mind_set", "relate"].filter((name) => !b.tools.has(name))).toEqual([]);
   });
 
-  test("every view its `cast:self(…)` names is the cast's, with its shipped layout", async () => {
-    const self = (DEFINITION.given as string[]).map((g) => /^cast:self\((.*)\)$/.exec(g)?.[1]).find((inner) => inner !== undefined);
-    const named = (self ?? "").split(",").map((name) => name.trim());
-    expect(named).toContain("imported");
+  test("every view its `cast:self(…)` names, at each stretch and on the first alone, is the cast's, with its shipped layout", async () => {
+    const viewsOf = (pattern: RegExp): string[] => (DEFINITION.given as string[]).flatMap((g) => pattern.exec(g)?.[1].split(",").map((name) => name.trim()) ?? []);
+    const each = viewsOf(/^cast:self\((.*)\)$/);
+    const first = viewsOf(/^first:cast:self\((.*)\)$/);
+    expect(each).toContain("mind");
+    expect(first).toEqual(expect.arrayContaining(["imported", "outline"]));
+    const named = [...each, ...first];
     expect(named.filter((name) => !Object.hasOwn(CAST_VIEWS, name))).toEqual([]);
     const { layouts, dispose } = await shippedLayouts();
     dispose();
