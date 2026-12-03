@@ -33,6 +33,30 @@ export class RpeError extends Error {
 }
 
 /**
+ * RPE on the server has no such route: it runs an older build than the page that called it. Its router says so in fixed words (`RPE has no
+ * <method> <path>.` with 404, or `<path> takes <methods>.` with 405, for a path it serves by other methods), the same in every build from
+ * 3.2.1.3.06 on, which is how this is told from a route's own 404 (no such chat, no such file). The drawer meets it in the time between
+ * Lumiverse's update of the extension and RPE's restart onto the build it brought: a page that needs the newer route says so in its place.
+ */
+export class NoSuchRoute extends RpeError {
+  override name = "NoSuchRoute";
+
+  constructor(
+    status: number,
+    readonly route: string,
+  ) {
+    super(status, `RPE on the server is older than this page needs: it has no ${route}. Update RPE on the Runtime page.`);
+  }
+}
+
+/** Whether RPE's refusal of `method path` is its router's word that it has no such route (`NoSuchRoute`). */
+function unknownRoute(status: number, error: unknown, method: string, path: string): boolean {
+  if (typeof error !== "string") return false;
+  const at = path.split("?")[0] ?? path;
+  return (status === 404 && error === `RPE has no ${method} ${at}.`) || (status === 405 && error.startsWith(`${at} takes `));
+}
+
+/**
  * Where the client stands: nothing asked of RPE yet, finding a road, on one (and for the relay, why),
  * unable to reach RPE, or waiting for the web UI's token.
  */
@@ -162,8 +186,15 @@ export function pathOf(pattern: string, params: Readonly<Record<string, string>>
   return tail === "" ? path : `${path}?${tail}`;
 }
 
-/** RPE's refusal of a call, in its own words where its answer has them. */
-function refusalOf(answer: RoadAnswer): RpeError {
+/** What a call asked: its route as the route map keys it, and the method and path it sent. */
+interface Asked {
+  key: string;
+  method: string;
+  path: string;
+}
+
+/** RPE's refusal of a call, in its own words where its answer has them; its router's word that it has no such route is `NoSuchRoute`. */
+function refusalOf(answer: RoadAnswer, asked?: Asked): RpeError {
   let body: unknown = null;
   try {
     body = JSON.parse(answer.text);
@@ -171,11 +202,12 @@ function refusalOf(answer: RoadAnswer): RpeError {
     // Not JSON: its status says what happened.
   }
   const { error, ...fields } = isRecord(body) ? body : { error: undefined };
+  if (asked !== undefined && unknownRoute(answer.status, error, asked.method, asked.path)) return new NoSuchRoute(answer.status, asked.key);
   return new RpeError(answer.status, typeof error === "string" ? error : `RPE answered ${answer.status}.`, fields);
 }
 
 /** A success's parsed JSON (undefined when it has none), or a joined turn's answer (status 409, naming the turn it joined); any other refusal is thrown. */
-function readAnswer(answer: RoadAnswer): unknown {
+function readAnswer(answer: RoadAnswer, asked: Asked): unknown {
   if (answer.status === JOINED_STATUS) {
     try {
       const body: unknown = JSON.parse(answer.text);
@@ -184,7 +216,7 @@ function readAnswer(answer: RoadAnswer): unknown {
       // Not a joined turn's answer: a refusal like any other.
     }
   }
-  if (answer.status < 200 || answer.status >= 300) throw refusalOf(answer);
+  if (answer.status < 200 || answer.status >= 300) throw refusalOf(answer, asked);
   if (answer.text === "") return undefined;
   try {
     return JSON.parse(answer.text);
@@ -437,8 +469,9 @@ export function createClient(connector: Connector): RpeClient {
       const method = key.slice(0, space);
       const path = pathOf(key.slice(space + 1), params as Readonly<Record<string, string>>, options.query);
       const body = options.body === undefined ? undefined : JSON.stringify(options.body);
+      const asked: Asked = { key, method, path };
       // A read the page has out already is not asked again: the second asker shares its answer, and reads its own copy of it.
-      if (method !== "GET" || body !== undefined) return readAnswer(await answered(method, path, body)) as Answer<typeof key>;
+      if (method !== "GET" || body !== undefined) return readAnswer(await answered(method, path, body), asked) as Answer<typeof key>;
       let reading = out.get(path);
       if (reading === undefined) {
         const mine = answered(method, path, body);
@@ -449,7 +482,7 @@ export function createClient(connector: Connector): RpeClient {
         };
         mine.then(done, done);
       }
-      return readAnswer(await reading) as Answer<typeof key>;
+      return readAnswer(await reading, asked) as Answer<typeof key>;
     },
     async raw(path) {
       const answer = await answered("GET", path, undefined);

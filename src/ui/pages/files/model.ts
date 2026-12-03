@@ -6,7 +6,7 @@
 
 import type { LayerLevel, ApplyNowReply, DiffRow, FilePinAsk, FileSwitchAsk, FilePins, FileUpdate, FileUpdateApplied, FileUpdateHow, FileUpdatesReply, FileVersionRow, FileVersionsReply, FileWrittenReply, MovedSettings, MoveProblem, SettledFile, StackReply, SuggestionAcceptedReply, SuggestionDismissedReply, SuggestionsReply, SuggestionShown, TreeDiffReply, TreeFileReply, TreeFileRow, TreeListed, TreeListedReply, VersionedFilesReply } from "../../../shared/api";
 import { RpeError, type RpeClient } from "../../client";
-import { inViewOf, updateKey } from "../../updates";
+import { filesUpdatesOf, inViewOf, updateKey } from "../../updates";
 import { bytesWords, errorWords, when } from "../../words";
 
 export type { DiffRow };
@@ -115,8 +115,8 @@ export function filesCalls(client: Pick<RpeClient, "call"> & Partial<Pick<RpeCli
         () => null,
       ),
     // One of those files may be another chat's: each is asked for by the chat whose view names it, whatever chat the page is on.
-    updates: () => client.call("GET /api/v1/files-updates", {}, {}),
-    updateOf: (file) => client.call("GET /api/v1/files-updates", {}, { query: { ...(file.chat === null ? {} : { chat: file.chat }), path: file.path, level: file.level } }),
+    updates: () => client.call("GET /api/v1/files-updates", {}, {}).then(filesUpdatesOf),
+    updateOf: (file) => client.call("GET /api/v1/files-updates", {}, { query: { ...(file.chat === null ? {} : { chat: file.chat }), path: file.path, level: file.level } }).then(filesUpdatesOf),
     applyUpdate: (file, how, expect, text) => client.call("POST /api/v1/files-updates/apply", {}, { body: { ...(file.chat === null ? {} : { chat: file.chat }), path: file.path, level: file.level, how, ...(expect === undefined ? {} : { expect }), ...(text === undefined ? {} : { text }) } }),
     async putBack(file, at) {
       const of = file.chat === null ? {} : { chat: file.chat };
