@@ -1,4 +1,4 @@
-// What other lanes built, plugged into the turn: the engine's four fixed tools are the environment's
+// What other lanes built, plugged into the turn: the engine's tools the Author holds are the environment's
 // tools, worded by their files (plan §6.8), and the history window (plan §4.2, §8.1) is the window the
 // adapter asks, on the chat's settings. Both are seen where they matter, in what the Author is sent.
 // Every name is invented.
@@ -26,14 +26,15 @@ function history(): ChatMessage[] {
 }
 
 describe("the engine's tools and the history window, in the Author's request", () => {
-  test("the Author's first request declares the engine's four fixed tools, each worded by its file", async () => {
+  test("the Author's first request declares the engine's tools it holds, each worded by its file, and leaves the ones it reaches by search to tool_search", async () => {
     const b = await bed({ answers: [ANSWER] });
     b.host.send(CHAT, "I ask Wren what the barometer says.");
     expect((await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET })).error).toBeNull();
 
     const tools = b.model.requests[0]!.tools;
     const names = tools.map((t) => t.name);
-    for (const name of ["world_query", "world_search", "world_apply", "roll"]) expect(names).toContain(name);
+    for (const name of ["world_query", "world_apply", "tool_search", "tool_use"]) expect(names).toContain(name);
+    for (const name of ["world_search", "roll"]) expect(names).not.toContain(name);
     const shipped = await Bun.file(new URL("../../guidance/.tools/world_query.md", import.meta.url)).text();
     const body = shipped.slice(shipped.indexOf("\n---\n") + 5).trim();
     expect(tools.find((t) => t.name === "world_query")?.description).toBe(body);
