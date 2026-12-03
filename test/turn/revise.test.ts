@@ -174,12 +174,28 @@ test("a swipe Lumiverse refuses keeps the text to paste with the refusal whole, 
   expect(store.turn(refused.turn)?.status).toBe("done");
 });
 
-test("a revision is refused in the turn-errors part's words for a turn the chat does not hold and while a turn of the chat goes on", async () => {
+test("a revision is refused in the turn-errors part's words for a turn the chat does not hold, and a revision the chat has none of is refused and not found", async () => {
   const b = await bed({ answers: [replying("The lamp turns.")] });
   expect(await b.turns.lane.revise(USER, CHAT, { turn: "no-such-turn", asked: "Anything." })).toEqual({ refused: "This chat has no turn no-such-turn that RPE holds." });
   await settledTurn(b, await play(b, "I climb the stairs."));
   expect(await b.turns.lane.reviseApply(USER, CHAT, "rev-none")).toEqual({ refused: "This chat has no revision rev-none." });
   expect((await b.page("GET", `/api/v1/chats/${CHAT}/revisions/rev-none`)).status).toBe(404);
+});
+
+test("a turn whose own prompt was pruned is refused in words naming the setting that keeps prompts, and nothing is begun", async () => {
+  const b = await bed({ answers: [replying("The lamp turns.")] });
+  const turn = await settledTurn(b, await play(b, "I climb the stairs."));
+  // As the prune of its folder leaves it: the turn's request record and its prompt let go.
+  await b.app.writes.run((db) => db.run("DELETE FROM turn_prompt WHERE user = ? AND turn = ?", [USER, turn.id]));
+  const store = b.turns.store.user(USER);
+  const turnsBefore = b.app.db.query<{ n: number }, []>("SELECT count(*) AS n FROM turn").get()?.n;
+  expect(await b.turns.lane.revise(USER, CHAT, { turn: turn.id, asked: "Let the lamp gutter." })).toEqual({
+    refused: `Turn ${turn.id} cannot be revised: its own prompt was pruned from its folder, so its reply cannot be written again as the chat then stood. A chat keeps the prompts of as many of its newest turns as the setting retention.turnFolders keeps turn folders.`,
+  });
+  expect(b.app.db.query<{ n: number }, []>("SELECT count(*) AS n FROM turn").get()?.n).toBe(turnsBefore);
+  expect(b.app.db.query<{ n: number }, []>("SELECT count(*) AS n FROM turn_revision").get()?.n).toBe(0);
+  expect(store.swipes(CHAT, turn.message!).map((t) => t.id)).toEqual([turn.id]);
+  expect(b.requests).toHaveLength(1);
 });
 
 /** A revision begun, its id; a refusal fails the test with its words. */

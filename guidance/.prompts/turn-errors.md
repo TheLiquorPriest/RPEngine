@@ -18,6 +18,7 @@ revise_running: A turn of this chat is going on. Revise a turn once it is over.
 revise_no_turn: This chat has no turn {{turn}} that RPE holds.
 revise_off_path: Turn {{turn}} is not on this chat's path as it shows now, so there is nothing of it in the story to revise.
 revise_shared: Turn {{turn}} is one this chat shares with the chat it was branched from, so a revision of it would go into that chat's history too. Revise it in the chat it was played in.
+revise_no_prompt: Turn {{turn}} cannot be revised: its own prompt was pruned from its folder, so its reply cannot be written again as the chat then stood. A chat keeps the prompts of as many of its newest turns as the setting retention.turnFolders keeps turn folders.
 revise_store: Turn {{turn}} cannot be revised now: {{why}}
 revise_none: This chat has no revision {{revision}}.
 revise_going_on: The revision {{revision}} is still running. Wait for it to end, or discard it.

@@ -1495,8 +1495,9 @@ export class TurnLane implements TurnPlayer, ChatChanges {
    * parent, as a swipe of that reply (`kind: "new"`). Its reply is kept by RPE and nothing of it goes to Lumiverse while it runs; at its
    * end it lands as `turn.revise.reply` says (`#revisionEnded`). Refused, in the words of the turn-errors part, while a turn of the chat
    * goes on, for a turn RPE does not hold or that is off the chat's path, in a branch for a turn it shares with the chat it was made
-   * from (that chat's history too, as a Settle now refuses it), and where the store refuses it (a turn not tied to a reply, a job of it
-   * that has not ended), naming why.
+   * from (that chat's history too, as a Settle now refuses it), for a turn whose own prompt was pruned with its folder (its reply cannot be
+   * written again as the chat then stood), and where the store refuses it (a turn not tied to a reply, a job of it that has not ended),
+   * naming why.
    */
   async revise(user: string, chat: string, ask: { turn: string; asked: string }): Promise<Revising> {
     const refused = async (name: string, fields: Fields = {}): Promise<Refused> => ({ refused: await turnErrorWords(this.#d.files, { user, chat }, name, fields) });
@@ -1516,6 +1517,10 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       if (revised === null) return await refused(REVISE_LINES.noTurn, { turn: ask.turn });
       if (!store.line(chat).some((l) => l.turn === revised.id)) return await refused(REVISE_LINES.offPath, { turn: revised.id });
       if (revised.chat !== chat) return await refused(REVISE_LINES.shared, { turn: revised.id });
+      // The reply is written again on the prompt the turn was played on (its preset, its card, the chat as it then stood): where that prompt
+      // was pruned with the turn's folder, nothing is begun, since no other prompt is that turn's.
+      const kept = this.#d.prompts.carried(user, revised.id)?.prompt ?? null;
+      if (kept === null) return await refused(REVISE_LINES.noPrompt, { turn: revised.id });
 
       const base: Scope = { user, chat, session: NO_SESSION };
       const guidance = loadGuidance(this.#d.files, base);
@@ -1608,8 +1613,6 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       let request: TurnRequest;
       try {
         if (settings.lead === null) throw new Error(await turnErrorWords(this.#d.files, { user, chat }, "no_lead"));
-        // The prompt the revised turn was played on, as RPE kept it; none where it is no longer kept (a turn older than the prompts kept).
-        const kept = this.#d.prompts.carried(user, revised.id)?.prompt ?? [];
         const limits = (): Promise<ModelLimits | null> => this.#leadLimits(scope, settings.lead);
         const pictured = kept.some((m) => typeof m.content !== "string" && m.content.some((part) => isRecord(part) && part.type === "image_url"));
         const { messages, left } = promptOf(kept as TaggedTurn["prompt"], pictured && (await limits())?.pictures?.takes === true);
