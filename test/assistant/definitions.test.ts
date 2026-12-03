@@ -148,7 +148,7 @@ test("agent_save saves the user's own file at a level as the page's change form 
   expect(text).toContain("model: Harbour\n");
   expect(text).toContain(`tools: [${asked.join(", ")}]\n`);
   expect(text).toContain("# The agents it may start with task: instances of itself, each for a part of what it was asked.\n");
-  expect(text).toContain("out_of_reach: [reply, agents, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, player, gm_desk, lore_owner, service, storage, docs]\n");
+  expect(text).toContain("out_of_reach: [reply, agents, workflow, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, player, gm_desk, lore_owner, service, storage, docs]\n");
   expect(text).toContain("given:\n  - turn:result\n---\n");
   expect(text).toEndWith("---\nYou keep the books.\n");
   expect(await pageFile(b, row?.path ?? "")).toBe(shippedText);

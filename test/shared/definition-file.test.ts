@@ -43,6 +43,12 @@ function ownLines(lines: readonly string[], field: string): [number, number] | u
 
 const plus = (value: HeaderValue | null | undefined, ...more: string[]): string[] => [...((value as string[] | null | undefined) ?? []), ...more];
 
+/** The text with a header's field on one line saying `value`: its own line where the header has one, else a new line at the header's end. */
+function lined(text: string, field: string, value: string): string {
+  const own = new RegExp(`^${field}: .*$`, "m");
+  return splitFile(text).header.some((line) => own.test(line)) ? text.replace(own, `${field}: ${value}`) : text.replace(/\n---\n/, `\n${field}: ${value}\n---\n`);
+}
+
 /** A changed value for each field RPH reads, and what RPH's definition holds for it then. */
 const CHANGES: Record<string, (was: HeaderValue | null | undefined) => { value: HeaderValue; read: (d: Record<string, unknown>) => unknown; expected?: unknown }> = {
   description: () => ({ value: "Changed: it says # and \"quotes\".", read: (d) => d.description }),
@@ -114,11 +120,12 @@ describe("every shipped definition", () => {
     });
 
     test(`${name}: tier and lane are written as lines and read back`, () => {
+      const was = readHeader(text).fields;
       const made = rewrite(text, { tier: "staff", lane: "record" });
-      expect(made).toBe(text.replace(/\n---\n/, "\ntier: staff\nlane: record\n---\n"));
+      expect(made).toBe(lined(lined(text, "tier", "staff"), "lane", "record"));
       expect(readHeader(made).fields).toMatchObject({ tier: "staff", lane: "record" });
-      expect(rewrite(made, { tier: "head" })).toBe(text.replace(/\n---\n/, "\ntier: head\nlane: record\n---\n"));
-      expect(rewrite(made, { tier: null, lane: null })).toBe(text);
+      expect(rewrite(made, { tier: "head" })).toBe(lined(lined(text, "tier", "head"), "lane", "record"));
+      expect(rewrite(made, { tier: was.tier ?? null, lane: was.lane ?? null })).toBe(text);
     });
   }
 });
