@@ -64,7 +64,8 @@ function worldStateOf(b: TurnBed, n: number): string {
 
 /** The calls that read what the engine, the cast and the story hold, made at once. */
 const READS: { call: string; args: JsonObject }[] = [
-  { call: "world_search", args: { words: "Tam Bram" } },
+  // The Author reaches world_search with tool_use: its answer comes back as tool_use's.
+  { call: "tool_use", args: { name: "world_search", args: { words: "Tam Bram" } } },
   { call: "cast_query", args: { who: "Wren Hale", part: "history" } },
   { call: "story_query", args: {} },
 ];
@@ -103,8 +104,8 @@ test("what a chat's own RPE.yml sets holds at its next turn: the world state is 
   expect(worldStateOf(b, 1)).toContain("left out to keep the world state within its budget");
   expect(worldStateOf(b, 0)).not.toContain("left out to keep the world state within its budget");
 
-  expect((before.world_search?.data.hits as JsonObject[]).map((h) => h.name)).toEqual(["Bram", "Tam"]);
-  expect((after.world_search?.data.hits as JsonObject[]).map((h) => h.name)).toEqual(["Bram"]);
+  expect((before.tool_use?.data.hits as JsonObject[]).map((h) => h.name)).toEqual(["Bram", "Tam"]);
+  expect((after.tool_use?.data.hits as JsonObject[]).map((h) => h.name)).toEqual(["Bram"]);
 
   expect((before.cast_query?.data.history as JsonObject[]).map((h) => h.text)).toEqual(["She lit the lamp in the great storm.", "She rowed out for the Mary Bell."]);
   expect((after.cast_query?.data.history as JsonObject[]).map((h) => h.text)).toEqual(["She lit the lamp in the great storm."]);

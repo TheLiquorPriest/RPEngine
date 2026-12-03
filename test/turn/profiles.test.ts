@@ -59,7 +59,7 @@ test("the Author hands a part of its work to an author-assistant: it holds the t
   expect(assistant).toBeDefined();
   const held = assistant!.tools.map((t) => t.name);
   for (const tool of ["write_reply", "reply_release", "delegate", "agent_message", "job_start"]) expect({ tool, held: held.includes(tool) }).toEqual({ tool, held: false });
-  for (const tool of ["story_query", "world_query", "cast_query", "lore_read", "chat_read", "story_record", "world_apply", "ask_author", "task"]) expect({ tool, held: held.includes(tool) }).toEqual({ tool, held: true });
+  for (const tool of ["story_query", "world_query", "cast_query", "lore_read", "chat_read", "story_record", "ask_author", "task", "tool_use"]) expect({ tool, held: held.includes(tool) }).toEqual({ tool, held: true });
   const sent = JSON.stringify(assistant!.messages);
   expect(sent).toContain(PART);
   // What its definition names it is handed: the story brief, by RPE's own view of it.

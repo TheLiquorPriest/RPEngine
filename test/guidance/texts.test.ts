@@ -1,6 +1,7 @@
 // The words of the Author's own files (plan §10.3, E.2, E.7): `TURN.md` asks for intent first, then a
 // look, then a decision on how deep to go, in that order; each behaviour is asked for once, in the one
-// home D.2 gives it; the Author's stack is no larger than the plan's figure. The one-home check reads
+// home D.2 gives it, a workflow among them (`workflows/`). How much the Author is handed is held live,
+// in tokens, by `rig.test.ts`. The one-home check reads
 // D.2's rows (`homes.ts`) and, for each row whose home a texts package has worded, finds the marker
 // phrases of its ask in its home on one line and in no other shipped file, but on a line that names the
 // home. Each later texts package adds the rows of the files it words (`WORDED`, `LATER`); each row's check
@@ -11,9 +12,6 @@ import { changed, openSet, type OpenSet, shippedTexts } from "./set";
 import { HOMES, type Row } from "./homes";
 
 const SHIPPED = shippedTexts();
-
-/** E.7's figure was 21,003 characters at the start of the build; the Author's stack as the loader builds it stood at 22,927 after G0's fix, at 23,771 after wave 2's texts, at 24,455 after wave 3's first and at 25,414 with the composer's choices, the redraw and the story choice in `TURN.md`. This is the size it may not pass. */
-const STACK_CEILING = 25_500;
 
 /** A text as the checks compare it: lower case, every run of white space one space. */
 const flat = (text: string): string => text.replace(/\s+/g, " ").trim().toLowerCase();
@@ -35,6 +33,15 @@ const NAMES: Record<string, string[]> = {
   ".agents/author-assistant.md": ["author-assistant.md"],
   ".prompts/skills.md": ["skills.md"],
   ".rules/perceptions.md": ["perceptions rule", "perceptions.md"],
+  "workflows/full.md": ["full.md", "workflow `full`"],
+  "workflows/direct.md": ["direct.md", "workflow `direct`"],
+  "workflows/edited.md": ["edited.md", "workflow `edited`"],
+  "workflows/earlier.md": ["earlier.md", "workflow `earlier`"],
+  "workflows/unplayed.md": ["unplayed.md", "workflow `unplayed`"],
+  "workflows/no-premise.md": ["no-premise.md", "workflow `no-premise`"],
+  "workflows/base-older.md": ["base-older.md", "workflow `base-older`"],
+  "workflows/swipe.md": ["swipe.md", "workflow `swipe`"],
+  "workflows/delete.md": ["delete.md", "workflow `delete`"],
 };
 
 /**
@@ -103,6 +110,8 @@ const WORDED: { row: string; markers: string[] }[] = [
   { row: "Perceptions: for every principal", markers: ["name the secret by its id", "whichever comes first", "write each before that character acts"] },
   { row: "On a chat with no premise yet", markers: ["a chat with no premise yet"] },
   { row: "A place the turn changed", markers: ["a place the turn changed (the east wing burned)"] },
+  { row: "On a swipe or regenerate", markers: ["assume the player wants a different telling, not a different world", "the earlier attempt's opening, structure or key images"] },
+  { row: "After a deletion", markers: ["do not refer to what was deleted"] },
 ];
 
 /** Rows whose home a later texts package words, with the package that does (their behaviour needs code that comes with it). */
@@ -186,7 +195,7 @@ describe("TURN.md reads intent, then a look, then a decision on how deep to go",
   });
 
   test("a stretch played without the Author is read and recorded, in passing or as a job, and rules on neither consent nor sources", () => {
-    const stretch = linesOf(turn).find((line) => line.startsWith("- **a stretch was played without you.**")) ?? "";
+    const stretch = linesOf(SHIPPED.get("workflows/unplayed.md") ?? "").find((line) => line.startsWith("**a stretch was played without you.**")) ?? "";
     expect(stretch).toContain("record what matters of the stretch, in passing or as a job");
     for (const word of ["gap check", "consent", "source", "invent"]) expect(stretch).not.toContain(word);
   });
@@ -253,23 +262,6 @@ describe("the Author's own files ask for no step and are true", () => {
 
   test("the GM is called the GM in every shipped file", () => {
     expect([...SHIPPED].filter(([path, text]) => path.endsWith(".md") && /game master/i.test(text)).map(([path]) => path)).toEqual([]);
-  });
-});
-
-describe("the Author's stack", () => {
-  // Waits for the owner's word (the Author's stack is the owner's to keep small): the stack stands at 25,964 characters of instructions, rules and
-  // definition, 464 over the ceiling above, after four additions of 17 Nov made on purpose: a panel's request naming an action (3719ebb5e), an
-  // unmet requirement among the reports to let stand (6de4a1a7a), a secret never named in anything the Author writes (ae982b9d5), and a carried
-  // turn owing no perception (d54996dbe). Raise the ceiling, or cut the texts; the measure below is the one the ceiling was kept by.
-  test.skip("as RPH's loader builds it from the shipped set, is no larger than E.7's 21,003 characters", async () => {
-    const stack = await set.guidance().stack("author");
-    // What the ceiling counts: the instruction files, the rules and the definition. The guides, tool descriptions and skills' index the harness lists too are built at run time.
-    const opening = stack.entries.filter((entry) => entry.where === "opening" && entry.left === undefined && ["instruction", "rule", "definition"].includes(entry.kind));
-    const size = opening.reduce((sum, entry) => sum + (entry.text?.length ?? 0), 0);
-    expect(size).toBeLessThanOrEqual(STACK_CEILING);
-    // The rest of the opening block is measured and reported beside it (the reply contract; the skills' index and the tool guide are built at run time).
-    const contract = (SHIPPED.get(".prompts/reply-contract.md") ?? "").length;
-    expect(contract).toBeGreaterThan(0);
   });
 });
 

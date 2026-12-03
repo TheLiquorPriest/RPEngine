@@ -119,7 +119,8 @@ describe("the Assistant's threads", () => {
 
   test("a change a tool of a thread made is undone through the thread, and another user's thread is not there", async () => {
     const b = await bed();
-    b.model.add({ pieces: [{ call: "world_apply", args: { operations: [{ op: "pass_time", minutes: 90, source: { from: "player" } }] } }] }, { pieces: [{ text: "An hour and a half went by." }], end: "stop" });
+    // The Assistant reaches world_apply with tool_use.
+    b.model.add({ pieces: [{ call: "tool_use", args: { name: "world_apply", args: { operations: [{ op: "pass_time", minutes: 90, source: { from: "player" } }] } } }] }, { pieces: [{ text: "An hour and a half went by." }], end: "stop" });
     const opened = await b.page<Talk>("POST", "/api/v1/talks", { chat: CHAT, message: "Let an hour and a half go by." });
     const id = opened.body.talk.id;
     const read = await answered(b, id, "An hour and a half went by.");

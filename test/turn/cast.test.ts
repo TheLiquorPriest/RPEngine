@@ -143,7 +143,8 @@ test("what a sub-agent the Author drops wrote to the cast and to the story is ta
     answers: [
       calling("cast_update", { operations: [{ op: "cast", who: "Wren Hale", as: "principal" }] }, "Two helpers, one kept."),
       calling("delegate", { agent: "gm", brief: "Cast the boatman." }),
-      calling("cast_update", { operations: [{ op: "cast", who: "Bram Coyle", as: "supporting" }] }),
+      // The GM reaches cast_update with tool_use.
+      calling("tool_use", { name: "cast_update", args: { operations: [{ op: "cast", who: "Bram Coyle", as: "supporting" }] } }),
       { pieces: [{ text: "Bram is cast." }] },
       calling("delegate", { agent: "keeper", brief: "Note the storm." }),
       calling("story_record", { operations: [{ op: "thread", text: "THREAD-DROPPED Will the storm break?", kind: "question" }] }),
