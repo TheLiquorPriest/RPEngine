@@ -6,7 +6,7 @@ import type { RequestBody } from "../../../frontend/registry";
 import type { ResultBodies } from "../../../shared/protocol";
 import type { GmView } from "../../../shared/state-view";
 import type { CallContext, CallFile, ServedBody } from "../client";
-import { Refusal } from "../client";
+import { realityOf, Refusal } from "../client";
 
 type Of<T extends RequestBody["type"]> = Extract<RequestBody, { type: T }>;
 
@@ -20,20 +20,21 @@ async function part(ctx: CallContext, request: Of<"lre.gm.part">): Promise<Resul
     ...(request.kind !== undefined ? { kind: request.kind } : {}),
     ...(request.since !== undefined ? { since: request.since } : {}),
     ...(request.bytes === true ? { bytes: "true" } : {}),
+    ...realityOf(ctx),
   };
   return (await ctx.client.call("GET /api/v1/chats/:chat/gm/parts/:part", { chat: request.chatId, part: request.part }, { query })) as unknown as ResultBodies["lre.gm.part"];
 }
 
 async function whole(ctx: CallContext, chat: string): Promise<GmView> {
-  const parts = await Promise.all(WHOLE.map((p) => ctx.client.call("GET /api/v1/chats/:chat/gm/parts/:part", { chat, part: p }) as unknown as Promise<{ part: string; value: unknown }>));
+  const parts = await Promise.all(WHOLE.map((p) => ctx.client.call("GET /api/v1/chats/:chat/gm/parts/:part", { chat, part: p }, { query: realityOf(ctx) }) as unknown as Promise<{ part: string; value: unknown }>));
   const view = Object.fromEntries(parts.map((p) => [p.part, p.value]));
   return { ...view, minds: { characters: [] } } as unknown as GmView;
 }
 
 async function routine(ctx: CallContext, request: Of<"lre.routine">): Promise<ResultBodies["lre.routine"]> {
   const chat = request.chatId;
-  if (request.op === "changed") return (await ctx.client.call("GET /api/v1/chats/:chat/routines/changed", { chat })) as unknown as ResultBodies["lre.routine"];
-  const query = { view: request.view, ...(request.day !== undefined ? { day: String(request.day) } : {}) };
+  if (request.op === "changed") return (await ctx.client.call("GET /api/v1/chats/:chat/routines/changed", { chat }, { query: realityOf(ctx) })) as unknown as ResultBodies["lre.routine"];
+  const query = { view: request.view, ...(request.day !== undefined ? { day: String(request.day) } : {}), ...realityOf(ctx) };
   return (await ctx.client.call("GET /api/v1/chats/:chat/people/:entity/day", { chat, entity: request.entity }, { query })) as unknown as ResultBodies["lre.routine"];
 }
 

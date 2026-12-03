@@ -23,8 +23,8 @@ export interface ChatStorage {
   /** Its folder below the tree's `chats/`. */
   folder: string;
   bytes: number;
-  areas: { notes: number; workspace: number; turns: number; sessions: number; files: number };
-  /** When RPE heard that Lumiverse deleted the chat; its session files are gone and its other files stay until the user prunes them. Null while the chat is not deleted. */
+  areas: Record<StorageArea, number>;
+  /** When RPE heard that Lumiverse deleted the chat; its sessions' files are gone, and its other files, its standing sessions and its shared windows stay until the user prunes them. Null while the chat is not deleted. */
   deleted?: number | null;
   /** What the chat's rows take of the database, by the length of its rows in every table that carries it. */
   rows?: number;
@@ -87,9 +87,14 @@ async function levelBytes(loc: ChatLocation, path: string): Promise<number> {
   return bytes;
 }
 
+/** Every area at nothing. */
+export function noAreas(): Record<StorageArea, number> {
+  return { notes: 0, workspace: 0, turns: 0, sessions: 0, standing: 0, windows: 0, files: 0 };
+}
+
 /** What a chat's folder takes on the disk now, by area. */
 export async function measureFolder(loc: ChatLocation): Promise<Record<StorageArea, number>> {
-  const areas = { notes: 0, workspace: 0, turns: 0, sessions: 0, files: 0 };
+  const areas = noAreas();
   const top = await locate(loc, "");
   if (top.ok) for await (const f of sized(loc, top.at)) areas[areaOf(f.rest)] += f.bytes;
   return areas;
@@ -176,8 +181,8 @@ export async function treeStorage(deps: StorageDeps & { chats: TreeChats; now():
   const chats = shown.map((row): ChatStorage => {
     const k = kept.get(row.chat);
     if (k === undefined || deps.now() - k.checked > page.staleMs) deps.measurer.request(user, row.chat);
-    const areas = k?.areas ?? { notes: 0, workspace: 0, turns: 0, sessions: 0, files: 0 };
-    return { chat: row.chat, folder: join(row.character, row.folder), bytes: areas.notes + areas.workspace + areas.turns + areas.sessions + areas.files, areas, deleted: row.deleted, rows: shares.chats.get(row.chat) ?? 0, measured: k?.checked ?? null };
+    const areas = k?.areas ?? noAreas();
+    return { chat: row.chat, folder: join(row.character, row.folder), bytes: Object.values(areas).reduce((n, b) => n + b, 0), areas, deleted: row.deleted, rows: shares.chats.get(row.chat) ?? 0, measured: k?.checked ?? null };
   });
   const globalNotes = await levelBytes(none, `@global/${NOTES_FOLDER}/`);
   return { chats, next, global: (await levelBytes(none, "@global/")) - globalNotes, globalNotes, shipped: await levelBytes(none, "@shipped/"), database, rest: shares.rest };

@@ -54,6 +54,24 @@ export const WORKSPACE_FOLDERS = [SHARED_WORKSPACE, AGENTS_WORKSPACE] as const;
 export const CAST_WORKSPACE = "cast";
 /** The chat's sessions (plan §5 `sessions/<session-id>/`), each with its turns' folders. */
 export const SESSIONS_FOLDER = "sessions";
+/** The chat's own shared windows (those whose life is the chat: `Places.windows`), each a folder RPH writes as itself; an agent reads them through the window tool. A scene's windows are this folder of its session's (`sessions/<id>/windows/`), a turn's this folder of its turn's (`…/turns/<turn>/windows/`). */
+export const WINDOWS_FOLDER = "windows";
+/** What a standing session's id begins with (RPH's `st-<key>`, each character of its key outside letters, digits, `_` and `-` written `-`): a root session of its own that lives as long as its chat, its database in its folder. */
+export const STANDING_PREFIX = "st-";
+
+/** Whether a session's id (its folder's name) is a standing session's, as RPH names them. */
+export function isStandingSession(id: string | undefined): boolean {
+  return id !== undefined && id.startsWith(STANDING_PREFIX) && id.length > STANDING_PREFIX.length;
+}
+
+/** The folder of shared windows a file of a chat is in, by its segments below the chat's folder, as a path of the chat's view ending in "/": the chat's own (`windows/`), a session's (`sessions/<id>/windows/`) or a turn's (`sessions/<id>/turns/<turn>/windows/`); null for a file in none. */
+export function windowsFolderOf(rest: readonly string[]): string | null {
+  if (rest[0] === WINDOWS_FOLDER) return `${WINDOWS_FOLDER}/`;
+  if (rest[0] !== SESSIONS_FOLDER || rest[1] === undefined) return null;
+  if (rest[2] === WINDOWS_FOLDER) return `${SESSIONS_FOLDER}/${rest[1]}/${WINDOWS_FOLDER}/`;
+  if (rest[2] === TURNS_FOLDER && rest[3] !== undefined && rest[4] === WINDOWS_FOLDER) return `${SESSIONS_FOLDER}/${rest[1]}/${TURNS_FOLDER}/${rest[3]}/${WINDOWS_FOLDER}/`;
+  return null;
+}
 /** Where the owner's jobs of no chat keep their notes and sessions (C-23), under the tree's folder: in such a job's view its notes folder and `sessions/` stand at the root, and nothing else of a chat's level. RPE serves one user, so it is one folder. */
 export const JOBS_FOLDER = "jobs";
 /** What the migration carried of the user's own files (agents, skills, edited texts), under the tree's folder as `src/migrate/own-files.ts` names it: in force only where he switches a file on, and never removed by RPE. */
@@ -123,13 +141,16 @@ export function turnFolderName(n: number, turn: string): string {
   return `turn-${n}-${id8(turn)}`;
 }
 
-/** What a chat's folder takes is told by area (the Storage page): its notes, its lasting workspace, its turn folders, its sessions' own files, and the rest of its files. */
-export type StorageArea = "notes" | "workspace" | "turns" | "sessions" | "files";
+/** What a chat's folder takes is told by area (the Storage page): its notes, its lasting workspace, its turn folders (a turn's windows with them), its sessions' own files, its standing sessions' own files (their databases), its scenes' and its own shared windows, and the rest of its files. */
+export type StorageArea = "notes" | "workspace" | "turns" | "sessions" | "standing" | "windows" | "files";
 
 /** The area of a file of a chat by its segments below the chat's folder. */
 export function areaOf(rest: readonly string[]): StorageArea {
   if (rest[0] === NOTES_FOLDER) return "notes";
   if (rest[0] === WORKSPACE_FOLDER) return "workspace";
-  if (rest[0] === SESSIONS_FOLDER) return rest[2] === TURNS_FOLDER ? "turns" : "sessions";
-  return "files";
+  if (rest[0] === WINDOWS_FOLDER) return "windows";
+  if (rest[0] !== SESSIONS_FOLDER) return "files";
+  if (rest[2] === TURNS_FOLDER) return "turns";
+  if (rest[2] === WINDOWS_FOLDER) return "windows";
+  return isStandingSession(rest[1]) ? "standing" : "sessions";
 }

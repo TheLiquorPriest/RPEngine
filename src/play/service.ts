@@ -74,6 +74,7 @@ import { unfitWords } from "./unfit";
 import { missingWords } from "../engine/param-words";
 import { chatView, chatViewItem, chatViewKey, headTurn, pressedLine, pressOf, stagedOf } from "./view";
 import type { ControlsKnowledge } from "./state/controls";
+import { type RealityShown, realitiesShown } from "./realities";
 
 /** The prompt part this area's words are in, under the guidance folder's `.prompts/`. */
 export const PLAY_ANSWERS = "play-answers";
@@ -328,9 +329,10 @@ export class PlayService {
   /**
    * The chat's state view at its head, or at `turn`, one of its turns: its controls preset by the chat's out-of-play settings, its
    * knowledge choices and tidy-up switch, its map drawn at the chat's map settings, and the chips, meter, reply clocks and pending marks
-   * (`panel-reads.ts`). The Journal's notes are no part of it (`journal`).
+   * (`panel-reads.ts`). The Journal's notes are no part of it (`journal`). With `reality`, the world's parts are that reality's, as a
+   * page looks into it; none, the scene's.
    */
-  async state(user: string, chat: string, turn: string | null): Promise<StateView> {
+  async state(user: string, chat: string, turn: string | null, reality: string | null = null): Promise<StateView> {
     const s = this.deps.store.user(user);
     const row = turn === null ? null : s.turn(turn);
     if (turn !== null && row?.chat !== chat) throw new RouteError(404, `Chat ${chat} has no turn ${turn}.`);
@@ -341,10 +343,10 @@ export class PlayService {
     // builds its own.
     const { taps, map } = await this.deps.settings(user, chat);
     const knowledge = knowledgeOf(taps);
-    const key = chatViewKey({ store: this.deps.store, user, chat, turn, map, knowledge, offstage: taps.tell });
+    const key = chatViewKey({ store: this.deps.store, user, chat, turn, map, knowledge, offstage: taps.tell, reality });
     const going = this.building.get(key);
     if (going !== undefined) return await going;
-    const work = this.stateView(user, chat, turn, { taps, map }, knowledge);
+    const work = this.stateView(user, chat, turn, { taps, map }, knowledge, reality);
     this.building.set(key, work);
     try {
       return await work;
@@ -356,7 +358,7 @@ export class PlayService {
   /** The state views being made, by the key their parts are kept under (`state`). */
   private readonly building = new Map<string, Promise<StateView>>();
 
-  private async stateView(user: string, chat: string, turn: string | null, { taps, map }: Pick<PlaySettings, "taps" | "map">, knowledge: ControlsKnowledge): Promise<StateView> {
+  private async stateView(user: string, chat: string, turn: string | null, { taps, map }: Pick<PlaySettings, "taps" | "map">, knowledge: ControlsKnowledge, reality: string | null): Promise<StateView> {
     const s = this.deps.store.user(user);
     const turning = this.deps.turning(user, chat);
     const { db } = this.deps;
@@ -367,6 +369,7 @@ export class PlayService {
       user,
       chat,
       turn,
+      reality,
       turning,
       offstage: taps.tell,
       map,
@@ -381,6 +384,18 @@ export class PlayService {
       // out while a run of the chat goes on, for it may still act. A turn of the past shows none.
       notCarried: turn === null ? this.deps.requests.notCarried(user, chat, pathTurns(s, chat, turning)).flatMap((r) => pressOf(r) ?? []) : [],
     });
+  }
+
+  /** The realities open in the chat at its head, or at `turn`, the scene's first, as the pages offer them; one alone for a chat that never opened another. */
+  realities(user: string, chat: string, turn: string | null): RealityShown[] {
+    const s = this.deps.store.user(user);
+    if (turn !== null) {
+      const row = s.turn(turn);
+      if (row?.chat !== chat) throw new RouteError(404, `Chat ${chat} has no turn ${turn}.`);
+      if (row.joined != null) throw new JoinedTurnError(turn, row.joined);
+    }
+    if (s.chat(chat)?.world == null) return [];
+    return realitiesShown((turn === null ? s.headState(chat) : s.stateAt(turn)).state, this.deps.store.env.worlds);
   }
 
   /**
@@ -442,8 +457,11 @@ export class PlayService {
     return turnDue(this.deps.store, user, at, (await this.deps.settings(user, chat)).dueItems, say);
   }
 
-  /** A tap on the typed route, recorded as his own edit; a refusal answered in words with nothing changed. */
-  async tap(user: string, chat: string, ask: TapAsk): Promise<TapAnswer> {
+  /**
+   * A tap on the typed route, recorded as his own edit; a refusal answered in words with nothing changed. `shown` is the reality the page
+   * showed (none: it names none), which the edit is refused in unless the scene is in it (`recordOwnerEdit`).
+   */
+  async tap(user: string, chat: string, ask: TapAsk, shown: string | null = null): Promise<TapAnswer> {
     try {
       // A tap of an action that does not manage is a request of his to the Author: held, taken back, or played now; the answer says which.
       if (ask.kind === "action") {
@@ -468,7 +486,7 @@ export class PlayService {
       // What a tap of one of the world's actions did, in the words its press is shown in (`pressedLine`), read before it is recorded; kept
       // with the edit, so that the next turn is told what was pressed by those words (`ownerEditsBefore`).
       const did = ask.kind === "action" ? pressedLine(await this.pressed(user, chat, { action: ask.action, values: ask.params, from: tapFrom(ask.source) }, ask.text ?? "")) : null;
-      const { undo, advised } = await recordOwnerEdit(this.deps, user, chat, { ...request, ...(did !== null ? { pressed: did } : {}) } as unknown as JsonObject, tell, resolve);
+      const { undo, advised } = await recordOwnerEdit(this.deps, user, chat, { ...request, ...(did !== null ? { pressed: did } : {}) } as unknown as JsonObject, tell, resolve, shown);
       const reports = adviceWords(advised);
       const words = undo === null ? await this.words("changes_nothing") : reports.length > 0 ? await this.words("applied_advised", { reports: reports.join(SENTENCES) }) : did === null ? "" : await this.words("did_action", { what: did });
       return { applied: undo !== null, reports, undo, words };
@@ -492,13 +510,13 @@ export class PlayService {
 
   /**
    * The HUD's time controls on their typed route (Pause clock, Resume clock, and the other controls today's time marker carries), each
-   * his own edit at once; a refusal is answered in words with nothing changed.
+   * his own edit at once; a refusal is answered in words with nothing changed. `shown` is as a tap's.
    */
-  async time(user: string, chat: string, ask: { control: string; scope: JsonValue; to: JsonValue }): Promise<TapAnswer> {
+  async time(user: string, chat: string, ask: { control: string; scope: JsonValue; to: JsonValue }, shown: string | null = null): Promise<TapAnswer> {
     try {
       const body = validMarkerBody({ kind: "time", control: ask.control, scope: ask.scope, to: ask.to });
       if (body === null || body.kind !== "time" || !TIME_CONTROLS.some((c) => c === body.control)) throw new Refused("bad_request", { line: "bad_marker" });
-      const { undo } = await recordOwnerEdit(this.deps, user, chat, { kind: "time", ...ask } as unknown as JsonObject, null, (head) => this.timeMarker(head, body));
+      const { undo } = await recordOwnerEdit(this.deps, user, chat, { kind: "time", ...ask } as unknown as JsonObject, null, (head) => this.timeMarker(head, body), shown);
       return { applied: undo !== null, reports: [], undo, words: undo === null ? await this.words("changes_nothing") : "" };
     } catch (error) {
       if (!(error instanceof Refused)) throw error;

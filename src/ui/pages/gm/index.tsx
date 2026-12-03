@@ -3,15 +3,20 @@
 // the kept chunk lists (`src/ui/kept/gm/`). It mounts the GM view from the kept
 // chunk (`kept/gm/mount.tsx`) through the kept slot, as the World page mounts its things browser. Its address is a section and an
 // id within it (`at: [section, id]`), so a link lands on one person, party or track; the view's own moves go into the address.
+// Where the chat holds more than one reality (plan §6.6), a picker above the view offers each, the scene's first: the view is
+// mounted again for the one picked, reads it, and while it is another than the scene's only looks, offering no edit, and says so.
 
 import { useEffect, useRef, useState } from "preact/hooks";
 import { PageHeader } from "../../../frontend/components";
+import { LookingNote, RealityPicker, realityLook, useOffered } from "../../../frontend/realities";
+import type { RealitiesHeld } from "../../../shared/state-view";
 import { useApp } from "../../app";
 import type { GmPlace } from "../../kept/gm/section";
 import { KeptSlot } from "../../kept/slot";
 import type { PageEntry } from "../../page-entry";
 import { createStore } from "../../store";
 import { useUiSettings } from "../../ui-settings";
+import { readRealities } from "../world/read";
 
 /** The GM view's place as the route's names: the section, then the id within it. */
 export function gmAtOf(place: GmPlace): string[] {
@@ -37,11 +42,32 @@ export function GmPage(props: { chat: string; at?: readonly string[] }) {
   routed.current = gmPlaceOf(props.at);
   if (!samePlace(routed.current, place.get())) place.set(routed.current);
   useEffect(() => place.subscribe((next) => (samePlace(next, routed.current) ? undefined : app.go({ page: "gm", chat, at: gmAtOf(next) }))), [chat]);
+  // What the view's state says of the chat's realities (none for one alone), the list read only then, and the one he picked, none at first.
+  const [held, setHeld] = useState<RealitiesHeld | null>(null);
+  const [picked, setPicked] = useState<string | null>(null);
+  useEffect(() => {
+    setHeld(null);
+    setPicked(null);
+  }, [chat]);
+  const realities = useOffered(held, () => readRealities(app.client, chat, null), chat);
+  const look = realityLook(realities, picked);
+  // The view is mounted for the scene's reality, following it, and again only for another he picks, which it then only looks into.
+  const other = look.looking ? look.shown : null;
+  const [names] = useState(() => createStore<ReadonlyMap<string, string>>(new Map()));
+  useEffect(() => names.set(new Map(realities.map((r) => [r.id, r.name]))), [realities]);
   return (
     <div class="lre-stack rpe-page" data-page="gm">
       <PageHeader title="GM" subtitle="This chat as the GM sees it, secrets included, and everything you can change in it." />
+      <RealityPicker offered={realities} look={look} onPick={(id) => setPicked(id)} />
+      <LookingNote look={look} onScene={() => setPicked(null)} />
       <div class="rpe-play rpe-kept-gm">
-        <KeptSlot class="rpe-kept-gm-body" keys={[chat]} mount={(kept, root) => kept.mountGm(root, { client: app.client, chat, host: app.keptHost(), timers: app.timers, settings: () => settings.values.get(), openBuild: () => app.go({ page: "build", chat }), open: app.go, place })} />
+        <KeptSlot
+          class="rpe-kept-gm-body"
+          keys={[chat, other]}
+          mount={(kept, root) =>
+            kept.mountGm(root, { client: app.client, chat, host: app.keptHost(), timers: app.timers, settings: () => settings.values.get(), openBuild: () => app.go({ page: "build", chat }), open: app.go, place, reality: other, looking: other !== null, names, onHeld: setHeld })
+          }
+        />
       </div>
     </div>
   );

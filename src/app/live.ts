@@ -55,7 +55,20 @@ const userSessionScope = shape.named(
 );
 export const runScope = shape.named("RunScope", "Where a run's work happens: a chat's, or that of a job of no chat.", shape.union(scope, userSessionScope));
 export const hookEvent = shape.named("HookEvent", "A moment a hook of his runs at, as his hooks file writes it.", shape.oneOf("turn-start", "before-tool", "after-tool", "before-release", "after-release", "run-end", "session-close", "before-compaction", "job-start", "job-end"));
-export const agentRef = shape.named("AgentRef", "One agent of a run: its handle, its definition, the agent that started it, its job, and the character it plays.", shape.object({ id: T, definition: T, parent: opt(T), job: opt(T), plays: opt(T) }));
+export const agentRef = shape.named(
+  "AgentRef",
+  "One agent of a run: its handle, its definition, the agent that started it, its job, the character it plays, the standing session it is (or for a turn's lead its definition's name), and its definition's lane and tier.",
+  shape.object({
+    id: T,
+    definition: T,
+    parent: opt(T),
+    job: opt(T),
+    plays: opt(T),
+    key: opt(T, "The standing session it is (character:c-12, gm), or for a turn's lead its definition's name: the address it is spoken to by. Absent for a one-off helper, a job's agent of a definition that does not stand, and a talk's agent."),
+    agentLane: opt(T, "Its definition's lane, as its header names it."),
+    tier: opt(T, "Its definition's tier, as its header names it."),
+  }),
+);
 export const usage = shape.named("Usage", "Model calls and their tokens: sent (cached ones included), read from and written to the cache, written, and of those the reasoning.", shape.object({ calls: N, input: N, cacheRead: N, cacheWrite: N, output: N, reasoning: opt(N) }));
 export const effort = shape.named("Effort", "How hard a model reasons on a call.", shape.oneOf("off", "minimal", "low", "medium", "high", "xhigh", "max"));
 const sampling = shape.named("Sampling", "Sampling by its usual names, as a preset sets it; each one absent is the connection's own.", shape.object({ temperature: opt(N), top_p: opt(N), top_k: opt(N), min_p: opt(N), frequency_penalty: opt(N), presence_penalty: opt(N), repetition_penalty: opt(N), seed: opt(N), stop: opt(shape.list(T)) }));
@@ -187,6 +200,7 @@ export const jobView = shape.named(
     more: opt(jobLimits, "What the owner gave it beyond its limits by carrying it on, added up over every time he did."),
     check: opt(shape.object({ connection: T }), "For a tag check: the connection it measures, by id."),
     afterRestart: opt(shape.literal("interrupted"), "What its start said becomes of it after a restart that cuts it off: never taken up again, listed as interrupted."),
+    key: opt(T, "The standing session its agent ran as, where its definition stands: the job's run is that session's stretch."),
   }),
 );
 /**
@@ -274,8 +288,8 @@ const runOutcome = shape.named(
 );
 export const agentOperation = shape.named(
   "AgentOperation",
-  "What an agent's calls are for: a lead's turn, a sub-agent's work, an instance of a task, the reply's writer, a job's agent, a compaction's summary, the save before one, a judging model's question, a tag check's turn, a reader's answer about what it read, a read that keeps the provider's cache warm.",
-  shape.oneOf("lead", "sub", "task", "writer", "job", "compaction", "save", "judge", "tag-check", "reader", "warm"),
+  "What an agent's calls are for: a lead's turn, a sub-agent's work, an instance of a task, the reply's writer, a job's agent, a compaction's summary, the save before one, a judging model's question, a tag check's turn, a reader's answer about what it read, a read that keeps the provider's cache warm, a standing session's stretch.",
+  shape.oneOf("lead", "sub", "task", "writer", "job", "compaction", "save", "judge", "tag-check", "reader", "warm", "stretch"),
 );
 export const sentItem = shape.named(
   "SentItem",
@@ -302,13 +316,32 @@ export const callCache = shape.named(
     cause: opt(shape.oneOf("lapsed", "changed")),
   }),
 );
+export const windowLife = shape.named("WindowLife", "How long a shared window lives: the turn, the scene, or the chat.", shape.oneOf("turn", "scene", "chat"));
+export const stretchCause = shape.named(
+  "StretchCause",
+  "What began a standing session's stretch: a run (a turn's, a job's), or the owner's words.",
+  shape.union(shape.object({ run: T, turn: opt(T), job: opt(T) }), shape.object({ owner: shape.literal(true) })),
+);
+export const stretchBegan = shape.named(
+  "StretchBegan",
+  "A standing session's stretch as it begins: its id, the session's key, the turn it is recorded under, what began it, the stretch it goes on from, the stretches laid after its start by their own work, and what it took from its inbox.",
+  shape.object({
+    id: T,
+    key: T,
+    turn: T,
+    cause: stretchCause,
+    base: opt(T, "The stretch whose end it goes on from; absent for the session's first."),
+    replayed: opt(shape.list(T), "Stretches laid after its start by their own work alone (they were made on another line)."),
+    took: shape.object({ words: N, payloads: N }),
+  }),
+);
 const traceEvent = shape.named(
   "TraceEvent",
   "What RPH did; each kind's fields are the facts of it.",
   shape.union(
     shape.object({
       kind: shape.literal("run_started"),
-      run: shape.oneOf("turn", "job", "talk"),
+      run: shape.oneOf("turn", "job", "talk", "stretch"),
       turn: opt(shape.named("TurnKind", "What a generation asks for.", shape.oneOf("new", "swipe", "regenerate", "continue", "impersonate"))),
       lead: T,
       resumes: opt(
@@ -437,9 +470,47 @@ const traceEvent = shape.named(
       turn: opt(T),
       by: opt(shape.literal("user")),
       reason: opt(T),
+      key: opt(T, "A standing session's key, where it is one."),
     }),
     shape.object({ kind: shape.literal("job"), job: jobView }),
     shape.object({ kind: shape.literal("agent_ended"), status: shape.oneOf("done", "asked", "limit", "stopped", "failed"), limit: opt(limitHit), usage }),
+    shape.object({ kind: shape.literal("stretch_began"), stretch: stretchBegan }),
+    shape.object({
+      kind: shape.literal("spoke"),
+      to: T,
+      window: opt(shape.literal(true), "Said into a shared window, which `to` names."),
+      text: T,
+      attach: opt(shape.list(T)),
+      wait: shape.yesNo(),
+      wake: shape.yesNo(),
+      urgent: shape.yesNo(),
+      callId: opt(T),
+      from: opt(shape.literal("owner"), "The owner's words, on a record of no agent."),
+    }),
+    shape.object({
+      kind: shape.literal("heard"),
+      item: T,
+      from: T,
+      text: T,
+      wake: shape.yesNo(),
+      urgent: shape.yesNo(),
+      window: opt(T, "The window it was said into."),
+      taken: shape.oneOf("start", "request", "listen"),
+    }),
+    shape.object({
+      kind: shape.literal("window_changed"),
+      window: T,
+      life: windowLife,
+      op: shape.oneOf("made", "opened", "closed", "wrote", "edited", "locked", "amended", "said", "members"),
+      part: opt(T),
+      version: opt(N),
+      reason: opt(T),
+      length: opt(N),
+      file: opt(T, "Where a turn's window keeps the part's newest text."),
+      members: opt(shape.object({ added: opt(shape.list(shape.object({ who: T, as: shape.oneOf("owner", "writer", "reader") }))), removed: opt(shape.list(T)) })),
+      by: opt(shape.literal("owner"), "The owner's words said into it."),
+      callId: opt(T),
+    }),
     shape.object({ kind: shape.literal("run_ended"), outcome: runOutcome }),
   ),
 );
@@ -448,7 +519,11 @@ export const traceRecord = shape.named(
   "An event of RPH's, numbered within its run, with who did it and where; for a sub-agent or a job, the agent, run and tool call that started it. No agent for a record of the host's word outside any agent's work (a session opened, closed, forked or opened again by a call of the sessions API).",
   shape.object({ seq: N, run: T, scope: runScope, at: N, agent: opt(agentRef), parent: opt(shape.object({ agent: T, run: T, call: T })), event: traceEvent }),
 );
-const traceDelta = shape.named("TraceDelta", "Text of a model call as it streams: what arrived since the last piece, never numbered.", shape.object({ run: T, agent: T, call: N, text: opt(T), thinking: opt(T), at: N }));
+const traceDelta = shape.named(
+  "TraceDelta",
+  "Text of a model call as it streams: what arrived since the last piece, never numbered; the key of the agent whose piece it is, where it has one.",
+  shape.object({ run: T, agent: T, call: N, text: opt(T), thinking: opt(T), at: N, key: opt(T) }),
+);
 type TraceMirrored = Holds<Exactly<Infer<typeof traceRecord>, TraceRecord>>;
 type DeltaMirrored = Holds<Exactly<Infer<typeof traceDelta>, TraceDelta>>;
 

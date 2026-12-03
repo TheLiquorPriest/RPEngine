@@ -188,7 +188,7 @@ describe("the tree a long run draws", () => {
   test("a piece of streaming text redraws the call it is of, and no Markdown already read is read again", () => {
     const at = RECORDED.findIndex((e) => e.kind === "delta" && e.data.agent === "a1" && e.data.call === 2);
     const before = only(fold(RECORDED.slice(0, at)));
-    const after = only(fold(RECORDED.slice(at, at + 1), { runs: [before] }));
+    const after = only(fold(RECORDED.slice(at, at + 1), { ...EMPTY_LIVE, runs: [before] }));
     const page = openPage();
     const read: string[] = [];
     const diffed = options.diffed;

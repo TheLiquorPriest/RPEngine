@@ -28,7 +28,9 @@ export {
   type WorldStateInput,
   type WorldStateSection,
   type WorldStateSettings,
+  type SceneReality,
 } from "./world-state";
 export { matchTurn, nodeKey, swipeIndex } from "./path";
+export { firstMeta, inReality, realitiesOf, sceneOf, type RealityListed } from "./realities";
 export { migrateStore, STORE_MIGRATIONS } from "./schema";
 export * from "./types";

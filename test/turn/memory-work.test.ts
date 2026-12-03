@@ -138,11 +138,11 @@ const VOICED_THRICE: Answer[] = [
   },
 ];
 
-test("a backlog: her agent is given the newest of what she perceived whole within the chat's size, a line for what waits and her outline of it by scene; it opens the rest with self_read, and nothing the Author alone knows of a perception reaches it", async () => {
-  // Her agent reads the call for what waits from the line it was given, opens those whole, then takes in all it has read.
+test("a backlog: her session's first stretch is given the newest of what she perceived whole within the chat's size and a line for each that waits, which her outline does not list again; it opens the rest with self_read, and nothing the Author alone knows of a perception reaches it", async () => {
+  // Her agent reads the perceptions that wait from the lines it was given, opens those whole, then takes in all it has read.
   const opening: Answer = (request) => {
-    const [, from, to] = /part perceptions, id (p-\d+), to (p-\d+)\./.exec(JSON.stringify(request.messages)) ?? [];
-    return { pieces: [{ call: "self_read", args: { part: "perceptions", id: from ?? "none", to: to ?? "none" } }] };
+    const listed = [...JSON.stringify(request.messages).matchAll(/- \[(p-\d+)\] \d+ tokens/g)].map((m) => m[1] ?? "none");
+    return { pieces: [{ call: "self_read", args: { part: "perceptions", id: listed[0] ?? "none", to: listed.at(-1) ?? "none" } }] };
   };
   const takingAll: Answer = (request) => {
     const ids = [...new Set([...JSON.stringify(request.messages).matchAll(/\[(p-\d+)\] At |\\"id\\":\\"(p-\d+)\\"/g)].map((m) => m[1] ?? m[2] ?? ""))];
@@ -163,17 +163,17 @@ test("a backlog: her agent is given the newest of what she perceived whole withi
   const hers = b.model.requests.filter((r) => r.tools.some((t) => t.name === "remember"));
   expect(hers.every((r) => r.tools.some((t) => t.name === "self_read"))).toBe(true);
   const sent = hers.map((r) => JSON.stringify(r.messages));
-  // What she starts with: the newest whole, the two before it counted with the call that reads them, and her outline of them under their scene.
+  // What she starts with: the newest whole, a line for each of the two before it with what she came to know by it, and her outline, which does not list them again.
   expect(sent[0]).toContain(`[${third}] At the door`);
   expect(sent[0]).toContain(`PERCEIVED-2 ${WIND}`);
   expect(sent[0]).not.toContain("PERCEIVED-0");
   expect(sent[0]).not.toContain("PERCEIVED-1");
-  expect(sent[0]).toMatch(new RegExp(`Not shown here: 2 earlier perceptions, \\d+ tokens, still to be taken in\\. self_read reads them whole: part perceptions, id ${first}, to ${second}\\.`));
-  expect(sent[0]).toContain("### The rest of what you have lived, in outline");
-  // The scene is named to her by its id, under its day: its title is the story record's, the Author's account of the scene.
-  expect(sent[0]).toMatch(new RegExp(`Scene sc-\\d+: 2 perceptions, \\d+ tokens\\. self_read reads them: part perceptions, (day [^,]+, )?scene sc-\\d+, to ${second}\\.`));
-  for (const one of sent) expect(one).not.toContain("Night watch");
+  expect(sent[0]).toMatch(/Not shown here: 2 earlier perceptions, \d+ tokens\. self_read reads one whole: part perceptions, id and its id\./);
   expect(sent[0]).toMatch(new RegExp(`- \\[${first}\\] \\d+ tokens, At the stairs: KNOWN-0 someone has been at the stairs\\.`));
+  expect(sent[0]).toMatch(new RegExp(`- \\[${second}\\] \\d+ tokens, At the lamp: KNOWN-1 someone has been at the lamp\\.`));
+  expect(sent[0]).toContain("### The rest of what you have lived, in outline");
+  expect(sent[0]).not.toMatch(/Scene sc-\d+: \d+ perceptions/);
+  for (const one of sent) expect(one).not.toContain("Night watch");
   // What self_read answered: the two that waited, whole, as they reached her.
   expect(sent[1]).toContain(`PERCEIVED-0 ${WIND}`);
   expect(sent[1]).toContain(`PERCEIVED-1 ${WIND}`);

@@ -10,10 +10,13 @@
 import type { RequestBody } from "../../../frontend/registry";
 import type { ResultBodies } from "../../../shared/protocol";
 import type { CallContext, CallFile, ServedBody } from "../client";
-import { Refusal } from "../client";
+import { realityOf, Refusal } from "../client";
 
 type Things = Extract<RequestBody, { type: "lre.things" }>;
 type Body = ResultBodies["lre.things"];
+
+/** Why Keep in the world is not offered while the page shows another reality than the scene's. */
+const LOOKING_KEEP = "What this chat made is kept in the world from the scene's reality: pick it to keep anything.";
 
 function isChats(request: RequestBody): request is Things & { scope: "gm" | "play" } {
   return request.type === "lre.things" && (request.scope === "gm" || request.scope === "play");
@@ -50,7 +53,7 @@ export const calls: CallFile = {
     const { client } = ctx;
     switch (request.op) {
       case "list":
-        return (await client.call("GET /api/v1/chats/:chat/gm/things", { chat })) as unknown as Body;
+        return (await client.call("GET /api/v1/chats/:chat/gm/things", { chat }, { query: realityOf(ctx) })) as unknown as Body;
       case "types": {
         const catalog = (await client.call("GET /api/v1/chats/:chat/things/types", { chat })) as unknown as { types: NonNullable<Body["types"]> };
         return { types: catalog.types };
@@ -60,20 +63,23 @@ export const calls: CallFile = {
       case "find":
         return { found: (await client.call("GET /api/v1/chats/:chat/things/find", { chat }, { query: { words: request.words } })) as unknown as NonNullable<Body["found"]> };
       case "thing":
-        return (await client.call("GET /api/v1/chats/:chat/gm/things/:entity", { chat, entity: request.entity })) as unknown as Body;
+        return (await client.call("GET /api/v1/chats/:chat/gm/things/:entity", { chat, entity: request.entity }, { query: realityOf(ctx) })) as unknown as Body;
       case "person":
-        return (await client.call("GET /api/v1/chats/:chat/gm/people/:entity/things", { chat, entity: request.entity })) as unknown as Body;
+        return (await client.call("GET /api/v1/chats/:chat/gm/people/:entity/things", { chat, entity: request.entity }, { query: realityOf(ctx) })) as unknown as Body;
       case "tidy":
-        return (await client.call("GET /api/v1/chats/:chat/tidy", { chat })) as unknown as Body;
+        return (await client.call("GET /api/v1/chats/:chat/tidy", { chat }, { query: realityOf(ctx) })) as unknown as Body;
       case "leave":
         return (await client.call("POST /api/v1/chats/:chat/tidy/left", { chat }, { body: { key: request.key, left: request.left } })) as unknown as Body;
       case "made": {
+        if (ctx.looking()) throw new Refusal("forbidden", LOOKING_KEEP);
         const { draft } = await draftOf(ctx);
         return (await client.call("POST /api/v1/chats/:chat/made", { chat }, { body: { draft: draft as never } })) as unknown as Body;
       }
       case "keep": {
+        // What is kept is the scene's, into its world's draft: nothing is asked or sent while another reality is shown.
+        if (ctx.looking()) throw new Refusal("forbidden", LOOKING_KEEP);
         const { world, draft, base, version } = await draftOf(ctx);
-        const keep = (await client.call("POST /api/v1/chats/:chat/made/keep", { chat }, { body: { draft: draft as never, things: request.things, places: request.places } })) as unknown as { ops: unknown[]; kept: NonNullable<Body["kept"]> };
+        const keep = (await client.call("POST /api/v1/chats/:chat/made/keep", { chat }, { body: { draft: draft as never, things: request.things, places: request.places, ...realityOf(ctx) } })) as unknown as { ops: unknown[]; kept: NonNullable<Body["kept"]> };
         if (keep.ops.length > 0) {
           const wrote = (await client.call("POST /api/v1/worlds/:world/draft/patch", { world }, { body: { ops: keep.ops as never, base, version } })) as unknown as { moved: boolean };
           if (wrote.moved) throw new Refusal("conflict", "The world's draft changed while this was kept: nothing was copied. Keep them again.");

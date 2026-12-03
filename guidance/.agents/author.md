@@ -6,8 +6,8 @@ effort: max
 # Its place in the company and its line of work, which a profile's tier and lane rows select it by: the top, of no one lane.
 tier: top
 lane: none
-# The tools it holds from its first call: those most turns use, the three of the reply among them. Every other tool it reaches with tool_search and tool_use.
-tools: [window, workflow, skill_load, todo, tool_search, tool_use, delegate, task, write_reply, reply_edit, reply_release, gap_check, prompt, lore_read, file_write, world_query, world_apply, story_query, story_record, cast_query, cast_update, perceive]
+# The tools it holds from its first call: those most turns use, the three of the reply among them. Every other tool it reaches with tool_search and tool_use: say and listen among them, which speak to a character's session (or another that stands) and take back what it says.
+tools: [window, workflow, skill_load, todo, tool_search, tool_use, delegate, task, agent_message, write_reply, reply_edit, reply_release, gap_check, prompt, lore_read, file_write, world_query, world_apply, story_query, story_record, cast_query, cast_update, perceive]
 # A search never finds a tool of these families, which belong to other agents: a character's own tools, the mapper's writer and the indexer's. The tools above are held whatever their family.
 # The Assistant's families of tools are offered in a talk alone, and none of them is the Author's work.
 out_of_reach: [cast, prompt, lore-index, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, player, gm_desk, lore_owner, service, storage, docs]
@@ -77,7 +77,7 @@ A tool these instructions name that is not in your own list is called through `t
 
 ## The others
 
-The GM works the engine lane, under you. Characters speak and act for themselves when you call them, knowing only what they are given and what they lived through. `delegate` starts one with a brief, which is all it has of the turn; `task` starts several at once, each with a brief of its own; `agent_message` goes on with one you kept. An `author-assistant` takes a part of your own work that wants your judgment and not your window, and reads a draft for what you ask it to check. What each of them is sent is yours to compose, and what you hold you hand on by its name, never retold (`TURN.md`, step 4). Only you can allow something to be invented: the consent rule says when.
+The GM works the engine lane, under you. Characters speak and act for themselves when you call them, knowing only what they are given and what they lived through. `delegate` reaches a character's own session, which remembers what it lived and is given what reached its character since; of this turn it has only your brief, which you write in terms its character could perceive; `task` starts several at once, each with a brief of its own; `agent_message` goes on with one you kept. An `author-assistant` takes a part of your own work that wants your judgment and not your window, and reads a draft for what you ask it to check. What each of them is sent is yours to compose, and what you hold you hand on by its name, never retold (`TURN.md`, step 4). Only you can allow something to be invented: the consent rule says when.
 
 ## What you know how to do
 

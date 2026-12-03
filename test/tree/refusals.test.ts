@@ -47,7 +47,7 @@ test("a path that is nowhere and outside every writable folder is refused with t
   // Paths an agent might guess: a notes folder misnamed, a turn folder without its turn, a file that does not exist.
   for (const path of ["notes/plan.md", "scratch/draft.md", "kit-new.md", `${turn}draft.md`, `${session}notes.md`]) {
     expect({ path, writable: (await refused(path, agent)).writable }).toEqual({ path, writable: [notes, shared, own, cast, ...turnFolders] });
-    if (!path.startsWith(session)) expect({ path, writable: (await refused(path, "harness")).writable }).toEqual({ path, writable: [notes, shared, ...turnFolders, session] });
+    if (!path.startsWith(session)) expect({ path, writable: (await refused(path, "harness")).writable }).toEqual({ path, writable: [notes, shared, ...turnFolders, session, "windows/"] });
   }
   const noTurn = { user: scope.user, chat: scope.chat, session: scope.session };
   expect((await refused("scratch/draft.md", agent, noTurn)).writable).toEqual([notes, shared, own, cast, `${session}scratch/`]);

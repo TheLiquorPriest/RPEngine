@@ -6,12 +6,12 @@
 // (plan §5.1, `notes.ts`); the shipped defaults an update changed; and agents' suggestions.
 
 import type { Database } from "bun:sqlite";
-import { mkdir, readdir, rm } from "node:fs/promises";
+import { mkdir, readdir, rm, rmdir } from "node:fs/promises";
 import { join } from "node:path";
 import { RouteError } from "../app";
 import type { AreaTables } from "../app/app";
 import type { Migration } from "../app/migrations";
-import { CHARACTER_FOLDERS, CHAT_FOLDERS, CHATS_FOLDER, folderFor, id8, NOTE_FOLDERS, NOTES_FOLDER, SESSIONS_FOLDER, type StorageArea, WORKSPACE_FOLDER, WORKSPACE_FOLDERS } from "./layout";
+import { CHARACTER_FOLDERS, CHAT_FOLDERS, CHATS_FOLDER, folderFor, id8, isStandingSession, NOTE_FOLDERS, NOTES_FOLDER, SESSIONS_FOLDER, type StorageArea, WINDOWS_FOLDER, WORKSPACE_FOLDER, WORKSPACE_FOLDERS } from "./layout";
 import { treeSettingsOf } from "./settings";
 import { DEFAULT_ADDED_MIGRATION } from "./defaults";
 import { FILE_VERSIONS_MIGRATION } from "./versions";
@@ -242,6 +242,16 @@ CREATE TABLE tree_settled (
 `,
   },
   DEFAULT_ADDED_MIGRATION,
+  {
+    version: 16,
+    name: "what each chat's standing sessions and shared windows take, kept",
+    // Apart from its sessions' files and the rest of its files: every chat is measured again (`checked` 0), so none counts them with the rest.
+    sql: `
+ALTER TABLE tree_size ADD COLUMN standing INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE tree_size ADD COLUMN windows INTEGER NOT NULL DEFAULT 0;
+UPDATE tree_size SET checked = 0;
+`,
+  },
 ];
 
 /** The tree's tables, under its one name among the migration areas: the application and the command line open them by this. */
@@ -343,11 +353,12 @@ export class TreeChats {
   }
 
   /**
-   * Lumiverse deleted the chat (RPE heard it, or found it gone at its reconcile): its session files go, and it is marked deleted from
-   * `at`. Its other files stay, listed on the Storage page as a deleted chat's, to be pruned when the user asks. The sessions in `going`
-   * (of a turn or a job of the chat still under way) stay too, whole, so what they go on writing lands after their first lines and not
-   * in a file begun again without them; they are the deleted chat's files like the rest. A chat RPE never placed has nothing here, and
-   * a chat already marked keeps its first mark.
+   * Lumiverse deleted the chat (RPE heard it, or found it gone at its reconcile): its sessions' files go, and it is marked deleted from
+   * `at`. Its other files stay, listed on the Storage page as a deleted chat's, to be pruned when the user asks; so do its standing
+   * sessions (each folder whole: its record, its inbox, its kept windows) and its scenes' shared windows (`sessions/<id>/windows/`),
+   * which go with the rest of the chat at his press alone. The sessions in `going` (of a turn or a job of the chat still under way)
+   * stay too, whole, so what they go on writing lands after their first lines and not in a file begun again without them; they are
+   * the deleted chat's files like the rest. A chat RPE never placed has nothing here, and a chat already marked keeps its first mark.
    */
   async deleted(user: string, chat: string, at: number, going: ReadonlySet<string> = new Set()): Promise<void> {
     const folders = this.folders(user, chat);
@@ -358,24 +369,31 @@ export class TreeChats {
       db.run("DELETE FROM tree_size WHERE user = ? AND chat = ?", [user, chat]);
     }, "marking a deleted chat");
     const sessions = join(this.files, CHATS_FOLDER, folders.character, folders.chat, SESSIONS_FOLDER);
-    if (going.size === 0) await rm(sessions, { recursive: true, force: true });
-    else for (const name of await readdir(sessions).catch(() => [] as string[])) if (!going.has(name)) await rm(join(sessions, name), { recursive: true, force: true });
+    for (const name of await readdir(sessions).catch(() => [] as string[])) {
+      if (going.has(name) || isStandingSession(name)) continue;
+      const folder = join(sessions, name);
+      const inside = await readdir(folder).catch(() => null);
+      if (inside === null || !inside.includes(WINDOWS_FOLDER)) await rm(folder, { recursive: true, force: true });
+      else for (const entry of inside) if (entry !== WINDOWS_FOLDER) await rm(join(folder, entry), { recursive: true, force: true });
+    }
+    // Its sessions' folder goes too where nothing is left in it.
+    await rmdir(sessions).catch(() => undefined);
   }
 
   /** What each chat's folder takes, by area, as kept (`tree_size`), with when each was last checked against the disk. A chat measured never has no entry. */
   sizesKept(user: string): Map<string, { areas: Record<StorageArea, number>; checked: number }> {
     return new Map(
       this.db
-        .query<{ chat: string; notes: number; workspace: number; turns: number; sessions: number; files: number; checked: number }, [string]>("SELECT chat, notes, workspace, turns, sessions, files, checked FROM tree_size WHERE user = ?")
+        .query<{ chat: string; checked: number } & Record<StorageArea, number>, [string]>("SELECT chat, notes, workspace, turns, sessions, standing, windows, files, checked FROM tree_size WHERE user = ?")
         .all(user)
-        .map((r) => [r.chat, { areas: { notes: r.notes, workspace: r.workspace, turns: r.turns, sessions: r.sessions, files: r.files }, checked: r.checked }]),
+        .map((r) => [r.chat, { areas: { notes: r.notes, workspace: r.workspace, turns: r.turns, sessions: r.sessions, standing: r.standing, windows: r.windows, files: r.files }, checked: r.checked }]),
     );
   }
 
   /** Keeps what a chat's folder takes by area, as just measured on the disk. */
   async keepSizes(user: string, chat: string, areas: Record<StorageArea, number>, checked: number): Promise<void> {
     await this.writes.run((db) => {
-      db.run("INSERT OR REPLACE INTO tree_size (user, chat, notes, workspace, turns, sessions, files, checked) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [user, chat, areas.notes, areas.workspace, areas.turns, areas.sessions, areas.files, checked]);
+      db.run("INSERT OR REPLACE INTO tree_size (user, chat, notes, workspace, turns, sessions, standing, windows, files, checked) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [user, chat, areas.notes, areas.workspace, areas.turns, areas.sessions, areas.standing, areas.windows, areas.files, checked]);
     }, "keeping what a chat's folder takes");
   }
 

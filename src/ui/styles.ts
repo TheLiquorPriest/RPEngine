@@ -251,6 +251,14 @@ textarea.lre-input.rpe-talk-input{flex:1;min-width:0;min-height:44px;max-height:
 .rpe-more-list>button{display:flex;flex:none;align-items:center;gap:var(--lre-s2);min-height:var(--lre-tap-lg);padding:0 var(--lre-s3);border:0;border-radius:var(--lre-r);background:transparent;color:inherit;font-weight:500;text-align:left;transition:background-color var(--lre-fast)}
 .rpe-more-list>button:hover:not(:disabled){background:var(--lre-hover)}
 .rpe-more-list>button[aria-current=page]{background:var(--lre-accent-soft);color:var(--lre-accent-text);font-weight:600}
+
+/* The Live page: a run's agents by lane, each standing session a box holding its stretches, your words to it and its agents; the chat's standing sessions and shared windows as cards. All wrap to the column, the drawer's included. */
+.rpe-lane{display:flex;flex-direction:column;gap:var(--lre-s2);min-width:0}
+.rpe-session{border:1px solid var(--lre-hairline);border-left:3px solid var(--lre-accent-soft);border-radius:var(--lre-r-lg);background:var(--lre-surface);min-width:0}
+.rpe-session>summary{display:flex;flex-wrap:wrap;align-items:center;gap:var(--lre-s1) var(--lre-s2);min-height:var(--lre-tap);padding:var(--lre-s2) var(--lre-s3);cursor:pointer;list-style:none}
+.rpe-session>summary::-webkit-details-marker{display:none}
+.rpe-session>summary:focus-visible{outline-offset:-2px}
+.rpe-standing{padding:var(--lre-s2) var(--lre-s3);border:1px solid var(--lre-hairline);border-radius:var(--lre-r-lg);background:var(--lre-surface);min-width:0;overflow-wrap:anywhere}
 `;
 
 export const UI_CSS = [TOKENS_CSS, COMPONENTS_CSS, OWN_CSS, SETTINGS_PAGE_CSS, USAGE_PAGE_CSS].join("\n");

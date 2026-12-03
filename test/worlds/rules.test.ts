@@ -8,6 +8,8 @@ import { type EngineDeps, engineTools, shippedTexts, stateScan } from "../../src
 import { presetAdjudication } from "../../src/shared/adjudication";
 import { D20_COLUMNS, d20Schema } from "../../src/shared/d20";
 import type { WorldDoc } from "../../src/shared/world";
+import { inReality } from "../../src/store/realities";
+import { FIRST_REALITY, STORE_OPS } from "../../src/store/types";
 import { addRow, applyRules, RulesRefused, type RulesDeps } from "../../src/worlds/rules";
 import { makeBed, USER, worldsOn } from "../build-mode/bed";
 import { PORTS, texts, wordsFromFiles } from "../iface/rig";
@@ -29,7 +31,7 @@ async function world(own?: WorldDoc["ruleset"]) {
   });
   const deps: RulesDeps = { worlds: service, s, registry: bed.store.env.registry, writes: bed.writes, user: USER, chat: "c" };
   const at = (chat: string) => s.headState(chat).state.world;
-  return { service, made: { ...made, revision }, deps, at };
+  return { service, made: { ...made, revision }, deps, at, env: bed.store.env };
 }
 
 test.skip("a rule set is put on the chat's world as a revision only this chat moves to; the world's own is kept unless named, and one Undo takes it back", async () => { // hardening
@@ -124,4 +126,33 @@ test.skip("the tools say each answer in a line of the answers' file, and a row t
   const unknown = await run("rules_apply", { rules: "nonsense" });
   expect(unknown.error).toBe(true);
   wordsFromFiles(unknown);
+});
+
+test("where the scene stands in another reality of the chat's own world, a row is added to the chat's own, recorded in its first reality, and the answer says so", async () => {
+  const { service, made, deps, at, env } = await world();
+  await service.draft(USER, made.world.id, { op: "set", part: "ruleset", value: { d20: { tables: { traits: "d20.traits" } } } });
+  const traits = { id: "d20.traits", pack: "d20", schema: d20Schema("traits"), revision: "r", label: "Traits", columns: D20_COLUMNS.traits, rows: {} };
+  await service.draft(USER, made.world.id, { op: "put", collection: "tables", id: "d20.traits", value: traits as never });
+  const kept = await service.commit(USER, made.world.id, { base: made.revision, source: "build" });
+  await service.chats.upgrade(USER, "c", kept.revision);
+  const s = deps.s;
+  // A copy of the chat's own world at the same revision, the scene moved into it: it passes the revision check as the chat's own would.
+  await deps.writes.run(() => s.record(s.writeTarget({ chat: "c" }), [{ lane: "engine", op: STORE_OPS.realityOpen, value: { name: "The copy", world: { id: made.world.id, revision: kept.revision }, scene: true }, by: "gm", source: "gm" }]));
+  expect(s.headState("c").state.reality?.id).toBe("r2");
+
+  const turn = await deps.writes.run(() => s.beginTurn({ chat: "c", kind: "new" }));
+  const tools = new Map((await engineTools({ store: s, env, writes: deps.writes, files: shippedTexts(), search: stateScan, ...PORTS, worlds: service } as unknown as EngineDeps)).map((x) => [x.name, x]));
+  const tool = tools.get("rules_add");
+  expect(Object.keys((tool?.parameters as { properties: object }).properties)).not.toContain("reality");
+  const ctx: ToolCtx = { scope: { user: USER, chat: "c", session: "s-1", turn: turn.id }, agent: { id: "gm-1", definition: "gm" }, run: "run-1", callId: "call-1", signal: new AbortController().signal, onUpdate: () => undefined };
+  const r = await tool?.run({ table: "feat", id: "power_attack", row: { label: "Power Attack", kind: "feat", text: "A penalty to hit for damage." } }, ctx);
+  expect(r?.error).toBeUndefined();
+  wordsFromFiles(r as ToolResult);
+  expect(texts(r as ToolResult).join(" ")).toContain("The scene is in another reality; the rules are this chat's own world's, in its first reality");
+  const added = (await service.read(USER, made.world.id)).revision;
+  expect(added).not.toBe(kept.revision);
+  const state = s.headState("c").state;
+  expect(inReality(state, FIRST_REALITY)?.world.revision).toBe(added);
+  expect(at("c").revision).toBe(kept.revision);
+  expect(s.ownerChanges("c").filter((c) => c.op === STORE_OPS.marker).every((c) => c.reality === FIRST_REALITY)).toBe(true);
 });

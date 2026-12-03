@@ -1,13 +1,15 @@
 // Live (plan §14): watch what runs in a chat as it runs. Every run of the chat that is going on is on the
 // page at once, each by its own id (a turn, and a job that began beside it): its head (what it is, how it
 // stands, what it has spent) and Stop, what went to the chat as it streams, and
-// its intent record and the tree of its agents, each with its model calls, tool calls and results, its
-// `todo` list and the rules that fired. Nothing an agent did is left out of the tree. With nothing
-// running it shows the last runs, as they ended; the runs it keeps are a setting, and one let go is named
-// with a link to its Turn page. A turn whose limit on wall time was held for want of a keep-alive line
-// says so in the notices file's words. A job is read whole when the page opens, so all it did since it
-// began is there however late the page comes. With no chat open, the page watches his jobs of no chat
-// the same way.
+// its intent record and the tree of its agents by lane and standing session, each with its model calls,
+// tool calls and results, its `todo` list and the rules that fired. Nothing an agent did is left out of
+// the tree. Under the runs' heads: the chat's standing sessions, how each stands and the words that wait
+// for it, with his presses on each; the shared windows the records changed; and the host's word outside
+// any agent's work. With nothing running it shows the last runs, as they ended; the runs it keeps are a
+// setting, and one let go is named with a link to its Turn page. A turn whose limit on wall time was held
+// for want of a keep-alive line says so in the notices file's words. A job is read whole when the page
+// opens, so all it did since it began is there however late the page comes. With no chat open, the page
+// watches his jobs of no chat the same way.
 
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { ComponentChildren, RefObject } from "preact";
@@ -16,11 +18,12 @@ import { replyOf } from "../../client";
 import { JOB_STATE_WORDS } from "../jobs/words";
 import { Banner, Button, Empty, PageHeader, Section } from "../../../frontend/components";
 import { type Follow, useFollowNewest } from "../../live-follow";
-import { type RunNode, shownRuns, stopOf } from "../../live-model";
+import { type RunNode, shownRuns, stopOf, type ToldRun } from "../../live-model";
 import { type FailureShown, type LetGo, NOTHING_WATCHED, watchChat, type Watched } from "../../live-watch";
 import { RunExtras } from "./controls";
 import { FailureLines } from "./failures";
-import { type NoticeLines, useNoticeLines } from "../../notice-words";
+import { OutsideRuns, SharedWindows, StandingSessions } from "./sessions";
+import { type NoticeLines, NO_NOTICES, useNoticeLines } from "../../notice-words";
 import { AgentTree, ReplyBox, RunHead, runTitle, STATUS_WORDS } from "../../trace-view";
 import type { PageEntry } from "../../page-entry";
 import { useUiSetting } from "../../ui-settings";
@@ -60,6 +63,10 @@ export interface LiveViewProps {
   /** Keeping a long tree in reach (`useFollowNewest`), and the view's root it moves the page by; a plain draw has neither. */
   follow?: Follow;
   root?: RefObject<HTMLDivElement | null>;
+  /** The records of the host's word outside any agent's work: his words between turns, a session opened or closed. */
+  outside?: readonly ToldRun[];
+  /** What stands under the runs' heads: the chat's standing sessions with his presses on them, and the shared windows. The page's own; a plain draw has none. */
+  panels?: ComponentChildren;
 }
 
 /** One run: its head and Stop, and what it sent to the chat. */
@@ -159,19 +166,25 @@ export function LiveView(props: LiveViewProps) {
         </Banner>
       )}
       {runs.length === 0 ? (
-        props.loading ? (
-          <p class="lre-muted rpe-line">{ofChat ? "Reading this chat's turns and jobs…" : "Reading your jobs of no chat…"}</p>
-        ) : props.problem === null ? (
-          <Empty icon="pulse" title={ofChat ? "No turn has run on RPE in this chat yet" : "None of your jobs of no chat runs now"}>
-            <span>When one starts, it shows here as it runs.</span>
-          </Empty>
-        ) : null
+        <>
+          {props.loading ? (
+            <p class="lre-muted rpe-line">{ofChat ? "Reading this chat's turns and jobs…" : "Reading your jobs of no chat…"}</p>
+          ) : props.problem === null ? (
+            <Empty icon="pulse" title={ofChat ? "No turn has run on RPE in this chat yet" : "None of your jobs of no chat runs now"}>
+              <span>When one starts, it shows here as it runs.</span>
+            </Empty>
+          ) : null}
+          {props.panels}
+          <OutsideRuns outside={props.outside ?? []} notices={props.notices ?? NO_NOTICES} />
+        </>
       ) : (
         <>
           {runs.map((run) => (
             <RunBlock key={run.run} chat={props.chat} run={run} now={props.now} stops={props.stops} onStop={props.onStop} onOpenTurn={props.onOpenTurn} extras={props.extras} />
           ))}
           {props.letGo.length === 0 ? null : <LetGoList letGo={props.letGo} onOpenTurn={props.onOpenTurn} />}
+          {props.panels}
+          <OutsideRuns outside={props.outside ?? []} notices={props.notices ?? NO_NOTICES} />
           {follow === undefined || !going || !follow.scrollable || follow.atBottom ? null : (
             <div class="lre-spread">
               <span class="rpe-meta">New records are below.</span>
@@ -256,6 +269,13 @@ export function LivePage(props: { chat: string | null }) {
       now={Math.max(now, ...runs.map((run) => run.lastAt ?? 0))}
       stops={stops}
       notices={notices}
+      outside={watched.model.outside}
+      panels={
+        <>
+          {chat === null ? null : <StandingSessions chat={chat} runs={runs} touched={watched.model.touched} />}
+          <SharedWindows chat={chat} runs={runs} outside={watched.model.outside} />
+        </>
+      }
       onStop={pressStop}
       onOpenTurn={(turn) => {
         if (chat !== null) app.go({ page: "turns", chat, at: [turn] });

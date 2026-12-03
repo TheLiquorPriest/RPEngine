@@ -20,7 +20,8 @@ import { lintWorld } from "../engine/authoring";
 import { isGone, kindIs } from "../engine/scope";
 import type { Registry } from "../engine/registry-impl";
 import type { UserStore } from "../store/store";
-import { type ChangeInput, STORE_OPS, type StoreState } from "../store/types";
+import { inReality } from "../store/realities";
+import { type ChangeInput, FIRST_REALITY, STORE_OPS, type StoreState } from "../store/types";
 import type { EditorResult } from "./worlds";
 
 /** What a call works with: the world service, the chat's store and the registry, the write queue, and whose chat it is. */
@@ -54,11 +55,20 @@ interface Ground {
   state: StoreState;
 }
 
+/**
+ * The chat's own state: its first reality's, which plays the chat's own world, wherever the scene stands (plan §6.6). A reality opened
+ * from a copy of that world plays it too, but its rules are not what a call of the rules changes.
+ */
+function ownState(d: RulesDeps): StoreState {
+  const state = d.s.headState(d.chat).state;
+  return inReality(state, FIRST_REALITY) ?? state;
+}
+
 /** The chat's world, its draft, and the chat's state, refusing where a revision cannot be made from the chat as it stands. */
 async function ground(d: RulesDeps): Promise<Ground> {
   const row = d.s.chat(d.chat);
   if (row === null || row.world === null) throw new RulesRefused("no_world");
-  const state = d.s.headState(d.chat).state;
+  const state = ownState(d);
   const head = await d.worlds.read(d.user, row.world);
   if (state.world.revision !== head.revision) throw new RulesRefused("behind");
   const draft = await d.worlds.draft(d.user, row.world, { op: "get" });
@@ -89,7 +99,7 @@ async function switchOn(d: RulesDeps, state: StoreState, edit: string | null): P
   if (was >= ON) return null;
   const tap = edit ?? crypto.randomUUID();
   const marker = { kind: "resolve", domain: "d20", scope: { all: true }, to: ON };
-  const input: ChangeInput = { lane: "engine", op: STORE_OPS.marker, value: marker as unknown as JsonValue, by: "player", source: "player", cite: { tap, was, domain: "d20", request: { kind: "level", domain: "d20", to: ON } } };
+  const input: ChangeInput = { lane: "engine", op: STORE_OPS.marker, value: marker as unknown as JsonValue, by: "player", source: "player", cite: { tap, was, domain: "d20", request: { kind: "level", domain: "d20", to: ON } }, reality: FIRST_REALITY };
   await d.writes.run(() => d.s.record(d.s.writeTarget({ chat: d.chat }), [input]), "switching the tabletop rules on");
   return { was, edit: tap };
 }
@@ -171,7 +181,7 @@ export async function applyRules(d: RulesDeps, ask: RulesAsk): Promise<RulesAppl
     const done = await toNewRevision(d, g, { op: "profile", profile: profile.id, choices }, `Rules: ${profile.label}`);
     made.revision = done.revision;
     made.edit = done.edit;
-    state = d.s.headState(d.chat).state;
+    state = ownState(d);
   }
   const on = await switchOn(d, g.state, made.edit);
   if (on !== null) {

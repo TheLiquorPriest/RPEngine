@@ -11,7 +11,9 @@
 // Given to the agent that plays the character, the views are its own start (plan 3.2 §6.4): the newest of what it perceived whole
 // within its size and a line for what waits, its old mind files whole within theirs and the rest listed, its game side with what is
 // large closed, each laid out from what the character may know (`zoom.ts`), and an outline of the rest of its record. For anyone
-// else, and in the turn's folder, every view is whole.
+// else, and in the turn's folder, every view is whole. A standing session (plan 3.2 §6.2) is given what is new to it at each stretch:
+// what its character perceived since the stretch it goes on from (`perceived-since`), and who is with it, as the world lets it see
+// them (`present`).
 
 import type { JsonObject, JsonValue } from "rp-harness/contract";
 import type { ReadContext } from "../engine/registry";
@@ -28,7 +30,7 @@ import { memoriesNow, type MemoryNow, strongestFirst, type Tier, touches, untake
 import { perceivedTurn, perceptionView } from "./perceive";
 import type { MemorySearch } from "./search";
 import { type SourceReader, sourcesNow } from "./sources";
-import { filesListed, filesWaiting, foldedSide, newestWithin, outlineFields, type OwnFile, type OwnPerception, ownHistory, ownKnowledge, type OwnReading, ownRelationship, shows, sideFields, untakenSized } from "./zoom";
+import { filesListed, filesWaiting, foldedSide, leafOf, newestWithin, outlineFields, type OwnFile, type OwnPerception, ownHistory, ownKnowledge, type OwnReading, ownRelationship, perceivedSince, presentSeen, shows, sideFields, untakenSized } from "./zoom";
 
 /** What a view's layout is asked: to lay its fields out as text. The guidance's template part is one. */
 export interface Layout {
@@ -51,6 +53,9 @@ export const CAST_VIEWS = {
   "imported-outline": "cast-imported-outline",
   // The rest of a character's record, for its own agent (plan 3.2 §6.4): what its start does not hold whole, each line with its size and the call that opens it.
   outline: "cast-outline",
+  // A standing session's, at each stretch (plan 3.2 §6.2): what reached the character since the stretch it goes on from, and who is with it.
+  "perceived-since": "cast-perceived-since",
+  present: "cast-present",
 } as const;
 export type CastViewName = keyof typeof CAST_VIEWS;
 
@@ -91,6 +96,14 @@ export interface CastViewInput {
    * none is given. Absent: by day alone.
    */
   scenes?: (turns: readonly string[]) => ReadonlyMap<string, string | null>;
+  /**
+   * For `perceived-since`: the turn of the stretch the session goes on from, and when that stretch began, in milliseconds (RPH's
+   * `AttachMoment.stretch`). Absent or null: a session's first stretch, given every perception not yet taken in.
+   */
+  since?: string | null;
+  sinceAt?: number | null;
+  /** Where the agent is given `perceived-since` or `take-in` of the same character beside these views (a standing session's): the outline lists none of what the character perceived and has not taken in, which that view gives. */
+  perceivedApart?: boolean;
 }
 
 export interface CastView {
@@ -126,6 +139,8 @@ function listed(items: JsonObject[]): Listed | undefined {
 /** A sample of the line for the perceptions that wait, and of the list of the old mind files not shown: what a layout is asked whether it shows (`shows`), since one that does not is given the view whole. */
 const WAITING_SAMPLE: JsonObject = { count: 1, one: true, tokens: 1, from: "a", to: "b" };
 const LISTED_SAMPLE: JsonObject = { count: 1, one: true, tokens: 1, files: { items: [{ file: "a", tokens: 1 }] }, minds: { tokens: 1 } };
+/** A sample of the lines for what a stretch is not given whole of what is new: what `perceived-since`'s layout is asked whether it shows. */
+const REST_SAMPLE: JsonObject = { count: 1, one: true, tokens: 1, items: [{ id: "a", tokens: 1 }] };
 
 /**
  * The older minds pack's notes of a character (`carried.ts`) as the layout shows them: each note, commitment, witnessed thing and
@@ -290,6 +305,45 @@ export async function castViews(names: readonly string[], input: CastViewInput):
         const { whole, waiting } = perceived();
         if (whole.length + waiting.length > 0) fields = perceivedFields(whole, waiting);
       }
+    } else if (name === "perceived-since") {
+      // What reached the character since the stretch its session goes on from (plan 3.2 §6.2), as the character may know it, oldest
+      // first. For its own agent, the newest whole within its size, and a line each for the rest with the call that opens it, the newest
+      // first as far as an outline's size holds, those not listed counted with the call that reads them. For anyone else, with no size
+      // set, or by a layout with no line for the rest, all of it whole.
+      const layout = input.layouts[name];
+      const since = input.since ?? null;
+      const fresh = perceivedSince(reading, character.id, input.tokens, since, input.sinceAt ?? null);
+      if (layout !== undefined && fresh.length > 0) {
+        // `since` where it was counted from a stretch the line holds; without it, this is a first stretch's: all that is not taken in.
+        const top: ViewFields = { ...head, ...(since !== null && record.at.order.has(since) ? { since: true } : {}) };
+        const wholeOf = (k: number): ViewFields => ({ ...top, ...(k > 0 ? { perceptions: listed(fresh.slice(fresh.length - k).map((p) => p.view)) } : {}) });
+        const most = own === null || !shows(layout, top, "rest", REST_SAMPLE) ? null : own.newlyPerceivedTokens;
+        const held = newestWithin(fresh.length, most, (k) => input.tokens(layout.render(wholeOf(k)).text.trimEnd()));
+        const rest = fresh.slice(0, fresh.length - held);
+        const tally = (list: readonly OwnPerception[]): JsonObject => ({ count: list.length, one: list.length === 1, tokens: list.reduce((sum, p) => sum + p.tokens, 0) });
+        const restOf = (k: number): JsonObject => {
+          const older = rest.slice(0, rest.length - k);
+          return {
+            ...tally(rest),
+            ...(held > 0 ? { earlier: true } : {}),
+            ...(k > 0 ? { items: rest.slice(rest.length - k).map(leafOf) } : {}),
+            ...(older.length > 0 ? { older: { ...tally(older), from: older[0]?.item.id ?? "", to: older.at(-1)?.item.id ?? "" } } : {}),
+          };
+        };
+        // Listing one more never takes less room, so how many lines fit is found by halving.
+        let lo = 0;
+        let hi = rest.length;
+        while (lo < hi) {
+          const mid = Math.ceil((lo + hi) / 2);
+          if (input.tokens(layout.render({ rest: restOf(mid) }).text.trimEnd()) <= settings.outlineTokens) lo = mid;
+          else hi = mid - 1;
+        }
+        fields = { ...wholeOf(held), ...(rest.length > 0 ? { rest: restOf(lo) } : {}) };
+      }
+    } else if (name === "present") {
+      // Who is with the character now, as the stage has them, each with what the character can see of them (`zoom.ts`).
+      const people = presentSeen(reading, character, input.present);
+      if (people.length > 0) fields = { ...head, present: listed(people) };
     } else if (name === "imported") {
       // Whole, word for word, each under its name, until it is marked filed. The older minds pack's notes of the character are one
       // more such file: laid out under their own heading, with the names and dates the world gives them now. For its own agent they
@@ -388,7 +442,7 @@ export async function castViews(names: readonly string[], input: CastViewInput):
           const who = String(held.with);
           return who === "" || here.has(nameKey(who)) ? [] : [{ who, tokens: size(held) }];
         });
-        const { whole, waiting } = perceived();
+        const { whole, waiting } = input.perceivedApart === true ? { whole: [], waiting: [] } : perceived();
         fields = outlineFields({
           head,
           earlier: waiting,

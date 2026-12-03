@@ -69,18 +69,19 @@ export interface WatchLimits {
   readonly keepFailures: number;
 }
 
-/** The model without its oldest ended runs past `keep`, and those it let go. */
+/** The model without its oldest ended runs past `keep`, and those it let go; of the runs of the host's word outside any agent's work, the newest `keep`. */
 function pruned(model: LiveModel, keep: number): { model: LiveModel; dropped: RunNode[] } {
   let extra = model.runs.length - keep;
   const dropped: RunNode[] = [];
-  if (extra <= 0) return { model, dropped };
+  const outside = model.outside.length > keep ? model.outside.slice(-keep) : model.outside;
+  if (extra <= 0) return { model: outside === model.outside ? model : { ...model, outside }, dropped };
   const runs = model.runs.filter((run) => {
     if (extra <= 0 || run.outcome === null) return true;
     extra--;
     dropped.push(run);
     return false;
   });
-  return { model: { runs }, dropped };
+  return { model: { ...model, runs, outside }, dropped };
 }
 
 /** The run a live event is about: every kind a run publishes names it. */

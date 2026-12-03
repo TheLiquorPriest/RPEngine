@@ -131,6 +131,7 @@ why_item_has_nowhere_its_kept: {{item}} has nowhere it's kept
 why_a_loan_needs_its_end: a loan needs its end
 why_not_a_field_name: not a field name
 why_use_remove_or_restore: use Remove or Restore
+why_only_travel_sets_it: only travel between realities sets it
 why_label_is_worked_out_from_other_values: {{label}} is worked out from other values
 why_label_is_locked: {{label}} is locked
 why_add_a_number_other_than_0: add a number other than 0

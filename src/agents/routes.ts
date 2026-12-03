@@ -9,6 +9,7 @@ import type { DeclaredTools, DefinitionRun, DefinitionSkill, Handed, LayerLevel,
 import { type Exactly, type Holds, type Infer, route, shape } from "../app";
 import { effort, layerLevel } from "../app/live";
 import { stackPartKind } from "../tree/shapes";
+import { toolMark } from "../shared/tool-mark";
 
 const T = shape.text();
 const N = shape.number();
@@ -67,7 +68,7 @@ type RunMirrored = Holds<Exactly<Infer<typeof runsOn>, DefinitionRun>>;
 
 const agentShown = shape.named(
   "AgentShown",
-  "A definition in force for a chat, as RPH lists it: its file and level, the farther files it replaces, whether it is switched off, its profile, effort and limits as its header says them, how its tools are offered, its fixed tools and the families its search does not reach, the instruction files it reads, what it is given at a run's start and what it is given for each purpose a start may name, the definition its reply goes to a writer through, its tier and lane as its header names them, and what it runs on.",
+  "A definition in force for a chat, as RPH lists it: its file and level, the farther files it replaces, whether it is switched off, its profile, effort and limits as its header says them, how its tools are offered, its fixed tools and the families its search does not reach, the instruction files it reads, what it is given at a run's start and what it is given for each purpose a start may name, the definition its reply goes to a writer through, its tier and lane as its header names them, whether its agents are standing sessions of the chat and whom they may speak to, and what it runs on.",
   shape.object({
     name: T,
     description: T,
@@ -87,6 +88,8 @@ const agentShown = shape.named(
     writer: opt(T),
     tier: opt(T),
     lane: opt(T),
+    standing: opt(shape.literal(true), "Its header's standing: its agents are standing sessions of the chat, keyed by what they play."),
+    speaks: opt(shape.list(T), "Its header's speaks: the sessions and windows its agents may speak to; absent, every session and every window it is a member of."),
     outOfReach: shape.list(T),
     runsOn,
   }),
@@ -188,11 +191,11 @@ type HandedMirrored = Holds<Exactly<Infer<typeof handed>, Handed>>;
 
 const handedAllReply = shape.named(
   "AgentsHandedReply",
-  "What every definition in force for a chat (or for none) is handed before it does anything, in tokens, for the Agents page's table: its opening block, its fixed list (to hold against `most`, the user's `tools.fixedTokens`), their sum, and for a lead whose session in the chat is open what its kept block and list come to. `most` is null where no definition is in force.",
+  "What every definition in force for a chat (or for none) is handed before it does anything, in tokens, for the Agents page's table: its opening block, its fixed list whole, what of the list is held against `most` (the user's `tools.fixedTokens`: the list less the tools that write the reply, `toolMark`), their sum, and for a lead whose session in the chat is open what its kept block and list come to. `most` is null where no definition is in force.",
   shape.object({
     chat: nullable(T),
     most: nullable(N),
-    agents: shape.list(shape.object({ agent: T, opening: N, tools: N, total: N, kept: opt(shape.object({ opening: N, tools: N })) })),
+    agents: shape.list(shape.object({ agent: T, opening: N, tools: N, held: N, total: N, kept: opt(shape.object({ opening: N, tools: N })) })),
   }),
 );
 
@@ -321,7 +324,7 @@ export function agentsRoutes(deps: AgentsRoutesDeps) {
         return {
           chat,
           most: each[0]?.tools.most ?? null,
-          agents: each.map((h) => ({ agent: h.agent, opening: h.opening.tokens, tools: h.tools.tokens, total: h.total, ...(h.kept !== undefined ? { kept: h.kept } : {}) })),
+          agents: each.map((h) => ({ agent: h.agent, opening: h.opening.tokens, tools: h.tools.tokens, held: toolMark(h.tools.list, h.tools.tokens).held, total: h.total, ...(h.kept !== undefined ? { kept: h.kept } : {}) })),
         };
       },
     }),

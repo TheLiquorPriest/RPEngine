@@ -17,7 +17,8 @@ import type { EntityUpgradePick, MarkerBody, UpgradePicks } from "../shared/ledg
 import type { UpgradeChange, UpgradePreview } from "../shared/upgrade";
 import type { WorldDoc } from "../shared/world";
 import { BLANK_REVISION, type ChangeInput, type ChangeRow, type Store } from "../store";
-import { STORE_OPS } from "../store/types";
+import { inReality } from "../store/realities";
+import { FIRST_REALITY, STORE_OPS } from "../store/types";
 import { previewUpgradeOf } from "./upgrade-preview";
 import { WorldError, type WorldStore } from "./worlds";
 
@@ -126,7 +127,9 @@ export class WorldChats {
     const s = this.deps.store.user(user);
     const row = s.chat(chat);
     if (row === null || row.world === null) throw new WorldError("not_found", `chat ${chat} plays no world of yours`);
-    return { s, world: row.world, state: s.headState(chat).state.world };
+    // The chat's world is its first reality's, wherever the scene stands (plan §6.6).
+    const whole = s.headState(chat).state;
+    return { s, world: row.world, state: (inReality(whole, FIRST_REALITY) ?? whole).world };
   }
 
   private told(chat: string): void {
@@ -214,7 +217,7 @@ export class WorldChats {
   private async record(user: UserId, chat: string, marker: MarkerBody, moved: Moved): Promise<{ edit: string; applied: boolean }> {
     const s = this.deps.store.user(user);
     const edit = crypto.randomUUID();
-    const input: ChangeInput = { lane: "engine", op: STORE_OPS.marker, value: marker as unknown as JsonValue, by: "player", source: "player", cite: { tap: edit, request: { kind: "migrate", ...moved } } };
+    const input: ChangeInput = { lane: "engine", op: STORE_OPS.marker, value: marker as unknown as JsonValue, by: "player", source: "player", cite: { tap: edit, request: { kind: "migrate", ...moved } }, reality: FIRST_REALITY };
     const applied = await this.deps.writes.run(() => s.record(s.writeTarget({ chat }), [input]).changes.every((c) => c.applied), "moving a chat to another revision of its world");
     this.told(chat);
     return { edit, applied };
@@ -239,14 +242,14 @@ export class WorldChats {
     const merge = picksOf(back, (c) => (c.why === "removed" ? "remove" : c.pick));
     const marker = validMarkerBody({ kind: "migrate", to: moved.from, merge });
     if (marker === null) throw new WorldError("bad_request", "the Upgrade cannot be taken back: its reversal is no Upgrade");
-    const input: ChangeInput = { lane: "engine", op: STORE_OPS.marker, value: marker as unknown as JsonValue, by: "player", source: "player", cite: { undoes: change.id } };
+    const input: ChangeInput = { lane: "engine", op: STORE_OPS.marker, value: marker as unknown as JsonValue, by: "player", source: "player", cite: { undoes: change.id }, reality: FIRST_REALITY };
     // What was recorded with the Upgrade under its edit (the level a rule set put on: `src/worlds/rules.ts`) goes back to what it was, in the same unit.
     const inputs: ChangeInput[] = [input];
     for (const c of own) {
       if (!c.applied || !isRecord(c.cite) || c.cite.tap !== edit || c.id === change.id || typeof c.cite.was !== "number" || typeof c.cite.domain !== "string") continue;
       if (own.some((u) => isRecord(u.cite) && u.cite.undoes === c.id)) continue;
       const level = validMarkerBody({ kind: "resolve", domain: c.cite.domain as DomainId, scope: { all: true }, to: c.cite.was as Level });
-      if (level !== null) inputs.push({ lane: "engine", op: STORE_OPS.marker, value: level as unknown as JsonValue, by: "player", source: "player", cite: { undoes: c.id } });
+      if (level !== null) inputs.push({ lane: "engine", op: STORE_OPS.marker, value: level as unknown as JsonValue, by: "player", source: "player", cite: { undoes: c.id }, reality: FIRST_REALITY });
     }
     await this.deps.writes.run(() => s.record(s.writeTarget({ chat }), inputs), "taking an Upgrade back");
     this.told(chat);

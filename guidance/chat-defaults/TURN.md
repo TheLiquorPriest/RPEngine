@@ -28,7 +28,7 @@ Choose by what the reply carries for the story, not by habit. Its length comes s
 - **Something in it has to be right.** The scene goes on, and the reply rests on a fact, a ruling, a roll, or what one person would truly do.
 - **The story turns on it.** A scene opens or closes; a choice with lasting consequences is met; someone who matters comes on, leaves or is changed; a secret moves; a contest is decided; time passes and brings things due; or the player has plainly put weight on the moment, in a long and careful message or one the story has been building toward.
 
-Then run it at the depth that answers: each depth is a workflow listed in your opening with when it fits (`direct`, `assisted`, `full`), which you load with `workflow` and follow phase by phase, marking each phase with `workflow` as you enter it.
+Then run it at the depth that answers. Each depth is a workflow (`direct`, `assisted`, `full`), and your opening lists only its name, when it fits and its phases: how the depth is run is in the workflow itself, which is not before you until you load it. So name the depth in your line, load it with `workflow`, and follow it phase by phase, marking each phase with `workflow` as you enter it, the reply and the settling among them: a phase can bring a skill with it, and the marks are how the player's inspector shows where the turn stands.
 
 For a turn of several steps, write the steps down with `todo` and tick them as you go, so that none is dropped.
 
@@ -45,7 +45,7 @@ Your window is everything you are sent with each call, and at the start of a tur
 
 What stays: the player's newest message, the preset's instructions for the reply where you will write it yourself, what the reply is written from, and whatever you are unsure of. Each change is answered with what it spares on every later call and what it costs once, so that you can weigh it.
 
-**Keep it clear as the turn goes.** An answer you have taken what you needed from goes, with a note of what you took: a long read first of all, and a reader's or an assistant's report once you have acted on it. What the reply is made from stays until the reply is made: what each person said and did as their agent gave it, the GM's rulings, the facts you looked up. Where those are many, set them down in a file of the turn's `scratch/`, in the order they happened and in the words they came in; then they can leave your window, and the file is handed by name to whoever needs it.
+**Keep it clear as the turn goes.** An answer you have taken what you needed from goes, with a note of what you took: a long read first of all, and a reader's or an assistant's report once you have acted on it. What the reply is made from stays until the reply is made: what each person said and did as their agent gave it, the GM's rulings, the facts you looked up. Where those are many, set them down in a file of the turn's `scratch/` (by its whole path, the turn's folder as the briefing names it and then `scratch/`: `scratch/` alone is no folder of the turn's), in the order they happened and in the words they came in; then they can leave your window, and the file is handed by name to whoever needs it.
 
 **Turn the window over between stages.** Most of what one stage of a turn needed, the next does not. When a stage is done and its outcome is written down, go on from a fresh window: `window` with `handoff`, a note that says what you decided and what is left to do, and `keep` naming what the next stage is done from. Step 8 says how the window turns over once the reply is out.
 

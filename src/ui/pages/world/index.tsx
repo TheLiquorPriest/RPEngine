@@ -30,8 +30,10 @@ import { GivenPane } from "./given";
 import { OverviewPane } from "./overview";
 import { OwnValuesSection } from "./own";
 import { NodeTree, type WorldSlots } from "./parts";
-import { readDue, readNotApplied, readWorld, type ValuesShown, WORLD_START, type WorldQuery } from "./read";
-import { DueItem, NodeTools, RowTools } from "./tools";
+import { readDue, readNotApplied, readRealities, readWorld, type ValuesShown, WORLD_START, type WorldQuery } from "./read";
+import { DueItem, EditReality, NodeTools, RowTools } from "./tools";
+import { LookingNote, RealityPicker, realityLook, useOffered } from "../../../frontend/realities";
+import type { RealitiesHeld } from "../../../shared/state-view";
 
 export { readWorld, WORLD_START };
 export type { ValuesShown, WorldQuery, WorldResult } from "./read";
@@ -212,6 +214,10 @@ export function WorldPage(props: { chat: string; at?: readonly string[] }) {
   const [turns, setTurns] = useState<readonly TurnRow[] | null>(null);
   const [more, setMore] = useState(false);
   const [changes, setChanges] = useState(0);
+  // The reality he picked to look into (null: none, so the scene's); held by every view, as the turn is. Where the chat holds more than
+  // one, its turns' list says how many and the scene's (`held`), which every view reads; none, and no list is asked for.
+  const [picked, setPicked] = useState<string | null>(null);
+  const [held, setHeld] = useState<RealitiesHeld | null>(null);
   const reader = useRef<{ more(): void } | null>(null);
   // An address that names a level (a link from a panel) opens the tree there.
   const address = props.at?.join("\u0000") ?? "";
@@ -222,6 +228,8 @@ export function WorldPage(props: { chat: string; at?: readonly string[] }) {
     setView(props.at === undefined ? START_VIEW : "tree");
     setRest({ depth: WORLD_START.depth, values: WORLD_START.values, turn: WORLD_START.turn });
     setDetail(null);
+    setPicked(null);
+    setHeld(null);
     setShown({ answer: null, loading: true, problem: null });
     setTurns(null);
     setMore(false);
@@ -232,10 +240,16 @@ export function WorldPage(props: { chat: string; at?: readonly string[] }) {
       if (read.loading || read.problem !== null) return;
       setTurns(read.turns);
       setMore(read.more);
+      setHeld(read.realities ?? null);
     });
     reader.current = reading;
     return reading.stop;
   }, [chat, turnsAtATime]);
+  // The realities the chat holds at the turn shown, read only where it holds more than one: a picker only then.
+  const offered = useOffered(held, () => readRealities(app.client, chat, rest.turn), `${chat}\u0000${rest.turn ?? ""}`);
+  const look = realityLook(offered, picked);
+  // What the reads look into: another than the scene's, or none, so a chat of one reality, or one looking at the scene's, reads as it always did.
+  const reality = look.looking ? look.shown : null;
   const tree = view === "tree";
   useEffect(() => {
     if (!tree) {
@@ -243,19 +257,23 @@ export function WorldPage(props: { chat: string; at?: readonly string[] }) {
       return;
     }
     setShown((held) => ({ ...held, loading: true }));
-    return readWorld(app.client, chat, query, (result) => setShown((held) => ({ answer: result.answer ?? held.answer, loading: false, problem: result.problem })));
-  }, [chat, tree, level, rest.depth, rest.values, rest.turn, changes]);
+    return readWorld(app.client, chat, query, (result) => setShown((held) => ({ answer: result.answer ?? held.answer, loading: false, problem: result.problem })), reality);
+  }, [chat, tree, level, rest.depth, rest.values, rest.turn, changes, reality]);
   const head = rest.turn === null;
-  const notApplied = useRead(tree && head ? () => readNotApplied(app.client, chat) : null, [chat, tree, head, changes]);
-  const due = useRead(tree ? () => readDue(app.client, chat, rest.turn) : null, [chat, tree, rest.turn, changes]);
+  // What no longer applies and what fell due are the scene's, and so is every edit: none of them is shown while another reality is looked into.
+  const notApplied = useRead(tree && head && reality === null ? () => readNotApplied(app.client, chat) : null, [chat, tree, head, changes, reality]);
+  const due = useRead(tree && reality === null ? () => readDue(app.client, chat, rest.turn) : null, [chat, tree, rest.turn, changes, reality]);
   const dueAt = (ref: string) => (due.value?.items ?? []).filter((item) => item.at === ref);
   const onChanged = (): void => setChanges((n) => n + 1);
-  const slots: WorldSlots = {
-    things: <KeptThings chat={chat} />,
-    node: (node: LevelNode) => <NodeTools key={node.ref} chat={chat} node={node} turn={rest.turn} due={dueAt(node.ref)} onChanged={onChanged} />,
-    value: (node, line) => <RowTools key={line.key} chat={chat} level={node.ref} part={line.key} as="value" current={line.value} turn={rest.turn} startOpen={node.ref === level && line.key === focus} onChanged={onChanged} />,
-    fact: (node, fact) => <RowTools key={fact.id} chat={chat} level={node.ref} part={fact.key} as="fact" current={fact.value} turn={rest.turn} startOpen={false} onChanged={onChanged} />,
-  };
+  const slots: WorldSlots =
+    reality !== null
+      ? {}
+      : {
+          things: <KeptThings chat={chat} />,
+          node: (node: LevelNode) => <NodeTools key={node.ref} chat={chat} node={node} turn={rest.turn} due={dueAt(node.ref)} onChanged={onChanged} />,
+          value: (node, line) => <RowTools key={line.key} chat={chat} level={node.ref} part={line.key} as="value" current={line.value} turn={rest.turn} startOpen={node.ref === level && line.key === focus} onChanged={onChanged} />,
+          fact: (node, fact) => <RowTools key={fact.id} chat={chat} level={node.ref} part={fact.key} as="fact" current={fact.value} turn={rest.turn} startOpen={false} onChanged={onChanged} />,
+        };
   const bar = (
     <ViewBar
       view={view}
@@ -265,23 +283,33 @@ export function WorldPage(props: { chat: string; at?: readonly string[] }) {
       }}
     />
   );
+  // The picker and what the page says while it looks: under the bar, where every view has them.
+  const bars = (
+    <>
+      {bar}
+      <RealityPicker offered={offered} look={look} onPick={(id) => setPicked(id)} />
+      <LookingNote look={look} onScene={() => setPicked(null)} />
+    </>
+  );
   if (tree) {
     return (
-      <WorldView
-        query={query}
-        {...shown}
-        turns={turns}
-        moreTurns={{ more, onMore: () => reader.current?.more() }}
-        slots={slots}
-        own={<OwnValuesSection chat={chat} />}
-        notApplied={notApplied.value}
-        due={due.value}
-        bar={bar}
-        onQuery={(next) => {
-          setRest({ depth: next.depth, values: next.values, turn: next.turn });
-          if (next.at !== level) app.go({ page: "world", chat, at: [next.at] });
-        }}
-      />
+      <EditReality.Provider value={look.shown}>
+        <WorldView
+          query={query}
+          {...shown}
+          turns={turns}
+          moreTurns={{ more, onMore: () => reader.current?.more() }}
+          slots={slots}
+          own={reality === null ? <OwnValuesSection chat={chat} /> : undefined}
+          notApplied={notApplied.value}
+          due={due.value}
+          bar={bars}
+          onQuery={(next) => {
+            setRest({ depth: next.depth, values: next.values, turn: next.turn });
+            if (next.at !== level) app.go({ page: "world", chat, at: [next.at] });
+          }}
+        />
+      </EditReality.Provider>
     );
   }
   /** Opens a level in the tree, at a value of it where one is named (its history opens there). */
@@ -298,8 +326,11 @@ export function WorldPage(props: { chat: string; at?: readonly string[] }) {
   };
   const picker = <TurnPicker turn={rest.turn} turns={turns} more={{ more, onMore: () => reader.current?.more() }} onTurn={(turn) => setRest((held) => ({ ...held, turn }))} />;
   return (
-    <WorldFrame subtitle={VIEW_SUBTITLES[view as Exclude<WorldViewId, "tree">]} bar={bar}>
+    <WorldFrame subtitle={VIEW_SUBTITLES[view as Exclude<WorldViewId, "tree">]} bar={bars}>
       {view === "between" ? null : picker}
+      {look.named !== null && look.looking && (view === "overview" || view === "given") ? (
+        <p class="rpe-meta" data-reality-briefing>{`This view is what the Author is given, and the Author is given the scene's reality: it shows ${look.named.scene.name}, whichever reality you look at.`}</p>
+      ) : null}
       {view === "between" ? (
         <BetweenPane chat={chat} turns={turns} onLevel={openLevel} />
       ) : view === "given" ? (
@@ -316,7 +347,7 @@ export function WorldPage(props: { chat: string; at?: readonly string[] }) {
           }}
         />
       ) : (
-        <BrowsePane chat={chat} turn={rest.turn} detail={detail} onDetail={setDetail} {...actions} />
+        <BrowsePane chat={chat} turn={rest.turn} reality={reality} detail={detail} onDetail={setDetail} {...actions} />
       )}
     </WorldFrame>
   );

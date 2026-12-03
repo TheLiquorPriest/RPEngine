@@ -5,10 +5,10 @@
 // runs, from the press the turn was told (`withPress`), and `act` with the timelapse action reads the press's own values to the same place
 // (`ops-act.ts`): one road.
 //
-// What a stop and a held routine can mean here is what this build lists. Nothing steps a person or raises an interrupt as a run goes (the
-// engine's `advance` does that, and no turn runs it), so what the player can stop for is the part of what falls due that has a class: an
-// arrival (`arrival`), a need reaching its line (`needs`) and a change in the weather (`weather`). The other classes name things only a
-// process of the old turn raised, so nothing of them is ever listed to stop at.
+// What a stop and a held routine can mean depends on how far the skip is run (`step`). Run on the world's own records alone (`books`, the
+// default), nothing steps a person or raises an interrupt as it goes, so what the player can stop for is the part of what falls due that has
+// a class: an arrival (`arrival`), a need reaching its line (`needs`) and a change in the weather (`weather`). Run by the engine's whole step
+// (`world`), the engine raises its own interrupts as it goes too, and stops at the first of a class set to stop; a press may ask for it.
 
 import type { JsonObject, JsonValue } from "rp-harness/contract";
 import { clockPlus, MINUTES_PER_DAY } from "../engine/calendar";
@@ -40,12 +40,13 @@ function spanOf(values: JsonObject): JsonObject {
   return out;
 }
 
-/** What a sheet's press sets for its skip, as `pass_time` reads it: what stops it as `interrupts` (always given, which is what has the skip stop where the player set it to), and Follow my routine as `routine`. */
+/** What a sheet's press sets for its skip, as `pass_time` reads it: what stops it as `interrupts` (always given, which is what has the skip stop where the player set it to), Follow my routine as `routine`, and how far it is run as `step`, where the press asks. */
 function stopsOf(values: JsonObject): JsonObject {
   const stops = values.interrupts ?? values.overrides;
   const out: JsonObject = { interrupts: isRecord(stops) ? (stops as JsonObject) : stops === undefined || stops === null ? {} : stops };
   const routine = values.routine ?? values.followRoutine;
   if (routine !== undefined && routine !== null) out.routine = routine;
+  if (values.step !== undefined && values.step !== null) out.step = values.step;
   return out;
 }
 
@@ -68,7 +69,7 @@ export function timelapseOperation(action: string | null, values: JsonObject): J
 
 /**
  * The operation as `pass_time` reads it: where it names the player as its source and the turn was told a press of a skip of time, what
- * the newest such press set for the skip (`interrupts`, `routine`), each where the call gives none of its own; else as it was sent.
+ * the newest such press set for the skip (`interrupts`, `routine`, `step`), each where the call gives none of its own; else as it was sent.
  */
 export function withPress(o: OpContext): OpContext {
   const turn = o.call.scope.turn;
@@ -77,7 +78,7 @@ export function withPress(o: OpContext): OpContext {
   if (press === undefined) return o;
   const own = stopsOf(press.values);
   const args: JsonObject = { ...o.args };
-  for (const field of ["interrupts", "routine"]) if ((args[field] === undefined || args[field] === null) && own[field] !== undefined) args[field] = own[field];
+  for (const field of ["interrupts", "routine", "step"]) if ((args[field] === undefined || args[field] === null) && own[field] !== undefined) args[field] = own[field];
   return { ...o, args };
 }
 
@@ -129,6 +130,16 @@ export function readRoutine(o: OpContext): boolean | Unread | undefined {
   const said = o.args.routine;
   if (said === undefined || said === null || said === "") return undefined;
   return said === true || said === "true" ? true : said === false || said === "false" ? false : notAs(o, "routine", said, "yes_no");
+}
+
+/** How far a span is run: on the world's own records alone (`books`, the default) or by the engine's whole step (`world`). */
+export type Step = "books" | "world";
+
+/** How far the call asks a span to be run (`step`): `books` where it says nothing. */
+export function readStep(o: OpContext): Step | Unread {
+  const said = o.args.step;
+  if (said === undefined || said === null || said === "") return "books";
+  return said === "books" || said === "world" ? said : notAs(o, "step", said, "step");
 }
 
 /**

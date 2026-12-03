@@ -8,13 +8,22 @@
 // text and each piece of what it sent to the chat carries; the turn it belongs to is in its records'
 // scope. A turn's continue is a run of its own under an id of its own, so records never go to a run by
 // a guess on order or time. A chat can have several runs going on at once (a turn and a job beside it).
-// A record about no agent is no run's: it is the host's word outside any agent's work (a session opened,
-// closed, forked or opened again, a session-close hook), which RPH numbers 1 under an id of its own and
-// never starts or ends; it draws no run.
+//
+// A run's agents are also held by the standing session each works for (`sessions`): an agent with a key
+// is that session's (a standing session's stretch, or a turn's lead), and a helper works for the session
+// of the agent that started it. Each session holds its stretches as they began (`stretch_began`) and the
+// owner's words said to it in the run.
+//
+// A record about no agent is the host's word. Inside a run (the owner's words to a session at work or
+// into a window, numbered with the run's records) it is the run's, kept as his (`told`). Outside any
+// agent's work (his words between turns, a session opened or closed by a call of the sessions API) RPH
+// numbers it from 1 under an id of its own that never starts or ends: it is kept beside the runs
+// (`outside`), so nothing the trace holds is dropped.
 //
 // Records come in order from the live hub, and again from a read when the page catches up, so a record
 // already folded is passed over and one past a hole waits until the hole is filled. Every change makes
-// new objects only along its path (run, agent, step), so a view can tell what changed by identity.
+// new objects only along its path (run, session, agent and the agents it works under, step), so a view
+// can tell what changed by identity.
 
 import type { AgentStatus, TodoItem } from "rp-harness/contract";
 import type { AgentRef, JobView, LiveEvent, Release, ReplyPiece, RunOutcome, RunScope, ToolResult, TraceDelta, TraceEvent, TraceRecord, TurnReply, TurnRunKind, Usage } from "../shared/api";
@@ -72,6 +81,58 @@ export interface AgentNode {
   readonly todo: readonly TodoItem[] | null;
   readonly ended: EventOf<"agent_ended"> | null;
   readonly endedAt: number | null;
+  /** The agent of this run that started it, which it is drawn under; null for one no agent of this run started. */
+  readonly up: string | null;
+  /** The key of the standing session it works for: its own, else that of the agent that started it here; null for one of no session. */
+  readonly session: string | null;
+  /** The stretch it is the agent of, as it began; null for an agent of no stretch. */
+  readonly stretch: EventOf<"stretch_began">["stretch"] | null;
+}
+
+/** A stretch of a standing session as it began in a run: its record's event, and the agent that does its work. */
+export interface StretchShown {
+  readonly stretch: EventOf<"stretch_began">["stretch"];
+  readonly agent: string;
+  readonly at: number;
+}
+
+/**
+ * A standing session as it works in one run (or the turn's lead, keyed by its definition's name): what its own agents
+ * say of it, its agents not drawn inside another of its own, its stretches, and the owner's words said to it here. It
+ * is made new whenever anything of it changes, an agent of it or a helper of theirs included.
+ */
+export interface SessionNode {
+  readonly key: string;
+  /** Its definition, what it plays, its lane and its tier, as its own agent's records name them; null until one of its agents is heard of. */
+  readonly definition: string | null;
+  readonly plays: string | null;
+  readonly lane: string | null;
+  readonly tier: string | null;
+  /** Its agents that no agent of it started here, in the order they began: each stretch's agent, or the lead. */
+  readonly roots: readonly string[];
+  readonly stretches: readonly StretchShown[];
+  /** The owner's words said to it in this run, as the host's records of them. */
+  readonly told: readonly NoteStep[];
+  /** How many of its agents have not ended. */
+  readonly open: number;
+  readonly at: number;
+  readonly lastAt: number;
+}
+
+/** A change of a shared window as a run's record gives it: who made it (`owner` for his words, else the agent's key or handle) and the change. */
+export interface WindowChange {
+  readonly seq: number;
+  readonly at: number;
+  readonly by: string;
+  readonly event: EventOf<"window_changed">;
+}
+
+/** A run of the host's word outside any agent's work: its records, which RPH numbered from 1 under the run's own id. */
+export interface ToldRun {
+  readonly run: string;
+  readonly scope: RunScope;
+  readonly at: number;
+  readonly notes: readonly NoteStep[];
 }
 
 /** What went to the chat: the reply's text, the progress lines, and pieces that came past a hole. */
@@ -97,6 +158,12 @@ export interface RunNode {
   readonly agents: ReadonlyMap<string, AgentNode>;
   /** Agents no agent of this run started: the lead, first. */
   readonly roots: readonly string[];
+  /** The standing sessions its agents work for, by key, in the order each was first heard of. */
+  readonly sessions: ReadonlyMap<string, SessionNode>;
+  /** The records of the host's word in it (the owner's words to a session or into a window), in order. */
+  readonly told: readonly NoteStep[];
+  /** The shared windows changed in it, by name, in the order each was first changed, each with its changes in order. */
+  readonly windows: ReadonlyMap<string, readonly WindowChange[]>;
   readonly released: Release | null;
   readonly releasedAt: number | null;
   /** Each change to a part of the turn's reply draft, in order, with when it came (a reply written a part at a time). */
@@ -110,7 +177,7 @@ export interface RunNode {
   /** The last record folded: every record up to it is in. */
   readonly seq: number;
   /** Records past a hole, in order, waiting for it to be filled. */
-  readonly waiting: readonly RunRecord[];
+  readonly waiting: readonly TraceRecord[];
   readonly firstAt: number | null;
   readonly lastAt: number | null;
 }
@@ -118,23 +185,27 @@ export interface RunNode {
 export interface LiveModel {
   /** In the order each run was first heard of. */
   readonly runs: readonly RunNode[];
+  /** The runs of the host's word outside any agent's work, in the order each was first heard of. */
+  readonly outside: readonly ToldRun[];
+  /** Counts the records folded that may change how the chat's standing sessions stand (a stretch began or ended, words said or heard, a hold), so a page reads them again when it moves. */
+  readonly touched: number;
 }
 
-export const EMPTY_LIVE: LiveModel = { runs: [] };
+export const EMPTY_LIVE: LiveModel = { runs: [], outside: [], touched: 0 };
 
 const NO_STREAM = { text: "", thinking: "" } as const;
 const NO_REPLY: ReplySoFar = { text: "", progress: [], held: [] };
 
 function emptyRun(run: string, turn: string | null = null): RunNode {
-  return { run, turn, kind: null, scope: null, startedBy: null, started: null, startedAt: null, intent: null, agents: new Map(), roots: [], released: null, releasedAt: null, parts: [], outcome: null, endedAt: null, job: null, reply: NO_REPLY, seq: 0, waiting: [], firstAt: null, lastAt: null };
+  return { run, turn, kind: null, scope: null, startedBy: null, started: null, startedAt: null, intent: null, agents: new Map(), roots: [], sessions: new Map(), told: [], windows: new Map(), released: null, releasedAt: null, parts: [], outcome: null, endedAt: null, job: null, reply: NO_REPLY, seq: 0, waiting: [], firstAt: null, lastAt: null };
 }
 
 function withRun(model: LiveModel, next: RunNode): LiveModel {
   const at = model.runs.findIndex((r) => r.run === next.run);
-  if (at < 0) return { runs: [...model.runs, next] };
+  if (at < 0) return { ...model, runs: [...model.runs, next] };
   const runs = [...model.runs];
   runs[at] = next;
-  return { runs };
+  return { ...model, runs };
 }
 
 /** The run of an id: the one a record, a piece of streaming text, a piece of the reply or a read is about. */
@@ -228,8 +299,8 @@ function adopt(parent: AgentNode, child: string, call: string | undefined): Agen
   return { ...parent, children: [...parent.children, child], steps };
 }
 
-/** A record of a run: one about an agent. */
-type RunRecord = TraceRecord & { readonly agent: AgentRef };
+/** A record of a run's agent: one about an agent. */
+type AgentRecord = TraceRecord & { readonly agent: AgentRef };
 
 /** A job's end as a run's outcome: a job sends nothing to the chat, so one that did its work ended with no reply; its own words for how it ended are its job's state (`RunNode.job`). */
 function jobOutcome(job: JobView): RunOutcome {
@@ -237,25 +308,90 @@ function jobOutcome(job: JobView): RunOutcome {
   return { status, released: false, usage: job.usage, ...(job.limit === undefined ? {} : { limit: job.limit }) };
 }
 
+function emptySession(key: string, at: number): SessionNode {
+  return { key, definition: null, plays: null, lane: null, tier: null, roots: [], stretches: [], told: [], open: 0, at, lastAt: at };
+}
+
+/** `agents` with `next` in its place, and each agent it works under made new, so that a view holding any of them sees it changed. */
+function place(agents: Map<string, AgentNode>, next: AgentNode): void {
+  agents.set(next.ref.id, next);
+  for (let up = next.up; up !== null; ) {
+    const above = agents.get(up);
+    if (above === undefined) break;
+    agents.set(up, { ...above });
+    up = above.up;
+  }
+}
+
+/** `sessions` with the session `key` made new by `change`, made where it is not yet (in the order first heard of). */
+function touchSession(sessions: ReadonlyMap<string, SessionNode>, key: string, at: number, change: (node: SessionNode) => SessionNode): Map<string, SessionNode> {
+  const out = new Map(sessions);
+  out.set(key, { ...change(sessions.get(key) ?? emptySession(key, at)), lastAt: at });
+  return out;
+}
+
+/** A new agent in its session: its definition, lane and tier where it is the session's own, a root of it where no agent of the session started it here, and one more at work. */
+function joined(node: SessionNode, agent: AgentNode, parent: AgentNode | undefined): SessionNode {
+  const { ref } = agent;
+  const own = ref.key === node.key && node.definition === null ? { definition: ref.definition, plays: ref.plays ?? null, lane: ref.agentLane ?? null, tier: ref.tier ?? null } : {};
+  const root = parent === undefined || parent.session !== node.key;
+  return { ...node, ...own, roots: root ? [...node.roots, ref.id] : node.roots, open: node.open + 1 };
+}
+
+/** The windows with a change of one in. */
+function windowChanged(windows: ReadonlyMap<string, readonly WindowChange[]>, change: WindowChange): Map<string, readonly WindowChange[]> {
+  const out = new Map(windows);
+  out.set(change.event.window, [...(windows.get(change.event.window) ?? []), change]);
+  return out;
+}
+
+/** Who a record of a run is from, in a run's words: `owner` for the host's word, else the agent's key, else its handle. */
+export function byOf(record: TraceRecord): string {
+  return record.agent === undefined ? "owner" : (record.agent.key ?? record.agent.id);
+}
+
+/** The run with the host's record that follows its last one in: the run's, kept as his, under the session it was said to and the window it changed. */
+function foldTold(run: RunNode, record: TraceRecord): RunNode {
+  const { event, at } = record;
+  const note = noteOf(record);
+  const sessions = event.kind === "spoke" && event.window !== true ? touchSession(run.sessions, event.to, at, (node) => ({ ...node, told: [...node.told, note] })) : run.sessions;
+  const windows = event.kind === "window_changed" ? windowChanged(run.windows, { seq: record.seq, at, by: byOf(record), event }) : run.windows;
+  return { ...run, told: [...run.told, note], sessions, windows, seq: record.seq, scope: run.scope ?? record.scope, firstAt: run.firstAt ?? at, lastAt: at };
+}
+
 /** The run with the record that follows its last one folded in. */
-function fold(run: RunNode, record: RunRecord): RunNode {
+function fold(run: RunNode, record: TraceRecord): RunNode {
+  if (!isAgentRecord(record)) return foldTold(run, record);
   const { event, at } = record;
   const agents = new Map(run.agents);
   let roots = run.roots;
+  let sessions = run.sessions;
   const id = record.agent.id;
   let agent = agents.get(id);
   if (agent === undefined) {
     const startedBy = record.parent ?? null;
-    agent = { ref: record.agent, startedBy, info: null, at, lastAt: at, steps: [], children: [], todo: null, ended: null, endedAt: null };
     // A sub-agent's records name the agent and call that started it; an agent of a job started from another run is a root of its own run.
     const parentId = startedBy !== null ? (startedBy.run === record.run ? startedBy.agent : undefined) : record.agent.parent;
     const parent = parentId === undefined ? undefined : agents.get(parentId);
+    const session = record.agent.key ?? parent?.session ?? null;
+    const made: AgentNode = { ref: record.agent, startedBy, info: null, at, lastAt: at, steps: [], children: [], todo: null, ended: null, endedAt: null, up: parent?.ref.id ?? null, session, stretch: null };
+    agent = made;
     if (parent === undefined) roots = [...roots, id];
     else agents.set(parent.ref.id, adopt(parent, id, startedBy?.call));
+    if (session !== null) sessions = touchSession(sessions, session, at, (node) => joined(node, made, parent));
   }
-  agents.set(id, stepInto(agent, record));
+  let stepped = stepInto(agent, record);
+  if (event.kind === "stretch_began") stepped = { ...stepped, stretch: event.stretch };
+  place(agents, stepped);
+  const key = stepped.session;
+  if (key !== null) {
+    sessions = touchSession(sessions, key, at, (node) =>
+      event.kind === "stretch_began" && event.stretch.key === key ? { ...node, stretches: [...node.stretches, { stretch: event.stretch, agent: id, at }] } : event.kind === "agent_ended" ? { ...node, open: node.open - 1 } : node,
+    );
+  }
+  const windows = event.kind === "window_changed" ? windowChanged(run.windows, { seq: record.seq, at, by: byOf(record), event }) : run.windows;
   const startedBy = run.firstAt === null && record.parent !== undefined && record.parent.run !== record.run ? record.parent : run.startedBy;
-  const next: RunNode = { ...run, agents, roots, startedBy, seq: record.seq, scope: run.scope ?? record.scope, firstAt: run.firstAt ?? at, lastAt: at };
+  const next: RunNode = { ...run, agents, roots, sessions, windows, startedBy, seq: record.seq, scope: run.scope ?? record.scope, firstAt: run.firstAt ?? at, lastAt: at };
   switch (event.kind) {
     case "run_started":
       return { ...next, started: event, startedAt: at };
@@ -276,16 +412,41 @@ function fold(run: RunNode, record: RunRecord): RunNode {
   }
 }
 
-/** The model with one trace record in: folded when it follows its run's last, passed over when it is in already or is about no agent (no run's), held when it comes past a hole. */
+/** The kinds of record that may change how a standing session stands: what a page reads the chat's standing sessions again on. */
+const TOUCHING: Readonly<Partial<Record<TraceEvent["kind"], true>>> = { run_started: true, run_ended: true, stretch_began: true, spoke: true, heard: true, paused: true, resumed: true, session: true };
+
+function touches(record: TraceRecord): boolean {
+  const { event } = record;
+  if (event.kind === "tool_started") return record.agent?.key !== undefined && (event.tool === "say" || event.tool === "listen" || event.tool === "ask_author");
+  if (event.kind === "agent_ended") return record.agent?.key !== undefined;
+  return TOUCHING[event.kind] === true;
+}
+
+/** The model with a record of the host's word outside any agent's work in, beside the runs; one in already is passed over. */
+function applyOutside(model: LiveModel, record: TraceRecord): LiveModel {
+  const at = model.outside.findIndex((o) => o.run === record.run);
+  const found = model.outside[at];
+  if (found?.notes.some((n) => n.record.seq === record.seq) === true) return model;
+  const notes = [...(found?.notes ?? []), noteOf(record)].sort((a, b) => a.record.seq - b.record.seq);
+  const next: ToldRun = { run: record.run, scope: found?.scope ?? record.scope, at: found?.at ?? record.at, notes };
+  return { ...model, outside: found === undefined ? [...model.outside, next] : replaced(model.outside, at, next), touched: model.touched + (touches(record) ? 1 : 0) };
+}
+
+/**
+ * The model with one trace record in: folded when it follows its run's last, passed over when it is in already, held when it comes
+ * past a hole. A record of the host's word that is no agent's run's (RPH numbers such a run from 1, and no agent's record starts one)
+ * is kept beside the runs.
+ */
 export function applyRecord(model: LiveModel, record: TraceRecord): LiveModel {
-  if (!isRunRecord(record)) return model;
+  if (record.agent === undefined && runOf(model, record.run) === undefined && (record.seq === 1 || model.outside.some((o) => o.run === record.run))) return applyOutside(model, record);
   const found = runOf(model, record.run) ?? emptyRun(record.run);
   if (record.seq <= found.seq || found.waiting.some((w) => w.seq === record.seq)) return model;
   // Its turn is known from any record of it, one held past a hole included.
   const run = found.turn === null && record.scope.turn !== undefined ? { ...found, turn: record.scope.turn } : found;
+  const touched = model.touched + (touches(record) ? 1 : 0);
   if (record.seq !== run.seq + 1) {
     const waiting = [...run.waiting, record].sort((a, b) => a.seq - b.seq);
-    return withRun(model, { ...run, waiting });
+    return { ...withRun(model, { ...run, waiting }), touched };
   }
   let next = fold(run, record);
   let waiting = run.waiting;
@@ -293,10 +454,10 @@ export function applyRecord(model: LiveModel, record: TraceRecord): LiveModel {
     next = fold(next, waiting[0]);
     waiting = waiting.slice(1);
   }
-  return withRun(model, { ...next, waiting });
+  return { ...withRun(model, { ...next, waiting }), touched };
 }
 
-function isRunRecord(record: TraceRecord): record is RunRecord {
+function isAgentRecord(record: TraceRecord): record is AgentRecord {
   return record.agent !== undefined;
 }
 
@@ -310,8 +471,9 @@ export function applyDelta(model: LiveModel, delta: TraceDelta): LiveModel {
   if (step?.kind !== "call" || (delta.text === undefined && delta.thinking === undefined)) return model;
   const streamed = { text: step.streamed.text + (delta.text ?? ""), thinking: step.streamed.thinking + (delta.thinking ?? "") };
   const agents = new Map(run.agents);
-  agents.set(agent.ref.id, { ...agent, steps: replaced(agent.steps, i, { ...step, streamed }) });
-  return withRun(model, { ...run, agents });
+  place(agents, { ...agent, steps: replaced(agent.steps, i, { ...step, streamed }) });
+  const sessions = agent.session === null ? run.sessions : touchSession(run.sessions, agent.session, run.lastAt ?? 0, (node) => node);
+  return withRun(model, { ...run, agents, sessions });
 }
 
 /** `text` with `piece` written over it at `from`; null when `from` is past its end (a hole). */
@@ -375,7 +537,7 @@ export function applyRead(model: LiveModel, detail: TurnReply): LiveModel {
   let next = model;
   for (const record of detail.trace) next = applyRecord(next, record);
   const named = new Set(detail.runs.flatMap((view) => (view.run === null ? [] : [view.id])));
-  if (next.runs.some((r) => named.has(r.run))) next = { runs: next.runs.filter((r) => !named.has(r.run)) };
+  if (next.runs.some((r) => named.has(r.run))) next = { ...next, runs: next.runs.filter((r) => !named.has(r.run)) };
   for (const view of detail.runs) {
     const name = view.run ?? view.id;
     const run = runOf(next, name) ?? emptyRun(name, detail.id);
@@ -482,4 +644,74 @@ export function runTotals(run: RunNode): RunTotals {
     }
   }
   return { agents: run.agents.size, calls, tools, rules, usage: run.outcome?.usage ?? usage };
+}
+
+// ---------------------------------------------------------------- a run's agents by lane and session
+
+/** One lane of a run's agents: its sessions and the agents of no session whose definition names it, in the order each was first heard of. */
+export interface LaneGroup {
+  /** The lane its definitions name; null for those that name none. */
+  readonly lane: string | null;
+  readonly items: readonly ({ readonly session: SessionNode } | { readonly agent: AgentNode })[];
+}
+
+/** A run's agents by lane: each session under the lane its own agent names, each agent of no session (and no agent of this run started) under its own; the lane first heard of first. */
+export function lanesOf(run: RunNode): LaneGroup[] {
+  const items: { at: number; lane: string | null; item: LaneGroup["items"][number] }[] = [];
+  for (const session of run.sessions.values()) items.push({ at: session.at, lane: session.lane, item: { session } });
+  for (const id of run.roots) {
+    const agent = run.agents.get(id);
+    if (agent !== undefined && agent.session === null) items.push({ at: agent.at, lane: agent.ref.agentLane ?? null, item: { agent } });
+  }
+  items.sort((a, b) => a.at - b.at);
+  const lanes = new Map<string | null, LaneGroup["items"][number][]>();
+  for (const { lane, item } of items) {
+    const held = lanes.get(lane);
+    if (held === undefined) lanes.set(lane, [item]);
+    else held.push(item);
+  }
+  return [...lanes].map(([lane, of]) => ({ lane, items: of }));
+}
+
+/** How a stretch stands in its run: as its agent ended, at work while its run goes on, else unfinished. */
+export function stretchState(run: RunNode, shown: StretchShown): AgentState {
+  const agent = run.agents.get(shown.agent);
+  return agent === undefined ? (run.outcome === null ? "working" : "unfinished") : agentState(agent, run);
+}
+
+/** A standing session as the runs a page holds show it: its lane and tier, as its own agents name them, and its stretches in them, oldest first, each with its run. */
+export interface SessionSeen {
+  readonly lane: string | null;
+  readonly tier: string | null;
+  readonly stretches: readonly { readonly run: RunNode; readonly shown: StretchShown }[];
+}
+
+/** Each standing session the runs hold, by key. */
+export function sessionsSeen(runs: readonly RunNode[]): Map<string, SessionSeen> {
+  const out = new Map<string, { lane: string | null; tier: string | null; stretches: { run: RunNode; shown: StretchShown }[] }>();
+  for (const run of runs) {
+    for (const node of run.sessions.values()) {
+      const seen = out.get(node.key) ?? { lane: null, tier: null, stretches: [] };
+      seen.lane ??= node.lane;
+      seen.tier ??= node.tier;
+      for (const shown of node.stretches) seen.stretches.push({ run, shown });
+      out.set(node.key, seen);
+    }
+  }
+  for (const seen of out.values()) seen.stretches.sort((a, b) => a.shown.at - b.shown.at);
+  return out;
+}
+
+/** Each shared window the runs and the host's word outside them changed, by name, with its changes oldest first. */
+export function windowsSeen(runs: readonly RunNode[], outside: readonly ToldRun[]): Map<string, WindowChange[]> {
+  const out = new Map<string, WindowChange[]>();
+  const add = (change: WindowChange): void => {
+    const held = out.get(change.event.window);
+    if (held === undefined) out.set(change.event.window, [change]);
+    else held.push(change);
+  };
+  for (const run of runs) for (const changes of run.windows.values()) changes.forEach(add);
+  for (const told of outside) for (const note of told.notes) if (note.record.event.kind === "window_changed") add({ seq: note.record.seq, at: note.record.at, by: byOf(note.record), event: note.record.event });
+  for (const changes of out.values()) changes.sort((a, b) => a.at - b.at);
+  return out;
 }

@@ -371,7 +371,8 @@ function TidyPanel(props: { chatId: string; editor: BulkEditor; names: ReadonlyM
   const app = useApp();
   const { editor, chatId } = props;
   const tidy = useGmThings(chatId, { op: "tidy" }, editor.reloadKey);
-  const made = useGmThings(chatId, { op: "made" }, editor.reloadKey);
+  // What the chat made is kept from the scene's reality alone: while the view looks into another, its list is neither read nor drawn.
+  const made = useGmThings(chatId, editor.looking === true ? null : { op: "made" }, editor.reloadKey);
   const [showLeft, setShowLeft] = useState(false);
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
   const [kept, setKept] = useState<KeepResult | null>(null);
@@ -391,6 +392,7 @@ function TidyPanel(props: { chatId: string; editor: BulkEditor; names: ReadonlyM
   // Ask the Curator opened Talk, the GM assistant's chat, which this build does not have: a finding is not offered to it.
   const keep = () =>
     act(async () => {
+      if (editor.looking === true) return;
       const things = [...picked].flatMap((k) => (k.startsWith("thing:") ? [k.slice(6)] : []));
       const places = [...picked].flatMap((k) => (k.startsWith("place:") ? [k.slice(6)] : []));
       const body = await app.request(gmThingsRequest(chatId, { op: "keep", things, places }));

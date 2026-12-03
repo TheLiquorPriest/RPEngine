@@ -41,6 +41,14 @@ function kindOf(ref: string): GivenKind {
   return ref === "ruleset" ? "ruleset" : "view";
 }
 
+/** The mark of an item given on a standing session's first stretch alone (`first:<name>`). */
+const FIRST = "first:";
+
+/** A name as it is found: without its `first:` mark, where it has one. It mirrors RPH's own rule (`firstOff` in its attachments), which no entry of RPH's exports. */
+function firstOff(name: string): string {
+  return name.startsWith(FIRST) ? name.slice(FIRST.length) : name;
+}
+
 const givenName = shape.named(
   "GivenName",
   "A name a definition's `given:`, or one of its purposes, lists: what kind of thing it is, who finds it (RPH its own kinds, RPE its views), whether RPE gives it at the chat's newest turn (null for RPH's, found at the run), and its size there in tokens, at the chat's characters to a token (null for RPH's and for a name nothing provides).",
@@ -90,14 +98,15 @@ export async function givenIn(turns: Turns, user: string, chat: string): Promise
       definitions.map(async (d) => {
         const agent: AgentRef = { id: d.name, definition: d.name };
         const purposes = Object.entries(d.purposes ?? {});
-        const named = [...new Set([...d.given, ...purposes.flatMap(([, names]) => names)])];
+        const named = [...new Set([...d.given, ...purposes.flatMap(([, names]) => names)].map(firstOff))];
         const ours = named.filter((name) => !rphFinds(name));
         // Read as a preview: nobody is started, so nothing is kept of it (the indexer's batch is held for no one).
         const read = new Map((await turns.given(scope, agent, ours, { task: "", preview: true })).map((g) => [g.ref, g.text]));
         const shown = (name: string) => {
-          const kind = kindOf(name);
-          const rph = rphFinds(name);
-          const text = rph ? null : (read.get(name) ?? null);
+          const ref = firstOff(name);
+          const kind = kindOf(ref);
+          const rph = rphFinds(ref);
+          const text = rph ? null : (read.get(ref) ?? null);
           return { name, kind, by: rph ? ("rph" as const) : ("rpe" as const), found: rph ? null : text !== null, tokens: text === null ? null : tokens(text) };
         };
         const given = d.given.map(shown);

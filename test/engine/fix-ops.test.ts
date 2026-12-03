@@ -9,6 +9,7 @@ import type { EditOp } from "../../src/shared/edit-ops";
 import { blobHash } from "../../src/shared/stores";
 import { parseEditOps, parseFixOps, resolveEdit, resolveFix } from "../../src/engine/edits";
 import type { WorldState } from "../../src/engine/state";
+import { AWAY_FIELD, GONE_FIELD } from "../../src/engine/scope";
 import { clockFix } from "../../src/engine/time";
 import { WS_DELETE, WS_READERS, workspaceOf, workspacePins, wsDelete, wsPin, wsWrite } from "../../src/engine/workspace";
 import { baseWorld, fold, POV, registryOf, startState } from "../packs/support";
@@ -225,5 +226,12 @@ describe("an agent's ✎ fix inside a GM edit (fix_set)", () => {
     // A field anyone may correct it sets as a set does, and it reads back from a stored entry as it was written.
     expect(resolved(start, [{ op: "fix_set", entity: POV, field: "stress", value: 40 }])).toEqual(resolved(start, [{ op: "set", entity: POV, field: "stress", value: 40 }]));
     expect(parseFixOps([fix])).toEqual([fix]);
+  });
+
+  test("neither the GM's set nor a ✎ fix writes the fields Remove and travel own", () => {
+    for (const field of [GONE_FIELD, AWAY_FIELD]) {
+      expect(refused(start, [{ op: "set", entity: POV, field, value: "r2" }])).toBe("reserved");
+      expect(refused(start, [{ op: "fix_set", entity: POV, field, value: "r2" }])).toBe("reserved");
+    }
   });
 });

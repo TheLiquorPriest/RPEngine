@@ -45,6 +45,7 @@ import { talkRoutes } from "./talk-routes";
 import { worldRoutes } from "./world-routes";
 import { type ChangeView, chatsReply, fileReply, folderReply, goOnAsk, goOnReply, haltedReply, letGoReply, requestReply, type RunView, settleReply, stopReply, type TurnFileEntry, turnReply, turnsReply, valuesShown, worldReply } from "./shapes";
 import { haltedShownOf } from "./resume";
+import { realitiesHeld, stateIn } from "../play/realities";
 import { FEEDBACK_CONFIRMED, FEEDBACK_CORRECTED, FEEDBACK_TOLD, NO_SESSION } from "./turns";
 
 /** What the world's tree shows when the page names nothing: the world, one level in, each level with its own values. */
@@ -414,7 +415,11 @@ export function turnOps(deps: TurnRoutesDeps) {
     turnOf,
     filesOf,
     read: turnRead,
-    /** A chat's turns, newest first, each with what its runs spent together, the jobs its runs started, what the kept rows of its calls weigh, and each of its runs by itself; `before` is a turn's id, and older ones follow it. */
+    /**
+     * A chat's turns, newest first, each with what its runs spent together, the jobs its runs started, what the kept rows of its calls
+     * weigh, and each of its runs by itself; `before` is a turn's id, and older ones follow it. Where the chat holds more than one reality,
+     * how many and the scene's beside them, which the World page offers its realities on.
+     */
     async list(user: string, chat: string, ask: { limit?: number | undefined; before?: string | undefined }) {
       const { turnsPage } = await turnSettings(turns.files, { user, chat, session: NO_SESSION }, turns.env.log);
       const limit = Math.min(ask.limit ?? turnsPage.size, turnsPage.most);
@@ -429,7 +434,9 @@ export function turnOps(deps: TurnRoutesDeps) {
         ...summary(user, chat, r, jobs, weighed),
         runs: turns.runs.ofTurn(user, r.turn).map((run, i) => ({ nth: i + 1, kind: run.kind, status: run.status, error: run.error, timings: momentsOf(run), usage: run.usage ?? NO_USAGE })),
       });
-      return { turns: listed.map(rowOf), more: kept.length > limit };
+      const s = turns.store.user(user);
+      const held = s.chat(chat)?.world == null ? undefined : realitiesHeld(s.headState(chat).state);
+      return { turns: listed.map(rowOf), more: kept.length > limit, ...(held === undefined ? {} : { realities: held }) };
     },
     /** The whole of a turn's folder, every level down, each entry with its size; none for a turn that has no folder. */
     async files(user: string, chat: string, turn: string) {
@@ -649,12 +656,13 @@ export function turnRoutes(deps: TurnRoutesDeps) {
       path: "/api/v1/chats/:chat/world",
       access: "page",
       group: "state",
-      does: "The world's tree for a chat: the level asked for, then each level below it to the depth asked for, at the chat's head or as it stood at a turn.",
+      does: "The world's tree for a chat: the level asked for, then each level below it to the depth asked for, at the chat's head or as it stood at a turn; in the scene's reality, or one the page looks into.",
       query: {
         at: shape.optional(shape.text(), `The level to start at, by its ref; \`${WORLD_VIEW.at}\` when left out.`),
         depth: shape.optional(shape.whole({ least: 0 }), `How many levels below it to give; ${WORLD_VIEW.depth} when left out.`),
         values: shape.optional(valuesShown, `Which values each level carries: none, its own, or all; \`${WORLD_VIEW.values}\` when left out.`),
         turn: shape.optional(shape.turnId(), "A turn's id: the world as it stood at that turn; left out, at the chat's head."),
+        reality: shape.optional(shape.text(), "A reality the chat holds, by its id: the world as it is there, which the page only looks at. Left out, the scene's."),
       },
       reply: worldReply,
       joined: true,
@@ -665,7 +673,7 @@ export function turnRoutes(deps: TurnRoutesDeps) {
         if (turn !== null) notJoined(user, params.chat, turn);
         const values: ValuesShown = query.values ?? WORLD_VIEW.values;
         const depth = query.depth ?? WORLD_VIEW.depth;
-        const view = turn === null ? store.view(params.chat) : store.viewAt(turn);
+        const view = query.reality === undefined ? (turn === null ? store.view(params.chat) : store.viewAt(turn)) : store.viewIn(stateIn((turn === null ? store.headState(params.chat) : store.stateAt(turn)).state, params.chat, query.reality, turns.store.env.worlds));
         const at = query.at ?? WORLD_VIEW.at;
         const ref = view.resolve(at);
         if (ref === null) throw new RouteError(404, `Nothing in the world of chat ${params.chat} is called ${at}.`);

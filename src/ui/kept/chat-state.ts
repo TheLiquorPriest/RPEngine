@@ -16,7 +16,7 @@ function idle(chat: string | null): SyncState {
   return { chatId: chat, rev: null, view: null, status: chat === null ? "closed" : "syncing", resyncs: 0, activity: null, canStop: null, failed: null };
 }
 
-export function openChatState(client: Pick<RpeClient, "call" | "follow">, chat: Readable<string | null>, heard?: (events: readonly LiveEvent[]) => void): ChatState {
+export function openChatState(client: Pick<RpeClient, "call" | "follow">, chat: Readable<string | null>, heard?: (events: readonly LiveEvent[]) => void, reality: string | null = null): ChatState {
   const state = createStore<SyncState>(idle(chat.get()));
   let following: ChatState | null = null;
   let stopHearing: (() => void) | null = null;
@@ -27,7 +27,7 @@ export function openChatState(client: Pick<RpeClient, "call" | "follow">, chat: 
     stopHearing = null;
     state.set(idle(id));
     if (id === null) return;
-    const mine = chatState(client, id, heard);
+    const mine = chatState(client, id, heard, reality);
     following = mine;
     stopHearing = mine.subscribe((next) => state.set(next));
     state.set(mine.get());

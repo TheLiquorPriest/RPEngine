@@ -6,7 +6,8 @@
 // Undo. Classes and tags are set for this chat; kinds and places are the world's definitions,
 // edited in Build. Its Fields and Relations serve the thing page's Advanced too.
 
-import { useId, useRef, useState } from "preact/hooks";
+import { createContext } from "preact";
+import { useContext, useId, useRef, useState } from "preact/hooks";
 import type { JsonValue } from "../../shared/json";
 import { formatMoneyInput, parseMoneyInput } from "../../shared/money";
 import type { CharacterRelation } from "../../shared/character";
@@ -74,12 +75,17 @@ export function PartyField(props: { entity: GmEntity; editor: Editor }) {
   );
 }
 
-/** What an entity is at a glance: the player's own, removed, not alive, not public, claimed by the player, living its own day, new in this chat. */
+/** The names of the chat's realities by id, for one away (`GmEntity.away`): the GM page gives them; none, and the id is shown. */
+export const RealityNames = createContext<ReadonlyMap<string, string>>(new Map());
+
+/** What an entity is at a glance: the player's own, removed or away in another reality, not alive, not public, claimed by the player, living its own day, new in this chat. */
 export function EntityBadges(props: { entity: GmEntity; full?: boolean }) {
   const { entity, full } = props;
+  const realities = useContext(RealityNames);
   const badges = [
     entity.pov ? <Badge key="pov" tone="accent">You</Badge> : null,
-    entity.gone ? <Badge key="gone" tone="neg">Removed</Badge> : null,
+    // One who travelled is away, known here still, with where they went; one removed is removed.
+    entity.away !== undefined ? <Badge key="away" tone="warn">{`Away in ${realities.get(entity.away) ?? entity.away}`}</Badge> : entity.gone ? <Badge key="gone" tone="neg">Removed</Badge> : null,
     entity.life.state !== "alive" ? <Badge key="life" tone="neg">{entity.life.label}</Badge> : null,
     // A discoverable thing says whether the player character has found it yet.
     entity.visibility !== "public" ? <Badge key="vis" tone="gm">{entity.visibility === "discoverable" ? (entity.found ? "Discoverable · found" : "Discoverable · not found") : humanize(entity.visibility)}</Badge> : null,

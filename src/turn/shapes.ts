@@ -10,6 +10,7 @@ import type { GoOnAnswer } from "./turns";
 import type { NodeView, ValuesShown } from "../store";
 import type { AskedLine } from "./requests";
 import type { NotGiven, RunKind, RunState, StoppedBy } from "./runs";
+import { realitiesHeldShape } from "../play/realities";
 
 const T = shape.text();
 const N = shape.number();
@@ -122,7 +123,7 @@ const turnRow = shape.named(
   "A turn as a chat's list shows it: what it is (the kind of the run that made it, which a continue that joined its reply does not change), its reply's status, its reply's times, what all its runs spent, and each of its runs in its own words.",
   shape.object({ ...rowFields, runs: field(shape.list(turnRunRow), "Each of its runs, the first first: the run that answered is the latest that is not a Settle now run.") }),
 );
-export const turnsReply = shape.named("TurnsReply", "A chat's turns, newest first.", shape.object({ turns: shape.list(turnRow), more: field(shape.yesNo(), "Older turns remain.") }));
+export const turnsReply = shape.named("TurnsReply", "A chat's turns, newest first; and, where the chat holds more than one reality, how many and the scene's.", shape.object({ turns: shape.list(turnRow), more: field(shape.yesNo(), "Older turns remain."), realities: realitiesHeldShape }));
 
 const notGiven = shape.named(
   "NotGiven",

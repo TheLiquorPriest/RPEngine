@@ -45,6 +45,8 @@ export interface BulkEditor extends Editor {
    * effect's cleanup); until one lands, its entity is slim.
    */
   need(want: GmNeed): () => void;
+  /** The view shows another reality than the scene's: it only looks, so nothing that changes anything is offered or asked for (Keep in the world's list among them). */
+  looking?: boolean;
 }
 
 /**

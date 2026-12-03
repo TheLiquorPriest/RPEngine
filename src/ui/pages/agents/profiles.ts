@@ -5,8 +5,8 @@
 // a level. A profile renamed or removed is the server's (`PUT /api/v1/settings/profile`), which finds every level that names it.
 // Pure: the page sends the writes.
 
-import type { ListedDefinition, RunSource } from "rp-harness/contract";
-import type { LayerLevel, SettingView } from "../../../shared/api";
+import type { ListedDefinition } from "rp-harness/contract";
+import type { LayerLevel, RunSource, SettingView } from "../../../shared/api";
 import type { JsonValue } from "../../../shared/json";
 import { SET_AT_WORDS } from "../settings/model";
 

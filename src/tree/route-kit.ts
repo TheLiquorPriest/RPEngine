@@ -60,6 +60,9 @@ export interface TreeRoutesDeps {
   /** Every session of a chat as RPH lists them (open or closed, at work or not), and every job of no chat: what a prune leaves or takes by them. */
   sessions: PruneDeps["sessions"];
   jobsOfNoChat: PruneDeps["jobsOfNoChat"];
+  /** A chat's standing sessions as RPH says of them, and its jobs: what the Storage page lists of each, and what keeps a window from being removed while its chat's work goes on. None given: none known. */
+  standing?: PruneDeps["standing"];
+  jobsOfChat?: PruneDeps["jobsOfChat"];
   /** The owners' means of dropping a living chat's derived rows; none given, there is nothing to drop. */
   derived?: readonly DerivedMeans[];
   /** The store's own removal of a deleted chat's turns, changes and snapshots (which keeps them while a branch reads them: `kept`), before the rest of its rows go. */

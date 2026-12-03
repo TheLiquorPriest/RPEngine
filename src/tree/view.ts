@@ -16,7 +16,7 @@ import { lstat, readdir } from "node:fs/promises";
 import type { BigIntStats } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import type { AgentRef, FileKind, Layer, LayerLevel, OwnerWrite, Places, RefusalReason, RunScope, TraceRecord, Writer } from "rp-harness/contract";
-import { AGENTS_WORKSPACE, CAST_WORKSPACE, CHARACTER_CONFIG, CHARACTER_FOLDERS, CHAT_CONFIG, CHAT_FOLDERS, CHATS_FOLDER, GENERATED_FILES, GLOBAL_CONFIG, GLOBAL_FOLDERS, JOBS_FOLDER, KEPT_ANSWER_FOLDERS, keptAnswerFile, MOUNTS, NOTES_FOLDER, SESSION_WRITABLE, SESSIONS_FOLDER, SHARED_WORKSPACE, SHIPPED_FOLDER, SHIPPED_FOLDERS, TURN_WRITABLE, TURNS_FOLDER, WORKSPACE_FOLDER } from "./layout";
+import { AGENTS_WORKSPACE, CAST_WORKSPACE, CHARACTER_CONFIG, CHARACTER_FOLDERS, CHAT_CONFIG, CHAT_FOLDERS, CHATS_FOLDER, GENERATED_FILES, GLOBAL_CONFIG, GLOBAL_FOLDERS, JOBS_FOLDER, KEPT_ANSWER_FOLDERS, keptAnswerFile, MOUNTS, NOTES_FOLDER, SESSION_WRITABLE, SESSIONS_FOLDER, SHARED_WORKSPACE, SHIPPED_FOLDER, SHIPPED_FOLDERS, TURN_WRITABLE, TURNS_FOLDER, WINDOWS_FOLDER, WORKSPACE_FOLDER } from "./layout";
 
 /** The levels, farthest first, as every chat has them. */
 export function treeLayers(): Layer[] {
@@ -36,11 +36,12 @@ export function safeId(what: string, id: string): string {
   return id;
 }
 
-/** Whom a scope's places are asked for (`FilesPort.places(scope, agent)`): its definition, and for an agent that plays a character the folder name of that cast character (`id8` of its id), null where the cast holds no character of the name it plays, with the ids of its tool calls in the run (`CharacterCalls`). */
+/** Whom a scope's places are asked for (`FilesPort.places(scope, agent)`): its definition, and for an agent that plays a character the folder name of that cast character (`id8` of its id), null where the cast holds no character of the name it plays, with the ids of its tool calls in the run (`CharacterCalls`); and the folders of shared windows the chat keeps now (`windowsFolderOf`), which no agent's file tools reach. */
 export interface PlacesFor {
   definition: string;
   character?: string | null;
   calls?: readonly string[];
+  windows?: readonly string[];
 }
 
 /**
@@ -52,7 +53,9 @@ export interface PlacesFor {
  * given as a receipt, so the path such an answer names is one it may follow; no character reaches another's keeping, the notes, the
  * shared workspace or the rest of a turn's folders. Every other agent writes in its definition's own folder of the workspace as well
  * (`own`), reads the whole workspace, and reads and writes the characters' folders (`workspace/cast/`), so that the story's other
- * agents may leave a character something to find.
+ * agents may leave a character something to find. No agent's file tools reach a folder of shared windows (`unreached`): the chat's,
+ * its session's and its turn's, and every other the chat keeps (`windows`); an agent reads a window through the harness alone, as a
+ * member of it, and RPH writes them as itself.
  */
 export function placesOf(scope: RunScope, turnFolder: string | null, agent?: PlacesFor): Places {
   const notes = `${NOTES_FOLDER}/`;
@@ -61,7 +64,8 @@ export function placesOf(scope: RunScope, turnFolder: string | null, agent?: Pla
   const lasting = ofChat ? [notes, `${WORKSPACE_FOLDER}/${SHARED_WORKSPACE}/`] : [notes];
   const turn = scope.turn === undefined || turnFolder === null ? undefined : `${session}${TURNS_FOLDER}/${turnFolder}/`;
   const working = turn === undefined ? SESSION_WRITABLE.map((f) => `${session}${f}/`) : TURN_WRITABLE.map((f) => `${turn}${f}/`);
-  const places: Places = { notes, session, ...(turn !== undefined ? { turn } : {}), writable: [...lasting, ...working] };
+  // A chat's own shared windows are in its folder, written by RPH as itself (`writableFor`).
+  const places: Places = { notes, session, ...(turn !== undefined ? { turn } : {}), writable: [...lasting, ...working], ...(ofChat ? { windows: `${WINDOWS_FOLDER}/` } : {}) };
   if (agent === undefined || !ofChat) return places;
   if (agent.character !== undefined) {
     if (agent.character === null) return { ...places, writable: [], reads: [] };
@@ -70,7 +74,8 @@ export function placesOf(scope: RunScope, turnFolder: string | null, agent?: Pla
     return { ...places, writable: [own], own, reads: [own, ...answers] };
   }
   const own = `${WORKSPACE_FOLDER}/${AGENTS_WORKSPACE}/${agent.definition.replace(/[^A-Za-z0-9_-]/g, "-")}/`;
-  return { ...places, writable: [...lasting, own, `${WORKSPACE_FOLDER}/${CAST_WORKSPACE}/`, ...working], own };
+  const unreached = [...new Set([`${WINDOWS_FOLDER}/`, `${session}${WINDOWS_FOLDER}/`, ...(turn === undefined ? [] : [`${turn}${WINDOWS_FOLDER}/`]), ...(agent.windows ?? [])])];
+  return { ...places, writable: [...lasting, own, `${WORKSPACE_FOLDER}/${CAST_WORKSPACE}/`, ...working], own, unreached };
 }
 
 /**
@@ -113,9 +118,9 @@ export class CharacterCalls {
 /** An agent of a run, by its scope and its handle. */
 const keyOf = (scope: RunScope, agent: AgentRef): string => JSON.stringify([scope.user, scope.chat ?? null, scope.session, scope.turn ?? null, agent.id]);
 
-/** Where a writer may write: its places, and for RPH itself the session's folder too (`Writer`); the owner's own press (`OwnerWrite`) is listed as an agent is. */
+/** Where a writer may write: its places, and for RPH itself the session's folder and the chat's own windows too (`Writer`); the owner's own press (`OwnerWrite`) is listed as an agent is. */
 export function writableFor(places: Places, writer: Writer | OwnerWrite): string[] {
-  return writer === "harness" ? [...places.writable, places.session] : places.writable;
+  return writer === "harness" ? [...places.writable, places.session, ...(places.windows !== undefined ? [places.windows] : [])] : places.writable;
 }
 
 /** Why the owner's own press may not write `at`: through the port only the config file of the chat's level, a character's or the global one is his to write (`OwnerWrite`). */
@@ -153,7 +158,7 @@ export function kindOf(level: LayerLevel, rest: readonly string[]): FileKind {
   if (level === "global") return rest[0] === NOTES_FOLDER ? "notes" : "yours";
   if (level !== "chat") return "yours";
   if (rest[0] === NOTES_FOLDER || rest[0] === WORKSPACE_FOLDER) return "notes";
-  if (rest[0] === SESSIONS_FOLDER) return "generated";
+  if (rest[0] === SESSIONS_FOLDER || rest[0] === WINDOWS_FOLDER) return "generated";
   if (rest.length === 1 && rest[0] !== undefined && GENERATED_FILES.includes(rest[0])) return "generated";
   return "yours";
 }
@@ -222,7 +227,7 @@ export async function fileKey(files: string, disk: string): Promise<string> {
 }
 
 /** The names a chat's folder holds at its top that RPE gives: one not there yet is that name however it is spelt, on a disk that folds. */
-const CHAT_TOP: readonly string[] = [NOTES_FOLDER, WORKSPACE_FOLDER, SESSIONS_FOLDER, CHAT_CONFIG, ...GENERATED_FILES, ...Object.values(CHAT_FOLDERS)];
+const CHAT_TOP: readonly string[] = [NOTES_FOLDER, WORKSPACE_FOLDER, SESSIONS_FOLDER, WINDOWS_FOLDER, CHAT_CONFIG, ...GENERATED_FILES, ...Object.values(CHAT_FOLDERS)];
 /** And the global level's. */
 const GLOBAL_TOP: readonly string[] = [NOTES_FOLDER, GLOBAL_CONFIG, ...Object.values(GLOBAL_FOLDERS)];
 
@@ -331,7 +336,20 @@ export async function locate(loc: ChatLocation, path: string): Promise<Lookup> {
   return { ok: true, at: { path: normalized, level, rest, disk, kind, is } };
 }
 
-/** The entries of a folder in the view, by name, links and anything but files and folders left out; at a mounted level's top, only what is part of the view. */
+/** What an operating system leaves in a folder of its own accord, compared without case: Finder's `.DS_Store`, Windows' `Thumbs.db` and `desktop.ini`. */
+const OS_DROPPINGS: Readonly<Record<string, true>> = { ".ds_store": true, "thumbs.db": true, "desktop.ini": true };
+
+/**
+ * Whether a name is an operating system's own dropping and no file of the user's or of guidance: one of `OS_DROPPINGS`, or an AppleDouble
+ * file (`._` and a name) that macOS writes beside a file on a disk that cannot hold its attributes. The tree's entries leave them out
+ * (`entriesOf`), so no listing, count, stack or update holds one, at any level; nothing of RPE's deletes one but the removal of an empty
+ * folder, which takes a folder that holds only droppings with them.
+ */
+export function isOsDropping(name: string): boolean {
+  return name.startsWith("._") || OS_DROPPINGS[name.toLowerCase()] === true;
+}
+
+/** The entries of a folder in the view, by name, links, anything but files and folders, and an operating system's droppings (`isOsDropping`) left out; at a mounted level's top, only what is part of the view. */
 export async function entriesOf(loc: ChatLocation, level: LayerLevel, rest: readonly string[], disk: string): Promise<{ name: string; folder: boolean }[]> {
   let found;
   try {
@@ -341,7 +359,7 @@ export async function entriesOf(loc: ChatLocation, level: LayerLevel, rest: read
     if (code === "ENOENT" || code === "ENOTDIR") return [];
     throw error;
   }
-  const plain = found.filter((d) => !d.isSymbolicLink() && (d.isDirectory() || d.isFile()));
+  const plain = found.filter((d) => !d.isSymbolicLink() && (d.isDirectory() || d.isFile()) && !isOsDropping(d.name));
   const top = rest.length === 0 ? await topRule(loc, level) : null;
   if (top === null) return plain.map((d) => ({ name: d.name, folder: d.isDirectory() }));
   const kept: { name: string; folder: boolean }[] = [];
