@@ -243,7 +243,8 @@ describe("one session plays the household", () => {
     // Its own tools that a character is handed without who are handed to it with who, in the words of its own files.
     for (const name of ["recall", "remember", "dream", "mind_set", "relate"]) {
       const tool = handed?.tools.find((t) => t.name === name);
-      expect(Object.keys(tool?.parameters.properties ?? {})).toContain("who");
+      const schema: object | undefined = tool?.parameters;
+      expect(schema !== undefined && "properties" in schema && typeof schema.properties === "object" && schema.properties !== null ? Object.keys(schema.properties) : []).toContain("who");
       expect(JSON.stringify(tool?.parameters)).toContain("The member this is for, by name: every call names one.");
     }
     // A call that names no member is answered with the members' names, and writes nothing.

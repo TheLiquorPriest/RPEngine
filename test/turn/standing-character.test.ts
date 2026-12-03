@@ -182,7 +182,8 @@ test("a character's session is handed its own tools without who, its words with 
   for (const name of LEAVES_WHO) {
     const tool = first?.tools.find((t) => t.name === name);
     expect(tool).toBeDefined();
-    expect(Object.keys(tool?.parameters.properties ?? {})).not.toContain("who");
+    const schema: object | undefined = tool?.parameters;
+    expect(schema !== undefined && "properties" in schema && typeof schema.properties === "object" && schema.properties !== null ? Object.keys(schema.properties) : []).not.toContain("who");
   }
   expect(JSON.stringify(first)).not.toContain("Only where you hold several people's minds at once");
   // Her call that named Bram ran without who, as the harness answers a left-out argument, and the memory is hers, none of it Bram's.
