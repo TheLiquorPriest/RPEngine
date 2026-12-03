@@ -16,7 +16,9 @@ import { castAt } from "../../src/cast/path";
 import { charactersOf } from "../../src/cast/record";
 import { lorePort } from "../../src/lore/port";
 import type { Lore } from "../../src/lore/lore";
+import { reachable } from "../../src/iface/reality";
 import { placesOf } from "../../src/tree/view";
+import { stateSearcher, storySearcher } from "../../src/turn/searchers";
 import { CHAT as TURN_CHAT, CONNECTION, openTurnBed, PRESET, settledTurn, type TurnBed, USER as TURN_USER } from "../turn/bed";
 import { type Bench, CHAT, dataOf, openBench, texts, USER } from "./rig";
 
@@ -247,5 +249,72 @@ describe("one session plays the household", () => {
     expect(record.of(ada, "memory").map((m) => m.fields.gist)).toEqual(["Father's knock at the door."]);
     expect(record.of(bram, "memory").map((m) => m.fields.gist)).toEqual(["A lantern by the river."]);
     expect(JSON.stringify(b.model.requests.at(-1)?.messages)).toContain("ENSEMBLE-ANSWER");
+  }, 120_000);
+});
+
+// ---------------------------------------------------------------- a group named as a person is named
+
+/** The group's name, and a principal whose name is the group's key, as the cast finds a name: the two are one word to the lookups. */
+const VANE_GROUP = "Harlow Vane";
+const VANE_KEY = "harlow-vane";
+const VANE = "Harlow-Vane";
+const ADA_VANE = "Ada Vane";
+
+describe("a group whose key is a character's name", () => {
+  let bed: TurnBed | undefined;
+  afterEach(async () => {
+    await bed?.close();
+    bed = undefined;
+  });
+
+  test("reaches nothing of that character: not its realities, not what the gap check finds of it, not its name on the thinking, not its jobs", async () => {
+    const author: Reply[] = [
+      calling("cast_update", { operations: [{ op: "cast", who: VANE, as: "principal" }, { op: "cast", who: ADA_VANE, as: "supporting", group: VANE_GROUP }] }, "Ask the household."),
+      calling("story_record", { operations: [{ op: "scene", new: true, title: "NETLOFT mending", place: "the net loft", who: [VANE] }] }),
+      calling("delegate", { agent: "ensemble", plays: `ensemble:${VANE_GROUP}`, brief: "BRIEF-V1 What does Ada do?" }),
+      { pieces: [{ text: "<reply>Ada folds the net.</reply>" }] },
+    ];
+    const route: Answer = (request: RecordedRequest) => (request.tools.some((t) => t.name === "remember") ? { pieces: [{ thinking: "ENSEMBLE-THINKS about the net." }, { text: "Ada folds the net." }] } : (author.shift() ?? { pieces: [{ text: "Done." }] }));
+    const b = (bed = await openTurnBed({ contextWindow: 200_000, off: ["rules/unsourced", "rules/turn-unrecorded", "rules/perceptions-owed", "rules/perceptions-missing", "rules/memory-owed", "rules/memory-late", "rules/memory-scene-end"], answers: Array.from({ length: 30 }, () => route) }));
+    await mkdir(join(b.app.paths.files, ".agents"), { recursive: true });
+    await writeFile(join(b.app.paths.files, ".agents", "ensemble.md"), ENSEMBLE_DEFINITION, "utf8");
+    b.host.send(TURN_CHAT, "I watch them mend the nets.");
+    const out = await b.host.generate({ chat: TURN_CHAT, connection: CONNECTION, preset: PRESET });
+    expect(out.error).toBeNull();
+    const turn = await settledTurn(b, out.generationId ?? "");
+
+    const store = b.turns.store;
+    const u = store.user(TURN_USER);
+    const vane = findCharacter(store.db, TURN_USER, chatLine(u, TURN_CHAT), VANE);
+    expect(vane).not.toBeNull();
+    const group: AgentRef = { id: "ensemble-1", definition: "ensemble", plays: VANE_KEY };
+    const character: AgentRef = { id: "vane-1", definition: "character", plays: VANE };
+    const scope = { user: TURN_USER, chat: TURN_CHAT, session: "s-1", turn: turn.id };
+
+    // The realities: the person its key would name is never asked after, and the group reaches the scene's reality alone.
+    const asked: string[] = [];
+    const state = u.headState(TURN_CHAT).state;
+    const reacher = (agent: AgentRef) => ({ scope, agent, deps: { person: (_at: unknown, plays: string) => (asked.push(plays), null), env: { worlds: store.env.worlds } } });
+    expect(reachable(state, reacher(group)).every((r) => r.scene)).toBe(true);
+    expect(asked).toEqual([]);
+
+    // The gap check: the scene that names the principal is found for the principal, and nothing of it for the group.
+    const deps = { store, personPlayed: () => ({ id: vane?.person ?? "", name: VANE }), snippet: async () => 200 };
+    const found = async (reader: AgentRef): Promise<number> => (await storySearcher(deps).search(scope, { topic: "the loft", terms: ["NETLOFT"], limit: 10, reader })).length + (await stateSearcher(deps).search(scope, { topic: "the loft", terms: [VANE], limit: 10, reader })).length;
+    expect(await found(character)).toBeGreaterThan(0);
+    expect(await found(group)).toBe(0);
+
+    // The thinking: its heading names the group, never the principal.
+    const kept = b.db.rows("SELECT extra FROM messages").map((r) => String(r.extra)).join("\n");
+    expect(kept).toContain(`The ${VANE_GROUP} thinks:`);
+    expect(kept).not.toContain(`The ${VANE} thinks:`);
+
+    // Its jobs: one the group's session runs is no job of the principal's.
+    const job = await b.turns.harness.jobs.start(scope, { agent: "ensemble", brief: "BRIEF-V2 Ada sleeps on it.", plays: VANE_KEY });
+    expect("refused" in job).toBe(false);
+    const id = "refused" in job ? "" : job.id;
+    await b.until("the group's job to end", async () => (await b.turns.harness.jobs.list({ user: TURN_USER, chat: TURN_CHAT })).jobs.find((j) => j.id === id && j.ended !== undefined));
+    const jobs = await b.turns.castJobs({ user: TURN_USER, chat: TURN_CHAT }, 0);
+    expect(jobs.find((j) => j.id === id)?.plays).toBeNull();
   }, 120_000);
 });

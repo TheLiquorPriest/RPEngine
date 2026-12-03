@@ -33,6 +33,7 @@ import type { ReplyStream } from "../adapter/lumiverse/stream";
 import { type TagLore, textHash } from "../adapter/lumiverse/wire";
 import { type LiveHub, liveKind, shape } from "../app";
 import { CAST_VIEWS, castPresentViews, castViews, type CastViewName, chatLine, findCharacter, type MemorySearch, type SourceReader, TAKE_IN_VIEW } from "../cast";
+import { groupAt, playsGroup } from "../cast/ensemble";
 import { calendarOf, formatClock } from "../engine/calendar";
 import { placeOfEntity } from "../engine/scope";
 import { mapView, mapWording, timelapseOperation } from "../iface";
@@ -1049,7 +1050,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       // Each stretch of an agent's thinking is headed in the progress part's words, a character by the name the cast gives it in this chat.
       const progressLines = lines(progress);
       const characterOf = characterName(this.#d.store, user, chat);
-      const heading = (agent: AgentRef): string | undefined => thinkingHeading(progressLines, agent, characterOf);
+      const heading = (agent: AgentRef): string | undefined => thinkingHeading(progressLines, agent, playsGroup(agent) ? (plays) => groupAt(this.#d.store, user, chat, run.turn, plays)?.name ?? null : characterOf);
       const thinking = { everyMs: settings.thinkingEveryMs, chars: settings.thinkingChars, held: progressLines?.line("thinking_held", {}), still: (fields: { elapsed: string }) => progressLines?.line("still", fields), silenceMs: settings.silenceMs };
       // The intake's own line goes out before anything the harness says.
       await introduced;
