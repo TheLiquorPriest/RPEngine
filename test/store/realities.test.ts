@@ -28,7 +28,9 @@ import { foldAway } from "../../src/store/away-thread";
 function mirrorWorld(): WorldDoc {
   const w = inventedWorld();
   const mine = new Set([POV, "satchel", "purse", "acct_wren", "knife", "cloak"]);
-  return { ...w, id: "world-mirror", name: "The Mirror Vale", pov: "bram", tracks: {}, entities: Object.fromEntries(Object.entries(w.entities).filter(([id]) => !mine.has(id))) };
+  // Its people have a glow there, which the Hollow Vale's do not.
+  const kinds = { character: { id: "character", label: "Character", extends: "person", fields: { glow: { type: "number" as const, default: 0 } } } };
+  return { ...w, id: "world-mirror", name: "The Mirror Vale", pov: "bram", tracks: {}, kinds, entities: Object.fromEntries(Object.entries(w.entities).filter(([id]) => !mine.has(id))) };
 }
 
 /** The Mirror Vale with no kind of its own: a character cannot go there. */
@@ -171,6 +173,28 @@ describe("realities", () => {
     expect(slice(state, "r2").world.clock - back.clock).toBe(20);
     const left = slice(state, "r2").world;
     for (const id of [POV, "satchel", "knife", "gem"]) expect(left.entities[id]?.fields[AWAY_FIELD]).toBe(FIRST_REALITY);
+  });
+
+  test("one who comes back is as they are now; a field home does not define stays behind, readable; and out again they go as they are", () => {
+    const ts = withMirror();
+    const set = (field: string, value: number) => ({ type: "set" as const, entity: POV, field, value });
+    play(ts.s, "c", "m1", "A door opens.", 1, [gm(STORE_OPS.realityOpen, { name: "Through the door", world: ts.mirror })]);
+    play(ts.s, "c", "m2", "She steps through.", 2, [gm(STORE_OPS.travel, { who: POV, from: FIRST_REALITY, to: "r2", at: "market_square" })]);
+    play(ts.s, "c", "m3", "She is changed there.", 3, inR("r2", engine(set("wits", 5), set("glow", 3))));
+    play(ts.s, "c", "m4", "She steps back.", 4, [gm(STORE_OPS.travel, { who: POV, from: "r2", to: FIRST_REALITY, at: "cellar" })]);
+    let state = ts.s.headState("c").state;
+    expect(state.world.entities[POV]?.fields.wits).toBe(5);
+    expect(state.world.entities[POV]?.fields.glow).toBeUndefined();
+    expect(slice(state, "r2").world.entities[POV]?.fields).toMatchObject({ glow: 3, [AWAY_FIELD]: FIRST_REALITY });
+    // At home she changes again, and goes out once more: there she is as she is now, her glow as she left it.
+    play(ts.s, "c", "m5", "Home a while.", 5, engine(set("wits", 7)));
+    play(ts.s, "c", "m6", "Out again.", 6, [gm(STORE_OPS.travel, { who: POV, from: FIRST_REALITY, to: "r2", at: "far_road" })]);
+    state = ts.s.headState("c").state;
+    const there = slice(state, "r2").world.entities[POV];
+    expect(there?.fields).toMatchObject({ wits: 7, glow: 3, place: "far_road" });
+    expect(there?.fields[AWAY_FIELD]).toBeUndefined();
+    expect(carried(slice(state, "r2").world, POV)).toEqual(["acct_wren", "cloak", "knife", "purse", "satchel"]);
+    expect(state.world.entities[POV]?.fields[AWAY_FIELD]).toBe("r2");
   });
 
   test("travel to a world that lacks a traveller's kind does not apply, and names the kinds", () => {

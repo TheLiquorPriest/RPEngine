@@ -1,7 +1,8 @@
 // Travel between realities, the engine's side (plan §6.6). One act, whole or not at all: each traveller, and what it carries, is marked
 // away in the reality it leaves (`AWAY_FIELD`), where it stays known, owning what it owned; and is present in the reality it goes to,
 // the travellers at the place named, the things held as they were held. Where the reality it goes to holds no entity of its id, it is
-// made there from its state in the reality it leaves; where it holds its own, left there on an earlier travel, that one is brought back.
+// made there from its state in the reality it leaves; where it holds its own, left there on an earlier travel, that one is brought back
+// as the traveller is now: every field its kind there defines taken from the reality it leaves (`broughtBack`).
 // Nothing here changes a state it is given: it answers the two worlds as they stand after the act, or why the act does not apply.
 
 import type { JsonObject } from "../shared/json";
@@ -9,7 +10,7 @@ import type { EntityId } from "../shared/ids";
 import type { RelationInstance, WorldDoc } from "../shared/world";
 import { own } from "./pack-kit";
 import type { Registry } from "./registry-impl";
-import { AWAY_FIELD, awayTo, isGone, kindDef } from "./scope";
+import { AWAY_FIELD, awayTo, isGone, kindDef, kindFields } from "./scope";
 import type { EntityState, WorldState } from "./state";
 
 /** One side of an act of travel: the reality's id, its world state and its world document. */
@@ -133,7 +134,7 @@ export function travel(registry: Registry, from: TravelSide, to: TravelSide, act
       if (mapped !== undefined) return [{ ...r, to: mapped }];
       return own(te, r.to) !== undefined ? [r] : [];
     });
-    const { [AWAY_FIELD]: _away, place: _place, ...fields } = base.fields;
+    const { [AWAY_FIELD]: _away, place: _place, ...fields } = back.has(id) ? broughtBack(registry, from.doc, to.doc, base, src) : base.fields;
     toEntities[target] = { ...base, fields: traveller ? { ...fields, place: act.at } : fields, relations: [...kept, ...holding] };
     fromEntities[id] = { ...src, fields: { ...src.fields, [AWAY_FIELD]: to.id } };
   }
@@ -142,4 +143,22 @@ export function travel(registry: Registry, from: TravelSide, to: TravelSide, act
     to: { ...to.world, entities: toEntities },
     moved: moving.map((id) => ({ id, as: idOf.get(id) as EntityId, made: !back.has(id) })),
   };
+}
+
+/**
+ * The fields of an entity brought back to a reality that holds it (the lead's ruling: one who comes back is as they are now): its own
+ * there, with every field its kind there defines taken from it as it is in the reality it leaves, and one that kind defines where it
+ * leaves but it holds no value of, taken off. A field its kind there does not define does not cross (it stays on the entity left away);
+ * one only its kind there defines keeps the value it had there.
+ */
+function broughtBack(registry: Registry, leaves: WorldDoc, returns: WorldDoc, here: EntityState, now: EntityState): JsonObject {
+  const defined = kindFields(registry, returns, here.kind);
+  const left = kindFields(registry, leaves, now.kind);
+  const out: JsonObject = { ...here.fields };
+  for (const field of Object.keys(defined)) {
+    const value = own(now.fields, field);
+    if (value !== undefined) out[field] = value;
+    else if (Object.hasOwn(left, field)) delete out[field];
+  }
+  return out;
 }
