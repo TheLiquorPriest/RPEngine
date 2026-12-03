@@ -24,7 +24,9 @@ import type { LedgerEvent } from "../shared/ledger";
 import type { ErrorCode } from "../shared/protocol";
 import type { WorldDoc } from "../shared/world";
 import type { ChangeInput, Report, Store } from "../store";
+import { sceneOf } from "../store/realities";
 import { stateChanged } from "./live";
+import { realitiesShown } from "./realities";
 
 /** Who an edit of his is by, and where it came from. */
 export const PLAYER = "player";
@@ -102,15 +104,25 @@ export function headOf(store: Store, user: string, chat: string): Omit<Head, "se
  * for stays in the unit it came in; events that came with no unit of their own are one unit, so the edit lands and is undone whole.
  * `request` is what asked for it (a panel's tap, a page's correction), kept as its cite with `tell` (null: the tap's group decides) and
  * what was advised. Nothing is recorded when he did nothing.
+ *
+ * An edit is made in the scene's reality, which the head is resolved in, and each of its changes is recorded as that reality's. `shown`
+ * is the reality the page showed when he made it, where it names one: an edit from a page that showed another reality than the one
+ * the scene is in as it is written (the scene moved since the page read it) is refused, with nothing recorded.
  */
-export async function recordOwnerEdit(deps: OwnerEditDeps, user: string, chat: string, request: JsonObject, tell: boolean | null, resolve: (head: Head) => Resolved): Promise<OwnerEdited> {
+export async function recordOwnerEdit(deps: OwnerEditDeps, user: string, chat: string, request: JsonObject, tell: boolean | null, resolve: (head: Head) => Resolved, shown?: string | null): Promise<OwnerEdited> {
   const s = deps.store.user(user);
   const { env } = deps.store;
   const edit = crypto.randomUUID();
   const out = await deps.writes.run((): OwnerEdited => {
     const row = s.chat(chat);
     if (row === null || row.world === null) throw new Refused("not_world_chat", { line: "not_world" });
-    const state = s.headState(chat).state.world;
+    const head = s.headState(chat).state;
+    const reality = sceneOf(head);
+    if (shown !== undefined && shown !== null && shown !== reality) {
+      const named = new Map(realitiesShown(head, env.worlds).map((r) => [r.id, r.name]));
+      throw new Refused("conflict", { line: "reality_not_scene", fields: { shown: named.get(shown) ?? shown, scene: named.get(reality) ?? reality } });
+    }
+    const state = head.world;
     const doc = env.worlds(state.revision);
     if (doc === undefined) throw new Refused("unavailable", { line: "no_revision" });
     const { opened, events, store = [], advised = [] } = resolve({ registry: env.registry, world: playedWorld(doc, state), state, seed: hashParts(SEED, chat, edit) });
@@ -119,9 +131,9 @@ export async function recordOwnerEdit(deps: OwnerEditDeps, user: string, chat: s
     const cite = { tap: edit, request, ...(tell !== null ? { tell } : {}), ...(advised.length > 0 ? { advised } : {}) } as unknown as JsonValue;
     s.record(s.writeTarget({ chat }), [
       // What the world gave, opened: the owner set it in his world, so it stands established, from him (as the tools' `AUTHORED`, plan §6.6).
-      ...opened.map((e): ChangeInput => ({ lane: "engine", op: e.type, value: e as unknown as JsonValue, by: PLAYER, source: PLAYER, standing: "established", precision: null, cite: { tap: edit } })),
-      ...events.map((e, i): ChangeInput => ({ lane: "engine", op: e.type, value: (group === undefined ? e : { ...e, group }) as unknown as JsonValue, by: PLAYER, ...(bookkeeping(events, i) ? { ...DEFAULTS, cite: { tap: edit } } : { source: PLAYER, cite }) })),
-      ...store.map((c): ChangeInput => ({ lane: "engine", op: c.op, value: c.value, by: PLAYER, source: PLAYER, cite, precision: c.precision ?? null, standing: c.standing ?? null })),
+      ...opened.map((e): ChangeInput => ({ lane: "engine", op: e.type, value: e as unknown as JsonValue, by: PLAYER, source: PLAYER, standing: "established", precision: null, cite: { tap: edit }, reality })),
+      ...events.map((e, i): ChangeInput => ({ lane: "engine", op: e.type, value: (group === undefined ? e : { ...e, group }) as unknown as JsonValue, by: PLAYER, ...(bookkeeping(events, i) ? { ...DEFAULTS, cite: { tap: edit } } : { source: PLAYER, cite }), reality })),
+      ...store.map((c): ChangeInput => ({ lane: "engine", op: c.op, value: c.value, by: PLAYER, source: PLAYER, cite, precision: c.precision ?? null, standing: c.standing ?? null, reality })),
     ]);
     return { undo: edit, advised };
   }, "recording an edit of yours");

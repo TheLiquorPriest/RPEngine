@@ -3079,6 +3079,14 @@ export interface QuestStageRow {
   way: { to: string; fails: boolean } | null;
 }
 
+/** One reality of a chat as the pages offer it: its id, its name, the name of the world it is of, and whether the scene is in it. */
+export interface RealityShown {
+  id: string;
+  name: string;
+  world: string;
+  scene: boolean;
+}
+
 /** One message of a rebuilt request as it was sent, with the file of the turn's folder its text points into, as a path in the agents' view (`<turn folder>/briefing.md`); none for text kept inline (the opening, the frame, the run's own conversation). */
 export interface RebuiltMessage {
   role: string;
@@ -4285,7 +4293,7 @@ export interface TalkStopped {
 }
 
 /** A tap that manages, recorded at once as his own edit: one of the world's actions done at once (money, a group, gear, a vehicle); one ✎ form (a hint, the time, a thing, things with a label, or a field); the World page's edit of values and facts; or an edit of operations ("Make this a property"). */
-export type TapAsk = { kind: "action"; action: string; params: { [key: string]: JsonValue }; source: string; text?: string; now?: boolean; tell?: boolean } | { kind: "fix"; fix: { hint: string } | { time: string } | { thing: JsonValue } | { things: JsonValue[]; label: string } | { entity: string; field: string; value: JsonValue }; tell?: boolean } | { kind: "edit"; ops: EditOpAsk[]; tell?: boolean } | { kind: "ops"; ops: JsonValue[]; tell?: boolean };
+export type TapAsk = { kind: "action"; action: string; params: { [key: string]: JsonValue }; source: string; text?: string; now?: boolean; tell?: boolean; reality?: string } | { kind: "fix"; fix: { hint: string } | { time: string } | { thing: JsonValue } | { things: JsonValue[]; label: string } | { entity: string; field: string; value: JsonValue }; tell?: boolean; reality?: string } | { kind: "edit"; ops: EditOpAsk[]; tell?: boolean; reality?: string } | { kind: "ops"; ops: JsonValue[]; tell?: boolean; reality?: string };
 
 /** What became of a tap that is no tap that manages: held for his next message (the request that waits; null where the same tap again took the one that waited back), or played now. */
 export type TapAsked = { held: RequestShown | null } | PlayedReply;
@@ -5053,6 +5061,8 @@ export interface WorldKindRow {
   placeName: string | null;
   tier: string | null;
   gone: boolean;
+  /** Where it is gone to another reality the chat holds: that reality's name. Left out where it is not away. */
+  away?: string;
   open: boolean | null;
   stage: string | null;
 }
@@ -5619,7 +5629,7 @@ export interface ApiRoutes {
   /** One part of the GM view of the chat at its head (everything, secrets included): one of the view's parts, the roster, or the outline of them all; with `id`, of the entities, money or organizations that one (by id or name), with `ids` those, with `kind` those of the kind. With `since` the key of an answer held: `same` while the head is still there. */
   "GET /api/v1/chats/:chat/gm/parts/:part": {
     params: { chat: string; part: string };
-    query: { id?: string; ids?: string; kind?: string; since?: string; bytes?: string };
+    query: { id?: string; ids?: string; kind?: string; since?: string; bytes?: string; reality?: string };
     body: undefined;
     reply: JsonValue;
     paged: false;
@@ -5629,7 +5639,7 @@ export interface ApiRoutes {
   /** A person's things as the GM reads them, with the pickers. */
   "GET /api/v1/chats/:chat/gm/people/:entity/things": {
     params: { chat: string; entity: string };
-    query: Record<string, never>;
+    query: { reality?: string };
     body: undefined;
     reply: JsonValue;
     paged: false;
@@ -5639,7 +5649,7 @@ export interface ApiRoutes {
   /** GM → Things' list of the chat at its head: each thing with who has it and where, where the player character is, and why each thing someone has is theirs. */
   "GET /api/v1/chats/:chat/gm/things": {
     params: { chat: string };
-    query: Record<string, never>;
+    query: { reality?: string };
     body: undefined;
     reply: JsonValue;
     paged: false;
@@ -5649,7 +5659,7 @@ export interface ApiRoutes {
   /** A thing's page as the GM reads it: the page, the pickers, and what the GM's adds (its rest, why it is had, its history in this chat over the path's events, its findings). */
   "GET /api/v1/chats/:chat/gm/things/:entity": {
     params: { chat: string; entity: string };
-    query: Record<string, never>;
+    query: { reality?: string };
     body: undefined;
     reply: JsonValue;
     paged: false;
@@ -5826,10 +5836,10 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
-  /** The grids of a chat: each place that has one, the grid's id and the map that draws it, whether it is the world's own, laid in play or the world's own changed in play, its size and how wide a square is. */
+  /** The grids of a chat: each place that has one, the grid's id and the map that draws it, whether it is the world's own, laid in play or the world's own changed in play, its size and how wide a square is; in the scene's reality, or one looked into. */
   "GET /api/v1/chats/:chat/maps": {
     params: { chat: string };
-    query: Record<string, never>;
+    query: { reality?: string };
     body: undefined;
     reply: MapsReply;
     paged: false;
@@ -5840,16 +5850,16 @@ export interface ApiRoutes {
   "POST /api/v1/chats/:chat/maps": {
     params: { chat: string };
     query: Record<string, never>;
-    body: { place: string; rows?: string[]; width?: number; height?: number; doors?: number[][]; legend?: { [key: string]: JsonValue }; feet?: number; title?: string; over?: string; square?: number[]; tell?: boolean };
+    body: { place: string; rows?: string[]; width?: number; height?: number; doors?: number[][]; legend?: { [key: string]: JsonValue }; feet?: number; title?: string; over?: string; square?: number[]; tell?: boolean; reality?: string };
     reply: MapWrote;
     paged: false;
     long: false;
     joined: false;
   };
-  /** One grid in full, both layers as data: what is drawn with the squares the chat changed laid over, everyone and everything on it, the doors as they stand, what the chat changed, the scale and the time step; at the chat's head, or at a turn. */
+  /** One grid in full, both layers as data: what is drawn with the squares the chat changed laid over, everyone and everything on it, the doors as they stand, what the chat changed, the scale and the time step; at the chat's head, or at a turn; in the scene's reality, or one looked into. */
   "GET /api/v1/chats/:chat/maps/:place": {
     params: { chat: string; place: string };
-    query: { turn?: TurnId };
+    query: { turn?: TurnId; reality?: string };
     body: undefined;
     reply: MapGridReply;
     paged: false;
@@ -5870,7 +5880,7 @@ export interface ApiRoutes {
   "POST /api/v1/chats/:chat/maps/:place/moves": {
     params: { chat: string; place: string };
     query: Record<string, never>;
-    body: { who: string; square: number[]; tell?: boolean };
+    body: { who: string; square: number[]; tell?: boolean; reality?: string };
     reply: MapWrote;
     paged: false;
     long: false;
@@ -5880,7 +5890,7 @@ export interface ApiRoutes {
   "POST /api/v1/chats/:chat/maps/:place/squares": {
     params: { chat: string; place: string };
     query: Record<string, never>;
-    body: { strokes: { symbol: string; squares?: number[][]; rect?: number[][]; line?: number[][] }[]; legend?: { [key: string]: JsonValue }; tell?: boolean };
+    body: { strokes: { symbol: string; squares?: number[][]; rect?: number[][]; line?: number[][] }[]; legend?: { [key: string]: JsonValue }; tell?: boolean; reality?: string };
     reply: MapWrote;
     paged: false;
     long: false;
@@ -5929,7 +5939,7 @@ export interface ApiRoutes {
   /** A person's usual day at the chat's head: as far as the player character may know them (`view=player`; one he does not know reads as no one), or the GM's, with why each block is there (`view=gm`, at `day` where given). */
   "GET /api/v1/chats/:chat/people/:entity/day": {
     params: { chat: string; entity: string };
-    query: { view: "player" | "gm"; day?: string };
+    query: { view: "player" | "gm"; day?: string; reality?: string };
     body: undefined;
     reply: JsonValue;
     paged: false;
@@ -6046,6 +6056,16 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
+  /** The realities a chat holds at its head, or as it stood at one of its turns, the scene's first: what the World, GM and Map pages offer to look into. One alone for a chat that never opened another; none for a chat that plays no world. */
+  "GET /api/v1/chats/:chat/realities": {
+    params: { chat: string };
+    query: { turn?: TurnId };
+    body: undefined;
+    reply: { realities: RealityShown[] };
+    paged: false;
+    long: false;
+    joined: true;
+  };
   /** The line under each reply asked for, by the swipe Lumiverse shows: its turn, the world's date and time at the turn's end and his character's place, each lane's changes (a count and the lines a person reads), the turn's marks, and why the turn's record of the reply was not finished where it was not, with whether Settle now settles it; a reply made without RPE says so, a carried one names the engine that played it, and a continue's held turn joined to another is answered in the joined form with the line of the turn it joined. */
   "GET /api/v1/chats/:chat/replies": {
     params: { chat: string };
@@ -6119,7 +6139,7 @@ export interface ApiRoutes {
   /** Whose routines or schedules this chat changed, by him or by the story. */
   "GET /api/v1/chats/:chat/routines/changed": {
     params: { chat: string };
-    query: Record<string, never>;
+    query: { reality?: string };
     body: undefined;
     reply: JsonValue;
     paged: false;
@@ -6236,10 +6256,10 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
-  /** A chat's state view, at its head or as it stood at one of its turns, in the shape the previous build's pages take. */
+  /** A chat's state view, at its head or as it stood at one of its turns, in the shape the previous build's pages take; in the scene's reality, or looking into another the chat holds. */
   "GET /api/v1/chats/:chat/state": {
     params: { chat: string };
-    query: { turn?: TurnId };
+    query: { turn?: TurnId; reality?: string };
     body: undefined;
     reply: StateView;
     paged: false;
@@ -6456,10 +6476,10 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
-  /** Tidy up: what does not add up among the chat's things at its head, every kind, each with its fix or fixes, less those he left as they are, at most `things.maxTidyFindings`; with the switch on or off. Nothing is changed. */
+  /** Tidy up: what does not add up among the chat's things at its head, every kind, each with its fix or fixes, less those he left as they are, at most `things.maxTidyFindings`; with the switch on or off; in the scene's reality, or one the page looks into. Nothing is changed. */
   "GET /api/v1/chats/:chat/tidy": {
     params: { chat: string };
-    query: Record<string, never>;
+    query: { reality?: string };
     body: undefined;
     reply: JsonValue;
     paged: false;
@@ -6480,7 +6500,7 @@ export interface ApiRoutes {
   "POST /api/v1/chats/:chat/time": {
     params: { chat: string };
     query: Record<string, never>;
-    body: { control: string; scope: JsonValue; to: JsonValue };
+    body: { control: string; scope: JsonValue; to: JsonValue; reality?: string };
     reply: TapReply;
     paged: false;
     long: false;
@@ -6746,20 +6766,20 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
-  /** The world's tree for a chat: the level asked for, then each level below it to the depth asked for, at the chat's head or as it stood at a turn. */
+  /** The world's tree for a chat: the level asked for, then each level below it to the depth asked for, at the chat's head or as it stood at a turn; in the scene's reality, or one the page looks into. */
   "GET /api/v1/chats/:chat/world": {
     params: { chat: string };
-    query: { at?: string; depth?: number; values?: "none" | "own" | "all"; turn?: TurnId };
+    query: { at?: string; depth?: number; values?: "none" | "own" | "all"; turn?: TurnId; reality?: string };
     body: undefined;
     reply: WorldReply;
     paged: false;
     long: false;
     joined: true;
   };
-  /** A page of one sort of the chat's world, for the World page's Browse: its people, places, things, groups, records (whatever is none of those) or quests, from the tree at the chat's head or at a turn, in the tree's order, each with where it sits, the place above it, its tier and whether it is gone. Filtered to what is within a level (`at`), held straight by someone or something (`held`), at the scene's place (`here`), of a tier (`tier`), and by whether it is gone. It holds everything, secrets included. */
+  /** A page of one sort of the chat's world, for the World page's Browse: its people, places, things, groups, records (whatever is none of those) or quests, from the tree at the chat's head or at a turn, in the scene's reality or one the page looks into, in the tree's order, each with where it sits, the place above it, its tier and whether it is gone (and to which reality, for one away). Filtered to what is within a level (`at`), held straight by someone or something (`held`), at the scene's place (`here`), of a tier (`tier`), and by whether it is gone. It holds everything, secrets included. */
   "GET /api/v1/chats/:chat/world/kinds/:kind": {
     params: { chat: string; kind: string };
-    query: { turn?: TurnId; at?: string; held?: string; here?: boolean; tier?: string; gone?: "no" | "only" | "also"; limit?: number; cursor?: string };
+    query: { turn?: TurnId; at?: string; held?: string; here?: boolean; tier?: string; gone?: "no" | "only" | "also"; reality?: string; limit?: number; cursor?: string };
     body: undefined;
     reply: WorldKindsReply;
     paged: true;

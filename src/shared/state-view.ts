@@ -523,8 +523,10 @@ export interface GmEntity {
   pov: boolean;
   /** A person, who may travel with the player character (its party, DESIGN §9.3). */
   person: boolean;
-  /** Removed by a GM, or inside something that was: out of the world until restored. */
+  /** Removed by a GM, travelled to another reality, or inside something that did either: out of the world here until restored or back. */
   gone: boolean;
+  /** The reality it travelled to from this one, by its id (plan §6.6): it stays known here, away, owning what it owned; absent where it is not away. */
+  away?: string;
   /** Not in the world document: spawned while this chat ran. */
   spawned: boolean;
   /** `public`, `known_by`, `secret`, or `discoverable` (a thing hidden until searched for, DESIGN §7). */
@@ -578,6 +580,7 @@ export interface GmRosterEntry {
   person?: true;
   agent?: true;
   gone?: true;
+  away?: string;
   spawned?: true;
   claimed?: true;
 }

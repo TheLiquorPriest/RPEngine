@@ -598,7 +598,7 @@ One part of the GM view of the chat at its head (everything, secrets included): 
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
 | Params | `chat`, `part` |
-| Query | `id` (may be left out): `string`, One entity, party or organization, by its id or name<br>`ids` (may be left out): `string`, Several, by their ids, joined by commas<br>`kind` (may be left out): `string`, Only those of this kind or one extending it<br>`since` (may be left out): `string`, The key of the answer held<br>`bytes` (may be left out): `string`, `true`: the outline tells each part's bytes |
+| Query | `id` (may be left out): `string`, One entity, party or organization, by its id or name<br>`ids` (may be left out): `string`, Several, by their ids, joined by commas<br>`kind` (may be left out): `string`, Only those of this kind or one extending it<br>`since` (may be left out): `string`, The key of the answer held<br>`bytes` (may be left out): `string`, `true`: the outline tells each part's bytes<br>`reality` (may be left out): `string`, A reality the chat holds, by its id: the world as it is there, which the page only looks at. Left out, the scene's |
 | Body | none |
 | Reply | `JsonValue` |
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
@@ -612,7 +612,7 @@ A person's things as the GM reads them, with the pickers.
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
 | Params | `chat`, `entity` |
-| Query | none |
+| Query | `reality` (may be left out): `string`, A reality the chat holds, by its id: the world as it is there, which the page only looks at. Left out, the scene's |
 | Body | none |
 | Reply | `JsonValue` |
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
@@ -626,7 +626,7 @@ GM → Things' list of the chat at its head: each thing with who has it and wher
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
 | Params | `chat` |
-| Query | none |
+| Query | `reality` (may be left out): `string`, A reality the chat holds, by its id: the world as it is there, which the page only looks at. Left out, the scene's |
 | Body | none |
 | Reply | `JsonValue` |
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
@@ -640,7 +640,7 @@ A thing's page as the GM reads it: the page, the pickers, and what the GM's adds
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
 | Params | `chat`, `entity` |
-| Query | none |
+| Query | `reality` (may be left out): `string`, A reality the chat holds, by its id: the world as it is there, which the page only looks at. Left out, the scene's |
 | Body | none |
 | Reply | `JsonValue` |
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
@@ -710,7 +710,7 @@ A person's usual day at the chat's head: as far as the player character may know
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
 | Params | `chat`, `entity` |
-| Query | `view`: `"player" | "gm"`<br>`day` (may be left out): `string`, The day's index, for the GM's view; today's where left out |
+| Query | `view`: `"player" | "gm"`<br>`day` (may be left out): `string`, The day's index, for the GM's view; today's where left out<br>`reality` (may be left out): `string`, A reality the chat holds, by its id: the world as it is there, which the page only looks at. Left out, the scene's |
 | Body | none |
 | Reply | `JsonValue` |
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
@@ -743,6 +743,21 @@ A tap that plays now (a chip, Send now, Timelapse or a tap with words): its line
 | Reply | [`PlayedReply`](#playedreply) |
 | The chat | taken on first, as the route keeps or changes something of it: RPE's record of the chat and its folders are made, by what Lumiverse says of it; a chat Lumiverse does not have is refused with 404 |
 
+### `GET /api/v1/chats/:chat/realities`
+
+The realities a chat holds at its head, or as it stood at one of its turns, the scene's first: what the World, GM and Map pages offer to look into. One alone for a chat that never opened another; none for a chat that plays no world.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `chat` |
+| Query | `turn` (may be left out): [`TurnId`](#turnid), A turn's id: the realities as they stood at that turn; left out, at the chat's head |
+| Body | none |
+| Reply | `{ realities: RealityShown[] }` |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+| Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
+
 ### `POST /api/v1/chats/:chat/requests/panel`
 
 A panel's tap for his next message (the palette, Walk here, any tap with no words): held as a request in place of the panel's tap that waited, and the same tap again takes it back; the turn that answers his next message is told what was pressed and on what.
@@ -766,7 +781,7 @@ Whose routines or schedules this chat changed, by him or by the story.
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
 | Params | `chat` |
-| Query | none |
+| Query | `reality` (may be left out): `string`, A reality the chat holds, by its id: the world as it is there, which the page only looks at. Left out, the scene's |
 | Body | none |
 | Reply | `JsonValue` |
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
@@ -787,14 +802,14 @@ Puts a ready-made tabletop rule set on the chat's world as the world's next revi
 
 ### `GET /api/v1/chats/:chat/state`
 
-A chat's state view, at its head or as it stood at one of its turns, in the shape the previous build's pages take.
+A chat's state view, at its head or as it stood at one of its turns, in the shape the previous build's pages take; in the scene's reality, or looking into another the chat holds.
 
 | | |
 |---|---|
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
 | Params | `chat` |
-| Query | `turn` (may be left out): [`TurnId`](#turnid), A turn's id: the state as it stood at that turn; left out, at the chat's head |
+| Query | `turn` (may be left out): [`TurnId`](#turnid), A turn's id: the state as it stood at that turn; left out, at the chat's head<br>`reality` (may be left out): `string`, A reality the chat holds, by its id: the world as it is there, which a page only looks at. Left out, the scene's |
 | Body | none |
 | Reply | [`StateView`](#stateview) |
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
@@ -1017,14 +1032,14 @@ The catalog the player's + Add offers: the types of things and the vehicle class
 
 ### `GET /api/v1/chats/:chat/tidy`
 
-Tidy up: what does not add up among the chat's things at its head, every kind, each with its fix or fixes, less those he left as they are, at most `things.maxTidyFindings`; with the switch on or off. Nothing is changed.
+Tidy up: what does not add up among the chat's things at its head, every kind, each with its fix or fixes, less those he left as they are, at most `things.maxTidyFindings`; with the switch on or off; in the scene's reality, or one the page looks into. Nothing is changed.
 
 | | |
 |---|---|
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
 | Params | `chat` |
-| Query | none |
+| Query | `reality` (may be left out): `string`, A reality the chat holds, by its id: the world as it is there, which the page only looks at. Left out, the scene's |
 | Body | none |
 | Reply | `JsonValue` |
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
@@ -1053,7 +1068,7 @@ One of the HUD's time controls (Pause clock, Resume clock, and the others the cl
 | Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
 | Params | `chat` |
 | Query | none |
-| Body | `{ control: string; scope: JsonValue; to: JsonValue }` |
+| Body | `{ control: string; scope: JsonValue; to: JsonValue; reality?: string }` |
 | Reply | [`TapReply`](#tapreply) |
 | The chat | taken on first, as the route keeps or changes something of it: RPE's record of the chat and its folders are made, by what Lumiverse says of it; a chat Lumiverse does not have is refused with 404 |
 
@@ -1101,14 +1116,14 @@ What a step to a square of the grid the player's character stands on would take:
 
 ### `GET /api/v1/chats/:chat/world`
 
-The world's tree for a chat: the level asked for, then each level below it to the depth asked for, at the chat's head or as it stood at a turn.
+The world's tree for a chat: the level asked for, then each level below it to the depth asked for, at the chat's head or as it stood at a turn; in the scene's reality, or one the page looks into.
 
 | | |
 |---|---|
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
 | Params | `chat` |
-| Query | `at` (may be left out): `string`, The level to start at, by its ref; `world` when left out<br>`depth` (may be left out): `number`, How many levels below it to give; 1 when left out<br>`values` (may be left out): `"none" | "own" | "all"`, Which values each level carries: none, its own, or all; `own` when left out<br>`turn` (may be left out): [`TurnId`](#turnid), A turn's id: the world as it stood at that turn; left out, at the chat's head |
+| Query | `at` (may be left out): `string`, The level to start at, by its ref; `world` when left out<br>`depth` (may be left out): `number`, How many levels below it to give; 1 when left out<br>`values` (may be left out): `"none" | "own" | "all"`, Which values each level carries: none, its own, or all; `own` when left out<br>`turn` (may be left out): [`TurnId`](#turnid), A turn's id: the world as it stood at that turn; left out, at the chat's head<br>`reality` (may be left out): `string`, A reality the chat holds, by its id: the world as it is there, which the page only looks at. Left out, the scene's |
 | Body | none |
 | Reply | [`WorldReply`](#worldreply) |
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
@@ -1116,14 +1131,14 @@ The world's tree for a chat: the level asked for, then each level below it to th
 
 ### `GET /api/v1/chats/:chat/world/kinds/:kind`
 
-A page of one sort of the chat's world, for the World page's Browse: its people, places, things, groups, records (whatever is none of those) or quests, from the tree at the chat's head or at a turn, in the tree's order, each with where it sits, the place above it, its tier and whether it is gone. Filtered to what is within a level (`at`), held straight by someone or something (`held`), at the scene's place (`here`), of a tier (`tier`), and by whether it is gone. It holds everything, secrets included.
+A page of one sort of the chat's world, for the World page's Browse: its people, places, things, groups, records (whatever is none of those) or quests, from the tree at the chat's head or at a turn, in the scene's reality or one the page looks into, in the tree's order, each with where it sits, the place above it, its tier and whether it is gone (and to which reality, for one away). Filtered to what is within a level (`at`), held straight by someone or something (`held`), at the scene's place (`here`), of a tier (`tier`), and by whether it is gone. It holds everything, secrets included.
 
 | | |
 |---|---|
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
 | Params | `chat`, `kind` |
-| Query | `turn` (may be left out): [`TurnId`](#turnid), A turn's id: the world as it stood at that turn; left out, at the chat's head<br>`at` (may be left out): `string`, Only what is within this level, at any depth (by its ref or id); for quests, those that name it among their people, places or things<br>`held` (may be left out): `string`, Only what this one holds straight, the level just above it (by its ref or id)<br>`here` (may be left out): `boolean`, `true`: only what is within the scene's place; nothing where no place is the scene's<br>`tier` (may be left out): `string`, Only those of this tier, by its id<br>`gone` (may be left out): `"no" | "only" | "also"`, Whether what is gone is listed: `no` (when left out), `only`, or `also`<br>`limit` (may be left out): `number`, the page's size<br>`cursor` (may be left out): `string`, where the page starts: a page's `next` |
+| Query | `turn` (may be left out): [`TurnId`](#turnid), A turn's id: the world as it stood at that turn; left out, at the chat's head<br>`at` (may be left out): `string`, Only what is within this level, at any depth (by its ref or id); for quests, those that name it among their people, places or things<br>`held` (may be left out): `string`, Only what this one holds straight, the level just above it (by its ref or id)<br>`here` (may be left out): `boolean`, `true`: only what is within the scene's place; nothing where no place is the scene's<br>`tier` (may be left out): `string`, Only those of this tier, by its id<br>`gone` (may be left out): `"no" | "only" | "also"`, Whether what is gone is listed: `no` (when left out), `only`, or `also`<br>`reality` (may be left out): `string`, A reality the chat holds, by its id: the world as it is there, which the page only looks at. Left out, the scene's<br>`limit` (may be left out): `number`, the page's size<br>`cursor` (may be left out): `string`, where the page starts: a page's `next` |
 | Body | none |
 | Reply | [`WorldKindsReply`](#worldkindsreply), a page at a time |
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
@@ -1395,14 +1410,14 @@ The chat's chapters, scenes and beats as one list in the chat's order, oldest fi
 
 ### `GET /api/v1/chats/:chat/maps`
 
-The grids of a chat: each place that has one, the grid's id and the map that draws it, whether it is the world's own, laid in play or the world's own changed in play, its size and how wide a square is.
+The grids of a chat: each place that has one, the grid's id and the map that draws it, whether it is the world's own, laid in play or the world's own changed in play, its size and how wide a square is; in the scene's reality, or one looked into.
 
 | | |
 |---|---|
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
 | Params | `chat` |
-| Query | none |
+| Query | `reality` (may be left out): `string`, A reality the chat holds, by its id: the grid as it is there, which the page only looks at. Left out, the scene's |
 | Body | none |
 | Reply | [`MapsReply`](#mapsreply) |
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
@@ -1417,20 +1432,20 @@ Lays a grid for a place, by the same code as the `map_lay` tool: rows of symbols
 | Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
 | Params | `chat` |
 | Query | none |
-| Body | `{ place: string; rows?: string[]; width?: number; height?: number; doors?: number[][]; legend?: { [key: string]: JsonValue }; feet?: number; title?: string; over?: string; square?: number[]; tell?: boolean }` |
+| Body | `{ place: string; rows?: string[]; width?: number; height?: number; doors?: number[][]; legend?: { [key: string]: JsonValue }; feet?: number; title?: string; over?: string; square?: number[]; tell?: boolean; reality?: string }` |
 | Reply | [`MapWrote`](#mapwrote) |
 | The chat | taken on first, as the route keeps or changes something of it: RPE's record of the chat and its folders are made, by what Lumiverse says of it; a chat Lumiverse does not have is refused with 404 |
 
 ### `GET /api/v1/chats/:chat/maps/:place`
 
-One grid in full, both layers as data: what is drawn with the squares the chat changed laid over, everyone and everything on it, the doors as they stand, what the chat changed, the scale and the time step; at the chat's head, or at a turn.
+One grid in full, both layers as data: what is drawn with the squares the chat changed laid over, everyone and everything on it, the doors as they stand, what the chat changed, the scale and the time step; at the chat's head, or at a turn; in the scene's reality, or one looked into.
 
 | | |
 |---|---|
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
 | Params | `chat`, `place` |
-| Query | `turn` (may be left out): [`TurnId`](#turnid), Read the grid as the chat stood at this turn; at its head when left out |
+| Query | `turn` (may be left out): [`TurnId`](#turnid), Read the grid as the chat stood at this turn; at its head when left out<br>`reality` (may be left out): `string`, A reality the chat holds, by its id: the grid as it is there, which the page only looks at. Left out, the scene's |
 | Body | none |
 | Reply | [`MapGridReply`](#mapgridreply) |
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
@@ -1460,7 +1475,7 @@ Drags someone or something to a square of the grid of a place: his own change, a
 | Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
 | Params | `chat`, `place` |
 | Query | none |
-| Body | `{ who: string; square: number[]; tell?: boolean }` |
+| Body | `{ who: string; square: number[]; tell?: boolean; reality?: string }` |
 | Reply | [`MapWrote`](#mapwrote) |
 | The chat | taken on first, as the route keeps or changes something of it: RPE's record of the chat and its folders are made, by what Lumiverse says of it; a chat Lumiverse does not have is refused with 404 |
 
@@ -1474,7 +1489,7 @@ Edits squares of the grid of a place, by the same code as the `map_edit` tool: s
 | Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
 | Params | `chat`, `place` |
 | Query | none |
-| Body | `{ strokes: { symbol: string; squares?: number[][]; rect?: number[][]; line?: number[][] }[]; legend?: { [key: string]: JsonValue }; tell?: boolean }` |
+| Body | `{ strokes: { symbol: string; squares?: number[][]; rect?: number[][]; line?: number[][] }[]; legend?: { [key: string]: JsonValue }; tell?: boolean; reality?: string }` |
 | Reply | [`MapWrote`](#mapwrote) |
 | The chat | taken on first, as the route keeps or changes something of it: RPE's record of the chat and its folders are made, by what Lumiverse says of it; a chat Lumiverse does not have is refused with 404 |
 
@@ -9202,6 +9217,19 @@ export interface QuestStageRow {
 }
 ```
 
+### `RealityShown`
+
+One reality of a chat as the pages offer it: its id, its name, the name of the world it is of, and whether the scene is in it.
+
+```ts
+export interface RealityShown {
+  id: string;
+  name: string;
+  world: string;
+  scene: boolean;
+}
+```
+
 ### `RebuiltMessage`
 
 One message of a rebuilt request as it was sent, with the file of the turn's folder its text points into, as a path in the agents' view (`<turn folder>/briefing.md`); none for text kept inline (the opening, the frame, the run's own conversation).
@@ -11087,7 +11115,7 @@ export interface TalkStopped {
 A tap that manages, recorded at once as his own edit: one of the world's actions done at once (money, a group, gear, a vehicle); one ✎ form (a hint, the time, a thing, things with a label, or a field); the World page's edit of values and facts; or an edit of operations ("Make this a property").
 
 ```ts
-export type TapAsk = { kind: "action"; action: string; params: { [key: string]: JsonValue }; source: string; text?: string; now?: boolean; tell?: boolean } | { kind: "fix"; fix: { hint: string } | { time: string } | { thing: JsonValue } | { things: JsonValue[]; label: string } | { entity: string; field: string; value: JsonValue }; tell?: boolean } | { kind: "edit"; ops: EditOpAsk[]; tell?: boolean } | { kind: "ops"; ops: JsonValue[]; tell?: boolean };
+export type TapAsk = { kind: "action"; action: string; params: { [key: string]: JsonValue }; source: string; text?: string; now?: boolean; tell?: boolean; reality?: string } | { kind: "fix"; fix: { hint: string } | { time: string } | { thing: JsonValue } | { things: JsonValue[]; label: string } | { entity: string; field: string; value: JsonValue }; tell?: boolean; reality?: string } | { kind: "edit"; ops: EditOpAsk[]; tell?: boolean; reality?: string } | { kind: "ops"; ops: JsonValue[]; tell?: boolean; reality?: string };
 ```
 
 ### `TapAsked`
@@ -12190,6 +12218,8 @@ export interface WorldKindRow {
   placeName: string | null;
   tier: string | null;
   gone: boolean;
+  /** Where it is gone to another reality the chat holds: that reality's name. Left out where it is not away. */
+  away?: string;
   open: boolean | null;
   stage: string | null;
 }

@@ -25,6 +25,7 @@ import type { Store, UserStore } from "../store";
 import { eventOf } from "../store/fold";
 import { STORE_OPS } from "../store/types";
 import { pathEventsBefore } from "./path-events";
+import { elsewhere } from "./realities";
 import type { PlayDeps } from "./service";
 import { chatContext } from "./things";
 import { headTurn } from "./view";
@@ -145,23 +146,26 @@ function problemOf(ask: GmPartQuery, part: GmReadPart | typeof GM_OUTLINE | unde
   return null;
 }
 
-/** The key of the chat's head as the GM view reads it: its path's node, its revision and his newest change. */
-function keyOf(s: UserStore, chat: string): string {
+/** The key of the chat's head as the GM view reads it: its path's node, its revision, his newest change, and the reality looked into. */
+function keyOf(s: UserStore, chat: string, reality: string | null): string {
   const row = s.chat(chat);
-  return `${row?.head ?? "~"}\u0000${row?.revision ?? ""}\u0000${s.ownerChanges(chat).at(-1)?.id ?? 0}`;
+  return `${row?.head ?? "~"}\u0000${row?.revision ?? ""}\u0000${s.ownerChanges(chat).at(-1)?.id ?? 0}${reality === null ? "" : `\u0000${reality}`}`;
 }
 
-/** One part of the GM view at the chat's head, as `lre.gm.part` answers it; `same` where `since` is the head's key still. */
-export function gmPart(store: Store, user: string, chat: string, ask: GmPartQuery, since: string | null): (GmPartAnswer & { key: string }) | { part: string; id: string | null; key: string; same: true } {
+/**
+ * One part of the GM view at the chat's head, as `lre.gm.part` answers it; `same` where `since` is the head's key still. With `reality`,
+ * the world's parts as they are in that reality, which the page only looks at; his edits are the chat's, worded as the scene reads them.
+ */
+export function gmPart(store: Store, user: string, chat: string, ask: GmPartQuery, since: string | null, reality: string | null = null): (GmPartAnswer & { key: string }) | { part: string; id: string | null; key: string; same: true } {
   const s = store.user(user);
   const part = ask.part === GM_OUTLINE ? GM_OUTLINE : ask.part === GM_ROSTER ? GM_ROSTER : GM_PARTS.find((p) => p === ask.part);
   const problem = problemOf(ask, part);
   if (problem !== null || part === undefined) throw new RouteError(400, problem ?? "");
-  const key = keyOf(s, chat);
+  const key = keyOf(s, chat, reality);
   if (since === key) return { part: ask.part, id: ask.id ?? null, key, same: true };
-  const ctx = chatContext(store, user, chat);
+  const ctx = chatContext(store, user, chat, reality);
   const { registry, world, state } = ctx;
-  const chatParts: Partial<Record<GmReadPart, () => unknown>> = { edits: () => editsOf(s, chat, ctx), refused: () => [], held: () => [] };
+  const chatParts: Partial<Record<GmReadPart, () => unknown>> = { edits: () => editsOf(s, chat, reality === null ? ctx : chatContext(store, user, chat)), refused: () => [], held: () => [] };
   const whole = (p: GmReadPart): unknown => chatParts[p]?.() ?? (p === GM_ROSTER ? buildGmRoster(registry, world, state) : buildGmWorldPart(registry, world, state, p as GmWorldPart));
   const answer = readPass((): GmPartAnswer => {
     if (part === GM_OUTLINE) {
@@ -210,6 +214,7 @@ const TIDY_LEFT = "things.tidyLeft";
 const T = shape.text();
 const answer = shape.json();
 const draftParts = shape.field(shape.json(), "The world's draft as Build holds it now: its `entities` and `places`.");
+const looked = shape.optional(T, "A reality the chat holds, by its id: the world as it is there, which the page only looks at. Left out, the scene's.");
 
 /** The world's draft parts a page sent, as the readers take them. */
 function draftOf(raw: JsonValue): Pick<WorldDoc, "entities" | "places"> {
@@ -223,31 +228,36 @@ function draftOf(raw: JsonValue): Pick<WorldDoc, "entities" | "places"> {
  */
 export function gmReads(deps: GmReadDeps) {
   const { store } = deps;
-  const read = <T>(user: string, chat: string, run: (ctx: ReadContext) => T): JsonValue => readPass(() => run(chatContext(store, user, chat))) as unknown as JsonValue;
+  const read = <T>(user: string, chat: string, run: (ctx: ReadContext) => T, reality: string | null = null): JsonValue => readPass(() => run(chatContext(store, user, chat, reality))) as unknown as JsonValue;
   return {
     read,
 
-    /** One part of the GM view of the chat at its head (the outline, the roster, one of the view's parts, one entity, party or organization of them), his edits worded in the chat's own history lines. */
-    async part(user: string, chat: string, ask: GmPartQuery, since: string | null) {
-      return await withHistoryLines(deps.texts(user, chat), () => gmPart(store, user, chat, ask, since));
+    /** One part of the GM view of the chat at its head (the outline, the roster, one of the view's parts, one entity, party or organization of them), his edits worded in the chat's own history lines; in the reality looked into, where one is named. */
+    async part(user: string, chat: string, ask: GmPartQuery, since: string | null, reality: string | null = null) {
+      return await withHistoryLines(deps.texts(user, chat), () => gmPart(store, user, chat, ask, since, reality));
     },
 
-    /** A person's usual day at the chat's head: as far as the player character may know them (`player`), or the GM's, with why each block is there, at `day` where given. */
-    day(user: string, chat: string, entity: string, view: "player" | "gm", day?: number): JsonValue {
-      return read(user, chat, (ctx) => {
-        if (view === "gm") {
-          if (!Object.hasOwn(ctx.state.entities, entity)) throw new RouteError(404, `Chat ${chat} has no one ${entity}.`);
-          return { gm: routineGmView(ctx, entity, day) };
-        }
-        const player = routinePlayerView(ctx, entity);
-        if (player === null) throw new RouteError(404, `Chat ${chat} has no one ${entity} your character knows.`);
-        return { player };
-      });
+    /** A person's usual day at the chat's head: as far as the player character may know them (`player`), or the GM's, with why each block is there, at `day` where given; in the reality looked into, where one is named. */
+    day(user: string, chat: string, entity: string, view: "player" | "gm", day?: number, reality: string | null = null): JsonValue {
+      return read(
+        user,
+        chat,
+        (ctx) => {
+          if (view === "gm") {
+            if (!Object.hasOwn(ctx.state.entities, entity)) throw new RouteError(404, `Chat ${chat} has no one ${entity}.`);
+            return { gm: routineGmView(ctx, entity, day) };
+          }
+          const player = routinePlayerView(ctx, entity);
+          if (player === null) throw new RouteError(404, `Chat ${chat} has no one ${entity} your character knows.`);
+          return { player };
+        },
+        reality,
+      );
     },
 
-    /** Whose routines or schedules the chat changed, by him or by the story. */
-    changed(user: string, chat: string): JsonValue {
-      return read(user, chat, (ctx) => ({ changed: routineChanges(ctx) }));
+    /** Whose routines or schedules the chat changed, by him or by the story; in the reality looked into, where one is named. */
+    changed(user: string, chat: string, reality: string | null = null): JsonValue {
+      return read(user, chat, (ctx) => ({ changed: routineChanges(ctx) }), reality);
     },
   };
 }
@@ -270,11 +280,12 @@ export function gmRoutes(deps: GmReadDeps, desk: GmReads = gmReads(deps)) {
         kind: shape.optional(T, "Only those of this kind or one extending it."),
         since: shape.optional(T, "The key of the answer held."),
         bytes: shape.optional(T, "`true`: the outline tells each part's bytes."),
+        reality: looked,
       },
       reply: answer,
       handle: async ({ user, params, query }) => {
         const ask: GmPartQuery = { part: params.part, ...(query.id ? { id: query.id } : {}), ...(query.ids ? { ids: query.ids.split(",") } : {}), ...(query.kind ? { kind: query.kind } : {}), ...(query.bytes === "true" ? { bytes: true } : {}) };
-        return (await desk.part(user, params.chat, ask, query.since || null)) as unknown as JsonValue;
+        return (await desk.part(user, params.chat, ask, query.since || null, query.reality ?? null)) as unknown as JsonValue;
       },
     }),
     route({
@@ -283,8 +294,9 @@ export function gmRoutes(deps: GmReadDeps, desk: GmReads = gmReads(deps)) {
       access: "page",
       group: "state",
       does: "GM → Things' list of the chat at its head: each thing with who has it and where, where the player character is, and why each thing someone has is theirs.",
+      query: { reality: looked },
       reply: answer,
-      handle: ({ user, params }) => things.list(user, params.chat),
+      handle: ({ user, params, query }) => things.list(user, params.chat, query.reality ?? null),
     }),
     route({
       method: "GET",
@@ -292,8 +304,9 @@ export function gmRoutes(deps: GmReadDeps, desk: GmReads = gmReads(deps)) {
       access: "page",
       group: "state",
       does: "A thing's page as the GM reads it: the page, the pickers, and what the GM's adds (its rest, why it is had, its history in this chat over the path's events, its findings).",
+      query: { reality: looked },
       reply: answer,
-      handle: ({ user, params }) => things.thing(user, params.chat, params.entity),
+      handle: ({ user, params, query }) => things.thing(user, params.chat, params.entity, query.reality ?? null),
     }),
     route({
       method: "GET",
@@ -301,22 +314,29 @@ export function gmRoutes(deps: GmReadDeps, desk: GmReads = gmReads(deps)) {
       access: "page",
       group: "state",
       does: "A person's things as the GM reads them, with the pickers.",
+      query: { reality: looked },
       reply: answer,
-      handle: ({ user, params }) =>
-        read(user, params.chat, (ctx) => {
-          const person = personThings(ctx, params.entity);
-          if (person === null) throw new RouteError(404, `Chat ${params.chat} has no person ${params.entity}.`);
-          return { person, pick: thingPicks(ctx) };
-        }),
+      handle: ({ user, params, query }) =>
+        read(
+          user,
+          params.chat,
+          (ctx) => {
+            const person = personThings(ctx, params.entity);
+            if (person === null) throw new RouteError(404, `Chat ${params.chat} has no person ${params.entity}.`);
+            return { person, pick: thingPicks(ctx) };
+          },
+          query.reality ?? null,
+        ),
     }),
     route({
       method: "GET",
       path: "/api/v1/chats/:chat/tidy",
       access: "page",
       group: "state",
-      does: "Tidy up: what does not add up among the chat's things at its head, every kind, each with its fix or fixes, less those he left as they are, at most `things.maxTidyFindings`; with the switch on or off. Nothing is changed.",
+      does: "Tidy up: what does not add up among the chat's things at its head, every kind, each with its fix or fixes, less those he left as they are, at most `things.maxTidyFindings`; with the switch on or off; in the scene's reality, or one the page looks into. Nothing is changed.",
+      query: { reality: looked },
       reply: answer,
-      handle: ({ user, params }) => things.tidy(user, params.chat),
+      handle: ({ user, params, query }) => things.tidy(user, params.chat, query.reality ?? null),
     }),
     route({
       method: "POST",
@@ -368,9 +388,9 @@ export function gmRoutes(deps: GmReadDeps, desk: GmReads = gmReads(deps)) {
       access: "page",
       group: "state",
       does: "A person's usual day at the chat's head: as far as the player character may know them (`view=player`; one he does not know reads as no one), or the GM's, with why each block is there (`view=gm`, at `day` where given).",
-      query: { view: shape.oneOf("player", "gm"), day: shape.optional(T, "The day's index, for the GM's view; today's where left out.") },
+      query: { view: shape.oneOf("player", "gm"), day: shape.optional(T, "The day's index, for the GM's view; today's where left out."), reality: looked },
       reply: answer,
-      handle: ({ user, params, query }) => desk.day(user, params.chat, params.entity, query.view, query.day ? Number(query.day) : undefined),
+      handle: ({ user, params, query }) => desk.day(user, params.chat, params.entity, query.view, query.day ? Number(query.day) : undefined, query.reality ?? null),
     }),
     route({
       method: "GET",
@@ -378,8 +398,9 @@ export function gmRoutes(deps: GmReadDeps, desk: GmReads = gmReads(deps)) {
       access: "page",
       group: "state",
       does: "Whose routines or schedules this chat changed, by him or by the story.",
+      query: { reality: looked },
       reply: answer,
-      handle: ({ user, params }) => desk.changed(user, params.chat),
+      handle: ({ user, params, query }) => desk.changed(user, params.chat, query.reality ?? null),
     }),
   ] as const;
 }
@@ -390,25 +411,41 @@ export function gmRoutes(deps: GmReadDeps, desk: GmReads = gmReads(deps)) {
  */
 export function gmThingsOps(deps: GmReadDeps) {
   const { store } = deps;
-  const read = <T>(user: string, chat: string, run: (ctx: ReadContext) => T): JsonValue => readPass(() => run(chatContext(store, user, chat))) as unknown as JsonValue;
-  /** Tidy up's run at the chat's head: every finding of the kept finder, less those he left, at most `things.maxTidyFindings`. */
-  const tidy = async (user: string, chat: string): Promise<JsonValue> => {
+  const read = <T>(user: string, chat: string, run: (ctx: ReadContext) => T, reality: string | null = null): JsonValue => readPass(() => run(chatContext(store, user, chat, reality))) as unknown as JsonValue;
+  /**
+   * Tidy up's run at the chat's head: every finding of the kept finder, less those he left, at most `things.maxTidyFindings`; in a
+   * reality looked into, what does not add up there as it stands, the path's events being the scene's.
+   */
+  const tidy = async (user: string, chat: string, reality: string | null = null): Promise<JsonValue> => {
     const { taps } = await deps.settings(user, chat);
-    const path = pathEventsAtHead(store.user(user), chat);
-    return read(user, chat, (ctx) => ({ tidy: tidyRun(tidyFindings(ctx, path), new Set(taps.tidy.left), taps.tidyRunMost) }));
+    const s = store.user(user);
+    const away = elsewhere(s.headState(chat).state, reality);
+    const path = away === null ? pathEventsAtHead(s, chat) : [];
+    return read(user, chat, (ctx) => ({ tidy: tidyRun(tidyFindings(ctx, path), new Set(taps.tidy.left), taps.tidyRunMost) }), reality);
   };
   return {
     tidy,
-    /** GM → Things' list of the chat at its head: each thing with who has it and where, where the player character is, and why each thing someone has is theirs. */
-    list: (user: string, chat: string): JsonValue => read(user, chat, (ctx) => ({ list: thingsList(ctx), here: gmThingsList(ctx) })),
-    /** A thing's page as the GM reads it: the page, the pickers, and what the GM's adds (its rest, why it is had, its history in this chat over the path's events, its findings). */
-    thing: (user: string, chat: string, entity: string): JsonValue => {
-      const path = pathEventsAtHead(store.user(user), chat);
-      return read(user, chat, (ctx) => {
-        const thing = thingPage(ctx, entity);
-        if (thing === null) throw new RouteError(404, `Chat ${chat} has no thing ${entity}.`);
-        return { thing, pick: thingPicks(ctx), gm: gmThingExtras(ctx.registry, ctx, path, entity, tidyFindings(ctx, path), HISTORY) };
-      });
+    /** GM → Things' list of the chat at its head: each thing with who has it and where, where the player character is, and why each thing someone has is theirs; in the reality looked into, where one is named. */
+    list: (user: string, chat: string, reality: string | null = null): JsonValue => read(user, chat, (ctx) => ({ list: thingsList(ctx), here: gmThingsList(ctx) }), reality),
+    /**
+     * A thing's page as the GM reads it: the page, the pickers, and what the GM's adds (its rest, why it is had, its history in this chat
+     * over the path's events, its findings). In a reality looked into, the thing as it is there, with no history and no findings: the
+     * path's events are the scene's.
+     */
+    thing: (user: string, chat: string, entity: string, reality: string | null = null): JsonValue => {
+      const s = store.user(user);
+      const away = elsewhere(s.headState(chat).state, reality);
+      const path = away === null ? pathEventsAtHead(s, chat) : [];
+      return read(
+        user,
+        chat,
+        (ctx) => {
+          const thing = thingPage(ctx, entity);
+          if (thing === null) throw new RouteError(404, `Chat ${chat} has no thing ${entity}.`);
+          return { thing, pick: thingPicks(ctx), gm: gmThingExtras(ctx.registry, ctx, path, entity, away === null ? tidyFindings(ctx, path) : [], HISTORY) };
+        },
+        reality,
+      );
     },
     /** Leave it, or bring it back: the finding's key put in the chat's `things.tidyLeft` (newest last, the oldest gone past `things.maxTidyLeft`), or taken out; then Tidy up's run as it stands. */
     leave: async (user: string, chat: string, ask: { key: string; left: boolean }): Promise<JsonValue> => {

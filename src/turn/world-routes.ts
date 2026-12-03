@@ -26,6 +26,8 @@ import type { Turns } from "./lane";
 import { turnSettings } from "./settings";
 import { NO_SESSION } from "./turns";
 import { compiledWorld } from "./world-overview";
+import { awayTo } from "../engine/scope";
+import { realitiesShown, stateIn } from "../play/realities";
 
 const T = shape.text();
 const N = shape.number();
@@ -122,6 +124,7 @@ const kindRow = shape.named(
     placeName: nullable(T),
     tier: nullable(T),
     gone: shape.yesNo(),
+    away: opt(T, "Where it is gone to another reality the chat holds: that reality's name. Left out where it is not away."),
     open: nullable(shape.yesNo()),
     stage: nullable(T),
   }),
@@ -311,7 +314,7 @@ export function worldRoutes(turns: Turns) {
       path: "/api/v1/chats/:chat/world/kinds/:kind",
       access: "page",
       group: "state",
-      does: "A page of one sort of the chat's world, for the World page's Browse: its people, places, things, groups, records (whatever is none of those) or quests, from the tree at the chat's head or at a turn, in the tree's order, each with where it sits, the place above it, its tier and whether it is gone. Filtered to what is within a level (`at`), held straight by someone or something (`held`), at the scene's place (`here`), of a tier (`tier`), and by whether it is gone. It holds everything, secrets included.",
+      does: "A page of one sort of the chat's world, for the World page's Browse: its people, places, things, groups, records (whatever is none of those) or quests, from the tree at the chat's head or at a turn, in the scene's reality or one the page looks into, in the tree's order, each with where it sits, the place above it, its tier and whether it is gone (and to which reality, for one away). Filtered to what is within a level (`at`), held straight by someone or something (`held`), at the scene's place (`here`), of a tier (`tier`), and by whether it is gone. It holds everything, secrets included.",
       query: {
         turn: opt(shape.turnId(), "A turn's id: the world as it stood at that turn; left out, at the chat's head."),
         at: opt(T, "Only what is within this level, at any depth (by its ref or id); for quests, those that name it among their people, places or things."),
@@ -319,6 +322,7 @@ export function worldRoutes(turns: Turns) {
         here: opt(shape.yesNo(), "`true`: only what is within the scene's place; nothing where no place is the scene's."),
         tier: opt(T, "Only those of this tier, by its id."),
         gone: opt(shape.oneOf("no", "only", "also"), "Whether what is gone is listed: `no` (when left out), `only`, or `also`."),
+        reality: opt(T, "A reality the chat holds, by its id: the world as it is there, which the page only looks at. Left out, the scene's."),
       },
       reply: kindsReply,
       paged: {},
@@ -330,8 +334,11 @@ export function worldRoutes(turns: Turns) {
         if (!Object.hasOwn(KINDS, tab)) throw new RouteError(404, `Browse lists ${Object.keys(KINDS).join(", ")}; there is no ${tab}.`);
         const sort = KINDS[tab as KindTab];
         const folded = query.turn === undefined ? s.headState(params.chat) : s.stateAt(query.turn);
-        const view = query.turn === undefined ? s.view(params.chat) : s.viewAt(query.turn);
-        const world = folded.state.world;
+        const looked = stateIn(folded.state, params.chat, query.reality, turns.store.env.worlds);
+        const view = looked === folded.state ? (query.turn === undefined ? s.view(params.chat) : s.viewAt(query.turn)) : turns.store.viewOf(looked);
+        const world = looked.world;
+        // Where one away went, by the name of the reality, as the pages offer them.
+        const realities = new Map(realitiesShown(folded.state, turns.store.env.worlds).map((r) => [r.id, r.name]));
         const level = (at: string): string => {
           const ref = view.resolve(at);
           if (ref === null) throw new RouteError(404, `Nothing in the world of chat ${params.chat} is called ${at}.`);
@@ -370,7 +377,8 @@ export function worldRoutes(turns: Turns) {
             .map((l) => {
               const place = above(l.ref).find((r) => r.startsWith("place:")) ?? null;
               const entity = l.ref.startsWith("entity:") ? world.entities[l.id] : undefined;
-              return { ref: l.ref, id: l.id, name: l.name ?? l.id, what: l.what, where: l.parent, whereName: l.parent === null ? null : view.nameOf(l.parent), place, placeName: place === null ? null : view.nameOf(place), tier: entity?.tier ?? null, gone: l.gone, open: null, stage: null };
+              const away = awayTo(entity);
+              return { ref: l.ref, id: l.id, name: l.name ?? l.id, what: l.what, where: l.parent, whereName: l.parent === null ? null : view.nameOf(l.parent), place, placeName: place === null ? null : view.nameOf(place), tier: entity?.tier ?? null, gone: l.gone, ...(away === null ? {} : { away: realities.get(away) ?? away }), open: null, stage: null };
             });
         }
         // A page starts after the row its cursor sealed (`after`, a ref), wherever that row stands now.

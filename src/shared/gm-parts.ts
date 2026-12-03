@@ -75,6 +75,7 @@ export function gmRosterEntry(e: GmEntity): GmRosterEntry {
     ...(e.person ? { person: true as const } : {}),
     ...(e.agent ? { agent: true as const } : {}),
     ...(e.gone ? { gone: true as const } : {}),
+    ...(e.away !== undefined ? { away: e.away } : {}),
     ...(e.spawned ? { spawned: true as const } : {}),
     ...(e.claimed ? { claimed: true as const } : {}),
   };
@@ -91,6 +92,7 @@ export function rosterEntity(r: GmRosterEntry): GmEntity {
     pov: r.pov === true,
     person: r.person === true,
     gone: r.gone === true,
+    ...(r.away !== undefined ? { away: r.away } : {}),
     spawned: r.spawned === true,
     visibility: r.visibility ?? "public",
     ...(r.found !== undefined ? { found: r.found } : {}),
