@@ -1,8 +1,8 @@
-// The Cast page's own hands (plan §14 Cast, §7.1): what the owner does to a character from the page. Each form sends one edit.
-// What is being typed is the page's (`cast.tsx` keeps it as drafts and gives it back), so these hold nothing; what came of an
-// edit is the page's too. Every edit is his own change, which the Author is told of in the next briefing.
+// The Cast page's own hands (plan §14 Cast, §7.1; build 4's sheet): what the owner does to a character from its sheet. Each form sends one
+// edit. What is being typed is the page's (`cast.tsx` keeps it as drafts and gives it back), so these hold nothing; what came of an edit is
+// the page's too. Every edit is his own change, which the Author is told of in the next briefing.
 
-import type { BaseAsk, BaseDocument, BaseNow, CastingAsk, CastMemberRow, CastRole, PerceptionAsk, PersonAsk, SourceAsk, SourceBindingKind, SourceBindingRow } from "../../shared/api";
+import type { BaseAsk, BaseDocument, CastingAsk, CastMemberRow, CastRole, CharacterReply, EntryRow, NoteAsk, PerceptionAsk, PersonAsk, SourceAsk, SourceBindingKind, SourceBindingRow } from "../../shared/api";
 import { Badge, Button, Disclosure } from "../../frontend/components";
 
 /** One edit the page sends: by the route that makes it. */
@@ -11,14 +11,14 @@ export type CastEdit =
   | { what: "base"; body: BaseAsk }
   | { what: "sources"; body: SourceAsk }
   | { what: "person"; body: PersonAsk }
-  | { what: "perception"; body: PerceptionAsk };
+  | { what: "perception"; body: PerceptionAsk }
+  | { what: "note"; body: NoteAsk };
 
 /** What he has typed and not sent, by the name of the field. */
 export type Drafts = Readonly<Record<string, string | boolean>>;
 
 export const CASTING_ROLES: readonly CastRole[] = ["principal", "supporting", "extra"];
-export const BASE_DOCUMENTS: readonly BaseDocument[] = ["seed", "soul", "inner_voice", "background"];
-export const BASE_WORDS: Readonly<Record<BaseDocument, string>> = { seed: "Seed", soul: "Soul", inner_voice: "Inner voice", background: "Background" };
+export const BASE_WORDS: Readonly<Record<BaseDocument, string>> = { seed: "Seed", soul: "Soul", appearance: "How they look", inner_voice: "Inner voice", lines: "Lines of their own", background: "Background" };
 export const SOURCE_KINDS: readonly SourceBindingKind[] = ["card", "persona", "entry", "memory"];
 export const SOURCE_WORDS: Readonly<Record<SourceBindingKind, string>> = { card: "character card", persona: "persona", entry: "lore entry", memory: "memory entity" };
 
@@ -37,13 +37,21 @@ const text = (drafts: Drafts, name: string, fallback: string): string => {
   return typeof held === "string" ? held : fallback;
 };
 
-/** Sets how large a part it plays, pinned so it stands over the Author's or not; takes a pin away. */
+/**
+ * Sets how large a part it plays, pinned so it stands over the Author's or not, its line, its group and whether it is parked; takes a pin
+ * away. The group and parking are sent only where he changed them.
+ */
 export function CastingEditor(props: FormProps & { member: CastMemberRow }) {
   const { casting } = props.member;
   const as = text(props.drafts, "casting.as", casting?.as ?? "supporting") as CastRole;
   const pinned = props.drafts["casting.pin"];
   const pin = typeof pinned === "boolean" ? pinned : (casting?.pinned ?? false);
   const line = text(props.drafts, "casting.line", casting?.line ?? "");
+  const groupNow = casting?.group ?? "";
+  const group = text(props.drafts, "casting.group", groupNow);
+  const parkedNow = casting?.parked ?? false;
+  const held = props.drafts["casting.parked"];
+  const parked = typeof held === "boolean" ? held : parkedNow;
   return (
     <Disclosure summary="Set its casting">
       <div class="lre-stack" data-edit="casting">
@@ -64,8 +72,23 @@ export function CastingEditor(props: FormProps & { member: CastMemberRow }) {
           <span class="label">Its line, the part it plays in a few words (optional)</span>
           <input class="lre-input" value={line} spellcheck={false} onInput={(e) => props.onDraft("casting.line", typed(e))} />
         </label>
+        <label class="lre-field">
+          <span class="label">Its group: a supporting character is played by its group's ensemble, with the others who share it (empty: none)</span>
+          <input class="lre-input" value={group} spellcheck={false} onInput={(e) => props.onDraft("casting.group", typed(e))} />
+        </label>
+        <label class="lre-inline">
+          <input type="checkbox" checked={parked} onChange={(e) => props.onDraft("casting.parked", (e.currentTarget as HTMLInputElement).checked)} /> <span>Parked: its session rests and is not woken, and its sheet stays</span>
+        </label>
         <div class="lre-inline rpe-wrap">
-          <Button busy={props.busy} onClick={() => props.onEdit({ what: "casting", body: { as, pin, ...(line.trim() === "" ? {} : { line: line.trim() }) } })}>
+          <Button
+            busy={props.busy}
+            onClick={() =>
+              props.onEdit({
+                what: "casting",
+                body: { as, pin, ...(line.trim() === "" ? {} : { line: line.trim() }), ...(group.trim() === groupNow ? {} : { group: group.trim() === "" ? null : group.trim() }), ...(parked === parkedNow ? {} : { parked }) },
+              })
+            }
+          >
             Set casting
           </Button>
           {casting?.pinned === true ? (
@@ -79,26 +102,30 @@ export function CastingEditor(props: FormProps & { member: CastMemberRow }) {
   );
 }
 
-/** Redraws one document of the base: written as the next version of its part. */
-export function BaseEditor(props: FormProps & { now: BaseNow }) {
-  const part = text(props.drafts, "base.part", "seed") as BaseDocument;
+/** Redraws a document of the base, of those `parts` names: written as the next version of its part. */
+export function BaseEditor(props: FormProps & { now: CharacterReply["now"]; parts: readonly BaseDocument[]; summary: string }) {
+  const [first = "seed"] = props.parts;
+  const choice = `base.part.${first}`;
+  const part = text(props.drafts, choice, first) as BaseDocument;
   const standing = props.now.parts.find((p) => p.part === part)?.text ?? "";
   const shown = text(props.drafts, `base.text.${part}`, standing);
   return (
-    <Disclosure summary="Redraw the base">
-      <div class="lre-stack" data-edit="base">
+    <Disclosure summary={props.summary}>
+      <div class="lre-stack" data-edit="base" data-parts={props.parts.join(" ")}>
+        {props.parts.length === 1 ? null : (
+          <label class="lre-field">
+            <span class="label">Document</span>
+            <select class="lre-input" value={part} onChange={(e) => props.onDraft(choice, typed(e))}>
+              {props.parts.map((p) => (
+                <option key={p} value={p}>
+                  {BASE_WORDS[p]}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         <label class="lre-field">
-          <span class="label">Document</span>
-          <select class="lre-input" value={part} onChange={(e) => props.onDraft("base.part", typed(e))}>
-            {BASE_DOCUMENTS.map((p) => (
-              <option key={p} value={p}>
-                {BASE_WORDS[p]}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label class="lre-field">
-          <span class="label">Its text</span>
+          <span class="label">{props.parts.length === 1 ? BASE_WORDS[part] : "Its text"}</span>
           <textarea class="lre-input rpe-editor" value={shown} spellcheck={false} onInput={(e) => props.onDraft(`base.text.${part}`, typed(e))} />
         </label>
         <div class="lre-inline rpe-wrap">
@@ -215,6 +242,55 @@ export function PerceptionWriter(props: FormProps & { turn: string; message: num
       <div class="lre-inline rpe-wrap">
         <Button size="sm" busy={props.busy} disabled={content.trim() === ""} onClick={() => props.onEdit({ what: "perception", body: { turn: props.turn, content: content.trim() } })}>
           Write it
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/** A note kept on the character, with what it is about: its words changed in place, and the way to take it away (struck, as an entry is) or to bring it back. */
+export function NoteLine(props: FormProps & { note: EntryRow }) {
+  const { note } = props;
+  const standing = typeof note.fields.text === "string" ? note.fields.text : "";
+  const about = typeof note.fields.about === "string" ? note.fields.about : null;
+  const name = `note.text.${note.id}`;
+  const shown = text(props.drafts, name, standing);
+  return (
+    <li class="lre-stack rpe-entry" data-note={note.id} data-struck={note.struck ? "true" : undefined}>
+      <span class="lre-inline rpe-wrap">
+        <span class="rpe-meta">{[about === null ? null : `about ${about}`, note.date, note.turn === null ? "yours" : `written in turn ${note.turn}`].filter((p) => p !== null).join(" · ")}</span>
+        {note.struck ? <Badge tone="warn">taken away</Badge> : null}
+      </span>
+      <textarea class="lre-input rpe-editor" value={shown} spellcheck={false} aria-label="The note" onInput={(e) => props.onDraft(name, typed(e))} />
+      <div class="lre-inline rpe-wrap">
+        <Button size="sm" busy={props.busy} disabled={shown.trim() === "" || shown === standing} onClick={() => props.onEdit({ what: "note", body: { id: note.id, text: shown.trim() } })}>
+          Change it
+        </Button>
+        <Button size="sm" variant="ghost" busy={props.busy} onClick={() => props.onEdit({ what: "note", body: { id: note.id, drop: !note.struck } })}>
+          {note.struck ? "Bring it back" : "Take it away"}
+        </Button>
+      </div>
+    </li>
+  );
+}
+
+/** A new note on the character: its words, and what it is about where he says. */
+export function NoteWriter(props: FormProps) {
+  const words = text(props.drafts, "note.text", "");
+  const about = text(props.drafts, "note.about", "");
+  return (
+    <div class="lre-stack" data-edit="note">
+      <label class="lre-field">
+        <span class="label">A note on them</span>
+        <textarea class="lre-input rpe-editor" value={words} spellcheck={false} onInput={(e) => props.onDraft("note.text", typed(e))} />
+      </label>
+      <label class="lre-field">
+        <span class="label">What it is about (optional)</span>
+        <input class="lre-input" value={about} spellcheck={false} onInput={(e) => props.onDraft("note.about", typed(e))} />
+      </label>
+      <div class="lre-inline rpe-wrap">
+        <Button size="sm" busy={props.busy} disabled={words.trim() === ""} onClick={() => props.onEdit({ what: "note", body: { text: words.trim(), ...(about.trim() === "" ? {} : { about: about.trim() }) } })}>
+          Keep the note
         </Button>
       </div>
     </div>

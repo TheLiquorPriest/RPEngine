@@ -21,7 +21,7 @@ describe("casting", () => {
     const bram = await newCharacter(t, "Bram");
     await t.play([casting(bram, "supporting", "The innkeeper.")]);
     const recast = await t.play([casting(bram, "principal")]);
-    expect(inForce(t, bram)).toEqual({ as: "principal", pinned: false, line: "The innkeeper." });
+    expect(inForce(t, bram)).toEqual({ as: "principal", pinned: false, line: "The innkeeper.", group: null, parked: false });
 
     const again = await t.swipe();
     await t.tie(again, "another reply");
@@ -36,7 +36,7 @@ describe("casting", () => {
     await t.play([casting(bram, "supporting")]);
     await t.writes.run((db) => pinCasting(db, USER, bram, "extra"));
     const recast = await t.play([casting(bram, "principal")]);
-    expect(inForce(t, bram)).toEqual({ as: "extra", pinned: true, line: null });
+    expect(inForce(t, bram)).toEqual({ as: "extra", pinned: true, line: null, group: null, parked: false });
     // The Author's own casting is still kept, for when the pin goes.
     expect(t.record().castingOf(bram)?.as).toBe("principal");
 
@@ -45,7 +45,7 @@ describe("casting", () => {
     expect(inForce(t, bram)?.as).toBe("extra");
     await t.showSwipe(recast);
     await t.writes.run((db) => pinCasting(db, USER, bram, null));
-    expect(inForce(t, bram)).toEqual({ as: "principal", pinned: false, line: null });
+    expect(inForce(t, bram)).toEqual({ as: "principal", pinned: false, line: null, group: null, parked: false });
   });
 
   test("an extra is a name and a line; nothing is refused for any casting", async () => {

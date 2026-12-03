@@ -7,6 +7,6 @@ arguments:
   how: "gist: each entry by what stands for it, with the size of the whole. whole, or left out: each entry whole."
   question: "A question about what this call reads. A reader answers it: you are given its answer and none of the record."
 ---
-Reads a character's record as it stands on this turn's path, part by part: sources, base, casting, growth, mind, relationships, knowledge, history, perceptions and away. Each entry comes with its id and its date in story time. Asked with a question, it hands its answer to a reader and gives you what the reader says in its place.
+Reads a character's record as it stands on this turn's path, part by part: sources, base, casting, growth, mind, relationships, knowledge, history, perceptions, away and notes. Each entry comes with its id and its date in story time. Asked with a question, it hands its answer to a reader and gives you what the reader says in its place.
 
 Before you read a part you have not read yet, read the guide (tool_search with guide "cast_query"): what each part gives, and each argument.
