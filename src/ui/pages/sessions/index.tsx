@@ -32,6 +32,7 @@ function words(item: StoryItemRow, most: number): string | null {
 /** A session's name: a scene's by the record's own word, the rest by their agent and kind. */
 export function sessionName(session: SessionShown, scenes: SceneNames, ordinal: number): string {
   if (session.kind === "scene") return (session.scene === undefined ? undefined : scenes.get(session.scene)) ?? `Scene ${ordinal}`;
+  if (session.kind === "standing") return `${session.key ?? session.agent ?? session.id}, a standing session`;
   return `${session.agent ?? session.kind}, ${session.kind === "agent" ? "a sub-agent's run" : session.kind === "job" ? "a job's run" : "a talk"}`;
 }
 

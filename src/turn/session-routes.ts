@@ -29,7 +29,8 @@ const sessionFields = {
   id: T,
   user: T,
   chat: T,
-  kind: shape.oneOf("scene", "agent", "job", "talk"),
+  kind: shape.oneOf("scene", "agent", "job", "talk", "standing"),
+  key: opt(T, "For a standing session: its key (character:c-12, gm)."),
   parent: opt(shape.union(shape.object({ session: opt(T), turn: opt(T), agent: T, call: T }), shape.object({ owner: shape.literal(true) }))),
   agent: opt(T),
   offPath: opt(shape.literal(true)),
@@ -51,7 +52,7 @@ type SessionMirrored = Holds<Exactly<Infer<typeof sessionBase>, SessionView>>;
 
 const sessionShown = shape.named(
   "SessionShown",
-  "A session as the Sessions page shows it: a scene's, a sub-agent's run, a job's run or a talk thread; open or closed, the turn that closed it (for his own close, the chat's newest turn when he closed it), when it was closed and what closed it (you, a turn's scene change, RPE's own close, the end of its run or of its job), a compaction asked for that waits for its next turn, and, for a scene's, the id of the story record's scene it was opened for.",
+  "A session as the Sessions page shows it: a scene's, a sub-agent's run, a job's run, a talk thread, or a standing session of the chat (its root, keyed by what it plays); open or closed, the turn that closed it (for his own close, the chat's newest turn when he closed it), when it was closed and what closed it (you, a turn's scene change, RPE's own close, the end of its run or of its job), a compaction asked for that waits for its next turn, and, for a scene's, the id of the story record's scene it was opened for.",
   shape.object({ ...sessionFields, scene: opt(T) }),
 );
 

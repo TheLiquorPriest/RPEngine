@@ -67,6 +67,8 @@ const CHANGES: Record<string, (was: HeaderValue | null | undefined) => { value: 
   writer: (was) => ({ value: was === "narrator" ? "keeper" : "narrator", read: (d) => d.writer }),
   tier: (was) => ({ value: was === "staff" ? "head" : "staff", read: (d) => d.tier }),
   lane: (was) => ({ value: was === "record" ? "reply" : "record", read: (d) => d.lane }),
+  standing: (was) => ({ value: was !== true, read: (d) => d.standing === true }),
+  speaks: (was) => ({ value: plus(was, "@gm", "@character:*", "gm/table"), read: (d) => d.speaks }),
 };
 
 describe("every shipped definition", () => {

@@ -67,7 +67,7 @@ type RunMirrored = Holds<Exactly<Infer<typeof runsOn>, DefinitionRun>>;
 
 const agentShown = shape.named(
   "AgentShown",
-  "A definition in force for a chat, as RPH lists it: its file and level, the farther files it replaces, whether it is switched off, its profile, effort and limits as its header says them, how its tools are offered, its fixed tools and the families its search does not reach, the instruction files it reads, what it is given at a run's start and what it is given for each purpose a start may name, the definition its reply goes to a writer through, its tier and lane as its header names them, and what it runs on.",
+  "A definition in force for a chat, as RPH lists it: its file and level, the farther files it replaces, whether it is switched off, its profile, effort and limits as its header says them, how its tools are offered, its fixed tools and the families its search does not reach, the instruction files it reads, what it is given at a run's start and what it is given for each purpose a start may name, the definition its reply goes to a writer through, its tier and lane as its header names them, whether its agents are standing sessions of the chat and whom they may speak to, and what it runs on.",
   shape.object({
     name: T,
     description: T,
@@ -87,6 +87,8 @@ const agentShown = shape.named(
     writer: opt(T),
     tier: opt(T),
     lane: opt(T),
+    standing: opt(shape.literal(true), "Its header's standing: its agents are standing sessions of the chat, keyed by what they play."),
+    speaks: opt(shape.list(T), "Its header's speaks: the sessions and windows its agents may speak to; absent, every session and every window it is a member of."),
     outOfReach: shape.list(T),
     runsOn,
   }),

@@ -326,8 +326,8 @@ export interface TurnsOptions {
   proposals: () => Pick<LoreProposals, "suggested">;
   /** What RPE writes to his books for the projection book (`lore.projection`), through the door's writes. */
   projectionBooks: ProjectionBooks;
-  /** A view of the host's that an agent is given by name, beyond the turn's own (a job of no chat's too): its text; null for a name that is none of its own. */
-  views?: (scope: RunScope, agent: AgentRef, ref: string) => Promise<string | null>;
+  /** A view of the host's that an agent is given by name, beyond the turn's own (a job of no chat's too): its text; null for a name that is none of its own. `moment`: when it is given, where RPH tells it (a standing session's stretch among them). */
+  views?: (scope: RunScope, agent: AgentRef, ref: string, moment?: AttachMoment) => Promise<string | null>;
   /** The host's tools for a job of no chat (C-23: Build's model jobs), with the name of each it can give; none where absent. */
   jobTools?: JobTools;
   /** In tests: the models agents run on, in place of the model layer's, and RPH's ids. */
@@ -780,7 +780,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
   // page that has the job open reads it whole by its id. What tools an agent's definition holds is RPH's reading of the definition in
   // force at the scope, the one the Agents page lists. A view given by name is a host's first, then the threads' (`talk:gate`, and a
   // chat's view in a run of no chat, which no host gives).
-  const views = async (scope: RunScope, agent: AgentRef, ref: string): Promise<string | null> => (await options.views?.(scope, agent, ref)) ?? (await talks.view(scope, ref)) ?? null;
+  const views = async (scope: RunScope, agent: AgentRef, ref: string, moment?: AttachMoment): Promise<string | null> => (await options.views?.(scope, agent, ref, moment)) ?? (await talks.view(scope, ref)) ?? null;
   const eventsDeps: EventsDeps = {
     db: app.db,
     writes: app.writes,

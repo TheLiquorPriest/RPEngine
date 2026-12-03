@@ -204,6 +204,7 @@ const GROUPS: Readonly<Record<string, readonly [group: string, section: string]>
   "agents.cacheRetention": ["The prompt cache, for each agent", "Agents"],
   "agents.skills": ["Skills, for each agent", "Agents"],
   limits: ["Limits on a turn's work", "Agents"],
+  "limits.chat": ["Limits on a chat's work", "Agents"],
   compaction: ["Compaction", "Agents"],
   sessions: ["Sessions", "Agents"],
   durable: ["Agents' work kept through a restart", "Agents"],

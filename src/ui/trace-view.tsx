@@ -16,7 +16,7 @@ import { counted, duration, json, limitCount, limitName, num, tokenWords } from 
 
 export const TURN_KIND_WORDS: Readonly<Record<TurnRunKind, string>> = { new: "New reply", swipe: "Swipe", regenerate: "Regenerate", continue: "Continue", impersonate: "Impersonation", settle: "Settle run", resume: "Resume" };
 
-const RUN_WORDS: Readonly<Record<"turn" | "job" | "talk", string>> = { turn: "Turn", job: "Job", talk: "Talk with an agent" };
+const RUN_WORDS: Readonly<Record<EventOf<"run_started">["run"], string>> = { turn: "Turn", job: "Job", talk: "Talk with an agent", stretch: "Standing session's stretch, woken by your words" };
 
 export const STATUS_WORDS: Readonly<Record<RunStatus | "running", { words: string; tone: Tone }>> = {
   running: { words: "Running", tone: "accent" },
@@ -78,6 +78,54 @@ const COMPACTED_WORDS: Readonly<Record<EventOf<"compacted">["reason"], string>> 
 const WINDOW_WORDS: Readonly<Record<EventOf<"window">["action"], string>> = { let_go: "Let go of", note: "Put its own note in place of", restore: "Brought back", handoff: "Went on in a fresh window with" };
 
 const UNHELD_WORDS: Readonly<Record<EventOf<"tool_unheld">["reason"], string>> = { unregistered: "its definition lists it, and nobody registered it", shadowed: "a host's tool took a name of the harness's own and was left out", withdrawn: "the host withdrew it since the session opened, and it answers that it is gone" };
+
+/** What began a standing session's stretch, the stretch it goes on from, and what it took from its inbox. */
+function stretchWords(stretch: EventOf<"stretch_began">["stretch"]): string {
+  const cause = "owner" in stretch.cause ? "woken by your words" : stretch.cause.job !== undefined ? `for job ${stretch.cause.job}` : `for run ${stretch.cause.run}${stretch.cause.turn === undefined ? "" : ` of turn ${stretch.cause.turn}`}`;
+  const from = stretch.base === undefined ? "its first" : `going on from stretch ${stretch.base}`;
+  const replayed = stretch.replayed === undefined || stretch.replayed.length === 0 ? "" : `, ${counted(stretch.replayed.length, "stretch", "stretches")} of another line laid again after its start`;
+  return `Session ${stretch.key} began stretch ${stretch.id}, ${cause}, under turn ${stretch.turn} (${from}${replayed}); it took ${counted(stretch.took.words, "message")} that woke it and ${counted(stretch.took.payloads, "payload")}`;
+}
+
+/** Words said to a session or into a shared window: to whom, and whether the speaker waited, woke it, and put them first. */
+function spokeWords(event: EventOf<"spoke">): string {
+  const who = event.from === "owner" ? "You said" : "Said";
+  const to = event.window === true ? `into the window ${event.to}` : `to ${event.to}`;
+  const how = [event.wake ? "waking it" : "as a payload, waking nothing", ...(event.wait ? ["waiting for the answer"] : []), ...(event.urgent ? ["urgent, before it at its next request"] : [])];
+  return `${who} ${to}, ${how.join(", ")}${event.attach === undefined || event.attach.length === 0 ? "" : `; attached ${event.attach.join(", ")}`}`;
+}
+
+const TAKEN_WORDS: Readonly<Record<EventOf<"heard">["taken"], string>> = { start: "as its stretch began", request: "at its next request", listen: "by listening" };
+
+/** One item a session heard: from whom, where it was said, and when it took it. */
+function heardWords(event: EventOf<"heard">): string {
+  const from = event.from === "owner" ? "your words" : `words from ${event.from}`;
+  return `Heard ${from}${event.window === undefined ? "" : ` in the window ${event.window}`}, ${TAKEN_WORDS[event.taken]}${event.wake ? "" : " (a payload)"}${event.urgent ? " (urgent)" : ""}`;
+}
+
+const WINDOW_LIFE_WORDS: Readonly<Record<EventOf<"window_changed">["life"], string>> = { turn: "turn's", scene: "scene's", chat: "chat's" };
+const WINDOW_OP_WORDS: Readonly<Record<EventOf<"window_changed">["op"], string>> = {
+  made: "Made",
+  opened: "Opened",
+  closed: "Closed",
+  wrote: "Wrote in",
+  edited: "Mended",
+  locked: "Locked",
+  amended: "Amended",
+  said: "Spoke into",
+  members: "Changed the members of",
+};
+
+/** A shared window changed: what was done to which window, the part and its version, its length, and who joined or left. */
+function windowChangedWords(event: EventOf<"window_changed">): string {
+  const who = event.by === "owner" ? "You: " : "";
+  const part = event.part === undefined ? "" : `, part “${event.part}”${event.version === undefined ? "" : ` (version ${event.version})`}`;
+  const length = event.length === undefined ? "" : `, ${counted(event.length, "character")}`;
+  const added = event.members?.added === undefined || event.members.added.length === 0 ? "" : `; joined: ${event.members.added.map((m) => `${m.who} as ${m.as}`).join(", ")}`;
+  const removed = event.members?.removed === undefined || event.members.removed.length === 0 ? "" : `; left: ${event.members.removed.join(", ")}`;
+  const op = WINDOW_OP_WORDS[event.op];
+  return `${who}${who === "" ? op : op.toLowerCase()} the ${WINDOW_LIFE_WORDS[event.life]} window ${event.window}${part}${length}${added}${removed}${event.file === undefined ? "" : ` (${event.file})`}`;
+}
 
 const REPLY_ERROR_WORDS: Readonly<Record<ReplyError["code"], string>> = {
   "no-reply": "The lead's run ended with no reply released.",
@@ -636,7 +684,7 @@ function NoteView(props: { step: NoteStep; notices: NoticeLines }) {
         />
       );
     case "session":
-      return <NoteHead icon="book" title={`Session ${event.session} ${event.change}${event.from === undefined ? "" : ` from ${event.from}`}${event.turn === undefined ? "" : `, for turn ${event.turn}`}${event.by === undefined ? "" : ", by your press"}${event.reason === undefined ? "" : `: ${event.reason}`}`} />;
+      return <NoteHead icon="book" title={`Session ${event.session}${event.key === undefined ? "" : ` (${event.key})`} ${event.change}${event.from === undefined ? "" : ` from ${event.from}`}${event.turn === undefined ? "" : `, for turn ${event.turn}`}${event.by === undefined ? "" : ", by your press"}${event.reason === undefined ? "" : `: ${event.reason}`}`} />;
     case "tool_unheld":
       return <NoteHead icon="alert" title={`Tool ${event.tool} of ${event.definition}: ${UNHELD_WORDS[event.reason]}`} />;
     case "rule_failed":
@@ -672,6 +720,29 @@ function NoteView(props: { step: NoteStep; notices: NoticeLines }) {
     }
     case "agent_ended":
       return <NoteHead icon="check" title={`Ended: ${AGENT_WORDS[event.status].words}${event.limit === undefined ? "" : ` (at its limit on ${limitName(event.limit)}: ${limitCount(event.limit)})`}, ${counted(event.usage.calls, "call")}, ${tokenWords(event.usage)}`} />;
+    case "stretch_began":
+      return <NoteHead icon="route" title={stretchWords(event.stretch)} />;
+    case "spoke":
+      return (
+        <div class="lre-stack">
+          <NoteHead icon="send" title={spokeWords(event)} />
+          <Written text={event.text} />
+        </div>
+      );
+    case "heard":
+      return (
+        <div class="lre-stack">
+          <NoteHead icon="info" title={heardWords(event)} />
+          <Written text={event.text} />
+        </div>
+      );
+    case "window_changed":
+      return (
+        <div class="lre-stack">
+          <NoteHead icon="edit" title={windowChangedWords(event)} />
+          {event.reason === undefined ? null : <p class="rpe-meta">Its owner's reason: {event.reason}</p>}
+        </div>
+      );
     case "run_ended":
       return <NoteHead icon="flag" title={`The run ended: ${STATUS_WORDS[event.outcome.status].words.toLowerCase()}, ${counted(event.outcome.usage.calls, "call")}, ${tokenWords(event.outcome.usage)}`} />;
     default:
