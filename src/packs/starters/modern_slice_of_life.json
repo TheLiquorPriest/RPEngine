@@ -180,7 +180,8 @@
     "story": {"version": 1, "config": {"flags": {"shop_open": true, "ferry_running": true}}},
     "combat": {"version": 1, "config": {}},
     "minds": {"version": 1, "config": {}},
-    "orgs": {"version": 1, "config": {}}
+    "orgs": {"version": 1, "config": {}},
+    "d20": {"version": 1, "config": {}}
   },
   "pins": {
     "generators": {"money": 2, "gear": 2, "vehicles": 1},
@@ -12819,11 +12820,11 @@
   },
   "realism": {
     "preset": "simulation",
-    "levels": {"money": 4, "gear": 4, "vehicles": 4, "castlife": 4, "relationships": 4, "space": 4, "calendar": 4, "weather": 3, "sheets": 3},
+    "levels": {"money": 4, "gear": 4, "vehicles": 4, "castlife": 4, "relationships": 4, "space": 4, "calendar": 4, "weather": 3, "sheets": 3, "d20": 0},
     "tierCaps": {
-      "principal": {"money": 4, "gear": 4, "vehicles": 4, "castlife": 4, "relationships": 4, "space": 4, "calendar": 4, "weather": 4, "sheets": 4},
-      "supporting": {"money": 3, "gear": 3, "vehicles": 3, "castlife": 3, "relationships": 3, "space": 3, "calendar": 3, "weather": 3, "sheets": 3},
-      "background": {"money": 2, "gear": 2, "vehicles": 2, "castlife": 2, "relationships": 2, "space": 2, "calendar": 2, "weather": 2, "sheets": 2}
+      "principal": {"money": 4, "gear": 4, "vehicles": 4, "castlife": 4, "relationships": 4, "space": 4, "calendar": 4, "weather": 4, "sheets": 4, "d20": 4},
+      "supporting": {"money": 3, "gear": 3, "vehicles": 3, "castlife": 3, "relationships": 3, "space": 3, "calendar": 3, "weather": 3, "sheets": 3, "d20": 3},
+      "background": {"money": 2, "gear": 2, "vehicles": 2, "castlife": 2, "relationships": 2, "space": 2, "calendar": 2, "weather": 2, "sheets": 2, "d20": 2}
     }
   },
   "time": {

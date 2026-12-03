@@ -17,11 +17,15 @@ import { profileOf } from "../../../src/shared/profiles/index";
 import { buildAll } from "../../../scripts/templates/build";
 import { startState, trialBalance } from "../support";
 import { registry } from "./play";
+import { FANTASY_TOWN_RULES } from "../../../src/packs/starters/fantasy_town_rules";
+import { MODERN_SLICE_OF_LIFE_RULES } from "../../../src/packs/starters/modern_slice_of_life_rules";
+import { MYSTERY_MANOR_RULES } from "../../../src/packs/starters/mystery_manor_rules";
+import type { StarterRules } from "../../../src/packs/starters/rules";
 
-const EXPECTED: Record<string, { preset: "story" | "grounded" | "simulation"; currency: string }> = {
-  fantasy_town: { preset: "story", currency: "BIT" },
-  mystery_manor: { preset: "grounded", currency: "GBP" },
-  modern_slice_of_life: { preset: "simulation", currency: "USD" },
+const EXPECTED: Record<string, { preset: "story" | "grounded" | "simulation"; currency: string; rules: StarterRules }> = {
+  fantasy_town: { preset: "story", currency: "BIT", rules: FANTASY_TOWN_RULES },
+  mystery_manor: { preset: "grounded", currency: "GBP", rules: MYSTERY_MANOR_RULES },
+  modern_slice_of_life: { preset: "simulation", currency: "USD", rules: MODERN_SLICE_OF_LIFE_RULES },
 };
 const IDS = Object.keys(EXPECTED);
 
@@ -67,9 +71,10 @@ describe.each(IDS)("%s", (id) => {
   const world = worlds[id] as WorldDoc;
   const expected = EXPECTED[id] as (typeof EXPECTED)[string];
 
-  test("the realism preset matches the template", () => {
+  test("the realism preset matches the template, the tabletop rules on as the starter's rule set says", () => {
     expect(world.realism.preset).toBe(expected.preset);
-    expect(world.realism.levels).toEqual(REALISM_PRESETS[expected.preset].levels);
+    // No preset switches the tabletop rules on (`d20`): the starter's rule set does, as it loads.
+    expect(world.realism.levels).toEqual({ ...REALISM_PRESETS[expected.preset].levels, d20: expected.rules.on ? 1 : 0 });
     const template = JSON.parse(readFileSync(new URL(`../../../data-src/templates/${id.replace(/_/g, "-")}.json`, import.meta.url), "utf8")) as { realism: { preset: string }; name: string };
     expect(world.realism.tierCaps).toEqual(REALISM_PRESETS[expected.preset].tierCaps);
     expect(template.realism.preset).toBe(expected.preset);

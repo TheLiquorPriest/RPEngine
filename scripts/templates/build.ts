@@ -19,6 +19,8 @@ import { isRecord } from "../../src/shared/json";
 import type { DataTable, ShippedRevision } from "../../src/shared/tables";
 import { isDataTable, tableRevision } from "../../src/shared/tables";
 import type { WorldDoc } from "../../src/shared/world";
+import { installHistoryLines } from "../../src/iface/history-lines";
+import { shippedTexts } from "../../src/iface/texts";
 import { ALL_PACKS, defaultTables } from "../../src/packs/index";
 import { recordShipped } from "../tables/build";
 import { convertTemplate } from "./convert";
@@ -82,6 +84,8 @@ const readJson = (path: string): unknown => (existsSync(path) ? (JSON.parse(read
 if (import.meta.main) {
   const check = process.argv.includes("--check");
   let failed = false;
+  // The lint says its findings in the engine's words, which a server's threads load from the shipped guidance before anything speaks.
+  await installHistoryLines(shippedTexts());
   const registry = createRegistry(ALL_PACKS);
   const built = buildAll(registry);
   const kept = readJson(SHIPPED_PATH);

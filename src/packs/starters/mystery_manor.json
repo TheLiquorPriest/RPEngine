@@ -98,7 +98,8 @@
     "story": {"version": 1, "config": {"flags": {"causeway_open": true, "phone_working": true, "alaric_alive": true, "ledger_page_intact": true}}},
     "combat": {"version": 1, "config": {}},
     "minds": {"version": 1, "config": {}},
-    "orgs": {"version": 1, "config": {}}
+    "orgs": {"version": 1, "config": {}},
+    "d20": {"version": 1, "config": {}}
   },
   "pins": {
     "generators": {"money": 2, "gear": 2, "vehicles": 1},
@@ -9261,11 +9262,11 @@
   },
   "realism": {
     "preset": "grounded",
-    "levels": {"money": 2, "gear": 2, "vehicles": 2, "castlife": 2, "relationships": 2, "space": 2, "calendar": 3, "weather": 2, "sheets": 2},
+    "levels": {"money": 2, "gear": 2, "vehicles": 2, "castlife": 2, "relationships": 2, "space": 2, "calendar": 3, "weather": 2, "sheets": 2, "d20": 0},
     "tierCaps": {
       "principal": {},
       "supporting": {},
-      "background": {"money": 1, "gear": 1, "vehicles": 1, "castlife": 1, "relationships": 1, "space": 1, "calendar": 1, "weather": 1, "sheets": 1}
+      "background": {"money": 1, "gear": 1, "vehicles": 1, "castlife": 1, "relationships": 1, "space": 1, "calendar": 1, "weather": 1, "sheets": 1, "d20": 1}
     }
   },
   "time": {
