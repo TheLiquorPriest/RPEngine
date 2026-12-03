@@ -37,7 +37,7 @@ A definition's `reads:` can name a file of any name, and `stack.instructions` ad
 
 ## Workflows
 
-A workflow is a turn's instructions for one way of running it, or for one kind of turn, in a file of its own: `workflows/<name>.md` in the shipped level, `.workflows/<name>.md` in yours, `workflows/<name>.md` at a character's or a chat's level. The nearest file of a name is in force, as with every other file. Its header says how it reaches the Author:
+A workflow is a turn's instructions for one way of running it, or for one kind of turn, in a file of its own, `<name>.md`, in the workflows folder of its level: `workflows/` in a chat's own files and in a character's, `.workflows/` at the global level (dotted, as every global guidance folder is). The shipped ones are read from `workflows/`. The nearest file of a name is in force, as with every other file. Its header says how it reaches the Author:
 
 - `when:` one line on when it fits. Each workflow with one is listed in the Author's opening; the Author chooses one for the turn, loads it with `workflow`, and marks each of its phases as it enters it. The composer's Depth control offers these by name, each with its `when:` line, and the player's pick is told to the Author. Shipped: `direct`, `assisted` and `full`, the three depths.
 - `situations:` the situations that hand it whole to the Author's briefing: the kind of turn (`swipe`, `regenerate`, `continue`, `impersonate`), what happened since the last (`edit`, `delete`, `unplayed` and others), and those RPE names for a turn (`group`, `request`, `prefill`, `no-premise`, `base-older`, `growth`). Shipped: one for each turn that is not an ordinary one, `swipe` (on a swipe or a regenerate) and `delete` (when turns were deleted) among them.

@@ -53,6 +53,8 @@ The aim of every turn is the highest-quality reply. Work with what the turn put 
 
 ## Where the rest is
 
+A tool these instructions name that is not in your own list is called through `tool_use`, by that name; `tool_search` finds it and says what it takes.
+
 - **The chat before the prompt's window:** the story so far says what happened where. `chat_read` reads messages in full; `chat_search` searches the whole chat.
 - **Lore:** the lore map lists the entries in play by id. `lore_read` reads one; `lore_search` searches every book and the world's own lore.
 - **The world, at any depth:** `world_query` opens any point (a place, someone off stage, a group, a quest) as deep as you ask; `world_search` finds one by its words.
