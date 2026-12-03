@@ -29,6 +29,7 @@ import type { TreeChats, TreeWrites } from "./chats";
 import { CHATS_FOLDER, JOBS_FOLDER, SESSIONS_FOLDER, WORKSPACE_FOLDER } from "./layout";
 import { TreeNotes } from "./notes";
 import { below, emptyFolders, folderNames, measure, type Planned, planTurnPrune, retentionOf, takePlanned } from "./retention";
+import { isOsDropping } from "./view";
 import { keepSettingsOf, versionsKeptOf } from "./settings";
 import { chatRows, removeChatRows } from "./rows";
 import type { DerivedMeans } from "./route-kit";
@@ -135,11 +136,17 @@ async function filesOf(disk: string): Promise<{ disk: string; bytes: number; at:
   return out;
 }
 
-/** Removes a folder that still holds no file, its empty folders first; one that came to hold anything since is left as it is. */
+/**
+ * Removes a folder that still holds no file, its empty folders first; one that came to hold anything since is left as it is. An operating
+ * system's droppings (`isOsDropping`) are the system's, not the user's: a folder that holds only those goes with them.
+ */
 async function removeIfEmpty(dir: string): Promise<void> {
   const entries = await readdir(dir, { withFileTypes: true }).catch(() => null);
   if (entries === null) return;
   for (const e of entries) if (e.isDirectory() && !e.isSymbolicLink()) await removeIfEmpty(join(dir, e.name));
+  const left = await readdir(dir).catch(() => null);
+  if (left === null || left.some((name) => !isOsDropping(name))) return;
+  for (const name of left) await rm(join(dir, name), { force: true }).catch(() => undefined);
   await rmdir(dir).catch(() => undefined);
 }
 

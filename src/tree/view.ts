@@ -337,7 +337,8 @@ const OS_DROPPINGS: Readonly<Record<string, true>> = { ".ds_store": true, "thumb
 /**
  * Whether a name is an operating system's own dropping and no file of the user's or of guidance: one of `OS_DROPPINGS`, or an AppleDouble
  * file (`._` and a name) that macOS writes beside a file on a disk that cannot hold its attributes. The tree's entries leave them out
- * (`entriesOf`), so no listing, count, stack or update holds one, at any level; nothing of RPE's deletes one.
+ * (`entriesOf`), so no listing, count, stack or update holds one, at any level; nothing of RPE's deletes one but the removal of an empty
+ * folder, which takes a folder that holds only droppings with them.
  */
 export function isOsDropping(name: string): boolean {
   return name.startsWith("._") || OS_DROPPINGS[name.toLowerCase()] === true;

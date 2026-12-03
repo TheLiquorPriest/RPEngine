@@ -164,6 +164,20 @@ test("empty folders RPE drew go while storage.tidy.emptyFolders is on, never tho
   expect(existsSync(s)).toBe(true);
 });
 
+test("a folder that holds only an operating system's droppings is counted empty and goes with them; one that holds a file of the user's beside them stays whole", async () => {
+  const s = join(tree.levelDir("chat"), "sessions");
+  await put(join(s, "s-done", "scratch", ".DS_Store"), "finder");
+  await put(join(s, "s-done", "notes", ".DS_Store"), "finder");
+  await put(join(s, "s-done", "notes", "kept.md"), "his");
+  // The chat's newest scene is in s-open, which is spared; s-done is closed.
+  sessions = [session("s-open", { state: "open", opened: 9 }), session("s-done", { opened: 1, closedAt: 5 })];
+  const plan = await planPrune(deps(), user, { what: "empty-folders" });
+  expect(plan.items.map((i) => i.path.split("/").slice(-2).join("/"))).toEqual(["s-done/scratch"]);
+  await plan.take();
+  expect(existsSync(join(s, "s-done", "scratch"))).toBe(false);
+  expect((await readdir(join(s, "s-done", "notes"))).sort()).toEqual([".DS_Store", "kept.md"]);
+});
+
 test("Tidy now plans every kind by its setting in one plan, counting nothing inside a folder it takes whole, and leaves every place nothing removes", async () => {
   const kept = await keepers();
   const c = tree.levelDir("chat");
