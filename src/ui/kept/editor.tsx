@@ -98,6 +98,7 @@ export function useKeptEditor(chat: string, limits: Limits, parts: readonly GmRe
     gm: page.gm,
     currency: view?.currency ?? DEFAULT_CURRENCY,
     busy,
+    looking,
     reloadKey: page.reloadKey,
     need: page.need,
     limits,

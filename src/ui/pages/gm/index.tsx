@@ -8,13 +8,12 @@
 
 import { useEffect, useRef, useState } from "preact/hooks";
 import { PageHeader } from "../../../frontend/components";
-import { LookingNote, RealityPicker, realityLook } from "../../../frontend/realities";
+import { LookingNote, RealityPicker, realityLook, useOffered } from "../../../frontend/realities";
+import type { RealitiesHeld } from "../../../shared/state-view";
 import { useApp } from "../../app";
 import type { GmPlace } from "../../kept/gm/section";
 import { KeptSlot } from "../../kept/slot";
-import { onChatChange } from "../../live-watch";
 import type { PageEntry } from "../../page-entry";
-import { useRead } from "../../reading";
 import { createStore } from "../../store";
 import { useUiSettings } from "../../ui-settings";
 import { readRealities } from "../world/read";
@@ -43,14 +42,19 @@ export function GmPage(props: { chat: string; at?: readonly string[] }) {
   routed.current = gmPlaceOf(props.at);
   if (!samePlace(routed.current, place.get())) place.set(routed.current);
   useEffect(() => place.subscribe((next) => (samePlace(next, routed.current) ? undefined : app.go({ page: "gm", chat, at: gmAtOf(next) }))), [chat]);
-  // The chat's realities, read again as the chat moves on (a turn may open one, or move the scene); the one he picked, none at first.
-  const [moved, setMoved] = useState(0);
-  useEffect(() => onChatChange(app.client, chat, () => setMoved((n) => n + 1)), [chat]);
+  // What the view's state says of the chat's realities (none for one alone), the list read only then, and the one he picked, none at first.
+  const [held, setHeld] = useState<RealitiesHeld | null>(null);
   const [picked, setPicked] = useState<string | null>(null);
-  useEffect(() => setPicked(null), [chat]);
-  const offered = useRead(() => readRealities(app.client, chat, null), [chat, moved]);
-  const realities = offered.value ?? [];
+  useEffect(() => {
+    setHeld(null);
+    setPicked(null);
+  }, [chat]);
+  const realities = useOffered(held, () => readRealities(app.client, chat, null), chat);
   const look = realityLook(realities, picked);
+  // The view is mounted for the scene's reality, following it, and again only for another he picks, which it then only looks into.
+  const other = look.looking ? look.shown : null;
+  const [names] = useState(() => createStore<ReadonlyMap<string, string>>(new Map()));
+  useEffect(() => names.set(new Map(realities.map((r) => [r.id, r.name]))), [realities]);
   return (
     <div class="lre-stack rpe-page" data-page="gm">
       <PageHeader title="GM" subtitle="This chat as the GM sees it, secrets included, and everything you can change in it." />
@@ -59,9 +63,9 @@ export function GmPage(props: { chat: string; at?: readonly string[] }) {
       <div class="rpe-play rpe-kept-gm">
         <KeptSlot
           class="rpe-kept-gm-body"
-          keys={[chat, look.shown]}
+          keys={[chat, other]}
           mount={(kept, root) =>
-            kept.mountGm(root, { client: app.client, chat, host: app.keptHost(), timers: app.timers, settings: () => settings.values.get(), openBuild: () => app.go({ page: "build", chat }), open: app.go, place, reality: look.shown, looking: look.looking, realities })
+            kept.mountGm(root, { client: app.client, chat, host: app.keptHost(), timers: app.timers, settings: () => settings.values.get(), openBuild: () => app.go({ page: "build", chat }), open: app.go, place, reality: other, looking: other !== null, names, onHeld: setHeld })
           }
         />
       </div>

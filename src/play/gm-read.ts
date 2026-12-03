@@ -25,7 +25,8 @@ import type { Store, UserStore } from "../store";
 import { eventOf } from "../store/fold";
 import { STORE_OPS } from "../store/types";
 import { pathEventsBefore } from "./path-events";
-import { elsewhere } from "./realities";
+import { elsewhere, realitiesShown } from "./realities";
+import { sceneOf } from "../store/realities";
 import type { PlayDeps } from "./service";
 import { chatContext } from "./things";
 import { headTurn } from "./view";
@@ -368,12 +369,21 @@ export function gmRoutes(deps: GmReadDeps, desk: GmReads = gmReads(deps)) {
       path: "/api/v1/chats/:chat/made/keep",
       access: "page",
       group: "state",
-      does: "Keep in the world: the draft patch that copies the picked places, then things, into the world's draft sent, each under its own id, with what would be kept, what skipped and why. The page sends the patch to Build's draft route.",
-      body: shape.object({ draft: draftParts, things: shape.list(T), places: shape.list(T) }),
+      does: "Keep in the world: the draft patch that copies the picked places, then things, into the world's draft sent, each under its own id, with what would be kept, what skipped and why. The page sends the patch to Build's draft route. Refused, with nothing answered, for a page that showed another reality than the one the scene is in: what is kept is the scene's.",
+      body: shape.object({ draft: draftParts, things: shape.list(T), places: shape.list(T), reality: shape.optional(T, "The reality the page showed when he pressed Keep, by its id: refused unless the scene is in it. Left out where the page names none.") }),
       reply: answer,
       // It answers a patch for the page to send to Build, and keeps nothing of the chat.
       takesChat: false,
       handle: ({ user, params, body }) => {
+        const s = deps.store.user(user);
+        if (s.chat(params.chat)?.world != null) {
+          const head = s.headState(params.chat).state;
+          const away = elsewhere(head, body.reality);
+          if (away !== null) {
+            const named = new Map(realitiesShown(head, deps.store.env.worlds).map((r) => [r.id, r.name]));
+            throw new RouteError(409, `This page showed ${named.get(away) ?? away}, but the scene is in ${named.get(sceneOf(head)) ?? sceneOf(head)}: what this chat made is kept in the world only from where the scene is. Nothing was kept.`);
+          }
+        }
         const draft = draftOf(body.draft);
         return read(user, params.chat, (ctx) => {
           const placed = keepPlaces(ctx, body.places, draft);

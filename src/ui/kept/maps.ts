@@ -12,18 +12,18 @@ export function keptMapHand(client: Pick<RpeClient, "call">, changed: () => void
     grid: async (chat, place) => replyOf(await client.call("GET /api/v1/chats/:chat/maps/:place", { chat, place })),
     realities: async (chat) => replyOf(await client.call("GET /api/v1/chats/:chat/realities", { chat })).realities,
     look: async (chat, reality) => replyOf(await client.call("GET /api/v1/chats/:chat/state", { chat }, { query: { reality } })),
-    async move(chat, place, who, square) {
-      const wrote = await client.call("POST /api/v1/chats/:chat/maps/:place/moves", { chat, place }, { body: { who, square: [...square] } });
+    async move(chat, place, who, square, reality) {
+      const wrote = await client.call("POST /api/v1/chats/:chat/maps/:place/moves", { chat, place }, { body: { who, square: [...square], ...(reality === null ? {} : { reality }) } });
       changed();
       return wrote;
     },
-    async paint(chat, place, list) {
-      const wrote = await client.call("POST /api/v1/chats/:chat/maps/:place/squares", { chat, place }, { body: { strokes: strokes(list) } });
+    async paint(chat, place, list, reality) {
+      const wrote = await client.call("POST /api/v1/chats/:chat/maps/:place/squares", { chat, place }, { body: { strokes: strokes(list), ...(reality === null ? {} : { reality }) } });
       changed();
       return wrote;
     },
-    async lay(chat, place, laying) {
-      const wrote = await client.call("POST /api/v1/chats/:chat/maps", { chat }, { body: { place, width: laying.width, height: laying.height, feet: laying.feet, ...(laying.title === undefined ? {} : { title: laying.title }) } });
+    async lay(chat, place, laying, reality) {
+      const wrote = await client.call("POST /api/v1/chats/:chat/maps", { chat }, { body: { place, width: laying.width, height: laying.height, feet: laying.feet, ...(laying.title === undefined ? {} : { title: laying.title }), ...(reality === null ? {} : { reality }) } });
       changed();
       return wrote;
     },

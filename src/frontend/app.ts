@@ -352,9 +352,10 @@ export interface MapLaying {
  */
 export interface MapHand {
   grid(chat: ChatId, place: string): Promise<MapGridReply>;
-  move(chat: ChatId, place: string, who: string, square: readonly [number, number]): Promise<MapWrote>;
-  paint(chat: ChatId, place: string, strokes: readonly MapStroke[]): Promise<MapWrote>;
-  lay(chat: ChatId, place: string, laying: MapLaying): Promise<MapWrote>;
+  /** Each change takes the reality the map shows, by its id, where the chat holds more than one (null: none): RPE refuses it unless the scene is in it still. */
+  move(chat: ChatId, place: string, who: string, square: readonly [number, number], reality: string | null): Promise<MapWrote>;
+  paint(chat: ChatId, place: string, strokes: readonly MapStroke[], reality: string | null): Promise<MapWrote>;
+  lay(chat: ChatId, place: string, laying: MapLaying, reality: string | null): Promise<MapWrote>;
   undo(chat: ChatId, edit: string): Promise<void>;
   /** How the chat's map shows what its character knows: Known, or Fog; the chat's own setting (`map.display`), in force at once. */
   display(chat: ChatId, display: "knowledge" | "fog"): Promise<void>;

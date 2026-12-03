@@ -661,7 +661,7 @@ What the chat made in play (things, places, the grids laid or changed) that the 
 
 ### `POST /api/v1/chats/:chat/made/keep`
 
-Keep in the world: the draft patch that copies the picked places, then things, into the world's draft sent, each under its own id, with what would be kept, what skipped and why. The page sends the patch to Build's draft route.
+Keep in the world: the draft patch that copies the picked places, then things, into the world's draft sent, each under its own id, with what would be kept, what skipped and why. The page sends the patch to Build's draft route. Refused, with nothing answered, for a page that showed another reality than the one the scene is in: what is kept is the scene's.
 
 | | |
 |---|---|
@@ -669,7 +669,7 @@ Keep in the world: the draft patch that copies the picked places, then things, i
 | Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
 | Params | `chat` |
 | Query | none |
-| Body | `{ draft: JsonValue; things: string[]; places: string[] }` |
+| Body | `{ draft: JsonValue; things: string[]; places: string[]; reality?: string }` |
 | Reply | `JsonValue` |
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
 
@@ -9217,6 +9217,17 @@ export interface QuestStageRow {
 }
 ```
 
+### `RealitiesHeld`
+
+A chat's realities where it holds more than one: how many, and the scene's, by its id.
+
+```ts
+export interface RealitiesHeld {
+  count: number;
+  scene: string;
+}
+```
+
 ### `RealityShown`
 
 One reality of a chat as the pages offer it: its id, its name, the name of the world it is of, and whether the scene is in it.
@@ -11706,13 +11717,15 @@ export interface TurnSay {
 
 ### `TurnsReply`
 
-A chat's turns, newest first.
+A chat's turns, newest first; and, where the chat holds more than one reality, how many and the scene's.
 
 ```ts
 export interface TurnsReply {
   turns: TurnRow[];
   /** Older turns remain. */
   more: boolean;
+  /** Where the chat holds more than one reality: how many, and the scene's; what a page asks the list of realities on, and again only when either changes. Left out for a chat of one reality. */
+  realities?: RealitiesHeld;
 }
 ```
 

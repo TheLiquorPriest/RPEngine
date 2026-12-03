@@ -19,7 +19,7 @@ import { WaitingPress } from "../../../ui/kept/waiting";
 import { Empty, IconButton, JsonView, List, ListRow, Section, Seg, useBusy } from "../../../frontend/components";
 import { formatMinutes } from "../../../frontend/format";
 import { isRecord, type JsonValue } from "../../../shared/json";
-import { LookingNote, RealityPicker, type RealityLook, realityLook, type RealityOffered } from "../../../frontend/realities";
+import { LookingNote, RealityPicker, type RealityLook, realityLook, type RealityOffered, useOffered } from "../../../frontend/realities";
 import type { MapWrote } from "../../../shared/api";
 import { Icon } from "../../../ui/icons";
 import { fit, GestureTracker, hitTest, IDENTITY, toWorld, zoomAt } from "../../../frontend/map-math";
@@ -270,21 +270,8 @@ function Beside(props: { choice: RealityChoice | null; children: ComponentChildr
 export function MapPanel(props: PanelProps) {
   const app = useApp();
   const hand = app.maps;
-  // The chat's realities, read again as its state moves on (a turn may open one, or move the scene).
-  const [offered, setOffered] = useState<readonly RealityOffered[]>([]);
-  useEffect(() => {
-    if (hand === undefined) return;
-    let live = true;
-    hand.realities(props.chatId).then(
-      (read) => {
-        if (live) setOffered(read);
-      },
-      () => undefined,
-    );
-    return () => {
-      live = false;
-    };
-  }, [props.chatId, props.state]);
+  // The chat's realities, read only where its state says it holds more than one, and again only as their count or the scene's moves.
+  const offered = useOffered(props.state.realities, () => hand?.realities(props.chatId) ?? Promise.resolve([]), props.chatId);
   const [picked, setPicked] = useState<string | null>(null);
   const look = realityLook(offered, picked);
   const there = look.looking ? look.shown : null;
@@ -532,11 +519,13 @@ function MapCanvas(props: { view: MapView; chatId: string; choice: RealityChoice
     const found = wrote.advised.flatMap((a) => (isRecord(a) && typeof a.reason === "string" ? [a.reason] : []));
     if (found.length > 0) app.toast(found.join(" "), "info");
   };
+  // Each change says the reality the map shows (the scene's, where the chat holds more than one), so one pressed after the scene moved is refused.
+  const shownReality = choice?.look.shown ?? null;
   const move = (p: MapPieceView, to: Cell) => {
     if (!hand || placeId === null) return;
     void run(async () => {
       try {
-        done(await hand.move(props.chatId, placeId, p.id, [to.x + 1, to.y + 1]), `Moved ${p.name}.`);
+        done(await hand.move(props.chatId, placeId, p.id, [to.x + 1, to.y + 1], shownReality), `Moved ${p.name}.`);
       } catch (error) {
         told(error);
       }
@@ -550,7 +539,7 @@ function MapCanvas(props: { view: MapView; chatId: string; choice: RealityChoice
     if (stroke === null) return;
     void run(async () => {
       try {
-        done(await hand.paint(props.chatId, placeId, [stroke]), "Squares changed.");
+        done(await hand.paint(props.chatId, placeId, [stroke], shownReality), "Squares changed.");
       } catch (error) {
         told(error);
       }
@@ -560,7 +549,7 @@ function MapCanvas(props: { view: MapView; chatId: string; choice: RealityChoice
     if (!hand || placeId === null) return;
     void run(async () => {
       try {
-        done(await hand.lay(props.chatId, placeId, { ...laying, title: scope.name }), `A grid laid for ${scope.name}.`);
+        done(await hand.lay(props.chatId, placeId, { ...laying, title: scope.name }, shownReality), `A grid laid for ${scope.name}.`);
         setLaying(false);
       } catch (error) {
         told(error);

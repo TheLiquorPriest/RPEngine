@@ -9,6 +9,7 @@
 
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { CarriedTurnsReply, SettleReply, StageTurn, TurnLoreRow, TurnReply, TurnRow, TurnUseReply, Usage } from "../../../shared/api";
+import type { RealitiesHeld } from "../../../shared/state-view";
 import { useApp, useNow } from "../../app";
 import { replyOf, type RpeClient, RpeError } from "../../client";
 import { Badge, Banner, Button, Empty, PageHeader, Section } from "../../../frontend/components";
@@ -313,6 +314,8 @@ export interface TurnsRead {
   more: boolean;
   loading: boolean;
   problem: string | null;
+  /** Where the chat holds more than one reality, how many and the scene's, as its newest page said; null or absent for one alone. */
+  realities?: RealitiesHeld | null;
 }
 
 /**
@@ -346,7 +349,7 @@ export function readTurns(client: Pick<RpeClient, "call">, chat: string, limit: 
   /** `first`: the first read, the one `loading` waits for before any turn is held. */
   const newest = (first: boolean): void => {
     page(undefined).then(
-      (list) => show({ ...withNewest(read, list), problem: null, ...(first ? { loading: false } : {}) }),
+      (list) => show({ ...withNewest(read, list), realities: list.realities ?? null, problem: null, ...(first ? { loading: false } : {}) }),
       (error: unknown) => show({ problem: errorWords(error), ...(first ? { loading: false } : {}) }),
     );
   };

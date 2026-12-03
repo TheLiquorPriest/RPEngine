@@ -37,6 +37,8 @@ function routesOf(bed: Bed) {
     taps: routeAt(play, "/api/v1/chats/:chat/taps"),
     part: routeAt(gm, "/api/v1/chats/:chat/gm/parts/:part"),
     grid: routeAt(maps, "/api/v1/chats/:chat/maps/:place"),
+    moves: routeAt(maps, "/api/v1/chats/:chat/maps/:place/moves"),
+    keep: routeAt(gm, "/api/v1/chats/:chat/made/keep"),
   };
 }
 
@@ -82,6 +84,7 @@ describe("a chat of one reality", () => {
     const routes = routesOf(bed);
     expect((await callRoute(routes.realities, { params: { chat: CHAT }, user: USER })).realities).toEqual([{ id: "r1", name: doc.name, world: doc.name, scene: true }]);
     expect(await bed.state({ reality: "r1" })).toEqual(await bed.state());
+    expect("realities" in (await bed.state())).toBe(false);
     const roster = async (query: Record<string, string>) => entriesOf(await callRoute(routes.part, { params: { chat: CHAT, part: "roster" }, query, user: USER }));
     const plain = await roster({});
     expect(plain.length).toBeGreaterThan(0);
@@ -101,7 +104,13 @@ describe("a chat of two realities", () => {
     ]);
     const there = await bed.state({ reality: "r2" });
     expect({ worldId: there.worldId, revision: there.revision }).toEqual({ worldId: mirror.id, revision });
-    expect((await bed.state()).worldId).toBe(doc.id);
+    const scene = await bed.state();
+    expect(scene.worldId).toBe(doc.id);
+    // Each answer says how many realities the chat holds and the scene's, which the pages ask the list on.
+    expect([scene.realities, there.realities]).toEqual([
+      { count: 2, scene: "r1" },
+      { count: 2, scene: "r1" },
+    ]);
     const pov = async (query: Record<string, string>) => entriesOf(await callRoute(routes.part, { params: { chat: CHAT, part: "entities" }, query: { ...query, ids: doc.pov }, user: USER }))[0];
     const left = await pov({});
     expect({ away: left?.away, gone: left?.gone }).toEqual({ away: "r2", gone: true });
@@ -128,5 +137,19 @@ describe("a chat of two realities", () => {
     const made = s.ownerChanges(CHAT).slice(before);
     expect(made.length).toBeGreaterThan(0);
     expect(made.every((c) => c.reality === "r1")).toBe(true);
+  });
+
+  test("a map's change and Keep in the world, sent for a reality the scene is not in, are refused with nothing recorded or answered", async () => {
+    const bed = makeBed();
+    const { doc, at } = await twoRealities(bed);
+    const { moves, keep } = routesOf(bed);
+    const s = bed.store.user(USER);
+    const before = s.ownerChanges(CHAT).length;
+    const refusal = (error: unknown) => (error instanceof RouteError ? error.status : error);
+    expect(await callRoute(moves, { params: { chat: CHAT, place: at }, body: { who: doc.pov, square: [1, 1], reality: "r2" }, user: USER }).catch(refusal)).toBe(409);
+    expect(s.ownerChanges(CHAT).length).toBe(before);
+    const kept = (reality: string) => callRoute(keep, { params: { chat: CHAT }, body: { draft: { entities: {}, places: {} }, things: [], places: [], reality }, user: USER });
+    expect(await kept("r2").catch(refusal)).toBe(409);
+    expect(await kept("r1")).toMatchObject({ ops: [] });
   });
 });

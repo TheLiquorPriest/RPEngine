@@ -170,9 +170,11 @@ export function keptApp(deps: KeptDeps): Kept {
   const { timers } = deps;
   const clock = { set: (run: () => void, ms: number) => timers.setTimeout(run, ms), clear: (handle: unknown) => timers.clearTimeout(handle) };
   const stops: (() => void)[] = [];
-  // The world is read from the chat's state when a call asks for it, so it is the state's as it stands then (`state` is made below).
-  const reality = deps.reality ?? null;
-  const transport = keptTransport({ client: deps.client, chat: () => deps.chat.get(), world: () => state.get().view?.worldId ?? null, reality: () => reality, ...(deps.calls === undefined ? {} : { calls: deps.calls }) });
+  // The world is read from the chat's state when a call asks for it, so it is the state's as it stands then (`state` is made below); so
+  // is the scene's reality, which the App shows where it was given none and the chat holds more than one.
+  const picked = deps.reality ?? null;
+  const scene = (): string | null => state.get().view?.realities?.scene ?? null;
+  const transport = keptTransport({ client: deps.client, chat: () => deps.chat.get(), world: () => state.get().view?.worldId ?? null, reality: () => picked ?? scene(), looking: () => picked !== null && picked !== scene(), ...(deps.calls === undefined ? {} : { calls: deps.calls }) });
   stops.push(() => transport.close());
   // What RPE's live feed says of the chat the App is for reaches today's client as the pushes today's backend sent (each call file's `live`).
   const state = openChatState(
@@ -181,7 +183,7 @@ export function keptApp(deps: KeptDeps): Kept {
     (events) => {
       for (const event of events) transport.live(event);
     },
-    reality,
+    picked,
   );
   stops.push(() => state.stop());
   const client = new KeptClient(transport, { timers: clock }, state);

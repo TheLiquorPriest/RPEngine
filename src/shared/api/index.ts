@@ -3079,6 +3079,12 @@ export interface QuestStageRow {
   way: { to: string; fails: boolean } | null;
 }
 
+/** A chat's realities where it holds more than one: how many, and the scene's, by its id. */
+export interface RealitiesHeld {
+  count: number;
+  scene: string;
+}
+
 /** One reality of a chat as the pages offer it: its id, its name, the name of the world it is of, and whether the scene is in it. */
 export interface RealityShown {
   id: string;
@@ -4711,11 +4717,13 @@ export interface TurnSay {
   text: string;
 }
 
-/** A chat's turns, newest first. */
+/** A chat's turns, newest first; and, where the chat holds more than one reality, how many and the scene's. */
 export interface TurnsReply {
   turns: TurnRow[];
   /** Older turns remain. */
   more: boolean;
+  /** Where the chat holds more than one reality: how many, and the scene's; what a page asks the list of realities on, and again only when either changes. Left out for a chat of one reality. */
+  realities?: RealitiesHeld;
 }
 
 /** Where a turn or a run stands: running, or how it ended. A Settle now run owes no reply, so its ending with none (`no-reply`, and no error) is it settled. */
@@ -5826,11 +5834,11 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
-  /** Keep in the world: the draft patch that copies the picked places, then things, into the world's draft sent, each under its own id, with what would be kept, what skipped and why. The page sends the patch to Build's draft route. */
+  /** Keep in the world: the draft patch that copies the picked places, then things, into the world's draft sent, each under its own id, with what would be kept, what skipped and why. The page sends the patch to Build's draft route. Refused, with nothing answered, for a page that showed another reality than the one the scene is in: what is kept is the scene's. */
   "POST /api/v1/chats/:chat/made/keep": {
     params: { chat: string };
     query: Record<string, never>;
-    body: { draft: JsonValue; things: string[]; places: string[] };
+    body: { draft: JsonValue; things: string[]; places: string[]; reality?: string };
     reply: JsonValue;
     paged: false;
     long: false;

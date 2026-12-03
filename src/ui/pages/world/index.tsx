@@ -32,7 +32,8 @@ import { OwnValuesSection } from "./own";
 import { NodeTree, type WorldSlots } from "./parts";
 import { readDue, readNotApplied, readRealities, readWorld, type ValuesShown, WORLD_START, type WorldQuery } from "./read";
 import { DueItem, EditReality, NodeTools, RowTools } from "./tools";
-import { LookingNote, RealityPicker, realityLook } from "../../../frontend/realities";
+import { LookingNote, RealityPicker, realityLook, useOffered } from "../../../frontend/realities";
+import type { RealitiesHeld } from "../../../shared/state-view";
 
 export { readWorld, WORLD_START };
 export type { ValuesShown, WorldQuery, WorldResult } from "./read";
@@ -213,8 +214,10 @@ export function WorldPage(props: { chat: string; at?: readonly string[] }) {
   const [turns, setTurns] = useState<readonly TurnRow[] | null>(null);
   const [more, setMore] = useState(false);
   const [changes, setChanges] = useState(0);
-  // The reality he picked to look into (null: none, so the scene's); held by every view, as the turn is.
+  // The reality he picked to look into (null: none, so the scene's); held by every view, as the turn is. Where the chat holds more than
+  // one, its turns' list says how many and the scene's (`held`), which every view reads; none, and no list is asked for.
   const [picked, setPicked] = useState<string | null>(null);
+  const [held, setHeld] = useState<RealitiesHeld | null>(null);
   const reader = useRef<{ more(): void } | null>(null);
   // An address that names a level (a link from a panel) opens the tree there.
   const address = props.at?.join("\u0000") ?? "";
@@ -226,6 +229,7 @@ export function WorldPage(props: { chat: string; at?: readonly string[] }) {
     setRest({ depth: WORLD_START.depth, values: WORLD_START.values, turn: WORLD_START.turn });
     setDetail(null);
     setPicked(null);
+    setHeld(null);
     setShown({ answer: null, loading: true, problem: null });
     setTurns(null);
     setMore(false);
@@ -236,13 +240,14 @@ export function WorldPage(props: { chat: string; at?: readonly string[] }) {
       if (read.loading || read.problem !== null) return;
       setTurns(read.turns);
       setMore(read.more);
+      setHeld(read.realities ?? null);
     });
     reader.current = reading;
     return reading.stop;
   }, [chat, turnsAtATime]);
-  // The realities the chat holds at the turn shown: a picker only where it holds more than one.
-  const offered = useRead(() => readRealities(app.client, chat, rest.turn), [chat, rest.turn, changes]);
-  const look = realityLook(offered.value ?? [], picked);
+  // The realities the chat holds at the turn shown, read only where it holds more than one: a picker only then.
+  const offered = useOffered(held, () => readRealities(app.client, chat, rest.turn), `${chat}\u0000${rest.turn ?? ""}`);
+  const look = realityLook(offered, picked);
   // What the reads look into: another than the scene's, or none, so a chat of one reality, or one looking at the scene's, reads as it always did.
   const reality = look.looking ? look.shown : null;
   const tree = view === "tree";
@@ -282,7 +287,7 @@ export function WorldPage(props: { chat: string; at?: readonly string[] }) {
   const bars = (
     <>
       {bar}
-      <RealityPicker offered={offered.value ?? []} look={look} onPick={(id) => setPicked(id)} />
+      <RealityPicker offered={offered} look={look} onPick={(id) => setPicked(id)} />
       <LookingNote look={look} onScene={() => setPicked(null)} />
     </>
   );

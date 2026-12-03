@@ -3,11 +3,24 @@
 // it changes is changed in the scene's reality, and an edit says which reality the page showed when it was made (`owner-edits.ts`),
 // so one made on a page that showed another than the scene's is not recorded. A chat of one reality reads exactly as it always did.
 
-import { RouteError } from "../app";
+import { RouteError, shape } from "../app";
 import type { RevisionId } from "../shared/ids";
+import type { RealitiesHeld } from "../shared/state-view";
 import type { WorldDoc } from "../shared/world";
 import { inReality, realitiesOf, sceneOf } from "../store/realities";
 import type { RealityId, StoreState } from "../store/types";
+
+/** How the answers that carry it declare `RealitiesHeld`. */
+export const realitiesHeldShape = shape.optional(
+  shape.named("RealitiesHeld", "A chat's realities where it holds more than one: how many, and the scene's, by its id.", shape.object({ count: shape.whole(), scene: shape.text() })),
+  "Where the chat holds more than one reality: how many, and the scene's; what a page asks the list of realities on, and again only when either changes. Left out for a chat of one reality.",
+);
+
+/** How many realities `state` holds and the scene's, where it holds more than one; undefined for one alone. */
+export function realitiesHeld(state: StoreState): RealitiesHeld | undefined {
+  const others = Object.keys(state.others ?? {}).length;
+  return others === 0 ? undefined : { count: others + 1, scene: sceneOf(state) };
+}
 
 /** A reality as a page lists it: its id and name, the name of its world, and whether the scene is in it. */
 export interface RealityShown {

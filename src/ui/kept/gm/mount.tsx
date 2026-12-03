@@ -4,26 +4,33 @@
 // Where it stands (a section, an id in it) is the page's address: the page moves it in `place` and the view moves `place` back, as
 // Build's inner place moves. A link from a GM view to a character's page (`gmOpen`) opens them in People.
 
-import { useId } from "preact/hooks";
+import { useEffect, useId } from "preact/hooks";
+import { useApp as useToday } from "../../../frontend/app";
 import { Empty, IdsSurface, Tabs, tabPanel } from "../../../frontend/components";
 import { useGmFocus } from "../../../frontend/gm/ui";
 import { RealityNames } from "../../../frontend/gm/entity";
-import type { Store } from "../../store";
-import { useSelect } from "../../store";
+import type { RealitiesHeld } from "../../../shared/state-view";
+import type { Readable, Store } from "../../store";
+import { createStore, useSelect } from "../../store";
 import { type KeptEditorMount, type Limits, mountKept, useKeptEditor } from "../editor";
 import { GM_SECTIONS } from "./list";
 import type { GmPageSection, GmPlace } from "./section";
 
 /**
- * What the GM view is given to mount: what the Play view is, and where the page's address stands; the reality it shows where the chat
- * holds more than one (`reality`, fixed while it shows: the page mounts it again for another), whether that is another than the scene's
- * (`looking`: it only looks, and offers no edit), and the chat's realities, to name where one away went.
+ * What the GM view is given to mount: what the Play view is, and where the page's address stands; the reality it shows where the page
+ * picked another than the scene's (`reality`, fixed while it shows: the page mounts it again for another, and `looking`: it only looks,
+ * and offers no edit); the names of the chat's realities, to name where one away went; and what to tell the page of the realities the
+ * chat's state says it holds (`onHeld`: null for one alone), so the page asks their list only then.
  */
 export interface GmMount extends KeptEditorMount {
   place: Store<GmPlace>;
   looking?: boolean;
-  realities?: readonly { id: string; name: string }[];
+  names?: Readable<ReadonlyMap<string, string>>;
+  onHeld?(held: RealitiesHeld | null): void;
 }
+
+/** No names of realities: a chat of one reality, or a view mounted with none. */
+const NO_NAMES: Readable<ReadonlyMap<string, string>> = createStore<ReadonlyMap<string, string>>(new Map());
 
 /** The section the address names; the first when it names none, or one there is not. */
 export function sectionAt(sections: readonly GmPageSection[], id: string | null): GmPageSection | undefined {
@@ -54,11 +61,16 @@ function GmBody(props: { mount: GmMount; limits: Limits; section: GmPageSection;
 
 function GmView(props: { mount: GmMount; limits: Limits }) {
   const place = useSelect(props.mount.place, (p) => p);
+  const names = useSelect(props.mount.names ?? NO_NAMES, (n) => n);
+  // What the chat's state says of its realities, told to the page as it changes: the page asks their list only where there are more than one.
+  const held = useSelect(useToday().sync, (s) => s.view?.realities ?? null);
+  const { onHeld } = props.mount;
+  useEffect(() => onHeld?.(held), [held?.count, held?.scene]);
   const section = sectionAt(GM_SECTIONS, place.section);
   if (section === undefined) return <Empty icon="sliders">This build has no GM sections.</Empty>;
   return (
     <IdsSurface.Provider value={true}>
-      <RealityNames.Provider value={new Map((props.mount.realities ?? []).map((r) => [r.id, r.name]))}>
+      <RealityNames.Provider value={names}>
         <GmBody mount={props.mount} limits={props.limits} section={section} place={place} />
       </RealityNames.Provider>
     </IdsSurface.Provider>

@@ -45,7 +45,7 @@ import { talkRoutes } from "./talk-routes";
 import { worldRoutes } from "./world-routes";
 import { type ChangeView, chatsReply, fileReply, folderReply, goOnAsk, goOnReply, haltedReply, letGoReply, requestReply, type RunView, settleReply, stopReply, type TurnFileEntry, turnReply, turnsReply, valuesShown, worldReply } from "./shapes";
 import { haltedShownOf } from "./resume";
-import { stateIn } from "../play/realities";
+import { realitiesHeld, stateIn } from "../play/realities";
 import { FEEDBACK_CONFIRMED, FEEDBACK_CORRECTED, FEEDBACK_TOLD, NO_SESSION } from "./turns";
 
 /** What the world's tree shows when the page names nothing: the world, one level in, each level with its own values. */
@@ -415,7 +415,11 @@ export function turnOps(deps: TurnRoutesDeps) {
     turnOf,
     filesOf,
     read: turnRead,
-    /** A chat's turns, newest first, each with what its runs spent together, the jobs its runs started, what the kept rows of its calls weigh, and each of its runs by itself; `before` is a turn's id, and older ones follow it. */
+    /**
+     * A chat's turns, newest first, each with what its runs spent together, the jobs its runs started, what the kept rows of its calls
+     * weigh, and each of its runs by itself; `before` is a turn's id, and older ones follow it. Where the chat holds more than one reality,
+     * how many and the scene's beside them, which the World page offers its realities on.
+     */
     async list(user: string, chat: string, ask: { limit?: number | undefined; before?: string | undefined }) {
       const { turnsPage } = await turnSettings(turns.files, { user, chat, session: NO_SESSION }, turns.env.log);
       const limit = Math.min(ask.limit ?? turnsPage.size, turnsPage.most);
@@ -430,7 +434,9 @@ export function turnOps(deps: TurnRoutesDeps) {
         ...summary(user, chat, r, jobs, weighed),
         runs: turns.runs.ofTurn(user, r.turn).map((run, i) => ({ nth: i + 1, kind: run.kind, status: run.status, error: run.error, timings: momentsOf(run), usage: run.usage ?? NO_USAGE })),
       });
-      return { turns: listed.map(rowOf), more: kept.length > limit };
+      const s = turns.store.user(user);
+      const held = s.chat(chat)?.world == null ? undefined : realitiesHeld(s.headState(chat).state);
+      return { turns: listed.map(rowOf), more: kept.length > limit, ...(held === undefined ? {} : { realities: held }) };
     },
     /** The whole of a turn's folder, every level down, each entry with its size; none for a turn that has no folder. */
     async files(user: string, chat: string, turn: string) {

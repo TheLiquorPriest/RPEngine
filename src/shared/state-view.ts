@@ -430,6 +430,12 @@ export interface ControlsView {
   offstage: OffstageSettings;
 }
 
+/** A chat's realities as its answers carry them where it holds more than one: how many, and the scene's, by its id. */
+export interface RealitiesHeld {
+  count: number;
+  scene: string;
+}
+
 export interface StateView {
   v: 1;
   chatId: ChatId;
@@ -470,6 +476,11 @@ export interface StateView {
   packs: Record<PackId, number>;
   /** The attached revision's money display; format amounts with `formatMoney` from `shared/world`. */
   currency: WorldCurrency | null;
+  /**
+   * Where the chat holds more than one reality (plan §6.6): how many, and the scene's: what the pages ask the list of realities on, and
+   * again only when either changes. Absent for a chat of one reality, whose view is what it always was.
+   */
+  realities?: RealitiesHeld;
   /**
    * What the GM page shows changes only with this (`gmKeyOf`): the state as the GM view reads it,
    * the chain's edits and the held and refused writes. A status flip, a message sent or a chip

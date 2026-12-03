@@ -3,7 +3,9 @@
 // changes is changed where the scene is, so its edits are not offered while it shows another, and the note says so. A chat of one
 // reality shows neither.
 
+import { useEffect, useState } from "preact/hooks";
 import type { RealityShown } from "../shared/api";
+import type { RealitiesHeld } from "../shared/state-view";
 import { Banner, Button, Field } from "./components";
 
 /** A reality as RPE offers it (`GET /api/v1/chats/:chat/realities`): its id and name, the name of its world, and whether the scene is in it. */
@@ -28,6 +30,33 @@ export function realityLook(offered: readonly RealityOffered[], picked: string |
   if (scene === undefined || offered.length < 2) return { shown: null, looking: false, named: null };
   const shown = offered.find((r) => r.id === picked) ?? scene;
   return { shown: shown.id, looking: shown.id !== scene.id, named: { shown, scene } };
+}
+
+/** No realities offered: the same list each time, so what depends on it does not change. */
+const NONE: readonly RealityOffered[] = [];
+
+/**
+ * The realities a page offers: read with `read` only where what the page already reads says the chat holds more than one (`held`),
+ * once, and again only when their count, the scene's reality or `scope` (the chat, the turn shown) changes. None, and no request, for a
+ * chat of one reality.
+ */
+export function useOffered(held: RealitiesHeld | null | undefined, read: () => Promise<RealityOffered[]>, scope: string): readonly RealityOffered[] {
+  const key = held === null || held === undefined ? null : `${scope}\u0000${held.count}\u0000${held.scene}`;
+  const [offered, setOffered] = useState<{ key: string; list: readonly RealityOffered[] } | null>(null);
+  useEffect(() => {
+    if (key === null) return;
+    let live = true;
+    read().then(
+      (list) => {
+        if (live) setOffered({ key, list });
+      },
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [key]);
+  return key !== null && offered?.key === key ? offered.list : NONE;
 }
 
 /** A reality as the picker names it: its name, with its world's where that differs, and the scene's marked. */
