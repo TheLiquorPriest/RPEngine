@@ -31,6 +31,7 @@ import { BLANK_REVISION, clockRecorded } from "./blank";
 import { answers } from "./due";
 import { standing } from "./facts";
 import { aboutOf, type FoldEnv } from "./fold";
+import { sceneOf } from "./realities";
 import type { HeadRead, UserStore } from "./store";
 import { LANES, STORE_OPS, StoreInputError, type ChangeRow, type Mark, type StoreState, type UnsettledChange } from "./types";
 import { factFields, HORIZON, markFields, type TreeView, type ViewReading } from "./view";
@@ -198,7 +199,16 @@ export interface WorldStateBlock {
   tokens: number;
   /** The drawn layer's version of each grid this block printed it for, by grid: the session keeps them and gives them back as `drawnGiven`. */
   drawnShown: Record<string, string>;
+  /** The scene's reality, where the chat holds more than one; absent where it holds one. The layout reads it as the field `reality`. */
+  reality?: SceneReality;
 }
+
+/** The scene's reality as the world state names it: its id and name, and its world's id, name and the revision in force. */
+export type SceneReality = {
+  id: string;
+  name: string;
+  world: { id: string; name: string; revision: string };
+};
 
 const SOFT_PRECISION = new Set<string>(["approximate", "vague", "unknown"]);
 const SOFT_STANDING = new Set<string>(["proposed", "assumed"]);
@@ -442,9 +452,12 @@ export function worldState(store: UserStore, input: WorldStateInput): WorldState
       .join("\n");
     if (s !== "horizon") used += (texts[s] ?? "").length;
   }
-  const text = part.body.render(part.header, texts).trim();
-  input.rendered?.({ ...texts });
-  return { text, sections, tokens: Math.ceil(used / input.charsPerToken), drawnShown };
+  // The scene's reality, where the chat holds more than one (plan §6.6): a field the layout may word; the sections stay the scene's.
+  const reality: SceneReality | undefined = state.others === undefined ? undefined : { id: sceneOf(state), name: state.reality?.name ?? view.world.name, world: { id: view.world.id, name: view.world.name, revision: state.world.revision } };
+  const fields = reality === undefined ? texts : { ...texts, reality };
+  const text = part.body.render(part.header, fields).trim();
+  input.rendered?.({ ...fields });
+  return { text, sections, tokens: Math.ceil(used / input.charsPerToken), drawnShown, ...(reality === undefined ? {} : { reality }) };
 }
 
 /** What a line takes of the budget: its words and the line break after them; nothing for a kind the layout does not word. */

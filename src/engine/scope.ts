@@ -295,16 +295,28 @@ export function placeOfEntity(state: { entities: Record<EntityId, EntityState> }
 export const GONE_FIELD = "gone";
 
 /**
- * Whether an entity is out of the world: a GM removed it (its `gone` field), or it is inside
- * something that was. It stays in state, so Undo and Restore bring it back whole, but no player
- * view, palette or simulation process sees it; the GM view lists it as gone.
+ * The field the store writes on what travelled out of a reality (plan §6.6): the id of the reality it went to. It stays in the reality it
+ * left, owning what it owned, and is present only where it went; nothing else writes it.
+ */
+export const AWAY_FIELD = "reality_away";
+
+/** The reality an entity travelled to from this one, where it is away (`AWAY_FIELD`); null where it is not. */
+export function awayTo(e: Pick<EntityState, "fields"> | undefined): string | null {
+  const v = e?.fields[AWAY_FIELD];
+  return typeof v === "string" && v !== "" ? v : null;
+}
+
+/**
+ * Whether an entity is out of the world: a GM removed it (its `gone` field), it travelled to another reality (`AWAY_FIELD`), or it is
+ * inside something that did either. It stays in state, so Undo and Restore bring it back whole, but no player view, palette or
+ * simulation process sees it; the GM view lists it as gone.
  */
 export function isGone(state: { entities: Record<EntityId, EntityState> }, id: EntityId): boolean {
   let cur: EntityId | undefined = id;
   for (let guard = 0; cur && guard < 32; guard++) {
     const e: EntityState | undefined = own(state.entities, cur);
     if (!e) return false;
-    if (e.fields[GONE_FIELD] === true) return true;
+    if (e.fields[GONE_FIELD] === true || awayTo(e) !== null) return true;
     cur = e.relations.find((r) => r.type === "in" || r.type === "on")?.to;
   }
   return false;
