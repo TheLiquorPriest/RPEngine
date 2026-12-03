@@ -59,6 +59,7 @@ secret_refused: Operation {{n}} ({{op}}): the secret {{secret}} cannot be held b
 self_teller: Operation {{n}} ({{op}}): {{who}} was named as the one who told {{who}}; it is kept as first hand.
 plays_none: {{tool}} is a character's own, and this agent plays no one.
 own_other: {{tool}} reads your own record and nobody else's: you are {{who}}, and you asked for {{asked}}. What you know of anyone else is what your own memories, relationships and knowledge hold of them.
+who_member: {{tool}} acts for one member of the group at a time, named in who, so nothing was done.{{#asked}} {{asked}} is not one of them.{{/asked}}{{#members}} The members: {{members}}.{{/members}}{{^members}} No one is cast in the group now.{{/members}}
 own_parts: These are the parts of your record, each with how many entries it holds{{#sized}} and their size whole, in tokens{{/sized}}. {{tool}} with a part reads it: by id, day, scene, name, subject or tier as the part takes, and with how gist each entry by its gist.
 own_not_by: {{part}} is not read by {{field}}.{{#takes}} It is read by {{takes}}.{{/takes}}{{^takes}} It is read whole, or with how gist.{{/takes}}
 own_none: You hold nothing in {{part}}{{#narrowed}} that matches{{/narrowed}}.

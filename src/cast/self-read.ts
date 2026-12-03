@@ -7,7 +7,7 @@
 //
 // It acts for the character the calling agent plays (`AgentRef.plays`) and for no one else: asked of another character, or by an agent
 // that plays nobody, it answers with why not, and an id that is none of the character's own is answered as one it does not have,
-// whoever's it is. What it answers is what the character may know: every entry is made by `zoom.ts` (a perception from the fields
+// whoever's it is. An ensemble's agent reads the one member of its group `who` names, and is told the members where it names none. What it answers is what the character may know: every entry is made by `zoom.ts` (a perception from the fields
 // that reached the character alone), a memory is shown as the character's own answers show it (a faded one by its gist: `recall`
 // is what brings one back in full), and a perception it has taken in is not read again here, since its memories hold what it kept.
 // It reads only: it picks by the record's own marks, names, dates and words, never by what an entry means, and answers in the
@@ -21,7 +21,7 @@ import { type CastCall, type CastToolSpec, nearIds } from "./kit";
 import { memoryView } from "./memories";
 import { memoriesNow, type Tier } from "./memory";
 import { perceivedTurn } from "./perceive";
-import { findCharacter, nameKey } from "./record";
+import { nameKey } from "./record";
 import { towardOf } from "./refs";
 import { worldAt } from "./secrets";
 import { type Self, selfOr } from "./self";
@@ -141,12 +141,11 @@ async function selfRead(args: JsonObject, call: CastCall): Promise<Reply> {
     return typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
   };
 
-  // The character the calling agent plays, and no other: an agent that plays nobody is told so, and one asked of anyone else is told why not.
-  const self = selfOr(call, reply);
+  // The character the calling agent plays, and no other: an agent that plays nobody is told so, and one asked of anyone else is told why
+  // not; an ensemble's agent reads the member `who` names, and is told the members' names where it names none of them.
+  const self = selfOr(call, reply, args.who);
   if (self === null) return reply;
   const { db } = call.deps.store;
-  const asked = said("who");
-  if (asked !== undefined && findCharacter(db, call.scope.user, self.reading.chats, asked)?.id !== self.character.id) return reply.line("own_other", { tool: call.tool, who: self.character.name, asked }).fail();
 
   const own: OwnReading = { store: call.deps.store, user: call.scope.user, chat: call.scope.chat, chats: self.reading.chats, turn: call.scope.turn ?? null, job: call.agent.job ?? null, record: self.reading.record, clock: self.reading.clock };
   const { tokens } = call.deps;

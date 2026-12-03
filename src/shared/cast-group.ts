@@ -7,3 +7,12 @@
 export function groupKey(name: string): string {
   return name.trim().normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{M}\p{N}]/gu, "-");
 }
+
+/**
+ * The agent definition whose standing session plays a group (its key `ensemble:<key>`, its agents' `plays` the group's key): RPE never
+ * reads that `plays` as a character, so a group named as a person is named never acts for that person.
+ */
+export const ENSEMBLE_DEFINITION = "ensemble";
+
+/** The words that name a group to `NamesPort.played` whatever else they could name: `ensemble:<name or key>`. */
+export const ENSEMBLE_PREFIX = `${ENSEMBLE_DEFINITION}:`;

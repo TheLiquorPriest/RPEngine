@@ -246,23 +246,40 @@ function heldText(lines: LinesPart | undefined, held: { secrets: readonly HeldSe
  * The `index:known-to-self` block for an agent: the lore bound as known to the character it plays
  * (`LoreIndex.knownTo`), each entry's line and its text, worded by the lines in force, then the secrets
  * it holds, within the budget (`LoreIndex.held`); the part's line that says there is none, when there
- * is neither. Nothing for an agent that plays no one in the chat's world.
+ * is neither. Nothing for an agent that plays no one in the chat's world. Given `members` (an
+ * ensemble's agent, which plays a group and never a character), each member's under the member's name
+ * (`known_member`), a member with none of it by `known_member_none`, and with no members, `known_none`.
  */
-export async function loreKnownBlock(index: LoreIndex, at: LoreAt, agent: AgentRef, guidance: Guidance): Promise<string> {
-  const known = agent.plays === undefined ? null : await index.knownTo(at, agent.plays);
-  const held = agent.plays === undefined || known === null ? null : await index.held(at, agent.plays);
-  if (known === null || held === null) return "";
+export async function loreKnownBlock(index: LoreIndex, at: LoreAt, agent: AgentRef, guidance: Guidance, members?: readonly { id: string; name: string }[]): Promise<string> {
   const lines = await loreLines(guidance);
-  const secrets = heldText(lines, held);
-  if (known.length === 0 && secrets === "") return loreLine(lines, "known_none") ?? "";
+  if (members === undefined) {
+    const own = agent.plays === undefined ? null : await knownOf(index, at, agent.plays, lines);
+    return own === null ? "" : own.none ? (loreLine(lines, "known_none") ?? "") : own.text;
+  }
+  if (members.length === 0) return loreLine(lines, "known_none") ?? "";
+  const out: string[] = [];
+  for (const member of members) {
+    const own = await knownOf(index, at, member.id, lines);
+    const block = own === null || own.none ? loreLine(lines, "known_member_none", { name: member.name }) : own.text;
+    out.push([loreLine(lines, "known_member", { name: member.name }), block].filter((part) => part !== undefined).join("\n\n"));
+  }
+  return out.join("\n\n");
+}
+
+/** What `plays` may know of the lore as its own, laid out as `loreKnownBlock` says, and whether that is none of it; null where it is no one of the chat's world. */
+async function knownOf(index: LoreIndex, at: LoreAt, plays: string, lines: LinesPart | undefined): Promise<{ text: string; none: boolean } | null> {
+  const known = await index.knownTo(at, plays);
+  const held = known === null ? null : await index.held(at, plays);
+  if (known === null || held === null) return null;
   const out: string[] = [];
   for (const e of known) {
     const fields = { id: e.id, title: e.title, source: e.source, keys: listField(e.keys), text: e.text };
     const parts = ["known_entry", "known_text"].flatMap((name) => loreLine(lines, name, fields) ?? []);
     if (parts.length > 0) out.push(parts.join("\n"));
   }
+  const secrets = heldText(lines, held);
   if (secrets !== "") out.push(secrets);
-  return out.join("\n\n");
+  return { text: out.join("\n\n"), none: known.length === 0 && secrets === "" };
 }
 
 // ---------------------------------------------------------------- answers

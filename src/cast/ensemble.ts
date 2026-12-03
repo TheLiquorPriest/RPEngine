@@ -1,0 +1,106 @@
+// An ensemble (plan 3.2.2 §2.1.6): one standing session, keyed `ensemble:<key>`, that plays the supporting characters whose casting
+// names one group. Its agents' `plays` is the group's key and never a character, so a group named as a person is named never acts for
+// that person: each of its own tools acts for the one member a call names (`who`), each of its views is one member's, made from what
+// that member may know, and the lore reads it as all its members together. Who the members are is read from the castings at the
+// reading, as everything of the cast is, so a group follows the path as the session it names does.
+
+import type { AgentRef } from "rp-harness/contract";
+import { ENSEMBLE_DEFINITION, ENSEMBLE_PREFIX, groupKey } from "../shared/cast-group";
+import type { Store } from "../store";
+import { castAt } from "./path";
+import { CastRecord, type Character, castOn, charactersOf, chatLine, findCharacter, type Member, nameKey } from "./record";
+
+export { ENSEMBLE_DEFINITION, ENSEMBLE_PREFIX };
+
+/** Whether an agent plays a group: one of the definition `ensemble`, whatever its `plays` says. */
+export function playsGroup(agent: Pick<AgentRef, "definition">): boolean {
+  return agent.definition === ENSEMBLE_DEFINITION;
+}
+
+/** A group of the cast on a reading: its key (its session's is `ensemble:<key>`), its name as the first of its members' castings writes it, and its members in the cast's order. */
+export interface Group {
+  key: string;
+  name: string;
+  members: Member[];
+}
+
+/** The groups the castings on a reading name, by key. A name of no letter or digit at all names no group. */
+export function groupsOn(record: CastRecord, characters: readonly Character[]): Map<string, Group> {
+  const out = new Map<string, Group>();
+  for (const member of castOn(record, characters)) {
+    if (member.group === null) continue;
+    const key = groupKey(member.group);
+    if (!/[\p{L}\p{N}]/u.test(key)) continue;
+    const group = out.get(key);
+    if (group === undefined) out.set(key, { key, name: member.group, members: [member] });
+    else group.members.push(member);
+  }
+  return out;
+}
+
+/** The member of a group that words name, by the character's id or its name; null for anyone else. */
+export function memberNamed(group: Pick<Group, "members">, who: string): Member | null {
+  const said = who.trim();
+  if (said === "") return null;
+  return group.members.find((m) => m.character.id === said) ?? group.members.find((m) => nameKey(m.character.name) === nameKey(said)) ?? null;
+}
+
+/** The cast at a reading of a chat (its turn, or its head; a job's own writes read at once): its record and its characters, along the chat's line. Null for a chat the store does not hold, or a turn it does not hold of that chat. */
+export function castHere(store: Store, user: string, chat: string, turn: string | null, job: string | null = null): { record: CastRecord; characters: Character[]; chats: string[] } | null {
+  const u = store.user(user);
+  if (u.chat(chat) === null || (turn !== null && u.turn(turn)?.chat !== chat)) return null;
+  const chats = chatLine(u, chat);
+  return { record: CastRecord.read(store, user, castAt(u, chat, turn), job), characters: charactersOf(store.db, user, chats), chats };
+}
+
+/** The group `words` name at a reading (its name or its key, `ensemble:` before either or not); null where no casting there names it. */
+export function groupAt(store: Store, user: string, chat: string, turn: string | null, words: string, job: string | null = null): Group | null {
+  const here = castHere(store, user, chat, turn, job);
+  if (here === null) return null;
+  return groupsOn(here.record, here.characters).get(groupKey(unprefixed(words))) ?? null;
+}
+
+/** Words for a group without the prefix that marks them so. */
+function unprefixed(words: string): string {
+  const said = words.trim();
+  return said.toLowerCase().startsWith(ENSEMBLE_PREFIX) ? said.slice(ENSEMBLE_PREFIX.length).trim() : said;
+}
+
+/**
+ * What `plays` names (`NamesPort.played`) at a scope's reading, as the session a definition plays is keyed by: a character by its id, or a
+ * group by its key, each with its name. Told the definition: `ensemble` plays a group and nothing else; any other, a character and
+ * nothing else. Told none: words written `ensemble:<name or key>` name a group alone; other words a character by its id or name where
+ * one answers, else a group by its key or name (plan 3.2.2 part 7, point 25). None where nothing answers.
+ */
+export function playedAt(store: Store, scope: { user: string; chat?: string; turn?: string }, plays: string, definition?: string): { id: string; name: string } | undefined {
+  if (scope.chat === undefined || plays.trim() === "") return undefined;
+  const { chat } = scope;
+  // The castings are read only where a group is looked for: a character is found by the cast's own lookup, as it always was.
+  const group = (words: string): { id: string; name: string } | undefined => {
+    const found = groupAt(store, scope.user, chat, scope.turn ?? null, words);
+    return found === null ? undefined : { id: found.key, name: found.name };
+  };
+  const character = (words: string): { id: string; name: string } | undefined => {
+    const found = findCharacter(store.db, scope.user, chatLine(store.user(scope.user), chat), words);
+    return found === null ? undefined : { id: found.id, name: found.name };
+  };
+  if (definition === ENSEMBLE_DEFINITION) return group(plays);
+  if (definition !== undefined) return character(plays);
+  if (plays.trim().toLowerCase().startsWith(ENSEMBLE_PREFIX)) return group(plays);
+  return character(plays) ?? group(plays);
+}
+
+/** A text's words, lower case, each between spaces, so a name is found as whole words. */
+const wordsOf = (text: string): string => ` ${text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `;
+
+/**
+ * The members a stretch plays now (plan 3.2.2 §2.1.6): those on stage (`present`, by the names the stage gives) and those the moment
+ * names, by name or id as whole words (`said`: the task it was handed, the message that continues it), in the cast's order. Code
+ * matches names; it never reads what a text means.
+ */
+export function membersInPlay(group: Pick<Group, "members">, present: readonly string[], said: readonly string[]): Member[] {
+  const here = new Set(present.map(nameKey));
+  const words = wordsOf(said.join(" "));
+  const named = (w: string): boolean => wordsOf(w).trim() !== "" && words.includes(wordsOf(w));
+  return group.members.filter((m) => here.has(nameKey(m.character.name)) || named(m.character.name) || named(m.character.id));
+}

@@ -60,7 +60,7 @@ async function mindSet(args: JsonObject, call: CastCall): Promise<Reply> {
   const reply = call.reply();
   const list = listOf(args.entries);
   if (list.length === 0) return reply.line("no_entries_sent", {}).fail();
-  const self = selfOr(call, reply);
+  const self = selfOr(call, reply, args.who);
   if (self === null) return reply;
   const items: ItemRead[] = [];
   const writes: CastWrite[] = [];
@@ -100,7 +100,7 @@ export const MIND_SET: CastToolSpec = {
   family: "cast",
   tier: "write",
   lane: CAST_LANE,
-  properties: { entries: { type: "array", items: { type: "object", properties: unchecked(ENTRY_READS.reads) } } },
+  properties: { who: {}, entries: { type: "array", items: { type: "object", properties: unchecked(ENTRY_READS.reads) } } },
   required: [],
   example: {
     entries: [
@@ -117,7 +117,7 @@ async function relate(args: JsonObject, call: CastCall): Promise<Reply> {
   const reply = call.reply();
   const list = listOf(args.relationships);
   if (list.length === 0) return reply.line("no_relationships_sent", {}).fail();
-  const self = selfOr(call, reply);
+  const self = selfOr(call, reply, args.who);
   if (self === null) return reply;
   const items: ItemRead[] = [];
   const writes: CastWrite[] = [];
@@ -160,7 +160,7 @@ export const RELATE: CastToolSpec = {
   family: "cast",
   tier: "write",
   lane: CAST_LANE,
-  properties: { relationships: { type: "array", items: { type: "object", properties: unchecked(RELATIONSHIP_READS.reads) } } },
+  properties: { who: {}, relationships: { type: "array", items: { type: "object", properties: unchecked(RELATIONSHIP_READS.reads) } } },
   required: [],
   example: { relationships: [{ with: "Wren", text: "She lied to me about the causeway, and I still want her safe.", trust: -10, warmth: 30 }] },
   run: relate,
