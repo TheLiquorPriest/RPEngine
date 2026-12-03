@@ -14,6 +14,10 @@ const OWN_CSS = `
 .rpe-line{margin:0;overflow-wrap:anywhere}
 /* A page lays itself out by its own width, never the window's: the drawer is a narrow column in a wide window. */
 .rpe-page{gap:var(--lre-s3);container-type:inline-size}
+/* The Turn page's heading: where its titles (the status badge never breaks) and its buttons do not fit side by side, the buttons go to a line of their own under them, at the right; on a wide page nothing moves. */
+.rpe-page[data-page=turn]>.lre-page-header{flex-wrap:wrap;row-gap:var(--lre-s1)}
+.rpe-page[data-page=turn]>.lre-page-header>.lre-page-titles{flex:1 1 12rem;min-width:auto}
+.rpe-page[data-page=turn]>.lre-page-header>.lre-page-actions{flex-wrap:wrap;justify-content:flex-end;margin-left:auto;max-width:100%}
 .rpe-meta{font-size:var(--lre-fs-sm);color:var(--lre-muted);overflow-wrap:anywhere}
 .rpe-caption{font-size:var(--lre-fs-xs);font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--lre-muted)}
 .rpe-stats{display:flex;flex-wrap:wrap;gap:var(--lre-s1) var(--lre-s3);font-size:var(--lre-fs-sm);color:var(--lre-muted)}

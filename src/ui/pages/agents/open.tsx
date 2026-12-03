@@ -16,7 +16,7 @@ import type { RowActions } from "../settings/row";
 import { windowOfModel } from "../run-usage";
 import { AgentForm } from "./form";
 import { HandedSection } from "./handed";
-import { type Field, ownLevel, sourceWords } from "./profiles";
+import { type Field, ownLevel, sentWords, sourceWords } from "./profiles";
 import { AgentSettings } from "./settings";
 
 /** What a name in `given:` is, in words, by the kind the route gives it. */
@@ -75,13 +75,10 @@ function ModelSection(props: { agent: ListedDefinition; settings: readonly Setti
       <p class="rpe-line" data-effort>
         {run.effort === null ? (
           "Its effort is left to its provider's own default"
-        ) : run.sent !== null && run.sent !== run.effort ? (
-          <>
-            It is set to think at <strong>{run.effort}</strong>; its model has no level so high, so it is sent <strong>{run.sent}</strong>
-          </>
         ) : (
           <>
             It is set to think at <strong>{run.effort}</strong>
+            {sentWords(run) === null ? "" : `; it is ${sentWords(run)}`}
           </>
         )}{" "}
         <span class="rpe-meta">({from("effort")})</span>.{agent.model === undefined || agent.model === "default" ? "" : ` Its header names the connection ${agent.model}.`}
