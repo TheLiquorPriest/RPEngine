@@ -24,8 +24,8 @@ const GLOBAL_ONLY = (): WriteLevel[] => ["global"];
 /** The kinds with no folder at a character's level (RPE's `layout.ts`: a character level holds agents, rules, skills and workflows). */
 const NOT_CHARACTER = (chat: string | null): WriteLevel[] => (chat === null ? ["global"] : ["global", "chat"]);
 
-/** The folders of guidance a level keeps: the shipped and global levels under dot names (`.agents/`), a character's and a chat's under plain ones (`agents/`). Workflows are `workflows/` at every level. */
-export function guidanceFolder(level: LayerLevel, kind: "agents" | "rules" | "skills" | "hooks" | "prompts" | "tools"): string {
+/** The folders of guidance a level keeps: the shipped and global levels under dot names (`.agents/`), a character's and a chat's under plain ones (`agents/`). */
+export function guidanceFolder(level: LayerLevel, kind: "agents" | "rules" | "skills" | "hooks" | "prompts" | "tools" | "workflows"): string {
   return level === "shipped" || level === "global" ? `.${kind}` : kind;
 }
 
@@ -39,7 +39,7 @@ export const KINDS: readonly FileKind[] = [
   { id: "skill", words: "A skill", named: true, at: (name, level) => `${guidanceFolder(level, "skills")}/${name}/SKILL.md`, levels: ALL },
   { id: "agent", words: "An agent's definition", named: true, at: (name, level) => `${guidanceFolder(level, "agents")}/${name.replace(/\.md$/, "")}.md`, levels: ALL },
   { id: "hooks", words: "A hook file", named: false, at: (_name, level) => `${guidanceFolder(level, "hooks")}/hooks.yml`, levels: NOT_CHARACTER },
-  { id: "workflow", words: "A workflow", named: true, at: (name) => `workflows/${name.replace(/\.md$/, "")}.md`, levels: ALL },
+  { id: "workflow", words: "A workflow", named: true, at: (name, level) => `${guidanceFolder(level, "workflows")}/${name.replace(/\.md$/, "")}.md`, levels: ALL },
   { id: "prompt", words: "A prompt part", named: true, at: (name, level) => `${guidanceFolder(level, "prompts")}/${name.replace(/\.md$/, "")}.md`, levels: NOT_CHARACTER },
   { id: "tool-guide", words: "A tool's description", named: true, at: (name, level) => `${guidanceFolder(level, "tools")}/${name.replace(/\.md$/, "")}.md`, levels: NOT_CHARACTER },
   { id: "tool-manifest", words: "A tool manifest (mcp.json, an HTTP tool, a command tool)", named: true, at: (name) => `.tools/${name.replace(/\.json$/, "")}.json`, levels: GLOBAL_ONLY },

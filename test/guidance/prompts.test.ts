@@ -24,6 +24,7 @@ const NOTICES: Record<string, Record<string, unknown>> = {
   file_changed: { path: "WRITING.md" },
   file_off: { path: "WRITING.md" },
   skills_changed: { listed: true },
+  workflows_changed: { listed: true },
   guidance_changed: { changed: "WRITING.md, TURN.md", off: "SIMULATION.md", skills: true },
   migrated_chat: { carried: "Its cast came over whole." },
   unplayed: { range: "12 to 14", why: [{ message: 13, why: "a restart cut off the earlier build's turn for it" }] },
