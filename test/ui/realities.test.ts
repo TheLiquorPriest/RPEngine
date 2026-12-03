@@ -6,7 +6,7 @@ import { describe, expect, test } from "bun:test";
 import { h, render } from "preact";
 import { act } from "preact/test-utils";
 import { type App, AppContext as KeptContext } from "../../src/frontend/app";
-import { LookingNote, RealityPicker, type RealityOffered, realityLook } from "../../src/frontend/realities";
+import { LookingNote, RealityNamed, RealityPicker, type RealityOffered, realityLook } from "../../src/frontend/realities";
 import { shippedTexts } from "../../src/iface/index";
 import { MapPanel } from "../../src/packs/space/ui/map";
 import { gmRoutes } from "../../src/play/gm-read";
@@ -56,6 +56,15 @@ describe("the realities a page offers", () => {
     expect(note.map((b) => b.title)).toEqual(["Looking at The Mirror"]);
     expect(note[0]?.text).toContain("The scene is in The Hollow");
     expect(expand(h(LookingNote, { look: realityLook(offered, null) }))).toBeNull();
+  });
+
+  test("the Map's bar names the reality its map is of, in the picker's words: the scene's at first, the one looked into once picked; nothing for a chat of one reality", () => {
+    const offered = [HOLLOW, MIRROR];
+    expect(textOf(expand(h(RealityNamed, { look: realityLook(offered, null) })))).toBe("The Hollow (the scene)");
+    const looked = expand(h(RealityNamed, { look: realityLook(offered, "r2") }));
+    expect(textOf(looked)).toBe("The Mirror · Mirror Vale");
+    expect(elements(looked)[0]?.props["data-reality-shown"]).toBe("r2");
+    expect(expand(h(RealityNamed, { look: realityLook([HOLLOW], null) }))).toBeNull();
   });
 });
 

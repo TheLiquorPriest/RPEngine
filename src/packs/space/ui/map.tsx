@@ -19,7 +19,7 @@ import { WaitingPress } from "../../../ui/kept/waiting";
 import { Empty, IconButton, JsonView, List, ListRow, Section, Seg, useBusy } from "../../../frontend/components";
 import { formatMinutes } from "../../../frontend/format";
 import { isRecord, type JsonValue } from "../../../shared/json";
-import { LookingNote, RealityPicker, type RealityLook, realityLook, type RealityOffered, useOffered } from "../../../frontend/realities";
+import { LookingNote, RealityNamed, RealityPicker, type RealityLook, realityLook, type RealityOffered, useOffered } from "../../../frontend/realities";
 import type { MapWrote } from "../../../shared/api";
 import { Icon } from "../../../ui/icons";
 import { fit, GestureTracker, hitTest, IDENTITY, toWorld, zoomAt } from "../../../frontend/map-math";
@@ -628,6 +628,12 @@ function MapCanvas(props: { view: MapView; chatId: string; choice: RealityChoice
       />
       <div class="lre-world-mapbar" ref={bar}>
         <nav class="lre-world-crumbs" ref={crumbs} aria-label="Map levels">
+          {choice === null ? null : (
+            <span class="lre-world-crumb">
+              <RealityNamed look={choice.look} />
+              <Icon name="chevron-right" size={16} class="lre-world-crumb-sep" />
+            </span>
+          )}
           {scope.trail.map((crumb) => (
             <span key={crumb.id ?? ""} class="lre-world-crumb">
               <button type="button" class="lre-world-pill" onClick={() => open(crumb.id)}>
