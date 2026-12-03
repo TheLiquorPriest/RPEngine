@@ -75,13 +75,28 @@ export function ownLevel(settings: readonly SettingView[], agent: string, field:
   return settings.find((s) => s.key === ownKey(agent, field))?.from ?? null;
 }
 
-/** An agent's field as a cell says it: the value, and the level its model is really sent at beside an effort it has none so high. */
+/** The levels of effort, lowest first, as the model layer fits one to the levels a model takes. */
+const EFFORT_ORDER: readonly string[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/**
+ * Where the level an agent's model is really sent differs from the effort set, that level and why, in words; null where it is
+ * sent as set. A model that takes no level as set is sent the nearest above it that it takes (a catalogue may list a model as
+ * taking only `high` and `max`), else the nearest below (a model nobody's catalogue lists is known to take levels up to `high`).
+ */
+export function sentWords(run: ListedDefinition["runsOn"]): string | null {
+  if (run.effort === null || run.sent === null || run.sent === run.effort) return null;
+  if (run.sent === "off") return "sent off: its model does not think";
+  return EFFORT_ORDER.indexOf(run.sent) > EFFORT_ORDER.indexOf(run.effort) ? `sent ${run.sent}, the lowest its model takes` : `sent ${run.sent}, the highest its model is known to take`;
+}
+
+/** An agent's field as a cell says it: the value, and beside an effort, the level its model is really sent where that differs, and why. */
 export function fieldWords(agent: ListedDefinition, field: Field): string {
   const run = agent.runsOn;
   if (field === "connection") return run.connection?.name ?? "none resolves";
   if (field === "model") return run.model ?? "none named";
   if (run.effort === null) return "its provider's own";
-  return run.sent !== null && run.sent !== run.effort ? `${run.effort} (sent ${run.sent})` : run.effort;
+  const sent = sentWords(run);
+  return sent === null ? run.effort : `${run.effort} (${sent})`;
 }
 
 /** Whether an agent's row matches what he typed: every word is in its name, its description, or what it runs on and where that comes from. */

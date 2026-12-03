@@ -21,11 +21,17 @@ describe("what a definition runs on", () => {
 
   test("the connection, model and effort are said with where each comes from, and a definition with no connection says so; those in force come first", () => {
     expect(["connection", "model", "effort"].map((f) => fieldWords(agent(), f as "connection"))).toEqual(["Flash", "deepseek-v4-flash", "medium"]);
-    expect(fieldWords(agent({ runsOn: { ...agent().runsOn, effort: "max", sent: "high" } }), "effort")).toBe("max (sent high)");
+    expect(fieldWords(agent({ runsOn: { ...agent().runsOn, effort: "max", sent: "high" } }), "effort")).toBe("max (sent high, the highest its model is known to take)");
     expect(fieldWords(agent({ runsOn: { connection: null, model: null, effort: null, sent: null, from: { connection: { by: "default" }, model: { by: "connection" }, effort: { by: "provider" } }, profile: null } }), "connection")).toBe("none resolves");
     expect(sourceWords({ by: "setting" }, "chat")).toBe("its own setting, for this chat");
     expect(sourceWords({ by: "profile", profile: "quick", selector: "*" }, null)).toBe("the profile quick, every agent's row");
     expect(sortedAgents([agent({ name: "b", off: true }), agent({ name: "c" }), agent({ name: "a" })]).map((a) => a.name)).toEqual(["a", "c", "b"]);
+  });
+
+  test("an effort a model has no level for says the level it is sent and why: low on a model listed only at high and max is sent high, not lowered", () => {
+    expect(fieldWords(agent({ runsOn: { ...agent().runsOn, model: "deepseek-v4-pro", effort: "low", sent: "high", from: { ...agent().runsOn.from, model: { by: "setting" } } } }), "effort")).toBe("low (sent high, the lowest its model takes)");
+    expect(fieldWords(agent({ runsOn: { ...agent().runsOn, effort: "low", sent: "off" } }), "effort")).toBe("low (sent off: its model does not think)");
+    expect(fieldWords(agent({ runsOn: { ...agent().runsOn, effort: "low", sent: "low" } }), "effort")).toBe("low");
   });
 
   test("three agents chosen and one press set nine keys; a field left as it is writes nothing, and back takes each away", () => {
