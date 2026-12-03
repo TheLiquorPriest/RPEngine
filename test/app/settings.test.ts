@@ -10,7 +10,7 @@ import { SETTINGS as HARNESS_SETTINGS } from "rp-harness/helpers";
 import { NO_SESSION, turnSettings } from "../../src/turn";
 import { CHAT_CONFIG, CHATS_FOLDER, GLOBAL_CONFIG, SHIPPED_FOLDER } from "../../src/tree";
 import type { SettingsReply, SettingView } from "../../src/app/settings-routes";
-import { keyFor, type Setting, setFor } from "../../src/app/setting-list";
+import { HARNESS_DEFAULTS, keyFor, type Setting, setFor } from "../../src/app/setting-list";
 import { backWrites, chosenWrites, profilesOf, savedWrites } from "../../src/ui/pages/agents/profiles";
 import type { ListedDefinition } from "rp-harness/contract";
 import { loadConfig, SERVER_SETTINGS } from "../../src/app/config";
@@ -106,7 +106,8 @@ test("GET /api/v1/settings offers every setting of RPH's exported list with its 
   for (const def of HARNESS_SETTINGS) {
     const kind = setFor(def);
     const shown = setting(body, keyFor(def, kind === "definition" ? body.settings.find((s) => s.pattern === def.key)?.setFor?.key : kind === "profile" ? ["quick", "*"] : made.body.id));
-    expect({ key: def.key, default: shown.default, takes: shown.takes, none: shown.none, orNone: shown.orNone }).toEqual({ key: def.key, default: def.default, takes: def.takes, none: def.none ?? null, orNone: def.orNone === true });
+    // Its default is RPH's, but where RPE ships its own (`HARNESS_DEFAULTS`).
+    expect({ key: def.key, default: shown.default, takes: shown.takes, none: shown.none, orNone: shown.orNone }).toEqual({ key: def.key, default: HARNESS_DEFAULTS[def.key] ?? def.default, takes: def.takes, none: def.none ?? null, orNone: def.orNone === true });
   }
 });
 
