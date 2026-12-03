@@ -226,7 +226,7 @@ describe("the World page as the web app draws it", () => {
 describe("the World page's Overview", () => {
   function overview(read: WorldOverviewReply | null, over: Partial<OverviewViewProps> = {}) {
     const calls: string[] = [];
-    const props: OverviewViewProps = { read, loading: false, problem: null, onLevel: (ref) => calls.push(`level ${ref}`), onName: (name) => calls.push(`name ${name}`), onDetails: (ref) => calls.push(`details ${ref}`), onQuest: (id) => calls.push(`quest ${id}`), ...over };
+    const props: OverviewViewProps = { read, loading: false, problem: null, onLevel: (ref) => calls.push(`level ${ref}`), onDetails: (ref) => calls.push(`details ${ref}`), onQuest: (id) => calls.push(`quest ${id}`), ...over };
     const tree = expand(h(OverviewView, props));
     return { tree, text: textOf(tree), calls };
   }
@@ -273,7 +273,7 @@ describe("the World page's Overview", () => {
     expect(said(tree, "realism")).toEqual(["Realism: story · money 2 · gear 1"]);
   });
 
-  test("a level opens in the tree or in its detail, a name a line gives opens by its name, and a quest opens on the Quests page", () => {
+  test("a level opens in the tree or in its detail, a level a changed line names opens by the ref beside its name, and a quest opens on the Quests page", () => {
     const { tree, calls } = overview(OVERVIEW);
     const level = line(tree, "level_entity").find((e) => e.props["data-ref"] === "entity:moira");
     const inTree = elements(level?.props.children).find((e) => e.type === "button" && textOf(e.props.children) === "In Tree");
@@ -283,9 +283,11 @@ describe("the World page's Overview", () => {
     const names = elements(line(tree, "changed")[0]?.props.children).filter((e) => e.type === "button");
     expect(names.map((e) => textOf(e.props.children))).toEqual(["Moira Vell", "Calder Point"]);
     (names[1]?.props.onClick as () => void)();
+    const his = elements(line(tree, "changed_his")[0]?.props.children).filter((e) => e.type === "button");
+    (his[0]?.props.onClick as () => void)();
     const quest = elements(line(tree, "quest")[0]?.props.children).find((e) => e.type === "button");
     (quest?.props.onClick as () => void)();
-    expect(calls).toEqual(["level entity:moira", "details entity:moira", "name Calder Point", "quest lamp-fault"]);
+    expect(calls).toEqual(["level entity:moira", "details entity:moira", "level place:calder-point", "level place:lamp-room", "quest lamp-fault"]);
   });
 
   test("a kind of line the page has no row for is drawn plainly from its fields, and no line of any section is left out", () => {

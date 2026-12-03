@@ -8,14 +8,13 @@
 // is kept closed. It reads everything, secrets included.
 
 import { type ComponentChildren, Fragment } from "preact";
-import { useState } from "preact/hooks";
 import type { FactSource, JsonValue, TurnId, WorldOverviewReply, WorldStateLine, WorldStateSections } from "../../../shared/api";
 import { Badge, Banner, Button, Disclosure, Pre } from "../../../frontend/components";
 import { useApp } from "../../app";
 import { SOURCE_WORDS } from "../../marks";
 import { useRead } from "../../reading";
-import { counted, errorWords, num } from "../../words";
-import { readOverview, readSearch } from "./read";
+import { counted, num } from "../../words";
+import { readOverview } from "./read";
 
 type Fields = WorldStateLine["fields"];
 type Plain = { [key: string]: JsonValue };
@@ -56,6 +55,12 @@ function listed(fields: Fields, key: string): string[] {
   if (!isObject(v)) return [];
   const inner = v.names ?? v.list;
   return Array.isArray(inner) ? inner.map(plain) : [];
+}
+
+/** The refs a line carries beside the names under `key` (`touched.refs`), in the names' order. */
+function refsOf(fields: Fields, key: string): string[] {
+  const v = fields[key];
+  return isObject(v) && Array.isArray(v.refs) ? v.refs.map(plain) : [];
 }
 
 /** How long a number of minutes of story time is, in the largest two units it holds. */
@@ -152,8 +157,6 @@ export function nest(lines: readonly WorldStateLine[]): Nested[] {
 export interface OverviewActions {
   /** Opens a level of the world, by its ref, in the tree. */
   onLevel(ref: string): void;
-  /** Opens a level that a line names only by its name (what changed names the levels, not their refs). */
-  onName(name: string): void;
   /** Opens a level's detail, by its ref. */
   onDetails(ref: string): void;
   /** Opens a quest, by its id. */
@@ -240,18 +243,25 @@ function turnBit(fields: Fields): string | null {
   return on(fields, "between") ? "between turns" : text(fields, "turn") === null ? null : `turn ${text(fields, "turn")}`;
 }
 
-/** A level's names, each opening that level in the tree (a line names levels by name only). */
-function Names(props: { names: readonly string[]; actions: OverviewActions }) {
+/** The levels a line names, each opening that level in the tree by the ref the line carries beside its name (`refs`, in the names' order). */
+function Names(props: { names: readonly string[]; refs: readonly string[]; actions: OverviewActions }) {
   return (
     <>
-      {props.names.map((name, i) => (
-        <Fragment key={name}>
-          {i === 0 ? "" : ", "}
-          <Button size="sm" variant="ghost" onClick={() => props.actions.onName(name)}>
-            {name}
-          </Button>
-        </Fragment>
-      ))}
+      {props.names.map((name, i) => {
+        const ref = props.refs[i];
+        return (
+          <Fragment key={name}>
+            {i === 0 ? "" : ", "}
+            {ref === undefined ? (
+              name
+            ) : (
+              <Button size="sm" variant="ghost" onClick={() => props.actions.onLevel(ref)}>
+                {name}
+              </Button>
+            )}
+          </Fragment>
+        );
+      })}
     </>
   );
 }
@@ -355,7 +365,7 @@ function Leaf(props: { line: WorldStateLine; actions: OverviewActions }) {
           {touched.length === 0 ? null : (
             <>
               {", to "}
-              <Names names={touched} actions={actions} />
+              <Names names={touched} refs={refsOf(f, "touched")} actions={actions} />
             </>
           )}
           {by.length === 0 ? "" : `, by ${by.join(", ")}`}
@@ -601,14 +611,12 @@ export interface OverviewViewProps extends OverviewActions {
   loading: boolean;
   /** RPE's refusal of the last read, in its words; null when it answered. */
   problem: string | null;
-  /** What opening a level by its name found, where it found none. */
-  note?: string | null;
 }
 
 /** The Overview as drawn from one read of the world state. */
 export function OverviewView(props: OverviewViewProps) {
   const { read } = props;
-  const actions: OverviewActions = { onLevel: props.onLevel, onName: props.onName, onDetails: props.onDetails, onQuest: props.onQuest };
+  const actions: OverviewActions = { onLevel: props.onLevel, onDetails: props.onDetails, onQuest: props.onQuest };
   const sections = read?.sections ?? {};
   const now = read === null ? null : nowOf(sections);
   return (
@@ -616,11 +624,6 @@ export function OverviewView(props: OverviewViewProps) {
       {props.problem === null ? null : (
         <Banner tone="neg" icon="alert" title="The world state could not be read">
           <span>{props.problem}</span>
-        </Banner>
-      )}
-      {props.note === null || props.note === undefined ? null : (
-        <Banner tone="warn" icon="alert" title="That level could not be found">
-          <span>{props.note}</span>
         </Banner>
       )}
       {read === null ? props.loading ? <p class="lre-muted rpe-line">Reading the world state…</p> : null : null}
@@ -663,18 +666,5 @@ export function OverviewView(props: OverviewViewProps) {
 export function OverviewPane(props: { chat: string; turn: TurnId | null; onLevel(ref: string): void; onDetails(ref: string): void; onQuest(id: string): void }) {
   const app = useApp();
   const read = useRead(() => readOverview(app.client, props.chat, props.turn), [props.chat, props.turn]);
-  const [note, setNote] = useState<string | null>(null);
-  // A line of what changed names the levels it touched, not their refs: the world's search finds the one called that.
-  const openName = (name: string): void => {
-    setNote(null);
-    readSearch(app.client, props.chat, name, undefined, undefined, props.turn).then(
-      (found) => {
-        const hit = found.hits.find((h) => h.name === name) ?? found.hits.find((h) => h.name.toLowerCase() === name.toLowerCase());
-        if (hit === undefined) setNote(`Nothing in the world is called ${name}.`);
-        else props.onLevel(hit.ref);
-      },
-      (error: unknown) => setNote(errorWords(error)),
-    );
-  };
-  return <OverviewView read={read.value} loading={read.loading} problem={read.problem} note={note} onLevel={props.onLevel} onName={openName} onDetails={props.onDetails} onQuest={props.onQuest} />;
+  return <OverviewView read={read.value} loading={read.loading} problem={read.problem} onLevel={props.onLevel} onDetails={props.onDetails} onQuest={props.onQuest} />;
 }
