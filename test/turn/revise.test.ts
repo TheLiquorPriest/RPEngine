@@ -7,7 +7,7 @@
 
 import { afterEach, expect, test } from "bun:test";
 import type { AgentRef, ToolCtx } from "rp-harness/contract";
-import type { Answer } from "rp-harness/testing/rig";
+import { type Answer, gate } from "rp-harness/testing/rig";
 import { loadGuidance } from "../../src/app/guidance";
 import { reviseTools, type RevisionShown } from "../../src/turn/revise";
 import { endRevision, revisionFor, revisionOf } from "../../src/turn/revisions";
@@ -386,4 +386,28 @@ test("where more than one swipe may be a lost try's, none is taken by guess: the
   const applied = await b.turns.lane.reviseApply(USER, CHAT, id);
   expect(applied).toMatchObject({ status: "paste", text: "The lamp gutters.", report: { swipe: null, error: expect.stringContaining("cannot tell which") } });
   expect(swipesOf(b, turn.message!).swipes).toEqual(["The lamp turns.", "The lamp gutters.", "A swipe of his own."]);
+});
+
+test("the finishing of a revision whose swipe was added waits while a turn of the chat runs, and finishes it once none does", async () => {
+  const hold = gate();
+  const b = await bed({ answers: [...failing(), { pieces: [{ text: "<intent>One exchange.</intent>" }, { hold }, { text: "<reply>Wren trims the wick.</reply>" }] }] });
+  const { turn, id, failed } = await failedRevision(b);
+  b.host.addSwipe(CHAT, turn.message!, "The lamp gutters.");
+  const date = (JSON.parse(String(b.db.rows("SELECT swipe_dates FROM messages WHERE id = ?", turn.message!)[0]?.swipe_dates)) as number[])[1] ?? null;
+  const swipe = { message: turn.message!, index: 1, date, hash: textHash("The lamp gutters.") };
+  await b.app.writes.run((db) => endRevision(db, USER, id, { status: "failed", text: "The lamp gutters.", report: { notApplied: [], rebased: null, told: [], swipe, error: "the disk is full" } }, 0));
+  b.host.send(CHAT, "I watch the sea.");
+  const generating = b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+  await b.until("the turn's run to be at work", () => b.turns.runs.ofChat(USER, CHAT).length > 0);
+  const store = b.turns.store.user(USER);
+  const line = store.line(CHAT).map((l) => l.turn);
+  await b.turns.lane.finishRevisions(async () => undefined);
+  expect(revisionOf(b.app.db, USER, id)?.status).toBe("failed");
+  expect(store.turn(failed.turn)?.status).toBe("open");
+  expect(store.line(CHAT).map((l) => l.turn)).toEqual(line);
+  hold.open();
+  await settledTurn(b, (await generating).generationId!);
+  await b.turns.lane.finishRevisions(async () => undefined);
+  expect(revisionOf(b.app.db, USER, id)?.status).toBe("applied");
+  expect(store.turn(failed.turn)).toMatchObject({ status: "done", hash: swipe.hash });
 });

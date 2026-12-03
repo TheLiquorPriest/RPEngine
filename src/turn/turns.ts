@@ -1844,6 +1844,9 @@ export class TurnLane implements TurnPlayer, ChatChanges {
     const intake = this.#queue(user, chat);
     try {
       await intake.turn;
+      // A finish at a start never runs beside a turn of the chat: a turn's run lets the queue go once it is held, and the finish's tie and
+      // comparison would flip or rebase the path under it. His apply, or the next start, finishes it.
+      if (landing.from === "finish" && this.#d.runs.ofChat(user, chat).length > 0) return await refused(REVISE_LINES.running);
       const row = revisionOf(this.#d.store.db, user, id);
       if (row === null) return await refused(REVISE_LINES.none);
       if (row.status === "discarded") {
