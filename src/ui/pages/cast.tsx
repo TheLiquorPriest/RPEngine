@@ -1,27 +1,24 @@
-// The Cast page (plan §14 Cast, §7): the player's view of a chat's cast, and his hand on it. Every character
-// the chat knows, with its casting and what its record holds; one opened: its base as it stands with the
-// accepted growth laid over it, its sources read live in Lumiverse and marked current, changed, not drawn from
-// yet or gone, who of the world's people it is, its castings, its mind by kind, its memories by tier (strength,
-// faint ones as their gist), relationships, knowledge, history with its beats, perceptions, the mind files a
-// migration carried word for word with whether each is filed, while a principal is away where it is and what it
-// means to do, its game side by reference to the world's person, and that person's money and economy with the GM's controls (the
-// kept chunk's `mountMoney`, `kept/money.tsx`). Every list is read a page at a time. A
-// record holds a character's secrets and the Author's plans for it, and all of it is shown: struck entries are marked struck, and nothing is
-// cut by what a character knows. An entry can be struck, or its strike taken back; a perception can be written for a turn the
-// character was on stage in and has none of; its casting can be set or pinned, its base redrawn, a source bound,
-// said again or taken away, and the person it is named; and the page says what the cast did with each. A
-// character can be read as it stood at a turn (the turn a perception was missed in); a turn that was joined to
-// another is shown at the turn it joined, and said so. It reads when it opens, after each edit, and when the
-// chat's live view says its record changed or a run began or ended. For each principal it says what waits for its own agent (the
-// perceptions it has not taken in, since when, and when it last dreamt), and has a press that starts, as his own job and once he has
-// read what it will run and on which connection, the job in which that agent takes them in.
+// The Cast page (plan §14 Cast, §7; build 4: the Cast page as the sheet): the owner's view of a chat's cast, and his hand on it. The cast
+// listed by casting: the principals; the supporting characters under their group, with the state of the ensemble that plays them; the
+// extras with their line; those not cast yet. One opened is its sheet, in the order of the design (2.1.7): who they are, how they look,
+// how they speak with lines of their own, their past, what they want and plan, whom they know and how, what they know, what they remember
+// (with what waits for its own agent and the press that has it take it in), what they own (the world's person, its game side, its money,
+// where it is while away), the lore bound to them (the sources a base was drawn from, read live in Lumiverse), the notes kept on them (his
+// notes, and the mind files a migration carried word for word), its casting with its group and parking, and its session
+// (`cast-session.tsx`). A casting's share of the sheet is shown, and every other section that holds anything; an empty one outside the
+// share is offered to add. Nothing is cut by what a character knows: struck entries are marked struck, secrets and plans are shown. An
+// entry can be struck, or its strike taken back; a perception written for a turn the character was on stage in and has none of; its
+// casting set or pinned with its group and parking; its base redrawn, appearance and lines included; a source bound, said again or taken
+// away; the person it is named; a note kept, changed or taken away; and the page says what the cast did with each. A character can be read
+// as it stood at a turn; a turn that was joined to another is shown at the turn it joined, and said so. It reads when it opens, after each
+// edit, and when the chat's live view says its record changed or a run began or ended.
 
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { CharacterReply, CharacterListName, DefinitionRun, EntryRow, EntryCounts, EntryItems, CastReply, CastMemberRow, CastStrikeReply, CastRole, JobView, MemoryBand, PerceptionRecordReply } from "../../shared/api";
+import type { CharacterListName, DefinitionRun, EntryRow, EntryCounts, EntryItems, CastStrikeReply, CastRole, JobView, MemoryBand, PerceptionRecordReply } from "../../shared/api";
 import { isRecord } from "../../shared/json";
 import { useApp } from "../app";
-import { Badge, Banner, Button, Disclosure, Empty, PageHeader, Pre, Row, Section } from "../../frontend/components";
+import { Badge, Banner, Button, Disclosure, Empty, PageHeader, Pre, Row, SearchField, Section } from "../../frontend/components";
 import { isJoined, replyOf, type RpeClient } from "../client";
 import { onChatChange } from "../live-watch";
 import { EntryCard, type EntryCardProps, type StrikeAsk, writeWords } from "../records";
@@ -29,16 +26,22 @@ import { counted, errorWords, num } from "../words";
 import type { PageEntry } from "../page-entry";
 import { KeptSlot } from "../kept/slot";
 import { useUiSettings } from "../ui-settings";
-import { BASE_WORDS, BaseEditor, CastingEditor, type CastEdit, type Drafts, PerceptionWriter, PersonEditor, SourceBinder, SourceLine } from "./cast-edit";
+import { BASE_WORDS, BaseEditor, CastingEditor, type CastEdit, type Drafts, NoteLine, NoteWriter, PerceptionWriter, PersonEditor, SourceBinder, SourceLine } from "./cast-edit";
+import { groupKey, type SessionState, type SheetBaseDocument, type SheetCastReply, type SheetCharacterReply, type SheetMemberRow, sheetCall } from "./cast-routes";
+import { SessionPanel } from "./cast-session";
 
 /** How many of the latest turns the page looks through for one a character was on stage in and has no perception of. */
 const STAGE_TURNS = 12;
 
 /** What the page shows: the cast, the character open with its record, what is being read, and the last strike and edit with what came of them. */
 export interface CastShown {
-  list: CastReply | null;
+  list: SheetCastReply | null;
+  /** The state of each group's ensemble, by the group's key (`groupKey`); null where it could not be read. */
+  ensembles: Readonly<Record<string, SessionState | null>>;
+  /** What the list is narrowed to: words a name, a line or a group holds. */
+  find: string;
   open: string | null;
-  character: CharacterReply | null;
+  character: SheetCharacterReply | null;
   loading: boolean;
   /** What could not be read, in RPE's words. */
   problem: string | null;
@@ -83,7 +86,7 @@ export interface TakeInShown {
   problem: string | null;
 }
 
-export const NO_CAST: CastShown = { list: null, open: null, character: null, loading: true, problem: null, striking: null, struck: null, strikeProblem: null, at: null, joined: null, skips: {}, stage: null, editing: null, edited: null, editProblem: null, drafts: {}, takeIn: null };
+export const NO_CAST: CastShown = { list: null, ensembles: {}, find: "", open: null, character: null, loading: true, problem: null, striking: null, struck: null, strikeProblem: null, at: null, joined: null, skips: {}, stage: null, editing: null, edited: null, editProblem: null, drafts: {}, takeIn: null };
 
 export interface CastReader {
   /** Opens a character, as it stands at the chat's newest turn or, with `at`, at that turn. */
@@ -100,6 +103,8 @@ export interface CastReader {
   draft(name: string, value: string | boolean): void;
   /** A step of the press that starts the jobs in which characters' own agents take in what waits: asked for `who` by name, or for the open character where none is given. */
   takeIn(step: TakeInStep, who?: readonly string[]): void;
+  /** Narrows the list to the characters whose name, line or group holds these words. */
+  find(words: string): void;
   /** Reads the cast again, and the character open. */
   refresh(): void;
   stop(): void;
@@ -114,13 +119,30 @@ export function readCast(client: Pick<RpeClient, "call">, chat: string, onChange
     shown = { ...shown, ...next };
     onChange(shown);
   };
+  // The state of each group's ensemble, read from the session of one of its members (every member's is the ensemble's).
+  const readEnsembles = (list: SheetCastReply): void => {
+    const groups = new Map<string, string>();
+    for (const m of list.characters) {
+      const group = m.casting?.as === "supporting" ? (m.casting.group ?? null) : null;
+      if (group !== null && !groups.has(groupKey(group))) groups.set(groupKey(group), m.id);
+    }
+    for (const [key, character] of groups) {
+      sheetCall(client, "GET /api/v1/chats/:chat/cast/:character/session", { chat, character }).then(
+        (session) => show({ ensembles: { ...shown.ensembles, [key]: session.state } }),
+        () => show({ ensembles: { ...shown.ensembles, [key]: null } }),
+      );
+    }
+  };
   const readList = (): void => {
-    client.call("GET /api/v1/chats/:chat/cast", { chat }).then(replyOf).then(
-      (list) => show({ list, loading: false, problem: null }),
+    sheetCall(client, "GET /api/v1/chats/:chat/cast", { chat }).then(replyOf).then(
+      (list) => {
+        show({ list, loading: false, problem: null });
+        readEnsembles(list);
+      },
       (error: unknown) => show({ loading: false, problem: errorWords(error) }),
     );
   };
-  const ask = (character: string, at: string | null, more: { part?: CharacterListName; skip?: number }) => client.call("GET /api/v1/chats/:chat/cast/:character", { chat, character }, { query: { ...(at === null ? {} : { turn: at }), ...more } });
+  const ask = (character: string, at: string | null, more: { part?: CharacterListName; skip?: number }) => sheetCall(client, "GET /api/v1/chats/:chat/cast/:character", { chat, character }, { query: { ...(at === null ? {} : { turn: at }), ...more } });
   const readOne = (character: string): void => {
     const at = shown.at;
     const current = (): boolean => shown.open === character && shown.at === at;
@@ -133,7 +155,7 @@ export function readCast(client: Pick<RpeClient, "call">, chat: string, onChange
           readOne(character);
           return;
         }
-        let read: CharacterReply = answer;
+        let read: SheetCharacterReply = answer;
         // The lists he read further back stay where he left them.
         for (const [list, skip] of Object.entries(shown.skips) as [CharacterListName, number][]) {
           if (skip <= 0) continue;
@@ -193,10 +215,13 @@ export function readCast(client: Pick<RpeClient, "call">, chat: string, onChange
       const failed = (error: unknown): void => show({ editing: null, editProblem: errorWords(error) });
       switch (edit.what) {
         case "casting":
-          client.call("POST /api/v1/chats/:chat/cast/:character/casting", params, { body: edit.body }).then(done, failed);
+          sheetCall(client, "POST /api/v1/chats/:chat/cast/:character/casting", params, { body: edit.body }).then(done, failed);
           break;
         case "base":
-          client.call("POST /api/v1/chats/:chat/cast/:character/base", params, { body: edit.body }).then(done, failed);
+          sheetCall(client, "POST /api/v1/chats/:chat/cast/:character/base", params, { body: edit.body }).then(done, failed);
+          break;
+        case "note":
+          sheetCall(client, "POST /api/v1/chats/:chat/cast/:character/notes", params, { body: edit.body }).then(done, failed);
           break;
         case "sources":
           client.call("POST /api/v1/chats/:chat/cast/:character/sources", params, { body: edit.body }).then(done, failed);
@@ -261,6 +286,9 @@ export function readCast(client: Pick<RpeClient, "call">, chat: string, onChange
         (error: unknown) => show({ takeIn: { ...asked, stage: "refused", runsOn: null, problem: errorWords(error) } }),
       );
     },
+    find(words) {
+      show({ find: words });
+    },
     newest() {
       const character = shown.open;
       if (character === null) return;
@@ -298,7 +326,7 @@ const KIND_WORDS: readonly [CastKind, string][] = [
 ];
 
 /** "mind 3 · memories 2 (1 struck) · carried mind files 2 (1 filed)": every kind that holds anything. */
-export function countWords(member: CastMemberRow): string {
+export function countWords(member: SheetMemberRow): string {
   return KIND_WORDS.flatMap(([kind, words]) => {
     const held = member.counts[kind];
     if (held.held === 0 && held.struck === 0) return [];
@@ -307,20 +335,25 @@ export function countWords(member: CastMemberRow): string {
   }).join(" · ");
 }
 
-function CastingBadge(props: { member: CastMemberRow }) {
+function CastingBadge(props: { member: SheetMemberRow }) {
   const { casting } = props.member;
   if (casting === null) return <Badge>not cast</Badge>;
-  return <Badge tone={casting.as === "principal" ? "accent" : undefined}>{casting.pinned ? `${CASTING_WORDS[casting.as]}, pinned by you` : CASTING_WORDS[casting.as]}</Badge>;
+  return (
+    <>
+      <Badge tone={casting.as === "principal" ? "accent" : undefined}>{casting.pinned ? `${CASTING_WORDS[casting.as]}, pinned by you` : CASTING_WORDS[casting.as]}</Badge>
+      {casting.parked === true ? <Badge tone="warn">parked</Badge> : null}
+    </>
+  );
 }
 
 /** Where a character's record came from. */
-function originWords(member: CastMemberRow): string {
+function originWords(member: SheetMemberRow): string {
   const { carried, played } = member.from;
   return carried && played ? "carried by the migration, and played on RPE" : carried ? "carried by the migration" : played ? "played on RPE" : "nothing written yet";
 }
 
 /** What waits for a character's own agent, in one line: the perceptions it has not taken in and when it last dreamt. Empty for one that is no principal and has nothing waiting. */
-export function waitsWords(member: CastMemberRow): string {
+export function waitsWords(member: SheetMemberRow): string {
   const { waits } = member;
   if (member.casting?.as !== "principal" && waits.perceptions === 0) return "";
   const held =
@@ -339,7 +372,7 @@ function runsOnWords(run: DefinitionRun | null): string {
 }
 
 /** How large what waits for a character is, in words after its count: about how many tokens, and in how many batches its agent hands it to instances of itself where it is more than one. Nothing where no size is at hand. */
-export function sizeWords(waits: CastMemberRow["waits"]): string {
+export function sizeWords(waits: SheetMemberRow["waits"]): string {
   if (waits.tokens === undefined) return "";
   return `, about ${counted(waits.tokens, "token")}${waits.batches !== undefined && waits.batches > 1 ? `, which its agent hands to instances of itself in ${num(waits.batches)} batches` : ""}`;
 }
@@ -348,7 +381,7 @@ export function sizeWords(waits: CastMemberRow["waits"]): string {
  * The press that starts the jobs in which characters' own agents take in what waits, for the characters `members` holds: it asks him
  * first, saying what it will run, for whom and on which connection, then says what was started and what was not.
  */
-function TakeInPress(props: { members: readonly CastMemberRow[]; label: string; takeIn: TakeInShown | null; onTakeIn(step: TakeInStep): void }) {
+function TakeInPress(props: { members: readonly SheetMemberRow[]; label: string; takeIn: TakeInShown | null; onTakeIn(step: TakeInStep): void }) {
   const { members, takeIn } = props;
   const one = members.length === 1 ? members[0] : undefined;
   if (takeIn?.stage === "asked" || takeIn?.stage === "out") {
@@ -409,7 +442,7 @@ function TakeInPress(props: { members: readonly CastMemberRow[]; label: string; 
  * What waits for the open character's own agent, and the press that starts the job in which its agent takes it in. Read at the chat's
  * newest turn only: at an earlier turn there is no press.
  */
-function WaitsSection(props: { member: CastMemberRow; at: string | null; takeIn: TakeInShown | null; onTakeIn(step: TakeInStep): void }) {
+function WaitsSection(props: { member: SheetMemberRow; at: string | null; takeIn: TakeInShown | null; onTakeIn(step: TakeInStep): void }) {
   const { member } = props;
   const words = waitsWords(member);
   return (
@@ -427,7 +460,7 @@ function WaitsSection(props: { member: CastMemberRow; at: string | null; takeIn:
  * job for each. A principal is the casting that is run as an agent of its own; another character's is started from its own page.
  * Nothing where no principal holds any.
  */
-function WaitsForAll(props: { members: readonly CastMemberRow[]; takeIn: TakeInShown | null; onTakeIn(step: TakeInStep, who?: readonly string[]): void }) {
+function WaitsForAll(props: { members: readonly SheetMemberRow[]; takeIn: TakeInShown | null; onTakeIn(step: TakeInStep, who?: readonly string[]): void }) {
   const holding = props.members.filter((m) => m.casting?.as === "principal" && m.waits.perceptions > 0);
   if (holding.length === 0) return null;
   const perceptions = holding.reduce((n, m) => n + m.waits.perceptions, 0);
@@ -450,7 +483,7 @@ function WaitsForAll(props: { members: readonly CastMemberRow[]; takeIn: TakeInS
   );
 }
 
-function MemberLine(props: { member: CastMemberRow; onOpen(): void }) {
+function MemberLine(props: { member: SheetMemberRow; onOpen(): void }) {
   const { member } = props;
   return (
     <li class="lre-listrow">
@@ -501,12 +534,6 @@ function EditedBanner(props: { edited: NonNullable<CastShown["edited"]> }) {
   );
 }
 
-interface EntryList {
-  id: CharacterListName;
-  title: string;
-  entries: EntryItems;
-}
-
 /** A bounded list's way back and forth: what it leaves out (the record holds `total` of them), and the pages before and after the one shown. */
 function Pager(props: { id: CharacterListName; items: { total: number; before: number; after: number }; skip: number; size: number; onMore(list: CharacterListName, skip: number): void }) {
   const left = props.items.before + props.items.after;
@@ -547,6 +574,10 @@ export interface CastViewProps {
   onTakeIn(step: TakeInStep, who?: readonly string[]): void;
   /** The money of the world's person a character is (Cast → Money), drawn by the kept chunk; absent, the record shows no Money section. */
   money?(party: string): ComponentChildren;
+  /** The session panel of the character open ("Their session"), mounted by the page; absent, the sheet shows no session section. */
+  session?(character: string, casting: CastRole, pinned: boolean): ComponentChildren;
+  /** Narrows the list to the characters whose name, line or group holds these words. */
+  onFind(words: string): void;
 }
 
 /** What a casting write said, as words: its size, whether it is pinned, its line and why. */
@@ -621,8 +652,43 @@ function MindsNotes(props: { notes: Record<string, unknown> }) {
   );
 }
 
-/** One character's whole record. */
-function CharacterView(props: CastViewProps & { character: CharacterReply }) {
+/** The sections of the sheet, in its order (2.1.7). */
+export type SheetSection = "who" | "looks" | "speaks" | "past" | "wants" | "people" | "knows" | "remembers" | "owns" | "lore" | "notes" | "casting" | "session";
+
+const SHEET: readonly [SheetSection, string][] = [
+  ["who", "Who they are"],
+  ["looks", "How they look"],
+  ["speaks", "How they speak"],
+  ["past", "Their past"],
+  ["wants", "What they want and plan"],
+  ["people", "Whom they know and how"],
+  ["knows", "What they know"],
+  ["remembers", "What they remember"],
+  ["owns", "What they own"],
+  ["lore", "The lore bound to them"],
+  ["notes", "The notes kept on them"],
+  ["casting", "Casting"],
+  ["session", "Their session"],
+];
+
+/** A casting's share of the sheet; a character not cast yet has every section. */
+export const SHARES: Readonly<Record<CastRole, readonly SheetSection[]>> = {
+  principal: SHEET.map(([id]) => id),
+  supporting: ["who", "looks", "speaks", "wants", "people", "remembers", "casting", "session"],
+  extra: ["casting"],
+};
+
+const SHARE_WORDS: Readonly<Record<CastRole, string>> = {
+  principal: "A principal has the whole sheet, and a session of its own.",
+  supporting: "A supporting character has the short sheet: who they are in two lines, how they look, a few lines of their own, what they want, the people they meet, what they remember as their ensemble kept it, its group, and its ensemble's session.",
+  extra: "An extra has its line; the gm's lane voices it.",
+};
+
+/** The kinds of mind the sheet shows first, under what they want and plan. */
+const WANTS_FIRST: readonly string[] = ["want", "plan"];
+
+/** One character's sheet. */
+function CharacterView(props: CastViewProps & { character: SheetCharacterReply }) {
   const { character: c, shown } = props;
   const busy = shown.editing !== null;
   const form = { drafts: shown.drafts, onDraft: props.onDraft, busy, onEdit: props.onEdit };
@@ -646,15 +712,50 @@ function CharacterView(props: CastViewProps & { character: CharacterReply }) {
   const dated = (entry: EntryRow) =>
     card(entry, entry.date === null ? entry.part : `${entry.part}, ${entry.date}`, waiting(entry) ? { marks: <Badge tone="warn">{`proposed: waits for the Author's decision since ${entry.message === null ? "this turn" : `message ${entry.message}`}`}</Badge> } : {});
   const pager = (id: CharacterListName, items: { total: number; before: number; after: number }) => <Pager id={id} items={items} skip={skip(id)} size={c.listed} onMore={props.onMore} />;
-  const lists: readonly EntryList[] = [
-    { id: "relationships", title: "Relationships", entries: c.relationships },
-    { id: "knowledge", title: "Knowledge", entries: c.knowledge },
-    { id: "growth", title: "Growth", entries: c.growth },
-  ];
-  const standing = c.base.filter((b) => b.standing);
-  const older = c.base.filter((b) => !b.standing);
-  // The mind by kind, in the order of its entries' first appearance.
-  const kinds = [...new Set(c.mind.items.map((m) => String(m.fields.kind ?? "other")))];
+  const entries = (id: CharacterListName, title: string, list: EntryItems) => (
+    <div class="lre-stack" data-list={id}>
+      <span class="rpe-caption">{`${title} (${list.total})`}</span>
+      {list.items.length === 0 ? <p class="lre-muted rpe-line">None.</p> : <ul class="lre-stack rpe-plain">{list.items.map(dated)}</ul>}
+      {pager(id, list)}
+    </div>
+  );
+  // The base's documents of a section: each in force, its earlier versions, and the way to redraw them.
+  const base = (parts: readonly SheetBaseDocument[], summary: string) => {
+    const standing = c.now.parts.filter((b) => parts.includes(b.part));
+    const older = c.base.filter((b) => parts.includes(b.part) && !b.standing);
+    return (
+      <div class="lre-stack" data-base={parts.join(" ")}>
+        {standing.length === 0 ? (
+          <p class="lre-muted rpe-line">{`${parts.map((p) => BASE_WORDS[p]).join(" and ")}: not written yet.`}</p>
+        ) : (
+          standing.map((b) => (
+            <div key={b.part} class="lre-stack">
+              <span class="rpe-caption">
+                {BASE_WORDS[b.part]}, version {b.version}
+              </span>
+              <Pre text={b.text} mono={false} />
+            </div>
+          ))
+        )}
+        {older.length === 0 ? null : (
+          <Disclosure summary={`Earlier versions (${older.length})`}>
+            {older.map((b) => (
+              <div key={`${b.part}-${b.version}`} class="lre-stack">
+                <span class="rpe-caption">
+                  {BASE_WORDS[b.part]}, version {b.version}
+                </span>
+                <Pre text={b.text} mono={false} />
+              </div>
+            ))}
+          </Disclosure>
+        )}
+        <BaseEditor key={c.base.filter((b) => parts.includes(b.part) && b.standing).map((b) => `${b.part}${b.version}`).join()} {...form} now={c.now} parts={parts} summary={summary} />
+      </div>
+    );
+  };
+  const written = (part: SheetBaseDocument): boolean => c.base.some((b) => b.part === part);
+  // The mind by kind, what they want and plan first, then the rest in the order of their entries' first appearance.
+  const kinds = [...new Set([...WANTS_FIRST.filter((k) => c.mind.items.some((m) => m.fields.kind === k)), ...c.mind.items.map((m) => String(m.fields.kind ?? "other"))])];
   // The memories by tier; a struck one has none.
   const tiers: readonly [MemoryBand | null, string][] = [
     ["top", TIER_WORDS.top],
@@ -674,6 +775,248 @@ function CharacterView(props: CastViewProps & { character: CharacterReply }) {
     });
   // Turns the character was on stage in and has no perception of, newest first: what a perception is written for.
   const gaps = (shown.stage?.turns ?? []).filter((t) => t.people.some((p) => p.character === c.character.id && p.perceptions.length === 0)).reverse();
+  const casting = c.character.casting;
+  const holds: Readonly<Record<SheetSection, boolean>> = {
+    who: written("seed") || written("soul") || c.now.growth.length > 0 || c.growth.total > 0,
+    looks: written("appearance"),
+    speaks: written("inner_voice") || written("lines"),
+    past: written("background") || c.history.total > 0,
+    wants: c.mind.total > 0,
+    people: c.relationships.total > 0,
+    knows: c.knowledge.total > 0 || c.perceptions.total > 0 || gaps.length > 0,
+    remembers: c.memories.total > 0 || c.character.waits.perceptions > 0,
+    owns: c.character.person !== null || c.game !== null || c.away !== null,
+    lore: c.sources.length > 0,
+    notes: c.notes.length > 0 || c.files.total > 0,
+    casting: true,
+    session: false,
+  };
+  const share = casting === null ? SHARES.principal : SHARES[casting.as];
+  // The session panel is the page's to mount: where none is given, the sheet has no such section to show or offer.
+  const sections = SHEET.filter(([id]) => id !== "session" || props.session !== undefined);
+  const shownHere = sections.filter(([id]) => share.includes(id) || holds[id] || shown.drafts[`add.${id}`] === true);
+  const offered = sections.filter(([id]) => !shownHere.some(([s]) => s === id));
+  const body = (id: SheetSection): ComponentChildren => {
+    switch (id) {
+      case "who":
+        return (
+          <>
+            {base(["seed", "soul"], "Redraw who they are")}
+            {c.now.growth.length === 0 ? null : (
+              <div class="lre-stack" data-growth-over>
+                <span class="rpe-caption">Growth laid over it</span>
+                <ul class="lre-stack rpe-plain">
+                  {c.now.growth.map((g) => (
+                    <li key={g.id} class="lre-stack">
+                      <span class="rpe-line">{g.text}</span>
+                      <span class="rpe-meta">{[g.date, g.cause === null ? null : `because ${g.cause}`].filter((p) => p !== null).join(" · ")}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {entries("growth", "Growth", c.growth)}
+          </>
+        );
+      case "looks":
+        return base(["appearance"], "Write how they look");
+      case "speaks":
+        return base(["inner_voice", "lines"], "Write how they speak");
+      case "past":
+        return (
+          <>
+            {base(["background"], "Redraw their past")}
+            <div class="lre-stack" data-list="history">
+              <span class="rpe-caption">{`History (${c.history.total})`}</span>
+              {c.history.items.length === 0 ? (
+                <p class="lre-muted rpe-line">None.</p>
+              ) : (
+                <ul class="lre-stack rpe-plain">
+                  {c.history.items.map((h) => {
+                    const beats = Array.isArray(h.fields.beats) ? h.fields.beats.map(String) : [];
+                    return card(h, h.date === null ? "history" : `history, ${h.date}`, { more: beats.length === 0 ? undefined : <p class="rpe-meta">Linked to beats: {beats.join(", ")}</p> });
+                  })}
+                </ul>
+              )}
+              {pager("history", c.history)}
+            </div>
+          </>
+        );
+      case "wants":
+        return (
+          <div class="lre-stack" data-list="mind">
+            <span class="rpe-caption">{`On their mind (${c.mind.total})`}</span>
+            {c.mind.items.length === 0 ? (
+              <p class="lre-muted rpe-line">None.</p>
+            ) : (
+              kinds.map((kind) => (
+                <div key={kind} class="lre-stack" data-kind={kind}>
+                  <span class="rpe-caption">{kind}</span>
+                  <ul class="lre-stack rpe-plain">{c.mind.items.filter((m) => String(m.fields.kind ?? "other") === kind).map(dated)}</ul>
+                </div>
+              ))
+            )}
+            {pager("mind", c.mind)}
+          </div>
+        );
+      case "people":
+        return entries("relationships", "Relationships", c.relationships);
+      case "knows":
+        return (
+          <>
+            {entries("knowledge", "Knowledge", c.knowledge)}
+            <div class="lre-stack" data-list="perceptions">
+              <span class="rpe-caption">{`Perceptions (${c.perceptions.total})`}</span>
+              {c.perceptions.items.length === 0 ? (
+                <p class="lre-muted rpe-line">None.</p>
+              ) : (
+                <ul class="lre-stack rpe-plain">{c.perceptions.items.map((p) => card(p, "perception", { more: <p class="rpe-meta">Of {writeWords({ turn: p.of.turn, message: p.of.message, by: null, imported: false })}</p> }))}</ul>
+              )}
+              {pager("perceptions", c.perceptions)}
+            </div>
+            {gaps.length === 0 ? null : (
+              <div class="lre-stack" data-gaps>
+                <span class="rpe-caption">Turns it was on stage in and has no perception of</span>
+                {gaps.map((t) => (
+                  <div key={t.turn} class="lre-stack">
+                    <Disclosure summary={`${t.message === null ? `Turn ${t.turn}` : `Message ${t.message}`}, the stage read from ${t.read === "scene" ? "the open scene" : t.read === "owner" ? "where your character stands" : "no record"}`}>
+                      <PerceptionWriter {...form} turn={t.turn} message={t.message} />
+                      {shown.at === t.turn ? null : (
+                        <Button size="sm" variant="ghost" onClick={() => props.onOpen(c.character.id, t.turn)}>
+                          See it as it stood then
+                        </Button>
+                      )}
+                    </Disclosure>
+                  </div>
+                ))}
+              </div>
+            )}
+          </>
+        );
+      case "remembers":
+        return (
+          <>
+            <div class="lre-stack" data-list="memories">
+              <span class="rpe-caption">{`Memories (${c.memories.total})`}</span>
+              {c.memories.items.length === 0 ? (
+                <p class="lre-muted rpe-line">None.</p>
+              ) : (
+                tiers.flatMap(([tier, words]) => {
+                  const held = c.memories.items.filter((m) => (tier === null ? m.tier === null : m.tier === tier));
+                  return held.length === 0
+                    ? []
+                    : [
+                        <div key={words} class="lre-stack" data-tier={tier ?? "struck"}>
+                          <span class="rpe-caption">{words}</span>
+                          <ul class="lre-stack rpe-plain">{held.map(memory)}</ul>
+                        </div>,
+                      ];
+                })
+              )}
+              {pager("memories", c.memories)}
+            </div>
+            <WaitsSection member={c.character} at={shown.at} takeIn={shown.takeIn} onTakeIn={props.onTakeIn} />
+          </>
+        );
+      case "owns":
+        return (
+          <>
+            <PersonEditor {...form} member={c.character} />
+            {c.away === null ? null : (
+              <div class="lre-stack" data-away>
+                <span class="rpe-caption">Away</span>
+                {AWAY_WORDS.flatMap(([key, label]) => (c.away?.fields[key] === undefined ? [] : [<Row key={key} k={label} v={plain(c.away.fields[key])} />]))}
+              </div>
+            )}
+            {c.game === null ? null : (
+              <div class="lre-stack" data-game-side>
+                <span class="rpe-caption">Its game side</span>
+                <GameSide game={c.game} />
+              </div>
+            )}
+            {props.money === undefined ? null : (
+              <div class="lre-stack" data-money>
+                <span class="rpe-caption">Money</span>
+                {c.character.person === null ? <p class="lre-muted rpe-line" data-lre-money-none="person">{`${c.character.name} is none of the world's people yet, so no money is kept for them. Name the world's person they are above, and their money shows here.`}</p> : props.money(c.character.person)}
+              </div>
+            )}
+          </>
+        );
+      case "lore":
+        return (
+          <>
+            <p class="rpe-meta">The sources its base was drawn from, read live in Lumiverse. They stay sources of text: no part of the sheet is taken from them.</p>
+            {c.sources.length === 0 ? (
+              <p class="lre-muted rpe-line">None bound.</p>
+            ) : (
+              <ul class="lre-stack rpe-plain">
+                {c.sources.map((s) => (
+                  <SourceLine key={`${s.kind}:${s.ref}:${s.defines}`} {...form} source={s} />
+                ))}
+              </ul>
+            )}
+            <SourceBinder {...form} />
+          </>
+        );
+      case "notes":
+        return (
+          <>
+            {c.notes.length === 0 ? (
+              <p class="lre-muted rpe-line">No note kept yet.</p>
+            ) : (
+              <ul class="lre-stack rpe-plain" data-list="notes">
+                {c.notes.map((n) => (
+                  <NoteLine key={`${n.id}-${n.writes.length}`} {...form} note={n} />
+                ))}
+              </ul>
+            )}
+            <NoteWriter {...form} />
+            {c.files.total === 0 ? null : (
+              <div class="lre-stack" data-list="files">
+                <span class="rpe-caption">{`Mind files the migration carried (${c.files.total})`}</span>
+                <ul class="lre-stack rpe-plain">
+                  {c.files.items.map((f) =>
+                    card(f, f.file, {
+                      // Its text is shown whole below, word for word; the minds pack's notes, laid out as the pack kept them.
+                      fields: Object.fromEntries(Object.entries(f.fields).filter(([name]) => name !== "text" && name !== "minds")),
+                      marks: f.filed ? <Badge tone="pos">filed</Badge> : <Badge tone="warn">not filed yet</Badge>,
+                      more: isRecord(f.fields.minds) ? <MindsNotes notes={f.fields.minds} /> : f.text === null ? <p class="lre-muted rpe-line">Its row holds no text.</p> : <Pre text={f.text} mono={false} />,
+                    }),
+                  )}
+                </ul>
+                {pager("files", c.files)}
+              </div>
+            )}
+          </>
+        );
+      case "casting":
+        return (
+          <>
+            <div class="lre-inline rpe-wrap">
+              <CastingBadge member={c.character} />
+              {casting?.group == null ? null : <span class="rpe-meta">{`of the group ${casting.group}`}</span>}
+            </div>
+            <CastingEditor key={`${casting?.as}-${casting?.pinned}-${casting?.group}-${casting?.parked}`} {...form} member={c.character} />
+            <Section id="castings" title={`Castings (${c.castings.length})`}>
+              {c.castings.length === 0 ? (
+                <p class="lre-muted rpe-line">The Author has not cast it.</p>
+              ) : (
+                <ol class="lre-stack rpe-plain">
+                  {c.castings.map((w, i) => (
+                    <li key={i} class="lre-stack">
+                      <span class="rpe-line">{castingWords(w.wrote)}</span>
+                      <span class="rpe-meta">{writeWords(w)}</span>
+                    </li>
+                  ))}
+                </ol>
+              )}
+            </Section>
+          </>
+        );
+      case "session":
+        return casting === null ? <p class="lre-muted rpe-line">Not cast yet: its session shows once it is cast.</p> : props.session?.(c.character.id, casting.as, casting.pinned);
+    }
+  };
   return (
     <>
       <div class="lre-inline rpe-wrap">
@@ -681,7 +1024,10 @@ function CharacterView(props: CastViewProps & { character: CharacterReply }) {
         <span class="rpe-meta">{originWords(c.character)}</span>
         {shown.at === null ? null : <Badge tone="gm">as it stood at turn {shown.at}</Badge>}
       </div>
-      {c.character.casting?.line == null ? null : <p class="rpe-line">{c.character.casting.line}</p>}
+      {casting?.line == null ? null : <p class="rpe-line">{casting.line}</p>}
+      <p class="rpe-meta" data-share>
+        {casting === null ? "Not cast yet: the whole sheet is shown." : SHARE_WORDS[casting.as]}
+      </p>
       {shown.joined === null ? null : (
         <Banner tone="info" icon="alert" title="Turn joined to another" actions={<Button size="sm" onClick={props.onNewest}>Back to the newest</Button>}>
           <span data-joined>
@@ -695,186 +1041,33 @@ function CharacterView(props: CastViewProps & { character: CharacterReply }) {
           <span data-problem>{shown.editProblem}</span>
         </Banner>
       )}
-      <WaitsSection member={c.character} at={shown.at} takeIn={shown.takeIn} onTakeIn={props.onTakeIn} />
-      <Section id="who" title="Who it is">
-        <PersonEditor {...form} member={c.character} />
-        <CastingEditor key={`${c.character.casting?.as}-${c.character.casting?.pinned}`} {...form} member={c.character} />
-        <Section id="castings" title={`Castings (${c.castings.length})`}>
-          {c.castings.length === 0 ? (
-            <p class="lre-muted rpe-line">The Author has not cast it.</p>
-          ) : (
-            <ol class="lre-stack rpe-plain">
-              {c.castings.map((w, i) => (
-                <li key={i} class="lre-stack">
-                  <span class="rpe-line">{castingWords(w.wrote)}</span>
-                  <span class="rpe-meta">{writeWords(w)}</span>
-                </li>
-              ))}
-            </ol>
-          )}
-        </Section>
-      </Section>
-      <Section id="base" title="Base">
-        {c.now.parts.length === 0 ? (
-          <p class="lre-muted rpe-line">No part of its base is written.</p>
-        ) : (
-          c.now.parts.map((b) => (
-            <div key={b.part} class="lre-stack">
-              <span class="rpe-caption">
-                {BASE_WORDS[b.part]}, version {b.version}
-              </span>
-              <Pre text={b.text} mono={false} />
-            </div>
-          ))
-        )}
-        {c.now.growth.length === 0 ? null : (
-          <div class="lre-stack" data-growth-over>
-            <span class="rpe-caption">Growth laid over it</span>
-            <ul class="lre-stack rpe-plain">
-              {c.now.growth.map((g) => (
-                <li key={g.id} class="lre-stack">
-                  <span class="rpe-line">{g.text}</span>
-                  <span class="rpe-meta">{[g.date, g.cause === null ? null : `because ${g.cause}`].filter((p) => p !== null).join(" · ")}</span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
-        {older.length === 0 ? null : (
-          <Disclosure summary={`Earlier versions (${older.length})`}>
-            {older.map((b) => (
-              <div key={`${b.part}-${b.version}`} class="lre-stack">
-                <span class="rpe-caption">
-                  {b.part}, version {b.version}
-                </span>
-                <Pre text={b.text} mono={false} />
-              </div>
-            ))}
-          </Disclosure>
-        )}
-        <BaseEditor key={standing.map((b) => `${b.part}${b.version}`).join()} {...form} now={c.now} />
-      </Section>
-      <Section id="sources" title={`Sources (${c.sources.length})`}>
-        {c.sources.length === 0 ? (
-          <p class="lre-muted rpe-line">None bound.</p>
-        ) : (
-          <ul class="lre-stack rpe-plain">
-            {c.sources.map((s) => (
-              <SourceLine key={`${s.kind}:${s.ref}:${s.defines}`} {...form} source={s} />
-            ))}
-          </ul>
-        )}
-        <SourceBinder {...form} />
-      </Section>
-      {c.away === null ? null : (
-        <Section id="away" title="Away">
-          {AWAY_WORDS.flatMap(([key, label]) => (c.away?.fields[key] === undefined ? [] : [<Row key={key} k={label} v={plain(c.away.fields[key])} />]))}
-        </Section>
-      )}
-      {c.game === null ? null : (
-        <Section id="game" title="Game side">
-          <GameSide game={c.game} />
-        </Section>
-      )}
-      {props.money === undefined ? null : (
-        <Section id="money" title="Money">
-          {c.character.person === null ? <p class="lre-muted rpe-line" data-lre-money-none="person">{`${c.character.name} is none of the world's people yet, so no money is kept for them. Name the world's person they are above, and their money shows here.`}</p> : props.money(c.character.person)}
-        </Section>
-      )}
-      <Section id="mind" title={`Mind (${c.mind.total})`}>
-        {c.mind.items.length === 0 ? (
-          <p class="lre-muted rpe-line">None.</p>
-        ) : (
-          kinds.map((kind) => (
-            <div key={kind} class="lre-stack" data-kind={kind}>
-              <span class="rpe-caption">{kind}</span>
-              <ul class="lre-stack rpe-plain">{c.mind.items.filter((m) => String(m.fields.kind ?? "other") === kind).map(dated)}</ul>
-            </div>
-          ))
-        )}
-        {pager("mind", c.mind)}
-      </Section>
-      <Section id="memories" title={`Memories (${c.memories.total})`}>
-        {c.memories.items.length === 0 ? (
-          <p class="lre-muted rpe-line">None.</p>
-        ) : (
-          tiers.flatMap(([tier, words]) => {
-            const held = c.memories.items.filter((m) => (tier === null ? m.tier === null : m.tier === tier));
-            return held.length === 0
-              ? []
-              : [
-                  <div key={words} class="lre-stack" data-tier={tier ?? "struck"}>
-                    <span class="rpe-caption">{words}</span>
-                    <ul class="lre-stack rpe-plain">{held.map(memory)}</ul>
-                  </div>,
-                ];
-          })
-        )}
-        {pager("memories", c.memories)}
-      </Section>
-      {lists.map((list) => (
-        <Section key={list.id} id={list.id} title={`${list.title} (${list.entries.total})`}>
-          {list.entries.items.length === 0 ? <p class="lre-muted rpe-line">None.</p> : <ul class="lre-stack rpe-plain">{list.entries.items.map(dated)}</ul>}
-          {pager(list.id, list.entries)}
+      {shownHere.map(([id, title]) => (
+        <Section key={id} id={id} title={title}>
+          {body(id)}
         </Section>
       ))}
-      <Section id="history" title={`History (${c.history.total})`}>
-        {c.history.items.length === 0 ? (
-          <p class="lre-muted rpe-line">None.</p>
-        ) : (
-          <ul class="lre-stack rpe-plain">
-            {c.history.items.map((h) => {
-              const beats = Array.isArray(h.fields.beats) ? h.fields.beats.map(String) : [];
-              return card(h, h.date === null ? "history" : `history, ${h.date}`, { more: beats.length === 0 ? undefined : <p class="rpe-meta">Linked to beats: {beats.join(", ")}</p> });
-            })}
-          </ul>
-        )}
-        {pager("history", c.history)}
-      </Section>
-      <Section id="perceptions" title={`Perceptions (${c.perceptions.total})`}>
-        {c.perceptions.items.length === 0 ? (
-          <p class="lre-muted rpe-line">None.</p>
-        ) : (
-          <ul class="lre-stack rpe-plain">{c.perceptions.items.map((p) => card(p, "perception", { more: <p class="rpe-meta">Of {writeWords({ turn: p.of.turn, message: p.of.message, by: null, imported: false })}</p> }))}</ul>
-        )}
-        {pager("perceptions", c.perceptions)}
-        {gaps.length === 0 ? null : (
-          <div class="lre-stack" data-gaps>
-            <span class="rpe-caption">Turns it was on stage in and has no perception of</span>
-            {gaps.map((t) => (
-              <div key={t.turn} class="lre-stack">
-                <Disclosure summary={`${t.message === null ? `Turn ${t.turn}` : `Message ${t.message}`}, the stage read from ${t.read === "scene" ? "the open scene" : t.read === "owner" ? "where your character stands" : "no record"}`}>
-                  <PerceptionWriter {...form} turn={t.turn} message={t.message} />
-                  {shown.at === t.turn ? null : (
-                    <Button size="sm" variant="ghost" onClick={() => props.onOpen(c.character.id, t.turn)}>
-                      See it as it stood then
-                    </Button>
-                  )}
-                </Disclosure>
-              </div>
+      {offered.length === 0 ? null : (
+        <div class="lre-stack" data-offered>
+          <span class="rpe-meta">Not part of its casting's sheet, and empty. Add to its sheet:</span>
+          <div class="lre-inline rpe-wrap">
+            {offered.map(([id, title]) => (
+              <Button key={id} size="sm" variant="ghost" onClick={() => props.onDraft(`add.${id}`, true)}>
+                {title}
+              </Button>
             ))}
           </div>
-        )}
-      </Section>
-      <Section id="files" title={`Mind files the migration carried (${c.files.total})`}>
-        {c.files.items.length === 0 ? (
-          <p class="lre-muted rpe-line">None.</p>
-        ) : (
-          <ul class="lre-stack rpe-plain">
-            {c.files.items.map((f) =>
-              card(f, f.file, {
-                // Its text is shown whole below, word for word; the minds pack's notes, laid out as the pack kept them.
-                fields: Object.fromEntries(Object.entries(f.fields).filter(([name]) => name !== "text" && name !== "minds")),
-                marks: f.filed ? <Badge tone="pos">filed</Badge> : <Badge tone="warn">not filed yet</Badge>,
-                more: isRecord(f.fields.minds) ? <MindsNotes notes={f.fields.minds} /> : f.text === null ? <p class="lre-muted rpe-line">Its row holds no text.</p> : <Pre text={f.text} mono={false} />,
-              }),
-            )}
-          </ul>
-        )}
-        {pager("files", c.files)}
-      </Section>
+        </div>
+      )}
     </>
   );
+}
+
+const ENSEMBLE_WORDS: Readonly<Record<SessionState, string>> = { idle: "idle", working: "at work", waiting: "waiting on an answer", listening: "listening", paused: "paused by you", resting: "resting", "not opened": "not opened yet" };
+
+/** A group's ensemble, in a line: its state as read, or that it could not be read. */
+function ensembleWords(state: SessionState | null | undefined): string {
+  if (state === undefined) return "its ensemble: being read";
+  return state === null ? "its ensemble: its state could not be read" : `its ensemble: ${ENSEMBLE_WORDS[state]}`;
 }
 
 export function CastView(props: CastViewProps) {
@@ -889,7 +1082,7 @@ export function CastView(props: CastViewProps) {
   if (shown.open !== null) {
     return (
       <div class="lre-stack rpe-page" data-page="cast" data-character={shown.open}>
-        <PageHeader title={opened?.name ?? shown.open} subtitle="Everything on its record, struck entries included." onBack={props.onClose} backLabel="the cast" />
+        <PageHeader title={opened?.name ?? shown.open} subtitle="Their sheet: everything on their record, struck entries included." onBack={props.onClose} backLabel="the cast" />
         {problem}
         {shown.strikeProblem === null ? null : (
           <Banner tone="neg" icon="alert" title="Not done">
@@ -902,9 +1095,36 @@ export function CastView(props: CastViewProps) {
     );
   }
   const characters = shown.list?.characters ?? [];
+  const words = shown.find.trim().toLowerCase();
+  const found = words === "" ? characters : characters.filter((m) => [m.name, m.casting?.line ?? "", m.casting?.group ?? ""].some((t) => t.toLowerCase().includes(words)));
+  const of = (as: CastRole | null) => found.filter((m) => (m.casting?.as ?? null) === as);
+  // The supporting characters by group, each group by its key, in the order its first member comes.
+  const groups = new Map<string, { name: string; members: SheetMemberRow[] }>();
+  const ungrouped: SheetMemberRow[] = [];
+  for (const m of of("supporting")) {
+    const group = m.casting?.group ?? null;
+    if (group === null) {
+      ungrouped.push(m);
+      continue;
+    }
+    const key = groupKey(group);
+    const held = groups.get(key);
+    if (held === undefined) groups.set(key, { name: group, members: [m] });
+    else held.members.push(m);
+  }
+  const part = (id: string, title: string, members: readonly SheetMemberRow[], aside?: ComponentChildren) =>
+    members.length === 0 ? null : (
+      <Section key={id} id={id} title={`${title} (${members.length})`} aside={aside} flush>
+        <ul class="lre-rowlist">
+          {members.map((m) => (
+            <MemberLine key={m.id} member={m} onOpen={() => props.onOpen(m.id)} />
+          ))}
+        </ul>
+      </Section>
+    );
   return (
     <div class="lre-stack rpe-page" data-page="cast">
-      <PageHeader title="Cast" subtitle="Every character this chat knows, with its casting and what its record holds." />
+      <PageHeader title="Cast" subtitle="Every character this chat knows, by casting; open one for their sheet." />
       {problem}
       {shown.list === null ? null : <WaitsForAll members={characters} takeIn={shown.takeIn} onTakeIn={props.onTakeIn} />}
       {shown.list === null ? (
@@ -916,13 +1136,15 @@ export function CastView(props: CastViewProps) {
           <span>A character shows here once the Author or the migration writes one.</span>
         </Empty>
       ) : (
-        <div class="lre-section flush">
-          <ul class="lre-section-body lre-rowlist">
-            {characters.map((m) => (
-              <MemberLine key={m.id} member={m} onOpen={() => props.onOpen(m.id)} />
-            ))}
-          </ul>
-        </div>
+        <>
+          <SearchField value={shown.find} label="Find a character" placeholder="A name, a line or a group" status={words === "" ? undefined : counted(found.length, "character")} onInput={props.onFind} />
+          {found.length === 0 ? <p class="lre-muted rpe-line">No character's name, line or group holds those words.</p> : null}
+          {part("principals", "Principals", of("principal"))}
+          {[...groups].map(([key, g]) => part(`group:${key}`, `Supporting: ${g.name}`, g.members, <span class="rpe-meta" data-ensemble={key}>{ensembleWords(shown.ensembles[key])}</span>))}
+          {part("supporting", groups.size === 0 ? "Supporting" : "Supporting, in no group", ungrouped)}
+          {part("extras", "Extras", of("extra"))}
+          {part("uncast", "Not cast yet", of(null))}
+        </>
       )}
       {shown.list === null ? null : <p class="rpe-meta">{counted(characters.length, "character")}</p>}
     </div>
@@ -968,7 +1190,9 @@ export function CastPage(props: { chat: string }) {
       onNewest={() => reader.current?.newest()}
       onDraft={(name, value) => reader.current?.draft(name, value)}
       onTakeIn={(step, who) => reader.current?.takeIn(step, who)}
+      onFind={(words) => reader.current?.find(words)}
       money={(party) => <KeptMoney chat={chat} party={party} />}
+      session={(character, casting, pinned) => <SessionPanel chat={chat} character={character} casting={casting} pinned={pinned} />}
     />
   );
 }
