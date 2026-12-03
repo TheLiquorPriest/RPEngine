@@ -100,6 +100,7 @@ export const OPERATION_PROPERTIES: Record<string, JsonObject> = {
   target: OBJECT,
   routine: YES_NO,
   interrupts: OBJECT,
+  step: oneOf(["books", "world"]),
   lane: oneOf([...new Set(OPERATIONS.flatMap((d) => d.lanes ?? []))]),
   ...PROVENANCE_PROPERTIES,
   source: { anyOf: [...SOURCE_KINDS.map((from) => ({ const: from })), { type: "object", required: ["from"], properties: { from: oneOf(SOURCE_KINDS), lore: TEXT, message: TEXT, roll: TEXT, gap_check: TEXT, consent: TEXT } }] },
