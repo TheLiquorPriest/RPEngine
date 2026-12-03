@@ -37,7 +37,7 @@ test("a talk lists the user's files an update left behind, reads one with its pl
   await playsWorld(b, inventedWorld());
   const offer = await talkOffer(b, TALK_OF_CHAT);
   for (const name of ["file_updates_list", "file_update_apply"]) expect(offer.family(name)).toBe("yourfiles");
-  expect(linesOf(await offer.call("file_updates_list", {}))[0]).toContain("No file of the user's own stands behind a shipped file an update changed, at their global level or this chat's levels.");
+  expect(linesOf(await offer.call("file_updates_list", {}))[0]).toContain("No file of the user's own stands behind a shipped file an update changed, at the user's global level or this chat's levels.");
 
   // He holds a copy of two shipped files, each made from the text an earlier build shipped: one with a block of his own above it, one
   // with a line written his own way. Then an update rewords that very line in both shipped files, and RPE keeps each as it was before.
@@ -54,7 +54,7 @@ test("a talk lists the user's files an update left behind, reads one with its pl
   }, "an update, for the test");
 
   const listed = await offer.call("file_updates_list", {});
-  expect(linesOf(listed)[0]).toContain("2 of the user's own files stand behind the shipped files of their names, at their global level and this chat's levels");
+  expect(linesOf(listed)[0]).toContain("2 of the user's own files stand behind the shipped files of their names, at the user's global level and this chat's levels");
   expect(linesOf(listed)[0]).toContain("2 wait for the user's word.");
   const waiting = dataOf(listed)[0] as unknown as Listed;
   const byPath = new Map(waiting.files.map((f) => [f.path, f]));
