@@ -1,5 +1,5 @@
 ---
-description: The sentences the Assistant's tools of the user's lore answer with (lore_books_list, lore_entries_list, lore_entry_read, lore_fields_set, lore_index_read, lore_pins_read, lore_save, lore_proposals_list, lore_proposal_answer). A tool's answer is data from RPE and these lines, filled with that data. One line per name, a name, a colon, then its text. Change the words freely. Delete a line and that answer is given with no words.
+description: The sentences the Assistant's tools of the user's lore answer with (lore_books_list, lore_entries_list, lore_entry_read, lore_fields_set, lore_index_read, lore_index_now, lore_pins_read, lore_save, lore_proposals_list, lore_proposal_answer). A tool's answer is data from RPE and these lines, filled with that data. One line per name, a name, a colon, then its text. Change the words freely. Delete a line and that answer is given with no words.
 format: lines
 ---
 unavailable: The user's lore is not ready to be reached from this thread: nothing was done.
@@ -17,6 +17,7 @@ entries_listed: {{n}} {{#one}}entry{{/one}}{{^one}}entries{{/one}} of the book {
 entry_read: The entry "{{title}}", {{chars}} characters{{#has_revision}}, at revision {{revision}}{{/has_revision}}.
 fields_set: The fields of the entry {{entry}} of the book {{book}} were {{#taken_off}}taken off{{/taken_off}}{{^taken_off}}set{{/taken_off}}; nothing else of the entry was written, and the write is kept with the entry before and after.
 index_read: The lore index of the world {{world}}.
+index_started: The lore indexing job {{job}} is started for the chat {{chat}}, as the user's own and tied to no turn; it stands {{state}}. The Lore page shows the lines it writes as it writes them.
 pins_read: The pins of {{#of_world}}the world's draft{{/of_world}}{{^of_world}}the revision the chat plays{{/of_world}} {{of}}, by character, by place and by step.
 lore_saved: Saved as a new lore entry {{id}} in the draft of the world {{world}}; nothing is committed, and the user edits it in Build.
 proposals_none: There are no proposals{{#filtered}} that are {{status}}{{/filtered}}.

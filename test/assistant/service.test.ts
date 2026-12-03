@@ -1,8 +1,9 @@
-// The Assistant's `service` family: a talk of a chat and a talk of no chat are each offered the four tools; they say what the Runtime
+// The Assistant's `service` family: a talk of a chat and a talk of no chat are each offered the five tools; they say what the Runtime
 // page's routes say (how RPE runs, its log, its timings, the builds it knows of) and what `rpe status` says (the data folder, the
 // database's migrations, the Lumiverse RPE is set to), the log is narrowed by level, area, chat, turn, job and words and given
 // `assistant.logLines` lines unless a call names a number, a chat's diagnostics are its log of warn or worse and its timings, and update_check
-// reads what RPE knows and restarts nothing. No answer and no log line carries a key or a token. Every name is invented.
+// reads what RPE knows and restarts nothing; memory_free frees what can be freed now, as the page's press does, and answers the
+// figures before and after. No answer and no log line carries a key or a token. Every name is invented.
 
 import { afterEach, expect, test } from "bun:test";
 import type { JsonObject, JsonValue, ToolResult } from "rp-harness/contract";
@@ -46,9 +47,9 @@ function bare(lines: JsonValue | undefined): JsonValue[] {
   });
 }
 
-const FAMILY = ["service_status", "service_log", "service_diagnostics", "update_check"];
+const FAMILY = ["service_status", "service_log", "service_diagnostics", "update_check", "memory_free"];
 
-test("a talk of a chat and a talk of no chat are each offered the four tools of the service family, and a turn's run is offered none", async () => {
+test("a talk of a chat and a talk of no chat are each offered the five tools of the service family, and a turn's run is offered none", async () => {
   const b = await bed();
   for (const scope of [TALK_OF_CHAT, TALK_OF_NONE]) {
     const offer = await talkOffer(b, scope);
@@ -183,6 +184,22 @@ test("update_check says what RPE knows of its builds, reads no file and restarts
   expect(linesOf(newer)[0]).toStartWith(`RPE runs build ${String(route.running)} and knows of a newer one: `);
   expect(b.app.builds.status().restart).toBe(route.restart as never);
   expect(await b.app.builds.busy()).toBe(0);
+});
+
+test("memory_free frees what can be freed now, as the Runtime page's press does, and answers the figures before and after", async () => {
+  const b = await bed();
+  const route = (await b.page<JsonObject>("POST", "/api/v1/service/memory/free")).body;
+  for (const scope of [TALK_OF_CHAT, TALK_OF_NONE]) {
+    const answer = await (await talkOffer(b, scope)).call("memory_free");
+    expect(answer?.error).toBeUndefined();
+    const data = held(answer);
+    // The same figures the route answers, each a number of bytes, before and after one full collection.
+    expect(Object.keys(data).sort()).toEqual(Object.keys(route).sort());
+    for (const at of ["before", "after"]) expect(Object.keys(objectAt(data[at])).sort()).toEqual(Object.keys(objectAt(route[at])).sort());
+    expect(objectAt(data.after).holds).toBeGreaterThan(0);
+    expect(typeof data.ms).toBe("number");
+    expect(linesOf(answer)[0]).toStartWith(`RPE ran a full collection of its memory in ${String(data.ms)} ms: it held ${String(objectAt(data.before).holds)} bytes before and holds ${String(objectAt(data.after).holds)} now`);
+  }
 });
 
 test("no answer, and no line of the log, carries the key RPE holds for its Lumiverse sign-in", async () => {
