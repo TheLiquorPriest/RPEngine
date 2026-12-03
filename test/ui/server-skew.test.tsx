@@ -71,6 +71,8 @@ const RPE_3_2_1_3_06: Readonly<Record<string, (body: unknown) => unknown>> = {
 /** The stand-in and what the drawer is given beside it. */
 interface OldRpe {
   asked: { key: string; body: unknown }[];
+  /** Routes the stand-in answers beyond 3.2.1.3.06's, as RPE does once it has taken the new build. */
+  taken: Record<string, (body: unknown) => unknown>;
   client: RpeClient;
   settings: UiSettings;
   timers: Timers;
@@ -79,12 +81,13 @@ interface OldRpe {
 /** The stand-in RPE 3.2.1.3.06: what each call asked, and each answered as that build's router answers it (its refusal of a route it has not, `server.ts` there). */
 function oldRpe(): OldRpe {
   const asked: { key: string; body: unknown }[] = [];
+  const taken: Record<string, (body: unknown) => unknown> = {};
   const road: Road = {
     kind: "direct",
     async request(method, path, body) {
       const at = path.split("?")[0] ?? path;
       const key = `${method} ${at}`;
-      const answer = RPE_3_2_1_3_06[key];
+      const answer = RPE_3_2_1_3_06[key] ?? taken[key];
       asked.push({ key, body: body === undefined ? undefined : JSON.parse(body) });
       if (answer === undefined) return { status: 404, text: JSON.stringify({ error: `RPE has no ${method} ${at}.` }) };
       return { status: 200, text: JSON.stringify(answer(body === undefined ? undefined : JSON.parse(body))) };
@@ -104,7 +107,7 @@ function oldRpe(): OldRpe {
     timers,
     close: () => undefined,
   };
-  return { asked, client: createClient(connector), settings, timers };
+  return { asked, taken, client: createClient(connector), settings, timers };
 }
 
 /** A page that reads a route RPE 3.2.1.3.06 has not (it came in 3.2.2). */
@@ -246,6 +249,12 @@ describe("the drawer against RPE 3.2.1.3.06", () => {
     await settled();
     expect(shell.route.get().page).toBe("runtime");
     expect(shell.root.querySelector('[data-page="runtime"]')).not.toBeNull();
+    // RPE takes the new build; back on the page that failed, it is tried afresh and draws what it reads.
+    rpe.taken["GET /api/v1/storage/chat"] = () => ({ standing: [], windows: [], turnWindows: { count: 0, bytes: 0 } });
+    await act(() => shell.route.set({ page: "newer" }));
+    await settled();
+    expect(words(shell.root.querySelector("[data-newer]"))).toBe("Read");
+    expect(shell.root.querySelector("[data-page-failed]")).toBeNull();
     // A page that throws on a field that RPE does not send fails alone too, and the bar takes the user on from it.
     await act(() => shell.route.set({ page: "shape" }));
     await settled();

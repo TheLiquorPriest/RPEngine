@@ -416,6 +416,11 @@ export class Caught extends Component<{ at: string; shown(error: unknown, again:
     this.setState({ error, at: this.props.at });
   }
 
+  // A place left lets go of what was caught there, so coming back to it (after RPE was updated, say) tries the children afresh.
+  override componentDidUpdate(previous: { at: string }): void {
+    if (previous.at !== this.props.at && this.state.at !== null) this.setState({ error: null, at: null });
+  }
+
   override render(): ComponentChildren {
     if (this.state.at === null || this.state.at !== this.props.at) return this.props.children;
     return this.props.shown(this.state.error, () => this.setState({ error: null, at: null }));
@@ -444,7 +449,8 @@ export function PageFailed(props: { error: unknown; route: Route; onAgain(): voi
       alive = false;
     };
   }, []);
-  const older = props.error instanceof NoSuchRoute || (running !== null && app.build !== undefined && running !== app.build);
+  // Where RPE's build is known, it alone says whether RPE is older: a route that even these pages' own build has not is a fault of the page.
+  const older = running !== null && app.build !== undefined ? running !== app.build : props.error instanceof NoSuchRoute;
   const toRuntime = older && props.route.page !== "runtime";
   return (
     <div class="lre-stack rpe-page" data-page-failed={older ? "older" : "fault"}>
