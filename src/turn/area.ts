@@ -168,11 +168,16 @@ export function turnArea(takes: TurnTakes): TurnArea {
       },
       // How far it is, which a page whose read waits is told.
       chatPreparing: (user, chat) => preparer?.preparing(user, chat) ?? null,
-      // What the routes of a chat's turns and of the usage read, as functions, which the Assistant's tools of turns and usage call as the pages do.
+      // What the routes of a chat's turns and of the usage read, as functions, which the Assistant's tools of turns and usage call as the
+      // pages do; and the revisions of past turns, which the Assistant's family of revisions calls.
       assistant: {
         turnReads: () => {
           if (reads === null) throw new Error("The turn routes are not made yet.");
           return reads;
+        },
+        revise: () => {
+          if (revisions === null) throw new Error("RPE's turn lane is not mounted yet.");
+          return revisions;
         },
       },
       door: {
