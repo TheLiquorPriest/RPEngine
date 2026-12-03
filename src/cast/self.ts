@@ -2,13 +2,16 @@
 // plays (`AgentRef.plays`), on the call's turn, so a swipe takes back what it wrote; and each reads its
 // call in whatever shape its arguments were sent, the way `cast_update` does (`update.ts`): what an
 // item does not read, or a value it cannot read, is left out and said once; an item that cannot be
-// read at all answers the whole call, and nothing is written.
+// read at all answers the whole call, and nothing is written. An ensemble's agent plays a group, never a
+// character (`ensemble.ts`): each call of its acts for the one member it names (`who`).
 
 import type { JsonObject, JsonValue } from "rp-harness/contract";
 import type { Reply } from "../iface/kit";
 import { textOf } from "../iface/texts";
+import { groupKey } from "../shared/cast-group";
+import { groupsOn, memberNamed, playsGroup } from "./ensemble";
 import { type CastCall, type CastReading, nearIds, nearOf, type NearSettings, readingOr } from "./kit";
-import { type CastWriter, type Character, findCharacter, MIND_KINDS } from "./record";
+import { type CastWriter, type Character, charactersOf, findCharacter, MIND_KINDS } from "./record";
 import { isUnread, type ItemRead, type Kind, readArg, type Unread } from "./update";
 
 /** What one call of a character's own tool works with: the reading, the character, story time, the writer of its rows, and how its answers offer near matches. */
@@ -20,8 +23,13 @@ export interface Self {
   near: NearSettings;
 }
 
-/** The character the calling agent plays, at the call's turn or, in a job of no turn, as that job's own changes; a line says why not when there is none. */
-export function selfOr(call: CastCall, reply: Reply): Self | null {
+/**
+ * The character a call acts for, at the call's turn or, in a job of no turn, as that job's own changes; a line says why not when there is
+ * none, and nothing is done. An agent that plays a character acts for it, and `who`, where a call names it, must name that character. An
+ * ensemble's agent acts for the member of its group `who` names, by id or name, among the characters whose casting names that group at
+ * the call's reading: without `who`, or naming anyone else, it is answered with the members' names.
+ */
+export function selfOr(call: CastCall, reply: Reply, who?: JsonValue): Self | null {
   const reading = readingOr(call, reply);
   if (reading === null) return null;
   const plays = call.agent.plays;
@@ -29,10 +37,26 @@ export function selfOr(call: CastCall, reply: Reply): Self | null {
     reply.line("plays_none", { tool: call.tool }).fail();
     return null;
   }
-  const character = findCharacter(call.deps.store.db, call.scope.user, reading.chats, plays);
-  if (character === null) {
-    reply.line("no_character", { who: plays }).fail();
-    return null;
+  const asked = typeof who === "string" ? who.trim() : "";
+  const { db } = call.deps.store;
+  let character: Character | null;
+  if (playsGroup(call.agent)) {
+    const members = groupsOn(reading.record, charactersOf(db, call.scope.user, reading.chats)).get(groupKey(plays))?.members ?? [];
+    character = memberNamed({ members }, asked)?.character ?? null;
+    if (character === null) {
+      reply.line("who_member", { tool: call.tool, ...(asked !== "" ? { asked } : {}), ...(members.length > 0 ? { members: textOf(members.map((m) => m.character.name)) } : {}) }).fail();
+      return null;
+    }
+  } else {
+    character = findCharacter(db, call.scope.user, reading.chats, plays);
+    if (character === null) {
+      reply.line("no_character", { who: plays }).fail();
+      return null;
+    }
+    if (asked !== "" && findCharacter(db, call.scope.user, reading.chats, asked)?.id !== character.id) {
+      reply.line("own_other", { tool: call.tool, who: character.name, asked }).fail();
+      return null;
+    }
   }
   const now = reading.clock?.now ?? null;
   return { reading, character, now, writer: { user: call.scope.user, turn: call.scope.turn ?? null, chat: call.scope.chat, by: call.agent.definition, agent: call.agent.id, job: call.agent.job ?? null, at: now, now: (call.deps.now ?? Date.now)() }, near: nearOf(call) };
@@ -51,7 +75,7 @@ export function listOf(said: JsonValue | undefined): JsonValue[] {
 /** Reads `kinds` of an item into `value`; what cannot be read goes to the item's `unread`. */
 export function readFields(call: CastCall, it: ItemRead, given: JsonObject, kinds: Readonly<Record<string, Kind>>, value: JsonObject): void {
   for (const [field, kind] of Object.entries(kinds)) {
-    const got = readArg(call.lines, it.n, it.op ?? "", field, kind, given[field], call.settings.dimensionScale);
+    const got = readArg(call.lines, it.n, it.op ?? "", field, kind, given[field], nearOf(call), call.settings.dimensionScale);
     if (isUnread(got)) {
       it.unread.push(got);
       if (got.applied !== undefined) value[field] = got.applied;

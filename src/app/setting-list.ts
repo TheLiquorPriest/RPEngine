@@ -41,18 +41,22 @@ export const PROFILE_PART = "<profile>";
 /** Where a profile's setting names what its row is for: a definition's name, `lane:<lane>`, `tier:<tier>` or `*`. */
 export const SELECTOR_PART = "<selector>";
 
-/** Whether a part of a key is where a file chooses a name: a connection's, a definition's, a profile's or a profile row's. */
+/** Where a standing session's own setting names the session, by its key as the harness keys it (`standing.<key>.profile`: `gm`, `character:<id>`, `ensemble:<key>`). */
+export const KEY_PART = "<key>";
+
+/** Whether a part of a key is where a file chooses a name: a connection's, a definition's, a profile's, a profile row's or a standing session's. */
 export function isNamedPart(part: string): boolean {
-  return part === CONNECTION_PART || part === DEFINITION_PART || part === PROFILE_PART || part === SELECTOR_PART;
+  return part === CONNECTION_PART || part === DEFINITION_PART || part === PROFILE_PART || part === SELECTOR_PART || part === KEY_PART;
 }
 
-/** What a setting is set for one of at a time: a connection, an agent definition, a profile's row; null for none. */
-export type SetFor = "connection" | "definition" | "profile";
+/** What a setting is set for one of at a time: a connection, an agent definition, a profile's row, a standing session; null for none. */
+export type SetFor = "connection" | "definition" | "profile" | "standing";
 
 export function setFor(def: Pick<SettingDef, "key" | "perConnection">): SetFor | null {
   if (def.perConnection) return "connection";
   const parts = def.key.split(".");
   if (parts.includes(PROFILE_PART)) return "profile";
+  if (parts.includes(KEY_PART)) return "standing";
   return parts.includes(DEFINITION_PART) ? "definition" : null;
 }
 
@@ -215,7 +219,10 @@ const GROUPS: Readonly<Record<string, readonly [group: string, section: string]>
   "agents.model": ["What each agent runs on", "Agents"],
   profile: ["The profile in force", "Agents"],
   profiles: ["Profiles: what many agents run on", "Agents"],
+  // A standing session's own profile, by its key: a row for each session one is set for.
+  standing: ["A session's own profile", "Agents"],
   "agents.effort": ["Effort and limits, for each agent", "Agents"],
+  "agents.jobs": ["Jobs, for each agent", "Agents"],
   "agents.limits": ["Effort and limits, for each agent", "Agents"],
   "agents.sampling": ["Sampling, for each agent", "Agents"],
   "agents.cacheRetention": ["The prompt cache, for each agent", "Agents"],
@@ -235,6 +242,7 @@ const GROUPS: Readonly<Record<string, readonly [group: string, section: string]>
   talk: ["The Assistant", "Agents"],
   docs: ["The docs the Assistant reads", "Agents"],
   turn: ["The turn", "Turns and replies"],
+  "turn.revise": ["Revising a past turn", "Turns and replies"],
   history: ["The chat's history", "Turns and replies"],
   "history.hide": ["Old messages hidden in Lumiverse", "Turns and replies"],
   briefing: ["What the briefing tells of changes", "Turns and replies"],
@@ -270,6 +278,10 @@ const GROUPS: Readonly<Record<string, readonly [group: string, section: string]>
   bootstrap: ["Bootstrap", "Jobs"],
   story: ["The story record", "Story and characters"],
   cast: ["Characters and their memories", "Story and characters"],
+  // What a standing session is given whole of what is new: a head's of what changed beside a character's of what it perceived.
+  "briefing.sessionSinceTokens": ["What a session is given of what is new", "Story and characters"],
+  "cast.newlyPerceivedTokens": ["What a session is given of what is new", "Story and characters"],
+  offscreen: ["Off-screen life", "Story and characters"],
   places: ["Places", "Story and characters"],
   quests: ["Quests", "Story and characters"],
   worldState: ["The world state in the briefing", "Story and characters"],
@@ -311,14 +323,15 @@ export const EACH_CONNECTION = "For each connection";
 const GROUP_ORDER: readonly string[] = [...new Set([EACH_CONNECTION, ...Object.values(GROUPS).map(([group]) => group)])];
 
 /**
- * The section and group a setting is shown in: one set per connection with every other, as one table; one set per agent by its part after
- * the definition; else by the longest start of its key `GROUPS` names. `order` puts the settings in the order of the page's sections and of
- * the groups within each, the registry's order kept within a group.
+ * The section and group a setting is shown in: one set per connection with every other, as one table; one set per agent or per standing
+ * session by its part after the name (else by its first part); else by the longest start of its key `GROUPS` names. `order` puts the
+ * settings in the order of the page's sections and of the groups within each, the registry's order kept within a group.
  */
 export function groupOf(def: Pick<SettingDef, "key" | "perConnection">): { section: string; group: string; order: number } {
   const parts = def.key.split(".");
-  const first = parts[1] === DEFINITION_PART ? `${parts[0]}.${parts[2]}` : (parts[0] ?? def.key);
-  const starts = parts[1] === DEFINITION_PART ? [first] : parts.map((_, n) => parts.slice(0, parts.length - n).join("."));
+  const byName = parts[1] === DEFINITION_PART || parts[1] === KEY_PART;
+  const first = byName ? `${parts[0]}.${parts[2]}` : (parts[0] ?? def.key);
+  const starts = byName ? [first, parts[0] ?? first] : parts.map((_, n) => parts.slice(0, parts.length - n).join("."));
   const found = starts.map((start) => GROUPS[start]).find((named) => named !== undefined);
   const [group, section] = def.perConnection ? [EACH_CONNECTION, "Connections and model calls"] : found === undefined ? [first, "Other"] : found;
   const groupAt = GROUP_ORDER.indexOf(group);

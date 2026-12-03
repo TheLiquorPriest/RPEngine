@@ -14,6 +14,7 @@ import { isMissing, oneFileAtATime, writeWhole } from "../app/disk";
 import type { TreeChats, TreeWrites } from "./chats";
 import { windowFolders } from "./keeping";
 import { areaOf, CHARACTER_DEFINITION, CHATS_FOLDER, id8, MOUNTS, NO_CHAT, windowsFolderOf } from "./layout";
+import { ENSEMBLE_DEFINITION, groupKey } from "../shared/cast-group";
 import { TREE_DEFAULTS, treeSettingsOf } from "./settings";
 import { scan } from "./ranged";
 import { linesOf, RunningFiles } from "./running";
@@ -267,7 +268,8 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
    * The scope's places, for an agent where one is named: its session's and its turn's ids name folders, each no longer than the setting
    * `files.maxIdChars` at the chat's levels. An agent that plays a character, of a chat whose cast RPE reads, is given that character's
    * own folder of the workspace (`placesOf`); one of the character definition that plays no one (the stack's view of the definition)
-   * is given none, as one whose character the cast does not hold.
+   * is given none, as one whose character the cast does not hold. An ensemble's agent plays a group, never a character: it is given its
+   * group's own folder, by the group's key, and none where it plays no group.
    */
   async function places(scope: RunScope, agent?: AgentRef): Promise<Places> {
     const { idChars } = await treeSettingsOf(location(scope));
@@ -278,6 +280,10 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
     if (agent === undefined || !namesChat(scope)) return placesOf(scope, turnFolder);
     const windows = await windowsOf(location(scope));
     if (deps.castCharacter === undefined) return placesOf(scope, turnFolder, { definition: agent.definition, windows });
+    if (agent.definition === ENSEMBLE_DEFINITION) {
+      const key = agent.plays === undefined ? "" : groupKey(agent.plays);
+      return placesOf(scope, turnFolder, { definition: agent.definition, windows, ensemble: /[\p{L}\p{N}]/u.test(key) ? key : null, calls: deps.characterCalls?.of(scope, agent) });
+    }
     if (agent.plays === undefined) return placesOf(scope, turnFolder, { definition: agent.definition, windows, ...(agent.definition === CHARACTER_DEFINITION ? { character: null } : {}) });
     const character = await deps.castCharacter(scope, agent.plays);
     return placesOf(scope, turnFolder, { definition: agent.definition, windows, character: character === null ? null : id8(character), calls: deps.characterCalls?.of(scope, agent) });

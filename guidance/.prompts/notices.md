@@ -52,6 +52,7 @@ depth_asked: The player asked for this turn to be played by the workflow {{workf
 swipe_asked: The player asked for this attempt to be played in the mode {{mode}}.{{#words}} They typed with it: {{words}}{{/words}}
 feedback_typed: The player typed this in Lumiverse's regenerate dialog before this attempt: {{text}}{{#position}} Lumiverse put it in a {{position}} message of the prompt.{{/position}}
 settle_asked: The player asked, from the Turn page, for this turn to be settled now against the chat as it reads. This run writes no reply, and nothing of it reaches the chat.
+revise_asked: The player asked, through the Assistant, for turn {{turn}}{{#message}} (message {{message}}){{/message}} to be played again with this change: {{words}} This run is a new attempt at that turn's reply, begun as a copy of everything the turn recorded; the reply draft holds its reply as it was. What you release stands in the chat as a new swipe of that reply, or as text the player pastes in, and the turns after it are applied again on it.{{#revised}}{{revised}}{{/revised}}{{#lived}}{{lived}}{{/lived}}
 saved_differs: What the chat saved as message {{message}} is not what was released. Released: {{released}} Saved: {{saved}}
 cut_short: The reply in message {{message}} was stopped before it was finished. The chat kept only the part written by then.
 progress_missing: This chat's progress.md has no still line, so nothing keeps a long turn alive: the chat application ends a generation that shows nothing after ten minutes. The turn's own time limit was held at {{time}} milliseconds.

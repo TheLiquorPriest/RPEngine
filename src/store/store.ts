@@ -50,6 +50,7 @@ import {
   FIRST_REALITY,
   JoinedTurnError,
   LANES,
+  REVISE_TURN,
   STORE_OPS,
   StoreInputError,
   StoreSchemaError,
@@ -2462,7 +2463,10 @@ export class UserStore {
     return this.write(false, () => this.dropKept(this.nodesDown("SELECT id FROM turn WHERE user = ?1 AND chat = ?2", chat), "cache"));
   }
 
-  /** Takes back an open turn's staged changes, all or one run's (`handle`: the lead dropping a sub-agent's writes). How many went. */
+  /**
+   * Takes back an open turn's staged changes, all or one run's (`handle`: the lead dropping a sub-agent's writes). What is left is checked
+   * again where it lands without them (`reland`). How many went.
+   */
   dropStaged(turnId: string, handle?: string): number {
     const turn = this.turnToWrite(turnId);
     if (turn.status !== "open") throw new StoreInputError(`turn ${turnId} is ${turn.status}: only an open turn's staged changes can be taken back`);
@@ -2470,8 +2474,96 @@ export class UserStore {
       const r = handle === undefined ? this.db.run("DELETE FROM change WHERE user = ? AND turn = ?", [this.id, turnId]) : this.db.run("DELETE FROM change WHERE user = ? AND turn = ? AND handle = ?", [this.id, turnId, handle]);
       this.store.dropRealities(this.id);
       this.dropSnapshotsThrough(turnId);
+      this.reland(turn);
       return r.changes;
     }, this.nodesThrough(turnId));
+  }
+
+  /**
+   * A revision's attempt at `turn` (plan §7.8): a new turn of kind `revise` (`REVISE_TURN`), begun beside it as a swipe of its reply is
+   * (`beginTurn` with that reply's message as `target`), left open, holding a copy of every change `turn` recorded, in their order: its
+   * own and its jobs', each with every column it was recorded with (its job, author, handle, lane, operation, value, source, cite,
+   * precision, standing, the reports its tool made and its reality), so a job's copy takes effect where the job's change did
+   * (`jobsAlong`). Each copy is checked where it lands as a joined turn's moved change is (`landing`), and its outcome, whether it
+   * applies there and its reports, recorded. A copied opening of a reality from another keeps the reality's id, and the reality kept
+   * for the change (`Store.storeReality`) is copied under the copy's id. `turn`, its changes and what is kept for them stay as they
+   * were. Refused: a turn that is open, dropped, joined (naming the turn it joined) or tied to no reply, and one a job of which has not
+   * ended (queued, held, running or asking him: what it writes later would be the revised turn's alone). All in one write.
+   */
+  reviseTurn(turnId: string): TurnRow {
+    const t = this.turnToWrite(turnId);
+    const message = t.message;
+    if (t.status === "open" || t.status === "dropped" || message === null) throw new StoreInputError(`turn ${turnId} is ${t.status}: only a turn tied to a reply is revised`);
+    const running = this.db
+      .query<{ id: string }, [string, string]>(
+        `SELECT e.id FROM job e WHERE e.user = ?1 AND e.ended IS NULL AND e.state IN ('queued', 'held', 'running', 'asking')
+           AND (e.turn = ?2 OR e.turn IN (SELECT id FROM turn WHERE user = ?1 AND joined = ?2) OR e.id IN (SELECT job FROM change WHERE user = ?1 AND turn = ?2 AND job IS NOT NULL))
+         ORDER BY e.id LIMIT 1`,
+      )
+      .get(this.id, turnId);
+    if (running !== null) throw new StoreInputError(`turn ${turnId} has a job that has not ended, ${running.id}: it is revised once the job ends or is cancelled`);
+    const copied = this.changes(turnId);
+    return this.db.transaction(() => {
+      const rev = this.beginTurn({ chat: t.chat, kind: REVISE_TURN, target: message });
+      const outcomes = this.landing(rev, [], copied);
+      this.write(this.foldsThrough(rev), () => {
+        const now = this.store.now();
+        const put = this.db.query<unknown, [string, number, number, string | null, number, string, number]>(
+          `INSERT INTO change (user, turn, chat, ord, lane, op, value, by, handle, standing, precision, source, cite, job, applied, reports, told, created, reality)
+           SELECT user, ?1, chat, ?2, lane, op, value, by, handle, standing, precision, source, cite, job, ?3, ?4, told, ?5, reality FROM change WHERE user = ?6 AND id = ?7`,
+        );
+        const keep = this.db.query<unknown, [string, number, number, string, string]>(
+          "INSERT INTO snapshot (user, node, kind, fingerprint, upto, state, created) SELECT user, ?1, kind, fingerprint, ?2, state, ?3 FROM snapshot WHERE user = ?4 AND node = ?5 AND kind = 'reality'",
+        );
+        copied.forEach((c, i) => {
+          const o = outcomes[i] ?? { applied: false, reports: [] };
+          const made = Number(put.run(rev.id, i, o.applied ? 1 : 0, o.reports.length > 0 ? JSON.stringify(o.reports) : null, now, this.id, c.id).lastInsertRowid);
+          if (c.op === STORE_OPS.realityOpen) keep.run(`change:${made}`, made, now, this.id, `change:${c.id}`);
+        });
+        this.dropSnapshotsThrough(rev.id);
+      }, this.nodesThrough(rev.id));
+      return this.turnOrThrow(rev.id);
+    })();
+  }
+
+  /**
+   * Takes copied changes out of an open revision's attempt (`reviseTurn`): what no longer happened. Each copy left is checked again where
+   * it lands without them (`reland`), its outcome rewritten; its folds are renewed as `dropStaged` renews them, and a reality kept for a
+   * change taken out goes with it. Refused: a turn that is not an open revision's attempt, and a change that is not one of its own,
+   * before anything is taken out. How many went.
+   */
+  dropCopied(turnId: string, changes: readonly number[]): number {
+    const turn = this.turnToWrite(turnId);
+    if (turn.kind !== REVISE_TURN || turn.status !== "open") throw new StoreInputError(`turn ${turnId} is not an open revision's attempt: only its copied changes are taken out`);
+    const ids = JSON.stringify([...new Set(changes)]);
+    const stray = this.db.query<{ id: number }, [string, string, string]>("SELECT j.value AS id FROM json_each(?3) j WHERE NOT EXISTS (SELECT 1 FROM change c WHERE c.user = ?1 AND c.turn = ?2 AND c.id = j.value)").get(this.id, turnId, ids);
+    if (stray !== null) throw new StoreInputError(`change ${stray.id} is not one of turn ${turnId}'s`);
+    return this.write(this.foldsThrough(turn), () => {
+      const r = this.db.run("DELETE FROM change WHERE user = ?1 AND turn = ?2 AND id IN (SELECT value FROM json_each(?3))", [this.id, turnId, ids]);
+      this.store.dropRealities(this.id);
+      this.dropSnapshotsThrough(turnId);
+      this.reland(turn);
+      return r.changes;
+    }, this.nodesThrough(turnId));
+  }
+
+  /**
+   * Inside a write that took rows out of an open turn, after its snapshots were let go: what each row left now comes to, checked again
+   * in order where it lands (`landing`) on the state inside the turn without the rows taken out, its outcome (whether it applies, and
+   * the store's reports) rewritten. A row that applied only because one taken out did no longer applies, with its reason; one that fell
+   * only because of one taken out now applies.
+   */
+  private reland(turn: TurnRow): void {
+    const left = this.changes(turn.id);
+    if (left.length === 0) return;
+    // The fold replays only a turn's applied rows: with none marked applied, the state at its node is the one its first row lands on.
+    this.db.run("UPDATE change SET applied = 0 WHERE user = ? AND turn = ?", [this.id, turn.id]);
+    const outcomes = this.landing(turn, [], left);
+    const put = this.db.query<unknown, [number, string | null, string, number]>("UPDATE change SET applied = ?, reports = ? WHERE user = ? AND id = ?");
+    left.forEach((c, i) => {
+      const o = outcomes[i] ?? { applied: false, reports: [] };
+      put.run(o.applied ? 1 : 0, o.reports.length > 0 ? JSON.stringify(o.reports) : null, this.id, c.id);
+    });
   }
 
   /**

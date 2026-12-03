@@ -14,8 +14,8 @@
 // was told (`since_told`), the marks each turn carries (`turn_mark`), each model call as a row of its own (`call`) and what each
 // agent was handed as it started (`agent_sent`), the Assistant's threads with the chat each is of (`talk`), the store's changes
 // the tool calls of a thread or of a job of his made, by its session (`talk_change`), each job he started
-// himself (`own_job`), and the turns that stopped before they finished and can be gone on with (`turn_halted`). A job's whole record is
-// one row of the store area's `job`.
+// himself (`own_job`), the turns that stopped before they finished and can be gone on with (`turn_halted`), and the revisions of past
+// turns he asked for (`turn_revision`). A job's whole record is one row of the store area's `job`.
 
 export type TableStep = { readonly version: number; readonly name: string; readonly sql: string };
 
@@ -733,6 +733,33 @@ CREATE TABLE turn_halted (
   PRIMARY KEY (user, turn)
 );
 CREATE INDEX turn_halted_chat ON turn_halted (user, chat, at);
+`,
+  },
+  {
+    version: 30,
+    name: "the revisions of past turns he asked for",
+    // `turn_revision` (`revisions.ts`): each revision of a past turn he asked for through the Assistant, by its id: its chat, the attempt
+    // begun for it (`turn`, of kind `revise`), the turn it revises, what he asked, where it stands (`running`, then `applied`, `paste`,
+    // `failed` or `discarded`), the text the attempt wrote, and its report as one JSON text (what no longer applies, the turns after it
+    // applied again, the sessions told, the swipe, the error), with when it began and when it last came to an end. A table is made and no
+    // row of any other is touched.
+    sql: `
+CREATE TABLE turn_revision (
+  user TEXT NOT NULL,
+  chat TEXT NOT NULL,
+  id TEXT NOT NULL,
+  turn TEXT NOT NULL,
+  revises TEXT NOT NULL,
+  asked TEXT NOT NULL,
+  status TEXT NOT NULL,
+  text TEXT,
+  report TEXT,
+  created INTEGER NOT NULL,
+  ended INTEGER,
+  PRIMARY KEY (user, id)
+);
+CREATE INDEX turn_revision_chat ON turn_revision (user, chat, created);
+CREATE INDEX turn_revision_turn ON turn_revision (user, turn);
 `,
   },
 ];

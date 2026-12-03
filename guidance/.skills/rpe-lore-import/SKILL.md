@@ -27,7 +27,7 @@ To make lore entries from text the user pastes, the job is Index this text (the 
 
 The agents find their way through the lore by its index: a line for each entry saying what it is and what it defines, and the records it is bound to. The Author's briefing maps the activated lore from it on every turn. An entry not yet indexed shows only its title and keys.
 
-- `lore_index_read` reads the index of the books a world reads: each book with how many entries it lists, and whether its index entry is out of date. Indexing the entries not yet indexed is the Lore page's **Index now**, on the connection the indexer's definition names: send the user there. The Author also starts an indexing job when its briefing says entries are not indexed.
+- `lore_index_read` reads the index of the books a world reads: each book with how many entries it lists, and whether its index entry is out of date. Indexing the entries not yet indexed is the Lore page's **Index now**, on the connection the indexer's definition names: `lore_index_now` starts it for a chat once the user has said yes, or send them there. The Author also starts an indexing job when its briefing says entries are not indexed.
 - An entry whose line was written for an earlier version of it is marked out of date. Index it again.
 
 ## Proposals, and what RPE wrote

@@ -13,6 +13,7 @@ import { isGone, kindDef } from "../engine/scope";
 import { canSeePlace } from "../engine/visibility";
 import { stateScan } from "../iface/search";
 import type { MeaningDoc, MeaningIndex, MeaningPlace } from "../search/meaning";
+import { ENSEMBLE_DEFINITION } from "../shared/cast-group";
 import { hashJson } from "../shared/hash";
 import type { Store } from "../store";
 import type { FoldEnv } from "../store/fold";
@@ -141,6 +142,8 @@ export function stateSearcher(deps: SearchersDeps): Searcher {
 function mayKnowInState(deps: SearchersDeps, scope: Scope, state: StoreState, query: GapQuery): (ref: string) => boolean {
   const plays = query.reader.plays;
   if (plays === undefined) return () => true;
+  // An ensemble plays a group, never the person its key would name: it is shown nothing of anyone through this search.
+  if (query.reader.definition === ENSEMBLE_DEFINITION) return () => false;
   const who = deps.personPlayed(scope, plays);
   const doc = deps.store.env.worlds(state.world.revision);
   if (who === null || doc === undefined) return () => false;
@@ -180,6 +183,7 @@ export function storySearcher(deps: SearchersDeps): Searcher {
       // A character's agent: the beats, scenes and chapters naming its character; nothing where it plays no one the world has.
       const mayKnow = (item: StoryItemDoc): boolean => {
         if (plays === undefined) return true;
+        if (query.reader.definition === ENSEMBLE_DEFINITION) return false;
         if (LIVED[item.part] !== true) return false;
         const named = typeof item.fields.who === "string" ? [item.fields.who] : Array.isArray(item.fields.who) ? item.fields.who.filter((w): w is string => typeof w === "string") : [];
         const keys = new Set(named.map((n) => n.trim().toLowerCase()));

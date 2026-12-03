@@ -30,11 +30,20 @@ const NAMES: Record<string, string[]> = {
   ".agents/gm.md": ["gm.md", "gm's definition"],
   ".agents/indexer.md": ["indexer.md", "indexer's instructions", "indexer's file"],
   "PRESET.md": ["preset.md"],
-  ".agents/author-assistant.md": ["author-assistant.md"],
+  ".agents/editor.md": ["editor.md", "editor's definition"],
+  ".agents/character.md": ["character.md", "character's definition"],
+  ".agents/ensemble.md": ["ensemble.md", "ensemble's definition"],
+  ".agents/director.md": ["director.md", "director's definition"],
+  ".agents/gm-assistant.md": ["gm-assistant.md"],
   ".prompts/skills.md": ["skills.md"],
   ".rules/perceptions.md": ["perceptions rule", "perceptions.md"],
-  "workflows/full.md": ["full.md", "workflow `full`"],
-  "workflows/direct.md": ["direct.md", "workflow `direct`"],
+  "workflows/line.md": ["line.md", "workflow `line`"],
+  "workflows/scene.md": ["scene.md", "workflow `scene`"],
+  "workflows/production.md": ["production.md", "workflow `production`"],
+  "workflows/skip.md": ["skip.md", "workflow `skip`"],
+  "workflows/ruling.md": ["ruling.md", "workflow `ruling`"],
+  ".skills/outline/SKILL.md": ["skill `outline`"],
+  ".skills/campfire/SKILL.md": ["skill `campfire`"],
   "workflows/edited.md": ["edited.md", "workflow `edited`"],
   "workflows/earlier.md": ["earlier.md", "workflow `earlier`"],
   "workflows/unplayed.md": ["unplayed.md", "workflow `unplayed`"],
@@ -51,36 +60,30 @@ const NAMES: Record<string, string[]> = {
 const WORDED: { row: string; markers: string[] }[] = [
   { row: "The intent record, first", markers: ["write your intent record"] },
   { row: "Looking where the message points, then", markers: ["look there with the tool your definition names for it", "say so in one line after your intent record"] },
-  { row: "Settling the engine lane each turn", markers: ["settle the engine lane yourself"] },
+  { row: "Settling the engine lane each turn", markers: ["every turn the engine lane is settled against the reply as it went out"] },
   { row: "Asking the GM to set the map", markers: ["set the map when a scene opens on a mapped place"] },
-  { row: "Reading its own reply for what it established", markers: ["read your reply as it went out"] },
-  { row: "An overlay when a turn leaves", markers: ["write an overlay, so that the lore map says what the story changed"] },
-  { row: "An intention and a whereabouts", markers: ["give it an intention and a whereabouts"] },
   { row: "Adding to the player model", markers: ["add it to the player model"] },
   { row: "The horizon for the next turn", markers: ["set the horizon for the next turn"] },
-  { row: "Keeping the record ahead of the window", markers: ["record the beats of every turn fully enough"] },
   { row: "When a scene ends, and when a chapter turns", markers: ["a scene ends when", "a chapter turns when"] },
   { row: "Starting the mapping, indexing and summarizing jobs", markers: ["mapping the prompt, with the agent `mapper`", "indexing lore, with the agent `indexer`", "summarizing a stretch of the past that has beats"] },
   { row: "Writing a turn's steps down with `todo`", markers: ["write the steps down with `todo`"] },
   { row: "Choosing how a turn is run by what its reply carries", markers: ["choose by what the reply carries for the story, not by habit"] },
-  { row: "A turn the story turns on is run at the table", markers: ["run it at the table before a word of the reply is written"] },
-  { row: "In a direct turn whose reply is mostly", markers: ["their own agents can give you their words"] },
+  { row: "A turn the story turns on is planned", markers: ["nobody writes a word of the reply until the turn is planned with the heads"] },
+  { row: "A reply that is dialogue alone", markers: ["speaks them straight to the player", "do not mend the part"] },
   { row: "Keeping what the turn needs in its window", markers: ["let go, in one call, of everything this turn is not worked or written from", "what stays: the player's newest message", "what the reply is made from stays until the reply is made"] },
   { row: "Turning the window over between the stages", markers: ["turn the window over between stages", "go on from a fresh window: `window` with `handoff`, a note that says what you decided and what is left to do"] },
   { row: "Composing what an agent it starts is sent", markers: ["is yours to compose", "hand on what you hold by its name; do not retell it in the brief"] },
   { row: "Giving heavy reading", markers: ["is better given away than carried in your window", "`task` starts every piece at once", "where you want one thing out of a long read and not the read itself, ask it as a question"] },
   { row: "Saying which activated lore entries it keeps", markers: ["say which entries you keep"] },
-  { row: "Settling the turn once the reply is out", markers: ["how, is your call, turn by turn", "`window` with `handoff`, a note that says what you decided this turn", "start the `keeper` with what you decided"] },
+  { row: "Settling a turn once the reply is out", markers: ["now the turn is settled, and the heads settle it", "you wait for neither"] },
   { row: "Before the reply, only what the reply depends on", markers: ["what the reply depends on comes before it"] },
   { row: "The Author's record of the turn", markers: ["write your record of the turn"] },
-  { row: "What the reply established that nobody decided", markers: ["record it as canon, or mark it proposed"] },
-  { row: "Touching the threads the turn moved", markers: ["touch the threads the turn moved"] },
   { row: "Settling both lanes against an edited reply", markers: ["saved differently from what you released"] },
   { row: "After the player edits an earlier message", markers: ["an earlier reply now shows another swipe"] },
   { row: "A stretch played without the Author", markers: ["a stretch was played without you"] },
   { row: "A past nobody has read closely", markers: ["a past nobody has read closely"] },
   { row: "Who writes a reply", markers: ["who writes a reply is yours to decide, reply by reply", "the narrator writes it where this chat's notes on writing"] },
-  { row: "Handing the prose to the narrator", markers: ["attach them by name (`attach`, the answer of the call that brought them or the file you set them down in)", "the brief and what you attach to it are all the narrator has of the turn"] },
+  { row: "Handing the prose to the narrator", markers: ["attach them by name (`attach`, the window or the answer of the call that brought them or the file you set them down in)", "the brief and what you attach to it are all the narrator has of the turn"] },
   { row: "A reply written a part at a time", markers: ["a reply of more than one movement is written in parts", "each part is kept in the turn's reply draft under the name you give it"] },
   { row: "Reading a draft before release", markers: ["read each draft against its brief and against the moment as it was decided", "cut what was added, or send the part back with what to change"] },
   { row: "A reply the story turns on is read by others", markers: ["for a reply the story turns on, have it read by others before it goes"] },
@@ -102,21 +105,46 @@ const WORDED: { row: string; markers: string[] }[] = [
   { row: "What the narrator does with its window", markers: ["the prompt is the contract and the voice of the reply: keep it whole"] },
   { row: "Reading the list of skills against the turn", markers: ["load every skill whose moment this is before you go on", "they are set out whole in front of you"] },
   { row: "A skill set out whole before an agent", markers: ["a skill set out whole below is already before you"] },
-  { row: "Reading a draft the Author hands over", markers: ["you read it for the one thing your task names"] },
+  { row: "Reading a draft before it goes, as the editor", markers: ["you do not rewrite the draft: what to do with what you found is the author's"] },
   { row: "That the Author decides", markers: ["they are not yours to set aside"] },
   { row: "How the GM rules, stages changes", markers: ["stage those changes with `world_apply`", "with the chat's tidy-up switch on"] },
   { row: "What an index line holds", markers: ["one of character, place, item, faction, rule, event, concept, style"] },
   { row: "How a prompt is mapped, with the kinds", markers: ["one slice for each thing a reader would call one thing", "a fixed slice by its text"] },
   { row: "Perceptions: for every principal", markers: ["name the secret by its id", "whichever comes first", "write each before that character acts"] },
   { row: "On a chat with no premise yet", markers: ["a chat with no premise yet"] },
-  { row: "A place the turn changed", markers: ["a place the turn changed (the east wing burned)"] },
   { row: "On a swipe or regenerate", markers: ["assume the player wants a different telling, not a different world", "the earlier attempt's opening, structure or key images"] },
   { row: "After a deletion", markers: ["do not refer to what was deleted"] },
+  { row: "Someone who was away comes back", markers: ["their life off stage is settled before they act"] },
+  { row: "The company, for the Author", markers: ["say to each what this turn asks of its area", "read them first: they tell you the record stands", "reach it as an agent of the turn instead"] },
+  { row: "What reaches a character's session", markers: ["nothing you, the gm or another character holds reaches it by your words"] },
+  { row: "A moment in which something must be right", markers: ["a choice of theirs is theirs to make, played and not planned"] },
+  { row: "Time passing", markers: ["nobody in it should come out of it having lived nothing"] },
+  { row: "A question out of character", markers: ["the story does not move"] },
+  { row: "Lines from `scene`", markers: ["set them down as spoken, word for word"] },
+  { row: "The referee at a campfire", markers: ["a character says what its person attempts, never whether it succeeds"] },
+  { row: "The company, for every agent", markers: ["what is another lane's is asked of its head, never done for it"] },
+  { row: "A session's window tidied", markers: ["tidy it at the end of every stretch", "nobody waits on a reader's answer"] },
+  { row: "What waited for a session", markers: ["take it in first, before the work you were woken for"] },
+  { row: "How a campfire is played", markers: ["the wait brings their answers back to you alone", "never say it to the session directly"] },
+  { row: "The outline:", markers: ["the end first", "a principal's choice is never `settled`"] },
+  { row: "The GM as the head of the world", markers: ["your window `gm/table` is yours across turns", "what you applied, what you started, and anything you left for it"] },
+  { row: "The narrator across turns", markers: ["so that the story reads as one telling", "ask the author with `ask_author` in place of the part"] },
+  { row: "Where the Author writes", markers: ["the heads write their own areas"] },
+  { row: "How the Author's definition says it works with the company", markers: ["`say` speaks to one by its key"] },
+  { row: "How a character answers in a scene", markers: ["answer with what you do, what you say and what you feel, in that order", "take in each of them, in your own words and your own voice"] },
+  { row: "What a character starts with of its own record", markers: ["ask for a part by its gists first"] },
+  { row: "How a character keeps what it went back over", markers: ["`window` lets you put it down again, with a note of what you took"] },
+  { row: "A character at a campfire", markers: ["answer with what you say, what you attempt, and what shows of what you feel"] },
+  { row: "A character as the reply", markers: ["write your words alone, as its part `reply`"] },
+  { row: "An ensemble plays each member as themselves", markers: ["as one member, you know only what that one lived", "let go of one member's things while you play another"] },
+  { row: "A member made a principal", markers: ["give that session what they lived as themselves"] },
+  { row: "The director tells the Author what the story needs", markers: ["the outline is the author's: you advise, and it decides", "write your notes for the telling into its part `telling`"] },
+  { row: "The GM's assistant does one piece", markers: ["started for an off-screen scene, you are a job of your own"] },
 ];
 
 /** Rows whose home a later texts package words, with the package that does (their behaviour needs code that comes with it). */
 const LATER: { row: string; by: string }[] = [
-  { row: "A depth the player asked for on the composer", by: "PlanTexts-11" },
+  { row: "A workflow the player asked for on the composer", by: "PlanTexts-11" },
   { row: "Redrawing the part of a principal's base", by: "PlanTexts-11" },
   { row: "What the story is, by the chat's own choice", by: "PlanTexts-11" },
 ];
@@ -164,18 +192,18 @@ describe("TURN.md reads intent, then a look, then a decision on how deep to go",
     return turn.slice(at, next < 0 ? undefined : next);
   };
 
-  test("holds E.2's eleven parts and the one plan 3.2 added (what the Author carries), in order", () => {
+  test("holds E.2's eleven parts, the one plan 3.2 added (what the Author carries) and the company's, in order", () => {
     const heads = [...turn.matchAll(/^## (\d+)\. (.+)$/gm)].map((m) => [Number(m[1]), m[2]]);
     expect(heads).toEqual([
       [1, "Intent first"],
       [2, "Look where the message points"],
       [3, "Decide how to run it"],
-      [4, "What you carry, and what you hand on"],
-      [5, "Both lanes, every turn"],
-      [6, "Before the reply"],
-      [7, "The reply"],
-      [8, "Once the reply is out"],
-      [9, "Keep the record ahead of the window"],
+      [4, "The company"],
+      [5, "What you carry, and what you hand on"],
+      [6, "Both lanes, every turn"],
+      [7, "Before the reply"],
+      [8, "The reply"],
+      [9, "Once the reply is out"],
       [10, "What can wait"],
       [11, "Scenes and chapters"],
       [12, "When the turn is not an ordinary one"],
@@ -187,7 +215,7 @@ describe("TURN.md reads intent, then a look, then a decision on how deep to go",
     expect(block.split("\n").filter((line) => line !== "").map((line) => line.split(":")[0])).toEqual(["Wants", "Scope", "Story lane", "Engine lane", "Needs"]);
   });
 
-  test("the depth is said in one line after the record, and the parts stand in order", () => {
+  test("the workflow is said in one line after the record, and the parts stand in order", () => {
     expect(flat(part(3))).toContain("say so in one line after your intent record");
     expect(flat(turn)).not.toContain("same call as your intent record");
     expect(turn.indexOf("## 3. ")).toBeGreaterThan(turn.indexOf("## 2. "));
@@ -201,12 +229,12 @@ describe("TURN.md reads intent, then a look, then a decision on how deep to go",
   });
 
   test("closing a scene and summarizing a stretch are each asked once", () => {
-    expect(linesOf(turn).filter((line) => line.includes("in that turn, load the skill `scene-end`"))).toHaveLength(1);
+    expect(linesOf(turn).filter((line) => line.includes("say to the keeper and to the director that the scene has closed"))).toHaveLength(1);
     expect(linesOf(turn).filter((line) => line.includes("a stretch of the past that has beats and no summary"))).toHaveLength(1);
   });
 
   test("the map line stands in the part on both lanes, once, with its reason", () => {
-    expect(flat(part(5))).toContain("nobody is placed until someone asks");
+    expect(flat(part(6))).toContain("nobody is placed until someone asks");
     expect(flat(turn).split("set the map").length - 1).toBe(1);
   });
 
@@ -229,10 +257,10 @@ describe("the Author's own files ask for no step and are true", () => {
     expect(flat(SHIPPED.get(".prompts/prompt-frame.md") ?? "")).toContain("contract");
   });
 
-  test("its header names its writer, and the writer is the narrator, whose definition holds only skill_load and window and reads only WRITING", async () => {
+  test("its header names its writer, and the writer is the narrator, whose definition holds only skill_load, window and ask_author and reads only WRITING", async () => {
     expect((await set.guidance().definition("author"))?.writer).toBe("narrator");
     const narrator = await set.guidance().definition("narrator");
-    expect(narrator).toMatchObject({ tools: ["skill_load", "window"], reads: ["WRITING"] });
+    expect(narrator).toMatchObject({ tools: ["skill_load", "window", "ask_author"], reads: ["WRITING"] });
   });
 
   test("the narrator adds texture and no facts, and never decides for the player's character (E.4)", () => {

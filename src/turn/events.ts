@@ -16,7 +16,7 @@
 // has indexed (`index:batch`), a job's plan of it in numbered batches (`index:plan`) and one of those batches by its number
 // (`index:batch(2)`, plan 3.2 §7.5), each worded by the lore's lines in force; the lore index's bindings as the character the agent plays
 // may know them (`index:known-to-self`); then any view the host adds (`views`); then the cast's views of a character (`cast:<name>(…)`,
-// §10.5), or of the one the agent plays (`cast:self(…)`), with who the open scene has on stage and its place as what is present. A view
+// §10.5), or of the one the agent plays (`cast:self(…)`), or for an ensemble's agent of its group's members (`cast:members(…)`), with who the open scene has on stage and its place as what is present. A view
 // with nothing in it is given all the same, in its own file's words for that: the layout's `none` part (each cast view's for an agent
 // that plays nobody and is given `cast:self(…)`), the world state's `horizon_none` and `due_none` lines, the lore's `known_none`,
 // `batch_none`, `plan_none` and `batch_number_done`. Only a name none of these spaces gives is left out, and RPH says it could not be
@@ -32,6 +32,9 @@ import type { Database } from "bun:sqlite";
 import { type Fields, type Guidance, loadGuidance, type TemplatePart } from "../app/guidance";
 import type { AgentRef, AttachMoment, ConsentGrant, ContextBlock, FilesPort, GapCheck, JobView, JsonObject, Log, RuleFiring, RunScope, Scope, TurnEvents } from "rp-harness/contract";
 import { castViews, chatLine, findCharacter, type MemorySearch, type SourceReader, TAKE_IN_PART, TAKE_IN_VIEW, takeInViews, viewNames } from "../cast";
+import { castHere, type Group, groupAt, groupsOn, memberNamed, membersInPlay, playsGroup } from "../cast/ensemble";
+import { untakenPerceptions } from "../cast/memory";
+import { groupKey } from "../shared/cast-group";
 import { SELF_READ } from "../cast/self-read";
 import { mapView, mapWording, noMapWords, rulesetData, rulesetParts, rulesetPlayed } from "../iface";
 import { LORE_BATCH, LORE_KNOWN, LORE_PLAN, type LoreIndex, type LoreProposals, loreBatchBlock, loreBatchNumber, loreKnownBlock, loreLines, loreNumberedBlock, lorePlanBlock } from "../lore";
@@ -177,6 +180,7 @@ async function rulesetIndexView(r: Reading): Promise<string | null> {
  */
 async function sceneDigestView(r: Reading): Promise<string | null> {
   const layout = await r.guidance().part(PARTS.sceneDigest);
+
   if (layout?.format !== "template") return null;
   const { user, chat } = r.scope;
   const turn = r.scope.turn ?? null;
@@ -272,18 +276,27 @@ async function turnResult(r: Reading): Promise<string | null> {
 
 /**
  * The lore a character's agent may know as its own (`index:known-to-self`). The lore gives nothing at all for an agent that plays no
- * person of the chat's world, to whom nothing is bound either: that agent is told so in the lore's own line for none.
+ * person of the chat's world, to whom nothing is bound either: that agent is told so in the lore's own line for none. An ensemble's agent
+ * is given each member's under the member's name, in its definition's wording, and never what its `plays` would name as a character.
  */
 async function knownView(deps: EventsDeps, scope: Scope, agent: AgentRef, guidance: Guidance): Promise<string> {
+  if (playsGroup(agent)) {
+    const members = (groupOf(deps, scope, agent)?.members ?? []).map((m) => ({ id: m.character.id, name: m.character.name }));
+    return await loreKnownBlock(deps.loreIndex, scope, agent, loadGuidance(deps.files, scope).as(agent.definition), members);
+  }
   const text = await loreKnownBlock(deps.loreIndex, scope, agent, guidance);
   if (text !== "" || (agent.plays !== undefined && (await deps.loreIndex.knownTo(scope, agent.plays)) !== null)) return text;
   return (await loreLines(guidance))?.line("known_none") ?? "";
 }
 
-/** `cast:<name>(base, mind, …)`: views of a character by its name; `cast:self(…)`: of the character the agent plays. */
+/** `cast:<name>(base, mind, …)`: views of a character by its name; `cast:self(…)`: of the character the agent plays; `cast:members(…)`: of the members of the group an ensemble's agent plays. */
 const CAST_NAMED = /^cast:([^()]+)\((.*)\)$/;
 /** The name `cast:` takes for the character the agent plays. */
 const SELF = "self";
+/** The name `cast:` takes, for an ensemble's agent, for the members of its group (plan 3.2.2 §2.1.6), laid out by `CAST_MEMBERS`. */
+const MEMBERS = "members";
+/** The part that lays out `cast:members(…)`. */
+const CAST_MEMBERS = "cast-members";
 /** The sizes of a character's own start where its agent holds no `self_read` to open what a start holds back: none, so every view is whole, as before there were sizes. */
 const WHOLE_START = { newlyPerceivedTokens: null, importedTokens: null, foldTokens: null } as const;
 
@@ -299,16 +312,37 @@ function sameCharacter(deps: EventsDeps, scope: Scope, a: string, b: string): bo
   return one !== null && one.id === findCharacter(deps.store.db, scope.user, chats, b)?.id;
 }
 
+/** The group whose key or name `plays` is, at the scope's reading (a job's own writes read at once); null where no casting there names it. */
+function groupNamed(deps: EventsDeps, scope: Scope, plays: string, job?: string): Group | null {
+  return scope.chat === undefined ? null : groupAt(deps.store, scope.user, scope.chat, scope.turn ?? null, plays, job ?? null);
+}
+
+/** The group an ensemble's agent plays; null for any other agent. */
+function groupOf(deps: EventsDeps, scope: Scope, agent: AgentRef): Group | null {
+  return playsGroup(agent) && agent.plays !== undefined ? groupNamed(deps, scope, agent.plays, agent.job) : null;
+}
+
 /**
- * Whether a name is a character's own to hold (plan §7, §9.4): its own views of the cast (`cast:self(…)`, or `cast:` by its own name or
- * id) and the lore bound as known to it. What an agent that plays the character names in a call of its own is handed on only where this
- * holds (RPH's `AttachMoment.handedBy`): the scene as the world state has it, the story record, the ruleset, the chat's lore to index and
- * another character's record are the omniscient side's, which a character's agent is given by the Author or not at all.
+ * Whether a name is its own to hold for whom an agent plays (plan §7, §9.4): a character's own views of the cast (`cast:self(…)`, or
+ * `cast:` by its own name or id) and the lore bound as known to it; an ensemble's, its members' views (`cast:members(…)`, or `cast:` by a
+ * member's name or id) and the lore known to them, and never what its `plays` would name as a character. What an agent that plays someone
+ * names in a call of its own is handed on only where this holds (RPH's `AttachMoment.handedBy`): the scene as the world state has it, the
+ * story record, the ruleset, the chat's lore to index and another character's record are the omniscient side's, which a character's
+ * agent is given by the Author or not at all. RPH tells whom the caller of a delegate plays and not its definition: words that name a
+ * character and a group alike hold only what both would hold. Those on stage (`cast:stage(…)`, the cast area's) are never a character's
+ * own, whatever a character is named.
  */
-function ownTo(deps: EventsDeps, scope: Scope, character: string, ref: string): boolean {
+function ownTo(deps: EventsDeps, scope: Scope, holder: { plays: string; definition?: string; job?: string }, ref: string): boolean {
   if (ref === LORE_KNOWN) return true;
   const named = CAST_NAMED.exec(ref)?.[1]?.trim();
-  return named !== undefined && (named === SELF || sameCharacter(deps, scope, named, character));
+  if (named === undefined || named === "stage") return false;
+  const asCharacter = (): boolean => named === SELF || sameCharacter(deps, scope, named, holder.plays);
+  const group = holder.definition === undefined || playsGroup({ definition: holder.definition }) ? groupNamed(deps, scope, holder.plays, holder.job) : null;
+  const asGroup = group !== null && (named === MEMBERS || memberNamed(group, named) !== null);
+  if (holder.definition !== undefined) return playsGroup({ definition: holder.definition }) ? asGroup : asCharacter();
+  if (group === null) return asCharacter();
+  const character = scope.chat !== undefined && findCharacter(deps.store.db, scope.user, chatLine(deps.store.user(scope.user), scope.chat), holder.plays) !== null;
+  return character ? asGroup && asCharacter() : asGroup;
 }
 
 /**
@@ -344,11 +378,30 @@ async function castNamed(deps: EventsDeps, scope: Scope, agent: AgentRef, ref: s
   const said = CAST_NAMED.exec(ref);
   const named = said?.[1]?.trim();
   if (said?.[2] === undefined || named === undefined || named === "") return null;
-  const character = named === SELF ? agent.plays : named;
   const names = viewNames(said[2]);
+  const ensemble = playsGroup(agent);
+  if (ensemble && named === MEMBERS) return await membersView(deps, scope, agent, names, moment, apart);
+  // An ensemble's agent plays no one character: `self` names nobody for it, and the characters whose views are its own are its members.
+  const character = named === SELF ? (ensemble ? undefined : agent.plays) : named;
+  const group = ensemble ? groupOf(deps, scope, agent) : null;
+  const plays = ensemble ? (group === null || character === undefined ? undefined : memberNamed(group, character)?.character.id) : agent.plays;
+  const itsOwn = agent.plays !== undefined && ownTo(deps, scope, { plays: agent.plays, definition: agent.definition, ...(agent.job !== undefined ? { job: agent.job } : {}) }, ref);
+  const perceivedApart = names.includes("outline") && character !== undefined && apart.some((who) => {
+    const of = who === SELF ? (ensemble ? undefined : agent.plays) : who === MEMBERS && ensemble ? plays : who;
+    return of !== undefined && sameCharacter(deps, scope, of, character);
+  });
+  return await castText(deps, scope, agent, character, names, moment, { itsOwn, plays, perceivedApart });
+}
+
+/**
+ * The views `names` names of one character (undefined: nobody), laid out one after another by the parts in force, each in its agent's
+ * definition's wording where they are its own (`itsOwn`), else the general one; with nothing in any of them, each one's part for nothing.
+ * `plays` is the character the agent plays in them, by id or name (for an ensemble's agent, the member they are of): where that is the
+ * character the views are of, they are its own start (`castViews`' `own`).
+ */
+async function castText(deps: EventsDeps, scope: Scope, agent: AgentRef, character: string | undefined, names: readonly string[], moment: AttachMoment, of: { itsOwn: boolean; plays: string | undefined; perceivedApart: boolean; name?: string }): Promise<string | null> {
   // A character's own views are laid out as its agent's definition words them (`.prompts/<definition>/cast-base.md`, …); anyone else's in the general wording.
-  const itsOwn = agent.plays !== undefined && ownTo(deps, scope, agent.plays, ref);
-  const guidance = itsOwn ? loadGuidance(deps.files, scope).as(agent.definition) : loadGuidance(deps.files, scope);
+  const guidance = of.itsOwn ? loadGuidance(deps.files, scope).as(agent.definition) : loadGuidance(deps.files, scope);
   const [layouts, settings, plan] = await Promise.all([castLayouts(guidance, names), turnSettings(deps.files, scope, deps.log), names.includes(TAKE_IN_VIEW) ? guidance.part(TAKE_IN_PART) : undefined]);
   const none = (fields: Fields): string | null => {
     const words = names.flatMap((name) => {
@@ -362,10 +415,6 @@ async function castNamed(deps: EventsDeps, scope: Scope, agent: AgentRef, ref: s
   const stage = stageAt(deps.store, scope.user, scope.chat, turn);
   const read = { store: deps.store, user: scope.user, chat: scope.chat, turn, job: agent.job ?? null, character, tokens: tokenCount(settings.charsPerToken), settings: settings.cast };
   const { stretch } = moment;
-  const perceivedApart = names.includes("outline") && apart.some((who) => {
-    const of = who === SELF ? agent.plays : who;
-    return of !== undefined && sameCharacter(deps, scope, of, character);
-  });
   const views = await castViews(names, {
     ...read,
     present: stage?.who ?? [],
@@ -375,11 +424,11 @@ async function castNamed(deps: EventsDeps, scope: Scope, agent: AgentRef, ref: s
     ...(deps.search !== undefined ? { search: deps.search } : {}),
     layouts,
     // Given to the agent that plays the character, the views are its own start: made from what the character may know, and sized by the chat's settings where it can open what they hold back.
-    ...(agent.plays !== undefined ? { own: { plays: agent.plays, ...((await deps.tools(scope, agent.definition)).includes(SELF_READ.name) ? { ...settings.castStart, foldTokens: settings.worldState.foldTokens } : WHOLE_START) } } : {}),
+    ...(of.plays !== undefined ? { own: { plays: of.plays, ...((await deps.tools(scope, agent.definition)).includes(SELF_READ.name) ? { ...settings.castStart, foldTokens: settings.worldState.foldTokens } : WHOLE_START) } } : {}),
     scenes: (turns) => scenesAcross(deps.store, scope.user, scope.chat, turn, turns),
     ...(stretch?.since !== undefined ? { since: stretch.since } : {}),
     ...(stretch?.sinceAt !== undefined ? { sinceAt: stretch.sinceAt } : {}),
-    ...(perceivedApart ? { perceivedApart: true } : {}),
+    ...(of.perceivedApart ? { perceivedApart: true } : {}),
   });
   // What waits to be taken in, as work, and the views that take an argument (`src/cast/take-in.ts`): each in its place among the names.
   const waiting = takeInViews(names, read, { ...(plan?.format === "template" ? { plan } : {}), ...(layouts["unprocessed-perceptions"] !== undefined ? { perceptions: layouts["unprocessed-perceptions"] } : {}), ...(layouts.imported !== undefined ? { imported: layouts.imported } : {}) });
@@ -388,7 +437,35 @@ async function castNamed(deps: EventsDeps, scope: Scope, agent: AgentRef, ref: s
     .map((name) => texts.get(name) ?? "")
     .filter((text) => text.trim() !== "")
     .join("\n\n");
-  return text !== "" ? text : none({ name: character });
+  return text !== "" ? text : none({ name: of.name ?? character });
+}
+
+/**
+ * `cast:members(<views>)` for an ensemble's agent (plan 3.2.2 §2.1.6), laid out by `cast-members`: each member it plays now (on stage, or
+ * named in the moment it was handed) under the member's name, with the views asked, each made from what that member alone may know and
+ * sized as a character's own start, worded as its definition words its own views; what the member perceived since and who is with them
+ * read from the stretch's `since` and `sinceAt`, as a character's are (where the same call gives that, their outline lists none of it).
+ * Every other member in a line: their name, their casting's line, and how many of their perceptions wait. Null where the part is off.
+ */
+async function membersView(deps: EventsDeps, scope: Scope, agent: AgentRef, names: readonly string[], moment: AttachMoment, apart: readonly string[]): Promise<string | null> {
+  const layout = await loadGuidance(deps.files, scope).as(agent.definition).part(CAST_MEMBERS);
+  if (layout?.format !== "template") return null;
+  const here = agent.plays === undefined ? null : castHere(deps.store, scope.user, scope.chat, scope.turn ?? null, agent.job ?? null);
+  const group = here === null || agent.plays === undefined ? undefined : groupsOn(here.record, here.characters).get(groupKey(agent.plays));
+  if (here === null || group === undefined) return nothing(layout);
+  const stage = stageAt(deps.store, scope.user, scope.chat, scope.turn ?? null);
+  const playing = membersInPlay(group, stage?.who ?? [], [moment.task, moment.message ?? ""]);
+  const perceivedApart = names.includes("outline") && apart.includes(MEMBERS);
+  const shown: JsonObject[] = [];
+  for (const m of playing) {
+    const views = await castText(deps, scope, agent, m.character.id, names, moment, { itsOwn: true, plays: m.character.id, perceivedApart, name: m.character.name });
+    shown.push({ name: m.character.name, ...(views !== null && views !== "" ? { views } : {}) });
+  }
+  const others = group.members.filter((m) => !playing.includes(m)).map((m): JsonObject => {
+    const waiting = untakenPerceptions(here.record, m.character.id).length;
+    return { name: m.character.name, ...(m.line !== null ? { line: m.line } : {}), ...(waiting > 0 ? { waiting, one: waiting === 1 } : {}) };
+  });
+  return layout.render({ group: group.name, ...(shown.length > 0 ? { members: { items: shown } } : {}), ...(others.length > 0 ? { others: { items: others } } : {}) }).text.trim();
 }
 
 /**
@@ -538,7 +615,7 @@ export function turnEvents(deps: EventsDeps): TurnEvents {
       // out, and RPH says so. What cannot be read leaves out its name alone. A name the call of an agent that plays a character added
       // is given only where it is that character's own to hold (`ownTo`): the rest is left out as a name nothing gives.
       const { handedBy } = moment;
-      const asked = refs.flatMap(({ ref, own, from }) => (own || (handedBy !== undefined && from === "delegate" && !ownTo(deps, at, handedBy, ref)) ? [] : [ref]));
+      const asked = refs.flatMap(({ ref, own, from }) => (own || (handedBy !== undefined && from === "delegate" && !ownTo(deps, at, { plays: handedBy }, ref)) ? [] : [ref]));
       const given = await givenViews(deps, at, agent, asked, moment);
       return given.flatMap(({ ref, text }) => (text === null ? [] : [{ name: ref, text }]));
     },

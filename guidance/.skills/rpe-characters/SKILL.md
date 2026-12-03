@@ -1,6 +1,6 @@
 ---
 name: rpe-characters
-description: Working on a character's record with the user. The sources it is drawn from, the base (Seed, Soul, Inner Voice, Background) and how to draw each part out of the user, the casting, memories and who writes them, a character's own AGENTS.md, and filing the old mind files a chat carried from the previous build. Load it when the user wants to make, change or understand a character, or asks why a character acts or remembers as it does.
+description: Working on a character's record with the user. The sources it is drawn from, the base (Seed, Soul, Inner Voice, Background, how they look and how they speak) and how to draw each part out of the user, the sheet the Cast page shows and each casting's share of it, groups and their sessions, moving a character up and resting one, a character's session with its trust to answer as the reply, its life off stage and its profile, memories and who writes them, a character's own AGENTS.md, and filing the old mind files a chat carried from the previous build. Load it when the user wants to make, change or understand a character, or asks why a character acts or remembers as it does.
 ---
 # Characters, with the user
 
@@ -40,12 +40,40 @@ How a character has changed since its base is its growth. Its own agent proposes
 
 ## Casting
 
-- **Principal:** the story follows them. They get their own agent and memories.
-- **Supporting:** they matter to a scene or a thread, and everything they perceive is kept.
+- **Principal:** the story follows them. They get their own session, which plays them across turns, and their own memories.
+- **Supporting:** they matter to a scene or a thread. Their group's session plays them, and everything they perceive is kept.
 - **Extra:** a name and a line.
 - **The player's character:** the persona, with no agent or memories, unless the setting `cast.playerMind` gives it a mind of its own.
 
 The Author casts. When the user wants a casting to stand over the Author's, pin it with `cast_pin`, which holds until the pin is taken away. To set it once, use `cast_update` (`cast`). `cast_name` names the world's person a character is, where the world spells the name otherwise or two people share it.
+
+## The sheet
+
+On the Cast page each character opens as one sheet, in this order: who they are, how they look, how they speak (with lines of their own), their past, what they want and plan, whom they know and how, what they know, what they remember, what they own, the lore bound to them, the notes kept on them, their casting, and their session. How much of it a character has is their casting's share: a principal every section; a supporting character the short sheet (who they are in two lines, how they look, a few lines of their own, what they want, their group, the people they meet, and what they remember as their group's session kept it); an extra their line. RPE keeps everything for every casting, and the page offers the rest to add.
+
+- **How they look** and **how they speak** are parts of the base, `appearance` and `lines`, written as the other parts are (`cast_update`, `base`) and kept with each version.
+- **A note** on them (`cast_update`, `note`) is a line kept on their record, tied to the turn it was written in. The Author writes one where a character it trusted went wrong; the user may write their own.
+- Nothing on the sheet is taken from a character card: the card, the persona and the lore stay sources of text, shown as the lore bound to them.
+
+## Groups
+
+Supporting characters are played together by their group: one session for each group (`ensemble:` and the group's key), which plays each member from their short sheet and keeps what each one lived apart. The group is a field of their casting (`cast_update`, `cast`, with `group`). Name a group for what its members share ("the Harlow household"), never as a person is named: a group named like a person is taken for that person. Put together people who would know the same things, since one session keeps several people's knowledge apart only so far.
+
+When one of them comes to matter, they move up: cast them `principal` and clear their group. Their group's session gives their own new session what they lived as themselves, and it opens at the first words said to it. Say so to the user before you do it: from then on the character's voice is their own session's.
+
+## Resting a character
+
+A principal the story has left for now can be parked (`cast_update`, `cast`, with `parked`): their session is not woken, nobody plays their life off stage, and their record stays as it is. Unpark them when the story comes back to them, and their session goes on from where it rested.
+
+## Their session
+
+A principal's own session, and a group's, plays them across turns and remembers what it lived. The sheet's last section shows it (its state, its size, its last work) and sets what is the user's to set:
+
+- **Trust to answer as the reply.** Where the user trusts a character for it, the Author may let that character's own words go out as the reply, when the reply is dialogue alone; the setting `cast.line` says whether the Author may do it in a chat at all. Only the user sets this trust. Where a character it let answer went wrong, the Author writes a note on its sheet and does not let it answer again until its judgment changes.
+- **Life off stage:** whether their life out of the scene is played with them, told in a few lines, left to the world's own step, or not kept at all. Left unset, their casting's setting holds (`offscreen.principals.together`, `offscreen.principals.alone`, `offscreen.supporting`).
+- **The profile** their session runs on, which sets its connection, model and effort: the setting `standing.<key>.profile` at the chat's level, by the session's key (`character:` and their id, `ensemble:` and the group's key). The sheet sets it, and `settings_set` does too, on the user's word.
+
+Trust and life off stage are set on the sheet alone: no tool of yours sets them, so send the user to the Cast page and say what each choice does. `sessions_list` and `session_read` show a session's state and its work.
 
 ## Memories
 

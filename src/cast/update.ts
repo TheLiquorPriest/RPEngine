@@ -1,7 +1,8 @@
 // `cast_update` (plan §7.1, §7.2, §6.8): the omniscient side's writes to the cast as named
-// operations, applied in order, one call writing many: casting, the sources bound, the base, growth,
-// history, relationships, knowledge, and the mark that a migrated character's old mind files have
-// been filed (§15.2). The schema holds nothing back, so every call reaches this
+// operations, applied in order, one call writing many: casting (with its group and whether it is
+// parked), the sources bound, the base, growth, history, relationships, where a principal is while
+// away, knowledge, notes kept on a character, and the mark that a migrated character's old mind files
+// have been filed (§15.2). The schema holds nothing back, so every call reaches this
 // code, which reads each operation itself, in whatever shape an argument was sent when what was meant
 // can be read. An argument an operation does not read, or whose value cannot be read (a number off
 // its scale), is left out: the operation is written with the rest, and the answer names what was left
@@ -28,11 +29,10 @@ import { isRecord } from "../shared/json";
 import type { LedgerEvent } from "../shared/ledger";
 import { type FactId, HOLDING_BELIEFS, HOLDING_HOWS, type HoldingBelief, type HoldingHow } from "../shared/minds";
 import type { Lane } from "../store";
-import { IFACE_DEFAULTS } from "../iface/kit";
 import { nearestOf } from "../iface/reading";
 import { type Provenance, provenanceData } from "../iface/source";
 import { type Beat, beatsAt, resolveBeats } from "./beats";
-import { baseView, type CastCall, type CastReading, type CastToolSpec, growthOver, itemView, nearIds, nearOf, readingOr, sourceView, whoView } from "./kit";
+import { baseView, type CastCall, type CastReading, type CastToolSpec, growthOver, itemView, nearIds, nearOf, type NearSettings, readingOr, sourceView, whoView } from "./kit";
 import { LORE_STAMP, PROVENANCE_READS, readSource, shownReads, sourceLines, stampOn } from "./source";
 import {
   addCharacter,
@@ -71,7 +71,7 @@ import { type SourceNow, type SourceReader, sourcesNow } from "./sources";
 export const CAST_LANE: Lane = "story";
 
 /** Every operation, in the order the tool's file lists them. */
-export const UPDATE_OPERATIONS = ["cast", "bind", "base", "growth", "history", "relationship", "away", "knowledge", "filed"] as const;
+export const UPDATE_OPERATIONS = ["cast", "bind", "base", "growth", "history", "relationship", "away", "knowledge", "note", "filed"] as const;
 type Op = (typeof UPDATE_OPERATIONS)[number];
 
 /** How an argument is read: words; a name or an id; a list of them; true or false; a whole number from 0; a number in a range; a relationship's dimension (on the scale the setting `cast.dimensionScale` gives); one of a list. */
@@ -82,19 +82,20 @@ const DIMENSIONS = Object.fromEntries(RELATIONSHIP_DIMENSIONS.map((d) => [d, "di
 
 /** The arguments each operation takes besides `op` and `who`, each read as its kind. */
 const ARGS: Readonly<Record<Op, Readonly<Record<string, Kind>>>> = {
-  cast: { as: CASTINGS, line: "text", person: "name", why: "text" },
+  cast: { as: CASTINGS, line: "text", person: "name", group: "text", parked: "flag", why: "text" },
   bind: { card: "name", persona: "name", entry: "name", memory: "name", defines: "text", drop: "flag" },
-  base: { seed: "text", soul: "text", inner_voice: "text", background: "text" },
+  base: { seed: "text", soul: "text", inner_voice: "text", background: "text", appearance: "text", lines: "text" },
   growth: { id: "name", text: "text", cause: "text", accept: "flag", ...DROP },
   history: { id: "name", text: "text", beats: "texts", ...DROP },
   relationship: { with: "name", text: "text", ...DIMENSIONS, ...DROP },
-  away: { whereabouts: "text", place: "name", names: "texts", intention: "text", until: "text", ...DROP },
+  away: { whereabouts: "text", place: "name", names: "texts", intention: "text", until: "text", played_to: "text", ...DROP },
   knowledge: { id: "name", text: "text", secret: "name", told_by: "name", learned: HOLDING_HOWS, belief: HOLDING_BELIEFS, sure: { min: 0, max: 1 }, about: "texts", how: "text", ...DROP },
+  note: { id: "name", text: "text", about: "text", ...DROP },
   filed: { files: "texts", drop: "flag" },
 };
 
 /** The arguments an operation may carry, in the order the tool's file lists them. */
-const UPDATE_ARGUMENTS = ["op", "who", "id", "as", "line", "person", "card", "persona", "entry", "memory", "defines", "seed", "soul", "inner_voice", "background", "text", "cause", "beats", "with", ...RELATIONSHIP_DIMENSIONS, "whereabouts", "place", "names", "intention", "until", "how", "secret", "told_by", "learned", "belief", "sure", "about", "files", "accept", "drop", "why", ...PROVENANCE_READS];
+const UPDATE_ARGUMENTS = ["op", "who", "id", "as", "line", "person", "group", "parked", "card", "persona", "entry", "memory", "defines", "seed", "soul", "inner_voice", "background", "appearance", "lines", "text", "cause", "beats", "with", ...RELATIONSHIP_DIMENSIONS, "whereabouts", "place", "names", "intention", "until", "played_to", "how", "secret", "told_by", "learned", "belief", "sure", "about", "files", "accept", "drop", "why", ...PROVENANCE_READS];
 
 /**
  * The arguments an operation may carry, each once, whichever operations read it. None holds back a
@@ -231,9 +232,10 @@ interface OpRead extends ItemRead {
 
 /**
  * One argument of the `n`th item of a call (`op` names what kind of item) read as its kind, in any
- * shape that says it; undefined when it is not given. `lines` give the words for what a value takes.
+ * shape that says it; undefined when it is not given. `lines` give the words for what a value takes;
+ * a word outside a fixed list is answered with the list ranked by `near`, the chat's near-match settings.
  */
-export function readArg(lines: Lines, n: number, op: string, field: string, kind: Kind, said: JsonValue | undefined, scale = 100): JsonValue | Unread | undefined {
+export function readArg(lines: Lines, n: number, op: string, field: string, kind: Kind, said: JsonValue | undefined, near: NearSettings, scale = 100): JsonValue | Unread | undefined {
   if (said === undefined || said === null) return undefined;
   const unreadable = (choices: readonly JsonValue[] = [], wants?: string): Unread => ({
     line: "unreadable_op",
@@ -245,7 +247,7 @@ export function readArg(lines: Lines, n: number, op: string, field: string, kind
     // A word outside a fixed list is answered with the list, nearest first, and with where whatever was meant by it is recorded (D-169).
     const records = typeof said === "string" ? RECORDED_IN[`${op}.${field}`] : undefined;
     if (typeof said !== "string" || records === undefined) return unreadable(kind);
-    return { line: "outside_list", fields: { n, op, field, value: JSON.stringify(said), choices: textOf(nearestOf(said, kind, IFACE_DEFAULTS)), records } };
+    return { line: "outside_list", fields: { n, op, field, value: JSON.stringify(said), choices: textOf(nearestOf(said, kind, near)), records } };
   }
   if (kind === "dimension") {
     // A dimension past its scale is applied as it was sent, and said to be past it; only what is no number at all is left out.
@@ -295,15 +297,16 @@ const RECORDED_IN: Readonly<Record<string, string>> = {
 };
 
 /**
- * A number sent under a name that is none of a relationship's dimensions is a dimension outside the list: answered with the list
- * and with where what was meant is written (the relationship's own `text`), kept apart from what the item does not read.
+ * A number sent under a name that is none of a relationship's dimensions is a dimension outside the list: answered with the list,
+ * ranked by `near` (the chat's near-match settings), and with where what was meant is written (the relationship's own `text`), kept
+ * apart from what the item does not read.
  */
-export function outsideDimensions(it: ItemRead, given: JsonObject): void {
+export function outsideDimensions(it: ItemRead, given: JsonObject, near: NearSettings): void {
   for (const key of [...it.ignored]) {
     const said = given[key];
     const number = typeof said === "number" ? said : typeof said === "string" && said.trim() !== "" && Number.isFinite(Number(said)) ? Number(said) : null;
     if (number === null) continue;
-    it.unread.push({ line: "outside_list", fields: { n: it.n, op: it.op ?? "relationship", field: "dimension", value: JSON.stringify(key), choices: textOf(nearestOf(key, RELATIONSHIP_DIMENSIONS, IFACE_DEFAULTS)), records: "text" }, kept: true });
+    it.unread.push({ line: "outside_list", fields: { n: it.n, op: it.op ?? "relationship", field: "dimension", value: JSON.stringify(key), choices: textOf(nearestOf(key, RELATIONSHIP_DIMENSIONS, near)), records: "text" }, kept: true });
     it.ignored = it.ignored.filter((k) => k !== key);
   }
 }
@@ -321,9 +324,9 @@ function readsOf(op: string): Reads {
   return {
     // The source, precision and standing belong to the operations written as changes: a binding and a base are written beside them.
     reads: ["who", ...Object.keys(ARGS[name]), ...(name === "bind" || name === "base" ? [] : PROVENANCE_READS)],
-    needs: name === "cast" ? ["who", "as"] : name === "relationship" ? ["who", "with"] : name === "filed" ? ["who", "files"] : ["who"],
-    // Knowledge is words, a secret, or both: a new one needs one of them, which `readOp` says when it has neither.
-    newNeeds: name === "growth" || name === "history" ? ["text"] : [],
+    needs: name === "relationship" ? ["who", "with"] : name === "filed" ? ["who", "files"] : ["who"],
+    // Knowledge is words, a secret, or both: a new one needs one of them, which `readOp` says when it has neither. A casting needs `as` where none is in force.
+    newNeeds: name === "growth" || name === "history" || name === "note" ? ["text"] : name === "cast" ? ["as"] : [],
   };
 }
 
@@ -374,7 +377,7 @@ async function readOp(r: Reading, n: number, raw: JsonValue): Promise<OpRead> {
     return out;
   };
 
-  const who = readArg(r.call.lines, n, op, "who", "name", given.who);
+  const who = readArg(r.call.lines, n, op, "who", "name", given.who, nearOf(r.call));
   let character: { id: string; name: string; person: string | null } | null = null;
   if (isUnread(who)) out.fatal.push(who);
   else if (who === undefined) out.fatal.push({ line: "needs", fields: { n, op, fields: ["who"] } });
@@ -382,7 +385,7 @@ async function readOp(r: Reading, n: number, raw: JsonValue): Promise<OpRead> {
 
   const value: JsonObject = {};
   for (const [field, kind] of Object.entries(ARGS[name])) {
-    const got = readArg(r.call.lines, n, op, field, kind, given[field], r.call.settings.dimensionScale);
+    const got = readArg(r.call.lines, n, op, field, kind, given[field], nearOf(r.call), r.call.settings.dimensionScale);
     if (isUnread(got)) {
       out.unread.push(got);
       if (got.applied !== undefined) value[field] = got.applied;
@@ -394,8 +397,15 @@ async function readOp(r: Reading, n: number, raw: JsonValue): Promise<OpRead> {
 
   switch (name) {
     case "cast": {
-      if (value.as === undefined) return needed(out, ["as"]);
+      if (value.as === undefined) {
+        // A group or a parked mark alone, for someone cast already: the casting in force stands as it is.
+        if ((given.as !== undefined && given.as !== null) || (value.group === undefined && value.parked === undefined && given.group !== null)) return needed(out, ["as"]);
+        const held = character.id.startsWith("new:") ? null : findCharacter(r.call.deps.store.db, r.call.scope.user, r.cast.chats, character.id);
+        if (held === null || castingInForce(r.cast.record, held) === null) return unreadable({ line: "cast_needs_as", fields: { n, op, who: character.name } });
+      }
       planned.part = "casting";
+      // A group sent as null takes the character out of its group.
+      if (given.group === null) value.group = null;
       // The world's person it is, kept on the character: the one named (an id or a name the world holds), else the one its name finds where it has none yet.
       const ctx = r.ctx();
       const held = findCharacter(r.call.deps.store.db, r.call.scope.user, r.cast.chats, character.id)?.person ?? null;
@@ -447,7 +457,7 @@ async function readOp(r: Reading, n: number, raw: JsonValue): Promise<OpRead> {
       return out;
     }
     case "relationship": {
-      outsideDimensions(out, given);
+      outsideDimensions(out, given, nearOf(r.call));
       if (typeof value.with !== "string") return needed(out, ["with"]);
       if (Object.keys(value).length === 1) return unreadable({ line: "needs_one", fields: { n, op, fields: ["text", ...RELATIONSHIP_DIMENSIONS, "drop"] } });
       // Toward a person by reference: a rename follows, and the id or a nickname joins the same relationship.
@@ -480,7 +490,12 @@ async function readOp(r: Reading, n: number, raw: JsonValue): Promise<OpRead> {
         const minutes = storyTimeOf(ctx, value.until);
         if (minutes !== null) value.until_at = minutes;
       }
-      if (!Object.keys(value).some((k) => k !== "drop" && k !== "why")) return unreadable({ line: "needs_one", fields: { n, op, fields: ["whereabouts", "intention", "place", "names", "until", "drop"] } });
+      // The story time its life off-screen has been played to, read as `until` is.
+      if (typeof value.played_to === "string" && ctx !== null) {
+        const minutes = storyTimeOf(ctx, value.played_to);
+        if (minutes !== null) value.played_to_at = minutes;
+      }
+      if (!Object.keys(value).some((k) => k !== "drop" && k !== "why")) return unreadable({ line: "needs_one", fields: { n, op, fields: ["whereabouts", "intention", "place", "names", "until", "played_to", "drop"] } });
       // Whose it is, for what time brings due (the store lists an arrival from the slice alone): the world's person the character is (the one its name finds where none is kept yet), and the name it is cast under, as they stand now.
       const found = ctx === null || character.person !== null ? null : personNamed(ctx, character.name);
       const person = character.person ?? (found !== null && "id" in found ? found.id : null);
@@ -491,7 +506,8 @@ async function readOp(r: Reading, n: number, raw: JsonValue): Promise<OpRead> {
     }
     case "growth":
     case "history":
-    case "knowledge": {
+    case "knowledge":
+    case "note": {
       planned.part = name;
       const { id, accept, ...fields } = value;
       // Accepting a growth a character's reflection proposed: it is growth from now on.
@@ -537,7 +553,7 @@ async function readOp(r: Reading, n: number, raw: JsonValue): Promise<OpRead> {
         // How it was learned, whether they believe it and how sure, as the writer says; who told them, if one did.
         const v = planned.value;
         const given: HoldingGiven = { ...(typeof v.learned === "string" ? { how: v.learned as HoldingHow } : {}), ...(typeof v.belief === "string" ? { belief: v.belief as HoldingBelief } : {}), ...(typeof v.sure === "number" ? { sure: v.sure } : {}) };
-        const [held] = await secretsHeld(r.world, { n, op, field: "secret" }, character, v.told_by, learned, [secret], r.call.settings.secretConfidence, out.unread, given);
+        const [held] = await secretsHeld(r.world, { n, op, field: "secret" }, character, v.told_by, learned, [secret], r.call.settings.secretConfidence, out.unread, nearOf(r.call), given);
         if (held === undefined) delete planned.value.secret;
         else {
           planned.value.secret = held.fact;
@@ -691,8 +707,8 @@ async function update(args: JsonObject, call: CastCall): Promise<Reply> {
     if (p.op === "cast") {
       const character = findCharacter(store.db, user, after.chats, id) as Character;
       const casting = castingInForce(after.record, character);
-      done.now = casting === null ? null : { as: casting.as, ...(casting.pinned ? { pinned: true } : {}), ...(casting.line !== null ? { line: casting.line } : {}) };
-      if (casting?.pinned === true && casting.as !== p.value.as) reply.report("pinned", { n: p.n, who: p.name, as: casting.as });
+      done.now = casting === null ? null : { as: casting.as, ...(casting.pinned ? { pinned: true } : {}), ...(casting.line !== null ? { line: casting.line } : {}), ...(casting.group !== null ? { group: casting.group } : {}), ...(casting.parked ? { parked: true } : {}) };
+      if (casting?.pinned === true && p.value.as !== undefined && casting.as !== p.value.as) reply.report("pinned", { n: p.n, who: p.name, as: casting.as });
     } else if (p.op === "bind" || p.op === "base") {
       const states = await sourcesNow((_s, src) => read(src.kind, src.ref), scope, bindingsOf(store.db, user, id), baseOf(store.db, user, id, scope.chat).values());
       if (p.op === "bind") {

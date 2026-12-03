@@ -8,6 +8,7 @@
 
 import type { AgentRef, Scope } from "rp-harness/contract";
 import type { EntityId, RevisionId } from "../shared/ids";
+import { ENSEMBLE_DEFINITION } from "../shared/cast-group";
 import type { WorldDoc } from "../shared/world";
 import { own } from "../engine/pack-kit";
 import { awayAs, awayTo } from "../engine/scope";
@@ -53,6 +54,8 @@ export function reachable(state: StoreState, call: Reacher): RealityListed[] {
   const all = realitiesOf(state, call.deps.env.worlds);
   const plays = call.agent.plays;
   if (plays === undefined || plays.trim() === "") return all;
+  // An ensemble plays a group, never the person its key would name: it reaches the scene's reality alone, where its members are played.
+  if ("definition" in call.agent && call.agent.definition === ENSEMBLE_DEFINITION) return all.filter((r) => r.scene);
   const person = call.deps.person?.(call.scope, plays) ?? null;
   if (person !== null) {
     const there = standsIn(state, all, person);

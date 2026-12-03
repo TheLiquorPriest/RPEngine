@@ -1,6 +1,7 @@
 ---
 description: relate as the model is told it - how a character feels about someone, in their terms, and what each of its arguments is.
 doing: sorting out feelings about people
+leaves_out: [who]
 arguments:
   relationships: How you feel about people, one for each person, all at once.
   relationships.with: "The person, by name."

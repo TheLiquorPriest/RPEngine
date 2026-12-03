@@ -1,6 +1,7 @@
 ---
 description: dream as the model is told it - sleep settling the day, as a character lives it, and what each of its arguments is.
 doing: dreaming
+leaves_out: [who]
 arguments:
   keep: "The ids of memories that mattered: each weighs more, and fades more slowly."
   fade: "The ids of memories to let go of at once: each keeps only part of its strength."

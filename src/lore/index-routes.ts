@@ -4,7 +4,7 @@
 //
 // The job is the `indexer` definition run as a job through RPH's own start (`JobsApi.start`): one the owner starts
 // belongs to no turn (R-27), runs on the model its definition names (else his default connection's), and writes its lines
-// through `lore_index_write`. Code never starts one itself (plan §13.5): this is his press. The jobs are listed with the
+// through `lore_index_write`. Code never starts one itself (plan §13.5): this is his press, or the Assistant's lore_index_now on his word. The jobs are listed with the
 // chat's others by the jobs routes, the indexer's by its definition's name.
 
 import type { DefinitionsApi, JobRefusal, JobsApi, Scope } from "rp-harness/contract";
@@ -165,8 +165,8 @@ function refusedWords(lines: Parameters<typeof loreLine>[0], refusal: JobRefusal
 }
 
 /**
- * What the lore index's routes read and edit, as functions, for the parts of RPE that read a chat's lore index and write the user's own lines for an entry as
- * the Lore page does (the Assistant's tools): each does what its route did, in the same words of refusal, and the routes call them.
+ * What the lore index's routes read, edit and start, as functions, for the parts of RPE that read a chat's lore index, write the user's own lines for an entry and
+ * start indexing as the Lore page does (the Assistant's tools): each does what its route did, in the same words of refusal, and the routes call them.
  */
 export function loreIndexOps(deps: LoreIndexRoutesDeps) {
   return {
@@ -185,6 +185,15 @@ export function loreIndexOps(deps: LoreIndexRoutesDeps) {
     const [counts, listed] = await Promise.all([deps.index.counts(at), deps.definitions.list(deps.scope(user, chat))]);
     const runsOn = listed.find((d) => d.name === LORE_INDEXER)?.runsOn;
     return { entries: counts.entries, unindexed: counts.unindexed, stale: counts.stale, kinds: counts.kinds, agent: LORE_INDEXER, connection: runsOn?.connection ?? null, model: runsOn?.model ?? null };
+    },
+    /** Index now: starts a lore indexing job for a chat, the indexer's definition as a job of the owner's own, tied to no turn; refused in the lore's words where it was not started. */
+    async start(user: string, chat: string) {
+      const at: LoreAt = { user, chat };
+      // The brief is a line of the lore's answers, which the user may reword or take off; the job is handed its batches by name.
+      const brief = loreLine(await deps.index.lines(at), "job_brief", { chat }) ?? "";
+      const started = await deps.jobs.start(deps.scope(user, chat), { agent: LORE_INDEXER, brief });
+      if ("refused" in started) throw new RouteError(409, refusedWords(await deps.index.lines(at), started));
+      return { job: started.id, state: started.state };
     },
     /** The overlays on a chat's path, in the path's order, each with its entry and the entry's title, the note, the turn that wrote it and who wrote it. */
     async overlays(user: string, chat: string) {
@@ -254,14 +263,7 @@ export function loreIndexRoutes(deps: LoreIndexRoutesDeps) {
       group: "lore",
       does: "Starts a lore indexing job for a chat: the indexer's definition as a job of the owner's own, tied to no turn, handed the entries no run has indexed as they stand now a batch at a time. Refused, with the fact, where jobs are off or a limit of the day is reached.",
       reply: startReply,
-      handle: async ({ user, params }) => {
-        const at: LoreAt = { user, chat: params.chat };
-        // The brief is a line of the lore's answers, which the user may reword or take off; the job is handed its batches by name.
-        const brief = loreLine(await deps.index.lines(at), "job_brief", { chat: params.chat }) ?? "";
-        const started = await deps.jobs.start(deps.scope(user, params.chat), { agent: LORE_INDEXER, brief });
-        if ("refused" in started) throw new RouteError(409, refusedWords(await deps.index.lines(at), started));
-        return { job: started.id, state: started.state };
-      },
+      handle: ({ user, params }) => ops.start(user, params.chat),
     }),
     route({
       method: "GET",

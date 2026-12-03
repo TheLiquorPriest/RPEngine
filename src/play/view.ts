@@ -26,7 +26,7 @@ import type { OffstageSettings } from "../shared/offstage";
 import type { CallMeterView, Chip, PendingMark, StagedPress, StateView } from "../shared/state-view";
 import type { RequestRecord } from "../turn/requests";
 import { inStretches, type Folded, inReality, type Store, type UserStore } from "../store";
-import { realitiesHeld, stateIn } from "./realities";
+import { elsewhere, realitiesHeld, realitiesShown, stateIn } from "./realities";
 import { questSliceOf, questViews } from "../quests/record";
 import { trailsOf, withPast, withTrails } from "../quests/trail";
 import { replyClocks } from "./panel-reads";
@@ -193,7 +193,10 @@ async function buildParts(input: ChatViewInput, s: UserStore, folded: Folded, wo
   });
   steps.push(() => {
     shown = scene(world, state, elapsed, registry);
-    parts.hud = hud(world, state, panels, ctx);
+    // The HUD names the reality its values are of where the chat holds more than one: the one looked into, else the scene's.
+    const looked = elsewhere(folded.state, input.reality);
+    const named = realitiesHeld(folded.state) === undefined ? undefined : realitiesShown(folded.state, input.store.env.worlds).find((r) => (looked === null ? r.scene : r.id === looked));
+    parts.hud = hud(world, state, panels, ctx, named === undefined ? undefined : { id: named.id, name: named.name });
   });
   // The palette an action a step, its steps right after this one.
   const paletteStep = (): void => {

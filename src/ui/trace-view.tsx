@@ -14,7 +14,7 @@ import { type NoticeLines, NO_NOTICES, noticeLine } from "./notice-words";
 import { JOB_STATE_WORDS, stoppedByWords } from "./pages/jobs/words";
 import { counted, duration, json, limitCount, limitName, num, tokenWords } from "./words";
 
-export const TURN_KIND_WORDS: Readonly<Record<TurnRunKind, string>> = { new: "New reply", swipe: "Swipe", regenerate: "Regenerate", continue: "Continue", impersonate: "Impersonation", settle: "Settle run", resume: "Resume" };
+export const TURN_KIND_WORDS: Readonly<Record<TurnRunKind, string>> = { new: "New reply", swipe: "Swipe", regenerate: "Regenerate", continue: "Continue", impersonate: "Impersonation", settle: "Settle run", resume: "Resume", revise: "Revision" };
 
 const RUN_WORDS: Readonly<Record<EventOf<"run_started">["run"], string>> = { turn: "Turn", job: "Job", talk: "Talk with an agent", stretch: "Standing session's stretch, woken by your words" };
 

@@ -29,6 +29,12 @@ export const TURN_STATUSES = ["open", "done", "cut", "dropped", "joined"] as con
 export type TurnStatus = (typeof TURN_STATUSES)[number];
 
 /**
+ * The kind of a revision's attempt (`UserStore.reviseTurn`): a new attempt at a reply already played, begun beside the turn it revises
+ * and holding a copy of its changes. Every reader of a turn's kind reads it as a swipe of that reply.
+ */
+export const REVISE_TURN = "revise";
+
+/**
  * The operations the store applies itself. Every other operation is an event type of the engine's
  * registry (the core types and every pack's), applied by that type's own handler.
  */
@@ -62,6 +68,13 @@ export const STORE_OPS = {
    * holds its own (one id for one traveller, or by traveller); `scene: true` moves the scene to `to` in the same act.
    */
   travel: "store.reality.travel",
+  /**
+   * A reality linked to another world, or to another revision of its own (plan 3.2.2.4 §2.1.9): `{ id, world: { id, revision } }`. From
+   * the change on, the reality's meta names that world and its state is read against that revision. Nothing of its state is changed: a
+   * thing of a kind the world does not define stays as it was, and the change lists it as not applying (its report `kinds_not_defined`).
+   * The chat's first reality is never linked: it follows the chat's own world, and such a change does not apply (`reality_first`).
+   */
+  realityLink: "store.reality.link",
 } as const;
 
 /** Why a change did not apply, or what it did not add up to: a code and its values, never words. */
@@ -208,6 +221,7 @@ export interface TurnRow {
   node: string;
   /** Turns before it on that path. */
   depth: number;
+  /** What the turn was played as: Lumiverse's ask (`new`, `swipe`, `regenerate`, `continue`, `impersonate`), an import's, or `revise` (`REVISE_TURN`). */
   kind: string;
   /** Written by a migration's import, not played on RPE. */
   imported: boolean;
@@ -418,7 +432,7 @@ export const FIRST_REALITY: RealityId = "r1";
 export interface RealityMeta {
   id: RealityId;
   name: string;
-  /** The world it was opened from; the revision in force is its world state's own (`revision`). */
+  /** The world it was opened from, or last linked to (`STORE_OPS.realityLink`); the revision in force is its world state's own (`revision`). */
   world: { id: WorldId; revision: RevisionId };
   /** The turn whose change opened it ("" for his own change), and the reality and turn it was copied from. */
   opened?: { turn: string; from?: { reality: RealityId; turn: string } };

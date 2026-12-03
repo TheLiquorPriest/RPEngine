@@ -21,6 +21,7 @@ import { type CastCall, type CastClock, type CastSettings, type CastToolSpec, da
 import { dimmedOf, memoriesNow, type MemoryNow, strongestFirst, touches, weightOf } from "./memory";
 import { type CastWrite, dreamItemId, writeCast } from "./record";
 import { CHARACTER_STAMP, PROVENANCE_READS, readOwnSource, sourceLines, sourceShown, stampOn } from "./source";
+import { playsGroup } from "./ensemble";
 import { listOf, nearOwn, notAnItem, ownIds, readFields, type Self, selfOr, strangers, unchecked } from "./self";
 import { CAST_LANE, ignoredOf, type ItemRead, type Kind, leftOut, needed, type Reads, refused } from "./update";
 
@@ -43,10 +44,11 @@ function memoryKinds(s: CastSettings): Readonly<Record<string, Kind>> {
 
 const MEMORY_FIELDS = ["text", "gist", "weight", "tone", "who", "about"];
 
-const RECALL_READS: Reads = { reads: ["cue", "skip", "top"], needs: ["cue"], newNeeds: [] };
+/** `who`: for an ensemble's agent, the member a call acts for (`selfOr`); a character's names it alone, or leaves it out. */
+const RECALL_READS: Reads = { reads: ["cue", "skip", "top", "who"], needs: ["cue"], newNeeds: [] };
 const MEMORY_READS: Reads = { reads: ["id", ...MEMORY_FIELDS, "from", "top", "taken", ...PROVENANCE_READS], needs: [], newNeeds: ["text", "gist"] };
 const REFLECT_READS: Reads = { reads: ["from", ...MEMORY_FIELDS, "growth", "top", ...PROVENANCE_READS], needs: ["from", "text", "gist"], newNeeds: [] };
-const DREAM_READS: Reads = { reads: ["keep", "fade", "connect", ...PROVENANCE_READS], needs: [], newNeeds: [] };
+const DREAM_READS: Reads = { reads: ["keep", "fade", "connect", "who", ...PROVENANCE_READS], needs: [], newNeeds: [] };
 const CONNECTION_READS: Reads = { reads: ["memories", ...MEMORY_FIELDS, ...PROVENANCE_READS], needs: ["memories", "text", "gist"], newNeeds: [] };
 
 /** Each memory named, as it stands after the call; one the call wrote (`named`: by id, its write) with the source its write was recorded with. */
@@ -100,7 +102,7 @@ async function recall(args: JsonObject, call: CastCall): Promise<Reply> {
   if (value.cue === undefined) needed(it, ["cue"]);
   if (it.fatal.length > 0) return refused(reply, [it], () => RECALL_READS);
   const cue = value.cue as string;
-  const self = selfOr(call, reply);
+  const self = selfOr(call, reply, args.who);
   if (self === null) return reply;
   leftOut(reply, it, RECALL_READS.reads);
   const from = typeof value.skip === "number" ? value.skip : 0;
@@ -157,7 +159,7 @@ async function remember(args: JsonObject, call: CastCall): Promise<Reply> {
   const reply = call.reply();
   const list = args.memories;
   if (!Array.isArray(list) || list.length === 0) return reply.line("no_memories_sent", {}).fail();
-  const self = selfOr(call, reply);
+  const self = selfOr(call, reply, args.who);
   if (self === null) return reply;
   const items: ItemRead[] = [];
   const writes: CastWrite[] = [];
@@ -218,7 +220,7 @@ export const REMEMBER: CastToolSpec = {
   family: "cast",
   tier: "write",
   lane: CAST_LANE,
-  properties: { memories: { type: "array", items: { type: "object", properties: unchecked(MEMORY_READS.reads) } } },
+  properties: { who: {}, memories: { type: "array", items: { type: "object", properties: unchecked(MEMORY_READS.reads) } } },
   required: [],
   example: { memories: [{ text: "She went pale at the letter, and I poured her cider as if I had not seen.", gist: "Pretended not to see her go pale.", weight: 2, tone: "ashamed", who: ["Wren"], about: ["the letter"], from: ["p-4"] }] },
   run: remember,
@@ -230,11 +232,15 @@ async function reflect(args: JsonObject, call: CastCall): Promise<Reply> {
   const reply = call.reply();
   const it: ItemRead = { n: 1, op: "reflect", fatal: [], unread: [], ignored: ignoredOf(args, REFLECT_READS.reads) };
   const value: JsonObject = {};
-  readFields(call, it, args, { from: "texts", ...memoryKinds(call.settings), growth: "text", top: "flag" }, value);
+  // An ensemble's `who` is the member who comes to see it (`selfOr`), and the people it is about are in `about`; a character's `who` is those people.
+  const group = playsGroup(call.agent);
+  const all = memoryKinds(call.settings);
+  const { who: _people, ...apart } = all;
+  readFields(call, it, args, { from: "texts", ...(group ? apart : all), growth: "text", top: "flag" }, value);
   readOwnSource(call, it, args);
   needed(it, REFLECT_READS.needs.filter((f) => value[f] === undefined));
   if (it.fatal.length > 0) return refused(reply, [it], () => REFLECT_READS);
-  const self = selfOr(call, reply);
+  const self = selfOr(call, reply, group ? args.who : undefined);
   if (self === null) return reply;
   const { from: named, growth, top, ...fields } = value;
   const from = ownIds(self, it, "memory", "from", named, true);
@@ -297,7 +303,7 @@ async function dream(args: JsonObject, call: CastCall): Promise<Reply> {
   }
   const readsOf = (op: string): Reads => (op === "dream" ? DREAM_READS : CONNECTION_READS);
   if (items.some((x) => x.fatal.length > 0)) return refused(reply, items, readsOf);
-  const self = selfOr(call, reply);
+  const self = selfOr(call, reply, args.who);
   if (self === null) return reply;
   const keep = new Set(ownIds(self, it, "memory", "keep", value.keep, false));
   const fade = new Set(ownIds(self, it, "memory", "fade", value.fade, false));
@@ -347,7 +353,7 @@ export const DREAM: CastToolSpec = {
   family: "cast",
   tier: "write",
   lane: CAST_LANE,
-  properties: { ...unchecked(["keep", "fade", ...PROVENANCE_READS]), connect: { type: "array", items: { type: "object", properties: unchecked(CONNECTION_READS.reads) } } },
+  properties: { ...unchecked(["keep", "fade", "who", ...PROVENANCE_READS]), connect: { type: "array", items: { type: "object", properties: unchecked(CONNECTION_READS.reads) } } },
   required: [],
   example: { keep: ["mem-12"], fade: ["mem-14"], connect: [{ memories: ["mem-3", "mem-12"], text: "The cellar again. It was the cellar when I was a boy, too.", gist: "The cellar keeps coming back." }] },
   run: dream,

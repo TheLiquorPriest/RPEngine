@@ -1,6 +1,7 @@
 ---
 description: mind_set as the model is told it - what is on a character's mind, in their terms, and what each of its arguments is.
 doing: thinking things over
+leaves_out: [who]
 arguments:
   entries: What is on your mind, set down in order, all at once.
   entries.id: "Something already on your mind to change, by its id. Leave it out to add something."

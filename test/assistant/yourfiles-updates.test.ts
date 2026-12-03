@@ -37,7 +37,7 @@ test("a talk lists the user's files an update left behind, reads one with its pl
   await playsWorld(b, inventedWorld());
   const offer = await talkOffer(b, TALK_OF_CHAT);
   for (const name of ["file_updates_list", "file_update_apply"]) expect(offer.family(name)).toBe("yourfiles");
-  expect(linesOf(await offer.call("file_updates_list", {}))[0]).toContain("No file of the user's own stands behind a shipped file an update changed, at his global level or this chat's levels.");
+  expect(linesOf(await offer.call("file_updates_list", {}))[0]).toContain("No file of the user's own stands behind a shipped file an update changed, at the user's global level or this chat's levels.");
 
   // He holds a copy of two shipped files, each made from the text an earlier build shipped: one with a block of his own above it, one
   // with a line written his own way. Then an update rewords that very line in both shipped files, and RPE keeps each as it was before.
@@ -54,8 +54,8 @@ test("a talk lists the user's files an update left behind, reads one with its pl
   }, "an update, for the test");
 
   const listed = await offer.call("file_updates_list", {});
-  expect(linesOf(listed)[0]).toContain("2 of the user's own files stand behind the shipped files of their names, at his global level and this chat's levels");
-  expect(linesOf(listed)[0]).toContain("2 wait for his word.");
+  expect(linesOf(listed)[0]).toContain("2 of the user's own files stand behind the shipped files of their names, at the user's global level and this chat's levels");
+  expect(linesOf(listed)[0]).toContain("2 wait for the user's word.");
   const waiting = dataOf(listed)[0] as unknown as Listed;
   const byPath = new Map(waiting.files.map((f) => [f.path, f]));
   expect(byPath.get(MINE)).toMatchObject({ level: "global", untouched: false, settled: null, merge: { clean: true, conflicts: 0, same: false } });
@@ -64,8 +64,8 @@ test("a talk lists the user's files an update left behind, reads one with its pl
 
   // One file read: what the update changed, and the merged text with the place both changed between marks the family's lines word.
   const read = await offer.call("file_updates_list", { path: RULE });
-  expect(linesOf(read)[0]).toContain("1 place was changed by both him and the update.");
-  expect(linesOf(read)[0]).toContain(`his lines after "<<<<<<< the user's lines", the update's after "=======", down to ">>>>>>> the update's lines"`);
+  expect(linesOf(read)[0]).toContain("1 place was changed by both the user and the update.");
+  expect(linesOf(read)[0]).toContain(`the user's lines after "<<<<<<< the user's lines", the update's after "=======", down to ">>>>>>> the update's lines"`);
   expect(linesOf(read)[0]).toContain(`Its hash is ${hashOf(RULE)}; send it as \`hash\` to file_update_apply.`);
   const one = dataOf(read)[0] as unknown as { merged: { text: string } };
   expect(one.merged.text).toContain(`<<<<<<< the user's lines\nThe harbour bell is never rung.\n=======\n${rule.line}\n>>>>>>> the update's lines`);
@@ -74,7 +74,7 @@ test("a talk lists the user's files an update left behind, reads one with its pl
   const kept = await offer.call("file_update_apply", { path: MINE, how: "keep", hash: hashOf(MINE) });
   expect(linesOf(kept)[0]).toContain(`${MINE} stands as it is. The update is settled for it`);
   expect(readFileSync(join(b.app.paths.files, "ALL-AGENTS.md"), "utf8")).toBe(mine);
-  expect(linesOf(await offer.call("file_updates_list", {}))[0]).toContain("1 waits for his word, and 1 he settled already.");
+  expect(linesOf(await offer.call("file_updates_list", {}))[0]).toContain("1 waits for the user's word, and 1 the user settled already.");
 
   // Merge: his file holds the update's changes with his own, and a file that changed since the hash was read is not written.
   const stale = await offer.call("file_update_apply", { path: MINE, how: "merge", hash: "not-its-hash" });

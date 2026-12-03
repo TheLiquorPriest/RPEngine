@@ -47,7 +47,7 @@ const standingFields = {
   plays: opt(T, "The host's id of the character or group it plays."),
   state: shape.oneOf("idle", "working", "waiting", "listening", "paused"),
   stretches: field(N, "Stretches recorded, on every line."),
-  last: opt(shape.object({ stretch: T, turn: T, job: opt(T), status: stretchStatus, began: N, ended: opt(N), usage, words: T }), "Its newest stretch on the chat's line at its head that has ended, whole."),
+  last: opt(shape.object({ stretch: T, turn: T, job: opt(T), status: stretchStatus, began: N, ended: opt(N), usage, words: T, error: opt(T, "Where it failed, its cause, whole, as its record keeps it.") }), "Its newest stretch on the chat's line at its head that has ended, whole."),
   window: opt(shape.object({ tokens: N, of: shape.nullable(N) }), "The tokens of its own work at that stretch's last request, and its model's window (null: not known)."),
   waiting: field(shape.object({ words: N, payloads: N }), "Words no stretch took that stand on the chat's line at its head."),
   live: opt(shape.literal(true)),

@@ -1,7 +1,7 @@
 // The Assistant's `lore_owner` family, the user's lore as Build → Lore and the chat's lore pages let him work with it: a talk of a chat and a talk
 // of no chat each find the tools in their family; the reads give his books, their entries, one entry whole, the index, the pins and the
 // proposals; the writes (an entry's own fields, a passage saved to the world's draft, a proposal answered) change what the routes change, and a
-// stale revision writes nothing. Every name is invented.
+// stale revision writes nothing; Index now starts the chat's indexing job as the Lore page's press does. Every name is invented.
 
 import { afterEach, expect, test } from "bun:test";
 import { EntryNumbers } from "../../src/lore/ids";
@@ -15,7 +15,7 @@ afterEach(async () => {
   for (const b of beds.splice(0)) await b.close();
 });
 
-const TOOLS = ["lore_books_list", "lore_entries_list", "lore_entry_read", "lore_fields_set", "lore_index_read", "lore_pins_read", "lore_save", "lore_proposals_list", "lore_proposal_answer"];
+const TOOLS = ["lore_books_list", "lore_entries_list", "lore_entry_read", "lore_fields_set", "lore_index_read", "lore_index_now", "lore_pins_read", "lore_save", "lore_proposals_list", "lore_proposal_answer"];
 const BOOK = "b-notes";
 
 /** A bed whose chat plays a stored world of the user's, with a book of his of two entries. */
@@ -101,6 +101,19 @@ test("an entry's own fields are set at the revision read, a stale revision write
   expect(JSON.stringify(draft.body)).toContain(id);
   // A thread of no chat names a chat to save a passage of it.
   expect(linesOf(await (await talkOffer(b, TALK_OF_NONE)).call("lore_save"))[0]).toContain("works on a chat");
+});
+
+test("lore_index_now starts the chat's lore indexing job as Index now does: the indexer's, the user's own, tied to no turn", async () => {
+  const { b } = await bed();
+  const started = await (await talkOffer(b, TALK_OF_CHAT)).call("lore_index_now");
+  expect(started?.error).toBeUndefined();
+  const { job, state } = dataOf(started)[0] as { job: string; state: string };
+  expect(typeof state).toBe("string");
+  expect(linesOf(started)[0]).toStartWith(`The lore indexing job ${job} is started for the chat ${CHAT}`);
+  expect((started?.details as { receipt?: unknown } | undefined)?.receipt).toEqual({ changed: [`job:${job}`], changes: [] });
+  expect(await b.turns.harness.jobs.get(USER, job)).toMatchObject({ agent: "indexer", startedBy: "user", brief: "Index this chat's lore." });
+  // A thread of no chat names the chat to index.
+  expect(linesOf(await (await talkOffer(b, TALK_OF_NONE)).call("lore_index_now"))[0]).toContain("works on a chat");
 });
 
 test("what the turn proposed for the user's books is listed, accepted edited or dismissed, and one decided is not decided again", async () => {

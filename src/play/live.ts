@@ -27,6 +27,8 @@ export class RunEnds {
     if (this.followed.has(chat)) return;
     this.followed.add(chat);
     this.live.follow(chat, {
+      // RPE's own reader, no page: it does not make him present at the chat.
+      own: true,
       take: (batch) => {
         const changes = batch.events.some((e) => e.kind === TRACE_KIND && isRecord(e.data) && isRecord(e.data.event) && RUN_CHANGES.has(String(e.data.event.kind)));
         // After the hub has handed the run's start or end to every follower, so each page gets the events in order.

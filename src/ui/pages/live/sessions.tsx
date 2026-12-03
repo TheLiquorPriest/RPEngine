@@ -7,7 +7,7 @@
 
 import { useState } from "preact/hooks";
 import { useApp } from "../../app";
-import { Badge, Banner, Button, Disclosure, drawnOnChange, Section, type Tone } from "../../../frontend/components";
+import { Badge, Banner, Button, Disclosure, drawnOnChange, Pre, Section, type Tone } from "../../../frontend/components";
 import type { LiveTold, StandingShown } from "../../../shared/api";
 import { replyOf } from "../../client";
 import { type RunNode, type SessionSeen, sessionsSeen, stretchState, type ToldRun, type WindowChange, windowsSeen } from "../../live-model";
@@ -121,6 +121,24 @@ function SayForm(props: { chat: string; to: string; window: boolean; onTold(): v
   );
 }
 
+/** A session's last stretch that ended, as a line; one that failed says so and gives its cause whole, as the harness recorded it. */
+export function LastStretch(props: { last: NonNullable<StandingShown["last"]> }) {
+  const { last } = props;
+  return (
+    <div class="lre-stack" data-last>
+      <p class="rpe-meta">
+        Its last stretch that ended: {last.stretch}, under turn {last.turn}
+        {last.job === undefined ? "" : ` for job ${last.job}`}: {LAST_WORDS[last.status]}.
+      </p>
+      {last.error === undefined ? null : (
+        <Banner tone="neg" icon="alert" title="That stretch failed. Its cause, as it was recorded:">
+          <Pre text={last.error} />
+        </Banner>
+      )}
+    </div>
+  );
+}
+
 /** One standing session: how it stands, the words that wait for it, its stretches on the page, and his presses on it. */
 function SessionCard(props: { chat: string; view: StandingShown; seen: SessionSeen | undefined; onPressed(): void }) {
   const app = useApp();
@@ -176,12 +194,7 @@ function SessionCard(props: { chat: string; view: StandingShown; seen: SessionSe
           {counted(view.waiting.words, "message")} and {counted(view.waiting.payloads, "payload")} wait for its next stretch.
         </p>
       )}
-      {view.last === undefined ? null : (
-        <p class="rpe-meta">
-          Its last stretch that ended: {view.last.stretch}, under turn {view.last.turn}
-          {view.last.job === undefined ? "" : ` for job ${view.last.job}`}: {LAST_WORDS[view.last.status]}.
-        </p>
-      )}
+      {view.last === undefined ? null : <LastStretch last={view.last} />}
       {seen === undefined || seen.stretches.length === 0 ? null : (
         <Disclosure summary={`Its stretches on this page (${seen.stretches.length})`}>
           <ul class="rpe-reports" data-stretches>

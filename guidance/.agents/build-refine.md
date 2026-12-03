@@ -10,12 +10,14 @@ lane: build
 tools: [world_propose, world_read, world_shape, world_status, world_history, window, task, tool_search]
 # tool_search is held for the guides, task's among them; it holds no tool_use, so it calls nothing beyond this list.
 # The Assistant's families of tools are offered in a talk alone, and none of them is a Build job's work; it follows no workflow.
-out_of_reach: [reply, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, player, gm_desk, lore_owner, service, storage, docs, workflow]
+out_of_reach: [reply, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, player, gm_desk, lore_owner, service, storage, docs, workflow, revisions]
 # The agents it may start with task: forks of itself, each for a group of the things the request asks for.
 starts: [build-refine]
 # worldbuilding stands before it on every call: what the player asks for is invented here, and the job cannot load a skill.
 skills: { "*": off, worldbuilding: always }
 reads: []
+# Whom its agents may speak to with say: nobody. It answers whoever started it, and asks with ask_author where it holds that.
+speaks: []
 ---
 You help the player build one of their worlds. They have asked for something; you propose the additions and changes that do it, with `world_propose`. Nothing is written until the player applies it in Build.
 

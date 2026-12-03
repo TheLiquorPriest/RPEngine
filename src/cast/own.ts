@@ -15,7 +15,7 @@ import type { JsonObject } from "rp-harness/contract";
 import type { ReadContext } from "../engine/registry";
 import type { Reply } from "../iface/kit";
 import { isRecord } from "../shared/json";
-import { type CastCall, type CastToolSpec, itemView, readingOr } from "./kit";
+import { type CastCall, type CastToolSpec, itemView, nearOf, readingOr } from "./kit";
 import { type CastRow, type CastWrite, type CastWriter, MIND_KINDS, RELATIONSHIP_DIMENSIONS, relationshipItemId, writeCast } from "./record";
 import { PROVENANCE_READS, readOwnSource, sourceLines, sourceShown, stampOn } from "./source";
 import { towardOf } from "./refs";
@@ -60,7 +60,7 @@ async function mindSet(args: JsonObject, call: CastCall): Promise<Reply> {
   const reply = call.reply();
   const list = listOf(args.entries);
   if (list.length === 0) return reply.line("no_entries_sent", {}).fail();
-  const self = selfOr(call, reply);
+  const self = selfOr(call, reply, args.who);
   if (self === null) return reply;
   const items: ItemRead[] = [];
   const writes: CastWrite[] = [];
@@ -100,7 +100,7 @@ export const MIND_SET: CastToolSpec = {
   family: "cast",
   tier: "write",
   lane: CAST_LANE,
-  properties: { entries: { type: "array", items: { type: "object", properties: unchecked(ENTRY_READS.reads) } } },
+  properties: { who: {}, entries: { type: "array", items: { type: "object", properties: unchecked(ENTRY_READS.reads) } } },
   required: [],
   example: {
     entries: [
@@ -117,7 +117,7 @@ async function relate(args: JsonObject, call: CastCall): Promise<Reply> {
   const reply = call.reply();
   const list = listOf(args.relationships);
   if (list.length === 0) return reply.line("no_relationships_sent", {}).fail();
-  const self = selfOr(call, reply);
+  const self = selfOr(call, reply, args.who);
   if (self === null) return reply;
   const items: ItemRead[] = [];
   const writes: CastWrite[] = [];
@@ -133,7 +133,7 @@ async function relate(args: JsonObject, call: CastCall): Promise<Reply> {
     items.push(it);
     const value: JsonObject = {};
     readFields(call, it, given, RELATIONSHIP, value);
-    outsideDimensions(it, given);
+    outsideDimensions(it, given, nearOf(call));
     readOwnSource(call, it, given);
     if (typeof value.with !== "string") {
       needed(it, ["with"]);
@@ -160,7 +160,7 @@ export const RELATE: CastToolSpec = {
   family: "cast",
   tier: "write",
   lane: CAST_LANE,
-  properties: { relationships: { type: "array", items: { type: "object", properties: unchecked(RELATIONSHIP_READS.reads) } } },
+  properties: { who: {}, relationships: { type: "array", items: { type: "object", properties: unchecked(RELATIONSHIP_READS.reads) } } },
   required: [],
   example: { relationships: [{ with: "Wren", text: "She lied to me about the causeway, and I still want her safe.", trust: -10, warmth: 30 }] },
   run: relate,

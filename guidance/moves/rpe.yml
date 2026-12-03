@@ -2,8 +2,8 @@
 # on the Files page does. Paths are below the shipped level.
 #
 # moves: whole files that moved. A user's own copy of a file named under `from` is offered carried to
-# its new name under `to`, with the update's changes merged in, at his press. Nothing moves before he
-# says so.
+# its new name under `to`, with the update's changes merged in, at the user's press. Nothing moves
+# before they say so.
 moves:
   - from: SWIPE.md
     to: workflows/swipe.md
@@ -14,4 +14,14 @@ moves:
 # own copy is never carried.
 splits:
   - from: TURN.md
-    into: [workflows/direct.md, workflows/assisted.md, workflows/full.md, workflows/edited.md, workflows/earlier.md, workflows/unplayed.md, workflows/continue.md, workflows/impersonate.md, workflows/group.md, workflows/request.md, workflows/prefill.md, workflows/migrated.md, workflows/no-premise.md, workflows/base-older.md, workflows/growth.md]
+    into: [workflows/line.md, workflows/scene.md, workflows/production.md, workflows/skip.md, workflows/ruling.md, workflows/edited.md, workflows/earlier.md, workflows/unplayed.md, workflows/continue.md, workflows/impersonate.md, workflows/group.md, workflows/request.md, workflows/prefill.md, workflows/migrated.md, workflows/no-premise.md, workflows/base-older.md, workflows/growth.md]
+  # The three depths, withdrawn for the company's workflows: what each asked is now in these.
+  - from: workflows/direct.md
+    into: [workflows/line.md, workflows/scene.md]
+  - from: workflows/assisted.md
+    into: [workflows/scene.md, workflows/ruling.md]
+  - from: workflows/full.md
+    into: [workflows/production.md, workflows/skip.md, .skills/campfire/SKILL.md]
+  # Running a moment at the table, withdrawn for the campfire, where the characters' own sessions play it.
+  - from: .skills/sandbox/SKILL.md
+    into: [.skills/campfire/SKILL.md, .skills/outline/SKILL.md]

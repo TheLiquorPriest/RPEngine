@@ -45,11 +45,12 @@ const NOTICES: Record<string, Record<string, unknown>> = {
   panel_request: { what: "Add a quay", on: "the harbour", from: "palette", values: "name: Quay", action: "add-place", sent: true },
   player_edit: { is: { action: true }, what: "Pay, on Wren, 5 coin", changes: ["Wren's coin went from 3 to 5."], not_applied: ["A fact sealed."], unworded: 1 },
   player_inserted: { message: 7, new: "Wren walks in." },
-  depth_asked: { depth: "full", workflow: "full", words: "Keep it short." },
+  depth_asked: { depth: "production", workflow: "production", words: "Keep it short." },
   swipe_asked: { mode: "afresh", words: "Start from the quay." },
   feedback_typed: { text: "Less talk, more quay.", position: "user" },
   approval_waiting: { tool: "world_apply", lane: "engine", turn: "t-4" },
   settle_asked: {},
+  revise_asked: { turn: "t-4", message: 7, words: "Let Wren refuse the lantern.", revised: "\n\n## The turn revised (t-4)", lived: "\n\n## Who lived turn t-4" },
   saved_differs: { message: 4, released: "Wren waved.", saved: "Wren waved twice." },
   cut_short: { message: 4 },
   progress_missing: { time: 540000 },
@@ -484,7 +485,7 @@ describe("a row each of E.6: present, laid out as its row says, asking for nothi
   test("the composer's choices are the workflows with a `when:` line and the modes of the workflow `swipe`'s header, each described, and a swipe, a depth and a change awaiting the player are told as asked", async () => {
     const chosen = [...SHIPPED].filter(([path, text]) => path.startsWith("workflows/") && typeof split(text).header?.["when"] === "string").map(([path]) => basename(path, ".md"));
     const modes = split(SHIPPED.get("workflows/swipe.md") ?? "").header?.["modes"] as Record<string, unknown>;
-    expect(chosen.sort()).toEqual(["assisted", "direct", "full"]);
+    expect(chosen.sort()).toEqual(["line", "production", "ruling", "scene", "skip"]);
     expect(Object.keys(modes)).toEqual(["another-telling", "afresh"]);
     for (const said of [...chosen.map((name) => split(SHIPPED.get(`workflows/${name}.md`) ?? "").header?.["when"]), ...Object.values(modes)]) expect(typeof said === "string" && said.length > 0).toBe(true);
     // Each chosen workflow's body is its depth, by name; `TURN.md` describes none of them itself.

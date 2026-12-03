@@ -1,6 +1,7 @@
 ---
 description: remember as the model is told it - committing to memory, as a character does it, and what each of its arguments is.
 doing: writing down memories
+leaves_out: [who]
 arguments:
   memories: The memories, set down in order, all at once.
   memories.id: "A memory of yours to change, by its id. Leave it out to make a new one."

@@ -22,8 +22,8 @@ const nullable = shape.nullable;
 
 const runKind = shape.named(
   "TurnRunKind",
-  "A run's kind: the kind of turn Lumiverse asked for; a Settle now run, where the player asked the Author to settle an edit now and nothing is written to the chat; or a resume, which went on with its turn's work where an earlier run of it stopped before it finished.",
-  shape.oneOf("new", "swipe", "regenerate", "continue", "impersonate", "settle", "resume"),
+  "A run's kind: the kind of turn Lumiverse asked for; a Settle now run, where the player asked the Author to settle an edit now and nothing is written to the chat; a resume, which went on with its turn's work where an earlier run of it stopped before it finished; or a revision's run, a new attempt at a past reply he asked to have revised.",
+  shape.oneOf("new", "swipe", "regenerate", "continue", "impersonate", "settle", "resume", "revise"),
 );
 type RunKindMirrored = Holds<Exactly<Infer<typeof runKind>, RunKind>>;
 
@@ -545,10 +545,12 @@ const levelNode = shape.named(
     facts: shape.list(levelFact),
     children: shape.list(T),
     parent: nullable(T),
+    away: opt(T, "Where an entity is gone to another reality the chat holds, having travelled there from the one the tree is of: that reality's name. Left out where it is not away."),
   }),
 );
 // The store's node is made of intersections (`Mark` is `Touched` and more), which `Exactly` tells from the flat object the declaration makes.
-type NodeMirrored = Holds<Mutually<Infer<typeof levelNode>, NodeView>>;
+// `away` is the route's, beside the store's node.
+type NodeMirrored = Holds<Mutually<Omit<Infer<typeof levelNode>, "away">, NodeView>>;
 
 export const worldReply = shape.named("WorldReply", "The level asked for, then each level below it to the depth asked for, at the chat's head or as it stood at a turn.", shape.object({ at: T, nodes: shape.list(levelNode) }));
 

@@ -68,7 +68,7 @@
 import type { Carry, FilesPort, LanePermission, Log, Scope } from "rp-harness/contract";
 import { type ConfigRead, diskTextsNow, portTexts, readConfig } from "../app/config-read";
 import type { Setting } from "../app/setting-list";
-import { CAST_DEFAULTS, CAST_SETTING_DEFS, CAST_START_DEFAULTS, type CastSettings, type CastStart, castStartOf } from "../cast";
+import { CAST_START_DEFAULTS, CAST_VIEW_DEFAULTS, castSettingsOf, type CastStart, castStartOf, type CastViewSettings } from "../cast";
 import { IFACE_DEFAULTS, IFACE_SETTING_DEFS, type IfaceSettings } from "../iface";
 import { MAP_DEFAULTS, MAP_SETTINGS, type MapConfig, mapConfigRead } from "../iface/map";
 import { WORLD_STATE_DEFAULTS, WORLD_STATE_SETTING_DEFS, type WorldStateSettings } from "../store";
@@ -151,8 +151,8 @@ export interface TurnSettings {
   window: WindowSettings;
   /** Old messages RPE hides in Lumiverse after a turn (`history.hide.*`, plan 3.2.1 item 11); off as shipped. */
   hide: HideSettings;
-  /** The cast's tools and views, for the chat. */
-  cast: CastSettings;
+  /** The cast's tools and views, for the chat: its numbers, and whether a trusted character may answer as the reply (`cast.line`). */
+  cast: CastViewSettings;
   /** What a character's own agent is handed whole of its record when it starts, for the chat (`cast.newlyPerceivedTokens`, `cast.importedTokens`; plan 3.2 §6.4): null, all of it. */
   castStart: CastStart;
   /** The story's tools, for the chat. */
@@ -190,6 +190,8 @@ export interface TurnSettings {
   choiceStands: boolean;
   /** What a write to each lane does (`permissions.<lane>`), and a call of a tool outside RPE (`external`): the user's, per chat, read at every level. */
   permissions: Readonly<Record<"story" | "engine" | "external", LanePermission>>;
+  /** Where a revision's reply goes once its run released it (`turn.revise.reply`, plan 3.2.2 build 4 §2.1.10): a new swipe of the revised reply, or text kept for him to paste. */
+  reviseReply: ReviseReply;
 }
 
 /** Whose messages are the story: as Lumiverse has it, everyone's, or the replies alone (R-176). */
@@ -200,6 +202,9 @@ export const STORY_FROM: readonly StoryFrom[] = ["lumiverse", "everyone", "repli
 export const STORY_NEWEST: readonly StoryNewest[] = ["directive", "leave_out"];
 /** What a lane's writes may be set to, as the contract names them. */
 export const LANE_PERMISSIONS: readonly LanePermission[] = ["auto", "confirm", "never"];
+/** Where a revision's reply goes: a new swipe of the reply it revises, added through Lumiverse's route, or text kept for him to paste. */
+export type ReviseReply = "swipe" | "paste";
+export const REVISE_REPLY: readonly ReviseReply[] = ["swipe", "paste"];
 
 /** The defaults, where no level sets a value. */
 export const TURN_DEFAULTS: Readonly<TurnSettings> = Object.freeze({
@@ -239,7 +244,7 @@ export const TURN_DEFAULTS: Readonly<TurnSettings> = Object.freeze({
   // Plan 3.2.1 item 11: off as shipped; the rest as the hide's own module keeps them.
   hide: HIDE_DEFAULTS,
   // Appendix D.1, as each area keeps its own.
-  cast: CAST_DEFAULTS,
+  cast: CAST_VIEW_DEFAULTS,
   castStart: CAST_START_DEFAULTS,
   story: STORY_DEFAULTS,
   places: PLACES_DEFAULTS,
@@ -265,6 +270,8 @@ export const TURN_DEFAULTS: Readonly<TurnSettings> = Object.freeze({
   choiceStands: false,
   // Appendix D.1: "Write permission, each lane: Auto"; the external tier has its own, with the same three values.
   permissions: { story: "auto", engine: "auto", external: "auto" } satisfies TurnSettings["permissions"],
+  // Ruled by the lead (plan 3.2.2 build 4 §2.1.10): the revised reply goes as a new swipe over RPE's own connection; paste is his choice.
+  reviseReply: "swipe",
 });
 
 const CARRIES: readonly Carry[] = ["continuing", "records", "nothing"];
@@ -627,6 +634,15 @@ const DEFS = {
     about: "Each turn the Author keeps the activated lore entries its reply needs and may let the others go, each to one line it can open again. On: an entry it let go last turn, whose text has not changed since, starts the next turn let go, so it is not sent whole again; the Author brings it back whole when it wants it. Off: every turn starts with every activated entry whole. An entry that is new or whose text changed always starts whole.",
     effect: "turn",
   },
+  reviseReply: {
+    key: "turn.revise.reply",
+    default: TURN_DEFAULTS.reviseReply,
+    takes: { type: "oneOf", values: REVISE_REPLY },
+    perConnection: false,
+    name: "Where a revised reply goes",
+    about: "When you have a past turn revised, where its new reply goes once the Author has written it: swipe adds it as a new swipe of that reply in Lumiverse and shows it; paste keeps it for you to paste in as the message's text yourself. A swipe Lumiverse refuses is kept to paste too, with Lumiverse's answer, and can be tried again. Flipping the message back to its earlier swipe undoes a revision.",
+    effect: "turn",
+  },
   permissionStory: {
     key: "permissions.story",
     default: TURN_DEFAULTS.permissions.story,
@@ -774,7 +790,7 @@ export async function turnSettings(files: FilesPort, scope: Scope, log: Log): Pr
       batch: read.value(DEFS.hideBatch) as number,
       pauseMs: read.value(DEFS.hidePause) as number,
     },
-    cast: read.numbers(CAST_SETTING_DEFS),
+    cast: castSettingsOf(read),
     castStart: castStartOf(read),
     story: read.numbers(STORY_SETTING_DEFS),
     places: read.numbers(PLACES_SETTING_DEFS),
@@ -793,6 +809,7 @@ export async function turnSettings(files: FilesPort, scope: Scope, log: Log): Pr
     gapSnippet: read.value(DEFS.gapSnippet) as number,
     receiptTokens: read.value(DEFS.receiptTokens) as number | null,
     choiceStands: read.value(DEFS.choiceStands) === true,
+    reviseReply: read.value(DEFS.reviseReply) as ReviseReply,
     permissions: {
       story: read.value(DEFS.permissionStory) as LanePermission,
       engine: read.value(DEFS.permissionEngine) as LanePermission,

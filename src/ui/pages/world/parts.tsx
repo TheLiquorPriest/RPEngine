@@ -92,6 +92,7 @@ function NodeBox(props: { node: LevelNode; root: boolean; hidden: number; slots:
         <h3 class="lre-section-title">{title}</h3>
         <span class="lre-inline">
           <Badge>{node.what ?? KIND_WORDS[node.kind]}</Badge>
+          {node.away === undefined ? null : <Badge tone="warn">{`away in ${node.away}`}</Badge>}
           {props.root ? null : (
             <Button size="sm" variant="ghost" onClick={props.onOpen}>
               Open
@@ -128,21 +129,47 @@ function NodeBox(props: { node: LevelNode; root: boolean; hidden: number; slots:
   );
 }
 
-/** A level and the levels below it the answer holds, nested; a level whose children it does not hold offers to open them. */
+/**
+ * A level and the levels below it the answer holds, nested; a level whose children it does not hold offers to open them. One who travelled
+ * from the reality shown to another is not among those here: they stand apart under the level they left, away, with where they went.
+ */
 export function NodeTree(props: { node: LevelNode; byRef: ReadonlyMap<string, LevelNode>; root: boolean; query: WorldQuery; slots: WorldSlots; onQuery(next: WorldQuery): void }) {
   const { node, query } = props;
   const below = node.children.flatMap((ref) => props.byRef.get(ref) ?? []);
+  const here = below.filter((child) => child.away === undefined);
+  const away = below.filter((child) => child.away !== undefined);
   const open = (): void => props.onQuery({ ...query, at: node.ref });
   return (
     <div class="lre-stack" data-tree={node.ref}>
       <NodeBox node={node} root={props.root} hidden={node.children.length - below.length} slots={props.slots} onOpen={open} onBelow={props.root ? () => props.onQuery({ ...query, depth: query.depth + 1 }) : open} />
-      {below.length === 0 ? null : (
+      {here.length === 0 ? null : (
         <div class="rpe-children">
-          {below.map((child) => (
+          {here.map((child) => (
             <NodeTree key={child.ref} node={child} byRef={props.byRef} root={false} query={query} slots={props.slots} onQuery={props.onQuery} />
           ))}
         </div>
       )}
+      {away.length === 0 ? null : <AwayFrom levels={away} onOpen={(ref) => props.onQuery({ ...query, at: ref })} />}
+    </div>
+  );
+}
+
+/** Those who travelled from a level to another reality: known here still, away, each with the reality they went to and a way to open them. */
+export function AwayFrom(props: { levels: readonly LevelNode[]; onOpen(ref: string): void }) {
+  return (
+    <div class="lre-stack rpe-children" data-away-from>
+      <span class="rpe-caption">Away from here</span>
+      {props.levels.map((level) => (
+        <div key={level.ref} class="lre-spread" data-away={level.ref}>
+          <span class="lre-inline rpe-wrap">
+            <span class="rpe-strong">{level.name ?? level.ref}</span>
+            <Badge tone="warn">{`away in ${level.away ?? ""}`}</Badge>
+          </span>
+          <Button size="sm" variant="ghost" onClick={() => props.onOpen(level.ref)}>
+            Open
+          </Button>
+        </div>
+      ))}
     </div>
   );
 }

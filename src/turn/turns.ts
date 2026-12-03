@@ -29,10 +29,12 @@ import type { TaggedTurn, TurnPlayer } from "../adapter/lumiverse/provider";
 import type { LumiverseReads, LvStep } from "../adapter/lumiverse/reads";
 import type { Cut, PromptNotice } from "../adapter/lumiverse/receipt";
 import type { LvMessage } from "../adapter/lumiverse/rows";
+import { LumiverseError } from "../adapter/lumiverse/session";
 import type { ReplyStream } from "../adapter/lumiverse/stream";
 import { type TagLore, textHash } from "../adapter/lumiverse/wire";
 import { type LiveHub, liveKind, shape } from "../app";
 import { CAST_VIEWS, castPresentViews, castViews, type CastViewName, chatLine, findCharacter, type MemorySearch, type SourceReader, TAKE_IN_VIEW } from "../cast";
+import { groupAt, playsGroup } from "../cast/ensemble";
 import { calendarOf, formatClock } from "../engine/calendar";
 import { placeOfEntity } from "../engine/scope";
 import { mapView, mapWording, timelapseOperation } from "../iface";
@@ -42,7 +44,7 @@ import { tidyHolds } from "../play/path-events";
 import type { ActivatedRead, TurnLoreMap } from "../lore/indexing";
 import { isRecord, type JsonValue } from "../shared/json";
 import { playAnswers } from "../play/service";
-import { type ChangeRow, clockRecorded, type DueSource, type MapText, type PathReport, type Report, type ShownMessage, type Store, type StoreState, type TreeView, type TurnRow, type UserStore, worldState, type WorldStateInput, worldStateFolds } from "../store";
+import { type ChangeRow, clockRecorded, type DueSource, type MapText, type PathReport, type Report, REVISE_TURN, type ShownMessage, type Store, StoreInputError, type StoreState, type TreeView, type TurnRow, type UserStore, worldState, type WorldStateInput, worldStateFolds } from "../store";
 import { aboutOf } from "../store/fold";
 import { type SceneSession, sceneSession, storyBrief, storyCoverage, storyRecordParts } from "../story";
 import { storyAt } from "../story/path";
@@ -62,13 +64,15 @@ import type { TurnMarks } from "./marks";
 import type { ComposerAsk, PanelAsk, Requests } from "./requests";
 import { writeTurnRecord } from "./record";
 import { leftOutOf, maxTokensOf, prefillOf, promptOf, samplingOf, summarizedOf } from "./request";
+import { livedText, placeAttempt, type Refused, REVISE_ASKED, REVISE_LINES, REVISE_SITUATION, revisedText, type RevisionViewDeps } from "./revise";
+import { endRevision, keepRevision, type RevisionReport, type RevisionRow, revisionFor, revisionOf, revisionsToFinish, runningRevisions } from "./revisions";
 import { CARRIED_SESSION, endedError, type IntakeStep, type NotGiven, type Run, type RunRecord, type Runs, type Stretch } from "./runs";
 import type { HaltedRow, HaltedTurns, ResumeSeam } from "./resume";
 import { maskWorldInfoScanExclusions, SCAN_SETTING, scannedSteps, scanSettingsOf } from "./scan";
 import type { Approvals } from "./approvals";
 import type { FactsRegistry } from "./facts";
 import { readSituations, type SituationReads, situationsOf } from "./situations";
-import { type TurnSettings, turnSettings } from "./settings";
+import { type ReviseReply, type TurnSettings, turnSettings } from "./settings";
 import { ThinkingOut, type ThinkingOutOptions } from "./thinking-out";
 import { type FoundItem, foundItems, type GoneTurn, type KeptItem, type SinceKept } from "./since";
 import { stageAt, stageCues } from "./stage";
@@ -399,6 +403,11 @@ export interface TurnLaneDeps {
    */
   startGeneration(user: string, chat: string, how: { type: "normal" | "regenerate" | "continue"; message: string | null; connection: string | null }): Promise<string>;
   /**
+   * A revision's reply added as a new swipe of the reply it revises, through Lumiverse's own route as the user (`Writes.addSwipe`): the
+   * message as Lumiverse stored it, showing the new swipe. Throws where RPE cannot reach Lumiverse, or Lumiverse refuses it, its answer whole.
+   */
+  addSwipe(user: string, chat: string, message: string, text: string): Promise<LvMessage>;
+  /**
    * A turn of the chat stopped on a failure and was kept to go on with (`assistant.tryFirst`): where the chat's setting is on and the
    * turn was never tried, the Assistant is started in a job of the chat to try it first. Never holds the lane up; its own failures are its own.
    */
@@ -569,6 +578,15 @@ interface BriefingFor {
 /** What a Settle now gives back: the turn its run is on and the run's id, or the words it was refused in. */
 export type Settling = { turn: string; run: string } | { refused: string };
 
+/** What starting a revision gives back (plan 3.2.2 build 4 §2.1.10): the revision kept and its run's id, or the words it was refused in. */
+export type Revising = { revision: string; run: string } | Refused;
+
+/**
+ * What lands a revision (`TurnLane.#landRevision`): its run's end, with its reply and where it goes, or with why it released none; his
+ * apply; or the finishing of one whose swipe Lumiverse added before RPE stopped.
+ */
+type Landing = { from: "apply" | "finish" } | { from: "end"; told: string[]; text: string; how: ReviseReply } | { from: "end"; told: string[]; failed: string };
+
 /** Where a Settle now run's reply would go: nowhere, since nothing of it is written into the chat. Its run's record keeps what it wrote. */
 const NO_CHAT: ReplyStream = { reasoning: () => undefined, content: () => undefined, progress: () => undefined, toolCalls: () => undefined, finish: () => undefined, error: () => undefined };
 
@@ -649,6 +667,15 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       const kept = new Set<string>();
       for (const r of ended) if ((await this.#resumableOf(r)) !== undefined) kept.add(r.id);
       await this.#d.writes.run((db) => ended.forEach((r) => this.#interrupt(db, r, kept.has(r.id))), "ending the runs RPE stopped during");
+    }
+    // A revision whose run RPE stopped during ends failed, its cause in the turn-errors part's words; its attempt stays open with its copies,
+    // what its run had recorded taken back as any stopped run's is (`#interrupt`), and the row can be tried again or discarded. A swipe it
+    // holds, and a try of one, stay on it: once RPE listens, one whose swipe was added is finished (`finishRevisions`).
+    const revising = runningRevisions(this.#d.store.db);
+    if (revising.length > 0) {
+      const now = this.#d.clock.now();
+      const causes = await Promise.all(revising.map((r) => turnErrorWords(this.#d.files, { user: r.user, chat: r.chat }, "stopped_mid_run")));
+      await this.#d.writes.run((db) => revising.forEach((r, i) => endRevision(db, r.user, r.id, { status: "failed", report: { notApplied: [], rebased: null, told: [], swipe: null, ...r.report, error: causes[i] ?? null } }, now)), "ending the revisions RPE stopped during");
     }
   }
 
@@ -904,8 +931,8 @@ export class TurnLane implements TurnPlayer, ChatChanges {
         // The briefing's blocks, and what has happened since the last turn.
         const found = { steps, notices: lines(notices), guidance, last, again: named !== null || resuming !== null, replaced, hiddenReadable: settings.hiddenReadable, editedBudget: settings.editedBudget, deleted: { budget: settings.deletedBudget, words: settings.deletedWords }, notAppliedBudget: settings.notAppliedBudget, jobBudget: settings.jobBudget, jobReport: settings.jobReport, tokens: tokenCount(settings.charsPerToken), tell: settings.taps.tell };
         const writes = tag.target.message !== null && (tag.kind === "new" || tag.kind === "swipe" || tag.kind === "regenerate");
-        // A turn gone on with is its own kind still, whatever Lumiverse asked its reply as.
-        const kind: TurnKind = resuming !== null ? (begun.kind as TurnKind) : tag.kind;
+        // A turn gone on with is its own kind still, whatever Lumiverse asked its reply as; a revision's attempt is a swipe of its reply.
+        const kind: TurnKind = resuming === null ? tag.kind : begun.kind === REVISE_TURN ? "swipe" : (begun.kind as TurnKind);
         const at: BriefingFor = { kind, speaker: tag.speaker.name, message: target, writing: writes ? tag.target.message : null, keep: tagged.cut.keep?.id ?? null, limits, notGiven: left, cut: tagged.cut, held: { texts: tagged.lore.map((l) => l.text), parent: begun.parent } };
         // A continue whose tag names a turn's message is told what is new since that turn's runs were told, as a continue of it. The
         // situations the turn names are read beside them, at the turn (`situations.ts`).
@@ -1049,7 +1076,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       // Each stretch of an agent's thinking is headed in the progress part's words, a character by the name the cast gives it in this chat.
       const progressLines = lines(progress);
       const characterOf = characterName(this.#d.store, user, chat);
-      const heading = (agent: AgentRef): string | undefined => thinkingHeading(progressLines, agent, characterOf);
+      const heading = (agent: AgentRef): string | undefined => thinkingHeading(progressLines, agent, playsGroup(agent) ? (plays) => groupAt(this.#d.store, user, chat, run.turn, plays)?.name ?? null : characterOf);
       const thinking = { everyMs: settings.thinkingEveryMs, chars: settings.thinkingChars, held: progressLines?.line("thinking_held", {}), still: (fields: { elapsed: string }) => progressLines?.line("still", fields), silenceMs: settings.silenceMs };
       // The intake's own line goes out before anything the harness says.
       await introduced;
@@ -1462,6 +1489,475 @@ export class TurnLane implements TurnPlayer, ChatChanges {
   }
 
   /**
+   * A revision of a past turn he asked for (plan 3.2.2 build 4 §2.1.10): the chat held as a Settle now holds it, the path compared as an
+   * intake compares it, then the attempt begun beside the turn it revises with a copy of its changes (`reviseTurn`), the revision kept
+   * (`running`), the attempt's folder placed (`previous-attempts/` holding the revised attempt, the reply draft seeded with its saved
+   * text), and the lead run on it: the revised turn's kept prompt, the briefing at the attempt, his words as the request in the notices
+   * part's words (`revise_asked`, with `turn:revised` and `turn:lived` laid out), the situation `revise`. RPH places it after the turn's
+   * parent, as a swipe of that reply (`kind: "new"`). Its reply is kept by RPE and nothing of it goes to Lumiverse while it runs; at its
+   * end it lands as `turn.revise.reply` says (`#revisionEnded`). Refused, in the words of the turn-errors part, while a turn of the chat
+   * goes on, for a turn RPE does not hold or that is off the chat's path, in a branch for a turn it shares with the chat it was made
+   * from (that chat's history too, as a Settle now refuses it), for a turn whose own prompt was pruned with its folder (its reply cannot be
+   * written again as the chat then stood), and where the store refuses it (a turn not tied to a reply, a job of it that has not ended),
+   * naming why.
+   */
+  async revise(user: string, chat: string, ask: { turn: string; asked: string }): Promise<Revising> {
+    const refused = async (name: string, fields: Fields = {}): Promise<Refused> => ({ refused: await turnErrorWords(this.#d.files, { user, chat }, name, fields) });
+    const reads = this.#d.reads();
+    if (reads === null) return await refused("no_lumiverse");
+    const intake = this.#queue(user, chat);
+    try {
+      // What holds the chat's queue before it (a comparison Lumiverse's own event started, a landing, a discard, a turn's intake) is waited
+      // for: only a run of the chat going on then refuses it.
+      await intake.turn;
+      if (this.#d.runs.ofChat(user, chat).length > 0) return await refused(REVISE_LINES.running);
+      await this.#d.place(user, chat);
+      await this.#catchUp(reads, user, chat);
+      const heardUpTo = this.#d.store.user(user).heardCount(chat);
+      const steps = await reads.path(chat);
+      if (steps === null) return await refused("no_chat", { chat });
+      await this.#compare(user, chat, steps, null, null, heardUpTo);
+      const store = this.#d.store.user(user);
+      const revised = store.turn(ask.turn);
+      if (revised === null) return await refused(REVISE_LINES.noTurn, { turn: ask.turn });
+      if (!store.line(chat).some((l) => l.turn === revised.id)) return await refused(REVISE_LINES.offPath, { turn: revised.id });
+      if (revised.chat !== chat) return await refused(REVISE_LINES.shared, { turn: revised.id });
+      // The reply is written again on the prompt the turn was played on (its preset, its card, the chat as it then stood): a revision's
+      // attempt keeps none of its own and was played on the prompt of the turn it revised, and so on back. Where that prompt was pruned
+      // with its turn's folder, nothing is begun, since no other prompt is that turn's.
+      let playedOn: string | null = revised.id;
+      for (const seen = new Set<string>(); playedOn !== null && !seen.has(playedOn) && store.turn(playedOn)?.kind === REVISE_TURN; ) {
+        seen.add(playedOn);
+        playedOn = revisionFor(this.#d.store.db, user, playedOn)?.revises ?? null;
+      }
+      const kept = playedOn === null ? null : (this.#d.prompts.carried(user, playedOn)?.prompt ?? null);
+      if (kept === null || playedOn === null) return await refused(REVISE_LINES.noPrompt, { turn: revised.id });
+      const keptFrom = this.#d.prompts.keptFrom(user, playedOn);
+
+      const base: Scope = { user, chat, session: NO_SESSION };
+      const guidance = loadGuidance(this.#d.files, base);
+      const [settings, notices, errors] = await Promise.all([turnSettings(this.#d.files, base, this.#d.log), guidance.part(PARTS.notices), guidance.part(PARTS.errors)]);
+      const id = crypto.randomUUID();
+      let attempt: TurnRow;
+      try {
+        attempt = await this.#d.writes.run((db) => {
+          const made = store.reviseTurn(revised.id);
+          keepRevision(db, user, { id, chat, turn: made.id, revises: revised.id, asked: ask.asked, created: this.#d.clock.now() });
+          return made;
+        }, "beginning a revision's attempt");
+      } catch (error) {
+        if (error instanceof StoreInputError) return await refused(REVISE_LINES.store, { turn: revised.id, why: error.message });
+        throw error;
+      }
+
+      // The session it plays in: the one in force at the attempt, as a swipe of the revised reply plays on in the session its attempts played in.
+      const inForce = this.#sessionAt(user, chat, attempt.id, [attempt.id, attempt.parent, revised.id]);
+      const opened = inForce.session ?? (await this.#d.writes.run(() => store.openSession({ chat, scene: inForce.scene, turn: attempt.id }), "opening a session"));
+      const scope = { user, chat, session: opened.id, turn: attempt.id };
+      if (inForce.session === null) await this.#begin(scope, attempt, inForce);
+      else await this.#d.harness().sessions.opensWith(scope, inForce.summary ?? "");
+      // The chat's notes as they stand at the attempt's start: the writes of each turn before the reply it revises.
+      const cutAt = revised.message === null ? -1 : store.path(chat).findIndex((e) => e.message === revised.message);
+      const earlier = store.line(chat).flatMap((l) => ((cutAt >= 0 && l.at >= cutAt) || l.turn === attempt.id ? [] : [l.turn]));
+      await this.#d.notes.follow(user, chat, { turns: [...earlier, attempt.id], branchOf: store.chat(chat)?.sourceChat ?? null }).catch((error: unknown) =>
+        this.#d.log.error("The chat's notes could not be put as they stand at this turn's start.", { turn: attempt.id, error: words(error) }),
+      );
+
+      const over = Promise.withResolvers<void>();
+      const run: Run = {
+        id: crypto.randomUUID(),
+        traceRun: null,
+        user,
+        turn: attempt.id,
+        chat,
+        session: opened.id,
+        generation: null,
+        // The reply it revises: a delete of that message, or a swipe of it, stops the run as it stops any run writing to it.
+        target: revised.message,
+        swipe: null,
+        kind: "revise",
+        status: "running",
+        received: this.#d.clock.now(),
+        started: null,
+        firstWord: null,
+        released: null,
+        finished: null,
+        ended: null,
+        intent: null,
+        thinking: [],
+        withoutIntent: false,
+        // A revision's run has no intake of its own.
+        intake: null,
+        wait: null,
+        folder: null,
+        usage: null,
+        lookups: { searches: 0, reads: 0 },
+        reply: "",
+        progress: [],
+        error: null,
+        stoppedBy: null,
+        lastText: false,
+        notGiven: [],
+        base: "",
+        saved: null,
+        settled: null,
+        held: null,
+        // Its marks are taken after the copies, so what a restart takes back of its run is its run's own, never the copies.
+        mark: null,
+        intentRecord: null,
+        stop: new AbortController(),
+        over: over.promise,
+        firstCall: null,
+        leadCall: { failed: null, open: null },
+      };
+      await this.#d.writes
+        .run((db) => {
+          Object.assign(run, marksOf(store, attempt.id));
+          this.#d.runs.put(db, run);
+          this.#d.runs.hold(run);
+        }, "keeping a revision's run")
+        .catch((error: unknown) => {
+          over.resolve();
+          throw error;
+        });
+      intake.done();
+
+      let request: TurnRequest;
+      try {
+        if (settings.lead === null) throw new Error(await turnErrorWords(this.#d.files, { user, chat }, "no_lead"));
+        const limits = (): Promise<ModelLimits | null> => this.#leadLimits(scope, settings.lead);
+        const pictured = kept.some((m) => typeof m.content !== "string" && m.content.some((part) => isRecord(part) && part.type === "image_url"));
+        const { messages, left } = promptOf(kept as TaggedTurn["prompt"], pictured && (await limits())?.pictures?.takes === true);
+        // The briefing reads it as a swipe of the reply it revises (`REVISE_TURN`).
+        const at: BriefingFor = { kind: "swipe", speaker: null, message: revised.message, writing: null, keep: keptFrom, limits, notGiven: left, cut: { notices: [], clipped: null }, held: null };
+        const row = revisionOf(this.#d.store.db, user, id);
+        if (row === null) throw new Error(`The revision ${id} was not kept.`);
+        const viewDeps = this.revisionViewDeps();
+        const [{ blocks: briefing, notGiven }, laidRevised, laidLived, saved] = await Promise.all([this.#briefing(reads, guidance, scope, at, steps, settings), revisedText(viewDeps, scope, row), livedText(viewDeps, scope, row), this.#savedText(reads, user, revised)]);
+        run.notGiven = notGiven;
+        await placeAttempt(this.#d.files, scope, guidance, { turn: revised.id, reply: saved, intent: revised.intent });
+        // A line is one line of its file: the two views, each laid out by its own part, follow the line's words as paragraphs of their own.
+        const asked = lines(notices)?.line(REVISE_ASKED, { words: ask.asked, turn: revised.id, ...(revised.message !== null ? { message: revised.message } : {}), ...(laidRevised !== "" ? { revised: `\n\n${laidRevised}` } : {}), ...(laidLived !== "" ? { lived: `\n\n${laidLived}` } : {}) });
+        request = {
+          scope,
+          // RPH places a new turn after the turn its parent names: beside the turn it revises, as a swipe of that reply.
+          parent: revised.parent,
+          kind: "new",
+          owesReply: true,
+          lead: settings.lead,
+          prompt: messages,
+          briefing,
+          carry: settings.carry,
+          // An item is kept whatever its line's words: a line emptied hides only its words.
+          since: [{ kind: "request", text: asked?.trim() ?? "" }],
+          situations: [REVISE_SITUATION],
+        };
+      } catch (error) {
+        run.status = "failed";
+        run.error = { code: "failed", detail: words(error) };
+        run.ended = this.#d.clock.now();
+        this.#runEnded(run, lines(errors));
+        await this.#d.runs.save(run, "keeping a revision's run that never began").catch((e: unknown) => this.#d.log.error("A turn's run could not be kept.", { turn: run.turn, error: words(e) }));
+        await this.#d.writes.run((db) => endRevision(db, user, id, { status: "failed", report: { notApplied: [], rebased: null, told: [], swipe: null, error: words(error) } }, this.#d.clock.now()), "ending a revision that never began");
+        over.resolve();
+        return { revision: id, run: run.id };
+      }
+      void over.promise.then(() => this.#project(user, chat));
+      // At its end, its reply lands as his setting says, once the run's own wrap-up is kept.
+      void over.promise.then(() => this.#revisionEnded(run, id, lines(errors))).catch((error: unknown) => this.#d.log.error("A revision's end could not be recorded.", { turn: run.turn, revision: id, error: words(error) }));
+      // Nothing of it goes to Lumiverse while it runs: never the Author's last text in place of a line either.
+      void this.#run(run, request, NO_CHAT, new AbortController().signal, { errors: lines(errors), lastText: false, hold: null, heading: null, thinking: null, resumes: false }, over).catch((error: unknown) => this.#d.log.error("A revision's run failed.", { turn: run.turn, error: words(error) }));
+      return { revision: id, run: run.id };
+    } finally {
+      intake.done();
+    }
+  }
+
+  /**
+   * A revision's swipe tried again (plan 3.2.2 build 4 §2.1.10): after Lumiverse refused it, where its text waits for him to paste, or
+   * where it failed after its run released its reply; where the revision already holds its swipe, only what is left of it is finished
+   * (the tie, the comparison, its status), and no other swipe is asked. Whether a swipe is added is decided inside the chat's queue
+   * (`#landRevision`). The revision as it now stands, or a refusal in the turn-errors part's words: for a revision the chat has none of,
+   * one running, applied or discarded, one with no text, and while a turn of the chat goes on.
+   */
+  async reviseApply(user: string, chat: string, revision: string): Promise<RevisionRow | Refused> {
+    const row = revisionOf(this.#d.store.db, user, revision);
+    if (row === null || row.chat !== chat) return { refused: await turnErrorWords(this.#d.files, { user, chat }, REVISE_LINES.none, { revision }) };
+    if (this.#d.runs.ofChat(user, chat).length > 0) return { refused: await turnErrorWords(this.#d.files, { user, chat }, REVISE_LINES.running) };
+    return await this.#landRevision(user, chat, revision, { from: "apply" });
+  }
+
+  /**
+   * A revision let go (plan 3.2.2 build 4 §2.1.10), inside the chat's queue, so that it lands before or after a landing of the revision
+   * and never during one: a running one is stopped, and its attempt dropped as its run ends; one that failed has its attempt dropped; one
+   * whose text waits for him to paste stays tied to that text, off the path, as an earlier swipe's turn does. Nothing of the attempt's is
+   * removed from the store, and nothing writes over the discard after. An applied one, or one whose swipe Lumiverse already added, is
+   * undone by flipping the message back to its earlier swipe, which the refusal says; nothing is done to it here.
+   */
+  async reviseDiscard(user: string, chat: string, revision: string): Promise<RevisionRow | Refused> {
+    const intake = this.#queue(user, chat);
+    const words = async (line: string, fields: Fields = {}): Promise<Refused> => ({ refused: await turnErrorWords(this.#d.files, { user, chat }, line, { revision, ...fields }) });
+    try {
+      await intake.turn;
+      const row = revisionOf(this.#d.store.db, user, revision);
+      if (row === null || row.chat !== chat) return await words(REVISE_LINES.none);
+      let swipe = row.report?.swipe ?? null;
+      // A try whose outcome is not on the row: its swipe may stand in his chat, and is looked for before anything is let go.
+      const tried = swipe === null && row.status !== "discarded" ? (row.report?.tried ?? null) : null;
+      if (tried !== null) {
+        const look = await this.#triedSwipe(chat, tried);
+        if (look === null) return await words("no_lumiverse");
+        if ("many" in look) {
+          const why = await words(REVISE_LINES.many, { message: tried.message, count: look.many });
+          await this.#keepRevision(user, revision, "paste", { error: why.refused });
+          return why;
+        }
+        if ("found" in look) {
+          swipe = look.found;
+          await this.#keepRevision(user, revision, row.status, { swipe, tried: null }, look.text);
+        }
+      }
+      if (row.status === "applied" || swipe !== null) return await words(REVISE_LINES.undo, swipe !== null ? { message: swipe.message } : {});
+      if (row.status === "discarded") return row;
+      const ended = await this.#d.writes.run((db) => endRevision(db, user, revision, { status: "discarded" }, this.#d.clock.now()), "discarding a revision");
+      const going = this.#d.runs.running(user, row.turn);
+      // A run going on drops its attempt as it ends (`#landRevision`, which finds it discarded).
+      if (going !== undefined) going.stop.abort(new Error(await turnErrorWords(this.#d.files, { user, chat }, "player_stopped")));
+      else await this.#dropAttempt(user, chat, row.turn);
+      return ended ?? row;
+    } finally {
+      intake.done();
+    }
+  }
+
+  /**
+   * The swipe an earlier try of a revision added, where its answer never reached RPE, read from Lumiverse now: the swipes the message holds
+   * that those it held before the try (`tried.hashes`) do not account for, each kept hash accounting for one swipe of that hash wherever it
+   * now stands, so that a swipe of his deleted meanwhile moves nothing; no date is compared (Lumiverse's clock is not RPE's), nor the
+   * revision's text (Lumiverse's own processing may change it). A try kept before its hashes were is read by its count alone. `found`
+   * where exactly one is; `many` where more than one is (he swiped in between), and none is taken by guess; `none` where there is none;
+   * null where Lumiverse cannot be read.
+   */
+  async #triedSwipe(chat: string, tried: NonNullable<RevisionReport["tried"]>): Promise<{ found: NonNullable<RevisionReport["swipe"]>; text: string } | { many: number } | { none: true } | null> {
+    const reads = this.#d.reads();
+    if (reads === null) return null;
+    const now = (await reads.messagesById(chat, [tried.message]))[0];
+    const left = new Map<string, number>();
+    for (const h of tried.hashes ?? []) left.set(h, (left.get(h) ?? 0) + 1);
+    const ours = (now?.saves ?? []).flatMap((s, index) => {
+      if (tried.hashes === undefined) return index >= tried.count ? [{ index, s }] : [];
+      const h = textHash(s.text);
+      const kept = left.get(h) ?? 0;
+      if (kept === 0) return [{ index, s }];
+      left.set(h, kept - 1);
+      return [];
+    });
+    const one = ours[0];
+    if (one === undefined) return { none: true };
+    if (ours.length > 1) return { many: ours.length };
+    return { found: { message: tried.message, index: one.index, date: one.s.date, hash: textHash(one.s.text) }, text: one.s.text };
+  }
+
+  /**
+   * The revisions whose swipe Lumiverse added and whose landing did not finish (RPE stopped, or a write failed, between Lumiverse's
+   * answer and the revision's end), each finished as an apply finishes it: the attempt tied to that swipe, the path compared, the
+   * revision applied; no swipe is asked again. Asked once RPE listens, each chat once `ready` says it may be read.
+   */
+  async finishRevisions(ready: (user: string, chat: string) => Promise<void>): Promise<void> {
+    const user = this.#d.owner();
+    if (user === null) return;
+    for (const row of revisionsToFinish(this.#d.store.db, user)) {
+      try {
+        await ready(user, row.chat);
+        await this.#landRevision(user, row.chat, row.id, { from: "finish" });
+      } catch (error) {
+        this.#d.log.error("A revision whose swipe was added could not be finished; its apply finishes it.", { revision: row.id, chat: row.chat, error: words(error) });
+      }
+    }
+  }
+
+  /** What a revision's run reads by name (`turn:revised`, `turn:lived`), over this lane's reads. */
+  revisionViewDeps(): RevisionViewDeps {
+    return {
+      store: this.#d.store,
+      parts: (scope) => loadGuidance(this.#d.files, scope),
+      reply: (user, turn) => {
+        const run = this.#d.runs.reply(user, turn);
+        return run === null ? null : (run.saved ?? run.base + run.reply);
+      },
+      stretches: (user, chat, turn) => this.#d.harness().sessions.stretches(user, chat, turn),
+    };
+  }
+
+  /** A turn's reply as saved: as its run kept it, else the swipe of its message whose text it was tied by, read from Lumiverse; null where neither holds it. */
+  async #savedText(reads: LumiverseReads, user: string, turn: TurnRow): Promise<string | null> {
+    const run = this.#d.runs.reply(user, turn.id);
+    if (run !== null) return run.saved ?? run.base + run.reply;
+    if (turn.message === null) return null;
+    const saved = (await reads.messagesById(turn.chat, [turn.message]))[0];
+    return saved?.saves.find((s) => textHash(s.text) === turn.hash)?.text ?? null;
+  }
+
+  /**
+   * A revision's run ended: its reply lands as `turn.revise.reply` says, or, where it released none, the revision fails with the cause
+   * whole and the attempt left open (`#landRevision`, which reads the revision inside the chat's queue and drops the attempt of one
+   * discarded meanwhile). The sessions the run spoke to (its `spoke` records, R48) are kept with it. What cannot be recorded fails the
+   * revision with why, keeping a swipe it already holds.
+   */
+  async #revisionEnded(run: Run, id: string, errors: LinesPart | undefined): Promise<void> {
+    const { user, chat } = run;
+    try {
+      const told = [...new Set((await this.#d.kept({ user, chat, session: run.session, turn: run.turn })).flatMap((r) => (r.event.kind === "spoke" && r.event.window !== true && r.event.from === undefined ? [r.event.to] : [])))];
+      if (run.released === null || run.reply === "") {
+        const e = run.error;
+        // The error in the turn-errors part's words, which carry its own words where the line names them; else its own words alone.
+        const said = e === null ? "" : replyErrorWords(e, errors);
+        const cause = said.trim() !== "" ? said : (e?.detail ?? "");
+        await this.#landRevision(user, chat, id, { from: "end", told, failed: cause !== "" ? cause : await turnErrorWords(this.#d.files, { user, chat }, REVISE_LINES.noText, { revision: id, status: run.status }) });
+        return;
+      }
+      const settings = await turnSettings(this.#d.files, { user, chat, session: NO_SESSION }, this.#d.log);
+      await this.#landRevision(user, chat, id, { from: "end", told, text: run.reply, how: settings.reviseReply });
+    } catch (error) {
+      await this.#keepRevision(user, id, "failed", { error: words(error) }, run.reply !== "" ? run.reply : undefined);
+      throw error;
+    }
+  }
+
+  /**
+   * A revision's row written as it now stands, its report's parts given over the ones it holds, so that a swipe it holds is never lost
+   * by a later write; a discarded one stays discarded (`endRevision`). The row as it now stands.
+   */
+  #keepRevision(user: string, id: string, status: RevisionRow["status"], patch: Partial<RevisionReport>, text?: string): Promise<RevisionRow | null> {
+    return this.#d.writes.run((db) => {
+      const held = revisionOf(db, user, id)?.report ?? null;
+      const report: RevisionReport = { notApplied: [], rebased: null, told: [], swipe: null, error: null, ...held, ...patch };
+      return endRevision(db, user, id, { status, ...(text !== undefined ? { text } : {}), report }, this.#d.clock.now());
+    }, "keeping where a revision stands");
+  }
+
+  /**
+   * A revision's reply put where it goes, inside the chat's queue, so that nothing else of the chat (an apply, a discard, the swipe Lumiverse
+   * tells of) acts on it meanwhile. The revision's row is read there, immediately before anything that may add a swipe, and a swipe is
+   * asked only for one still running at its run's end (`end`), or one waiting to be pasted or failed with its text (`apply`), that holds
+   * no swipe yet and was not discarded. A discarded one has its attempt dropped, and nothing else is done.
+   *
+   * At `swipe`: where an earlier try's outcome is not on the row (the call itself was cut off), the message is read first for a swipe
+   * holding exactly the text, which is taken as the revision's; else the try is kept on the row and the swipe added (`addSwipe`), and the
+   * moment Lumiverse answers, the swipe (its message, its place, its date and the stored text's hash) is kept on the row in one write,
+   * before anything that can fail. Then the attempt tied by that hash and date, the path compared as an intake compares it, and the
+   * revision `applied` with what no longer applies, the stretch rebased and the sessions told. A revision that holds its swipe only
+   * finishes this (`finish`, or an apply). Where Lumiverse refuses the swipe, or at `paste`: the revision `paste`, its text kept with
+   * the refusal whole where there was one, the attempt tied by the text's hash and no date, so the comparison after his paste finds it.
+   * Nothing of the message's earlier swipes, or of the revised attempt, is changed.
+   */
+  async #landRevision(user: string, chat: string, id: string, landing: Landing): Promise<RevisionRow | Refused> {
+    const store = this.#d.store.user(user);
+    const refused = async (name: string, fields: Fields = {}): Promise<Refused> => ({ refused: await turnErrorWords(this.#d.files, { user, chat }, name, { revision: id, ...fields }) });
+    const intake = this.#queue(user, chat);
+    try {
+      await intake.turn;
+      // A finish at a start never runs beside a turn of the chat: a turn's run lets the queue go once it is held, and the finish's tie and
+      // comparison would flip or rebase the path under it. His apply, or the next start, finishes it.
+      if (landing.from === "finish" && this.#d.runs.ofChat(user, chat).length > 0) return await refused(REVISE_LINES.running);
+      const row = revisionOf(this.#d.store.db, user, id);
+      if (row === null) return await refused(REVISE_LINES.none);
+      if (row.status === "discarded") {
+        await this.#dropAttempt(user, chat, row.turn);
+        return await refused(REVISE_LINES.discarded);
+      }
+      if (row.status === "applied") return await refused(REVISE_LINES.applied);
+      let swipe = row.report?.swipe ?? null;
+      const told = "told" in landing ? landing.told : (row.report?.told ?? []);
+      let refusal: string | null = null;
+      // A try whose outcome is not on the row: the swipe it may have added is looked for first, and none is added while more than one may be it.
+      let mayAdd = true;
+      const tried = swipe === null ? (row.report?.tried ?? null) : null;
+      if (tried !== null) {
+        const look = await this.#triedSwipe(chat, tried);
+        if (look === null) return await refused("no_lumiverse");
+        if ("found" in look) {
+          swipe = look.found;
+          await this.#keepRevision(user, id, row.status, { swipe, tried: null }, look.text);
+        } else if ("many" in look) {
+          mayAdd = false;
+          refusal = (await refused(REVISE_LINES.many, { message: tried.message, count: look.many })).refused;
+        }
+      }
+      if (swipe === null && mayAdd) {
+        // At a start, only a swipe already added is finished; one never added waits for his apply. A try that added none is let go.
+        if (landing.from === "finish") return (tried !== null ? await this.#keepRevision(user, id, row.status, { tried: null }) : null) ?? row;
+        if (landing.from === "end" ? row.status !== "running" : row.status === "running") return await refused(REVISE_LINES.goingOn);
+        if ("failed" in landing) return (await this.#keepRevision(user, id, "failed", { told, error: landing.failed })) ?? row;
+      }
+      const text = "text" in landing ? landing.text : row.text;
+      if (swipe === null && text === null) return await refused(REVISE_LINES.noText);
+      const message = store.turn(row.revises)?.message ?? null;
+      if (swipe === null && mayAdd && text !== null && message !== null && ("how" in landing ? landing.how : "swipe") === "swipe") {
+        const reads = this.#d.reads();
+        if (reads === null) return await refused("no_lumiverse");
+        // The try is kept before it is made: the hash of each swipe the message holds now, by which the swipe it adds is known again
+        // should its answer never come.
+        const before = (await reads.messagesById(chat, [message]))[0]?.saves ?? [];
+        await this.#keepRevision(user, id, row.status, { tried: { message, count: before.length, at: this.#d.clock.now(), hashes: before.map((s) => textHash(s.text)) } }, text);
+        let added: LvMessage | null = null;
+        try {
+          added = await this.#d.addSwipe(user, chat, message, text);
+        } catch (error) {
+          refusal = words(error);
+          // Lumiverse answered that it would not (a 4xx): nothing was added, and nothing is looked for after. Else its answer was lost, and the try stands.
+          if (error instanceof LumiverseError && error.status !== null && error.status >= 400 && error.status < 500) await this.#keepRevision(user, id, row.status, { tried: null });
+        }
+        if (added !== null) {
+          // The text as Lumiverse stored it, its content processors run on it: the attempt is that text, tied by its hash and the swipe's date.
+          const stored = added.saves[added.swipe] ?? { text, date: added.shown.date };
+          swipe = { message, index: added.swipe, date: stored.date, hash: textHash(stored.text) };
+          await this.#keepRevision(user, id, row.status, { swipe, tried: null }, stored.text);
+        }
+      }
+      if (swipe !== null) {
+        const at = swipe;
+        await this.#d.writes.run(() => store.tieTurn(row.turn, { message: at.message, hash: at.hash, date: at.date, status: "done" }), "tying a revision's attempt to its swipe");
+        const report = await this.#revisionCompared(user, chat, row);
+        return (await this.#keepRevision(user, id, "applied", { notApplied: report?.notApplied ?? [], rebased: report?.rebased ?? null, told, error: null })) ?? row;
+      }
+      if (message !== null && text !== null) await this.#d.writes.run(() => store.tieTurn(row.turn, { message, hash: textHash(text), date: null, status: "done" }), "tying a revision's attempt to its text");
+      await this.#revisionCompared(user, chat, row);
+      return (await this.#keepRevision(user, id, "paste", { told, error: refusal }, text ?? undefined)) ?? row;
+    } finally {
+      intake.done();
+      this.#stateChanged(chat);
+      this.#project(user, chat);
+    }
+  }
+
+  /**
+   * The chat's path compared now, inside the intake the caller holds: what it found (null where Lumiverse cannot be read). Where the
+   * attempt took the revised turn's place at once (a swipe of the newest reply joins the path as it is tied) and the comparison found no
+   * flip from it, RPH is told the revised turn left the path, as a swipe's intake tells it of the attempt it replaces.
+   */
+  async #revisionCompared(user: string, chat: string, row: RevisionRow): Promise<PathReport | null> {
+    const reads = this.#d.reads();
+    const steps = reads === null ? null : await reads.path(chat);
+    if (steps === null) return null;
+    const store = this.#d.store.user(user);
+    const report = await this.#compare(user, chat, steps, null, null, store.heardCount(chat));
+    const flipped = report.swiped?.from === row.revises || report.flipped.some((f) => f.from === row.revises);
+    const onPath = new Set(store.line(chat).map((l) => l.turn));
+    if (!flipped && onPath.has(row.turn) && !onPath.has(row.revises)) await this.#cancel(user, chat, row.revises);
+    return report;
+  }
+
+  /** A revision's attempt let go: dropped where it is still open, and RPH told it left the path. Its changes stay in the store. */
+  async #dropAttempt(user: string, chat: string, turn: string): Promise<void> {
+    const store = this.#d.store.user(user);
+    if (store.turn(turn)?.status !== "open") return;
+    await this.#d.writes.run(() => store.dropTurn(turn), "dropping a revision's attempt");
+    const session = this.#d.runs.record(user, turn)?.session;
+    if (session !== undefined) await this.#d.harness().turnLeft({ user, chat, session, turn });
+  }
+
+  /**
    * After a turn's writes, or a job's for the turn that started it (plan §11): the scene the story record now holds open at the turn
    * decides its session. When another session is in force there than the one the turn played in, that one is closed as the turn's
    * work; and a scene that has no session yet has one opened as the turn's work, starting from the summary of the scene before it. A
@@ -1654,9 +2150,9 @@ export class TurnLane implements TurnPlayer, ChatChanges {
    * intake end before the harness takes its request, the next turn is told it. A message of the player's he edited since RPE last read
    * it, or one that now stands on the path where RPE held none, marks every turn after it (plan §10.10, R-25); a reply whose text now
    * differs from what was saved when its turn was tied marks that turn edited, with the message (plan §6.3). Then the turns that left
-   * the path are told (`#left`), but the turn a request goes on with (`keep`).
+   * the path are told (`#left`), but the turn a request goes on with (`keep`). What the comparison found is given back.
    */
-  async #compare(user: string, chat: string, steps: readonly LvStep[], writing: string | null, replaced: string | null, heardUpTo: number, keep: string | null = null): Promise<void> {
+  async #compare(user: string, chat: string, steps: readonly LvStep[], writing: string | null, replaced: string | null, heardUpTo: number, keep: string | null = null): Promise<PathReport> {
     const store = this.#d.store.user(user);
     // The path as RPE last held it, for the player's own edits since (the store's comparison is of replies), and for the replies no turn
     // is tied to that it held already.
@@ -1690,6 +2186,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       return compared;
     }, "comparing the chat's path with its turns");
     await this.#left(user, chat, report, replaced, before?.turn ?? null, keep);
+    return report;
   }
 
   /**

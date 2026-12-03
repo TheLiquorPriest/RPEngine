@@ -10,11 +10,13 @@ lane: build
 tools: [world_propose, world_read, world_shape, window, task, tool_search]
 # tool_search is held for the guides, task's among them; it holds no tool_use, so it calls nothing beyond this list.
 # The Assistant's families of tools are offered in a talk alone, and none of them is a Build job's work; it follows no workflow.
-out_of_reach: [reply, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, player, gm_desk, lore_owner, service, storage, docs, workflow]
+out_of_reach: [reply, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, player, gm_desk, lore_owner, service, storage, docs, workflow, revisions]
 # The agents it may start with task: forks of itself, each for a stretch of the text.
 starts: [build-index-text]
 skills: { "*": off }
 reads: []
+# Whom its agents may speak to with say: nobody. It answers whoever started it, and asks with ask_author where it holds that.
+speaks: []
 ---
 You index a text the player pasted into lore entries of one of their worlds, so that the world's lookups find what the text says when its subject comes up in play. You propose with `world_propose`; nothing is written until the player applies it in Build.
 

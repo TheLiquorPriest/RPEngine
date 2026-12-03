@@ -8,7 +8,7 @@ keys:
   story_flag: the record line of a story flag set, on the GM's and the Author's side (a player's line says nothing of it) - name (in words), set (it is on), cleared (it is off), value (a value other than on or off)
   regard_*: what changed in someone's regard - by, whose, axis, to, moved, parts
   draft_*: what changed in a world draft - how, what, from, to, map, place
-  mark_*: what a change of his to how the chat plays did, as GM → Edits lists it - mark_time_* a time control (to, the value set; scene, what and activity, in words; minutes; days and events, a time skip's most), mark_realism_* a realism level (domain, level, band, name), mark_claims* what something he adds that the world doesn't have becomes, mark_checks* how checks are decided (each _world where the chat follows its world's again)
+  mark_*: what a change of the user's to how the chat plays did, as GM → Edits lists it - mark_time_* a time control (to, the value set; scene, what and activity, in words; minutes; days and events, a time skip's most), mark_realism_* a realism level (domain, level, band, name), mark_claims* what something the user adds that the world doesn't have becomes, mark_checks* how checks are decided (each _world where the chat follows its world's again)
 ---
 ev_set: {{name}}: {{field}} {{#value}}is {{#atMost}}at most{{/atMost}}{{^atMost}}now{{/atMost}} {{value}}{{/value}}{{^value}}changed{{/value}}
 ev_add: {{name}}: {{field}} {{delta}}

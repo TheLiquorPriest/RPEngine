@@ -749,17 +749,23 @@ function clockField(way: keyof typeof CLOCK_LINES | undefined): JsonObject {
 /**
  * What changed since the turn before began, a line for each lane (plan §6.9): how many changes, which operations, what they touched,
  * who made them, how many did not apply; his own edits told apart as his, a line for each lane they reach; a lane with nothing, a
- * line that says so.
+ * line that says so. What they touched is named once by each name, and beside the names stand the refs of the levels so named
+ * (`touched.refs`, the first level of each name), for a reader that opens one (the World page); the layout words the names alone.
  */
 function changedLines(view: TreeView, rows: readonly { change: ChangeRow; applied: boolean }[], nameOf: (ref: string) => string): ViewLine[] {
   const out: ViewLine[] = [];
   const lineOf = (kind: string, lane: string, mine: readonly { change: ChangeRow; applied: boolean }[]): ViewLine => {
     const touched: string[] = [];
+    const refs: string[] = [];
     for (const r of mine) {
       if (!r.applied) continue;
       for (const at of aboutOf(view.env, r.change.op, r.change.value)) {
         const ref = view.resolve(at);
-        if (ref !== null && !touched.includes(nameOf(ref))) touched.push(nameOf(ref));
+        if (ref === null) continue;
+        const name = nameOf(ref);
+        if (touched.includes(name)) continue;
+        touched.push(name);
+        refs.push(ref);
       }
     }
     const by = [...new Set(mine.flatMap((r) => (r.change.by === null ? [] : [r.change.by])))];
@@ -769,7 +775,7 @@ function changedLines(view: TreeView, rows: readonly { change: ChangeRow; applie
     const ops = [...new Set(mine.filter((r) => clockWay(r.change.op, r.change.value) === undefined).map((r) => r.change.op))];
     const last = mine.filter((r) => r.applied && clockWay(r.change.op, r.change.value) !== undefined).reduce<ChangeRow | null>((a, r) => (a === null || r.change.id > a.id ? r.change : a), null);
     const fields: JsonObject = { lane, n: mine.length, one: mine.length === 1, ...(ops.length > 0 ? { ops: { list: ops } } : {}), ...(last === null ? {} : clockField(clockWay(last.op, last.value))) };
-    if (touched.length > 0) fields.touched = { names: touched };
+    if (touched.length > 0) fields.touched = { names: touched, refs };
     if (by.length > 0) fields.by = { names: by };
     if (unapplied > 0) fields.unapplied = unapplied;
     return { kind, depth: 0, fields };

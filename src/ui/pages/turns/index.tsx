@@ -5,10 +5,11 @@
 // (`TURN_SECTIONS`): what later lanes add (the prompt by slice, the changes in each lane, perceptions)
 // are sections of their own in that list. Both pages offer Settle
 // now, the Turn page on the newest turn of the chat's path, which is the turn the settle route takes:
-// the Author settles an edit then, and nothing is written to the chat.
+// the Author settles an edit then, and nothing is written to the chat. A revision's attempt is named in the list as a revision of the
+// turn it revises, with what he asked and what came of it (`revision.tsx`).
 
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { CarriedTurnsReply, SettleReply, StageTurn, TurnLoreRow, TurnReply, TurnRow, TurnUseReply, Usage } from "../../../shared/api";
+import type { CarriedTurnsReply, RevisionShown, SettleReply, StageTurn, TurnLoreRow, TurnReply, TurnRow, TurnUseReply, Usage } from "../../../shared/api";
 import type { RealitiesHeld } from "../../../shared/state-view";
 import { useApp, useNow } from "../../app";
 import { replyOf, type RpeClient, RpeError } from "../../client";
@@ -30,6 +31,7 @@ import { readFolder } from "./folder";
 import { turnFolderWords } from "../files/kinds";
 import { laterWords, LaterRuns } from "./later";
 import { type ReviewShown, useReview } from "./review";
+import { readRevisions, RevisionBadge, RevisionReport, revisionTitle } from "./revision";
 import { CarriedRecord, ENGINE_WORDS } from "./sections/carried";
 import { MARK_BADGES, markWords } from "./sections/marks";
 import { TURN_SECTIONS } from "./sections/list";
@@ -87,8 +89,8 @@ export function jobsWords(turn: Pick<TurnRow, "jobs" | "weighted">): string | nu
   return `${jobs.length === 1 ? "The job" : `The ${num(jobs.length)} jobs`} it started${going === 0 ? "" : `, ${going === jobs.length ? "not ended yet" : `${num(going)} not ended yet`}`}: ${counted(all.calls, "call")} · ${tokenWords(all)}${weighs}`;
 }
 
-function TurnLine(props: { turn: TurnRow; carried?: CarriedRow | undefined; onOpen: () => void }) {
-  const { turn } = props;
+function TurnLine(props: { turn: TurnRow; carried?: CarriedRow | undefined; revision?: RevisionShown | undefined; onOpen: () => void }) {
+  const { turn, revision } = props;
   // What became of its reply is the run that answered's; a later run (Settle now) is said beside it in its own words, with its own time and spend, and the turn's total is said as one. What the turn is, is its own.
   const answering = answeringRun(turn.runs);
   const head = answering ?? turn.runs.at(-1);
@@ -104,7 +106,7 @@ function TurnLine(props: { turn: TurnRow; carried?: CarriedRow | undefined; onOp
         <span class="lre-listrow-content">
           <span class="lre-listrow-text">
             <span class="lre-listrow-title">
-              {turnKindWords(turn)} · {when(turn.timings.received)}
+              {revision === undefined ? turnKindWords(turn) : revisionTitle(revision)} · {when(turn.timings.received)}
             </span>
             <span class="lre-listrow-sub lre-num">
               {end === null ? "" : `${duration(end - turn.timings.received)} · `}
@@ -136,10 +138,12 @@ function TurnLine(props: { turn: TurnRow; carried?: CarriedRow | undefined; onOp
                 {MARK_BADGES[mark.kind]}
               </Badge>
             ))}
+            {revision === undefined ? null : <RevisionBadge revision={revision} />}
             <Badge tone={status.tone}>{status.words}</Badge>
           </span>
         </span>
       </button>
+      {revision === undefined ? null : <RevisionReport revision={revision} />}
     </li>
   );
 }
@@ -245,6 +249,8 @@ export interface TurnsViewProps {
   carried?: number | null;
   /** The turns the migration carried into this chat, each as the carried route lists it. */
   carriedTurns?: readonly CarriedRow[];
+  /** The chat's revisions of past turns: each names its attempt's row, with what he asked and what came of it. */
+  revisions?: readonly RevisionShown[];
   settle?: { shown: SettleShown; onSettle(): void };
   /** The chat's jobs, with Cancel. */
   jobs?: { shown: JobsShown; onCancel(job: string): void };
@@ -257,6 +263,7 @@ export function TurnsView(props: TurnsViewProps) {
   const running = props.turns.some((turn) => turn.status === "running");
   const carried = props.carried ?? null;
   const carriedById = new Map((props.carriedTurns ?? []).map((row) => [row.turn, row] as const));
+  const revisionByTurn = new Map((props.revisions ?? []).map((revision) => [revision.turn, revision] as const));
   const listed = new Set(props.turns.map((t) => t.id));
   // Older turns of the list may yet hold some of them: the rest are listed once the list has been read to its oldest.
   const unlisted = props.more || props.chat === undefined ? [] : (props.carriedTurns ?? []).filter((row) => !listed.has(row.turn));
@@ -282,7 +289,7 @@ export function TurnsView(props: TurnsViewProps) {
         <div class="lre-section flush">
           <ul class="lre-section-body lre-rowlist rpe-turns">
             {props.turns.map((turn) => (
-              <TurnLine key={turn.id} turn={turn} carried={carriedById.get(turn.id)} onOpen={() => props.onOpen(turn.id)} />
+              <TurnLine key={turn.id} turn={turn} carried={carriedById.get(turn.id)} revision={revisionByTurn.get(turn.id)} onOpen={() => props.onOpen(turn.id)} />
             ))}
           </ul>
         </div>
@@ -398,6 +405,9 @@ export function TurnsPage(props: { chat: string }) {
   // The turns a migration carried into the chat, read to the end: each marks its row in the list, and the rest are listed after it. A chat none was carried into answers none.
   const carriedRead = useRead(() => readCarried(app.client, chat, turnsAtATime), [chat]);
   const reader = useRef<{ more(): void } | null>(null);
+  // The chat's revisions of past turns, read with the list and again as it changes: each names its attempt's row.
+  const [changes, setChanges] = useState(0);
+  const revisionsRead = useRead(() => readRevisions(app.client, chat), [chat, changes]);
   const [jobs, setJobs] = useState<JobsShown>(NO_JOBS);
   const jobsReader = useRef<JobsReader | null>(null);
   useEffect(() => {
@@ -411,6 +421,7 @@ export function TurnsPage(props: { chat: string }) {
     const off = onChatChange(app.client, chat, () => {
       reading.refresh();
       jobsReading.refresh();
+      setChanges((n) => n + 1);
     });
     return () => {
       off();
@@ -425,6 +436,7 @@ export function TurnsPage(props: { chat: string }) {
       chat={chat}
       carried={total > 0 ? total : null}
       carriedTurns={carriedRead.value?.rows ?? []}
+      revisions={revisionsRead.value ?? []}
       settle={{ shown: settle, onSettle: () => settleNow(app.client, chat, setSettle) }}
       jobs={{ shown: jobs, onCancel: (job) => jobsReader.current?.cancel(job) }}
       onOpen={(turn) => app.go({ page: "turns", chat, at: [turn] })}

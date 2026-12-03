@@ -1,10 +1,10 @@
 ---
 name: scene-end
-description: How to close a scene. Its summary, written in the turn that closes it, and the rest of the pass, which runs as a job (the arcs of those in it, which threads stay hot, and what is scheduled to come). Load it when a scene has ended.
+description: How to close a scene. Its summary, written by the keeper in the turn that closes it, and the rest of the pass (the arcs of those in it, which threads stay hot, and what is scheduled to come), which is the director's. Load it when the Author says a scene has ended.
 ---
 # Closing a scene
 
-A closed scene is what the story remembers once its messages have left the prompt. Whoever reads its summary a hundred turns from now will have nothing else, and that reader is most likely you. Write for them. The summary is the first part below; the others are the rest of the pass.
+A closed scene is what the story remembers once its messages have left the prompt. Whoever reads its summary a hundred turns from now will have nothing else. Write for them. The summary is the first part below, and the keeper's: it writes it in the stretch the Author tells it the scene has closed, while the scene is in front of it. The others are the rest of the pass, and the director's, whose area the story's shape is; it does them in its own stretch, or starts them as a job where they are long.
 
 ## 1. The summary
 

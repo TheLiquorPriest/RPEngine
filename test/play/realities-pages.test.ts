@@ -85,6 +85,7 @@ describe("a chat of one reality", () => {
     expect((await callRoute(routes.realities, { params: { chat: CHAT }, user: USER })).realities).toEqual([{ id: "r1", name: doc.name, world: doc.name, scene: true }]);
     expect(await bed.state({ reality: "r1" })).toEqual(await bed.state());
     expect("realities" in (await bed.state())).toBe(false);
+    expect((await bed.state()).hud?.reality).toBeUndefined();
     const roster = async (query: Record<string, string>) => entriesOf(await callRoute(routes.part, { params: { chat: CHAT, part: "roster" }, query, user: USER }));
     const plain = await roster({});
     expect(plain.length).toBeGreaterThan(0);
@@ -120,6 +121,13 @@ describe("a chat of two realities", () => {
     const unknown = await callRoute(routes.grid, { params: { chat: CHAT, place: at }, query: { reality: "r9" }, user: USER }).catch((error: unknown) => error);
     expect(unknown).toBeInstanceOf(RouteError);
     expect(unknown instanceof RouteError ? [unknown.status, unknown.message.includes("r2 (The Mirror)")] : null).toEqual([404, true]);
+  });
+
+  test("the HUD names the reality its values are of: the scene's, or the one looked into", async () => {
+    const bed = makeBed();
+    const { doc } = await twoRealities(bed);
+    expect((await bed.state()).hud?.reality).toEqual({ id: "r1", name: doc.name });
+    expect((await bed.state({ reality: "r2" })).hud?.reality).toEqual({ id: "r2", name: "The Mirror" });
   });
 
   test("an edit says the reality the page showed: refused, with nothing recorded, unless the scene is in it, and recorded as the scene's when it is", async () => {

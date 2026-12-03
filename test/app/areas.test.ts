@@ -18,6 +18,7 @@ import { UPDATE_SETTINGS } from "../../src/app/update";
 import { SERVER_SETTINGS } from "../../src/app/config";
 import { PAGE_SETTINGS } from "../../src/app/page-settings";
 import { CAST_SETTINGS } from "../../src/cast";
+import { COMPANY_SETTINGS } from "../../src/company/settings";
 import { IFACE_SETTINGS } from "../../src/iface";
 import { LORE_SETTINGS } from "../../src/lore";
 import { STORE_SETTINGS } from "../../src/store";
@@ -50,6 +51,7 @@ const OWN: Readonly<Record<string, { file: string; settings: readonly Setting[] 
   turn: { file: "turn/area.ts", settings: [...harnessSettings(), ...TURN_SETTINGS, ...Object.values(WEB_SETTING_DEFS)] },
   bootstrap: { file: "turn/bootstrap/area.ts", settings: BOOTSTRAP_SETTINGS },
   cast: { file: "cast/area.ts", settings: CAST_SETTINGS },
+  company: { file: "company/area.ts", settings: COMPANY_SETTINGS },
   story: { file: "story/area.ts", settings: [...STORY_SETTINGS, ...PLACES_SETTINGS, ...QUESTS_SETTINGS] },
   build: { file: "build/area.ts", settings: JOB_SETTINGS },
   play: { file: "play/area.ts", settings: [] },
@@ -119,7 +121,7 @@ describe("each area registers from a file of its own", () => {
     // The app's own area adds the Settings routes, over the whole registry, once every area is mounted, and when it mounts the backups list, the service's routes (how many turns and jobs run, an app file's arrival) and the sign-in's (the proof, the trade, the Lumiverse sign-in, the sign-out).
     expect({ name: "app", routes: (added.get("app") ?? []).sort() }).toEqual({
       name: "app",
-      routes: ["GET /api/v1/backups", "GET /api/v1/backups/next", "GET /api/v1/command/busy", "GET /api/v1/service", "GET /api/v1/service/log", "GET /api/v1/service/timings", "GET /api/v1/settings", "GET /api/v1/settings/values", "GET /api/v1/status/proof", "GET /api/v1/switches", "POST /api/v1/backups", "POST /api/v1/command/backup", "POST /api/v1/ext/arrived", "POST /api/v1/service/memory/free", "POST /api/v1/service/restart", "POST /api/v1/signin/end", "POST /api/v1/signin/lumiverse", "POST /api/v1/signin/session", "PUT /api/v1/settings"],
+      routes: ["GET /api/v1/backups", "GET /api/v1/backups/next", "GET /api/v1/command/busy", "GET /api/v1/service", "GET /api/v1/service/log", "GET /api/v1/service/timings", "GET /api/v1/settings", "GET /api/v1/settings/profile/naming", "GET /api/v1/settings/values", "GET /api/v1/status/proof", "GET /api/v1/switches", "POST /api/v1/backups", "POST /api/v1/command/backup", "POST /api/v1/ext/arrived", "POST /api/v1/service/memory/free", "POST /api/v1/service/restart", "POST /api/v1/signin/end", "POST /api/v1/signin/lumiverse", "POST /api/v1/signin/session", "PUT /api/v1/settings", "PUT /api/v1/settings/many", "PUT /api/v1/settings/profile"],
     });
     expect({ name: "store", routes: added.get("store") ?? [] }).toEqual({ name: "store", routes: [] });
     // The iface area adds the one route of a level's typed systems.
@@ -170,6 +172,7 @@ function namedTimes(source: string): Record<string, number> {
     turn: times(/\bturnArea\(/g) + times(/\bturn\.area\b/g) - 1,
     bootstrap: times(/\bbootstrapArea\(/g),
     cast: times(/\bcastArea\(/g),
+    company: times(/\bcompanyArea\(/g),
     story: times(/\bstoryArea\(/g),
     build: times(/\bbuildArea\(/g),
     play: times(/\bplayArea\(/g),

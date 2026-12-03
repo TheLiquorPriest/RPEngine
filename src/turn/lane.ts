@@ -35,6 +35,7 @@ import { type App, LIVE_JOBS, RouteError, WritesClosed } from "../app";
 import type { JobTools } from "../app/hooks";
 import { portTexts, readConfig } from "../app/config-read";
 import { type BookReader, CAST_PLAYER_MIND, CAST_TOOLS, castFacts, CastRecord, castTools, chatLine, findCharacter, type JobsOf, MemorySearch, playerMindOf, type SourceReader } from "../cast";
+import { groupAt, playedAt, playsGroup } from "../cast/ensemble";
 import { castAt } from "../cast/path";
 import { charactersOf } from "../cast/record";
 import { holdersOf } from "../quests/holders";
@@ -81,6 +82,7 @@ import { OwnJobs } from "./own-jobs";
 import { Talks } from "./talk";
 import { type TurnTrace, turnTrace } from "./trace";
 import { agentNaming, characterName, type MigratedSource, NO_SESSION, tokenCount, turnErrorWords, TURN_HALTED_KIND, TurnLane } from "./turns";
+import { REVISE_TOOLS, reviseTools } from "./revise";
 import { HaltedTurns, harnessResumes, type ResumeSeam } from "./resume";
 import { haltedView, tryFirstStarter } from "./try-first";
 import type { Writes as LumiverseWrites } from "../adapter/lumiverse/writes";
@@ -317,7 +319,7 @@ export interface TurnsOptions {
    * reply a turn left taken away where `lumiverse.reply.removeEmpty` is on (null where it is off);
    * null before it is mounted, or when RPE is not set up for a Lumiverse.
    */
-  lumiverse(): { reads: LumiverseReads; chat: ChatReads; stores: Stores; stopGeneration(generation: string): Promise<boolean>; feed?: Pick<IndexFeed, "foundEntries">; hints?: Pick<Hints, "named">; removeEmptyReply?(user: string, chat: string, message: string, swipe: number | null): Promise<boolean | null>; hide?: Pick<Hide, "setHidden">; writes?: Pick<LumiverseWrites, "startGeneration"> } | null;
+  lumiverse(): { reads: LumiverseReads; chat: ChatReads; stores: Stores; stopGeneration(generation: string): Promise<boolean>; feed?: Pick<IndexFeed, "foundEntries">; hints?: Pick<Hints, "named">; removeEmptyReply?(user: string, chat: string, message: string, swipe: number | null): Promise<boolean | null>; hide?: Pick<Hide, "setHidden">; writes?: Pick<LumiverseWrites, "startGeneration" | "addSwipe"> } | null;
   /** The user's books, as the lore reads them. */
   books: LoreBooks;
   /** What a migration carried of a chat, for its first briefing on RPE. */
@@ -682,7 +684,8 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
         cursor = page.next;
       } while (cursor !== undefined);
     }
-    return out.map((j) => ({ id: j.id, plays: j.plays ?? null, state: j.state, started: j.started, ended: j.ended ?? null, turn: j.scope.turn ?? null }));
+    // An ensemble's job plays a group, never the person its key would name: it is no character's job.
+    return out.map((j) => ({ id: j.id, plays: playsGroup({ definition: j.agent }) ? null : (j.plays ?? null), ...(j.for !== undefined ? { for: j.for } : {}), state: j.state, started: j.started, ended: j.ended ?? null, turn: j.scope.turn ?? null }));
   };
   // Who was on stage at each turn the cast counts, and how that was read (R-56, `countedOn`): the open scene's own list of who is in it; with none recorded, who the state places where the owner's character stands; with neither, nobody. With the place and the story's time there.
   // The scene each turn was played in, and those closed at the reading, from the story record. Whether his own character has a mind is his setting for the chat (`cast.playerMind`), read at each use; the cast's settings are the chat's.
@@ -741,6 +744,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     },
     { specs: STORY_TOOLS, make: ({ texts, settings, tokens, receipts }) => storyTools({ store, writes: app.writes, files: texts, overlay, settings: settings.story, lastUse, tokens, ...receipts }) },
     { specs: LORE_TOOLS, make: ({ scope }) => loreTools({ index: loreIndex, guidance: loadGuidance(files, scope), log: app.log }) },
+    { specs: REVISE_TOOLS, make: ({ scope, settings }) => reviseTools({ store, writes: app.writes, guidance: loadGuidance(files, scope), lead: settings.lead }) },
   ];
   /**
    * The host's tools for a scope: one list for its session (the contract's `ToolsPort`), every family's in it, each on the chat's own
@@ -772,7 +776,12 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     const into = turns.turn(scope.turn) === null ? null : turns.joinedTo(scope.turn);
     return into === null ? scope : { ...scope, turn: into };
   };
-  const lorePorts = lorePort(lore, loreIndex);
+  // An ensemble's reader reads the lore as its members together (plan 3.2.2 §2.1.6), at the reading it is at: never as whom its `plays` would name as a character.
+  const lorePorts = lorePort(lore, loreIndex, (scope, reader) => {
+    if (!playsGroup(reader)) return null;
+    const group = reader.plays === undefined ? null : groupAt(store, scope.user, scope.chat, scope.turn ?? null, reader.plays, reader.job ?? null);
+    return (group?.members ?? []).map((m) => ({ id: m.character.id, name: m.character.name }));
+  });
   // The Assistant's threads: their ids and chats, what their tools changed, and `talk:gate`, which tells a thread from a job of his.
   const talks = new Talks({ db: app.db, writes: app.writes, store, files, live: app.live, log: app.log, now: () => clock.now(), harness: () => harness, place });
   // A job's end is told through `events.job`, which records it; the lane, made below, brings the sessions of its turn up to date. Each
@@ -878,16 +887,14 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     // The one home of the decision whether a write goes ahead: each lane Auto, Confirm or Never as he set it for the chat. A continue's held turn is the turn it was joined to.
     approvals: { permission: (scope, lane) => approvals.permission(joined(scope), lane), ask: (scope, ask, signal) => approvals.ask(joined(scope), ask, signal) },
     switches: app.switches,
-    // An agent named in RPH's progress lines as the thinking block's headings name it: a character by the name the cast gives it in the chat.
-    // What an agent's `plays` names, by the character's id or its name, the chats this one carries on from among them: a standing session
-    // of a definition that plays someone is keyed by that id, so a session is one character's whichever way a call names it. Every
-    // definition plays characters here; a group is named by none (build 4's).
+    // An agent named in RPH's progress lines as the thinking block's headings name it: a character by the name the cast gives it in the chat,
+    // an ensemble by its group's name. What an agent's `plays` names, told the definition that would play it (`playedAt`): a character by
+    // its id or its name, the chats this one carries on from among them, or for an ensemble a group by its key or name, never a character
+    // (plan 3.2.2 part 7, point 25). A standing session is keyed by the id answered, so a session is one character's or one group's
+    // whichever way a call names it.
     names: {
-      agent: (scope, agent) => agentNaming(agent, scope.chat === undefined ? () => null : characterName(store, scope.user, scope.chat)),
-      played: async (scope, plays) => {
-        const found = findCharacter(store.db, scope.user, chatLine(store.user(scope.user), scope.chat), plays);
-        return found === null ? undefined : { id: found.id, name: found.name };
-      },
+      agent: (scope, agent) => agentNaming(agent, scope.chat === undefined ? () => null : playsGroup(agent) ? (plays) => groupAt(store, scope.user, scope.chat, scope.turn ?? null, plays)?.name ?? null : characterName(store, scope.user, scope.chat)),
+      played: async (scope, plays, definition) => playedAt(store, scope, plays, definition),
     },
     store: durable,
     trace,
@@ -982,6 +989,11 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       const writes = options.lumiverse()?.writes;
       if (writes === undefined) throw new Error("RPE cannot reach Lumiverse to ask for the reply.");
       return await writes.startGeneration(user, chat, how);
+    },
+    addSwipe: async (user, chat, message, text) => {
+      const writes = options.lumiverse()?.writes;
+      if (writes === undefined) throw new Error("RPE cannot reach Lumiverse to add the revised reply as a swipe.");
+      return await writes.addSwipe(user, chat, message, text);
     },
     tryFirst: tryFirstStarter({ files, harness: () => harness, ownJobs, halted, told: (row) => TURN_HALTED_KIND.publish(app.live, row.chat, { turn: row.turn, message: row.message, cause: row.cause }), log: app.log }),
     owner,

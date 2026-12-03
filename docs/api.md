@@ -347,6 +347,34 @@ The line under each reply asked for, by the swipe Lumiverse shows: its turn, the
 | Reply | [`RepliesReply`](#repliesreply) |
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
 
+### `GET /api/v1/chats/:chat/revisions`
+
+The chat's revisions of past turns, the newest first, each with what he asked, where it stands and what came of it.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `chat` |
+| Query | none |
+| Body | none |
+| Reply | [`RevisionsReply`](#revisionsreply) |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+
+### `GET /api/v1/chats/:chat/revisions/:revision`
+
+One revision of a past turn: what he asked, where it stands, the text its run wrote and what came of it. A revision the chat has none of is refused in the turn-errors part's words.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `chat`, `revision` |
+| Query | none |
+| Body | none |
+| Reply | [`RevisionShown`](#revisionshown) |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+
 ### `POST /api/v1/chats/:chat/settle`
 
 Settle now: a run on the chat's newest turn that writes nothing into the chat; answers the turn and the run begun, or a refusal in the turn-errors part's words.
@@ -631,7 +659,7 @@ What a span of his model calls spent, in tokens and as the weighted figure, in a
 
 ### `POST /api/v1/usage/read-in`
 
-On his press, reads in what was played before each model call was kept as a row: every turn folder of his whose runs have no row yet, and the own trace of every job that ended with none, each read from the trace it keeps, and each call found added with its totals. A trace kept before RPH told a request by part gives no parts, and the answer says how many calls were added without them. A row kept as its call ran is never written over, and a turn or a job going on now is left to its own records.
+On his press, reads in what was played before each model call was kept as a row, and a row lost since: every turn folder of his whose runs keep fewer rows than the calls their use tells (none, where no run told it), and the own trace of every job that ended so, each read from the trace it keeps, and each call found added with its totals. A trace kept before RPH told a request by part gives no parts, and the answer says how many calls were added without them. A row kept as its call ran is never written over, and a turn or a job going on now is left to its own records.
 
 | | |
 |---|---|
@@ -1289,6 +1317,20 @@ Sets how large a part a character plays, as the owner's own change: pinned, it s
 | Reply | [`CastEditedReply`](#casteditedreply) |
 | The chat | taken on first, as the route keeps or changes something of it: RPE's record of the chat and its folders are made, by what Lumiverse says of it; a chat Lumiverse does not have is refused with 404 |
 
+### `POST /api/v1/chats/:chat/cast/:character/notes`
+
+Writes a note on a character, changes one, strikes one or takes its strike back, as the owner's own change placed after the newest reply. Told to the Author in the next briefing.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `chat`, `character` |
+| Query | none |
+| Body | [`NoteAsk`](#noteask) |
+| Reply | [`NoteWritten`](#notewritten) |
+| The chat | taken on first, as the route keeps or changes something of it: RPE's record of the chat and its folders are made, by what Lumiverse says of it; a chat Lumiverse does not have is refused with 404 |
+
 ### `POST /api/v1/chats/:chat/cast/:character/perceptions`
 
 Writes a perception for a character, corrects one or strikes one, as the player's own change placed after the newest reply: it lands while a run goes on and in a branch with no turn of its own, and the Author is told of it at the next turn. `knows` as an empty list says the character now knows nothing from it.
@@ -1316,6 +1358,62 @@ Says which of the world's people a character is, by the person's id or name (nul
 | Query | none |
 | Body | [`PersonAsk`](#personask) |
 | Reply | [`CastEditedReply`](#casteditedreply) |
+| The chat | taken on first, as the route keeps or changes something of it: RPE's record of the chat and its folders are made, by what Lumiverse says of it; a chat Lumiverse does not have is refused with 404 |
+
+### `GET /api/v1/chats/:chat/cast/:character/session`
+
+A character's session as its sheet shows it: the standing session that plays it (its own, or its group's ensemble), where it stands, its window, what waits for it, its last stretch, its settings and the profiles it may run on.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `chat`, `character` |
+| Query | none |
+| Body | none |
+| Reply | [`CastSession`](#castsession) |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+
+### `PUT /api/v1/chats/:chat/cast/:character/session/profile`
+
+Sets the profile a character's session runs on in this chat (`standing.<key>.profile` at the chat's level), or with null none of its own here, so that it runs on the chat's; written as the Settings page writes a setting, outside turns. Answers the session as it then stands.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `chat`, `character` |
+| Query | none |
+| Body | [`CastSessionProfileAsk`](#castsessionprofileask) |
+| Reply | [`CastSession`](#castsession) |
+| The chat | taken on first, as the route keeps or changes something of it: RPE's record of the chat and its folders are made, by what Lumiverse says of it; a chat Lumiverse does not have is refused with 404 |
+
+### `GET /api/v1/chats/:chat/cast/:character/settings`
+
+The settings of a character's sheet as the chat sees them, kept outside turns: whether its own words may go out as the reply (`line`), and how it is played off-screen (`offscreen`, null: as its casting's dial says).
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `chat`, `character` |
+| Query | none |
+| Body | none |
+| Reply | [`SheetSettings`](#sheetsettings) |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+
+### `PUT /api/v1/chats/:chat/cast/:character/settings`
+
+Sets settings of a character's sheet in the chat, or takes them back with null, as the owner's own change outside turns: a swipe changes none of them, and a chat branched from this one after keeps them. Told to the Author in the next briefing.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `chat`, `character` |
+| Query | none |
+| Body | [`SheetSettingsAsk`](#sheetsettingsask) |
+| Reply | [`SheetSettingsEdited`](#sheetsettingsedited) |
 | The chat | taken on first, as the route keeps or changes something of it: RPE's record of the chat and its folders are made, by what Lumiverse says of it; a chat Lumiverse does not have is refused with 404 |
 
 ### `POST /api/v1/chats/:chat/cast/:character/sources`
@@ -2645,7 +2743,7 @@ He starts a job of the chat, as his own and tied to no turn, with any agent defi
 
 ### `POST /api/v1/chats/:chat/jobs/take-in`
 
-He starts jobs of the chat, as his own and tied to no turn, one for each character he names: in each, the character's own agent (the character definition, playing that character, started for the purpose take-in) takes in what it has perceived and not yet taken in, briefed by the line take_in of `.prompts/cast-jobs.md`. Where a great deal waits, its agent hands it out in batches to instances of itself (the setting cast.takeInTokens). Each name is found as the cast finds it, and two names of one character start one job. A character whose job was not started is answered with why, in the words of `.prompts/cast-answers.md` or RPE's own: a name the cast does not hold (no_character), or one whose own agent is at work already in a job of the chat, which is named (page_take_in_going); the others' jobs are started all the same.
+He starts jobs of the chat, as his own and tied to no turn, one for each character he names: in each, the character's own agent (the character definition, playing that character, started for the purpose take-in) takes in what it has perceived and not yet taken in, briefed by the line take_in of `.prompts/cast-jobs.md`. Where a great deal waits, its agent hands it out in batches to instances of itself (the setting cast.takeInTokens). Each name is found as the cast finds it, and two names of one character start one job. A character whose job was not started is answered with why, in the words of `.prompts/cast-answers.md` or RPE's own: a name the cast does not hold (no_character), or one a take-in of which is going on already in a job of the chat, which is named (page_take_in_going; a job of its own agent for anything else holds nothing back); the others' jobs are started all the same.
 
 | | |
 |---|---|
@@ -4978,15 +5076,17 @@ export interface BaseAsk {
   soul?: string;
   inner_voice?: string;
   background?: string;
+  appearance?: string;
+  lines?: string;
 }
 ```
 
 ### `BaseDocument`
 
-The base's four documents.
+The base's documents: seed, soul, inner voice, background, appearance (how they look) and lines (lines of their own, how they speak).
 
 ```ts
-export type BaseDocument = "seed" | "soul" | "inner_voice" | "background";
+export type BaseDocument = "seed" | "soul" | "inner_voice" | "background" | "appearance" | "lines";
 ```
 
 ### `BaseNow`
@@ -5483,19 +5583,21 @@ export interface CastEditedReply {
 
 ### `CastingAsk`
 
-The owner sets how large a part a character plays. `as` names the casting; `pin` true pins it, so it stands over the Author's (a casting of his own from then on, until he takes the pin away); false sets it as his casting alone, which the Author may change next turn, and takes any pin away. `as` null with `pin` false takes the pin away and leaves the casting as it is. `line` is the line of the character's part, where he gives one.
+The owner sets how large a part a character plays. `as` names the casting; `pin` true pins it, so it stands over the Author's (a casting of his own from then on, until he takes the pin away); false sets it as his casting alone, which the Author may change next turn, and takes any pin away. `as` null with `pin` false takes the pin away and leaves the casting as it is. `line` is the line of the character's part, where he gives one. `group` names the group whose ensemble plays it (null takes it out of its group); `parked` true parks it, false lets it play again; left out, each stands as it is.
 
 ```ts
 export interface CastingAsk {
   as: CastRole | null;
   pin: boolean;
   line?: string | null;
+  group?: string | null;
+  parked?: boolean;
 }
 ```
 
 ### `CastingRow`
 
-A casting in force: the player's pin, else the Author's; with the Author's line for the character, where it wrote one.
+A casting in force: the player's pin, else the Author's; with the Author's line for the character, where it wrote one; the group whose ensemble plays it, where it has one; and `parked` where it is parked.
 
 ```ts
 export interface CastingRow {
@@ -5503,6 +5605,10 @@ export interface CastingRow {
   /** The player pinned it; it stands over the Author's. */
   pinned: boolean;
   line: string | null;
+  /** The group it belongs to, by name, whose ensemble's session plays it (`ensemble:<the name's key>`); left out where it has none. */
+  group?: string;
+  /** True where it is parked: a principal resting, whose session nothing wakes; left out where it is not. */
+  parked?: boolean;
 }
 ```
 
@@ -5547,6 +5653,51 @@ How large a part a character plays.
 
 ```ts
 export type CastRole = "principal" | "supporting" | "extra";
+```
+
+### `CastSession`
+
+A character's session as its sheet shows it: the session that plays it and its definition's tier and lane, where it stands, its window against its model's (null: it has not run), what waits for it, its last stretch (null: none yet), its settings (the profile it runs on in this chat, null for the chat's; trust for `line` and off-screen play from its sheet; its group and parking from its casting), and the profiles it may run on, by name.
+
+```ts
+export interface CastSession {
+  /** The session that plays it: `character:<id>`, or `ensemble:<key>` for a supporting character of a group. */
+  key: string;
+  /** The agent definition the session is of. */
+  definition: string;
+  /** Its definition's tier; null where its header names none. */
+  tier: string | null;
+  /** Its definition's lane; null where its header names none. */
+  lane: string | null;
+  state: CastSessionState;
+  /** The tokens of its own work at its last stretch's last request. */
+  window: { tokens: number; of: number | null } | null;
+  /** Words said to it that no stretch has taken yet, and payloads among what waits. */
+  inbox: { words: number; payloads: number };
+  /** Its newest stretch on the chat's line that has ended. */
+  last: { stretch: string; turn: string; job: string | null; status: StretchStatus; began: number; ended: number | null; calls: number; tokensIn: number; tokensOut: number; text: string; error: string | null } | null;
+  settings: { profile: string | null; line: boolean; offscreen: OffscreenMode | null; group: string | null; parked: boolean };
+  /** Every profile the settings hold, by name. */
+  profiles: string[];
+}
+```
+
+### `CastSessionProfileAsk`
+
+The profile a character's session runs on in this chat, by name; null: none of its own here, so it runs on the chat's.
+
+```ts
+export interface CastSessionProfileAsk {
+  profile: string | null;
+}
+```
+
+### `CastSessionState`
+
+Where a character's session stands: open with nothing to do (idle), at work (working), waiting on an answer it asked for (waiting), listening in a window (listening), paused by the owner (paused), its character parked so that it is not woken (resting), or not opened yet: it opens at the first words said to it (not opened).
+
+```ts
+export type CastSessionState = "idle" | "working" | "waiting" | "listening" | "paused" | "resting" | "not opened";
 ```
 
 ### `CastStrikeAsk`
@@ -5604,7 +5755,7 @@ export interface CastWaits {
 The lists of a character's record the answer bounds.
 
 ```ts
-export type CharacterListName = "growth" | "mind" | "memories" | "relationships" | "knowledge" | "history" | "perceptions" | "files";
+export type CharacterListName = "growth" | "mind" | "memories" | "relationships" | "knowledge" | "history" | "perceptions" | "files" | "notes";
 ```
 
 ### `CharacterReply`
@@ -5638,6 +5789,8 @@ export interface CharacterReply {
   history: EntryItems;
   perceptions: PerceptionItems;
   files: MindFileItems;
+  /** The notes kept on it, by the owner or an agent: each note's `text` and what it is `about`. */
+  notes: EntryItems;
 }
 ```
 
@@ -6224,7 +6377,7 @@ export interface EntryItems {
 The parts of a character's record kept as rows tied to turns, the casting aside.
 
 ```ts
-export type EntryPart = "growth" | "mind" | "relationship" | "knowledge" | "history" | "perception" | "memory" | "away" | "edit" | "dream";
+export type EntryPart = "growth" | "mind" | "relationship" | "knowledge" | "history" | "perception" | "memory" | "away" | "edit" | "dream" | "note";
 ```
 
 ### `EntryRow`
@@ -7457,6 +7610,8 @@ export interface LevelNode {
   facts: LevelFact[];
   children: string[];
   parent: string | null;
+  /** Where an entity is gone to another reality the chat holds, having travelled there from the one the tree is of: that reality's name. Left out where it is not away. */
+  away?: string;
 }
 ```
 
@@ -8649,6 +8804,20 @@ export interface NotCarriedShown {
 }
 ```
 
+### `NoteAsk`
+
+A note the owner keeps on a character: without `id` a new one, which needs `text`; with `id` that note changed (`text`, `about`; `about` null empties it), struck with `drop` true (and `why`), or its strike taken back with `drop` false. His own change, placed after the newest reply.
+
+```ts
+export interface NoteAsk {
+  id?: string;
+  text?: string;
+  about?: string | null;
+  drop?: boolean;
+  why?: string;
+}
+```
+
 ### `NoteRow`
 
 A note file of a chat: its path in the chat's view, its size now (0 for one no longer there), and how many times agents wrote it in turns.
@@ -8669,6 +8838,21 @@ A chat's largest notes, and those agents rewrote most.
 export interface NotesReply {
   largest: NoteRow[];
   rewritten: NoteRow[];
+}
+```
+
+### `NoteWritten`
+
+What writing a note did: whether anything changed, the note's id and the note as it stands now (null: none was written), the character as the cast lists it, and what it could not do or left as it was, in the cast's words. Told to the Author in the next briefing.
+
+```ts
+export interface NoteWritten {
+  /** False when the note already stood so. */
+  changed: boolean;
+  id: string | null;
+  entry: EntryRow | null;
+  character: CastMemberRow;
+  notes: string[];
 }
 ```
 
@@ -8694,6 +8878,14 @@ export interface OffRpeShown {
   /** Whether it is done: its line is struck. */
   done: boolean;
 }
+```
+
+### `OffscreenMode`
+
+How a character is played off-screen: its own session plays it (played), the gm lane settles it in a few lines (told), the engine's step alone (engine), or not at all (off).
+
+```ts
+export type OffscreenMode = "played" | "told" | "engine" | "off";
 ```
 
 ### `OwnAnswer`
@@ -9726,6 +9918,38 @@ export interface ReviewCardReply {
 }
 ```
 
+### `RevisionShown`
+
+A revision of a past turn he asked for: its id, the attempt begun for it and the turn it revises, his words, where it stands (running, applied as a new swipe, its text waiting for him to paste, failed, or discarded), the text its run wrote, what of the turns after it no longer applies on top of it, the stretch applied again on it, the sessions its run told, the swipe Lumiverse added for it (its message, its place among the message's swipes, its date and the hash of the text Lumiverse stored; one at most, ever), why it failed or the refusal of its swipe whole, and when it began and last ended.
+
+```ts
+export interface RevisionShown {
+  id: string;
+  turn: TurnId;
+  revises: TurnId;
+  asked: string;
+  status: "running" | "applied" | "paste" | "failed" | "discarded";
+  text: string | null;
+  notApplied: ({ change: number; turn: string; op: string; lane: "story" | "engine"; reports: { code: string; values?: { [key: string]: JsonValue } }[]; about: string[]; value: JsonValue })[];
+  rebased: { from: string; to: string; turns: string[] } | null;
+  told: string[];
+  swipe: { message: string; index: number; date: number | null; hash: string } | null;
+  error: string | null;
+  created: number;
+  ended: number | null;
+}
+```
+
+### `RevisionsReply`
+
+A chat's revisions of past turns, the newest first.
+
+```ts
+export interface RevisionsReply {
+  revisions: RevisionShown[];
+}
+```
+
 ### `RuleFiring`
 
 A rule that fired: which, from where, at what moment, on what, what it did, and what the agent did next.
@@ -10233,11 +10457,11 @@ export interface SessionUncompactAsk {
 
 ### `SetFor`
 
-What a setting set for one connection, one agent or one row of a profile at a time is set for here: a connection, an agent definition or a profile's row; the name or id its key writes (a profile's row: the profile and the selector, joined by a dot); the name the page shows; whether one is in force now by that name (a profile's row: its selector is `*` or a definition in force); and, for a key with more than one name, each name in turn (the profile, then the selector).
+What a setting set for one connection, one agent, one row of a profile or one standing session at a time is set for here: a connection, an agent definition, a profile's row or a session; the name, id or key its key writes (a profile's row: the profile and the selector, joined by a dot; a session: its key, `character:<id>` or `ensemble:<key>`); the name the page shows; whether one is in force now by that name (a profile's row: its selector is `*` or a definition in force; a session: always, since one is listed only where a file sets it); and, for a key with more than one name, each name in turn (the profile, then the selector).
 
 ```ts
 export interface SetFor {
-  kind: "connection" | "definition" | "profile";
+  kind: "connection" | "definition" | "profile" | "standing";
   key: string;
   name: string;
   known: boolean;
@@ -10312,7 +10536,7 @@ A setting as the Settings page shows it.
 export interface SettingView {
   /** As a config file writes it; one set for a connection or an agent names it. */
   key: string;
-  /** The key as declared, with `<connection>`, `<definition>`, `<profile>` or `<selector>` where it names one: the same for every connection's, agent's or profile's row. */
+  /** The key as declared, with `<connection>`, `<definition>`, `<profile>`, `<selector>` or `<key>` where it names one: the same for every connection's, agent's or profile's row. */
   pattern: string;
   /** What the page calls it. */
   name: string;
@@ -10352,7 +10576,7 @@ export interface SettingView {
   orNone: boolean;
   /** The levels it may be set at here. */
   levels: LayerLevel[];
-  /** For one set per connection or per agent, the connection or definition this one is for. */
+  /** For one set per connection, per agent, per profile's row or per standing session, what this one is for. */
   setFor?: SetFor;
   /** The lines the page shows while a value passes what is usual. */
   advice: Advice[];
@@ -10391,6 +10615,42 @@ The newest turn, and the Settle now run begun on it.
 export interface SettleReply {
   turn: TurnId;
   run: string;
+}
+```
+
+### `SheetSettings`
+
+A character's sheet's settings in the chat, kept outside turns (a swipe changes none): `line`, whether its own words may go out as the reply (false where none is set); `offscreen`, how it is played off-screen (null: as its casting's dial says).
+
+```ts
+export interface SheetSettings {
+  line: boolean;
+  offscreen: OffscreenMode | null;
+}
+```
+
+### `SheetSettingsAsk`
+
+The owner sets settings of a character's sheet in this chat: `line` true or false, `offscreen` one of the modes; null takes a setting back (`line` to false, `offscreen` to its casting's dial); left out, a setting stands as it is. A chat branched from this one after keeps them; the chat it was branched from does not see them.
+
+```ts
+export interface SheetSettingsAsk {
+  line?: boolean | null;
+  offscreen?: OffscreenMode | null;
+}
+```
+
+### `SheetSettingsEdited`
+
+What setting a sheet's settings did: whether anything changed, the settings now, and what it left as it was, in the cast's words. A change is told to the Author in the next briefing.
+
+```ts
+export interface SheetSettingsEdited {
+  /** False when the settings already stood so. */
+  changed: boolean;
+  line: boolean;
+  offscreen: OffscreenMode | null;
+  notes: string[];
 }
 ```
 
@@ -10652,7 +10912,7 @@ export interface StandingShown {
   /** Stretches recorded, on every line. */
   stretches: number;
   /** Its newest stretch on the chat's line at its head that has ended, whole. */
-  last?: { stretch: string; turn: string; job?: string; status: StretchStatus; began: number; ended?: number; usage: Usage; words: string };
+  last?: { stretch: string; turn: string; job?: string; status: StretchStatus; began: number; ended?: number; usage: Usage; words: string; error?: string };
   /** The tokens of its own work at that stretch's last request, and its model's window (null: not known). */
   window?: { tokens: number; of: number | null };
   /** Words no stretch took that stand on the chat's line at its head. */
@@ -11976,10 +12236,10 @@ export interface TurnRow {
 
 ### `TurnRunKind`
 
-A run's kind: the kind of turn Lumiverse asked for; a Settle now run, where the player asked the Author to settle an edit now and nothing is written to the chat; or a resume, which went on with its turn's work where an earlier run of it stopped before it finished.
+A run's kind: the kind of turn Lumiverse asked for; a Settle now run, where the player asked the Author to settle an edit now and nothing is written to the chat; a resume, which went on with its turn's work where an earlier run of it stopped before it finished; or a revision's run, a new attempt at a past reply he asked to have revised.
 
 ```ts
-export type TurnRunKind = "new" | "swipe" | "regenerate" | "continue" | "impersonate" | "settle" | "resume";
+export type TurnRunKind = "new" | "swipe" | "regenerate" | "continue" | "impersonate" | "settle" | "resume" | "revise";
 ```
 
 ### `TurnRunRow`

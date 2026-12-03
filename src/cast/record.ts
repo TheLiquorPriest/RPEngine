@@ -2,14 +2,16 @@
 //
 // Outside turns: the character (its name, and the casting the player pinned), its sources as
 // bindings (which card, persona, lore entry or Lumiverse memory entity defines which side of them;
-// the text stays in Lumiverse and is read live by whoever asks), and its base as versioned documents
-// (Seed, Soul, Inner Voice, Background), each version keeping the revision of every source it was
-// drawn against, so that a source changed since shows. A swipe changes none of these. The text of a
-// migrated character's old mind files is attached to it the same way, each version as it was, on the
-// turn that held it.
+// the text stays in Lumiverse and is read live by whoever asks), its base as versioned documents
+// (Seed, Soul, Inner Voice, Background, Appearance, Lines), each version keeping the revision of every
+// source it was drawn against, so that a source changed since shows, and the settings of its sheet
+// (whether its own words may go out as the reply, how it is played off-screen), each read as a pin
+// is. A swipe changes none of these. The text of a migrated character's old mind files is attached to
+// it the same way, each version as it was, on the turn that held it.
 //
-// Tied to turns, as changes of the store like everything else in the story (`fold.ts`): casting,
-// growth, mind, memories, relationships, knowledge, perceptions and history. Every write is a change
+// Tied to turns, as changes of the store like everything else in the story (`fold.ts`): casting (with
+// its group and whether it is parked), growth, mind, memories, relationships, knowledge, perceptions,
+// history and notes. Every write is a change
 // of the item it touches, holding only what that write said; an item as it stands is its writes at
 // the reading's point, merged in the order they take effect, and its history is those writes. A
 // job's are recorded with the turn that started it and take effect where the store places a job's
@@ -25,6 +27,8 @@ import { CAST_WRITE, type CastSlice, fieldsOf, type RowPart, ROW_PARTS, type Row
 import type { CastAt } from "./path";
 
 export { ROW_PARTS, type RowPart };
+/** Which names are one group: one rule with the Cast page's (`src/shared/cast-group.ts`). */
+export { groupKey } from "../shared/cast-group";
 
 /** How large a part a character plays (§7.2). What each has is the casting skill's to say. */
 export const CASTINGS = ["principal", "supporting", "extra"] as const;
@@ -34,9 +38,17 @@ export type Casting = (typeof CASTINGS)[number];
 export const SOURCE_KINDS = ["card", "persona", "entry", "memory"] as const;
 export type SourceKind = (typeof SOURCE_KINDS)[number];
 
-/** The base's four documents, as the casting skill names them. */
-export const BASE_PARTS = ["seed", "soul", "inner_voice", "background"] as const;
+/** The base's documents, as the casting skill names them: who they are (seed, soul), how they think, where they come from, how they look, and lines of their own. */
+export const BASE_PARTS = ["seed", "soul", "inner_voice", "background", "appearance", "lines"] as const;
 export type BasePart = (typeof BASE_PARTS)[number];
+
+/** How a character is played off-screen (2.1.8): its own session plays it (played), the gm lane settles it in a few lines (told), the engine's step alone (engine), or not at all (off). */
+export const OFFSCREEN_MODES = ["played", "told", "engine", "off"] as const;
+export type OffscreenMode = (typeof OFFSCREEN_MODES)[number];
+
+/** The settings a character's sheet keeps outside turns: `line`, whether its own words may go out as the reply; `offscreen`, how it is played off-screen over its casting's dial. */
+export const SHEET_KEYS = ["line", "offscreen"] as const;
+export type SheetKey = (typeof SHEET_KEYS)[number];
 
 /** What a mind row holds, by kind, as the plan names them (§7.1): attention, feeling, beliefs, wants, plans, what they hide. */
 export const MIND_KINDS = ["attention", "feeling", "belief", "want", "plan", "hiding"] as const;
@@ -45,7 +57,7 @@ export const MIND_KINDS = ["attention", "feeling", "belief", "want", "plan", "hi
 export const RELATIONSHIP_DIMENSIONS = ["trust", "warmth", "respect", "fear"] as const;
 
 /** What an item's id starts with, for the parts that hold many items per character. */
-const PREFIX: Readonly<Record<"growth" | "mind" | "knowledge" | "history" | "perception" | "memory" | "edit", string>> = { growth: "g", mind: "m", knowledge: "k", history: "h", perception: "p", memory: "mem", edit: "ed" };
+const PREFIX: Readonly<Record<"growth" | "mind" | "knowledge" | "history" | "perception" | "memory" | "edit" | "note", string>> = { growth: "g", mind: "m", knowledge: "k", history: "h", perception: "p", memory: "mem", edit: "ed", note: "n" };
 
 /** A name as the cast compares names: trimmed, spaces folded, case ignored (the story record's rule). */
 export function nameKey(name: string): string {
@@ -157,6 +169,42 @@ export function pinCasting(db: Database, user: string, character: string, castin
 /** A character given another name, inside the caller's write: the migration names a person as the world now names it. The caller keeps the name free in the character's chat. */
 export function renameCharacter(db: Database, user: string, character: string, name: string): void {
   db.run("UPDATE character SET name = ?, name_key = ? WHERE user = ? AND id = ?", [name.trim(), nameKey(name), user, character]);
+}
+
+// ---------------------------------------------------------------- the sheet's settings
+
+/** The settings of a character's sheet as a reading sees them: `line` false and `offscreen` null (its casting's dial) where none is set. */
+export interface SheetSettings {
+  line: boolean;
+  offscreen: OffscreenMode | null;
+}
+
+/**
+ * The settings of a character's sheet as the first of `chats` (the chat read) sees them, read as a pin is: its own rows, and a source
+ * chat's from before it was branched; of each key the newest row stands, and a row with no value takes it back. A value of another
+ * shape than its key takes reads as none set.
+ */
+export function sheetSettings(db: Database, user: string, chats: readonly string[], character: string): SheetSettings {
+  const newest = db.query<{ value: string | null }, [string, string, string, string]>(
+    `WITH RECURSIVE ${SEEN}
+SELECT s.value FROM character_setting s WHERE s.user = ?1 AND s.character = ?3 AND s.key = ?4 AND EXISTS (SELECT 1 FROM line l WHERE l.id = s.chat AND s.created <= l.cut) ORDER BY s.n DESC LIMIT 1`,
+  );
+  const valueOf = (key: SheetKey): unknown => {
+    const raw = newest.get(user, chats[0] ?? "", character, key)?.value ?? null;
+    return raw === null ? null : (JSON.parse(raw) as unknown);
+  };
+  const offscreen = valueOf("offscreen");
+  return { line: valueOf("line") === true, offscreen: typeof offscreen === "string" && (OFFSCREEN_MODES as readonly string[]).includes(offscreen) ? (offscreen as OffscreenMode) : null };
+}
+
+/**
+ * A setting of a character's sheet set in `chat` at `now` (null takes it back), inside the caller's write: outside turns, so a swipe
+ * changes none of it; a chat branched from `chat` after keeps it, the chat it was branched from does not see it. Taking back a key never
+ * set for the character is nothing to record.
+ */
+export function setSheetSetting(db: Database, user: string, chat: string, character: string, key: SheetKey, value: boolean | OffscreenMode | null, now: number): void {
+  if (value === null && !db.query<unknown, [string, string, string]>("SELECT 1 FROM character_setting WHERE user = ? AND character = ? AND key = ?").get(user, character, key)) return;
+  db.run("INSERT INTO character_setting (user, character, chat, key, value, created) VALUES (?, ?, ?, ?, ?, ?)", [user, character, chat, key, value === null ? null : JSON.stringify(value), now]);
 }
 
 // ---------------------------------------------------------------- sources
@@ -460,19 +508,28 @@ export class CastRecord {
   }
 }
 
-/** The casting in force for a character on a reading: the player's pin, else the Author's on the path; null when it is in neither. */
-export function castingInForce(record: CastRecord, character: Character): { as: Casting; pinned: boolean; line: string | null } | null {
-  const cast = record.castingOf(character.id);
-  if (character.pinned !== null) return { as: character.pinned, pinned: true, line: cast?.line ?? null };
-  return cast === null ? null : { ...cast, pinned: false };
-}
-
-/** A member of the cast on a reading: a character with a casting in force there. */
-export interface Member {
-  character: Character;
+/** A casting in force: how large a part, whether the player pinned it, its line, the group whose ensemble plays it (null: none) and whether it is parked (a principal resting, its session woken by nothing). */
+export interface CastingInForce {
   as: Casting;
   pinned: boolean;
   line: string | null;
+  group: string | null;
+  parked: boolean;
+}
+
+/** The casting in force for a character on a reading: the player's pin, else the Author's on the path; null when it is in neither. Its group and parked mark are the casting item's on the path, under a pin too. */
+export function castingInForce(record: CastRecord, character: Character): CastingInForce | null {
+  const cast = record.castingOf(character.id);
+  const fields = record.items.get(castingItemId(character.id))?.fields;
+  const group = typeof fields?.group === "string" && fields.group.trim() !== "" ? fields.group.trim() : null;
+  const parked = fields?.parked === true;
+  if (character.pinned !== null) return { as: character.pinned, pinned: true, line: cast?.line ?? null, group, parked };
+  return cast === null ? null : { ...cast, pinned: false, group, parked };
+}
+
+/** A member of the cast on a reading: a character with a casting in force there. */
+export interface Member extends CastingInForce {
+  character: Character;
 }
 
 /** The cast on a reading: each of `characters` that has a casting in force there, in the order given. */

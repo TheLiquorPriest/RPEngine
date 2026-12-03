@@ -20,10 +20,19 @@ Seed: {{seed}}
 
 Soul: {{soul}}
 {{/soul}}
+{{#appearance}}
+
+How they look: {{appearance}}
+{{/appearance}}
 {{#inner_voice}}
 
 Inner Voice: {{inner_voice}}
 {{/inner_voice}}
+{{#lines}}
+
+Lines of their own:
+{{lines}}
+{{/lines}}
 {{#background}}
 
 Background: {{background}}
