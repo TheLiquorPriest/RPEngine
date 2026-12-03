@@ -16,7 +16,7 @@ phases:
 
 **Hand over.** Make the character's session a writer of the reply's draft (`window` with `members`, the window `reply`, adding its key as a writer). Then say to it, waiting for its answer, what its person perceives of this moment, in its terms: the player's character's words as they were heard, and what it can see and hear. Ask for its person's words alone, written as the part `reply` of the window `reply`: no narration, no description, nobody else's words. Say nothing it could not know.
 
-**Release.** Send the draft with `reply_release` as soon as its answer is back. Do not mend the part: its words are the reply, or this was not a turn for `line`.
+**Release.** When its answer is back, send the draft with `reply_release`. Do not mend the part: its words are the reply, or this was not a turn for `line`.
 
 **Read after.** Read the part as it went out (it is shown to you at your next call). Judge its voice, what it knew, and that it is dialogue alone. Where the character went wrong, write a note on its record (`cast_update`, `note`) saying what and where, and do not play `line` with it again until your judgment of it changes.
 

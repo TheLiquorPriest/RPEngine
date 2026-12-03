@@ -2,8 +2,8 @@
 # on the Files page does. Paths are below the shipped level.
 #
 # moves: whole files that moved. A user's own copy of a file named under `from` is offered carried to
-# its new name under `to`, with the update's changes merged in, at his press. Nothing moves before he
-# says so.
+# its new name under `to`, with the update's changes merged in, at the user's press. Nothing moves
+# before they say so.
 moves:
   - from: SWIPE.md
     to: workflows/swipe.md
