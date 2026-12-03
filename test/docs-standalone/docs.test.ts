@@ -259,6 +259,9 @@ describe("the standalone docs", () => {
       "reply.form": ["How a connection marks its reply", "tags"],
       "reply.lastText": ["When the Author ends with no reply", false],
       "progress.silenceSeconds": ["Thinking block in the chat", 60],
+      // Build 3.2.2.1 gave the row two more: how often the thinking is gathered for the chat's block, and how much of it the block is given.
+      "reply.thinkingEveryMs": ["Thinking block in the chat", 250],
+      "reply.thinkingChars": ["Thinking block in the chat", null],
       "reply.tailSentences": ["Sentences shown again to an agent that goes on after a rule stopped it", 3],
       "calls.retries": ["A model call that failed", 2],
       "calls.silentAfterSeconds": ["A model's answer that goes silent", 300],
