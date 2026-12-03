@@ -82,6 +82,7 @@ import { OwnJobs } from "./own-jobs";
 import { Talks } from "./talk";
 import { type TurnTrace, turnTrace } from "./trace";
 import { agentNaming, characterName, type MigratedSource, NO_SESSION, tokenCount, turnErrorWords, TURN_HALTED_KIND, TurnLane } from "./turns";
+import { REVISE_TOOLS, reviseTools } from "./revise";
 import { HaltedTurns, harnessResumes, type ResumeSeam } from "./resume";
 import { haltedView, tryFirstStarter } from "./try-first";
 import type { Writes as LumiverseWrites } from "../adapter/lumiverse/writes";
@@ -318,7 +319,7 @@ export interface TurnsOptions {
    * reply a turn left taken away where `lumiverse.reply.removeEmpty` is on (null where it is off);
    * null before it is mounted, or when RPE is not set up for a Lumiverse.
    */
-  lumiverse(): { reads: LumiverseReads; chat: ChatReads; stores: Stores; stopGeneration(generation: string): Promise<boolean>; feed?: Pick<IndexFeed, "foundEntries">; hints?: Pick<Hints, "named">; removeEmptyReply?(user: string, chat: string, message: string, swipe: number | null): Promise<boolean | null>; hide?: Pick<Hide, "setHidden">; writes?: Pick<LumiverseWrites, "startGeneration"> } | null;
+  lumiverse(): { reads: LumiverseReads; chat: ChatReads; stores: Stores; stopGeneration(generation: string): Promise<boolean>; feed?: Pick<IndexFeed, "foundEntries">; hints?: Pick<Hints, "named">; removeEmptyReply?(user: string, chat: string, message: string, swipe: number | null): Promise<boolean | null>; hide?: Pick<Hide, "setHidden">; writes?: Pick<LumiverseWrites, "startGeneration" | "addSwipe"> } | null;
   /** The user's books, as the lore reads them. */
   books: LoreBooks;
   /** What a migration carried of a chat, for its first briefing on RPE. */
@@ -743,6 +744,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     },
     { specs: STORY_TOOLS, make: ({ texts, settings, tokens, receipts }) => storyTools({ store, writes: app.writes, files: texts, overlay, settings: settings.story, lastUse, tokens, ...receipts }) },
     { specs: LORE_TOOLS, make: ({ scope }) => loreTools({ index: loreIndex, guidance: loadGuidance(files, scope), log: app.log }) },
+    { specs: REVISE_TOOLS, make: ({ scope, settings }) => reviseTools({ store, writes: app.writes, guidance: loadGuidance(files, scope), lead: settings.lead }) },
   ];
   /**
    * The host's tools for a scope: one list for its session (the contract's `ToolsPort`), every family's in it, each on the chat's own
@@ -987,6 +989,11 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       const writes = options.lumiverse()?.writes;
       if (writes === undefined) throw new Error("RPE cannot reach Lumiverse to ask for the reply.");
       return await writes.startGeneration(user, chat, how);
+    },
+    addSwipe: async (user, chat, message, text) => {
+      const writes = options.lumiverse()?.writes;
+      if (writes === undefined) throw new Error("RPE cannot reach Lumiverse to add the revised reply as a swipe.");
+      return await writes.addSwipe(user, chat, message, text);
     },
     tryFirst: tryFirstStarter({ files, harness: () => harness, ownJobs, halted, told: (row) => TURN_HALTED_KIND.publish(app.live, row.chat, { turn: row.turn, message: row.message, cause: row.cause }), log: app.log }),
     owner,

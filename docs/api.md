@@ -347,6 +347,34 @@ The line under each reply asked for, by the swipe Lumiverse shows: its turn, the
 | Reply | [`RepliesReply`](#repliesreply) |
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
 
+### `GET /api/v1/chats/:chat/revisions`
+
+The chat's revisions of past turns, the newest first, each with what he asked, where it stands and what came of it.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `chat` |
+| Query | none |
+| Body | none |
+| Reply | [`RevisionsReply`](#revisionsreply) |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+
+### `GET /api/v1/chats/:chat/revisions/:revision`
+
+One revision of a past turn: what he asked, where it stands, the text its run wrote and what came of it. A revision the chat has none of is refused in the turn-errors part's words.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `chat`, `revision` |
+| Query | none |
+| Body | none |
+| Reply | [`RevisionShown`](#revisionshown) |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+
 ### `POST /api/v1/chats/:chat/settle`
 
 Settle now: a run on the chat's newest turn that writes nothing into the chat; answers the turn and the run begun, or a refusal in the turn-errors part's words.
@@ -9888,6 +9916,38 @@ export interface ReviewCardReply {
 }
 ```
 
+### `RevisionShown`
+
+A revision of a past turn he asked for: its id, the attempt begun for it and the turn it revises, his words, where it stands (running, applied as a new swipe, its text waiting for him to paste, failed, or discarded), the text its run wrote, what of the turns after it no longer applies on top of it, the stretch applied again on it, the sessions its run told, the swipe Lumiverse added for it (its message, its place among the message's swipes, its date and the hash of the text Lumiverse stored; one at most, ever), why it failed or the refusal of its swipe whole, and when it began and last ended.
+
+```ts
+export interface RevisionShown {
+  id: string;
+  turn: TurnId;
+  revises: TurnId;
+  asked: string;
+  status: "running" | "applied" | "paste" | "failed" | "discarded";
+  text: string | null;
+  notApplied: ({ change: number; turn: string; op: string; lane: "story" | "engine"; reports: { code: string; values?: { [key: string]: JsonValue } }[]; about: string[]; value: JsonValue })[];
+  rebased: { from: string; to: string; turns: string[] } | null;
+  told: string[];
+  swipe: { message: string; index: number; date: number | null; hash: string } | null;
+  error: string | null;
+  created: number;
+  ended: number | null;
+}
+```
+
+### `RevisionsReply`
+
+A chat's revisions of past turns, the newest first.
+
+```ts
+export interface RevisionsReply {
+  revisions: RevisionShown[];
+}
+```
+
 ### `RuleFiring`
 
 A rule that fired: which, from where, at what moment, on what, what it did, and what the agent did next.
@@ -12174,10 +12234,10 @@ export interface TurnRow {
 
 ### `TurnRunKind`
 
-A run's kind: the kind of turn Lumiverse asked for; a Settle now run, where the player asked the Author to settle an edit now and nothing is written to the chat; or a resume, which went on with its turn's work where an earlier run of it stopped before it finished.
+A run's kind: the kind of turn Lumiverse asked for; a Settle now run, where the player asked the Author to settle an edit now and nothing is written to the chat; a resume, which went on with its turn's work where an earlier run of it stopped before it finished; or a revision's run, a new attempt at a past reply he asked to have revised.
 
 ```ts
-export type TurnRunKind = "new" | "swipe" | "regenerate" | "continue" | "impersonate" | "settle" | "resume";
+export type TurnRunKind = "new" | "swipe" | "regenerate" | "continue" | "impersonate" | "settle" | "resume" | "revise";
 ```
 
 ### `TurnRunRow`

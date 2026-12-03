@@ -29,11 +29,13 @@ import { JOB_KIND } from "./jobs";
 import { REQUESTS_KIND } from "./requests";
 import { TALK_KIND } from "./talk";
 import { type TurnOps, turnOps, turnRoutes } from "./routes";
+import { type RevisionOps, revisionOps, revisionViews } from "./revise";
+import { reviseRoutes } from "./revise-routes";
 import { sessionRoutes } from "./session-routes";
 import { globalConfig, passConnection, TURN_SETTINGS, turnSettings, usageWeights, weighedConnections } from "./settings";
 import { namedStretches } from "./stage";
 import { HARNESS_MIGRATIONS, PROMPT_MIGRATIONS } from "./tables";
-import { EMPTY_REPLY_KIND, leadConnection, NO_SESSION, type MigratedSource, TURN_HALTED_KIND } from "./turns";
+import { EMPTY_REPLY_KIND, leadConnection, NO_SESSION, type MigratedSource, TURN_HALTED_KIND, turnErrorWords } from "./turns";
 import { type UsageOps, usageOps, usageRoutes } from "./usage-routes";
 import { WEB_SETTING_DEFS, webRoutes } from "./web";
 
@@ -71,6 +73,8 @@ export interface TurnArea {
   readonly area: Area;
   /** The turn lane and the harness, once mounted; null before. */
   turns(): Turns | null;
+  /** The revisions of past turns, over the lane, once mounted (plan 3.2.2 build 4 §2.1.10): what the Assistant's family of revisions calls. */
+  revisions(): RevisionOps | null;
 }
 
 export function turnArea(takes: TurnTakes): TurnArea {
@@ -81,6 +85,8 @@ export function turnArea(takes: TurnTakes): TurnArea {
   let preparer: Preparer | null = null;
   /** The routes' own reads, made when the routes are. */
   let reads: TurnReads | null = null;
+  /** The revisions of past turns, made when the lane is. */
+  let revisions: RevisionOps | null = null;
   const made = (): Turns => {
     if (turns === null) throw new Error("RPE's turn lane is not mounted yet.");
     return turns;
@@ -149,6 +155,8 @@ export function turnArea(takes: TurnTakes): TurnArea {
     settings: [...harnessSettings(), ...TURN_SETTINGS, ...Object.values(WEB_SETTING_DEFS)],
     liveKinds: [REQUESTS_KIND, FOLDER_KIND, JOB_KIND, EMPTY_REPLY_KIND, TURN_HALTED_KIND, TALK_KIND],
     fills: {
+      // What a revision's run reads by name (`turn:revised`, `turn:lived`): null for any other name, and before the lane is mounted.
+      views: async (scope, agent, ref) => (turns === null ? null : await revisionViews(turns.lane.revisionViewDeps())(scope, agent, ref)),
       // A chat a route that keeps or changes something of it names is taken on before the route answers (`chatTaker`, `takesChat`): its
       // row and its folders, by what Lumiverse says of it.
       chatNamed: async (user, chat) => {
@@ -327,13 +335,20 @@ export function turnArea(takes: TurnTakes): TurnArea {
       at.routes.add("jobs", jobRoutes({ turns, shared }));
       at.routes.add("usage", usageRoutes(usageDeps));
       at.routes.add("sessions", sessionRoutes({ turns, writes: at.writes, files: at.paths.files, log: at.log }));
+      const ops = revisionOps({ lane, db: at.db, words: (user, chat, line, fields) => turnErrorWords(made().files, { user, chat }, line, fields) });
+      revisions = ops;
+      at.routes.add("revisions", reviseRoutes(ops));
       at.routes.add("web", webRoutes(at.secrets));
       at.routes.add("maps", mapRoutes({ store: turns.store, writes: at.writes, live: at.live, config: async (chat) => (await chatSettings(chat)).map }));
       await lane.preload();
       preparer = new Preparer({ store, user: owner, write: (write, label) => at.writes.run(() => write(), label), log: at.log });
     },
-    // Once RPE listens, the chats this build cannot fold from a snapshot yet are made ready, a stretch at a time.
-    started: () => preparer?.start(),
+    // Once RPE listens, the chats this build cannot fold from a snapshot yet are made ready, a stretch at a time; and a revision whose swipe
+    // Lumiverse added before RPE stopped is finished, each chat once it is ready, beside the rest of the start and never holding it.
+    started: () => {
+      preparer?.start();
+      void turns?.lane.finishRevisions(async (user, chat) => await preparer?.ready(user, chat));
+    },
     stopping: async () => {
       await preparer?.stop();
       // RPE's own stop: the runs RPH stops say so, and their wrap-up lands before the app closes its writes and its database.
@@ -342,5 +357,5 @@ export function turnArea(takes: TurnTakes): TurnArea {
       await turns?.lane.wound();
     },
   };
-  return { area, turns: () => turns };
+  return { area, turns: () => turns, revisions: () => revisions };
 }

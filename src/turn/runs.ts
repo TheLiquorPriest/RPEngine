@@ -15,9 +15,10 @@ export type RunState = RunStatus | "running";
 
 /**
  * A run's kind: the kind of turn Lumiverse asked for, a Settle now run (`TurnLane.settle`), which writes nothing into the chat, or a run
- * that goes on with its turn's work where an earlier run of it stopped before it finished (`TurnLane.goOn`).
+ * that goes on with its turn's work where an earlier run of it stopped before it finished (`TurnLane.goOn`), or a revision's run
+ * (`TurnLane.revise`), which writes a new attempt at a past reply and sends nothing to Lumiverse while it runs.
  */
-export type RunKind = TurnKind | "settle" | "resume";
+export type RunKind = TurnKind | "settle" | "resume" | "revise";
 
 /** A stretch of a run's time between two of its moments, epoch milliseconds, on the clock its other moments are read by. */
 export interface Stretch {

@@ -82,3 +82,18 @@ test("a tap that plays now starts a generation by the chat, its type and its spe
   expect(asked).toEqual([{ method: "POST", path: "/api/v1/generate", body: { chat_id: "chat-1", generation_type: "normal", target_character_id: "char-a" } }]);
   await expect(writes.startGeneration("someone-else", "chat-1", {})).rejects.toThrow("the user it belongs to alone");
 });
+
+test("a revision's reply is added as a new swipe of a reply, shown, its earlier swipe kept as it was; refused for a message of his, and where Lumiverse refuses it, with its answer whole", async () => {
+  const { db, host, server, writes } = await bed();
+  const said = host.send("chat-1", "I ring the bell.");
+  const reply = host.reply("chat-1", "The bell is silent.");
+  const added = await writes.addSwipe(USER, "chat-1", reply, "The bell rings once.");
+  expect(added).toMatchObject({ id: reply, swipe: 1, swipes: 2, text: "The bell rings once." });
+  expect(added.saves.map((s) => s.text)).toEqual(["The bell is silent.", "The bell rings once."]);
+  expect(JSON.parse(String(db.rows("SELECT swipes FROM messages WHERE id = ?", reply)[0]?.swipes))).toEqual(["The bell is silent.", "The bell rings once."]);
+  await expect(writes.addSwipe(USER, "chat-1", said, "Anything.")).rejects.toThrow("holds no reply");
+  server.refuseSwipes = "a processor would not take it";
+  await expect(writes.addSwipe(USER, "chat-1", reply, "Again.")).rejects.toThrow("a processor would not take it");
+  expect(JSON.parse(String(db.rows("SELECT swipes FROM messages WHERE id = ?", reply)[0]?.swipes))).toHaveLength(2);
+  await expect(writes.addSwipe("someone-else", "chat-1", reply, "Again.")).rejects.toThrow("the user it belongs to alone");
+});

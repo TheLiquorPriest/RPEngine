@@ -19,8 +19,19 @@ export interface RevisionReport {
   rebased: PathReport["rebased"];
   /** The sessions the run told what the turn was and what it is now, by key. */
   told: string[];
-  /** The swipe the attempt stands as: its message and its date; null where none was added. */
-  swipe: { message: string; date: number | null } | null;
+  /**
+   * The swipe the attempt stands as, recorded the moment Lumiverse answered its addition: its message, its place among the message's
+   * swipes and its date as Lumiverse gave them, and the hash of the text Lumiverse stored; null where none was added. A revision that
+   * holds one is never given another.
+   */
+  swipe: { message: string; index: number; date: number | null; hash: string } | null;
+  /**
+   * A swipe asked of Lumiverse whose answer is not on the row yet, kept before it was asked: the message, the hash of each swipe's stored
+   * text it held then, in order (`hashes`), how many that was, and when (milliseconds). The swipe it added is one the message holds later
+   * that those kept do not account for, each kept hash accounting for one swipe of that hash wherever it now stands; no date and no text
+   * of the revision's is compared. A row kept before `hashes` was is read by its count alone. Null or absent where no such try stands.
+   */
+  tried?: { message: string; count: number; at: number; hashes?: string[] } | null;
   /** Why it failed, or the refusal of its swipe, whole; null where nothing failed. */
   error: string | null;
 }
@@ -76,10 +87,34 @@ export function revisionsOf(db: Database, user: string, chat: string): RevisionR
   return db.query<RevisionDb, [string, string]>(`SELECT ${COLUMNS} FROM turn_revision WHERE user = ? AND chat = ? ORDER BY created DESC, id`).all(user, chat).map(rowOf);
 }
 
+/** The revision an attempt was begun for, by the attempt's turn; null where the turn is no revision's attempt. */
+export function revisionFor(db: Database, user: string, turn: string): RevisionRow | null {
+  const r = db.query<RevisionDb, [string, string]>(`SELECT ${COLUMNS} FROM turn_revision WHERE user = ? AND turn = ?`).get(user, turn);
+  return r === null ? null : rowOf(r);
+}
+
+/** Every revision kept as running, whoever's, the oldest first: at a start, those RPE stopped during. */
+export function runningRevisions(db: Database): (RevisionRow & { user: string })[] {
+  return db.query<RevisionDb & { user: string }, []>(`SELECT user, ${COLUMNS} FROM turn_revision WHERE status = 'running' ORDER BY created, id`).all().map((r) => ({ ...rowOf(r), user: r.user }));
+}
+
+/**
+ * The user's revisions that did not come to be applied (nor were discarded) and hold a swipe Lumiverse added, or a try of one whose answer
+ * never reached RPE, the oldest first: what is left of each is finished.
+ */
+export function revisionsToFinish(db: Database, user: string): RevisionRow[] {
+  return db
+    .query<RevisionDb, [string]>(
+      `SELECT ${COLUMNS} FROM turn_revision WHERE user = ? AND status IN ('running', 'paste', 'failed') AND (json_extract(report, '$.swipe') IS NOT NULL OR json_extract(report, '$.tried') IS NOT NULL) ORDER BY created, id`,
+    )
+    .all(user)
+    .map(rowOf);
+}
+
 /**
  * Where a revision now stands, inside a queued write: its status, and the text and the report where given (each left as it was where
- * not), with when it came to an end (none while it runs again, as its swipe is tried again). The row as it now stands; null where the
- * user has no revision by that id.
+ * not), with when it came to an end (none while it runs again, as its swipe is tried again). A discarded revision stays discarded:
+ * nothing but a discard is written over it. The row as it now stands; null where the user has no revision by that id.
  */
 export function endRevision(into: Database, user: string, id: string, end: { status: RevisionStatus; text?: string | null; report?: RevisionReport | null }, now: number): RevisionRow | null {
   const sets = ["status = ?", "ended = ?"];
@@ -92,6 +127,6 @@ export function endRevision(into: Database, user: string, id: string, end: { sta
     sets.push("report = ?");
     values.push(end.report === null ? null : JSON.stringify(end.report));
   }
-  into.run(`UPDATE turn_revision SET ${sets.join(", ")} WHERE user = ? AND id = ?`, [...values, user, id]);
+  into.run(`UPDATE turn_revision SET ${sets.join(", ")} WHERE user = ? AND id = ? AND (status <> 'discarded' OR ? = 'discarded')`, [...values, user, id, end.status]);
   return revisionOf(into, user, id);
 }

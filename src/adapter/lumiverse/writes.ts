@@ -5,9 +5,11 @@
 // shipped, `mount.ts` asks it): the empty reply a turn of RPE's left when it failed or was stopped before a word of its reply went out, taken
 // away as Lumiverse takes its own away (plan §10.10). And only where he set `history.hide.by` (off as shipped; `hide.ts`, plan 3.2.1
 // item 11): old messages of a chat hidden in Lumiverse by its `bulk-hide` route, in paced batches, never the chat's history anchor or
-// anything after it, and those RPE hid shown again on his word. Each is Lumiverse's own HTTP route asked as the signed-in user, so
-// Lumiverse's own checks and its events (`MESSAGE_SENT`, `MESSAGE_DELETED`, `MESSAGE_EDITED`, the generation's) go with it. Nothing
-// is written into a message's or a chat's metadata but that one key, and of a message's `extra` its `hidden` mark alone.
+// anything after it, and those RPE hid shown again on his word. And a revision of a past turn he asked for (plan 3.2.2 build 4 §2.1.10):
+// its reply added as a new swipe of the reply it revises, which Lumiverse shows; never an edit of a message or of a swipe that stands.
+// Each is Lumiverse's own HTTP route asked as the signed-in user, so Lumiverse's own checks and its events (`MESSAGE_SENT`,
+// `MESSAGE_DELETED`, `MESSAGE_EDITED`, `MESSAGE_SWIPED`, the generation's) go with it. Nothing is written into a message's or a chat's
+// metadata but that one key, and of a message's `extra` its `hidden` mark alone.
 //
 // The shapes the lore matches (`LoreBookWrites`, `ProjectionBooks`, `src/lore/`) are matched here: the adapter does not import lore.
 
@@ -71,6 +73,14 @@ export interface Writes {
    * (`Lumiverse.removeEmptyReply`). False where nothing was taken away (it holds text now, it is his, or it is gone).
    */
   dropEmptyReply(user: string, chat: string, message: string, swipe: number | null): Promise<boolean>;
+  /**
+   * A revision's reply (plan 3.2.2 build 4 §2.1.10) added to a reply of the chat as a new swipe, which Lumiverse shows: its own route,
+   * `POST /api/v1/chats/:chat/messages/:id/swipe {content}` (`routes/chats.routes.ts:1141-1171`, `addSwipe`, `services/chats.service.ts:3303`),
+   * which runs its content processors on the text, dates the swipe now and selects it; the message's other swipes stand as they were.
+   * The message as Lumiverse stored it, its shown swipe the new one. Throws, with Lumiverse's answer whole, where the message is not a
+   * reply of this chat or Lumiverse refuses it.
+   */
+  addSwipe(user: string, chat: string, message: string, text: string): Promise<LvMessage>;
 }
 
 const enc = encodeURIComponent;
@@ -227,6 +237,15 @@ export function createWrites(deps: WriteDeps): Writes {
       if (swipe === null ? now.saves.length !== 1 || now.saves[0]?.text !== "" : now.saves.length < 2 || now.saves[swipe]?.text !== "") return false;
       const path = `/api/v1/chats/${enc(chat)}/messages/${enc(message)}${swipe === null ? "" : `/swipe/${swipe}`}`;
       return (await expect("DELETE", path, undefined, [200, 404])).status === 200;
+    },
+    async addSwipe(user, chat, message, text) {
+      own(user);
+      // Lumiverse finds the message by its id alone, whatever chat the path names: it is read in this chat first, and must be a reply.
+      const now = (await deps.reads.messagesById(chat, [message]))[0];
+      if (now === undefined || now.role === "user") throw new LumiverseError("protocol", `The chat ${chat} holds no reply ${message} to add a swipe to.`, 404);
+      const a = await expect("POST", `/api/v1/chats/${enc(chat)}/messages/${enc(message)}/swipe`, { content: text }, [200]);
+      if (!isRecord(a.body)) throw new LumiverseError("protocol", "Lumiverse answered a swipe's addition with something RPE does not read.");
+      return messageFrom(a.body);
     },
   };
 }
