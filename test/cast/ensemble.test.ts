@@ -207,9 +207,11 @@ describe("one session plays the household", () => {
 
   test("two of one household in one group: one ensemble session keyed by the group plays both, given each one's views apart, and each one's memory is written under their own name", async () => {
     const asked: string[] = [];
+    let handed: RecordedRequest | undefined;
     const keys: (string | undefined)[] = [];
     const route: Answer = (request: RecordedRequest) => {
       if (request.tools.some((t) => t.name === "remember")) {
+        handed ??= request;
         asked.push(JSON.stringify(request.messages));
         return PLAYED.shift() ?? { pieces: [{ text: "Done." }] };
       }
@@ -238,6 +240,13 @@ describe("one session plays the household", () => {
     expect(first).toContain(`What has reached ${ADA} that they have not taken in`);
     expect(first).toContain("PERCEIVED-ADA");
     expect(first).toContain("PERCEIVED-BRAM");
+    // Its own tools that a character is handed without who are handed to it with who, in the words of its own files.
+    for (const name of ["recall", "remember", "dream", "mind_set", "relate"]) {
+      const tool = handed?.tools.find((t) => t.name === name);
+      const schema: object | undefined = tool?.parameters;
+      expect(schema !== undefined && "properties" in schema && typeof schema.properties === "object" && schema.properties !== null ? Object.keys(schema.properties) : []).toContain("who");
+      expect(JSON.stringify(tool?.parameters)).toContain("The member this is for, by name: every call names one.");
+    }
     // A call that names no member is answered with the members' names, and writes nothing.
     expect(second).toContain(`The members: ${ADA}, ${BRAM}.`);
     // Each memory is under its own member's name, and none under the other's.

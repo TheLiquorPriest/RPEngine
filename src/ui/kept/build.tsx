@@ -10,6 +10,7 @@ import { render } from "preact";
 import { AppContext as TodayContext, type BuildRoute } from "../../frontend/app";
 import { Build } from "../../frontend/build/build";
 import { trackDraft } from "../../frontend/build/draft";
+import { trackJobs } from "../../frontend/build/jobs";
 import { IdsSurface, Toasts } from "../../frontend/components";
 import type { RpeClient } from "../client";
 import type { Timers } from "../roads";
@@ -37,7 +38,7 @@ export interface BuildMount {
 /** Puts today's Build mode in `root`; the returned function takes it away with all it started. */
 export function mountBuild(root: HTMLElement, mount: BuildMount): () => void {
   const removeStyle = mount.host.addStyle(KEPT_CSS);
-  const kept = keptApp({ ...mount, mode: "build", catalog: CATALOG, draft: trackDraft });
+  const kept = keptApp({ ...mount, mode: "build", catalog: CATALOG, draft: trackDraft, jobs: trackJobs });
   const stops: (() => void)[] = [];
   const place = mount.place;
   if (place !== undefined) {

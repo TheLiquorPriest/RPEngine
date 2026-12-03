@@ -56,6 +56,14 @@ describe("the session panel", () => {
     expect(text).toContain("As its casting: offscreen.principals.together played, offscreen.principals.alone told.");
   });
 
+  test("its last work that failed says so and gives the cause whole, as the harness recorded it; work that did not fail shows no cause", () => {
+    const cause = "the model call failed after 3 tries: 503 Service Unavailable (upstream overloaded)";
+    const failed = view({ session: { ...SESSION, last: { ...SESSION.last!, status: "failed", error: cause } } });
+    expect(failed.text).toContain("failed; 3 calls");
+    expect(banners(failed.tree)).toEqual([{ title: "That work failed. Its cause, as it was recorded:", text: `That work failed. Its cause, as it was recorded:${cause}` }]);
+    expect(banners(view({ session: SESSION }).tree)).toEqual([]);
+  });
+
   test("a supporting character is played by its group's ensemble; a parked principal rests; an extra has no session, and only its off-screen play to set", () => {
     const ensemble = view({ session: { ...SESSION, key: "ensemble:the-mill", settings: { ...SESSION.settings, group: "The Mill" } } }, "supporting");
     expect(ensemble.text).toContain("Its group's ensemble plays it, with the others of the group The Mill: ensemble:the-mill.");

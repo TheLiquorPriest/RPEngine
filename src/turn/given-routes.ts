@@ -7,6 +7,7 @@
 // the run: they are shown as its, never read or measured here.
 
 import type { AgentRef } from "rp-harness/contract";
+import { firstOff } from "rp-harness/helpers";
 import { type Infer, route, shape } from "../app";
 import type { Turns } from "./lane";
 import { CARRIED_SESSION, type RunRecord } from "./runs";
@@ -39,14 +40,6 @@ function kindOf(ref: string): GivenKind {
   if (prefixed !== undefined) return prefixed;
   if (ref.startsWith("chat:history[")) return "chat";
   return ref === "ruleset" ? "ruleset" : "view";
-}
-
-/** The mark of an item given on a standing session's first stretch alone (`first:<name>`). */
-const FIRST = "first:";
-
-/** A name as it is found: without its `first:` mark, where it has one. It mirrors RPH's own rule (`firstOff` in its attachments), which no entry of RPH's exports. */
-function firstOff(name: string): string {
-  return name.startsWith(FIRST) ? name.slice(FIRST.length) : name;
 }
 
 const givenName = shape.named(

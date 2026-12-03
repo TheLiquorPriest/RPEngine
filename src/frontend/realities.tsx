@@ -1,7 +1,7 @@
 // The realities a chat holds, as the World, GM and Map pages offer them (plan §6.6): a picker of them, the scene's first, where the chat
-// holds more than one, and the note a page shows while it looks into another than the scene's. A page only looks there: what it
-// changes is changed where the scene is, so its edits are not offered while it shows another, and the note says so. A chat of one
-// reality shows neither.
+// holds more than one; the name of the one shown, where a page keeps its picker behind a press (the Map); and the note a page shows while
+// it looks into another than the scene's. A page only looks there: what it changes is changed where the scene is, so its edits are not
+// offered while it shows another, and the note says so. A chat of one reality shows none of them.
 
 import { useEffect, useState } from "preact/hooks";
 import type { RealityShown } from "../shared/api";
@@ -62,6 +62,17 @@ export function useOffered(held: RealitiesHeld | null | undefined, read: () => P
 /** A reality as the picker names it: its name, with its world's where that differs, and the scene's marked. */
 function optionWords(r: RealityOffered): string {
   return `${r.name}${r.world !== "" && r.world !== r.name ? ` · ${r.world}` : ""}${r.scene ? " (the scene)" : ""}`;
+}
+
+/** The reality a page shows, named as the picker names it, for a page that keeps its picker behind a press (the Map's bar); nothing where the chat holds one alone. */
+export function RealityNamed(props: { look: RealityLook }) {
+  const named = props.look.named;
+  if (named === null) return null;
+  return (
+    <span class="lre-world-pill" data-reality-shown={named.shown.id} title="The reality this map is of">
+      {optionWords(named.shown)}
+    </span>
+  );
 }
 
 /** The picker of the realities a chat holds, the scene's first; nothing where it holds one alone. */
