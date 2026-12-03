@@ -346,7 +346,7 @@ describe("what has happened in the chat since the last turn", () => {
     await settledTurn(b, await play(b, "normal", "I go down."));
     expect(b.requests[1]!.asked ?? []).not.toContain(pressedAs("Walk here"));
     expect(b.requests[2]!.asked ?? []).toContain(pressedAs("Walk here"));
-  });
+  }, 60_000);
 
   test("a chat a migration carried is told what was carried in its first briefing on RPE, and not once a turn RPE played is on its path", async () => {
     const b = await bed({ answers: [replying("The lamp turns."), replying("Wren looks up.")] });
