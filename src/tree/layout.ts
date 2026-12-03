@@ -54,6 +54,8 @@ export const WORKSPACE_FOLDERS = [SHARED_WORKSPACE, AGENTS_WORKSPACE] as const;
 export const CAST_WORKSPACE = "cast";
 /** The chat's sessions (plan §5 `sessions/<session-id>/`), each with its turns' folders. */
 export const SESSIONS_FOLDER = "sessions";
+/** The chat's own shared windows (those whose life is the chat: `Places.windows`), each a folder RPH writes as itself; an agent reads them through the window tool. */
+export const WINDOWS_FOLDER = "windows";
 /** Where the owner's jobs of no chat keep their notes and sessions (C-23), under the tree's folder: in such a job's view its notes folder and `sessions/` stand at the root, and nothing else of a chat's level. RPE serves one user, so it is one folder. */
 export const JOBS_FOLDER = "jobs";
 /** What the migration carried of the user's own files (agents, skills, edited texts), under the tree's folder as `src/migrate/own-files.ts` names it: in force only where he switches a file on, and never removed by RPE. */

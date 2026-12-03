@@ -111,6 +111,12 @@ What each agent thinks at and may spend, its tools, and how its sessions are kep
 | `limits.minAnswerTokens` | `256` tokens | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Least room for an answer: Tokens an answer must have left at least, across every limit on tokens written; with less, no call is made and the work ends at the limit. |
 | `limits.previousRunSeconds` | none (until it ends) | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | Appendix D.1: Wait for the previous turn's run | Wait for the previous run: Seconds a turn waits for the run of the turn before it; then that run is stopped. None: it waits until that run ends. |
 
+### Limits on a chat's work
+
+| Setting | Default | Where | In force | Appendix D.1 | What it does |
+|---|---|---|---|---|---|
+| `limits.chat.agentsAtOnce` | `8` | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Agents at once in a chat: Agents of one chat at work at the same time, across its turn, its jobs and its standing sessions, with everything they start; one more waits for a place, first come first served. An agent waiting on another holds no place while it waits. |
+
 ### Compaction
 
 | Setting | Default | Where | In force | Appendix D.1 | What it does |

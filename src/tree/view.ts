@@ -16,7 +16,7 @@ import { lstat, readdir } from "node:fs/promises";
 import type { BigIntStats } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import type { AgentRef, FileKind, Layer, LayerLevel, OwnerWrite, Places, RefusalReason, RunScope, TraceRecord, Writer } from "rp-harness/contract";
-import { AGENTS_WORKSPACE, CAST_WORKSPACE, CHARACTER_CONFIG, CHARACTER_FOLDERS, CHAT_CONFIG, CHAT_FOLDERS, CHATS_FOLDER, GENERATED_FILES, GLOBAL_CONFIG, GLOBAL_FOLDERS, JOBS_FOLDER, KEPT_ANSWER_FOLDERS, keptAnswerFile, MOUNTS, NOTES_FOLDER, SESSION_WRITABLE, SESSIONS_FOLDER, SHARED_WORKSPACE, SHIPPED_FOLDER, SHIPPED_FOLDERS, TURN_WRITABLE, TURNS_FOLDER, WORKSPACE_FOLDER } from "./layout";
+import { AGENTS_WORKSPACE, CAST_WORKSPACE, CHARACTER_CONFIG, CHARACTER_FOLDERS, CHAT_CONFIG, CHAT_FOLDERS, CHATS_FOLDER, GENERATED_FILES, GLOBAL_CONFIG, GLOBAL_FOLDERS, JOBS_FOLDER, KEPT_ANSWER_FOLDERS, keptAnswerFile, MOUNTS, NOTES_FOLDER, SESSION_WRITABLE, SESSIONS_FOLDER, SHARED_WORKSPACE, SHIPPED_FOLDER, SHIPPED_FOLDERS, TURN_WRITABLE, TURNS_FOLDER, WINDOWS_FOLDER, WORKSPACE_FOLDER } from "./layout";
 
 /** The levels, farthest first, as every chat has them. */
 export function treeLayers(): Layer[] {
@@ -61,7 +61,8 @@ export function placesOf(scope: RunScope, turnFolder: string | null, agent?: Pla
   const lasting = ofChat ? [notes, `${WORKSPACE_FOLDER}/${SHARED_WORKSPACE}/`] : [notes];
   const turn = scope.turn === undefined || turnFolder === null ? undefined : `${session}${TURNS_FOLDER}/${turnFolder}/`;
   const working = turn === undefined ? SESSION_WRITABLE.map((f) => `${session}${f}/`) : TURN_WRITABLE.map((f) => `${turn}${f}/`);
-  const places: Places = { notes, session, ...(turn !== undefined ? { turn } : {}), writable: [...lasting, ...working] };
+  // A chat's own shared windows are in its folder, written by RPH as itself (`writableFor`).
+  const places: Places = { notes, session, ...(turn !== undefined ? { turn } : {}), writable: [...lasting, ...working], ...(ofChat ? { windows: `${WINDOWS_FOLDER}/` } : {}) };
   if (agent === undefined || !ofChat) return places;
   if (agent.character !== undefined) {
     if (agent.character === null) return { ...places, writable: [], reads: [] };
@@ -113,9 +114,9 @@ export class CharacterCalls {
 /** An agent of a run, by its scope and its handle. */
 const keyOf = (scope: RunScope, agent: AgentRef): string => JSON.stringify([scope.user, scope.chat ?? null, scope.session, scope.turn ?? null, agent.id]);
 
-/** Where a writer may write: its places, and for RPH itself the session's folder too (`Writer`); the owner's own press (`OwnerWrite`) is listed as an agent is. */
+/** Where a writer may write: its places, and for RPH itself the session's folder and the chat's own windows too (`Writer`); the owner's own press (`OwnerWrite`) is listed as an agent is. */
 export function writableFor(places: Places, writer: Writer | OwnerWrite): string[] {
-  return writer === "harness" ? [...places.writable, places.session] : places.writable;
+  return writer === "harness" ? [...places.writable, places.session, ...(places.windows !== undefined ? [places.windows] : [])] : places.writable;
 }
 
 /** Why the owner's own press may not write `at`: through the port only the config file of the chat's level, a character's or the global one is his to write (`OwnerWrite`). */
@@ -153,7 +154,7 @@ export function kindOf(level: LayerLevel, rest: readonly string[]): FileKind {
   if (level === "global") return rest[0] === NOTES_FOLDER ? "notes" : "yours";
   if (level !== "chat") return "yours";
   if (rest[0] === NOTES_FOLDER || rest[0] === WORKSPACE_FOLDER) return "notes";
-  if (rest[0] === SESSIONS_FOLDER) return "generated";
+  if (rest[0] === SESSIONS_FOLDER || rest[0] === WINDOWS_FOLDER) return "generated";
   if (rest.length === 1 && rest[0] !== undefined && GENERATED_FILES.includes(rest[0])) return "generated";
   return "yours";
 }
@@ -222,7 +223,7 @@ export async function fileKey(files: string, disk: string): Promise<string> {
 }
 
 /** The names a chat's folder holds at its top that RPE gives: one not there yet is that name however it is spelt, on a disk that folds. */
-const CHAT_TOP: readonly string[] = [NOTES_FOLDER, WORKSPACE_FOLDER, SESSIONS_FOLDER, CHAT_CONFIG, ...GENERATED_FILES, ...Object.values(CHAT_FOLDERS)];
+const CHAT_TOP: readonly string[] = [NOTES_FOLDER, WORKSPACE_FOLDER, SESSIONS_FOLDER, WINDOWS_FOLDER, CHAT_CONFIG, ...GENERATED_FILES, ...Object.values(CHAT_FOLDERS)];
 /** And the global level's. */
 const GLOBAL_TOP: readonly string[] = [NOTES_FOLDER, GLOBAL_CONFIG, ...Object.values(GLOBAL_FOLDERS)];
 

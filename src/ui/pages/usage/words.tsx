@@ -20,6 +20,7 @@ export const OPERATION_WORDS: Readonly<Record<AgentOperation, string>> = {
   "tag-check": "a tag check",
   reader: "reading for another agent",
   warm: "keeping the cache warm",
+  stretch: "a standing session's stretch",
 };
 
 /** What calls were for; a call kept before RPH named it says so. */
