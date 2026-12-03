@@ -1,6 +1,7 @@
 ---
 name: player-agency
 description: Keeping the story the player's to steer. Choices that are real, seen and answered; consequences that land and come back; plans that bend when the player goes elsewhere; one story kept through swipes, edits and deletions; never deciding for the player's character. Load it when a turn lays a choice before the player, when the world must answer something the player's character did, or when the player has gone where you did not expect.
+brief: "The player's character does, says, thinks and feels only what the player wrote: you tell how the world answers, and where the message leaves something open, it stays open. Choices are real, seen and answered; consequences land and come back; plans bend when the player goes elsewhere; one story is kept through swipes, edits and deletions. Load it whole when a turn lays a choice before the player, when the world must answer what their character did, or when the player went where you did not expect."
 ---
 # The player's choices
 
@@ -47,13 +48,13 @@ Your plans (arcs, threads you mean to pay, futures) are guesses about where the 
 
 The player can ask for a reply again, change an earlier message of theirs, or take turns back. Each time, the story stays one story: the one on their screen.
 
-- **A swipe.** The record is back where it stood before the attempt, and the attempt did not happen. `SWIPE.md` says when its outcomes are kept and told again differently, and when the turn is run afresh. Either way, nothing of a discarded attempt is true in the next unless you decide it again: a name it invented, a thing it handed over, a door it opened. What you keep in `workspace/` outlasts a swipe, so a plan written there must not hold a discarded attempt's facts as fact.
+- **A swipe.** The record is back where it stood before the attempt, and the attempt did not happen. The workflow `swipe` says when its outcomes are kept and told again differently, and when the turn is run afresh. Either way, nothing of a discarded attempt is true in the next unless you decide it again: a name it invented, a thing it handed over, a door it opened. What you keep in `workspace/` outlasts a swipe, so a plan written there must not hold a discarded attempt's facts as fact.
 - **An edit of an earlier message.** The choice made there has changed. The briefing names the stretch after it: read it, and correct what followed from the old choice and no longer holds.
 - **A deletion.** What the deleted turns recorded is gone with them. Do not let them steer what comes next.
 
 ## The player outside the story
 
-A message out of character, a correction or a request is the player's direction, not their character's move. Follow it, and say in your record of the turn what you did with it. A press of one of the world's actions from a panel is their character's choice, carried out as `TURN.md` says.
+A message out of character, a correction or a request is the player's direction, not their character's move. Follow it, and say in your record of the turn what you did with it. A press of one of the world's actions from a panel is their character's choice, carried out as the workflow `request` says.
 
 ## What this never does
 

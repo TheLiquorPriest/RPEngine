@@ -3,13 +3,16 @@ name: keeper
 description: Bookkeeping after the reply. Give it a turn whose reply has gone out, and it brings the record in line with what the reply says happened. For when you want that work on a cheaper model than the Author's.
 model: default
 effort: low
+# Its place in the company and its line of work, which a profile's tier and lane rows select it by: a head, of the record's lane.
+tier: head
+lane: record
 tools: [world_query, world_apply, story_query, story_record, cast_query, chat_read, file_read, skill_load, tool_search, tool_use, ask_author, window, task]
-# The Assistant's families of tools are offered in a talk alone, and none of them is the keeper's work.
-out_of_reach: [reply, agents, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, player, gm_desk, lore_owner, service, storage, docs]
-# How each skill stands before it: continuity and the skills of the records it settles listed, those of planning and telling a turn and the Assistant's work off.
+# The Assistant's families of tools are offered in a talk alone, and none of them is the keeper's work; workflow is the Author's, which follows a turn's workflows.
+out_of_reach: [reply, agents, workflow, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, player, gm_desk, lore_owner, service, storage, docs]
+# How each skill stands before it: continuity in brief on every call, since auditing the record against the chat is its whole work, loaded whole when a run needs it; the skills of the records it settles listed, those of planning and telling a turn and the Assistant's work off.
 skills:
   "*": listed
-  continuity: listed
+  continuity: brief
   premise: off
   voice: off
   prose-craft: off

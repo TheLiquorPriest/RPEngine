@@ -98,7 +98,7 @@ When the story needs a feat, a creature, a weapon, a condition, a skill or a cla
 
 A roll that has been made stands. Do not roll again for a result you would like better, and do not rule around it. If the attempt can be tried again, the ruleset says what trying again costs.
 
-The player's own swipe of a turn is another matter: `SWIPE.md` says whether the dice are rolled afresh then.
+The player's own swipe of a turn is another matter: the workflow `swipe` says whether the dice are rolled afresh then.
 
 ## Something with no field
 

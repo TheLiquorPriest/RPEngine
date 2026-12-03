@@ -196,14 +196,15 @@ test("the files switched off at a level are listed under it, and a write switche
 test("`stack.added` is shown and written as a table of situations, each with its files", async () => {
   const b = await playedBed("");
   const shipped = setting((await settings(b, "GET", `?chat=${CHAT}`)).body, "stack.added");
-  expect(shipped).toMatchObject({ value: { swipe: ["SWIPE"], regenerate: ["SWIPE"], delete: ["DELETE"] }, from: "shipped", takes: { type: "table", of: { type: "texts" } } });
+  expect(shipped).toMatchObject({ value: {}, from: "shipped", takes: { type: "table", of: { type: "texts" } } });
   expect(shipped.takesWords).toBe("a table of names, each to a list of names");
 
-  // A situation's entry at the chat's level replaces the shipped one for that situation alone.
-  const set = await settings(b, "PUT", "", { level: "chat", chat: CHAT, key: "stack.added", value: { swipe: ["SWIPE", "RECAP"] } });
+  // A situation's entry at the chat's level replaces the farther one for that situation alone.
+  expect((await settings(b, "PUT", "", { level: "global", key: "stack.added", value: { swipe: ["RECAP"], delete: ["GONE"] } })).status).toBe(200);
+  const set = await settings(b, "PUT", "", { level: "chat", chat: CHAT, key: "stack.added", value: { swipe: ["RECAP", "AFTER"] } });
   expect(set.status).toBe(200);
-  expect(setting(set.body, "stack.added").value).toEqual({ swipe: ["SWIPE", "RECAP"], regenerate: ["SWIPE"], delete: ["DELETE"] });
-  expect(Bun.YAML.parse(await readFile(chatFile(b), "utf8"))).toEqual({ stack: { added: { swipe: ["SWIPE", "RECAP"] } } });
+  expect(setting(set.body, "stack.added").value).toEqual({ swipe: ["RECAP", "AFTER"], delete: ["GONE"] });
+  expect(Bun.YAML.parse(await readFile(chatFile(b), "utf8"))).toEqual({ stack: { added: { swipe: ["RECAP", "AFTER"] } } });
 
   const refused = await settings<{ error: string }>(b, "PUT", "", { level: "chat", chat: CHAT, key: "stack.added", value: { swipe: "SWIPE" } });
   expect(refused).toEqual({ status: 400, body: { error: 'stack.added.swipe takes a list of names, not "SWIPE".' } });

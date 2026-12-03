@@ -95,7 +95,7 @@ test("jobs the Author starts run on after the reply, and the next turn is told h
   const held = { done: gate(), failed: gate(), cancelled: gate() };
   const setMood = { op: "set", at: "bram", key: "mood", value: "sour", source: { from: "prose" } };
   const author: Answer[] = [
-    { pieces: [{ text: "<intent>Set the bookkeeping going.</intent>" }, ...Object.values(briefs).map((brief) => ({ call: "job_start", args: { agent: "historian", brief } }))] },
+    { pieces: [{ text: "<intent>Set the bookkeeping going.</intent>" }, ...Object.values(briefs).map((brief) => ({ call: "tool_use", args: { name: "job_start", args: { agent: "historian", brief } } }))] },
     { pieces: [{ text: "<reply>Bram wipes the bar.</reply>" }] },
     replying("Bram pours."),
     replying("Bram counts coins."),
@@ -105,9 +105,9 @@ test("jobs the Author starts run on after the reply, and the next turn is told h
     [briefs.failed]: [{ pieces: [{ hold: held.failed }], end: { error: "400: The provider refused the call." } }],
     [briefs.cancelled]: [{ pieces: [{ hold: held.cancelled }, { text: "The regulars are Tam and Odile." }] }],
   };
-  // Each call answered from its own agent's list, whatever order the Author's and the jobs' calls come in: the Author holds job_start.
+  // Each call answered from its own agent's list, whatever order the Author's and the jobs' calls come in: the Author holds write_reply, which no historian does.
   const route: Answer = (request) => {
-    const brief = request.tools.some((t) => t.name === "job_start") ? null : Object.keys(jobs).find((b) => JSON.stringify(request.messages).includes(b));
+    const brief = request.tools.some((t) => t.name === "write_reply") ? null : Object.keys(jobs).find((b) => JSON.stringify(request.messages).includes(b));
     const next = (brief === null ? author : jobs[brief ?? ""])?.shift();
     if (next === undefined) throw new Error("the script has no answer left for this call");
     return typeof next === "function" ? next(request) : next;

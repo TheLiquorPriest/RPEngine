@@ -1,8 +1,8 @@
 ---
-description: Reminds the Author, as its run is about to end, of each press of one of the world's actions the player made from a panel for this turn that no `act` or `pass_time` has carried out or had refused. A reminder of what `TURN.md` asks of a request from a panel.
+description: Reminds the Author, as its run is about to end, of each press of one of the world's actions the player made from a panel for this turn that no `act` or `pass_time` has carried out or had refused. A reminder of what the workflow `request` asks of a request from a panel.
 title: A press from a panel not carried out
 agents: [author]
-needs: TURN
+needs: workflows/request
 fact: asked.unanswered > 0
 at: run-end
 repeat: once per turn
@@ -11,4 +11,4 @@ The player pressed these from a panel for this turn, and no `act` of theirs has 
 {{#asked.unanswered.asked}}
 - {{what}}{{#on}}, on {{on}}{{/on}}: {{#skip}}a skip of time, carried out with the `pass_time` operation{{/skip}}{{^skip}}the action `{{action}}`{{/skip}}.
 {{/asked.unanswered.asked}}
-Carry each out now with the `world_apply` operation the briefing named for it: `act` for an action, with its action and the values the briefing gave; `pass_time` for a skip of time, with the values the briefing gave for it. If the world will not have it, its answer says why, and that answers the press. See `TURN.md`, "A request from a panel".
+Carry each out now with the `world_apply` operation the briefing named for it: `act` for an action, with its action and the values the briefing gave; `pass_time` for a skip of time, with the values the briefing gave for it. If the world will not have it, its answer says why, and that answers the press. See the workflow `request`, "A request from a panel".

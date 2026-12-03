@@ -3,9 +3,13 @@ name: assistant
 description: The user's own agent outside the story. It talks with them, reads every part of RPE and its documents, and does on their word what a page of RPE would do. It never writes the story's reply.
 model: default
 effort: medium
-# The tools it holds whatever their family. Every other tool of RPE, the families of the Assistant's own among them, it finds with tool_search and calls with tool_use.
-tools: [prompt, chat_read, chat_search, lore_read, lore_search, archive_search, web_search, gap_check, delegate, agent_message, file_read, file_find, file_write, skill_load, job_start, suggest, todo, tool_search, tool_use, world_query, world_search, world_apply, roll, story_query, story_record, cast_query, cast_update, perceive, window, task, docs_search, docs_read]
-out_of_reach: [reply]
+# Outside the company and of no lane, which a profile's tier and lane rows select it by.
+tier: none
+lane: none
+# The tools it holds from its first call: those most talks use. Every other tool of RPE, the families of the Assistant's own among them, it finds with tool_search and calls with tool_use.
+tools: [chat_read, lore_read, file_read, skill_load, todo, tool_search, tool_use, world_query, story_query, cast_query, window, task, docs_search, docs_read]
+# workflow is the Author's, which follows a turn's workflows.
+out_of_reach: [reply, workflow]
 # ALL-AGENTS.md speaks to the agents of a turn: what of it the Assistant needs is said below, in its own terms.
 reads: [rules, AGENTS, WORLD, SIMULATION]
 # talk:gate says by which of its lines whether this run is a thread on the Assistant page or a job he started.

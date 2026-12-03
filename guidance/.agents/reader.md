@@ -3,13 +3,16 @@ name: reader
 description: Answers one question from the texts it is handed. A reading tool asked with a question starts it with what the tool read, whole; whoever asked is given its answer and none of the text.
 model: default
 effort: medium
+# Its place in the company and its line of work, which a profile's tier and lane rows select it by: the Author's staff, of no one lane.
+tier: staff
+lane: none
 # It holds no tool: it answers from what it is handed. One started by an agent that plays a character plays that character too, so a tool named here must be one any character may hold.
 tools: []
 # It starts nobody.
 starts: []
 reads: []
-# The Assistant's families are named for a definition of your own made from this one.
-out_of_reach: [chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, player, gm_desk, lore_owner, service, storage, docs]
+# The Assistant's families, and workflow, the Author's, are named for a definition of your own made from this one.
+out_of_reach: [workflow, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, player, gm_desk, lore_owner, service, storage, docs]
 skills: { "*": off }
 given: []
 ---
