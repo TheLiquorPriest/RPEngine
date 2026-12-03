@@ -28,7 +28,7 @@ import type { Registry } from "../engine/registry-impl";
 import type { WorldState } from "../engine/state";
 import { forgetWhereabouts } from "../engine/whereabouts";
 import { initialState, minutesBetween } from "../engine/world-state";
-import { travel, type Travelled, type TravelRefused } from "../engine/realities";
+import { kindsNotDefined, travel, type Travelled, type TravelRefused } from "../engine/realities";
 import { AWAY_FIELD } from "../engine/scope";
 import { BLANK_REVISION, CLOCK_SET, setsClock, unsetsClock } from "./blank";
 import { applyFact } from "./facts";
@@ -484,6 +484,8 @@ function applyStoreOp(env: FoldEnv, state: StoreState, item: Item): Outcome {
     }
     case STORE_OPS.travel:
       return travelOp(env, state, item);
+    case STORE_OPS.realityLink:
+      return linkReality(env, state, item);
     default:
       return { applied: false, reports: [noHandler(item.op)] };
   }
@@ -606,6 +608,32 @@ function travelOp(env: FoldEnv, state: StoreState, item: Item): Outcome {
   });
   if (v.scene === true) moveScene(state, toId);
   return { applied: true, reports: [] };
+}
+
+/**
+ * Links reality `id` to a world revision (`STORE_OPS.realityLink`): from here on its meta names that world, and its state is read
+ * against that revision. Nothing else of the state changes: a thing of a kind the world does not define stays as it is, and the change
+ * lists those things as not applying (`kinds_not_defined`), so a swipe of its turn leaves the reality as it was before, whole.
+ */
+function linkReality(env: FoldEnv, state: StoreState, item: Item): Outcome {
+  const v = isRecord(item.value) ? item.value : {};
+  const id = typeof v.id === "string" ? v.id : "";
+  const w = isRecord(v.world) ? v.world : {};
+  const revision = typeof w.revision === "string" ? w.revision : "";
+  const world = { id: typeof w.id === "string" ? w.id : "", revision };
+  if (id !== sceneOf(state) && state.others?.[id] === undefined) return { applied: false, reports: [unknownReality(id)] };
+  const doc = env.worlds(revision);
+  if (!doc) return { applied: false, reports: [noWorld(revision)] };
+  // The first reality is named where it is linked, as where a second is opened: its meta then names the world it is read against.
+  state.reality ??= firstMeta(state, env.worlds);
+  const outside = inSlice(state, id, (s) => {
+    const listed = kindsNotDefined(env.registry, s.world, doc);
+    s.reality = { ...(s.reality ?? firstMeta(s, env.worlds)), world };
+    s.world = draft({ ...s, world: { ...s.world, revision } }).world;
+    s.touched.world = { turn: item.turn, n: item.n };
+    return listed;
+  });
+  return { applied: true, reports: outside.things.length === 0 ? [] : [{ code: "kinds_not_defined", values: { reality: id, kinds: outside.kinds, things: outside.things } }] };
 }
 
 /**

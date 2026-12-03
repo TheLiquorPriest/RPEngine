@@ -68,6 +68,12 @@ export const STORE_OPS = {
    * holds its own (one id for one traveller, or by traveller); `scene: true` moves the scene to `to` in the same act.
    */
   travel: "store.reality.travel",
+  /**
+   * A reality linked to another world, or to another revision of its own (plan 3.2.2.4 §2.1.9): `{ id, world: { id, revision } }`. From
+   * the change on, the reality's meta names that world and its state is read against that revision. Nothing of its state is changed: a
+   * thing of a kind the world does not define stays as it was, and the change lists it as not applying (its report `kinds_not_defined`).
+   */
+  realityLink: "store.reality.link",
 } as const;
 
 /** Why a change did not apply, or what it did not add up to: a code and its values, never words. */
@@ -425,7 +431,7 @@ export const FIRST_REALITY: RealityId = "r1";
 export interface RealityMeta {
   id: RealityId;
   name: string;
-  /** The world it was opened from; the revision in force is its world state's own (`revision`). */
+  /** The world it was opened from, or last linked to (`STORE_OPS.realityLink`); the revision in force is its world state's own (`revision`). */
   world: { id: WorldId; revision: RevisionId };
   /** The turn whose change opened it ("" for his own change), and the reality and turn it was copied from. */
   opened?: { turn: string; from?: { reality: RealityId; turn: string } };

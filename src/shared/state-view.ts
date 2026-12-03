@@ -118,6 +118,8 @@ export interface HudView {
   cash: { band: string } | { cents: number } | null;
   /** ✎ fix targets for the HUD values that have one: the clock and the fields. */
   fixes: Partial<Record<"place" | "weather" | "cash" | "scene", FieldFixTarget>> & { time?: TimeFixTarget };
+  /** The reality its values are of, by its id and name, where the chat holds more than one (plan 3.2.2.4 §2.1.9); absent for a chat of one. */
+  reality?: { id: string; name: string };
 }
 
 export interface SceneView {

@@ -1,14 +1,14 @@
 // Realities (plan §6.6; the guide `.tools/realities.guide.md`), family `world`: `realities` lists the chat's realities, `reality_open`
-// opens one from a stored world or as a copy of one as it stood at a turn, and `travel` moves people from the reality the call is in to
-// another, as one act. A reality opens and someone travels because a call says so; the store makes a reality's id as it records the
-// opening, and keeps the act whole or not at all. What a caller may reach is `reachable`'s: an agent that plays a character is told only
-// of the realities that character stands in.
+// opens one from a stored world or as a copy of one as it stood at a turn, `reality_link` links one to another world or revision, and
+// `travel` moves people from the reality the call is in to another, as one act. A reality opens, is linked and someone travels because
+// a call says so; the store makes a reality's id as it records the opening, and keeps the act whole or not at all. What a caller may
+// reach is `reachable`'s: an agent that plays a character is told only of the realities that character stands in.
 
 import type { JsonObject, JsonValue } from "rp-harness/contract";
 import type { EntityId } from "../../shared/ids";
 import { isRecord } from "../../shared/json";
 import { tierBand } from "../../shared/tiers";
-import { travel as travelAct } from "../../engine/realities";
+import { kindsNotDefined, travel as travelAct } from "../../engine/realities";
 import { isGone } from "../../engine/scope";
 import type { RealityListed } from "../../store/realities";
 import { type ChangeRow, STORE_OPS } from "../../store/types";
@@ -41,6 +41,8 @@ function realityOf(open: readonly RealityListed[], field: string, said: string, 
 /** A reality as `realities` gives it: its id, name, world and revision, its clock as its calendar shows it, the people present, and how it was opened. */
 function realityRow(r: Reading, listed: RealityListed): JsonObject {
   const there = r.in(listed.id) as Reading;
+  // What its world does not define the kind of, where it was linked to another: there still, not applying.
+  const outside = kindsNotDefined(there.registry, there.state.world, there.doc);
   const world = there.state.world;
   const cast: string[] = [];
   let people = 0;
@@ -58,6 +60,7 @@ function realityRow(r: Reading, listed: RealityListed): JsonObject {
     clock: clockText({ reading: there }, world.clock),
     cast: textOf(cast.sort()),
     people,
+    ...(outside.things.length > 0 ? { not_applying: { kinds: textOf(outside.kinds), things: textOf(outside.things.map((id) => named(there, id))) } } : {}),
     ...(listed.scene ? { scene: true } : {}),
     ...(opened !== undefined ? { opened: { ...(opened.turn !== "" ? { turn: opened.turn } : {}), ...(opened.from !== undefined ? { from: { reality: opened.from.reality, turn: opened.from.turn } } : {}) } } : {}),
   };
@@ -167,6 +170,66 @@ const realityOpen: ToolSpec = {
   },
 };
 
+// ---------------------------------------------------------------- reality_link
+
+const realityLink: ToolSpec = {
+  name: "reality_link",
+  family: FAMILY,
+  tier: "write",
+  lane: "engine",
+  properties: { world: TEXT, revision: TEXT, ...PROVENANCE_PROPERTIES },
+  required: ["reality", "world"],
+  example: { reality: "As it was", world: "The Hollow Vale", source: { from: "prose", message: "m-0044" } },
+  async run(args, call) {
+    const reply = call.reply();
+    // The reality linked is the one the call is in, which its `reality` names (`withReality`): never the scene's by default.
+    if (call.reality === undefined) return reply.line("needs_field", { field: "reality" }).fail();
+    const worldSaid = textArg(args, "world");
+    if (worldSaid === undefined) return reply.line("needs_field", { field: "world" }).fail();
+    const prov = provenanceOf(args, call.agent);
+    if ("field" in prov) return reply.line("unreadable", { field: prov.field, value: JSON.stringify(prov.value), choices: textOf(prov.choices) }).fail();
+    const r = readingOr(call, reply);
+    if (r === null) return reply;
+    const service = call.deps.worlds;
+    if (service === undefined) return reply.line("worlds_none", { tool: call.tool }).fail();
+    const stored = await service.list(call.scope.user);
+    const lower = worldSaid.toLowerCase();
+    const found = stored.find((w) => w.id === worldSaid) ?? stored.find((w) => w.name.trim().toLowerCase() === lower);
+    if (found === undefined) {
+      reply.line("reality_no_world", { world: worldSaid, worlds: textOf(stored.map((w) => `${w.name} [${w.id}]`)) });
+      reply.refusedWith({ field: "world", choices: stored.map((w) => w.id) });
+      return reply.line("nothing_recorded", {}).fail();
+    }
+    const world = `${found.name} [${found.id}]`;
+    const revisionSaid = textArg(args, "revision");
+    if (revisionSaid !== undefined && !found.revisions.includes(revisionSaid)) {
+      reply.line("reality_no_revision", { world, revision: revisionSaid, revisions: textOf(found.revisions.slice(-call.settings.nearMatches)) });
+      reply.refusedWith({ field: "revision", choices: found.revisions });
+      return reply.line("nothing_recorded", {}).fail();
+    }
+    const revision = revisionSaid ?? found.head;
+    const listed = reached(r, call).find((x) => x.id === r.reality) as RealityListed;
+    const reality = realityText(listed);
+    const head = revision === found.head ? { head: true } : {};
+    if (listed.world.id === found.id && r.state.world.revision === revision) return reply.line("reality_linked_already", { reality, world, revision, ...head });
+    const linked = await recordOne(call, r, prov, { op: STORE_OPS.realityLink, value: { id: listed.id, world: { id: found.id, revision } } });
+    if (!("applied" in linked)) return linked;
+    if (!linked.applied) {
+      storeReports(reply, linked.reports);
+      return reply.line("reality_not_linked", { reality }).fail();
+    }
+    const changes = [linked.id];
+    reply.line("reality_linked", { reality, world, revision, ...head });
+    // What the world does not define the kind of stays there as it was, listed as not applying.
+    const outside = linked.reports.find((x) => x.code === "kinds_not_defined")?.values;
+    const things = Array.isArray(outside?.things) ? outside.things.filter((t): t is string => typeof t === "string") : [];
+    if (things.length > 0) reply.line("reality_link_outside", { reality, kinds: textOf(outside?.kinds), things: textOf(things.map((id) => named(r, id))) });
+    reply.data({ reality: { id: listed.id, name: listed.name, world: { id: found.id, name: found.name }, revision }, ...(things.length > 0 ? { not_applying: { kinds: outside?.kinds ?? [], things } } : {}), changes });
+    reply.details = { ...reply.details, changes };
+    return reply;
+  },
+};
+
 // ---------------------------------------------------------------- travel
 
 /** The names `who` gives: one, or a list. */
@@ -248,4 +311,4 @@ const travelDef: WriteDef = {
 };
 
 /** The family's tools, as RPH's search finds them. */
-export const REALITY_TOOLS: readonly ToolSpec[] = [realities, realityOpen, writeTool(travelDef)];
+export const REALITY_TOOLS: readonly ToolSpec[] = [realities, realityOpen, realityLink, writeTool(travelDef)];
