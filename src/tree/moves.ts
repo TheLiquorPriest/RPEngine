@@ -148,7 +148,7 @@ export async function readMoves(files: string): Promise<Moves> {
 /**
  * Where a shipped file's place (its path below the shipped level) is at one of the user's levels: a file at the level's top at the other
  * level's top, a file in a folder of guidance in that level's folder of the same kind (the folder named by the shipped level's name for
- * it, or by the kind's own word). Null where the level has no such place.
+ * it, by the global level's dot name for it, or by the kind's own word). Null where the level has no such place.
  */
 export function placeOfShipped(path: string, level: LayerLevel): string[] | null {
   const names = path.split("/");
@@ -159,7 +159,7 @@ export function placeOfShipped(path: string, level: LayerLevel): string[] | null
   const shipped = layers.find((l) => l.level === "shipped");
   const target = layers.find((l) => l.level === level);
   if (shipped === undefined || target === undefined) return null;
-  const kind = kindAt(shipped, first) ?? (Object.keys(GLOBAL_FOLDERS) as GuidanceKind[]).find((k) => k === first);
+  const kind = kindAt(shipped, first) ?? (Object.keys(GLOBAL_FOLDERS) as GuidanceKind[]).find((k) => k === first || GLOBAL_FOLDERS[k] === first);
   const folder = kind === undefined ? undefined : target.folders[kind];
   return folder === undefined ? null : [folder, ...below];
 }
