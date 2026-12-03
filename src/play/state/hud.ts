@@ -1,5 +1,6 @@
 // The HUD the player reads: the clock, the place, the weather and the cash, and the ✎ each of them
-// offers. Pure, over a world, its state, the pack panels already built and their read context.
+// offers; and, where the chat holds more than one reality, the one they are of. Pure, over a world,
+// its state, the pack panels already built and their read context.
 
 import { calendarMonths, calendarOf, dayPartAt, formatClock, formatStamp, placeOffset } from "../../engine/calendar";
 import { knownPlaceRefs } from "../../engine/character";
@@ -16,7 +17,7 @@ import type { HudView } from "../../shared/state-view";
 import type { WorldDoc } from "../../shared/world";
 import { knownSceneTypes } from "./scene";
 
-export function hud(world: WorldDoc, state: WorldState, panels: Record<PanelId, JsonValue>, ctx: ReadContext): HudView {
+export function hud(world: WorldDoc, state: WorldState, panels: Record<PanelId, JsonValue>, ctx: ReadContext, reality?: HudView["reality"]): HudView {
   const cal = calendarOf(world);
   const pov = world.pov;
   const placeId = placeOfEntity(state, pov);
@@ -69,5 +70,6 @@ export function hud(world: WorldDoc, state: WorldState, panels: Record<PanelId, 
     weather,
     cash: money === 0 ? null : money === 1 ? (band ? { band } : panelCash && typeof panelCash.band === "string" ? { band: panelCash.band } : null) : cents === null ? null : { cents },
     fixes,
+    ...(reality === undefined ? {} : { reality }),
   };
 }

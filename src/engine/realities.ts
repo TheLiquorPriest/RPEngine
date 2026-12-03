@@ -165,3 +165,28 @@ function broughtBack(registry: Registry, leaves: WorldDoc, returns: WorldDoc, he
   }
   return out;
 }
+
+/** What of a world state a world does not define the kind of: those kinds, and the things of them, each in id order. */
+export interface KindsNotDefined {
+  kinds: string[];
+  things: EntityId[];
+}
+
+/**
+ * The things of `world` whose kind `doc` does not define (a reality linked to another world, plan 3.2.2.4 §2.1.9): they stay in the state
+ * as they are, and are listed as not applying while the reality is read against that world. Every one is listed, away or not.
+ */
+export function kindsNotDefined(registry: Registry, world: WorldState, doc: WorldDoc): KindsNotDefined {
+  const kinds = new Set<string>();
+  const things: EntityId[] = [];
+  const known = new Map<string, boolean>();
+  for (const id of Object.keys(world.entities).sort()) {
+    const kind = (world.entities[id] as EntityState).kind;
+    let defined = known.get(kind);
+    if (defined === undefined) known.set(kind, (defined = kindDef(registry, doc, kind) !== undefined));
+    if (defined) continue;
+    kinds.add(kind);
+    things.push(id);
+  }
+  return { kinds: [...kinds].sort(), things };
+}

@@ -269,4 +269,5 @@ keys:
   store.reality.open: "a reality opened"
   store.reality.scene: "the scene moved to another reality"
   store.reality.travel: "someone travelling between realities"
+  store.reality.link: "a reality linked to another world"
 ---

@@ -65,6 +65,11 @@ export function checkChange(c: ChangeInput, index: number, areas?: Areas): void 
     case STORE_OPS.realityScene:
       if (!isRecord(v) || !nonEmpty(v.id)) throw new StoreInputError(`${at}: the scene moved is { id }`);
       return;
+    case STORE_OPS.realityLink: {
+      const world = isRecord(v) ? v.world : undefined;
+      if (!isRecord(v) || !nonEmpty(v.id) || !isRecord(world) || !nonEmpty(world.id) || !nonEmpty(world.revision)) throw new StoreInputError(`${at}: a reality linked is { id, world: { id, revision } }`);
+      return;
+    }
     case STORE_OPS.travel: {
       const who = isRecord(v) ? v.who : undefined;
       const many = Array.isArray(who) && who.length > 0 && who.every(nonEmpty);

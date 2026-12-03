@@ -4,7 +4,8 @@
 // pill in a chromeless float widget the player docks anywhere (host drag, edge snap, persisted
 // geometry); below 760 px it collapses to the time, and a tap opens its details. The World sheet and
 // the pill's details share one content: time, place, scene, weather and cash with ✎ fixes, this
-// turn's calls, the clock toggle, Map and Actions.
+// turn's calls, the clock toggle, Map and Actions. Where the chat holds more than one reality, each
+// names the reality the values are of.
 
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
@@ -114,6 +115,15 @@ export function Hud(props: { resize(size: HudSize): void; waiting?: string | nul
       </button>
       {mode === "full" ? (
         <>
+          {hud.reality ? (
+            <>
+              <span class="sep" />
+              <button type="button" aria-haspopup="dialog" aria-label={`Reality ${hud.reality.name}`} onClick={show}>
+                <Icon name="globe" size={16} />
+                {hud.reality.name}
+              </button>
+            </>
+          ) : null}
           {hud.place ? (
             <>
               <span class="sep" />
@@ -237,6 +247,7 @@ function WorldDetails(props: { view: StateView; hud: HudView; onLeave(next: () =
       <div class="lre-chat-worldlist">
         <List>
           <ListRow icon={paused ? "pause" : "clock"} title={<span class="lre-num">{clockText(hud)}</span>} subtitle={paused ? `${hud.clock.dayPart} · clock paused` : hud.clock.dayPart} value={fix("time")} />
+          {hud.reality ? <ListRow icon="globe" title={hud.reality.name} subtitle="Reality" /> : null}
           <ListRow icon="pin" title={hud.place?.name ?? "—"} subtitle="Place" value={fix("place")} />
           {view.scene ? <ListRow icon="layers" title={humanize(view.scene.sceneType)} subtitle={view.scene.elapsed > 0 ? `Scene · last turn ${formatMinutes(view.scene.elapsed)}` : "Scene"} value={fix("scene")} /> : null}
           <ListRow icon="cloud" title={hud.weather ?? "—"} subtitle="Weather" value={fix("weather")} />
@@ -360,13 +371,21 @@ export function StatusLine(props: { waiting?: string | null; extra?: ComponentCh
   if (!mobile || !statusLineFull(view)) return null;
   const hud = view.hud;
   const cash = cashText(hud.cash);
-  const said = [clockText(hud), hud.clock.paused ? "clock paused" : null, hud.place?.name ?? null, cash, view.status === "paused" ? "paused" : view.status === "in_flight" ? "a turn is in progress" : null].filter((part) => part !== null);
+  const said = [clockText(hud), hud.clock.paused ? "clock paused" : null, hud.reality?.name ?? null, hud.place?.name ?? null, cash, view.status === "paused" ? "paused" : view.status === "in_flight" ? "a turn is in progress" : null].filter((part) => part !== null);
   return (
     <div class="lre-chat-status" data-lre-status role="group" aria-label="World status">
       <button type="button" class="lre-chat-status-line" aria-haspopup="dialog" aria-label={`World details: ${said.join(", ")}`} onClick={() => void app.overlays.openWorld()}>
         <Icon name={hud.clock.paused ? "pause" : "clock"} size={16} />
         <span class="lre-chat-status-text">
           <span class="lre-num">{clockText(hud)}</span>
+          {hud.reality ? (
+            <>
+              <span class="lre-chat-dot" aria-hidden="true">
+                ·
+              </span>
+              <span class="lre-chat-status-place">{hud.reality.name}</span>
+            </>
+          ) : null}
           {hud.place ? (
             <>
               <span class="lre-chat-dot" aria-hidden="true">
