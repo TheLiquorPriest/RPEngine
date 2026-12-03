@@ -9,6 +9,7 @@ import { h, options, render } from "preact";
 import type { AgentRef, TraceEvent, TraceRecord } from "../../src/shared/api";
 import { applyDelta, applyRecord, EMPTY_LIVE, lanesOf, type LiveModel, type RunNode, runOf, sessionsSeen, windowsSeen } from "../../src/ui/live-model";
 import { LiveView } from "../../src/ui/pages/live";
+import { LastStretch } from "../../src/ui/pages/live/sessions";
 import { AgentTree } from "../../src/ui/trace-view";
 import { openPage, type PageElement } from "./kept/dom";
 import { expand, textOf } from "./vnodes";
@@ -180,5 +181,19 @@ describe("a redraw of a run of several sessions", () => {
     expect(few.markdown).toBe(0);
     expect(many.markdown).toBe(0);
     expect(many.elements).toBe(few.elements);
+  });
+});
+
+describe("a standing session's last stretch", () => {
+  const last = { stretch: "st-3", turn: TURN, status: "done" as const, began: 1_000, ended: 2_000, usage, words: "She waits." };
+
+  test("that failed says so where its status is shown and gives its cause whole, as the harness recorded it; one that did not fail shows no cause", () => {
+    const cause = "the model call failed after 3 tries: 503 Service Unavailable (upstream overloaded)";
+    const failed = textOf(expand(h(LastStretch, { last: { ...last, status: "failed", error: cause } })));
+    expect(failed).toContain(`Its last stretch that ended: st-3, under turn ${TURN}: failed.`);
+    expect(failed).toContain(`That stretch failed. Its cause, as it was recorded:${cause}`);
+    const done = textOf(expand(h(LastStretch, { last })));
+    expect(done).toContain(`Its last stretch that ended: st-3, under turn ${TURN}: done.`);
+    expect(done).not.toContain("Its cause");
   });
 });

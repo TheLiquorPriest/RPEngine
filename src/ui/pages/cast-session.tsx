@@ -253,6 +253,11 @@ export function SessionView(props: SessionViewProps) {
       ) : (
         <div class="lre-stack" data-last>
           <p class="rpe-line">{lastWords(s.last)}</p>
+          {s.last.error === null ? null : (
+            <Banner tone="neg" icon="alert" title="That work failed. Its cause, as it was recorded:">
+              <Pre text={s.last.error} />
+            </Banner>
+          )}
           <Disclosure summary="Its last words">
             <Pre text={s.last.text} mono={false} />
           </Disclosure>
