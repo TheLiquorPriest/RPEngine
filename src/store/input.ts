@@ -58,7 +58,7 @@ export function checkChange(c: ChangeInput, index: number, areas?: Areas): void 
       const world = isRecord(v) ? v.world : undefined;
       const fromOk = isRecord(from) && nonEmpty(from.reality) && nonEmpty(from.turn);
       const worldOk = isRecord(world) && nonEmpty(world.id) && nonEmpty(world.revision);
-      if (!isRecord(v) || !nonEmpty(v.name) || fromOk === worldOk) throw new StoreInputError(`${at}: a reality opened is { name, world: { id, revision } } or { name, from: { reality, turn } }`);
+      if (!isRecord(v) || !nonEmpty(v.name) || fromOk === worldOk || !(v.scene === undefined || typeof v.scene === "boolean")) throw new StoreInputError(`${at}: a reality opened is { name, world: { id, revision }, scene? } or { name, from: { reality, turn }, scene? }, scene true or false`);
       if (v.id !== undefined) throw new StoreInputError(`${at}: the store makes a reality's id as it records it`);
       return;
     }

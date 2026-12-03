@@ -519,7 +519,7 @@ function inSlice<T>(state: StoreState, id: RealityId, change: (s: StoreState) =>
   return out;
 }
 
-/** Opens a reality (`STORE_OPS.realityOpen`): from a world revision, made as a chat's first state is, or a copy of another as it stood at a turn. */
+/** Opens a reality (`STORE_OPS.realityOpen`): from a world revision, made as a chat's first state is, or a copy of another as it stood at a turn; with `scene: true`, the scene moved into it. */
 function openReality(env: FoldEnv, state: StoreState, item: Item): Outcome {
   const v = isRecord(item.value) ? item.value : {};
   const id = typeof v.id === "string" ? v.id : "";
@@ -547,6 +547,8 @@ function openReality(env: FoldEnv, state: StoreState, item: Item): Outcome {
   // The first reality is named where a second is opened: from then on every reality stands with its meta.
   state.reality ??= firstMeta(state, env.worlds);
   state.others = { ...state.others, [id]: slice };
+  // `scene: true` moves the scene into it in the same act.
+  if (v.scene === true) moveScene(state, id);
   return { applied: true, reports: [] };
 }
 

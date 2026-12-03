@@ -96,7 +96,7 @@ const wordsOf = (s: string): string[] =>
 const POINTS: Readonly<Record<string, string>> = { world: "world", groups: "groups", elsewhere: "elsewhere" };
 
 /** What a reading needs of a call: its scope and agent, the answers' lines, the reality it names (none: the scene's), the store and what it folds with, and how near a near match is. A call of an engine tool fits it, and so does what another area makes to read the world by the same names. */
-export type ReadingCall = Pick<Call, "scope" | "agent" | "lines" | "reality"> & { deps: Pick<EngineDeps, "store" | "env">; settings: Pick<IfaceSettings, "nearMatches" | "nearDistance"> };
+export type ReadingCall = Pick<Call, "scope" | "agent" | "lines" | "reality"> & { deps: Pick<EngineDeps, "store" | "env" | "person">; settings: Pick<IfaceSettings, "nearMatches" | "nearDistance"> };
 
 /** A quest as a reading lists them (`Reading.quests`). */
 export interface QuestListed {
@@ -162,7 +162,7 @@ export class Reading {
     if ("missing" in folded) return folded;
     const whole = folded.state;
     const state = call.reality === undefined ? whole : realityState(whole, call.reality);
-    if (state === undefined) return { missing: "reality", id: call.reality ?? "", exist: reachable(whole, call.agent, env.worlds).map(realityText) };
+    if (state === undefined) return { missing: "reality", id: call.reality ?? "", exist: reachable(whole, call).map(realityText) };
     const doc = env.worlds(state.world.revision);
     if (doc === undefined) throw new Error(`the world revision ${state.world.revision} of chat ${call.scope.chat} cannot be loaded`);
     return new Reading(call, whole, state, doc, env.registry.context(doc, state.world), folded.turn);

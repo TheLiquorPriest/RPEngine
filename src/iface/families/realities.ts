@@ -26,8 +26,8 @@ import { readTool, type WriteDef, writeTool } from "./run";
 const FAMILY = "world";
 
 /** The realities a call may reach, the scene's first, read from the whole state its reading holds. */
-function reached(r: Reading, call: Pick<Call, "agent" | "deps">): RealityListed[] {
-  return reachable(r.whole, call.agent, call.deps.env.worlds);
+function reached(r: Reading, call: Pick<Call, "scope" | "agent" | "deps">): RealityListed[] {
+  return reachable(r.whole, call);
 }
 
 /** The reality words name among those a call may reach; or the line that says none of them is that, or several are. */
@@ -112,7 +112,7 @@ async function openingOf(call: Call, r: Reading, args: JsonObject, name: string)
   return { value: { name, from: { reality: source.id, turn } }, said: { from: realityText(source), turn } };
 }
 
-/** One of the store's own reality changes, recorded through the write queue as a call of one operation: its row, or why it could not be recorded. */
+/** A reality's opening, recorded through the write queue as a call of one operation: its row, or why it could not be recorded. */
 async function recordOne(call: Call, base: Reading, prov: Provenance, change: { op: string; value: JsonObject }): Promise<ChangeRow | Reply> {
   const draft = new Draft(base, call);
   draft.recordStoreOp(1, call.tool, "engine", prov, change);
@@ -150,7 +150,9 @@ const realityOpen: ToolSpec = {
       if (opening.data !== undefined) reply.refusedWith(opening.data);
       return reply.line("nothing_recorded", {}).fail();
     }
-    const opened = await recordOne(call, r, prov, { op: STORE_OPS.realityOpen, value: opening.value });
+    // Opened and, where the call asks, the scene moved into it: one change, in one write.
+    const scene = args.scene === true;
+    const opened = await recordOne(call, r, prov, { op: STORE_OPS.realityOpen, value: { ...opening.value, ...(scene ? { scene: true } : {}) } });
     if (!("applied" in opened)) return opened;
     if (!opened.applied) {
       storeReports(reply, opened.reports);
@@ -158,14 +160,6 @@ const realityOpen: ToolSpec = {
     }
     const id = isRecord(opened.value) && typeof opened.value.id === "string" ? opened.value.id : "";
     const changes = [opened.id];
-    let scene = false;
-    if (args.scene === true) {
-      const moved = await recordOne(call, r, prov, { op: STORE_OPS.realityScene, value: { id } });
-      if (!("applied" in moved)) return moved;
-      changes.push(moved.id);
-      scene = moved.applied;
-      if (!moved.applied) storeReports(reply, moved.reports);
-    }
     reply.line("reality_opened", { reality: realityText({ id, name }), ...opening.said, ...(scene ? { scene: true } : {}) });
     reply.data({ reality: { id, name, ...opening.value, ...(scene ? { scene: true } : {}) }, changes });
     reply.details = { ...reply.details, changes };

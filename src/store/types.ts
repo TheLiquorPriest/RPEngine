@@ -50,7 +50,8 @@ export const STORE_OPS = {
   /**
    * A reality opened (plan §6.6): `{ id, name, world: { id, revision } }`, its first state made from that world revision as a chat's is,
    * or `{ id, name, from: { reality, turn } }`, a copy of that reality as it stood at the end of that turn on the line the change is
-   * recorded on (kept with the change as a snapshot row of kind `reality`). The store makes `id` as it records the change.
+   * recorded on (kept with the change as a snapshot row of kind `reality`). The store makes `id` as it records the change. `scene: true`
+   * moves the scene into it in the same act.
    */
   realityOpen: "store.reality.open",
   /** The scene moved to another open reality: `{ id }`. */

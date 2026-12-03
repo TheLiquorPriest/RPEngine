@@ -3,6 +3,7 @@
 // turn, so it holds for a session; each call reads its chat and turn from its scope. Every one of
 // them takes `reality` beside its own arguments (plan §6.6), added here, in the one place they are
 // built: which of the chat's realities the call reads and writes, the scene's where it names none.
+// A tool that acts on the chat's own world (`ToolSpec.ownWorld`) takes none.
 
 import type { HostTool } from "rp-harness/contract";
 import { JoinedTurnError } from "../store/types";
@@ -58,7 +59,7 @@ function withReality(spec: ToolSpec): ToolSpec {
       const folded = Reading.folded(call);
       // A scope with no state to read is told by the tool itself, as for a call that names no reality.
       if ("missing" in folded) return spec.run(rest, call);
-      const open = reachable(folded.state, call.agent, call.deps.env.worlds);
+      const open = reachable(folded.state, call);
       const found = realityNamed(open, said);
       if (!Array.isArray(found)) return spec.run(rest, { ...call, reality: found.id });
       if (found.length > 1) return reply.line("several", { field: REALITY_ARG, name: said, several: textOf(found.map(realityText)) }).fail();
@@ -110,6 +111,10 @@ export async function engineTools(deps: EngineDeps): Promise<HostTool[]> {
     const file = await deps.files.read("tools", spec.name);
     if (file === undefined) continue;
     const text = toolText(file, `.tools/${spec.name}.md`);
+    if (spec.ownWorld === true) {
+      out.push(hostTool(spec, text, area));
+      continue;
+    }
     const worded = reality === undefined || Object.hasOwn(text.arguments, REALITY_ARG) ? text : { ...text, arguments: { ...text.arguments, [REALITY_ARG]: reality } };
     out.push(hostTool(withReality(spec), worded, area));
   }

@@ -18,6 +18,7 @@ import type { ChangeInput, Lane, RealityId, StoreState } from "../store/types";
 import type { Part } from "../store/words";
 import type { WorldService } from "../worlds/service";
 import { type ReceiptKeeper, receiptOf } from "./receipt";
+import type { BoundPerson } from "./reality";
 import { type Fields, type GuidanceFiles, type Lines, type ToolText, toolText } from "./texts";
 
 /** Every fixed value of the engine's tools, each a setting with this default. */
@@ -225,6 +226,8 @@ export interface EngineDeps {
   tokens?: (text: string) => number;
   /** Milliseconds since 1970, for an approval's question; `Date.now` when absent. */
   now?: () => number;
+  /** The world's person the cast binds the character an agent plays to, by its id, for the realities that agent may reach (`reachable`). Absent: none is bound. */
+  person?: BoundPerson;
 }
 
 // ---------------------------------------------------------------- answers
@@ -411,6 +414,8 @@ export interface AreaSpec<C extends AreaCall> {
 /** An engine tool as code holds it. */
 export interface ToolSpec extends AreaSpec<Call> {
   lane?: Lane;
+  /** True for a tool that acts on the chat's own world, its first reality, wherever the scene stands: it takes no `reality` (`engineTools`). */
+  ownWorld?: true;
 }
 
 /**

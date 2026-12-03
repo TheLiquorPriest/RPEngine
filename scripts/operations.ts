@@ -272,7 +272,7 @@ export async function buildOperations(): Promise<string> {
     "",
     `${OPERATIONS.length} everyday operations, ${FIXED_BESIDES_APPLY.length} more fixed tools, ${SEARCHABLE_TOOLS.length} searchable tools and ${MAP_TOOLS.length} map tools; and ${FAMILIES.flatMap((f) => f.tools).length} of the Assistant's tools.`,
     "",
-    `Every engine tool (\`world_apply\` and every tool of the fixed, searchable and map sections) also takes \`${REALITY_ARG}\`, which its own table does not list: ${(await realityWords({ files: shippedTexts() })) ?? ""}`,
+    `Every engine tool (\`world_apply\` and every tool of the fixed, searchable and map sections) but those that act on the chat's own world (${ENGINE_TOOLS.filter((t) => t.ownWorld === true).map((t) => `\`${t.name}\``).join(", ")}) also takes \`${REALITY_ARG}\`, which its own table does not list: ${(await realityWords({ files: shippedTexts() })) ?? ""}`,
     "",
     ...everydaySection(texts.get("world_apply") as Worded, operationLines(texts.get("world_apply") as Worded), sources),
     ...fixedSection(texts, sources),

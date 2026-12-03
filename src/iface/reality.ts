@@ -3,9 +3,10 @@
 // call reads and writes the scene's reality, as every call did before realities.
 //
 // What a character may know holds across realities as it holds within one: an agent that plays a character reaches only the realities
-// that character stands in, present or left there marked away. Of any other it is told nothing, not even that it is there.
+// that character stands in, present or left there marked away. Of any other it is told nothing, not even that it is there. Who it plays
+// is the world's person the cast binds the character to, by that person's id: another of the same name elsewhere is someone else.
 
-import type { AgentRef } from "rp-harness/contract";
+import type { AgentRef, Scope } from "rp-harness/contract";
 import type { RevisionId } from "../shared/ids";
 import type { WorldDoc } from "../shared/world";
 import { own } from "../engine/pack-kit";
@@ -30,26 +31,30 @@ export function realityState(state: StoreState, id: RealityId): StoreState | und
   return there;
 }
 
-/** Whether a reality's state holds the character an agent plays (`AgentRef.plays`): by its id, or by its name, as the cast names either. */
-function holds(state: StoreState, plays: string): boolean {
-  const entities = state.world.entities;
-  if (own(entities, plays) !== undefined) return true;
-  const want = plays.trim().toLowerCase();
-  return Object.values(entities).some((e) => e.name.trim().toLowerCase() === want);
+/** The world's person the cast binds the character an agent plays to (`AgentRef.plays`, its id or name), by its id; null where the cast binds none. */
+export type BoundPerson = (scope: Scope, plays: string) => string | null;
+
+/** What `reachable` reads of a call: its scope, whom its agent plays, the cast's binding of that character, and the worlds. */
+export interface Reacher {
+  scope: Scope;
+  agent: Pick<AgentRef, "plays">;
+  deps: { person?: BoundPerson; env: { worlds: (revision: RevisionId) => WorldDoc | undefined } };
 }
 
 /**
- * The realities a call may reach, the scene's first, as `realitiesOf` lists them: every one open, or, for an agent that plays a
- * character, those the character stands in alone.
+ * The realities a call may reach, the scene's first, as `realitiesOf` lists them. An agent that plays nobody reaches every one open. One
+ * that plays a character reaches those that hold the person the cast binds it to (`deps.person`), by its id: present there, or left there
+ * marked away by travel, which is that same person. Where the cast binds no person, the character is found by its name in the scene's
+ * reality alone, since a name names nobody across realities.
  */
-export function reachable(state: StoreState, agent: Pick<AgentRef, "plays">, worlds?: (revision: RevisionId) => WorldDoc | undefined): RealityListed[] {
-  const all = realitiesOf(state, worlds);
-  const plays = agent.plays;
+export function reachable(state: StoreState, call: Reacher): RealityListed[] {
+  const all = realitiesOf(state, call.deps.env.worlds);
+  const plays = call.agent.plays;
   if (plays === undefined || plays.trim() === "") return all;
-  return all.filter((r) => {
-    const there = realityState(state, r.id);
-    return there !== undefined && holds(there, plays);
-  });
+  const person = call.deps.person?.(call.scope, plays) ?? null;
+  if (person !== null) return all.filter((r) => own(realityState(state, r.id)?.world.entities ?? {}, person) !== undefined);
+  const want = plays.trim().toLowerCase();
+  return all.filter((r) => r.scene && Object.values(state.world.entities).some((e) => e.name.trim().toLowerCase() === want));
 }
 
 /** The reality words name among `list`: by its id, then by its name, in any case; else every one of that name, none or several. */

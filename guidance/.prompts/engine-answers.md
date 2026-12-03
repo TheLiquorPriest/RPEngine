@@ -197,6 +197,7 @@ world_nothing_at: The document holds nothing at {{at}}.{{#near}} What its parent
 world_outline: The value at {{at}} is {{size}} characters, more than one answer holds, so what it holds is outlined: read further into one member with at.
 rules_unknown: There is no rule set {{rules}}. The rule sets: {{choices}}.
 rules_no_world: This chat plays no world, so there is nothing to put rules on or add a row to.
+rules_chat_world: The scene is in another reality; the rules are this chat's own world's, in its first reality, and what this call does is recorded there.
 rules_behind: This chat plays an older revision of its world than the newest, which has changes this chat does not have yet. Move the chat to the newest first (world_upgrade), then try again. Nothing was changed.
 rules_draft_open: The world has changes in Build that are not kept yet, and a revision made for the rules would keep them too. Nothing was changed: whoever owns the world keeps them or discards them in Build first.
 rules_not_conflict: At {{paths}} the world has nothing of its own that {{rules}} would change, so there is nothing to take there. What {{rules}} would change: {{conflicts}}. Nothing was changed.
