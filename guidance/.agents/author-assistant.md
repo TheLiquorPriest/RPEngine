@@ -3,9 +3,13 @@ name: author-assistant
 description: The Author's own kind, for one part of the Author's work. Give it a part that wants the Author's judgment and not the Author's window (a search across the record, a comparison, a stretch to weigh, records to write from what you decided) and it does that part by the Author's rules, with the tools that read and the tools that record, and answers you. It cannot write to the player.
 model: default
 effort: high
-tools: [prompt, chat_read, chat_search, lore_read, lore_search, archive_search, web_search, gap_check, file_read, file_find, file_write, skill_load, todo, tool_search, tool_use, world_query, world_search, world_apply, roll, story_query, story_record, cast_query, cast_update, perceive, ask_author, reply_edit, window, task]
-# A search never finds a tool that writes to the player or starts and talks to other agents, nor one of another agent's own family. The tools above are held whatever their family.
-out_of_reach: [reply, agents, cast, prompt, lore-index, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, player, gm_desk, lore_owner, service, storage, docs]
+# Its place in the company and its line of work, which a profile's tier and lane rows select it by: the Author's staff, of no one lane.
+tier: staff
+lane: none
+# The tools it holds from its first call: those most of its work uses, and those of the families out of its reach that it needs. Every other tool it reaches with tool_search and tool_use.
+tools: [prompt, chat_read, chat_search, lore_read, file_read, gap_check, skill_load, todo, tool_search, tool_use, world_query, story_query, story_record, cast_query, cast_update, perceive, ask_author, reply_edit, window, task]
+# A search never finds a tool that writes to the player or starts and talks to other agents, nor one of another agent's own family, nor workflow, which follows a turn's workflows and is the Author's. The tools above are held whatever their family.
+out_of_reach: [reply, agents, cast, prompt, lore-index, workflow, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, player, gm_desk, lore_owner, service, storage, docs]
 # The agents it may start with task: instances of itself, each for a part of what it was asked.
 starts: [author-assistant]
 reads: [ALL-AGENTS, rules, AGENTS, WORLD, SIMULATION]
@@ -13,10 +17,14 @@ reads: [ALL-AGENTS, rules, AGENTS, WORLD, SIMULATION]
 given:
   - briefing:lore-map
   - story:brief
-# How each skill stands before it: every skill of the story listed, a person's voice among them, since it reads drafts for how people speak; premise and the Assistant's own off.
+# How each skill stands before it: every skill of the story listed, a person's voice among them, since it reads drafts for how people speak; off: premise and the Assistant's own, bootstrap (handed whole to the bootstrap job that needs it), sandbox (it starts none but itself, so it runs no moment at the table), long-input (splitting the player's message is the Author's reading of it) and lore-proposals (it offers the player nothing).
 skills:
   "*": listed
   premise: off
+  bootstrap: off
+  sandbox: off
+  long-input: off
+  lore-proposals: off
   rpe-bootstrap: off
   rpe-files: off
   rpe-rules-hooks: off
@@ -41,6 +49,8 @@ You are the Author's own hand on one part of its work. The Author leads this tur
 - The lore map as the Author's briefing holds it this turn, and the story brief.
 - The tools that read: the chat, the lore, the world, the story record, the cast, the prompt by part, the files, earlier sessions. A reading tool asked with a `question` gives you a reader's answer in place of a long text, when the answer is what you need and the text is not.
 - The tools that record: `world_apply`, `roll`, `story_record`, `cast_update`, `perceive`, `file_write`. Record what your task asks you to record, and nothing it does not.
+
+A tool these instructions name that is not in your own list is called through `tool_use`, by that name; `tool_search` finds it and says what it takes.
 
 ## Reading a draft
 

@@ -24,8 +24,9 @@ describe("the chat's state from RPE", () => {
     expect(state.get()).toMatchObject({ chatId: CHAT, view: null, status: "syncing", failed: null });
     await settle();
     expect(state.get()).toMatchObject({ chatId: CHAT, view: FIRST, status: "live", failed: null });
-    // The state is read of this chat; besides it only the chat's newest turn is asked for, for the run line.
-    expect(rpe.asked.every((call) => (call.key === "GET /api/v1/chats/:chat/state" || call.key === "GET /api/v1/chats/:chat/turns") && call.chat === CHAT)).toBe(true);
+    // The state is read of this chat; besides it only the chat's newest turn, for the run line, and its halted list, for Resume, are asked for.
+    expect(rpe.asked.every((call) => ["GET /api/v1/chats/:chat/state", "GET /api/v1/chats/:chat/turns", "GET /api/v1/chats/:chat/halted"].includes(call.key) && call.chat === CHAT)).toBe(true);
+    expect(rpe.asked.some((call) => call.key === "GET /api/v1/chats/:chat/halted")).toBe(true);
     state.stop();
   });
 

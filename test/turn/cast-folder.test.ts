@@ -80,8 +80,9 @@ test("the agent that plays a character keeps its own folder from turn to turn an
       delegate("Bram Tull"),
       () => calls(["file_read", { path: wren() }], ["file_find", { by: "grep", pattern: "late again" }], ["file_find", { by: "glob", pattern: "**/*" }]),
       { pieces: [{ text: "I look at the sea." }] },
-      // 11: the Author reads her folder, leaves her a note there, and lists it.
-      () => calls(["file_read", { path: wren() }], ["file_write", { path: `${folderOf("Wren Hale")}letter.md`, op: "write", text: "LETTER-AUTHOR A letter under the door." }], ["file_find", { by: "list", path: folderOf("Wren Hale") }]),
+      // 11: the Author reads her folder, leaves her a note there, and lists it; it holds file_write, and reaches file_read and file_find
+      // through tool_use.
+      () => calls(["tool_use", { name: "file_read", args: { path: wren() } }], ["file_write", { path: `${folderOf("Wren Hale")}letter.md`, op: "write", text: "LETTER-AUTHOR A letter under the door." }], ["tool_use", { name: "file_find", args: { by: "list", path: folderOf("Wren Hale") } }]),
       replying("Wren watches the water."),
       // Turn 2, and then its swipe: her diary is there in each.
       delegate("Wren Hale"),

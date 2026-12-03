@@ -6,6 +6,7 @@
 // words (`NOTICES`, `REPLY_ERRORS`). Every name is invented.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { basename } from "node:path";
 import type { Guidance, LinesPart, TemplatePart } from "../../src/app/guidance";
 import type { JsonValue } from "rp-harness/contract";
 import { openSet, type OpenSet, shippedTexts, split } from "./set";
@@ -24,6 +25,7 @@ const NOTICES: Record<string, Record<string, unknown>> = {
   file_changed: { path: "WRITING.md" },
   file_off: { path: "WRITING.md" },
   skills_changed: { listed: true },
+  workflows_changed: { listed: true },
   guidance_changed: { changed: "WRITING.md, TURN.md", off: "SIMULATION.md", skills: true },
   migrated_chat: { carried: "Its cast came over whole." },
   unplayed: { range: "12 to 14", why: [{ message: 13, why: "a restart cut off the earlier build's turn for it" }] },
@@ -43,7 +45,7 @@ const NOTICES: Record<string, Record<string, unknown>> = {
   panel_request: { what: "Add a quay", on: "the harbour", from: "palette", values: "name: Quay", action: "add-place", sent: true },
   player_edit: { is: { action: true }, what: "Pay, on Wren, 5 coin", changes: ["Wren's coin went from 3 to 5."], not_applied: ["A fact sealed."], unworded: 1 },
   player_inserted: { message: 7, new: "Wren walks in." },
-  depth_asked: { depth: "full", words: "Keep it short." },
+  depth_asked: { depth: "full", workflow: "full", words: "Keep it short." },
   swipe_asked: { mode: "afresh", words: "Start from the quay." },
   feedback_typed: { text: "Less talk, more quay.", position: "user" },
   approval_waiting: { tool: "world_apply", lane: "engine", turn: "t-4" },
@@ -209,7 +211,7 @@ describe("a row each of E.6: present, laid out as its row says, asking for nothi
     expect(text).toContain("- The last turn's work was still going when this one began, and was stopped where it stood. What it had recorded is kept.");
     expect(text).toContain("- Lore entries no indexing run has written lines for yet: 4.");
     expect(text).toContain("- A principal's base is older than a source bound to it:\n  - Wren: lore e-12 (\"Wren the ferrywoman\"), which defines their background\n  - Wren: card c-1, gone");
-    expect(text).toContain("- Growth that a character's own reflection proposed waits for your decision, for Wren, Bram. See `TURN.md`, \"A character's reflection proposed growth\".");
+    expect(text).toContain("- Growth that a character's own reflection proposed waits for your decision, for Wren, Bram. See the workflow `growth`, \"A character's reflection proposed growth\".");
     expect(text).toContain("- 3 message(s), 4 to 9, are out of the prompt with beats recorded and lie in no scene with a summary.");
     const none = part.render({ turn: { kind: "reply" }, story: facts.story, previous: { run: { stopped: { ".": 0 } } }, lore: { unindexed: { ".": 0 } }, cast: { growth: { proposed: { ".": 0 } } } } as never).text;
     expect(none).toContain("story.from is replies");
@@ -479,14 +481,15 @@ describe("a row each of E.6: present, laid out as its row says, asking for nothi
     expect(said["applied_advised"]).toBe("Done, though the world's rules say: {{reports}}");
   });
 
-  test("the composer's choices are the depths of TURN.md's header and the modes of SWIPE.md's, each described, and a swipe, a depth and a change awaiting the player are told as asked", async () => {
-    const depths = split(SHIPPED.get("TURN.md") ?? "").header?.["depths"] as Record<string, unknown>;
-    const modes = split(SHIPPED.get("SWIPE.md") ?? "").header?.["modes"] as Record<string, unknown>;
-    expect(Object.keys(depths)).toEqual(["direct", "assisted", "full"]);
+  test("the composer's choices are the workflows with a `when:` line and the modes of the workflow `swipe`'s header, each described, and a swipe, a depth and a change awaiting the player are told as asked", async () => {
+    const chosen = [...SHIPPED].filter(([path, text]) => path.startsWith("workflows/") && typeof split(text).header?.["when"] === "string").map(([path]) => basename(path, ".md"));
+    const modes = split(SHIPPED.get("workflows/swipe.md") ?? "").header?.["modes"] as Record<string, unknown>;
+    expect(chosen.sort()).toEqual(["assisted", "direct", "full"]);
     expect(Object.keys(modes)).toEqual(["another-telling", "afresh"]);
-    for (const said of [...Object.values(depths), ...Object.values(modes)]) expect(typeof said === "string" && said.length > 0).toBe(true);
-    // Each depth the header names is the one section 3 describes, by name.
-    for (const depth of Object.keys(depths)) expect((SHIPPED.get("TURN.md") ?? "").toLowerCase()).toContain(`**${depth}.**`);
+    for (const said of [...chosen.map((name) => split(SHIPPED.get(`workflows/${name}.md`) ?? "").header?.["when"]), ...Object.values(modes)]) expect(typeof said === "string" && said.length > 0).toBe(true);
+    // Each chosen workflow's body is its depth, by name; `TURN.md` describes none of them itself.
+    for (const name of chosen) expect(split(SHIPPED.get(`workflows/${name}.md`) ?? "").body.toLowerCase()).toContain(`**${name}.**`);
+    for (const name of chosen) expect((SHIPPED.get("TURN.md") ?? "").toLowerCase()).not.toContain(`**${name}.**`);
     const attempt = await template("turn-attempt");
     expect(attempt.render({ n: 1, turn: "t-2", reply: "Wren waved.", feedback: "Less talk, more quay." }).text).toContain("## What the player said about it\n\nLess talk, more quay.");
     expect(attempt.render({ n: 1, turn: "t-2", reply: "Wren waved." }).text).not.toContain("What the player said");

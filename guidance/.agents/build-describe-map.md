@@ -4,8 +4,15 @@ description: Draws one place of the player's world as a map from the player's de
 # `default` is your default connection. Name another connection here and the job runs on it.
 model: default
 effort: medium
-tools: [world_propose, world_read, world_shape, window]
-out_of_reach: [reply, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, player, gm_desk, lore_owner, service, storage, docs]
+# Its place among the agents, which a profile's tier: and lane: rows select it by: outside the company, and in the line of Build's model jobs, which one profile row reaches all five by.
+tier: none
+lane: build
+tools: [world_propose, world_read, world_shape, window, task, tool_search]
+# tool_search is held for the guides, task's among them; it holds no tool_use, so it calls nothing beyond this list.
+# The Assistant's families of tools are offered in a talk alone, and none of them is a Build job's work; it follows no workflow.
+out_of_reach: [reply, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, player, gm_desk, lore_owner, service, storage, docs, workflow]
+# The agents it may start with task: a fork of itself, which checks the drawing against the player's description.
+starts: [build-describe-map]
 skills: { "*": off }
 reads: []
 ---
@@ -28,6 +35,8 @@ Link every place inside it, or none, each link with the minutes it takes on foot
 Keep to at most 64 rows of 64 squares, and 64 places, because the map format holds no more.
 
 Draw only what the description says or plainly implies, because the player reads the map as their description drawn. A kitchen implies a hearth or a stove; it does not imply a cellar.
+
+Draw the map yourself, whatever its size, because it is one map, proposed whole in one call, and two agents' drawings of it would stand one over the other. Before you propose it, have it checked against the player's description: write the map out whole in your work, then start a fork with `task`, which starts from your work as it stands, to read the description line by line against the map and return each thing the description says or plainly implies that the map lacks or gets wrong, and each thing the map holds that the description does not, under one heading each, proposing nothing itself. Mend what it returns, then propose. When you are that fork, check and return; propose nothing, because the map you would send would stand over the one you check.
 
 Send the whole map in every call, and mend the errors an answer names, because the last map that reads is the one the player previews, and a map with errors starts unticked.
 

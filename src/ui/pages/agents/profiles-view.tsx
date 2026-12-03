@@ -31,6 +31,11 @@ function cellWords(value: JsonValue | undefined): string {
   return typeof value === "string" ? value : JSON.stringify(value);
 }
 
+/** The tiers or the agent's lanes the definitions in force name in their headers, each once, by name: what a profile's tier: and lane: rows select by. */
+export function namedOf(agents: readonly ListedDefinition[], key: "tier" | "lane"): string[] {
+  return [...new Set(agents.flatMap((a) => (a[key] === undefined ? [] : [a[key]])))].sort();
+}
+
 /** A name typed for a profile, with what is wrong with it said beside the field as it is typed. */
 function NameField(props: { label: string; value: string; onInput(value: string): void }) {
   const dot = dotProblem(props.value);
@@ -53,6 +58,8 @@ function ProfileOpen(props: ProfilesSectionProps & { name: string; rows: Readonl
   // Asked to remove it: the levels that name it, once read (null while they are read).
   const [asking, setAsking] = useState<{ levels: ProfileNaming[] | null } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  const tiers = namedOf(props.agents, "tier");
+  const lanes = namedOf(props.agents, "lane");
   const ask = (): void => {
     setAsking({ levels: null });
     props.naming(name).then(
@@ -125,7 +132,7 @@ function ProfileOpen(props: ProfilesSectionProps & { name: string; rows: Readonl
           <span class="label">A row for</span>
           <input class="lre-input" list={`rpe-selectors-${name}`} value={selector} spellcheck={false} placeholder="an agent, lane:…, tier:… or *" onInput={(e) => setSelector((e.currentTarget as HTMLInputElement).value)} />
           <datalist id={`rpe-selectors-${name}`}>
-            {["*", "lane:", "tier:", ...props.agents.map((a) => a.name)].map((s) => (
+            {["*", ...tiers.map((t) => `tier:${t}`), ...lanes.map((l) => `lane:${l}`), ...props.agents.map((a) => a.name)].map((s) => (
               <option key={s} value={s} />
             ))}
           </datalist>
@@ -161,7 +168,12 @@ function ProfileOpen(props: ProfilesSectionProps & { name: string; rows: Readonl
           Write the row
         </Button>
       </div>
-      <p class="rpe-meta">A row for an agent stands over its lane's, its tier's and every agent's. A lane: or tier: row matches no agent yet: agents are given lanes and tiers in a later update. A row written again for the same agent replaces the fields it sets.</p>
+      <p class="rpe-meta" data-named>
+        {`A row for an agent stands over its lane's, its tier's and every agent's. A row written again for the same agent replaces the fields it sets. `}
+        {tiers.length + lanes.length === 0
+          ? "No definition in force names a tier or a lane in its header, so a tier: or lane: row matches no agent here."
+          : `The definitions in force name the tiers ${tiers.join(", ") || "none"} and the agent's lanes ${lanes.join(", ") || "none"}.`}
+      </p>
       <div class="lre-inline rpe-wrap">
         <NameField label="Copy it as" value={copyAs} onInput={setCopyAs} />
         <Button size="sm" variant="ghost" busy={props.busy === `copy:${name}`} onClick={() => named(copyAs, (to) => props.press(`copy:${name}`, () => copyWrites(rows, to), `${name} is copied as ${to}.`))}>

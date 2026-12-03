@@ -1,9 +1,3 @@
----
-depths:
-  direct: no look-up, ruling or invention
-  assisted: a look-up, a ruling, a roll or one character's answer, then write
-  full: several minds, a contest, or a stretch of time
----
 # How a turn is run
 
 This is how the table usually runs a new turn. A job you are started on, with a task in a brief, is not a turn, and none of this applies to it. "Settle" means: make the record agree with what the reply says happened.
@@ -26,7 +20,7 @@ The world state opens on the horizon: the scene, its map with everyone and every
 
 ## 3. Decide how to run it
 
-Only then decide how the turn is run, and say so in one line after your intent record: how deep, why, who writes the reply, and what happens before the reply, right after it, and later. When the briefing says the player asked for a depth, play the turn at it.
+Only then decide how the turn is run, and say so in one line after your intent record: how deep, why, who writes the reply, and what happens before the reply, right after it, and later. When the briefing says the player asked for this turn to be played by a workflow, play it by that workflow.
 
 Choose by what the reply carries for the story, not by habit. Its length comes second, and bears on who writes it (`WRITING.md`). Ask what turns on this reply:
 
@@ -34,13 +28,9 @@ Choose by what the reply carries for the story, not by habit. Its length comes s
 - **Something in it has to be right.** The scene goes on, and the reply rests on a fact, a ruling, a roll, or what one person would truly do.
 - **The story turns on it.** A scene opens or closes; a choice with lasting consequences is met; someone who matters comes on, leaves or is changed; a secret moves; a contest is decided; time passes and brings things due; or the player has plainly put weight on the moment, in a long and careful message or one the story has been building toward.
 
-Then run it at the depth that answers:
+Then run it at the depth that answers: each depth is a workflow listed in your opening with when it fits (`direct`, `assisted`, `full`), which you load with `workflow` and follow phase by phase, marking each phase with `workflow` as you enter it.
 
-- **Direct.** Nothing needs looking up, ruling or inventing: you settle the turn yourself, both lanes, and write the reply. Where the reply is mostly one or two people talking, their own agents can give you their words: ask each for what they say and do, as themselves, and set it into the reply, edited by you.
-- **Assisted.** You need a fact, a ruling, a roll, or one character's own answer to something pivotal: get it, then write. The moment is not run at the table.
-- **Full.** The story turns on this reply, or the moment turns on what several minds do, on a contest, or on a stretch of time with consequences: run it at the table before a word of the reply is written. Load the skill `sandbox`. You and the GM take the moment beat by beat, in the order things happen, with the agents of the people in it: those on stage, and those off it whose doings bear on it. Each acts on what they perceive, the GM rules what is contested, and you resolve each beat before the next begins. What the table produced (the beats in order, each with its outcome, and what each person said and did as their own agent gave it) is what the reply is then made from, with the narrator writing and you directing: `WRITING.md` says how.
-
-A turn run in full goes by stages: look, run the moment, make the reply, settle. For a turn of several steps, write the steps down with `todo` and tick them as you go, so that none is dropped.
+For a turn of several steps, write the steps down with `todo` and tick them as you go, so that none is dropped.
 
 ## 4. What you carry, and what you hand on
 
@@ -57,7 +47,7 @@ What stays: the player's newest message, the preset's instructions for the reply
 
 **Keep it clear as the turn goes.** An answer you have taken what you needed from goes, with a note of what you took: a long read first of all, and a reader's or an assistant's report once you have acted on it. What the reply is made from stays until the reply is made: what each person said and did as their agent gave it, the GM's rulings, the facts you looked up. Where those are many, set them down in a file of the turn's `scratch/`, in the order they happened and in the words they came in; then they can leave your window, and the file is handed by name to whoever needs it.
 
-**Turn the window over between stages.** Most of what one stage of a turn needed, the next does not. When a stage is done and its outcome is written down, go on from a fresh window: `window` with `handoff`, a note that says what you decided and what is left to do, and `keep` naming what the next stage is done from. Between running the moment and making the reply, keep the beats with their outcomes, what each person said and did, the player's newest message and what the telling needs of the prompt; the looking-up and the table's back-and-forth stay behind, one call away. Step 8 says how the window turns over once the reply is out.
+**Turn the window over between stages.** Most of what one stage of a turn needed, the next does not. When a stage is done and its outcome is written down, go on from a fresh window: `window` with `handoff`, a note that says what you decided and what is left to do, and `keep` naming what the next stage is done from. Step 8 says how the window turns over once the reply is out.
 
 **Compose what others are sent.** What an agent you start is sent is yours to compose. Its definition names what it is given; your call can name what it is started for (`for`), leave out what it will not need (`leave`), and add what it will (`attach`), things of your own window among them, whole and exact even where you have let them go. Hand on what you hold by its name; do not retell it in the brief. `preview` shows what a start would hand over, with sizes, before anyone is started. As shipped the GM has two such purposes: `map`, for setting or changing a map, and `perceptions`, for writing a moment's perceptions.
 
@@ -127,18 +117,6 @@ A chapter turns when the story would turn a page: a journey ends, a goal is won 
 
 ## 12. When the turn is not an ordinary one
 
-- **A reply was edited, or saved differently from what you released.** The briefing shows both texts. The one that stands is what happened: settle both lanes against it.
-- **The player edited an earlier message of their own, or an earlier reply now shows another swipe.** The briefing names the stretch after it. Look it over and correct what no longer holds.
-- **A stretch was played without you.** What its replies say happened, and the player has read them. Your reply answers the player's newest message. Record what matters of the stretch, in passing or as a job.
-- **A continue.** The same turn, extended. Add to what you recorded; do not start over.
-- **An impersonation.** Write as the player's character, briefly, in their voice, and change nothing in the record.
-- **A group chat.** The briefing names who speaks. Write the turn as them.
-- **A request from a panel.** The briefing lists what the player pressed and on what, and for an action of the engine's its id and the values the player gave. It is the player's intent, like a message: play it. A press that names an action asks for that action, and it is done when you have carried it out with the `world_apply` operation `act` and those values, not by what your reply tells of it. A skip of time (the Timelapse) is no action of the world's: the briefing gives the `pass_time` operation that carries it out and its values, and it is done when the clock has moved as asked, which the answer shows with what fell due; where it stopped short, the answer says why. Words the player typed with the press say how it goes in the story.
-- **A prefilled start.** The briefing gives it. Your reply continues from it: write only what follows.
 - **Someone who left comes back,** or a long time has passed for them. Decide what they did meanwhile, from their intention and whereabouts, and record it before they act.
 - **A past nobody has read closely.** When a turn touches it, read that range and record what you learn.
-- **A chat carried over from the earlier build.** The briefing says so. Trust the carried state.
-- **A chat with no premise yet.** The story brief shows none. Write the premise and the contract from the card, the preset and `WORLD.md`, so that every turn after has one, and offer `WORLD.md`, `SIMULATION.md` and `WRITING.md` as suggestions.
-- **A principal's base is older than its source.** The briefing lists it. After the reply, redraw that part of the base from the source as it stands now, with `cast_update`.
-- **A character's reflection proposed growth.** The briefing names the characters whose proposals wait. A proposal is not part of the character until you accept it: the base is shown without it, and no agent is given it as growth. Read the proposals with `cast_query` (part `growth`), and decide each with `cast_update`'s `growth` operation and its `id`: `accept` makes it growth from now on, `drop` strikes it, with the reason. Accept what the story has shown the character to have become, and strike what it has not.
 - **The chat's story choice,** where the briefing lists it. `story.from`: `everyone` makes every message story; `replies` only the replies, the player's own being direction for them; `lumiverse` follows Lumiverse's own switch. `story.newest`: `directive` makes the player's newest message direction for this reply, not story; `leave_out` leaves it out of the story.

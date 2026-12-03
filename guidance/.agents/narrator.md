@@ -3,18 +3,21 @@ name: narrator
 description: Writes the prose of a reply from the Author's brief, on the prompt exactly as the chat application assembled it.
 model: default
 effort: medium
+# Its place in the company and its line of work, which a profile's tier and lane rows select it by: a head, of the reply's lane.
+tier: head
+lane: reply
 tools: [skill_load, window]
-# It holds skill_load and window alone, and so reaches no other tool by searching; the Assistant's families are named for a definition of your own made from this one.
-out_of_reach: [reply, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, player, gm_desk, lore_owner, service, storage, docs]
+# It holds skill_load and window alone, and so reaches no other tool by searching; the Assistant's families, and workflow, the Author's, are named for a definition of your own made from this one.
+out_of_reach: [reply, workflow, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, player, gm_desk, lore_owner, service, storage, docs]
 reads: [WRITING]
-# How each skill stands before it: prose-craft and voice on every reply, since every reply is prose and nearly every one gives someone words; the skills of a scene's telling (scene-craft, player-agency, genre, theme) and verse listed, to bring to mind when the brief calls for one; every skill of planning, the record and the Assistant's work off.
+# How each skill stands before it: prose-craft and voice on every reply, since every reply is prose and nearly every one gives someone words; player-agency in brief on every reply, since every reply leaves the player's character to the player, loaded whole when a brief calls for it; the other skills of a scene's telling (scene-craft, genre, theme) and verse listed, to bring to mind when the brief calls for one; every skill of planning, the record and the Assistant's work off.
 skills:
   "*": off
   prose-craft: always
   voice: always
   verse: listed
   scene-craft: listed
-  player-agency: listed
+  player-agency: brief
   genre: listed
   theme: listed
 given:

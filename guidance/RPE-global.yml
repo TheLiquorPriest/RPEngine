@@ -14,12 +14,11 @@ stack:
   layered:
     - AGENTS
 
-  # Instruction files added to the briefing for a kind of turn. They are read with TURN.md, not in
-  # place of it. Add a file, several, or none.
-  added:
-    swipe: [SWIPE]
-    regenerate: [SWIPE]
-    delete: [DELETE]
+  # Instruction files added to the briefing for a situation of a turn (its kind, such as swipe or
+  # delete, or what happened since), each situation with its list. They are read with TURN.md, not in
+  # place of it. Add a file, several, or none. Nothing ships here: a workflow names the situations it
+  # is handed for in its own header (workflows/swipe.md, workflows/delete.md).
+  added: {}
 
   # Files switched off, by name: an instruction file by its own name (WORLD), anything else by its
   # folder and name (rules/perceptions-owed). "Delete" on a shipped file in the Files page writes

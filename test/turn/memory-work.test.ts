@@ -186,7 +186,7 @@ test("a backlog: her agent is given the newest of what she perceived whole withi
 
 test("as a job, the Author starts the character definition for the principal it voiced: what its agent writes is taken in from the first turn that begins after the job ended", async () => {
   // The run ends with her perception still waiting for the job (its writes count from the next turn), which has it in hand: nothing reminds the Author of it.
-  const author: Answer[] = [...VOICED, calling("job_start", { agent: "character", plays: WREN, brief: BRIEF }), { pieces: [{ text: "Started." }] }, replying("The lamp turns.")];
+  const author: Answer[] = [...VOICED, calling("tool_use", { name: "job_start", args: { agent: "character", plays: WREN, brief: BRIEF } }), { pieces: [{ text: "Started." }] }, replying("The lamp turns.")];
   // Who has no perception of the second turn is not this test's: its reminder is off.
   const b = await openTurnBed({ off: ["rules/unsourced", "rules/perceptions-owed"], answers: routed(author, [TAKING_IN, { pieces: [{ text: "Taken in." }] }]) });
   beds.push(b);
@@ -272,7 +272,7 @@ test("memory-scene-end: a scene closed with a principal's perceptions waiting is
     calling("story_record", { operations: [{ op: "scene", close: true, summary: "The stranger asked after the boat." }] }),
     { pieces: [{ text: "Nothing more." }] },
     // The second turn begins with the reminder: a job for her, then the reply.
-    calling("job_start", { agent: "character", plays: WREN, brief: BRIEF }, "Wren's memory work, as the scene ended."),
+    calling("tool_use", { name: "job_start", args: { agent: "character", plays: WREN, brief: BRIEF } }, "Wren's memory work, as the scene ended."),
     { pieces: [{ text: "<reply>The lamp turns.</reply>" }] },
     replying("The sea is loud."),
   ];

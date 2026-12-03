@@ -12,7 +12,7 @@ import type { JsonValue, SettingView } from "../../../src/shared/api";
 import { SettingControl } from "../../../src/ui/pages/settings/controls";
 import { openPage, PageEvent, type PageElement } from "../kept/dom";
 
-const MODES = ["off", "listed", "always", "when"];
+const MODES = ["off", "listed", "brief", "always", "when"];
 
 const SKILLS: SettingView = {
   key: "agents.tidewatch.skills",
@@ -76,7 +76,7 @@ describe("a setting of choices", () => {
 
   test("what it takes is said in RPE's words, and a mapping with a value it does not take is refused by RPH's check", () => {
     const def = { key: "agents.tidewatch.skills", takes: { type: "choices" as const, values: MODES }, default: null, orNone: true as const, none: "as its definition says", levels: ["global" as const], perConnection: false, name: "Skills", about: "", effect: "turn" as const };
-    expect(takesWords(def)).toBe("a mapping of names, each to one of off, listed, always, when, or ~ for as its definition says");
+    expect(takesWords(def)).toBe("a mapping of names, each to one of off, listed, brief, always, when, or ~ for as its definition says");
     expect(takenValue(def, { tides: "always" }, def.key, true)).toEqual({ ok: true, value: { tides: "always" } });
     const refused = takenValue(def, { tides: "sometimes" }, def.key, true);
     expect(refused.ok).toBe(false);

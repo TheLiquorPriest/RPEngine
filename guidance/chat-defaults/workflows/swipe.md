@@ -3,6 +3,8 @@
 modes:
   another-telling: the same outcomes, told differently
   afresh: the turn run again from the start, with new rolls
+# Handed whole to the Author's briefing on a swipe or a regenerate.
+situations: [swipe, regenerate]
 ---
 # When the player swipes or regenerates
 

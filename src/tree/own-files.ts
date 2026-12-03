@@ -181,39 +181,47 @@ export class OwnFiles {
    * layout the splice does not follow, is refused in words.
    */
   async #changeList<T>(loc: ChatLocation, level: LayerLevel, key: string, parse: (value: unknown) => T[] | undefined, shown: string, next: (list: readonly T[]) => T[]): Promise<void> {
-    const layers = treeLayers();
-    const layer = layers.find((l) => l.level === level);
+    const config = await this.#config(loc, level, key);
+    await oneFileAtATime(config.disk, async () => {
+      const spliced = changedList((await readText(config.disk)) ?? "", config.path, key, parse, shown, next);
+      if (spliced === null) return;
+      await mkdir(dirname(config.disk), { recursive: true });
+      await writeWhole(config.disk, spliced);
+    });
+  }
+
+  /** The config of `level` in the chat's view, found; a refusal for a level that has none, or a folder where it stands. */
+  async #config(loc: ChatLocation, level: LayerLevel, key: string): Promise<FoundFile> {
+    const layer = treeLayers().find((l) => l.level === level);
     if (layer?.config === undefined) throw new RouteError(400, `The ${level} level has no config to write \`${key}\` in.`);
     const config = await this.found(loc, viewPath(level, [layer.config]));
     if (config.is === "folder") throw new RouteError(409, `${config.path} is a folder.`);
-    await oneFileAtATime(config.disk, async () => {
+    return config;
+  }
+
+  /**
+   * Carries the names of moved files in the config of `level`, in one write: each `stack.off` entry that names an item that is a key of
+   * `off` names that key's value in its place, and each `stack.pins` entry whose file is written as a key of `pins` names that key's value;
+   * each stays where it stands in its list, and the rest of the config, its comments and its layout, is kept. The config's text before is
+   * kept as an earlier version, as a save keeps it. With `expect`, the hash a read of the config gave, only if it is still as that read
+   * found it: else nothing is written and the refusal is a 409 that names its hash now. Nothing named changes nothing. The config's path,
+   * where it was written.
+   */
+  async carryNames(user: string, loc: ChatLocation, level: LayerLevel, off: ReadonlyMap<string, string>, pins: ReadonlyMap<string, string>, expect?: string): Promise<string | null> {
+    const config = await this.#config(loc, level, OFF_KEY);
+    return await oneFileAtATime(config.disk, async () => {
       const text = (await readText(config.disk)) ?? "";
-      // The list as the file writes it: a key written twice (`off` and `"off"`, which YAML reads as one) holds the names of both.
-      let written: unknown[];
-      const read: T[] = [];
-      try {
-        written = valuesAt(text, key.split("."), config.path);
-      } catch (error) {
-        throw new RouteError(409, error instanceof Error ? error.message : String(error));
+      if (expect !== undefined) {
+        const now = await hashOf(config.disk);
+        if (now !== expect) throw new RouteError(409, `${config.path} ${now === null ? "is gone" : "has changed"} since it was read: nothing was written.`, { hash: now });
       }
-      for (const value of written) {
-        const parsed = parse(value);
-        if (parsed === undefined) throw new RouteError(409, `\`${key}\` in ${config.path} is not ${shown}: make it one, then try again.`);
-        for (const item of parsed) if (!read.some((r) => JSON.stringify(r) === JSON.stringify(item))) read.push(item);
-      }
-      const now = next(read);
-      // A list written under two forms of its key is written back as one, whether or not the change alters it.
-      if (written.length <= 1 && JSON.stringify(now) === JSON.stringify(read)) return;
-      let spliced: string;
-      try {
-        spliced = withKeyAt(text, key.split("."), now, config.path);
-      } catch (error) {
-        // His file in a layout the splice does not follow: nothing is written, and the answer names the line.
-        if (error instanceof LayoutRefused) throw new RouteError(409, error.message);
-        throw error;
-      }
+      const spliced = carriedNamesText(text, config.path, off, pins);
+      if (spliced === text) return null;
+      if (text !== "") await this.#d.versions?.keep(user, writtenKey(this.#d.files, config.disk), heldOf(Buffer.from(text)), await fileVersionsKeptOf(loc));
       await mkdir(dirname(config.disk), { recursive: true });
       await writeWhole(config.disk, spliced);
+      await recordWritten(this.#d.writes, user, writtenKey(this.#d.files, config.disk), this.#d.now());
+      return config.path;
     });
   }
 
@@ -284,4 +292,52 @@ function conflict(error: unknown): never {
   const code = typeof error === "object" && error !== null && "code" in error ? String(error.code) : "";
   if (code === "ENOTDIR" || code === "EEXIST") throw new RouteError(409, "A file stands where a folder is needed.");
   throw error;
+}
+
+/**
+ * A config's text with the list at the dotted `key` changed: `next` is given the list as the file writes it (a key written twice, `off` and
+ * `"off"`, which YAML reads as one, holds the names of both) and answers the one to write; the rest of the text, its comments and its
+ * layout, is kept. Null where the list comes out as it was, written under one form of its key. A key that is not such a list, or a
+ * text in a layout the splice does not follow, is refused in words; nothing is written.
+ */
+function changedList<T>(text: string, where: string, key: string, parse: (value: unknown) => T[] | undefined, shown: string, next: (list: readonly T[]) => T[]): string | null {
+  let written: unknown[];
+  const read: T[] = [];
+  try {
+    written = valuesAt(text, key.split("."), where);
+  } catch (error) {
+    throw new RouteError(409, error instanceof Error ? error.message : String(error));
+  }
+  for (const value of written) {
+    const parsed = parse(value);
+    if (parsed === undefined) throw new RouteError(409, `\`${key}\` in ${where} is not ${shown}: make it one, then try again.`);
+    for (const item of parsed) if (!read.some((r) => JSON.stringify(r) === JSON.stringify(item))) read.push(item);
+  }
+  const now = next(read);
+  // A list written under two forms of its key is written back as one, whether or not the change alters it.
+  if (written.length <= 1 && JSON.stringify(now) === JSON.stringify(read)) return null;
+  try {
+    return withKeyAt(text, key.split("."), now, where);
+  } catch (error) {
+    // His file in a layout the splice does not follow: nothing is written, and the answer names the line.
+    if (error instanceof LayoutRefused) throw new RouteError(409, error.message);
+    throw error;
+  }
+}
+
+/**
+ * A config's text (`where` its path) with the names of moved files carried, as `carryNames` writes it: each `stack.off` entry that names an
+ * item that is a key of `off` names that key's value in its place, each `stack.pins` entry whose file is written as a key of `pins` names
+ * that key's value, each where it stands in its list, and the rest of the text, its comments and its layout, kept. A list that is not a
+ * plain list of names or of pins, or a layout the splice does not follow, is refused in words naming the cause and the line; nothing is
+ * written, so a carry can ask this before it writes anything.
+ */
+export function carriedNamesText(text: string, where: string, off: ReadonlyMap<string, string>, pins: ReadonlyMap<string, string>): string {
+  const layers = treeLayers();
+  const withOffs =
+    changedList(text, where, OFF_KEY, nameList, "a list of names", (names) => {
+      const carried = names.map((n) => off.get(writtenItem(n, layers)) ?? n);
+      return carried.filter((n, i) => carried.findIndex((m) => writtenItem(m, layers) === writtenItem(n, layers)) === i);
+    }) ?? text;
+  return changedList(withOffs, where, PINS_KEY, pinRecords, "a list of records, each with a file and an agent", (list) => list.map((p) => ({ ...p, file: pins.get(p.file) ?? p.file }))) ?? withOffs;
 }

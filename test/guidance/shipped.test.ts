@@ -24,9 +24,11 @@ const APPENDIX_E: readonly string[] = [
   "WRITING.md",
   "SIMULATION.md",
   "WORLD.md",
-  "SWIPE.md",
-  "DELETE.md",
+  "workflows/swipe.md",
+  "workflows/delete.md",
   "PRESET.md",
+  // Plan 3.2.2.2 §2.0: today's turn as workflows, the three the Author chooses and those its briefing is handed for a situation.
+  ...["direct", "assisted", "full", "edited", "earlier", "unplayed", "continue", "impersonate", "group", "request", "prefill", "migrated", "no-premise", "base-older", "growth"].map((name) => `workflows/${name}.md`),
   ".rules/perceptions.md",
   // E.3: in force, then the examples
   ".rules/perceptions-owed.md",
@@ -306,29 +308,69 @@ test("the shipped definitions are App. C's nine, series 3.2's two profiles and B
   expect([...SHIPPED.keys()].filter((path) => path.startsWith(".agents/")).map((path) => basename(path, ".md")).sort()).toEqual([...AGENTS, ...PROFILES, ...BUILD_JOBS].sort());
 });
 
+/** Each shipped definition's tier and lane (plan 3.2.2.2 §2.0): the company's tiers, `none` outside it; `none` for no lane, `build` for Build's five. */
+const PLACES: Record<string, { tier: string; lane: string }> = {
+  author: { tier: "top", lane: "none" },
+  gm: { tier: "head", lane: "gm" },
+  keeper: { tier: "head", lane: "record" },
+  narrator: { tier: "head", lane: "reply" },
+  character: { tier: "cast", lane: "cast" },
+  "author-assistant": { tier: "staff", lane: "none" },
+  historian: { tier: "staff", lane: "record" },
+  indexer: { tier: "staff", lane: "none" },
+  mapper: { tier: "staff", lane: "none" },
+  reader: { tier: "staff", lane: "none" },
+  assistant: { tier: "none", lane: "none" },
+  ...Object.fromEntries(BUILD_JOBS.map((name) => [name, { tier: "none", lane: "build" }])),
+};
+
+test("every shipped definition names its tier and its lane", async () => {
+  for (const name of [...AGENTS, ...PROFILES, ...BUILD_JOBS]) {
+    const definition = await guidance.definition(name);
+    expect({ name, tier: definition?.tier, lane: definition?.lane }).toEqual({ name, ...PLACES[name] });
+  }
+});
+
+test("the mapper and Build's five hold `task`, and start only themselves", async () => {
+  for (const name of ["mapper", ...BUILD_JOBS]) {
+    const definition = await guidance.definition(name);
+    expect({ name, task: definition?.tools.includes("task"), starts: definition?.starts }).toEqual({ name, task: true, starts: [name] });
+  }
+});
+
+/** The tools the Author reaches with `tool_search` and `tool_use` and does not hold (plan 3.2.2.2 §2.0): none of their families is out of its reach. */
+const AUTHOR_SEARCHED = ["chat_read", "chat_search", "lore_search", "archive_search", "web_search", "agent_message", "file_read", "file_find", "job_start", "suggest", "world_search", "roll"];
+
 test("the reader holds no tool and starts nobody, and the Author's assistant holds no tool that writes to the player or starts another kind of agent", async () => {
   const reader = await guidance.definition("reader");
   expect({ tools: reader?.tools, starts: reader?.starts }).toEqual({ tools: [], starts: [] });
   const assistant = await guidance.definition("author-assistant");
   expect(assistant?.starts).toEqual(["author-assistant"]);
   for (const tool of ["write_reply", "reply_release", "delegate", "agent_message", "job_start", "suggest"]) expect({ tool, held: assistant?.tools.includes(tool) }).toEqual({ tool, held: false });
-  // What it reads and records with is the Author's own.
+  // What it reads and records with is the Author's own, held or reached by search.
   const author = await guidance.definition("author");
-  for (const tool of assistant?.tools ?? []) if (tool !== "ask_author") expect({ tool, authors: author?.tools.includes(tool) }).toEqual({ tool, authors: true });
+  for (const tool of assistant?.tools ?? []) if (tool !== "ask_author") expect({ tool, authors: author?.tools.includes(tool) === true || AUTHOR_SEARCHED.includes(tool) }).toEqual({ tool, authors: true });
 });
 
-test("the Author's fixed tools, as RPH's loader reads them, are §6.8's thirty with `reply_edit`, `window` and `task`, name for name", async () => {
+test("the Author's fixed tools, as RPH's loader reads them, are the twenty-two its turns use most, the reply's three among them, name for name", async () => {
   const fixed = [
-    "prompt", "chat_read", "chat_search", "lore_read", "lore_search", "archive_search", "web_search", "gap_check", "delegate", "agent_message",
-    "write_reply", "reply_release", "file_read", "file_find", "file_write", "skill_load", "job_start", "suggest", "todo", "tool_search", "tool_use",
-    "world_query", "world_search", "world_apply", "roll", "story_query", "story_record", "cast_query", "cast_update", "perceive",
-    // RPH 1.2.1.3.05: a part of the reply's draft mended in place.
-    "reply_edit",
-    // Plan 3.2 §7.2 and §7.3: every agent's means over its own window, and of splitting its work.
-    "window", "task",
+    "window", "workflow", "skill_load", "todo", "tool_search", "tool_use", "delegate", "task",
+    // The reply's three stay declared (the lead's ruling): a reply that cannot be released costs more than the tokens.
+    "write_reply", "reply_edit", "reply_release",
+    "gap_check", "prompt", "lore_read", "file_write", "world_query", "world_apply", "story_query", "story_record", "cast_query", "cast_update", "perceive",
   ];
-  expect(fixed).toHaveLength(33);
-  expect([...((await guidance.definition("author"))?.tools ?? [])].sort()).toEqual([...fixed].sort());
+  expect(fixed).toHaveLength(22);
+  const author = await guidance.definition("author");
+  expect([...(author?.tools ?? [])].sort()).toEqual([...fixed].sort());
+  for (const tool of AUTHOR_SEARCHED) expect({ tool, held: author?.tools.includes(tool) }).toEqual({ tool, held: false });
+});
+
+test("every shipped definition but the Author's keeps the family `workflow` out of its reach", async () => {
+  for (const name of [...AGENTS, ...PROFILES, ...BUILD_JOBS]) {
+    const definition = await guidance.definition(name);
+    const holds = definition?.tools.includes("workflow") === true;
+    expect({ name, holds, kept: definition?.outOfReach.includes("workflow") }).toEqual({ name, holds: name === "author", kept: name !== "author" });
+  }
 });
 
 test("the author-assistant holds `reply_edit` by name, though its family `reply` is kept out of what its search finds", async () => {

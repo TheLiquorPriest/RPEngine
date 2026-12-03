@@ -3,7 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import { h } from "preact";
 import { FiringLine, thenWords } from "../../src/ui/pages/rules/firings";
-import { namesOf, ruleFileOf, triggerWords } from "../../src/ui/pages/rules/header";
+import { namesOf, ruleFileOf, triggerWords, whereWords, withAgents } from "../../src/ui/pages/rules/header";
 import { sortedRules, whyWords } from "../../src/ui/pages/rules";
 import type { RuleView } from "../../src/shared/api";
 import { expand, textOf } from "./vnodes";
@@ -25,6 +25,21 @@ describe("a rule's header in words", () => {
     expect(triggerWords(pattern.fields)).toContain("stops the call");
     expect(triggerWords(ruleFileOf("---\nagents: all\nturns: [swipe]\n---\nt").fields)).toContain("swipe");
     expect(triggerWords(ruleFileOf("no header at all").fields)).toContain("every turn");
+  });
+
+  test("a row says whom the rule is for, what triggers it, what it needs and the skills it puts; a list written a line an item reads as one", () => {
+    const file = ruleFileOf(`---\nagents:\n  - gm\n  - keeper\nneeds: [skills/vehicles]\nat: run-start\nfact: scene.aboard > 0\n---\nt`);
+    expect(namesOf(file.fields.get("agents"))).toEqual(["gm", "keeper"]);
+    expect(whereWords(rule("aboard", { agents: ["gm", "keeper"], skills: ["vehicles"] }), file.fields)).toBe("for gm, keeper · at the start of each of its runs while scene.aboard > 0 · needs skills/vehicles · puts the skill vehicles");
+    expect(whereWords(rule("quiet", { trigger: "pattern" }), null)).toBe("for every agent · when its pattern is found");
+  });
+
+  test("whom a rule is for is rewritten in its agents: line alone, every other line and the text as they were", () => {
+    const flow = "---\r\ndescription: d\r\nagents: [author]\r\nat: run-end\r\n---\r\nBody\r\n";
+    expect(withAgents(flow, ["gm", "keeper"])).toBe("---\r\ndescription: d\r\nagents: [gm, keeper]\r\nat: run-end\r\n---\r\nBody\r\n");
+    expect(withAgents("---\nagents:\n  - gm\n  - keeper\nat: run-end\n---\nB", "all")).toBe("---\nagents: all\nat: run-end\n---\nB");
+    expect(withAgents("---\ndescription: d\n---\nB", ["gm"])).toBe("---\nagents: [gm]\ndescription: d\n---\nB");
+    expect(withAgents("No header", ["gm"])).toBe("---\nagents: [gm]\n---\nNo header");
   });
 });
 

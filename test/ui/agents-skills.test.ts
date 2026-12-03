@@ -1,21 +1,22 @@
 // The Agents page's Skills, from an invented reply of `GET /api/v1/agents/skills` and invented settings: the grid of skills by agents
-// with each cell's mode, where it comes from and what `always` costs; a cell changed writes `agents.<definition>.skills` at the level
-// the page is set to, that level's other choices kept; `when` is shown with its rules, linked to the Rules page and not changed here;
-// "Back to the shipped choice" takes his choice away at each level that makes it; an agent that cannot load skills says so; and in the
-// drawer, one agent at a time. Every name is invented.
+// with each cell's mode, where it comes from and what Always and In brief add; a cell changed writes `agents.<definition>.skills` at the
+// level the page is set to, that level's other choices kept; `when` is set like any mode and shown with its rules, linked to the Rules
+// page; a row set for every agent or for the agents chosen, and a column for every skill of one agent, in one press; "Back to the shipped
+// choice" takes his choice away at each level that makes it; an agent that cannot load skills says so; and in the drawer, one agent at a
+// time. Every name is invented.
 
 import { describe, expect, test } from "bun:test";
 import { h } from "preact";
 import type { AgentSkillsReply, DefinitionSkill, JsonValue, LayerLevel, SettingView } from "../../src/shared/api";
-import { backWrites, cellWrite, costWords, fromWords, SkillsView, type SkillsViewProps } from "../../src/ui/pages/agents/skills";
+import { backWrites, cellWrite, costWords, fromWords, type ManyPress, manyWrites, modeCostWords, SkillsView, type SkillsViewProps, usedWhere } from "../../src/ui/pages/agents/skills";
 import { elements, expand, press, textOf } from "./vnodes";
 
-const shipped = (definition: string, skill: string, mode: DefinitionSkill["mode"], rules: DefinitionSkill["rules"] = []): DefinitionSkill => ({ definition, skill, mode, from: { by: "header", entry: skill, level: "shipped", path: `.agents/${definition}.md` }, rules });
+const shipped = (definition: string, skill: string, mode: DefinitionSkill["mode"], rules: DefinitionSkill["rules"] = []): DefinitionSkill => ({ definition, skill, mode, from: { by: "header", entry: skill, level: "shipped", path: `.agents/${definition}.md` }, rules, phases: [] });
 
 const REPLY: AgentSkillsReply = {
   chat: "chat-harbour",
   skills: [
-    { name: "tides", description: "When the tide turns at the harbour mouth.", level: "global", tokens: 420 },
+    { name: "tides", description: "When the tide turns at the harbour mouth.", level: "global", tokens: 420, briefTokens: 90 },
     { name: "voice", description: "How a character sounds.", level: "shipped", tokens: 1800 },
   ],
   definitions: [
@@ -23,7 +24,7 @@ const REPLY: AgentSkillsReply = {
     { name: "narrator", loads: false },
   ],
   cells: [
-    { definition: "keeper", skill: "tides", mode: "always", from: { by: "setting", entry: "tides", level: "chat", path: "RPE.yml" }, rules: [] },
+    { definition: "keeper", skill: "tides", mode: "always", from: { by: "setting", entry: "tides", level: "chat", path: "RPE.yml" }, rules: [], phases: [] },
     shipped("keeper", "voice", "listed"),
     shipped("narrator", "tides", "off"),
     shipped("narrator", "voice", "when", [{ name: "speak-in-verse", path: ".rules/speak-in-verse.md", level: "shipped", trigger: "pattern" }]),
@@ -83,6 +84,10 @@ function view(over: Partial<SkillsViewProps> = {}) {
     onWrite: (key, level, value, none) => done.push(["write", key, level, value, none]),
     onTakeAway: (key, level) => done.push(["away", key, level]),
     onRule: (name) => done.push(["rule", name]),
+    chosen: new Set<string>(),
+    onChoose: (names, on) => done.push(["choose", names, on]),
+    onMany: (asked: ManyPress) => done.push(["many", asked]),
+    many: { busy: false, said: null, problem: null },
     ...over,
   };
   const tree = expand(h(SkillsView, props));
@@ -98,7 +103,8 @@ describe("the Skills grid", () => {
     expect(elements(tree).filter((e) => e.type === "tr" && e.props["data-skill"] !== undefined).map((e) => e.props["data-skill"])).toEqual(["tides", "voice"]);
     // His own skill is in the grid like a shipped one, marked his, with its size.
     expect(text).toContain("tides yours");
-    expect(text).toContain("420 tokensWhen the tide turns at the harbour mouth.");
+    expect(text).toContain("420 tokens whole, 90 in briefWhen the tide turns at the harbour mouth.");
+    expect(text).toContain("1,800 tokens whole, no brief");
     const kept = cellOf(tree, "keeper/tides");
     expect(textOf(kept)).toContain("+420 tokens on every call");
     expect(textOf(kept)).toContain("your choice for this chat");
@@ -121,13 +127,50 @@ describe("the Skills grid", () => {
     expect(cellWrite(SETTINGS[1], "character", "voice", "listed")).toEqual({ level: "character", value: { voice: "listed" } });
   });
 
-  test("`when` is shown with the rules that give it, linked to the Rules page, and not changed here", () => {
+  test("`when` is set like any mode, and shown with the rules that give it, linked to the Rules page", () => {
     const { tree, done } = view();
     const when = cellOf(tree, "narrator/voice");
-    expect(elements(when).some((e) => e.type === "select")).toBe(false);
-    expect(textOf(when)).toContain("When a rule puts it");
+    const select = elements(when).find((e) => e.type === "select");
+    expect(elements(select).filter((e) => e.type === "option").map((e) => e.props.value)).toEqual(["off", "listed", "brief", "always", "when"]);
+    expect(textOf(when)).toContain("Put before it by the rule");
     press(when, "speak-in-verse");
     expect(done).toEqual([["rule", "speak-in-verse"]]);
+  });
+
+  test("a skill's row is set for every agent, or for the agents chosen, and an agent's column for every skill, each in one press", () => {
+    const pick = (tree: unknown, label: string, value: string) => {
+      const select = elements(tree).find((e) => e.type === "select" && e.props["aria-label"] === label);
+      (select?.props.onChange as (event: { currentTarget: { value: string } }) => void)({ currentTarget: { value } });
+    };
+    const all = view({ level: "chat" });
+    pick(all.tree, "voice for every agent", "brief");
+    pick(all.tree, "Every skill of keeper", "off");
+    expect(all.done).toEqual([
+      ["many", { agents: ["keeper", "narrator"], skills: ["voice"], mode: "brief", words: "voice In brief for every agent, for this chat" }],
+      ["many", { agents: ["keeper"], skills: ["tides", "voice"], mode: "off", words: "every skill Off for keeper, for this chat" }],
+    ]);
+    // With none chosen, no row offers "for the agents chosen"; with some, each row does.
+    expect(elements(all.tree).some((e) => e.props["aria-label"] === "tides for the agents chosen")).toBe(false);
+    const some = view({ chosen: new Set(["narrator"]) });
+    pick(some.tree, "tides for the agents chosen", "listed");
+    expect(some.done).toEqual([["many", { agents: ["narrator"], skills: ["tides"], mode: "listed", words: "tides Listed for narrator, for every chat" }]]);
+    // One write of the level's file: each agent's choices there, the others kept.
+    expect(manyWrites(SETTINGS, "global", ["keeper", "narrator"], ["research"], "listed")).toEqual([
+      { key: "agents.keeper.skills", value: { voice: "off", tides: "listed", research: "listed" } },
+      { key: "agents.narrator.skills", value: { research: "listed" } },
+    ]);
+  });
+
+  test("what each mode adds to every call, and where a skill is used", () => {
+    expect(modeCostWords("brief", { tokens: 420, briefTokens: 90 })).toBe("+90 tokens on every call, the whole on load");
+    expect(modeCostWords("brief", { tokens: 420 })).toContain("no brief written");
+    expect(modeCostWords("always", { tokens: 420 })).toBe("+420 tokens on every call");
+    const used = usedWhere([
+      { ...shipped("keeper", "sandbox", "listed"), phases: [{ workflow: "full", phase: "moment", path: "workflows/full.md", level: "shipped" }] },
+      shipped("gm", "sandbox", "brief", [{ name: "fight-open", path: ".rules/fight-open.md", level: "shipped", trigger: "always" }]),
+      shipped("narrator", "sandbox", "off"),
+    ]);
+    expect(used).toEqual({ listed: ["keeper"], brief: ["gm"], always: [], rules: ["fight-open"], phases: ["full, its phase moment"] });
   });
 
   test("Back to the shipped choice takes his choice for the cell away at each level of his that makes it", () => {

@@ -12,12 +12,12 @@ import { publicText } from "../../shared/secret-marks";
 import type { LoreEntryDef, WorldDoc } from "../../shared/world";
 import type { WorldService } from "../../worlds/service";
 import type { BuildBooks } from "../lore/books";
-import { addDrop, checkProposals, type DropCounts, dropSummary, entryTitle, kindsGiven, type ProposalMode, readProposals, type Say, sayOr } from "./checks";
+import { addDrop, checkProposals, type DropCounts, dropSummary, entryTitle, kindsGiven, type ProposalMode, proposalKey, readProposals, type Say, sayOr } from "./checks";
 import { JobError } from "./home";
-import { checkIndexProposals, keptText, readIndexProposals } from "./index-text";
+import { checkIndexProposals, indexGroup, keptText, readIndexProposals } from "./index-text";
 import type { JobLimits } from "./limits";
 import { mapGiven, mapProposal, type MapAnswer, problemLines, readMapAnswer, readMapRequest } from "./map";
-import { checkRoutineReply, finishRoutines, laterOver, loreCutMessage, type RoutineCandidate, type RoutineJobInput, routineGiven, routinePass, routineScope } from "./routines";
+import { checkRoutineReply, finishRoutines, laterOver, loreCutMessage, type RoutineCandidate, type RoutineJobInput, routineGiven, routinePass, routineScope, sameKey } from "./routines";
 
 export type ModelKind = "import_lore" | "index_text" | "refine" | "describe_map" | "propose_routines";
 
@@ -33,8 +33,8 @@ export interface KindRun {
   given: JsonObject;
   /** The fields its brief's line is filled with, beside the world's id and name. */
   fields: Record<string, string | number>;
-  /** One call of `world_propose`, checked against the draft as it stands now; what it made is kept. What it says is in the words of `say`. */
-  propose(args: JsonObject, say: Say): Promise<Proposed>;
+  /** One call of `world_propose` by the agent `by` (its handle: the job's agent, or a piece it started), checked against the draft as it stands now; what it made is kept, with who made it. What it says is in the words of `say`. */
+  propose(args: JsonObject, say: Say, by: string): Promise<Proposed>;
   /** The proposals so far, checked, as the review shows them. */
   proposals(say: Say): JobProposal[];
   /** What the job ends with; `cut`: its agent stopped at one of RPH's limits. */
@@ -78,18 +78,38 @@ function droppedBy(before: DropCounts, after: DropCounts, say: Say): JsonObject[
 }
 
 /**
+ * Who made each of a job's proposals, by what makes two the same (`same`; `shown`, the id the agent knows it by): each call's proposals
+ * are noted with their maker, and what one stood over that another agent of the job made is answered in the part's `propose_replaced`
+ * line, the id and that agent's handle, so that a piece of the job sees it stood over another's work. Nothing is refused: the later stands.
+ */
+function makers() {
+  const made = new Map<string, string>();
+  return (proposals: readonly { same: string; shown: string }[], by: string, say: Say): JsonObject => {
+    const over = new Map<string, string>();
+    for (const { same, shown } of proposals) {
+      if (same === "") continue;
+      const was = made.get(same);
+      if (was !== undefined && was !== by && !over.has(shown)) over.set(shown, was);
+      made.set(same, by);
+    }
+    return over.size === 0 ? {} : { replaced: [...over].map(([id, agent]) => sayOr(say, "propose_replaced", { id, agent })) };
+  };
+}
+
+/**
  * Import and Refine: proposals of people, places, routes and every pack's kinds, each call's checked with all the job made so far (a
  * later proposal of the same id stands over the earlier), answered with how many stand and what was dropped and why.
  */
 function proposing(from: KindStart, mode: ProposalMode, review: (draft: WorldDoc, raw: readonly JobProposal[], drops: DropCounts) => JobProposal[], given: JsonObject, fields: Record<string, string | number>): KindRun {
   const raw: JobProposal[] = [];
+  const made = makers();
   let calls = 0;
   let last: WorldDoc | null = null;
   const draft = async (): Promise<WorldDoc> => (last = await from.worlds.worlds.working(from.world, from.user));
   return {
     given,
     fields,
-    async propose(args, say) {
+    async propose(args, say, by) {
       const doc = await draft();
       const call = `call${++calls}`;
       // A proposal that cites no source stays unlinked rather than borrowing the call's name.
@@ -99,7 +119,8 @@ function proposing(from: KindStart, mode: ProposalMode, review: (draft: WorldDoc
       raw.push(...fresh);
       const after: DropCounts = new Map();
       const kept = review(doc, raw, after);
-      return { answer: { read: fresh.length, standing: kept.length, dropped: droppedBy(before, after, say) }, unusable: fresh.length === 0 };
+      const replaced = made(fresh.map((p) => ({ same: `${p.collection}:${proposalKey(p.key)}`, shown: proposalKey(p.key) })), by, say);
+      return { answer: { read: fresh.length, standing: kept.length, dropped: droppedBy(before, after, say), ...replaced }, unusable: fresh.length === 0 };
     },
     proposals: () => (last === null ? [] : review(last, raw, new Map())),
     end(_cut, say) {
@@ -183,6 +204,7 @@ const indexText: ModelKindDef = {
     // Indexing reads the draft, so entries already there (applied from an earlier run) are not proposed again.
     const draft = await from.worlds.worlds.working(from.world, from.user);
     const raw: JobProposal[] = [];
+    const made = makers();
     let calls = 0;
     let last = draft;
     return {
@@ -195,7 +217,7 @@ const indexText: ModelKindDef = {
         text,
       },
       fields: { chars: text.length },
-      async propose(args, say) {
+      async propose(args, say, by) {
         last = await from.worlds.worlds.working(from.world, from.user);
         const fresh = readIndexProposals(args.entries, `call${++calls}`);
         const before: DropCounts = new Map();
@@ -203,7 +225,8 @@ const indexText: ModelKindDef = {
         raw.push(...fresh);
         const after: DropCounts = new Map();
         const kept = checkIndexProposals(last, raw, from.limits.proposals, after);
-        return { answer: { read: fresh.length, standing: kept.length, dropped: droppedBy(before, after, say) }, unusable: fresh.length === 0 };
+        const replaced = made(fresh.map((p) => ({ same: indexGroup(p), shown: isRecord(p.value) && typeof p.value.title === "string" ? p.value.title : p.key })), by, say);
+        return { answer: { read: fresh.length, standing: kept.length, dropped: droppedBy(before, after, say), ...replaced }, unusable: fresh.length === 0 };
       },
       proposals: () => checkIndexProposals(last, raw, from.limits.proposals),
       end(_cut, say) {
@@ -228,16 +251,18 @@ const describeMap: ModelKindDef = {
     const draft = await from.worlds.worlds.working(from.world, from.user);
     const request = readMapRequest(draft, from.input);
     let best: (MapAnswer & { map: NonNullable<MapAnswer["map"]> }) | null = null;
+    const made = makers();
     return {
       given: mapGiven(draft, request),
       fields: { place: request.scope, map: request.mapId },
-      async propose(args, say) {
+      async propose(args, say, by) {
         const doc = await from.worlds.worlds.working(from.world, from.user);
         const answer = readMapAnswer(doc, request, args.map ?? null);
         const errors = answer.problems.filter((p) => p.severity === "error");
         // The last map that reads stands; the problems it has are the agent's to fix.
         if (answer.map !== null) best = { ...answer, map: answer.map };
-        return { answer: { map: answer.map !== null, errors: problemLines(errors, say), warnings: problemLines(answer.problems.filter((p) => p.severity !== "error"), say) }, unusable: answer.map === null };
+        const replaced = answer.map === null ? {} : made([{ same: request.mapId, shown: request.mapId }], by, say);
+        return { answer: { map: answer.map !== null, errors: problemLines(errors, say), warnings: problemLines(answer.problems.filter((p) => p.severity !== "error"), say), ...replaced }, unusable: answer.map === null };
       },
       proposals: (say) => (best === null ? [] : [mapProposal(request, best, say)]),
       end(_cut, say) {
@@ -281,13 +306,15 @@ const proposeRoutines: ModelKindDef = {
     if (pass.owners.length === 0) throw new Error(request.owners ? `none of the named people or groups is one the job may read; secret ones and the player character aren't proposed for${unread ? `. ${unread}` : ""}` : request.after ? `no one comes after ${request.after}: the last pass read everyone` : "the world has no people or groups the job may read; secret ones and the player character aren't proposed for");
     if (pass.batch.owners.length === 0) throw new Error(loreCutMessage(scope, pass.cut, from.limits.loreTokens) ?? "no one has a sheet field or a lore entry to go on: write about their days in the lore or their sheets first");
     let candidates: RoutineCandidate[] = [];
+    const made = makers();
     return {
       given: routineGiven(scope, pass),
       fields: { people: pass.batch.owners.length },
-      async propose(args, say) {
+      async propose(args, say, by) {
         const check = checkRoutineReply(scope, pass.batch, args, say);
         candidates = laterOver(candidates, check.candidates);
-        return { answer: { ...(check.problem === null ? {} : { problem: sayOr(say, `unusable_${check.problem.why}`, check.problem.fields) }), read: check.candidates.length, toFix: check.fixable }, unusable: check.problem !== null };
+        const replaced = made(check.candidates.map((c) => ({ same: sameKey(c), shown: `${c.owner}: ${c.block?.id ?? c.schedule?.id ?? c.label}` })), by, say);
+        return { answer: { ...(check.problem === null ? {} : { problem: sayOr(say, `unusable_${check.problem.why}`, check.problem.fields) }), read: check.candidates.length, toFix: check.fixable, ...replaced }, unusable: check.problem !== null };
       },
       proposals: () => finishRoutines(scope, candidates).slice(0, from.limits.proposals),
       end(_cut, say) {

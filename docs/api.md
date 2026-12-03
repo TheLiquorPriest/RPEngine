@@ -2128,7 +2128,7 @@ The exact stack an agent gets in a chat, part by part, each with the file it com
 
 ### `GET /api/v1/files-updates`
 
-The user's own files that stand behind the shipped files of their names: each a copy made from a shipped text that updates have changed since or taken away, so what they brought is not in it and does not reach his agents. For each: where it is, when the update came, how much it changed, whether its changes would merge into the copy cleanly or leave places to settle, whether the copy is the shipped text unchanged, and whether he settled it already. Of the user's own level and the levels of the chat named, or of every chat's with none; only each level's top and its folders of guidance are read. With `path`, one file alone, with the update's changes line by line and the merged text. Nothing is written.
+The user's own files that stand behind the shipped files of their names: each a copy made from a shipped text that updates have changed since or taken away, so what they brought is not in it and does not reach his agents. For each: where it is, when the update came, how much it changed, whether its changes would merge into the copy cleanly or leave places to settle, whether the copy is the shipped text unchanged, and whether he settled it already. A copy of a shipped file the shippers' moves lists move to a new name is listed with the new place at its own level and what carrying it there comes to (whether a file of his stands there already, the names of his config it carries, the merge at the new name); one of a file they split, with where its parts went; and what of the lists is offered nothing, with why. Of the user's own level and the levels of the chat named, or of every chat's with none; only each level's top and its folders of guidance are read. With `path`, one file alone, with the update's changes line by line and the merged text. Nothing is written.
 
 | | |
 |---|---|
@@ -2141,7 +2141,7 @@ The user's own files that stand behind the shipped files of their names: each a 
 
 ### `POST /api/v1/files-updates/apply`
 
-Does with an update that waits for one of the user's own files what he chose: `merge` writes his file with the update's changes brought into it (the text before is kept as an earlier version), and where the merge leaves places to settle writes nothing and answers the merged text with them marked; `shipped` takes his file away so the shipped one is in force, his text kept as an earlier version; `keep` leaves his file as it is and settles the update for it, until a later one changes the shipped file; `text` writes a text he settled by hand. A copy he never changed, and a merge that comes out the shipped file itself, are taken away as `shipped` does. A file that changed since `expect` was read is answered 409 with its `hash` now, and nothing is done.
+Does with an update that waits for one of the user's own files what he chose: `merge` writes his file with the update's changes brought into it (the text before is kept as an earlier version), and where the merge leaves places to settle writes nothing and answers the merged text with them marked; `shipped` takes his file away so the shipped one is in force, his text kept as an earlier version; `keep` leaves his file as it is and settles the update for it, until a later one changes the shipped file; `text` writes a text he settled by hand; `carry`, for a copy of a shipped file the shippers' moves lists move to a new name, writes the merge (or with `text` the text he settled) at the new name at his own level, carries his config's names of the old item, and takes the copy away where it stood, its text kept as an earlier version; where the merge leaves places to settle it writes nothing and answers the merged text, and a file of his at the new place is never written over. A copy he never changed, and a merge that comes out the shipped file itself, are taken away as `shipped` does. A file that changed since `expect` was read is answered 409 with its `hash` now, and nothing is done.
 
 | | |
 |---|---|
@@ -2861,6 +2861,19 @@ Every definition in force for a chat, or for none: its file, level, what it repl
 | Body | none |
 | Reply | [`AgentsReply`](#agentsreply) |
 
+### `GET /api/v1/agents/:agent/handed`
+
+What an agent is handed before it does anything in a chat, part by part: each part of its opening with its characters and tokens (those the briefing is handed for a situation listed with their situations, not counted), the block whole, each tool of its fixed list and the list whole against the most the user allows, their sum, and a lead's kept block and list where its session is open.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `agent` |
+| Query | `chat` (may be left out): `string`, The chat whose stack of definitions is read; left out, the shipped level and the user's own |
+| Body | none |
+| Reply | [`Handed`](#handed) |
+
 ### `GET /api/v1/agents/:agent/tools`
 
 The fixed list of tools an agent's requests carry in a chat, as declared and counted in tokens, and every tool the registry holds there, so one a definition lists and nobody registers can be told.
@@ -2874,9 +2887,22 @@ The fixed list of tools an agent's requests carry in a chat, as declared and cou
 | Body | none |
 | Reply | [`AgentToolsReply`](#agenttoolsreply) |
 
+### `GET /api/v1/agents/handed`
+
+What every definition in force for a chat, or for none, is handed before it does anything, in tokens: its opening block, its fixed list against the most the user allows, their sum, and a lead's kept block and list where its session is open.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | none |
+| Query | `chat` (may be left out): `string`, The chat whose stack of definitions is read; left out, the shipped level and the user's own |
+| Body | none |
+| Reply | [`AgentsHandedReply`](#agentshandedreply) |
+
 ### `GET /api/v1/agents/skills`
 
-How each skill in force stands before each definition's agents in a chat, for the Agents page's grid: the mode in force and what says so (a setting at a level, the definition's header, or the default), the rules that put it before an agent, each skill's description, level and size in tokens, and whether each definition can load skills.
+How each skill in force stands before each definition's agents in a chat, for the Agents page's grid: the mode in force and what says so (a setting at a level, the definition's header, or the default), the rules that put it before an agent and the workflows' phases that give it whole, each skill's description, level, size in tokens and its brief's size, and whether each definition can load skills.
 
 | | |
 |---|---|
@@ -2886,6 +2912,19 @@ How each skill in force stands before each definition's agents in a chat, for th
 | Query | `chat` (may be left out): `string`, The chat whose stack of definitions is read; left out, the shipped level and the user's own |
 | Body | none |
 | Reply | [`AgentSkillsReply`](#agentskillsreply) |
+
+### `GET /api/v1/agents/workflows`
+
+Every workflow in force for a chat, or for none, by name: its file and level, what it replaces, when it fits, the situations that hand it to the briefing, its phases with the skills each gives, and its header as written.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | none |
+| Query | `chat` (may be left out): `string`, The chat whose stack of definitions is read; left out, the shipped level and the user's own |
+| Body | none |
+| Reply | [`AgentWorkflowsReply`](#agentworkflowsreply) |
 
 ### `GET /api/v1/chats/:chat/given`
 
@@ -4576,9 +4615,21 @@ export interface AgentRef {
 }
 ```
 
+### `AgentsHandedReply`
+
+What every definition in force for a chat (or for none) is handed before it does anything, in tokens, for the Agents page's table: its opening block, its fixed list (to hold against `most`, the user's `tools.fixedTokens`), their sum, and for a lead whose session in the chat is open what its kept block and list come to. `most` is null where no definition is in force.
+
+```ts
+export interface AgentsHandedReply {
+  chat: string | null;
+  most: number | null;
+  agents: { agent: string; opening: number; tools: number; total: number; kept?: { opening: number; tools: number } }[];
+}
+```
+
 ### `AgentShown`
 
-A definition in force for a chat, as RPH lists it: its file and level, the farther files it replaces, whether it is switched off, its profile, effort and limits as its header says them, how its tools are offered, its fixed tools, the instruction files it reads, what it is given at a run's start and what it is given for each purpose a start may name, the definition its reply goes to a writer through, and what it runs on.
+A definition in force for a chat, as RPH lists it: its file and level, the farther files it replaces, whether it is switched off, its profile, effort and limits as its header says them, how its tools are offered, its fixed tools and the families its search does not reach, the instruction files it reads, what it is given at a run's start and what it is given for each purpose a start may name, the definition its reply goes to a writer through, its tier and lane as its header names them, and what it runs on.
 
 ```ts
 export interface AgentShown {
@@ -4598,18 +4649,21 @@ export interface AgentShown {
   purposes?: { [key: string]: string[] };
   starts?: string[];
   writer?: string;
+  tier?: string;
+  lane?: string;
+  outOfReach: string[];
   runsOn: DefinitionRun;
 }
 ```
 
 ### `AgentSkillsReply`
 
-How each skill in force stands before each definition's agents in a chat (or for none: the shipped and global levels a new chat takes), for the Agents page's grid: each skill with its description, the level of its file, and its whole text's size in tokens at the chat's characters to a token (what `always` adds to every call of an agent); each definition with whether it can load skills (it holds `skill_load` or `tool_use`); and a cell for each definition and skill, as RPH reads it.
+How each skill in force stands before each definition's agents in a chat (or for none: the shipped and global levels a new chat takes), for the Agents page's grid: each skill with its description, the level of its file, its whole text's size in tokens at the chat's characters to a token (what `always` adds to every call of an agent), and its brief's size where it has a `brief:` (what `brief` adds to every call); each definition with whether it can load skills (it holds `skill_load` or `tool_use`); and a cell for each definition and skill, as RPH reads it.
 
 ```ts
 export interface AgentSkillsReply {
   chat: string | null;
-  skills: { name: string; description: string; level: LayerLevel; tokens: number }[];
+  skills: { name: string; description: string; level: LayerLevel; tokens: number; briefTokens?: number }[];
   definitions: { name: string; loads: boolean }[];
   cells: DefinitionSkill[];
 }
@@ -4659,6 +4713,17 @@ export interface AgentUse {
   calls: CallShown[];
   /** What it did to its own window, in order, read from the trace its folder keeps: none where it did nothing to it, or the folder no longer keeps its trace. */
   window: WindowChange[];
+}
+```
+
+### `AgentWorkflowsReply`
+
+Every workflow in force for a chat, or for none: the shipped and global levels a new chat takes.
+
+```ts
+export interface AgentWorkflowsReply {
+  chat: string | null;
+  workflows: WorkflowView[];
 }
 ```
 
@@ -5844,7 +5909,7 @@ export interface DefinitionLimitsView {
 
 ### `DefinitionRun`
 
-What a definition runs on, resolved among the user's connections for the chat it is listed for, each of the three field by field: the connection (its own setting, else the profile in force's nearest row that names one, else its header's `model:`, else his default), the model on it (its own setting, else the profile's, else the connection's own), and the effort it thinks at (its own setting, else the profile's, else the setting for its connection, else its definition's, else its connection's own); the level its model is really sent for that effort (the nearest it has where it has none so high; null where its provider's own default stands or no connection resolves); the limits it is held to (its header's, each one the settings set standing over it; absent where none holds); where each of the three comes from; and the profile in force for the chat (null where none is named, or the name is no profile).
+What a definition runs on, resolved among the user's connections for the chat it is listed for, each of the three field by field: the connection (its own setting, else the profile in force's nearest row that names one, else its header's `model:`, else his default), the model on it (its own setting, else the profile's, else the connection's own), and the effort it thinks at (its own setting, else the profile's, else the setting for its connection, else its definition's, else its connection's own); the level its model is really sent for that effort (where it differs from the one set: the nearest level its model takes, up or down, or off where its model does not think; null where its provider's own default stands or no connection resolves); the limits it is held to (its header's, each one the settings set standing over it; absent where none holds); where each of the three comes from; and the profile in force for the chat (null where none is named, or the name is no profile).
 
 ```ts
 export interface DefinitionRun {
@@ -5860,7 +5925,7 @@ export interface DefinitionRun {
 
 ### `DefinitionSkill`
 
-How one skill stands before one definition's agents, as a run reads it: its mode; what says so, the first that names it (the setting `agents.<definition>.skills`'s entry for it at a level, the definition's `skills:` entry for it, the setting's `*`, the header's `*`; else the default, `listed`), with the entry (the skill's name or `*`) and the file that decides it; and the rules in force for the definition that put the skill before it when they fire.
+How one skill stands before one definition's agents, as a run reads it: its mode; what says so, the first that names it (the setting `agents.<definition>.skills`'s entry for it at a level, the definition's `skills:` entry for it, the setting's `*`, the header's `*`; else the default, `listed`), with the entry (the skill's name or `*`) and the file that decides it; the rules in force for the definition that put the skill before it when they fire; and, for a definition that holds `workflow`, the phases of workflows in force that give it whole.
 
 ```ts
 export interface DefinitionSkill {
@@ -5869,6 +5934,7 @@ export interface DefinitionSkill {
   mode: SkillMode;
   from: { by: "setting"; entry: string; level: LayerLevel; path: string } | { by: "header"; entry: string; level: LayerLevel; path: string } | { by: "default" };
   rules: ({ name: string; path: string; level: LayerLevel; trigger: "always" | "pattern" | "question" | "moment" | "command" | "interval" })[];
+  phases: { workflow: string; phase: string; path: string; level: LayerLevel }[];
 }
 ```
 
@@ -6278,11 +6344,15 @@ export interface FileUpdate {
   added: number;
   /** Lines the updates took out of it. */
   removed: number;
-  /** What merging the updates' changes into the copy would come to; null where no merge is offered (`base` false, or `gone`). */
+  /** What merging the updates' changes into the copy would come to; null where no merge is offered (`base` false, or `gone`). For a moved file, what merging them into the copy at its new name comes to: the shipped text it was made from, the copy, and the shipped file at the new name. */
   merge: { clean: boolean; conflicts: number; same: boolean } | null;
   /** When the user settled it (took the update into it, or chose to keep it as it is), where no update changed the shipped file since; null while it waits. */
   settled: number | null;
-  /** Asked for one file: what the updates changed of the shipped file, line by line, from the text the copy was made from to the shipped file now. */
+  /** Where an update took the shipped file away and the shippers' moves lists move it to a new name: the new place, and what carrying the copy there would take with it. Carrying writes the merge at the new place, carries his config's names, and takes the copy away where it stood, its text kept as an earlier version. */
+  moved?: { to: string; shipped: string; taken: boolean; placed: boolean; configs: ({ level: LayerLevel; key: "stack.off" | "stack.pins"; entry: string; to: string })[]; readBy: string[]; blocked: string | null };
+  /** Where the shippers' moves lists split the shipped file into others: the shipped files its parts went to. Said, never carried. */
+  splitInto?: string[];
+  /** Asked for one file: what the updates changed of the shipped file, line by line, from the text the copy was made from to the shipped file now (for a moved file, to the shipped file at the new name). */
   lines?: DiffRow[];
   /** Asked for one file: the merged text, with the places left to settle marked; null where no merge is offered. */
   merged?: MergedText | null;
@@ -6299,18 +6369,24 @@ export interface FileUpdateApplied {
   level: "global" | "character" | "chat";
   /** A chat whose view names the file; null for a file of every chat. */
   chat: string | null;
-  /** `merged`: the file was written with the update's changes brought into it. `shipped`: the file was taken away and the shipped one is in force (also where a merge came out the shipped file itself, or the copy was never changed). `kept`: the file stands as it was, and the update is settled for it. `written`: the text sent was written. `none`: the merge left places to settle, so nothing was written and `merged` holds the text with them marked. */
-  did: "merged" | "shipped" | "kept" | "written" | "none";
-  /** The file's hash now; null where it was taken away. */
+  /** `merged`: the file was written with the update's changes brought into it. `shipped`: the file was taken away and the shipped one is in force (also where a merge came out the shipped file itself, or the copy was never changed; for a moved file, the shipped file at the new name, `to`). `kept`: the file stands as it was, and the update is settled for it. `written`: the text sent was written. `carried`: a moved file's copy was written at its new name (`to`) with the update's changes, its config names carried, and the copy taken away where it stood. `none`: the merge left places to settle, so nothing was written and `merged` holds the text with them marked. */
+  did: "merged" | "shipped" | "kept" | "written" | "carried" | "none";
+  /** The file's hash now (for `carried`, the file at the new name's); null where it was taken away. */
   hash: string | null;
   /** Whether an update took away the shipped file this one stood in place of: where it did, no file of the name is in force once this one is taken away. */
   gone: boolean;
   /** The earlier version that keeps the file's text as it was before this (its time, as the versions route names it), where this replaced or removed that text; null otherwise. */
   version: number | null;
-  /** The file as the listing now shows it; null where it was taken away. */
+  /** The file as the listing now shows it (for `carried`, the file at the new name); null where it was taken away. */
   file: TreeFileRow | null;
   /** For `none`: the merged text with the places to settle marked; null otherwise. */
   merged: MergedText | null;
+  /** For a moved file carried or taken away: where the file in force now is, the user's at the new name (`carried`) or the shipped one there (`shipped`). */
+  to?: string;
+  /** For a moved file carried or taken away: how many entries of the user's config at its level that named the old item now name the new one. For a config's settings carried: how many were. */
+  names?: number;
+  /** For a moved file carried or taken away: the config whose names of the old file were carried to the new one, where any were. */
+  config?: string;
 }
 ```
 
@@ -6322,29 +6398,29 @@ One of the user's own files that stands behind the shipped file of its name, and
 export interface FileUpdateApplyAsk {
   /** The chat whose view names the file; none for a file of every chat. */
   chat?: string | null;
-  /** The file's path in that view, as the list gives it. */
+  /** The file's path in that view, as the list gives it; with `carry`, a config's path to carry its settings that name moved files. */
   path: string;
   /** The level the user's own file is at, where `path` names another level's file of its name; left out, the file at `path` itself. */
   level?: "global" | "character" | "chat";
   how: FileUpdateHow;
   /** The `hash` the list gave for the file. Nothing is written or removed unless the file is still as it was then: if it has changed since (or is gone), the answer is 409 with `hash`, the file's hash now (null where it is gone). Left out, the file as this call reads it. */
   expect?: string;
-  /** With `text`: the whole text to write, the merge as he settled it. */
+  /** With `text`: the whole text to write, the merge as he settled it. With `carry`: the whole text to write at the new name, as he settled it; left out, the merge. */
   text?: string;
 }
 ```
 
 ### `FileUpdateHow`
 
-What is done with an update that waits for a file of the user's: `merge` brings its changes into his file, `shipped` takes his file away so the shipped one is taken, `keep` leaves his as it is, `text` writes a text he settled by hand.
+What is done with an update that waits for a file of the user's: `merge` brings its changes into his file, `shipped` takes his file away so the shipped one is taken, `keep` leaves his as it is, `text` writes a text he settled by hand, `carry` takes a moved file's copy to its new name with the update's changes merged in.
 
 ```ts
-export type FileUpdateHow = "merge" | "shipped" | "keep" | "text";
+export type FileUpdateHow = "merge" | "shipped" | "keep" | "text" | "carry";
 ```
 
 ### `FileUpdatesReply`
 
-The user's own files that stand behind the shipped files of their names, those he settled among them, how many wait, and what he settled since the last update.
+The user's own files that stand behind the shipped files of their names, those he settled among them, how many wait, what he settled since the last update, and what of the shippers' moves lists is offered nothing.
 
 ```ts
 export interface FileUpdatesReply {
@@ -6353,6 +6429,10 @@ export interface FileUpdatesReply {
   files: FileUpdate[];
   /** Every file whose update he settled since the last update that changed a shipped file, oldest first, whether or not it still stands behind; none where one file alone was asked for. */
   done: SettledFile[];
+  /** Each config of the user's, at his global level and the levels read, whose settings name shipped files that moved, waiting to be carried to the new names; with `path` naming a config, that one. */
+  settings: MovedSettings[];
+  /** Each entry of the shippers' moves lists (`@shipped/moves/*.yml`) that is offered nothing, with why: a copy of the file it names is listed as its shipped file being taken away, with nothing to carry it to. */
+  moveProblems: MoveProblem[];
 }
 ```
 
@@ -6618,10 +6698,10 @@ export interface GrowthOverBase {
 
 ### `GuidanceKind`
 
-A kind of guidance a folder of the tree holds: the agents' definitions, skills, rules, hooks, prompt parts or tools.
+A kind of guidance a folder of the tree holds: the agents' definitions, skills, rules, hooks, prompt parts, tools or workflows.
 
 ```ts
-export type GuidanceKind = "agents" | "skills" | "rules" | "hooks" | "prompts" | "tools";
+export type GuidanceKind = "agents" | "skills" | "rules" | "hooks" | "prompts" | "tools" | "workflows";
 ```
 
 ### `HaltCause`
@@ -6662,6 +6742,20 @@ export interface HaltedTurn {
   points: ResumePoint[];
   whole: boolean;
   tried: string | null;
+}
+```
+
+### `Handed`
+
+What an agent is handed before it does anything, as a run starting now would hand it, counted as RPH counts a call at the chat's characters to a token: each part of its opening block in order (a part the briefing is handed for a situation listed with its situations and not counted), the block whole as a call's `openingTokens` counts it; each tool of its fixed list and the list whole as a call's `toolTokens` counts it, against the most the user allows (`tools.fixedTokens`); their sum; and for a lead whose session in the chat is open, what its kept block and list come to, which its runs send until Apply now or a new session.
+
+```ts
+export interface Handed {
+  agent: string;
+  opening: { parts: ({ kind: StackPartKind; part: string; path: string; level: LayerLevel; where: "opening" | "briefing"; situations?: string[]; chars: number; tokens: number })[]; chars: number; tokens: number };
+  tools: { list: { name: string; family: string; chars: number; tokens: number }[]; chars: number; tokens: number; most: number };
+  total: number;
+  kept?: { opening: number; tools: number };
 }
 ```
 
@@ -8298,6 +8392,46 @@ Whether a model takes pictures, and where that came from.
 export interface ModelPictures {
   takes: boolean;
   from: "user" | "pi" | "connection";
+}
+```
+
+### `MovedSettings`
+
+One of the user's configs whose settings name shipped files the shippers' moves lists moved: until he carries them, those settings no longer reach the files under their new names. Carrying them (an apply of the config's path with `carry`) writes each new name in place of the old in one write, the config's old text kept as an earlier version.
+
+```ts
+export interface MovedSettings {
+  /** A chat whose view names the config by `path`, to send with it; null for the global level's. */
+  chat: string | null;
+  /** Every chat whose view holds the config: none for the global level's, one for a chat's, each chat of the character for a character's. */
+  chats: string[];
+  /** The config's path in that chat's view. */
+  path: string;
+  level: "global" | "character" | "chat";
+  /** The folder of the character (or group) its level is or sits in; null for the global level's. */
+  character: string | null;
+  /** For a chat's config, the chat's folder; null otherwise. */
+  folder: string | null;
+  /** The SHA-256 of the config now: send it as an apply's `expect`. */
+  hash: string;
+  /** Each setting of the config that names a moved file. */
+  names: ({ key: "stack.off" | "stack.pins"; entry: string; to: string; from: string; moved: string })[];
+}
+```
+
+### `MoveProblem`
+
+An entry of the shippers' moves lists that is offered nothing, and why: the list does not read (`unread`), an entry is not of the list's shape (`malformed`), a `from` is named twice (`twice`), a chain of moves comes back on itself (`loop`), or the shipped level does not hold the file a move ends at (`missing`).
+
+```ts
+export interface MoveProblem {
+  /** The list, by its path below the shipped level (`moves/rpe.yml`). */
+  list: string;
+  /** The entry's `from`; null for the list as a whole. */
+  from: string | null;
+  kind: "unread" | "malformed" | "twice" | "loop" | "missing";
+  /** For `unread`, the parser's words; for `missing`, the file the move ends at; for `malformed` of the list's `moves` or `splits`, that key; null otherwise. */
+  detail: string | null;
 }
 ```
 
@@ -10097,10 +10231,10 @@ export interface SignInState {
 
 ### `SkillMode`
 
-How a skill stands before an agent: not shown and not loaded (`off`), in its list of skills (`listed`), its whole text in the agent's opening (`always`), or loaded by name or put before it by a rule (`when`).
+How a skill stands before an agent: not shown and not loaded (`off`), in its list of skills (`listed`), a few lines of it in every call and its whole text on load (`brief`), its whole text in the agent's opening (`always`), or loaded by name or put before it by a rule (`when`).
 
 ```ts
-export type SkillMode = "off" | "listed" | "always" | "when";
+export type SkillMode = "off" | "listed" | "always" | "when" | "brief";
 ```
 
 ### `SliceKind`
@@ -10191,6 +10325,14 @@ export interface StackHandedRow {
 }
 ```
 
+### `StackPartKind`
+
+What a part of an agent's stack is: its definition, an instruction file, an always-on rule, the reply contract, a family's guide, a held tool's description, the skills' index, what `opening:` names (`given`), the workflows' index (`workflows`), or a workflow the briefing is handed whole for the situations it names (`workflow`).
+
+```ts
+export type StackPartKind = "definition" | "instruction" | "rule" | "contract" | "guide" | "description" | "skills" | "given" | "workflows" | "workflow";
+```
+
 ### `StackPartRow`
 
 One part of an agent's stack: its kind, which part, the file it came from, its level, whether it sits in the opening block or comes with the briefing, its text, and the situations that hand it to the briefing; a part left out is listed with why.
@@ -10198,8 +10340,8 @@ One part of an agent's stack: its kind, which part, the file it came from, its l
 ```ts
 export interface StackPartRow {
   /** What the part is. */
-  kind: "definition" | "instruction" | "rule" | "contract" | "guide" | "description" | "skills" | "given";
-  /** Its name as `stack.off` lists name it; for `given`, the item as `opening:` writes it. */
+  kind: StackPartKind;
+  /** Its name as `stack.off` lists name it (a workflow's `workflows/<name>`); for `given`, the item as `opening:` writes it. */
   part: string;
   /** The file it came from; for a part left out as `missing`, where it would be; for `given`, the definition that names it. */
   path: string;
@@ -10212,7 +10354,7 @@ export interface StackPartRow {
   left?: "missing" | "off" | "empty" | "broken" | "needs";
   /** Its text as the agent gets it; absent when left out, and for `given` outside a session. */
   text?: string;
-  /** For a part the briefing is handed: the situations that add it. */
+  /** For a part the briefing is handed: the situations that add it (a workflow's own `situations:` among them). */
   situations?: string[];
 }
 ```
@@ -11090,7 +11232,7 @@ export interface TraceDelta {
 What RPH did; each kind's fields are the facts of it.
 
 ```ts
-export type TraceEvent = { kind: "run_started"; run: "turn" | "job" | "talk"; turn?: TurnKind; lead: string; resumes?: { after: HaltCause; from?: number } } | { kind: "resumed"; run: "turn" | "job" | "talk"; agents: string[]; after: "restart" | "failed" | "stopped" | "limit" | "cancelled"; changed?: { connection?: string; model?: string; effort?: Effort }; back?: { call: number; writes: number }; whole?: false } | { kind: "agent_started"; definition: string; connection: string; model: string; effort?: Effort; set?: Effort; session: string; given: string[]; tools?: { tokens: number; most: number }; judges?: { rule: string; agent: string }; operation?: AgentOperation; for?: string; sent?: SentItem[]; api?: string; resumed?: true } | { kind: "tool_unheld"; tool: string; definition: string; reason: "unregistered" | "shadowed" | "withdrawn" } | { kind: "intent_began" } | { kind: "intent"; text: string } | { kind: "call_started"; call: number; connection: string; model: string; sampling?: Sampling; maxTokens?: number; messages: number; tools: number; request?: string; toolTokens?: number; openingTokens?: number; parts?: RequestPart[]; sinceLast?: number } | { kind: "call_ended"; call: number; model: string; text: string; thinking?: string; toolCalls: ToolCallView[]; stop: string; usage: Usage; ms: number; error?: string; cache?: CallCache } | { kind: "call_failed"; call: number; failure: CallFailureKind; words: string; at: CallBreakPoint; status?: number; tries: number; retries: number; retried: boolean; wait?: number; asked?: number; category?: string; kept?: string } | { kind: "call_fallback"; call: number; failure: CallFailureKind; from: { connection: string; model: string }; to?: { connection: string; model: string }; error?: string } | { kind: "connection_wait"; connection: string; for: "minute" | "place"; ms?: number } | { kind: "waiting"; for: "tool" | "agent"; callId: string; tool: string; ms?: number } | { kind: "connection_stand_in"; named: string; used: string } | { kind: "effort_lowered"; connection: string; model: string; asked: Effort; sent: Effort } | { kind: "warm_unmade"; why: "unreplayable" } | { kind: "tool_started"; callId: string; tool: string; args: JsonValue; via?: "tool_use" } | { kind: "tool_update"; callId: string; tool: string; partial: ToolResult } | { kind: "tool_ended"; callId: string; tool: string; result: ToolResult; clean: boolean; endedRun: boolean; ms: number; permission?: CallPermission; refused?: CallRefusal } | { kind: "rule_fired"; firing: RuleFiring } | { kind: "rule_failed"; rule: string; path: string; why: "time"; length: number } | { kind: "rule_failed"; rule: string; path: string; why: "command"; detail: string } | { kind: "rule_failed"; rule: string; path: string; why: "judge"; detail: string } | { kind: "rule_waiting"; rule: string; path: string; thing: { kind: "hook" | "rule-command" | "command-tool" | "mcp-server" | "http-tool" | "connection"; name: string; target: string }; state: "waiting" | "off" } | { kind: "hook"; hook: string; on: HookEvent; outcome: "ok" | "added" | "changed" | "blocked" | "failed" | "timed-out"; ms: number; callId?: string; text?: string } | { kind: "approval_asked"; callId: string; tool: string; lane: string } | { kind: "approval_answered"; callId: string; tool: string; lane: string; answer: { go: true } | { go: false; reason?: string } } | { kind: "prompt_notices"; notices: PromptNotice[]; pictures?: { message: number; count: number }[] } | { kind: "todo"; items: { text: string; done: boolean }[] } | { kind: "limit"; hit: LimitHit } | { kind: "paused"; call: number } | { kind: "resumed"; call: number; ms: number } | { kind: "said"; call: number; text: string } | { kind: "released"; release: Release } | { kind: "reply_part"; part: string; order: number; op: "written" | "rewritten" | "edited"; by: AgentRef; callId: string; length: number; file?: string } | { kind: "progress_missing"; time: number } | { kind: "compacted"; session: string; reason: "would-not-fit" | "refused" | "asked" | "fold"; of: "turns" | "run"; before: number; after: number; keptTurns?: number } | { kind: "window"; action: "let_go" | "note" | "restore" | "handoff"; items: { id: string; tokens: number }[]; sparedTokens: number; costTokens: number } | { kind: "session"; session: string; change: "opened" | "closed" | "forked" | "reopened" | "unreadable"; from?: string; turn?: string; by?: "user"; reason?: string } | { kind: "job"; job: JobView } | { kind: "agent_ended"; status: "done" | "asked" | "limit" | "stopped" | "failed"; limit?: LimitHit; usage: Usage } | { kind: "run_ended"; outcome: RunOutcome };
+export type TraceEvent = { kind: "run_started"; run: "turn" | "job" | "talk"; turn?: TurnKind; lead: string; resumes?: { after: HaltCause; from?: number } } | { kind: "resumed"; run: "turn" | "job" | "talk"; agents: string[]; after: "restart" | "failed" | "stopped" | "limit" | "cancelled"; changed?: { connection?: string; model?: string; effort?: Effort }; back?: { call: number; writes: number }; whole?: false } | { kind: "agent_started"; definition: string; connection: string; model: string; effort?: Effort; set?: Effort; session: string; given: string[]; tools?: { tokens: number; most: number }; judges?: { rule: string; agent: string }; operation?: AgentOperation; for?: string; sent?: SentItem[]; api?: string; resumed?: true } | { kind: "tool_unheld"; tool: string; definition: string; reason: "unregistered" | "shadowed" | "withdrawn" } | { kind: "intent_began" } | { kind: "intent"; text: string } | { kind: "call_started"; call: number; connection: string; model: string; sampling?: Sampling; maxTokens?: number; messages: number; tools: number; request?: string; toolTokens?: number; openingTokens?: number; parts?: RequestPart[]; sinceLast?: number } | { kind: "call_ended"; call: number; model: string; text: string; thinking?: string; toolCalls: ToolCallView[]; stop: string; usage: Usage; ms: number; error?: string; cache?: CallCache } | { kind: "call_failed"; call: number; failure: CallFailureKind; words: string; at: CallBreakPoint; status?: number; tries: number; retries: number; retried: boolean; wait?: number; asked?: number; category?: string; kept?: string } | { kind: "call_fallback"; call: number; failure: CallFailureKind; from: { connection: string; model: string }; to?: { connection: string; model: string }; error?: string } | { kind: "connection_wait"; connection: string; for: "minute" | "place"; ms?: number } | { kind: "waiting"; for: "tool" | "agent"; callId: string; tool: string; ms?: number } | { kind: "connection_stand_in"; named: string; used: string } | { kind: "effort_lowered"; connection: string; model: string; asked: Effort; sent: Effort } | { kind: "warm_unmade"; why: "unreplayable" } | { kind: "tool_started"; callId: string; tool: string; args: JsonValue; via?: "tool_use" } | { kind: "tool_update"; callId: string; tool: string; partial: ToolResult } | { kind: "tool_ended"; callId: string; tool: string; result: ToolResult; clean: boolean; endedRun: boolean; ms: number; permission?: CallPermission; refused?: CallRefusal } | { kind: "rule_fired"; firing: RuleFiring } | { kind: "rule_failed"; rule: string; path: string; why: "time"; length: number } | { kind: "rule_failed"; rule: string; path: string; why: "command"; detail: string } | { kind: "rule_failed"; rule: string; path: string; why: "judge"; detail: string } | { kind: "rule_waiting"; rule: string; path: string; thing: { kind: "hook" | "rule-command" | "command-tool" | "mcp-server" | "http-tool" | "connection"; name: string; target: string }; state: "waiting" | "off" } | { kind: "hook"; hook: string; on: HookEvent; outcome: "ok" | "added" | "changed" | "blocked" | "failed" | "timed-out"; ms: number; callId?: string; text?: string } | { kind: "approval_asked"; callId: string; tool: string; lane: string } | { kind: "approval_answered"; callId: string; tool: string; lane: string; answer: { go: true } | { go: false; reason?: string } } | { kind: "prompt_notices"; notices: PromptNotice[]; pictures?: { message: number; count: number }[] } | { kind: "todo"; items: { text: string; done: boolean }[] } | { kind: "workflow"; workflow: string; by: "chosen" | "situation"; phase?: string; situations?: string[]; skills?: string[] } | { kind: "limit"; hit: LimitHit } | { kind: "paused"; call: number } | { kind: "resumed"; call: number; ms: number } | { kind: "said"; call: number; text: string } | { kind: "released"; release: Release } | { kind: "reply_part"; part: string; order: number; op: "written" | "rewritten" | "edited"; by: AgentRef; callId: string; length: number; file?: string } | { kind: "progress_missing"; time: number } | { kind: "compacted"; session: string; reason: "would-not-fit" | "refused" | "asked" | "fold"; of: "turns" | "run"; before: number; after: number; keptTurns?: number } | { kind: "window"; action: "let_go" | "note" | "restore" | "handoff"; items: { id: string; tokens: number }[]; sparedTokens: number; costTokens: number } | { kind: "session"; session: string; change: "opened" | "closed" | "forked" | "reopened" | "unreadable"; from?: string; turn?: string; by?: "user"; reason?: string } | { kind: "job"; job: JobView } | { kind: "agent_ended"; status: "done" | "asked" | "limit" | "stopped" | "failed"; limit?: LimitHit; usage: Usage } | { kind: "run_ended"; outcome: RunOutcome };
 ```
 
 ### `TraceRecord`
@@ -11887,6 +12029,23 @@ export interface WindowGauge {
   used: number;
   window: number;
   reserve: number;
+}
+```
+
+### `WorkflowView`
+
+A workflow in force for a chat (its file `<name>.md` in a level's workflows folder, the nearest of its name): its name, file and level, the farther files it replaces, when it fits (listed in the index; absent, never listed), the situations that hand it to the briefing whole, its phases in order (each a name, one line, and the skills it gives whole), and every field of its header as written, a host's own among them.
+
+```ts
+export interface WorkflowView {
+  name: string;
+  path: string;
+  level: LayerLevel;
+  replaces: { level: LayerLevel; path: string }[];
+  when?: string;
+  situations?: string[];
+  phases: { name: string; line: string; skills?: string[] }[];
+  header: { [key: string]: JsonValue };
 }
 ```
 

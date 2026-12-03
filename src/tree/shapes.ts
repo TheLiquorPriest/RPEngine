@@ -14,7 +14,8 @@ import type { TidyRun } from "./tidy";
 import type { Pruned } from "./retention";
 import type { ChatStorage, NoteFile, NoteFiles, TreeStorage } from "./storage";
 import type { SuggestionState, TreeSuggestion } from "./suggestions";
-import type { FileUpdate, SettledFile, UpdateDid, UpdateHow } from "./updates";
+import type { MovesProblem } from "./moves";
+import type { FileUpdate, MovedSettings, SettledFile, UpdateDid, UpdateHow } from "./updates";
 import type { FileVersionRow } from "./versions";
 
 const T = shape.text();
@@ -221,7 +222,7 @@ export const ruleView = shape.named("RuleView", "A rule as the Rules page lists 
 export const ruleSwitchBody = shape.named("RuleSwitch", "On or off, at which level, and the chat for the chat's level.", shape.object({ on: shape.yesNo(), level: shape.oneOf("chat", "global"), chat: opt(T) }));
 export const ruleSwitchedReply = shape.named("RuleSwitched", "The rule as it stands after the switch.", shape.object({ rule: ruleView }));
 
-const guidanceKind = shape.named("GuidanceKind", "A kind of guidance a folder of the tree holds: the agents' definitions, skills, rules, hooks, prompt parts or tools.", shape.oneOf("agents", "skills", "rules", "hooks", "prompts", "tools"));
+const guidanceKind = shape.named("GuidanceKind", "A kind of guidance a folder of the tree holds: the agents' definitions, skills, rules, hooks, prompt parts, tools or workflows.", shape.oneOf("agents", "skills", "rules", "hooks", "prompts", "tools", "workflows"));
 type GuidanceMirrored = Holds<Exactly<Infer<typeof guidanceKind>, GuidanceKind>>;
 export const folderBody = shape.named("FolderAsk", "A folder of the user's to make, by its path in the chat's view; a chat's level names the chat.", shape.object({ chat: opt(nullable(T)), path: T }));
 export const folderMadeReply = shape.object({ path: field(T, "The path of the folder, as the view names it.") });
@@ -294,10 +295,26 @@ const fileUpdate = shape.named(
           same: field(shape.yesNo(), "The merge comes out the shipped file itself: applying it takes the copy away, since nothing of the user's would be left in it."),
         }),
       ),
-      "What merging the updates' changes into the copy would come to; null where no merge is offered (`base` false, or `gone`).",
+      "What merging the updates' changes into the copy would come to; null where no merge is offered (`base` false, or `gone`). For a moved file, what merging them into the copy at its new name comes to: the shipped text it was made from, the copy, and the shipped file at the new name.",
     ),
     settled: field(nullable(N), "When the user settled it (took the update into it, or chose to keep it as it is), where no update changed the shipped file since; null while it waits."),
-    lines: opt(shape.list(diffRow), "Asked for one file: what the updates changed of the shipped file, line by line, from the text the copy was made from to the shipped file now."),
+    moved: opt(
+      shape.object({
+        to: field(T, "The new place of the file at the user's own level, in that chat's view; where that level has no place for it, the shipped file at the new name."),
+        shipped: field(T, "The shipped file at the new name."),
+        taken: field(shape.yesNo(), "A file or folder of the user's own stands at the new place already: the copy is not carried over it."),
+        placed: field(shape.yesNo(), "Whether the user's level has a place for a file of the new name: where it has none, the copy cannot be carried at that level."),
+        configs: field(
+          shape.list(shape.object({ level: layerLevel, key: shape.oneOf("stack.off", "stack.pins"), entry: T, to: field(T, "What carrying writes in its place: the new name, or for a pin the file at the new place.") })),
+          "Each entry of his own config at the copy's level that names the old item: the level whose config holds it, the key, the entry as written, and what carrying writes in its place.",
+        ),
+        readBy: field(shape.list(T), "The agents whose stacks the copy joins where it stands, as RPH says: what keeping it where it is keeps it for. None where nothing reads it there."),
+        blocked: field(nullable(T), "Why carrying cannot be done now, in RPE's words: the names of his config that carrying would write cannot be written as the config stands (a list that is not a plain list, a layout RPE cannot change without losing his comments). Nothing is carried until he mends it; null where carrying can be done."),
+      }),
+      "Where an update took the shipped file away and the shippers' moves lists move it to a new name: the new place, and what carrying the copy there would take with it. Carrying writes the merge at the new place, carries his config's names, and takes the copy away where it stood, its text kept as an earlier version.",
+    ),
+    splitInto: opt(shape.list(T), "Where the shippers' moves lists split the shipped file into others: the shipped files its parts went to. Said, never carried."),
+    lines: opt(shape.list(diffRow), "Asked for one file: what the updates changed of the shipped file, line by line, from the text the copy was made from to the shipped file now (for a moved file, to the shipped file at the new name)."),
     merged: opt(nullable(mergedText), "Asked for one file: the merged text, with the places left to settle marked; null where no merge is offered."),
   }),
 );
@@ -324,13 +341,54 @@ const settledFile = shape.named(
 );
 type SettledMirrored = Holds<Exactly<Infer<typeof settledFile>, SettledFile>>;
 
+const moveProblem = shape.named(
+  "MoveProblem",
+  "An entry of the shippers' moves lists that is offered nothing, and why: the list does not read (`unread`), an entry is not of the list's shape (`malformed`), a `from` is named twice (`twice`), a chain of moves comes back on itself (`loop`), or the shipped level does not hold the file a move ends at (`missing`).",
+  shape.object({
+    list: field(T, "The list, by its path below the shipped level (`moves/rpe.yml`)."),
+    from: field(nullable(T), "The entry's `from`; null for the list as a whole."),
+    kind: shape.oneOf("unread", "malformed", "twice", "loop", "missing"),
+    detail: field(nullable(T), "For `unread`, the parser's words; for `missing`, the file the move ends at; for `malformed` of the list's `moves` or `splits`, that key; null otherwise."),
+  }),
+);
+type MoveProblemMirrored = Holds<Exactly<Infer<typeof moveProblem>, MovesProblem>>;
+
+const movedSettings = shape.named(
+  "MovedSettings",
+  "One of the user's configs whose settings name shipped files the shippers' moves lists moved: until he carries them, those settings no longer reach the files under their new names. Carrying them (an apply of the config's path with `carry`) writes each new name in place of the old in one write, the config's old text kept as an earlier version.",
+  shape.object({
+    chat: field(nullable(T), "A chat whose view names the config by `path`, to send with it; null for the global level's."),
+    chats: field(shape.list(T), "Every chat whose view holds the config: none for the global level's, one for a chat's, each chat of the character for a character's."),
+    path: field(T, "The config's path in that chat's view."),
+    level: ownLevel,
+    character: field(nullable(T), "The folder of the character (or group) its level is or sits in; null for the global level's."),
+    folder: field(nullable(T), "For a chat's config, the chat's folder; null otherwise."),
+    hash: field(T, "The SHA-256 of the config now: send it as an apply's `expect`."),
+    names: field(
+      shape.list(
+        shape.object({
+          key: shape.oneOf("stack.off", "stack.pins"),
+          entry: field(T, "The entry as written."),
+          to: field(T, "What carrying writes in its place: the new name, or for a pin the file at the new place."),
+          from: field(T, "The shipped file the entry names, which moved."),
+          moved: field(T, "The shipped file it moved to."),
+        }),
+      ),
+      "Each setting of the config that names a moved file.",
+    ),
+  }),
+);
+type SettingsMirrored = Holds<Exactly<Infer<typeof movedSettings>, MovedSettings>>;
+
 export const fileUpdatesReply = shape.named(
   "FileUpdatesReply",
-  "The user's own files that stand behind the shipped files of their names, those he settled among them, how many wait, and what he settled since the last update.",
+  "The user's own files that stand behind the shipped files of their names, those he settled among them, how many wait, what he settled since the last update, and what of the shippers' moves lists is offered nothing.",
   shape.object({
     waiting: field(N, "How many of them wait: are not settled."),
     files: shape.list(fileUpdate),
     done: field(shape.list(settledFile), "Every file whose update he settled since the last update that changed a shipped file, oldest first, whether or not it still stands behind; none where one file alone was asked for."),
+    settings: field(shape.list(movedSettings), "Each config of the user's, at his global level and the levels read, whose settings name shipped files that moved, waiting to be carried to the new names; with `path` naming a config, that one."),
+    moveProblems: field(shape.list(moveProblem), "Each entry of the shippers' moves lists (`@shipped/moves/*.yml`) that is offered nothing, with why: a copy of the file it names is listed as its shipped file being taken away, with nothing to carry it to."),
   }),
 );
 /** A file of the user's that stands behind the shipped file of its name, as the Files page lists it. */
@@ -338,11 +396,11 @@ export type FileUpdateRow = Infer<typeof fileUpdate>;
 
 const updateHow = shape.named(
   "FileUpdateHow",
-  "What is done with an update that waits for a file of the user's: `merge` brings its changes into his file, `shipped` takes his file away so the shipped one is taken, `keep` leaves his as it is, `text` writes a text he settled by hand.",
-  shape.oneOf("merge", "shipped", "keep", "text"),
+  "What is done with an update that waits for a file of the user's: `merge` brings its changes into his file, `shipped` takes his file away so the shipped one is taken, `keep` leaves his as it is, `text` writes a text he settled by hand, `carry` takes a moved file's copy to its new name with the update's changes merged in.",
+  shape.oneOf("merge", "shipped", "keep", "text", "carry"),
 );
 type HowMirrored = Holds<Exactly<Infer<typeof updateHow>, UpdateHow>>;
-const updateDid = shape.oneOf("merged", "shipped", "kept", "written", "none");
+const updateDid = shape.oneOf("merged", "shipped", "kept", "written", "carried", "none");
 type DidMirrored = Holds<Exactly<Infer<typeof updateDid>, UpdateDid>>;
 
 export const fileUpdateApplyBody = shape.named(
@@ -350,11 +408,11 @@ export const fileUpdateApplyBody = shape.named(
   "One of the user's own files that stands behind the shipped file of its name, and what to do with the update that waits for it.",
   shape.object({
     chat: opt(nullable(T), "The chat whose view names the file; none for a file of every chat."),
-    path: field(T, "The file's path in that view, as the list gives it."),
+    path: field(T, "The file's path in that view, as the list gives it; with `carry`, a config's path to carry its settings that name moved files."),
     level: opt(ownLevel, "The level the user's own file is at, where `path` names another level's file of its name; left out, the file at `path` itself."),
     how: updateHow,
     expect: opt(T, "The `hash` the list gave for the file. Nothing is written or removed unless the file is still as it was then: if it has changed since (or is gone), the answer is 409 with `hash`, the file's hash now (null where it is gone). Left out, the file as this call reads it."),
-    text: opt(T, "With `text`: the whole text to write, the merge as he settled it."),
+    text: opt(T, "With `text`: the whole text to write, the merge as he settled it. With `carry`: the whole text to write at the new name, as he settled it; left out, the merge."),
   }),
 );
 export const fileUpdateAppliedReply = shape.named(
@@ -366,13 +424,16 @@ export const fileUpdateAppliedReply = shape.named(
     chat: field(nullable(T), "A chat whose view names the file; null for a file of every chat."),
     did: field(
       updateDid,
-      "`merged`: the file was written with the update's changes brought into it. `shipped`: the file was taken away and the shipped one is in force (also where a merge came out the shipped file itself, or the copy was never changed). `kept`: the file stands as it was, and the update is settled for it. `written`: the text sent was written. `none`: the merge left places to settle, so nothing was written and `merged` holds the text with them marked.",
+      "`merged`: the file was written with the update's changes brought into it. `shipped`: the file was taken away and the shipped one is in force (also where a merge came out the shipped file itself, or the copy was never changed; for a moved file, the shipped file at the new name, `to`). `kept`: the file stands as it was, and the update is settled for it. `written`: the text sent was written. `carried`: a moved file's copy was written at its new name (`to`) with the update's changes, its config names carried, and the copy taken away where it stood. `none`: the merge left places to settle, so nothing was written and `merged` holds the text with them marked.",
     ),
-    hash: field(nullable(T), "The file's hash now; null where it was taken away."),
+    hash: field(nullable(T), "The file's hash now (for `carried`, the file at the new name's); null where it was taken away."),
     gone: field(shape.yesNo(), "Whether an update took away the shipped file this one stood in place of: where it did, no file of the name is in force once this one is taken away."),
     version: field(nullable(N), "The earlier version that keeps the file's text as it was before this (its time, as the versions route names it), where this replaced or removed that text; null otherwise."),
-    file: field(nullable(treeFileRow), "The file as the listing now shows it; null where it was taken away."),
+    file: field(nullable(treeFileRow), "The file as the listing now shows it (for `carried`, the file at the new name); null where it was taken away."),
     merged: field(nullable(mergedText), "For `none`: the merged text with the places to settle marked; null otherwise."),
+    to: opt(T, "For a moved file carried or taken away: where the file in force now is, the user's at the new name (`carried`) or the shipped one there (`shipped`)."),
+    names: opt(N, "For a moved file carried or taken away: how many entries of the user's config at its level that named the old item now name the new one. For a config's settings carried: how many were."),
+    config: opt(T, "For a moved file carried or taken away: the config whose names of the old file were carried to the new one, where any were."),
   }),
 );
 
@@ -532,19 +593,25 @@ export const storagePruneReply = shape.named(
   }),
 );
 
+/** What a part of an agent's stack is, as RPH's `StackPartKind` names it. */
+export const stackPartKind = shape.named(
+  "StackPartKind",
+  "What a part of an agent's stack is: its definition, an instruction file, an always-on rule, the reply contract, a family's guide, a held tool's description, the skills' index, what `opening:` names (`given`), the workflows' index (`workflows`), or a workflow the briefing is handed whole for the situations it names (`workflow`).",
+  shape.oneOf("definition", "instruction", "rule", "contract", "guide", "description", "skills", "given", "workflows", "workflow"),
+);
 const stackPartRow = shape.named(
   "StackPartRow",
   "One part of an agent's stack: its kind, which part, the file it came from, its level, whether it sits in the opening block or comes with the briefing, its text, and the situations that hand it to the briefing; a part left out is listed with why.",
   shape.object({
-    kind: field(shape.oneOf("definition", "instruction", "rule", "contract", "guide", "description", "skills", "given"), "What the part is."),
-    part: field(T, "Its name as `stack.off` lists name it; for `given`, the item as `opening:` writes it."),
+    kind: field(stackPartKind, "What the part is."),
+    part: field(T, "Its name as `stack.off` lists name it (a workflow's `workflows/<name>`); for `given`, the item as `opening:` writes it."),
     path: field(T, "The file it came from; for a part left out as `missing`, where it would be; for `given`, the definition that names it."),
     level: layerLevel,
     hash: opt(T, "SHA-256 of the file (for `given`, of its text), lower-case hex; absent for a part left out as `missing`."),
     where: field(shape.oneOf("opening", "briefing"), "Where it sits, or for a part left out, where it would."),
     left: opt(shape.oneOf("missing", "off", "empty", "broken", "needs"), "Why it is left out; absent for a part in the stack."),
     text: opt(T, "Its text as the agent gets it; absent when left out, and for `given` outside a session."),
-    situations: opt(shape.list(T), "For a part the briefing is handed: the situations that add it."),
+    situations: opt(shape.list(T), "For a part the briefing is handed: the situations that add it (a workflow's own `situations:` among them)."),
   }),
 );
 const stackHandedRow = shape.named(

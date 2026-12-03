@@ -56,8 +56,8 @@ test("a character's agent reads the whole of its own call's clipped answer in th
           ["file_write", { path: `${folderOf("Wren Hale")}log.md`, op: "write", text: "LOG-WREN ".repeat(80) }],
           ["file_write", { path: `${folderOf("Bram Tull")}log.md`, op: "write", text: "LOG-BRAM ".repeat(80) }],
         ),
-      // The Author reads the chart: its answer is clipped, and its whole kept in the turn's folder.
-      calls(["file_read", { path: SHARED }]),
+      // The Author reads the chart, reaching file_read through tool_use: its answer is clipped, and its whole kept in the turn's folder.
+      calls(["tool_use", { name: "file_read", args: { path: SHARED } }]),
       (request) => {
         kept.author = keptPath(request);
         return delegate("Bram Tull");

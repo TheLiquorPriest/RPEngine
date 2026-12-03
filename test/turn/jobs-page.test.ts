@@ -17,17 +17,17 @@ afterEach(async () => {
 
 const BRIEF = "Tally the keeper's log for the storm nights.";
 
-/** The script, its calls answered from the Author's list or the job's, whatever order they come in: the Author holds `job_start`. */
+/** The script, its calls answered from the Author's list or the job's, whatever order they come in: the Author holds `write_reply`, which no historian does. */
 function bySpeaker(author: Answer[], job: Answer[]): Answer[] {
   const route: Answer = (request) => {
-    const next = (request.tools.some((t) => t.name === "job_start") ? author : job).shift();
+    const next = (request.tools.some((t) => t.name === "write_reply") ? author : job).shift();
     if (next === undefined) throw new Error("the script has no answer left for this call");
     return typeof next === "function" ? next(request) : next;
   };
   return Array.from({ length: author.length + job.length }, () => route);
 }
 
-const STARTS_JOB: Answer = { pieces: [{ text: "<intent>Have the log tallied.</intent>" }, { call: "job_start", args: { agent: "historian", brief: BRIEF } }] };
+const STARTS_JOB: Answer = { pieces: [{ text: "<intent>Have the log tallied.</intent>" }, { call: "tool_use", args: { name: "job_start", args: { agent: "historian", brief: BRIEF } } }] };
 
 test("a page lists the jobs of the user and of a chat, each with how it stands, what started it and what it spent, and cancels one", async () => {
   const held = gate();

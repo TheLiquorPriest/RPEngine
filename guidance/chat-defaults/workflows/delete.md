@@ -1,3 +1,7 @@
+---
+# Handed whole to the Author's briefing when turns were deleted.
+situations: [delete]
+---
 # When turns were deleted
 
 This is read with `TURN.md`, not in place of it.

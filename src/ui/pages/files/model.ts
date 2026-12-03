@@ -4,7 +4,7 @@
 // default), with the agents' suggestions and an agent's stack. The page shows what RPE answers, in its
 // words: what RPH does with a file is RPH's own list, never worked out here from names.
 
-import type { LayerLevel, ApplyNowReply, DiffRow, FilePinAsk, FileSwitchAsk, FilePins, FileUpdate, FileUpdateApplied, FileUpdateHow, FileUpdatesReply, FileVersionRow, FileVersionsReply, FileWrittenReply, SettledFile, StackReply, SuggestionAcceptedReply, SuggestionDismissedReply, SuggestionsReply, SuggestionShown, TreeDiffReply, TreeFileReply, TreeFileRow, TreeListed, TreeListedReply, VersionedFilesReply } from "../../../shared/api";
+import type { LayerLevel, ApplyNowReply, DiffRow, FilePinAsk, FileSwitchAsk, FilePins, FileUpdate, FileUpdateApplied, FileUpdateHow, FileUpdatesReply, FileVersionRow, FileVersionsReply, FileWrittenReply, MovedSettings, MoveProblem, SettledFile, StackReply, SuggestionAcceptedReply, SuggestionDismissedReply, SuggestionsReply, SuggestionShown, TreeDiffReply, TreeFileReply, TreeFileRow, TreeListed, TreeListedReply, VersionedFilesReply } from "../../../shared/api";
 import { RpeError, type RpeClient } from "../../client";
 import { inViewOf, updateKey } from "../../updates";
 import { bytesWords, errorWords, when } from "../../words";
@@ -182,6 +182,21 @@ export interface UpdateDone {
   version: number | null;
 }
 
+/** What a carry that stopped partway wrote (the file at the new name, a config's names) and left (the names, his copy where it stood), each by path. */
+export interface Partway {
+  written: readonly { path: string; what: string }[];
+  left: readonly { path: string; what: string }[];
+}
+
+/** The `partway` a refusal carries, where it carries one: a carry that stopped after it wrote something. */
+function partwayOf(error: unknown): Partway | null {
+  if (!(error instanceof RpeError)) return null;
+  const said = error.fields.partway;
+  if (typeof said !== "object" || said === null || !("written" in said) || !("left" in said)) return null;
+  const list = (value: unknown) => (Array.isArray(value) ? value.flatMap((v: unknown) => (typeof v === "object" && v !== null && "path" in v && "what" in v && typeof v.path === "string" && typeof v.what === "string" ? [{ path: v.path, what: v.what }] : [])) : []);
+  return { written: list(said.written), left: list(said.left) };
+}
+
 /** The user's own files that stand behind shipped files an update changed, on the Files page. */
 export interface UpdatesShown {
   /** Whether the list of them is shown in place of the folder. */
@@ -196,18 +211,31 @@ export interface UpdatesShown {
   done: Readonly<Record<string, UpdateDone>>;
   /** What he settled since the last update, as RPE keeps it, as last read: each file still there. */
   settledSince: readonly SettledFile[];
+  /** What of the shippers' moves lists is offered nothing, and why, as last read. */
+  moveProblems: readonly MoveProblem[];
+  /** His configs whose settings name shipped files that moved, as last read. */
+  settings: readonly MovedSettings[];
+  /** The configs whose settings he carried since the page opened, by `updateKey`: the config as the list gave it, and the earlier version that keeps its text as it was. */
+  settingsDone: Readonly<Record<string, { settings: MovedSettings; version: number | null }>>;
   /** The files a press is out for. */
   busy: readonly string[];
   /** What RPE refused, in its words, by file. */
   refused: Readonly<Record<string, string>>;
+  /** A carry that stopped after it wrote something, by file: what it wrote and what it left, each by path, as RPE said. */
+  partway: Readonly<Record<string, Partway>>;
 }
+
+/** What he can press for an update that waits: the update merged into his copy, the shipped file taken in its place, his kept, or a moved file's copy carried to its new name. */
+export type UpdatePress = "merge" | "shipped" | "keep" | "carry";
 
 /**
  * Whether applying the update to one of those files asks nothing more of him: its changes go into his copy with no place to settle,
  * or he never changed the copy. Never a file whose shipped namesake the update took away: nothing merges into that one, and it goes
- * only on his own press for it.
+ * only on his own press for it; but a moved file's copy is carried so to its new name, where his level has a place there and no file
+ * of his stands at it.
  */
-export function appliesCleanly(file: Pick<FileUpdate, "untouched" | "merge" | "gone">): boolean {
+export function appliesCleanly(file: Pick<FileUpdate, "untouched" | "merge" | "gone" | "moved">): boolean {
+  if (file.moved !== undefined) return file.moved.placed && !file.moved.taken && file.moved.blocked === null && (file.untouched || file.merge?.clean === true);
   return !file.gone && (file.untouched || file.merge?.clean === true);
 }
 
@@ -258,9 +286,10 @@ export interface OpenFile {
   diff: { answer: TreeDiffReply | null; problem: string | null } | null;
   /**
    * Set while the tab holds an update's merge to settle: the draft is his file with the update's changes brought in, each place both
-   * changed marked in it, his file as it is stands beside it, and Save writes the draft as the update settled (`applyUpdate`, `text`).
+   * changed marked in it, his file as it is stands beside it, and Save writes the draft as the update settled (`applyUpdate`, `text`; for a
+   * moved file's copy, `carry`, which writes it at the new name and takes the copy away where it stands).
    */
-  settling: { file: UpdateAt; places: number } | null;
+  settling: { file: UpdateAt; places: number; carry: boolean } | null;
 }
 
 /** Whether a tab holds text that is not in the file. */
@@ -339,15 +368,15 @@ export interface FilesShown {
   refusal: { at: "file" | "make" | number; words: string } | null;
   /** A folder that holds files, asked about before it is deleted: its path, and what RPE says it holds. */
   deleting: { path: string; words: string } | null;
-  /** The pin form: the agent chosen or typed, and the level of the config that holds the pin (null: the default for the chat). */
-  pinning: { agent: string; level: "global" | "chat" | null };
+  /** The pin form: the agents ticked, or the names typed where the page knows none, and the level of the config that holds the pins (null: the default for the chat). */
+  pinning: { agents: string[]; typed: string; level: "global" | "chat" | null };
   updates: UpdatesShown;
 }
 
 export const NO_BROWSE: BrowseShown = { folder: "", search: "", items: [], next: null, loading: true, problem: null, levels: [], stopped: null };
 export const NO_APPLY: ApplyShown = { busy: false, note: null, problem: null };
-export const NO_UPDATES: UpdatesShown = { viewing: false, files: null, loading: false, problem: null, open: null, done: {}, settledSince: [], busy: [], refused: {} };
-export const NO_FILES: FilesShown = { browse: NO_BROWSE, tabs: [], active: null, open: null, closing: null, tree: {}, acting: null, pins: null, versioned: null, uploadLimit: null, suggestions: { list: null, problem: null, editing: null, levels: {} }, agents: null, stack: null, apply: NO_APPLY, busy: false, refusal: null, deleting: null, pinning: { agent: "", level: null }, updates: NO_UPDATES };
+export const NO_UPDATES: UpdatesShown = { viewing: false, files: null, loading: false, problem: null, open: null, done: {}, settledSince: [], moveProblems: [], settings: [], settingsDone: {}, busy: [], refused: {}, partway: {} };
+export const NO_FILES: FilesShown = { browse: NO_BROWSE, tabs: [], active: null, open: null, closing: null, tree: {}, acting: null, pins: null, versioned: null, uploadLimit: null, suggestions: { list: null, problem: null, editing: null, levels: {} }, agents: null, stack: null, apply: NO_APPLY, busy: false, refusal: null, deleting: null, pinning: { agents: [], typed: "", level: null }, updates: NO_UPDATES };
 
 /** The entry the listing holds for a path, among those read. */
 export function entryOf(browse: BrowseShown, path: string): TreeFileRow | undefined {
@@ -390,9 +419,9 @@ export interface FilesControl {
   /** Leaves the folder asked about where it is. */
   keepFolder(): void;
   switchName(path: string, level: FileSwitchAsk["level"], off: boolean): void;
-  /** Pins the file for an agent at a level, or takes the pin away. */
-  pin(path: string, level: FilePinAsk["level"], agent: string, pinned: boolean): void;
-  /** What the pin form holds: the agent chosen or typed, and the level (null: this chat's, or his own with none open). */
+  /** Pins the file for each agent at a level, or takes each pin away: one pin after another, so that each is written in the config the last one left. */
+  pin(path: string, level: FilePinAsk["level"], agents: readonly string[], pinned: boolean): void;
+  /** What the pin form holds: the agents ticked or typed, and the level (null: this chat's, or his own with none open). */
   pinning(next: FilesShown["pinning"]): void;
   diff(): void;
   /** Shows the shipped file of the open file's name beside its text. */
@@ -446,8 +475,8 @@ export interface FilesControl {
   /** Opens what the update changed under one of them (by `updateKey`), or shuts it. */
   updateLines(key: string): void;
   /** Does with the update of one of them what he chose; a merge that leaves places to settle opens the file with the merged text, to settle and save. */
-  applyUpdate(key: string, how: "merge" | "shipped" | "keep"): void;
-  /** Applies the update to every one of them it merges into cleanly, and takes the shipped file for each copy he never changed. */
+  applyUpdate(key: string, how: UpdatePress): void;
+  /** Applies the update to every one of them it merges into cleanly (carrying each moved copy that merges cleanly to its new name), and takes the shipped file for each copy he never changed. */
   applyClean(): void;
   /** Puts one of them back as it was before what was done with its update. */
   putBack(key: string): void;
@@ -571,7 +600,7 @@ export function filesControl(
   const readUpdates = (): void => {
     updates({ loading: true, problem: null });
     calls.updates().then(
-      (got) => updates({ files: got.files, settledSince: got.done, loading: false, problem: null }),
+      (got) => updates({ files: got.files, settledSince: got.done, moveProblems: got.moveProblems, settings: got.settings, loading: false, problem: null }),
       (error: unknown) => updates({ loading: false, problem: errorWords(error) }),
     );
   };
@@ -651,10 +680,11 @@ export function filesControl(
     const written =
       settling === null
         ? calls.save(tab.path, tab.draft.level, text, expect).then((answer) => answer.file?.path ?? tab.path)
-        : calls.applyUpdate(settling.file, "text", expect, text).then((answer) => {
+        : calls.applyUpdate(settling.file, settling.carry ? "carry" : "text", expect, text).then((answer) => {
             const file = shown.updates.files?.find((f) => updateKey(f) === updateKey(settling.file));
-            if (file !== undefined) updates({ done: { ...shown.updates.done, [updateKey(file)]: { file, did: "written", version: answer.version } } });
-            return answer.path;
+            if (file !== undefined && answer.did !== "none") updates({ done: { ...shown.updates.done, [updateKey(file)]: { file, did: answer.did, version: answer.version } } });
+            // A moved file's copy settled is written at its new name: the tab follows it there.
+            return answer.did === "carried" ? (answer.to ?? answer.path) : answer.path;
           });
     written.then(
       (path) => {
@@ -693,15 +723,18 @@ export function filesControl(
     );
   };
   const fileOf = (key: string): FileUpdate | undefined => shown.updates.files?.find((f) => updateKey(f) === key);
-  const refuse = (key: string, error: unknown): void => updates({ busy: shown.updates.busy.filter((k) => k !== key), refused: { ...shown.updates.refused, [key]: errorWords(error) } });
+  const refuse = (key: string, error: unknown): void => {
+    const partway = partwayOf(error);
+    updates({ busy: shown.updates.busy.filter((k) => k !== key), refused: { ...shown.updates.refused, [key]: errorWords(error) }, ...(partway === null ? {} : { partway: { ...shown.updates.partway, [key]: partway } }) });
+  };
   /** Says, under a file's row, that it is open here with text not saved, and whether it is: no update is brought into such a file, nor is it taken away, under his hands. */
-  const heldOpen = (file: FileUpdate): boolean => {
+  const heldOpen = (file: Pick<FileUpdate, "chat" | "path" | "level" | "chats">): boolean => {
     const held = inViewOf(file, calls.chat) && shown.tabs.some((t) => t.path === file.path && unsaved(t));
     if (held) refuse(updateKey(file), new Error(`${file.path} is open with changes you have not saved: save them or close it first.`));
     return held;
   };
   /** A tab of a file of this view whose text RPE has just changed or taken away, where it holds nothing unsaved: read again where it stands, or closed. */
-  const reread = (file: FileUpdate, gone: boolean): void => {
+  const reread = (file: Pick<FileUpdate, "path" | "level" | "chats">, gone: boolean): void => {
     const tab = shown.tabs.find((t) => t.path === file.path);
     if (tab === undefined || unsaved(tab) || !inViewOf(file, calls.chat)) return;
     const was = shown.active;
@@ -711,19 +744,19 @@ export function filesControl(
     show({ ...shown, active: was });
   };
   /** Does `how` with the update of each of `files`, one after another; each row then says what was done, and the list is read again. */
-  const applying = async (files: readonly FileUpdate[], how: "merge" | "shipped" | "keep"): Promise<void> => {
+  const applying = async (files: readonly FileUpdate[], how: (file: FileUpdate) => UpdatePress): Promise<void> => {
     const keys = files.map(updateKey);
     updates({ busy: [...shown.updates.busy, ...keys], refused: Object.fromEntries(Object.entries(shown.updates.refused).filter(([key]) => !keys.includes(key))) });
     for (const file of files) {
       const key = updateKey(file);
       try {
-        const got = await calls.applyUpdate(file, how, file.hash);
+        const got = await calls.applyUpdate(file, how(file), file.hash);
         const busy = shown.updates.busy.filter((k) => k !== key);
         // A merge RPE finds places to settle in, though the list said it had none: nothing was written, and the list read again says so.
         if (got.did === "none") updates({ busy });
         else {
           updates({ busy, done: { ...shown.updates.done, [key]: { file, did: got.did, version: got.version } } });
-          if (got.did !== "kept") reread(file, got.did === "shipped");
+          if (got.did !== "kept") reread(file, got.did === "shipped" || got.did === "carried");
         }
       } catch (error) {
         refuse(key, error);
@@ -731,8 +764,24 @@ export function filesControl(
     }
     refresh();
   };
+  /** Carries the settings of each of `configs` that name moved files to the new names, one after another; each row then says so, and the list is read again. */
+  const carrying = async (configs: readonly MovedSettings[]): Promise<void> => {
+    const keys = configs.map(updateKey);
+    updates({ busy: [...shown.updates.busy, ...keys] });
+    for (const config of configs) {
+      const key = updateKey(config);
+      try {
+        const got = await calls.applyUpdate(config, "carry", config.hash);
+        updates({ busy: shown.updates.busy.filter((k) => k !== key), settingsDone: { ...shown.updates.settingsDone, [key]: { settings: config, version: got.version } } });
+        reread(config, false);
+      } catch (error) {
+        refuse(key, error);
+      }
+    }
+    refresh();
+  };
   /** Opens a file of this view with an update's merge to settle: the merged text in the editor, each place marked, and his file as it is beside it. */
-  const settle = (file: FileUpdate): void => {
+  const settle = (file: FileUpdate, carry: boolean): void => {
     const key = updateKey(file);
     if (!inViewOf(file, calls.chat)) return elsewhere(file);
     updates({ busy: [...shown.updates.busy, key] });
@@ -757,7 +806,7 @@ export function filesControl(
         compare: { kind: "settle", label: "Your file as it is now", text: mine, problem: null },
         versions: null,
         diff: null,
-        settling: { file: at, places: merged.conflicts.length },
+        settling: { file: at, places: merged.conflicts.length, carry },
       };
       show({ ...shown, tabs: [...shown.tabs.filter((t) => t.path !== file.path), tab], active: file.path, refusal: null, updates: { ...shown.updates, viewing: false, busy: shown.updates.busy.filter((k) => k !== key) } });
       if (folderOf(file.path) !== shown.browse.folder && shown.browse.search === "") read(folderOf(file.path), "", undefined);
@@ -856,12 +905,14 @@ export function filesControl(
     switchName(path, level, off) {
       ask("file", () => calls.switchName(path, level, off), () => undefined);
     },
-    pin(path, level, agent, pinned) {
+    pin(path, level, agents, pinned) {
       ask(
         "file",
-        () => calls.pin(path, level, agent, pinned),
+        async () => {
+          for (const agent of agents) await calls.pin(path, level, agent, pinned);
+        },
         () => {
-          if (pinned) show({ ...shown, pinning: { ...shown.pinning, agent: "" } });
+          if (pinned) show({ ...shown, pinning: { ...shown.pinning, agents: [], typed: "" } });
         },
       );
     },
@@ -1081,15 +1132,23 @@ export function filesControl(
       );
     },
     applyUpdate(key, how) {
+      const named = shown.updates.settings.find((c) => updateKey(c) === key);
+      if (named !== undefined) {
+        if (how === "carry" && !shown.updates.busy.includes(key) && !heldOpen(named)) void carrying([named]);
+        return;
+      }
       const file = fileOf(key);
       if (file === undefined || shown.updates.busy.includes(key) || (how !== "keep" && heldOpen(file))) return;
       // Places both changed are his to settle, in the editor; everything else is done at the press.
-      if (how === "merge" && !file.untouched && file.merge !== null && !file.merge.clean) settle(file);
-      else void applying([file], how);
+      if ((how === "merge" || how === "carry") && !file.untouched && file.merge !== null && !file.merge.clean) settle(file, how === "carry");
+      else void applying([file], () => how);
     },
     applyClean() {
       const clean = (shown.updates.files ?? []).filter((f) => f.settled === null && shown.updates.done[updateKey(f)] === undefined && !shown.updates.busy.includes(updateKey(f)) && appliesCleanly(f) && !heldOpen(f));
-      if (clean.length > 0) void applying(clean, "merge");
+      if (clean.length > 0) void applying(clean, (f) => (f.moved === undefined ? "merge" : "carry"));
+      // Settings that name moved files carry with nothing to settle: they go at the same press.
+      const named = shown.updates.settings.filter((c) => shown.updates.settingsDone[updateKey(c)] === undefined && !shown.updates.busy.includes(updateKey(c)) && !heldOpen(c));
+      if (named.length > 0) void carrying(named);
     },
     putBack(key) {
       const done = shown.updates.done[key];

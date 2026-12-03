@@ -1,6 +1,15 @@
 ---
 name: continuity
 description: Auditing the record against the chat and mending what disagrees (who is alive, who holds what, who knows what, where everyone is, when things happened), settling a chat that contradicts itself, and carrying a chat's cast into a new chat. Load it when the player reports a slip, before a turn leans on something long past, after an edit or a stretch played without you, or when the player wants a new chat to go on from this one.
+brief: >-
+  The chat is what happened: the replies as the player read them, and the player's own messages.
+  Where the record disagrees with the chat, the record is mended to the chat, never toward what was
+  planned. A mend gives nobody what they could not know, never decides for the player's character, and
+  never pretends a reply said what it did not. The whole skill is for when the player reports a slip,
+  before a turn leans on something long past, after an edit or a stretch played without you, or when
+  the player wants a new chat to go on from this one: it gives what to check and where each thing is
+  kept, the tool that mends each kind of slip, what to do when the chat contradicts itself, and how a
+  cast is carried into a new chat.
 ---
 # Keeping the story continuous
 

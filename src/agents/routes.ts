@@ -1,12 +1,14 @@
 // The Agents page's routes (plan §4.4 "agents", §14 Agents): every definition in force for a chat, or for none (the shipped and global levels as a
 // new chat takes them), as RPH's own list gives it, with what each runs on among the user's connections (its connection, its model, its effort), its
 // tools, what it reads and what it is given; and for one agent the fixed list its requests carry, as declared, beside every tool the registry holds,
-// so a tool nobody registers is plain. Its stack is the Files page's `files-stack`; its edits are the tree's own file routes. Every route is a
-// page's: it answers only for the user this RPE belongs to.
+// so a tool nobody registers is plain; every workflow in force; and what each agent is handed before it does anything, counted as RPH counts a call.
+// Its stack is the Files page's `files-stack`; its edits are the tree's own file routes. Every route is a page's: it answers only for the user this
+// RPE belongs to.
 
-import type { DeclaredTools, DefinitionRun, DefinitionSkill, LayerLevel, ListedDefinition, RegisteredTool, RunSource, Scope } from "rp-harness/contract";
+import type { DeclaredTools, DefinitionRun, DefinitionSkill, Handed, LayerLevel, ListedDefinition, RegisteredTool, RunSource, Scope, WorkflowView } from "rp-harness/contract";
 import { type Exactly, type Holds, type Infer, route, shape } from "../app";
 import { effort, layerLevel } from "../app/live";
+import { stackPartKind } from "../tree/shapes";
 
 const T = shape.text();
 const N = shape.number();
@@ -50,7 +52,7 @@ type SourceMirrored = Holds<Exactly<Infer<typeof runSource>, RunSource>>;
 
 const runsOn = shape.named(
   "DefinitionRun",
-  "What a definition runs on, resolved among the user's connections for the chat it is listed for, each of the three field by field: the connection (its own setting, else the profile in force's nearest row that names one, else its header's `model:`, else his default), the model on it (its own setting, else the profile's, else the connection's own), and the effort it thinks at (its own setting, else the profile's, else the setting for its connection, else its definition's, else its connection's own); the level its model is really sent for that effort (the nearest it has where it has none so high; null where its provider's own default stands or no connection resolves); the limits it is held to (its header's, each one the settings set standing over it; absent where none holds); where each of the three comes from; and the profile in force for the chat (null where none is named, or the name is no profile).",
+  "What a definition runs on, resolved among the user's connections for the chat it is listed for, each of the three field by field: the connection (its own setting, else the profile in force's nearest row that names one, else its header's `model:`, else his default), the model on it (its own setting, else the profile's, else the connection's own), and the effort it thinks at (its own setting, else the profile's, else the setting for its connection, else its definition's, else its connection's own); the level its model is really sent for that effort (where it differs from the one set: the nearest level its model takes, up or down, or off where its model does not think; null where its provider's own default stands or no connection resolves); the limits it is held to (its header's, each one the settings set standing over it; absent where none holds); where each of the three comes from; and the profile in force for the chat (null where none is named, or the name is no profile).",
   shape.object({
     connection: nullable(shape.object({ id: T, name: T })),
     model: nullable(T),
@@ -65,7 +67,7 @@ type RunMirrored = Holds<Exactly<Infer<typeof runsOn>, DefinitionRun>>;
 
 const agentShown = shape.named(
   "AgentShown",
-  "A definition in force for a chat, as RPH lists it: its file and level, the farther files it replaces, whether it is switched off, its profile, effort and limits as its header says them, how its tools are offered, its fixed tools, the instruction files it reads, what it is given at a run's start and what it is given for each purpose a start may name, the definition its reply goes to a writer through, and what it runs on.",
+  "A definition in force for a chat, as RPH lists it: its file and level, the farther files it replaces, whether it is switched off, its profile, effort and limits as its header says them, how its tools are offered, its fixed tools and the families its search does not reach, the instruction files it reads, what it is given at a run's start and what it is given for each purpose a start may name, the definition its reply goes to a writer through, its tier and lane as its header names them, and what it runs on.",
   shape.object({
     name: T,
     description: T,
@@ -83,6 +85,9 @@ const agentShown = shape.named(
     purposes: opt(shape.record(shape.list(T))),
     starts: opt(shape.list(T)),
     writer: opt(T),
+    tier: opt(T),
+    lane: opt(T),
+    outOfReach: shape.list(T),
     runsOn,
   }),
 );
@@ -109,11 +114,15 @@ const toolsReply = shape.named(
   }),
 );
 
-const skillMode = shape.named("SkillMode", "How a skill stands before an agent: not shown and not loaded (`off`), in its list of skills (`listed`), its whole text in the agent's opening (`always`), or loaded by name or put before it by a rule (`when`).", shape.oneOf("off", "listed", "always", "when"));
+const skillMode = shape.named(
+  "SkillMode",
+  "How a skill stands before an agent: not shown and not loaded (`off`), in its list of skills (`listed`), a few lines of it in every call and its whole text on load (`brief`), its whole text in the agent's opening (`always`), or loaded by name or put before it by a rule (`when`).",
+  shape.oneOf("off", "listed", "always", "when", "brief"),
+);
 
 const skillCell = shape.named(
   "DefinitionSkill",
-  "How one skill stands before one definition's agents, as a run reads it: its mode; what says so, the first that names it (the setting `agents.<definition>.skills`'s entry for it at a level, the definition's `skills:` entry for it, the setting's `*`, the header's `*`; else the default, `listed`), with the entry (the skill's name or `*`) and the file that decides it; and the rules in force for the definition that put the skill before it when they fire.",
+  "How one skill stands before one definition's agents, as a run reads it: its mode; what says so, the first that names it (the setting `agents.<definition>.skills`'s entry for it at a level, the definition's `skills:` entry for it, the setting's `*`, the header's `*`; else the default, `listed`), with the entry (the skill's name or `*`) and the file that decides it; the rules in force for the definition that put the skill before it when they fire; and, for a definition that holds `workflow`, the phases of workflows in force that give it whole.",
   shape.object({
     definition: T,
     skill: T,
@@ -124,33 +133,89 @@ const skillCell = shape.named(
       shape.object({ by: shape.literal("default") }),
     ),
     rules: shape.list(shape.object({ name: T, path: T, level: layerLevel, trigger: shape.oneOf("always", "pattern", "question", "moment", "command", "interval") })),
+    phases: shape.list(shape.object({ workflow: T, phase: T, path: T, level: layerLevel })),
   }),
 );
 type SkillMirrored = Holds<Exactly<Infer<typeof skillCell>, DefinitionSkill>>;
 
 const skillsReply = shape.named(
   "AgentSkillsReply",
-  "How each skill in force stands before each definition's agents in a chat (or for none: the shipped and global levels a new chat takes), for the Agents page's grid: each skill with its description, the level of its file, and its whole text's size in tokens at the chat's characters to a token (what `always` adds to every call of an agent); each definition with whether it can load skills (it holds `skill_load` or `tool_use`); and a cell for each definition and skill, as RPH reads it.",
+  "How each skill in force stands before each definition's agents in a chat (or for none: the shipped and global levels a new chat takes), for the Agents page's grid: each skill with its description, the level of its file, its whole text's size in tokens at the chat's characters to a token (what `always` adds to every call of an agent), and its brief's size where it has a `brief:` (what `brief` adds to every call); each definition with whether it can load skills (it holds `skill_load` or `tool_use`); and a cell for each definition and skill, as RPH reads it.",
   shape.object({
     chat: nullable(T),
-    skills: shape.list(shape.object({ name: T, description: T, level: layerLevel, tokens: N })),
+    skills: shape.list(shape.object({ name: T, description: T, level: layerLevel, tokens: N, briefTokens: opt(N) })),
     definitions: shape.list(shape.object({ name: T, loads: shape.yesNo() })),
     cells: shape.list(skillCell),
   }),
 );
 
-export type Mirrors = [SourceMirrored, RunMirrored, AgentMirrored, RegisteredMirrored, SkillMirrored];
+const workflowView = shape.named(
+  "WorkflowView",
+  "A workflow in force for a chat (its file `<name>.md` in a level's workflows folder, the nearest of its name): its name, file and level, the farther files it replaces, when it fits (listed in the index; absent, never listed), the situations that hand it to the briefing whole, its phases in order (each a name, one line, and the skills it gives whole), and every field of its header as written, a host's own among them.",
+  shape.object({
+    name: T,
+    path: T,
+    level: layerLevel,
+    replaces: shape.list(shape.object({ level: layerLevel, path: T })),
+    when: opt(T),
+    situations: opt(shape.list(T)),
+    phases: shape.list(shape.object({ name: T, line: T, skills: opt(shape.list(T)) })),
+    header: shape.record(shape.json()),
+  }),
+);
+type WorkflowMirrored = Holds<Exactly<Infer<typeof workflowView>, WorkflowView>>;
 
-/** A skill's file as it stands at a scope: its description, the level that holds it, and its whole text's size in tokens. */
+const workflowsReply = shape.named("AgentWorkflowsReply", "Every workflow in force for a chat, or for none: the shipped and global levels a new chat takes.", shape.object({ chat: nullable(T), workflows: shape.list(workflowView) }));
+
+const handed = shape.named(
+  "Handed",
+  "What an agent is handed before it does anything, as a run starting now would hand it, counted as RPH counts a call at the chat's characters to a token: each part of its opening block in order (a part the briefing is handed for a situation listed with its situations and not counted), the block whole as a call's `openingTokens` counts it; each tool of its fixed list and the list whole as a call's `toolTokens` counts it, against the most the user allows (`tools.fixedTokens`); their sum; and for a lead whose session in the chat is open, what its kept block and list come to, which its runs send until Apply now or a new session.",
+  shape.object({
+    agent: T,
+    opening: shape.object({
+      parts: shape.list(
+        shape.object({ kind: stackPartKind, part: T, path: T, level: layerLevel, where: shape.oneOf("opening", "briefing"), situations: opt(shape.list(T)), chars: N, tokens: N }),
+      ),
+      chars: N,
+      tokens: N,
+    }),
+    tools: shape.object({ list: shape.list(shape.object({ name: T, family: T, chars: N, tokens: N })), chars: N, tokens: N, most: N }),
+    total: N,
+    kept: opt(shape.object({ opening: N, tools: N })),
+  }),
+);
+type HandedMirrored = Holds<Exactly<Infer<typeof handed>, Handed>>;
+
+const handedAllReply = shape.named(
+  "AgentsHandedReply",
+  "What every definition in force for a chat (or for none) is handed before it does anything, in tokens, for the Agents page's table: its opening block, its fixed list (to hold against `most`, the user's `tools.fixedTokens`), their sum, and for a lead whose session in the chat is open what its kept block and list come to. `most` is null where no definition is in force.",
+  shape.object({
+    chat: nullable(T),
+    most: nullable(N),
+    agents: shape.list(shape.object({ agent: T, opening: N, tools: N, total: N, kept: opt(shape.object({ opening: N, tools: N })) })),
+  }),
+);
+
+export type Mirrors = [SourceMirrored, RunMirrored, AgentMirrored, RegisteredMirrored, SkillMirrored, WorkflowMirrored, HandedMirrored];
+
+/** A skill's file as it stands at a scope: its description, the level that holds it, its whole text's size in tokens, and its brief's where it has one. */
 export interface SkillSize {
   description: string;
   level: LayerLevel;
   tokens: number;
+  briefTokens?: number;
 }
 
 /** What the routes take from the harness and the application: RPH's definitions, and the scope it asks a chat's in (a chat of none being the user's shipped and global levels). */
 export interface AgentsRoutesDeps {
-  definitions: { list(scope: Scope): Promise<ListedDefinition[]>; declared(scope: Scope, agent: string): Promise<DeclaredTools>; tools(scope: Scope): Promise<RegisteredTool[]>; skills(scope: Scope): Promise<DefinitionSkill[]> };
+  definitions: {
+    list(scope: Scope): Promise<ListedDefinition[]>;
+    declared(scope: Scope, agent: string): Promise<DeclaredTools>;
+    tools(scope: Scope): Promise<RegisteredTool[]>;
+    skills(scope: Scope): Promise<DefinitionSkill[]>;
+    workflows(scope: Scope): Promise<WorkflowView[]>;
+    handed(scope: Scope, agent: string): Promise<Handed>;
+  };
   scope(user: string, chat: string | null): Scope;
   /** Each named skill's file as it stands for a chat (or for none), by name; one that no level holds is left out. */
   skillSizes(user: string, chat: string | null, names: readonly string[]): Promise<ReadonlyMap<string, SkillSize>>;
@@ -211,7 +276,7 @@ export function agentsRoutes(deps: AgentsRoutesDeps) {
       path: "/api/v1/agents/skills",
       access: "page",
       group: "agents",
-      does: "How each skill in force stands before each definition's agents in a chat, for the Agents page's grid: the mode in force and what says so (a setting at a level, the definition's header, or the default), the rules that put it before an agent, each skill's description, level and size in tokens, and whether each definition can load skills.",
+      does: "How each skill in force stands before each definition's agents in a chat, for the Agents page's grid: the mode in force and what says so (a setting at a level, the definition's header, or the default), the rules that put it before an agent and the workflows' phases that give it whole, each skill's description, level, size in tokens and its brief's size, and whether each definition can load skills.",
       query: { chat: chatQuery },
       reply: skillsReply,
       handle: async ({ user, query }) => {
@@ -230,6 +295,45 @@ export function agentsRoutes(deps: AgentsRoutesDeps) {
           cells,
         };
       },
+    }),
+    route({
+      method: "GET",
+      path: "/api/v1/agents/workflows",
+      access: "page",
+      group: "agents",
+      does: "Every workflow in force for a chat, or for none, by name: its file and level, what it replaces, when it fits, the situations that hand it to the briefing, its phases with the skills each gives, and its header as written.",
+      query: { chat: chatQuery },
+      reply: workflowsReply,
+      handle: async ({ user, query }) => ({ chat: query.chat ?? null, workflows: await deps.definitions.workflows(deps.scope(user, query.chat ?? null)) }),
+    }),
+    route({
+      method: "GET",
+      path: "/api/v1/agents/handed",
+      access: "page",
+      group: "agents",
+      does: "What every definition in force for a chat, or for none, is handed before it does anything, in tokens: its opening block, its fixed list against the most the user allows, their sum, and a lead's kept block and list where its session is open.",
+      query: { chat: chatQuery },
+      reply: handedAllReply,
+      handle: async ({ user, query }) => {
+        const chat = query.chat ?? null;
+        const at = deps.scope(user, chat);
+        const each = await Promise.all((await deps.definitions.list(at)).map((d) => deps.definitions.handed(at, d.name)));
+        return {
+          chat,
+          most: each[0]?.tools.most ?? null,
+          agents: each.map((h) => ({ agent: h.agent, opening: h.opening.tokens, tools: h.tools.tokens, total: h.total, ...(h.kept !== undefined ? { kept: h.kept } : {}) })),
+        };
+      },
+    }),
+    route({
+      method: "GET",
+      path: "/api/v1/agents/:agent/handed",
+      access: "page",
+      group: "agents",
+      does: "What an agent is handed before it does anything in a chat, part by part: each part of its opening with its characters and tokens (those the briefing is handed for a situation listed with their situations, not counted), the block whole, each tool of its fixed list and the list whole against the most the user allows, their sum, and a lead's kept block and list where its session is open.",
+      query: { chat: chatQuery },
+      reply: handed,
+      handle: ({ user, params, query }) => deps.definitions.handed(deps.scope(user, query.chat ?? null), params.agent),
     }),
   ];
 }

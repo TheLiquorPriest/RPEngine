@@ -3,9 +3,14 @@ name: historian
 description: Reads a stretch of the chat's past for a stated purpose and records what it finds where it belongs. For taking on a story that already has a past, and for stretches that have beats and no summary. Started as a job.
 model: default
 effort: medium
-tools: [chat_read, chat_search, prompt, lore_read, lore_search, archive_search, story_record, world_apply, cast_update, perceive, gap_check, file_read, file_write, ask_author, window, task]
+# Its place in the company and its line of work, which a profile's tier and lane rows select it by: the Author's staff, of the record's lane.
+tier: staff
+lane: record
+# The tools it holds from its first call. Every other tool it reaches with tool_search and tool_use.
+tools: [prompt, chat_read, chat_search, lore_read, story_record, world_apply, cast_update, perceive, gap_check, file_read, ask_author, window, task, tool_search, tool_use]
+# A search never finds a tool of these families: a character's own tools and the mapper's and the indexer's writers, which belong to other agents; jobs and suggestions, which are the Author's to start and offer; workflow, the Author's, which follows a turn's workflows. The tools above are held whatever their family.
 # The Assistant's families of tools are offered in a talk alone, and none of them is the historian's work.
-out_of_reach: [reply, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, player, gm_desk, lore_owner, service, storage, docs]
+out_of_reach: [reply, cast, prompt, lore-index, jobs, suggestions, workflow, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, player, gm_desk, lore_owner, service, storage, docs]
 # It loads no skill: its task says what to look for.
 skills: { "*": off }
 # The agents it may start with task: instances of itself, each for a range of what it was asked to read.

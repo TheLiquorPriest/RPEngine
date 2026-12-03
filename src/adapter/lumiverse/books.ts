@@ -51,6 +51,11 @@ export async function attachedBooks(reads: LumiverseReads, chatId: string, at: B
   return out;
 }
 
+/** Whether a chat is a group's, as Lumiverse's chat row marks it (`metadata.group`, true or 1). */
+export function groupChat(chat: Pick<LvChat, "metadata">): boolean {
+  return chat.metadata.group === true || chat.metadata.group === 1;
+}
+
 /**
  * Whose character books a chat reads (`services/world-info-sources.service.ts:26-90`): one chat's
  * character; in a group chat, by `group_lorebook_mode` (else by `group_card_mode`: merge → all,
@@ -60,7 +65,7 @@ export async function attachedBooks(reads: LumiverseReads, chatId: string, at: B
 async function bookCharacters(reads: LumiverseReads, chat: LvChat, active: string | null): Promise<string[]> {
   const meta = chat.metadata;
   const fallback = active === null ? [] : [active];
-  if (meta.group !== true && meta.group !== 1) return fallback;
+  if (!groupChat(chat)) return fallback;
   const card = meta.group_card_mode;
   const lore = meta.group_lorebook_mode;
   const mode =

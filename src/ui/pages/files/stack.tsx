@@ -102,6 +102,7 @@ export function StackSection(props: { chat: string | null; shown: FilesShown; on
             {stack.parts.map((p, i) => (
               <li key={`${i}:${p.part}`} data-part={p.part}>
                 <span class="rpe-strong">{p.part}</span>
+                {p.kind === "workflows" ? " · the index of workflows" : p.kind === "workflow" ? " · a workflow handed whole for these situations" : null}
                 {` · ${p.path} · ${LEVEL_WORDS[p.level]} · ${p.where === "opening" ? "in the opening block" : "with the briefing"}`}
                 {p.left === undefined ? null : ` · left out: ${LEFT_WORDS[p.left]}`}
                 {p.situations === undefined || p.situations.length === 0 ? null : ` · added by: ${p.situations.join(", ")}`}

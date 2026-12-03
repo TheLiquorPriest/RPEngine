@@ -13,8 +13,8 @@ An operation whose entry says it takes its provenance takes these three argument
 | Argument | Shape | What it is |
 |---|---|---|
 | `source` | one of prose, lore, author, gm, character, player, default, invented, or object: from, lore, message, roll, gap_check, consent | Where it comes from (horizon takes none). lore, message and roll cite an entry, message or roll by id; an invention cites its gap_check and consent. |
-| `precision` | one of exact, approximate, vague, unknown |  |
-| `standing` | one of established, proposed, assumed |  |
+| `precision` | one of exact, approximate, vague, unknown | How exact what you write is: exact, approximate, vague or unknown. |
+| `standing` | one of established, proposed, assumed | How sure what you write is: established, proposed or assumed. |
 
 A scene set from nothing in one call (an island, a kitchen on it, two people there, a lamp):
 
@@ -81,13 +81,13 @@ Lane: engine. Needs: `who`, `to`. Takes its provenance.
 
 | Argument | Shape | What it is |
 |---|---|---|
-| `who` | text | move: who or what goes. wear: who wears it. pay: who pays. relate: whose regard changes. act: who takes the action; left out, the player's character. |
-| `to` | text | move: the place. give: who receives it. pay: who is paid (none: no one in the world). relate: whom they regard. |
-| `with` | list of text | move: others who go along. |
-| `square` | list of whole number | move, place: the square on the map, [column, row] from 1 at the top left as the map prints it. |
-| `near` | text | move, place: who or what to stand beside on the map. |
-| `zone` | text | move, place: a zone of the place's map. |
-| `why` | text | move, place, give, store, quest, relate: the reason, kept with the change. |
+| `who` | text | who or what goes. |
+| `to` | text | the place. |
+| `with` | list of text | others who go along. |
+| `square` | list of whole number | the square on the map, [column, row] from 1 at the top left as the map prints it. |
+| `near` | text | who or what to stand beside on the map. |
+| `zone` | text | a zone of the place's map. |
+| `why` | text | the reason, kept with the change. |
 
 Reports its code (`src/iface/ops-things.ts`) can give: `kept_nowhere`, `not_holding`, `not_to_hand`, `not_wearable`.
 
@@ -121,22 +121,22 @@ Lane: engine. Takes its provenance.
 
 | Argument | Shape | What it is |
 |---|---|---|
-| `what` | text | place, give, wear, store: the thing (for place and store, or the person). place: leave it out, and give a name, to make a place. |
-| `at` | text | place, spawn: the place (a place made with place: the place it is inside). set: someone, something, a place, or world for the time. |
-| `on` | text | place, spawn: what it is set on, a table or shelf. |
-| `by` | text | place: who picks it up. |
-| `square` | list of whole number | move, place: the square on the map, [column, row] from 1 at the top left as the map prints it. |
-| `near` | text | move, place: who or what to stand beside on the map. |
-| `zone` | text | move, place: a zone of the place's map. |
-| `why` | text | move, place, give, store, quest, relate: the reason, kept with the change. |
-| `name` | text | spawn: its name. place: the name of the place made. |
-| `kind` | text | spawn: person (or the world's own kind), item, container, or a vehicle or group kind. place, making a place: place (a place of this world's own, inside another or in none; needs only its name), or room, spot or venue (made in play inside a place, which at gives). |
-| `in` | text | store: what it goes into (a bag, drawer, vehicle, room). spawn: the place or holder it is made in. place, making a place: the place it is inside, as at. |
-| `sources` | list of text, or object: entry, aspect | place: the lore entries the place comes from, each an entry id or {entry, aspect}, the aspect of the place it defines (its layout, its history). |
-| `description` | text | place: what the place is and looks like, its base; the same as base. |
-| `base` | text | place: what the place is and looks like, its base, written in the same call it is made in and drawn against the entries in sources. Lore stays the authority for what it defines: a base older than an entry bound to the place is marked so. |
-| `fields` | object | spawn, place: its sheet values, or a place's own fields, as field: value. |
-| `owner` | text | spawn, place: who owns it. |
+| `what` | text | the thing, or the person. Leave it out, and give a name, to make a place. |
+| `at` | text | the place (a place made with place: the place it is inside). |
+| `on` | text | what it is set on, a table or shelf. |
+| `by` | text | who picks it up. |
+| `square` | list of whole number | the square on the map, [column, row] from 1 at the top left as the map prints it. |
+| `near` | text | who or what to stand beside on the map. |
+| `zone` | text | a zone of the place's map. |
+| `why` | text | the reason, kept with the change. |
+| `name` | text | the name of the place made. |
+| `kind` | text | making a place: place (a place of this world's own, inside another or in none; needs only its name), or room, spot or venue (made in play inside a place, which at gives). |
+| `in` | text | making a place: the place it is inside, as at. |
+| `sources` | list of text, or object: entry, aspect | the lore entries the place comes from, each an entry id or {entry, aspect}, the aspect of the place it defines (its layout, its history). |
+| `description` | text | what the place is and looks like, its base; the same as base. |
+| `base` | text | what the place is and looks like, its base, written in the same call it is made in and drawn against the entries in sources. Lore stays the authority for what it defines: a base older than an entry bound to the place is marked so. |
+| `fields` | object | its sheet values, or a place's own fields, as field: value. |
+| `owner` | text | who owns it. |
 
 Reports its code (`src/iface/ops-things.ts`) can give: `kept_nowhere`, `not_holding`, `not_to_hand`, `not_wearable`.
 
@@ -166,12 +166,12 @@ Lane: engine. Needs: `what`, `to`, `how`. Takes its provenance.
 
 | Argument | Shape | What it is |
 |---|---|---|
-| `what` | text | place, give, wear, store: the thing (for place and store, or the person). place: leave it out, and give a name, to make a place. |
-| `to` | text | move: the place. give: who receives it. pay: who is paid (none: no one in the world). relate: whom they regard. |
-| `from` | text | give: who gives it. |
-| `how` | text | give: handed, lent, returned, given, sold, traded or stolen. Given, sold and traded change whose it is. |
-| `until` | text | give: when a loan ends. pass_time: until when: YYYY-MM-DD HH:MM, a time of day (22:00, noon), or words (two days). |
-| `why` | text | move, place, give, store, quest, relate: the reason, kept with the change. |
+| `what` | text | the thing. |
+| `to` | text | who receives it. |
+| `from` | text | who gives it. |
+| `how` | text | handed, lent, returned, given, sold, traded or stolen. Given, sold and traded change whose it is. |
+| `until` | text | when a loan ends. |
+| `why` | text | the reason, kept with the change. |
 
 Reports its code (`src/iface/ops-things.ts`) can give: `kept_nowhere`, `not_holding`, `not_to_hand`, `not_wearable`.
 
@@ -204,10 +204,10 @@ Lane: engine. Needs: `what`, `who`. Takes its provenance.
 
 | Argument | Shape | What it is |
 |---|---|---|
-| `what` | text | place, give, wear, store: the thing (for place and store, or the person). place: leave it out, and give a name, to make a place. |
-| `who` | text | move: who or what goes. wear: who wears it. pay: who pays. relate: whose regard changes. act: who takes the action; left out, the player's character. |
-| `off` | true or false | wear: true to take it off. |
-| `slot` | text | wear: ready, or a slot such as holster, sheath or back. |
+| `what` | text | the thing. |
+| `who` | text | who wears it. |
+| `off` | true or false | true to take it off. |
+| `slot` | text | ready, or a slot such as holster, sheath or back. |
 
 Reports its code (`src/iface/ops-things.ts`) can give: `kept_nowhere`, `not_holding`, `not_to_hand`, `not_wearable`.
 
@@ -238,11 +238,11 @@ Lane: engine. Needs: `what`. Takes its provenance.
 
 | Argument | Shape | What it is |
 |---|---|---|
-| `what` | text | place, give, wear, store: the thing (for place and store, or the person). place: leave it out, and give a name, to make a place. |
-| `in` | text | store: what it goes into (a bag, drawer, vehicle, room). spawn: the place or holder it is made in. place, making a place: the place it is inside, as at. |
-| `away` | true or false | store: true to put it back where it is kept. |
-| `driving` | true or false | store: true when a person put into a vehicle drives it. |
-| `why` | text | move, place, give, store, quest, relate: the reason, kept with the change. |
+| `what` | text | the thing, or the person. |
+| `in` | text | what it goes into (a bag, drawer, vehicle, room). |
+| `away` | true or false | true to put it back where it is kept. |
+| `driving` | true or false | true when a person put into a vehicle drives it. |
+| `why` | text | the reason, kept with the change. |
 
 Reports its code (`src/iface/ops-things.ts`) can give: `kept_nowhere`, `not_holding`, `not_to_hand`, `not_wearable`.
 
@@ -272,15 +272,15 @@ Lane: engine. Needs: `who`, `amount`. Takes its provenance.
 
 | Argument | Shape | What it is |
 |---|---|---|
-| `who` | text | move: who or what goes. wear: who wears it. pay: who pays. relate: whose regard changes. act: who takes the action; left out, the player's character. |
-| `to` | text | move: the place. give: who receives it. pay: who is paid (none: no one in the world). relate: whom they regard. |
-| `amount` | number | pay: how much, in the world's main coin. |
+| `who` | text | who pays. |
+| `to` | text | who is paid (none: no one in the world). |
+| `amount` | number | how much, in the world's main coin. |
 | `for` | text | pay: what it was for. pass_time: how long, in words. |
-| `goods` | text | pay: what was bought, paid and handed over as one change. |
-| `qty` | whole number | pay, spawn: how many. |
-| `reason` | text | pay: purchase, gift, bribe, fine, loss, wage or debt. |
-| `method` | text | pay: cash, card, credit, debit, charge, checking, savings, account, or the payer's own account or card by id or exact name. |
-| `world_terms` | true or false | pay: true to add the economy's own sums, as assumed changes. |
+| `goods` | text | what was bought, paid and handed over as one change. |
+| `qty` | whole number | how many. |
+| `reason` | text | purchase, gift, bribe, fine, loss, wage or debt. |
+| `method` | text | cash, card, credit, debit, charge, checking, savings, account, or the payer's own account or card by id or exact name. |
+| `world_terms` | true or false | true to add the economy's own sums, as assumed changes. |
 
 Reports its code (`src/iface/ops-values.ts`) can give: `fact_lane_default`, `goods_words`, `level_offers`, `money_untracked`, `not_applied`, `not_holding`, `off_path`, `off_the_sheet`, `paid_past_held`, `paid_past_owed`, `quest_world_part`, `terms_added`, `way_not_held`.
 
@@ -314,15 +314,15 @@ Lane: engine. Takes its provenance.
 
 | Argument | Shape | What it is |
 |---|---|---|
-| `minutes` | number | pass_time: how many minutes. |
-| `seconds` | number | pass_time: how many seconds. |
-| `rounds` | whole number | pass_time: rounds of a fight on a room grid, counted in seconds; leave it out on a map that does not. |
+| `minutes` | number | how many minutes. |
+| `seconds` | number | how many seconds. |
+| `rounds` | whole number | rounds of a fight on a room grid, counted in seconds; leave it out on a map that does not. |
 | `for` | text | pay: what it was for. pass_time: how long, in words. |
-| `until` | text | give: when a loan ends. pass_time: until when: YYYY-MM-DD HH:MM, a time of day (22:00, noon), or words (two days). |
-| `at` | text | place, spawn: the place (a place made with place: the place it is inside). set: someone, something, a place, or world for the time. |
-| `target` | object | pass_time: where a skip of time the player asked for from a sheet goes, as it was pressed: {"type": "day_part", "dayPart": the part's id}, {"type": "shift"} (their next shift), {"type": "commitment"}, {"type": "arrival"} (the end of the trip they are on), {"type": "interrupt"} (to the first time something the player set to stop a skip comes due, by their own settings or by interrupts; where nothing does within the next week the clock stands and the answer says so), {"type": "at", "at": a clock reading}, or {"type": "duration", "minutes": n}. |
-| `routine` | true or false | pass_time: false when the player holds their character where the story has them over a skip they asked for, so where their own routine would put them is not listed; true, it is. Left out on an operation whose source is the player, the press of a skip the turn was told decides it; else it is listed. |
-| `interrupts` | object | pass_time: what the player set to stop a skip they asked for, as class: stop, note or ignore (an object, empty for none changed from their own settings). Given, the clock stops where the first thing of a class set to stop falls due, and what a class set to ignore is not listed. Left out on an operation whose source is the player, what the press of a skip the turn was told set is read; else no setting of theirs is applied. |
+| `until` | text | until when: YYYY-MM-DD HH:MM, a time of day (22:00, noon), or words (two days). |
+| `at` | text | the scene it passes at: a place, or someone or something there; left out, where the point of view is. |
+| `target` | object | where a skip of time the player asked for from a sheet goes, as it was pressed: {"type": "day_part", "dayPart": the part's id}, {"type": "shift"} (their next shift), {"type": "commitment"}, {"type": "arrival"} (the end of the trip they are on), {"type": "interrupt"} (to the first time something the player set to stop a skip comes due, by their own settings or by interrupts; where nothing does within the next week the clock stands and the answer says so), {"type": "at", "at": a clock reading}, or {"type": "duration", "minutes": n}. |
+| `routine` | true or false | false when the player holds their character where the story has them over a skip they asked for, so where their own routine would put them is not listed; true, it is. Left out on an operation whose source is the player, the press of a skip the turn was told decides it; else it is listed. |
+| `interrupts` | object | what the player set to stop a skip they asked for, as class: stop, note or ignore (an object, empty for none changed from their own settings). Given, the clock stops where the first thing of a class set to stop falls due, and what a class set to ignore is not listed. Left out on an operation whose source is the player, what the press of a skip the turn was told set is read; else no setting of theirs is applied. |
 
 Reports its code (`src/iface/ops-time.ts`) can give: `before_start`, `clock_paused`, `standing_cut`, `time_back`, `time_differs`, `time_interrupted`, `time_left_out`, `time_stopped`.
 
@@ -352,10 +352,10 @@ Lane: engine. Needs: `at`, `key`. Takes its provenance.
 
 | Argument | Shape | What it is |
 |---|---|---|
-| `at` | text | place, spawn: the place (a place made with place: the place it is inside). set: someone, something, a place, or world for the time. |
-| `key` | text | set: the value's name (hp, mood; time on the world). fact: your own key; the same key replaces. |
-| `value` | any value | set: the new value. fact: the statement. |
-| `add` | number | set: a number to add (negative to take away). A gauge such as hit points is held to its bounds, and the answer says what was asked past them. |
+| `at` | text | someone, something, a place, or world for the time. |
+| `key` | text | the value's name (hp, mood; time on the world). |
+| `value` | any value | the new value. |
+| `add` | number | a number to add (negative to take away). A gauge such as hit points is held to its bounds, and the answer says what was asked past them. |
 
 Reports its code (`src/iface/ops-values.ts`) can give: `fact_lane_default`, `goods_words`, `level_offers`, `money_untracked`, `not_applied`, `not_holding`, `off_path`, `off_the_sheet`, `paid_past_held`, `paid_past_owed`, `quest_world_part`, `terms_added`, `way_not_held`.
 
@@ -387,12 +387,12 @@ Lane: engine. Needs: `about`, `key`, `value`. Takes its provenance.
 
 | Argument | Shape | What it is |
 |---|---|---|
-| `about` | text | fact: who, what or place it is about. |
-| `key` | text | set: the value's name (hp, mood; time on the world). fact: your own key; the same key replaces. |
-| `value` | any value | set: the new value. fact: the statement. |
-| `replaces` | text | fact: the id of a standing fact this one replaces. |
-| `part` | text | fact, about a place: the part of its record the fact belongs to: since (what the story changed there), feature or access (who may enter and how it stands). Left out, a plain fact. |
-| `beat` | text | fact: the id of the story's beat that caused it, kept with the fact. |
+| `about` | text | who, what or place it is about. |
+| `key` | text | your own key; the same key replaces. |
+| `value` | any value | the statement. |
+| `replaces` | text | the id of a standing fact this one replaces. |
+| `part` | text | about a place: the part of its record the fact belongs to: since (what the story changed there), feature or access (who may enter and how it stands). Left out, a plain fact. |
+| `beat` | text | the id of the story's beat that caused it, kept with the fact. |
 
 Reports its code (`src/iface/ops-values.ts`) can give: `fact_lane_default`, `goods_words`, `level_offers`, `money_untracked`, `not_applied`, `not_holding`, `off_path`, `off_the_sheet`, `paid_past_held`, `paid_past_owed`, `quest_world_part`, `terms_added`, `way_not_held`.
 
@@ -424,24 +424,24 @@ Lane: engine. Needs: `quest`. Takes its provenance.
 
 | Argument | Shape | What it is |
 |---|---|---|
-| `quest` | text | quest: the quest, secret, puzzle or agenda. |
-| `open` | any value |  |
-| `stage` | text | quest: the stage a quest the world built moves to (the one it stands on, to call that one); the stage called, for a quest opened in play. |
-| `outcome` | text | quest: met or failed: how the stage a move leaves went, with why, or the stage named when the quest stands on it or was opened in play. act: the outcome you ruled, one of the action's own; left out, an action of one outcome takes it, one with a check has its check rolled by the world's rules, and one of the tabletop rules' works its outcome out itself. |
-| `why` | text | move, place, give, store, quest, relate: the reason, kept with the change. |
-| `reveal` | true or false | quest: true to show the player. |
-| `show` | any value |  |
-| `close` | any value |  |
-| `objective` | any value |  |
-| `matters` | any value |  |
-| `stakes` | any value |  |
-| `rewards` | any value |  |
-| `thread` | any value |  |
-| `stages` | any value |  |
-| `who` | text | move: who or what goes. wear: who wears it. pay: who pays. relate: whose regard changes. act: who takes the action; left out, the player's character. |
-| `where` | any value |  |
-| `things` | any value |  |
-| `unbind` | any value |  |
+| `quest` | text | the quest, secret, puzzle or agenda. |
+| `open` | any value | to open one, its kind: quest, secret, puzzle or agenda. |
+| `stage` | text | the stage a quest the world built moves to (the one it stands on, to call that one); the stage called, for a quest opened in play. |
+| `outcome` | text | met or failed: how the stage a move leaves went, with why, or the stage named when the quest stands on it or was opened in play. |
+| `why` | text | the reason, kept with the change. |
+| `reveal` | true or false | true to show the player. |
+| `show` | any value | what the player may see of it: all, none, a list of stage ids, or default to leave it as the quest itself has it. |
+| `close` | any value | how it ended (met, failed, or in a word of your own), with the reason in why; reopen opens it again. |
+| `objective` | any value | what it is. |
+| `matters` | any value | why it matters. |
+| `stakes` | any value | its stakes. |
+| `rewards` | any value | its rewards. |
+| `thread` | any value | the id of its thread in the story record. |
+| `stages` | any value | a list, each {stage, label, condition, after}, after being the stage it follows. |
+| `who` | text | who it involves, by name. |
+| `where` | any value | where it involves, by name. |
+| `things` | any value | the things it involves, by name. |
+| `unbind` | any value | true with who, where or things takes those off it. |
 
 Reports its code (`src/iface/ops-values.ts`) can give: `fact_lane_default`, `goods_words`, `level_offers`, `money_untracked`, `not_applied`, `not_holding`, `off_path`, `off_the_sheet`, `paid_past_held`, `paid_past_owed`, `quest_world_part`, `terms_added`, `way_not_held`.
 
@@ -474,11 +474,11 @@ Lane: story. Needs: `who`, `to`, `change`. Takes its provenance.
 
 | Argument | Shape | What it is |
 |---|---|---|
-| `who` | text | move: who or what goes. wear: who wears it. pay: who pays. relate: whose regard changes. act: who takes the action; left out, the player's character. |
-| `to` | text | move: the place. give: who receives it. pay: who is paid (none: no one in the world). relate: whom they regard. |
-| `axis` | text | relate: the regard that changes (trust, liking); leave it out for all. |
-| `change` | number | relate: how much, up or down. |
-| `why` | text | move, place, give, store, quest, relate: the reason, kept with the change. |
+| `who` | text | whose regard changes. |
+| `to` | text | whom they regard. |
+| `axis` | text | the regard that changes (trust, liking); leave it out for all. |
+| `change` | number | how much, up or down. |
+| `why` | text | the reason, kept with the change. |
 
 Reports its code (`src/iface/ops-values.ts`) can give: `fact_lane_default`, `goods_words`, `level_offers`, `money_untracked`, `not_applied`, `not_holding`, `off_path`, `off_the_sheet`, `paid_past_held`, `paid_past_owed`, `quest_world_part`, `terms_added`, `way_not_held`.
 
@@ -511,20 +511,20 @@ Lane: engine. Needs: `name`. Takes its provenance.
 
 | Argument | Shape | What it is |
 |---|---|---|
-| `name` | text | spawn: its name. place: the name of the place made. |
-| `kind` | text | spawn: person (or the world's own kind), item, container, or a vehicle or group kind. place, making a place: place (a place of this world's own, inside another or in none; needs only its name), or room, spot or venue (made in play inside a place, which at gives). |
-| `at` | text | place, spawn: the place (a place made with place: the place it is inside). set: someone, something, a place, or world for the time. |
-| `in` | text | store: what it goes into (a bag, drawer, vehicle, room). spawn: the place or holder it is made in. place, making a place: the place it is inside, as at. |
-| `on` | text | place, spawn: what it is set on, a table or shelf. |
-| `tier` | text |  |
-| `fields` | object | spawn, place: its sheet values, or a place's own fields, as field: value. |
-| `bestiary` | text | spawn: a bestiary row to take the sheet from. |
-| `type` | text | spawn: a thing's catalog type. |
-| `class` | text | spawn: a vehicle's class. |
-| `qty` | whole number | pay, spawn: how many. |
-| `owner` | text | spawn, place: who owns it. |
-| `description` | text | place: what the place is and looks like, its base; the same as base. |
-| `why` | text | move, place, give, store, quest, relate: the reason, kept with the change. |
+| `name` | text | its name. |
+| `kind` | text | person (or the world's own kind), item, container, or a vehicle or group kind. |
+| `at` | text | the place. |
+| `in` | text | the place or holder it is made in. |
+| `on` | text | what it is set on, a table or shelf. |
+| `tier` | text | a person's tier among the world's tiers; left out, the bestiary row's. |
+| `fields` | object | its sheet values, as field: value. |
+| `bestiary` | text | a bestiary row to take the sheet from. |
+| `type` | text | a thing's catalog type. |
+| `class` | text | a vehicle's class. |
+| `qty` | whole number | how many. |
+| `owner` | text | who owns it. |
+| `description` | text | what it is and looks like; left out, the bestiary row's. |
+| `why` | text | the reason, kept with the change. |
 
 Reports its code (`src/iface/ops-things.ts`) can give: `kept_nowhere`, `not_holding`, `not_to_hand`, `not_wearable`.
 
@@ -555,7 +555,7 @@ Lane: story. Needs: `list`.
 
 | Argument | Shape | What it is |
 |---|---|---|
-| `list` | list of text, or object: at, depth | horizon: the list the next turn needs: places, people and things by name, or place:<id> / entity:<id>; else your own words. An entry may be {at, depth}: how many levels of it the world state prints, a whole number or full. The scene is always printed in full. |
+| `list` | list of text, or object: at, depth | the list the next turn needs: places, people and things by name, or place:<id> / entity:<id>; else your own words. An entry may be {at, depth}: how many levels of it the world state prints, a whole number or full. The scene is always printed in full. |
 
 Reports its code (`src/iface/ops-values.ts`) can give: `fact_lane_default`, `goods_words`, `level_offers`, `money_untracked`, `not_applied`, `not_holding`, `off_path`, `off_the_sheet`, `paid_past_held`, `paid_past_owed`, `quest_world_part`, `terms_added`, `way_not_held`.
 
@@ -587,10 +587,10 @@ Lane: engine. Needs: `action`. Takes its provenance.
 
 | Argument | Shape | What it is |
 |---|---|---|
-| `action` | text | act: the action, by its id. |
-| `who` | text | move: who or what goes. wear: who wears it. pay: who pays. relate: whose regard changes. act: who takes the action; left out, the player's character. |
-| `params` | object | act: the action's own arguments, as name: value: a person, thing or place by name; an amount in the world's main coin; a list of words or ids, read as if joined by commas; a list or object the argument holds (payment tiers), as it is. |
-| `outcome` | text | quest: met or failed: how the stage a move leaves went, with why, or the stage named when the quest stands on it or was opened in play. act: the outcome you ruled, one of the action's own; left out, an action of one outcome takes it, one with a check has its check rolled by the world's rules, and one of the tabletop rules' works its outcome out itself. |
+| `action` | text | the action, by its id. |
+| `who` | text | who takes the action; left out, the player's character. |
+| `params` | object | the action's own arguments, as name: value: a person, thing or place by name; an amount in the world's main coin; a list of words or ids, read as if joined by commas; a list or object the argument holds (payment tiers), as it is. |
+| `outcome` | text | the outcome you ruled, one of the action's own; left out, an action of one outcome takes it, one with a check has its check rolled by the world's rules, and one of the tabletop rules' works its outcome out itself. |
 
 Reports its code (`src/iface/ops-act.ts`) can give: `fight_cost_not_left`.
 
@@ -621,9 +621,9 @@ The agents' own list holds these with `world_apply`: read the tree at a point an
 
 #### world_query
 
-Reads the world's tree at a point: the point with its values and where each comes from, the levels beneath it to the depth asked, each with a line on what is beneath it. An answer that is not everything beneath the point ends by saying how many tokens it shows of how many, so that you can open the rest or one level of it. At a place opened in full it also gives the place's record, a line for each entry: its base and the lore entries it comes from, its ways to other places with the minutes and distance by each way of travel, what adjoins it, and the newest few entries of each of what the story changed there (since), its features and its access, with a line saying how many more there are and the query that reads them; a part with nothing in it says so. At a quest it gives its record whole: what it is, each stage with its condition as written, its state and the reason it was last moved, who and where it involves, its stakes and rewards, what the player may see of it, where it comes from, its thread and that thread's state, and the beats that moved it, the newest first, with how many more there are; and for a stage the world built, what the world authored for it: its effects, rewards, gate, truth, cue, hints and the stages it goes on to. Asked for a span, it also lists what falls due in that span there; it applies none of it.
+Reads the world's tree at a point: the point with its values and where each comes from, the levels beneath it to the depth asked, each with a line on what is beneath it. An answer that is not everything beneath the point ends by saying how many tokens it shows of how many, so that you can open the rest or one level of it.
 
-Asked with a question, it hands its answer to a reader and gives you what the reader says in its place.
+Before you read a place's record, a quest, a span ahead or a question, if you have not yet, read the guide (tool_search with guide "world_query"): what each point and part gives, and each argument.
 
 Reads; changes nothing.
 
@@ -635,7 +635,7 @@ Reads; changes nothing.
 | `map` | true or false |  | true to add the place's map as text. |
 | `part` | one of since, feature, access |  | For a place: since, feature or access, to read that part of its record whole (what the story changed there, its features, who may enter and how it stands) in place of the newest few the place's lines show. |
 | `how` | one of gist, whole |  | Where you name no depth. gist: the point alone, with one line on what is beneath it. whole: everything beneath it, as depth full. |
-| `question` | text |  | A question about what this call reads. A reader reads the answer whole (everything beneath the point, unless you name a depth or a how) and answers it: you are given its answer and none of the tree. |
+| `question` | text |  | A question about what this call reads. A reader answers it: you are given its answer and none of the tree. |
 
 Worked example:
 
@@ -3593,7 +3593,7 @@ Worked example:
 
 #### agent_save
 
-Saves a definition as the user's own file at a level, as the Agents page's change form does: `level` global for every chat, character for every chat of this chat's character, chat for this chat alone. Only what is given changes. The header's other lines, its comments and the fields you did not name stay as they are, and a field the file writes over several lines is left as it is and named in the answer. A shipped definition is never written; the user's copy takes its place at the level, and removing that copy brings the shipped one back. Where a chat is known, a tool the definition lists that nobody registers is named in the answer, for it is not offered. A change to its tools or to what it is given holds from the agent's next session. An agent's effort and limits are settings, set with settings_set, not here. Show the user the change first, in the lines of the header and the text that change, and save it only on their word.
+Saves a definition as the user's own file at a level, as the Agents page's change form does: `level` global for every chat, character for every chat of this chat's character, chat for this chat alone. Only what is given changes. The header's other lines, its comments and the fields you did not name stay as they are, and a list keeps the form it is written in. A shipped definition is never written; the user's copy takes its place at the level, and removing that copy brings the shipped one back. Where a chat is known, a tool the definition lists that nobody registers is named in the answer, for it is not offered. A change to its tools or to what it is given holds from the agent's next session. An agent's effort and limits are settings, set with settings_set, not here. Show the user the change first, in the lines of the header and the text that change, and save it only on their word.
 
 Changes what its receipt names.
 
@@ -7466,7 +7466,7 @@ Worked example:
 
 #### file_updates_list
 
-Lists the user's own files that stand behind the shipped file of their name. An update lays the shipped files again and never changes a file of the user's. So a copy the user made of a shipped file (a definition saved as his own, an instruction file, a rule) stands in its place as he left it: what later updates brought to the shipped file is not in it, and does not reach his agents. For each such file the answer's data says where it is, when the update came, how many lines it added to the shipped file and took out of it, whether his copy is the earlier shipped file with nothing of his own in it (`untouched`), whether the update's changes go into his file cleanly or leave places both he and the update changed (`merge`), whether RPE can tell which shipped text his copy was made from (`base`), whether it is a file he made before an update brought a shipped file under its name (`arrived`: nothing to merge; he can compare the two, take the shipped file in its place, or keep his), and when he settled it, where he has. With `path` it gives one file's changes line by line and the merged text, each place to settle between marker lines. Nothing is changed.
+Lists the user's own files that stand behind the shipped file of their name. An update lays the shipped files again and never changes a file of the user's. So a copy the user made of a shipped file (a definition saved as his own, an instruction file, a rule) stands in its place as he left it: what later updates brought to the shipped file is not in it, and does not reach his agents. For each such file the answer's data says where it is, when the update came, how many lines it added to the shipped file and took out of it, whether his copy is the earlier shipped file with nothing of his own in it (`untouched`), whether the update's changes go into his file cleanly or leave places both he and the update changed (`merge`), whether RPE can tell which shipped text his copy was made from (`base`), whether it is a file he made before an update brought a shipped file under its name (`arrived`: nothing to merge; he can compare the two, take the shipped file in its place, or keep his), and when he settled it, where he has. A copy of a shipped file that moved to a new name has `moved`: its new place at its own level, whether a file of his stands there already (`taken`: it is not carried over it), the names of his config that carrying would change, and who reads the copy where it stands; its merge is the one at the new name. A copy of a shipped file whose parts went to other files has `splitInto`, those files: a split is said, never carried. Each config of his whose settings (`stack.off`, `stack.pins`) name a shipped file that moved is listed under `settings`, at every level that holds one, copy or no copy: until he carries them, those settings no longer reach the file under its new name. With `path` it gives one file's changes line by line and the merged text, each place to settle between marker lines. Nothing is changed.
 
 Reads; changes nothing.
 
@@ -7486,16 +7486,16 @@ Worked example:
 
 #### file_update_apply
 
-Does for one of the user's own files what he chose about an update that waits for it. An update never changes a file of the user's by itself, and neither do you. This writes over his file or takes it away, so ask him before you call it, with what would change before him: file_updates_list names the files, and with `path` gives what the update changed in one and what a merge comes to. Call this only once he has said which he wants for that file. `merge` writes his file with the update's changes and his own. Where both changed the same lines it writes nothing, and answers the merged text with each such place between marker lines: show him each place with his lines and the update's, and write what he decides with `how` text. A copy he changed nothing in holds nothing of his, so `merge` takes it away and leaves the shipped file in force, as `shipped` does. `keep` changes no file. The text his file held is kept as an earlier version whenever it is written over or taken away, and the Files page's versions list brings it back.
+Does for one of the user's own files what he chose about an update that waits for it. An update never changes a file of the user's by itself, and neither do you. This writes over his file or takes it away, so ask him before you call it, with what would change before him: file_updates_list names the files, and with `path` gives what the update changed in one and what a merge comes to. Call this only once he has said which he wants for that file. `merge` writes his file with the update's changes and his own. Where both changed the same lines it writes nothing, and answers the merged text with each such place between marker lines: show him each place with his lines and the update's, and write what he decides with `how` text. A copy he changed nothing in holds nothing of his, so `merge` takes it away and leaves the shipped file in force, as `shipped` does. `carry` is for a copy whose shipped file moved to a new name (file_updates_list gives `moved`): it writes the merge at the new name, at the copy's own level, carries the names his config gives the old file, and takes the copy away where it stands; where both changed the same lines it writes nothing and answers the merged text, as `merge` does, and you write what he decides with `how` carry and `text`. It never writes over a file of his at the new name. `carry` with the path of one of his configs (file_updates_list gives them under `settings`) writes the new names of moved files in place of the old in that config's settings, in one write. `keep` changes no file. The text his file held is kept as an earlier version whenever it is written over or taken away, and the Files page's versions list brings it back.
 
 Changes what its receipt names.
 
 | Argument | Shape | Needed | What it is |
 |---|---|---|---|
-| `path` | text | yes | The user's file, by its path as file_updates_list gives it. |
-| `how` | one of merge, shipped, keep, text | yes | merge: write his file with the update's changes and his own. shipped: take his file away, so that the shipped file of its name is in force. keep: leave his file as it is and settle the update for it, so that it is not offered again. text: write the text given in `text`, where a merge left places to settle. |
+| `path` | text | yes | The user's file, by its path as file_updates_list gives it; with `how` carry, it may be one of his configs whose settings name moved files. |
+| `how` | one of merge, shipped, keep, text, carry | yes | merge: write his file with the update's changes and his own. shipped: take his file away, so that the shipped file of its name is in force. keep: leave his file as it is and settle the update for it, so that it is not offered again. text: write the text given in `text`, where a merge left places to settle. carry: for a copy of a shipped file that moved to a new name, write it at the new name at its own level with the update's changes and his own (or the text given in `text`), carry his config's names of the old file to the new one, and take his copy away where it stands. |
 | `hash` | text | yes | The hash file_updates_list gave for the file. A file that has changed since is neither written nor taken away, and the answer gives its hash now. |
-| `text` | text |  | With `how` text: the file's whole text as the user settled it, every place decided and no marker line left in it. |
+| `text` | text |  | With `how` text or carry: the file's whole text as the user settled it, every place decided and no marker line left in it. |
 | `chat` | text |  | The chat it works on, by its id (chats_list gives them). Leave it out to work on this thread's chat. |
 | `level` | one of shipped, global, character, chat |  | Not used: the path names the level. |
 
@@ -7536,7 +7536,7 @@ For each domain skill: the everyday operations and engine tools its text names i
 
 ### ruleset-and-sheets
 
-- Names: `world_query`, `sheet`, `rules_apply`, `world_apply`, `act`, `roll`, `set`, `pass_time`, `rules_add`, `fact`, `checks_odds`.
+- Names: `world_query`, `sheet`, `world_apply`, `act`, `rules_apply`, `roll`, `set`, `pass_time`, `rules_add`, `fact`, `checks_odds`.
 - Actions it names, carried out by `act`: `check`, `save`, `attack`, `take`, `reload`, `harm`, `heal`, `rest`, `condition`, `effect`, `award`, `advance`, `ranks`, `trait`, `stat_as`, `attempt`.
 - Names with no engine tool, operation or action of that name: `vs_skill`, `tool_search`.
 - Its families' tools it does not name: `gm_set_life`, `gm_despawn`, `gm_restore`, `gm_classify`, `gm_set_entity`, `gm_link`, `gm_unlink`, `fill_in_detail`, `ruleset_read`, `people_regard`.
@@ -7550,7 +7550,7 @@ For each domain skill: the everyday operations and engine tools its text names i
 
 ### places-and-maps
 
-- Names: `map_measure`, `map_lay`, `world_map_place`, `world_map_link`, `places_route`, `map_place`, `world_keep`, `world_apply`, `place`, `spawn`, `place_label`, `place_remove`, `world_path`, `fact`, `world_query`, `move`, `act`, `map_door`, `map_edit`.
+- Names: `map_place`, `map_measure`, `map_lay`, `world_map_place`, `world_map_link`, `places_route`, `world_keep`, `world_apply`, `place`, `spawn`, `place_label`, `place_remove`, `world_path`, `fact`, `world_query`, `move`, `act`, `map_door`, `map_edit`.
 - Actions it names, carried out by `act`: `remove`, `go`, `step`.
 - Names with no engine tool, operation or action of that name: `tool_search`.
 - Its families' tools it does not name: `map_view`, `world_map_settings`.

@@ -9,22 +9,24 @@ import { join } from "node:path";
 import type { LayerLevel, RuleView } from "rp-harness/contract";
 import { RouteError } from "../app";
 import { isMissing, readText } from "../app/disk";
-import { inForceOf, itemOf, kindAt, listingContext, namesInForce, placeAt, type TreeFileEntry, userMayWrite, writtenKey } from "./catalog";
-import { type DefaultStanding, defaultStanding, defaultUpdateTexts, type FileWritten, lineDiff, recordSettled, settledOf, settledSinceLast, updatesSince } from "./defaults";
+import { valuesAt } from "../app/yaml";
+import { configText, inForceOf, itemOf, kindAt, listingContext, nameList, namesInForce, OFF_KEY, PINS_KEY, pinPath, pinRecords, placeAt, type TreeFileEntry, userMayWrite, writtenItem, writtenKey } from "./catalog";
+import { type DefaultStanding, defaultStanding, defaultUpdateTexts, type DiffLine, type FileWritten, lineDiff, recordSettled, settledOf, settledSinceLast, updatesSince } from "./defaults";
 import { walk } from "./files";
 import { CHATS_FOLDER, MOUNTS, SHIPPED_FOLDER } from "./layout";
 import { listFolder, searchTree } from "./listing";
-import type { MergeMarks } from "./merge";
-import { OFF_LEVELS, type FoundFile } from "./own-files";
-import { readBytes, readLines } from "./ranged";
+import type { Merged, MergeConflict, MergeMarks } from "./merge";
+import { carryMerge, type Moves, placeOfShipped, readMoves } from "./moves";
+import { carriedNamesText, OFF_LEVELS, type FoundFile } from "./own-files";
+import { hashOf, readBytes, readLines } from "./ranged";
 import { chatOf, LEVELS, levelOf, type RouteKit, viewPathOf } from "./route-kit";
 import { treeSettingsOf } from "./settings";
 import { rphStanding, withStanding } from "./standing";
 import type { TreeFileDiff } from "./shapes";
 import type { TreeSuggestion } from "./suggestions";
-import { type FileUpdate, type SettledFile, standingOf, type UpdateDid, type UpdateHow, type UpdateStanding } from "./updates";
+import { type FileUpdate, type MovedName, type MovedSettings, type SettledFile, standingOf, type UpdateDid, type UpdateHow, type UpdateStanding } from "./updates";
 import { heldOf } from "./versions";
-import { type ChatLocation, entriesOf, kindOf, levelBase, locate, treeLayers, viewPath } from "./view";
+import { type ChatLocation, entriesOf, kindOf, levelBase, type Located, locate, treeLayers, viewPath } from "./view";
 
 /** What a read of one file may name of the part to read. */
 export interface ReadAsk {
@@ -87,10 +89,64 @@ const OWN_LEVELS: readonly LayerLevel[] = ["global", "character", "chat"];
 /** The words after the marks of a place to settle, as the Files page's editor shows them; the Assistant's tool gives its own, from its lines. */
 const PAGE_MARKS: MergeMarks = { mine: "yours", theirs: "the update" };
 
-/** What RPE keeps of the shipped files and of the user's own beside them: every update's change, when he wrote each of his files, and up to which update he settled each. */
+/** What RPE keeps of the shipped files and of the user's own beside them: every update's change, when he wrote each of his files, and up to which update he settled each; and what the shippers' moves lists say. */
 interface Kept {
   standing: DefaultStanding;
   settled: ReadonlyMap<string, FileWritten>;
+  moves: Moves;
+  /** The moves in force: each shipped file the lists move that the shipped level no longer holds. */
+  renamed: readonly Renamed[];
+}
+
+/** What an apply answers: the file acted on, what was done, and how it stands after; for a moved file or a config's settings carried, where the file in force now is and how many names were carried. */
+interface Applied {
+  path: string;
+  level: FileUpdate["level"];
+  chat: string | null;
+  did: UpdateDid;
+  hash: string | null;
+  gone: boolean;
+  version: number | null;
+  file: TreeFileEntry | null;
+  merged: { text: string; conflicts: MergeConflict[] } | null;
+  to?: string;
+  names?: number;
+  /** For a moved file carried or taken away: the config whose names were carried, where they were. */
+  config?: string;
+}
+
+/** The pins of a config to carry, as `carryNames` takes them: each entry as written, to the file at the new place. */
+function carriedPins(names: readonly MovedName[]): Map<string, string> {
+  return new Map(names.flatMap((n) => (n.key === "stack.pins" ? [[n.entry, n.to] as const] : [])));
+}
+
+/**
+ * A carry that stopped after it wrote something: the real cause, and by path what was written (the file at the new name, his config's
+ * names) and what was not (the names, his copy still standing where it was), and how to finish it or bring the written part back. His
+ * copy is still listed, so the carry stays offered. Its status is the cause's, else 500.
+ */
+function stoppedPartway(old: string, c: Carry, written: readonly { path: string; what: "file" | "names" }[], error: unknown): RouteError {
+  const cause = error instanceof Error ? error.message : String(error);
+  const file = written.find((w) => w.what === "file");
+  const names = written.find((w) => w.what === "names");
+  const left = [...(c.config !== null && names === undefined ? [{ path: c.config, what: "names" }] : []), { path: old, what: "copy" }];
+  const wrote = [...(file === undefined ? [] : [`${file.path}, the file at the new name`]), ...(names === undefined ? [] : [`the names in ${names.path}`])].join(" and ");
+  const notDone = [...(c.config !== null && names === undefined ? [`the names in ${c.config} were not carried`] : []), `${old} was not taken away and stands as it is`].join("; ");
+  const finish = [`take ${old} away`, ...(c.config !== null && names === undefined ? [`carry the names in ${c.config}`] : [])].join(" and ");
+  const back = [...(file === undefined ? [] : [`take ${file.path} away`]), ...(names === undefined ? [] : [`put ${names.path} back from its earlier version`])].join(" and ");
+  return new RouteError(
+    error instanceof RouteError ? error.status : 500,
+    `Carrying ${old} stopped partway: ${cause} Written: ${wrote}. Not done: ${notDone}. Nothing of yours is lost. To finish, ${finish}; to undo it, ${back}.`,
+    { partway: { written: written.map((w) => ({ path: w.path, what: w.what })), left } },
+  );
+}
+
+/** A move in force: the shipped file that moved and the one it moved to (below the shipped level), and the names RPH loads each by. */
+interface Renamed {
+  path: string;
+  to: string;
+  from: string;
+  item: string;
 }
 
 /** Where a file of the user's is: the view it was found in, a chat that view is of (none for a file of every chat), and every chat whose view holds it. */
@@ -98,6 +154,30 @@ interface Where {
   loc: ChatLocation;
   chat: string | null;
   chats: string[];
+}
+
+/** What carrying a copy of a moved shipped file to its new name comes to, at the copy's own level. */
+interface Carry {
+  /** The new place at his level, by its path in the view, and its names below the level; where the level has no place for it, the shipped file's path and null. */
+  to: string;
+  rest: string[] | null;
+  /** The shipped file at the new name, by its path in the view, and its text. */
+  shipped: string;
+  next: string;
+  /** A file or folder of his stands at the new place already. */
+  taken: boolean;
+  /** The name RPH loads the copy by, and the one it loads the new place by (null where the level has no place for it). */
+  item: { from: string; to: string | null };
+  /** Each entry of his own config at the copy's level that names the old item, and what carrying writes in its place. */
+  configs: MovedName[];
+  /** That config, by its path in the view, where it names the old item; null otherwise. */
+  config: string | null;
+  /** Why carrying cannot be done now, in RPE's words: his config's names of the old item cannot be written as they stand. Null where it can. */
+  blocked: string | null;
+  /** The agents whose stacks the copy joins where it stands. */
+  readBy: string[];
+  changes: DiffLine[];
+  merged: Merged | null;
 }
 
 /** One of the user's files that stands behind the shipped file of its name, as the service holds it: where it is, and how it stands. */
@@ -113,6 +193,10 @@ interface Behind extends Where {
   standing: UpdateStanding;
   /** When he settled it, where no update changed the shipped file since. */
   settled: number | null;
+  /** Where the moves lists move the shipped file an update took away: carrying the copy to the new name. */
+  carry?: Carry;
+  /** Where the moves lists split the shipped file: the shipped files its parts went to, by their paths in the view. */
+  splitInto?: string[];
 }
 
 /**
@@ -207,11 +291,121 @@ export function yourFiles(kit: RouteKit) {
   };
 
   /**
+   * Each entry of a config's text (`text`, the config of `level`, by its path in the view `where`) that names the old item of one of
+   * `moves` (`stack.off`) or a file of it (`stack.pins`), with the move, and what carrying writes in its place: the new item, or the pin's
+   * file at the new place, at the level the pin's path names. A config that does not read names nothing here; RPH reports it.
+   */
+  const namesIn = (text: string, where: string, level: LayerLevel, moves: readonly Renamed[]): (MovedName & { move: Renamed })[] => {
+    const layers = treeLayers();
+    let offs: unknown[];
+    let pins: unknown[];
+    try {
+      offs = valuesAt(text, OFF_KEY.split("."), where);
+      pins = valuesAt(text, PINS_KEY.split("."), where);
+    } catch {
+      return [];
+    }
+    const names: (MovedName & { move: Renamed })[] = [];
+    for (const entry of offs.flatMap((v) => nameList(v) ?? [])) {
+      const move = moves.find((m) => m.from === writtenItem(entry, layers));
+      if (move !== undefined) names.push({ level, key: "stack.off", entry, to: move.item, move });
+    }
+    for (const pin of pins.flatMap((v) => pinRecords(v) ?? [])) {
+      const move = moves.find((m) => m.from === writtenItem(pin.file, layers));
+      if (move === undefined) continue;
+      // A pin names its file by its path in a chat's view: at a level its mount names, or at the chat's own.
+      const pinned = layers.find((l) => l.mount !== "" && pinPath(pin.file).startsWith(l.mount))?.level ?? "chat";
+      // A pin of the shipped file itself names the shipped file at the new name, as the moves list writes it.
+      const rest = pinned === "shipped" ? move.to.split("/") : placeOfShipped(move.to, pinned);
+      if (rest !== null) names.push({ level, key: "stack.pins", entry: pin.file, to: viewPath(pinned, rest), move });
+    }
+    return names;
+  };
+
+  /** The config of `level` in a view, found, with its text; null where the level has none or no file stands there. */
+  const configOf = async (loc: ChatLocation, level: LayerLevel): Promise<{ at: Located; disk: string; text: string; hash: string } | null> => {
+    const config = treeLayers().find((l) => l.level === level)?.config;
+    const found = config === undefined ? null : await locate(loc, viewPath(level, [config]));
+    if (found === null || !found.ok || found.at.is !== "file" || found.at.disk === null) return null;
+    const data = await readFile(found.at.disk).catch((error: unknown) => {
+      if (isMissing(error)) return null;
+      throw error;
+    });
+    if (data === null) return null;
+    const held = heldOf(data);
+    return { at: found.at, disk: found.at.disk, text: held.text, hash: held.hash };
+  };
+
+  /**
+   * A config of the user's at `level` whose settings name shipped files that moved, as the list of updates gives it; null where it names
+   * none. Read, never written.
+   */
+  const settingsAt = async (where: Where, level: LayerLevel, kept: Kept): Promise<MovedSettings | null> => {
+    if (kept.renamed.length === 0 || level === "shipped") return null;
+    const config = await configOf(where.loc, level);
+    if (config === null) return null;
+    const names = namesIn(config.text, config.at.path, level, kept.renamed);
+    if (names.length === 0) return null;
+    return {
+      chat: level === "global" ? null : where.chat,
+      chats: where.chats,
+      path: config.at.path,
+      level,
+      character: level === "global" ? null : where.loc.character,
+      folder: level === "chat" ? where.loc.chat : null,
+      hash: config.hash,
+      names: names.map((n) => ({ key: n.key, entry: n.entry, to: n.to, from: viewPath("shipped", n.move.path.split("/")), moved: viewPath("shipped", n.move.to.split("/")) })),
+    };
+  };
+
+  /**
+   * What carrying the user's copy `at` of a shipped file that moved to `to` (below the shipped level) comes to at the copy's own level: the
+   * new place there and whether a file of his stands at it, the shipped file at the new name, the names of his config at that level to
+   * carry, and the three-way merge of the shipped text the copy was made from, the copy, and the shipped file at the new name. With
+   * `readers`, the agents whose stacks the copy joins where it stands, as RPH says. Nothing is written.
+   */
+  const carryOf = async (user: string, where: Where, at: FoundFile, item: string, to: string, standing: UpdateStanding, mine: string, cells: number, marks: MergeMarks, readers: boolean): Promise<Carry> => {
+    const shipped = viewPath("shipped", to.split("/"));
+    const theirs = await locate(where.loc, shipped);
+    const next = (theirs.ok && theirs.at.is === "file" && theirs.at.disk !== null ? await readText(theirs.at.disk) : null) ?? "";
+    const rest = placeOfShipped(to, at.level);
+    const layer = treeLayers().find((l) => l.level === at.level);
+    const target = rest === null || layer === undefined ? null : itemOf(layer, rest, kindOf(at.level, rest));
+    const place = rest === null || target === null ? null : await locate(where.loc, viewPath(at.level, rest));
+    const placed = place !== null && place.ok && target !== null;
+    const readBy = readers ? ((await shown(user, where.chat, where.loc, at.path))?.joins ?? []) : [];
+    return {
+      to: placed && rest !== null ? viewPath(at.level, rest) : shipped,
+      rest: placed ? rest : null,
+      shipped,
+      next,
+      taken: placed && place !== null && place.ok && place.at.is !== "none",
+      item: { from: item, to: placed ? target : null },
+      ...(await (async () => {
+        const config = placed && target !== null ? await configOf(where.loc, at.level) : null;
+        const configs = config === null || target === null ? [] : namesIn(config.text, config.at.path, at.level, [{ path: "", to, from: item, item: target }]).map(({ move: _, ...name }) => name);
+        if (config === null || target === null || configs.length === 0) return { configs, config: null, blocked: null };
+        // Whether the names can be written as the config stands, asked before any press: a carry writes nothing it cannot finish for this cause.
+        try {
+          carriedNamesText(config.text, config.at.path, new Map([[item, target]]), carriedPins(configs));
+          return { configs, config: config.at.path, blocked: null };
+        } catch (error) {
+          if (!(error instanceof RouteError)) throw error;
+          return { configs, config: config.at.path, blocked: error.message };
+        }
+      })()),
+      readBy,
+      ...carryMerge({ base: standing.base, known: standing.known, mine, next, cells, marks }),
+    };
+  };
+
+  /**
    * How one of the user's files stands behind the shipped file of its name; null where it does not: it is no file RPH loads by a name, its
    * name is read at every level (so the shipped file is read beside it), no update changed the shipped file, or it is nearest the shipped
-   * file as it is now. His file is read, and never written.
+   * file as it is now. Where the moves lists move a shipped file an update took away, what carrying the copy to the new name comes to; where
+   * they split it, where its parts went. His file is read, and never written.
    */
-  const behindOf = async (user: string, where: Where, at: FoundFile, kept: Kept, judged: () => Promise<Judged>, marks: MergeMarks): Promise<Behind | null> => {
+  const behindOf = async (user: string, where: Where, at: FoundFile, kept: Kept, judged: () => Promise<Judged>, marks: MergeMarks, readers: boolean): Promise<Behind | null> => {
     const layer = treeLayers().find((l) => l.level === at.level);
     const item = layer === undefined || at.level === "shipped" || !userMayWrite(at.level, at.rest, at.kind) ? null : itemOf(layer, at.rest, at.kind);
     const place = item === null ? null : placeAt(at.level, at.rest, "shipped");
@@ -233,7 +427,32 @@ export function yourFiles(kit: RouteKit) {
     const standing = standingOf({ mine: held.text, history: defaultUpdateTexts(deps.db, user, shipped), now, written: kept.standing.written.get(key), changed: mine[1].mtimeMs, cells, alike, marks });
     if (standing === null) return null;
     const settled = kept.settled.get(key);
-    return { ...where, at, level: at.level, key, shipped, hash: held.hash, standing, settled: settled !== undefined && settled.seen >= last.seq ? settled.at : null };
+    const below = place.join("/");
+    const movedTo = standing.theirs === null ? kept.moves.moved.get(below) : undefined;
+    const split = kept.moves.split.get(below);
+    return {
+      ...where,
+      at,
+      level: at.level,
+      key,
+      shipped,
+      hash: held.hash,
+      standing,
+      settled: settled !== undefined && settled.seen >= last.seq ? settled.at : null,
+      ...(movedTo === undefined ? {} : { carry: await carryOf(user, where, at, item, movedTo, standing, held.text, cells, marks, readers) }),
+      ...(split === undefined ? {} : { splitInto: split.map((path) => viewPath("shipped", path.split("/"))) }),
+    };
+  };
+
+  /** What RPE keeps of the shipped files and of the user's files beside them, and what the moves lists say, read once for a list or an apply. */
+  const keptOf = async (user: string): Promise<Kept> => {
+    const moves = await readMoves(deps.files);
+    const layers = treeLayers();
+    // A move is in force once the shipped level no longer holds the file it moves.
+    const renamed = await Promise.all(
+      [...moves.moved].map(async ([path, to]) => ((await stat(join(deps.files, SHIPPED_FOLDER, ...path.split("/"))).then((s) => s.isFile(), () => false)) ? [] : [{ path, to, from: writtenItem(path, layers), item: writtenItem(to, layers) }])),
+    );
+    return { standing: defaultStanding(deps.db, user), settled: settledOf(deps.db, user), moves, renamed: renamed.flat() };
   };
 
   /**
@@ -242,15 +461,17 @@ export function yourFiles(kit: RouteKit) {
    * alone (`ownGuidance`), so a chat costs a handful of folder reads however many turns it holds, and a file is read only where an update
    * changed the shipped file of its name.
    */
-  const behindAll = async (user: string, chat: string | null, marks: MergeMarks): Promise<Behind[]> => {
-    const kept: Kept = { standing: defaultStanding(deps.db, user), settled: settledOf(deps.db, user) };
-    if (kept.standing.updates.size === 0) return [];
+  const behindAll = async (user: string, chat: string | null, marks: MergeMarks, kept: Kept): Promise<{ behind: Behind[]; settings: MovedSettings[] }> => {
     const out: Behind[] = [];
+    const settings: MovedSettings[] = [];
+    if (kept.standing.updates.size === 0) return { behind: out, settings };
     const scan = async (where: Where, level: LayerLevel, judged: () => Promise<Judged>): Promise<void> => {
       for await (const at of ownGuidance(where.loc, level)) {
-        const behind = await behindOf(user, where, at, kept, judged, marks);
+        const behind = await behindOf(user, where, at, kept, judged, marks, true);
         if (behind !== null) out.push(behind);
       }
+      const named = await settingsAt(where, level, kept);
+      if (named !== null) settings.push(named);
     };
     const shared: ChatLocation = { files: deps.files, character: null, chat: null };
     await scan({ loc: shared, chat: null, chats: [] }, "global", judging(shared));
@@ -264,11 +485,11 @@ export function yourFiles(kit: RouteKit) {
       }
       await scan({ loc, chat: c.chat, chats: [c.chat] }, "chat", judging(loc));
     }
-    return out;
+    return { behind: out, settings };
   };
 
   /** The user's own file an ask names, and how it stands behind the shipped file of its name (null where it does not): the file at `path`, or with `level` his file of that name at that level. */
-  const behindAt = async (user: string, ask: { chat: string | null; path: string; level?: LayerLevel }, marks: MergeMarks) => {
+  const behindAt = async (user: string, ask: { chat: string | null; path: string; level?: LayerLevel }, marks: MergeMarks, readers: boolean) => {
     const loc = own.locationOf(user, ask.chat);
     const named = await own.found(loc, viewPathOf(ask.path));
     const level = ask.level === undefined ? named.level : levelOf(ask.level, OWN_LEVELS, ask.chat);
@@ -276,13 +497,19 @@ export function yourFiles(kit: RouteKit) {
     const at = place === null ? null : await own.found(loc, viewPath(level, place));
     if (at === null || at.is !== "file" || !userMayWrite(at.level, at.rest, at.kind)) throw new RouteError(404, `You have no file of your own of the name of ${named.path} at the ${level} level.`);
     const chats = at.level === "chat" && ask.chat !== null ? [ask.chat] : at.level === "character" ? deps.chats.placed(user).filter((c) => c.deleted === null && c.character === loc.character).map((c) => c.chat) : [];
-    const kept: Kept = { standing: defaultStanding(deps.db, user), settled: settledOf(deps.db, user) };
-    return { loc, at, behind: await behindOf(user, { loc, chat: at.level === "global" ? null : ask.chat, chats }, at, kept, judging(loc), marks) };
+    const where: Where = { loc, chat: at.level === "global" ? null : ask.chat, chats };
+    const kept = await keptOf(user);
+    // A level's config is no file of a shipped name: what may wait for it is its settings that name moved files.
+    const config = at.rest.length === 1 && treeLayers().find((l) => l.level === at.level)?.config === at.rest[0];
+    return { loc, at, behind: config ? null : await behindOf(user, where, at, kept, judging(loc), marks, readers), settings: config ? await settingsAt(where, at.level, kept) : null };
   };
 
-  /** A file that stands behind, as the list of updates gives it; with `detail`, what the updates changed line by line and the merged text too. */
+  /** A file that stands behind, as the list of updates gives it; with `detail`, what the updates changed line by line and the merged text too. A moved file's are what carrying it to the new name comes to. */
   const updateOf = (b: Behind, detail: boolean): FileUpdate => {
-    const { changes, merged, theirs } = b.standing;
+    const { carry } = b;
+    const changes = carry?.changes ?? b.standing.changes;
+    const merged = carry === undefined ? b.standing.merged : carry.merged;
+    const theirs = carry?.next ?? b.standing.theirs;
     return {
       chat: b.chat,
       chats: b.chats,
@@ -290,12 +517,12 @@ export function yourFiles(kit: RouteKit) {
       level: b.level,
       character: b.level === "global" ? null : b.loc.character,
       folder: b.level === "chat" ? b.loc.chat : null,
-      shipped: theirs === null ? null : b.shipped,
+      shipped: b.standing.theirs === null ? null : b.shipped,
       hash: b.hash,
       at: b.standing.at,
       since: b.standing.since,
       updates: b.standing.updates,
-      gone: theirs === null,
+      gone: b.standing.theirs === null,
       arrived: b.standing.arrived,
       untouched: b.standing.untouched,
       base: b.standing.known,
@@ -303,6 +530,8 @@ export function yourFiles(kit: RouteKit) {
       removed: changes.filter((line) => line.op === "removed").length,
       merge: merged === null ? null : { clean: merged.clean, conflicts: merged.conflicts.length, same: merged.text === theirs },
       settled: b.settled,
+      ...(carry === undefined ? {} : { moved: { to: carry.to, shipped: carry.shipped, taken: carry.taken, placed: carry.rest !== null, configs: carry.configs, readBy: carry.readBy, blocked: carry.blocked } }),
+      ...(b.splitInto === undefined ? {} : { splitInto: b.splitInto }),
       ...(detail ? { lines: changes, merged: merged === null ? null : { text: merged.text, conflicts: merged.conflicts } } : {}),
     };
   };
@@ -330,6 +559,32 @@ export function yourFiles(kit: RouteKit) {
       }
     }
     return out;
+  };
+
+  /**
+   * Carries the settings of one of the user's configs that name moved shipped files to the new names, on his word alone: one write of the
+   * config (`carryNames`), its old text kept as an earlier version first, and only if it is still as the list read it (`expect`, else its
+   * hash as read now). Answers as an apply does, `carried`, with how many names were carried.
+   */
+  const carrySettings = async (user: string, loc: ChatLocation, at: FoundFile, settings: MovedSettings, chat: string | null, expect?: string): Promise<Applied> => {
+    const layers = treeLayers();
+    const off = new Map(settings.names.flatMap((n) => (n.key === "stack.off" ? [[writtenItem(n.entry, layers), n.to] as const] : [])));
+    const pins = carriedPins(settings.names.map((n) => ({ ...n, level: settings.level })));
+    const written = await own.carryNames(user, loc, settings.level, off, pins, expect ?? settings.hash);
+    if (written !== null) await kit.written(user, chat, written, settings.level);
+    const now = await configOf(loc, settings.level);
+    return {
+      path: at.path,
+      level: settings.level,
+      chat: settings.chat,
+      did: "carried",
+      hash: now?.hash ?? null,
+      gone: false,
+      version: versions.list(user, writtenKey(deps.files, at.disk)).find((v) => v.hash === settings.hash)?.at ?? null,
+      file: await shown(user, chat, loc, at.path),
+      merged: null,
+      names: settings.names.length,
+    };
   };
 
   return {
@@ -601,14 +856,21 @@ export function yourFiles(kit: RouteKit) {
      * The user's own files that stand behind the shipped files of their names (D58): each a copy made from a shipped text that updates
      * have changed since, or taken away, so that what the updates brought is not in it. At his own level, and at the levels of `chat`
      * and its character, or of every chat where none is named; those he settled are among them, marked, and `waiting` counts the rest.
-     * With `path` (and `level`, as an apply names a file), that one file alone, with what the updates changed line by line and what a
-     * merge would come to. Nothing is written.
+     * A copy of a shipped file the moves lists move is listed with what carrying it to the new name comes to, and one of a file they
+     * split with where its parts went; what of the lists is offered nothing is `moveProblems`. With `path` (and `level`, as an apply names
+     * a file), that one file alone, with what the updates changed line by line and what a merge would come to. Nothing is written.
      */
     async updatesWaiting(user: string, ask: { chat: string | null; path?: string; level?: LayerLevel; marks?: MergeMarks }) {
       const marks = ask.marks ?? PAGE_MARKS;
-      const one = ask.path === undefined ? null : (await behindAt(user, { chat: ask.chat, path: ask.path, level: ask.level }, marks)).behind;
-      const files = ask.path === undefined ? (await behindAll(user, ask.chat, marks)).map((b) => updateOf(b, false)) : one === null ? [] : [updateOf(one, true)];
-      return { waiting: files.filter((f) => f.settled === null).length, files, done: ask.path === undefined ? await settledSince(user, ask.chat) : [] };
+      const kept = await keptOf(user);
+      if (ask.path !== undefined) {
+        const one = await behindAt(user, { chat: ask.chat, path: ask.path, level: ask.level }, marks, true);
+        const files = one.behind === null ? [] : [updateOf(one.behind, true)];
+        return { waiting: files.filter((f) => f.settled === null).length, files, done: [], moveProblems: [...kept.moves.problems], settings: one.settings === null ? [] : [one.settings] };
+      }
+      const all = await behindAll(user, ask.chat, marks, kept);
+      const files = all.behind.map((b) => updateOf(b, false));
+      return { waiting: files.filter((f) => f.settled === null).length, files, done: await settledSince(user, ask.chat), moveProblems: [...kept.moves.problems], settings: all.settings };
     },
 
     /**
@@ -618,13 +880,19 @@ export function yourFiles(kit: RouteKit) {
      * `shipped` removes his file, so the shipped one is taken, his text kept as a version as a delete keeps it. `keep` leaves his file
      * as it is and keeps that he settled it, so it waits again only when a later update changes the shipped file. `text` writes a
      * text he settled by hand. A copy he never changed, and a merge that comes out the shipped file itself, end as `shipped` does:
-     * a copy left equal to the shipped file would only fall behind again at the next update.
+     * a copy left equal to the shipped file would only fall behind again at the next update. `carry`, for a copy of a shipped file the
+     * moves lists move, is the merge written at the new name (`carried`): `carryTo` below.
      */
-    async updateApply(user: string, ask: { chat: string | null; path: string; level?: LayerLevel; how: UpdateHow; expect?: string; text?: string; marks?: MergeMarks }) {
-      const { loc, at, behind } = await behindAt(user, ask, ask.marks ?? PAGE_MARKS);
+    async updateApply(user: string, ask: { chat: string | null; path: string; level?: LayerLevel; how: UpdateHow; expect?: string; text?: string; marks?: MergeMarks }): Promise<Applied> {
+      const { loc, at, behind, settings } = await behindAt(user, ask, ask.marks ?? PAGE_MARKS, false);
+      if (settings !== null) {
+        if (ask.how !== "carry") throw new RouteError(409, `What waits for ${at.path} is its settings that name shipped files that moved: carry them to the new names.`);
+        return await carrySettings(user, loc, at, settings, ask.chat, ask.expect);
+      }
       if (behind === null) throw new RouteError(409, `No update waits for ${at.path}: it does not stand behind the shipped file of its name.`);
-      const { standing, key, hash: before } = behind;
-      const answered = async (did: UpdateDid, hash: string | null) => ({
+      const { standing, key, hash: before, carry } = behind;
+      const offered = carry === undefined ? standing.merged : carry.merged;
+      const answered = async (did: UpdateDid, hash: string | null, moved?: { to: string; names: number; config?: string }): Promise<Applied> => ({
         path: at.path,
         level: behind.level,
         chat: behind.chat,
@@ -633,8 +901,9 @@ export function yourFiles(kit: RouteKit) {
         gone: standing.theirs === null,
         // The version that keeps his text as it was before this, where this replaced or removed it.
         version: did === "kept" || did === "none" ? null : (versions.list(user, key).find((v) => v.hash === before)?.at ?? null),
-        file: did === "shipped" ? null : await shown(user, ask.chat, loc, at.path),
-        merged: did === "none" && standing.merged !== null ? { text: standing.merged.text, conflicts: standing.merged.conflicts } : null,
+        file: did === "shipped" ? null : await shown(user, ask.chat, loc, did === "carried" && moved !== undefined ? moved.to : at.path),
+        merged: did === "none" && offered !== null ? { text: offered.text, conflicts: offered.conflicts } : null,
+        ...moved,
       });
       const takeShipped = async () => {
         await own.remove(user, loc, at, false, ask.expect ?? before);
@@ -647,6 +916,42 @@ export function yourFiles(kit: RouteKit) {
         await kit.written(user, ask.chat, at.path, at.level);
         return await answered(did, heldOf(Buffer.from(text)).hash);
       };
+      /**
+       * Carries his copy of a moved file to its new name at its own level, on his word alone: `text` (what he settled by hand, or the merge
+       * of the shipped text it was made from, his copy and the shipped file at the new name) is written at the new place first, then his
+       * config's names of the old item are carried, then his copy is taken away where it stood; every text written over or taken away is
+       * kept as an earlier version first. `text` null: the copy holds nothing of his, so it is taken away and the shipped file at the new
+       * name is in force (`shipped`). Nothing is written over a file of his at the new place, or where his copy changed since it was read.
+       */
+      const carryTo = async (c: Carry, text: string | null) => {
+        if (c.rest === null || c.item.to === null) throw new RouteError(409, `The ${behind.level} level has no place for ${c.shipped}, so ${at.path} cannot be carried there: keep it where it is, or take it away.`);
+        const place = await own.found(loc, c.to);
+        if (place.is !== "none") throw new RouteError(409, `${c.to} is a ${place.is} of yours already, so ${at.path} is not carried over it: move it or take it away, then carry this one; or keep this one where it is, or take it away.`);
+        const expect = ask.expect ?? before;
+        const now = await hashOf(at.disk);
+        if (now !== expect) throw new RouteError(409, `${at.path} ${now === null ? "is gone" : "has changed"} since it was read: nothing was carried.`, { hash: now });
+        if (c.blocked !== null) throw new RouteError(409, `${c.blocked} So nothing was carried: ${at.path} stays where it is, and nothing was written. Mend that in ${c.config ?? "the config"}, then carry it again.`);
+        // Three steps, the new file first so that his text is never only in a version: what one step wrote stands if a later one fails, and the answer says so by path.
+        const written: { path: string; what: "file" | "names" }[] = [];
+        if (text !== null) {
+          await own.writeAsUser(user, loc, c.to, behind.level, text);
+          written.push({ path: c.to, what: "file" });
+        }
+        let config: string | null = null;
+        try {
+          config = c.configs.length === 0 ? null : await own.carryNames(user, loc, behind.level, new Map([[c.item.from, c.item.to]]), carriedPins(c.configs));
+          if (config !== null) written.push({ path: config, what: "names" });
+          await own.remove(user, loc, at, false, expect);
+        } catch (error) {
+          if (written.length === 0) throw error;
+          throw stoppedPartway(at.path, c, written, error);
+        } finally {
+          for (const w of written) await kit.written(user, ask.chat, w.path, behind.level);
+        }
+        await kit.written(user, ask.chat, at.path, at.level);
+        const moved = { to: text === null ? c.shipped : c.to, names: c.configs.length, ...(config === null ? {} : { config }) };
+        return text === null ? await answered("shipped", null, moved) : await answered("carried", heldOf(Buffer.from(text)).hash, moved);
+      };
       if (ask.how === "keep") {
         await recordSettled(deps.writes, user, key, deps.now());
         return await answered("kept", before);
@@ -656,8 +961,20 @@ export function yourFiles(kit: RouteKit) {
         if (ask.text === undefined) throw new RouteError(400, "A text settled by hand is sent as `text`.");
         return await write(ask.text, "written");
       }
-      // Nothing is brought into a file whose shipped namesake an update took away, changed by him or not: such a file goes only on his word for that (`shipped`).
-      if (standing.theirs === null) throw new RouteError(409, `An update took away the shipped file ${at.path} stands in place of, so there is nothing to bring into it: take yours away too, or keep it.`);
+      if (ask.how === "carry") {
+        if (carry === undefined) throw new RouteError(409, `No moves list moves the shipped file ${at.path} stands in place of, so there is no new name to carry it to.`);
+        if (ask.text !== undefined) return await carryTo(carry, ask.text);
+        // A copy he never changed holds nothing of his, nor does one whose merge is the shipped file itself: the shipped file at the new name is in force once it goes.
+        if (standing.untouched || (carry.merged?.clean === true && carry.merged.text === carry.next)) return await carryTo(carry, null);
+        if (carry.merged === null) throw new RouteError(409, `${at.path} is not made from any shipped text RPE has a record of, so RPE cannot bring the update's changes into it at ${carry.to}: carry it with a text you settle by hand, keep it where it is, or take it away.`);
+        if (!carry.merged.clean) return await answered("none", before);
+        return await carryTo(carry, carry.merged.text);
+      }
+      // Nothing is brought into a file whose shipped namesake an update took away, changed by him or not: such a file goes only on his word for that (`shipped`), or is carried to the name the shipped file moved to (`carry`).
+      if (standing.theirs === null) {
+        if (carry !== undefined) throw new RouteError(409, `An update moved the shipped file ${at.path} stands in place of to ${carry.shipped}: carry yours to ${carry.to}, keep it where it is, or take it away.`);
+        throw new RouteError(409, `An update took away the shipped file ${at.path} stands in place of, so there is nothing to bring into it: take yours away too, or keep it.`);
+      }
       // A copy he never changed holds nothing of his: the update's end for it is the shipped file itself.
       if (standing.untouched) return await takeShipped();
       if (standing.merged === null) throw new RouteError(409, `${at.path} is not made from any shipped text RPE has a record of, so RPE cannot bring the update's changes into it: take the shipped file, or keep yours.`);
@@ -668,7 +985,7 @@ export function yourFiles(kit: RouteKit) {
     /** How many of the user's own files stand behind the shipped files among `changed` (their paths below the shipped level), unsettled: what a start that laid changes says of them, as a count. */
     async standingBehind(user: string, changed: readonly string[]): Promise<number> {
       const paths = new Set(changed.map((path) => `${MOUNTS.shipped}${path}`));
-      return (await behindAll(user, null, PAGE_MARKS)).filter((b) => b.settled === null && paths.has(b.shipped)).length;
+      return (await behindAll(user, null, PAGE_MARKS, await keptOf(user))).behind.filter((b) => b.settled === null && paths.has(b.shipped)).length;
     },
   };
 }

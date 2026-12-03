@@ -98,7 +98,7 @@ export interface Guidance {
 
 /** A line of a `format: lines` part: a name of letters, digits, `_` and `-`, a colon, and its text. */
 const LINE = /^([A-Za-z0-9_-]+):[ \t]?(.*)$/;
-const KINDS: readonly GuidanceKind[] = ["agents", "skills", "rules", "hooks", "prompts", "tools"];
+const KINDS: readonly GuidanceKind[] = ["agents", "skills", "rules", "hooks", "prompts", "tools", "workflows"];
 
 /** A text filled in by RPH's renderer, the header's fields under `fields` (a field given as undefined leaves the header's); null where it does not parse. */
 function filled(text: string, header: JsonObject, fields: Fields | undefined, path: string): Rendered | null {

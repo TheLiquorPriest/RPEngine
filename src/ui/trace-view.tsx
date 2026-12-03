@@ -604,6 +604,16 @@ function NoteView(props: { step: NoteStep; notices: NoticeLines }) {
           <TodoList items={event.items} />
         </div>
       );
+    case "workflow": {
+      // A workflow chosen, a phase of it entered with the skills it gave whole, or one handed to the briefing for the turn's situations.
+      const title =
+        event.by === "situation"
+          ? `Handed the workflow ${event.workflow} for this turn's situation${(event.situations?.length ?? 0) === 1 ? "" : "s"}${event.situations === undefined || event.situations.length === 0 ? "" : `: ${event.situations.join(", ")}`}`
+          : event.phase === undefined
+            ? `Chose the workflow ${event.workflow}`
+            : `Entered the phase ${event.phase} of the workflow ${event.workflow}${event.skills === undefined || event.skills.length === 0 ? "" : `, given whole the skill${event.skills.length === 1 ? "" : "s"} ${event.skills.join(", ")}`}`;
+      return <NoteHead icon="route" title={title} />;
+    }
     case "limit":
       return <NoteHead icon="alert" title={`${limitHead(event.hit)}: ${limitCount(event.hit)}`} />;
     case "progress_missing": {

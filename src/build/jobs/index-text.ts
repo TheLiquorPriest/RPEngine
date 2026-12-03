@@ -59,6 +59,12 @@ function names(v: unknown, max: number, count: number): string[] {
   return out.slice(0, count);
 }
 
+/** What makes two lore proposals one entry: their title as a lookup term, or the key of one with no title. */
+export function indexGroup(p: JobProposal): string {
+  const v = isRecord(p.value) ? p.value : {};
+  return typeof v.title === "string" ? loreTerm(v.title) : p.key;
+}
+
 /**
  * Validates and normalizes lore proposals against the draft, then dedupes them, at most `max` kept. A proposal needs its own text; the
  * later per title stands. A title the draft's lore already has is dropped. Links to anything but the world's entities and places are
@@ -69,8 +75,7 @@ export function checkIndexProposals(world: WorldDoc, raw: readonly JobProposal[]
   // One proposal per title: the later stands, so the agent's fix replaces what it fixed.
   const chosen = new Map<string, JobProposal>();
   for (const p of raw) {
-    const v = isRecord(p.value) ? p.value : {};
-    const group = typeof v.title === "string" ? loreTerm(v.title) : p.key;
+    const group = indexGroup(p);
     if (chosen.has(group)) drop("replaced_title");
     chosen.delete(group);
     chosen.set(group, p);
