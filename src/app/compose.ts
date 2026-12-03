@@ -427,6 +427,9 @@ export function compose(options: ComposeOptions = {}): Composition {
         return run === null || run.released === null ? null : { text: run.saved ?? run.base + run.reply, at: run.released };
       },
       chat: () => door.lumiverse()?.chat ?? null,
+      // The chat's off-screen scenes, for the gm's view of who is due and for holding them while he is away.
+      jobs: () => made().harness.jobs,
+      runs: () => made().harness.live,
       log: made().env.log,
     })),
     storyArea(() => ({
