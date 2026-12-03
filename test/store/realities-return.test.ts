@@ -11,7 +11,7 @@ import { AWAY_FIELD } from "../../src/engine/scope";
 import type { WorldState } from "../../src/engine/state";
 import { inReality } from "../../src/store/realities";
 import { FIRST_REALITY, STORE_OPS, type ChangeInput, type StoreState } from "../../src/store/types";
-import { carried, engine, goTo, inventedWorld, play, POV, shown, testStore, tick, type TestStore } from "./fixtures";
+import { carried, engine, goTo, inventedWorld, make, play, POV, shown, testStore, tick, type TestStore } from "./fixtures";
 
 /** Another stored world: the same places, with neither Wren nor anything of hers. */
 function mirrorWorld(): WorldDoc {
@@ -114,5 +114,56 @@ describe("one who comes back", () => {
     expect(hashJson(state)).toBe(before);
     expect(state.world.entities[POV]?.fields[AWAY_FIELD]).toBe("r2");
     expect(world(state, "r2").entities[POV]?.fields[AWAY_FIELD]).toBeUndefined();
+  });
+});
+
+describe("someone made in play since two realities parted", () => {
+  /** A person a tool or narration makes in play: its id is its name's, so each reality's own may share it. */
+  const guard = (place: string) => ({ type: "spawn" as const, entity: { id: "the_guard", kind: "character", name: "The guard", tier: "background", fields: { place }, relations: [] } });
+
+  /** A copy of the first reality at its first turn, each then making a guard and a lantern of its own, alike in name and id. */
+  function parted(): TestStore {
+    const ts = chat();
+    const t1 = play(ts.s, "c", "m1", "Rain.", 1, engine(tick(5)));
+    play(ts.s, "c", "m2", "A dream.", 2, [gm(STORE_OPS.realityOpen, { name: "The dream", from: { reality: FIRST_REALITY, turn: t1.id } })]);
+    play(ts.s, "c", "m3", "Each finds a guard and a lantern.", 3, [...engine(guard("cellar"), make("lantern", "Lantern", "bram")), ...inR("r2", engine(guard("far_road"), make("lantern", "Lantern", POV)))]);
+    return ts;
+  }
+
+  test("is someone else: their travel is refused, and neither guard is written over", () => {
+    const ts = parted();
+    const before = hashJson(ts.s.headState("c").state);
+    const t4 = play(ts.s, "c", "m4", "The guard steps through.", 4, [gm(STORE_OPS.travel, { who: "the_guard", from: "r2", to: FIRST_REALITY, at: "market_square" })]);
+    expect(ts.s.changes(t4.id)[0]).toMatchObject({ applied: false, reports: [{ code: "id_taken", values: { id: "the_guard", reality: FIRST_REALITY } }] });
+    const state = ts.s.headState("c").state;
+    expect(hashJson(state)).toBe(before);
+    expect(state.world.entities.the_guard?.fields.place).toBe("cellar");
+    expect(world(state, "r2").entities.the_guard?.fields.place).toBe("far_road");
+  });
+
+  test("so is a thing made since: carried there, the act is refused, though she herself stood in the copy at its making", () => {
+    const ts = parted();
+    const t4 = play(ts.s, "c", "m4", "She wakes with her lantern.", 4, [gm(STORE_OPS.travel, { who: POV, from: "r2", to: FIRST_REALITY, at: "cellar", carry: ["lantern"] })]);
+    expect(ts.s.changes(t4.id)[0]).toMatchObject({ applied: false, reports: [{ code: "id_taken", values: { id: "lantern", reality: FIRST_REALITY } }] });
+    expect(carried(ts.s.headState("c").state.world, "bram")).toContain("lantern");
+    // Without it, she comes back as herself.
+    const t5 = play(ts.s, "c", "m5", "She wakes.", 5, [gm(STORE_OPS.travel, { who: POV, from: "r2", to: FIRST_REALITY, at: "cellar", carry: ["satchel"] })]);
+    expect(ts.s.changes(t5.id)[0]?.applied).toBe(true);
+    const state = ts.s.headState("c").state;
+    expect(called(state.world, "Wren")).toEqual([POV]);
+    expect(state.world.entities[POV]?.fields[AWAY_FIELD]).toBeUndefined();
+  });
+
+  test("one of the world's own document, in a reality opened from that world, is the same person there and back", () => {
+    const ts = chat();
+    play(ts.s, "c", "m1", "The vale again.", 1, [gm(STORE_OPS.realityOpen, { name: "The vale again", world: { id: ts.world.id, revision: ts.revision } })]);
+    const people = Object.keys(ts.s.headState("c").state.world.entities).sort();
+    play(ts.s, "c", "m2", "Bram crosses.", 2, [gm(STORE_OPS.travel, { who: "bram", from: FIRST_REALITY, to: "r2", at: "far_road" })]);
+    const t3 = play(ts.s, "c", "m3", "Bram returns.", 3, [gm(STORE_OPS.travel, { who: "bram", from: "r2", to: FIRST_REALITY, at: "cellar" })]);
+    expect(ts.s.changes(t3.id)[0]?.applied).toBe(true);
+    const state = ts.s.headState("c").state;
+    expect(Object.keys(state.world.entities).sort()).toEqual(people);
+    expect(called(world(state, "r2"), "Bram")).toEqual(["bram"]);
+    expect(world(state, "r2").entities.bram?.fields[AWAY_FIELD]).toBe(FIRST_REALITY);
   });
 });

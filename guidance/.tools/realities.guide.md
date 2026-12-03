@@ -32,14 +32,16 @@ The store gives the new reality its id (r2, r3 and on), which the answer names; 
 - Where they leave, they stay known, marked away, owning what they owned there. Nothing there sees them, and no routine moves them, until they come back. What they own there and did not carry stays where it is, still theirs.
 - Money held in accounts does not cross: an account belongs to the reality it is kept in.
 - Where the world they go to does not define the kind of a traveller or of a thing carried, nothing travels, and the answer names the kinds that world lacks. Leave such a thing behind with `carry`, or go to a reality whose world defines it.
-- Where someone else there goes by a traveller's id (in a reality of another world, one who never was them), `as` gives the traveller another id there. Nobody needs it to come back.
+- Where someone else there goes by a traveller's id (in a reality of another world, or someone made in play since the two parted), nothing travels until `as` gives the traveller another id there. Nobody needs it to come back.
 - `scene: true` moves the scene with them in the same act.
 
 ## Coming back
 
 A traveller who goes back to a reality they were in comes back as they are now: the same person, by the id they left by, no longer away, wherever they went in between and whatever id they went by there. Every value their kind there defines is taken from them as they arrive, and what that kind does not define stays on the self they left in the other reality, marked away there in turn. So a person's values are read in the reality a call names: the same person may stand otherwise in each.
 
-A reality of the same world holds the same people by the same ids, a copy of a reality among them: travel there brings each as they are now in place of their self there, and leaves the one they were where they left, marked away. To bring them back, travel them back. Nobody is made twice.
+Two realities of the same world, a copy and the reality it was copied from among them, share the people and things they had in common when they parted: each is the same in both, by the same id, and travel there brings them as they are now in place of their self there, leaving the one they were where they left, marked away. Someone made in play in one of them since is someone else, even under the same id, and is refused without `as`. To bring them back, travel them back. Nobody is made twice.
+
+Where the scene only moved into a reality and nobody travelled there, moving the scene back brings nobody home changed: each stands in the first as they were. Travel them back, with the scene, when what they became there is to come home with them.
 
 ## Who knows of a reality
 

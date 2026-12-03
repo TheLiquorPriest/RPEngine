@@ -60,3 +60,31 @@ export function realitiesOf(state: StoreState, worlds?: (revision: RevisionId) =
     });
   return [top, ...rest];
 }
+
+/**
+ * Whether an id was one and the same person or thing in realities `a` and `b` when they parted (the lead's ruling on a traveller's own
+ * self): each one's making is followed back, a copy to the reality it was copied from, as far as the reality both came from, or, where
+ * they came from none in common, to the world each began as. The id is theirs in common where every copy on the way took it (`took`:
+ * the ids a copy held at its making) and, without a reality in common, each world's own document holds it. One made in play in either
+ * since is someone else, even under the same id. Gathered once, at the first question.
+ */
+export function inCommon(state: StoreState, a: RealityId, b: RealityId, worlds: (revision: RevisionId) => WorldDoc | undefined, took: ((reality: RealityId) => ReadonlySet<string> | undefined) | undefined): (id: string) => boolean {
+  const made = (r: RealityId): RealityId | undefined => inReality(state, r)?.reality?.opened?.from?.reality;
+  const line = (start: RealityId): RealityId[] => {
+    const out = [start];
+    for (let r = made(start); r !== undefined && !out.includes(r); r = made(r)) out.push(r);
+    return out;
+  };
+  let shared: Set<string> | undefined;
+  const gather = (): Set<string> => {
+    const la = line(a);
+    const lb = line(b);
+    const meet = la.find((r) => lb.includes(r));
+    const copies = (l: RealityId[]): RealityId[] => (meet === undefined ? l.slice(0, -1) : l.slice(0, l.indexOf(meet)));
+    const sets: ReadonlySet<string>[] = [...copies(la), ...copies(lb)].map((r) => took?.(r) ?? new Set<string>());
+    if (meet === undefined) for (const root of [la.at(-1), lb.at(-1)]) sets.push(new Set(Object.keys(worlds(inReality(state, root)?.world.revision ?? "")?.entities ?? {})));
+    const [first, ...rest] = [...sets].sort((x, y) => x.size - y.size);
+    return new Set([...(first ?? [])].filter((id) => rest.every((s) => s.has(id))));
+  };
+  return (id) => (shared ??= gather()).has(id);
+}

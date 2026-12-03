@@ -55,7 +55,7 @@ async function table(): Promise<Table> {
   const stored = docs.slice(1).map((d) => ({ id: d.id, name: d.name, head: hashJson(d), loreBookId: null, revisions: [hashJson(d)] }));
   const worlds = { list: async () => stored } as unknown as EngineDeps["worlds"];
   const person: EngineDeps["person"] = (_scope, plays) => (plays === "Wren" ? POV : null);
-  const deps: EngineDeps = { store: s, env: store.env, writes, files: shippedTexts(), search: stateScan, ...PORTS, worlds, person };
+  const deps: EngineDeps = { store: s, env: store.envOf("user-a"), writes, files: shippedTexts(), search: stateScan, ...PORTS, worlds, person };
   let calls = 0;
   const tools = new Map<string, HostTool>((await engineTools(deps)).map((t) => [t.name, t]));
   const call = async (name: string, args: JsonObject): Promise<ToolResult> => {

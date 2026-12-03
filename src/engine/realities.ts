@@ -3,8 +3,9 @@
 // known, owning what it owned; and is present in the reality it goes to,
 // the travellers at the place named, the things held as they were held. Where the reality it goes to holds no entity of its id, it is
 // made there from its state in the reality it leaves; where it holds its own (one left there on an earlier travel, or, in a reality of
-// the same world, the one there by its id), that one is brought back as the traveller is now, no longer away: every field its kind
-// there defines taken from the reality it leaves (`broughtBack`). A return never makes a second person.
+// the same world, the one there by its id that was that same person or thing when the two parted), that one is brought back as the
+// traveller is now, no longer away: every field its kind there defines taken from the reality it leaves (`broughtBack`). A return never
+// makes a second person; one made in play since the two parted is someone else, even under the same id.
 // Nothing here changes a state it is given: it answers the two worlds as they stand after the act, or why the act does not apply.
 
 import type { JsonObject } from "../shared/json";
@@ -26,6 +27,7 @@ export interface TravelSide {
  * Who travels, to which place, with what (absent: all each one wears and holds), and the id each takes where another holds its own.
  * `selves`: an entity `as` does not name goes back to its own self left there under another id, where one such left there goes by its id
  * now (`awayAs`); the act then names that id in `moved`, so that what is recorded names each id in `as` and is read as it was recorded.
+ * `common`: whether an id was one and the same in both realities when they parted; absent, none was.
  */
 export interface TravelAct {
   who: readonly EntityId[];
@@ -33,6 +35,7 @@ export interface TravelAct {
   carry?: readonly EntityId[];
   as?: Readonly<Record<EntityId, EntityId>>;
   selves?: boolean;
+  common?: (id: EntityId) => boolean;
 }
 
 /** Why an act does not apply: a code and its values, never words. */
@@ -103,12 +106,12 @@ export function travel(registry: Registry, from: TravelSide, to: TravelSide, act
   // The id each takes where it goes: the one `as` names, its own self's there (with `selves`), or its own; one held there by another than its own self is taken.
   const selves = act.selves === true ? selvesLeft(te, moving) : new Map<EntityId, EntityId>();
   const idOf = new Map(moving.map((id) => [id, act.as?.[id] ?? selves.get(id) ?? id] as const));
-  const sameWorld = from.doc.id === to.doc.id;
+  const common = from.doc.id === to.doc.id ? act.common : undefined;
   const back = new Set<EntityId>();
   for (const [id, target] of idOf) {
     const there = own(te, target);
     if (there === undefined) continue;
-    if (!ownSelf(there, target, id, from.id, sameWorld)) return { code: "id_taken", values: { id: target, reality: to.id } };
+    if (!ownSelf(there, target, id, from.id, common)) return { code: "id_taken", values: { id: target, reality: to.id } };
     back.add(id);
   }
   if (new Set(idOf.values()).size !== idOf.size) return { code: "id_taken", values: { id: [...idOf.values()].find((t, i, all) => all.indexOf(t) !== i) ?? "", reality: to.id } };
@@ -160,12 +163,12 @@ export function travel(registry: Registry, from: TravelSide, to: TravelSide, act
 /**
  * Whether `there`, the entity under `target` in the reality one travels to, is the traveller's own self (the lead's ruling: one who comes
  * back is the same person, by the same id). Left there away: where it went to the reality the traveller comes from, or where it goes by
- * the traveller's id now, wherever it went. Present there: where it holds the traveller's own id and both realities are of one world,
- * which hold the same people by the same ids (a copy of a reality among them). Otherwise it is another.
+ * the traveller's id now, wherever it went. Present there: where it holds the traveller's own id and that id was one and the same in both
+ * realities when they parted (`common`, given only for two realities of one world). Otherwise it is another.
  */
-function ownSelf(there: EntityState, target: EntityId, id: EntityId, fromId: string, sameWorld: boolean): boolean {
+function ownSelf(there: EntityState, target: EntityId, id: EntityId, fromId: string, common: ((id: EntityId) => boolean) | undefined): boolean {
   const went = awayTo(there);
-  if (went === null) return sameWorld && target === id;
+  if (went === null) return target === id && common?.(id) === true;
   return went === fromId || awayAs(target, there) === id;
 }
 
