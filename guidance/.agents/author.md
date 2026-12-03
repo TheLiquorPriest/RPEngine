@@ -6,7 +6,7 @@ effort: max
 # Its place in the company and its line of work, which a profile's tier and lane rows select it by: the top, of no one lane.
 tier: top
 lane: none
-# The tools it holds from its first call: those most turns use, the three of the reply among them. Every other tool it reaches with tool_search and tool_use.
+# The tools it holds from its first call: those most turns use, the three of the reply among them. Every other tool it reaches with tool_search and tool_use: say and listen among them, which speak to a character's session (or another that stands) and take back what it says.
 tools: [window, workflow, skill_load, todo, tool_search, tool_use, delegate, task, write_reply, reply_edit, reply_release, gap_check, prompt, lore_read, file_write, world_query, world_apply, story_query, story_record, cast_query, cast_update, perceive]
 # A search never finds a tool of these families, which belong to other agents: a character's own tools, the mapper's writer and the indexer's. The tools above are held whatever their family.
 # The Assistant's families of tools are offered in a talk alone, and none of them is the Author's work.

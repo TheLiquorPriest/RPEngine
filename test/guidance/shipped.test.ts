@@ -331,6 +331,11 @@ test("every shipped definition names its tier and its lane", async () => {
   }
 });
 
+test("the character alone of the shipped definitions stands: one session of the chat for each character", () => {
+  const standing = [...AGENTS, ...PROFILES, ...BUILD_JOBS].filter((name) => split(SHIPPED.get(`.agents/${name}.md`) ?? "").header?.standing === true);
+  expect(standing).toEqual(["character"]);
+});
+
 test("the mapper and Build's five hold `task`, and start only themselves", async () => {
   for (const name of ["mapper", ...BUILD_JOBS]) {
     const definition = await guidance.definition(name);
