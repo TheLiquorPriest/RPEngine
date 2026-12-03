@@ -307,8 +307,9 @@ export function jobOps(deps: JobRoutesDeps) {
         if (character === null) refused.push({ character: name, why: (answers?.format === "lines" ? answers.line("no_character", { who: name }) : undefined) ?? "" });
         else if (!characters.has(character.id)) characters.set(character.id, character);
       }
-      // One run of a character's own agent at a time: a job of it that is going on has what waits for it in hand, and is named.
-      const going = characters.size === 0 ? [] : (await turns.castJobs({ user, chat: chat }, Number.POSITIVE_INFINITY)).filter(isGoing);
+      // One take-in of a character at a time: a take-in of it that is going on has what waits for it in hand, and is named. A job of
+      // its own agent for anything else holds the press back in nothing.
+      const going = characters.size === 0 ? [] : (await turns.castJobs({ user, chat: chat }, Number.POSITIVE_INFINITY)).filter((job) => isGoing(job) && job.for === TAKE_IN_PURPOSE);
       const playedBy = playedByIn(db, user, chats);
       for (const character of characters.values()) {
         const busy = going.find((job) => job.plays !== null && playedBy(job.plays) === character.id);
@@ -402,7 +403,7 @@ export function jobRoutes(deps: JobRoutesDeps) {
       path: "/api/v1/chats/:chat/jobs/take-in",
       access: "page",
       group: "jobs",
-      does: "He starts jobs of the chat, as his own and tied to no turn, one for each character he names: in each, the character's own agent (the character definition, playing that character, started for the purpose take-in) takes in what it has perceived and not yet taken in, briefed by the line take_in of `.prompts/cast-jobs.md`. Where a great deal waits, its agent hands it out in batches to instances of itself (the setting cast.takeInTokens). Each name is found as the cast finds it, and two names of one character start one job. A character whose job was not started is answered with why, in the words of `.prompts/cast-answers.md` or RPE's own: a name the cast does not hold (no_character), or one whose own agent is at work already in a job of the chat, which is named (page_take_in_going); the others' jobs are started all the same.",
+      does: "He starts jobs of the chat, as his own and tied to no turn, one for each character he names: in each, the character's own agent (the character definition, playing that character, started for the purpose take-in) takes in what it has perceived and not yet taken in, briefed by the line take_in of `.prompts/cast-jobs.md`. Where a great deal waits, its agent hands it out in batches to instances of itself (the setting cast.takeInTokens). Each name is found as the cast finds it, and two names of one character start one job. A character whose job was not started is answered with why, in the words of `.prompts/cast-answers.md` or RPE's own: a name the cast does not hold (no_character), or one a take-in of which is going on already in a job of the chat, which is named (page_take_in_going; a job of its own agent for anything else holds nothing back); the others' jobs are started all the same.",
       body: takeInAsk,
       reply: takeInReply,
       handle: ({ user, params, body }) => ops.takeIn(user, params.chat, body.characters),
