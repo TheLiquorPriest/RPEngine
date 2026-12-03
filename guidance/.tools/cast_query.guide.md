@@ -9,7 +9,7 @@ Each entry comes with its id, its date in story time, and since and touched: the
 
 ## The parts
 
-`part`: Which part: sources, base, casting, growth, mind, relationships, knowledge, history, perceptions, or away (where a principal out of view is and what it means to do). Leave it out for every part.
+`part`: Which part: sources, base, casting, growth, mind, relationships, knowledge, history, perceptions, away (where a principal out of view is and what it means to do), or notes. Leave it out for every part.
 
 ### sources
 
@@ -40,6 +40,10 @@ Knowledge is what the character was given in perceptions and by the GM (kept_in 
 ### away
 
 Where a principal out of view is and what it means to do.
+
+### notes
+
+The notes kept about the character, by the owner, the Author or the keeper: each note's text and what it is about. They are kept for those who run the story, never for the character: an agent that plays a character is given none.
 
 ## The arguments
 

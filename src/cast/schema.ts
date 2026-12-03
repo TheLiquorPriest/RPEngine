@@ -99,6 +99,25 @@ INSERT INTO character_pin (user, character, chat, casting, created) SELECT user,
 ALTER TABLE character DROP COLUMN pinned;
 `,
   },
+  {
+    version: 5,
+    name: "a character's sheet keeps its settings",
+    // The owner's settings of a character's sheet (whether its own words may go out as the reply, how it is played off-screen), each a row
+    // of the chat it was set in, read as a pin is: a chat sees its own and, of a chat it was branched from, those from before the branch; the
+    // newest row of a key stands, and a row with no value takes the setting back. It adds a table and reads and changes nothing that stands.
+    sql: `
+CREATE TABLE character_setting (
+  n INTEGER PRIMARY KEY AUTOINCREMENT,
+  user TEXT NOT NULL,
+  character TEXT NOT NULL,
+  chat TEXT NOT NULL,
+  key TEXT NOT NULL,
+  value TEXT,
+  created INTEGER NOT NULL
+);
+CREATE INDEX character_setting_key ON character_setting (user, character, key, n);
+`,
+  },
 ];
 
 /**

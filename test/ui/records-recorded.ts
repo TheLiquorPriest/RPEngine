@@ -72,6 +72,7 @@ export const ODILE_RECORD: CharacterReply = {
     { ...entry("file-1", "mind", { kind: "imported", file: "core.md", text: CARRIED_FILE }, { imported: true, by: "migration" }), file: "core.md", text: CARRIED_FILE, filed: true },
     { ...entry("file-2", "mind", { kind: "imported", file: "plans.md", text: "Sell the spare oars." }, { imported: true, by: "migration" }), file: "plans.md", text: "Sell the spare oars.", filed: false },
   ]),
+  notes: bound([]),
 };
 
 const item = (id: string, part: StoryItemRow["part"], from: number | null, to: number | null, fields: StoryItemRow["fields"], over: Partial<StoryItemRow> = {}): StoryItemRow => ({

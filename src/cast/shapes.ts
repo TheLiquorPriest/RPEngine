@@ -6,7 +6,7 @@
 import { type Exactly, type Holds, type Infer, shape } from "../app";
 import type { Tier } from "./memory";
 import { REACHES } from "./perceive";
-import { type BasePart, BASE_PARTS, CASTINGS, type Casting, ROW_PARTS, type RowPart, SOURCE_KINDS, type SourceKind } from "./record";
+import { type BasePart, BASE_PARTS, CASTINGS, type Casting, OFFSCREEN_MODES, type OffscreenMode, ROW_PARTS, type RowPart, SOURCE_KINDS, type SourceKind } from "./record";
 
 const T = shape.text();
 const N = shape.number();
@@ -15,7 +15,7 @@ const nullable = shape.nullable;
 
 const castRole = shape.named("CastRole", "How large a part a character plays.", shape.oneOf(...CASTINGS));
 const memoryBand = shape.named("MemoryBand", "A memory's tier: top of mind, short term, long term.", shape.oneOf("top", "short", "long"));
-const baseDocument = shape.named("BaseDocument", "The base's four documents.", shape.oneOf(...BASE_PARTS));
+const baseDocument = shape.named("BaseDocument", "The base's documents: seed, soul, inner voice, background, appearance (how they look) and lines (lines of their own, how they speak).", shape.oneOf(...BASE_PARTS));
 const sourceBindingKind = shape.named("SourceBindingKind", "What a source bound to a character points at.", shape.oneOf(...SOURCE_KINDS));
 const entryPart = shape.named("EntryPart", "The parts of a character's record kept as rows tied to turns, the casting aside.", shape.oneOf(...ROW_PARTS.filter((p): p is Exclude<RowPart, "casting"> => p !== "casting")));
 type RoleMirrored = Holds<Exactly<Infer<typeof castRole>, Casting>>;
@@ -23,6 +23,12 @@ type BandMirrored = Holds<Exactly<Infer<typeof memoryBand>, Tier>>;
 type DocumentMirrored = Holds<Exactly<Infer<typeof baseDocument>, BasePart>>;
 type BindingMirrored = Holds<Exactly<Infer<typeof sourceBindingKind>, SourceKind>>;
 type PartMirrored = Holds<Exactly<Infer<typeof entryPart>, Exclude<RowPart, "casting">>>;
+const offscreenMode = shape.named(
+  "OffscreenMode",
+  "How a character is played off-screen: its own session plays it (played), the gm lane settles it in a few lines (told), the engine's step alone (engine), or not at all (off).",
+  shape.oneOf(...OFFSCREEN_MODES),
+);
+type OffscreenMirrored = Holds<Exactly<Infer<typeof offscreenMode>, OffscreenMode>>;
 
 const entryCount = shape.named("EntryCount", "How many entries of a kind a character holds on the path read: standing, and struck.", shape.object({ held: N, struck: N }));
 const counts = shape.named(
@@ -47,8 +53,14 @@ export type CastKind = keyof CastCounts;
 
 const castingRow = shape.named(
   "CastingRow",
-  "A casting in force: the player's pin, else the Author's; with the Author's line for the character, where it wrote one.",
-  shape.object({ as: castRole, pinned: field(shape.yesNo(), "The player pinned it; it stands over the Author's."), line: nullable(T) }),
+  "A casting in force: the player's pin, else the Author's; with the Author's line for the character, where it wrote one; the group whose ensemble plays it, where it has one; and `parked` where it is parked.",
+  shape.object({
+    as: castRole,
+    pinned: field(shape.yesNo(), "The player pinned it; it stands over the Author's."),
+    line: nullable(T),
+    group: shape.optional(T, "The group it belongs to, by name, whose ensemble's session plays it (`ensemble:<the name's key>`); left out where it has none."),
+    parked: shape.optional(shape.yesNo(), "True where it is parked: a principal resting, whose session nothing wakes; left out where it is not."),
+  }),
 );
 export type CastingShown = Infer<typeof castingRow>;
 
@@ -192,26 +204,27 @@ export const characterReply = shape.named(
     history: entryItems,
     perceptions: perceptionItems,
     files: fileItems,
+    notes: field(entryItems, "The notes kept on it, by the owner or an agent: each note's `text` and what it is `about`."),
   }),
 );
 export type CastCharacter = Infer<typeof characterReply>;
 
 /** The lists of a character's record the page reads further back: by the name each has in the answer. */
-export const CHARACTER_LISTS = ["growth", "mind", "memories", "relationships", "knowledge", "history", "perceptions", "files"] as const;
+export const CHARACTER_LISTS = ["growth", "mind", "memories", "relationships", "knowledge", "history", "perceptions", "files", "notes"] as const;
 export type CharacterList = (typeof CHARACTER_LISTS)[number];
 export const characterListName = shape.named("CharacterListName", "The lists of a character's record the answer bounds.", shape.oneOf(...CHARACTER_LISTS));
 
 export const castingBody = shape.named(
   "CastingAsk",
-  "The owner sets how large a part a character plays. `as` names the casting; `pin` true pins it, so it stands over the Author's (a casting of his own from then on, until he takes the pin away); false sets it as his casting alone, which the Author may change next turn, and takes any pin away. `as` null with `pin` false takes the pin away and leaves the casting as it is. `line` is the line of the character's part, where he gives one.",
-  shape.object({ as: nullable(castRole), pin: shape.yesNo(), line: shape.optional(nullable(T)) }),
+  "The owner sets how large a part a character plays. `as` names the casting; `pin` true pins it, so it stands over the Author's (a casting of his own from then on, until he takes the pin away); false sets it as his casting alone, which the Author may change next turn, and takes any pin away. `as` null with `pin` false takes the pin away and leaves the casting as it is. `line` is the line of the character's part, where he gives one. `group` names the group whose ensemble plays it (null takes it out of its group); `parked` true parks it, false lets it play again; left out, each stands as it is.",
+  shape.object({ as: nullable(castRole), pin: shape.yesNo(), line: shape.optional(nullable(T)), group: shape.optional(nullable(T)), parked: shape.optional(shape.yesNo()) }),
 );
 export type CastingAsk = Infer<typeof castingBody>;
 
 export const baseBody = shape.named(
   "BaseAsk",
   "The owner redraws documents of a character's base: each document given is written as the next version of its part, outside any turn; the others stand as they are.",
-  shape.object({ seed: shape.optional(T), soul: shape.optional(T), inner_voice: shape.optional(T), background: shape.optional(T) }),
+  shape.object({ seed: shape.optional(T), soul: shape.optional(T), inner_voice: shape.optional(T), background: shape.optional(T), appearance: shape.optional(T), lines: shape.optional(T) }),
 );
 export type CastBaseAsk = Infer<typeof baseBody>;
 
@@ -327,5 +340,40 @@ export const perceptionWrittenReply = shape.named(
 );
 export type CastPerceptionWritten = Infer<typeof perceptionWrittenReply>;
 
+export const sheetSettingsReply = shape.named(
+  "SheetSettings",
+  "A character's sheet's settings in the chat, kept outside turns (a swipe changes none): `line`, whether its own words may go out as the reply (false where none is set); `offscreen`, how it is played off-screen (null: as its casting's dial says).",
+  shape.object({ line: shape.yesNo(), offscreen: nullable(offscreenMode) }),
+);
+export type SheetSettingsShown = Infer<typeof sheetSettingsReply>;
+
+export const sheetSettingsBody = shape.named(
+  "SheetSettingsAsk",
+  "The owner sets settings of a character's sheet in this chat: `line` true or false, `offscreen` one of the modes; null takes a setting back (`line` to false, `offscreen` to its casting's dial); left out, a setting stands as it is. A chat branched from this one after keeps them; the chat it was branched from does not see them.",
+  shape.object({ line: shape.optional(nullable(shape.yesNo())), offscreen: shape.optional(nullable(offscreenMode)) }),
+);
+export type SheetSettingsAsk = Infer<typeof sheetSettingsBody>;
+
+export const sheetSettingsEditedReply = shape.named(
+  "SheetSettingsEdited",
+  "What setting a sheet's settings did: whether anything changed, the settings now, and what it left as it was, in the cast's words. A change is told to the Author in the next briefing.",
+  shape.object({ changed: field(shape.yesNo(), "False when the settings already stood so."), line: shape.yesNo(), offscreen: nullable(offscreenMode), notes: shape.list(T) }),
+);
+export type SheetSettingsEdited = Infer<typeof sheetSettingsEditedReply>;
+
+export const noteBody = shape.named(
+  "NoteAsk",
+  "A note the owner keeps on a character: without `id` a new one, which needs `text`; with `id` that note changed (`text`, `about`; `about` null empties it), struck with `drop` true (and `why`), or its strike taken back with `drop` false. His own change, placed after the newest reply.",
+  shape.object({ id: shape.optional(shape.text({ blank: false })), text: shape.optional(T), about: shape.optional(nullable(T)), drop: shape.optional(shape.yesNo()), why: shape.optional(T) }),
+);
+export type CastNoteAsk = Infer<typeof noteBody>;
+
+export const noteWrittenReply = shape.named(
+  "NoteWritten",
+  "What writing a note did: whether anything changed, the note's id and the note as it stands now (null: none was written), the character as the cast lists it, and what it could not do or left as it was, in the cast's words. Told to the Author in the next briefing.",
+  shape.object({ changed: field(shape.yesNo(), "False when the note already stood so."), id: nullable(T), entry: nullable(entryRow), character: memberRow, notes: shape.list(T) }),
+);
+export type CastNoteWritten = Infer<typeof noteWrittenReply>;
+
 /** The checks above hold, and are read by no one. */
-export type Mirrors = [RoleMirrored, BandMirrored, DocumentMirrored, BindingMirrored, PartMirrored];
+export type Mirrors = [RoleMirrored, BandMirrored, DocumentMirrored, BindingMirrored, PartMirrored, OffscreenMirrored];

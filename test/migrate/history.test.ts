@@ -115,11 +115,11 @@ describe("what today's build recorded beside each turn", () => {
       const bo = findCharacter(db, USER, line, PEOPLE.bo.name);
       if (ada === null || bo === null) throw new Error("a person of the chat has no character");
       const head = CastRecord.read(store, USER, castAt(s, CHAT.harness, null));
-      expect(castingInForce(head, ada)).toEqual({ as: "principal", pinned: true, line: null });
+      expect(castingInForce(head, ada)).toEqual({ as: "principal", pinned: true, line: null, group: null, parked: false });
       // Bo was cast on the swipe that doesn't show: there, and only there.
       expect(castingInForce(head, bo)).toBeNull();
       const lit = CastRecord.read(store, USER, castAt(s, CHAT.harness, turnOf(db, CHAT.harness, "m-h6", 0)));
-      expect(castingInForce(lit, bo)).toEqual({ as: "supporting", pinned: false, line: null });
+      expect(castingInForce(lit, bo)).toEqual({ as: "supporting", pinned: false, line: null, group: null, parked: false });
       expect(lit.castingOf(bo.id)).toEqual({ as: "supporting", line: null });
     });
     expect(report.carried?.story).toMatchObject({ beats: 3, struck: 1, futures: 2, castings: 2, pinned: 1, leftOut: 0, shared: 0, unheld: 0, apart: [] });

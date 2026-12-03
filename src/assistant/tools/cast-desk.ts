@@ -9,7 +9,7 @@
 
 import type { JsonObject, JsonValue } from "rp-harness/contract";
 import { REACHES } from "../../cast/perceive";
-import { CASTINGS, SOURCE_KINDS } from "../../cast/record";
+import { BASE_PARTS, CASTINGS, SOURCE_KINDS } from "../../cast/record";
 import type { CastOps } from "../../cast/routes";
 import { CHARACTER_LISTS, type CastBaseAsk, type CastPerceptionAsk, type CastSourceAsk, type CharacterList } from "../../cast/shapes";
 import { oneOf, type Reply, TEXT, TEXTS, WHOLE, YES_NO } from "../../iface/kit";
@@ -174,7 +174,7 @@ export const family: AssistantFamily = {
       name: "cast_redraw",
       tier: "write",
       at: "chat",
-      properties: { who: TEXT, seed: TEXT, soul: TEXT, inner_voice: TEXT, background: TEXT },
+      properties: { who: TEXT, ...Object.fromEntries(BASE_PARTS.map((part) => [part, TEXT])) },
       required: ["who"],
       example: { who: "a-character-name", inner_voice: "the new text of the document" },
       async run(args, call) {
@@ -182,7 +182,7 @@ export const family: AssistantFamily = {
           const who = text(args.who);
           if (who === "") return call.reply().line("character_needed").fail();
           const body: CastBaseAsk = {};
-          for (const part of ["seed", "soul", "inner_voice", "background"] as const) {
+          for (const part of BASE_PARTS) {
             // A document is the text as given, not trimmed: the page sends it whole.
             const given = args[part];
             if (typeof given === "string") body[part] = given;
