@@ -266,4 +266,7 @@ keys:
   store.marker: "a control of the clock or of the story"
   store.fact: "a plain statement about a thing"
   store.value: "a value set at the world's level"
+  store.reality.open: "a reality opened"
+  store.reality.scene: "the scene moved to another reality"
+  store.reality.travel: "someone travelling between realities"
 ---
