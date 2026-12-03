@@ -3,11 +3,12 @@
 // more where its setting does not say it all, and a press that prunes it by that setting; Tidy now, every kind
 // by its setting in one plan; when he last pruned, and the tidy by itself's last run with what it took; every
 // chat, a page at a time, with its folder by area and its rows of the database; the notes agents lean on, each
-// opening on Files; the backups and copies of the database; and pruning, told first exactly what will go and
-// what stays, then taken on his yes. What RPE refuses is shown in its words.
+// opening on Files; what a chat keeps beyond its turns (its standing sessions, which live as long as it, and its
+// scenes' and its own shared windows, each with a press of its own); the backups and copies of the database; and
+// pruning, told first exactly what will go and what stays, then taken on his yes. What RPE refuses is shown in its words.
 
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { BackupShown, ChatStorageRow, SettingView, StorageKindRow, StoragePruneAsk, TidyRun } from "../../../shared/api";
+import type { BackupShown, ChatKeepingReply, ChatStorageRow, SettingView, StandingKept, StorageKindRow, StoragePruneAsk, TidyRun, WindowKept } from "../../../shared/api";
 import { useApp } from "../../app";
 import { Badge, Banner, Button, Disclosure, PageHeader, Row, Section } from "../../../frontend/components";
 import type { PageEntry } from "../../page-entry";
@@ -26,6 +27,7 @@ function KeptWords(props: { row: StorageKindRow; setting: SettingView | undefine
   const { setting } = props;
   if (kept.by === "never") return <span>RPE never removes it</span>;
   if (kept.by === "chat") return <span>kept until its chat is deleted or you prune it</span>;
+  if (kept.by === "chat-only") return <span>kept as long as its chat: it goes only with what is left of a deleted chat, at your press</span>;
   return (
     <span>
       kept as{" "}
@@ -41,6 +43,8 @@ function KeptWords(props: { row: StorageKindRow; setting: SettingView | undefine
 const TOOK_WORDS: Readonly<Record<string, string>> = {
   "turn-folder": "turn folders' snapshots",
   session: "closed sessions",
+  "standing-session": "standing sessions",
+  window: "shared windows",
   "workspace-file": "workspace files",
   "job-session": "jobs' sessions",
   "empty-folder": "empty folders",
@@ -103,20 +107,23 @@ function KindsSection(props: { shown: StorageShown; settings: ReadonlyMap<string
 }
 
 /** One chat: its folder by area, its rows of the database, and what can be done with it. */
-function ChatLine(props: { chat: ChatStorageRow; open: boolean; onNotes(chat: string | null): void; onPrune(ask: StoragePruneAsk, title: string): void }) {
+function ChatLine(props: { chat: ChatStorageRow; open: boolean; keeping: boolean; onNotes(chat: string | null): void; onKeeping(chat: string | null): void; onPrune(ask: StoragePruneAsk, title: string): void }) {
   const { chat } = props;
   const deleted = chat.deleted != null;
   return (
     <li class="lre-stack rpe-entry" data-chat={chat.chat}>
       <Row k={chat.folder} v={bytesWords(chat.bytes)} sub={chat.rows === undefined ? undefined : `${bytesWords(chat.rows)} of the database`} />
       <p class="rpe-meta">
-        Notes {bytesWords(chat.areas.notes)} · workspace {bytesWords(chat.areas.workspace)} · turns {bytesWords(chat.areas.turns)} · sessions {bytesWords(chat.areas.sessions)} · files {bytesWords(chat.areas.files)}
+        Notes {bytesWords(chat.areas.notes)} · workspace {bytesWords(chat.areas.workspace)} · turns {bytesWords(chat.areas.turns)} · sessions {bytesWords(chat.areas.sessions)} · standing sessions {bytesWords(chat.areas.standing)} · shared windows {bytesWords(chat.areas.windows)} · files {bytesWords(chat.areas.files)}
         {chat.measured == null ? " · not measured yet; its sizes come at the next read" : ""}
       </p>
       {deleted ? <Badge tone="warn">Lumiverse deleted this chat</Badge> : null}
       <div class="lre-inline rpe-wrap">
         <Button size="sm" variant="ghost" current={props.open} onClick={() => props.onNotes(props.open ? null : chat.chat)}>
           Its notes
+        </Button>
+        <Button size="sm" variant="ghost" current={props.keeping} onClick={() => props.onKeeping(props.keeping ? null : chat.chat)}>
+          Its standing sessions and windows
         </Button>
         {deleted ? (
           <Button size="sm" variant="danger" onClick={() => props.onPrune({ what: "chat", chat: chat.chat }, `What is left of the deleted chat ${chat.folder}`)}>
@@ -143,6 +150,92 @@ function ChatLine(props: { chat: ChatStorageRow; open: boolean; onNotes(chat: st
   );
 }
 
+/** What a standing session's state is, in words. */
+const STATE_WORDS: Readonly<Record<NonNullable<StandingKept["state"]>, string>> = { idle: "idle", working: "at work", waiting: "waiting on another", listening: "listening", paused: "held" };
+
+/** A standing session: its key, its size, its newest stretch, and what waits for it. */
+function StandingLine(props: { session: StandingKept }) {
+  const s = props.session;
+  const last = s.last === null ? "it has not worked a stretch on the chat's line yet" : `last worked ${when(s.last.ended ?? s.last.began)} (${s.last.status})`;
+  const w = s.waiting;
+  const waits = w === null ? [] : [...(w.words > 0 ? [`${counted(w.words, "message")} said to it ${w.words === 1 ? "waits" : "wait"} to wake it`] : []), ...(w.payloads > 0 ? [`${counted(w.payloads, "thing")} ${w.payloads === 1 ? "waits" : "wait"} for its next stretch`] : [])];
+  const waiting = w === null ? null : waits.length === 0 ? "nothing waits for it" : waits.join("; ");
+  return (
+    <li class="rpe-entry" data-standing={s.session}>
+      <Row k={s.key ?? s.session} v={bytesWords(s.bytes)} sub={`${bytesWords(s.database)} of it its database · ${counted(s.stretches ?? 0, "stretch", "stretches")}`} />
+      <p class="rpe-meta">
+        {last}
+        {waiting === null ? "" : ` · ${waiting}`}
+      </p>
+      <div class="lre-inline rpe-wrap">
+        {s.state === null ? <Badge tone="warn">RPH lists no session of this folder</Badge> : <Badge tone={s.state === "idle" ? undefined : "pos"}>{STATE_WORDS[s.state]}</Badge>}
+      </div>
+    </li>
+  );
+}
+
+/** A scene's or the chat's own window: its name and life, its size, and its press. */
+function WindowLine(props: { window: WindowKept; folder: string; onPrune(ask: StoragePruneAsk, title: string): void; chat: string }) {
+  const w = props.window;
+  const life = w.life === "chat" ? "the chat's own window" : `a scene's window, kept in session ${w.session ?? ""}${w.closed === true ? ", which is closed" : ""}`;
+  return (
+    <li class="rpe-entry" data-window={w.path}>
+      <Row k={w.name} v={bytesWords(w.bytes)} sub={`${life} · ${counted(w.files, "file")}${w.written === null ? "" : ` · last written ${when(w.written)}`}`} />
+      {w.inside.length === 0 ? null : <p class="rpe-meta">Inside it: {w.inside.join(", ")}. They go with it.</p>}
+      <div class="lre-inline rpe-wrap">
+        <Button size="sm" variant="danger" onClick={() => props.onPrune({ what: "window", chat: props.chat, name: w.path }, `The window ${w.name} of ${props.folder}`)}>
+          Remove this window
+        </Button>
+      </div>
+    </li>
+  );
+}
+
+/** What a chat keeps beyond its turns: its standing sessions, said plainly to live as long as it, and its windows, each with its own press. */
+function KeepingSection(props: { chat: string; folder: string; keeping: ChatKeepingReply | null; problem: string | null; onPrune(ask: StoragePruneAsk, title: string): void }) {
+  const { keeping } = props;
+  return (
+    <Section title={`What ${props.folder} keeps beyond its turns`} id="keeping">
+      {props.problem === null ? null : (
+        <Banner tone="neg" icon="alert" title="What it keeps could not be read">
+          <span>{props.problem}</span>
+        </Banner>
+      )}
+      {keeping === null ? (
+        props.problem === null ? (
+          <p class="lre-muted rpe-line">Reading what it keeps…</p>
+        ) : null
+      ) : (
+        <div class="lre-stack" data-keeping={props.chat}>
+          <h3 class="lre-section-title">Standing sessions</h3>
+          <p class="rpe-meta" data-standing-note>
+            A standing session lives as long as its chat. Its record, the words waiting for it and the windows it kept are in its database. No prune and no setting takes it, and it cannot be removed on its own yet: it goes only when you prune what is left of the chat once Lumiverse has deleted it.
+          </p>
+          {keeping.standing.length === 0 ? <p class="lre-muted rpe-line">This chat has no standing session.</p> : null}
+          <ul class="rpe-plain lre-stack">
+            {keeping.standing.map((s) => (
+              <StandingLine key={s.session} session={s} />
+            ))}
+          </ul>
+          <h3 class="lre-section-title">Shared windows</h3>
+          <p class="rpe-meta">
+            A scene's window stays when its session's files are pruned, and the chat's own stays with the chat. Each goes only when you remove it here, and once removed it cannot come back.
+          </p>
+          {keeping.windows.length === 0 ? <p class="lre-muted rpe-line">This chat keeps no scene's window and no window of its own.</p> : null}
+          <ul class="rpe-plain lre-stack">
+            {keeping.windows.map((w) => (
+              <WindowLine key={w.path} window={w} chat={props.chat} folder={props.folder} onPrune={props.onPrune} />
+            ))}
+          </ul>
+          <p class="rpe-meta" data-turn-windows>
+            {keeping.turnWindows.count === 0 ? "Its turns keep no window." : `Its turns keep ${counted(keeping.turnWindows.count, "window")}, ${bytesWords(keeping.turnWindows.bytes)}: each goes with its turn's folder, and an old turn folder keeps it when pruned.`}
+          </p>
+        </div>
+      )}
+    </Section>
+  );
+}
+
 /** What each kind of place a prune takes from is counted in, and the words that name a place that is no file (the plan's own path of one reads as a chat's id). */
 const ITEM_WORDS: Readonly<Record<string, { unit: string; label: string | null }>> = {
   suggestions: { unit: "decided suggestion", label: "Decided suggestions past the number kept" },
@@ -157,6 +250,7 @@ const EMPTY: Readonly<Record<StoragePruneAsk["what"], string>> = {
   turns: "Nothing would go: nothing is old enough, or every turn and open session is still in use.",
   sessions: "Nothing would go: every session of the chat is open or in use.",
   chat: "Nothing would go: nothing of the deleted chat is left.",
+  window: "Nothing would go: the window holds no file.",
   backup: "Nothing would go.",
   suggestions: "Nothing would go: no decided suggestion is past the number kept.",
   versions: "Nothing would go: no note version is past how far back they are kept.",
@@ -192,6 +286,18 @@ function SessionsKept(props: { kept: number | null }) {
   );
 }
 
+/** What a place of a plan is, said before its path where its path does not say it. */
+const ITEM_WHAT: Readonly<Record<string, string>> = { session: "A session's files", "standing-session": "A standing session, its record whole", window: "A shared window", chat: "The rest of the chat's folder" };
+
+/** What the prune asked for leaves, or takes for good, said plainly beside what it would take. */
+function PruneWords(props: { what: StoragePruneAsk["what"]; items: readonly { kind: string }[] }) {
+  if (props.what === "window") return <strong data-prune-final>A window removed cannot come back: its parts with every version, and all that was said in it, go for good, on every swipe and branch of the chat.</strong>;
+  if (props.what === "chat" && props.items.some((i) => i.kind === "standing-session" || i.kind === "window"))
+    return <strong data-prune-final>Its standing sessions and windows go with it, each named below: a standing session's record, the words waiting for it and the windows it kept. None of it can come back.</strong>;
+  if (props.what === "sessions" || props.what === "closed-sessions" || props.what === "tidy") return <span data-prune-stays>Standing sessions and the shared windows of scenes stay: no prune of sessions takes them.</span>;
+  return null;
+}
+
 function PruneQuestion(props: { prune: PruneShown; onConfirm(): void; onDismiss(): void }) {
   const { prune } = props;
   const plan = prune.done ?? prune.plan;
@@ -200,6 +306,7 @@ function PruneQuestion(props: { prune: PruneShown; onConfirm(): void; onDismiss(
       <div class="lre-stack" data-prune>
         {prune.problem === null ? null : <span data-prune-problem>{prune.problem}</span>}
         {plan === null ? null : <SessionsKept kept={plan.sessionsKept} />}
+        {plan === null || prune.done !== null ? null : <PruneWords what={prune.ask.what} items={plan.items} />}
         {plan === null ? (
           prune.busy ? (
             <span>Asking RPE what it would take…</span>
@@ -214,6 +321,7 @@ function PruneQuestion(props: { prune: PruneShown; onConfirm(): void; onDismiss(
             <ul class="rpe-reports">
               {plan.items.map((item) => (
                 <li key={`${item.kind}-${item.path}`}>
+                  {ITEM_WHAT[item.kind] === undefined ? "" : `${ITEM_WHAT[item.kind]}: `}
                   {ITEM_WORDS[item.kind]?.label ?? item.path} · {item.kind === "empty-folder" ? "empty" : counted(item.files, ITEM_WORDS[item.kind]?.unit ?? "file")} · {bytesWords(item.bytes)}
                 </li>
               ))}
@@ -306,6 +414,8 @@ export interface StorageViewProps {
   onSetting(key: string): void;
   onMore(): void;
   onNotes(chat: string | null): void;
+  /** Shows what a chat keeps beyond its turns (null: none). */
+  onKeeping(chat: string | null): void;
   onOpenFile(chat: string, path: string): void;
   onPrune(ask: StoragePruneAsk, title: string): void;
   onConfirm(): void;
@@ -346,7 +456,7 @@ export function StorageView(props: StorageViewProps) {
         ) : (
           <ul class="rpe-plain lre-stack" data-chats>
             {totals.chats.map((chat) => (
-              <ChatLine key={chat.chat} chat={chat} open={shown.chat === chat.chat} onNotes={props.onNotes} onPrune={props.onPrune} />
+              <ChatLine key={chat.chat} chat={chat} open={shown.chat === chat.chat} keeping={shown.kept === chat.chat} onNotes={props.onNotes} onKeeping={props.onKeeping} onPrune={props.onPrune} />
             ))}
           </ul>
         )}
@@ -356,6 +466,7 @@ export function StorageView(props: StorageViewProps) {
           </Button>
         ) : null}
       </Section>
+      {shown.kept === null ? null : <KeepingSection chat={shown.kept} folder={totals?.chats.find((c) => c.chat === shown.kept)?.folder ?? shown.kept} keeping={shown.keeping} problem={shown.keepingProblem} onPrune={props.onPrune} />}
       {shown.chat === null ? null : (
         <Section title="The notes agents lean on" id="notes">
           {shown.notesProblem === null ? null : (
@@ -415,6 +526,7 @@ export function StoragePage() {
       settings={settings}
       onSetting={(key) => app.go({ page: "settings", chat: app.route.get().chat ?? null, at: [key] })}
       onMore={() => control?.more()}
+      onKeeping={(chat) => control?.keeping(chat)}
       onNotes={(chat) => control?.notes(chat)}
       onOpenFile={(chat, path) => app.go({ page: "files", chat, at: [path] })}
       onPrune={(ask, title) => control?.ask(ask, title)}

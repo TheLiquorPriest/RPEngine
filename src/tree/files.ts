@@ -12,7 +12,8 @@ import type { AgentRef, FileHit, FileOp, FileQuery, FileRead, FilesPort, FindSto
 import { type GrepLines, grepLines, TaskTimedOut, type Workers } from "../app";
 import { isMissing, oneFileAtATime, writeWhole } from "../app/disk";
 import type { TreeChats, TreeWrites } from "./chats";
-import { areaOf, CHARACTER_DEFINITION, id8, MOUNTS, NO_CHAT } from "./layout";
+import { windowFolders } from "./keeping";
+import { areaOf, CHARACTER_DEFINITION, CHATS_FOLDER, id8, MOUNTS, NO_CHAT, windowsFolderOf } from "./layout";
 import { TREE_DEFAULTS, treeSettingsOf } from "./settings";
 import { scan } from "./ranged";
 import { linesOf, RunningFiles } from "./running";
@@ -208,6 +209,23 @@ async function apply(at: Located & { disk: string }, op: FileOp, running: Runnin
 export function treeFiles(deps: TreeFilesDeps): TreeFiles {
   /** What RPE knows of the files it has appended to or read a range of: their hash, size and lines. */
   const running = new RunningFiles(deps.hashStatesKept ?? TREE_DEFAULTS.hashStates);
+  /** The folders of shared windows each chat keeps, by its folder on disk: found by one look through its sessions the first time an agent's places are asked there, and grown by each file written in one since. */
+  const windowsKept = new Map<string, Promise<Set<string>>>();
+  const chatDiskOf = (loc: ChatLocation): string | null => (loc.character === null || loc.chat === null || loc.jobs === true ? null : join(deps.files, CHATS_FOLDER, loc.character, loc.chat));
+  async function windowsOf(loc: ChatLocation): Promise<string[]> {
+    const disk = chatDiskOf(loc);
+    if (disk === null) return [];
+    let kept = windowsKept.get(disk);
+    if (kept === undefined) windowsKept.set(disk, (kept = windowFolders(disk).then((found) => new Set(found))));
+    return [...(await kept)];
+  }
+  /** A file written at a chat's level: where it is in a folder of shared windows the chat's look has found already, that folder is kept with them. */
+  async function wroteAt(loc: ChatLocation, rest: readonly string[]): Promise<void> {
+    const folder = windowsFolderOf(rest);
+    const disk = chatDiskOf(loc);
+    if (folder === null || disk === null) return;
+    (await windowsKept.get(disk))?.add(folder);
+  }
   function check(scope: RunScope | UserScope): void {
     if (scope.user !== deps.user) throw new Error(`This RPE belongs to the Lumiverse user ${JSON.stringify(deps.user)}, not ${JSON.stringify(scope.user)}.`);
     const run = runOf(scope);
@@ -258,10 +276,11 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
     }
     const turnFolder = namesChat(scope) && scope.turn !== undefined ? await deps.turnFolder(scope) : null;
     if (agent === undefined || !namesChat(scope)) return placesOf(scope, turnFolder);
-    if (deps.castCharacter === undefined) return placesOf(scope, turnFolder, { definition: agent.definition });
-    if (agent.plays === undefined) return placesOf(scope, turnFolder, { definition: agent.definition, ...(agent.definition === CHARACTER_DEFINITION ? { character: null } : {}) });
+    const windows = await windowsOf(location(scope));
+    if (deps.castCharacter === undefined) return placesOf(scope, turnFolder, { definition: agent.definition, windows });
+    if (agent.plays === undefined) return placesOf(scope, turnFolder, { definition: agent.definition, windows, ...(agent.definition === CHARACTER_DEFINITION ? { character: null } : {}) });
     const character = await deps.castCharacter(scope, agent.plays);
-    return placesOf(scope, turnFolder, { definition: agent.definition, character: character === null ? null : id8(character), calls: deps.characterCalls?.of(scope, agent) });
+    return placesOf(scope, turnFolder, { definition: agent.definition, windows, character: character === null ? null : id8(character), calls: deps.characterCalls?.of(scope, agent) });
   }
 
   async function refusal(scope: RunScope | UserScope, path: string, reason: Refused["reason"], writer: Writer | OwnerWrite | undefined): Promise<Refused> {
@@ -458,7 +477,10 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
         if (again.at.disk === null) return await refusal(scope, again.at.path, "outside", by);
         const before = await sizeOfFile(again.at.disk);
         const { result, old, after } = await apply({ ...again.at, disk: again.at.disk }, op, running);
-        if (result.status === "written" && again.at.level === "chat" && run !== undefined && namesChat(run)) await deps.chats.grew(run.user, run.chat, areaOf(again.at.rest), result.bytes - before);
+        if (result.status === "written" && again.at.level === "chat" && run !== undefined && namesChat(run)) {
+          await deps.chats.grew(run.user, run.chat, areaOf(again.at.rest), result.bytes - before);
+          await wroteAt(loc, again.at.rest);
+        }
         // A note written in a turn is recorded against it, with what the file held before and after, and stands in the chat's notes
         // folder (`notes.ts`), so a swipe, a delete, a branch or the lead dropping a sub-agent's writes can put the notes back. A file
         // of the workspace is of the notes kind too and is never recorded: it outlasts the turn that wrote it (`followsTurn`).
@@ -496,6 +518,7 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
         const { result } = await apply({ ...again.at, disk: again.at.disk }, { op: "write", text: change(old) }, running);
         if (result.status !== "written") throw new Error(`${again.at.path} could not be changed (${result.reason}).`);
         await deps.chats.grew(scope.user, scope.chat, areaOf(again.at.rest), result.bytes - before);
+        await wroteAt(loc, again.at.rest);
         return result;
       });
     },

@@ -670,6 +670,13 @@ export interface ChatExportReply {
 /** What came of a chat the last run looked at, in the run's own words. */
 export type ChatImportOutcome = "imported" | "replaced" | "played on RPE: left alone" | "a chat made from it was played on RPE: left alone" | "gone from Lumiverse: removed" | "gone from Lumiverse, played on RPE: left alone" | "gone from Lumiverse, a chat made from it was played on RPE: left alone" | "not imported" | "not asked for";
 
+/** What a chat keeps beyond its turns: its standing sessions, its scenes' and its own shared windows, and its turns' windows by their count and size (each goes with its turn). */
+export interface ChatKeepingReply {
+  standing: StandingKept[];
+  windows: WindowKept[];
+  turnWindows: { count: number; bytes: number };
+}
+
 /** A message of a chat as Lumiverse holds it: its place (`index_in_chat`, with a gap where one was deleted), who said it, the text the prompt is built from, the swipe it shows, whether it is hidden, and Lumiverse's revision of it. */
 export interface ChatMessageShown {
   /** Lumiverse's id of the message. */
@@ -721,14 +728,14 @@ export interface ChatsReply {
   chats: ChatRow[];
 }
 
-/** What a chat's folder takes in all, and by area: its notes, its lasting workspace, its turn folders, its sessions' own files, and the rest of its files. */
+/** What a chat's folder takes in all, and by area: its notes, its lasting workspace, its turn folders (its turns' shared windows with them), its sessions' own files, its standing sessions' own files, its scenes' and its own shared windows, and the rest of its files. */
 export interface ChatStorageRow {
   chat: string;
   /** Its folder below the tree's `chats/`. */
   folder: string;
   bytes: number;
-  areas: { notes: number; workspace: number; turns: number; sessions: number; files: number };
-  /** When RPE heard that Lumiverse deleted the chat, epoch milliseconds; its session files are gone and its other files stay until he prunes them. */
+  areas: { notes: number; workspace: number; turns: number; sessions: number; standing: number; windows: number; files: number };
+  /** When RPE heard that Lumiverse deleted the chat, epoch milliseconds; its sessions' files are gone, and its other files, its standing sessions and its shared windows stay until he prunes them. */
   deleted?: number | null;
   /** What the chat's rows take of the database, by the length of its rows in every table that carries the chat. */
   rows?: number;
@@ -1781,8 +1788,8 @@ export interface KeptCount {
   chars: number | null;
 }
 
-/** How long a kind is kept: for good, until the chat is deleted or he prunes it, or by a setting, which gives its key and what it is now (null: none, all kept; for a switch, on or off). */
-export type KeptFor = { by: "never" } | { by: "chat" } | { by: "setting"; setting: string; value: number | boolean | null };
+/** How long a kind is kept: for good, until the chat is deleted or he prunes it, as long as its chat with no prune of its own (`chat-only`: it goes only with what is left of a deleted chat), or by a setting, which gives its key and what it is now (null: none, all kept; for a switch, on or off). */
+export type KeptFor = { by: "never" } | { by: "chat" } | { by: "chat-only" } | { by: "setting"; setting: string; value: number | boolean | null };
 
 /** A new key of a kind, shown once; with `key`, the text of a key the caller made, which Lumiverse had to hold before RPE did. */
 export interface KeyAsk {
@@ -3055,16 +3062,16 @@ export interface PrunedShown {
   bytes: number;
 }
 
-/** One place a prune takes from: a turn folder's snapshots, a closed session, a deleted chat's folder, a chat's decided suggestions, old note versions, a deleted chat's rows or a living chat's derived rows, a workspace file, a job of no chat's session, an empty folder, or a backup; its path below the tree's folder (a backup's, its name), and the files (or rows) and bytes that go. */
+/** One place a prune takes from: a turn folder's snapshots, a closed session (its shared windows left where they are), a deleted chat's standing session or shared window (named apart, its files counted there, gone with the folder), the rest of a deleted chat's folder, a shared window he named, a chat's decided suggestions, old note versions, a deleted chat's rows or a living chat's derived rows, a workspace file, a job of no chat's session, an empty folder, or a backup; its path below the tree's folder (a backup's, its name), and the files (or rows) and bytes that go. */
 export interface PruneItem {
-  kind: "turn-folder" | "session" | "chat" | "suggestions" | "note-versions" | "chat-rows" | "derived-rows" | "workspace-file" | "job-session" | "empty-folder" | "backup";
+  kind: "turn-folder" | "session" | "standing-session" | "chat" | "window" | "suggestions" | "note-versions" | "chat-rows" | "derived-rows" | "workspace-file" | "job-session" | "empty-folder" | "backup";
   path: string;
   files: number;
   bytes: number;
 }
 
-/** What a prune takes: a chat's old turn folders (turns), its closed sessions' files whatever is kept (sessions), a deleted chat's other files (chat), a backup (backup), decided suggestions (suggestions) and note versions (versions) past what is kept, a deleted chat's rows (rows), a chat's derived rows (derived); by its setting, closed sessions past Closed sessions kept (closed-sessions), workspace files past their days (workspace), jobs of no chat's sessions past their days (job-sessions), empty folders RPE drew (empty-folders); or every kind by its setting at once (tidy). */
-export type PruneWhat = "turns" | "sessions" | "chat" | "backup" | "suggestions" | "versions" | "rows" | "derived" | "closed-sessions" | "workspace" | "job-sessions" | "empty-folders" | "tidy";
+/** What a prune takes: a chat's old turn folders (turns), its sessions' files whatever is kept (sessions; never a standing session nor a scene's shared window), a deleted chat's other files (chat), one scene's or the chat's own shared window he names by its folder (window), a backup (backup), decided suggestions (suggestions) and note versions (versions) past what is kept, a deleted chat's rows (rows), a chat's derived rows (derived); by its setting, closed sessions past Closed sessions kept (closed-sessions), workspace files past their days (workspace), jobs of no chat's sessions past their days (job-sessions), empty folders RPE drew (empty-folders); or every kind by its setting at once (tidy). */
+export type PruneWhat = "turns" | "sessions" | "chat" | "window" | "backup" | "suggestions" | "versions" | "rows" | "derived" | "closed-sessions" | "workspace" | "job-sessions" | "empty-folders" | "tidy";
 
 /** How a quest closed: its outcome and the reason given. */
 export interface QuestClosedRow {
@@ -3894,6 +3901,32 @@ export interface StageTurn {
   people: StagePerson[];
 }
 
+/** A standing session of a chat, as the Storage page lists it: its folder and what it holds (its database apart), and what RPH says of it, each null where RPH lists no session of that folder. It lives as long as its chat. */
+export interface StandingKept {
+  /** Its session's id, its folder's name. */
+  session: string;
+  /** Its folder, as a path of the chat's view. */
+  path: string;
+  files: number;
+  /** All its folder holds: its database, the folders of the turns its stretches ran in, its scenes' windows. */
+  bytes: number;
+  /** Its database, with the log and shared memory beside it. */
+  database: number;
+  /** Its key (character:c-12, gm). */
+  key: string | null;
+  definition: string | null;
+  /** The id of whom it plays. */
+  plays: string | null;
+  /** Whether it is at work now. */
+  state: "idle" | "working" | "waiting" | "listening" | "paused" | null;
+  /** How many stretches it has worked. */
+  stretches: number | null;
+  /** Its newest stretch on the chat's line that has ended: the turn it is recorded under, how it ended, when it began and ended. */
+  last: { turn: string; status: string; began: number; ended: number | null } | null;
+  /** Words said to it that no stretch took yet, on the chat's line: those that wake it, and those that wait for its next stretch. */
+  waiting: { words: number; payloads: number } | null;
+}
+
 /** That RPE answers here, its build, and the address of the Lumiverse it belongs to (null where it is set to none): nothing more, so a client sends a saved sign-in only to its own RPE. */
 export interface Status {
   name: "rpe";
@@ -3912,7 +3945,7 @@ export interface StopReply {
 
 /** One kind RPE keeps: its id, the name the page calls it, how many, how big, the oldest of it, how long it is kept, a word more on that where its setting does not say it all, and what its press prunes by that setting. */
 export interface StorageKindRow {
-  /** Its id: notes, workspace, note-versions, suggestions, turn-folders, turn-folders-pruned, session-stores, session-files-earlier, sessions, job-sessions, empty-folders, yours, imported, shipped, database, migration-backups, database-copies or archives. */
+  /** Its id: notes, workspace, note-versions, suggestions, turn-folders, turn-folders-pruned, session-stores, session-files-earlier, sessions, standing-sessions, windows, job-sessions, empty-folders, yours, imported, shipped, database, migration-backups, database-copies or archives. */
   kind: string;
   /** What the page calls it. */
   name: string;
@@ -3937,7 +3970,7 @@ export interface StorageKindsReply {
   lastTidy: TidyRun | null;
 }
 
-/** What to prune (`what`), of the chat named (a prune by a setting with no chat is of every chat with no turn going on; a backup's by its name). Without `plan` it only says what would go; with the `plan` that answer gave, it takes exactly that, or nothing if what there is to prune has changed since. */
+/** What to prune (`what`), of the chat named (a prune by a setting with no chat is of every chat with no turn going on; a backup's by its name; a window's by its folder as `name`, a path of the chat's view as the chat's keeping lists it). Without `plan` it only says what would go; with the `plan` that answer gave, it takes exactly that, or nothing if what there is to prune has changed since. */
 export interface StoragePruneAsk {
   what: PruneWhat;
   chat?: string | null;
@@ -4389,7 +4422,7 @@ export interface TidyRun {
   at: number;
   files: number;
   bytes: number;
-  took: ({ kind: "turn-folder" | "session" | "chat" | "suggestions" | "note-versions" | "chat-rows" | "derived-rows" | "workspace-file" | "job-session" | "empty-folder" | "backup"; places: number; files: number; bytes: number })[];
+  took: ({ kind: "turn-folder" | "session" | "standing-session" | "chat" | "window" | "suggestions" | "note-versions" | "chat-rows" | "derived-rows" | "workspace-file" | "job-session" | "empty-folder" | "backup"; places: number; files: number; bytes: number })[];
 }
 
 /** A tool call a model made: the model's id for it, the tool, its arguments, and when the model began writing it, where the provider gave it in pieces. */
@@ -4989,6 +5022,21 @@ export interface WindowGauge {
   used: number;
   window: number;
   reserve: number;
+}
+
+/** A scene's or the chat's own shared window, as the Storage page lists it: its name, its life, its folder (what a press to remove it names), the session whose folder keeps a scene's and whether that session is closed, its own files and when one was last written, and the windows inside it. */
+export interface WindowKept {
+  name: string;
+  life: "scene" | "chat";
+  /** Its folder, as a path of the chat's view, ending in "/". */
+  path: string;
+  session: string | null;
+  /** Whether the session keeping it is closed; null for the chat's own, or a session RPH lists no more. */
+  closed: boolean | null;
+  files: number;
+  bytes: number;
+  written: number | null;
+  inside: string[];
 }
 
 /** How long a shared window lives: the turn, the scene, or the chat. */
@@ -7928,7 +7976,7 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
-  /** Prunes on request, asked first: without `plan` it answers which places would go (of a chat, or by a setting of every chat with no turn going on: old turn folders, closed sessions' folders whole with their databases, workspace files untouched for their days, jobs of no chat's sessions, empty folders RPE drew, decided suggestions and note versions past what is kept; Tidy now, every one of those by its setting; a deleted chat's other files; the backup or copy of the database named), how many files and bytes, and a plan standing for exactly that; with the plan it takes exactly that, or nothing if the tree has changed since. Never a turn going on, his own files, the notes, what the migration carried, a session open or at work, or the session the chat's newest scene is in. */
+  /** Prunes on request, asked first: without `plan` it answers which places would go (of a chat, or by a setting of every chat with no turn going on: old turn folders, closed sessions' folders with their databases (a scene's shared windows stay), workspace files untouched for their days, jobs of no chat's sessions, empty folders RPE drew, decided suggestions and note versions past what is kept; Tidy now, every one of those by its setting; one scene's or the chat's own shared window named by its folder, with the windows inside it; a deleted chat's other files, its standing sessions and windows among them; the backup or copy of the database named), how many files and bytes, and a plan standing for exactly that; with the plan it takes exactly that, or nothing if the tree has changed since. Never a turn going on, his own files, the notes, what the migration carried, a session open or at work, the session the chat's newest scene is in, a standing session of a living chat, or a window while the chat's work goes on (a turn, a stretch of a standing session, a job). */
   "POST /api/v1/storage-prune": {
     params: Record<string, never>;
     query: Record<string, never>;
@@ -7938,7 +7986,17 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
-  /** Each kind RPE keeps (notes, the lasting workspace, versions of notes, suggestions, turn folders kept whole and pruned, sessions' databases, session files of earlier builds, sessions' other files, sessions of jobs of no chat, empty folders, the user's files, what the migration carried, the shipped level, the database, the migration's backups, copies of the database, archives) with how many, how big, the oldest, how long it is kept and by which setting, what its press prunes by that setting, when the user last pruned, and the tidy's last run by itself with what it took. */
+  /** What a chat keeps beyond its turns, read from its folder and from RPH: each standing session (its folder, its size and its database's, its key, whom it plays, whether it is at work, its stretches, its newest stretch on the chat's line and the words waiting for it), each shared window of its scenes and its own (its name, life, folder, the session keeping a scene's and whether that is closed, its size, when it was last written, the windows inside it), and its turns' windows by count and size. Nothing is changed. */
+  "GET /api/v1/storage/chat": {
+    params: Record<string, never>;
+    query: { chat: string };
+    body: undefined;
+    reply: ChatKeepingReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Each kind RPE keeps (notes, the lasting workspace, versions of notes, suggestions, turn folders kept whole and pruned, sessions' databases, session files of earlier builds, sessions' other files, standing sessions, shared windows of scenes and chats, sessions of jobs of no chat, empty folders, the user's files, what the migration carried, the shipped level, the database, the migration's backups, copies of the database, archives) with how many, how big, the oldest, how long it is kept and by which setting, what its press prunes by that setting, when the user last pruned, and the tidy's last run by itself with what it took. */
   "GET /api/v1/storage/kinds": {
     params: Record<string, never>;
     query: Record<string, never>;

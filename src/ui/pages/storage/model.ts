@@ -1,9 +1,10 @@
 // What the Storage page holds and does over RPE's routes (plan §5.5, §14): each kind RPE keeps with its count,
 // size, oldest and how long it is kept; every chat's folder by area and its rows of the database, a page at a
-// time; the notes agents lean on; the backups and copies of the database; and pruning on request, told first:
-// a dry run says what would go and gives a plan standing for exactly that, and the prune takes exactly that.
+// time; the notes agents lean on; what a chat keeps beyond its turns (its standing sessions and its shared windows);
+// the backups and copies of the database; and pruning on request, told first: a dry run says what would go and
+// gives a plan standing for exactly that, and the prune takes exactly that.
 
-import type { BackupMadeReply, BackupPlan, BackupsReply, NotesReply, StorageKindsReply, StoragePruneAsk, StoragePruneReply, StorageReply } from "../../../shared/api";
+import type { BackupMadeReply, BackupPlan, BackupsReply, ChatKeepingReply, NotesReply, StorageKindsReply, StoragePruneAsk, StoragePruneReply, StorageReply } from "../../../shared/api";
 import type { RpeClient } from "../../client";
 import { errorWords } from "../../words";
 
@@ -11,6 +12,7 @@ export interface StorageCalls {
   kinds(): Promise<StorageKindsReply>;
   chats(after: string | undefined, limit: number): Promise<StorageReply>;
   notes(chat: string): Promise<NotesReply>;
+  keeping(chat: string): Promise<ChatKeepingReply>;
   backups(): Promise<BackupsReply>;
   prune(ask: StoragePruneAsk): Promise<StoragePruneReply>;
   backupPlan(): Promise<BackupPlan>;
@@ -22,6 +24,7 @@ export function storageCalls(client: Pick<RpeClient, "call">): StorageCalls {
     kinds: () => client.call("GET /api/v1/storage/kinds", {}),
     chats: (after, limit) => client.call("GET /api/v1/storage", {}, { query: { limit, ...(after === undefined ? {} : { after }) } }),
     notes: (chat) => client.call("GET /api/v1/storage/notes", {}, { query: { chat } }),
+    keeping: (chat) => client.call("GET /api/v1/storage/chat", {}, { query: { chat } }),
     backups: () => client.call("GET /api/v1/backups", {}),
     prune: (ask) => client.call("POST /api/v1/storage-prune", {}, { body: ask }),
     backupPlan: () => client.call("GET /api/v1/backups/next", {}),
@@ -62,18 +65,24 @@ export interface StorageShown {
   chat: string | null;
   notes: NotesReply | null;
   notesProblem: string | null;
+  /** The chat whose keeping beyond its turns is shown, and what it keeps once read. */
+  kept: string | null;
+  keeping: ChatKeepingReply | null;
+  keepingProblem: string | null;
   prune: PruneShown | null;
   /** A backup the page asked to make now. */
   making: MakingBackup | null;
 }
 
-export const NO_STORAGE: StorageShown = { kinds: null, kindsProblem: null, chats: null, more: false, loading: true, problem: null, backups: null, chat: null, notes: null, notesProblem: null, prune: null, making: null };
+export const NO_STORAGE: StorageShown = { kinds: null, kindsProblem: null, chats: null, more: false, loading: true, problem: null, backups: null, chat: null, notes: null, notesProblem: null, kept: null, keeping: null, keepingProblem: null, prune: null, making: null };
 
 export interface StorageControl {
   /** Reads the next page of chats. */
   more(): void;
   /** Shows a chat's notes (null: none). */
   notes(chat: string | null): void;
+  /** Shows what a chat keeps beyond its turns (null: none). */
+  keeping(chat: string | null): void;
   /** Asks what a prune would take; nothing goes until `confirm`. */
   ask(ask: StoragePruneAsk, title: string): void;
   /** Takes exactly what the plan named. */
@@ -115,6 +124,18 @@ export function storageControl(calls: StorageCalls, limit: () => number, onChang
       },
     );
   };
+  const keeping = (chat: string | null): void => {
+    show({ kept: chat, keeping: null, keepingProblem: null });
+    if (chat === null) return;
+    calls.keeping(chat).then(
+      (got) => {
+        if (shown.kept === chat) show({ keeping: got });
+      },
+      (error: unknown) => {
+        if (shown.kept === chat) show({ keepingProblem: errorWords(error) });
+      },
+    );
+  };
   const refresh = (): void => {
     chats(undefined);
     calls.kinds().then(
@@ -125,6 +146,7 @@ export function storageControl(calls: StorageCalls, limit: () => number, onChang
       (backups) => show({ backups }),
       () => undefined,
     );
+    if (shown.kept !== null) keeping(shown.kept);
   };
   refresh();
   return {
@@ -132,6 +154,7 @@ export function storageControl(calls: StorageCalls, limit: () => number, onChang
       const next = shown.chats?.next;
       if (next != null && !shown.loading) chats(next);
     },
+    keeping,
     notes(chat) {
       show({ chat, notes: null, notesProblem: null });
       if (chat === null) return;

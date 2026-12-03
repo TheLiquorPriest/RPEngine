@@ -3,8 +3,11 @@
 // the user and answers what its route answers; a refusal is the `RouteError` a route answers with. The routes validate what they are
 // sent, call these, and put the answer in the form their declaration takes.
 
+import { join } from "node:path";
 import { RouteError } from "../app";
+import { type ChatKeeping, chatKeeping } from "./keeping";
 import { type StorageKinds, storageKinds } from "./kinds";
+import { CHATS_FOLDER } from "./layout";
 import { type PruneAsk, type PruneItem, planPrune } from "./prune";
 import type { RouteKit } from "./route-kit";
 import { treeSettingsOf } from "./settings";
@@ -33,6 +36,8 @@ export interface StorageService {
   kinds(user: string): Promise<StorageKinds>;
   /** A chat's largest notes, and those agents rewrote most. */
   notes(user: string, ask: { chat: string; limit?: number | undefined }): Promise<NoteFiles>;
+  /** What a chat keeps beyond its turns: its standing sessions with what RPH says of each, its scenes' and its own shared windows, and its turns' windows by count and size. */
+  keeping(user: string, ask: { chat: string }): Promise<ChatKeeping>;
   /**
    * Prunes on request, asked first: without `plan` it says which places would go, how many files and bytes, and a plan standing for
    * exactly that; with the plan it takes exactly that, or nothing if the tree has changed since (a refusal in words).
@@ -52,6 +57,12 @@ export function storageService(kit: RouteKit): StorageService {
       const loc = own.locationOf(user, ask.chat);
       const { notesListed, notesMost } = await treeSettingsOf(loc);
       return await noteFiles(deps, loc, user, ask.chat, Math.min(ask.limit ?? notesListed, notesMost));
+    },
+    async keeping(user, ask) {
+      const folders = deps.chats.folders(user, ask.chat);
+      if (folders === null) throw new RouteError(404, `RPE has no folder for chat ${ask.chat}.`);
+      const reads = { sessions: deps.sessions, standing: deps.standing ?? (async () => []) };
+      return await chatKeeping(reads, join(deps.files, CHATS_FOLDER, folders.character, folders.chat), user, ask.chat);
     },
     async prune(user, ask) {
       const planned = await planPrune(deps, user, ask);

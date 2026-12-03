@@ -170,7 +170,8 @@ describe("notes that follow the turn", () => {
     expect((await readdir(join(chatFolder, "workspace"))).sort()).toEqual(["agents", "shared"]);
     expect((await tree.port.places(scope("t1"))).writable).toContain("workspace/shared/");
     expect(await tree.port.places(scope("t1"), SUB)).toMatchObject({ own: "workspace/agents/gm/" });
-    expect(await tree.port.places(scope("t1"), SUB)).not.toHaveProperty("unreached");
+    // No agent's file tools reach a folder of shared windows: the chat's own, its session's, its turn's.
+    expect((await tree.port.places(scope("t1"), SUB)).unreached).toEqual(["windows/", "sessions/s-1/windows/", "sessions/s-1/turns/turn-1-t1/windows/"]);
     expect((await tree.port.places(scope("t1"), SUB)).writable).toEqual(expect.arrayContaining(["workspace/shared/", "workspace/agents/gm/", "workspace/cast/"]));
     expect(await wrote("t1", "workspace/agents/author/plan.md", write("Not the GM's.\n"), SUB)).toMatchObject({ status: "refused" });
     expect(await wrote("t1", "workspace/cast/c1/diary.md", write("Left for c1.\n"), SUB)).toMatchObject({ status: "written" });

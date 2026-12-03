@@ -36,11 +36,12 @@ export function safeId(what: string, id: string): string {
   return id;
 }
 
-/** Whom a scope's places are asked for (`FilesPort.places(scope, agent)`): its definition, and for an agent that plays a character the folder name of that cast character (`id8` of its id), null where the cast holds no character of the name it plays, with the ids of its tool calls in the run (`CharacterCalls`). */
+/** Whom a scope's places are asked for (`FilesPort.places(scope, agent)`): its definition, and for an agent that plays a character the folder name of that cast character (`id8` of its id), null where the cast holds no character of the name it plays, with the ids of its tool calls in the run (`CharacterCalls`); and the folders of shared windows the chat keeps now (`windowsFolderOf`), which no agent's file tools reach. */
 export interface PlacesFor {
   definition: string;
   character?: string | null;
   calls?: readonly string[];
+  windows?: readonly string[];
 }
 
 /**
@@ -52,7 +53,9 @@ export interface PlacesFor {
  * given as a receipt, so the path such an answer names is one it may follow; no character reaches another's keeping, the notes, the
  * shared workspace or the rest of a turn's folders. Every other agent writes in its definition's own folder of the workspace as well
  * (`own`), reads the whole workspace, and reads and writes the characters' folders (`workspace/cast/`), so that the story's other
- * agents may leave a character something to find.
+ * agents may leave a character something to find. No agent's file tools reach a folder of shared windows (`unreached`): the chat's,
+ * its session's and its turn's, and every other the chat keeps (`windows`); an agent reads a window through the harness alone, as a
+ * member of it, and RPH writes them as itself.
  */
 export function placesOf(scope: RunScope, turnFolder: string | null, agent?: PlacesFor): Places {
   const notes = `${NOTES_FOLDER}/`;
@@ -71,7 +74,8 @@ export function placesOf(scope: RunScope, turnFolder: string | null, agent?: Pla
     return { ...places, writable: [own], own, reads: [own, ...answers] };
   }
   const own = `${WORKSPACE_FOLDER}/${AGENTS_WORKSPACE}/${agent.definition.replace(/[^A-Za-z0-9_-]/g, "-")}/`;
-  return { ...places, writable: [...lasting, own, `${WORKSPACE_FOLDER}/${CAST_WORKSPACE}/`, ...working], own };
+  const unreached = [...new Set([`${WINDOWS_FOLDER}/`, `${session}${WINDOWS_FOLDER}/`, ...(turn === undefined ? [] : [`${turn}${WINDOWS_FOLDER}/`]), ...(agent.windows ?? [])])];
+  return { ...places, writable: [...lasting, own, `${WORKSPACE_FOLDER}/${CAST_WORKSPACE}/`, ...working], own, unreached };
 }
 
 /**

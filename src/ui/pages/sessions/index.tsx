@@ -1,7 +1,8 @@
 // Sessions (plan §11, §14): a chat's sessions as the Author's working memory between turns. Each scene of the story is a session, newest first,
-// open or closed, with the turn that closed it and whether the close was his; the sessions of the sub-agents, jobs and talks it ran sit
-// beneath the turn that started them. The list sits beside the session open at desktop width and gives way to it, with Back, on a phone; the
-// open session is in the address (`sessions/<id>`). What each carries, its compactions, Close and Compact now are in `open.tsx`.
+// open or closed, with the turn that closed it and whether the close was his; the chat's standing sessions (an agent that lives across turns,
+// each by its key) sit apart, said plainly to live as long as the chat; the sessions of the sub-agents, jobs and talks it ran sit beneath the
+// turn that started them. The list sits beside the session open at desktop width and gives way to it, with Back, on a phone; the open
+// session is in the address (`sessions/<id>`). What each carries, its compactions, Close and Compact now are in `open.tsx`.
 
 import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
@@ -54,7 +55,7 @@ function SessionLine(props: { session: SessionShown; name: string; open: boolean
           <span class="lre-inline">
             {session.offPath === true ? <Badge>off the path</Badge> : null}
             {session.compactAsked === true ? <Badge tone="warn">compaction asked</Badge> : null}
-            <Badge tone={session.state === "open" ? "pos" : undefined}>{session.state}</Badge>
+            {session.kind === "standing" ? <Badge tone="pos">lives with the chat</Badge> : <Badge tone={session.state === "open" ? "pos" : undefined}>{session.state}</Badge>}
           </span>
         </span>
       </button>
@@ -75,15 +76,16 @@ export interface SessionsViewProps {
   measurement?: ComponentChildren;
 }
 
-/** Scenes newest first, then the other sessions grouped under the turn that started them. */
-export function groupSessions(sessions: readonly SessionShown[]): { scenes: SessionShown[]; others: { turn: string | null; sessions: SessionShown[] }[] } {
+/** Scenes newest first; the standing sessions by their keys; then the other sessions grouped under the turn that started them. */
+export function groupSessions(sessions: readonly SessionShown[]): { scenes: SessionShown[]; standing: SessionShown[]; others: { turn: string | null; sessions: SessionShown[] }[] } {
   const scenes = sessions.filter((s) => s.kind === "scene").sort((a, b) => b.opened - a.opened);
+  const standing = sessions.filter((s) => s.kind === "standing").sort((a, b) => ((a.key ?? a.id) < (b.key ?? b.id) ? -1 : 1));
   const by = new Map<string | null, SessionShown[]>();
-  for (const s of sessions.filter((x) => x.kind !== "scene").sort((a, b) => b.opened - a.opened)) {
+  for (const s of sessions.filter((x) => x.kind !== "scene" && x.kind !== "standing").sort((a, b) => b.opened - a.opened)) {
     const turn = s.parent === undefined || "owner" in s.parent ? null : (s.parent.turn ?? null);
     by.set(turn, [...(by.get(turn) ?? []), s]);
   }
-  return { scenes, others: [...by].map(([turn, list]) => ({ turn, sessions: list })) };
+  return { scenes, standing, others: [...by].map(([turn, list]) => ({ turn, sessions: list })) };
 }
 
 export function SessionsView(props: SessionsViewProps) {
@@ -110,6 +112,17 @@ export function SessionsView(props: SessionsViewProps) {
                   <SessionLine key={s.id} session={s} name={sessionName(s, props.scenes, ordinals.get(s.id) ?? 0)} open={props.openId === s.id} onOpen={() => props.onOpen(s.id)} />
                 ))}
               </ul>
+              {groups.standing.length === 0 ? null : (
+                <div class="lre-stack" data-standing-sessions>
+                  <h3 class="lre-section-title">Standing sessions</h3>
+                  <p class="rpe-meta">Each is an agent that lives across turns: it goes on from its own work and keeps the words said to it until it takes them. It lives as long as the chat, and cannot be removed on its own yet; Storage shows what each keeps.</p>
+                  <ul class="lre-list">
+                    {groups.standing.map((s) => (
+                      <SessionLine key={s.id} session={s} name={sessionName(s, props.scenes, 0)} open={props.openId === s.id} onOpen={() => props.onOpen(s.id)} />
+                    ))}
+                  </ul>
+                </div>
+              )}
               {groups.others.map((g) => (
                 // The app's one disclosure: its label a line of its own above the group's rows, which sit in its body below it.
                 <Disclosure key={g.turn ?? "none"} summary={`${g.turn === null ? "Started by you, or by no turn" : "Started in a turn"} · ${counted(g.sessions.length, "session")}`}>

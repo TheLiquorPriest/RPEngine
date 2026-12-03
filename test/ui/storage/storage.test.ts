@@ -9,7 +9,7 @@ import { askingClient, settle } from "../asking";
 import { elements, expand, press, textOf } from "../vnodes";
 
 const KINDS: StorageKindsReply = { kinds: [{ kind: "turn-folders", name: "Turn folders kept whole", count: 50, bytes: 4_000_000, oldest: Date.UTC(2026, 9, 1), kept: { by: "setting", setting: "retention.turnFolders", value: 50 } }, { kind: "notes", name: "Agents' notes", count: 3, bytes: 900, oldest: null, kept: { by: "chat" } }], lastPrune: null, lastTidy: null };
-const CHATS = (names: string[], next: string | null): StorageReply => ({ chats: names.map((n) => ({ chat: n, folder: `${n}-f`, bytes: 1000, areas: { notes: 1, workspace: 0, turns: 2, sessions: 3, files: 4 }, rows: 500, measured: 1 })), next, global: 10, globalNotes: 1, shipped: 20, database: 30, rest: 5 });
+const CHATS = (names: string[], next: string | null): StorageReply => ({ chats: names.map((n) => ({ chat: n, folder: `${n}-f`, bytes: 1000, areas: { notes: 1, workspace: 0, turns: 2, sessions: 3, standing: 0, windows: 0, files: 4 }, rows: 500, measured: 1 })), next, global: 10, globalNotes: 1, shipped: 20, database: 30, rest: 5 });
 const PLAN: StoragePruneReply = { plan: "plan-1", removed: false, files: 12, bytes: 3_000_000, items: [{ kind: "turn-folder", path: "turns/0001", files: 12, bytes: 3_000_000 }], sessionsKept: null };
 
 /** The two settings the kinds name, as the Settings page's route gives them: a name, and what no value means. */
@@ -20,7 +20,7 @@ const SETTINGS = new Map<string, SettingView>([
 
 function view(shown: Partial<StorageShown>) {
   const calls: string[] = [];
-  const props: StorageViewProps = { shown: { ...NO_STORAGE, ...shown }, settings: SETTINGS, onSetting: (k) => void calls.push(`setting:${k}`), onMore: () => void calls.push("more"), onNotes: (c) => void calls.push(`notes:${c}`), onOpenFile: (c, p) => void calls.push(`file:${c}:${p}`), onPrune: (a) => void calls.push(`prune:${a.what}`), onConfirm: () => void calls.push("confirm"), onDismiss: () => void calls.push("dismiss"), onAskBackup: () => void calls.push("backup"), onMakeBackup: () => void calls.push("make"), onDismissBackup: () => void calls.push("no-backup") };
+  const props: StorageViewProps = { shown: { ...NO_STORAGE, ...shown }, settings: SETTINGS, onSetting: (k) => void calls.push(`setting:${k}`), onMore: () => void calls.push("more"), onNotes: (c) => void calls.push(`notes:${c}`), onKeeping: (c) => void calls.push(`keeping:${c}`), onOpenFile: (c, p) => void calls.push(`file:${c}:${p}`), onPrune: (a) => void calls.push(`prune:${a.what}`), onConfirm: () => void calls.push("confirm"), onDismiss: () => void calls.push("dismiss"), onAskBackup: () => void calls.push("backup"), onMakeBackup: () => void calls.push("make"), onDismissBackup: () => void calls.push("no-backup") };
   const tree = expand(h(StorageView, props));
   return { tree, text: textOf(tree), calls };
 }
@@ -185,5 +185,24 @@ describe("the Storage page", () => {
     expect(made.indexOf(words)).toBeGreaterThan(-1);
     expect(made.indexOf(words)).toBeLessThan(made.indexOf("Made rpe-backup"));
     control.stop();
+  });
+
+  test("a chat's standing sessions are listed by key with what waits for them and said plainly to live as long as the chat, with no press of their own; a window has its press, and its prune says it cannot come back", () => {
+    const keeping = {
+      standing: [{ session: "st-character-c-12", path: "sessions/st-character-c-12/", files: 3, bytes: 90_000, database: 80_000, key: "character:c-12", definition: "character", plays: "c-12", state: "idle" as const, stretches: 4, last: { turn: "t-4", status: "done", began: Date.UTC(2026, 10, 1), ended: Date.UTC(2026, 10, 1) }, waiting: { words: 0, payloads: 2 } }],
+      windows: [{ name: "gm/table", life: "scene" as const, path: "sessions/s-1/windows/gm/table/", session: "s-1", closed: true, files: 3, bytes: 1_200, written: Date.UTC(2026, 10, 1), inside: [] }],
+      turnWindows: { count: 5, bytes: 4_000 },
+    };
+    const page = view({ chats: CHATS(["c1"], null), kept: "c1", keeping });
+    expect(page.text).toContain("character:c-12");
+    expect(page.text).toContain("2 things wait for its next stretch");
+    expect(page.text).toContain("cannot be removed on its own yet");
+    expect(page.text).toContain("which is closed");
+    expect(elements(page.tree).filter((e) => e.type === "button" && textOf(e.props.children) === "Remove this window")).toHaveLength(1);
+    press(page.tree, "Remove this window");
+    expect(page.calls).toEqual(["prune:window"]);
+    const asked = view({ prune: { ask: { what: "window", chat: "c1", name: "sessions/s-1/windows/gm/table/" }, title: "The window gm/table of c1-f", plan: { plan: "p", removed: false, files: 3, bytes: 1_200, items: [{ kind: "window", path: "chats/a/c1-f/sessions/s-1/windows/gm/table", files: 3, bytes: 1_200 }], sessionsKept: null }, busy: false, done: null, problem: null } });
+    expect(asked.text).toContain("A window removed cannot come back");
+    expect(asked.text).toContain("A shared window: chats/a/c1-f/sessions/s-1/windows/gm/table");
   });
 });
