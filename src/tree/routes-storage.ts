@@ -7,7 +7,7 @@
 import { route, RouteError, shape } from "../app";
 import { pruneChat } from "./retention";
 import type { RouteKit } from "./route-kit";
-import { notesReply, pruneBody, pruneReply, storageKindsReply, storagePruneBody, storagePruneReply, storageReply } from "./shapes";
+import { chatKeepingReply, notesReply, pruneBody, pruneReply, storageKindsReply, storagePruneBody, storagePruneReply, storageReply } from "./shapes";
 import type { StorageService } from "./storage-service";
 
 export function storageRoutes(kit: RouteKit, storage: StorageService) {
@@ -28,7 +28,7 @@ export function storageRoutes(kit: RouteKit, storage: StorageService) {
       path: "/api/v1/storage/kinds",
       access: "page",
       group: "files",
-      does: "Each kind RPE keeps (notes, the lasting workspace, versions of notes, suggestions, turn folders kept whole and pruned, sessions' databases, session files of earlier builds, sessions' other files, sessions of jobs of no chat, empty folders, the user's files, what the migration carried, the shipped level, the database, the migration's backups, copies of the database, archives) with how many, how big, the oldest, how long it is kept and by which setting, what its press prunes by that setting, when the user last pruned, and the tidy's last run by itself with what it took.",
+      does: "Each kind RPE keeps (notes, the lasting workspace, versions of notes, suggestions, turn folders kept whole and pruned, sessions' databases, session files of earlier builds, sessions' other files, standing sessions, shared windows of scenes and chats, sessions of jobs of no chat, empty folders, the user's files, what the migration carried, the shipped level, the database, the migration's backups, copies of the database, archives) with how many, how big, the oldest, how long it is kept and by which setting, what its press prunes by that setting, when the user last pruned, and the tidy's last run by itself with what it took.",
       reply: storageKindsReply,
       handle: ({ user }) => storage.kinds(user),
     }),
@@ -43,11 +43,21 @@ export function storageRoutes(kit: RouteKit, storage: StorageService) {
       handle: ({ user, query }) => storage.notes(user, query),
     }),
     route({
+      method: "GET",
+      path: "/api/v1/storage/chat",
+      access: "page",
+      group: "files",
+      does: "What a chat keeps beyond its turns, read from its folder and from RPH: each standing session (its folder, its size and its database's, its key, whom it plays, whether it is at work, its stretches, its newest stretch on the chat's line and the words waiting for it), each shared window of its scenes and its own (its name, life, folder, the session keeping a scene's and whether that is closed, its size, when it was last written, the windows inside it), and its turns' windows by count and size. Nothing is changed.",
+      query: { chat: shape.field(shape.text({ blank: false }), "The chat whose keeping is listed.") },
+      reply: chatKeepingReply,
+      handle: ({ user, query }) => storage.keeping(user, query),
+    }),
+    route({
       method: "POST",
       path: "/api/v1/storage-prune",
       access: "page",
       group: "files",
-      does: "Prunes on request, asked first: without `plan` it answers which places would go (of a chat, or by a setting of every chat with no turn going on: old turn folders, closed sessions' folders whole with their databases, workspace files untouched for their days, jobs of no chat's sessions, empty folders RPE drew, decided suggestions and note versions past what is kept; Tidy now, every one of those by its setting; a deleted chat's other files; the backup or copy of the database named), how many files and bytes, and a plan standing for exactly that; with the plan it takes exactly that, or nothing if the tree has changed since. Never a turn going on, his own files, the notes, what the migration carried, a session open or at work, or the session the chat's newest scene is in.",
+      does: "Prunes on request, asked first: without `plan` it answers which places would go (of a chat, or by a setting of every chat with no turn going on: old turn folders, closed sessions' folders with their databases (a scene's shared windows stay), workspace files untouched for their days, jobs of no chat's sessions, empty folders RPE drew, decided suggestions and note versions past what is kept; Tidy now, every one of those by its setting; one scene's or the chat's own shared window named by its folder, with the windows inside it; a deleted chat's other files, its standing sessions and windows among them; the backup or copy of the database named), how many files and bytes, and a plan standing for exactly that; with the plan it takes exactly that, or nothing if the tree has changed since. Never a turn going on, his own files, the notes, what the migration carried, a session open or at work, the session the chat's newest scene is in, a standing session of a living chat, or a window while the chat's work goes on (a turn, a stretch of a standing session, a job).",
       body: storagePruneBody,
       reply: storagePruneReply,
       handle: ({ user, body }) => storage.prune(user, body),

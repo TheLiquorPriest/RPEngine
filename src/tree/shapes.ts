@@ -12,6 +12,7 @@ import type { StorageKind, StorageKinds } from "./kinds";
 import type { PruneItem, PruneWhat } from "./prune";
 import type { TidyRun } from "./tidy";
 import type { Pruned } from "./retention";
+import type { ChatKeeping, StandingKept, WindowKept } from "./keeping";
 import type { ChatStorage, NoteFile, NoteFiles, TreeStorage } from "./storage";
 import type { SuggestionState, TreeSuggestion } from "./suggestions";
 import type { MovesProblem } from "./moves";
@@ -482,13 +483,13 @@ export const suggestionDismissedReply = shape.named("SuggestionDismissedReply", 
 
 const chatStorageRow = shape.named(
   "ChatStorageRow",
-  "What a chat's folder takes in all, and by area: its notes, its lasting workspace, its turn folders, its sessions' own files, and the rest of its files.",
+  "What a chat's folder takes in all, and by area: its notes, its lasting workspace, its turn folders (its turns' shared windows with them), its sessions' own files, its standing sessions' own files, its scenes' and its own shared windows, and the rest of its files.",
   shape.object({
     chat: T,
     folder: field(T, "Its folder below the tree's `chats/`."),
     bytes: N,
-    areas: shape.object({ notes: N, workspace: N, turns: N, sessions: N, files: N }),
-    deleted: opt(nullable(N), "When RPE heard that Lumiverse deleted the chat, epoch milliseconds; its session files are gone and its other files stay until he prunes them."),
+    areas: shape.object({ notes: N, workspace: N, turns: N, sessions: N, standing: field(N, "Its standing sessions' databases and their other files, their turns' and scenes' windows apart."), windows: field(N, "Its scenes' shared windows and its own."), files: N }),
+    deleted: opt(nullable(N), "When RPE heard that Lumiverse deleted the chat, epoch milliseconds; its sessions' files are gone, and its other files, its standing sessions and its shared windows stay until he prunes them."),
     rows: opt(N, "What the chat's rows take of the database, by the length of its rows in every table that carries the chat."),
     measured: opt(nullable(N), "When the sizes were last checked against the disk, epoch milliseconds; null for a chat not measured yet, whose sizes are then none and come at the next read."),
   }),
@@ -519,6 +520,48 @@ type NoteMirrored = Holds<Exactly<Infer<typeof noteRow>, NoteFile>>;
 export const notesReply = shape.named("NotesReply", "A chat's largest notes, and those agents rewrote most.", shape.object({ largest: shape.list(noteRow), rewritten: shape.list(noteRow) }));
 type NotesMirrored = Holds<Exactly<Infer<typeof notesReply>, NoteFiles>>;
 
+const standingKept = shape.named(
+  "StandingKept",
+  "A standing session of a chat, as the Storage page lists it: its folder and what it holds (its database apart), and what RPH says of it, each null where RPH lists no session of that folder. It lives as long as its chat.",
+  shape.object({
+    session: field(T, "Its session's id, its folder's name."),
+    path: field(T, "Its folder, as a path of the chat's view."),
+    files: N,
+    bytes: field(N, "All its folder holds: its database, the folders of the turns its stretches ran in, its scenes' windows."),
+    database: field(N, "Its database, with the log and shared memory beside it."),
+    key: field(nullable(T), "Its key (character:c-12, gm)."),
+    definition: nullable(T),
+    plays: field(nullable(T), "The id of whom it plays."),
+    state: field(nullable(shape.oneOf("idle", "working", "waiting", "listening", "paused")), "Whether it is at work now."),
+    stretches: field(nullable(N), "How many stretches it has worked."),
+    last: field(nullable(shape.object({ turn: T, status: T, began: N, ended: nullable(N) })), "Its newest stretch on the chat's line that has ended: the turn it is recorded under, how it ended, when it began and ended."),
+    waiting: field(nullable(shape.object({ words: N, payloads: N })), "Words said to it that no stretch took yet, on the chat's line: those that wake it, and those that wait for its next stretch."),
+  }),
+);
+type StandingKeptMirrored = Holds<Exactly<Infer<typeof standingKept>, StandingKept>>;
+const windowKept = shape.named(
+  "WindowKept",
+  "A scene's or the chat's own shared window, as the Storage page lists it: its name, its life, its folder (what a press to remove it names), the session whose folder keeps a scene's and whether that session is closed, its own files and when one was last written, and the windows inside it.",
+  shape.object({
+    name: T,
+    life: shape.oneOf("scene", "chat"),
+    path: field(T, "Its folder, as a path of the chat's view, ending in \"/\"."),
+    session: nullable(T),
+    closed: field(nullable(shape.yesNo()), "Whether the session keeping it is closed; null for the chat's own, or a session RPH lists no more."),
+    files: N,
+    bytes: N,
+    written: nullable(N),
+    inside: shape.list(T),
+  }),
+);
+type WindowKeptMirrored = Holds<Exactly<Infer<typeof windowKept>, WindowKept>>;
+export const chatKeepingReply = shape.named(
+  "ChatKeepingReply",
+  "What a chat keeps beyond its turns: its standing sessions, its scenes' and its own shared windows, and its turns' windows by their count and size (each goes with its turn).",
+  shape.object({ standing: shape.list(standingKept), windows: shape.list(windowKept), turnWindows: shape.object({ count: N, bytes: N }) }),
+);
+type ChatKeepingMirrored = Holds<Exactly<Infer<typeof chatKeepingReply>, ChatKeeping>>;
+
 const prunedShown = shape.named("PrunedShown", "What pruning a chat's old turn folders took away: of how many folders, how many files, how many bytes.", shape.object({ folders: N, files: N, bytes: N }));
 type PrunedMirrored = Holds<Exactly<Infer<typeof prunedShown>, Pruned>>;
 export const pruneBody = shape.named("PruneAsk", "The chat whose old turn folders are pruned.", shape.object({ chat: shape.text({ blank: false }) }));
@@ -526,22 +569,22 @@ export const pruneReply = shape.object({ pruned: prunedShown });
 
 const keptFor = shape.named(
   "KeptFor",
-  "How long a kind is kept: for good, until the chat is deleted or he prunes it, or by a setting, which gives its key and what it is now (null: none, all kept; for a switch, on or off).",
-  shape.union(shape.object({ by: shape.literal("never") }), shape.object({ by: shape.literal("chat") }), shape.object({ by: shape.literal("setting"), setting: T, value: nullable(shape.union(N, shape.yesNo())) })),
+  "How long a kind is kept: for good, until the chat is deleted or he prunes it, as long as its chat with no prune of its own (`chat-only`: it goes only with what is left of a deleted chat), or by a setting, which gives its key and what it is now (null: none, all kept; for a switch, on or off).",
+  shape.union(shape.object({ by: shape.literal("never") }), shape.object({ by: shape.literal("chat") }), shape.object({ by: shape.literal("chat-only") }), shape.object({ by: shape.literal("setting"), setting: T, value: nullable(shape.union(N, shape.yesNo())) })),
 );
 /** What a prune asks for: his presses of one chat, the prunes by a setting (of one chat or every chat), and Tidy now. */
 const pruneWhat = shape.named(
   "PruneWhat",
-  "What a prune takes: a chat's old turn folders (turns), its closed sessions' files whatever is kept (sessions), a deleted chat's other files (chat), a backup (backup), decided suggestions (suggestions) and note versions (versions) past what is kept, a deleted chat's rows (rows), a chat's derived rows (derived); by its setting, closed sessions past Closed sessions kept (closed-sessions), workspace files past their days (workspace), jobs of no chat's sessions past their days (job-sessions), empty folders RPE drew (empty-folders); or every kind by its setting at once (tidy).",
-  shape.oneOf("turns", "sessions", "chat", "backup", "suggestions", "versions", "rows", "derived", "closed-sessions", "workspace", "job-sessions", "empty-folders", "tidy"),
+  "What a prune takes: a chat's old turn folders (turns), its sessions' files whatever is kept (sessions; never a standing session nor a scene's shared window), a deleted chat's other files (chat), one scene's or the chat's own shared window he names by its folder (window), a backup (backup), decided suggestions (suggestions) and note versions (versions) past what is kept, a deleted chat's rows (rows), a chat's derived rows (derived); by its setting, closed sessions past Closed sessions kept (closed-sessions), workspace files past their days (workspace), jobs of no chat's sessions past their days (job-sessions), empty folders RPE drew (empty-folders); or every kind by its setting at once (tidy).",
+  shape.oneOf("turns", "sessions", "chat", "window", "backup", "suggestions", "versions", "rows", "derived", "closed-sessions", "workspace", "job-sessions", "empty-folders", "tidy"),
 );
 type PruneWhatMirrored = Holds<Exactly<Infer<typeof pruneWhat>, PruneWhat>>;
-const pruneItemKind = shape.oneOf("turn-folder", "session", "chat", "suggestions", "note-versions", "chat-rows", "derived-rows", "workspace-file", "job-session", "empty-folder", "backup");
+const pruneItemKind = shape.oneOf("turn-folder", "session", "standing-session", "chat", "window", "suggestions", "note-versions", "chat-rows", "derived-rows", "workspace-file", "job-session", "empty-folder", "backup");
 const storageKindRow = shape.named(
   "StorageKindRow",
   "One kind RPE keeps: its id, the name the page calls it, how many, how big, the oldest of it, how long it is kept, a word more on that where its setting does not say it all, and what its press prunes by that setting.",
   shape.object({
-    kind: field(T, "Its id: notes, workspace, note-versions, suggestions, turn-folders, turn-folders-pruned, session-stores, session-files-earlier, sessions, job-sessions, empty-folders, yours, imported, shipped, database, migration-backups, database-copies or archives."),
+    kind: field(T, "Its id: notes, workspace, note-versions, suggestions, turn-folders, turn-folders-pruned, session-stores, session-files-earlier, sessions, standing-sessions, windows, job-sessions, empty-folders, yours, imported, shipped, database, migration-backups, database-copies or archives."),
     name: field(T, "What the page calls it."),
     count: field(N, "How many: files, rows, folders, sessions or backups, by what the kind is."),
     bytes: N,
@@ -571,13 +614,13 @@ type KindsMirrored = Holds<Exactly<Infer<typeof storageKindsReply>, StorageKinds
 
 const pruneItem = shape.named(
   "PruneItem",
-  "One place a prune takes from: a turn folder's snapshots, a closed session, a deleted chat's folder, a chat's decided suggestions, old note versions, a deleted chat's rows or a living chat's derived rows, a workspace file, a job of no chat's session, an empty folder, or a backup; its path below the tree's folder (a backup's, its name), and the files (or rows) and bytes that go.",
+  "One place a prune takes from: a turn folder's snapshots, a closed session (its shared windows left where they are), a deleted chat's standing session or shared window (named apart, its files counted there, gone with the folder), the rest of a deleted chat's folder, a shared window he named, a chat's decided suggestions, old note versions, a deleted chat's rows or a living chat's derived rows, a workspace file, a job of no chat's session, an empty folder, or a backup; its path below the tree's folder (a backup's, its name), and the files (or rows) and bytes that go.",
   shape.object({ kind: pruneItemKind, path: T, files: N, bytes: N }),
 );
 type PruneItemMirrored = Holds<Exactly<Infer<typeof pruneItem>, PruneItem>>;
 export const storagePruneBody = shape.named(
   "StoragePruneAsk",
-  "What to prune (`what`), of the chat named (a prune by a setting with no chat is of every chat with no turn going on; a backup's by its name). Without `plan` it only says what would go; with the `plan` that answer gave, it takes exactly that, or nothing if what there is to prune has changed since.",
+  "What to prune (`what`), of the chat named (a prune by a setting with no chat is of every chat with no turn going on; a backup's by its name; a window's by its folder as `name`, a path of the chat's view as the chat's keeping lists it). Without `plan` it only says what would go; with the `plan` that answer gave, it takes exactly that, or nothing if what there is to prune has changed since.",
   shape.object({ what: pruneWhat, chat: opt(nullable(T)), name: opt(nullable(T)), plan: opt(T) }),
 );
 export const storagePruneReply = shape.named(

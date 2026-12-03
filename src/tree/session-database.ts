@@ -16,7 +16,7 @@ import { CHATS_FOLDER, JOBS_FOLDER, SESSIONS_FOLDER } from "./layout";
 import { safeId } from "./view";
 
 /** A root session's database, by its name in the session's folder. */
-const SESSION_DATABASE = "rph.sqlite";
+export const SESSION_DATABASE = "rph.sqlite";
 
 /** Where the database of a session of a chat RPE has not taken on would be: no chat's folder, so nothing is ever there. */
 const NOT_PLACED = ".not-placed";

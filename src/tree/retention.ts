@@ -1,6 +1,6 @@
 // Retention (plan §5.5). The newest turn folders of each chat are kept whole; each older one keeps its
-// record (`turn.json`), what it released (`output/`), its transcripts (`transcripts/`) and RPE's trace of
-// what ran (`trace.jsonl`, which reads the transcripts), and drops the rest: the snapshots of the chat
+// record (`turn.json`), what it released (`output/`), its transcripts (`transcripts/`), RPE's trace of
+// what ran (`trace.jsonl`, which reads the transcripts) and its shared windows (`windows/`: the reply's record and every window whose life was the turn, which RPH reads as the turn's line stands), and drops the rest: the snapshots of the chat
 // and the lore, which nothing reads as a source of truth and which can
 // be made again. Session files are not pruned here: they stay until the chat is deleted or he prunes them
 // (`prune.ts`). How many turn folders are kept whole is the setting `retention.turnFolders` (`settings.ts`).
@@ -14,13 +14,13 @@
 import { lstat, readFile, readdir, rm } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
 import type { TreeChats } from "./chats";
-import { SESSIONS_FOLDER, TURN_TRACE, TURN_TRANSCRIPTS, TURNS_FOLDER } from "./layout";
+import { SESSIONS_FOLDER, TURN_TRACE, TURN_TRANSCRIPTS, TURNS_FOLDER, WINDOWS_FOLDER } from "./layout";
 import { type TreeSettings, treeSettingsOf } from "./settings";
 import { receivedOf, TURN_RECORD } from "./turn-record";
 import { type ChatLocation, locate } from "./view";
 
-/** What an older turn folder keeps (plan §5.5): its record, what it released, its transcripts, and the trace that reads them; never a snapshot that can be made again. */
-export const KEPT_IN_OLD_TURNS: readonly string[] = [TURN_RECORD, "output", TURN_TRANSCRIPTS, TURN_TRACE];
+/** What an older turn folder keeps (plan §5.5): its record, what it released, its transcripts, the trace that reads them, and its shared windows; never a snapshot that can be made again. */
+export const KEPT_IN_OLD_TURNS: readonly string[] = [TURN_RECORD, "output", TURN_TRANSCRIPTS, TURN_TRACE, WINDOWS_FOLDER];
 
 export type RetentionSettings = Pick<TreeSettings, "turnFolders">;
 
@@ -34,8 +34,8 @@ export interface Pruned {
 
 /** What a prune would take of one place: its path below the tree's folder, the files and bytes of what goes, and the paths on disk that go. */
 export interface Planned {
-  /** What goes: a turn folder's snapshots, a session, a chat's folder, a chat's decided suggestions or old note versions, a chat's rows, a workspace file, a job of no chat's session, an empty folder. */
-  kind: "turn-folder" | "session" | "chat" | "suggestions" | "note-versions" | "chat-rows" | "derived-rows" | "workspace-file" | "job-session" | "empty-folder";
+  /** What goes: a turn folder's snapshots, a session, a standing session (named in a deleted chat's plan, which takes its folder whole), a chat's folder, a shared window, a chat's decided suggestions or old note versions, a chat's rows, a workspace file, a job of no chat's session, an empty folder. */
+  kind: "turn-folder" | "session" | "standing-session" | "chat" | "window" | "suggestions" | "note-versions" | "chat-rows" | "derived-rows" | "workspace-file" | "job-session" | "empty-folder";
   /** The place it goes from, below the tree's folder, "/" between names; for what is kept in the database, what it is of. */
   path: string;
   files: number;

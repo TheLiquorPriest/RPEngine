@@ -13,16 +13,17 @@ import type { LayerLevel } from "rp-harness/contract";
 import { listBackups } from "../app/backups-route";
 import type { TreeChats } from "./chats";
 import { walk } from "./files";
-import { CHATS_FOLDER, IMPORTED_FOLDER, JOBS_FOLDER, SESSIONS_FOLDER, SHIPPED_FOLDER, TURNS_FOLDER, WORKSPACE_FOLDER } from "./layout";
+import { CHATS_FOLDER, IMPORTED_FOLDER, isStandingSession, JOBS_FOLDER, SESSIONS_FOLDER, SHIPPED_FOLDER, TURNS_FOLDER, WINDOWS_FOLDER, WORKSPACE_FOLDER } from "./layout";
+import { WINDOW_RECORD } from "./keeping";
 import { emptyFolders, folderNames, KEPT_IN_OLD_TURNS } from "./retention";
-import { isSessionDatabase } from "./session-database";
+import { isSessionDatabase, SESSION_DATABASE } from "./session-database";
 import { keepSettingsOf, RETENTION_SETTING_DEFS, TIDY_SETTING_DEFS, treeSettingsOf, versionsKeptOf } from "./settings";
 import { type ChatLocation, kindOf } from "./view";
 import type { PruneWhat } from "./prune";
 import { lastTidy, type TidyRun } from "./tidy";
 
-/** How long a kind is kept: for good, until the chat is deleted or he prunes it, or by a setting, which names its key and gives what it is now at his own level (null: none, all kept; a switch, on or off). */
-export type KeptFor = { by: "never" } | { by: "chat" } | { by: "setting"; setting: string; value: number | boolean | null };
+/** How long a kind is kept: for good; until the chat is deleted or he prunes it; as long as its chat, with no prune of its own (it goes only with what is left of a deleted chat); or by a setting, which names its key and gives what it is now at his own level (null: none, all kept; a switch, on or off). */
+export type KeptFor = { by: "never" } | { by: "chat" } | { by: "chat-only" } | { by: "setting"; setting: string; value: number | boolean | null };
 
 /** The kinds RPE keeps, each by its id and the name the Storage page calls it: the one place a kind's name is written. */
 export const KIND_NAMES = {
@@ -35,6 +36,8 @@ export const KIND_NAMES = {
   "session-stores": "Sessions' databases",
   "session-files-earlier": "Session files of earlier builds",
   sessions: "Sessions' other files",
+  "standing-sessions": "Standing sessions",
+  windows: "Shared windows of scenes and chats",
   "job-sessions": "Sessions of jobs of no chat",
   "empty-folders": "Empty folders",
   yours: "Your own files",
@@ -51,6 +54,8 @@ type KindId = keyof typeof KIND_NAMES;
 const KIND_NOTES: Partial<Record<KindId, string>> = {
   "session-stores": "A session's database only grows while its session lasts: it shrinks only when its session's folder is removed, by Closed sessions kept or your prune.",
   "session-files-earlier": "Read as they are and never written again; each goes with its session's folder.",
+  "standing-sessions": "A standing session lives as long as its chat: its record, the words waiting for it and the windows it kept are in its database. No setting and no prune of sessions takes it, and it cannot be removed alone yet; it goes only when you prune what is left of a deleted chat.",
+  windows: "A scene's window stays when its session's files are pruned; a turn's goes with its turn and is counted there. Each is removed only by your press on that one window, under its chat, or with what is left of a deleted chat.",
   imported: "Kept for good: a file here is in force only where you switch it on.",
 };
 
@@ -122,6 +127,10 @@ interface Totals {
   stores: Tally;
   earlier: Tally;
   sessions: Tally;
+  /** Standing sessions, counted by their databases; their turns' folders and their scenes' windows apart. */
+  standing: Tally;
+  /** Scenes' and chats' own windows, counted by their records. */
+  windows: Tally;
   yours: Tally;
   imported: Tally;
   shipped: Tally;
@@ -139,6 +148,8 @@ async function tally(loc: ChatLocation, level: LayerLevel, totals: Totals, key: 
       add(totals.shipped, info.size, info.mtimeMs);
     } else if (level === "chat" && e.rest[0] === WORKSPACE_FOLDER) {
       add(totals.workspace, info.size, info.mtimeMs);
+    } else if (level === "chat" && e.rest[0] === WINDOWS_FOLDER) {
+      add(totals.windows, info.size, info.mtimeMs, e.rest.at(-1) === WINDOW_RECORD ? 1 : 0);
     } else if (kindOf(level, e.rest) === "notes") {
       add(totals.notes, info.size, info.mtimeMs);
     } else if (level === "chat" && e.rest[0] === SESSIONS_FOLDER) {
@@ -150,7 +161,9 @@ async function tally(loc: ChatLocation, level: LayerLevel, totals: Totals, key: 
         held.oldest = Math.min(held.oldest, info.mtimeMs);
         if (e.rest[4] !== undefined && !KEPT_IN_OLD_TURNS.includes(e.rest[4])) held.whole = true;
         totals.turns.set(turn, held);
-      } else if (e.rest.length === 3 && name !== undefined && isSessionDatabase(name)) add(totals.stores, info.size, info.mtimeMs);
+      } else if (name === WINDOWS_FOLDER) add(totals.windows, info.size, info.mtimeMs, e.rest.at(-1) === WINDOW_RECORD ? 1 : 0);
+      else if (isStandingSession(e.rest[1])) add(totals.standing, info.size, info.mtimeMs, e.rest.length === 3 && name === SESSION_DATABASE ? 1 : 0);
+      else if (e.rest.length === 3 && name !== undefined && isSessionDatabase(name)) add(totals.stores, info.size, info.mtimeMs);
       else if (e.rest.length === 3 && name?.endsWith(".jsonl") === true) add(totals.earlier, info.size, info.mtimeMs);
       else add(totals.sessions, info.size, info.mtimeMs);
     } else if (level === "global" && e.rest[0] === IMPORTED_FOLDER) add(totals.imported, info.size, info.mtimeMs);
@@ -175,14 +188,16 @@ async function filesBelow(disk: string, into: Tally): Promise<void> {
   }
 }
 
-/** The sessions of jobs of no chat (`files/jobs/sessions/<id>/`): one each, with all its folder holds. */
-export async function jobSessions(files: string): Promise<Tally> {
+/** The sessions of jobs of no chat (`files/jobs/sessions/<id>/`): one each, with all its folder holds; a standing session's folder there is no job's, and counted with the standing sessions (`standing`). */
+export async function jobSessions(files: string, standing?: Tally): Promise<Tally> {
   const out = empty();
   const sessions = join(files, JOBS_FOLDER, SESSIONS_FOLDER);
   for (const id of await folderNames(sessions)) {
     const one = empty();
     await filesBelow(join(sessions, id), one);
-    add(out, one.bytes, one.oldest);
+    if (isStandingSession(id)) {
+      if (standing !== undefined) add(standing, one.bytes, one.oldest);
+    } else add(out, one.bytes, one.oldest);
   }
   return out;
 }
@@ -195,7 +210,7 @@ export async function emptySessionFolders(files: string, chats: TreeChats, user:
 
 /** The kinds, as the tree and the database hold them for `user`. */
 export async function storageKinds(deps: KindsDeps, user: string): Promise<StorageKinds> {
-  const totals: Totals = { notes: empty(), workspace: empty(), stores: empty(), earlier: empty(), sessions: empty(), yours: empty(), imported: empty(), shipped: empty(), turns: new Map() };
+  const totals: Totals = { notes: empty(), workspace: empty(), stores: empty(), earlier: empty(), sessions: empty(), standing: empty(), windows: empty(), yours: empty(), imported: empty(), shipped: empty(), turns: new Map() };
   const none: ChatLocation = { files: deps.files, character: null, chat: null };
   await tally(none, "global", totals, "");
   await tally(none, "shipped", totals, "");
@@ -213,6 +228,7 @@ export async function storageKinds(deps: KindsDeps, user: string): Promise<Stora
   for (const t of totals.turns.values()) add(t.whole ? whole : pruned, t.bytes, t.oldest);
   const bare = empty();
   for (const folder of await emptySessionFolders(deps.files, deps.chats, user)) add(bare, 0, (await stat(folder).catch(() => null))?.mtimeMs ?? null);
+  const jobs = await jobSessions(deps.files, totals.standing);
 
   const global = await treeSettingsOf(none);
   const keep = await keepSettingsOf(none);
@@ -244,7 +260,9 @@ export async function storageKinds(deps: KindsDeps, user: string): Promise<Stora
       of("session-stores", totals.stores, closedSessions),
       of("session-files-earlier", totals.earlier, closedSessions),
       of("sessions", totals.sessions, closedSessions),
-      of("job-sessions", await jobSessions(deps.files), { by: "setting", setting: RETENTION_SETTING_DEFS.jobSessionsDays.key, value: keep.jobSessionsDays }),
+      of("standing-sessions", totals.standing, { by: "chat-only" }),
+      of("windows", totals.windows, { by: "chat" }),
+      of("job-sessions", jobs, { by: "setting", setting: RETENTION_SETTING_DEFS.jobSessionsDays.key, value: keep.jobSessionsDays }),
       of("empty-folders", bare, { by: "setting", setting: TIDY_SETTING_DEFS.emptyFolders.key, value: keep.tidy.emptyFolders }),
       of("yours", totals.yours, { by: "never" }),
       of("imported", totals.imported, { by: "never" }),
