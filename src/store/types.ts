@@ -171,6 +171,8 @@ export interface KeptOwn {
   before: { message: string; hash: string | null; date: number | null } | null;
   /** The reality it belongs to; absent: the first (`FIRST_REALITY`). */
   reality?: RealityId;
+  /** For a reality it opened from another, that reality as it was kept with it (`STORE_OPS.realityOpen`), to keep again under its new id. */
+  opened?: RealityState;
 }
 
 export interface ChatRow {

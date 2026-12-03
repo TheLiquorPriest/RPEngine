@@ -4,6 +4,9 @@
 // reality. Every world, place and person here is invented.
 
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { hashJson } from "../../src/shared/hash";
 import { isRecord } from "../../src/shared/json";
 import type { WorldDoc } from "../../src/shared/world";
@@ -16,7 +19,10 @@ import { openStore, type Store } from "../../src/store/store";
 import { FIRST_REALITY, STORE_OPS, type ChangeInput, type StoreState } from "../../src/store/types";
 import { worldState } from "../../src/store/world-state";
 import { STORY_STORE_AREA } from "../../src/story";
-import { carried, engine, goTo, inventedWorld, make, play, POV, registry, SHIPPED_LAYOUT, shown, testStore, tick, USER, type TestStore } from "./fixtures";
+import { carried, engine, goTo, hashOf, inventedWorld, make, play, POV, registry, SHIPPED_LAYOUT, shown, testStore, tick, USER, type TestStore } from "./fixtures";
+import { oneReality, type OneReality } from "./realities-one";
+import { barred, FoldAway, type FoldJob, type StoreBrief } from "../../src/store/away";
+import { foldAway } from "../../src/store/away-thread";
 
 /** Another stored world: the Mirror Vale, the same places, with neither Wren nor anything of hers. */
 function mirrorWorld(): WorldDoc {
@@ -46,16 +52,31 @@ const reopened = (ts: TestStore, fingerprint?: string): Store => openStore({ db:
 
 const slice = (state: StoreState, id: string) => inReality(state, id) as StoreState;
 
+/**
+ * What `oneReality()` (`realities-one.ts`) folds to on the code of `release/3.2.2` before realities (its `src/store` and `src/engine` at
+ * 3393a2a3b, the same at 65fd8c5b2), recorded there. To record them again: put that commit's versions of `src/store/**` and
+ * `src/engine/**` in place in a worktree (new files of later builds left out), run a script that prints `oneReality()` without its
+ * `ts` as JSON, put this build's files back, and copy the values here.
+ */
+const RELEASE: OneReality = {
+  head: "7d4747aad9fed36ce371ed8b4b92d525",
+  parts: ["1ptc3c3dekp8z.39", "1rckfctl25q39.796", "265wc5mwalsij.406", "2d2hqfyzkbh2h.2334", "2oktolah49js1.46", "2zejt8zicg4pe.796", "31wp2ux89gwuj.406", "3scc0t5dqkwjf.631", "8z3z2xz06bjx.70", "n8mm91tfn0pe.2199", "tspprtxlepbo.436"],
+  undone: "c174231e435b4aa24c70028ea1616986",
+  swiped: "4802fc709b48e687cb7d79d6b7135509",
+  staged: "c54c6f1766658aae5684a71e92e7a0c5",
+};
+
 describe("a chat of one reality", () => {
-  test("the migration adds the column and changes no row, and the chat folds from its stored snapshot and from nothing to the state it held", () => {
-    const ts = testStore({ snapshotEvery: 4, turnStatesKept: 0 });
-    ts.s.createChat({ id: "c", revision: ts.revision });
-    const places = ["cellar", "market_square", "far_road", "common_room"];
-    for (let i = 0; i < 10; i++) play(ts.s, "c", `m${i + 1}`, `Reply ${i + 1}.`, i + 1, engine(tick(i + 1), goTo(POV, places[i % places.length] ?? "cellar"), ...(i === 4 ? [make("lamp", "Lamp", POV)] : [])));
+  test("folds to what the release branch folds it to: at its head, in its snapshot parts, after an undo, a swipe of an earlier reply and with a change staged", () => {
+    const { ts, ...now } = oneReality();
+    expect(now).toEqual(RELEASE);
     const held = ts.s.headState("c").state;
     expect(Object.keys(held)).not.toContain("others");
     expect(Object.keys(held)).not.toContain("reality");
-    const warm = hashJson(held);
+  });
+
+  test("the migration adds the column and changes no row, and the chat folds from its stored snapshot and from nothing to the state it held", () => {
+    const { ts, swiped } = oneReality();
     // The database as the earlier build left it: no column for a change's reality, at the version before.
     const db = ts.store.db;
     db.run("ALTER TABLE change DROP COLUMN reality");
@@ -69,9 +90,9 @@ describe("a chat of one reality", () => {
     for (const t of tables) expect(after[t]?.length).toBe(before[t]?.length);
     expect(after.change).toEqual((before.change ?? []).map((row) => ({ ...(row as object), reality: null })));
     for (const t of tables.filter((x) => x !== "change")) expect(after[t]).toEqual(before[t] ?? []);
-    // Cold, from the snapshot it stored; and under another identity, from nothing: the state it held, byte for byte.
-    expect(hashJson(reopened(ts).user(USER).headState("c").state)).toBe(warm);
-    expect(hashJson(reopened(ts, "other-build").user(USER).headState("c").state)).toBe(warm);
+    // Cold, from the snapshots it stored; and under another identity, from nothing: the state the release branch folds, byte for byte.
+    expect(hashJson(reopened(ts).user(USER).headState("c").state)).toBe(swiped);
+    expect(hashJson(reopened(ts, "other-build").user(USER).headState("c").state)).toBe(swiped);
     expect(reopened(ts).user(USER).changes(ts.s.line("c")[0]?.turn ?? "").every((c) => c.reality === FIRST_REALITY)).toBe(true);
   });
 });
@@ -233,6 +254,58 @@ describe("realities", () => {
     const state = ts.s.headState("c").state;
     expect(slice(state, "r2").world.entities.bram?.fields.place).toBe("common_room");
     expect(state.world.entities.bram?.fields.place).toBe("common_room");
+  });
+
+  test("one opened from another at a turn folds the same on a worker thread (`Store.afar`), which reads the reality kept with its change", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "rpe-realities-"));
+    try {
+      const file = join(folder, "store.db");
+      const away = { path: file, run: async (brief: StoreBrief, job: FoldJob) => foldAway({ brief, job }, [STORY_STORE_AREA]) };
+      const ts = withMirror({ db: file, away, workerFoldAt: 3, snapshotEvery: 1000, turnStatesKept: 0 });
+      ts.s.putWorld(ts.revision, ts.world);
+      const t1 = play(ts.s, "c", "m1", "To the market.", 1, engine(goTo(POV, "market_square")));
+      play(ts.s, "c", "m2", "Down to the cellar.", 2, engine(goTo(POV, "cellar"), tick(30)));
+      play(ts.s, "c", "m3", "A memory.", 3, [gm(STORE_OPS.realityOpen, { name: "As it was", from: { reality: FIRST_REALITY, turn: t1.id } })]);
+      play(ts.s, "c", "m4", "It lingers.", 4, inR("r2", engine(tick(5))));
+      const warm = hashJson(ts.s.headState("c").state);
+      ts.store.dropCaches();
+      expect(() => barred(() => ts.s.headState("c"))).toThrow(FoldAway);
+      ts.store.dropCaches();
+      const far = await ts.store.afar(() => ts.s.headState("c"));
+      expect(hashJson(far.state)).toBe(warm);
+      expect(slice(far.state, "r2").world.entities[POV]?.fields.place).toBe("market_square");
+      ts.store.close();
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  test("an import forgotten and made again keeps a reality his own change opened from another, under the change's new id", () => {
+    const ts = withMirror();
+    const importTurn = (message: string, date: number) => {
+      const t = ts.s.beginTurn({ chat: "c", kind: "normal", imported: true });
+      ts.s.tieTurn(t.id, { message, hash: hashOf(message), date });
+      ts.s.addChanges(t.id, engine(goTo(POV, message === "m1" ? "market_square" : "cellar")).map((c) => ({ ...c, by: "import", source: "import" as const })));
+      return t;
+    };
+    const t1 = importTurn("m1", 1);
+    importTurn("m2", 2);
+    ts.s.addOwnerChanges("c", [{ ...gm(STORE_OPS.realityOpen, { name: "As it was", from: { reality: FIRST_REALITY, turn: t1.id } }), by: "player", source: "player" }]);
+    const before = ts.s.headState("c").state;
+    expect(slice(before, "r2").world.entities[POV]?.fields.place).toBe("market_square");
+    const { kept } = ts.s.forgetImport("c");
+    expect(kept.map((k) => k.opened !== undefined)).toEqual([true]);
+    ts.s.createChat({ id: "c", revision: ts.revision });
+    importTurn("m1", 1);
+    importTurn("m2", 2);
+    expect(ts.s.restoreOwn(kept).placed).toBe(1);
+    const mine = ts.s.ownerChanges("c")[0];
+    const rows = ts.store.db.query<{ node: string }, []>("SELECT node FROM snapshot WHERE kind = 'reality'").all();
+    expect(rows.map((r) => r.node)).toEqual([`change:${mine?.id}`]);
+    // Folded from nothing, the reality opens from what was kept with it.
+    const after = reopened(ts, "other-build").user(USER).headState("c").state;
+    expect(slice(after, "r2").world.entities[POV]?.fields.place).toBe("market_square");
+    expect(after.world.entities[POV]?.fields.place).toBe("cellar");
   });
 
   test("a snapshot's parts keep every reality, and read back to the same state", () => {

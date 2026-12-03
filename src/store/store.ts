@@ -1569,6 +1569,7 @@ export class UserStore {
       const i = pending ? -1 : r.depth !== null ? run.findIndex((s) => s.chat === chat && s.depth >= (r.depth ?? 0)) : run.findIndex((s) => s.chat === chat && s.created > at);
       const t = i < 0 ? null : this.turn(run[i]?.turn ?? "");
       const c = changeOf({ ...r, told: null });
+      const opened = c.op === STORE_OPS.realityOpen ? this.store.realityOf(this.id, r.id) : undefined;
       return {
         chat,
         lane: c.lane,
@@ -1589,6 +1590,7 @@ export class UserStore {
         ended: r.ended,
         before: t?.message ? { message: t.message, hash: t.hash, date: t.date } : null,
         reality: c.reality,
+        ...(opened === undefined ? {} : { opened }),
       };
     });
   }
@@ -1624,7 +1626,9 @@ export class UserStore {
         const cite = k.cite === null ? null : JSON.stringify(k.cite);
         const reports = k.reports.length === 0 ? null : JSON.stringify(k.reports);
         const told = k.told.length === 0 ? null : JSON.stringify(k.told);
-        insert.run(this.id, k.chat, ord, k.lane, k.op, JSON.stringify(k.value), k.by, k.handle, k.standing, k.precision, k.source, cite, k.job, k.applied ? 1 : 0, reports, told, k.created, turn, pending ? null : now, realityColumn(k));
+        const made = Number(insert.run(this.id, k.chat, ord, k.lane, k.op, JSON.stringify(k.value), k.by, k.handle, k.standing, k.precision, k.source, cite, k.job, k.applied ? 1 : 0, reports, told, k.created, turn, pending ? null : now, realityColumn(k)).lastInsertRowid);
+        // The reality it opened from another goes with it, under its new id.
+        if (k.opened !== undefined) this.store.storeReality(this.id, made, k.opened);
         if (k.job !== null && k.ended !== null) this.db.run("INSERT INTO job (user, id, ended) VALUES (?, ?, ?) ON CONFLICT (user, id) DO UPDATE SET ended = COALESCE(job.ended, excluded.ended)", [this.id, k.job, k.ended]);
       }
     });
@@ -2227,13 +2231,18 @@ export class UserStore {
    * report that says why: they are recorded unapplied, with it, and the rest are applied as if they were not there.
    */
   addChanges(turnId: string, given: readonly ChangeInput[], refused?: ReadonlyMap<number, Report>): { changes: ChangeRow[]; state: StoreState } {
+    return this.addTo(turnId, given, refused, null);
+  }
+
+  /** `addChanges`, on `folded`, the state inside the turn where its caller folded it already (null: folded here). */
+  private addTo(turnId: string, given: readonly ChangeInput[], refused: ReadonlyMap<number, Report> | undefined, folded: { folded: Folded; upto: number } | null): { changes: ChangeRow[]; state: StoreState } {
     const turn = this.turnToWrite(turnId);
     if (turn.status === "dropped") throw new StoreInputError(`turn ${turnId} was dropped`);
     given.forEach((c, i) => checkChange(c, i, this.store.env.areas));
     const jobs = [...new Set(given.flatMap((c) => (c.job ? [c.job] : [])))];
     const ended = jobs.find((j) => this.db.query<{ id: string }, [string, string]>("SELECT id FROM job WHERE user = ? AND id = ? AND ended IS NOT NULL").get(this.id, j) !== null);
     if (ended !== undefined) throw new StoreInputError(`job ${ended} has ended: it records nothing more`);
-    const inside = this.foldNode(turn.node);
+    const inside = folded ?? this.foldNode(turn.node);
     const own = jobs.length === 1 && given.every((c) => c.job === jobs[0]) ? (jobs[0] ?? null) : null;
     // A draft over the state inside the turn: what the changes write is copied, the rest stays the held state's.
     const state = draft((own === null ? inside.folded : this.stateFor(turnId, own)).state);
@@ -2295,8 +2304,9 @@ export class UserStore {
     const env = this.store.envOf(this.id);
     const unit = (c: ChangeInput, i: number): string => (isRecord(c.value) && typeof c.value.group === "string" ? `g:${c.value.group}` : `c:${i}`);
     const later = new Map<string, number | Report>();
-    // A change naming no reality is the one the scene is in inside the turn, as `addChanges` stamps it.
-    const scene = sceneOf(this.foldNode(turn.node).folded.state);
+    // The state inside the turn, folded once: the scene a change naming no reality belongs to, as `addTo` stamps it, and what it lands on.
+    const inside = this.foldNode(turn.node);
+    const scene = sceneOf(inside.folded.state);
     inputs.forEach((c, i) => {
       for (const head of heads.values()) {
         const at = laterWrite(env, head.state, { id: i, op: c.op, lane: c.lane, value: c.value, by: c.by ?? null, applied: true, turn: turnId, from: turn.depth + 1, reality: c.reality ?? scene });
@@ -2311,7 +2321,7 @@ export class UserStore {
     });
     // The write drops every state held from the turn on, in each chat through it; those held for the turns before it change in nothing
     // and stay held (PlanStore-S2 item 3): it names only the nodes from the turn on (`nodesThrough`), and theirs keep their marks.
-    const added = this.addChanges(turnId, inputs, refused);
+    const added = this.addTo(turnId, inputs, refused, inside);
     const landed: EarlierLanded[] = [];
     for (const [chat, after] of stretches) {
       const notApplied = this.headState(chat).notApplied.filter((n) => !(had.get(chat)?.has(n.change) ?? false));
