@@ -1,29 +1,10 @@
-// The Agents page: a definition's file made again from the form (fields set, added or taken out, the rest of the header and the comments left as they
-// were, a field over several lines left alone), what a definition runs on and where each comes from in words, the writes of the table and of a
-// profile, and a tool nobody registers marked.
+// The Agents page: what a definition runs on and where each comes from in words, the writes of the table and of a profile, and a tool nobody
+// registers marked. Its form's file is made by `src/shared/definition-file.ts`, whose own test holds it.
 
 import { describe, expect, test } from "bun:test";
 import type { ListedDefinition, RegisteredTool } from "rp-harness/contract";
 import { sortedAgents, toolStanding } from "../../src/ui/pages/agents";
 import { chosenWrites, fieldWords, levelsWords, profileNameProblem, sourceWords } from "../../src/ui/pages/agents/profiles";
-import { listLine, rewrite, splitFile } from "../../src/shared/definition-file";
-
-const FILE = `---\nname: gm\ndescription: Runs the world.\nmodel: default\n# the effort\neffort: medium\ntools: [world_apply, archive_search]\nreads:\n  - ALL-AGENTS\n---\nYou run the world.\n`;
-
-describe("a definition's file made again", () => {
-  test("a field set is changed on its own line, a new one added, one taken out; the comment, the other lines and the text stay", () => {
-    const made = rewrite(FILE, { model: "Flash", effort: null, tools: listLine(["world_apply"]), given: listLine(["world:scene"]) });
-    expect(made.text).toBe(`---\nname: gm\ndescription: Runs the world.\nmodel: Flash\n# the effort\ntools: [world_apply]\nreads:\n  - ALL-AGENTS\ngiven: [world:scene]\n---\nYou run the world.\n`);
-    expect(made.kept).toEqual([]);
-  });
-
-  test("a field written over several lines is left as it is and named, and the text is replaced where the page edited it", () => {
-    const made = rewrite(FILE, { reads: listLine(["TURN"]) }, "You run it all.\n");
-    expect(made.kept).toEqual(["reads"]);
-    expect(splitFile(made.text).body).toBe("You run it all.\n");
-    expect(made.text).toContain("  - ALL-AGENTS");
-  });
-});
 
 describe("what a definition runs on", () => {
   const agent = (over: Partial<ListedDefinition> = {}): ListedDefinition => ({ name: "gm", description: "", path: "p", level: "shipped", replaces: [], off: false, tools: [], reads: [], given: [], outOfReach: [], runsOn: { connection: { id: "c1", name: "Flash" }, model: "deepseek-v4-flash", effort: "medium", sent: "medium", from: { connection: { by: "setting" }, model: { by: "connection" }, effort: { by: "definition" } }, profile: null }, ...over });

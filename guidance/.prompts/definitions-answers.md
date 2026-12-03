@@ -8,7 +8,6 @@ agent_unknown: No agent named {{agent}} is in force here. agents_list gives the 
 agent_read: {{agent}} is defined in {{path}}, a file of the {{level}} level, given whole with its row.
 agent_nothing: Nothing was saved for {{agent}}: name a `model`, `tools`, `reads`, `given` or `body` to change.
 agent_saved: {{agent}} is saved as the user's own file {{path}} at the {{level}} level.
-agent_kept: {{kept}} is written over several lines in its file and was left as it was.
 agent_unregistered: Nobody registers {{tools}}, so {{tools}} is not offered to the agent.
 agent_tools: {{agent}}'s requests carry {{n}} {{#one}}tool{{/one}}{{^one}}tools{{/one}}, {{tokens}} tokens of the {{most}} the user allows; the registry holds {{registered}}.
 given_read: What each agent definition in force for the chat {{chat}} is given by name is in the data{{#at}} (at {{at}}){{/at}}, with the names nothing provides under `missing`.
