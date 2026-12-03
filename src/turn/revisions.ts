@@ -26,11 +26,12 @@ export interface RevisionReport {
    */
   swipe: { message: string; index: number; date: number | null; hash: string } | null;
   /**
-   * A swipe asked of Lumiverse whose answer is not on the row yet, kept before it was asked: the message, how many swipes it held then and
-   * when (milliseconds). A swipe is the one it added only where it stands at or past that count and is dated at or after that time; its
-   * text is not compared. Null or absent where no such try stands.
+   * A swipe asked of Lumiverse whose answer is not on the row yet, kept before it was asked: the message, the hash of each swipe's stored
+   * text it held then, in order (`hashes`), how many that was, and when (milliseconds). The swipe it added is one the message holds later
+   * that those kept do not account for, each kept hash accounting for one swipe of that hash wherever it now stands; no date and no text
+   * of the revision's is compared. A row kept before `hashes` was is read by its count alone. Null or absent where no such try stands.
    */
-  tried?: { message: string; count: number; at: number } | null;
+  tried?: { message: string; count: number; at: number; hashes?: string[] } | null;
   /** Why it failed, or the refusal of its swipe, whole; null where nothing failed. */
   error: string | null;
 }

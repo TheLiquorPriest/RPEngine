@@ -333,11 +333,34 @@ async function failedRevision(b: TurnBed) {
   return { turn, id, failed };
 }
 
-/** The row as a try whose answer never reached RPE leaves it: its text, the message's swipe count and the time, kept before the call. */
+/** The row as a try whose answer never reached RPE leaves it: its text, and the message's swipes as they were, kept before the call. */
 async function triedRow(b: TurnBed, id: string, message: string, status: "paste" | "failed"): Promise<void> {
-  const tried = { message, count: swipesOf(b, message).swipes.length, at: Date.now() };
+  const swipes = swipesOf(b, message).swipes;
+  const tried = { message, count: swipes.length, at: Date.now(), hashes: swipes.map(textHash) };
   await b.app.writes.run((db) => endRevision(db, USER, id, { status, text: "The lamp gutters.", report: { notApplied: [], rebased: null, told: [], swipe: null, tried, error: "Lumiverse answered 502" } }, Date.now()));
 }
+
+test("a lost try's swipe dated a minute before the try by Lumiverse's clock is still the revision's: the apply takes it and adds no second", async () => {
+  const b = await bed({ answers: failing() });
+  const { turn, id } = await failedRevision(b);
+  await triedRow(b, id, turn.message!, "paste");
+  b.host.addSwipe(CHAT, turn.message!, "The lamp gutters, low.");
+  const dates = JSON.parse(String(b.db.rows("SELECT swipe_dates FROM messages WHERE id = ?", turn.message!)[0]?.swipe_dates)) as number[];
+  b.db.run("UPDATE messages SET swipe_dates = ? WHERE id = ?", JSON.stringify(dates.map((d, i) => (i === dates.length - 1 ? d - 60 : d))), turn.message!);
+  expect(await b.turns.lane.reviseApply(USER, CHAT, id)).toMatchObject({ status: "applied", report: { swipe: { index: 1, hash: textHash("The lamp gutters, low.") } } });
+  expect(swipesOf(b, turn.message!).swipes).toEqual(["The lamp turns.", "The lamp gutters, low."]);
+}, 60_000);
+
+test("a swipe of his deleted between a lost try and the look moves nothing: the revision's swipe is taken and no second is added", async () => {
+  const b = await bed({ answers: failing() });
+  const { turn, id } = await failedRevision(b);
+  b.host.addSwipe(CHAT, turn.message!, "His other telling.");
+  await triedRow(b, id, turn.message!, "paste");
+  b.host.addSwipe(CHAT, turn.message!, "The lamp gutters, low.");
+  expect(b.host.deleteSwipe(CHAT, turn.message!, 1)).toBe(true);
+  expect(await b.turns.lane.reviseApply(USER, CHAT, id)).toMatchObject({ status: "applied", report: { swipe: { index: 1, hash: textHash("The lamp gutters, low.") } } });
+  expect(swipesOf(b, turn.message!).swipes).toEqual(["The lamp turns.", "The lamp gutters, low."]);
+}, 60_000);
 
 const failing = (): Answer[] => [replying("The lamp turns."), DOWN];
 

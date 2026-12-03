@@ -1730,18 +1730,27 @@ export class TurnLane implements TurnPlayer, ChatChanges {
   }
 
   /**
-   * The swipe an earlier try of a revision added, where its answer never reached RPE, read from Lumiverse now: a swipe of the message at
-   * or past the place the message's swipes reached when the try began, dated at or after it. Its text need not be the one sent, since
-   * Lumiverse's own processing may change it, and equal text is not enough. `found` where exactly one is; `many` where more than one is
-   * (he swiped in between), and none is taken by guess; `none` where there is none; null where Lumiverse cannot be read.
+   * The swipe an earlier try of a revision added, where its answer never reached RPE, read from Lumiverse now: the swipes the message holds
+   * that those it held before the try (`tried.hashes`) do not account for, each kept hash accounting for one swipe of that hash wherever it
+   * now stands, so that a swipe of his deleted meanwhile moves nothing; no date is compared (Lumiverse's clock is not RPE's), nor the
+   * revision's text (Lumiverse's own processing may change it). A try kept before its hashes were is read by its count alone. `found`
+   * where exactly one is; `many` where more than one is (he swiped in between), and none is taken by guess; `none` where there is none;
+   * null where Lumiverse cannot be read.
    */
   async #triedSwipe(chat: string, tried: NonNullable<RevisionReport["tried"]>): Promise<{ found: NonNullable<RevisionReport["swipe"]>; text: string } | { many: number } | { none: true } | null> {
     const reads = this.#d.reads();
     if (reads === null) return null;
     const now = (await reads.messagesById(chat, [tried.message]))[0];
-    // Lumiverse dates a swipe in whole seconds.
-    const since = Math.floor(tried.at / 1000);
-    const ours = (now?.saves ?? []).flatMap((s, index) => (index >= tried.count && s.date !== null && s.date >= since ? [{ index, s }] : []));
+    const left = new Map<string, number>();
+    for (const h of tried.hashes ?? []) left.set(h, (left.get(h) ?? 0) + 1);
+    const ours = (now?.saves ?? []).flatMap((s, index) => {
+      if (tried.hashes === undefined) return index >= tried.count ? [{ index, s }] : [];
+      const h = textHash(s.text);
+      const kept = left.get(h) ?? 0;
+      if (kept === 0) return [{ index, s }];
+      left.set(h, kept - 1);
+      return [];
+    });
     const one = ours[0];
     if (one === undefined) return { none: true };
     if (ours.length > 1) return { many: ours.length };
@@ -1886,10 +1895,10 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       if (swipe === null && mayAdd && text !== null && message !== null && ("how" in landing ? landing.how : "swipe") === "swipe") {
         const reads = this.#d.reads();
         if (reads === null) return await refused("no_lumiverse");
-        // The try is kept before it is made: how many swipes the message holds now, and when, by which the swipe it adds is known again
+        // The try is kept before it is made: the hash of each swipe the message holds now, by which the swipe it adds is known again
         // should its answer never come.
-        const before = (await reads.messagesById(chat, [message]))[0];
-        await this.#keepRevision(user, id, row.status, { tried: { message, count: before?.saves.length ?? 0, at: this.#d.clock.now() } }, text);
+        const before = (await reads.messagesById(chat, [message]))[0]?.saves ?? [];
+        await this.#keepRevision(user, id, row.status, { tried: { message, count: before.length, at: this.#d.clock.now(), hashes: before.map((s) => textHash(s.text)) } }, text);
         let added: LvMessage | null = null;
         try {
           added = await this.#d.addSwipe(user, chat, message, text);
