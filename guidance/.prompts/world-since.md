@@ -7,7 +7,7 @@ description: What has changed in the world since a head of the company last work
 Nothing has changed in the world.
 {{/none}}
 {{#older}}
-- Turn {{turn}}{{#open}}, this turn{{/open}}{{^open}}, message {{message}}{{/open}}: {{count}} {{#one}}change{{/one}}{{^one}}changes{{/one}}{{#names}}, to {{names}}{{/names}}{{#clock}}; the clock moved{{/clock}}. world_query at any of them reads how it stands now.
+- Turn {{turn}}{{#open}}, this turn{{/open}}{{^open}}, message {{message}}{{/open}}: {{count}} {{#one}}change{{/one}}{{^one}}changes{{/one}}{{#names}}, to {{names}}{{/names}}{{#clock}}; the clock moved{{/clock}}. world_query reads any of them as it stands now.
 {{/older}}
 {{#earlier}}
 
