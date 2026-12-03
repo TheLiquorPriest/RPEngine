@@ -24,8 +24,9 @@ const GLOBAL_ONLY = (): WriteLevel[] => ["global"];
 /** The kinds with no folder at a character's level (RPE's `layout.ts`: a character level holds agents, rules, skills and workflows). */
 const NOT_CHARACTER = (chat: string | null): WriteLevel[] => (chat === null ? ["global"] : ["global", "chat"]);
 
-/** The folders of guidance a level keeps: the shipped and global levels under dot names (`.agents/`), a character's and a chat's under plain ones (`agents/`). */
+/** The folders of guidance a level keeps: the shipped and global levels under dot names (`.agents/`), a character's and a chat's under plain ones (`agents/`); the shipped level's workflows under `workflows/` (RPE's `layout.ts`). */
 export function guidanceFolder(level: LayerLevel, kind: "agents" | "rules" | "skills" | "hooks" | "prompts" | "tools" | "workflows"): string {
+  if (level === "shipped" && kind === "workflows") return kind;
   return level === "shipped" || level === "global" ? `.${kind}` : kind;
 }
 
