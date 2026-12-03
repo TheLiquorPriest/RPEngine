@@ -118,8 +118,8 @@ export function settingMatches(s: SettingView, query: string): boolean {
 
 export interface GroupShown {
   title: string;
-  /** Set for one connection, one agent or one row of a profile at a time: shown as a table. */
-  table: "connection" | "definition" | "profile" | null;
+  /** Set for one connection, one agent, one row of a profile or one standing session at a time: shown as a table. */
+  table: "connection" | "definition" | "profile" | "standing" | null;
   settings: SettingView[];
 }
 

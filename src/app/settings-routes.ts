@@ -88,8 +88,8 @@ type AdviceMirrored = Holds<Mutually<Infer<typeof advice>, Written<SettingAdvice
 
 const setForView = shape.named(
   "SetFor",
-  "What a setting set for one connection, one agent or one row of a profile at a time is set for here: a connection, an agent definition or a profile's row; the name or id its key writes (a profile's row: the profile and the selector, joined by a dot); the name the page shows; whether one is in force now by that name (a profile's row: its selector is `*` or a definition in force); and, for a key with more than one name, each name in turn (the profile, then the selector).",
-  shape.object({ kind: shape.oneOf("connection", "definition", "profile"), key: T, name: T, known: shape.yesNo(), names: shape.optional(shape.list(T)) }),
+  "What a setting set for one connection, one agent, one row of a profile or one standing session at a time is set for here: a connection, an agent definition, a profile's row or a session; the name, id or key its key writes (a profile's row: the profile and the selector, joined by a dot; a session: its key, `character:<id>` or `ensemble:<key>`); the name the page shows; whether one is in force now by that name (a profile's row: its selector is `*` or a definition in force; a session: always, since one is listed only where a file sets it); and, for a key with more than one name, each name in turn (the profile, then the selector).",
+  shape.object({ kind: shape.oneOf("connection", "definition", "profile", "standing"), key: T, name: T, known: shape.yesNo(), names: shape.optional(shape.list(T)) }),
 );
 
 const settingView = shape.named(
@@ -97,7 +97,7 @@ const settingView = shape.named(
   "A setting as the Settings page shows it.",
   shape.object({
     key: shape.field(T, "As a config file writes it; one set for a connection or an agent names it."),
-    pattern: shape.field(T, "The key as declared, with `<connection>`, `<definition>`, `<profile>` or `<selector>` where it names one: the same for every connection's, agent's or profile's row."),
+    pattern: shape.field(T, "The key as declared, with `<connection>`, `<definition>`, `<profile>`, `<selector>` or `<key>` where it names one: the same for every connection's, agent's or profile's row."),
     name: shape.field(T, "What the page calls it."),
     about: shape.field(T, "One line on what it does."),
     section: shape.field(T, "The section of the page it is shown in."),
@@ -118,7 +118,7 @@ const settingView = shape.named(
     unset: shape.field(shape.nullable(T), "What holds where no level sets it, where that is not what `~` means: a definition's own value for one set per agent."),
     orNone: shape.field(shape.yesNo(), "`~` may be set (`none: true` in a write)."),
     levels: shape.field(shape.list(layerLevel), "The levels it may be set at here."),
-    setFor: shape.optional(setForView, "For one set per connection or per agent, the connection or definition this one is for."),
+    setFor: shape.optional(setForView, "For one set per connection, per agent, per profile's row or per standing session, what this one is for."),
     advice: shape.field(shape.list(advice), "The lines the page shows while a value passes what is usual."),
     passed: shape.field(shape.nullable(shape.object({ value: shape.json(), why: T })), "A value a file sets that the setting does not take, and why: the default holds in its place."),
   }),
@@ -223,6 +223,9 @@ async function settingsNow(deps: SettingsDeps, user: string, chat: string | null
       }
       const known = new Set(connections.flatMap((c) => [c.id, c.name]));
       for (const key of [...named].filter((key) => !known.has(key)).sort()) settings.push(view({ kind, key, name: key, known: false }));
+    } else if (kind === "standing") {
+      // Each standing session a file sets it for, by its key: a session has a row only where one is set.
+      for (const key of [...named].sort()) settings.push(view({ kind, key, name: key, known: true }));
     } else if (kind === "definition") {
       // Each definition in force, by its name; then the names a file sets it for that no definition in force has.
       for (const d of definitions) settings.push(view({ kind, key: d, name: d, known: true }));

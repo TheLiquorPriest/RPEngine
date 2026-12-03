@@ -158,8 +158,36 @@ export function castStartOf(read: Pick<ConfigRead, "value">): CastStart {
   return { newlyPerceivedTokens: read.value(CAST_START_DEFS.newlyPerceivedTokens) as number | null, importedTokens: read.value(CAST_START_DEFS.importedTokens) as number | null };
 }
 
+/**
+ * Whether the Author may let a character's own words go out as the reply (the workflow `line`, plan 3.2.2 §2.1.5): where it is on, the
+ * `role` view marks a character whose sheet trusts it as one that may answer as the reply; off, it marks none. Code refuses nothing by
+ * it: the workflow says to use `line` only where the mark stands.
+ */
+export const CAST_LINE: Setting = {
+  key: "cast.line",
+  default: true,
+  takes: { type: "yesNo" },
+  perConnection: false,
+  name: "Trusted characters may answer as the reply",
+  about: "Whether the Author may let a character's own words go out as the reply, where you trusted that character on its sheet on the Cast page. On, the role the Author is given of a character on stage says that it may answer as the reply where its sheet trusts it; off, it says so of none, whatever their sheets say.",
+  effect: "turn",
+};
+
+/** The cast's settings as its views read them: its numbers, and whether a trusted character may answer as the reply (`cast.line`). */
+export interface CastViewSettings extends CastSettings {
+  line: boolean;
+}
+
+/** The cast's views' settings as shipped. */
+export const CAST_VIEW_DEFAULTS: Readonly<CastViewSettings> = Object.freeze({ ...CAST_DEFAULTS, line: CAST_LINE.default === true });
+
+/** The cast's settings as the levels set them, for its tools and its views. */
+export function castSettingsOf(read: Pick<ConfigRead, "value" | "numbers">): CastViewSettings {
+  return { ...read.numbers(CAST_SETTING_DEFS), line: read.value(CAST_LINE) === true };
+}
+
 /** Every setting the cast reads, as a config file writes it. */
-export const CAST_SETTINGS: readonly Setting[] = [...Object.values(CAST_SETTING_DEFS), ...Object.values(CAST_START_DEFS), CAST_PLAYER_MIND];
+export const CAST_SETTINGS: readonly Setting[] = [...Object.values(CAST_SETTING_DEFS), ...Object.values(CAST_START_DEFS), CAST_PLAYER_MIND, CAST_LINE];
 
 /** The prompt part every answer's sentences come from. */
 export const CAST_ANSWERS = "cast-answers";

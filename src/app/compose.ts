@@ -47,6 +47,7 @@ import { GLOBAL_FOLDERS } from "../tree/layout";
 import { MACHINE_CLOCK, NO_SESSION, tokenCount, turnSettings, type Turns, type TurnsOptions } from "../turn";
 import { turnArea } from "../turn/area";
 import { globalConfig } from "../turn/settings";
+import { castLayouts } from "../turn/turns";
 import { bootstrapArea } from "../turn/bootstrap/area";
 import { guidanceTexts } from "../turn/texts";
 import { switchesListing } from "./switches-listing";
@@ -411,6 +412,11 @@ export function compose(options: ComposeOptions = {}): Composition {
       tokens: async (user, chat) => tokenCount((await settings(user, chat)).charsPerToken),
       // The chat's jobs, as the cast's facts read them: what a job of a character's own agent has in hand is not shown as waiting.
       jobs: made().castJobs,
+      // A character's session on its sheet: the chat's standing sessions and the definitions in force, as the harness has them.
+      standing: (user, chat) => made().harness.sessions.standing(user, chat),
+      definitions: (user, chat) => made().harness.definitions.list(scope(user, chat)),
+      // The parts in force for a run that lay out the views of those on stage (`cast:stage(…)`), as the turn's own views are laid out.
+      layouts: (at, names) => castLayouts(loadGuidance(made().files, at), names),
     })),
     // What changed since a head of the company last worked, as its standing session is handed it at each stretch: from the store, a turn's reply as saved by its runs, and the chat as the agents' chat_read reads it.
     companyArea(() => ({

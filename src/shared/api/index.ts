@@ -596,6 +596,36 @@ export interface CastReply {
 /** How large a part a character plays. */
 export type CastRole = "principal" | "supporting" | "extra";
 
+/** A character's session as its sheet shows it: the session that plays it and its definition's tier and lane, where it stands, its window against its model's (null: it has not run), what waits for it, its last stretch (null: none yet), its settings (the profile it runs on in this chat, null for the chat's; trust for `line` and off-screen play from its sheet; its group and parking from its casting), and the profiles it may run on, by name. */
+export interface CastSession {
+  /** The session that plays it: `character:<id>`, or `ensemble:<key>` for a supporting character of a group. */
+  key: string;
+  /** The agent definition the session is of. */
+  definition: string;
+  /** Its definition's tier; null where its header names none. */
+  tier: string | null;
+  /** Its definition's lane; null where its header names none. */
+  lane: string | null;
+  state: CastSessionState;
+  /** The tokens of its own work at its last stretch's last request. */
+  window: { tokens: number; of: number | null } | null;
+  /** Words said to it that no stretch has taken yet, and payloads among what waits. */
+  inbox: { words: number; payloads: number };
+  /** Its newest stretch on the chat's line that has ended. */
+  last: { stretch: string; turn: string; job: string | null; status: StretchStatus; began: number; ended: number | null; calls: number; tokensIn: number; tokensOut: number; text: string } | null;
+  settings: { profile: string | null; line: boolean; offscreen: OffscreenMode | null; group: string | null; parked: boolean };
+  /** Every profile the settings hold, by name. */
+  profiles: string[];
+}
+
+/** The profile a character's session runs on in this chat, by name; null: none of its own here, so it runs on the chat's. */
+export interface CastSessionProfileAsk {
+  profile: string | null;
+}
+
+/** Where a character's session stands: open with nothing to do (idle), at work (working), waiting on an answer it asked for (waiting), listening in a window (listening), paused by the owner (paused), its character parked so that it is not woken (resting), or not opened yet: it opens at the first words said to it (not opened). */
+export type CastSessionState = "idle" | "working" | "waiting" | "listening" | "paused" | "resting" | "not opened";
+
 /** An entry of the character's record, by id, struck (true) or its strike taken back (false); with a strike, why, where the player says. */
 export interface CastStrikeAsk {
   id: string;
@@ -3707,9 +3737,9 @@ export interface SessionUncompactAsk {
   id: string;
 }
 
-/** What a setting set for one connection, one agent or one row of a profile at a time is set for here: a connection, an agent definition or a profile's row; the name or id its key writes (a profile's row: the profile and the selector, joined by a dot); the name the page shows; whether one is in force now by that name (a profile's row: its selector is `*` or a definition in force); and, for a key with more than one name, each name in turn (the profile, then the selector). */
+/** What a setting set for one connection, one agent, one row of a profile or one standing session at a time is set for here: a connection, an agent definition, a profile's row or a session; the name, id or key its key writes (a profile's row: the profile and the selector, joined by a dot; a session: its key, `character:<id>` or `ensemble:<key>`); the name the page shows; whether one is in force now by that name (a profile's row: its selector is `*` or a definition in force; a session: always, since one is listed only where a file sets it); and, for a key with more than one name, each name in turn (the profile, then the selector). */
 export interface SetFor {
-  kind: "connection" | "definition" | "profile";
+  kind: "connection" | "definition" | "profile" | "standing";
   key: string;
   name: string;
   known: boolean;
@@ -3754,7 +3784,7 @@ export type SettingTakes = { type: "whole"; least: number; most?: number } | { t
 export interface SettingView {
   /** As a config file writes it; one set for a connection or an agent names it. */
   key: string;
-  /** The key as declared, with `<connection>`, `<definition>`, `<profile>` or `<selector>` where it names one: the same for every connection's, agent's or profile's row. */
+  /** The key as declared, with `<connection>`, `<definition>`, `<profile>`, `<selector>` or `<key>` where it names one: the same for every connection's, agent's or profile's row. */
   pattern: string;
   /** What the page calls it. */
   name: string;
@@ -3794,7 +3824,7 @@ export interface SettingView {
   orNone: boolean;
   /** The levels it may be set at here. */
   levels: LayerLevel[];
-  /** For one set per connection or per agent, the connection or definition this one is for. */
+  /** For one set per connection, per agent, per profile's row or per standing session, what this one is for. */
   setFor?: SetFor;
   /** The lines the page shows while a value passes what is usual. */
   advice: Advice[];
@@ -4268,7 +4298,7 @@ export interface StretchBegan {
 /** What began a standing session's stretch: a run (a turn's, a job's), or the owner's words. */
 export type StretchCause = { run: string; turn?: string; job?: string } | { owner: true };
 
-/** How a standing session's stretch ended, or that it is at work; cut: a restart cut it off, its work kept. */
+/** How a stretch of a standing session ended, or that it is still at work. */
 export type StretchStatus = "working" | "done" | "asked" | "limit" | "stopped" | "failed" | "cut";
 
 /** The text as accepted, when it was edited, and the level it is written at (absent: the file's own). */
@@ -5823,6 +5853,26 @@ export interface ApiRoutes {
     query: Record<string, never>;
     body: PersonAsk;
     reply: CastEditedReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** A character's session as its sheet shows it: the standing session that plays it (its own, or its group's ensemble), where it stands, its window, what waits for it, its last stretch, its settings and the profiles it may run on. */
+  "GET /api/v1/chats/:chat/cast/:character/session": {
+    params: { chat: string; character: string };
+    query: Record<string, never>;
+    body: undefined;
+    reply: CastSession;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Sets the profile a character's session runs on in this chat (`standing.<key>.profile` at the chat's level), or with null none of its own here, so that it runs on the chat's; written as the Settings page writes a setting, outside turns. Answers the session as it then stands. */
+  "PUT /api/v1/chats/:chat/cast/:character/session/profile": {
+    params: { chat: string; character: string };
+    query: Record<string, never>;
+    body: CastSessionProfileAsk;
+    reply: CastSession;
     paged: false;
     long: false;
     joined: false;

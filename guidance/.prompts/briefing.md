@@ -3,6 +3,7 @@ description: The layout of the briefing the Author is given at the start of ever
 on_stage_views:
   - history-outline:principal
   - imported-outline:supporting
+  - role
 ---
 # Briefing for this turn
 

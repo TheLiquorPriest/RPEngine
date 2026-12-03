@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { loadGuidance, type TemplatePart } from "../../src/app/guidance";
 import type { JsonObject } from "rp-harness/contract";
 import { createFolderHost } from "rp-harness/hosts/folder";
-import { addCharacter, bindSource, castingItemId, charactersOf, type CastWrite, relationshipItemId, sourceKey, writeBase, writeCast } from "../../src/cast/record";
+import { addCharacter, bindSource, castingItemId, charactersOf, type CastWrite, relationshipItemId, setSheetSetting, sourceKey, writeBase, writeCast } from "../../src/cast/record";
 import { CAST_VIEWS, type CastViewInput, type CastViewName, castViews } from "../../src/cast/views";
 import { CAST_SETTINGS } from "../../src/cast/kit";
 import { type Bench, CHAT, dataOf, openBench, openTable, type Table, tokensOf, USER } from "./rig";
@@ -137,6 +137,31 @@ describe("the views a definition's given list names", () => {
       { name: "base", text: "" },
       { name: "mind", text: "" },
     ]);
+  });
+
+  test("the role says how a character stands in the company, and that it may answer as the reply only where cast.line is on and its sheet trusts it", async () => {
+    const t = await openTable();
+    const id = await bram(t);
+    const role = async (settings: CastViewInput["settings"] = {}): Promise<string | undefined> => (await castViews(["role"], { ...input(t), settings }))[0]?.text;
+    expect(await role()).toBe(["### Bram's role", "", "- Cast as supporting. The innkeeper of the Gilded Hart.", `- Played by the session character:${id}.`].join("\n"));
+    await t.writes.run((db) => setSheetSetting(db, USER, CHAT, id, "line", true, 5));
+    await t.writes.run((db) => setSheetSetting(db, USER, CHAT, id, "offscreen", "told", 5));
+    await t.play([{ character: id, part: "casting", item: castingItemId(id), value: { as: "supporting", line: "The innkeeper of the Gilded Hart.", group: "The Hart's Staff", parked: true } }]);
+    const grouped = [
+      "### Bram's role",
+      "",
+      "- Cast as supporting. The innkeeper of the Gilded Hart.",
+      "- Group: The Hart's Staff.",
+      "- Played by the session ensemble:the-hart-s-staff, with the others of its group.",
+      "- Parked: its session rests and is not woken.",
+      "- Off-screen, as its sheet says: told.",
+    ];
+    expect(await role()).toBe([...grouped, "- May answer as the reply: the player trusts it, so its own words may go out as the reply."].join("\n"));
+    // With cast.line off, no character is marked, whatever its sheet says.
+    expect(await role({ line: false })).toBe(grouped.join("\n"));
+    // An extra has no session: the gm lane voices it, and it answers as nobody.
+    await t.play([{ character: id, part: "casting", item: castingItemId(id), value: { as: "extra", line: "The innkeeper.", group: null, parked: false } }]);
+    expect(await role()).toBe(["### Bram's role", "", "- Cast as extra. The innkeeper.", "- No session of its own: the gm lane voices it.", "- Off-screen, as its sheet says: told."].join("\n"));
   });
 
   test("views read the path: a growth written in a swiped turn is gone from the base, and back with the swipe", async () => {

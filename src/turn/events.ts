@@ -303,12 +303,13 @@ function sameCharacter(deps: EventsDeps, scope: Scope, a: string, b: string): bo
  * Whether a name is a character's own to hold (plan §7, §9.4): its own views of the cast (`cast:self(…)`, or `cast:` by its own name or
  * id) and the lore bound as known to it. What an agent that plays the character names in a call of its own is handed on only where this
  * holds (RPH's `AttachMoment.handedBy`): the scene as the world state has it, the story record, the ruleset, the chat's lore to index and
- * another character's record are the omniscient side's, which a character's agent is given by the Author or not at all.
+ * another character's record are the omniscient side's, which a character's agent is given by the Author or not at all. Those on stage
+ * (`cast:stage(…)`, the cast area's) are never a character's own, whatever a character is named.
  */
 function ownTo(deps: EventsDeps, scope: Scope, character: string, ref: string): boolean {
   if (ref === LORE_KNOWN) return true;
   const named = CAST_NAMED.exec(ref)?.[1]?.trim();
-  return named !== undefined && (named === SELF || sameCharacter(deps, scope, named, character));
+  return named !== undefined && named !== "stage" && (named === SELF || sameCharacter(deps, scope, named, character));
 }
 
 /**
