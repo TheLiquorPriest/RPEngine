@@ -7536,7 +7536,7 @@ For each domain skill: the everyday operations and engine tools its text names i
 
 ### ruleset-and-sheets
 
-- Names: `world_query`, `sheet`, `rules_apply`, `world_apply`, `act`, `roll`, `set`, `pass_time`, `rules_add`, `fact`, `checks_odds`.
+- Names: `world_query`, `sheet`, `world_apply`, `act`, `rules_apply`, `roll`, `set`, `pass_time`, `rules_add`, `fact`, `checks_odds`.
 - Actions it names, carried out by `act`: `check`, `save`, `attack`, `take`, `reload`, `harm`, `heal`, `rest`, `condition`, `effect`, `award`, `advance`, `ranks`, `trait`, `stat_as`, `attempt`.
 - Names with no engine tool, operation or action of that name: `vs_skill`, `tool_search`.
 - Its families' tools it does not name: `gm_set_life`, `gm_despawn`, `gm_restore`, `gm_classify`, `gm_set_entity`, `gm_link`, `gm_unlink`, `fill_in_detail`, `ruleset_read`, `people_regard`.
@@ -7550,7 +7550,7 @@ For each domain skill: the everyday operations and engine tools its text names i
 
 ### places-and-maps
 
-- Names: `map_measure`, `map_lay`, `world_map_place`, `world_map_link`, `places_route`, `map_place`, `world_keep`, `world_apply`, `place`, `spawn`, `place_label`, `place_remove`, `world_path`, `fact`, `world_query`, `move`, `act`, `map_door`, `map_edit`.
+- Names: `map_place`, `map_measure`, `map_lay`, `world_map_place`, `world_map_link`, `places_route`, `world_keep`, `world_apply`, `place`, `spawn`, `place_label`, `place_remove`, `world_path`, `fact`, `world_query`, `move`, `act`, `map_door`, `map_edit`.
 - Actions it names, carried out by `act`: `remove`, `go`, `step`.
 - Names with no engine tool, operation or action of that name: `tool_search`.
 - Its families' tools it does not name: `map_view`, `world_map_settings`.
