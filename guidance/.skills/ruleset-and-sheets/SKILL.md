@@ -1,6 +1,14 @@
 ---
 name: ruleset-and-sheets
 description: Ruling by the world's own rules. How to read a sheet, call for a check and roll it once, apply what the outcome does, and change a stat; with the tabletop rules, how their own actions do it. Load it when a check is called for, or when a sheet changes.
+brief: >-
+  The world has a ruleset of its own: rule by it, not by another game's habits. Read a person's sheet
+  before you rule on what they can do (`world_query` on them; with the tabletop rules, `sheet`), never
+  from memory. A roll that has been made stands. With the tabletop rules, every check, save, attack,
+  harm and change to a sheet is an action of the rules, carried out with `world_apply` and `act`: you
+  name who, what and against whom, and the action reads every number. Load the skill whole when a
+  check is called for or a sheet changes: it gives each action and what it takes, how to choose a
+  difficulty, and how a check is called, rolled and applied in a world without those rules.
 ---
 # Ruling by the ruleset
 

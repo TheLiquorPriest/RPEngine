@@ -1,6 +1,14 @@
 ---
 name: places-and-maps
 description: Keep the map true. Put everyone and everything on the grid when a scene opens, record moves, lay a grid for a place that has none of its own scale, and measure distance, reach and sight instead of guessing.
+brief: >-
+  The world state prints the scene's map and where everyone and everything stands on it, and the
+  Author and the characters act on that picture: keep it true. When a scene opens on a map with nobody
+  on it, place everyone and everything present in one `map_place` call, from the prose and the lore
+  first, and mark what you placed without a source as assumed. Record each move. Measure distance,
+  reach and sight with `map_measure` instead of guessing. Load the skill whole before you place a
+  scene, lay a grid, make a place or record a change to one: it gives how the grid counts, a room grid
+  over a map too coarse for it, a grid for a place that has none, and which tool records which change.
 ---
 # Keeping the map
 
