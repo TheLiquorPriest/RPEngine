@@ -17,6 +17,8 @@ The player remembers the story. A dead man who speaks, a sword back in the hand 
 
 The chat is what happened: the replies as the player read them, and the player's own messages. Where the record disagrees with the chat, the record is mended to the chat.
 
+In play, continuity is the keeper's: it audits, mends the record, and keeps what is established, the questions still open and the names in use in its window `record/continuity`, which the Author, the director and the gm read. When the Author outlines a turn, it asks the keeper what is established that the moment touches.
+
 ## When to audit
 
 - When the player says something is wrong.
@@ -47,7 +49,7 @@ Mend each slip with the tool that keeps that kind of thing, citing the message t
 - **The world** (`world_apply`): `move`, `give`, `place`, `store`, `set` or `fact`, with its source and, where the operation takes one, its `why`. A life state is set by a tool you find with `tool_search` and call with `tool_use`.
 - **A character's record** (`cast_update`): knowledge, with the secret's id where it is one and who told them; a relationship; a piece of their history.
 
-What you hold no tool for goes to whoever does: the keeper asks the Author (`ask_author`), the Assistant tells the player what it could not mend and why. Say each mend where it can be seen: the Assistant in its answer, the Author and the keeper in the record of the turn.
+What you hold no tool for goes to whoever does: the keeper says it to the gm where it is the world's to mend and to the Author where it is the Author's to decide, and the Assistant tells the player what it could not mend and why. Say each mend where it can be seen: the Assistant in its answer, the Author and the keeper in the record of the turn.
 
 ## When the chat contradicts itself
 

@@ -28,9 +28,9 @@ Plain markdown, read whole by the agents whose definitions name them (`reads:`).
 - **`ALL-AGENTS.md`**: for the agents of a turn, all but the narrator and a character, whose definitions say what of it they need in their own terms. What is true, the two lanes, saying where things come from, never deciding for the player's character, the language.
 - **`AGENTS.md`**: none ships. The user's word to every agent of one character's chats, or of one chat, except the narrator and Build's model jobs.
 - **`WORLD.md`**: this story's world, its standing facts. Read by the Author, the GM and you. Left out while it holds nothing but headings.
-- **`SIMULATION.md`**: how the game side is run: what leads when the story, the lore and the rules disagree, how binding the rules are, what is tracked closely or loosely, when the dice are rolled. Read by the Author, the GM, the keeper and you.
-- **`WRITING.md`**: how the reply is written: the preset as its contract, its language, the chat's own notes on writing (tense, person, length, what to avoid), and when the Author hands the prose to the narrator. Read by the Author and the narrator.
-- **`TURN.md`**: how a turn is run, step by step. Read by the Author. How each depth is run, and what a turn that is not an ordinary one asks, are workflows (below).
+- **`SIMULATION.md`**: how the game side is run: what leads when the story, the lore and the rules disagree, how binding the rules are, the engine lane settled every turn, what is tracked closely or loosely, when the dice are rolled, how a campfire's referee rules. Read by the Author, the GM, the GM's assistants, the keeper and you.
+- **`WRITING.md`**: how the reply is written: the preset as its contract, its language, lines that were spoken set down as spoken, the chat's own notes on writing (tense, person, length, what to avoid), and who writes the reply in each workflow. Read by the Author, the narrator and the editor.
+- **`TURN.md`**: what is true of every turn: choosing a workflow, the company and who owns what, speaking to the others and the shared windows, what the Author carries, the settle. Read by the Author. How each workflow is run, and what a turn that is not an ordinary one asks, are workflows (below).
 - **`PRESET.md`**: how the preset's prompt is cut into parts and which parts suit whom. Read by the Author and the mapper.
 
 A definition's `reads:` can name a file of any name, and `stack.instructions` adds files to agents' stacks (below).
@@ -39,7 +39,7 @@ A definition's `reads:` can name a file of any name, and `stack.instructions` ad
 
 A workflow is a turn's instructions for one way of running it, or for one kind of turn, in a file of its own, `<name>.md`, in the workflows folder of its level: `workflows/` in a chat's own files and in a character's, `.workflows/` at the global level (dotted, as every global guidance folder is). The shipped ones are read from `workflows/`. The nearest file of a name is in force, as with every other file. Its header says how it reaches the Author:
 
-- `when:` one line on when it fits. Each workflow with one is listed in the Author's opening; the Author chooses one for the turn, loads it with `workflow`, and marks each of its phases as it enters it. The composer's Depth control offers these by name, each with its `when:` line, and the player's pick is told to the Author. Shipped: `direct`, `assisted` and `full`, the three depths.
+- `when:` one line on when it fits. Each workflow with one is listed in the Author's opening; the Author chooses one for the turn, loads it with `workflow`, and marks each of its phases as it enters it. The composer's Depth control offers these by name, each with its `when:` line, and the player's pick is told to the Author. Shipped: `line` (one trusted character's words are the reply), `scene` (something must be right and nobody who matters chooses), `production` (the story turns: outline, the campfire, the narrator and the editor), `skip` (time passes) and `ruling` (a question out of character).
 - `situations:` the situations that hand it whole to the Author's briefing: the kind of turn (`swipe`, `regenerate`, `continue`, `impersonate`), what happened since the last (`edit`, `delete`, `unplayed` and others), and those RPE names for a turn (`group`, `request`, `prefill`, `no-premise`, `base-older`, `growth`). Shipped: one for each turn that is not an ordinary one, `swipe` (on a swipe or a regenerate) and `delete` (when turns were deleted) among them.
 - `phases:` its phases in order, each a name and one line; a phase can name skills, which it gives the Author whole as it is entered.
 
@@ -108,7 +108,7 @@ What does not belong: the lore (it lives in the user's books and the world's lor
 `TURN.md` is the Author's process. Every turn runs by it, so a change here changes every turn of every chat at that level.
 
 - Change the one thing the user wants, in the shipped file's own manner, and leave the rest as it is.
-- The depths the Depth control offers are workflows (`direct`, `assisted`, `full`), not parts of `TURN.md`. To change how a depth is run, change its workflow; a workflow with a `when:` line added at a level is offered by the control there.
+- The workflows the Depth control offers (`line`, `scene`, `production`, `skip`, `ruling`) are files of their own, not parts of `TURN.md`. To change how one is run, change its workflow; a workflow with a `when:` line added at a level is offered by the control there.
 - Several shipped reminders name `TURN.md` as the file they remind of. Switching it off, or cutting the step a reminder leans on, quietens that reminder. Say so when a change would.
 - Say a thing once. An instruction written in `TURN.md` and in another file says it twice, and the two drift apart.
 - What does not belong: the world's facts (`WORLD.md`), the prose (`WRITING.md`), the game's rules (`SIMULATION.md`), and direction for one turn, which the user gives in the chat.

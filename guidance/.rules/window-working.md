@@ -1,7 +1,7 @@
 ---
 description: Tells an agent that works for the Author, or the Assistant, once in a turn, when the answers to its own calls have grown past the size the header names, so that it lets go of what it has taken what it needed from. `ALL-AGENTS.md` is the home of what a window is and how it is kept; this only reminds, and its text stands by itself. Change the number in the header and the reminder follows.
 title: A window grown heavy in the work
-agents: [gm, author-assistant, keeper, historian, assistant]
+agents: [gm, gm-assistant, director, author-assistant, keeper, historian, assistant]
 fact: window.resultTokens > 15000
 at: after-message
 repeat: once per turn
