@@ -33,4 +33,4 @@ retention:
 # The tokens an agent's fixed list of tools should come to, the tools that write the reply left out.
 # A list past it is marked on the Agents page and still runs.
 tools:
-  fixedTokens: 9000
+  fixedTokens: 9500
