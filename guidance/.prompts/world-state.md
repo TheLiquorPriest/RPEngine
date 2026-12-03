@@ -1,5 +1,5 @@
 ---
-description: The layout of the world state the Author is given at the start of every turn, and the words of every line of the world's tree, wherever it is shown (the world state, the turn's folder, world_query). Each part of the layout appears only when there is something in it; take a part out, or move it, and the world state follows. Each line below words one kind of line; change the words freely, and a kind whose line is deleted is not shown. An agent given the scene or what is due by name (world:scene, world:due) when nothing is in it is given that part with the line horizon_none or due_none, which says so. At hand, a thing that holds more than the setting worldState.foldTokens allows is given closed, with the line folded naming what is in it; delete that line and every thing at hand is given open. It lays recorded values out; it asks for nothing.
+description: The layout of the world state the Author is given at the start of every turn, and the words of every line of the world's tree, wherever it is shown (the world state, the turn's folder, world_query). Each part of the layout appears only when there is something in it; take a part out, or move it, and the world state follows. Its first part names the reality the scene is in, and appears only where the chat holds more than one. Each line below words one kind of line; change the words freely, and a kind whose line is deleted is not shown. An agent given the scene or what is due by name (world:scene, world:due) when nothing is in it is given that part with the line horizon_none or due_none, which says so. At hand, a thing that holds more than the setting worldState.foldTokens allows is given closed, with the line folded naming what is in it; delete that line and every thing at hand is given open. It lays recorded values out; it asks for nothing.
 lines:
   level_world: '{{#name}}{{name}} {{/name}}[{{id}}] (world){{#reflection}} — {{parts}}{{/reflection}}{{^reflection}} — nothing is recorded in it yet{{/reflection}}{{#opens}} [opened by world_query at {{ref}}]{{/opens}}'
   level_place: '{{name}} [{{id}}] (place){{#reflection}} — {{parts}}{{/reflection}}{{#opens}} [opened by world_query at {{ref}}]{{/opens}}'
@@ -69,6 +69,10 @@ lines:
 keys:
   time_zone: time zone
 ---
+{{#reality}}
+The scene is in {{name}} [{{id}}], a reality of the world {{world.name}}: the world state is of that reality alone. The chat holds others, which realities lists.
+
+{{/reality}}
 {{#horizon}}
 ### At hand
 

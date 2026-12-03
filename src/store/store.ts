@@ -3835,6 +3835,14 @@ export class UserStore {
   }
 
   /**
+   * The tree over a state read from this user's chats in a reality the scene is not in (`inReality`, plan §6.6), held with that state
+   * as every tree is: a reading of another reality that keeps its state finds the same tree again.
+   */
+  viewIn(state: StoreState): TreeView {
+    return this.store.viewOf(state);
+  }
+
+  /**
    * A chat's current state as a job of his (no turn) sees it (R-26): his job's own changes so far on top of the chat's head, in the
    * order recorded, each checked again there, as `addOwnerChanges` checks a job's next ones; nobody else sees them until the job ends.
    * With no job, or none of its changes applied, the head's state.

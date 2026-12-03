@@ -14,7 +14,7 @@ import type { MapConfig } from "../shared/map-config";
 import type { GridMoves, MapView } from "./map/ports";
 import type { UserStore } from "../store/store";
 import type { FoldEnv } from "../store/fold";
-import type { ChangeInput, Lane, StoreState } from "../store/types";
+import type { ChangeInput, Lane, RealityId, StoreState } from "../store/types";
 import type { Part } from "../store/words";
 import type { WorldService } from "../worlds/service";
 import { type ReceiptKeeper, receiptOf } from "./receipt";
@@ -377,6 +377,11 @@ export interface Call extends AreaCall {
   settings: IfaceSettings;
   /** The words of the world's tree (the world state's part), for an answer that shows part of the tree. */
   tree: Part;
+  /**
+   * The reality the call reads and writes (plan §6.6), by id, where its `reality` argument named one (`withReality`); absent, the
+   * scene's, read and written as before realities.
+   */
+  reality?: RealityId;
 }
 
 /** The words every answer is given in, read once for the list of tools: the answers' lines and the tree's part. */

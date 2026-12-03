@@ -4,6 +4,7 @@ format: lines
 ---
 no_chat: There is no chat {{id}} in the engine's records.{{#exist}} There are: {{exist}}.{{/exist}}
 no_turn: There is no turn {{id}} in this chat.{{#exist}} Its latest are: {{exist}}.{{/exist}}
+no_reality: There is no reality {{id}} in this chat that this call can reach.{{#exist}} There are: {{exist}}.{{/exist}} Nothing was read or written.
 scope_gone: This call belongs to {{what}} {{id}}, which takes no more changes: its staged changes were dropped, or its run has ended. Nothing was recorded.
 turn_joined: Turn {{id}} was joined to turn {{into}}, which holds its changes now; turn {{id}} itself is not read, so how things stand is not shown. Address turn {{into}}.
 engine_fault: {{tool}} failed in the engine, not in your call: the fault is in RPE's log. Nothing was recorded.
@@ -171,6 +172,21 @@ carried_unknown: Turn {{turn}}'s old record has no part {{part}}.{{#near}} Near:
 carried_cut: {{part}} goes on past {{to}} of {{of}} characters: send from {{to}} to read on.
 worlds_none: {{tool}} works on the player's worlds, and none can be reached from this run, so nothing was read or written.
 world_not_named: No world is named, and this chat plays none: name one with world.
+realities_scene: The scene is in {{reality}}.
+reality_open_one: reality_open opens a reality from a stored world (world) or as a copy of a reality as it stood at a turn (from): give one of the two.
+reality_no_world: There is no stored world {{world}}.{{#worlds}} There are: {{worlds}}.{{/worlds}}
+reality_no_turn: No turn of this line has ended yet, so {{reality}} cannot be copied as it stood after one.
+reality_opened: {{reality}} is open, {{#world}}as the world {{world}} starts{{/world}}{{#from}}a copy of {{from}} as it stood at the end of turn {{turn}}{{/from}}, with its own clock.{{#scene}} The scene is in it now.{{/scene}}{{^scene}} The scene stays where it was; travel brings people there.{{/scene}}
+reality_not_opened: {{name}} was not opened: nothing was recorded.
+travelled: Operation {{n}} ({{op}}): {{who}} went from {{from}} to {{to}}, arriving at {{at}}{{#carried}} with {{carried}}{{/carried}}. In {{from}} they stay known, marked away, and own what they owned there.{{#scene}} The scene is in {{to}} now.{{/scene}}
+travel_same: Operation {{n}} ({{op}}): {{reality}} is the reality this call is in, which they travel from; to names where they go.
+store_missing_kinds: {{#n}}Operation {{n}} ({{op}}): {{/n}}the world of {{reality}} defines no kind {{kinds}}, of which a traveller or a thing carried is, so nothing travelled. carry can leave such a thing behind.
+store_missing_traveller: {{#n}}Operation {{n}} ({{op}}): {{/n}}{{who}} is not present in {{reality}} to travel from it, so nothing travelled.
+store_not_carried: {{#n}}Operation {{n}} ({{op}}): {{/n}}no traveller wears or holds {{thing}}, so nothing travelled: carry names only what they wear or hold.
+store_id_taken: {{#n}}Operation {{n}} ({{op}}): {{/n}}in {{reality}} another already goes by {{id}}, so nothing travelled: as gives the traveller another id there.
+store_same_reality: {{#n}}Operation {{n}} ({{op}}): {{/n}}it goes from {{reality}} to {{reality}}, so it did not apply.
+store_unknown_reality: {{#n}}Operation {{n}} ({{op}}): {{/n}}the reality {{reality}} is not open on this line, so it did not apply.
+store_reality_open: {{#n}}Operation {{n}} ({{op}}): {{/n}}the reality {{reality}} is open already, so it did not apply.
 world_no_chat: {{tool}} read with source playing works on a chat's play, and this run belongs to no chat: read the draft or a revision of the world you name instead, or talk in a chat.
 world_not_found: {{why}}
 world_conflict: {{why}} The draft is as it now stands in the answer's data; write again on it.
