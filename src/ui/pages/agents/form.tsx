@@ -16,7 +16,7 @@ import { errorWords } from "../../words";
 import { EFFORTS } from "../../halted";
 import { guidanceFolder } from "../files/kinds";
 import { filesCalls, readWhole, type WriteLevel, writeLevels } from "../files/model";
-import { type Header, type HeaderMap, type HeaderSet, type HeaderValue, readHeader, rewrite, splitFile } from "../../../shared/definition-file";
+import { type Header, type HeaderMap, type HeaderSet, type HeaderValue, readHeader, renamed, rewrite, splitFile } from "../../../shared/definition-file";
 import { namedOf } from "./profiles-view";
 import { MODE_WORDS, SET_MODES } from "./skills";
 
@@ -103,6 +103,11 @@ export function draftOf(header: Header, agent: Pick<ListedDefinition, "descripti
     limits,
     skills,
   };
+}
+
+/** A copy of a definition as a new agent of his for every chat: its file under the new name, its header naming it so from the start. */
+export function copyOf(text: string, name: string): { path: string; text: string } {
+  return { path: `@global/${guidanceFolder("global", "agents")}/${name}.md`, text: renamed(text, name) };
 }
 
 /** Why a limit as typed cannot be written; null where it can (blank: none). */
@@ -319,8 +324,11 @@ export function AgentForm(props: AgentFormProps) {
     press("copy", async () => {
       const name = copyAs.trim();
       if (name === "") throw new Error("Name the new agent.");
-      const made = await files.copy(agent.path, `@global/${guidanceFolder("global", "agents")}/${name}.md`);
-      setSaid(`Copied to ${made.path}: a new agent of yours named ${name}; open its file to change its name field.`);
+      if (props.agents.some((a) => a.name === name)) throw new Error(`An agent named ${name} is in force already: choose another name.`);
+      if (file.value === null) throw new Error("Its file is still being read.");
+      const made = copyOf(file.value, name);
+      const written = await files.save(made.path, "global", made.text);
+      setSaid(`Copied to ${written.file?.path ?? made.path}: a new agent of yours named ${name}.`);
       props.onChanged();
     });
   const apply = (): void =>

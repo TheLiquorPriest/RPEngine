@@ -9,7 +9,7 @@ import type { ListedDefinition, RegisteredTool } from "rp-harness/contract";
 import type { Handed } from "../../src/shared/api";
 import { readHeader, rewrite } from "../../src/shared/definition-file";
 import { sortedAgents, toolStanding } from "../../src/ui/pages/agents";
-import { draftOf, headerChanges, limitProblem } from "../../src/ui/pages/agents/form";
+import { copyOf, draftOf, headerChanges, limitProblem } from "../../src/ui/pages/agents/form";
 import { HandedView, type HandedViewProps, levelOfPath, reachedFamilies, toolPlaces } from "../../src/ui/pages/agents/handed";
 import { chosenWrites, fieldWords, levelsWords, profileNameProblem, sourceWords } from "../../src/ui/pages/agents/profiles";
 import { agentGroups } from "../../src/ui/pages/agents/table";
@@ -111,6 +111,12 @@ describe("the whole form", () => {
     expect(headerChanges(header, { ...draft, skills: {} }, new Set(["skills"]))).toEqual({ skills: null });
     expect(limitProblem("calls", "1.5")).toContain("whole number above 0");
     expect(limitProblem("calls", "100000")).toBeNull();
+  });
+
+  test("Make a copy writes the new agent at his level with its new name in its header, every other line as it was", () => {
+    const made = copyOf(FILE, "arbiter-quick");
+    expect(made.path).toBe("@global/.agents/arbiter-quick.md");
+    expect(made.text).toBe(FILE.replace("name: arbiter\n", "name: arbiter-quick\n"));
   });
 });
 

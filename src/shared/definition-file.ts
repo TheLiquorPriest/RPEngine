@@ -3,7 +3,8 @@
 // not changed stays as it was, with its comments; a comment above a field stays above it; a field taken out loses its own lines only. A list keeps the
 // form it was written in (one line or a block), and is written as a block where one line cannot hold it; a map is written as a block, an entry of a block
 // map that is not changed keeping its lines. Fields are taken by name, so a field RPH does not read yet is written as any other. The Agents page's form
-// and the Assistant's agent_save both make the file this way. Plain code, no YAML library: the page runs it in the browser.
+// and the Assistant's agent_save both make the file this way. A copy made under a new name (`renamed`) is the one write of `name`: a new name is a new
+// agent. Plain code, no YAML library: the page runs it in the browser.
 
 const OPEN = /^---[ \t]*\n/;
 const CLOSE = /(^|\n)---[ \t]*(\n|$)/;
@@ -386,7 +387,14 @@ function fieldLines(field: string, value: HeaderValue, old: readonly string[] | 
  * The file with each field of `set` written into its header (null takes the field out) and, where `body` is given, its text replaced. A field whose
  * value is what the header already says keeps its lines; a changed one is written where it stands; a new one goes at the header's end.
  */
-export function rewrite(file: string, set: HeaderSet, body?: string): string {
+export const rewrite: (file: string, set: HeaderSet, body?: string) => string = written;
+
+/** The file as a copy of it under another name: its header's `name:` is `name`, where it stands (at the header's end where it has none), every other line as it was. */
+export function renamed(file: string, name: string): string {
+  return written(file, { name });
+}
+
+function written(file: string, set: Readonly<Record<string, HeaderValue | null>>, body?: string): string {
   const source = parts(file);
   let lines = source.lines;
   for (const [field, value] of Object.entries(set) as [string, HeaderValue | null][]) {
