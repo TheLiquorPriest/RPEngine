@@ -8,7 +8,7 @@ effort: low
 # Its place in the company and its line of work, which a profile's tier and lane rows select it by: the Author's staff, of no one lane.
 tier: staff
 lane: none
-tools: [lore_read, lore_index_write, window, task]
+tools: [lore_read, lore_index_write, window, task, tool_search]
 # The Assistant's families of tools are offered in a talk alone, and none of them is the indexer's work; nor is workflow, the Author's, which follows a turn's workflows.
 out_of_reach: [reply, workflow, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, player, gm_desk, lore_owner, service, storage, docs]
 # It loads no skill: its body says how an entry is indexed.
