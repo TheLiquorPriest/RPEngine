@@ -134,7 +134,7 @@ describe("perceived-since", () => {
   });
 });
 
-/** The invented world with what one person may see of another: a description anyone sees, a vow nobody but the GM does; Shade, whom the world hides, in the common room; a letter on Wren nobody sees. */
+/** The invented world with what one person may see of another: a description anyone sees, a vow nobody but the GM does; Shade, whom the world hides, in the common room; a letter on Wren nobody sees; and Corvin, a stranger to Bram, shown only to those who know him, with a lantern anyone sees and a home that would say who he is. */
 function seenWorld(): WorldDoc {
   const world = inventedWorld();
   world.kinds.character = { ...world.kinds.character, id: "character", label: "Character", extends: "person", fields: { description: { type: "text", label: "Looks", visibility: "public" }, vow: { type: "text", label: "Vow", visibility: "secret" } } } as WorldDoc["kinds"][string];
@@ -142,18 +142,20 @@ function seenWorld(): WorldDoc {
   if (wren !== undefined) wren.fields = { ...wren.fields, vow: "VOW-SENTINEL to burn the letter unread" };
   world.entities.shade = { id: "shade", kind: "character", name: "Shade", tier: "background", visibility: "secret", fields: { place: "common_room", description: "SHADE-SENTINEL a figure in the rafters" }, relations: [] } as WorldDoc["entities"][string];
   world.entities.letter = { id: "letter", kind: "item", name: "LETTER-SENTINEL Sealed letter", tier: "background", visibility: "secret", fields: {}, relations: [{ type: "in", to: "wren" }] } as WorldDoc["entities"][string];
+  world.entities.corvin = { id: "corvin", kind: "character", name: "CORVIN-SENTINEL", tier: "background", visibility: "known_by", fields: { place: "common_room", home: "lamp_ladle", description: "A tall man in a tar-black coat.", vow: "VOW-SENTINEL to find the courier" }, relations: [] } as WorldDoc["entities"][string];
+  world.entities.lantern = { id: "lantern", kind: "item", name: "Hooded lantern", tier: "background", fields: {}, relations: [{ type: "in", to: "corvin" }] } as WorldDoc["entities"][string];
   return world;
 }
 
 describe("present", () => {
-  test("who is here, by name and casting, with what Bram can see of them; nobody absent, hidden or of Bram's own", async () => {
+  test("who is here, by name and casting, with what Bram can see of them; a stranger unnamed; nobody absent, hidden or of Bram's own", async () => {
     const b = await openBench({ tokens: tokensOf }, seenWorld());
     const turn = await b.t.begin();
-    expect((await b.call("cast_update", { operations: [{ op: "cast", who: "Bram", as: "principal" }, { op: "cast", who: "Wren", as: "principal" }, { op: "cast", who: "Odile", as: "supporting" }] }, turn.id)).error).toBeUndefined();
+    expect((await b.call("cast_update", { operations: [{ op: "cast", who: "Bram", as: "principal" }, { op: "cast", who: "Wren", as: "principal" }, { op: "cast", who: "Odile", as: "supporting" }, { op: "cast", who: "CORVIN-SENTINEL", as: "extra" }] }, turn.id)).error).toBeUndefined();
     // What is in Wren's own record and mind: none of it is Bram's to see.
     expect((await b.call("perceive", { perceptions: [{ who: "Wren", reach: "whole", content: "WREN-ONLY Odile's lantern went out in the cellar." }] }, turn.id)).error).toBeUndefined();
     await b.t.tie(turn);
-    const [view] = await castViews(["present"], input(b, { present: ["Bram", "Wren", "Shade", "Pell"], own: own() }));
+    const [view] = await castViews(["present"], input(b, { present: ["Bram", "Wren", "CORVIN-SENTINEL", "Shade", "Pell"], own: own() }));
     const text = view?.text ?? "";
     expect(text).toStartWith("### Who is here with you");
     // What the world shows anyone of Wren: her public fields, each by its label, a reference by the name of what it names.
@@ -161,9 +163,11 @@ describe("present", () => {
     expect(text).toMatch(/^- Looks: A courier with mud on her boots\.$/m);
     expect(text).toMatch(/^- Home: The Lamp and Ladle$/m);
     expect(text).toMatch(/^- On them: Grey cloak, Coin purse, Satchel$/m);
+    // Corvin, whom the world does not hide and Bram does not know: someone there, by his description and what can be seen on him, and nothing that says who he is.
+    expect(text).toContain("\n\nSomeone you do not know\n- Looks: A tall man in a tar-black coat.\n- On them: Hooded lantern\n\nPell");
     // A name the world holds nobody for: the stage named them, so they are given by name alone.
     expect(text).toMatch(/\n\nPell$/);
     // Bram himself, Odile who is not here, Shade whom the world hides, the letter nobody sees, Wren's vow and her mind: none of them.
-    for (const never of ["Keeps the inn.", "Odile", "Shade", "SHADE-SENTINEL", "LETTER-SENTINEL", "VOW-SENTINEL", "WREN-ONLY"]) expect(text).not.toContain(never);
+    for (const never of ["Keeps the inn.", "Odile", "Shade", "SHADE-SENTINEL", "LETTER-SENTINEL", "VOW-SENTINEL", "WREN-ONLY", "CORVIN-SENTINEL", "extra"]) expect(text).not.toContain(never);
   });
 });

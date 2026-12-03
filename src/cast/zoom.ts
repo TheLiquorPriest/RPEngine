@@ -228,10 +228,13 @@ export function sideFields(reading: OwnReading, character: Character): Record<st
  * casting where the cast holds them, and what the character can see of them as the world state holds them: the life state the
  * character takes them to be in where it is not alive, each field of theirs the world shows the character (a name for a reference,
  * where the character may see what it names), and the things on them the character may see, by name. What may be seen is the world's
- * rule (`engine/visibility.ts`), read for the world's person the character is: a person of the world the character may not see is
- * not given at all, as the player's views leave them out. A character the world holds no person for sees what is public and no more,
- * and nobody's life state. A name the world holds nobody for, or several, is given by name and casting alone: the stage named them.
- * Nothing of anyone's record is read but their casting: not their mind, not the Author's line for them.
+ * rule (`engine/visibility.ts`), read for the world's person the character is. Someone the world shows only to those who know them,
+ * and the character does not, is a stranger: given unnamed (`stranger`), with no casting, by their description where the world shows
+ * it to anyone who sees them, the state they seem to be in and what can be seen on them, and nothing else that would say who they
+ * are. Someone the world hides (secret, or not yet found) is not given at all, as the player's views leave them out. A character the
+ * world holds no person for knows nobody, sees what is public and no more, and nobody's life state. A name the world holds nobody
+ * for, or several, is given by name and casting alone: the stage named them. Nothing of anyone's record is read but their casting:
+ * not their mind, not the Author's line for them.
  */
 export function presentSeen(reading: OwnReading, character: Character, present: readonly string[]): JsonObject[] {
   const { store, user, chats, record } = reading;
@@ -255,17 +258,23 @@ export function presentSeen(reading: OwnReading, character: Character, present: 
     }
     if (them === viewer) continue;
     const seen = seenOf(ctx, viewer, them);
-    if (seen !== null) out.push({ ...head, ...seen });
+    if (seen !== null) out.push(seen.stranger === true ? seen : { ...head, ...seen });
   }
   return out;
 }
 
-/** What `viewer` (null: nobody the world holds) can see of the world's person `them`, as layout fields; null where it may not see them at all. */
+/**
+ * What `viewer` (null: nobody the world holds) can see of the world's person `them`, as layout fields: all the world shows it of
+ * someone it knows; of a stranger, marked so, only what shows who is there and not who they are; null where it may not see them.
+ */
 function seenOf(ctx: ReadContext, viewer: string | null, them: string): JsonObject | null {
   const { registry, world, state } = ctx;
   const sees = (id: string): boolean => (viewer !== null ? canSeeEntity(registry, world, state, viewer, id) : Object.hasOwn(state.entities, id) && !isGone(state, id) && !isDiscoverable(world, state, id) && entityVisibility(world, state, id) === "public");
   const person = state.entities[them];
-  if (person === undefined || !sees(them)) return null;
+  if (person === undefined || isGone(state, them)) return null;
+  const known = sees(them);
+  // Not known, and not hidden: shown only to those who know them, so seen by anyone as someone there.
+  if (!known && (isDiscoverable(world, state, them) || entityVisibility(world, state, them) !== "known_by")) return null;
   const life = viewer === null ? ALIVE : lifeKnownTo(state, them, viewer);
   const words = (def: Pick<FieldDef, "type" | "of">, value: JsonValue | undefined): string | null => {
     if (Array.isArray(value)) {
@@ -281,14 +290,17 @@ function seenOf(ctx: ReadContext, viewer: string | null, them: string): JsonObje
     if (typeof value === "string") return value.trim() === "" ? null : value;
     return typeof value === "number" || typeof value === "boolean" ? String(value) : null;
   };
-  const fields: JsonObject[] = Object.entries(person.fields).flatMap(([key, value]) => {
+  // A stranger's fields: their description alone, where the world shows it to anyone who sees them.
+  const shown = known ? Object.entries(person.fields) : Object.entries(person.fields).filter(([key]) => key === "description");
+  const fields: JsonObject[] = shown.flatMap(([key, value]) => {
     const def = fieldDef(registry, world, person.kind, key);
-    if (def === undefined || !(viewer !== null ? canSeeField(registry, world, state, viewer, them, key) : visibilityOf(def.visibility) === "public")) return [];
-    const said = words(def, value);
-    return said === null ? [] : [{ label: def.label ?? key, value: said }];
+    const visible = known ? def !== undefined && (viewer !== null ? canSeeField(registry, world, state, viewer, them, key) : visibilityOf(def.visibility) === "public") : visibilityOf(def?.visibility) === "public";
+    const said = visible ? words(def ?? { type: "text" }, value) : null;
+    return said === null ? [] : [{ label: def?.label ?? key, value: said }];
   });
   const on = contentsOf(state, them).flatMap((id) => (!isGone(state, id) && sees(id) ? (state.entities[id]?.name ?? []) : []));
   return {
+    ...(known ? {} : { stranger: true }),
     ...(life !== ALIVE ? { reads: lifeStateOf(world, life).reads } : {}),
     ...(fields.length > 0 ? { seen: { items: fields } } : {}),
     // A list given as an object's own value (`.`): a block on it shows once, and `{{on}}` puts it in joined.
