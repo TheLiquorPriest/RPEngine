@@ -2,8 +2,9 @@
 // away in the reality it leaves (`AWAY_FIELD`, with the id it goes by there in `AWAY_AS_FIELD` where `as` gives another), where it stays
 // known, owning what it owned; and is present in the reality it goes to,
 // the travellers at the place named, the things held as they were held. Where the reality it goes to holds no entity of its id, it is
-// made there from its state in the reality it leaves; where it holds its own, left there on an earlier travel, that one is brought back
-// as the traveller is now: every field its kind there defines taken from the reality it leaves (`broughtBack`).
+// made there from its state in the reality it leaves; where it holds its own (one left there on an earlier travel, or, in a reality of
+// the same world, the one there by its id), that one is brought back as the traveller is now, no longer away: every field its kind
+// there defines taken from the reality it leaves (`broughtBack`). A return never makes a second person.
 // Nothing here changes a state it is given: it answers the two worlds as they stand after the act, or why the act does not apply.
 
 import type { JsonObject } from "../shared/json";
@@ -11,7 +12,7 @@ import type { EntityId } from "../shared/ids";
 import type { RelationInstance, WorldDoc } from "../shared/world";
 import { own } from "./pack-kit";
 import type { Registry } from "./registry-impl";
-import { AWAY_AS_FIELD, AWAY_FIELD, awayTo, isGone, kindDef, kindFields } from "./scope";
+import { AWAY_AS_FIELD, AWAY_FIELD, awayAs, awayTo, isGone, kindDef, kindFields } from "./scope";
 import type { EntityState, WorldState } from "./state";
 
 /** One side of an act of travel: the reality's id, its world state and its world document. */
@@ -21,12 +22,17 @@ export interface TravelSide {
   doc: WorldDoc;
 }
 
-/** Who travels, to which place, with what (absent: all each one wears and holds), and the id each takes where another holds its own. */
+/**
+ * Who travels, to which place, with what (absent: all each one wears and holds), and the id each takes where another holds its own.
+ * `selves`: an entity `as` does not name goes back to its own self left there under another id, where one such left there goes by its id
+ * now (`awayAs`); the act then names that id in `moved`, so that what is recorded names each id in `as` and is read as it was recorded.
+ */
 export interface TravelAct {
   who: readonly EntityId[];
   at: string;
   carry?: readonly EntityId[];
   as?: Readonly<Record<EntityId, EntityId>>;
+  selves?: boolean;
 }
 
 /** Why an act does not apply: a code and its values, never words. */
@@ -81,7 +87,8 @@ function carried(world: WorldState, who: ReadonlySet<EntityId>, carry: readonly 
 /**
  * Travel from one reality to another (plan §6.6), as one act. Refused, with nothing changed, where a traveller is not in `from` (or is
  * away from it), a thing named to carry is not carried, the world of `to` does not define the kind of a traveller or of a thing it
- * carries (`missing_kinds`, naming each), or `to` holds another entity under an id one of them would take (`id_taken`).
+ * carries (`missing_kinds`, naming each), or `to` holds another entity under an id one of them would take (`id_taken`): one that is not
+ * its own self there (`ownSelf`).
  */
 export function travel(registry: Registry, from: TravelSide, to: TravelSide, act: TravelAct): Travelled | TravelRefused {
   const fe = from.world.entities;
@@ -93,13 +100,15 @@ export function travel(registry: Registry, from: TravelSide, to: TravelSide, act
   const moving = [...act.who, ...things];
   const lacking = [...new Set(moving.map((id) => (fe[id] as EntityState).kind).filter((kind) => kindDef(registry, to.doc, kind) === undefined))].sort();
   if (lacking.length > 0) return { code: "missing_kinds", values: { kinds: lacking, reality: to.id } };
-  // The id each takes where it goes: its own, or the one `as` names; one held there by another than its own left there before is taken.
-  const idOf = new Map(moving.map((id) => [id, act.as?.[id] ?? id] as const));
+  // The id each takes where it goes: the one `as` names, its own self's there (with `selves`), or its own; one held there by another than its own self is taken.
+  const selves = act.selves === true ? selvesLeft(te, moving) : new Map<EntityId, EntityId>();
+  const idOf = new Map(moving.map((id) => [id, act.as?.[id] ?? selves.get(id) ?? id] as const));
+  const sameWorld = from.doc.id === to.doc.id;
   const back = new Set<EntityId>();
   for (const [id, target] of idOf) {
     const there = own(te, target);
     if (there === undefined) continue;
-    if (awayTo(there) !== from.id) return { code: "id_taken", values: { id: target, reality: to.id } };
+    if (!ownSelf(there, target, id, from.id, sameWorld)) return { code: "id_taken", values: { id: target, reality: to.id } };
     back.add(id);
   }
   if (new Set(idOf.values()).size !== idOf.size) return { code: "id_taken", values: { id: [...idOf.values()].find((t, i, all) => all.indexOf(t) !== i) ?? "", reality: to.id } };
@@ -146,6 +155,29 @@ export function travel(registry: Registry, from: TravelSide, to: TravelSide, act
     to: { ...to.world, entities: toEntities },
     moved: moving.map((id) => ({ id, as: idOf.get(id) as EntityId, made: !back.has(id) })),
   };
+}
+
+/**
+ * Whether `there`, the entity under `target` in the reality one travels to, is the traveller's own self (the lead's ruling: one who comes
+ * back is the same person, by the same id). Left there away: where it went to the reality the traveller comes from, or where it goes by
+ * the traveller's id now, wherever it went. Present there: where it holds the traveller's own id and both realities are of one world,
+ * which hold the same people by the same ids (a copy of a reality among them). Otherwise it is another.
+ */
+function ownSelf(there: EntityState, target: EntityId, id: EntityId, fromId: string, sameWorld: boolean): boolean {
+  const went = awayTo(there);
+  if (went === null) return sameWorld && target === id;
+  return went === fromId || awayAs(target, there) === id;
+}
+
+/** For each id moving, the one entity of `entities` left there away under another id that goes by that id now (`awayAs`), where exactly one does. */
+function selvesLeft(entities: Readonly<Record<EntityId, EntityState>>, moving: readonly EntityId[]): Map<EntityId, EntityId> {
+  const wanted = new Set(moving);
+  const found = new Map<EntityId, EntityId[]>();
+  for (const [eid, e] of Object.entries(entities)) {
+    const as = awayAs(eid, e);
+    if (as !== null && as !== eid && wanted.has(as)) found.set(as, [...(found.get(as) ?? []), eid]);
+  }
+  return new Map([...found].filter(([, ids]) => ids.length === 1).map(([as, ids]) => [as, ids[0] as EntityId]));
 }
 
 /**

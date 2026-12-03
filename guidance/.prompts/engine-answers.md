@@ -178,7 +178,7 @@ reality_no_world: There is no stored world {{world}}.{{#worlds}} There are: {{wo
 reality_no_turn: No turn of this line has ended yet, so {{reality}} cannot be copied as it stood after one.
 reality_opened: {{reality}} is open, {{#world}}as the world {{world}} starts{{/world}}{{#from}}a copy of {{from}} as it stood at the end of turn {{turn}}{{/from}}, with its own clock.{{#scene}} The scene is in it now.{{/scene}}{{^scene}} The scene stays where it was; travel brings people there.{{/scene}}
 reality_not_opened: {{name}} was not opened: nothing was recorded.
-travelled: Operation {{n}} ({{op}}): {{who}} went from {{from}} to {{to}}, arriving at {{at}}{{#carried}} with {{carried}}{{/carried}}. In {{from}} they stay known, marked away, and own what they owned there.{{#scene}} The scene is in {{to}} now.{{/scene}}
+travelled: Operation {{n}} ({{op}}): {{who}} went from {{from}} to {{to}}, arriving at {{at}}{{#carried}} with {{carried}}{{/carried}}. In {{from}} they stay known, marked away, and own what they owned there.{{#back}} In {{to}} they came back as themselves, no longer away and no second person: {{back}}.{{/back}}{{#scene}} The scene is in {{to}} now.{{/scene}}
 travel_same: Operation {{n}} ({{op}}): {{reality}} is the reality this call is in, which they travel from; to names where they go.
 store_missing_kinds: {{#n}}Operation {{n}} ({{op}}): {{/n}}the world of {{reality}} defines no kind {{kinds}}, of which a traveller or a thing carried is, so nothing travelled. carry can leave such a thing behind.
 store_missing_traveller: {{#n}}Operation {{n}} ({{op}}): {{/n}}{{who}} is not present in {{reality}} to travel from it, so nothing travelled.

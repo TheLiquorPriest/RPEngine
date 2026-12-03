@@ -231,17 +231,29 @@ const travelDef: WriteDef = {
         carry.push(found.id);
       }
     }
+    // `as` by traveller: each named as `who` names them, by name or id.
     const asSaid = o.args.as;
-    const as: Record<EntityId, EntityId> = typeof asSaid === "string" && asSaid.trim() !== "" && who.length === 1 ? { [who[0] as EntityId]: asSaid.trim() } : isRecord(asSaid) ? Object.fromEntries(Object.entries(asSaid).filter((e): e is [string, string] => typeof e[1] === "string" && e[1] !== "")) : {};
-    // The act as the store will apply it, tried first on the state the call reads: refused here, nothing is recorded.
-    const act = travelAct(r.registry, { id: from, world: o.draft.w.state, doc: r.doc }, { id: to.id, world: there.state.world, doc: there.doc }, { who, at: place.id, ...(carry !== undefined ? { carry } : {}), as });
+    const as: Record<EntityId, EntityId> = {};
+    if (typeof asSaid === "string" && asSaid.trim() !== "" && who.length === 1) as[who[0] as EntityId] = asSaid.trim();
+    else if (isRecord(asSaid)) {
+      for (const [said, id] of Object.entries(asSaid)) {
+        if (typeof id !== "string" || id.trim() === "") continue;
+        const found = find(o, "as", "entity", false, said);
+        if (isUnread(found)) return found;
+        as[found.id] = id.trim();
+      }
+    }
+    // The act as the store will apply it, tried first on the state the call reads: refused here, nothing is recorded. One who goes back
+    // to a self left there under another id goes back to it (`selves`); the change names every such id in `as`, so the fold reads it so.
+    const act = travelAct(r.registry, { id: from, world: o.draft.w.state, doc: r.doc }, { id: to.id, world: there.state.world, doc: there.doc }, { who, at: place.id, ...(carry !== undefined ? { carry } : {}), as, selves: true });
     if ("code" in act) return travelRefused(o, to, act.code, act.values);
     const scene = o.args.scene === true;
-    o.draft.recordStoreOp(o.n, o.op, "engine", o.prov, { op: STORE_OPS.travel, value: { who, from, to: to.id, at: place.id, ...(carry !== undefined ? { carry } : {}), ...(Object.keys(as).length > 0 ? { as } : {}), ...(scene ? { scene: true } : {}) } });
+    const taken = Object.fromEntries(act.moved.filter((m) => m.as !== m.id).map((m) => [m.id, m.as]));
+    o.draft.recordStoreOp(o.n, o.op, "engine", o.prov, { op: STORE_OPS.travel, value: { who, from, to: to.id, at: place.id, ...(carry !== undefined ? { carry } : {}), ...(Object.keys(taken).length > 0 ? { as: taken } : {}), ...(scene ? { scene: true } : {}) } });
     const went = act.moved.filter((m) => who.includes(m.id));
     const carried = act.moved.filter((m) => !who.includes(m.id));
     const fromText = realityText(open.find((x) => x.id === from) ?? { id: from, name: "" });
-    o.reply.line("travelled", { n: o.n, op: o.op, who: textOf(went.map((m) => named(r, m.id))), from: fromText, to: realityText(to), at: `${place.name} [${place.id}]`, carried: textOf(carried.map((m) => named(r, m.id))), ...(scene ? { scene: true } : {}) });
+    o.reply.line("travelled", { n: o.n, op: o.op, who: textOf(went.map((m) => named(r, m.id))), from: fromText, to: realityText(to), at: `${place.name} [${place.id}]`, carried: textOf(carried.map((m) => named(r, m.id))), back: textOf(went.filter((m) => !m.made).map((m) => named(there, m.as))), ...(scene ? { scene: true } : {}) });
     o.after(() => ({ travelled: { from, to: to.id, at: place.id, moved: act.moved.map((m) => ({ id: m.id, ...(m.as !== m.id ? { as: m.as } : {}), made: m.made })), ...(scene ? { scene: true } : {}) } }));
     return undefined;
   },
