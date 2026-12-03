@@ -45,7 +45,8 @@ import { talkRoutes } from "./talk-routes";
 import { worldRoutes } from "./world-routes";
 import { type ChangeView, chatsReply, fileReply, folderReply, goOnAsk, goOnReply, haltedReply, letGoReply, requestReply, type RunView, settleReply, stopReply, type TurnFileEntry, turnReply, turnsReply, valuesShown, worldReply } from "./shapes";
 import { haltedShownOf } from "./resume";
-import { realitiesHeld, stateIn } from "../play/realities";
+import { realitiesHeld, realitiesShown, stateIn } from "../play/realities";
+import { awayTo } from "../engine/scope";
 import { FEEDBACK_CONFIRMED, FEEDBACK_CORRECTED, FEEDBACK_TOLD, NO_SESSION } from "./turns";
 
 /** What the world's tree shows when the page names nothing: the world, one level in, each level with its own values. */
@@ -677,12 +678,20 @@ export function turnRoutes(deps: TurnRoutesDeps) {
         const at = query.at ?? WORLD_VIEW.at;
         const ref = view.resolve(at);
         if (ref === null) throw new RouteError(404, `Nothing in the world of chat ${params.chat} is called ${at}.`);
-        // The level asked for, then each level below it to the depth asked for, each with the values asked for.
-        const nodes: NodeView[] = [];
+        // The level asked for, then each level below it to the depth asked for, each with the values asked for. One who travelled from the
+        // reality the tree is of is away there, named with the reality they went to, as Browse's row names it.
+        let names: ReadonlyMap<string, string> | null = null;
+        const awayOf = (node: NodeView): { away?: string } => {
+          const went = node.kind === "entity" ? awayTo(view.state.world.entities[node.ref.slice("entity:".length)]) : null;
+          if (went === null) return {};
+          names ??= new Map(realitiesShown(view.state, turns.store.env.worlds).map((r) => [r.id, r.name]));
+          return { away: names.get(went) ?? went };
+        };
+        const nodes: (NodeView & { away?: string })[] = [];
         const walk = (level: string, down: number): void => {
           const node = view.node(level);
           if (node === null) return;
-          nodes.push({ ...node, values: values === "none" ? [] : view.values(level, values === "all") });
+          nodes.push({ ...node, values: values === "none" ? [] : view.values(level, values === "all"), ...awayOf(node) });
           if (down < depth) for (const child of node.children) walk(child, down + 1);
         };
         walk(ref, 0);

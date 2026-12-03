@@ -12,7 +12,7 @@ import type { LevelNode, TurnId, WorldKindRow, WorldReply } from "../../../share
 import { Badge, Banner, Button } from "../../../frontend/components";
 import { useApp } from "../../app";
 import { useRead } from "../../reading";
-import { FactLine, ReflectionLine, ValueRow, type WorldSlots } from "./parts";
+import { AwayFrom, FactLine, ReflectionLine, ValueRow, type WorldSlots } from "./parts";
 import { type KindTab, KIND_OF_FOUND, readSearch, readWorld } from "./read";
 import { History, Systems } from "./tools";
 
@@ -132,6 +132,9 @@ export function DetailView(props: DetailViewProps) {
   const apart = node === null ? [] : node.facts.filter((fact) => !node.values.some((line) => line.key === fact.key));
   const up = node?.parent ?? row?.where ?? null;
   const slots = props.slots ?? {};
+  // One who travelled from here to another reality is not in it: they stand apart, away, with where they went.
+  const held = props.held.filter((child) => child.away === undefined);
+  const away = props.held.filter((child) => child.away !== undefined);
   return (
     <div class="lre-stack" data-view="browse" data-detail={target.ref}>
       <div class="lre-inline rpe-wrap">
@@ -155,7 +158,7 @@ export function DetailView(props: DetailViewProps) {
           <span class="lre-inline">
             {what === null ? null : <Badge>{what}</Badge>}
             {row?.tier == null ? null : <Badge>{row.tier}</Badge>}
-            {row?.gone === true ? <Badge tone="warn">gone</Badge> : null}
+            {node?.away !== undefined ? <Badge tone="warn">{`away in ${node.away}`}</Badge> : row?.gone === true ? <Badge tone="warn">gone</Badge> : null}
             {row?.open == null ? null : <Badge tone={row.open ? "accent" : "neutral"}>{row.open ? "open" : "closed"}</Badge>}
           </span>
         </div>
@@ -202,13 +205,13 @@ export function DetailView(props: DetailViewProps) {
               )}
             </div>
           </section>
-          {props.held.length === 0 ? null : (
+          {held.length === 0 ? null : (
             <section class="lre-section" data-section="holds">
               <div class="lre-section-head">
                 <h3 class="lre-section-title">What is in it</h3>
               </div>
               <ul class="lre-section-body rpe-plain lre-stack">
-                {props.held.map((child) => (
+                {held.map((child) => (
                   <li key={child.ref} class="rpe-entry" data-ref={child.ref}>
                     <div class="lre-spread">
                       <span class="lre-inline rpe-wrap">
@@ -222,6 +225,13 @@ export function DetailView(props: DetailViewProps) {
                   </li>
                 ))}
               </ul>
+            </section>
+          )}
+          {away.length === 0 ? null : (
+            <section class="lre-section" data-section="away">
+              <div class="lre-section-body">
+                <AwayFrom levels={away} onOpen={(ref) => props.onOpen({ ref, name: away.find((l) => l.ref === ref)?.name ?? null, kind: null, row: null })} />
+              </div>
             </section>
           )}
         </>
