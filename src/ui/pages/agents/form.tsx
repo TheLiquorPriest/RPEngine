@@ -403,7 +403,7 @@ export function AgentForm(props: AgentFormProps) {
             onPick={(picked) => change("out_of_reach", picked)}
           />
           <ListField label="Instruction files it reads" field="reads" hint="One a line; rules for the always-on rules." value={held.reads} onInput={(v) => change("reads", v)} />
-          <ListField label="What it is given at a run's start" field="given" hint="One name a line, as chat:history[scene-window] or file:scratch/scene.md." value={held.given} onInput={(v) => change("given", v)} />
+          <ListField label="What it is given at a run's start" field="given" hint="One name a line, as chat:history[scene-window] or story:brief." value={held.given} onInput={(v) => change("given", v)} />
           <div class="lre-stack" data-form-field="purposes">
             <span class="label">For a purpose a start names, what it is given in place of the list above</span>
             {held.purposes.map((p, i) => (
