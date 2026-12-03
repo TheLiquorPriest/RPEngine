@@ -2,7 +2,9 @@
 // its starter worlds (`replay-golden/`: Port Alder's give, receive, lend, retrieve, buy and claim;
 // Mystery Manor's search and take), each with the world revision it was played on, fold to the
 // state hashes that build left, in both folds and after every operation. The things model changes
-// only how an op is resolved, never how a recorded event folds.
+// only how an op is resolved, never how a recorded event folds. A state is hashed as that build kept
+// it: the tabletop rules' level (`d20`), a domain added since, which a world without it reads as off,
+// is left out.
 
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -19,6 +21,7 @@ import { referenceFold } from "../../../src/engine/ledger/reference";
 import { createRegistry } from "../../../src/engine/registry-impl";
 import { ALL_PACKS } from "../../../src/packs/index";
 import { fold, startState } from "../support";
+import type { WorldState } from "../../../src/engine/state";
 
 const reg = createRegistry(ALL_PACKS);
 const DIR = join(import.meta.dir, "replay-golden");
@@ -33,6 +36,12 @@ interface Golden {
 }
 
 const ledgers = JSON.parse(readFileSync(join(DIR, "ledgers.json"), "utf8")) as Record<string, Golden>;
+
+/** A state's hash as the recording build kept the state: without the tabletop rules' level, which it had no domain for. */
+function recordedHash(state: Readonly<WorldState>): string {
+  const { d20: _added, ...levels } = state.realism.levels;
+  return hashJson({ ...state, realism: { ...state.realism, levels } });
+}
 
 /** The ledger as one turn's record on a chat, folded by the reference fold and the optimized one. */
 function foldChat(world: WorldDoc, events: readonly LedgerEvent[]): { reference: string; optimized: string } {
@@ -51,7 +60,7 @@ function foldChat(world: WorldDoc, events: readonly LedgerEvent[]): { reference:
   const optimized = new LedgerFold(reg).fold(input);
   expect(reference.violations).toEqual([]);
   expect(optimized.violations).toEqual([]);
-  return { reference: hashJson(reference.state), optimized: hashJson(optimized.state) };
+  return { reference: recordedHash(reference.state), optimized: recordedHash(optimized.state) };
 }
 
 describe("items replay golden: ledgers recorded at 58b2ac44", () => {
@@ -63,7 +72,7 @@ describe("items replay golden: ledgers recorded at 58b2ac44", () => {
       let state = startState(world, reg);
       for (const op of golden.ops) {
         state = fold(reg, world, state, golden.events.slice(op.from, op.to));
-        expect([op.op, hashJson(state)]).toEqual([op.op, op.hash]);
+        expect([op.op, recordedHash(state)]).toEqual([op.op, op.hash]);
       }
       // Whole, as a chat's record, in both folds.
       expect(foldChat(world, golden.events)).toEqual({ reference: golden.hash, optimized: golden.hash });
