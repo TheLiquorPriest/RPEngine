@@ -142,15 +142,15 @@ test("what a sub-agent the Author drops wrote to the cast and to the story is ta
     off: ["rules/unsourced"],
     answers: [
       calling("cast_update", { operations: [{ op: "cast", who: "Wren Hale", as: "principal" }] }, "Two helpers, one kept."),
-      calling("delegate", { agent: "gm", brief: "Cast the boatman." }),
-      // The GM reaches cast_update with tool_use.
-      calling("tool_use", { name: "cast_update", args: { operations: [{ op: "cast", who: "Bram Coyle", as: "supporting" }] } }),
+      // Two one-off agents of the Author's (the GM and the keeper are sessions of the chat, which a drop does not end): the historian casts, an author-assistant writes a thread.
+      calling("delegate", { agent: "historian", brief: "Cast the boatman." }),
+      calling("cast_update", { operations: [{ op: "cast", who: "Bram Coyle", as: "supporting" }] }),
       { pieces: [{ text: "Bram is cast." }] },
-      calling("delegate", { agent: "keeper", brief: "Note the storm." }),
+      calling("delegate", { agent: "author-assistant", brief: "Note the storm." }),
       calling("story_record", { operations: [{ op: "thread", text: "THREAD-DROPPED Will the storm break?", kind: "question" }] }),
       { pieces: [{ text: "Noted." }] },
-      { pieces: [{ hold: held }, { call: "tool_use", args: { name: "agent_drop", args: { agent: "gm-1" } } }] },
-      calling("tool_use", { name: "agent_drop", args: { agent: "keeper-1" } }),
+      { pieces: [{ hold: held }, { call: "tool_use", args: { name: "agent_drop", args: { agent: "historian-1" } } }] },
+      calling("tool_use", { name: "agent_drop", args: { agent: "author-assistant-1" } }),
       { pieces: [{ text: "<reply>The lamp turns.</reply>" }] },
     ],
   });
@@ -159,11 +159,11 @@ test("what a sub-agent the Author drops wrote to the cast and to the story is ta
   const playing = b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
 
   // Before the drops, the turn holds what all three wrote.
-  const turn = await b.until("the gm's and the keeper's rows on the turn", () => {
+  const turn = await b.until("the historian's and the author-assistant's rows on the turn", () => {
     const run = b.turns.runs.ofChat(USER, CHAT)[0];
     if (run === undefined) return null;
     const rows = rowsOf(b, run.turn);
-    return rows.cast.some(([by]) => by === "gm") && rows.story.some(([by]) => by === "keeper") ? run.turn : null;
+    return rows.cast.some(([by]) => by === "historian") && rows.story.some(([by]) => by === "author-assistant") ? run.turn : null;
   });
   expect(rowsOf(b, turn).cast.map(([by]) => by)).toContain("author");
   held.open();

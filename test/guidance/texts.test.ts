@@ -30,7 +30,11 @@ const NAMES: Record<string, string[]> = {
   ".agents/gm.md": ["gm.md", "gm's definition"],
   ".agents/indexer.md": ["indexer.md", "indexer's instructions", "indexer's file"],
   "PRESET.md": ["preset.md"],
-  ".agents/author-assistant.md": ["author-assistant.md"],
+  ".agents/editor.md": ["editor.md", "editor's definition"],
+  ".agents/character.md": ["character.md", "character's definition"],
+  ".agents/ensemble.md": ["ensemble.md", "ensemble's definition"],
+  ".agents/director.md": ["director.md", "director's definition"],
+  ".agents/gm-assistant.md": ["gm-assistant.md"],
   ".prompts/skills.md": ["skills.md"],
   ".rules/perceptions.md": ["perceptions rule", "perceptions.md"],
   "workflows/line.md": ["line.md", "workflow `line`"],
@@ -101,7 +105,7 @@ const WORDED: { row: string; markers: string[] }[] = [
   { row: "What the narrator does with its window", markers: ["the prompt is the contract and the voice of the reply: keep it whole"] },
   { row: "Reading the list of skills against the turn", markers: ["load every skill whose moment this is before you go on", "they are set out whole in front of you"] },
   { row: "A skill set out whole before an agent", markers: ["a skill set out whole below is already before you"] },
-  { row: "Reading a draft the Author hands over", markers: ["you read it for the one thing your task names"] },
+  { row: "Reading a draft before it goes, as the editor", markers: ["you do not rewrite the draft: what to do with what you found is the author's"] },
   { row: "That the Author decides", markers: ["they are not yours to set aside"] },
   { row: "How the GM rules, stages changes", markers: ["stage those changes with `world_apply`", "with the chat's tidy-up switch on"] },
   { row: "What an index line holds", markers: ["one of character, place, item, faction, rule, event, concept, style"] },
@@ -123,6 +127,19 @@ const WORDED: { row: string; markers: string[] }[] = [
   { row: "What waited for a session", markers: ["take it in first, before the work you were woken for"] },
   { row: "How a campfire is played", markers: ["the wait brings their answers back to you alone", "never say it to the session directly"] },
   { row: "The outline:", markers: ["the end first", "a principal's choice is never `settled`"] },
+  { row: "The GM as the head of the world", markers: ["your window `gm/table` is yours across turns", "what you applied, what you started, and anything you left for it"] },
+  { row: "The narrator across turns", markers: ["so that the story reads as one telling", "ask the author with `ask_author` in place of the part"] },
+  { row: "Where the Author writes", markers: ["the heads write their own areas"] },
+  { row: "How the Author's definition says it works with the company", markers: ["`say` speaks to one by its key"] },
+  { row: "How a character answers in a scene", markers: ["answer with what you do, what you say and what you feel, in that order", "take in each of them, in your own words and your own voice"] },
+  { row: "What a character starts with of its own record", markers: ["ask for a part by its gists first"] },
+  { row: "How a character keeps what it went back over", markers: ["`window` lets you put it down again, with a note of what you took"] },
+  { row: "A character at a campfire", markers: ["answer with what you say, what you attempt, and what shows of what you feel"] },
+  { row: "A character as the reply", markers: ["write your words alone, as its part `reply`"] },
+  { row: "An ensemble plays each member as themselves", markers: ["as one member, you know only what that one lived", "let go of one member's things while you play another"] },
+  { row: "A member made a principal", markers: ["give that session what they lived as themselves"] },
+  { row: "The director tells the Author what the story needs", markers: ["the outline is the author's: you advise, and it decides", "write your notes for the telling into its part `telling`"] },
+  { row: "The GM's assistant does one piece", markers: ["started for an off-screen scene, you are a job of your own"] },
 ];
 
 /** Rows whose home a later texts package words, with the package that does (their behaviour needs code that comes with it). */
@@ -240,10 +257,10 @@ describe("the Author's own files ask for no step and are true", () => {
     expect(flat(SHIPPED.get(".prompts/prompt-frame.md") ?? "")).toContain("contract");
   });
 
-  test("its header names its writer, and the writer is the narrator, whose definition holds only skill_load and window and reads only WRITING", async () => {
+  test("its header names its writer, and the writer is the narrator, whose definition holds only skill_load, window and ask_author and reads only WRITING", async () => {
     expect((await set.guidance().definition("author"))?.writer).toBe("narrator");
     const narrator = await set.guidance().definition("narrator");
-    expect(narrator).toMatchObject({ tools: ["skill_load", "window"], reads: ["WRITING"] });
+    expect(narrator).toMatchObject({ tools: ["skill_load", "window", "ask_author"], reads: ["WRITING"] });
   });
 
   test("the narrator adds texture and no facts, and never decides for the player's character (E.4)", () => {

@@ -1,7 +1,7 @@
 // What an agent the Author delegates to is given by the names its definition lists (plan §5.4, §10.4,
-// Appendix C; plan 3.2 §6.6): the GM, the scene in full with its map, what is due, the story brief, the
-// digest of what lies before the scene's messages it is handed, and the ruleset by its index, each laid
-// out by its own file and read at the turn it runs in; a name nobody gives is said so, in one line.
+// Appendix C; plan 3.2 §6.6; plan 3.2.2.4 §2.1.1): the GM's session, at its first stretch, the scene in full
+// with its map, what is due, the story brief, and the ruleset by its index; the keeper's, the story brief and
+// what the turns since did; each laid out by its own file and read at the turn it runs in; a name nobody gives is said so, in one line.
 // Played through the stand-in Lumiverse on the scripted model, on a chat that plays an invented world
 // whose revision the store keeps. Every name is invented.
 
@@ -50,7 +50,7 @@ const OPENING = {
   ],
 };
 
-test("a delegated GM's first request holds the scene in full with its map, what is due, the story brief, the scene's digest and the ruleset's index, by the names its definition lists, and it reads a part of the ruleset with one call", async () => {
+test("a delegated GM's first stretch holds the scene in full with its map, what is due, the story brief and the ruleset's index, by the names its definition lists, and it reads a part of the ruleset with one call", async () => {
   const b = await worldBed(innWorld(), {
     answers: [
       OPENING,
@@ -65,7 +65,7 @@ test("a delegated GM's first request holds the scene in full with its map, what 
   await play(b, "I ask Tam whether he will make the market.");
 
   // The GM's first request: its own, holding the brief it was sent.
-  const gm = b.model.requests.map((r) => JSON.stringify(r.messages)).find((sent) => sent.includes("Can Tam reach the market before nine?") && sent.includes("You are the GM, at this table"));
+  const gm = b.model.requests.map((r) => JSON.stringify(r.messages)).find((sent) => sent.includes("Can Tam reach the market before nine?") && sent.includes("You are the GM of this table"));
   expect(gm).toBeDefined();
   // The scene in full: the room, under the world state's own heading, with a row of its map as the map prints it.
   expect(gm).toContain("### At hand");
@@ -80,18 +80,18 @@ test("a delegated GM's first request holds the scene in full with its map, what 
   expect(gm).toContain("The world's ruleset, by its parts (");
   expect(gm).toMatch(/- actions: \d+ entries, \d+ tokens/);
   expect(gm).not.toContain('{\\"ruleset\\":');
-  // The digest: no scene stands before this one, and the whole of it is in the messages handed over.
-  expect(gm).toContain("No scene stands before this one in the story record, and the record places none of this scene's messages before the ones you were handed.");
+  // A head's session is told what changed in the world since its last stretch, not a digest of the scene's messages.
+  expect(gm).not.toContain("No scene stands before this one in the story record");
   // One call reads a part of the ruleset whole: its answer is in the GM's next request.
-  const read = b.model.requests.map((r) => JSON.stringify(r.messages)).find((sent) => sent.includes("You are the GM, at this table") && sent.includes('{\\"ruleset\\":{\\"actions\\":['));
+  const read = b.model.requests.map((r) => JSON.stringify(r.messages)).find((sent) => sent.includes("You are the GM of this table") && sent.includes('{\\"ruleset\\":{\\"actions\\":['));
   expect(read).toBeDefined();
 
   // The Author is told of no name of these the GM was not given.
   const answered = JSON.stringify(b.model.requests.at(-1)!.messages);
-  for (const name of ["chat:history[scene-window]", "story:scene-digest", "story:brief", "world:scene(full, map)", "world:due", "ruleset:index"]) expect(answered).not.toContain(`was not given ${name}`);
+  for (const name of ["story:brief", "world:scene(full, map)", "world:since", "world:due", "offscreen:due", "chat:since", "cast:stage(role)", "ruleset:index"]) expect(answered).not.toContain(`was not given ${name}`);
 });
 
-test("a keeper delegated after the reply is given the reply as it went out and the scene in full without its map", async () => {
+test("a keeper delegated after the reply is given, at its first stretch, the story brief and what the turn did, its reply as it went out among it, and no map", async () => {
   const b = await worldBed(innWorld(), {
     answers: [
       OPENING,
@@ -102,11 +102,9 @@ test("a keeper delegated after the reply is given the reply as it went out and t
   });
   await play(b, "I step into the inn.");
 
-  const keeper = b.model.requests.map((r) => JSON.stringify(r.messages)).find((sent) => sent.includes("Bring the record in line with the reply.") && sent.includes("You keep the books"));
+  const keeper = b.model.requests.map((r) => JSON.stringify(r.messages)).find((sent) => sent.includes("Bring the record in line with the reply.") && sent.includes("You keep the story's record"));
   expect(keeper).toBeDefined();
   expect(keeper).toContain("REPLY-WARM The common room is warm and loud.");
-  expect(keeper).toContain("### At hand");
-  expect(keeper).toContain("The Common Room");
   expect(keeper).not.toContain("# . . B B B . . . .  .  #");
   expect(keeper).toContain("SCENE-WATCH The night watch");
 });
@@ -133,7 +131,7 @@ test("a definition that names a view nobody gives is answered with one line that
 });
 
 /** Every name of RPE's own a shipped definition lists: none of them may be told to the Author as one that could not be found. */
-const RPE_NAMES = ["story:brief", "story:scene-digest", "world:scene(full, map)", "world:due", "ruleset:index", "index:known-to-self", "cast:self("];
+const RPE_NAMES = ["story:brief", "world:scene(full, map)", "world:since", "world:due", "offscreen:due", "chat:since", "cast:stage(role)", "ruleset:index", "index:known-to-self", "cast:self("];
 
 test("a GM delegated on a chat's first turn, in a world where nothing is due, is given each empty view in its own file's words for nothing, and the Author is told of no name of RPE's it was not given", async () => {
   // A window that holds the Author's opening with its skills, so that no tool's answer is cut for room.
@@ -147,7 +145,7 @@ test("a GM delegated on a chat's first turn, in a world where nothing is due, is
   });
   await play(b, "I look around.");
 
-  const gm = b.model.requests.map((r) => JSON.stringify(r.messages)).find((sent) => sent.includes("BRIEF-BARE") && sent.includes("You are the GM, at this table"));
+  const gm = b.model.requests.map((r) => JSON.stringify(r.messages)).find((sent) => sent.includes("BRIEF-BARE") && sent.includes("You are the GM of this table"));
   expect(gm).toBeDefined();
   // The story brief's none part, the world state's own heading and the place it opens on (the player's, with no scene or horizon), and
   // its line for nothing due in the span the chat's settings give (360 minutes as shipped).

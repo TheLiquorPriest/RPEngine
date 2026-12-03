@@ -115,7 +115,8 @@ test("every shipped definition's fixed list is held within the default of `tools
     }
   }
   expect(over).toEqual([]);
-});
+  // Twenty definitions, each read whole through the page: more than the default five seconds under load.
+}, 30_000);
 
 test("the reply contract is in the Author's opening block and again at the end of the briefing, as the files stand now, and the briefing names the turn's folder", async () => {
   const b = (bed = await openTurnBed({ answers: [replying("Wren looks up.")] }));
