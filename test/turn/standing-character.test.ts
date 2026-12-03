@@ -2,12 +2,13 @@
 // Author calls a principal, who answers from what she perceived; RPE restarts; the next turn the same session goes on from its own
 // work and is handed only what is new; a swipe of that turn takes back what was said to her under it; and a second character present
 // is told nothing of what the first was told. An area's view is asked with the stretch's moment, and the Cast page's take-in press runs
-// as her session. Every name and text is invented.
+// as her session. Her own tools are handed to her without `who`, which an ensemble's session alone takes. Every name and text is invented.
 
 import { afterEach, expect, test } from "bun:test";
 import type { AttachMoment, JsonObject } from "rp-harness/contract";
 import type { Answer, RecordedRequest, Reply } from "rp-harness/testing/rig";
-import { chatLine, findCharacter } from "../../src/cast";
+import { CastRecord, chatLine, findCharacter } from "../../src/cast";
+import { castAt } from "../../src/cast/path";
 import { CHAT, CONNECTION, openTurnBed, PRESET, settledTurn, type TurnBed, USER } from "./bed";
 
 const beds: TurnBed[] = [];
@@ -145,3 +146,50 @@ test("a character's session answers from what she perceived, goes on from its ow
   // before her once, and not handed again.
   expect(["PERCEIVED-W1", "### The rest of what you have lived, in outline"].map((word) => times(wren2 ?? "", word))).toEqual([1, 1]);
 }, 120_000);
+
+/** A character's own tools that an ensemble's session alone is handed `who` on: the general files leave it out. */
+const LEAVES_WHO = ["recall", "remember", "dream", "mind_set", "relate"];
+
+test("a character's session is handed its own tools without who, its words with it; a call that sends who anyway runs without it and writes for the character herself", async () => {
+  const author: Reply[] = [
+    calling("cast_update", { operations: [{ op: "cast", who: WREN, as: "principal" }, { op: "cast", who: BRAM, as: "principal" }] }, "Ask Wren what she makes of it."),
+    calling("story_record", { operations: [{ op: "scene", new: true, title: "Night watch", place: "the lamp room", who: [WREN, BRAM] }] }),
+    calling("delegate", { agent: "character", plays: WREN, brief: "BRIEF-W1 The player asks you whether the boat came." }),
+    reply("Wren folds a note away."),
+  ];
+  const wren: Reply[] = [calling("remember", { who: BRAM, memories: [{ text: "The boat did not come in tonight.", gist: "No boat tonight." }] }), { pieces: [{ text: "WREN-ANSWER-1 No boat." }] }];
+  const asked: RecordedRequest[] = [];
+  const route: Answer = (request: RecordedRequest) => {
+    if (request.tools.some((t) => t.name === "remember")) {
+      asked.push(request);
+      return wren.shift() ?? { pieces: [{ text: "Nothing." }] };
+    }
+    return author.shift() ?? { pieces: [{ text: "Done." }] };
+  };
+  const b = await openTurnBed({
+    contextWindow: 200_000,
+    off: ["rules/unsourced", "rules/turn-unrecorded", "rules/perceptions-owed", "rules/perceptions-missing", "rules/memory-owed", "rules/memory-late", "rules/memory-scene-end"],
+    answers: Array.from({ length: 20 }, () => route),
+  });
+  beds.push(b);
+  b.host.send(CHAT, "I ask whether the boat came.");
+  const out = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+  expect(out.error).toBeNull();
+  await settledTurn(b, out.generationId!);
+
+  // Her requests declare each of the five without who, and hold none of its words.
+  const [first, second] = asked;
+  for (const name of LEAVES_WHO) {
+    const tool = first?.tools.find((t) => t.name === name);
+    expect(tool).toBeDefined();
+    expect(Object.keys(tool?.parameters.properties ?? {})).not.toContain("who");
+  }
+  expect(JSON.stringify(first)).not.toContain("Only where you hold several people's minds at once");
+  // Her call that named Bram ran without who, as the harness answers a left-out argument, and the memory is hers, none of it Bram's.
+  expect(JSON.stringify(second?.messages)).toContain("remember ran without who");
+  const u = b.turns.store.user(USER);
+  const chats = chatLine(u, CHAT);
+  const record = CastRecord.read(b.turns.store, USER, castAt(u, CHAT, null));
+  expect(record.of(findCharacter(b.turns.store.db, USER, chats, WREN)?.id ?? "", "memory").map((m) => m.fields.gist)).toEqual(["No boat tonight."]);
+  expect(record.of(findCharacter(b.turns.store.db, USER, chats, BRAM)?.id ?? "", "memory")).toEqual([]);
+}, 60_000);
