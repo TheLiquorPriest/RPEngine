@@ -35,6 +35,7 @@ import { type App, LIVE_JOBS, RouteError, WritesClosed } from "../app";
 import type { JobTools } from "../app/hooks";
 import { portTexts, readConfig } from "../app/config-read";
 import { type BookReader, CAST_PLAYER_MIND, CAST_TOOLS, castFacts, CastRecord, castTools, chatLine, findCharacter, type JobsOf, MemorySearch, playerMindOf, type SourceReader } from "../cast";
+import { groupAt, playedAt, playsGroup } from "../cast/ensemble";
 import { castAt } from "../cast/path";
 import { charactersOf } from "../cast/record";
 import { holdersOf } from "../quests/holders";
@@ -772,7 +773,12 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     const into = turns.turn(scope.turn) === null ? null : turns.joinedTo(scope.turn);
     return into === null ? scope : { ...scope, turn: into };
   };
-  const lorePorts = lorePort(lore, loreIndex);
+  // An ensemble's reader reads the lore as its members together (plan 3.2.2 §2.1.6), at the reading it is at: never as whom its `plays` would name as a character.
+  const lorePorts = lorePort(lore, loreIndex, (scope, reader) => {
+    if (!playsGroup(reader)) return null;
+    const group = reader.plays === undefined ? null : groupAt(store, scope.user, scope.chat, scope.turn ?? null, reader.plays, reader.job ?? null);
+    return (group?.members ?? []).map((m) => ({ id: m.character.id, name: m.character.name }));
+  });
   // The Assistant's threads: their ids and chats, what their tools changed, and `talk:gate`, which tells a thread from a job of his.
   const talks = new Talks({ db: app.db, writes: app.writes, store, files, live: app.live, log: app.log, now: () => clock.now(), harness: () => harness, place });
   // A job's end is told through `events.job`, which records it; the lane, made below, brings the sessions of its turn up to date. Each
@@ -878,16 +884,14 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     // The one home of the decision whether a write goes ahead: each lane Auto, Confirm or Never as he set it for the chat. A continue's held turn is the turn it was joined to.
     approvals: { permission: (scope, lane) => approvals.permission(joined(scope), lane), ask: (scope, ask, signal) => approvals.ask(joined(scope), ask, signal) },
     switches: app.switches,
-    // An agent named in RPH's progress lines as the thinking block's headings name it: a character by the name the cast gives it in the chat.
-    // What an agent's `plays` names, by the character's id or its name, the chats this one carries on from among them: a standing session
-    // of a definition that plays someone is keyed by that id, so a session is one character's whichever way a call names it. Every
-    // definition plays characters here; a group is named by none (build 4's).
+    // An agent named in RPH's progress lines as the thinking block's headings name it: a character by the name the cast gives it in the chat,
+    // an ensemble by its group's name. What an agent's `plays` names, told the definition that would play it (`playedAt`): a character by
+    // its id or its name, the chats this one carries on from among them, or for an ensemble a group by its key or name, never a character
+    // (plan 3.2.2 part 7, point 25). A standing session is keyed by the id answered, so a session is one character's or one group's
+    // whichever way a call names it.
     names: {
-      agent: (scope, agent) => agentNaming(agent, scope.chat === undefined ? () => null : characterName(store, scope.user, scope.chat)),
-      played: async (scope, plays) => {
-        const found = findCharacter(store.db, scope.user, chatLine(store.user(scope.user), scope.chat), plays);
-        return found === null ? undefined : { id: found.id, name: found.name };
-      },
+      agent: (scope, agent) => agentNaming(agent, scope.chat === undefined ? () => null : playsGroup(agent) ? (plays) => groupAt(store, scope.user, scope.chat, scope.turn ?? null, plays)?.name ?? null : characterName(store, scope.user, scope.chat)),
+      played: async (scope, plays, definition) => playedAt(store, scope, plays, definition),
     },
     store: durable,
     trace,

@@ -10,11 +10,11 @@
 //   files/chats/<c>/            RPE.yml, AGENTS.md, agents/, rules/, skills/ of a character
 //   files/chats/<c>/<chat>/     RPE.yml, the chat's files, rules/ skills/ agents/ hooks/,
 //                               persistent-workspace/{story,engine,prose,notes}/,
-//                               workspace/{shared,agents/<definition>,cast/<character id8>}/, sessions/
+//                               workspace/{shared,agents/<definition>,cast/<character id8>,ensembles/<group key>}/, sessions/
 //
 // Every folder the plan draws is made with its level: the global level's at every start, a character's
 // and a chat's when the chat is first placed (and again at each placing, should one have gone); no file
-// is made, and the folders of `workspace/agents/` and `workspace/cast/` are made by the first write in each. The folder names
+// is made, and the folders of `workspace/agents/`, `workspace/cast/` and `workspace/ensembles/` are made by the first write in each. The folder names
 // of a chat are chosen once, when RPE first meets the chat, and kept (`chats.ts`): a character or chat
 // renamed in Lumiverse keeps its folder.
 
@@ -52,6 +52,8 @@ export const AGENTS_WORKSPACE = "agents";
 export const WORKSPACE_FOLDERS = [SHARED_WORKSPACE, AGENTS_WORKSPACE] as const;
 /** The folder of a chat's workspace that holds each cast character's own (`<character id8>/`): read and written by the agent that plays that character and by every agent that plays no character, and reached by no other character's agent. */
 export const CAST_WORKSPACE = "cast";
+/** The folder of a chat's workspace that holds each ensemble's own (`<group key>/`): read and written by the ensemble's agent and by every agent that plays no one, and reached by no character's agent nor another ensemble's. */
+export const ENSEMBLES_WORKSPACE = "ensembles";
 /** The chat's sessions (plan §5 `sessions/<session-id>/`), each with its turns' folders. */
 export const SESSIONS_FOLDER = "sessions";
 /** The chat's own shared windows (those whose life is the chat: `Places.windows`), each a folder RPH writes as itself; an agent reads them through the window tool. A scene's windows are this folder of its session's (`sessions/<id>/windows/`), a turn's this folder of its turn's (`…/turns/<turn>/windows/`). */

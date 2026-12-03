@@ -16,7 +16,7 @@ import { lstat, readdir } from "node:fs/promises";
 import type { BigIntStats } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import type { AgentRef, FileKind, Layer, LayerLevel, OwnerWrite, Places, RefusalReason, RunScope, TraceRecord, Writer } from "rp-harness/contract";
-import { AGENTS_WORKSPACE, CAST_WORKSPACE, CHARACTER_CONFIG, CHARACTER_FOLDERS, CHAT_CONFIG, CHAT_FOLDERS, CHATS_FOLDER, GENERATED_FILES, GLOBAL_CONFIG, GLOBAL_FOLDERS, JOBS_FOLDER, KEPT_ANSWER_FOLDERS, keptAnswerFile, MOUNTS, NOTES_FOLDER, SESSION_WRITABLE, SESSIONS_FOLDER, SHARED_WORKSPACE, SHIPPED_FOLDER, SHIPPED_FOLDERS, TURN_WRITABLE, TURNS_FOLDER, WINDOWS_FOLDER, WORKSPACE_FOLDER } from "./layout";
+import { AGENTS_WORKSPACE, CAST_WORKSPACE, CHARACTER_CONFIG, CHARACTER_FOLDERS, CHAT_CONFIG, CHAT_FOLDERS, CHATS_FOLDER, ENSEMBLES_WORKSPACE, GENERATED_FILES, GLOBAL_CONFIG, GLOBAL_FOLDERS, JOBS_FOLDER, KEPT_ANSWER_FOLDERS, keptAnswerFile, MOUNTS, NOTES_FOLDER, SESSION_WRITABLE, SESSIONS_FOLDER, SHARED_WORKSPACE, SHIPPED_FOLDER, SHIPPED_FOLDERS, TURN_WRITABLE, TURNS_FOLDER, WINDOWS_FOLDER, WORKSPACE_FOLDER } from "./layout";
 
 /** The levels, farthest first, as every chat has them. */
 export function treeLayers(): Layer[] {
@@ -36,10 +36,11 @@ export function safeId(what: string, id: string): string {
   return id;
 }
 
-/** Whom a scope's places are asked for (`FilesPort.places(scope, agent)`): its definition, and for an agent that plays a character the folder name of that cast character (`id8` of its id), null where the cast holds no character of the name it plays, with the ids of its tool calls in the run (`CharacterCalls`); and the folders of shared windows the chat keeps now (`windowsFolderOf`), which no agent's file tools reach. */
+/** Whom a scope's places are asked for (`FilesPort.places(scope, agent)`): its definition, and for an agent that plays a character the folder name of that cast character (`id8` of its id), null where the cast holds no character of the name it plays, or for an ensemble's agent its group's (`ensemble`, the group's key), null where it plays none, each with the ids of its tool calls in the run (`CharacterCalls`); and the folders of shared windows the chat keeps now (`windowsFolderOf`), which no agent's file tools reach. */
 export interface PlacesFor {
   definition: string;
   character?: string | null;
+  ensemble?: string | null;
   calls?: readonly string[];
   windows?: readonly string[];
 }
@@ -52,10 +53,11 @@ export interface PlacesFor {
  * character) but the whole of its own calls' answers, kept in its turn's folder (its session's, with no turn) when they were clipped or
  * given as a receipt, so the path such an answer names is one it may follow; no character reaches another's keeping, the notes, the
  * shared workspace or the rest of a turn's folders. Every other agent writes in its definition's own folder of the workspace as well
- * (`own`), reads the whole workspace, and reads and writes the characters' folders (`workspace/cast/`), so that the story's other
+ * (`own`), reads the whole workspace, and reads and writes the characters' folders (`workspace/cast/`) and the ensembles' (`workspace/ensembles/`), so that the story's other
  * agents may leave a character something to find. No agent's file tools reach a folder of shared windows (`unreached`): the chat's,
  * its session's and its turn's, and every other the chat keeps (`windows`); an agent reads a window through the harness alone, as a
- * member of it, and RPH writes them as itself.
+ * member of it, and RPH writes them as itself. An ensemble's agent is held as a character's is, to its group's own folder
+ * (`workspace/ensembles/<group key>/`), which no character's agent and no other ensemble's reaches.
  */
 export function placesOf(scope: RunScope, turnFolder: string | null, agent?: PlacesFor): Places {
   const notes = `${NOTES_FOLDER}/`;
@@ -67,15 +69,16 @@ export function placesOf(scope: RunScope, turnFolder: string | null, agent?: Pla
   // A chat's own shared windows are in its folder, written by RPH as itself (`writableFor`).
   const places: Places = { notes, session, ...(turn !== undefined ? { turn } : {}), writable: [...lasting, ...working], ...(ofChat ? { windows: `${WINDOWS_FOLDER}/` } : {}) };
   if (agent === undefined || !ofChat) return places;
-  if (agent.character !== undefined) {
-    if (agent.character === null) return { ...places, writable: [], reads: [] };
-    const own = `${WORKSPACE_FOLDER}/${CAST_WORKSPACE}/${agent.character}/`;
+  // A cast session's own folder: a character's, or an ensemble's; null where it plays nobody the cast holds.
+  const castOwn = agent.character !== undefined ? (agent.character === null ? null : `${WORKSPACE_FOLDER}/${CAST_WORKSPACE}/${agent.character}/`) : agent.ensemble !== undefined ? (agent.ensemble === null ? null : `${WORKSPACE_FOLDER}/${ENSEMBLES_WORKSPACE}/${agent.ensemble}/`) : undefined;
+  if (castOwn !== undefined) {
+    if (castOwn === null) return { ...places, writable: [], reads: [] };
     const answers = (agent.calls ?? []).flatMap((call) => KEPT_ANSWER_FOLDERS.map((folder) => `${turn ?? session}${folder}${keptAnswerFile(call)}`));
-    return { ...places, writable: [own], own, reads: [own, ...answers] };
+    return { ...places, writable: [castOwn], own: castOwn, reads: [castOwn, ...answers] };
   }
   const own = `${WORKSPACE_FOLDER}/${AGENTS_WORKSPACE}/${agent.definition.replace(/[^A-Za-z0-9_-]/g, "-")}/`;
   const unreached = [...new Set([`${WINDOWS_FOLDER}/`, `${session}${WINDOWS_FOLDER}/`, ...(turn === undefined ? [] : [`${turn}${WINDOWS_FOLDER}/`]), ...(agent.windows ?? [])])];
-  return { ...places, writable: [...lasting, own, `${WORKSPACE_FOLDER}/${CAST_WORKSPACE}/`, ...working], own, unreached };
+  return { ...places, writable: [...lasting, own, `${WORKSPACE_FOLDER}/${CAST_WORKSPACE}/`, `${WORKSPACE_FOLDER}/${ENSEMBLES_WORKSPACE}/`, ...working], own, unreached };
 }
 
 /**

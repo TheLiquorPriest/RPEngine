@@ -2,6 +2,7 @@
 description: mind_set as the model is told it - what is on a character's mind, in their terms, and what each of its arguments is.
 doing: thinking things over
 arguments:
+  who: "Playing a group: the member this is for, by name. Playing one person, leave it out."
   entries: What is on your mind, set down in order, all at once.
   entries.id: "Something already on your mind to change, by its id. Leave it out to add something."
   entries.kind: "attention (what holds it), feeling, belief, want, plan or hiding (what you hide)."

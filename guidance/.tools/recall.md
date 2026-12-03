@@ -2,6 +2,7 @@
 description: recall as the model is told it - remembering, as a character does it, and what each of its arguments is.
 doing: calling a memory to mind
 arguments:
+  who: "Playing a group: the member this is for, by name. Playing one person, leave it out."
   cue: "What you are trying to remember: a person, a place, a thing, a topic or a feeling, in a few words."
   skip: "Pass over this many of the first that come back, to bring back the rest."
   top: "true to keep what comes back at the top of your mind."

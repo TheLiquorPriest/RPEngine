@@ -36,6 +36,8 @@ job_refused: The indexing job was not started ({{refused}}).
 known_entry: ### [{{id}}] {{title}} (from {{source}})
 known_text: {{text}}
 known_none: No lore is bound to you.
+known_member: ## What {{name}} knows of the lore
+known_member_none: No lore is bound to {{name}}.
 held_head: The secrets you hold:
 held_secret: - {{text}}{{#how_authored}} (yours from the start){{/how_authored}}{{#how_witnessed}} (you saw it for yourself){{/how_witnessed}}{{#how_told}} (you were told{{#by}} by {{by}}{{/by}}){{/how_told}}{{#how_inferred}} (you worked it out){{/how_inferred}}{{#how_guessed}} (you guessed it){{/how_guessed}}
 index_file_head: # Lore index
