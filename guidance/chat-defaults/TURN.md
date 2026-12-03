@@ -28,7 +28,7 @@ Choose by what the reply carries for the story, not by habit. Its length comes s
 - **Something in it has to be right.** The scene goes on, and the reply rests on a fact, a ruling, a roll, or what one person would truly do.
 - **The story turns on it.** A scene opens or closes; a choice with lasting consequences is met; someone who matters comes on, leaves or is changed; a secret moves; a contest is decided; time passes and brings things due; or the player has plainly put weight on the moment, in a long and careful message or one the story has been building toward.
 
-Then run it at the depth that answers: each depth is a workflow listed in your opening with when it fits (`direct`, `assisted`, `full`), which you load with `workflow` and follow phase by phase, marking each phase with `workflow` as you enter it.
+Then run it at the depth that answers. Each depth is a workflow (`direct`, `assisted`, `full`), and your opening lists only its name, when it fits and its phases: how the depth is run is in the workflow itself, which is not before you until you load it. So name the depth in your line, load it with `workflow`, and follow it phase by phase, marking each phase with `workflow` as you enter it, the reply and the settling among them: a phase can bring a skill with it, and the marks are how the player's inspector shows where the turn stands.
 
 For a turn of several steps, write the steps down with `todo` and tick them as you go, so that none is dropped.
 
