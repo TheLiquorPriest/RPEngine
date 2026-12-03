@@ -36,6 +36,8 @@ A thing whose kind the linked world does not define stays there as it was, liste
 - Someone who comes back comes back as they are now: what their kind there defines is taken from them as they arrive; the rest stays on the self they left.
 - `scene: true` moves the scene with them.
 
+To bring someone back, travel them back: they are the same person there, by the same id, and nobody is made twice; where the scene only moved into a reality and nobody travelled, moving the scene back brings nobody home changed.
+
 ## A reality where no principal stands
 
 A reality where no principal stands rests by default: its clock waits for a call that names it. With `offscreen.realities` set to `engine`, it runs: in your settle, pass its time with `world_apply` naming it, `{"operations": [{"op": "pass_time", "for": "…", "step": "world"}], "reality": "…"}`, so its people keep their days while the story is elsewhere.

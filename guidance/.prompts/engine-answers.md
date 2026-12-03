@@ -184,12 +184,13 @@ reality_link_outside: The world defines no kind {{kinds}}, so {{things}} stay in
 reality_linked_already: {{reality}} is read against the world {{world}} at revision {{revision}} already: nothing was recorded.
 reality_not_linked: {{reality}} was not linked: nothing was recorded.
 reality_link_own: {{reality}} is the chat's own reality: it follows the chat's world, which the player moves in Build. To play another world or revision, open a reality from it with reality_open. Nothing was changed.
-travelled: Operation {{n}} ({{op}}): {{who}} went from {{from}} to {{to}}, arriving at {{at}}{{#carried}} with {{carried}}{{/carried}}. In {{from}} they stay known, marked away, and own what they owned there.{{#scene}} The scene is in {{to}} now.{{/scene}}
+travelled: Operation {{n}} ({{op}}): {{who}} went from {{from}} to {{to}}, arriving at {{at}}{{#carried}} with {{carried}}{{/carried}}. In {{from}} they stay known, marked away, and own what they owned there.{{#back}} In {{to}} they came back as themselves, no longer away and no second person: {{back}}.{{/back}}{{#scene}} The scene is in {{to}} now.{{/scene}}
 travel_same: Operation {{n}} ({{op}}): {{reality}} is the reality this call is in, which they travel from; to names where they go.
 store_missing_kinds: {{#n}}Operation {{n}} ({{op}}): {{/n}}the world of {{reality}} defines no kind {{kinds}}, of which a traveller or a thing carried is, so nothing travelled. carry can leave such a thing behind.
 store_missing_traveller: {{#n}}Operation {{n}} ({{op}}): {{/n}}{{who}} is not present in {{reality}} to travel from it, so nothing travelled.
 store_not_carried: {{#n}}Operation {{n}} ({{op}}): {{/n}}no traveller wears or holds {{thing}}, so nothing travelled: carry names only what they wear or hold.
 store_id_taken: {{#n}}Operation {{n}} ({{op}}): {{/n}}in {{reality}} another already goes by {{id}}, so nothing travelled: as gives the traveller another id there.
+store_self_unclear: {{#n}}Operation {{n}} ({{op}}): {{/n}}the marks travel leaves cannot be followed back from {{who}} to one self of theirs left in {{reality}}, so nothing travelled and nobody was made there a second time: as names the id they take there, their own self's or a new one.
 store_same_reality: {{#n}}Operation {{n}} ({{op}}): {{/n}}it goes from {{reality}} to {{reality}}, so it did not apply.
 store_unknown_reality: {{#n}}Operation {{n}} ({{op}}): {{/n}}the reality {{reality}} is not open on this line, so it did not apply.
 store_reality_open: {{#n}}Operation {{n}} ({{op}}): {{/n}}the reality {{reality}} is open already, so it did not apply.

@@ -4,7 +4,10 @@
 // build folded. The areas (the story's record, the cast) are one across realities and stay at the top.
 
 import type { WorldDoc } from "../shared/world";
-import type { RevisionId } from "../shared/ids";
+import type { EntityId, RevisionId } from "../shared/ids";
+import { own } from "../engine/pack-kit";
+import { awayAs, awayTo } from "../engine/scope";
+import type { EntityState } from "../engine/state";
 import { FIRST_REALITY, type RealityId, type RealityMeta, type RealityState, type StoreState } from "./types";
 
 /** The id of the scene's reality. */
@@ -59,4 +62,78 @@ export function realitiesOf(state: StoreState, worlds?: (revision: RevisionId) =
       return { ...o.reality, revision: o.world.revision, scene: false };
     });
   return [top, ...rest];
+}
+
+/**
+ * Whether an id was one and the same person or thing in realities `a` and `b` when they parted (the lead's ruling on a traveller's own
+ * self): each one's making is followed back, a copy to the reality it was copied from, as far as the reality both came from, or, where
+ * they came from none in common, to the world each began as. The id is theirs in common where every copy on the way took it (`took`:
+ * the ids a copy held at its making) and, without a reality in common, each world's own document holds it. One made in play in either
+ * since is someone else, even under the same id. Gathered once, at the first question.
+ */
+export function inCommon(state: StoreState, a: RealityId, b: RealityId, worlds: (revision: RevisionId) => WorldDoc | undefined, took: ((reality: RealityId) => ReadonlySet<string> | undefined) | undefined): (id: string) => boolean {
+  const made = (r: RealityId): RealityId | undefined => inReality(state, r)?.reality?.opened?.from?.reality;
+  const line = (start: RealityId): RealityId[] => {
+    const out = [start];
+    for (let r = made(start); r !== undefined && !out.includes(r); r = made(r)) out.push(r);
+    return out;
+  };
+  let shared: Set<string> | undefined;
+  const gather = (): Set<string> => {
+    const la = line(a);
+    const lb = line(b);
+    const meet = la.find((r) => lb.includes(r));
+    const copies = (l: RealityId[]): RealityId[] => (meet === undefined ? l.slice(0, -1) : l.slice(0, l.indexOf(meet)));
+    const sets: ReadonlySet<string>[] = [...copies(la), ...copies(lb)].map((r) => took?.(r) ?? new Set<string>());
+    if (meet === undefined) for (const root of [la.at(-1), lb.at(-1)]) sets.push(new Set(Object.keys(worlds(inReality(state, root)?.world.revision ?? "")?.entities ?? {})));
+    const [first, ...rest] = [...sets].sort((x, y) => x.size - y.size);
+    return new Set([...(first ?? [])].filter((id) => rest.every((s) => s.has(id))));
+  };
+  return (id) => (shared ??= gather()).has(id);
+}
+
+/**
+ * The self, left away in reality `to`, of whoever is now `id` in reality `from` (the lead's ruling: one who comes back is the person they
+ * were there): each self left away in `to` is followed along the marks travel leaves, to the reality it went to under the id it went by
+ * there (`awayTo`, `awayAs`), and on from each self left away there, to where it stands now. Its id in `to` where exactly one trail ends
+ * at `id` in `from`; undefined where none does; null where that cannot be told: two do, or none does and a trail breaks off (a reality
+ * not open here, an id it does not hold, a trail that runs round). Followed once, at the first question.
+ */
+export function selfIn(state: StoreState, from: RealityId, to: RealityId): (id: EntityId) => EntityId | null | undefined {
+  let ends: { at: Map<EntityId, EntityId[]>; broken: boolean } | undefined;
+  const follow = (): { at: Map<EntityId, EntityId[]>; broken: boolean } => {
+    const held = new Map<RealityId, Record<EntityId, EntityState>>();
+    const entities = (r: RealityId): Record<EntityId, EntityState> => {
+      let e = held.get(r);
+      if (e === undefined) held.set(r, (e = inReality(state, r)?.world.entities ?? {}));
+      return e;
+    };
+    const at = new Map<EntityId, EntityId[]>();
+    let broken = false;
+    for (const [left, self] of Object.entries(entities(to))) {
+      if (awayTo(self) === null) continue;
+      let reality = to;
+      let id = left;
+      let now: EntityState | undefined = self;
+      const seen = new Set<string>();
+      for (let went = awayTo(now); went !== null && now !== undefined; went = awayTo(now)) {
+        if (seen.has(`${reality}\u0000${id}`)) now = undefined;
+        else {
+          seen.add(`${reality}\u0000${id}`);
+          id = awayAs(id, now) ?? id;
+          reality = went;
+          now = own(entities(reality), id);
+        }
+      }
+      if (now === undefined) broken = true;
+      else if (reality === from) at.set(id, [...(at.get(id) ?? []), left]);
+    }
+    return { at, broken };
+  };
+  return (id) => {
+    ends ??= follow();
+    const found = ends.at.get(id) ?? [];
+    if (found.length === 1) return found[0];
+    return found.length > 1 || ends.broken ? null : undefined;
+  };
 }

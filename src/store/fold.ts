@@ -32,7 +32,7 @@ import { kindsNotDefined, travel, type Travelled, type TravelRefused } from "../
 import { AWAY_FIELD } from "../engine/scope";
 import { BLANK_REVISION, CLOCK_SET, setsClock, unsetsClock } from "./blank";
 import { applyFact } from "./facts";
-import { firstMeta, inReality, sceneOf, sliceOf } from "./realities";
+import { firstMeta, inCommon, inReality, sceneOf, selfIn, sliceOf } from "./realities";
 import { FIRST_REALITY, PRECISIONS, STORE_OPS, type Lane, type NotApplied, type Precision, type RealityId, type RealityMeta, type RealityState, type Report, type Source, type Standing, type StoreState } from "./types";
 import { claim, draft, knownWrites, thawWorld, tryUnit } from "./working";
 import type { AreaOutcome, AreaPart, Areas, Away } from "./areas";
@@ -58,6 +58,8 @@ export interface FoldEnv {
   failed?: (failure: FoldFailure) => void;
   /** The reality a change opened from another (`STORE_OPS.realityOpen` with `from`), as its snapshot row of kind `reality` keeps it. */
   reality?: (change: number) => RealityState | undefined;
+  /** The ids of what a reality opened as a copy of another held at its making (`Store.tookAt`); undefined where none is kept. */
+  took?: (reality: RealityId) => ReadonlySet<string> | undefined;
 }
 
 /** How a change came to be, as its row records it: how exact, how sure, from where. Absent: none given. */
@@ -591,7 +593,7 @@ function travelOp(env: FoldEnv, state: StoreState, item: Item): Outcome {
   if (!fromDoc || !toDoc) return { applied: false, reports: [noWorld(fromDoc ? to.world.revision : from.world.revision)] };
   let done: Travelled | TravelRefused;
   try {
-    done = travel(env.registry, { id: fromId, world: from.world, doc: fromDoc }, { id: toId, world: to.world, doc: toDoc }, { who, at, ...(carry === undefined ? {} : { carry }), as });
+    done = travel(env.registry, { id: fromId, world: from.world, doc: fromDoc }, { id: toId, world: to.world, doc: toDoc }, { who, at, ...(carry === undefined ? {} : { carry }), as, selves: selfIn(state, fromId, toId), common: inCommon(state, fromId, toId, env.worlds, env.took) });
   } catch (e) {
     return { applied: false, reports: [failed(env, item.op, e, item)] };
   }

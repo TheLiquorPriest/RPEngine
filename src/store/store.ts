@@ -650,6 +650,7 @@ export class Store {
           this.handlerFailed({ op: f.op, error: f.error, user, ...(chat === undefined ? {} : { chat }), turn: f.turn, change: f.change });
         },
         reality: (change) => this.realityOf(user, change),
+        took: (reality) => this.tookAt(user, reality),
       };
       this.envs.set(user, env);
     }
@@ -1157,6 +1158,18 @@ export class Store {
   realityOf(user: string, change: number): RealityState | undefined {
     const row = this.db.query<{ state: string }, [string, string]>("SELECT state FROM snapshot WHERE user = ? AND node = ? AND kind = 'reality'").get(user, `change:${change}`);
     return row === null ? undefined : sliceOf(this.readSnapshot(user, row.state).state);
+  }
+
+  /**
+   * @internal The ids of what reality `reality` held when it was opened as a copy of another (the entities of the reality kept with the
+   * change that opened it, `storeReality`); undefined where it was not opened so, or none is kept.
+   */
+  tookAt(user: string, reality: string): ReadonlySet<string> | undefined {
+    const row = this.db
+      .query<{ id: number }, [string, string, string]>("SELECT c.id FROM snapshot s JOIN change c ON c.id = CAST(substr(s.node, 8) AS INTEGER) AND c.user = s.user WHERE s.user = ? AND s.node >= 'change:' AND s.node < 'change;' AND s.kind = 'reality' AND c.op = ? AND json_extract(c.value, '$.id') = ? ORDER BY c.id LIMIT 1")
+      .get(user, STORE_OPS.realityOpen, reality);
+    const slice = row === null ? undefined : this.realityOf(user, row.id);
+    return slice === undefined ? undefined : new Set(Object.keys(slice.world.entities));
   }
 
   /** @internal Lets go of the realities kept for changes that are no longer recorded (`storeReality`); inside a write. */
