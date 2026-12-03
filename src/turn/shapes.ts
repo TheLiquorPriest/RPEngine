@@ -22,8 +22,8 @@ const nullable = shape.nullable;
 
 const runKind = shape.named(
   "TurnRunKind",
-  "A run's kind: the kind of turn Lumiverse asked for; a Settle now run, where the player asked the Author to settle an edit now and nothing is written to the chat; or a resume, which went on with its turn's work where an earlier run of it stopped before it finished.",
-  shape.oneOf("new", "swipe", "regenerate", "continue", "impersonate", "settle", "resume"),
+  "A run's kind: the kind of turn Lumiverse asked for; a Settle now run, where the player asked the Author to settle an edit now and nothing is written to the chat; a resume, which went on with its turn's work where an earlier run of it stopped before it finished; or a revision's run, a new attempt at a past reply he asked to have revised.",
+  shape.oneOf("new", "swipe", "regenerate", "continue", "impersonate", "settle", "resume", "revise"),
 );
 type RunKindMirrored = Holds<Exactly<Infer<typeof runKind>, RunKind>>;
 

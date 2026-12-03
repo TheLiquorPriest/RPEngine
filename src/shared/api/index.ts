@@ -3372,6 +3372,28 @@ export interface ReviewCardReply {
   imported: { id: string; kind: string; at: number; data: JsonValue }[];
 }
 
+/** A revision of a past turn he asked for: its id, the attempt begun for it and the turn it revises, his words, where it stands (running, applied as a new swipe, its text waiting for him to paste, failed, or discarded), the text its run wrote, what of the turns after it no longer applies on top of it, the stretch applied again on it, the sessions its run told, the swipe it stands as (its message and date), why it failed or the refusal of its swipe whole, and when it began and last ended. */
+export interface RevisionShown {
+  id: string;
+  turn: TurnId;
+  revises: TurnId;
+  asked: string;
+  status: "running" | "applied" | "paste" | "failed" | "discarded";
+  text: string | null;
+  notApplied: ({ change: number; turn: string; op: string; lane: "story" | "engine"; reports: { code: string; values?: { [key: string]: JsonValue } }[]; about: string[]; value: JsonValue })[];
+  rebased: { from: string; to: string; turns: string[] } | null;
+  told: string[];
+  swipe: { message: string; date: number | null } | null;
+  error: string | null;
+  created: number;
+  ended: number | null;
+}
+
+/** A chat's revisions of past turns, the newest first. */
+export interface RevisionsReply {
+  revisions: RevisionShown[];
+}
+
 /** A rule that fired: which, from where, at what moment, on what, what it did, and what the agent did next. */
 export interface RuleFiring {
   rule: string;
@@ -4901,8 +4923,8 @@ export interface TurnRow {
   runs: TurnRunRow[];
 }
 
-/** A run's kind: the kind of turn Lumiverse asked for; a Settle now run, where the player asked the Author to settle an edit now and nothing is written to the chat; or a resume, which went on with its turn's work where an earlier run of it stopped before it finished. */
-export type TurnRunKind = "new" | "swipe" | "regenerate" | "continue" | "impersonate" | "settle" | "resume";
+/** A run's kind: the kind of turn Lumiverse asked for; a Settle now run, where the player asked the Author to settle an edit now and nothing is written to the chat; a resume, which went on with its turn's work where an earlier run of it stopped before it finished; or a revision's run, a new attempt at a past reply he asked to have revised. */
+export type TurnRunKind = "new" | "swipe" | "regenerate" | "continue" | "impersonate" | "settle" | "resume" | "revise";
 
 /** One run of a turn as the list gives it: its place among the turn's runs, its kind, where it stands, why its reply failed when it did, when its moments happened (its reply released among them) and what it spent. */
 export interface TurnRunRow {
@@ -6443,6 +6465,26 @@ export interface ApiRoutes {
     query: Record<string, never>;
     body: PanelTapAsk;
     reply: PanelHeldReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** The chat's revisions of past turns, the newest first, each with what he asked, where it stands and what came of it. */
+  "GET /api/v1/chats/:chat/revisions": {
+    params: { chat: string };
+    query: Record<string, never>;
+    body: undefined;
+    reply: RevisionsReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** One revision of a past turn: what he asked, where it stands, the text its run wrote and what came of it. A revision the chat has none of is refused in the turn-errors part's words. */
+  "GET /api/v1/chats/:chat/revisions/:revision": {
+    params: { chat: string; revision: string };
+    query: Record<string, never>;
+    body: undefined;
+    reply: RevisionShown;
     paged: false;
     long: false;
     joined: false;

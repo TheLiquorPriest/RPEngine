@@ -145,6 +145,8 @@ export class LumiverseServer {
   answerPings = true;
   /** It refuses every ticket, as `ws/handler.ts:124-137` does an unknown or expired one. */
   refuseTickets = false;
+  /** Its swipe route with content refuses every addition with these words, 500, as a content processor of Lumiverse's that throws leaves it; none when null. */
+  refuseSwipes: string | null = null;
   /** Its Host guard (`app.ts:233-240`, `isHostAllowed`) refuses every `/api/` request, as it does a request whose Host is not one of the trusted hosts: 403 `{error: "Forbidden"}`, after the lockout check and before any route. */
   untrustedHost = false;
   /** It lets a socket in only after this long (its `onOpen`, `ws/handler.ts:122-248`); never, when null. */
@@ -809,6 +811,25 @@ export class LumiverseServer {
       }
       const row = env.host.deleteSwipe(chatId, id, Number.parseInt(deleting[2], 10)) ? env.db?.rows("SELECT * FROM messages WHERE id = ?", id)[0] : undefined;
       return row === undefined ? json(404, { error: "Not found, invalid index, or last swipe" }) : json(200, rowToMessage(row));
+    }
+    // `POST /api/v1/chats/:chatId/messages/:id/swipe` (`routes/chats.routes.ts:1141-1171`): the message found among the user's own by its id
+    // alone; `direction` left or right flips the swipe shown (`cycleSwipe`), `content` adds a swipe of that text, dated now and shown
+    // (`addSwipe`, `services/chats.service.ts:3303`); the message as it stands after, 404 for no such message, 400 with neither.
+    const swiping = method === "POST" ? /^\/api\/v1\/chats\/[^/]+\/messages\/([^/]+)\/swipe$/.exec(path) : null;
+    if (swiping !== null) {
+      const id = decodeURIComponent(swiping[1]!);
+      const body = parsed(await request.text(), undefined);
+      const held = env.db?.rows("SELECT m.chat_id FROM messages m JOIN chats c ON m.chat_id = c.id WHERE m.id = ? AND c.user_id = ?", id, user)[0];
+      if (!isRecord(body)) return reply(SERVER_ERROR);
+      if (held === undefined) return json(404, { error: "Not found" });
+      const chatId = String(held.chat_id);
+      if (body.direction === "left" || body.direction === "right") env.host.cycleSwipe(chatId, id, body.direction);
+      else if (typeof body.content === "string") {
+        if (this.refuseSwipes !== null) return json(500, { error: this.refuseSwipes });
+        env.host.addSwipe(chatId, id, body.content);
+      } else return json(400, { error: "direction or content is required" });
+      const row = env.db?.rows("SELECT * FROM messages WHERE id = ?", id)[0];
+      return row === undefined ? json(404, { error: "Not found" }) : json(200, rowToMessage(row));
     }
     const starts: Record<string, "normal" | "regenerate" | "continue"> = { "/api/v1/generate": "normal", "/api/v1/generate/regenerate": "regenerate", "/api/v1/generate/continue": "continue" };
     if (method === "POST" && path in starts) return reply(await startRoute(env, user, starts[path]!, await request.text(), this.generations));

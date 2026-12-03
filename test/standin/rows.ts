@@ -293,6 +293,17 @@ export class ChatRows extends ExtensionHost {
     return null;
   }
 
+  /** A swipe of this text added to a message through the swipe route (`addSwipe`, `services/chats.service.ts:3303`): dated now and shown. Gives the new swipe's place. */
+  addSwipe(chatId: string, id: string, text: string): number {
+    const chat = this.chats.get(chatId);
+    const m = chat?.messages.find((x) => x.id === id);
+    const swipe = chat === undefined || m === undefined ? null : this.addSwipeRow(chat, id, text);
+    if (m === undefined || swipe === null) throw new Error("the stand-in has no such message");
+    m.swipeId = swipe;
+    m.content = text;
+    return swipe;
+  }
+
   /**
    * The player shows the swipe left or right of the one shown (`cycleSwipe`, `services/chats.service.ts:3455-3492`):
    * past either end nothing changes; an assistant's flip raises no revision. Told as `MESSAGE_SWIPED`, "navigated".

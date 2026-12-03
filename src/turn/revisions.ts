@@ -76,6 +76,17 @@ export function revisionsOf(db: Database, user: string, chat: string): RevisionR
   return db.query<RevisionDb, [string, string]>(`SELECT ${COLUMNS} FROM turn_revision WHERE user = ? AND chat = ? ORDER BY created DESC, id`).all(user, chat).map(rowOf);
 }
 
+/** The revision an attempt was begun for, by the attempt's turn; null where the turn is no revision's attempt. */
+export function revisionFor(db: Database, user: string, turn: string): RevisionRow | null {
+  const r = db.query<RevisionDb, [string, string]>(`SELECT ${COLUMNS} FROM turn_revision WHERE user = ? AND turn = ?`).get(user, turn);
+  return r === null ? null : rowOf(r);
+}
+
+/** Every revision kept as running, whoever's, the oldest first: at a start, those RPE stopped during. */
+export function runningRevisions(db: Database): (RevisionRow & { user: string })[] {
+  return db.query<RevisionDb & { user: string }, []>(`SELECT user, ${COLUMNS} FROM turn_revision WHERE status = 'running' ORDER BY created, id`).all().map((r) => ({ ...rowOf(r), user: r.user }));
+}
+
 /**
  * Where a revision now stands, inside a queued write: its status, and the text and the report where given (each left as it was where
  * not), with when it came to an end (none while it runs again, as its swipe is tried again). The row as it now stands; null where the

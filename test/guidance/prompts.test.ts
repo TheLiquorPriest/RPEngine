@@ -50,6 +50,7 @@ const NOTICES: Record<string, Record<string, unknown>> = {
   feedback_typed: { text: "Less talk, more quay.", position: "user" },
   approval_waiting: { tool: "world_apply", lane: "engine", turn: "t-4" },
   settle_asked: {},
+  revise_asked: { turn: "t-4", message: 7, words: "Let Wren refuse the lantern.", revised: "\n\n## The turn revised (t-4)", lived: "\n\n## Who lived turn t-4" },
   saved_differs: { message: 4, released: "Wren waved.", saved: "Wren waved twice." },
   cut_short: { message: 4 },
   progress_missing: { time: 540000 },
