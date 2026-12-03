@@ -1506,7 +1506,10 @@ export class TurnLane implements TurnPlayer, ChatChanges {
     if (reads === null) return await refused("no_lumiverse");
     const intake = this.#queue(user, chat);
     try {
-      if (intake.waiting || this.#d.runs.ofChat(user, chat).length > 0) return await refused(REVISE_LINES.running);
+      // What holds the chat's queue before it (a comparison Lumiverse's own event started, a landing, a discard, a turn's intake) is waited
+      // for: only a run of the chat going on then refuses it.
+      await intake.turn;
+      if (this.#d.runs.ofChat(user, chat).length > 0) return await refused(REVISE_LINES.running);
       await this.#d.place(user, chat);
       await this.#catchUp(reads, user, chat);
       const heardUpTo = this.#d.store.user(user).heardCount(chat);

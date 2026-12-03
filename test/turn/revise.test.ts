@@ -75,7 +75,8 @@ test("a revision runs the Author on a copy of the turn and adds its reply as a n
   const before = held(b, first.id);
   const chatBefore = b.db.rows("SELECT id, content FROM messages WHERE chat_id = ? AND id <> ? ORDER BY rowid", CHAT, first.message!);
 
-  const begun = await b.turns.lane.revise(USER, CHAT, { turn: first.id, asked: "Wren should be on the stair." });
+  // Begun while something else holds the chat's queue (here a discard, as a comparison Lumiverse's own event starts would): it waits, and goes on.
+  const [, begun] = await Promise.all([b.turns.lane.reviseDiscard(USER, CHAT, "rev-none"), b.turns.lane.revise(USER, CHAT, { turn: first.id, asked: "Wren should be on the stair." })]);
   if ("refused" in begun) throw new Error(begun.refused);
   // Nothing reaches Lumiverse while it runs.
   expect(swipesOf(b, first.message!).swipes).toEqual(["The lamp turns."]);
@@ -153,9 +154,7 @@ test("a swipe Lumiverse refuses keeps the text to paste with the refusal whole, 
   expect(held(b, turn.id)).toEqual(before);
   expect(await b.turns.lane.reviseApply(USER, CHAT, begun.revision)).toEqual({ refused: expect.stringContaining("already stands as a swipe") });
 
-  // A revision whose run released nothing fails with why, its attempt left open; the reviser's tool answers in no other run. The chat's
-  // queue lets go of the apply's place in it once the promises after it have run.
-  await Bun.sleep(1);
+  // A revision whose run released nothing fails with why, its attempt left open; the reviser's tool answers in no other run.
   const second = await b.turns.lane.revise(USER, CHAT, { turn: refused.turn, asked: "Darker still." });
   if ("refused" in second) throw new Error(second.refused);
   const failed = await ended(b, second.revision);
