@@ -1,10 +1,10 @@
 // The published world schema (schemas/lre-world-v1.schema.json) against the documents the engine
-// writes: the starters, a new world and the preview world conform, and a broken document is
+// writes: the starters, a new world and an invented world that holds every part conform, and a broken document is
 // reported at the part that is wrong, maps included through the map schema's `$id`.
 
 import { describe, expect, test } from "bun:test";
 import schemaJson from "../../schemas/lre-world-v1.schema.json";
-import { worldFixture } from "../../dev/preview/fixtures";
+import { worldFixture } from "./world-fixture";
 import { STARTER_WORLDS } from "../../src/packs/index";
 import { isRecord, type JsonValue } from "../../src/shared/json";
 import { MAP_SCHEMA } from "../../src/shared/maps";
@@ -35,7 +35,7 @@ function withValue(world: WorldDoc, path: JsonPath, value: JsonValue): unknown {
 describe("world schema", () => {
   const world = worldFixture();
 
-  test("the starters, a new world and the preview world conform", () => {
+  test("the starters, a new world and the invented world conform", () => {
     for (const [id, make] of Object.entries(STARTER_WORLDS)) expect({ id, problems: problems(make(id, id)) }).toEqual({ id, problems: [] });
     expect(problems(newWorld("w_new", "New"))).toEqual([]);
     expect(problems(world)).toEqual([]);

@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>LumiRPEngine preview</title>
     <style>
-      /* main.ts applies the host engine's computed --lumiverse-* variables (?theme=dark|light). */
+      /* ui/drawer-main.ts applies the host engine's computed --lumiverse-* variables (?theme=dark|light). */
       :root { color-scheme: dark; }
       * { box-sizing: border-box; }
       html, body { margin: 0; height: 100%; background: var(--lumiverse-bg-deep); color: var(--lumiverse-text); font: 14px/1.45 var(--lumiverse-font-family, system-ui, sans-serif); overflow: hidden; }
@@ -138,6 +138,6 @@
       <div id="floats"></div>
       <div id="chatheads" aria-label="Chat heads"></div>
     </div>
-    <script type="module" src="/main.js"></script>
+    <script type="module" src="/ui-drawer.js"></script>
   </body>
 </html>
