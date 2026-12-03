@@ -1,6 +1,6 @@
 // The tree of the agents' files on the Files page: the levels (shipped, yours, this character's, this chat's) as folders that open in place,
 // where it stands as a trail of its folders, a search across every level by name and by text, and the folder's entries a page at a time, each
-// file with whether RPH takes it. A row of his can be moved, renamed, copied, deleted or downloaded; a folder of his is deleted from its row
+// file with what kind of file it is in words and whether RPH takes it. A row of his can be moved, renamed, copied, deleted or downloaded; a folder of his is deleted from its row
 // (asking, with what it holds, where it holds anything). The chat's lasting workspace is shown as what it is, and a session's database, which
 // no page edits, as a file to read on the Sessions page.
 
@@ -8,7 +8,7 @@ import type { TreeListed } from "../../../shared/api";
 import { Badge, Banner, Button, Empty } from "../../../frontend/components";
 import { bytesWords, LEVEL_WORDS } from "../../words";
 import type { BrowseShown, FilesShown } from "./model";
-import { KIND_WORDS } from "./open";
+import { fileKindOf } from "./open";
 import { standingOf, unreadIn } from "./standing";
 import { ownWordingOf } from "./kinds";
 
@@ -56,11 +56,6 @@ export function explainPath(item: Pick<TreeListed, "path" | "folder" | "level">)
 export function sessionDatabaseOf(path: string): string | null {
   const match = /^sessions\/([^/]+)\/rph\.sqlite(?:-wal|-shm)?$/.exec(path);
   return match === null ? null : (match[1] ?? null);
-}
-
-/** What the file's kind is called in its row: a file in the lasting workspace is that, not "notes". */
-function kindWords(path: string, kind: keyof typeof KIND_WORDS): string {
-  return path.startsWith("workspace/") ? "lasting workspace" : KIND_WORDS[kind];
 }
 
 /** What can be done to a row of the tree: moved or renamed, copied, deleted, downloaded. */
@@ -235,6 +230,7 @@ function Entry(props: { item: TreeListed; unread: boolean; browser: BrowserProps
   const database = sessionDatabaseOf(item.path);
   const standing = entry === null ? null : standingOf(entry, props.unread);
   const wordingOf = ownWordingOf(item.path);
+  const kind = entry === null ? null : fileKindOf(item.path, entry);
   return (
     <li class="rpe-file" data-file={item.path}>
       <div class="lre-inline rpe-wrap">
@@ -245,7 +241,7 @@ function Entry(props: { item: TreeListed; unread: boolean; browser: BrowserProps
             {item.name}
           </Button>
         )}
-        {entry === null ? null : <Badge>{kindWords(item.path, entry.kind)}</Badge>}
+        {kind === null ? null : <Badge {...(kind.about === null ? {} : { title: kind.about })}>{kind.words}</Badge>}
         {wordingOf === null ? null : <Badge>for {wordingOf}</Badge>}
         {standing === null || database !== null ? null : <Badge tone={standing.tone}>{standing.words}</Badge>}
         {entry === null || entry.defaultChanged === null ? null : <Badge tone="warn">the default changed</Badge>}

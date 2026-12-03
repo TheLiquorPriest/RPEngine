@@ -194,7 +194,7 @@ describe("the earlier versions of deleted files, and the pins of every level", (
     ];
     expect(pins.map((p) => pinStanding(p).words)).toEqual(["stands", "its file is gone", "no agent definition names it", "stands; its agent is not checked here"]);
     const calls: string[] = [];
-    const tree = expand(h(PinsSection, { pins: { list: pins, problem: null }, busy: false, onReadPins: () => calls.push("read"), onOpen: (p: string) => calls.push(`open:${p}`), onPin: (p: string, l: string, a: string, on: boolean) => calls.push(`pin:${p}:${l}:${a}:${on}`) }));
+    const tree = expand(h(PinsSection, { pins: { list: pins, problem: null }, busy: false, onReadPins: () => calls.push("read"), onOpen: (p: string) => calls.push(`open:${p}`), onPin: (p: string, l: string, a: readonly string[], on: boolean) => calls.push(`pin:${p}:${l}:${a.join(",")}:${on}`) }));
     expect(elements(tree).filter((e) => e.props["data-pin"] !== undefined).map((e) => e.props["data-pin"])).toEqual(pins.map((p) => `${p.level}:${p.agent}:${p.file}`));
     expect(textOf(tree)).toContain("Pinned for keeper, in the config of this character's");
     // A pin of a file that is gone is listed, not dropped, and has no way to open it; a character's pin is not unpinned here.

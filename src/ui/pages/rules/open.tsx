@@ -1,6 +1,8 @@
-// One rule open (plan §5.4, §14 Rules): who it is for and what triggers it in words, its text edited and saved as his at a level, reset to the
-// default or deleted, an example copied into force, its file opened on Files, switched on and off for this chat or every chat, its own firings,
-// and the tester that runs it as its file stands against a past turn of the chat, writing nothing. Every refusal is shown in RPE's words.
+// One rule open (plan §5.4, §14 Rules): what it is for, and where it is used: whom it is for (chosen here, a box for each definition in force
+// and one for every agent, and saved as his at the page's level with only the header's `agents:` line rewritten), what triggers it in words,
+// what it needs and the skills it puts; its text edited and saved as his at a level, reset to the default or deleted, an example copied into
+// force, its file opened on Files, switched on and off for this chat or every chat, its own firings, and the tester that runs it as its file
+// stands against a past turn of the chat, writing nothing. Every refusal is shown in RPE's words.
 
 import { useState } from "preact/hooks";
 import type { RuleTest, TurnRow } from "../../../shared/api";
@@ -14,7 +16,7 @@ import { counted, errorWords, LEVEL_WORDS, when } from "../../words";
 import { guidanceFolder } from "../files/kinds";
 import { filesCalls, type WriteLevel, writeLevels } from "../files/model";
 import { FiringLine } from "./firings";
-import { namesOf, ruleFileOf, triggerWords } from "./header";
+import { forWords, namesOf, ruleFileOf, triggerWords, withAgents } from "./header";
 
 const WHY_WORDS: Readonly<Record<NonNullable<RuleView["why"]>, string>> = {
   off: "switched off",
@@ -118,6 +120,77 @@ function Tester(props: { chat: string; rule: RuleView; onTurn(turn: string): voi
   );
 }
 
+/** Whom the rule is for, as the boxes hold it: every agent, or the definitions ticked. */
+interface ForWhom {
+  all: boolean;
+  names: ReadonlySet<string>;
+}
+
+const forWhomOf = (agents: RuleView["agents"]): ForWhom => ({ all: agents === "all", names: new Set(agents === "all" ? [] : agents) });
+
+/**
+ * Whom the rule is for: the agents it names, each a way to the Agents page; a box for every agent and one for each definition in force (and
+ * for any agent it names that no definition in force is), and the choice saved as his at the page's level, only its `agents:` line rewritten.
+ */
+function ForWhomPart(props: { chat: string | null; rule: RuleView; busy: boolean; canSave: boolean; onAgent(definition: string): void; onSave(agents: "all" | string[]): void }) {
+  const app = useApp();
+  const { chat, rule } = props;
+  const definitions = useRead(() => app.client.call("GET /api/v1/agents", {}, { query: chat === null ? {} : { chat } }), [chat]);
+  const [pick, setPick] = useState<ForWhom>(() => forWhomOf(rule.agents));
+  const inForce = (definitions.value?.agents ?? []).filter((a) => !a.off);
+  const named = rule.agents === "all" ? [] : rule.agents.filter((a) => !inForce.some((d) => d.name === a));
+  const was = forWhomOf(rule.agents);
+  const same = pick.all === was.all && (pick.all || (pick.names.size === was.names.size && [...pick.names].every((n) => was.names.has(n))));
+  const tick = (name: string, on: boolean): void =>
+    setPick((held) => {
+      const names = new Set(held.names);
+      if (on) names.add(name);
+      else names.delete(name);
+      return { ...held, names };
+    });
+  const box = (name: string, note: string | null) => (
+    <label key={name} class="lre-inline" data-for-box={name}>
+      <input type="checkbox" checked={pick.all || pick.names.has(name)} disabled={pick.all} onChange={(event) => tick(name, event.currentTarget.checked)} />
+      <span>
+        {name}
+        {note === null ? null : <span class="rpe-meta"> {note}</span>}
+      </span>
+    </label>
+  );
+  return (
+    <Section id="for" title="Whom it is for">
+      <p class="rpe-line" data-for>
+        {rule.agents === "all" || rule.agents.length === 0
+          ? `It is ${forWords(rule.agents)}.`
+          : [
+              "It is for ",
+              ...rule.agents.map((a) => (
+                <Button key={a} size="sm" variant="ghost" onClick={() => props.onAgent(a)}>
+                  {a}
+                </Button>
+              )),
+            ]}
+      </p>
+      <div class="lre-stack" data-for-boxes>
+        <label class="lre-inline" data-for-box="all">
+          <input type="checkbox" checked={pick.all} onChange={(event) => setPick((held) => ({ ...held, all: event.currentTarget.checked }))} />
+          <span>Every agent</span>
+        </label>
+        {definitions.problem === null ? null : <p class="rpe-line">The agents could not be read: {definitions.problem}</p>}
+        {definitions.value === null && definitions.problem === null ? <p class="lre-muted rpe-line">Reading the agents…</p> : null}
+        {inForce.map((d) => box(d.name, null))}
+        {named.map((a) => box(a, "(no definition of it is in force)"))}
+      </div>
+      <div class="lre-inline rpe-wrap">
+        <Button size="sm" busy={props.busy} disabled={!props.canSave || same || (!pick.all && pick.names.size === 0)} onClick={() => props.onSave(pick.all ? "all" : [...pick.names].sort())}>
+          {chat === null ? "Save whom it is for, for every chat" : "Save whom it is for, for this chat"}
+        </Button>
+        <span class="rpe-meta">{props.canSave ? "Saved as your own copy of the rule; only its agents: line changes." : "Its file is longer than a piece: change its agents: line on Files."}</span>
+      </div>
+    </Section>
+  );
+}
+
 export function RuleOpen(props: RuleOpenProps) {
   const app = useApp();
   const { chat, rule } = props;
@@ -177,31 +250,35 @@ export function RuleOpen(props: RuleOpenProps) {
       setSaid(`${rule.name} is ${answer.rule.inForce ? "in force" : "not in force"} now${answer.rule.inForce ? "" : whyWords(answer.rule) === null ? "" : `: ${whyWords(answer.rule)}`}.`);
       props.onChanged(answer.rule);
     });
+  const saveFor = (agents: "all" | string[]): void =>
+    press("for", async () => {
+      if (file.value === null) return;
+      const at = chat === null ? "global" : "chat";
+      await files.save(rule.path, at, withAgents(file.value.text, agents));
+      if (draft !== null) setDraft(withAgents(draft, agents));
+      setSaid(`It is ${forWords(agents)} now, in your own copy ${at === "global" ? "for every chat" : "for this chat"}.`);
+      file.again();
+      props.onChanged(null);
+    });
   const why = whyWords(rule);
-  const agents = rule.agents === "all" ? null : rule.agents;
+  const needs = header === null ? [] : namesOf(header.fields.get("needs"));
+  const skills = rule.skills ?? (header === null ? [] : namesOf(header.fields.get("skills")));
   return (
     <div class="lre-stack" data-rule={rule.name}>
       <p class="rpe-line">
         <Badge tone={rule.inForce ? "pos" : "warn"}>{rule.inForce ? "in force" : "not in force"}</Badge> <Badge>{LEVEL_WORDS[rule.level]}</Badge>
         {why === null ? "" : ` ${why}`}
       </p>
-      <p class="rpe-line">{rule.description}</p>
-      <p class="rpe-line" data-for>
-        Who it is for:{" "}
-        {agents === null
-          ? "every agent."
-          : agents.map((a) => (
-              <Button key={a} size="sm" variant="ghost" onClick={() => props.onAgent(a)}>
-                {a}
-              </Button>
-            ))}
+      <p class="rpe-line" data-for-what>
+        {rule.description === "" ? "Its header says nothing of what it is for." : rule.description}
       </p>
       {header === null ? null : (
         <>
           <p class="rpe-line" data-trigger>{rule.trigger === undefined && header.fields.size === 0 ? "Its header does not say what triggers it." : triggerWords(header.fields)}</p>
-          {namesOf(header.fields.get("needs")).length === 0 ? null : <p class="rpe-meta" data-needs>It needs: {namesOf(header.fields.get("needs")).join(", ")}.</p>}
+          {needs.length === 0 ? null : <p class="rpe-meta" data-needs>It is in force only while these are: {needs.join(", ")}.</p>}
         </>
       )}
+      {skills.length === 0 ? null : <p class="rpe-meta" data-skills>When it fires, it puts the whole text of {skills.length === 1 ? "the skill" : "the skills"} {skills.join(", ")} before its agents.</p>}
       {rule.command === undefined ? null : (
         <p class="rpe-meta" data-command>
           It asks a command, <code>{rule.command.runs}</code>, which {rule.command.state === "on" ? "may run" : "waits for the server's own command line: run rpe allow on the server"}. No page switches it on.
@@ -235,6 +312,13 @@ export function RuleOpen(props: RuleOpenProps) {
           Open its file on Files
         </Button>
       </div>
+      {isExample ? (
+        <p class="rpe-line" data-for>
+          Copied into force, it is {forWords(rule.agents)}.
+        </p>
+      ) : (
+        <ForWhomPart chat={chat} rule={rule} busy={busy === "for"} canSave={whole} onAgent={props.onAgent} onSave={saveFor} />
+      )}
       <Section id="text" title="Its text">
         {file.problem === null ? null : <p class="rpe-line">{file.problem}</p>}
         {file.value === null ? (
