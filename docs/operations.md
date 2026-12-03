@@ -2749,7 +2749,7 @@ Worked example:
 
 #### reality_open
 
-Opens a new reality in this chat, with the engine's whole state and its own clock: from a stored world (world), or as a copy of a reality as it stood at a turn (from); one of the two. The store gives it its id, which the answer names. Nobody is in it yet but who its world or its copy holds: travel brings people there.
+Opens a new reality in this chat, with the engine's whole state and its own clock: from a stored world (world), or as a copy of a reality as it stood at a turn (from); one of the two. The store gives it its id, which the answer names. Nobody is in it yet but who its world or its copy holds: travel brings people there. Whoever it has in common with another reality of the same world when it opens is the same in both, so travel between the two moves each into their own self there and never makes a second; someone made in play in one of them since is someone else, even under the same id.
 
 What a reality is, and how one is travelled to and left: the guide (tool_search with guide "realities").
 
@@ -2780,6 +2780,8 @@ Worked example:
 
 Moves people from the reality the call is in (reality; left out, the scene's) to another, as one act, whole or not at all: they arrive at the place named with what they carry, and stay known where they left, marked away, owning what they owned there. Where the world they go to does not define the kind of a traveller or of a thing carried, nothing travels and the answer names the kinds.
 
+To bring someone back, travel them back: in the reality they return to they are the same person, by the same id, as they are now and no longer away. So too for whoever two realities of the same world had in common when they parted, a copy and the reality it was copied from among them: the one there by their id is them. Someone made in play in one of them since is someone else, even under the same id: nothing travels until `as` gives the traveller another id there. Nobody is made twice.
+
 What a reality is, what stays and what comes back: the guide (tool_search with guide "realities").
 
 Writes the engine lane.
@@ -2790,7 +2792,7 @@ Writes the engine lane.
 | `to` | text | yes | The reality they go to, by name or id. |
 | `at` | text | yes | The place there they arrive at, by name or id. |
 | `carry` | list of text |  | What goes with them, by name or id: things they wear or hold. Left out, all they wear and hold, with what is inside it. |
-| `as` | text, or object |  | The id a traveller takes there where another already holds its own: one id for one traveller, or {traveller: id}. |
+| `as` | text, or object |  | The id a traveller takes there, where someone else there already goes by theirs: one id for one traveller, or {traveller: id}, each traveller by name or id. Never needed to come back: there they are themselves again, by the id they left by. |
 | `scene` | true or false |  | true: the scene moves with them. |
 
 Worked example:
