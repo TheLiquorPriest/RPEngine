@@ -23,7 +23,7 @@ type BandMirrored = Holds<Exactly<Infer<typeof memoryBand>, Tier>>;
 type DocumentMirrored = Holds<Exactly<Infer<typeof baseDocument>, BasePart>>;
 type BindingMirrored = Holds<Exactly<Infer<typeof sourceBindingKind>, SourceKind>>;
 type PartMirrored = Holds<Exactly<Infer<typeof entryPart>, Exclude<RowPart, "casting">>>;
-const offscreenMode = shape.named(
+export const offscreenMode = shape.named(
   "OffscreenMode",
   "How a character is played off-screen: its own session plays it (played), the gm lane settles it in a few lines (told), the engine's step alone (engine), or not at all (off).",
   shape.oneOf(...OFFSCREEN_MODES),

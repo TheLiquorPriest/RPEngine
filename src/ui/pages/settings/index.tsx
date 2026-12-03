@@ -139,7 +139,7 @@ export interface SettingsViewProps extends RowActions {
   books: LoreBooks | null;
   switches: readonly SwitchEntry[] | null;
   switchesProblem: string | null;
-  onGo(page: "connections" | "agents"): void;
+  onGo(page: "connections" | "agents" | "cast"): void;
 }
 
 function SectionBody(props: SettingsViewProps & { shownSection: SectionShown }) {
@@ -147,7 +147,7 @@ function SectionBody(props: SettingsViewProps & { shownSection: SectionShown }) 
   // The profiles a file sets, which `profile` is chosen among; a connection an agent or a profile's row runs on, among his and `default`.
   const profiles = [...new Set((props.shown.reply?.settings ?? []).flatMap((s) => (s.setFor?.kind === "profile" && s.setFor.names?.[0] !== undefined ? [s.setFor.names[0]] : [])))];
   const choices = (s: SettingView): readonly string[] | null => {
-    if (s.key === "profile") return profiles.length === 0 ? null : profiles;
+    if (s.key === "profile" || s.pattern === "standing.<key>.profile") return profiles.length === 0 ? null : profiles;
     if (s.pattern.endsWith(".<definition>.connection") || s.pattern.endsWith(".<selector>.connection")) return props.connections === null ? null : ["default", ...props.connections];
     const from = NAMES[s.key];
     return from === undefined ? null : from === "connections" ? props.connections : props.definitions;
@@ -175,7 +175,7 @@ function SectionBody(props: SettingsViewProps & { shownSection: SectionShown }) 
         <div key={group.title} class="rpe-set-group" data-group={group.title}>
           <h4 class="rpe-set-grouptitle">{group.title}</h4>
           {group.table !== null ? (
-            <SettingsTable settings={group.settings} kind={group.table} level={props.level} busy={props.shown.busy} refusal={props.shown.refusal} choices={choices} books={props.books} openKey={props.openKey} onWrite={props.onWrite} onTakeAway={props.onTakeAway} />
+            <SettingsTable settings={group.settings} kind={group.table} level={props.level} busy={props.shown.busy} refusal={props.shown.refusal} choices={choices} books={props.books} openKey={props.openKey} onWrite={props.onWrite} onTakeAway={props.onTakeAway} {...(group.table === "standing" && props.chat !== null ? { onCast: () => props.onGo("cast") } : {})} />
           ) : (
             <ul class="rpe-plain rpe-set-rows">
               {group.settings.map((s) => (

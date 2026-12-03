@@ -329,12 +329,13 @@ function groupOf(deps: EventsDeps, scope: Scope, agent: AgentRef): Group | null 
  * names in a call of its own is handed on only where this holds (RPH's `AttachMoment.handedBy`): the scene as the world state has it, the
  * story record, the ruleset, the chat's lore to index and another character's record are the omniscient side's, which a character's
  * agent is given by the Author or not at all. RPH tells whom the caller of a delegate plays and not its definition: words that name a
- * character and a group alike hold only what both would hold.
+ * character and a group alike hold only what both would hold. Those on stage (`cast:stage(…)`, the cast area's) are never a character's
+ * own, whatever a character is named.
  */
 function ownTo(deps: EventsDeps, scope: Scope, holder: { plays: string; definition?: string; job?: string }, ref: string): boolean {
   if (ref === LORE_KNOWN) return true;
   const named = CAST_NAMED.exec(ref)?.[1]?.trim();
-  if (named === undefined) return false;
+  if (named === undefined || named === "stage") return false;
   const asCharacter = (): boolean => named === SELF || sameCharacter(deps, scope, named, holder.plays);
   const group = holder.definition === undefined || playsGroup({ definition: holder.definition }) ? groupNamed(deps, scope, holder.plays, holder.job) : null;
   const asGroup = group !== null && (named === MEMBERS || memberNamed(group, named) !== null);

@@ -68,7 +68,7 @@
 import type { Carry, FilesPort, LanePermission, Log, Scope } from "rp-harness/contract";
 import { type ConfigRead, diskTextsNow, portTexts, readConfig } from "../app/config-read";
 import type { Setting } from "../app/setting-list";
-import { CAST_DEFAULTS, CAST_SETTING_DEFS, CAST_START_DEFAULTS, type CastSettings, type CastStart, castStartOf } from "../cast";
+import { CAST_START_DEFAULTS, CAST_VIEW_DEFAULTS, castSettingsOf, type CastStart, castStartOf, type CastViewSettings } from "../cast";
 import { IFACE_DEFAULTS, IFACE_SETTING_DEFS, type IfaceSettings } from "../iface";
 import { MAP_DEFAULTS, MAP_SETTINGS, type MapConfig, mapConfigRead } from "../iface/map";
 import { WORLD_STATE_DEFAULTS, WORLD_STATE_SETTING_DEFS, type WorldStateSettings } from "../store";
@@ -151,8 +151,8 @@ export interface TurnSettings {
   window: WindowSettings;
   /** Old messages RPE hides in Lumiverse after a turn (`history.hide.*`, plan 3.2.1 item 11); off as shipped. */
   hide: HideSettings;
-  /** The cast's tools and views, for the chat. */
-  cast: CastSettings;
+  /** The cast's tools and views, for the chat: its numbers, and whether a trusted character may answer as the reply (`cast.line`). */
+  cast: CastViewSettings;
   /** What a character's own agent is handed whole of its record when it starts, for the chat (`cast.newlyPerceivedTokens`, `cast.importedTokens`; plan 3.2 §6.4): null, all of it. */
   castStart: CastStart;
   /** The story's tools, for the chat. */
@@ -239,7 +239,7 @@ export const TURN_DEFAULTS: Readonly<TurnSettings> = Object.freeze({
   // Plan 3.2.1 item 11: off as shipped; the rest as the hide's own module keeps them.
   hide: HIDE_DEFAULTS,
   // Appendix D.1, as each area keeps its own.
-  cast: CAST_DEFAULTS,
+  cast: CAST_VIEW_DEFAULTS,
   castStart: CAST_START_DEFAULTS,
   story: STORY_DEFAULTS,
   places: PLACES_DEFAULTS,
@@ -774,7 +774,7 @@ export async function turnSettings(files: FilesPort, scope: Scope, log: Log): Pr
       batch: read.value(DEFS.hideBatch) as number,
       pauseMs: read.value(DEFS.hidePause) as number,
     },
-    cast: read.numbers(CAST_SETTING_DEFS),
+    cast: castSettingsOf(read),
     castStart: castStartOf(read),
     story: read.numbers(STORY_SETTING_DEFS),
     places: read.numbers(PLACES_SETTING_DEFS),

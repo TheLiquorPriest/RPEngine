@@ -14,16 +14,21 @@
 // else, and in the turn's folder, every view is whole. A standing session (plan 3.2 §6.2) is given what is new to it at each stretch:
 // what its character perceived since the stretch it goes on from (`perceived-since`), and who is with it, as the world lets it see
 // them (`present`).
+//
+// A character's `role` (plan 3.2.2 §2.1.5, §2.1.6) is how it stands in the company: its casting and group, the session that plays it,
+// whether it is parked, how its sheet says it is played off-screen, and whether it may answer as the reply (`cast.line` on and its
+// sheet trusting it). Nothing in it is a secret of the story. `cast:stage(<views>)` gives those views of everyone on stage, for the gm,
+// the keeper and a referee; an agent that plays a character is given nothing by it (`castStageViews`).
 
 import type { JsonObject, JsonValue } from "rp-harness/contract";
 import type { ReadContext } from "../engine/registry";
 import { isRecord } from "../shared/json";
 import type { Store } from "../store";
 import { beatsAt } from "./beats";
-import { CAST_DEFAULTS, type CastClock, castClock, type CastSettings, type CastStart, datedAt } from "./kit";
+import { CAST_VIEW_DEFAULTS, type CastClock, castClock, type CastSettings, type CastStart, type CastViewSettings, datedAt } from "./kit";
 import { memoryView } from "./memories";
 import { castAt } from "./path";
-import { baseHistory, baseOf, bindingsOf, type Casting, CASTINGS, type Character, castingInForce, CastRecord, chatLine, findCharacter, MIND_KINDS, nameKey, RELATIONSHIP_DIMENSIONS } from "./record";
+import { baseHistory, baseOf, bindingsOf, type Casting, CASTINGS, type CastingInForce, type Character, castingInForce, CastRecord, chatLine, findCharacter, groupKey, MIND_KINDS, nameKey, RELATIONSHIP_DIMENSIONS, sheetSettings } from "./record";
 import { towardName } from "./refs";
 import { worldAt } from "./secrets";
 import { memoriesNow, type MemoryNow, strongestFirst, type Tier, touches, untakenPerceptions } from "./memory";
@@ -56,6 +61,8 @@ export const CAST_VIEWS = {
   // A standing session's, at each stretch (plan 3.2 §6.2): what reached the character since the stretch it goes on from, and who is with it.
   "perceived-since": "cast-perceived-since",
   present: "cast-present",
+  // How a character stands in the company (plan 3.2.2 §2.1.5): the briefing's of those on stage, and `cast:stage(role)`'s.
+  role: "cast-role",
 } as const;
 export type CastViewName = keyof typeof CAST_VIEWS;
 
@@ -79,8 +86,8 @@ export interface CastViewInput {
   search?: MemorySearch;
   /** The prompt parts in force that lay the views out, by view. A view whose part is not given (switched off) is given no text. */
   layouts: Partial<Record<CastViewName, Layout>>;
-  /** Settings over `CAST_DEFAULTS`: memory's, what comes to mind's budget, and an outline's size. */
-  settings?: Partial<CastSettings>;
+  /** Settings over `CAST_VIEW_DEFAULTS`: memory's, what comes to mind's budget, an outline's size, and whether a trusted character may answer as the reply. */
+  settings?: Partial<CastViewSettings>;
   /** A text's tokens, by the harness's own count (the turn's): what every budget here is counted by, and every size a line says. */
   tokens: (text: string) => number;
   /**
@@ -118,6 +125,11 @@ export interface CastView {
 export interface BaseVersions {
   parts: Record<string, number>;
   newest: number;
+}
+
+/** The standing session that plays a character (plan 3.2.2 §2.1.6): a supporting character of a group, its group's ensemble; else its own. */
+export function sessionKeyOf(character: Pick<Character, "id">, casting: Pick<CastingInForce, "as" | "group"> | null): { key: string; definition: string } {
+  return casting?.as === "supporting" && casting.group !== null ? { key: `ensemble:${groupKey(casting.group)}`, definition: "ensemble" } : { key: `character:${character.id}`, definition: "character" };
 }
 
 /** A list the layout shows under one heading: the heading's block is the object, its lines the items. */
@@ -220,7 +232,7 @@ export async function castViews(names: readonly string[], input: CastViewInput):
   if (character === null) return asked.map((name) => ({ name, text: "" }));
   const record = CastRecord.read(input.store, input.user, castAt(user, input.chat, input.turn), input.job ?? null);
   const clock = castClock(input.store, input.user, input.chat, input.turn);
-  const settings: CastSettings = { ...CAST_DEFAULTS, ...(input.settings ?? {}) };
+  const settings: CastViewSettings = { ...CAST_VIEW_DEFAULTS, ...(input.settings ?? {}) };
   const casting = castingInForce(record, character);
   const head: ViewFields = { name: character.name, ...(casting !== null ? { casting: casting.as } : {}), ...(casting?.line != null ? { line: casting.line } : {}) };
   // Each change with its date in story time, where the chat keeps a clock; one a reflection proposed counts once the Author accepts it.
@@ -344,6 +356,22 @@ export async function castViews(names: readonly string[], input: CastViewInput):
       // Who is with the character now, as the stage has them, each with what the character can see of them (`zoom.ts`).
       const people = presentSeen(reading, character, input.present);
       if (people.length > 0) fields = { ...head, present: listed(people) };
+    } else if (name === "role") {
+      // How the character stands in the company, where it is cast: its group, the session that plays it (an extra has none: the gm lane
+      // voices it), whether it is parked, how its sheet says it is played off-screen (none: as its casting's dial), and whether it may
+      // answer as the reply, which holds only for a character with a session, where `cast.line` is on and its sheet trusts it.
+      if (casting !== null) {
+        const sheet = sheetSettings(db, input.user, chats, character.id);
+        const session = sessionKeyOf(character, casting);
+        fields = {
+          ...head,
+          ...(casting.group !== null ? { group: casting.group } : {}),
+          ...(casting.as === "extra"
+            ? { voiced: true }
+            : { session: session.key, ...(session.definition === "ensemble" ? { ensemble: true } : {}), ...(casting.parked ? { parked: true } : {}), ...(settings.line && sheet.line ? { answers: true } : {}) }),
+          ...(sheet.offscreen !== null ? { offscreen: sheet.offscreen } : {}),
+        };
+      }
     } else if (name === "imported") {
       // Whole, word for word, each under its name, until it is marked filed. The older minds pack's notes of the character are one
       // more such file: laid out under their own heading, with the names and dates the world gives them now. For its own agent they
