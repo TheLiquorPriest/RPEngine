@@ -25,8 +25,12 @@ export interface RevisionReport {
    * holds one is never given another.
    */
   swipe: { message: string; index: number; date: number | null; hash: string } | null;
-  /** A swipe was asked of Lumiverse for it: before another is asked, the message is read for one holding exactly its text. Absent where none was. */
-  tried?: true;
+  /**
+   * A swipe asked of Lumiverse whose answer is not on the row yet, kept before it was asked: the message, how many swipes it held then and
+   * when (milliseconds). A swipe is the one it added only where it stands at or past that count and is dated at or after that time; its
+   * text is not compared. Null or absent where no such try stands.
+   */
+  tried?: { message: string; count: number; at: number } | null;
   /** Why it failed, or the refusal of its swipe, whole; null where nothing failed. */
   error: string | null;
 }
@@ -93,10 +97,15 @@ export function runningRevisions(db: Database): (RevisionRow & { user: string })
   return db.query<RevisionDb & { user: string }, []>(`SELECT user, ${COLUMNS} FROM turn_revision WHERE status = 'running' ORDER BY created, id`).all().map((r) => ({ ...rowOf(r), user: r.user }));
 }
 
-/** The user's revisions that hold a swipe Lumiverse added and did not come to be applied (nor were discarded), the oldest first: what is left of each is finished. */
+/**
+ * The user's revisions that did not come to be applied (nor were discarded) and hold a swipe Lumiverse added, or a try of one whose answer
+ * never reached RPE, the oldest first: what is left of each is finished.
+ */
 export function revisionsToFinish(db: Database, user: string): RevisionRow[] {
   return db
-    .query<RevisionDb, [string]>(`SELECT ${COLUMNS} FROM turn_revision WHERE user = ? AND status IN ('running', 'paste', 'failed') AND json_extract(report, '$.swipe') IS NOT NULL ORDER BY created, id`)
+    .query<RevisionDb, [string]>(
+      `SELECT ${COLUMNS} FROM turn_revision WHERE user = ? AND status IN ('running', 'paste', 'failed') AND (json_extract(report, '$.swipe') IS NOT NULL OR json_extract(report, '$.tried') IS NOT NULL) ORDER BY created, id`,
+    )
     .all(user)
     .map(rowOf);
 }

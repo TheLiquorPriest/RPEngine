@@ -42,6 +42,7 @@ export const REVISE_LINES = {
   offPath: "revise_off_path",
   shared: "revise_shared",
   noPrompt: "revise_no_prompt",
+  many: "revise_many",
   store: "revise_store",
   none: "revise_none",
   goingOn: "revise_going_on",

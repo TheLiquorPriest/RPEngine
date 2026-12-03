@@ -147,6 +147,11 @@ export class LumiverseServer {
   refuseTickets = false;
   /** Its swipe route with content refuses every addition with these words, 500, as a content processor of Lumiverse's that throws leaves it; none when null. */
   refuseSwipes: string | null = null;
+  /**
+   * Its swipe route with content adds the swipe, its text as this gives it (Lumiverse's own processing of what was sent), and its answer
+   * never reaches the caller: 502, as a proxy that lost the connection answers. Each addition as usual when null.
+   */
+  loseSwipeAnswers: ((sent: string) => string) | null = null;
   /** Its Host guard (`app.ts:233-240`, `isHostAllowed`) refuses every `/api/` request, as it does a request whose Host is not one of the trusted hosts: 403 `{error: "Forbidden"}`, after the lockout check and before any route. */
   untrustedHost = false;
   /** It lets a socket in only after this long (its `onOpen`, `ws/handler.ts:122-248`); never, when null. */
@@ -826,6 +831,10 @@ export class LumiverseServer {
       if (body.direction === "left" || body.direction === "right") env.host.cycleSwipe(chatId, id, body.direction);
       else if (typeof body.content === "string") {
         if (this.refuseSwipes !== null) return json(500, { error: this.refuseSwipes });
+        if (this.loseSwipeAnswers !== null) {
+          env.host.addSwipe(chatId, id, this.loseSwipeAnswers(body.content));
+          return json(502, { error: "Bad Gateway" });
+        }
         env.host.addSwipe(chatId, id, body.content);
       } else return json(400, { error: "direction or content is required" });
       const row = env.db?.rows("SELECT * FROM messages WHERE id = ?", id)[0];

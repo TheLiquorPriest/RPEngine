@@ -276,7 +276,7 @@ test("a start that finds a revision holding the swipe Lumiverse added and its at
   b.host.addSwipe(CHAT, turn.message!, "The lamp gutters.");
   const date = (JSON.parse(String(b.db.rows("SELECT swipe_dates FROM messages WHERE id = ?", turn.message!)[0]?.swipe_dates)) as number[])[1] ?? null;
   const swipe = { message: turn.message!, index: 1, date, hash: textHash("The lamp gutters.") };
-  await b.app.writes.run((db) => endRevision(db, USER, id, { status: "running", text: "The lamp gutters.", report: { notApplied: [], rebased: null, told: [], swipe, tried: true, error: null } }, 0));
+  await b.app.writes.run((db) => endRevision(db, USER, id, { status: "running", text: "The lamp gutters.", report: { notApplied: [], rebased: null, told: [], swipe, error: null } }, 0));
   expect(b.turns.store.user(USER).turn(failed.turn)?.status).toBe("open");
   await b.restart();
   const finished = await b.until("the revision to be finished", () => {
@@ -316,4 +316,74 @@ test("revision_drop answers the revision run's lead alone: a helper, a job or a 
   expect(dropped.error).toBeUndefined();
   expect(store.changes(failed.turn).map((c) => c.id)).toEqual(copies.slice(1));
   expect(store.changes(turn.id).length).toBe(copies.length);
+});
+
+/** A played turn and a revision of it whose run released nothing: its attempt open, its row failed. */
+async function failedRevision(b: TurnBed) {
+  const turn = await settledTurn(b, await play(b, "I climb the stairs."));
+  const id = await revising(b, turn.id, "Let the lamp gutter.");
+  const failed = await ended(b, id);
+  expect(failed).toMatchObject({ status: "failed", swipe: null });
+  return { turn, id, failed };
+}
+
+/** The row as a try whose answer never reached RPE leaves it: its text, the message's swipe count and the time, kept before the call. */
+async function triedRow(b: TurnBed, id: string, message: string, status: "paste" | "failed"): Promise<void> {
+  const tried = { message, count: swipesOf(b, message).swipes.length, at: Date.now() };
+  await b.app.writes.run((db) => endRevision(db, USER, id, { status, text: "The lamp gutters.", report: { notApplied: [], rebased: null, told: [], swipe: null, tried, error: "Lumiverse answered 502" } }, Date.now()));
+}
+
+const failing = (): Answer[] => [replying("The lamp turns."), ...Array.from({ length: 4 }, (): Answer => ({ pieces: [{ text: "Nothing to write." }] }))];
+
+test("a swipe whose answer never came back, its text changed by Lumiverse, is found by its place and time: the apply after adds no second swipe and ends applied", async () => {
+  const b = await bed({ answers: [replying("The lamp turns."), replying("The lamp gutters.", "The lamp gutters.")] });
+  const turn = await settledTurn(b, await play(b, "I climb the stairs."));
+  b.server.loseSwipeAnswers = (sent) => `${sent} *`;
+  const id = await revising(b, turn.id, "Let the lamp gutter.");
+  const lost = await ended(b, id);
+  expect(lost).toMatchObject({ status: "paste", swipe: null });
+  expect(swipesOf(b, turn.message!).swipes).toEqual(["The lamp turns.", "The lamp gutters. *"]);
+  b.server.loseSwipeAnswers = null;
+  const applied = await b.turns.lane.reviseApply(USER, CHAT, id);
+  expect(applied).toMatchObject({ status: "applied", text: "The lamp gutters. *", report: { swipe: { message: turn.message, index: 1, hash: textHash("The lamp gutters. *") }, tried: null } });
+  expect(swipesOf(b, turn.message!)).toEqual({ swipes: ["The lamp turns.", "The lamp gutters. *"], shown: 1 });
+  expect(b.turns.store.user(USER).turn(lost.turn)).toMatchObject({ status: "done", hash: textHash("The lamp gutters. *") });
+});
+
+test("a start that finds a revision whose try's answer was lost, its swipe standing, takes that swipe by its place and time, ties and compares it", async () => {
+  const b = await bed({ answers: failing() });
+  const { turn, id, failed } = await failedRevision(b);
+  await triedRow(b, id, turn.message!, "failed");
+  b.host.addSwipe(CHAT, turn.message!, "The lamp gutters, low.");
+  await b.restart();
+  const finished = await b.until("the revision to be finished", () => {
+    const row = revisionOf(b.app.db, USER, id);
+    return row?.status === "applied" ? row : null;
+  });
+  expect(finished.report?.swipe).toMatchObject({ message: turn.message, index: 1, hash: textHash("The lamp gutters, low.") });
+  expect(swipesOf(b, turn.message!).swipes).toEqual(["The lamp turns.", "The lamp gutters, low."]);
+  const store = b.turns.store.user(USER);
+  expect(store.turn(failed.turn)).toMatchObject({ status: "done", hash: textHash("The lamp gutters, low.") });
+  expect(store.line(CHAT).map((l) => l.turn)).toContain(failed.turn);
+});
+
+test("a discard of a revision whose try's swipe stands is refused as one that holds a swipe, with the words for flipping it back", async () => {
+  const b = await bed({ answers: failing() });
+  const { turn, id, failed } = await failedRevision(b);
+  await triedRow(b, id, turn.message!, "paste");
+  b.host.addSwipe(CHAT, turn.message!, "The lamp gutters, low.");
+  expect(await b.turns.lane.reviseDiscard(USER, CHAT, id)).toEqual({ refused: expect.stringContaining("flip that message back to its earlier swipe") });
+  expect(revisionOf(b.app.db, USER, id)).toMatchObject({ status: "paste", report: { swipe: { index: 1 }, tried: null } });
+  expect(b.turns.store.user(USER).turn(failed.turn)?.status).not.toBe("dropped");
+});
+
+test("where more than one swipe may be a lost try's, none is taken by guess: the apply adds nothing and leaves the text to paste, saying why", async () => {
+  const b = await bed({ answers: failing() });
+  const { turn, id } = await failedRevision(b);
+  await triedRow(b, id, turn.message!, "paste");
+  b.host.addSwipe(CHAT, turn.message!, "The lamp gutters.");
+  b.host.addSwipe(CHAT, turn.message!, "A swipe of his own.");
+  const applied = await b.turns.lane.reviseApply(USER, CHAT, id);
+  expect(applied).toMatchObject({ status: "paste", text: "The lamp gutters.", report: { swipe: null, error: expect.stringContaining("cannot tell which") } });
+  expect(swipesOf(b, turn.message!).swipes).toEqual(["The lamp turns.", "The lamp gutters.", "A swipe of his own."]);
 });

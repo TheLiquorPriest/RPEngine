@@ -29,6 +29,7 @@ import type { TaggedTurn, TurnPlayer } from "../adapter/lumiverse/provider";
 import type { LumiverseReads, LvStep } from "../adapter/lumiverse/reads";
 import type { Cut, PromptNotice } from "../adapter/lumiverse/receipt";
 import type { LvMessage } from "../adapter/lumiverse/rows";
+import { LumiverseError } from "../adapter/lumiverse/session";
 import type { ReplyStream } from "../adapter/lumiverse/stream";
 import { type TagLore, textHash } from "../adapter/lumiverse/wire";
 import { type LiveHub, liveKind, shape } from "../app";
@@ -1691,12 +1692,28 @@ export class TurnLane implements TurnPlayer, ChatChanges {
    */
   async reviseDiscard(user: string, chat: string, revision: string): Promise<RevisionRow | Refused> {
     const intake = this.#queue(user, chat);
+    const words = async (line: string, fields: Fields = {}): Promise<Refused> => ({ refused: await turnErrorWords(this.#d.files, { user, chat }, line, { revision, ...fields }) });
     try {
       await intake.turn;
       const row = revisionOf(this.#d.store.db, user, revision);
-      if (row === null || row.chat !== chat) return { refused: await turnErrorWords(this.#d.files, { user, chat }, REVISE_LINES.none, { revision }) };
-      const swipe = row.report?.swipe ?? null;
-      if (row.status === "applied" || swipe !== null) return { refused: await turnErrorWords(this.#d.files, { user, chat }, REVISE_LINES.undo, { revision, ...(swipe !== null ? { message: swipe.message } : {}) }) };
+      if (row === null || row.chat !== chat) return await words(REVISE_LINES.none);
+      let swipe = row.report?.swipe ?? null;
+      // A try whose outcome is not on the row: its swipe may stand in his chat, and is looked for before anything is let go.
+      const tried = swipe === null && row.status !== "discarded" ? (row.report?.tried ?? null) : null;
+      if (tried !== null) {
+        const look = await this.#triedSwipe(chat, tried);
+        if (look === null) return await words("no_lumiverse");
+        if ("many" in look) {
+          const why = await words(REVISE_LINES.many, { message: tried.message, count: look.many });
+          await this.#keepRevision(user, revision, "paste", { error: why.refused });
+          return why;
+        }
+        if ("found" in look) {
+          swipe = look.found;
+          await this.#keepRevision(user, revision, row.status, { swipe, tried: null }, look.text);
+        }
+      }
+      if (row.status === "applied" || swipe !== null) return await words(REVISE_LINES.undo, swipe !== null ? { message: swipe.message } : {});
       if (row.status === "discarded") return row;
       const ended = await this.#d.writes.run((db) => endRevision(db, user, revision, { status: "discarded" }, this.#d.clock.now()), "discarding a revision");
       const going = this.#d.runs.running(user, row.turn);
@@ -1707,6 +1724,25 @@ export class TurnLane implements TurnPlayer, ChatChanges {
     } finally {
       intake.done();
     }
+  }
+
+  /**
+   * The swipe an earlier try of a revision added, where its answer never reached RPE, read from Lumiverse now: a swipe of the message at
+   * or past the place the message's swipes reached when the try began, dated at or after it. Its text need not be the one sent, since
+   * Lumiverse's own processing may change it, and equal text is not enough. `found` where exactly one is; `many` where more than one is
+   * (he swiped in between), and none is taken by guess; `none` where there is none; null where Lumiverse cannot be read.
+   */
+  async #triedSwipe(chat: string, tried: NonNullable<RevisionReport["tried"]>): Promise<{ found: NonNullable<RevisionReport["swipe"]>; text: string } | { many: number } | { none: true } | null> {
+    const reads = this.#d.reads();
+    if (reads === null) return null;
+    const now = (await reads.messagesById(chat, [tried.message]))[0];
+    // Lumiverse dates a swipe in whole seconds.
+    const since = Math.floor(tried.at / 1000);
+    const ours = (now?.saves ?? []).flatMap((s, index) => (index >= tried.count && s.date !== null && s.date >= since ? [{ index, s }] : []));
+    const one = ours[0];
+    if (one === undefined) return { none: true };
+    if (ours.length > 1) return { many: ours.length };
+    return { found: { message: tried.message, index: one.index, date: one.s.date, hash: textHash(one.s.text) }, text: one.s.text };
   }
 
   /**
@@ -1804,7 +1840,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
    */
   async #landRevision(user: string, chat: string, id: string, landing: Landing): Promise<RevisionRow | Refused> {
     const store = this.#d.store.user(user);
-    const refused = async (name: string): Promise<Refused> => ({ refused: await turnErrorWords(this.#d.files, { user, chat }, name, { revision: id }) });
+    const refused = async (name: string, fields: Fields = {}): Promise<Refused> => ({ refused: await turnErrorWords(this.#d.files, { user, chat }, name, { revision: id, ...fields }) });
     const intake = this.#queue(user, chat);
     try {
       await intake.turn;
@@ -1817,40 +1853,50 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       if (row.status === "applied") return await refused(REVISE_LINES.applied);
       let swipe = row.report?.swipe ?? null;
       const told = "told" in landing ? landing.told : (row.report?.told ?? []);
-      if (swipe === null) {
-        if (landing.from === "finish") return row;
+      let refusal: string | null = null;
+      // A try whose outcome is not on the row: the swipe it may have added is looked for first, and none is added while more than one may be it.
+      let mayAdd = true;
+      const tried = swipe === null ? (row.report?.tried ?? null) : null;
+      if (tried !== null) {
+        const look = await this.#triedSwipe(chat, tried);
+        if (look === null) return await refused("no_lumiverse");
+        if ("found" in look) {
+          swipe = look.found;
+          await this.#keepRevision(user, id, row.status, { swipe, tried: null }, look.text);
+        } else if ("many" in look) {
+          mayAdd = false;
+          refusal = (await refused(REVISE_LINES.many, { message: tried.message, count: look.many })).refused;
+        }
+      }
+      if (swipe === null && mayAdd) {
+        // At a start, only a swipe already added is finished; one never added waits for his apply. A try that added none is let go.
+        if (landing.from === "finish") return (tried !== null ? await this.#keepRevision(user, id, row.status, { tried: null }) : null) ?? row;
         if (landing.from === "end" ? row.status !== "running" : row.status === "running") return await refused(REVISE_LINES.goingOn);
         if ("failed" in landing) return (await this.#keepRevision(user, id, "failed", { told, error: landing.failed })) ?? row;
       }
       const text = "text" in landing ? landing.text : row.text;
       if (swipe === null && text === null) return await refused(REVISE_LINES.noText);
       const message = store.turn(row.revises)?.message ?? null;
-      let refusal: string | null = null;
-      if (swipe === null && text !== null && message !== null && ("how" in landing ? landing.how : "swipe") === "swipe") {
-        // An earlier try whose outcome is not on the row: a swipe of the message holding exactly this text is the one it added.
-        if (row.report?.tried === true) {
-          const now = (await this.#d.reads()?.messagesById(chat, [message]))?.[0];
-          const at = now?.saves.findIndex((s) => s.text === text) ?? -1;
-          const found = at < 0 ? undefined : now?.saves[at];
-          if (found !== undefined) {
-            swipe = { message, index: at, date: found.date, hash: textHash(found.text) };
-            await this.#keepRevision(user, id, row.status, { swipe }, found.text);
-          }
+      if (swipe === null && mayAdd && text !== null && message !== null && ("how" in landing ? landing.how : "swipe") === "swipe") {
+        const reads = this.#d.reads();
+        if (reads === null) return await refused("no_lumiverse");
+        // The try is kept before it is made: how many swipes the message holds now, and when, by which the swipe it adds is known again
+        // should its answer never come.
+        const before = (await reads.messagesById(chat, [message]))[0];
+        await this.#keepRevision(user, id, row.status, { tried: { message, count: before?.saves.length ?? 0, at: this.#d.clock.now() } }, text);
+        let added: LvMessage | null = null;
+        try {
+          added = await this.#d.addSwipe(user, chat, message, text);
+        } catch (error) {
+          refusal = words(error);
+          // Lumiverse answered that it would not (a 4xx): nothing was added, and nothing is looked for after. Else its answer was lost, and the try stands.
+          if (error instanceof LumiverseError && error.status !== null && error.status >= 400 && error.status < 500) await this.#keepRevision(user, id, row.status, { tried: null });
         }
-        if (swipe === null) {
-          await this.#keepRevision(user, id, row.status, { tried: true }, text);
-          let added: LvMessage | null = null;
-          try {
-            added = await this.#d.addSwipe(user, chat, message, text);
-          } catch (error) {
-            refusal = words(error);
-          }
-          if (added !== null) {
-            // The text as Lumiverse stored it, its content processors run on it: the attempt is that text, tied by its hash and the swipe's date.
-            const stored = added.saves[added.swipe] ?? { text, date: added.shown.date };
-            swipe = { message, index: added.swipe, date: stored.date, hash: textHash(stored.text) };
-            await this.#keepRevision(user, id, row.status, { swipe }, stored.text);
-          }
+        if (added !== null) {
+          // The text as Lumiverse stored it, its content processors run on it: the attempt is that text, tied by its hash and the swipe's date.
+          const stored = added.saves[added.swipe] ?? { text, date: added.shown.date };
+          swipe = { message, index: added.swipe, date: stored.date, hash: textHash(stored.text) };
+          await this.#keepRevision(user, id, row.status, { swipe, tried: null }, stored.text);
         }
       }
       if (swipe !== null) {
