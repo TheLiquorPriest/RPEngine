@@ -156,10 +156,33 @@ function ranOver(o: OpContext, made: readonly LedgerEvent[]): { lines: JsonObjec
   return { lines: all.slice(0, most), total, more: Math.max(0, all.length - most) };
 }
 
-/** What the engine's whole step did over a span: its run, and who and what it moved, from where to where. */
+/** A value the engine's whole step set, on whom and at what time: what tells an entry of `due` the step carried out. */
+interface StepSet {
+  entity: string;
+  field: string;
+  value: JsonValue;
+  at: number;
+}
+
+/** What the engine's whole step did over a span: its run, who and what it moved (from where to where), and every value it set, with when. */
 interface Stepped {
   run: AdvanceResult;
   moved: { id: string; from: string | null; to: string }[];
+  sets: StepSet[];
+}
+
+/**
+ * Whether the engine's whole step carried out an entry of `due`: for everyone it concerns, the step set the field the entry names at the
+ * entry's own time, to its value; a schedule's start names its field as its kind and its value as `what` (a place's, as `where`), and an
+ * arrival is a move to its `where`. Nothing else can be told apart this way (a need crossing its line, an effect ending, a regard fading, a
+ * future the story set), so it is never taken for carried out.
+ */
+function carriedOut(item: DueItem, sets: readonly StepSet[]): boolean {
+  const field = item.kind === "arrival" ? "place" : item.kind;
+  const who = item.who ?? [];
+  if (who.length === 0 || (field === "place" && item.where === undefined)) return false;
+  const same = (s: StepSet): boolean => (field === "place" ? item.where === `place:${String(s.value)}` : JSON.stringify(s.value) === JSON.stringify(item.what));
+  return who.every((id) => sets.some((s) => s.entity === id && s.field === field && s.at === item.at && same(s)));
 }
 
 /**
@@ -178,6 +201,8 @@ function stepWorld(o: OpContext, to: number, asked: number, policy: Record<Inter
   }
   const was = new Map<string, unknown>();
   for (const [id, e] of Object.entries(w.state.entities)) was.set(id, e.fields.place);
+  const start = w.events.length;
+  let clock = w.state.clock;
   const run = o.draft.runStep(o.n, to, { povRoutine: routine ?? policy !== undefined, interrupts: policy ?? ALL_NOTE });
   if ("code" in run) return { line: "not_applicable", fields: { n: o.n, op: o.op, code: run.code } };
   const moved: Stepped["moved"] = [];
@@ -186,10 +211,16 @@ function stepWorld(o: OpContext, to: number, asked: number, policy: Record<Inter
     const at = e.fields.place;
     if (was.has(id) && typeof at === "string" && at !== from) moved.push({ id, from: typeof from === "string" ? from : null, to: at });
   }
+  // Every value the step set, at the clock it set it at.
+  const sets: StepSet[] = [];
+  for (const e of w.events.slice(start)) {
+    if (e.type === "clock") clock = clockPlus(clock, e.minutes);
+    else if (e.type === "set") sets.push({ entity: e.entity, field: e.field, value: e.value, at: clock });
+  }
   const reached = clockText(o, w.state.clock);
   if (run.stop === "interrupt") o.reply.report("step_stopped", { n: o.n, op: o.op, reached, asked: clockText(o, asked), kind: run.stoppedBy ?? "", what: run.stops[0]?.text ?? "" });
   else if (run.stop === "cap") o.reply.report("step_cut", { n: o.n, op: o.op, reached, asked: clockText(o, asked) });
-  return { run, moved };
+  return { run, moved, sets };
 }
 
 /** Each of `keys` once, with how many times it came where more than once, under `name`. */
@@ -319,9 +350,12 @@ const passTime: OpDef = {
     o.after((state): JsonObject => {
       const span: JsonObject = { from: clockText(o, Math.min(now, reached), state), to: clockText(o, Math.max(now, reached), state) };
       const found = due.due(state, { from: Math.min(now, reached), to: Math.max(now, reached) }, at?.ref ?? null, o.call.settings.dueItems);
-      const listing = { items: listedOf(found.items, policy, routine, pov), more: found.more };
+      // After the whole step, what it carried out is in stepped, not in due.
+      const sets = stepped?.sets;
+      const open = sets === undefined ? found.items : found.items.filter((item) => !carriedOut(item, sets));
+      const listing = { items: listedOf(open, policy, routine, pov), more: found.more };
       const listed = listDue(o, listing, { n: o.n, op: o.op }, state);
-      // What is listed has not happened, or (after the whole step) happened only as far as the step carried it: the Author is told which of it is its own to record.
+      // What is listed has not happened, or (after the whole step) is what the step did not carry out: the Author is told which of it is its own to record.
       if (listing.items.length > 0) o.reply.line(told === undefined ? "due_open" : "step_due_open", { n: o.n, op: o.op });
       return { span, ...(told !== undefined ? { stepped: told.said } : {}), ...(ran.lines.length > 0 ? { ran: ran.lines } : {}), due: listed };
     });

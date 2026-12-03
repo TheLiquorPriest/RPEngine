@@ -6,7 +6,7 @@ import { describe, expect, test } from "bun:test";
 import type { JsonObject, ToolResult } from "rp-harness/contract";
 import type { WorldDoc } from "../../src/shared/world";
 import { familyRig } from "./families/kit";
-import { dataOf, type Rig, wordsFromFiles } from "./rig";
+import { dataOf, rig, type Rig, world as invented, wordsFromFiles } from "./rig";
 
 const SRC = { from: "prose", message: "m-1" };
 const DAY = 24 * 60;
@@ -52,5 +52,29 @@ describe("pass_time with the world's step", () => {
     expect(after.entities.bram?.fields.mood).toBe("steady");
     expect(after.tracks.errand?.stage ?? "asked").toBe("asked");
     expect(stepped(r)).toBeUndefined();
+  });
+
+  test("due leaves out Tam's move the step carried out, and keeps what the step cannot be told to have done", async () => {
+    const doc = invented();
+    busy(doc);
+    // What falls due as the store lists it: Tam's day taking him to the common room at nine, and Bram's hunger reaching its line at ten.
+    const due = {
+      due: (_state: unknown, span: { from: number }) => ({
+        items: [
+          { at: span.from + 60, kind: "place", where: "place:common_room", who: ["tam"], what: "tam_day" },
+          { at: span.from + 120, kind: "need", who: ["bram"], what: { need: "hunger", line: 1 } },
+        ],
+        more: 0,
+      }),
+    };
+    const kinds = (r: ToolResult): unknown[] => (((dataOf(r).operations as JsonObject[])[0] as JsonObject).due as JsonObject[]).map((d) => d.kind);
+    const stepT = await rig({ due }, doc);
+    const r = await stepT.call("world_apply", { operations: [{ op: "pass_time", minutes: 180, step: "world", source: SRC }] });
+    expect(world(stepT).entities.tam?.fields.place).toBe("common_room");
+    expect(kinds(r)).toEqual(["need"]);
+    wordsFromFiles(r);
+    // On the world's records alone, Tam did not go: his move stays due.
+    const books = await rig({ due }, doc);
+    expect(kinds(await books.call("world_apply", { operations: [{ op: "pass_time", minutes: 180, source: SRC }] }))).toEqual(["place", "need"]);
   });
 });
