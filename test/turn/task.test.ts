@@ -31,13 +31,13 @@ async function play(b: TurnBed, said: string): Promise<string> {
   return (await settledTurn(b, out.generationId!)).id;
 }
 
-test("the shipped definitions that work in a turn hold task, and each but the Author and the assistant starts only itself", async () => {
+test("the shipped definitions that work in a turn hold task; the GM starts its assistants, the keeper itself and the cast's sessions for their take-in, and each other but the Author and the assistant starts only itself", async () => {
   const b = await openTurnBed({ answers: [] });
   beds.push(b);
   const listed = await b.turns.harness.definitions.list({ user: USER, chat: CHAT, session: "s-task" });
   const of = (name: string) => listed.find((d) => d.name === name);
-  for (const name of ["author", "assistant", "gm", "character", "keeper", "historian", "indexer"]) expect({ name, holds: of(name)?.tools.includes("task") }).toEqual({ name, holds: true });
-  expect(["gm", "character", "keeper", "historian", "indexer"].map((name) => of(name)?.starts)).toEqual([["gm"], ["character"], ["keeper"], ["historian"], ["indexer"]]);
+  for (const name of ["author", "assistant", "gm", "character", "ensemble", "keeper", "historian", "indexer"]) expect({ name, holds: of(name)?.tools.includes("task") }).toEqual({ name, holds: true });
+  expect(["gm", "character", "ensemble", "keeper", "historian", "indexer"].map((name) => of(name)?.starts)).toEqual([["gm-assistant"], ["character"], ["ensemble"], ["keeper", "character", "ensemble"], ["historian"], ["indexer"]]);
   expect([of("author")?.starts, of("assistant")?.starts]).toEqual([undefined, undefined]);
 });
 

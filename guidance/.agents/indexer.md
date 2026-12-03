@@ -10,12 +10,14 @@ tier: staff
 lane: none
 tools: [lore_read, lore_index_write, window, task, tool_search]
 # The Assistant's families of tools are offered in a talk alone, and none of them is the indexer's work; nor is workflow, the Author's, which follows a turn's workflows.
-out_of_reach: [reply, workflow, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, player, gm_desk, lore_owner, service, storage, docs]
+out_of_reach: [reply, workflow, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, player, gm_desk, lore_owner, service, storage, docs, revisions]
 # It loads no skill: its body says how an entry is indexed.
 skills: { "*": off }
 # The agents it may start with task: instances of itself, each for a batch of the entries.
 starts: [indexer]
 reads: [ALL-AGENTS, rules, AGENTS]
+# Whom its agents may speak to with say: nobody. It answers whoever started it, and asks with ask_author where it holds that.
+speaks: []
 # The job's plan: the entries not indexed when the job started, in numbered batches. Name `index:batch` here instead and the job's one agent is handed the next batch, and indexes batch after batch itself.
 given:
   - index:plan

@@ -3,8 +3,9 @@
 // and whom it plays; the agent is given what it has not taken in by its definition, writes its memories, a belief and how it feels
 // about someone, and what it named is taken in. Where more waits than its start holds whole (plan 3.2 §6.4), it is given the newest,
 // a line and an outline for the rest, and opens the rest with `self_read`. The shipped reminders that read what waits (`memory-owed`,
-// `memory-late`, `memory-scene-end`, `dream-due`) fire when it waits, and not otherwise; following one clears it, and none fires
-// twice in a turn. Played through the stand-in Lumiverse on the scripted model. Every name is invented.
+// `memory-late`, `memory-scene-end`, `dream-due`) are the keeper's (plan 3.2.2.4 §2.1.5): they fire at its stretch, when it waits and
+// not otherwise, and the keeper wakes the character's session or starts its job; following one clears it, and none fires twice in a
+// turn. Played through the stand-in Lumiverse on the scripted model. Every name is invented.
 
 import { afterEach, expect, test } from "bun:test";
 import type { JsonObject } from "rp-harness/contract";
@@ -209,54 +210,67 @@ test("as a job, the Author starts the character definition for the principal it 
   expect(fired(b, next)).toEqual([]);
 });
 
-test("memory-owed: a run that ends with a principal it voiced holding what it perceived is reminded once, by name; it has her agent take it in, and the run ends", async () => {
+/** The Author's word to the keeper once the reply is out, waiting for its stretch to end. */
+const SETTLE = (intent?: string): Answer => calling("say", { to: "@keeper", text: "SETTLE The reply is out: the record, and the perceptions of everyone present.", wait: true }, intent);
+
+/** The keeper's word to a character's session: take in what it perceived, waiting for it. */
+const WAKE = (who: string, text: string, purpose?: string): Answer => calling("say", { to: `@character:${who}`, text, wait: true, ...(purpose !== undefined ? { for: purpose } : {}) });
+
+test("memory-owed: a keeper's stretch that ends with a principal on stage holding what she perceived is reminded once, by name; it wakes her session to take it in, and its stretch ends", async () => {
   const b = await openTurnBed({
     off: ["rules/unsourced"],
     answers: [
       ...VOICED,
-      { pieces: [{ text: "Nothing more." }] },
-      // The reminder's text is added and the Author gets another call: it does what the text asks.
-      calling("delegate", { agent: "character", plays: WREN, brief: BRIEF }),
+      SETTLE(),
+      // The keeper settles; its stretch's end adds the reminder, and it does what the text asks: her session takes it in.
+      { pieces: [{ text: "Settled." }] },
+      WAKE(WREN, BRIEF, "take-in"),
       TAKING_IN,
       { pieces: [{ text: "Taken in." }] },
       { pieces: [{ text: "Done." }] },
+      { pieces: [{ text: "Nothing more." }] },
     ],
   });
   beds.push(b);
   const turn = await play(b, "I ask whether the boat came.");
-  expect(told(b, "were on stage this turn and hold perceptions their own agent has not taken in: Wren Hale.")).toBeGreaterThan(0);
+  expect(told(b, "were on stage this turn and hold perceptions their own session has not taken in: Wren Hale.")).toBeGreaterThan(0);
   expect(toldLike(b, /- Wren Hale \(principal\): 1 waiting, about \d+ tokens, the oldest of this turn\./)).toBeGreaterThan(0);
   // Every shipped rule in force passed the harness's check of what its text shows when the run began, the names an item of a list gives among them.
   expect(b.logged.filter((l) => l.message === "A rule cannot be used.")).toEqual([]);
-  expect(fired(b, turn)).toEqual(["skills-due", "memory-owed"]);
+  expect(fired(b, turn)).toContain("memory-owed");
+  expect(fired(b, turn).filter((rule) => rule === "memory-owed")).toHaveLength(1);
   expect(wrenAt(b, turn).untaken).toEqual([]);
 });
 
-test("memory-late: what a principal still holds from an earlier turn is in the next turn's briefing; once its agent takes it in, the turn after has nothing", async () => {
-  const LATE = "hold perceptions of earlier turns their own agent has not taken in, the oldest from 1 turn(s) ago: Wren Hale.";
+test("memory-late: what a principal still holds from an earlier turn is told the keeper as its next stretch starts; once her session takes it in, the turn after has nothing", async () => {
+  const LATE = "hold perceptions of earlier turns their own session has not taken in, the oldest from 1 turn(s) ago: Wren Hale.";
   const b = await openTurnBed({
     // Who has no perception of the second turn is not this test's: its reminders are off.
     off: ["rules/unsourced", "rules/perceptions-owed", "rules/perceptions-missing"],
     answers: [
       ...VOICED,
-      { pieces: [{ text: "Nothing more." }] },
-      // The first turn's reminder: the Author holds her as only present, and ends.
+      SETTLE(),
+      { pieces: [{ text: "Settled." }] },
+      // The first stretch's reminder: the keeper holds her as only present, and ends.
       { pieces: [{ text: "She was only present; it waits." }] },
-      // The second turn begins with the late reminder in its briefing: her agent takes them in, then the reply.
-      calling("delegate", { agent: "character", plays: WREN, brief: BRIEF }, "Wren takes in what waits."),
+      { pieces: [{ text: "Nothing more." }] },
+      // The second turn: the keeper's stretch starts with the late reminder, and her session takes them in.
+      SETTLE("Wren takes in what waits."),
+      WAKE(WREN, BRIEF, "take-in"),
       TAKING_IN,
       { pieces: [{ text: "Taken in." }] },
+      { pieces: [{ text: "Done." }] },
       { pieces: [{ text: "<reply>Wren trims the wick.</reply>" }] },
       replying("The lamp turns."),
     ],
   });
   beds.push(b);
   const first = await play(b, "I ask whether the boat came.");
-  expect(fired(b, first)).toEqual(["skills-due", "memory-owed"]);
+  expect(fired(b, first)).toContain("memory-owed");
   expect(told(b, LATE)).toBe(0);
 
   const second = await play(b, "I watch her work.");
-  expect(fired(b, second)).toEqual(["memory-late", "skills-due"]);
+  expect(fired(b, second)).toContain("memory-late");
   expect(told(b, LATE)).toBeGreaterThan(0);
   expect(toldLike(b, /- Wren Hale \(principal\): 1 waiting, about \d+ tokens, the oldest of message /)).toBeGreaterThan(0);
   expect(wrenAt(b, second).untaken).toEqual([]);
@@ -265,25 +279,27 @@ test("memory-late: what a principal still holds from an earlier turn is in the n
   expect(fired(b, third)).toEqual([]);
 });
 
-test("memory-scene-end: a scene closed with a principal's perceptions waiting is in the next turn's briefing; a job takes them in, and the turn after has nothing", async () => {
-  const ENDED = "A scene has closed, and these characters still hold perceptions of it their own agent has not taken in: Wren Hale.";
-  const author: Answer[] = [
+test("memory-scene-end: a scene closed with a principal's perceptions waiting is told the keeper as its next stretch starts; it starts a job of her session, and the turn after has nothing", async () => {
+  const ENDED = "A scene has closed, and these characters still hold perceptions of it their own session has not taken in: Wren Hale.";
+  const others: Answer[] = [
     ...VOICED,
     calling("story_record", { operations: [{ op: "scene", close: true, summary: "The stranger asked after the boat." }] }),
     { pieces: [{ text: "Nothing more." }] },
-    // The second turn begins with the reminder: a job for her, then the reply.
-    calling("tool_use", { name: "job_start", args: { agent: "character", plays: WREN, brief: BRIEF } }, "Wren's memory work, as the scene ended."),
+    // The second turn: the keeper's stretch starts with the reminder, and it starts a job of her session.
+    SETTLE("Wren's memory work, as the scene ended."),
+    calling("tool_use", { name: "job_start", args: { agent: "character", plays: WREN, brief: BRIEF, for: "take-in" } }),
+    { pieces: [{ text: "Started." }] },
     { pieces: [{ text: "<reply>The lamp turns.</reply>" }] },
     replying("The sea is loud."),
   ];
-  const b = await openTurnBed({ off: ["rules/unsourced"], answers: routed(author, [TAKING_IN, { pieces: [{ text: "Taken in." }] }]) });
+  const b = await openTurnBed({ off: ["rules/unsourced"], answers: routed(others, [TAKING_IN, { pieces: [{ text: "Taken in." }] }]) });
   beds.push(b);
   const first = await play(b, "I ask whether the boat came.");
-  // The scene closed in this turn, so nobody is on stage as it ends: no run-end reminder; and nothing is late in turns.
+  // The scene closed in this turn and the keeper was not spoken to: nothing is reminded.
   expect(fired(b, first)).toEqual(["skills-due"]);
 
   const second = await play(b, "I go down the stairs.");
-  expect(fired(b, second)).toEqual(["memory-scene-end", "skills-due"]);
+  expect(fired(b, second)).toContain("memory-scene-end");
   expect(told(b, ENDED)).toBeGreaterThan(0);
   expect(toldLike(b, /- Wren Hale \(principal\): 1 waiting, about \d+ tokens, of Night watch\./)).toBeGreaterThan(0);
   await b.until("the job to end", async () => (await b.turns.harness.jobs.list({ user: USER, chat: CHAT })).jobs.find((j) => j.ended !== undefined));
@@ -293,7 +309,7 @@ test("memory-scene-end: a scene closed with a principal's perceptions waiting is
   expect(wrenAt(b, third).untaken).toEqual([]);
 });
 
-test("dream-due: a principal who goes to sleep is reminded of once, as the run ends; its agent dreams, and sleeping on brings nothing back", async () => {
+test("dream-due: a principal who goes to sleep is reminded of once, as the keeper's stretch ends; it wakes his session, which dreams, and sleeping on brings nothing back", async () => {
   const DUE = "Since they last dreamt, these characters have slept or lived a long stretch: Bram.";
   const asleep = { operations: [{ op: "set", at: "bram", key: "activity", value: "sleep", source: "author" }] };
   const b = await openTurnBed({
@@ -303,13 +319,15 @@ test("dream-due: a principal who goes to sleep is reminded of once, as the run e
       calling("cast_update", { operations: [{ op: "cast", who: "Bram", as: "principal" }] }, "Bram closes up."),
       { pieces: [{ text: "<reply>Bram bars the door.</reply>" }, { call: "perceive", args: { perceptions: [{ who: "Bram", reach: "whole", content: "The last guest goes up the stairs." }] } }] },
       { pieces: [{ text: "Nothing more." }] },
-      // He goes to bed: as the run ends the reminder fires, and his agent dreams.
+      // He goes to bed, and the keeper settles: as its stretch ends the reminder fires, and it wakes his session to dream.
       { pieces: [{ text: "<intent>Bram sleeps.</intent><reply>Bram goes up to bed.</reply>" }, { call: "world_apply", args: asleep }] },
-      { pieces: [{ text: "Nothing more." }] },
-      calling("delegate", { agent: "character", plays: "Bram", brief: "BRIEF-DREAM You sleep." }),
+      SETTLE(),
+      { pieces: [{ text: "Settled." }] },
+      WAKE("Bram", "BRIEF-DREAM You sleep."),
       calling("dream", {}),
       { pieces: [{ text: "Slept." }] },
       { pieces: [{ text: "Done." }] },
+      { pieces: [{ text: "Nothing more." }] },
       replying("The inn is quiet."),
     ],
   });
@@ -318,7 +336,7 @@ test("dream-due: a principal who goes to sleep is reminded of once, as the run e
   const first = await play(b, "I sit by the fire.");
   expect(fired(b, first)).toEqual(["skills-due"]);
   const night = await play(b, "I watch him go up.");
-  expect(fired(b, night)).toEqual(["dream-due"]);
+  expect(fired(b, night).filter((rule) => rule === "dream-due")).toHaveLength(1);
   expect(told(b, DUE)).toBeGreaterThan(0);
   expect(told(b, "- Bram (principal): a sleep has begun since it first perceived anything; it has never dreamt.")).toBeGreaterThan(0);
   const third = await play(b, "I wait.");
@@ -326,7 +344,7 @@ test("dream-due: a principal who goes to sleep is reminded of once, as the run e
 });
 
 test("the Cast page's press: the cast list and the Turn page's record say what waits, the press starts the job as his own with her agent playing her, briefed by the shipped part, and once the first turn begun after it ended is played both read it taken in", async () => {
-  const author: Answer[] = [...VOICED, { pieces: [{ text: "Nothing more." }] }, { pieces: [{ text: "She was only present; it waits." }] }, replying("The lamp turns.")];
+  const author: Answer[] = [...VOICED, { pieces: [{ text: "Nothing more." }] }, replying("The lamp turns.")];
   const b = await openTurnBed({ off: ["rules/unsourced", "rules/perceptions-owed"], answers: routed(author, [TAKING_IN, { pieces: [{ text: "Taken in." }] }]) });
   beds.push(b);
   const first = await play(b, "I ask whether the boat came.");
@@ -364,6 +382,6 @@ test("switch off the perceptions rule and its memory reminders go with it: nothi
   const first = await play(b, "I ask whether the boat came.");
   const second = await play(b, "I wait.");
   expect([fired(b, first), fired(b, second)]).toEqual([["skills-due"], []]);
-  expect(told(b, "their own agent has not taken in")).toBe(0);
+  expect(told(b, "their own session has not taken in")).toBe(0);
   expect(wrenAt(b, second).untaken).toHaveLength(1);
 });

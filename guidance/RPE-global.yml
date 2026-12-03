@@ -34,3 +34,7 @@ retention:
 # A list past it is marked on the Agents page and still runs.
 tools:
   fixedTokens: 9500
+
+# How many jobs of one agent run at once, by its definition. As shipped, one off-screen scene at a time: each is a job
+# of the GM's assistant, and with two jobs at once in all, a historian's, an indexer's or a take-in job still runs beside it.
+agents: { gm-assistant: { jobs: { atOnce: 1 } } }

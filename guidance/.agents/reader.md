@@ -11,8 +11,10 @@ tools: []
 # It starts nobody.
 starts: []
 reads: []
+# Whom its agents may speak to with say: nobody. It answers whoever started it, and asks with ask_author where it holds that.
+speaks: []
 # The Assistant's families, and workflow, the Author's, are named for a definition of your own made from this one.
-out_of_reach: [workflow, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, player, gm_desk, lore_owner, service, storage, docs]
+out_of_reach: [workflow, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, player, gm_desk, lore_owner, service, storage, docs, revisions]
 skills: { "*": off }
 given: []
 ---
