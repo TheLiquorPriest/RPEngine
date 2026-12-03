@@ -2,15 +2,18 @@
 // own entries, `page-list.ts`), which page a route shows (`PageFor`), and what stands above and in front
 // of the page: the line that says which road the page reaches RPE by, what the extension lacks and what
 // went wrong, and what an update left waiting for the user's own files (`Frame`). A page is offered by
-// both shells by its own entry, with no edit here.
+// both shells by its own entry, with no edit here. Whatever a page or a notice throws is held where it was
+// thrown (`Caught`), so the bars and the frame always draw: a page says in its place that it could not be
+// shown, and why where RPE on the server is older than it (`PageFailed`).
 
+import { Component, type ComponentChildren } from "preact";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Icon, type IconName } from "./icons";
 import { useSelect } from "./store";
-import { LIVE_USER, type ExtensionStatusReply, type MissingPermissionShown } from "../shared/api";
+import { LIVE_USER, type ExtensionStatusReply, type FileUpdatesReply, type MissingPermissionShown } from "../shared/api";
 import { type Route, useApp } from "./app";
 import { Badge, Banner, Button, Disclosure, Empty } from "../frontend/components";
-import type { ClientState, RpeClient } from "./client";
+import { type ClientState, NoSuchRoute, type RpeClient } from "./client";
 import type { PageEntry } from "./page-entry";
 import { PAGES } from "./page-list";
 import { movedWaiting, UPDATES_VIEW, updatesWatch } from "./updates";
@@ -363,24 +366,110 @@ export function Frame(props: { route: Route; pages?: readonly PageEntry[] }) {
   const word: ExtensionWord = { rpe: reached ? heard.rpe : null, own, problem: reached ? heard.problem : null };
   const notice = <ExtensionNotice word={word} onCheck={() => watcher.current?.check()} />;
   const blocked = lackedBy(word).length > 0;
+  // Where the frame is, as `Caught` tells one place from another: the page, the chat and the inner place.
+  const at = JSON.stringify([props.route.page, props.route.chat ?? null, props.route.at ?? []]);
   return (
     <>
       <div class="lre-stack rpe-notices">
-        {/* The web app is always on the direct road (plan §4.3): it says its road only while it is not on it. */}
-        {app.shell === "web" && state.phase === "direct" ? null : <RoadLine state={state} onRetry={() => app.client.reconnect()} />}
-        {blocked ? null : notice}
-        {blocked || updates === null ? null : <UpdatesNotice waiting={updates.waiting} moved={movedWaiting(updates)} settings={updates.settings.length} onList={listing ? null : () => app.go({ page: "files", chat: props.route.chat ?? null, at: [UPDATES_VIEW] })} />}
+        <Caught at={at} shown={() => null}>
+          {/* The web app is always on the direct road (plan §4.3): it says its road only while it is not on it. */}
+          {app.shell === "web" && state.phase === "direct" ? null : <RoadLine state={state} onRetry={() => app.client.reconnect()} />}
+          {blocked ? null : notice}
+          {blocked || updates === null ? null : <UpdatesWaiting updates={updates} onList={listing ? null : () => app.go({ page: "files", chat: props.route.chat ?? null, at: [UPDATES_VIEW] })} />}
+        </Caught>
       </div>
       <div class="rpe-frame" data-blocked={blocked ? "yes" : "no"}>
         <div class="rpe-frame-page" aria-hidden={blocked ? "true" : undefined} {...(blocked ? { inert: true } : {})}>
-          <PageFor route={props.route} {...(props.pages === undefined ? {} : { pages: props.pages })} />
+          <Caught at={at} shown={(error, again) => <PageFailed error={error} route={props.route} onAgain={again} />}>
+            <PageFor route={props.route} {...(props.pages === undefined ? {} : { pages: props.pages })} />
+          </Caught>
         </div>
         {blocked ? (
           <div class="rpe-frame-block" role="alert">
-            {notice}
+            <Caught at={at} shown={() => null}>
+              {notice}
+            </Caught>
           </div>
         ) : null}
       </div>
     </>
+  );
+}
+
+/** The notice of what an update left waiting, from the list as read: drawn under the notices' `Caught`, so nothing in it takes the frame down. */
+function UpdatesWaiting(props: { updates: FileUpdatesReply; onList: (() => void) | null }) {
+  const { updates } = props;
+  return <UpdatesNotice waiting={updates.waiting} moved={movedWaiting(updates)} settings={updates.settings.length} onList={props.onList} />;
+}
+
+/**
+ * What the frame holds a throw of in: whatever its children throw while drawn is caught here and shown as `shown` says, for as long as the
+ * frame stays at the place (`at`) it was thrown at, so the bars of pages and the rest of the frame always draw and work. A new place tries
+ * the children afresh, and so does `again`. Without it one page's throw took every page with it: Preact keeps no tree it could not draw, and
+ * every later draw of the frame threw again. A page newer than RPE on the server (the drawer, between Lumiverse's update of the extension and
+ * RPE's restart onto the build it brought) is the case it was made for; a fault of the page itself is caught the same way.
+ */
+export class Caught extends Component<{ at: string; shown(error: unknown, again: () => void): ComponentChildren; children?: ComponentChildren }, { error: unknown; at: string | null }> {
+  override state: { error: unknown; at: string | null } = { error: null, at: null };
+
+  override componentDidCatch(error: unknown): void {
+    this.setState({ error, at: this.props.at });
+  }
+
+  override render(): ComponentChildren {
+    if (this.state.at === null || this.state.at !== this.props.at) return this.props.children;
+    return this.props.shown(this.state.error, () => this.setState({ error: null, at: null }));
+  }
+}
+
+/**
+ * In the page's place, where it threw: that it could not be shown. Where RPE on the server has no route the page asked for, or runs another
+ * build than these pages, that RPE is older than this page needs, with both builds and the way to Runtime, where its Update is. The error's
+ * own words are folded beneath, for whoever looks for the fault. It reads nothing it could throw on: the builds route answers alike in every
+ * build from 3.2.1.3.06 on, and a read that fails leaves the build unnamed.
+ */
+export function PageFailed(props: { error: unknown; route: Route; onAgain(): void }) {
+  const app = useApp();
+  const [running, setRunning] = useState<string | null>(null);
+  useEffect(() => {
+    if (app.build === undefined) return undefined;
+    let alive = true;
+    app.client.call("GET /api/v1/status/builds", {}).then(
+      (reply) => {
+        if (alive && typeof reply.builds.running === "string") setRunning(reply.builds.running);
+      },
+      () => undefined,
+    );
+    return () => {
+      alive = false;
+    };
+  }, []);
+  const older = props.error instanceof NoSuchRoute || (running !== null && app.build !== undefined && running !== app.build);
+  const toRuntime = older && props.route.page !== "runtime";
+  return (
+    <div class="lre-stack rpe-page" data-page-failed={older ? "older" : "fault"}>
+      <Banner
+        tone="warn"
+        icon="alert"
+        title="This page could not be shown"
+        actions={
+          <>
+            {toRuntime ? <Button onClick={() => app.go(routeFor("runtime", props.route.chat ?? null))}>Go to Runtime</Button> : null}
+            <Button onClick={props.onAgain}>Try again</Button>
+          </>
+        }
+      >
+        <span>
+          {!older
+            ? "Something in it went wrong while it was drawn. The other pages still work."
+            : running === null || app.build === undefined
+              ? "RPE on the server is older than this page needs. Update RPE on the Runtime page; this page opens once RPE runs the new build."
+              : `RPE on the server runs build ${running}, which is older than this page needs: these pages are build ${app.build}. Update RPE on the Runtime page; this page opens once RPE runs build ${app.build}.`}
+        </span>
+      </Banner>
+      <Disclosure summary="What failed">
+        <code class="lre-id">{errorWords(props.error)}</code>
+      </Disclosure>
+    </div>
   );
 }

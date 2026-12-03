@@ -31,7 +31,8 @@ export function updatesWatch(client: Pick<RpeClient, "call">): UpdatesWatch {
   const read = (): Promise<FileUpdatesReply> => {
     asked = true;
     out ??= client.call("GET /api/v1/files-updates", {}, {}).then(
-      (reply) => {
+      (answer) => {
+        const reply = filesUpdatesOf(answer);
         out = null;
         held.set(reply);
         return reply;
@@ -68,3 +69,16 @@ export function inViewOf(file: Pick<FileUpdate, "level" | "chats">, chat: string
 export function movedWaiting(reply: Pick<FileUpdatesReply, "files">): number {
   return reply.files.filter((f) => f.settled === null && f.moved !== undefined).length;
 }
+
+/**
+ * The list as an RPE of an older build answers it, which leaves out what came after it: 3.2.1 has no `done`, `settings` or `moveProblems`
+ * and no file's `arrived`; 3.2.2.1 no `settings` or `moveProblems`. Every page reads it as this build writes it, so each that is missing is
+ * read as none: such an RPE has none of them to say. Between Lumiverse's update of the extension and RPE's restart onto the build it brought,
+ * the drawer's pages are newer than RPE.
+ */
+export function filesUpdatesOf(reply: AsOlderSends): FileUpdatesReply {
+  return { ...reply, done: reply.done ?? [], settings: reply.settings ?? [], moveProblems: reply.moveProblems ?? [], files: reply.files.map((file) => ({ ...file, arrived: file.arrived ?? false })) };
+}
+
+/** `FileUpdatesReply` with what an RPE from 3.2.1.3.06 on may leave out left optional. */
+type AsOlderSends = Omit<FileUpdatesReply, "done" | "settings" | "moveProblems" | "files"> & Partial<Pick<FileUpdatesReply, "done" | "settings" | "moveProblems">> & { files: (Omit<FileUpdate, "arrived"> & { arrived?: boolean })[] };

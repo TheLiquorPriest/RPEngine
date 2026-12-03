@@ -1,0 +1,276 @@
+// The drawer's pages against RPE of an older build. Lumiverse's Update replaces the extension at once, and RPE on the server goes on
+// running its old build until it restarts onto the one that came; the Runtime page is where that restart is pressed. So the way to
+// update RPE must never need RPE to be new. Here the drawer's frame (its bar of pages and the frame, as `extension.tsx` draws them) is
+// drawn against a stand-in that answers as RPE 3.2.1.3.06 does, the oldest build a user can come from: its routes, its shapes, and its
+// router's refusal of a route it has not. The frame and the bar draw, Runtime opens and names both builds, its Update sends what that
+// RPE takes, and a page that needs a newer route says so in its place with the way to Runtime, and leaves the bar working.
+
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { render } from "preact";
+import { act } from "preact/test-utils";
+import type { BuildsStatus } from "../../src/shared/api";
+import { AppContext, type Route, type UiApp, useApp } from "../../src/ui/app";
+import { type Connector, createClient, type RpeClient } from "../../src/ui/client";
+import { Frame, PagesBar, routeFor } from "../../src/ui/frame";
+import type { PageEntry } from "../../src/ui/page-entry";
+import { PAGES } from "../../src/ui/page-list";
+import { useRead } from "../../src/ui/reading";
+import { type Road, SESSION_PATH, STATUS_PATH, type Timers } from "../../src/ui/roads";
+import { createStore, useSelect } from "../../src/ui/store";
+import { createUiSettings, type UiSettings, UiSettingsContext } from "../../src/ui/ui-settings";
+import { openPage, type Page, type PageElement } from "./kept/dom";
+
+let page: Page;
+beforeAll(() => {
+  page = openPage();
+});
+afterAll(() => page.close());
+
+const OLD = "a0a0a0a0";
+const NEW = "b1b1b1b1";
+
+/** What RPE 3.2.1.3.06 says of its builds while the extension has brought a new one: it runs its own, the new one is checked and waits for a turn to end. */
+const OLD_BUILDS: BuildsStatus = {
+  running: OLD,
+  disk: NEW,
+  broken: null,
+  extension: NEW,
+  agree: false,
+  restart: "waiting",
+  update: { build: NEW, stages: [{ stage: "arrived", state: "done", at: 1, why: null }, { stage: "checked", state: "done", at: 2, why: null }, { stage: "started", state: "done", at: 3, why: null }, { stage: "restart", state: "going", at: 4, why: null }] },
+  words: "RPE runs build a0a0a0a0; build b1b1b1b1 passed its checks and RPE restarts onto it once the turn running ends.",
+};
+
+/**
+ * Every route the drawer's frame, its bar of pages and the Runtime page's way to Update call, each answered as RPE 3.2.1.3.06 answers it
+ * (its shapes, taken from `src/shared/api/index.ts` at v3.2.1.3.06-alpha). This list is FROZEN: it is what the way to update RPE may ask of
+ * the oldest RPE a user can update from, and the Runtime page is the door out of a skew between the extension and RPE. A later build that
+ * adds a call to that path, or reads a field these answers do not have, fails here; such a call belongs on another page, which an older
+ * RPE may fail alone. The direct road's own probe (`STATUS_PATH`, `SESSION_PATH`) is on the path too and held below.
+ */
+const RPE_3_2_1_3_06: Readonly<Record<string, (body: unknown) => unknown>> = {
+  "GET /api/v1/status": () => ({ name: "rpe", version: OLD, started: 1 }),
+  "GET /api/v1/status/session": () => ({ session: null, webKey: null }),
+  "GET /api/v1/status/extension": () => ({ registered: true, why: null, missing: [], stopped: null }),
+  "GET /api/v1/settings/values": () => ({ values: {}, facts: [] }),
+  "GET /api/v1/files-updates": () => ({
+    waiting: 1,
+    files: [{ chat: null, chats: [], path: "agents/narrator.md", level: "global", character: null, folder: null, shipped: "agents/narrator.md", hash: "h1", at: 5, since: 4, updates: 1, gone: false, untouched: false, base: true, added: 2, removed: 1, merge: { clean: true, conflicts: 0, same: false }, settled: null }],
+  }),
+  "GET /api/v1/settings": () => ({ chat: null, sections: [], files: [], settings: [], facts: [] }),
+  "GET /api/v1/service": () => ({ runs: "service", unit: "rpe-ann.service", since: 1, listens: ["http://127.0.0.1:7777"], build: OLD, fellBack: null, restart: "waiting", memory: { holds: 1, heap: { used: 1, total: 1 }, outside: 0, buffers: 0, allocator: 0, peak: 1, threads: 1, kept: [], service: null } }),
+  "GET /api/v1/service/log": () => ({ lines: [], kept: 0 }),
+  "GET /api/v1/service/timings": () => ({ turns: 0, parts: [] }),
+  "GET /api/v1/status/builds": () => ({ name: "rpe", version: OLD, started: 1, builds: OLD_BUILDS }),
+  "POST /api/v1/update": (body) => {
+    if (body !== undefined) throw new Error("RPE 3.2.1.3.06's Update takes no body.");
+    return { ...OLD_BUILDS, restart: "restarting", words: "RPE restarts on build b1b1b1b1 now." };
+  },
+};
+
+/** The stand-in and what the drawer is given beside it. */
+interface OldRpe {
+  asked: { key: string; body: unknown }[];
+  client: RpeClient;
+  settings: UiSettings;
+  timers: Timers;
+}
+
+/** The stand-in RPE 3.2.1.3.06: what each call asked, and each answered as that build's router answers it (its refusal of a route it has not, `server.ts` there). */
+function oldRpe(): OldRpe {
+  const asked: { key: string; body: unknown }[] = [];
+  const road: Road = {
+    kind: "direct",
+    async request(method, path, body) {
+      const at = path.split("?")[0] ?? path;
+      const key = `${method} ${at}`;
+      const answer = RPE_3_2_1_3_06[key];
+      asked.push({ key, body: body === undefined ? undefined : JSON.parse(body) });
+      if (answer === undefined) return { status: 404, text: JSON.stringify({ error: `RPE has no ${method} ${at}.` }) };
+      return { status: 200, text: JSON.stringify(answer(body === undefined ? undefined : JSON.parse(body))) };
+    },
+    follow: async () => undefined,
+    unfollow: async () => undefined,
+    onLive: () => () => undefined,
+    close: () => undefined,
+  };
+  const timers = { now: () => 10, setTimeout: () => 0, clearTimeout: () => undefined };
+  const settings = createUiSettings(null);
+  const connector: Connector = {
+    connect: async () => ({ road, credential: { token: () => "page-token", renew: async () => false }, state: { phase: "direct", address: "http://127.0.0.1:7777" } }),
+    canSwitch: false,
+    missing: createStore(null),
+    settings,
+    timers,
+    close: () => undefined,
+  };
+  return { asked, client: createClient(connector), settings, timers };
+}
+
+/** A page that reads a route RPE 3.2.1.3.06 has not (it came in 3.2.2). */
+function NewerPage() {
+  const app = useApp();
+  const kept = useRead(() => app.client.call("GET /api/v1/storage/chat", {}, { query: { chat: "c1" } }), []);
+  return <p data-newer>{kept.value === null ? "Reading…" : "Read"}</p>;
+}
+
+/** A page that reads a field RPE 3.2.1.3.06 does not send, and throws on it. */
+function ShapePage() {
+  const app = useApp();
+  const service = useRead(() => app.client.call("GET /api/v1/service", {}), []);
+  return <p>{service.value === null ? "Reading…" : String(service.value.room.free.toFixed(0))}</p>;
+}
+
+const NEWER: PageEntry = { id: "newer", title: "Newer", icon: "hammer", shells: ["drawer"], needsChat: false, often: false, order: 900, render: () => <NewerPage /> };
+const SHAPE: PageEntry = { id: "shape", title: "Shape", icon: "hammer", shells: ["drawer"], needsChat: false, often: false, order: 901, render: () => <ShapePage /> };
+
+const words = (el: PageElement | null): string => (el?.textContent ?? "").replace(/\s+/g, " ").trim();
+
+async function settled(): Promise<void> {
+  for (let i = 0; i < 6; i++)
+    await act(() => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      setTimeout(resolve, 2);
+      return promise;
+    });
+}
+
+/** The drawer's frame as `extension.tsx` mounts it (its bar of pages atop, the frame under it, its page settings following RPE), on `client`, opened on `start` (Live, as a first opening is). */
+async function drawer(rpe: OldRpe, pages: readonly PageEntry[] = PAGES, start: Route = { page: "live", chat: "c1" }) {
+  const route = createStore<Route>(start);
+  const app: UiApp = {
+    shell: "drawer",
+    client: rpe.client,
+    route,
+    build: NEW,
+    timers: rpe.timers,
+    keptHost: () => {
+      throw new Error("No kept view is opened here.");
+    },
+    kept: () => Promise.withResolvers<never>().promise,
+    go: (next) => route.set(next),
+  };
+  const stopSettings = rpe.settings.follow(rpe.client);
+  rpe.client.connect();
+  function Shell() {
+    const at = useSelect(route, (r) => r);
+    return (
+      <div class="lre rpe rpe-drawer">
+        <div class="rpe-drawer-bar">
+          <PagesBar place="drawer" current={at.page} disabled={() => false} go={(id) => app.go(routeFor(id, "c1", pages))} />
+        </div>
+        <Frame route={at} pages={pages} />
+      </div>
+    );
+  }
+  const root = page.document.createElement("div");
+  await act(() =>
+    render(
+      <UiSettingsContext.Provider value={rpe.settings}>
+        <AppContext.Provider value={app}>
+          <Shell />
+        </AppContext.Provider>
+      </UiSettingsContext.Provider>,
+      root as unknown as HTMLElement,
+    ),
+  );
+  await settled();
+  const nav = (): PageElement => root.querySelector(".rpe-drawer-bar nav") as PageElement;
+  return {
+    root,
+    route,
+    nav,
+    /** Taps a page by its title, in the bar or behind More, as a person does. */
+    async tap(title: string): Promise<void> {
+      const entries = (nav().querySelector(".lre-tabs") as PageElement).children;
+      const inBar = entries.find((el) => words(el) === title);
+      if (inBar !== undefined) await act(() => inBar.click());
+      else {
+        await act(() => (entries.at(-1) as PageElement).click());
+        const listed = root.querySelector(".rpe-more-list")?.children.find((el) => words(el) === title);
+        if (listed === undefined) throw new Error(`${title} is neither in the bar nor behind More`);
+        await act(() => listed.click());
+      }
+      await settled();
+    },
+    button(text: string): PageElement {
+      const found = root.querySelectorAll("button").filter((b) => words(b) === text);
+      if (found.length === 0) throw new Error(`No button says “${text}”`);
+      return found[0] as PageElement;
+    },
+    async close(): Promise<void> {
+      stopSettings();
+      await act(() => render(null, root as unknown as HTMLElement));
+      rpe.client.close();
+    },
+  };
+}
+
+describe("the drawer against RPE 3.2.1.3.06", () => {
+  test("the bar and the frame draw, Runtime opens with both builds named, and its Update sends what that RPE takes", async () => {
+    const rpe = oldRpe();
+    const shell = await drawer(rpe);
+    expect(words(shell.nav())).toContain("Live");
+    // What that RPE left waiting is said, read as it sends it (no moved files, no configs to carry).
+    expect(words(shell.root.querySelector(".rpe-notices"))).toContain("An update changed a shipped file you keep your own copy of");
+    await shell.tap("Runtime");
+    expect(shell.route.get().page).toBe("runtime");
+    const runtime = shell.root.querySelector('[data-page="runtime"]');
+    expect(runtime).not.toBeNull();
+    const skew = shell.root.querySelector("[data-skew]");
+    expect(skew?.getAttribute("data-skew")).toBe(`${OLD} ${NEW}`);
+    expect(words(skew)).toContain(`RPE on the server runs build ${OLD}; the extension, and these pages, are build ${NEW}.`);
+    expect(words(skew)).toContain(OLD_BUILDS.words);
+    expect(words(runtime)).toContain("rpe-ann.service");
+    await act(() => shell.button("Update now").click());
+    await settled();
+    expect(rpe.asked.filter((a) => a.key === "POST /api/v1/update")).toEqual([{ key: "POST /api/v1/update", body: undefined }]);
+    expect(words(runtime)).toContain("RPE restarts on build b1b1b1b1 now.");
+    // Nothing on that path asked a route that RPE has not.
+    expect(shell.root.querySelector("[data-page-failed]")).toBeNull();
+    await shell.close();
+  });
+
+  test("a page that needs a newer route says so in its place with the way to Runtime, and the bar goes on working", async () => {
+    const rpe = oldRpe();
+    const shell = await drawer(rpe, [...PAGES, NEWER, SHAPE]);
+    // The test's pages are not in the bar, which offers the shipped ones: the route goes to it as a tap would.
+    await act(() => shell.route.set({ page: "newer" }));
+    await settled();
+    const failed = shell.root.querySelector('[data-page-failed="older"]');
+    expect(words(failed)).toContain("This page could not be shown");
+    expect(words(failed)).toContain(`RPE on the server runs build ${OLD}, which is older than this page needs: these pages are build ${NEW}.`);
+    expect(words(failed)).toContain("GET /api/v1/storage/chat");
+    expect(words(shell.nav())).toContain("Live");
+    await act(() => shell.button("Go to Runtime").click());
+    await settled();
+    expect(shell.route.get().page).toBe("runtime");
+    expect(shell.root.querySelector('[data-page="runtime"]')).not.toBeNull();
+    // A page that throws on a field that RPE does not send fails alone too, and the bar takes the user on from it.
+    await act(() => shell.route.set({ page: "shape" }));
+    await settled();
+    expect(words(shell.root.querySelector('[data-page-failed="older"]'))).toContain("This page could not be shown");
+    expect(words(shell.root.querySelector('[data-page-failed="older"]'))).toContain("room");
+    await shell.tap("Runtime");
+    expect(shell.route.get().page).toBe("runtime");
+    expect(shell.root.querySelector('[data-page="runtime"]')).not.toBeNull();
+    expect(shell.root.querySelector("[data-page-failed]")).toBeNull();
+    await shell.close();
+  });
+
+  test("the way to update RPE asks only what RPE 3.2.1.3.06 answers (the list is frozen)", async () => {
+    const rpe = oldRpe();
+    // Opened where it was left, on a page that reads nothing (the bar's own pages each read their own, and may fail alone); then to Runtime by the bar.
+    const shell = await drawer(rpe, PAGES, { page: "nowhere" });
+    await shell.tap("Runtime");
+    await act(() => shell.button("Update now").click());
+    await settled();
+    await shell.close();
+    const asked = [...new Set(rpe.asked.map((a) => a.key))].sort();
+    const frozen = Object.keys(RPE_3_2_1_3_06);
+    expect(asked.filter((key) => !frozen.includes(key))).toEqual([]);
+    expect(asked).toContain("POST /api/v1/update");
+    expect(asked).toContain("GET /api/v1/status/builds");
+    expect([`GET ${STATUS_PATH}`, `GET ${SESSION_PATH}`].filter((key) => !frozen.includes(key))).toEqual([]);
+  });
+});
