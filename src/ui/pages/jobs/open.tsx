@@ -5,10 +5,10 @@
 // all, and what it was told (`changes.tsx`).
 
 import { useEffect, useState } from "preact/hooks";
-import type { Effort, JobLimitsAsk, JobView } from "../../../shared/api";
+import { type Effort, type JobLimitsAsk, type JobView, LIVE_JOBS, type LiveEvent } from "../../../shared/api";
 import { useApp, useNow } from "../../app";
 import { Badge, Banner, Button, Section } from "../../../frontend/components";
-import { applyRecord, EMPTY_LIVE, type LiveModel } from "../../live-model";
+import { applyRecord, EMPTY_LIVE, type LiveModel, readTrace } from "../../live-model";
 import { useNoticeLines } from "../../notice-words";
 import { useRead } from "../../reading";
 import { Written } from "../../markdown";
@@ -54,15 +54,46 @@ export interface JobOpenProps {
   onTurn(turn: string): void;
 }
 
-/** A job opened by its id, read whole, and again as the jobs change; after his press, shown as RPE answered it until it is read again. */
+/**
+ * Whether a batch of the open job's channel (its chat's, or `~jobs` for a job of no chat) says the job changed or its run ended, or lost
+ * events that might have: RPE's word of the job, its run's trace record of a change of the job or of the run's end, or events the hub dropped
+ * before the batch while the page fell behind (a running job's streamed text can put it behind, and a word of its end among the dropped).
+ */
+export function jobHeard(events: readonly LiveEvent[], missed: { from: number; to: number } | null, job: string): boolean {
+  if (missed !== null) return true;
+  return events.some((event) => {
+    if (event.kind === "job") return event.data.job.id === job;
+    if (event.kind !== "trace") return false;
+    const record = readTrace(event.data);
+    return record !== null && record.run === job && (record.event.kind === "job" || record.event.kind === "run_ended");
+  });
+}
+
+/**
+ * A job opened by its id, read whole, and again as the jobs change and as its own channel says it changed or its run ended, so that one that
+ * ended shows as ended with no press; after his press, shown as RPE answered it until it is read again.
+ */
 export function JobOpen(props: JobOpenProps) {
   const app = useApp();
-  const record = useRead(() => app.client.call("GET /api/v1/jobs/:job/record", { job: props.id }), [props.id, props.stamp]);
+  const [heard, setHeard] = useState(0);
+  const record = useRead(() => app.client.call("GET /api/v1/jobs/:job/record", { job: props.id }), [props.id, props.stamp, heard]);
   const [pressed, setPressed] = useState<JobView | null>(null);
   useEffect(() => setPressed(null), [record.value]);
+  const scope = record.value?.job.scope;
+  const channel = scope === undefined ? null : typeof scope.chat === "string" ? scope.chat : LIVE_JOBS;
+  useEffect(() => {
+    if (channel === null) return;
+    return app.client.follow(channel, {
+      events: (events, missed) => {
+        if (jobHeard(events, missed, props.id)) setHeard((n) => n + 1);
+      },
+      reset: () => setHeard((n) => n + 1),
+      refused: () => undefined,
+    });
+  }, [channel, props.id]);
   const job = pressed ?? record.value?.job ?? null;
   if (job === null) return <p class="lre-muted rpe-line">{record.problem ?? "Reading the job…"}</p>;
-  return <JobShown {...props} job={job} onChanged={(next) => (setPressed(next), props.onChanged(next))} />;
+  return <JobShown {...props} stamp={props.stamp + heard} job={job} onChanged={(next) => (setPressed(next), props.onChanged(next))} />;
 }
 
 function JobShown(props: Omit<JobOpenProps, "id"> & { job: JobView }) {
