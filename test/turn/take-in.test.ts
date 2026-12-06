@@ -303,3 +303,34 @@ test("a character definition of the user's own that holds no self_read is handed
   expect(zoomed.text).toContain(`Not shown here: ${REACHED.length} perceptions`);
   for (const content of REACHED) expect(zoomed.text).not.toContain(content);
 });
+
+test("a supporting character in a group is taken in by its group's session: one job of the ensemble, playing the group, briefed with the member's name; no session of the character's own is made", async () => {
+  const ASH = "Ash Corran";
+  const briefs: string[] = [];
+  const theirs: Answer = (request) => {
+    const text = sent(request);
+    if (request.messages.some((m) => m.role === "toolResult")) return { pieces: [{ text: "Taken in." }] };
+    briefs.push(text);
+    return { pieces: [{ call: "remember", args: { who: ASH, memories: [{ text: "A stranger came and went in the storm.", gist: "A stranger came and went.", weight: 2, from: held(text), source: "character" }] } }] };
+  };
+  const cast: Answer[] = [
+    calling("cast_update", { operations: [{ op: "cast", who: ASH, as: "supporting", group: "The Lamp", line: "Keeps the lamp's oil." }] }, "Ash answers; the group plays him."),
+    { pieces: [{ text: '<reply>Ash shrugs at the sea. "Late again."</reply>' }, { call: "perceive", args: { perceptions: REACHED.slice(0, 2).map((content) => ({ who: ASH, reach: "whole", content })) } }] },
+    { pieces: [{ text: "Nothing more." }] },
+  ];
+  const b = await openTurnBed({ off: ["rules/unsourced", "rules/perceptions-owed", "rules/memory-owed", "rules/memory-late", "rules/memory-scene-end"], answers: routed(cast, theirs, 20) });
+  beds.push(b);
+  await play(b, "I ask whether the boat came.");
+  const pressed = (await b.page<Pressed>("POST", `/api/v1/chats/${CHAT}/jobs/take-in`, { characters: [ASH] })).body;
+  expect(pressed.refused).toEqual([]);
+  expect(pressed.jobs.map((j) => j.character)).toEqual([ASH]);
+  await jobDone(b);
+
+  const [job] = (await b.turns.harness.jobs.list({ user: USER, chat: CHAT })).jobs;
+  expect([job?.agent, job?.plays, job?.for, job?.brief]).toEqual(["ensemble", "the-lamp", "take-in", `Take in what these members of your group have perceived and not yet taken in: ${ASH}. Do it one member at a time, as your instructions on taking in say. There is no scene to act in: this is their memory work.`]);
+  expect(briefs).toHaveLength(1);
+  const u = b.turns.store.user(USER);
+  const ash = findCharacter(b.turns.store.db, USER, chatLine(u, CHAT), ASH)!;
+  expect(untakenPerceptions(CastRecord.read(b.turns.store, USER, castAt(u, CHAT, null)), ash.id)).toEqual([]);
+  expect((await b.turns.harness.sessions.standing(USER, CHAT)).map((s) => s.key)).toEqual(["ensemble:the-lamp"]);
+});

@@ -412,6 +412,8 @@ export function compose(options: ComposeOptions = {}): Composition {
       sources: made().sources,
       // How large what waits for a character's agent is, counted as the chat counts tokens.
       tokens: async (user, chat) => tokenCount((await settings(user, chat)).charsPerToken),
+      // What a mind is judged grown by: the size of a mind its own agent is handed whole, as the chat sets it.
+      start: async (user, chat) => (await settings(user, chat)).castStart,
       // The chat's jobs, as the cast's facts read them: what a job of a character's own agent has in hand is not shown as waiting.
       jobs: made().castJobs,
       // A character's session on its sheet: the chat's standing sessions and the definitions in force, as the harness has them.

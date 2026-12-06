@@ -37,7 +37,7 @@ import { JoinedTurnError, type Store, type UserStore } from "../store";
 import { IMPORTED_KIND } from "./carried";
 import { fileName, importedFiles, importedText, isFiled } from "./imported";
 import type { OnStage, StageRead } from "./facts";
-import { CAST_DEFAULTS, type CastCall, type CastClock, castClock, castLines, type CastSettings, datedAt, nearIds, type NearSettings } from "./kit";
+import { CAST_DEFAULTS, CAST_START_DEFAULTS, type CastCall, type CastClock, castClock, castLines, type CastSettings, type CastStart, datedAt, nearIds, type NearSettings } from "./kit";
 import { knownOf } from "./knowledge";
 import { memoriesNow, takenIn, type Tier } from "./memory";
 import { castAt } from "./path";
@@ -114,7 +114,8 @@ import {
 import { freshnessOf, type SourceNow, type SourceReader, sourcesNow } from "./sources";
 import { perceptionTokens, takeInBatches } from "./take-in";
 import { CAST_LANE, type Unread } from "./update";
-import { inHandOf, type InHand, type JobsOf, playedByIn, turnsSince, waitingOf } from "./waiting";
+import { anyWaits, inHandOf, type InHand, type JobsOf, playedByIn, recordWaits, turnsSince } from "./waiting";
+import { playerOf } from "./ensemble";
 
 export const CAST_PATH = "/api/v1/chats/:chat/cast";
 export const CHARACTER_PATH = "/api/v1/chats/:chat/cast/:character";
@@ -148,6 +149,8 @@ export interface CastRoutesDeps {
   now?: () => number;
   /** A text's tokens as the chat counts them, for how large what waits for a character's agent is; without it the pages show no size. */
   tokens?(user: string, chat: string): Promise<(text: string) => number>;
+  /** The sizes of a character's start as the chat sets them: what a mind is judged grown by (`cast.mindTokens`); the shipped sizes where absent. */
+  start?(user: string, chat: string): Promise<Partial<CastStart>>;
   /** The chat's jobs, as the cast's facts read them (`JobsOf`): what a job of a character's own agent has in hand is not shown as waiting. */
   jobs: JobsOf;
   /** How an answer about a name that is not there offers the nearest (`engine.nearMatches`, `engine.nearDistance`), as the chat sets it; the shipped values where absent. */
@@ -354,14 +357,14 @@ function emptyCounts(): CastCounts {
   return { growth: held(), mind: held(), memories: held(), relationships: held(), knowledge: held(), history: held(), perceptions: held(), files: { ...held(), filed: 0 } };
 }
 
-/** What sizes what waits: the chat's count of tokens and the size of a batch (`cast.takeInTokens`); null where no count is given. */
-type Sized = { tokens(text: string): number; most: number } | null;
+/** What sizes what waits: the chat's count of tokens, the size of a batch (`cast.takeInTokens`) and of a mind handed whole (`cast.mindTokens`); null where no count is given. */
+type Sized = { tokens(text: string): number; most: number; mindTokens: number | null } | null;
 
 /** What sizes what waits in a chat, read once for a request. */
 async function sizedBy(deps: CastRoutesDeps, user: string, chat: string): Promise<Sized> {
   if (deps.tokens === undefined) return null;
-  const [tokens, settings] = await Promise.all([deps.tokens(user, chat), deps.settings(user, chat)]);
-  return { tokens, most: settings.takeInTokens ?? CAST_DEFAULTS.takeInTokens };
+  const [tokens, settings, start] = await Promise.all([deps.tokens(user, chat), deps.settings(user, chat), deps.start?.(user, chat)]);
+  return { tokens, most: settings.takeInTokens ?? CAST_DEFAULTS.takeInTokens, mindTokens: start?.mindTokens === undefined ? CAST_START_DEFAULTS.mindTokens : start.mindTokens };
 }
 
 /**
@@ -395,12 +398,14 @@ function membersOf(r: Reading, characters: readonly Character[], size: Sized, in
   }
   const { at } = r.record;
   const played = r.s.playedOf(at.turns);
-  const waiting = new Map(waitingOf(r.record, characters, played, inHand).map((w) => [w.character.id, w]));
+  const all = charactersOf(r.store.db, r.user, r.chats);
+  const waiting = new Map(recordWaits(r.record, characters, played, inHand, size === null ? null : { tokens: size.tokens, mindTokens: size.mindTokens, clock: r.clock }).map((w) => [w.character.id, w]));
   return characters.map((c) => {
     const casting = castingInForce(r.record, c);
     const w = waiting.get(c.id);
     const oldest = w?.untaken[0];
     const dreamt = w?.dreamt ?? null;
+    const session = playerOf(r.record, all, c) !== null;
     const batches = size === null || w === undefined ? null : takeInBatches(w.untaken.map((u) => ({ item: u.item, tokens: perceptionTokens(r, u.item, size.tokens) })), size.most);
     return {
       id: c.id,
@@ -416,6 +421,10 @@ function membersOf(r: Reading, characters: readonly Character[], size: Sized, in
         since: oldest === undefined || !at.order.has(oldest.turn) ? null : at.replyOf(oldest.turn),
         turns: oldest === undefined ? 0 : turnsSince(at, played, oldest.index),
         dreamt: dreamt === null ? null : { message: at.order.has(dreamt.turn) ? at.replyOf(dreamt.turn) : null, date: datedAt(r.clock, dreamt.at).date ?? null },
+        files: w?.files ?? [],
+        mind: w?.mind ?? { count: 0, whole: true },
+        played: session,
+        inOrder: session && w !== undefined && anyWaits(w),
       },
     };
   });
@@ -490,7 +499,7 @@ async function characterShown(deps: CastRoutesDeps, r: Reading, character: Chara
   const standing = new Map(memoriesNow(r.record, character.id, r.clock?.now ?? null, settings).map((m) => [m.item.id, m]));
   const versions = baseHistory(db, r.user, character.id, chat);
   const newest = new Map(versions.map((v) => [v.part, v.version]));
-  const [member] = membersOf(r, [character], deps.tokens === undefined ? null : { tokens: await deps.tokens(r.user, chat), most: settings.takeInTokens }, await inHandAt(deps, r));
+  const [member] = membersOf(r, [character], await sizedBy(deps, r.user, chat), await inHandAt(deps, r));
   const base = [...baseOf(db, r.user, character.id, chat).values()].sort((a, b) => BASE_PARTS.indexOf(a.part) - BASE_PARTS.indexOf(b.part));
   const away = r.record.items.get(awayItemId(character.id));
   // The older minds pack's notes of a character are one of its carried files, shown with the names and dates the world gives them at the reading's point.

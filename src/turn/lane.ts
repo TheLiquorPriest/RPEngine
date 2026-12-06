@@ -684,8 +684,11 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
         cursor = page.next;
       } while (cursor !== undefined);
     }
-    // An ensemble's job plays a group, never the person its key would name: it is no character's job.
-    return out.map((j) => ({ id: j.id, plays: playsGroup({ definition: j.agent }) ? null : (j.plays ?? null), ...(j.for !== undefined ? { for: j.for } : {}), state: j.state, started: j.started, ended: j.ended ?? null, turn: j.scope.turn ?? null }));
+    // An ensemble's job plays a group, never the person its key would name: it is no character's job, and is its group's.
+    return out.map((j) => {
+      const group = playsGroup({ definition: j.agent });
+      return { id: j.id, plays: group ? null : (j.plays ?? null), ...(group && j.plays !== undefined ? { group: j.plays } : {}), ...(j.for !== undefined ? { for: j.for } : {}), state: j.state, started: j.started, ended: j.ended ?? null, turn: j.scope.turn ?? null };
+    });
   };
   // Who was on stage at each turn the cast counts, and how that was read (R-56, `countedOn`): the open scene's own list of who is in it; with none recorded, who the state places where the owner's character stands; with neither, nobody. With the place and the story's time there.
   // The scene each turn was played in, and those closed at the reading, from the story record. Whether his own character has a mind is his setting for the chat (`cast.playerMind`), read at each use; the cast's settings are the chat's.
@@ -810,6 +813,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     now: () => clock.now(),
     jobEnded: (user, chat, turn) => lane.sessionsAfter(user, chat, turn),
     jobTold: (job) => JOB_KIND.publish(app.live, LIVE_JOBS, { job: jobRowOf(job, globalConfig(app.paths.files, app.log)) }),
+    jobBrief: async (user, job) => (await harness.jobs.get(user, job))?.brief ?? null,
     kept: (user, chat, turn) => prompts.keptAt(user, chat, turn),
     log: app.log,
   };

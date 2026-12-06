@@ -84,6 +84,8 @@ export interface EventsDeps {
   jobEnded(user: string, chat: string, turn: string): Promise<void>;
   /** RPH told a job's change of state: told live to every page that follows his jobs, in every chat. */
   jobTold(job: JobView): void;
+  /** What a job was asked to do (its brief), as RPH keeps it; null for a job it does not hold. A group's session started for a job is given its brief as a message, never as its task, so the members it is for are read from here. */
+  jobBrief?(user: string, job: string): Promise<string | null>;
   /** What time brings due, for what is due an agent is given by name (`world:due`). */
   due: DueSource;
   /**
@@ -443,9 +445,10 @@ async function castText(deps: EventsDeps, scope: Scope, agent: AgentRef, charact
 
 /**
  * `cast:members(<views>)` for an ensemble's agent (plan 3.2.2 §2.1.6), laid out by `cast-members`: each member it plays now (on stage, or
- * named in the moment it was handed) under the member's name, with the views asked, each made from what that member alone may know and
- * sized as a character's own start, worded as its definition words its own views; what the member perceived since and who is with them
- * read from the stretch's `since` and `sinceAt`, as a character's are (where the same call gives that, their outline lists none of it).
+ * named in the moment it was handed or in the brief of the job it runs for) under the member's name, with the views asked, each made
+ * from what that member alone may know and sized as a character's own start, worded as its definition words its own views; what the
+ * member perceived since and who is with them read from the stretch's `since` and `sinceAt`, as a character's are (where the same call
+ * gives that, their outline lists none of it).
  * Every other member in a line, where the views asked are those of what reached them or waits as work (`perceived-since`, `take-in`),
  * so that a definition that lists each view as an item of its own names them once: their name, their casting's line, and how many of
  * their perceptions wait. Null where the part is off.
@@ -457,7 +460,9 @@ async function membersView(deps: EventsDeps, scope: Scope, agent: AgentRef, name
   const group = here === null || agent.plays === undefined ? undefined : groupsOn(here.record, here.characters).get(groupKey(agent.plays));
   if (here === null || group === undefined) return nothing(layout);
   const stage = stageAt(deps.store, scope.user, scope.chat, scope.turn ?? null);
-  const playing = membersInPlay(group, stage?.who ?? [], [moment.task, moment.message ?? ""]);
+  // A job of the group's session names the members it is for in its brief.
+  const brief = agent.job === undefined || deps.jobBrief === undefined ? null : await deps.jobBrief(scope.user, agent.job);
+  const playing = membersInPlay(group, stage?.who ?? [], [moment.task, moment.message ?? "", brief ?? ""]);
   const perceivedApart = names.includes("outline") && apart.includes(MEMBERS);
   const shown: JsonObject[] = [];
   for (const m of playing) {
