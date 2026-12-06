@@ -622,8 +622,9 @@ describe("who a session plays, a group lacking, and history owed at a scene's cl
     };
     const story = (turn: TurnRow, writes: StoryWrite[]) => b.t.writes.run(() => writeStory(b.t.store, { user: USER, chat: CHAT, turn: turn.id, by: "author", agent: "author-1", job: null }, writes));
     const first = await b.t.begin();
-    await b.call("cast_update", { operations: [{ op: "cast", who: "Bram", as: "principal" }, { op: "cast", who: "Odile", as: "principal" }, { op: "cast", who: "Pell", as: "supporting", group: "The Hart's Staff" }, { op: "cast", who: "Mott", as: "principal" }] }, first.id);
-    const [scene] = await story(first, [{ part: "scene", item: null, value: { title: "Supper", who: ["Bram", "Odile", "Pell"] } }]);
+    await b.call("cast_update", { operations: [{ op: "cast", who: "Bram", as: "principal" }, { op: "cast", who: "Odile", as: "principal" }, { op: "cast", who: "Pell", as: "supporting", group: "The Hart's Staff" }, { op: "cast", who: "Mott", as: "principal" }, { op: "cast", who: "Tam", as: "extra" }] }, first.id);
+    await b.t.writes.run((db) => addCharacter(db, USER, CHAT, "Quill", 1));
+    const [scene] = await story(first, [{ part: "scene", item: null, value: { title: "Supper", who: ["Bram", "Odile", "Pell", "Tam", "Quill"] } }]);
     const [early] = await story(first, [{ part: "beat", item: null, value: { text: "The plate falls." } }]);
     await b.t.tie(first);
     const second = await b.t.begin();
@@ -633,13 +634,14 @@ describe("who a session plays, a group lacking, and history owed at a scene's cl
     expect(await read(second.id)).toMatchObject({ count: 0, names: [] });
     await story(second, [{ part: "scene", item: scene?.item ?? "", value: { close: true } }]);
     await b.t.tie(second);
-    // Bram has his entry; Mott, a principal with one too, was not in it; Odile and Pell owe one, each in their casting.
+    // Bram has his entry; Mott, a principal with one too, was not in it; Odile and Pell owe one, each in their casting. Tam, an extra,
+    // and Quill, not cast, are counted, and keep no history: no row is theirs.
     expect(await read(second.id)).toEqual({
-      count: 2,
-      names: ["Odile", "Pell"],
-      by: { principal: 1, supporting: 1, extra: 0, uncast: 0 },
-      namesBy: { principal: ["Odile"], supporting: ["Pell"], extra: [], uncast: [] },
-      fields: { held: [{ name: "Odile", scenes: ["Supper"] }, { name: "Pell", scenes: ["Supper"] }] },
+      count: 4,
+      names: ["Odile", "Pell", "Tam", "Quill"],
+      by: { principal: 1, supporting: 1, extra: 1, uncast: 1 },
+      namesBy: { principal: ["Odile"], supporting: ["Pell"], extra: ["Tam"], uncast: ["Quill"] },
+      fields: { held: [{ name: "Odile", casting: "principal", scenes: ["Supper"] }, { name: "Pell", casting: "supporting", scenes: ["Supper"] }] },
     });
     expect(told("history-owed", { "scene.history.owed": await read(second.id) }, { name: "scene.history.owed", groups: ["principal"] }).split("\n").slice(0, 3)).toEqual([
       "This turn closed a scene, and these principals who were in it have no entry in their history for it: Odile.",
@@ -648,7 +650,7 @@ describe("who a session plays, a group lacking, and history owed at a scene's cl
     ]);
     // An entry naming one of the scene's beats settles it.
     await b.call("cast_update", { operations: [{ op: "history", who: "Odile", text: "She dropped the plate.", beats: [early?.item ?? ""] }] }, second.id);
-    expect(await read(second.id)).toMatchObject({ count: 1, names: ["Pell"] });
+    expect(await read(second.id)).toMatchObject({ count: 3, names: ["Pell", "Tam", "Quill"] });
     // The turn after owes nothing for a scene the turn before closed.
     const third = await b.t.begin();
     expect(await read(third.id)).toMatchObject({ count: 0, names: [] });

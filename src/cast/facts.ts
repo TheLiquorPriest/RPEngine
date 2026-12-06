@@ -131,9 +131,9 @@ export const CAST_FACT_DEFS: readonly FactDef[] = [
   },
   {
     name: "scene.history.owed",
-    counts: "Characters named in who of a scene the turn's own writes closed who hold no history entry whose beats name a beat lying in that scene, each counted once, by casting. A scene closed in an earlier turn owes nothing. held: each with its name and the scenes it is owed for (scenes, by title or id).",
+    counts: "Characters named in who of a scene the turn's own writes closed who hold no history entry whose beats name a beat lying in that scene, each counted once, by casting. A scene closed in an earlier turn owes nothing. held: the principals and supporting characters among them, each with its name, its casting and the scenes it is owed for (scenes, by title or id); an extra and one not cast keep no history.",
     by: [...UNPERCEIVED_GROUPS],
-    fields: ["held", "held.name", "held.scenes"],
+    fields: ["held", "held.name", "held.casting", "held.scenes"],
   },
   { name: "cast.growth.proposed", counts: "Characters with growth a reflection proposed that the Author has not accepted." },
   {
@@ -206,8 +206,8 @@ export interface ClosedScene {
 
 /**
  * `scene.history.owed`: of `closed`, the scenes the turn read closed, each character its `who` names (as the cast finds the name) who
- * holds no history entry whose `beats` name a beat lying in that scene; by casting, each once, with the titles of the scenes it is owed
- * for (its id where it has none). A struck entry is none.
+ * holds no history entry whose `beats` name a beat lying in that scene; by casting, each once. Its rows (`held`) are the principals and
+ * supporting characters among them, each with its casting and the titles of the scenes it is owed for (its id where it has none).
  */
 function historyOwed(record: CastRecord, closed: readonly ClosedScene[], named: (said: string) => Character | null, groupOf: (c: Character) => Group): FactValue {
   const owed = new Map<string, { name: string; group: Group; scenes: string[] }>();
@@ -224,7 +224,8 @@ function historyOwed(record: CastRecord, closed: readonly ClosedScene[], named: 
     }
   }
   const rows = [...owed.values()];
-  return valueOf(rows, { held: rows.map((r) => ({ name: r.name, scenes: r.scenes })) });
+  // The rows are those who keep a history: principals and supporting characters. An extra and one not cast keep none.
+  return valueOf(rows, { held: rows.filter((r) => r.group === "principal" || r.group === "supporting").map((r) => ({ name: r.name, casting: r.group, scenes: r.scenes })) });
 }
 
 /** The characters with growth proposed and not accepted on the reading. */
