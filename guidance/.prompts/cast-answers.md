@@ -6,6 +6,8 @@ no_chat: There is no chat {{id}} in the engine's records.
 no_chat_run: {{tool}} works on a chat's cast, and this run belongs to no chat: nothing was done.
 question_none: {{tool}} handed your question to nobody: a question is answered by a reader, and you are given none (a reader has none of its own). Call it again without the question and read the answer yourself.
 no_turn: There is no turn {{id}} in this chat.
+no_reply: There is no reply {{message}} on this path, so no turn is read by that number.
+no_turn_here: turn this reads the turn at hand, and {{tool}} was called outside any turn. Give the number of a reply instead.
 turn_joined: Turn {{turn}} was joined to turn {{joined}}, the turn the continue extended, so nothing was read or written here. Address turn {{joined}} instead.
 store_unread: The cast could not read that call: {{why}}
 engine_fault: {{tool}} failed in the engine, not in your call: the fault is in RPE's log. Nothing was recorded.
@@ -45,7 +47,7 @@ no_character: There is no {{who}} in the cast{{#near}}; the nearest names are {{
 no_knowers: No one the cast holds knows that.
 notes_kept: The notes kept on a character are for those who run the story, and {{tool}} gives none to an agent that plays a character.
 not_cast: {{who}} has no casting on this path.
-more: {{count}} more in {{part}}{{#tokens}}, {{tokens}} tokens whole{{/tokens}}. Ask again with skip {{skip}} to see them.
+more: {{count}} more in {{part}}{{#who}} for {{who}}{{/who}}{{#tokens}}, {{tokens}} tokens whole{{/tokens}}. Ask again with {{#who}}who {{who}} and {{/who}}skip {{skip}} to see them.
 gists: {{#one}}This is its gist{{/one}}{{^one}}These are {{items}} gists{{/one}}: what the record holds that stands for each entry{{#first}}; where one has none, first is the first line of its text, which is no gist{{/first}}.{{#whole}} This shows {{shown}} tokens of {{whole}}; tokens is the size of each whole.{{/whole}} cast_query with the same who and part and no how reads them whole, and words narrows it.
 no_perceptions: perceptions cannot be read: send a list of perceptions.
 no_message: Operation {{n}} ({{op}}): there is no reply {{message}} on this path.
