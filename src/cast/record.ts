@@ -438,15 +438,21 @@ function itemOf(character: string, id: string, part: RowPart, rows: readonly Row
 /**
  * What the older minds pack holds of each of the chat line's characters at a reading's point (`carried.ts`, `mindsCarried`): its notes,
  * by the world's person the character is, else by the entity that goes by its name; and, where the person is certain, the holdings
- * filing its notes carries and the plans it closes.
+ * filing its notes carries and the plans it closes. Only what a filing at this point in fact writes: no holding and no plan where the
+ * chat plays no world the store can read (`readable`), since a filing then writes neither (`mindsCarry`), and no plan of a person the
+ * world no longer holds, since the pack's event that would close it is refused.
  */
-function mindsOf(db: Database, user: string, chats: readonly string[], world: { packs: Readonly<Record<string, unknown>>; entities: Readonly<Record<string, { name: string }>> }): Map<string, MindsCarried> {
+function mindsOf(db: Database, user: string, chats: readonly string[], world: { packs: Readonly<Record<string, unknown>>; entities: Readonly<Record<string, { name: string }>> }, readable: boolean): Map<string, MindsCarried> {
   const slice = world.packs.minds;
   const out = new Map<string, MindsCarried>();
   if (slice === undefined) return out;
   for (const c of charactersOf(db, user, chats)) {
     const held = mindsCarried(slice, c.person, (id) => nameKey(world.entities[id]?.name ?? "") === nameKey(c.name));
-    if (held !== null) out.set(c.id, held);
+    if (held === null) continue;
+    const writes = readable && held.entity !== null;
+    const plans = writes && Object.hasOwn(world.entities, held.entity as string) ? held.plans : [];
+    if (held.notes === null && !(writes && held.facts.length > 0) && plans.length === 0) continue;
+    out.set(c.id, writes ? { ...held, plans } : { ...held, entity: null, facts: [], plans: [] });
   }
   return out;
 }
@@ -480,7 +486,8 @@ export class CastRecord {
   static read(store: Store, user: string, at: CastAt, job: string | null = null): CastRecord {
     const u = store.user(user);
     const folded = at.turn === null ? u.headFor(at.chat, job) : job === null ? u.stateAt(at.turn) : u.stateFor(at.turn, job);
-    return new CastRecord(at, sliceOf(folded.state.areas), mindsOf(store.db, user, chatLine(u, at.chat), folded.state.world));
+    const world = folded.state.world;
+    return new CastRecord(at, sliceOf(folded.state.areas), mindsOf(store.db, user, chatLine(u, at.chat), world, store.env.worlds(world.revision) !== undefined));
   }
 
   /**
@@ -506,7 +513,9 @@ export class CastRecord {
    * Every item, in the order it was first written: those of one character together, the characters in the order they were first
    * written. A carried character's minds notes are one more of its carried files (`carried.ts`): an item with no writes of its own until
    * it is marked filed, whose fields hold the notes as the state keeps them at this point, with how many holdings marking it filed
-   * carries (`knows`) and how many open plans it closes (`plans`). It stands while the pack holds any of these for the character.
+   * carries (`knows`) and how many open plans it closes (`plans`). It stands while the pack holds any of these for the character, and
+   * reads as not filed, whatever its mark, while filing it would carry a holding or close a plan (`pending`): an earlier build may have
+   * marked it filed, or knowledge been tracked only since. That is this reading's; no mark is rewritten.
    */
   get items(): ReadonlyMap<string, CastItem> {
     if (this.#items === undefined) {
@@ -520,7 +529,8 @@ export class CastRecord {
         const minds: JsonObject = { ...(held.notes ?? {}), ...(knows !== undefined ? { knows } : {}), ...(plans !== undefined ? { plans } : {}) };
         const id = importedItemId(character, MINDS_FILE);
         const marked = items.get(id);
-        items.set(id, marked === undefined ? { part: "mind", id, character, fields: { kind: IMPORTED_KIND, file: MINDS_FILE, filed: false, minds }, opened: "", touched: "", at: null, dropped: false, rows: [] } : { ...marked, fields: { kind: IMPORTED_KIND, file: MINDS_FILE, ...marked.fields, minds } });
+        const waits = knows !== undefined || plans !== undefined;
+        items.set(id, marked === undefined ? { part: "mind", id, character, fields: { kind: IMPORTED_KIND, file: MINDS_FILE, filed: false, minds }, opened: "", touched: "", at: null, dropped: false, rows: [] } : { ...marked, fields: { kind: IMPORTED_KIND, file: MINDS_FILE, ...marked.fields, ...(waits ? { filed: false } : {}), minds } });
       }
       this.#items = items;
     }
