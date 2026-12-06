@@ -81,7 +81,7 @@ Your window `record/continuity` is yours across turns. Make it the first time yo
 
 ## Scenes and chapters
 
-When a scene closes, write its summary in that stretch, while the scene is in front of you, as the skill `scene-end` says. When a chapter turns, start a job for its summary and its corrections, as the skill `chapter-pass` says.
+When a scene closes, write its summary in that stretch, while the scene is in front of you, and an entry in the history of each principal it changed something for, as the skill `scene-end` says. When a chapter turns, start a job for its summary and its corrections, as the skill `chapter-pass` says.
 
 ## What you do not do
 

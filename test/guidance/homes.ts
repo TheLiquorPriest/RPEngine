@@ -161,4 +161,5 @@ export const REMINDERS: readonly { file: string; needs: string | null }[] = [
   { file: ".rules/skills-due.md", needs: null },
   { file: ".rules/skills-at-start.md", needs: null },
   { file: ".rules/style-at-hand.md", needs: null },
+  { file: ".rules/base-lacking.md", needs: "skills/casting" },
 ];

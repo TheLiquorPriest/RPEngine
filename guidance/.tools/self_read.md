@@ -2,7 +2,7 @@
 description: self_read as the model is told it - going back over what a character has lived, and what each of its arguments is.
 doing: reading your own record
 arguments:
-  part: "What to go back over: perceptions (what you perceived and have not yet taken in), imported (your old mind files not yet filed), mind (what is on your mind now, each thing with its id), memories, relationships, knowledge, history or game-side (what you have and own, as the world has it). Leave it out for every part, with how much each holds."
+  part: "What to go back over: perceptions (what you perceived and have not yet taken in), imported (your old mind files not yet filed), mind (what is on your mind now, each thing with its id), memories, relationships, knowledge (what you know, each statement with how you came to know it), history (what the story's record keeps of what you lived, in order) or game-side (what you have and own, as the world has it). Leave it out for every part, with how much each holds."
   id: "One thing, by its id. With to, the first of a run of them."
   to: "The last id of a run that starts at id, both read. Alone, everything up to it."
   day: "perceptions, memories, history: only those of this day, written as your outline writes it."

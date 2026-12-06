@@ -29,7 +29,7 @@ The base comes with the growth the Author accepted laid over it.
 
 ### knowledge
 
-Knowledge is what the character was given in perceptions and by the GM (kept_in cast) and what the minds' own record holds for the person it is, the secrets it holds among them, with how each was learned, who told it, whether it is believed and how sure they are (held, kept_in minds). With no character named and knowledge asked for, by words or by a secret's id, it says who in the cast knows it and how each came to.
+Knowledge is every statement of what the character knows, each with how it was learned (`how`, in words; `learned`: authored, witnessed, told, inferred or guessed), who told it (`told_by`), what they take it to be (`belief`: true, false or uncertain) and how surely (`sure`, from 0 to 1), and whom they keep it from (`kept_from`), where the record says. It is the same list the character's own agent reads. A statement with an `id` is a row, changed or struck with `cast_update`. One marked `carried` came with the character from an earlier build and has no row yet: it becomes one when the character's carried notes (`minds`) are filed, and it cannot be changed before. The lore's secrets the character holds are among them, each by the secret's id (`secret`, `held`). With no character named and knowledge asked for, by words or by a secret's id, it says who in the cast knows it and how each came to.
 
 - `secret`: knowledge: only what is known of this secret, by the id the lore map shows it with (e-112, e-112#2, w-31).
 

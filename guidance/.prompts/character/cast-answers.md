@@ -16,6 +16,10 @@ own_none: You hold nothing in {{part}}{{#narrowed}} that matches{{/narrowed}}.
 own_unknown_id: You have no {{id}} in {{part}}.{{#near}} The nearest you have: {{near}}.{{/near}}
 own_taken: You have taken in {{id}} already, so it does not come back here: whatever you kept of it is in your memories, and recall brings those back.
 own_no_file: You carry no old mind file {{name}} that waits to be filed.{{#files}} Those that wait: {{files}}.{{/files}}
+own_filed: Filed: {{files}}. {{#one}}It is{{/one}}{{^one}}They are{{/one}} not put before you again, and {{#one}}stays{{/one}}{{^one}}stay{{/one}} on your record as written.{{#left}} Still to file: {{left}}.{{/left}}{{^left}} Nothing you carried waits to be filed now.{{/left}}
+own_when_unread: Memory {{n}}: {{when}} is not a time the story's calendar reads, so you remember it as of now. Send it again with its id and a when the calendar reads (a date, a day and an hour, or how long ago) to set it where it belongs in your past.
+carried_knowledge: With the notes filed, {{count}} {{#one}}thing{{/one}}{{^one}}things{{/one}} that older record held that you know {{#one}}is{{/one}}{{^one}}are{{/one}} now part of what you know.
+carried_plans: With the notes filed, {{count}} {{#one}}plan{{/one}}{{^one}}plans{{/one}} that older record still held open for you {{#one}}is{{/one}}{{^one}}are{{/one}} closed. What you mean to do now is on your mind.
 own_no_days: Nothing in {{part}} has a day to it, so none of it is gone over by day. Ask by id{{#scenes}} or by scene{{/scenes}}.
 own_unknown_day: Nothing in {{part}} is of {{day}}.{{#days}} The nearest days it holds: {{days}}.{{/days}}
 own_no_scenes: Nothing in {{part}} is marked with a scene. Ask by id or by day.

@@ -191,6 +191,8 @@ A quest the world defines takes only its stages, show and close: what else you s
 
 ### relate (how someone regards another)
 
+This is the world's own regard, which its rules read for the people it moves by them: who calls on whom, an invitation, a favour. How someone the cast holds with a session of their own feels about a person is theirs to say, in their relationship; `cast_query` (part `relationships`) reads it, and it is not moved from here. Nothing copies one into the other.
+
 - `who`: whose regard changes.
 - `to`: whom they regard.
 - `axis`: the regard that changes (trust, liking); leave it out for all.

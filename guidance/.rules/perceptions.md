@@ -53,4 +53,4 @@ When the player covers hours in one message, write perceptions per moment, in or
 
 If you are told that characters were on stage in an earlier turn and have nothing recorded for it, those are owed like this turn's. Write each before that character acts. A character acts when it does anything in the story: at a campfire, in its own session's work, or voiced in a reply.
 
-A turn carried over from the earlier build owes none. That build played it, and what its characters took from it came with them: the old mind files on their records, given to them whole until they are filed. Filing them is the bootstrap job's work, which the player starts, not a turn's.
+A turn carried over from the earlier build owes none. That build played it, and what its characters took from it came with them: the old mind files on their records, listed to them until they are filed. Each character files its own when its record is put in order, which the player starts, from the Cast page or in the bootstrap job; it is not a turn's work.
