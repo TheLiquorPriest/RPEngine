@@ -22,6 +22,8 @@ import { isRecord } from "../shared/json";
 import { type CastCall, type CastClock, type CastSettings, type CastToolSpec, datedAt, readingOr } from "./kit";
 import { dimmedOf, memoriesNow, type MemoryNow, strongestFirst, touches, weightOf } from "./memory";
 import { type CastItem, type CastWrite, dreamItemId, writeCast } from "./record";
+import { MINDS_FILE } from "./carried";
+import { carriedLines, mindsCarry, recordCarried } from "./carry";
 import { fileName, fileNamed, importedFiles, isFiled } from "./imported";
 import { CHARACTER_STAMP, PROVENANCE_READS, readOwnSource, sourceLines, sourceShown, stampOn } from "./source";
 import { playsGroup } from "./ensemble";
@@ -173,9 +175,10 @@ async function remember(args: JsonObject, call: CastCall): Promise<Reply> {
   const filing: CastItem[] = [];
   // The story time a `when` gives, read against the world the call reads; none where the chat plays no world the store can read.
   let world: ReadContext | null | undefined;
+  const whenWorld = (): ReadContext | null => (world ??= minds(call));
   const whenOf = (said: string): number | null => {
-    world ??= minds(call);
-    return world === null ? null : storyTimeBefore(world, said);
+    const ctx = whenWorld();
+    return ctx === null ? null : storyTimeBefore(ctx, said);
   };
   /** Which memory of the call each write of a memory is, by the write's place among the writes: a receipt names each id by it. */
   const numbered = new Map<number, number>();
@@ -243,7 +246,13 @@ async function remember(args: JsonObject, call: CastCall): Promise<Reply> {
   if (items.some((it) => it.fatal.length > 0)) return refused(reply, items, () => MEMORY_READS);
   const putting = writes.filter((w) => w.value.top === true);
   const leaving = leavingTop(self, call.settings, new Set(putting.flatMap((w) => (w.item === null ? [] : [w.item]))), putting.filter((w) => w.item === null).length);
-  const rows = await call.deps.writes.run(() => writeCast(call.deps.store, self.writer, [...writes, ...offTop(self, leaving, items.find((it) => it.prov !== undefined)?.prov)]), call.tool);
+  // Marking the older minds pack's notes filed carries the rest of that pack, in the same write: its holdings as rows, its open plans closed.
+  const carry = filing.some((f) => f.fields.file === MINDS_FILE) ? mindsCarry(whenWorld(), self.reading.record, self.character) : null;
+  const rows = await call.deps.writes.run(() => {
+    const made = writeCast(call.deps.store, self.writer, [...writes, ...offTop(self, leaving, items.find((it) => it.prov !== undefined)?.prov), ...(carry?.writes ?? [])]);
+    if (carry !== null) recordCarried(call.deps.store, self.writer, carry.events);
+    return made;
+  }, call.tool);
   for (const it of items) leftOut(reply, it, MEMORY_READS.reads);
   sourceLines(reply, items);
   saidLeft(reply, call.settings, leaving);
@@ -251,6 +260,7 @@ async function remember(args: JsonObject, call: CastCall): Promise<Reply> {
     const left = waiting.filter((f) => !filing.includes(f)).map(fileName);
     reply.line("own_filed", { who: self.character.name, files: textOf(filing.map(fileName)), count: filing.length, ...(filing.length === 1 ? { one: true } : {}), ...(left.length > 0 ? { left: textOf(left) } : {}) });
   }
+  if (carry !== null) carriedLines(reply, self.character.name, carry);
   const written = rows.slice(0, writes.length);
   const shown = after(call, reply, self, new Map(written.map((r, i) => [r.item, writes[i]])));
   if (shown === null) return reply;

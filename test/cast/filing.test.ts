@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { AgentRef, JsonObject, JsonValue } from "rp-harness/contract";
 import type { TemplatePart } from "../../src/app/guidance";
 import { importedFiles, importedText, isFiled } from "../../src/cast/imported";
+import { heldSecrets } from "../../src/shared/minds";
 import { charactersOf, type CastWrite } from "../../src/cast/record";
 import { type CastViewName, castViews } from "../../src/cast/views";
 import { inventedWorld } from "../store/fixtures";
@@ -157,5 +158,131 @@ describe("the older minds pack's notes, as a carried file", () => {
     expect(bram).not.toContain("That older record also holds");
     expect(bram).not.toContain("still open");
     expect(b.t.record().pending(id?.id ?? "")).toEqual({ entity: null, facts: [], plans: [] });
+  });
+});
+
+/** The older minds pack's slice of the chat's state at its head. */
+const pack = (b: Bench): { knowledge: { facts: JsonObject; holdings: Record<string, JsonObject> }; chars: Record<string, { plans: JsonObject[] }> } => b.t.s.headState(CHAT).state.world.packs.minds as never;
+
+describe("marking the older minds pack's notes filed", () => {
+  test("carries each of the character's holdings that is no lore secret's into a row, once, and closes each plan the pack holds open for them, in the same write; a lore secret's holding stays where it was", async () => {
+    const { b, id } = await carriedOver();
+    const before = structuredClone(pack(b));
+    const secretsBefore = heldSecrets(pack(b), "bram");
+    const turn = await b.t.begin();
+    const r = await b.play("remember", { memories: [{ filed: ["minds"] }] }, turn.id, BRAM);
+    expect(r.error).toBeUndefined();
+    expect(wordsFromFiles(r)).toBe(true);
+    expect(lines(r)).toEqual([
+      "Filed: minds. It is not given again, and stays on the record as written. Still to file: core.md, now.md.",
+      "With the notes filed, 3 statements the older record held of what Bram knows are now rows of their knowledge.",
+      "With the notes filed, 2 plans the older record still held open for Bram are closed there.",
+    ]);
+    await b.t.tie(turn);
+
+    const rows = b.t.record().of(id, "knowledge");
+    expect(rows.map((k) => [k.id, k.at])).toEqual([
+      [`carried:${id}:${CLAIM}`, 120],
+      [`carried:${id}:${TOLD}`, 120],
+      [`carried:${id}:${STAGE}`, 120],
+    ]);
+    expect(rows.map((k) => k.fields)).toEqual([
+      { text: "The reeve pads his ledger.", learned: "witnessed", belief: "true", sure: 0.9, about: ["Bram"], about_refs: ["entity:bram"] },
+      { text: "Odile hides coin under the third cask.", learned: "told", told_by: "Odile", belief: "uncertain", sure: 0.5, kept_from: ["Wren"], about: ["Odile"], about_refs: ["entity:odile"] },
+      { text: "Wren was asked to carry the sealed letter.", learned: "authored", belief: "true", sure: 1, about: ["Wren"], about_refs: ["entity:wren"] },
+    ]);
+    // Each row and each closing is a change of the filing's turn, recorded as what the earlier build kept.
+    const changes = b.t.s.changes(turn.id);
+    expect(changes.filter((c) => JSON.stringify(c.value).includes(`carried:${id}:`)).map((c) => c.source)).toEqual(["import", "import", "import"]);
+    expect(changes.filter((c) => c.op === "minds.plan").map((c) => [c.source, (c.value as { data: JsonObject }).data.plan])).toEqual([
+      ["import", "pl-cellar"],
+      ["import", "pl-guess"],
+    ]);
+
+    // The pack holds no open plan of his now; each closed with the reason, and nothing else of it changed.
+    const after = pack(b);
+    expect(after.chars.bram?.plans.map((p) => [p.id, p.status, p.reason])).toEqual([
+      ["pl-cellar", "dropped", "carried from an earlier build; what they mean to do is theirs to keep now"],
+      ["pl-roof", "done", null],
+      ["pl-guess", "dropped", "carried from an earlier build; what they mean to do is theirs to keep now"],
+    ]);
+    expect(after.knowledge).toEqual(before.knowledge);
+    expect(heldSecrets(after, "bram")).toEqual(secretsBefore);
+    expect(heldSecrets(after, "bram").lore).toEqual(["reeve-debt"]);
+    expect(b.t.record().pending(id)).toEqual({ entity: "bram", facts: [], plans: [] });
+  });
+
+  test("a second filing writes nothing twice; unfiling takes back neither the rows nor the closings; a struck row is not carried again", async () => {
+    const { b, id } = await carriedOver();
+    const first = await b.t.begin();
+    expect((await b.play("remember", { memories: [{ filed: ["minds"] }] }, first.id, BRAM)).error).toBeUndefined();
+    await b.t.tie(first);
+    const rowsOf = (): number[] => b.t.record().of(id, "knowledge", true).map((k) => k.rows.length);
+    expect(rowsOf()).toEqual([1, 1, 1]);
+
+    // By remember again: nothing waits by that name.
+    const again = await b.t.begin();
+    const twice = await b.play("remember", { memories: [{ filed: ["minds"] }] }, again.id, BRAM);
+    expect(twice.reports).toEqual(["You carry no old mind file minds that waits to be filed. Those that wait: core.md, now.md."]);
+    // Unfiled and struck one by the Author, then filed again by cast_update: the mark alone is written.
+    const back = await b.play("cast_update", { operations: [{ op: "filed", who: "Bram", files: ["minds"], drop: true }, { op: "knowledge", who: "Bram", id: `carried:${id}:${TOLD}`, drop: true, why: "Odile moved the coin." }] }, again.id);
+    expect(back.error).toBeUndefined();
+    await b.t.tie(again);
+    expect(b.t.record().pending(id)).toEqual({ entity: "bram", facts: [], plans: [] });
+    const refile = await b.t.begin();
+    const r = await b.play("cast_update", { operations: [{ op: "filed", who: "Bram", files: ["minds"], source: "author" }] }, refile.id);
+    expect(r.error).toBeUndefined();
+    expect(lines(r)).toEqual([]);
+    await b.t.tie(refile);
+    expect(rowsOf()).toEqual([1, 2, 1]);
+    expect(b.t.s.changes(refile.id).filter((c) => c.op === "minds.plan" || JSON.stringify(c.value).includes("carried:"))).toEqual([]);
+  });
+
+  test("a swipe of the filing's turn takes back the mark, the rows and the closings; showing it again brings them back", async () => {
+    const { b, id } = await carriedOver();
+    const turn = await b.t.begin();
+    expect((await b.play("remember", { memories: [{ filed: ["minds"] }] }, turn.id, BRAM)).error).toBeUndefined();
+    const filed = await b.t.tie(turn);
+    const open = (): JsonValue[] => (pack(b).chars.bram?.plans ?? []).filter((p) => p.status === "open").map((p) => p.id as JsonValue);
+    expect(open()).toEqual([]);
+    await b.t.tie(await b.t.swipe(), "another reply");
+    expect(b.t.record().of(id, "knowledge")).toEqual([]);
+    expect(open()).toEqual(["pl-cellar", "pl-guess"]);
+    expect(b.t.record().pending(id)).toEqual({ entity: "bram", facts: [CLAIM, TOLD, STAGE].sort(), plans: ["pl-cellar", "pl-guess"] });
+    await b.t.showSwipe(filed);
+    expect(b.t.record().of(id, "knowledge").length).toBe(3);
+    expect(open()).toEqual([]);
+  });
+
+  test("by cast_update, as by remember: the same rows and closings, said in the answer", async () => {
+    const { b, id } = await carriedOver();
+    const turn = await b.t.begin();
+    const r = await b.play("cast_update", { operations: [{ op: "filed", who: "Bram", files: ["minds", "core.md"], source: "author" }] }, turn.id);
+    expect(r.error).toBeUndefined();
+    expect(wordsFromFiles(r)).toBe(true);
+    expect(lines(r)).toEqual([
+      "With the notes filed, 3 statements the older record held of what Bram knows are now rows of their knowledge.",
+      "With the notes filed, 2 plans the older record still held open for Bram are closed there.",
+    ]);
+    await b.t.tie(turn);
+    expect(b.t.record().of(id, "knowledge").map((k) => k.id)).toEqual([CLAIM, TOLD, STAGE].map((f) => `carried:${id}:${f}`));
+    expect((pack(b).chars.bram?.plans ?? []).filter((p) => p.status === "open")).toEqual([]);
+  });
+
+  test("where the person is not certain, filing marks the notes and carries and closes nothing", async () => {
+    const world = inventedWorld();
+    world.entities.bram_twin = { id: "bram_twin", kind: "character", name: "Bram", tier: "background", fields: { place: "market_square" }, relations: [] };
+    const b = await openBench({}, world);
+    const first = await b.t.begin();
+    expect((await b.play("cast_update", { operations: [{ op: "cast", who: "Bram", as: "principal" }] }, first.id)).error).toBeUndefined();
+    await b.t.writes.run(() => b.t.s.addChanges(first.id, [...PACK, packEvent("minds.learn", learn("bram_twin", TOLD, { how: "witnessed" }))]));
+    await b.t.tie(first);
+    const id = charactersOf(b.t.db, USER, [CHAT]).find((c) => c.name === "Bram")?.id ?? "";
+    const turn = await b.t.begin();
+    const r = await b.play("remember", { memories: [{ filed: ["minds"] }] }, turn.id, BRAM);
+    expect(lines(r)).toEqual(["Filed: minds. It is not given again, and stays on the record as written. Nothing carried waits to be filed now."]);
+    await b.t.tie(turn);
+    expect(b.t.record().of(id, "knowledge")).toEqual([]);
+    expect((pack(b).chars.bram?.plans ?? []).filter((p) => p.status === "open").map((p) => p.id)).toEqual(["pl-cellar", "pl-guess"]);
   });
 });
