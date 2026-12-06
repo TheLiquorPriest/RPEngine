@@ -106,7 +106,7 @@ const LORE_THING = "lore:";
 /**
  * What the lead of a turn did with each of `held`, the entries its prompt held, by the end of its last run that held them: read from the
  * records the turn's folder keeps. Every entry stands whole until the lead lets it go (`let_go`, or `note`, its own note in its place),
- * comes back with `restore`, and after a `handoff` stands whole only where the handoff kept it. Only the lead's own records count: an
+ * comes back with `restore`, and after a `handoff` stands whole only where the handoff kept it. A newer copy that took the place of an older (`replaced`) is no choice of the lead's. Only the lead's own records count: an
  * agent it started has a window of its own. A Settle now run (its trace run among `settles`) is given no prompt, so its lead holds none
  * of the lore and its records leave what the run before it did standing. Null where the folder keeps no record of a turn's run that held
  * them, so nothing is known.
@@ -124,7 +124,7 @@ export function leadChoices(records: readonly TraceRecord[], held: readonly stri
       out = whole();
       continue;
     }
-    if (!known || event.kind !== "window" || record.agent === undefined || record.parent !== undefined) continue;
+    if (!known || event.kind !== "window" || event.action === "replaced" || record.agent === undefined || record.parent !== undefined) continue;
     const named = event.items.flatMap((item) => (item.id.startsWith(LORE_THING) ? [item.id.slice(LORE_THING.length)] : []));
     if (event.action === "handoff") {
       const keeps = new Set(named);
