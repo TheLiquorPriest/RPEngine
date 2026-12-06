@@ -9,7 +9,7 @@ import type { JobRead } from "../../src/cast/waiting";
 import { castAt } from "../../src/cast/path";
 import { CAST_DEFAULTS } from "../../src/cast/kit";
 import { turnFacts } from "../../src/turn/facts";
-import { charactersOf } from "../../src/cast/record";
+import { addCharacter, charactersOf, writeBase } from "../../src/cast/record";
 import { split } from "../guidance/set";
 import { CHAT, dataOf, openBench, USER } from "./rig";
 
@@ -209,6 +209,94 @@ describe("stage.unperceived and path.unperceived", () => {
     b.t.shelf.put("memory", "ent-7", "Bram", "101");
     on = true;
     expect(await read(turn.id)).toMatchObject({ "cast.base.older": { count: 1, names: ["Bram"], fields: { sources: [{ kind: "memory", id: "ent-7" }] } }, "cast.playerMind": { count: 1, names: ["on"] } });
+  });
+});
+
+describe("cast.base.lacking", () => {
+  const SIX = { seed: "An innkeeper.", soul: "Proud and tired.", inner_voice: "Counts coins.", background: "Born over the inn.", appearance: "Broad, grey at the temples.", lines: "Mind the step." };
+  const ALL = "seed, soul, inner_voice, background, appearance, lines";
+
+  test("counts who on stage, cast as principal or supporting, has a base that lacks a part, with the parts; an extra, one not cast, a name the cast holds no one for, the player's character without a mind and who is off stage are not counted", async () => {
+    const b = await openBench();
+    const stage = new Map<string, string[]>();
+    let mind = false;
+    const facts = castFacts({ ...UNSCENED, store: b.t.store, sources: b.t.shelf.reader, playerMind: async () => mind, onStage: async (_scope, turns) => new Map(turns.flatMap((t) => (stage.has(t) ? [[t, { who: stage.get(t) ?? [], how: "scene" as const, place: null, time: null }] as const] : []))) });
+    const read = async (turn: string | undefined) => {
+      const values = await facts.read({ user: USER, chat: CHAT, session: "s-1", ...(turn === undefined ? {} : { turn }) }, ["cast.base.lacking"]);
+      expect(factProblems(CAST_FACT_DEFS, values)).toEqual([]);
+      return values["cast.base.lacking"];
+    };
+    const first = await b.t.begin();
+    await b.call(
+      "cast_update",
+      {
+        operations: [
+          { op: "cast", who: "Bram", as: "principal" },
+          { op: "base", who: "Bram", seed: SIX.seed, soul: SIX.soul, inner_voice: SIX.inner_voice, background: SIX.background },
+          { op: "cast", who: "Odile", as: "supporting" },
+          { op: "cast", who: "Hale", as: "principal" },
+          { op: "base", who: "Hale", ...SIX },
+          { op: "cast", who: "Mara", as: "principal" },
+          { op: "base", who: "Mara", ...SIX },
+          { op: "cast", who: "Tam", as: "extra", line: "Rings the market bell." },
+          { op: "cast", who: "Brynn", as: "principal" },
+          { op: "cast", who: "Wren", as: "principal", person: "Wren" },
+        ],
+      },
+      first.id,
+    );
+    const ids = new Map(charactersOf(b.t.db, USER, [CHAT]).map((c) => [c.name, c.id]));
+    // Hale's appearance was drawn, then written again with no words: the latest version is the one that counts.
+    await b.t.writes.run((db) => writeBase(db, { user: USER, chat: CHAT, turn: first.id, by: "author", agent: "author-1", now: 4 }, ids.get("Hale") ?? "", { appearance: "   " }, {}));
+    // Pell is in the cast's records with no casting on this path.
+    await b.t.writes.run((db) => addCharacter(db, USER, CHAT, "Pell", 1));
+    stage.set(first.id, ["Odile", "Bram", "Hale", "Mara", "Tam", "Pell", "Wren", "Stranger"]);
+
+    const lacking = await read(first.id);
+    expect(lacking).toEqual({
+      count: 3,
+      names: ["Odile", "Bram", "Hale"],
+      by: { principal: 2, supporting: 1, extra: 0, uncast: 0 },
+      namesBy: { principal: ["Bram", "Hale"], supporting: ["Odile"], extra: [], uncast: [] },
+      fields: {
+        lacking: [
+          { who: "Odile", casting: "supporting", parts: ALL },
+          { who: "Bram", casting: "principal", parts: "appearance, lines" },
+          { who: "Hale", casting: "principal", parts: "appearance" },
+        ],
+      },
+    });
+    // The shipped reminder names who and which parts, from the fact as RPH lays it out.
+    const text = shipped("base-lacking", "cast.base.lacking", lacking);
+    expect(text).toContain("These characters on stage have a base that lacks a part: Odile, Bram, Hale.");
+    expect(text).toContain(`\n- Odile (supporting): ${ALL}\n- Bram (principal): appearance, lines\n- Hale (principal): appearance\n`);
+
+    // The player's character is counted where his setting gives it a mind of its own, and is not otherwise.
+    mind = true;
+    expect((await read(first.id))?.names).toEqual(["Odile", "Bram", "Hale", "Wren"]);
+    mind = false;
+    // Who is on stage at the turn read is who is counted: a later turn with another stage, and no turn at all, count the others.
+    await b.t.tie(first);
+    const next = await b.t.begin();
+    stage.set(next.id, ["Brynn", "Bram"]);
+    expect((await read(next.id))?.names).toEqual(["Brynn", "Bram"]);
+    expect((await read(undefined))?.count).toBe(0);
+    // What is written since counts: Bram's missing parts drawn, and he no longer lacks any.
+    await b.t.writes.run((db) => writeBase(db, { user: USER, chat: CHAT, turn: next.id, by: "author", agent: "author-1", now: 5 }, ids.get("Bram") ?? "", { appearance: SIX.appearance, lines: SIX.lines }, {}));
+    expect((await read(next.id))?.names).toEqual(["Brynn"]);
+  });
+
+  test("a turn the previous build played counts no one, and a chat RPE has not met counts none", async () => {
+    const b = await openBench();
+    const facts = castFacts({ ...UNSCENED, store: b.t.store, sources: b.t.shelf.reader, playerMind: async () => false, onStage: async (_scope, turns) => new Map(turns.map((t) => [t, { who: ["Bram"], how: "scene" as const, place: null, time: null }])) });
+    const turn = await b.t.begin();
+    await b.call("cast_update", { operations: [{ op: "cast", who: "Bram", as: "principal" }] }, turn.id);
+    await b.t.tie(turn);
+    await b.t.writes.run((db) => db.run("UPDATE turn SET imported = 1 WHERE user = ? AND id = ?", [USER, turn.id]));
+    expect((await facts.read({ user: USER, chat: CHAT, session: "s-1", turn: turn.id }, ["cast.base.lacking"]))["cast.base.lacking"]).toMatchObject({ count: 0, names: [] });
+    const own = await b.t.begin();
+    expect((await facts.read({ user: USER, chat: CHAT, session: "s-1", turn: own.id }, ["cast.base.lacking"]))["cast.base.lacking"]).toMatchObject({ count: 1, names: ["Bram"], fields: { lacking: [{ who: "Bram", casting: "principal", parts: ALL }] } });
+    expect((await facts.read({ user: USER, chat: "no-such-chat", session: "s-1" }, ["cast.base.lacking"]))["cast.base.lacking"]).toMatchObject({ count: 0, names: [], fields: { lacking: [] } });
   });
 });
 

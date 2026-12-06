@@ -8,6 +8,8 @@
 // (`waiting.ts`; the jobs are the host's to say). Each counts everyone, grouped by casting, with the names it counts (`names`, and per
 // casting `namesBy`), so a rule's header picks the castings it cares about. Who was on stage, and in which scene each turn was played,
 // is the caller's to say. Code decides nothing about whose perceptions or memories matter, and holds nothing back for any of it: it counts.
+// And, for a turn, who on stage cast as principal or supporting has a base that lacks one or more of its six parts (`cast.base.lacking`):
+// an extra has a name and a line and no base, and a character not cast yet has none, so neither is counted.
 
 import type { FactDef, FactValue, JsonValue, Scope } from "rp-harness/contract";
 import type { Store, UserStore } from "../store";
@@ -15,7 +17,7 @@ import { type CastSettings, castClock } from "./kit";
 import { castAt, type CastAt } from "./path";
 import { perceivedTurn } from "./perceive";
 import type { JsonObject } from "../shared/json";
-import { baseOf, bindingsOf, type Character, castingInForce, CASTINGS, CastRecord, charactersOf, chatLine, findCharacter, nameKey } from "./record";
+import { BASE_PARTS, baseOf, bindingsOf, type Character, castingInForce, CASTINGS, CastRecord, charactersOf, chatLine, findCharacter, nameKey } from "./record";
 import { personOfCharacter, worldAt } from "./secrets";
 import { type SourceReader, sourcesNow } from "./sources";
 import { perceptionTokens } from "./take-in";
@@ -111,6 +113,12 @@ export const CAST_FACT_DEFS: readonly FactDef[] = [
     counts: "Characters whose base is older than a source bound to them (a card, a persona, a lore entry or a memory entity that changed or went since the base was drawn); sources: each with the character, the source and the aspect of the character it defines.",
     fields: ["sources", "sources.who", "sources.kind", "sources.id", "sources.defines", "sources.title", "sources.gone"],
   },
+  {
+    name: "cast.base.lacking",
+    counts: "Characters on stage at the turn, cast as principal or supporting, whose base lacks one or more of its six parts (seed, soul, inner_voice, background, appearance, lines): no version of the part, or a latest version with no words; by casting. An extra and one not yet cast have no base and are not counted. lacking: each with the character, its casting and the parts it lacks.",
+    by: [...UNPERCEIVED_GROUPS],
+    fields: ["lacking", "lacking.who", "lacking.casting", "lacking.parts"],
+  },
   { name: "cast.growth.proposed", counts: "Characters with growth a reflection proposed that the Author has not accepted." },
   {
     name: "cast.growth.waiting",
@@ -139,6 +147,27 @@ async function baseOlder(deps: { store: Store; sources: SourceReader }, scope: S
     for (const s of older) sources.push({ who: character.name, kind: s.kind, id: s.ref, ...(s.defines !== null ? { defines: s.defines } : {}), ...(s.title !== null ? { title: s.title } : { gone: true }) });
   }
   return { count: who.length, names: who, fields: { sources } };
+}
+
+/**
+ * Each of `onStage` cast as principal or supporting whose base lacks a part: one with no version of it, or whose latest version holds no
+ * words. The parts are named as `cast_update`'s `base` takes them, in their order, joined by a comma. An extra has no base by design and one
+ * not cast has none, so neither is counted; the owner's character is, only where `playerMind` gives it a mind of its own.
+ */
+function baseLacking(store: Store, scope: Scope, turn: string | null, onStage: readonly Character[], groupOf: (c: Character) => Group, playerMind: boolean): FactValue {
+  const ctx = playerMind ? null : worldAt(store, scope.user, turn, null, scope.chat);
+  const persona = (character: Character): boolean => {
+    const found = ctx === null ? null : personOfCharacter(ctx, character);
+    return ctx !== null && found !== null && "id" in found && found.id === ctx.world.pov;
+  };
+  const rows = onStage.flatMap((character) => {
+    const group = groupOf(character);
+    if ((group !== "principal" && group !== "supporting") || persona(character)) return [];
+    const base = baseOf(store.db, scope.user, character.id, scope.chat);
+    const parts = BASE_PARTS.filter((part) => (base.get(part)?.text ?? "").trim() === "");
+    return parts.length === 0 ? [] : [{ name: character.name, group, parts: parts.join(", ") }];
+  });
+  return valueOf(rows, { lacking: rows.map((r) => ({ who: r.name, casting: r.group, parts: r.parts })) });
 }
 
 /** The characters with growth proposed and not accepted on the reading. */
@@ -227,7 +256,7 @@ export function castFacts(deps: {
     defs: CAST_FACT_DEFS,
     async read(scope, names) {
       const user = deps.store.user(scope.user);
-      const wanted = { stage: names.includes("stage.unperceived"), path: names.includes("path.unperceived"), older: names.includes("cast.base.older"), proposed: names.includes("cast.growth.proposed"), growthWaits: names.includes("cast.growth.waiting"), mind: names.includes("cast.playerMind") };
+      const wanted = { stage: names.includes("stage.unperceived"), path: names.includes("path.unperceived"), older: names.includes("cast.base.older"), lacking: names.includes("cast.base.lacking"), proposed: names.includes("cast.growth.proposed"), growthWaits: names.includes("cast.growth.waiting"), mind: names.includes("cast.playerMind") };
       const waits = new Set(WAITING_FACTS.filter((n) => names.includes(n)));
       // His own setting for the chat, whether or not RPE has met it: 1 when his character has a mind.
       const mind: Record<string, FactValue> = wanted.mind ? { "cast.playerMind": await deps.playerMind(scope).then((on): FactValue => ({ count: on ? 1 : 0, names: [on ? "on" : "off"] })) } : {};
@@ -239,6 +268,7 @@ export function castFacts(deps: {
           ...Object.fromEntries([...waits].map((n) => [n, n === "path.untaken.turns" ? valueOf([]) : valueOf([], { [n === "dream.due" ? "due" : "held"]: [] })])),
           ...(wanted.older ? { "cast.base.older": { count: 0, names: [], fields: { sources: [] } } } : {}),
           ...(wanted.proposed ? { "cast.growth.proposed": { count: 0, names: [] } } : {}),
+          ...(wanted.lacking ? { "cast.base.lacking": valueOf([], { lacking: [] }) } : {}),
           ...(wanted.growthWaits ? { "cast.growth.waiting": valueOf([], { proposed: [] }) } : {}),
           ...mind,
         };
@@ -259,7 +289,7 @@ export function castFacts(deps: {
       const inHand = inHandOf(jobs, at, began, playedByIn(deps.store.db, scope.user, chats));
       const waiting = waits.size === 0 ? [] : waitingOf(record, characters, played, inHand).filter((w) => w.untaken.length > 0 || waits.has("dream.due"));
       const groupOf = (character: Character): Group => castingInForce(record, character)?.as ?? "uncast";
-      const asked = [...(turn !== null && (wanted.stage || waits.has("stage.untaken")) ? [turn] : []), ...(wanted.path ? earlier : [])];
+      const asked = [...(turn !== null && (wanted.stage || wanted.lacking || waits.has("stage.untaken")) ? [turn] : []), ...(wanted.path ? earlier : [])];
       const stage = asked.length === 0 ? new Map<string, StageRead>() : await deps.onStage({ user: scope.user, chat: scope.chat }, asked);
 
       // The turns each character holds a perception of: a turn is theirs, and so is any turn of the same moment (the story's date and
@@ -276,6 +306,8 @@ export function castFacts(deps: {
         if (!known.has(said)) known.set(said, findCharacter(deps.store.db, scope.user, chats, said));
         return known.get(said) ?? null;
       };
+      /** The characters on stage at the turn read, each once, as the cast holds them: a name it holds no character for is none of them. */
+      const onStageNow = turn === null ? [] : [...new Map((stage.get(turn)?.who ?? []).flatMap((said) => characterNamed(said) ?? []).map((c) => [c.id, c] as const)).values()];
       const gapsIn = async (turns: readonly string[]): Promise<Gap[]> => {
         const out = new Map<string, Gap>();
         for (const t of turns) {
@@ -315,7 +347,7 @@ export function castFacts(deps: {
         const messages = [...new Set(gaps.flatMap((g) => g.turns.map((t) => at.replyOf(t)).filter((m): m is number => m !== null)))].sort((a, b) => a - b);
         values["path.unperceived"] = valueOf(gaps, { messages, read: readsOf(earlier.map((t) => stage.get(t)?.how ?? "none")), missing: missingOf(gaps) });
       }
-      if (waits.size > 0) Object.assign(values, await waitingValues({ deps, scope, at, played, record, waiting, groupOf, waits, busy: (character) => inHand(character).length > 0, onStage: turn === null ? [] : (stage.get(turn)?.who ?? []).flatMap((said) => characterNamed(said) ?? []) }));
+      if (waits.size > 0) Object.assign(values, await waitingValues({ deps, scope, at, played, record, waiting, groupOf, waits, busy: (character) => inHand(character).length > 0, onStage: onStageNow }));
       if (wanted.older) {
         try {
           values["cast.base.older"] = await baseOlder(deps, scope, chats);
@@ -325,6 +357,7 @@ export function castFacts(deps: {
       }
       if (wanted.proposed) values["cast.growth.proposed"] = growthProposed(record, characters);
       if (wanted.growthWaits) values["cast.growth.waiting"] = growthWaiting(record, characters, at, played, scope.turn ?? null, groupOf);
+      if (wanted.lacking) values["cast.base.lacking"] = baseLacking(deps.store, scope, turn, onStageNow, groupOf, await deps.playerMind(scope));
       Object.assign(values, mind);
       return values;
     },
