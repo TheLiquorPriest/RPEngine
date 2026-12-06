@@ -3,7 +3,7 @@
 // time as the last one before now; nothing after now. Every date here is invented.
 
 import { describe, expect, test } from "bun:test";
-import { calendarOf, formatClock, formatDay } from "../../src/engine/calendar";
+import { calendarOf, clockAt, dateAt, formatClock, formatDay } from "../../src/engine/calendar";
 import { writtenPast } from "../../src/engine/time";
 import { baseWorld } from "../packs/support";
 
@@ -53,6 +53,41 @@ describe("a time gone by, as it is written", () => {
     expect(past("at 14:00")).toBe(NOW);
   });
 
+  test("a part of the day gone by, this day's or the last one's; today; the day before yesterday", () => {
+    expect(past("last night")).toBe(20 * DAY);
+    expect(past("last evening")).toBe(19 * DAY + 18 * 60);
+    expect(past("last morning")).toBe(20 * DAY + 6 * 60);
+    expect(past("this morning")).toBe(20 * DAY + 6 * 60);
+    expect(past("this afternoon")).toBe(20 * DAY + 12 * 60);
+    // This evening is still to come at two in the afternoon; the calendar's night of today began at midnight.
+    expect(past("this evening")).toBeNull();
+    expect(past("tonight")).toBe(20 * DAY);
+    expect(past("today")).toBe(20 * DAY);
+    expect(past("earlier today")).toBe(20 * DAY);
+    expect(past("the day before yesterday")).toBe(18 * DAY);
+    expect(past("the day before yesterday at 10pm")).toBe(18 * DAY + 22 * 60);
+    expect(past("the day before yesterday evening")).toBe(18 * DAY + 18 * 60);
+    expect(past("last week")).toBe(NOW - 7 * DAY);
+    expect(past("last month")).toBe(past("a month ago"));
+    expect(past("last year")).toBe(past("a year ago"));
+    expect(past("last fortnight")).toBeNull();
+    expect(past("this 10pm")).toBeNull();
+  });
+
+  test("a weekday, short or in full, alone, after on or after last: the last such day before today, never today; with a time or a part of the day, that time of it", () => {
+    // Today is a Thursday.
+    expect(past("Tuesday")).toBe(18 * DAY);
+    expect(past("on Tue")).toBe(18 * DAY);
+    expect(past("last Tuesday")).toBe(18 * DAY);
+    expect(past("Thursday")).toBe(13 * DAY);
+    expect(past("Wednesday evening")).toBe(19 * DAY + 18 * 60);
+    expect(past("on Tuesday at 9")).toBe(18 * DAY + 9 * 60);
+    expect(past("Monday at 10pm")).toBe(17 * DAY + 22 * 60);
+    expect(past("Tuesday in the morning")).toBe(18 * DAY + 6 * 60);
+    expect(past("next Tuesday")).toBeNull();
+    expect(past("Tuesday at 25")).toBeNull();
+  });
+
   test("nothing after now is read, and a written time at a place is that place's", () => {
     expect(past(formatClock(cal, NOW + 1))).toBeNull();
     expect(past("2027-01-01")).toBeNull();
@@ -68,5 +103,13 @@ describe("a time gone by, as it is written", () => {
     const custom = calendarOf(world);
     for (const at of [0, 5 * DAY + 60, 19 * DAY]) expect(writtenPast(custom, NOW, formatClock(custom, at))).toBe(at);
     expect(writtenPast(custom, NOW, "Thaw 1 0100")).toBeNull();
+    // Its own weekdays: the last of each before today, at the start of its day or at the time written after it.
+    const today = dateAt(custom, NOW).dayIndex;
+    for (const [n, name] of ["A", "B", "C"].entries()) {
+      const at = writtenPast(custom, NOW, `last ${name}`) ?? Number.NaN;
+      const day = dateAt(custom, at);
+      expect([day.weekday, day.minuteOfDay, day.dayIndex < today, day.dayIndex >= today - 3]).toEqual([n, 0, true, true]);
+      expect(writtenPast(custom, NOW, `on ${name} at 9`)).toBe(clockAt(custom, day.dayIndex, 9 * 60));
+    }
   });
 });
