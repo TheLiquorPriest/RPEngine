@@ -639,10 +639,6 @@ A session goes like this:
 
 While the engine is running a turn, an off-screen action, a ✎ fix or a GM edit answers at once with `{applied: false, pending: true, queued}`, and lands with its Undo once the turn is over.
 
-**Minds.** `lre_minds` reads them; `lre_mind_edit` pins a character's fidelity (`mind_pin`, `level` null to unpin), asks for a fresh mind next turn (`mind_refresh`), edits, adds (`id` null) or deletes (`value` null) a note, commitment or plan (`mind_memory`), or sets what they mean to do now, in words their own mind reads first and works from, and how they go about it (`mind_intent {entity, text?, approach?}`: `approach` `"reactive"`, `"proactive"` or null for their mind to decide; a part left out is kept, and `""` with null clears it); `lre_minds_run` runs Run minds now for `who` (default everyone Live and Near), in the background, with model calls on the user's connection, so ask before you run it; `lre_minds_cancel` stops it, and a cancelled run records nothing. A run, like a GM edit, is one edit with an Undo chip.
-
-**What they know.** `lre_minds` shows the chat's facts at `/knowledge/facts` (each with its holders), the player character's holdings at `/knowledge/pov`, and each character's at `/characters/<n>/holdings`. `lre_mind_edit`'s `mind_knowledge {entity, fact, holding}` sets one person's holding of a fact the chat holds, whole (`{how, by, evidence, since: {msg, at}, belief, confidence, keptFrom?}`; a told one names its teller in `by`), or takes it away with `holding` null. A holding already so, or one taken away that isn't held, changes nothing.
-
 **What they can't do.** A chat tool never starts a generation, regenerates or swipes, and never writes a message but the player's turn: those are the user's, in Lumiverse. An Upgrade is `lre_upgrade`.
 
 **The engine's own agents.** On a chat whose engine is Agents, the engine's agents work each turn by these rules:
