@@ -37,6 +37,10 @@ Knowledge is what the character was given in perceptions and by the GM (kept_in 
 {"part": "knowledge", "secret": "e-112"}
 ```
 
+### mind
+
+What is on the character's mind now, by kind, each thing with its id: what is live in them at this moment, which their own agent keeps true, and never a record of what happened to them (that is their memories, which only they read).
+
 ### away
 
 Where a principal out of view is and what it means to do.
@@ -49,6 +53,16 @@ The notes kept about the character, by the owner, the Author or the keeper: each
 
 - `who`: The character, by name or id. Leave it out for who is in the cast, and as what; with part knowledge, for who knows what the words or the secret name.
 - `words`: Only entries that hold all of these words.
+- `turn`: Only entries written in one turn: `this` for the turn at hand, or a message's number for the turn of that message. With `who` left out, it answers for every character that holds such an entry, each under their name: what the whole cast perceived this turn is one call.
+
+```json
+{"part": "perceptions", "turn": "this"}
+```
+
+```json
+{"who": "Bram", "part": "mind", "turn": 412}
+```
+
 - `skip`: Skip this many entries of each part first, to see the rest of a long one.
 - `history`: true: every version of the base, and each entry with every write of it, oldest first; struck entries too.
 - `how`: gist: each entry by what the record holds that stands for it (a perception's lines of what they came to know by it; where an entry holds none, its text if that is one line, else its first line), with the size of the whole. whole, or left out: each entry whole.

@@ -4,6 +4,7 @@ doing: looking up a character's record
 arguments:
   who: "The character, by name or id. Leave it out for who is in the cast, and as what; with part knowledge, for who knows what the words or the secret name."
   part: "Leave it out for every part. away: where a principal out of view is and what it means to do."
+  turn: "Only entries written in one turn: this, for the turn at hand; or a message's number, for the turn of that message. With no who, every character that holds such an entry, each under their name."
   how: "gist: each entry by what stands for it, with the size of the whole. whole, or left out: each entry whole."
   question: "A question about what this call reads. A reader answers it: you are given its answer and none of the record."
 ---

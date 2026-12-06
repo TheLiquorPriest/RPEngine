@@ -6,8 +6,8 @@ effort: max
 # Its place in the company and its line of work, which a profile's tier and lane rows select it by: the top, of no one lane.
 tier: top
 lane: none
-# The tools it holds from its first call: those most turns use, the three of the reply among them, say, listen and window_write, with which it works with the company and its windows, and world_apply and story_record, with which it carries out the player's character's action and writes its record of each turn. Every other tool it reaches with tool_search and tool_use: agent_message, chat_read, lore_read, world_query and roll among them.
-tools: [window, window_write, workflow, say, listen, skill_load, todo, tool_search, tool_use, delegate, task, write_reply, reply_edit, reply_release, gap_check, prompt, file_write, world_apply, story_query, story_record, cast_query, cast_update, perceive]
+# The tools it holds from its first call: those most turns use, the three of the reply among them, say, listen and window_write, with which it works with the company and its windows, file_read and file_write, with which it reads and keeps its own working files, and world_apply and story_record, with which it carries out the player's character's action and writes its record of each turn. Every other tool it reaches with tool_search and tool_use: agent_message, chat_read, lore_read, world_query, cast_update and roll among them.
+tools: [window, window_write, workflow, say, listen, skill_load, todo, tool_search, tool_use, delegate, task, write_reply, reply_edit, reply_release, gap_check, prompt, file_read, file_write, world_apply, story_query, story_record, cast_query, perceive]
 # A search never finds a tool of these families, which belong to other agents: a character's own tools, the mapper's writer and the indexer's. The tools above are held whatever their family.
 # The Assistant's families of tools are offered in a talk alone, and none of them is the Author's work.
 out_of_reach: [cast, prompt, lore-index, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, player, gm_desk, lore_owner, service, storage, docs, revisions]
