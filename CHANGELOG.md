@@ -2,7 +2,7 @@
 
 What each published build of RPE added, changed and mended, newest first, in the terms of someone who plays with it. A build's number is `A.B.C.D.aa`: series, release, build and patch. Each entry names the build of the harness (RPH) it carries, and what to know before you press Update.
 
-## 3.2.2.4.00 "Drogo" (alpha), cut and not yet published
+## 3.2.2.4.00 "Drogo" (alpha), 6 Dec 2026
 
 Carries RPH 1.2.2.4.02, a patch of "Michel Delving".
 
