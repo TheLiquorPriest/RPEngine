@@ -24,7 +24,7 @@ import { perceivedTurn } from "./perceive";
 import { nameKey } from "./record";
 import { towardOf } from "./refs";
 import { worldAt } from "./secrets";
-import { type Self, selfOr } from "./self";
+import { type Self, selfOr, topLeft } from "./self";
 import { mindsShown } from "./views";
 import { filesWaiting, type GistOf, gistOf, GISTS, mindSized, ownHistory, ownKnowledge, type OwnReading, ownRelationship, sideData, sideFields, sideGist, untakenSized } from "./zoom";
 
@@ -153,6 +153,7 @@ async function selfRead(args: JsonObject, call: CastCall): Promise<Reply> {
   // not; an ensemble's agent reads the member `who` names, and is told the members' names where it names none of them.
   const self = selfOr(call, reply, args.who);
   if (self === null) return reply;
+  topLeft(call, reply, args, Object.keys(READ_PROPERTIES).filter((key) => key !== "who"));
   const { db } = call.deps.store;
 
   const own: OwnReading = { store: call.deps.store, user: call.scope.user, chat: call.scope.chat, chats: self.reading.chats, turn: call.scope.turn ?? null, job: call.agent.job ?? null, record: self.reading.record, clock: self.reading.clock };
