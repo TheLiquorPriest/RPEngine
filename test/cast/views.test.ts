@@ -359,7 +359,7 @@ describe("what comes to mind", () => {
 describe("what a character has taken in", () => {
   const BRAM = { id: "bram-1", definition: "character", plays: "Bram" };
 
-  test("a perception named by a mind entry is no longer given; one taken in with nothing to remember is not given again; a struck memory's perceptions are given again", async () => {
+  test("a perception named by a mind entry alone is still given; one taken in with nothing to remember is not given again; a struck memory's perceptions are given again", async () => {
     const b = await openBench();
     const turn = await b.t.begin();
     await b.call("cast_update", { operations: [{ op: "cast", who: "Bram", as: "principal" }] }, turn.id);
@@ -384,7 +384,11 @@ describe("what a character has taken in", () => {
     await b.call("remember", { memories: [{ taken: [door] }] }, next.id, BRAM);
     const made = await b.call("remember", { memories: [{ text: "The bell rang.", gist: "The bell.", from: [bell] }] }, next.id, BRAM);
     await b.t.tie(next);
-    expect(await given()).toBe("");
+    // The belief says where it came from and takes nothing in: only the seal is given.
+    const after = await given();
+    expect(after).toContain("Wren breaks the seal.");
+    expect(after).not.toContain("The bell rings.");
+    expect(after).not.toContain("Nothing happens at the door.");
 
     // The player strikes the memory as wrong: what it came from is given again.
     const character = b.t.record().items.values().find((i) => i.part === "casting")?.character ?? "";
@@ -392,7 +396,7 @@ describe("what a character has taken in", () => {
     await b.t.writes.run(() => writeCast(b.t.store, { user: USER, turn: null, chat: CHAT, by: "player", agent: null, job: null, at: null, now: 9 }, [{ character, part: "memory", item: memory, value: { drop: true } }]));
     const again = await given();
     expect(again).toContain("The bell rings.");
-    expect(again).not.toContain("Wren breaks the seal.");
+    expect(again).toContain("Wren breaks the seal.");
     expect(again).not.toContain("Nothing happens at the door.");
   });
 });
