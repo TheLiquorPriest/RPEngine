@@ -187,9 +187,11 @@ export function recordWaits(record: CastRecord, characters: readonly Character[]
     const mind = mindSized({ record, clock: size?.clock ?? null }, w.character.id, size?.tokens ?? (() => 0));
     const tokens = mind.reduce((n, m) => n + m.tokens, 0);
     const whole = size === null || size.mindTokens === null || tokens <= size.mindTokens;
-    // Grown since its record was last put in order: a write of a thing on its mind (its time as the store took it) after that job ended.
+    // Grown since its record was last put in order: a write of a thing on its mind made no earlier than that job ended, the write's own
+    // time (`when`, its writer's moment) against the job's end, both milliseconds of RPE's clock. A write in the very millisecond the
+    // job ended counts as after it: the job's own last write comes a model call before its end.
     const last = whole ? null : lastInOrder(w.character);
-    const grown = !whole && (last === null || mind.some((m) => m.item.rows.some((r) => r.when !== null && r.when > last)));
+    const grown = !whole && (last === null || mind.some((m) => m.item.rows.some((r) => r.when !== null && r.when >= last)));
     return { ...w, files, mind: { count: mind.length, ...(size === null ? {} : { tokens }), whole, grown } };
   });
 }
