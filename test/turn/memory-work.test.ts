@@ -120,8 +120,8 @@ test("right after the reply, the Author delegates to the character definition fo
     relationships: [["the stranger", -20]],
     untaken: [],
   });
-  // Nothing waited when the run ended, so no reminder of memory fired; the skills reminder fired once, as the first calls came back.
-  expect(fired(b, turn)).toEqual(["skills-due"]);
+  // Nothing waited when the run ended, so no reminder of memory fired; the skills reminder fired once, as the first calls came back, and `style-at-hand` fires by design at a character's session's first run.
+  expect(fired(b, turn)).toEqual(["skills-due", "style-at-hand"]);
 });
 
 /** What the Author alone knows of each perception: words her own agent is never handed. */
