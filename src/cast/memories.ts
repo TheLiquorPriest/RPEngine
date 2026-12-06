@@ -210,17 +210,23 @@ async function remember(args: JsonObject, call: CastCall): Promise<Reply> {
     }
     // A memory that names no perception, of something before now: of the story time its `when` gives, the words kept beside it; one
     // written again with its id and a `when` moves there (`itemOf`). One that names perceptions, in this call or when it was written, is
-    // of theirs, whatever `when` says. Words the calendar does not read leave it where it is (a new one of now), and are said.
+    // of theirs, and its `when` is not taken, which is said. Words the calendar does not read leave it where it is (a new one of now),
+    // and are said.
     const named = id === undefined ? undefined : self.reading.record.items.get(id as string);
     const perceived = fields.from !== undefined || (Array.isArray(named?.fields.from) && named.fields.from.length > 0);
-    if (typeof when === "string" && !perceived) {
-      const at = whenOf(when);
-      if (at === null) it.unread.push({ line: "own_when_unread", fields: { n, when, who: self.character.name }, kept: true });
+    if (typeof when === "string") {
+      if (perceived) it.unread.push({ line: "own_when_from", fields: { n, when, who: self.character.name }, kept: true });
       else {
-        moment = at;
-        fields.when = when;
+        const at = whenOf(when);
+        if (at === null) it.unread.push({ line: "own_when_unread", fields: { n, when, who: self.character.name, ...(named !== undefined ? { stands: true } : {}) }, kept: true });
+        else {
+          moment = at;
+          fields.when = when;
+        }
       }
     }
+    // A memory that said when it happened, given the perceptions it comes from, is of their moment from now on: its `when` comes off.
+    const unsaid = named !== undefined && typeof named.fields.when === "string" && fields.from !== undefined && moment !== undefined;
     // Nothing to remember: the perceptions are only marked taken in, and are not given again; carried files are only marked filed; or a
     // memory's `when` that could not be read leaves it as it is.
     const only = Object.keys(fields).length === 0 && (taken !== undefined || filed !== undefined || (id !== undefined && typeof when === "string"));
@@ -230,7 +236,7 @@ async function remember(args: JsonObject, call: CastCall): Promise<Reply> {
     else if (Object.keys(fields).length === 0) it.fatal.push({ line: "needs_one", fields: { n, op: "memory", fields: MEMORY_READS.reads.filter((f) => f !== "id" && !(PROVENANCE_READS as readonly string[]).includes(f)) } });
     if (it.fatal.length === 0) {
       if (!only) numbered.set(writes.length, n);
-      if (!only) writes.push({ character: self.character.id, part: "memory", item: (id as string | undefined) ?? null, value: fields, ...((id === undefined || fields.when !== undefined) && moment !== undefined ? { at: moment } : {}), ...stampOn(it.prov) });
+      if (!only) writes.push({ character: self.character.id, part: "memory", item: (id as string | undefined) ?? null, value: fields, ...((id === undefined || fields.when !== undefined || unsaid) && moment !== undefined ? { at: moment } : {}), ...(unsaid ? { unset: ["when"] } : {}), ...stampOn(it.prov) });
       for (const p of taken === undefined ? [] : ownIds(self, it, "perception", "taken", taken, false)) writes.push({ character: self.character.id, part: "perception", item: p, value: { taken: true }, ...stampOn(it.prov) });
       // Each carried file named that waits to be filed is marked filed, once whatever names it; one that is none of theirs, or filed already, is said.
       for (const said of Array.isArray(filed) ? filed : []) {

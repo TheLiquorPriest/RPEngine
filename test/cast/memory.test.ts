@@ -223,7 +223,10 @@ describe("a character's memory", () => {
     );
     expect(r.error).toBeUndefined();
     expect(wordsFromFiles(r)).toBe(true);
-    expect(r.reports).toEqual(["Memory 2: a while ago is not a time the story's calendar reads, so the memory is kept as of now. Write it again with its id and a when the calendar reads (a date, a day and an hour, or how long ago) to set it where it belongs."]);
+    expect(r.reports).toEqual([
+      "Memory 2: a while ago is not a time the story's calendar reads, so the memory is kept as of now. Write it again with its id and a when the calendar reads (a date, a day and an hour, or how long ago) to set it where it belongs.",
+      "Memory 3 names what was perceived, so it is of that moment: its when (ten days ago) was not taken.",
+    ]);
     await b.t.tie(turn);
     const keys = now(b).get("The keys.");
     expect(keys?.item.at).toBe(at - 10 * DAY);
@@ -252,6 +255,9 @@ describe("a character's memory", () => {
     const move = await b.t.begin();
     const moved = await b.call("remember", { memories: [{ id: String(keys?.id), when: "ten days ago" }, { id: String(pale?.id), when: "ten days ago" }] }, move.id, BRAM);
     expect(moved.error).toBeUndefined();
+    // The one that names perceptions is of their moment: its when is not taken, and nothing of it is written.
+    expect(moved.reports).toEqual(["Memory 2 names what was perceived, so it is of that moment: its when (ten days ago) was not taken."]);
+    expect(b.t.record(move).items.get(String(pale?.id))?.rows).toHaveLength(1);
     await b.t.tie(move);
     const tenAgo = clock() - 10 * DAY;
     expect(at()).toBe(tenAgo);
@@ -265,7 +271,7 @@ describe("a character's memory", () => {
     await b.t.tie(asked);
     expect(unread.error).toBeUndefined();
     expect(at()).toBe(tenAgo);
-    expect(unread.reports).toEqual(["Memory 1: a while ago is not a time the story's calendar reads, so the memory is kept as of now. Write it again with its id and a when the calendar reads (a date, a day and an hour, or how long ago) to set it where it belongs."]);
+    expect(unread.reports).toEqual(["Memory 1: a while ago is not a time the story's calendar reads, so the memory stays where it stood. Write it again with its id and a when the calendar reads (a date, a day and an hour, or how long ago) to set it where it belongs."]);
     await remember(b, [{ id: String(keys?.id), when: "yesterday" }]);
     const yesterday = Math.floor(clock() / DAY) * DAY - DAY;
     expect(at()).toBe(yesterday);
@@ -275,6 +281,24 @@ describe("a character's memory", () => {
     await b.t.tie(await b.t.swipe(), "another reply");
     expect(at()).toBe(tenAgo);
     expect(now(b).get("The keys.")?.item.fields.when).toBe("ten days ago");
+  });
+
+  test("a memory that said when it happened, given the perceptions it comes from, is of their moment, its when taken off; a swipe of that write gives the when back", async () => {
+    const b = await openBench();
+    const seen = await bram(b);
+    const perceived = b.t.record().items.get(seen)?.at;
+    await days(b, 12);
+    const [made] = await remember(b, [{ text: "A long day at the bar.", gist: "Long day.", when: "three days ago" }]);
+    const told = now(b).get("Long day.")?.item.at;
+    expect(told).toBe(b.t.s.headState("chat-a").state.world.clock - 3 * DAY);
+    await remember(b, [{ id: String(made?.id), from: [seen] }]);
+    expect(now(b).get("Long day.")?.item.at).toBe(perceived ?? -1);
+    expect(now(b).get("Long day.")?.item.fields).not.toHaveProperty("when");
+    expect(now(b).get("Long day.")?.item.fields.from).toEqual([seen]);
+    // A swipe of the write that gave it its perceptions gives back the when it said, and its moment.
+    await b.t.tie(await b.t.swipe(), "another reply");
+    expect(now(b).get("Long day.")?.item.at).toBe(told ?? -1);
+    expect(now(b).get("Long day.")?.item.fields.when).toBe("three days ago");
   });
 
   test("a perception is taken in by a memory that names it or by the mark that nothing is to be remembered; a mind entry or a relationship that names it takes nothing in", async () => {

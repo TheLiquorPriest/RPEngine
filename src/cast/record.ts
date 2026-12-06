@@ -428,9 +428,10 @@ function itemOf(character: string, id: string, part: RowPart, rows: readonly Row
   // The turn that wrote it last is the one at the latest place; of writes at one place, the later.
   let last = rows[0] as RowState;
   for (const r of rows) if (r.n >= last.n) last = r;
-  // A memory is of the moment its character said it happened (`when`), the latest such write's; else of its first write's.
+  // A memory is of the moment of the latest write that speaks of its `when`: one that said when it happened, or one that took that off
+  // because it names the perceptions it comes from, and is of theirs; with none, of its first write's.
   let told: RowState | undefined;
-  if (part === "memory") for (const r of rows) if (typeof r.value.when === "string" && (told === undefined || r.n >= told.n)) told = r;
+  if (part === "memory") for (const r of rows) if ((Object.hasOwn(r.value, "when") || (r.unset ?? []).includes("when")) && (told === undefined || r.n >= told.n)) told = r;
   return { part, id, character, fields, opened: (rows[0] as RowState).turn, touched: last.turn, at: (told ?? (rows[0] as RowState)).at, dropped, rows: shown };
 }
 
@@ -582,6 +583,8 @@ export interface CastWrite {
   at?: number | null;
   /** What the write says of where it came from (its source, precision, standing and citation), over the writer's own: a stamp that gives `source: null` leaves it unsourced. */
   stamp?: Stamp;
+  /** The fields the write takes off the item: a memory's `when`, once it names the perceptions it comes from. */
+  unset?: string[];
 }
 
 /** Who writes, on which turn, at what story time, and when. */
@@ -617,7 +620,7 @@ export function writeCast(store: Store, writer: CastWriter, writes: readonly Cas
     return { ...w, item: w.item ?? newItemId(w.part as keyof typeof PREFIX, first + i) };
   });
   const inputs = made.map((w): ChangeInput => {
-    const value: WriteValue = { character: w.character, part: w.part, item: w.item, value: w.value, at: w.at === undefined ? writer.at : w.at, agent: writer.agent, when: writer.now };
+    const value: WriteValue = { character: w.character, part: w.part, item: w.item, value: w.value, ...(w.unset !== undefined && w.unset.length > 0 ? { unset: w.unset } : {}), at: w.at === undefined ? writer.at : w.at, agent: writer.agent, when: writer.now };
     const source = writer.source ?? (writer.by === "player" ? "player" : undefined);
     return { lane: "story", op: CAST_WRITE, value: value as unknown as JsonObject, by: writer.by, handle: writer.agent, job: writer.job, ...(source !== undefined ? { source } : {}), ...(w.stamp ?? {}) };
   });
