@@ -446,7 +446,9 @@ async function castText(deps: EventsDeps, scope: Scope, agent: AgentRef, charact
  * named in the moment it was handed) under the member's name, with the views asked, each made from what that member alone may know and
  * sized as a character's own start, worded as its definition words its own views; what the member perceived since and who is with them
  * read from the stretch's `since` and `sinceAt`, as a character's are (where the same call gives that, their outline lists none of it).
- * Every other member in a line: their name, their casting's line, and how many of their perceptions wait. Null where the part is off.
+ * Every other member in a line, where the views asked are those of what reached them or waits as work (`perceived-since`, `take-in`),
+ * so that a definition that lists each view as an item of its own names them once: their name, their casting's line, and how many of
+ * their perceptions wait. Null where the part is off.
  */
 async function membersView(deps: EventsDeps, scope: Scope, agent: AgentRef, names: readonly string[], moment: AttachMoment, apart: readonly string[]): Promise<string | null> {
   const layout = await loadGuidance(deps.files, scope).as(agent.definition).part(CAST_MEMBERS);
@@ -462,7 +464,7 @@ async function membersView(deps: EventsDeps, scope: Scope, agent: AgentRef, name
     const views = await castText(deps, scope, agent, m.character.id, names, moment, { itsOwn: true, plays: m.character.id, perceivedApart, name: m.character.name });
     shown.push({ name: m.character.name, ...(views !== null && views !== "" ? { views } : {}) });
   }
-  const others = group.members.filter((m) => !playing.includes(m)).map((m): JsonObject => {
+  const others = !names.some((name) => PERCEPTIONS_APART.includes(name)) ? [] : group.members.filter((m) => !playing.includes(m)).map((m): JsonObject => {
     const waiting = untakenPerceptions(here.record, m.character.id).length;
     return { name: m.character.name, ...(m.line !== null ? { line: m.line } : {}), ...(waiting > 0 ? { waiting, one: waiting === 1 } : {}) };
   });
