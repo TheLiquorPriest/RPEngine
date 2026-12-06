@@ -403,9 +403,10 @@ async function castText(deps: EventsDeps, scope: Scope, agent: AgentRef, charact
   // A character's own views are laid out as its agent's definition words them (`.prompts/<definition>/cast-base.md`, …); anyone else's in the general wording.
   const guidance = of.itsOwn ? loadGuidance(deps.files, scope).as(agent.definition) : loadGuidance(deps.files, scope);
   const [layouts, settings, plan] = await Promise.all([castLayouts(guidance, names), turnSettings(deps.files, scope, deps.log), names.includes(TAKE_IN_VIEW) ? guidance.part(TAKE_IN_PART) : undefined]);
+  // What is laid out for nothing, each name by its own part: what waits as work by the take-in's.
   const none = (fields: Fields): string | null => {
     const words = names.flatMap((name) => {
-      const layout = layouts[name as keyof typeof layouts];
+      const layout = name === TAKE_IN_VIEW ? (plan?.format === "template" ? plan : undefined) : layouts[name as keyof typeof layouts];
       return layout === undefined ? [] : [nothing(layout, fields)];
     });
     return words.length === 0 ? null : words.filter((w) => w !== "").join("\n\n");
