@@ -66,6 +66,7 @@ RPE never writes your own Lumiverse lore books by itself. It writes an entry onl
 - [Security](docs/security.md): keys, tokens, and what RPE never does by itself.
 - [Troubleshooting](docs/troubleshooting.md): what a failed reply's reason means, and what to do.
 - [The engine's operations](docs/operations.md): every tool the agents call on the world.
+- [Changelog](CHANGELOG.md): what each build added, changed and mended, and what to know before you update.
 
 ## Building and testing
 

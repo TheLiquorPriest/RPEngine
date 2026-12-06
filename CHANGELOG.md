@@ -1,0 +1,131 @@
+# Changelog
+
+What each published build of RPE added, changed and mended, newest first, in the terms of someone who plays with it. A build's number is `A.B.C.D.aa`: series, release, build and patch. Each entry names the build of the harness (RPH) it carries, and what to know before you press Update.
+
+## 3.2.2.4.00 "Drogo" (alpha), cut and not yet published
+
+Carries RPH 1.2.2.4.00 "Michel Delving".
+
+**Added**
+
+- **A turn is played by a company.** The Author leads. The GM (the world), the director (the story's shape), the keeper (the record) and the narrator (the telling) each keep a session of the chat that goes on from its own work across turns. Assistants and an editor are started for one piece of work.
+- **Five ways to run a turn**, which the composer's **Depth** offers: `line` (one character you trust answers in its own words), `scene` (something in the reply must be right, and nobody who matters makes a choice), `production` (the story turns: an outline, the characters playing what is theirs to decide, the narrator's telling, an editor's read), `skip` (time passes) and `ruling` (a question out of character).
+- **The Cast page is a character's sheet**: who they are, how they look, how they speak, what they want, whom they know, what they remember, their casting, the notes kept on them, and the session that plays them, with its state, its own profile, your trust for `line`, and how their life off stage is kept.
+- **Groups.** Supporting characters are played together by their group's session. One who comes to matter moves up to a session of their own, and a principal the story has left can be parked.
+- **Off-screen life.** People out of the scene spend the same time: played with their own sessions, told in a few lines, left to the world's own step, or not kept. The settings under `offscreen` say which, and each character's sheet can say otherwise.
+- **Realities linked.** A reality can be linked to another world or revision. The HUD and the Map name the reality you are in, and the World and GM pages mark a person who is away.
+- **Revising a past turn** through the Assistant: the Author writes that turn again with your change, and its reply is added as a new swipe. Nothing is edited or deleted, and flipping the swipe back undoes it. The setting `turn.revise.reply` says where the text goes.
+- The Assistant can free RPE's memory and start a chat's lore indexing, on your word.
+
+**Changed**
+
+- The depths `direct`, `assisted` and `full` are withdrawn; the five workflows stand in their place. A copy of your own of one of them stays yours, and the Files page lists it under **Updates under your own files**.
+- The reminders of the record (perceptions, memory work, dreams, messages about to leave the prompt) go to the keeper, and the engine's to the GM.
+- A take-in is refused only while a take-in of that character runs.
+- GM → Edits follows changes without Refresh, and the drawer's row of pages wraps.
+- Every shipped text an agent reads says "the user" and "they" of you.
+
+**Mended**
+
+- Build's job view said Running after its job had ended.
+- A stretch of a session's work that failed now says why on the Live page and on the sheet.
+
+**To know before you update**
+
+- Two migrations (the cast's records and the turns'), with the database copied first. No chat is folded again.
+- Copies of your own of shipped definitions keep the wording they were made from: the company reaches a chat only once the Files page's update of each copy is taken.
+
+## 3.2.2.3.02 (patch, alpha), 3 Dec 2026
+
+**Mended**
+
+- RPE's pages in Lumiverse's drawer, and the way to update RPE on the **Runtime** page, work while RPE on the server still runs an older build than the extension. Runtime names both builds at its top; a page that needs the newer build says so in its place, and the other pages keep working.
+
+## 3.2.2.3.01 (patch, alpha), 3 Dec 2026
+
+**Mended**
+
+- Someone who travels back to a reality comes back as the same person, never as a second one.
+
+## 3.2.2.3.00 "Camellia" (alpha), 3 Dec 2026
+
+Carries RPH 1.2.2.3.00 "Bucklebury".
+
+**Added**
+
+- **Each character has a session of its own.** A character the Author calls goes on from its own work, remembers the last time, and is given what is new. Its work follows the chat's path: a swipe or a delete takes back what it lived in that attempt. A restart loses nothing of it.
+- **Agents speak to each other** and share named windows; the reply's draft is one of them.
+- **Realities.** A chat can hold more than one reality, each with the world's whole state and its own clock. People travel between them, and the World, GM and Map pages look into any of them.
+- Passing time can run the world's full step: routines, the world's processes, rules and tracks.
+- **The Live page by session and lane**, with Pause, Let go, Stop and "Say to it" for a session.
+- The Storage and Sessions pages list a chat's standing sessions and shared windows.
+- The setting `limits.chat.agentsAtOnce`: how many agents work at once across a chat.
+
+**Changed**
+
+- The Author holds `agent_message` from its first call.
+- The mark on an agent's own tools is 9,500 tokens, and the reply's tools do not count against it.
+
+**Mended**
+
+- A depth's workflow is loaded before it is followed, and each of its phases is marked.
+- A turn's working files are named by their whole path.
+- An open job's page reads the job again when its run ends.
+- Files the operating system drops into folders are left out of every listing.
+
+**To know before you update**
+
+- Two migrations (the store's and the files'), with the database copied first; every chat's files are measured again once. No chat is folded again.
+
+## 3.2.2.2.00 "Balbo" (alpha), 3 Dec 2026
+
+Carries RPH 1.2.2.2.00 "Tuckborough".
+
+**Added**
+
+- **How a turn is run is a workflow**, a file of its own that you can read and change. The composer's **Depth** names one, and a turn that is not an ordinary one (a swipe, an edit, a deletion) has its own.
+- **The Agents page by tier and lane**: what each agent is handed, a definition's whole form, one chat's own parts, and a grid of skills. A profile's rows pick agents by tier and lane.
+- **The Rules and Files pages** say what each thing is for and where it is used, and a rule can name several agents.
+- **Skills in brief.** A skill can stand before an agent as a short brief and be loaded whole when the work needs it.
+- **Shipped files that moved are carried.** A copy of your own of a file an update moved is offered carried to its new name, at your press.
+
+**Changed**
+
+- Tool descriptions are short, and each tool's guide is read when it is needed.
+- A long answer comes back as a receipt and a file.
+- Work that can be done apart is given to parts, the mapper's and Build's jobs among it.
+- A definition's header is written whole when you save it.
+
+**Mended**
+
+- What build 3.2.2.1.00's play found on the Agents, Turn and Play views.
+
+## 3.2.2.1.00 "Adalgrim" (alpha), 3 Dec 2026
+
+Carries RPH 1.2.2.1.00 "Bywater".
+
+**Added**
+
+- **Going on with a stopped turn.** A turn that a failure, a stop or a restart cut short is kept, and can be gone on with from where it stopped.
+- **Profiles**: a named set of connection, model and effort that agents run on, with a Profiles page and a bulk edit of agents.
+- **The Update checks first.** The Runtime page says how much room an update needs and how much the disk has; the new build is tried on a copy of your data before RPE restarts onto it; and the Files page lists your own files that stand behind a shipped file an update changed.
+
+**Changed**
+
+- The spoiler gates are gone from the pages.
+- A lead is told when its guidance changed since its session opened.
+
+**Mended**
+
+- The heaviest folds no longer run on RPE's own thread.
+- The Turn page's list of a turn's files failed while the turn was writing.
+- Messages hidden inside the open scene were handed to agents.
+- A Timelapse press carries its own stops and routine, and finds a stop anywhere in what falls due.
+- A chat's prune of closed sessions keeps as many as the setting says, and says so.
+- A character's agent can read its own answers that were cut short.
+- A job whose agent's start is larger than its model has room for says so.
+- The chat's reply box on a phone, and a crash of the browser tab.
+
+**To know before you update**
+
+- One migration (the files'), with the database copied first.
