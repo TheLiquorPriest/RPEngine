@@ -7,7 +7,7 @@
 // the run: they are shown as its, never read or measured here.
 
 import type { AgentRef } from "rp-harness/contract";
-import { firstOff } from "rp-harness/helpers";
+import { marksOff } from "rp-harness/helpers";
 import { type Infer, route, shape } from "../app";
 import type { Turns } from "./lane";
 import { CARRIED_SESSION, type RunRecord } from "./runs";
@@ -91,12 +91,12 @@ export async function givenIn(turns: Turns, user: string, chat: string): Promise
       definitions.map(async (d) => {
         const agent: AgentRef = { id: d.name, definition: d.name };
         const purposes = Object.entries(d.purposes ?? {});
-        const named = [...new Set([...d.given, ...purposes.flatMap(([, names]) => names)].map(firstOff))];
+        const named = [...new Set([...d.given, ...purposes.flatMap(([, names]) => names)].map(marksOff))];
         const ours = named.filter((name) => !rphFinds(name));
         // Read as a preview: nobody is started, so nothing is kept of it (the indexer's batch is held for no one).
         const read = new Map((await turns.given(scope, agent, ours, { task: "", preview: true })).map((g) => [g.ref, g.text]));
         const shown = (name: string) => {
-          const ref = firstOff(name);
+          const ref = marksOff(name);
           const kind = kindOf(ref);
           const rph = rphFinds(ref);
           const text = rph ? null : (read.get(ref) ?? null);
