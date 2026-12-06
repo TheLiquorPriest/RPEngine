@@ -129,8 +129,8 @@ export function nearAt(store: Store, scope: { user: string; chat?: string; turn?
 const wordsOf = (text: string): string => ` ${text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `;
 
 /**
- * The members `said` names, by name or id as whole words, in the cast's order: the longest name first, each stretch of the words taken
- * by one name only, so a member whose name is part of another's ("Corran" in "Ash Corran") is named only where it stands alone. Code
+ * The members `said` names, by name or id as whole words, in the cast's order: the longest name first, taking every stretch of the
+ * words it fills, so a member whose name is part of another's ("Corran" in "Ash Corran") is named only where it stands alone. Code
  * matches names; it never reads what a text means.
  */
 export function membersNamed(members: readonly Member[], said: readonly string[]): Member[] {
@@ -140,7 +140,8 @@ export function membersNamed(members: readonly Member[], said: readonly string[]
   for (const { m, key } of keys.sort((a, b) => b.key.length - a.key.length)) {
     if (!words.includes(key)) continue;
     found.add(m);
-    words = words.replace(key, " ");
+    // Every stretch of it, one at a time: two side by side share the space between them, which each taking gives back.
+    while (words.includes(key)) words = words.replace(key, " ");
   }
   return members.filter((m) => found.has(m));
 }

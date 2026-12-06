@@ -412,6 +412,8 @@ describe("the members words name", () => {
   test("the longest name first, each stretch of words taken once: a name inside another's is named only where it stands alone", () => {
     expect(names(membersNamed(lamp.members, ["Ash Corran"]))).toEqual(["Ash Corran"]);
     expect(names(membersNamed(lamp.members, ["Ash Corran, Corran"]))).toEqual(["Ash Corran", "Corran"]);
+    expect(names(membersNamed(lamp.members, ["Ash Corran waits; Ash Corran Ash Corran again."]))).toEqual(["Ash Corran"]);
+    expect(names(membersNamed(lamp.members, ["Ash Corran and Corran"]))).toEqual(["Ash Corran", "Corran"]);
     expect(names(membersNamed(lamp.members, ["c-corran"]))).toEqual(["Corran"]);
     // A turn's stretch: those on stage, and those its words name, the same way.
     expect(names(membersInPlay(lamp, ["Mark"], ["Ash Corran waits by the lamp."]))).toEqual(["Ash Corran", "Mark"]);
