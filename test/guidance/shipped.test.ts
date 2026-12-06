@@ -354,7 +354,7 @@ test("the mapper and Build's five hold `task`, and start only themselves", async
 });
 
 /** The tools the Author reaches with `tool_search` and `tool_use` and does not hold (plan 3.2.2.4 §2.1.1, with `chat_read`, `lore_read` and `world_query` gone to search first so that the list stays within the mark): none of their families is out of its reach. */
-const AUTHOR_SEARCHED = ["agent_message", "agent_drop", "job_start", "suggest", "chat_read", "lore_read", "world_query", "cast_update", "file_find", "chat_search", "lore_search", "archive_search", "web_search", "world_search", "roll", "revision_drop"];
+const AUTHOR_SEARCHED = ["agent_message", "agent_drop", "job_start", "suggest", "chat_read", "lore_read", "world_query", "file_find", "chat_search", "lore_search", "archive_search", "web_search", "world_search", "roll", "revision_drop"];
 
 test("the reader holds no tool and starts nobody, and the Author's assistant holds no tool that writes to the player or starts another kind of agent", async () => {
   const reader = await guidance.definition("reader");
@@ -367,17 +367,19 @@ test("the reader holds no tool and starts nobody, and the Author's assistant hol
   for (const tool of assistant?.tools ?? []) if (tool !== "ask_author") expect({ tool, authors: author?.tools.includes(tool) === true || AUTHOR_SEARCHED.includes(tool) }).toEqual({ tool, authors: true });
 });
 
-test("the Author's fixed tools, as RPH's loader reads them, are the twenty-three its turns use most, the reply's three and the company's speaking among them, name for name", async () => {
+test("the Author's fixed tools, as RPH's loader reads them, are the twenty-four its turns use most, the reply's three and the company's speaking among them, name for name", async () => {
   const fixed = [
     "window", "window_write", "workflow", "say", "listen", "skill_load", "todo", "tool_search", "tool_use", "delegate", "task",
     // The reply's three stay declared (the lead's ruling): a reply that cannot be released costs more than the tokens.
     "write_reply", "reply_edit", "reply_release",
     // The player's character's action carried out, and the Author's record of each turn written, in most turns (`TURN.md`, parts 6 and 9).
     "world_apply", "story_record",
-    // Its own working files read and kept in every turn; `cast_update`, which few of its turns use, is reached by search.
+    // Its own working files read and kept in every turn.
     "gap_check", "prompt", "file_read", "file_write", "story_query", "cast_query", "perceive",
+    // The cast's family is out of its search, so the tool that writes a character's record is held, not reached by search.
+    "cast_update",
   ];
-  expect(fixed).toHaveLength(23);
+  expect(fixed).toHaveLength(24);
   const author = await guidance.definition("author");
   expect([...(author?.tools ?? [])].sort()).toEqual([...fixed].sort());
   for (const tool of AUTHOR_SEARCHED) expect({ tool, held: author?.tools.includes(tool) }).toEqual({ tool, held: false });
