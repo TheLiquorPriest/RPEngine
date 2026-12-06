@@ -28,6 +28,7 @@ import { beatsAt } from "./beats";
 import { CAST_VIEW_DEFAULTS, type CastClock, castClock, type CastSettings, type CastStart, type CastViewSettings, datedAt } from "./kit";
 import { memoryView } from "./memories";
 import { castAt } from "./path";
+import { sessionOf } from "./ensemble";
 import { baseHistory, baseOf, bindingsOf, type Casting, CASTINGS, type CastingInForce, type Character, castingInForce, CastRecord, chatLine, findCharacter, groupKey, MIND_KINDS, nameKey, RELATIONSHIP_DIMENSIONS, sheetSettings } from "./record";
 import { towardName } from "./refs";
 import { worldAt } from "./secrets";
@@ -129,9 +130,12 @@ export interface BaseVersions {
   newest: number;
 }
 
-/** The standing session that plays a character (plan 3.2.2 §2.1.6): a supporting character of a group, its group's ensemble; else its own. */
+/**
+ * The standing session a character's sheet speaks of (plan 3.2.2 §2.1.6): the one that plays it (`sessionOf`, the one decision of who
+ * plays whom); for one no session plays, the session of its own it would have, which the sheet's session panel reads and sets.
+ */
 export function sessionKeyOf(character: Pick<Character, "id">, casting: Pick<CastingInForce, "as" | "group"> | null): { key: string; definition: string } {
-  return casting?.as === "supporting" && casting.group !== null ? { key: `ensemble:${groupKey(casting.group)}`, definition: "ensemble" } : { key: `character:${character.id}`, definition: "character" };
+  return sessionOf(character, casting) ?? { key: `character:${character.id}`, definition: "character" };
 }
 
 /** A list the layout shows under one heading: the heading's block is the object, its lines the items. */
@@ -380,13 +384,14 @@ export async function castViews(names: readonly string[], input: CastViewInput):
       // answer as the reply, which holds only for a character with a session, where `cast.line` is on and its sheet trusts it.
       if (casting !== null) {
         const sheet = sheetSettings(db, input.user, chats, character.id);
-        const session = sessionKeyOf(character, casting);
+        // The session that plays it (`sessionOf`): none for a supporting character in no group, which the view then names none of.
+        const session = sessionOf(character, casting);
         fields = {
           ...head,
           ...(casting.group !== null ? { group: casting.group } : {}),
           ...(casting.as === "extra"
             ? { voiced: true }
-            : { session: session.key, ...(session.definition === "ensemble" ? { ensemble: true } : {}), ...(casting.parked ? { parked: true } : {}), ...(settings.line && sheet.line ? { answers: true } : {}) }),
+            : { ...(session !== null ? { session: session.key, ...(session.definition === "ensemble" ? { ensemble: true } : {}) } : {}), ...(casting.parked ? { parked: true } : {}), ...(session !== null && settings.line && sheet.line ? { answers: true } : {}) }),
           ...(sheet.offscreen !== null ? { offscreen: sheet.offscreen } : {}),
         };
       }

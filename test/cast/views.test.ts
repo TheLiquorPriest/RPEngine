@@ -219,7 +219,8 @@ describe("the views a definition's given list names", () => {
     const t = await openTable();
     const id = await bram(t);
     const role = async (settings: CastViewInput["settings"] = {}): Promise<string | undefined> => (await castViews(["role"], { ...input(t), settings }))[0]?.text;
-    expect(await role()).toBe(["### Bram's role", "", "- Cast as supporting. The innkeeper of the Gilded Hart.", `- Played by the session character:${id}.`].join("\n"));
+    // A supporting character in no group is played by no session: its role names none, and it answers as nobody.
+    expect(await role()).toBe(["### Bram's role", "", "- Cast as supporting. The innkeeper of the Gilded Hart."].join("\n"));
     await t.writes.run((db) => setSheetSetting(db, USER, CHAT, id, "line", true, 5));
     await t.writes.run((db) => setSheetSetting(db, USER, CHAT, id, "offscreen", "told", 5));
     await t.play([{ character: id, part: "casting", item: castingItemId(id), value: { as: "supporting", line: "The innkeeper of the Gilded Hart.", group: "The Hart's Staff", parked: true } }]);

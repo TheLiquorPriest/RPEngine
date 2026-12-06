@@ -78,7 +78,7 @@ import { afterTurns } from "../store/turn-reads";
 import { RunTimes } from "./spans";
 import { globalConfig, turnSettings, usageRowsKeptDays } from "./settings";
 import { SinceKept } from "./since";
-import { closedScenesAt, countedOn, type SceneRef, scenesAcross, scenesOf, type Stage, stagesAt } from "./stage";
+import { closedScenesAt, countedOn, type SceneRef, scenesAcross, scenesClosedIn, scenesOf, type Stage, stagesAt } from "./stage";
 import { guidanceTexts } from "./texts";
 import { OwnJobs } from "./own-jobs";
 import { Talks } from "./talk";
@@ -716,6 +716,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
         const of = new Map<string, SceneRef | null>();
         return store.afar(() => ({ of: scenesOf(store, user, chat, turns, of), closed: closedScenesAt(store, user, chat, at) }));
       },
+      closedIn: ({ user, chat }, turn) => store.afar(() => scenesClosedIn(store, user, chat, turn)),
       jobs: castJobs,
       playerMind: async (scope) => playerMindOf(readConfig(await portTexts(files, scope), app.log, [CAST_PLAYER_MIND])),
       settings: async (scope) => (await turnSettings(files, scope, app.log)).cast,

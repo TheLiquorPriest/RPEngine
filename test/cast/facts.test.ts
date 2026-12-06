@@ -12,6 +12,9 @@ import { turnFacts } from "../../src/turn/facts";
 import { addCharacter, charactersOf, writeBase } from "../../src/cast/record";
 import { split } from "../guidance/set";
 import { CHAT, dataOf, openBench, USER } from "./rig";
+import { type StoryWrite, writeStory } from "../../src/story/record";
+import type { TurnRow } from "../../src/store";
+import { scenesClosedIn } from "../../src/turn/stage";
 
 /** A shipped rule's text filled from one fact's value, laid out as RPH lays a fact out for a rule's text: under its dotted name, its count its own value, beside its names and its fields. */
 function shipped(rule: string, name: string, value: FactValue | undefined): string {
@@ -327,7 +330,7 @@ describe("what waits for a character's own agent", () => {
 
     // A turn the previous build played, carried with a perception of Bram's: it counts for none.
     const old = await b.t.begin();
-    await b.call("cast_update", { operations: [{ op: "cast", who: "Bram", as: "principal" }, { op: "cast", who: "Odile", as: "supporting" }] }, old.id);
+    await b.call("cast_update", { operations: [{ op: "cast", who: "Bram", as: "principal" }, { op: "cast", who: "Odile", as: "supporting", group: "The Hart" }] }, old.id);
     await b.call("perceive", { perceptions: [{ who: "Bram", reach: "whole", content: "An evening the old build played." }] }, old.id);
     await b.t.tie(old);
     await b.t.writes.run((db) => db.run("UPDATE turn SET imported = 1 WHERE user = ? AND id = ?", [USER, old.id]));
@@ -345,8 +348,8 @@ describe("what waits for a character's own agent", () => {
       namesBy: { principal: ["Bram"], supporting: ["Odile"], extra: [], uncast: [] },
       fields: {
         held: [
-          { name: "Bram", casting: "principal", perceptions: 1, since: null, turns: 0 },
-          { name: "Odile", casting: "supporting", perceptions: 1, since: null, turns: 0 },
+          { name: "Bram", casting: "principal", session: "@character:c-1", perceptions: 1, since: null, turns: 0 },
+          { name: "Odile", casting: "supporting", session: "@ensemble:the-hart", perceptions: 1, since: null, turns: 0 },
         ],
       },
     });
@@ -371,7 +374,7 @@ describe("what waits for a character's own agent", () => {
     // The scene the first turn was played in closes: what Odile holds of it is the closed scene's, and no longer counted in turns.
     closed.set("sc-1", { id: "sc-1", title: "Supper" });
     values = await read(second.id);
-    expect(values["scene.untaken"]).toMatchObject({ count: 1, names: ["Odile"], namesBy: { supporting: ["Odile"] }, fields: { held: [{ name: "Odile", casting: "supporting", perceptions: 1, since: 3, turns: 1, scenes: ["Supper"] }] } });
+    expect(values["scene.untaken"]).toMatchObject({ count: 1, names: ["Odile"], namesBy: { supporting: ["Odile"] }, fields: { held: [{ name: "Odile", casting: "supporting", session: "@ensemble:the-hart", perceptions: 1, since: 3, turns: 1, scenes: ["Supper"] }] } });
     expect(values["path.untaken.turns"]).toMatchObject({ count: 0, names: [], by: { supporting: 0 } });
 
     // Her agent says it was taken in with nothing to remember: nothing waits for anyone.
@@ -489,5 +492,111 @@ describe("what waits for a character's own agent", () => {
     // One that failed has nothing in hand.
     jobs[0] = { id: "job-1", plays: "Bram", state: "failed", started: 7, ended: 9, turn: night.id };
     expect(await due(night.id)).toMatchObject({ count: 1, names: ["Bram"] });
+  });
+});
+
+describe("who a session plays, a group lacking, and history owed at a scene's close", () => {
+  const onStageOf = (stage: Map<string, string[]>) => async (_scope: unknown, turns: readonly string[]) =>
+    new Map(turns.flatMap((t) => (stage.has(t) ? [[t, { who: stage.get(t) ?? [], how: "scene" as const, place: null, time: null }] as const] : [])));
+
+  test("what waits to be taken in counts only those a session plays, a principal and a supporting character in a group, each row naming that session; one in no group, an extra and one not cast are counted by none", async () => {
+    const b = await openBench();
+    const stage = new Map<string, string[]>();
+    const scenes = new Map<string, { id: string; title: string | null }>();
+    const closed = new Map<string, { id: string; title: string | null }>();
+    const facts = castFacts({ ...UNSCENED, store: b.t.store, sources: b.t.shelf.reader, playerMind: async () => false, onStage: onStageOf(stage), scenes: async (_scope, turns) => ({ of: new Map(turns.map((t) => [t, scenes.get(t) ?? null])), closed }) });
+    const read = async (turn: string) => {
+      const values = await facts.read({ user: USER, chat: CHAT, session: "s-1", turn }, ["stage.untaken", "path.untaken", "path.untaken.turns", "scene.untaken"]);
+      expect(factProblems(CAST_FACT_DEFS, values)).toEqual([]);
+      return values;
+    };
+    const first = await b.t.begin();
+    const cast = await b.call("cast_update", { operations: [{ op: "cast", who: "Bram", as: "principal" }, { op: "cast", who: "Odile", as: "supporting", group: "The Hart's Staff" }, { op: "cast", who: "Pell", as: "supporting" }, { op: "cast", who: "Tam", as: "extra" }] }, first.id);
+    expect(cast.error).toBeUndefined();
+    stage.set(first.id, ["Bram", "Odile", "Pell", "Tam"]);
+    scenes.set(first.id, { id: "sc-1", title: "Supper" });
+    for (const who of ["Bram", "Odile", "Pell", "Tam"]) expect((await b.call("perceive", { perceptions: [{ who, reach: "whole", content: `${who} hears the bell.` }] }, first.id)).error).toBeUndefined();
+    const ids = new Map(charactersOf(b.t.store.db, USER, [CHAT]).map((c) => [c.name, c.id]));
+    const rows = [
+      { name: "Bram", casting: "principal", session: `@character:${ids.get("Bram")}` },
+      { name: "Odile", casting: "supporting", session: "@ensemble:the-hart-s-staff" },
+    ];
+    const now = await read(first.id);
+    expect(now["stage.untaken"]).toMatchObject({ count: 2, names: ["Bram", "Odile"], by: { principal: 1, supporting: 1, extra: 0, uncast: 0 }, namesBy: { principal: ["Bram"], supporting: ["Odile"], extra: [], uncast: [] } });
+    expect((now["stage.untaken"]?.fields?.held as JsonObject[]).map(({ name, casting, session }) => ({ name, casting, session }))).toEqual(rows);
+    await b.t.tie(first);
+
+    // The turn after, in another scene: what they hold is of an earlier turn, and once the first scene is closed, of a closed scene.
+    const second = await b.t.begin();
+    scenes.set(second.id, { id: "sc-2", title: "Morning" });
+    const later = await read(second.id);
+    expect(later["path.untaken"]).toMatchObject({ count: 2, names: ["Bram", "Odile"], namesBy: { supporting: ["Odile"] } });
+    expect((later["path.untaken"]?.fields?.held as JsonObject[]).map(({ name, casting, session }) => ({ name, casting, session }))).toEqual(rows);
+    expect(later["path.untaken.turns"]).toMatchObject({ count: 1, names: ["Bram", "Odile"], by: { principal: 1, supporting: 1, extra: 0, uncast: 0 } });
+    closed.set("sc-1", { id: "sc-1", title: "Supper" });
+    const ended = await read(second.id);
+    expect(ended["scene.untaken"]).toMatchObject({ count: 2, names: ["Bram", "Odile"] });
+    expect((ended["scene.untaken"]?.fields?.held as JsonObject[]).map(({ name, casting, session, scenes }) => ({ name, casting, session, scenes }))).toEqual(rows.map((r) => ({ ...r, scenes: ["Supper"] })));
+    expect(ended["path.untaken.turns"]).toMatchObject({ count: 0, names: [] });
+
+    // Pell given a group: his session is the group's, and he is counted from then on.
+    await b.call("cast_update", { operations: [{ op: "cast", who: "Pell", as: "supporting", group: "The Hart's Staff" }] }, second.id);
+    const grouped = await read(second.id);
+    expect(grouped["scene.untaken"]).toMatchObject({ count: 3, names: ["Bram", "Odile", "Pell"], namesBy: { supporting: ["Odile", "Pell"] } });
+    expect((grouped["scene.untaken"]?.fields?.held as JsonObject[]).find((r) => r.name === "Pell")).toMatchObject({ casting: "supporting", session: "@ensemble:the-hart-s-staff" });
+  });
+
+  test("cast.group.lacking counts who on stage belongs to no group, by casting; one off stage, or given a group, is not counted", async () => {
+    const b = await openBench();
+    const stage = new Map<string, string[]>();
+    const facts = castFacts({ ...UNSCENED, store: b.t.store, sources: b.t.shelf.reader, playerMind: async () => false, onStage: onStageOf(stage) });
+    const read = async (turn: string) => {
+      const values = await facts.read({ user: USER, chat: CHAT, session: "s-1", turn }, ["cast.group.lacking"]);
+      expect(factProblems(CAST_FACT_DEFS, values)).toEqual([]);
+      return values["cast.group.lacking"];
+    };
+    const first = await b.t.begin();
+    await b.call("cast_update", { operations: [{ op: "cast", who: "Bram", as: "principal" }, { op: "cast", who: "Odile", as: "supporting", group: "The Hart's Staff" }, { op: "cast", who: "Pell", as: "supporting" }, { op: "cast", who: "Quill", as: "supporting" }, { op: "cast", who: "Tam", as: "extra" }] }, first.id);
+    stage.set(first.id, ["Bram", "Odile", "Pell", "Tam"]);
+    expect(await read(first.id)).toEqual({ count: 3, names: ["Bram", "Pell", "Tam"], by: { principal: 1, supporting: 1, extra: 1, uncast: 0 }, namesBy: { principal: ["Bram"], supporting: ["Pell"], extra: ["Tam"], uncast: [] } });
+    await b.call("cast_update", { operations: [{ op: "cast", who: "Pell", as: "supporting", group: "The Hart's Staff" }] }, first.id);
+    expect(await read(first.id)).toMatchObject({ by: { supporting: 0 }, namesBy: { supporting: [] } });
+  });
+
+  test("scene.history.owed: who a scene this turn closed names and holds no history entry for its beats; one with an entry, one not in it, and a scene closed in an earlier turn owe nothing", async () => {
+    const b = await openBench();
+    const facts = castFacts({ ...UNSCENED, store: b.t.store, sources: b.t.shelf.reader, playerMind: async () => false, onStage: async () => new Map(), closedIn: async ({ user, chat }, turn) => scenesClosedIn(b.t.store, user, chat, turn) });
+    const read = async (turn: string) => {
+      const values = await facts.read({ user: USER, chat: CHAT, session: "s-1", turn }, ["scene.history.owed"]);
+      expect(factProblems(CAST_FACT_DEFS, values)).toEqual([]);
+      return values["scene.history.owed"];
+    };
+    const story = (turn: TurnRow, writes: StoryWrite[]) => b.t.writes.run(() => writeStory(b.t.store, { user: USER, chat: CHAT, turn: turn.id, by: "author", agent: "author-1", job: null }, writes));
+    const first = await b.t.begin();
+    await b.call("cast_update", { operations: [{ op: "cast", who: "Bram", as: "principal" }, { op: "cast", who: "Odile", as: "principal" }, { op: "cast", who: "Pell", as: "supporting", group: "The Hart's Staff" }, { op: "cast", who: "Mott", as: "principal" }] }, first.id);
+    const [scene] = await story(first, [{ part: "scene", item: null, value: { title: "Supper", who: ["Bram", "Odile", "Pell"] } }]);
+    const [early] = await story(first, [{ part: "beat", item: null, value: { text: "The plate falls." } }]);
+    await b.t.tie(first);
+    const second = await b.t.begin();
+    const [late] = await story(second, [{ part: "beat", item: null, value: { text: "Bram sweeps it up." } }]);
+    expect((await b.call("cast_update", { operations: [{ op: "history", who: "Bram", text: "He swept up the plate.", beats: [late?.item ?? ""] }, { op: "history", who: "Mott", text: "He slept through it.", beats: [early?.item ?? ""] }] }, second.id)).error).toBeUndefined();
+    // Before the scene closes, nothing is owed.
+    expect(await read(second.id)).toMatchObject({ count: 0, names: [] });
+    await story(second, [{ part: "scene", item: scene?.item ?? "", value: { close: true } }]);
+    await b.t.tie(second);
+    // Bram has his entry; Mott, a principal with one too, was not in it; Odile and Pell owe one, each in their casting.
+    expect(await read(second.id)).toEqual({
+      count: 2,
+      names: ["Odile", "Pell"],
+      by: { principal: 1, supporting: 1, extra: 0, uncast: 0 },
+      namesBy: { principal: ["Odile"], supporting: ["Pell"], extra: [], uncast: [] },
+      fields: { held: [{ name: "Odile", scenes: ["Supper"] }, { name: "Pell", scenes: ["Supper"] }] },
+    });
+    // An entry naming one of the scene's beats settles it.
+    await b.call("cast_update", { operations: [{ op: "history", who: "Odile", text: "She dropped the plate.", beats: [early?.item ?? ""] }] }, second.id);
+    expect(await read(second.id)).toMatchObject({ count: 1, names: ["Pell"] });
+    // The turn after owes nothing for a scene the turn before closed.
+    const third = await b.t.begin();
+    expect(await read(third.id)).toMatchObject({ count: 0, names: [] });
   });
 });
