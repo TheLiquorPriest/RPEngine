@@ -645,8 +645,8 @@ describe("who a session plays, a group lacking, and history owed at a scene's cl
     });
     expect(told("history-owed", { "scene.history.owed": await read(second.id) }, { name: "scene.history.owed", groups: ["principal"] }).split("\n").slice(0, 3)).toEqual([
       "This turn closed a scene, and these principals who were in it have no entry in their history for it: Odile.",
-      "- Odile: Supper",
-      "- Pell: Supper",
+      "- Odile (principal): Supper",
+      "- Pell (supporting): Supper",
     ]);
     // An entry naming one of the scene's beats settles it.
     await b.call("cast_update", { operations: [{ op: "history", who: "Odile", text: "She dropped the plate.", beats: [early?.item ?? ""] }] }, second.id);

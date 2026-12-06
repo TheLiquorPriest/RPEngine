@@ -9,8 +9,8 @@ repeat: once per turn
 ---
 This turn closed a scene, and these principals who were in it have no entry in their history for it: {{scene.history.owed.names}}.
 {{#scene.history.owed.held}}
-- {{name}}: {{scenes}}
+- {{name}} ({{casting}}): {{scenes}}
 {{/scene.history.owed.held}}
-A character's history is what the record keeps for them of what they lived, and it is written when a scene closes, while the scene is in front of you. For each of them the scene changed something for, add one entry now (`cast_update`, op `history`, naming in `beats` the beats of the scene they were part of), as the skill `scene-end` says: what they did and what was done to them, and what it changed for them, from what reached them and nothing else. One the scene changed nothing for gets no entry, and is not asked for again.
+A character's history is what the record keeps for them of what they lived, and it is written when a scene closes, while the scene is in front of you. For each principal listed that the scene changed something for, add one entry now (`cast_update`, op `history`, naming in `beats` the beats of the scene they were part of), as the skill `scene-end` says: what they did and what was done to them, and what it changed for them, from what reached them and nothing else. A supporting character listed gets one the same way where they mattered to the scene. One the scene changed nothing for gets no entry, and is not asked for again.
 
 When you have seen to it, end again with your line to the Author, whole: what you say last is what it reads.
