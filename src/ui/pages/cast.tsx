@@ -89,7 +89,7 @@ export interface TakeInShown {
   problem: string | null;
 }
 
-/** Where the press that puts records in order stands: asked, for the characters it names; the start out; the jobs it started and the characters none was started for with why; or why nothing was started. */
+/** Where the press that puts records in order stands: asked, for the characters it names by id; the start out; the jobs it started and the characters none was started for with why; or why nothing was started. */
 export interface InOrderShown {
   who: string[];
   stage: "asked" | "out" | "started" | "refused";
@@ -115,7 +115,7 @@ export interface CastReader {
   draft(name: string, value: string | boolean): void;
   /** A step of the press that starts the jobs in which characters' own agents take in what waits: asked for `who` by name, or for the open character where none is given. */
   takeIn(step: TakeInStep, who?: readonly string[]): void;
-  /** A step of the press that starts the jobs in which the agents that play characters put their records in order: asked for `who` by name, or for the open character where none is given. */
+  /** A step of the press that starts the jobs in which the agents that play characters put their records in order: asked for `who` by id, or for the open character where none is given. */
   inOrder(step: TakeInStep, who?: readonly string[]): void;
   /** Narrows the list to the characters whose name, line or group holds these words. */
   find(words: string): void;
@@ -306,8 +306,8 @@ export function readCast(client: Pick<RpeClient, "call">, chat: string, onChange
         return;
       }
       if (step === "ask") {
-        const names = who ?? (shown.character === null ? [] : [shown.character.character.name]);
-        if (names.length > 0) show({ inOrder: { who: [...names], stage: "asked", jobs: [], refused: [], problem: null } });
+        const ids = who ?? (shown.character === null ? [] : [shown.character.character.id]);
+        if (ids.length > 0) show({ inOrder: { who: [...ids], stage: "asked", jobs: [], refused: [], problem: null } });
         return;
       }
       const asked = shown.inOrder;
@@ -482,7 +482,7 @@ export function recordWords(waits: CastMemberRow["waits"]): string {
 }
 
 const IN_ORDER_HELP =
-  "Its own agent takes in what it has perceived and not taken in, files what an earlier build left with it into its memories and what it feels for people, and goes through everything on its mind: what is live stays, what happened is kept as a memory, what is settled comes off. Nothing it lived is lost, and the files stay on its record. This runs as a job on your account.";
+  "The agent that plays this character takes in what it has perceived and not taken in, files what an earlier build left with it into its memories and what it feels for people, and goes through everything on its mind: what is live stays, what happened is kept as a memory, what is settled comes off. Nothing it lived is lost, and the files stay on its record. This runs as a job on your account.";
 const ALL_IN_ORDER_HELP = "Starts a job for each character with something waiting: perceptions not taken in, carried files not filed, or a mind that has grown.";
 
 /**
@@ -498,8 +498,8 @@ function InOrderPress(props: { members: readonly CastMemberRow[]; every: boolean
       <div class="lre-stack" data-confirm="true">
         <span class="rpe-meta">
           {one !== undefined
-            ? `This starts a job of yours, in which ${one.name}'s own agent puts its record in order. It spends on your account, and what it writes counts from the next turn.`
-            : "This starts a job of yours for each of these, in which its own agent puts its record in order. They spend on your account, and what they write counts from the next turn."}
+            ? `This starts a job of yours, in which the agent that plays ${one.name} puts ${one.name}'s record in order. It spends on your account, and what it writes counts from the next turn.`
+            : "This starts jobs of yours that put these records in order, one for each character with a session of its own and one for each group's members together. They spend on your account, and what they write counts from the next turn."}
         </span>
         {one !== undefined ? null : (
           <ul class="rpe-meta" data-in-order-who>
@@ -529,8 +529,8 @@ function InOrderPress(props: { members: readonly CastMemberRow[]; every: boolean
         <Banner tone="info" icon="check" title={started.length === 1 ? `Job ${started[0]?.job.id} started` : `${counted(started.length, "job")} started`}>
           <span>
             {started.length === 1
-              ? "Its agent puts its record in order; the Jobs page follows it. What it writes counts from the next turn."
-              : `Their agents put their records in order: ${started.map((s) => `${s.character} (job ${s.job.id})`).join(", ")}; the Jobs page follows them. What they write counts from the next turn.`}
+              ? "The agent that plays it puts its record in order; the Jobs page follows the job. What it writes counts from the next turn."
+              : `These records are being put in order: ${started.map((s) => `${s.character} (job ${s.job.id})`).join(", ")}; the Jobs page follows the jobs. What is written counts from the next turn.`}
           </span>
         </Banner>
       )}
@@ -606,7 +606,7 @@ function RecordsToPutInOrder(props: { members: readonly CastMemberRow[]; inOrder
   const waiting = props.members.filter((m) => m.waits.inOrder);
   if (waiting.length === 0 && props.inOrder === null) return null;
   // The press is for those it was asked for: who has something waiting may change under a confirm that is open.
-  const asked = props.inOrder === null ? waiting : props.members.filter((m) => props.inOrder?.who.includes(m.name));
+  const asked = props.inOrder === null ? waiting : props.members.filter((m) => props.inOrder?.who.includes(m.id));
   return (
     <Section id="in-order-all" title="Records to put in order">
       <p class="rpe-line" data-in-order>
@@ -618,7 +618,7 @@ function RecordsToPutInOrder(props: { members: readonly CastMemberRow[]; inOrder
         label="Put every record in order"
         help={ALL_IN_ORDER_HELP}
         inOrder={props.inOrder}
-        onInOrder={(step) => props.onInOrder(step, step === "ask" ? waiting.map((m) => m.name) : undefined)}
+        onInOrder={(step) => props.onInOrder(step, step === "ask" ? waiting.map((m) => m.id) : undefined)}
       />
     </Section>
   );
@@ -713,7 +713,7 @@ export interface CastViewProps {
   onDraft(name: string, value: string | boolean): void;
   /** A step of the press that starts the jobs in which characters' own agents take in what waits: for the open character, or from the list for the characters named. */
   onTakeIn(step: TakeInStep, who?: readonly string[]): void;
-  /** A step of the press that starts the jobs in which the agents that play characters put their records in order: for the open character, or from the list for the characters named. */
+  /** A step of the press that starts the jobs in which the agents that play characters put their records in order: for the open character, or from the list for the characters given by id. */
   onInOrder(step: TakeInStep, who?: readonly string[]): void;
   /** The money of the world's person a character is (Cast → Money), drawn by the kept chunk; absent, the record shows no Money section. */
   money?(party: string): ComponentChildren;
