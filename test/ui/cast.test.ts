@@ -135,6 +135,27 @@ describe("the Cast page", () => {
     expect(elements(quiet.tree).some((e) => e.props["data-section"] === "waits-all")).toBe(false);
   });
 
+  test("what waits on a sheet: the oldest perception's message and age where any wait; with none, a principal's last dream joins the counts; one who is no principal is said so above them", () => {
+    const sheet = (member: typeof ODILE): string[] => {
+      const { tree } = view({ list: { ...CAST, characters: [member, TOBIN] }, open: member.id, character: { ...ODILE_RECORD, character: member } });
+      return elements(tree)
+        .filter((e) => e.props["data-waits"] !== undefined || e.props["data-record-waits"] !== undefined)
+        .map((e) => textOf(e.props.children));
+    };
+    const none = { ...ODILE.waits, perceptions: 0, since: null, turns: 0 };
+    expect(section(view({ list: CAST, open: ODILE.id, character: ODILE_RECORD }).tree, "waits").startsWith("What waits on its record")).toBe(true);
+    // A principal with a perception waiting.
+    expect(sheet(ODILE)).toEqual(["1 perception its own agent has not taken in, the oldest of message 4 (2 turns ago) · never dreamt", "1 perception not taken in, 1 carried file not filed · 2 on its mind, 40 tokens"]);
+    // A principal with none and one carried file: one line, the dream after the counts.
+    expect(sheet({ ...ODILE, waits: { ...none, dreamt: { message: 6, date: "4 Thawmonth" } } })).toEqual(["0 perceptions not taken in, 1 carried file not filed · 2 on its mind, 40 tokens · last dreamt at message 6, 4 Thawmonth"]);
+    // A supporting member of a group, and an extra, with none.
+    const member = { ...ODILE, casting: { as: "supporting" as const, pinned: false, line: null, group: "The Ferry" }, waits: { ...none, files: [] } };
+    expect(sheet(member)).toEqual(["It is no principal, and holds no perception it has not taken in.", "0 perceptions not taken in, 0 carried files not filed · 2 on its mind, 40 tokens"]);
+    expect(sheet({ ...member, casting: { as: "extra" as const, pinned: false, line: "A fisher." } })).toEqual(["It is no principal, and holds no perception it has not taken in.", "0 perceptions not taken in, 0 carried files not filed · 2 on its mind, 40 tokens"]);
+    // In the list, a principal with none reads so.
+    expect(view({ list: { ...CAST, characters: [{ ...ODILE, waits: none }] } }).text).toContain(" · no perception waits to be taken in · never dreamt");
+  });
+
   test("an opened character a session plays shows what waits on its record and Put in order with its help; the press asks first, then says what was started; the take-in press is a principal's alone", () => {
     const opened = { list: CAST, open: ODILE.id, character: ODILE_RECORD };
     const first = view(opened);
