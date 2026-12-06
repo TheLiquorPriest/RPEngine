@@ -4,11 +4,14 @@
 // minds pack's own record of him (its notes, its plans, the facts he holds) as that pack's events of the first turn. Every name, word and
 // date here is invented.
 
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { AgentRef, JsonObject, JsonValue } from "rp-harness/contract";
+import type { TemplatePart } from "../../src/app/guidance";
 import { importedFiles, importedText, isFiled } from "../../src/cast/imported";
 import { charactersOf, type CastWrite } from "../../src/cast/record";
-import { type Bench, CHAT, openBench, texts, USER, wordsFromFiles } from "./rig";
+import { type CastViewName, castViews } from "../../src/cast/views";
+import { inventedWorld } from "../store/fixtures";
+import { type Bench, CHAT, openBench, shippedLayouts, texts, tokensOf, USER, wordsFromFiles } from "./rig";
 
 const BRAM: AgentRef = { id: "bram-1", definition: "character", plays: "Bram" };
 
@@ -33,12 +36,40 @@ async function carriedOver(): Promise<{ b: Bench; id: string }> {
   expect((await b.play("cast_update", { operations: [{ op: "cast", who: "Bram", as: "principal" }] }, first.id)).error).toBeUndefined();
   const id = charactersOf(b.t.db, USER, [CHAT]).find((c) => c.name === "Bram")?.id ?? "";
   await b.t.write(first, [carriedFile(id, "core.md", CORE), carriedFile(id, "now.md", NOW)], "migration");
-  await b.t.writes.run(() =>
-    b.t.s.addChanges(first.id, [packEvent("minds.memory", { entity: "bram", at: 0, notes: [{ id: "n1", text: "The reeve counts twice.", salience: 4, at: 0 }], commitments: [], resolved: [], plans: [], told: [], summary: "Keeps the inn." })]),
-  );
+  await b.t.writes.run(() => b.t.s.addChanges(first.id, PACK));
   await b.t.tie(first);
   return { b, id };
 }
+
+/** A plan of the older minds pack, as its memory step kept one. */
+const plan = (id: string, what: string, status: "open" | "done", source: "memory" | "mind" = "memory"): JsonObject => ({ id, what, kind: "errand", when: { from: 600, to: 660 }, where: null, with: [], priority: 3, status, made: 0, source, closed: status === "open" ? null : 660, reason: null });
+
+/** A fact the older minds pack held, and a holding of it. */
+const fact = (id: string, kind: string, claim: string, about: string[]): JsonObject => ({ fact: { id, kind, claim, about, truth: "true", source: { msg: null, at: 0 } } });
+const learn = (who: string, factId: string, holding: JsonObject): JsonObject => ({ who: [who], fact: factId, by: null, evidence: [], belief: "true", confidence: 1, msg: null, at: 120, ...holding });
+
+const CLAIM = "claim:c0ffee01";
+const TOLD = "claim:c0ffee02";
+const STAGE = "track:errand:asked";
+const SECRET = "lore:reeve-debt";
+
+/**
+ * What the older minds pack kept of Bram, as the migration carried it on the first turn: his notes and summary; three plans, one open
+ * and in force, one done, and one open of the pack's own guessing; a claim he saw, one Odile told him that he keeps from Wren, a track's
+ * stage he holds from the start, and a lore secret; and a claim of Odile's own.
+ */
+const PACK = [
+  packEvent("minds.memory", { entity: "bram", at: 0, notes: [{ id: "n1", text: "The reeve counts twice.", salience: 4, at: 0 }], commitments: [], resolved: [], plans: [plan("pl-cellar", "Sell the cellar wine before the tax.", "open"), plan("pl-roof", "Mend the roof.", "done"), plan("pl-guess", "Walk to the mill.", "open", "mind")], told: [], summary: "Keeps the inn." }),
+  packEvent("minds.fact", fact(CLAIM, "claim", "The reeve pads his ledger.", ["bram"])),
+  packEvent("minds.fact", fact(TOLD, "claim", "Odile hides coin under the third cask.", ["odile"])),
+  packEvent("minds.fact", fact(STAGE, "track", "Wren was asked to carry the sealed letter.", ["wren"])),
+  packEvent("minds.fact", fact(SECRET, "lore", "The reeve owes the Lamplighters forty crowns.", ["bram"])),
+  packEvent("minds.learn", learn("bram", CLAIM, { how: "witnessed", confidence: 0.9 })),
+  packEvent("minds.learn", learn("bram", TOLD, { how: "told", by: "odile", belief: "uncertain", confidence: 0.5, keptFrom: ["wren"] })),
+  packEvent("minds.learn", learn("bram", STAGE, { how: "authored" })),
+  packEvent("minds.learn", learn("bram", SECRET, { how: "witnessed" })),
+  packEvent("minds.learn", learn("odile", CLAIM, { how: "inferred", belief: "uncertain", confidence: 0.4 })),
+];
 
 describe("filing what a character carried, by its own agent", () => {
   test("remember with filed alone marks a file filed: it is not handed again, it reads whole from the record, and the answer says what still waits", async () => {
@@ -83,5 +114,48 @@ describe("filing what a character carried, by its own agent", () => {
     expect(importedFiles(b.t.record(), id).filter((f) => !isFiled(f)).map((f) => f.fields.file)).toEqual(["minds"]);
     await b.t.tie(await b.t.swipe(), "another reply");
     expect(importedFiles(b.t.record(), id).filter((f) => !isFiled(f)).map((f) => f.fields.file)).toEqual(["core.md", "now.md", "minds"]);
+  });
+});
+
+describe("the older minds pack's notes, as a carried file", () => {
+  let layouts: Partial<Record<CastViewName, TemplatePart>> = {};
+  let dispose = (): void => undefined;
+  beforeAll(async () => {
+    ({ layouts, dispose } = await shippedLayouts());
+  });
+  afterAll(() => dispose());
+  const imported = async (b: Bench, who: string): Promise<string> => (await castViews(["imported"], { store: b.t.store, user: USER, chat: CHAT, turn: null, character: who, present: [], sources: b.t.shelf.reader, layouts, tokens: tokensOf }))[0]?.text ?? "";
+
+  test("say how many statements of what the character knows filing them carries and how many open plans it closes; a character the pack holds only facts of carries the notes too", async () => {
+    const { b } = await carriedOver();
+    const bram = await imported(b, "Bram");
+    expect(bram).toContain("Summary: Keeps the inn.");
+    expect(bram).toContain("That older record also holds 3 statements of what they know. cast_query reads them already with the rest of their knowledge, marked carried; they become rows of it when these notes are marked filed.");
+    expect(bram).toContain("It holds 2 plans of theirs still open, from then. Marking these notes filed closes them: what they mean to do now is on their mind.");
+
+    const turn = await b.t.begin();
+    expect((await b.play("cast_update", { operations: [{ op: "cast", who: "Odile", as: "supporting" }] }, turn.id)).error).toBeUndefined();
+    await b.t.tie(turn);
+    const odile = await imported(b, "Odile");
+    expect(odile).toContain("That older record also holds 1 statement of what they know. cast_query reads it already with the rest of their knowledge, marked carried; it becomes a row of it when these notes are marked filed.");
+    expect(odile).not.toContain("Summary:");
+    expect(odile).not.toContain("still open");
+  });
+
+  test("where two of the people the pack holds go by the character's name, nothing of theirs is counted as carried or closed", async () => {
+    const world = inventedWorld();
+    world.entities.bram_twin = { id: "bram_twin", kind: "character", name: "Bram", tier: "background", fields: { place: "market_square" }, relations: [] };
+    const b = await openBench({}, world);
+    const first = await b.t.begin();
+    expect((await b.play("cast_update", { operations: [{ op: "cast", who: "Bram", as: "principal" }] }, first.id)).error).toBeUndefined();
+    await b.t.writes.run(() => b.t.s.addChanges(first.id, [...PACK, packEvent("minds.learn", learn("bram_twin", TOLD, { how: "witnessed" }))]));
+    await b.t.tie(first);
+    const id = charactersOf(b.t.db, USER, [CHAT]).find((c) => c.name === "Bram");
+    expect(id?.person).toBeNull();
+    const bram = await imported(b, "Bram");
+    expect(bram).toContain("Summary: Keeps the inn.");
+    expect(bram).not.toContain("That older record also holds");
+    expect(bram).not.toContain("still open");
+    expect(b.t.record().pending(id?.id ?? "")).toEqual({ entity: null, facts: [], plans: [] });
   });
 });

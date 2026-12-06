@@ -158,7 +158,7 @@ const REST_SAMPLE: JsonObject = { count: 1, one: true, tokens: 1, items: [{ id: 
 
 /**
  * The older minds pack's notes of a character (`carried.ts`) as the layout shows them: each note, commitment, witnessed thing and
- * the latest mind with its date in story time where the clock shows one, and the people and places they name by what the world calls
+ * the latest mind with its date in story time where the clock shows one, the counts of what filing them carries and closes, and the people and places they name by what the world calls
  * them now (the id where it holds none). Every word is the pack's own; none is added.
  */
 export function mindsShown(notes: JsonObject, ctx: ReadContext | null, clock: CastClock | null): JsonObject {
@@ -178,6 +178,8 @@ export function mindsShown(notes: JsonObject, ctx: ReadContext | null, clock: Ca
     const m = notes.mind;
     out.mind = { level: m.level ?? "", monologue: m.monologue ?? "", depiction: m.depiction ?? "", intent: m.intent ?? "", reactions: Array.isArray(m.reactions) ? m.reactions : [], ...(typeof m.mood === "string" ? { mood: m.mood } : {}), ...(placed(m.place) !== undefined ? { place: placed(m.place) as string } : {}), ...dated(m.at) };
   }
+  // How many statements of what they know marking the notes filed carries, and how many of their plans it closes (`CastRecord.items`).
+  for (const part of ["knows", "plans"] as const) if (isRecord(notes[part])) out[part] = notes[part];
   return out;
 }
 

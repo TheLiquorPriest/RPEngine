@@ -22,7 +22,7 @@ import type { Database } from "bun:sqlite";
 import type { JsonObject } from "rp-harness/contract";
 import type { Stamp } from "../iface/source";
 import type { ChangeInput, Source, Store, UserStore } from "../store";
-import { IMPORTED_KIND, MINDS_FILE, type MindsNotes, mindsEntities, mindsNotesOf } from "./carried";
+import { carriedItemId, IMPORTED_KIND, MINDS_FILE, type MindsCarried, mindsCarried } from "./carried";
 import { CAST_WRITE, type CastSlice, fieldsOf, type RowPart, ROW_PARTS, type RowState, sliceOf, type WriteValue } from "./fold";
 import type { CastAt } from "./path";
 
@@ -435,32 +435,38 @@ function itemOf(character: string, id: string, part: RowPart, rows: readonly Row
 }
 
 /**
- * The older minds pack's own memory of each of the chat line's characters that the state keeps one of at a reading's point
- * (`carried.ts`): by the world's person the character is, else by the entity that goes by its name.
+ * What the older minds pack holds of each of the chat line's characters at a reading's point (`carried.ts`, `mindsCarried`): its notes,
+ * by the world's person the character is, else by the entity that goes by its name; and, where the person is certain, the holdings
+ * filing its notes carries and the plans it closes.
  */
-function mindsOf(db: Database, user: string, chats: readonly string[], world: { packs: Readonly<Record<string, unknown>>; entities: Readonly<Record<string, { name: string }>> }): Map<string, MindsNotes> {
+function mindsOf(db: Database, user: string, chats: readonly string[], world: { packs: Readonly<Record<string, unknown>>; entities: Readonly<Record<string, { name: string }>> }): Map<string, MindsCarried> {
   const slice = world.packs.minds;
-  const entities = mindsEntities(slice);
-  const out = new Map<string, MindsNotes>();
-  if (entities.length === 0) return out;
+  const out = new Map<string, MindsCarried>();
+  if (slice === undefined) return out;
   for (const c of charactersOf(db, user, chats)) {
-    const entity = c.person !== null && entities.includes(c.person) ? c.person : entities.find((id) => nameKey(world.entities[id]?.name ?? "") === nameKey(c.name));
-    const notes = entity === undefined ? null : mindsNotesOf(slice, entity);
-    if (notes !== null) out.set(c.id, notes);
+    const held = mindsCarried(slice, c.person, (id) => nameKey(world.entities[id]?.name ?? "") === nameKey(c.name));
+    if (held !== null) out.set(c.id, held);
   }
   return out;
+}
+
+/** What filing a character's `minds` notes would carry at a reading: the pack's person it is (null: none certain), its holdings not yet carried into a row, by fact, and its plans the pack holds open, by id. */
+export interface MindsPending {
+  entity: string | null;
+  facts: string[];
+  plans: string[];
 }
 
 /** The writes of the cast as one reading sees them. */
 export class CastRecord {
   readonly #slice: CastSlice;
-  readonly #minds: ReadonlyMap<string, MindsNotes>;
+  readonly #minds: ReadonlyMap<string, MindsCarried>;
   #items: Map<string, CastItem> | undefined;
 
   constructor(
     readonly at: CastAt,
     slice: CastSlice,
-    minds: ReadonlyMap<string, MindsNotes> = new Map(),
+    minds: ReadonlyMap<string, MindsCarried> = new Map(),
   ) {
     this.#slice = slice;
     this.#minds = minds;
@@ -477,17 +483,40 @@ export class CastRecord {
   }
 
   /**
+   * What filing a character's `minds` notes would carry at this reading (`MindsPending`): a holding counts as carried once a row of it
+   * exists, struck or not, whatever the mark on the notes says, so nothing is carried twice and nothing is read in two homes.
+   */
+  pending(character: string): MindsPending {
+    const held = this.#minds.get(character);
+    if (held === undefined) return { entity: null, facts: [], plans: [] };
+    const { items } = this;
+    return { entity: held.entity, facts: held.facts.filter((fact) => !items.has(carriedItemId(character, fact))), plans: held.plans };
+  }
+
+  /** The items the slice holds, those of the minds notes aside, in the order they were first written. */
+  #rows(): Map<string, CastItem> {
+    const all: CastItem[] = [];
+    for (const [character, items] of Object.entries(this.#slice.items)) for (const [id, state] of Object.entries(items)) if (state.rows.length > 0) all.push(itemOf(character, id, state.part, state.rows));
+    all.sort((a, b) => (a.rows[0] as CastRow).s - (b.rows[0] as CastRow).s);
+    return new Map(all.map((i) => [i.id, i]));
+  }
+
+  /**
    * Every item, in the order it was first written: those of one character together, the characters in the order they were first
    * written. A carried character's minds notes are one more of its carried files (`carried.ts`): an item with no writes of its own until
-   * it is marked filed, whose fields hold the notes as the state keeps them at this point.
+   * it is marked filed, whose fields hold the notes as the state keeps them at this point, with how many holdings marking it filed
+   * carries (`knows`) and how many open plans it closes (`plans`). It stands while the pack holds any of these for the character.
    */
   get items(): ReadonlyMap<string, CastItem> {
     if (this.#items === undefined) {
-      const all: CastItem[] = [];
-      for (const [character, items] of Object.entries(this.#slice.items)) for (const [id, state] of Object.entries(items)) if (state.rows.length > 0) all.push(itemOf(character, id, state.part, state.rows));
-      all.sort((a, b) => (a.rows[0] as CastRow).s - (b.rows[0] as CastRow).s);
-      const items = new Map(all.map((i) => [i.id, i]));
-      for (const [character, minds] of this.#minds) {
+      const items = this.#rows();
+      for (const [character, held] of this.#minds) {
+        const facts = held.facts.filter((fact) => !items.has(carriedItemId(character, fact)));
+        const counted = (count: number): JsonObject | undefined => (count === 0 ? undefined : { count, one: count === 1 });
+        const knows = counted(facts.length);
+        const plans = counted(held.plans.length);
+        if (held.notes === null && knows === undefined && plans === undefined) continue;
+        const minds: JsonObject = { ...(held.notes ?? {}), ...(knows !== undefined ? { knows } : {}), ...(plans !== undefined ? { plans } : {}) };
         const id = importedItemId(character, MINDS_FILE);
         const marked = items.get(id);
         items.set(id, marked === undefined ? { part: "mind", id, character, fields: { kind: IMPORTED_KIND, file: MINDS_FILE, filed: false, minds }, opened: "", touched: "", at: null, dropped: false, rows: [] } : { ...marked, fields: { kind: IMPORTED_KIND, file: MINDS_FILE, ...marked.fields, minds } });
