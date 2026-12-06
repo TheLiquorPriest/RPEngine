@@ -50,10 +50,10 @@ export const carriedItemId = (character: string, fact: string): string => `carri
 /**
  * What the older minds pack holds of one character of the cast. `notes`: its own memory of them, found as the character's carried
  * notes always were: by the person the character is where the pack keeps that person, else by the first it keeps who goes by the
- * character's name. `entity`: the person the pack holds facts and plans for that the character is, only where that is certain (the
- * character's own person where the pack holds it, else the one person it holds who goes by the character's name; none where it holds
- * none or several so named), since filing writes from it. `facts`: that person's holdings filing carries, by fact; `plans`: their plans
- * the pack holds open, by id.
+ * character's name. `entity`: the person the pack holds facts and plans for that the character is, only where that is certain, since
+ * filing writes from it: a character with a person of its own is that person and no other, where the pack holds them (else none, as the
+ * secrets read it, `personOfCharacter`); one with none is the one person the pack holds who goes by its name (none where it holds none or
+ * several so named). `facts`: that person's holdings filing carries, by fact; `plans`: their plans the pack holds open, by id.
  */
 export interface MindsCarried {
   notes: MindsNotes | null;
@@ -77,7 +77,7 @@ export function mindsCarried(slice: unknown, person: string | null, isNamed: (en
   const notesOf = person !== null && kept.includes(person) ? person : named(kept)[0];
   const notes = notesOf === undefined ? null : mindsNotesOf(slice, notesOf);
   const sameName = named(held);
-  const entity = person !== null && held.includes(person) ? person : sameName.length === 1 ? (sameName[0] ?? null) : null;
+  const entity = person !== null ? (held.includes(person) ? person : null) : sameName.length === 1 ? (sameName[0] ?? null) : null;
   let facts: string[] = [];
   let plans: string[] = [];
   if (entity !== null && isRecord(slice)) {
