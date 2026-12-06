@@ -4,7 +4,7 @@ What each published build of RPE added, changed and mended, newest first, in the
 
 ## 3.2.2.4.00 "Drogo" (alpha), cut and not yet published
 
-Carries RPH 1.2.2.4.00 "Michel Delving".
+Carries RPH 1.2.2.4.01, a patch of "Michel Delving".
 
 **Added**
 
@@ -15,6 +15,11 @@ Carries RPH 1.2.2.4.00 "Michel Delving".
 - **Off-screen life.** People out of the scene spend the same time: played with their own sessions, told in a few lines, left to the world's own step, or not kept. The settings under `offscreen` say which, and each character's sheet can say otherwise.
 - **Realities linked.** A reality can be linked to another world or revision. The HUD and the Map name the reality you are in, and the World and GM pages mark a person who is away.
 - **Revising a past turn** through the Assistant: the Author writes that turn again with your change, and its reply is added as a new swipe. Nothing is edited or deleted, and flipping the swipe back undoes it. The setting `turn.revise.reply` says where the text goes.
+- **A character's mind is what is on it now.** Each thing on a character's mind has an id, and the character changes it or takes it off when it is no longer so; what happened to it is kept as a memory and nowhere else. It is shown the newest of its mind whole and a line for each of the rest (the setting `cast.mindTokens`), and reads the rest back when it needs it.
+- **Settle mind**, on the Cast page and through the Assistant: a character's own agent goes through everything on its mind, keeps what is live, keeps what happened as memories and takes the rest off. One character, or every character whose mind has grown. It runs as a job on your account, and only on your press.
+- **Things at hand.** A definition can give its agent a thing as one line (what it is, its size, how to bring it whole) in place of laying it whole: `at-hand:` before its name in `given:`. The shipped character and ensemble are given your preset's style parts so, and read the parts on speech before their first words.
+- **A Test press for the web search provider** on the Connections page, which says whether it answers and, where it does not, why.
+- `cast_query` reads what was written in one turn (`turn`), for one character or for the whole cast in one call.
 - The Assistant can free RPE's memory and start a chat's lore indexing, on your word.
 
 **Changed**
@@ -23,17 +28,29 @@ Carries RPH 1.2.2.4.00 "Michel Delving".
 - The reminders of the record (perceptions, memory work, dreams, messages about to leave the prompt) go to the keeper, and the engine's to the GM.
 - A take-in is refused only while a take-in of that character runs.
 - GM → Edits follows changes without Refresh, and the drawer's row of pages wraps.
+- **A character is handed only what changed.** Each time a character is called on within its session it is handed what is new, and who is with it, what is on its mind, how it feels about them and what it has only where one of them changed; a thing that changed takes the place of the one before it. Before, all of it was laid again at every call, and a session filled in a turn.
+- Your preset's style parts no longer stand whole in a character's or an ensemble's opening on every call; a job in which a character takes in, settles its mind or dreams is not sent them at all.
+- The Author holds `file_read` among its own tools, and reaches `cast_update` by search.
+- A reader's request is no longer written to the provider's cache, which nothing read.
+- The Live page's caption for the Author, its assistants and the readers is "The Author and its staff".
 - Every shipped text an agent reads says "the user" and "they" of you.
 
 **Mended**
 
 - Build's job view said Running after its job had ended.
 - A stretch of a session's work that failed now says why on the Live page and on the sheet.
+- **A character named by its name is one session.** Saying a name to a character's session, or naming it a member of a window, reached a second session keyed by the name, with none of its memory. A name now reaches the session of the character it names, and a name of nobody is answered with the nearest names.
+- **Web search against a SearXNG provider** failed on every call: RPE now asks it for JSON and reads its results' excerpts, and a search that fails tells the agent and the log why.
+- **Searching by meaning** failed on a chat that held one text longer than the embedding model takes: such a text is embedded from its start (the setting `embedding.inputTokens`), and where the model still refuses it, it is cut again and sent again.
+- The narrator's second part of a reply found the provider's cache lapsed and sent its whole prompt again; the narrator is kept warm between parts. Its records name its tier and lane.
+- A job's report was its answer to a reminder that reached it as it ended; an agent now ends again on its report.
 
 **To know before you update**
 
 - Two migrations (the cast's records and the turns'), with the database copied first. No chat is folded again.
 - Copies of your own of shipped definitions keep the wording they were made from: the company reaches a chat only once the Files page's update of each copy is taken.
+- **Minds that have grown stay as they are until you press Settle mind.** A chat played on earlier builds holds, for each character, everything its agent ever set down as on its mind. From this build a character keeps its mind true as it plays, and is shown the newest of it whole; the Cast page says how much each mind holds and has the press that brings it down.
+- **A SearXNG provider** answers at `/search`, with the JSON format switched on in its own settings. The Connections page's Test says whether yours does.
 
 ## 3.2.2.3.02 (patch, alpha), 3 Dec 2026
 
