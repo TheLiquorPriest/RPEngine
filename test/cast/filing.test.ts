@@ -121,7 +121,7 @@ describe("filing what a character carried, by its own agent", () => {
     const r = await b.play("remember", { memories: [{ text: "Wren was waiting at the door again.", gist: "Wren at the door.", source: "character", filed: ["core.md"] }] }, turn.id, BRAM);
     expect(r.error).toBeUndefined();
     expect(wordsFromFiles(r)).toBe(true);
-    expect(r.reports).toEqual(["filed inside a memory is not read, so no file was marked filed: name the files in filed at the top of the call, beside memories. Still to file: core.md, now.md, minds."]);
+    expect(r.reports).toEqual(["filed inside a memory is not read, so the files named there were not marked filed: name them in filed at the top of the call, beside memories. Still to file: core.md, now.md, minds."]);
     expect(lines(r)).toEqual([]);
     await b.t.tie(turn);
     expect(b.t.record().of(id, "memory").map((m) => m.fields.gist)).toEqual(["Wren at the door."]);
@@ -134,7 +134,7 @@ describe("filing what a character carried, by its own agent", () => {
     const r = await b.play("remember", { memories: [{ text: "Wren was waiting at the door again.", gist: "Wren at the door.", source: "character", filed: ["core.md"], mood: "wary" }, { text: "The reeve came late.", gist: "The reeve late.", source: "character", filed: "now.md" }] }, turn.id, BRAM);
     expect(r.error).toBeUndefined();
     expect(r.reports).toEqual([
-      "filed inside a memory is not read, so no file was marked filed: name the files in filed at the top of the call, beside memories. Still to file: core.md, now.md, minds.",
+      "filed inside a memory is not read, so the files named there were not marked filed: name them in filed at the top of the call, beside memories. Still to file: core.md, now.md, minds.",
       "Operation 1 (memory) was written without mood. It reads id, text, gist, weight, tone, who, about, from, top, taken, when.",
     ]);
   });
