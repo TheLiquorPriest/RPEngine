@@ -35,7 +35,7 @@ import { memoriesNow, type MemoryNow, strongestFirst, type Tier, touches, untake
 import { perceivedTurn, perceptionView } from "./perceive";
 import type { MemorySearch } from "./search";
 import { type SourceReader, sourcesNow } from "./sources";
-import { filesListed, filesWaiting, foldedSide, leafOf, newestWithin, outlineFields, type OwnFile, type OwnPerception, ownHistory, ownKnowledge, type OwnReading, ownRelationship, perceivedSince, presentSeen, shows, sideFields, untakenSized } from "./zoom";
+import { filesListed, filesWaiting, firstLine, foldedSide, leafOf, mindSized, newestWithin, type OwnMind, outlineFields, type OwnFile, type OwnPerception, ownHistory, ownKnowledge, type OwnReading, ownRelationship, perceivedSince, presentSeen, shows, sideFields, untakenSized } from "./zoom";
 
 /** What a view's layout is asked: to lay its fields out as text. The guidance's template part is one. */
 export interface Layout {
@@ -47,6 +47,8 @@ export const CAST_VIEWS = {
   base: "cast-base",
   growth: "cast-growth",
   mind: "cast-mind",
+  // Everything on the mind whole, with no rest, whoever is given it: for a start that goes through all of it (the purpose in-order).
+  "mind:all": "cast-mind",
   "what-comes-to-mind": "cast-comes-to-mind",
   "relationships:present": "cast-relationships",
   "unprocessed-perceptions": "cast-perceptions",
@@ -295,11 +297,25 @@ export async function castViews(names: readonly string[], input: CastViewInput):
       }
     } else if (name === "growth") {
       if (!asked.includes("base") && growth !== undefined) fields = { ...head, growth };
-    } else if (name === "mind") {
-      // The kinds the layout shows; a carried mind file is the `imported` view's, never an empty heading here.
-      const mind = record.of(character.id, "mind").filter((m) => (MIND_KINDS as readonly unknown[]).includes(m.fields.kind));
-      const kinds = Object.fromEntries(MIND_KINDS.map((kind) => [kind, listed(mind.filter((m) => m.fields.kind === kind).map((m) => m.fields))]));
-      if (mind.length > 0) fields = { ...head, ...kinds };
+    } else if (name === "mind" || name === "mind:all") {
+      // What is on the mind now, of the kinds the layout shows, each with its id, the newest touched first within its kind, and the count
+      // and size of all of it; a carried mind file is the `imported` view's, never an empty heading here. For its own agent, the newest
+      // whole as far as its size holds, and each thing past that (the first that does not fit, and all older) a line under `rest`, with
+      // its id, kind, size and first line. For anyone else, with no size set, by a layout with no line for the rest, or asked whole
+      // (`mind:all`), all of it whole.
+      const layout = input.layouts[name];
+      const all = mindSized(reading, character.id, input.tokens);
+      if (layout !== undefined && all.length > 0) {
+        const tally = (list: readonly OwnMind[]): JsonObject => ({ count: list.length, one: list.length === 1, tokens: list.reduce((sum, m) => sum + m.tokens, 0) });
+        const whole = { ...head, ...tally(all) };
+        const line = (m: OwnMind): JsonObject => ({ id: m.item.id, text: m.item.fields.text ?? "", ...(m.item.fields.about !== undefined ? { about: m.item.fields.about } : {}) });
+        const wholeOf = (k: number): ViewFields => ({ ...whole, ...Object.fromEntries(MIND_KINDS.map((kind) => [kind, listed(all.slice(0, k).filter((m) => m.item.fields.kind === kind).map(line))])) });
+        const most = name === "mind" && own !== null && shows(layout, head, "rest", REST_SAMPLE) ? own.mindTokens : null;
+        const held = newestWithin(all.length, most, (k) => input.tokens(layout.render(wholeOf(k)).text.trimEnd()));
+        const rest = all.slice(held);
+        const restLine = (m: OwnMind): JsonObject => ({ id: m.item.id, kind: m.item.fields.kind ?? "", tokens: m.tokens, first: firstLine(typeof m.item.fields.text === "string" ? m.item.fields.text : "") ?? "" });
+        fields = { ...wholeOf(held), ...(rest.length > 0 ? { rest: { ...tally(rest), items: rest.map(restLine) } } : {}) };
+      }
     } else if (name === "what-comes-to-mind") {
       const layout = input.layouts[name];
       const people = input.present.filter((p) => nameKey(p) !== nameKey(character.name));
