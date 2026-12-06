@@ -114,18 +114,20 @@ export function playerMindOf(read: Pick<ConfigRead, "value">): boolean {
 
 /**
  * What a character's own agent is handed whole of its record when it starts (plan 3.2 §6.4), each a size in tokens that takes `~`
- * for all of it: the newest of what it has perceived and not taken in, and its old mind files. Nothing is cut to fit: what passes
- * a size waits whole, counted in a line of its view and listed in the character's outline, one `self_read` call away.
+ * for all of it: the newest of what it has perceived and not taken in, the newest of what is on its mind, and its old mind files.
+ * Nothing is cut to fit: what passes a size waits whole, counted in a line of its view and listed, one `self_read` call away.
  */
 export interface CastStart {
   /** Tokens of the newest perceptions not yet taken in that are handed over whole; null: all of them. */
   newlyPerceivedTokens: number | null;
+  /** Tokens of what is on the character's mind that are handed over whole, the newest touched first; null: all of it. */
+  mindTokens: number | null;
   /** Tokens of the old mind files not yet filed that are handed over whole; null: every one. */
   importedTokens: number | null;
 }
 
-/** The sizes of a character's start, as shipped: ordinary play hands every perception over whole, and a backlog waits in the outline; an old mind file is listed, never loaded. */
-export const CAST_START_DEFAULTS: Readonly<CastStart> = Object.freeze({ newlyPerceivedTokens: 6000, importedTokens: 0 });
+/** The sizes of a character's start, as shipped: ordinary play hands every perception over whole, and a backlog waits in the outline; a mind's newest whole and the rest listed; an old mind file is listed, never loaded. */
+export const CAST_START_DEFAULTS: Readonly<CastStart> = Object.freeze({ newlyPerceivedTokens: 6000, mindTokens: 1500, importedTokens: 0 });
 
 /** Each size of a character's start as a config file writes it, under `cast:`. */
 export const CAST_START_DEFS = {
@@ -138,6 +140,17 @@ export const CAST_START_DEFS = {
     perConnection: false,
     name: "Newest perceptions a character starts with",
     about: "Tokens of what a character has perceived and not yet taken in that its own agent is handed whole when it starts, the newest first. Nothing is cut to fit: what passes this waits whole, counted in a line with its size and listed in the character's outline, and the character opens it with self_read. An agent whose definition holds no self_read is handed all of it, since it could not open what waits. None: all of it is handed over on every start, however much waits.",
+    effect: "turn",
+  },
+  mindTokens: {
+    key: "cast.mindTokens",
+    default: CAST_START_DEFAULTS.mindTokens,
+    takes: { type: "whole", least: 0 },
+    orNone: true,
+    none: "all of it whole",
+    perConnection: false,
+    name: "What is on a character's mind, shown whole",
+    about: "Tokens of what is on a character's mind that its own agent is handed whole, the newest first, each time its mind has changed. Nothing is cut to fit: what passes this is listed, one line each with its id and its size, and the character opens it with self_read. An agent whose definition holds no self_read is handed all of it. None: all of it whole.",
     effect: "turn",
   },
   importedTokens: {
@@ -155,7 +168,11 @@ export const CAST_START_DEFS = {
 
 /** The sizes of a character's start, as the levels set them. */
 export function castStartOf(read: Pick<ConfigRead, "value">): CastStart {
-  return { newlyPerceivedTokens: read.value(CAST_START_DEFS.newlyPerceivedTokens) as number | null, importedTokens: read.value(CAST_START_DEFS.importedTokens) as number | null };
+  return {
+    newlyPerceivedTokens: read.value(CAST_START_DEFS.newlyPerceivedTokens) as number | null,
+    mindTokens: read.value(CAST_START_DEFS.mindTokens) as number | null,
+    importedTokens: read.value(CAST_START_DEFS.importedTokens) as number | null,
+  };
 }
 
 /**

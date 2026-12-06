@@ -56,7 +56,7 @@ What they hide:
 {{/hiding}}
 {{#rest}}
 
-Set down earlier, and not shown whole here: {{count}} {{#one}}thing{{/one}}{{^one}}things{{/one}}, {{tokens}} tokens. self_read reads them: part mind; with an id, that one whole.
+Set down earlier, and not shown whole here: {{count}} {{#one}}thing{{/one}}{{^one}}things{{/one}}, {{tokens}} tokens. self_read reads them: who {{name}}, part mind; with an id, that one whole.
 {{#rest.items}}
 - [{{id}}] {{kind}}, {{tokens}} tokens: {{first}}
 {{/rest.items}}

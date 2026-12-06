@@ -29,7 +29,7 @@ import { fileName, importedFiles, importedText, isFiled } from "./imported";
 import { type CastClock, datedAt } from "./kit";
 import { untakenPerceptions } from "./memory";
 import { perceivedTurn } from "./perceive";
-import { awayItemId, type CastItem, type CastRecord, castingInForce, type Character, findCharacter, nameKey, RELATIONSHIP_DIMENSIONS } from "./record";
+import { awayItemId, type CastItem, type CastRecord, castingInForce, type Character, findCharacter, MIND_KINDS, nameKey, RELATIONSHIP_DIMENSIONS } from "./record";
 import { towardName } from "./refs";
 import { personNamed, personOfCharacter, worldAt } from "./secrets";
 import type { Layout } from "./views";
@@ -95,6 +95,32 @@ export function untakenSized(reading: Pick<OwnReading, "record" | "clock">, char
     const view = ownPerception(reading, item);
     return { item, view, tokens: tokens(JSON.stringify(view)) };
   });
+}
+
+/** A thing on a character's mind, as its own agent reads it (`mindSized`). */
+export interface OwnMind {
+  item: CastItem;
+  /** The thing whole: its id, its fields as written, and its date in story time where the clock shows one. */
+  whole: JsonObject;
+  /** The size of `whole`, in tokens as the chat counts them. */
+  tokens: number;
+}
+
+/**
+ * What is on a character's mind now, of the kinds a mind holds (a file carried from an older telling is none of them), the newest
+ * touched first: the thing whose latest write took effect last leads. Each whole as `self_read` gives it, and sized as it is: what
+ * the `mind` view lays out, cuts at its size and lists, and what a line's count and size are made of, so that they agree.
+ */
+export function mindSized(reading: Pick<OwnReading, "record" | "clock">, character: string, tokens: Tokens): OwnMind[] {
+  const latest = (item: CastItem): number => item.rows.at(-1)?.s ?? -1;
+  return reading.record
+    .of(character, "mind")
+    .filter((item) => (MIND_KINDS as readonly unknown[]).includes(item.fields.kind))
+    .sort((a, b) => latest(b) - latest(a))
+    .map((item) => {
+      const whole: JsonObject = { id: item.id, ...item.fields, ...datedAt(reading.clock, item.at) };
+      return { item, whole, tokens: tokens(JSON.stringify(whole)) };
+    });
 }
 
 /**
