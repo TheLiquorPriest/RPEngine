@@ -24,7 +24,7 @@ import { castingInForce } from "../cast/record";
 import { anyWaits, isFor, jobsAt, recordWaits, waitsUnasked } from "../cast/waiting";
 import { textOf } from "../iface/texts";
 import { ENSEMBLE_DEFINITION } from "../shared/cast-group";
-import { CAST_JOBS_PART, IN_ORDER_PURPOSE, OWN_JOBS, type OwnPurpose, TAKE_IN_PURPOSE } from "./group-jobs";
+import { CAST_JOBS_PART, IN_ORDER_PURPOSE, isOwnPurpose, OWN_JOBS, type OwnPurpose, TAKE_IN_PURPOSE } from "./group-jobs";
 import { type ConfigRead, portTexts, readConfig } from "../app/config-read";
 import { harnessSettings } from "../app/setting-list";
 import { toldRows } from "./events";
@@ -246,7 +246,7 @@ export function jobOps(deps: JobRoutesDeps) {
    * He starts jobs of the chat, as his own and tied to no turn, in which the agent that plays a character works on its record for
    * `purpose`: one for each character its own session plays (`playerOf`), and one for each group's session for the members of it named.
    * Each name is found as the cast finds it, two names of one character being one. A character whose job was not started is answered
-   * with why: a name the cast does not hold; a job going on at that work for that character; for putting a record in order, a
+   * with why: a name the cast does not hold; a job of either work going on for that character; for putting a record in order, a
    * character no session plays, or one with nothing waiting. A character no session plays is taken in as it always was, by the
    * character definition. One call at a time for a chat, whichever work (`gateOf`): the next reads the jobs this one started.
    */
@@ -280,8 +280,9 @@ export function jobOps(deps: JobRoutesDeps) {
       if (character === null) refused.push({ character: name, why: said("no_character", { who: name }) });
       else if (!characters.has(character.id)) characters.set(character.id, character);
     }
-    // One job going on at a work for a character at a time: a job of its group's session for other members holds nothing back.
-    const work = jobsNow.filter((job) => isGoing(job) && job.for === purpose);
+    // One job going on on a character's record at a time, whichever of the two works: a job of its group's session for other members
+    // holds nothing back, nor does a job of its own agent for anything else.
+    const work = jobsNow.filter((job) => isGoing(job) && isOwnPurpose(job.for));
     const lines = OWN_JOBS[purpose];
     // Whom each job is for, in the order the characters came: a character alone, or a group's members together.
     const units: ({ character: Character } | { group: Group; members: Character[] })[] = [];
@@ -294,10 +295,10 @@ export function jobOps(deps: JobRoutesDeps) {
         refused.push({ character: character.name, why: said("page_in_order_not_played", { who: character.name, ...as }) });
         continue;
       }
-      // A job at that work going on for the character has what waits for it in hand: it is named, before anything is said of what waits.
+      // A job going on for the character has what waits for it in hand: it is named in its own line, before anything is said of what waits.
       const busy = work.find((job) => isFor(job, character, here.playedBy));
       if (busy !== undefined) {
-        refused.push({ character: character.name, why: said(lines.going, { who: character.name, job: busy.id }) });
+        refused.push({ character: character.name, why: said(OWN_JOBS[busy.for as OwnPurpose].going, { who: character.name, job: busy.id }) });
         continue;
       }
       if (purpose === IN_ORDER_PURPOSE && w !== undefined && !anyWaits(w.waits)) {
@@ -502,7 +503,7 @@ export function jobRoutes(deps: JobRoutesDeps) {
       path: "/api/v1/chats/:chat/jobs/take-in",
       access: "page",
       group: "jobs",
-      does: "He starts jobs of the chat, as his own and tied to no turn, in which the agent that plays a character works on its record: a principal's own session (the character definition, playing it), a supporting character's group's session (the ensemble definition, playing the group, one job for the members of it named). For take-in (for left out), it takes in what it has perceived and not yet taken in, briefed by the line take_in, or take_in_members for a group, of `.prompts/cast-jobs.md`; where a great deal waits, its agent hands it out in batches to instances of itself (the setting cast.takeInTokens); a character no session plays is taken in by the character definition, playing it. For in-order, it puts the record in order (takes in what waits, files the carried files, settles the mind), briefed by in_order or in_order_members; all true names every character a session plays that has something waiting (a perception not taken in, a carried file not filed, a mind larger than cast.mindTokens). Each name is found as the cast finds it, and two names of one character start one job. A character whose job was not started is answered with why, in the words of `.prompts/cast-answers.md` or RPE's own: a name the cast does not hold (no_character); a session at that same work already in a job of the chat, which is named (page_take_in_going, page_in_order_going; a job of it for anything else holds nothing back); for in-order, a character no session plays (page_in_order_not_played) or one with nothing waiting (page_in_order_nothing). The others' jobs are started all the same.",
+      does: "He starts jobs of the chat, as his own and tied to no turn, in which the agent that plays a character works on its record: a principal's own session (the character definition, playing it), a supporting character's group's session (the ensemble definition, playing the group, one job for the members of it named). For take-in (for left out), it takes in what it has perceived and not yet taken in, briefed by the line take_in, or take_in_members for a group, of `.prompts/cast-jobs.md`; where a great deal waits, its agent hands it out in batches to instances of itself (the setting cast.takeInTokens); a character no session plays is taken in by the character definition, playing it. For in-order, it puts the record in order (takes in what waits, files the carried files, settles the mind), briefed by in_order or in_order_members; all true names every character a session plays that has something waiting (a perception not taken in, a carried file not filed, a mind larger than cast.mindTokens). Each name is found as the cast finds it, and two names of one character start one job. A character whose job was not started is answered with why, in the words of `.prompts/cast-answers.md` or RPE's own: a name the cast does not hold (no_character); a job of the chat going on for that character, of either work, which is named in its own line (page_take_in_going for a take-in, page_in_order_going for a record being put in order; a job of its session for anything else, or of its group's session for other members, holds nothing back); for in-order, a character no session plays (page_in_order_not_played) or one with nothing waiting (page_in_order_nothing). The others' jobs are started all the same.",
       body: takeInAsk,
       reply: takeInReply,
       handle: ({ user, params, body }) => (body.for === IN_ORDER_PURPOSE ? ops.inOrder(user, params.chat, body.characters ?? [], body.all === true) : ops.takeIn(user, params.chat, body.characters ?? [])),

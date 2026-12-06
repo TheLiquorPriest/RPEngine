@@ -348,3 +348,25 @@ test("a chat the store does not hold answers each name as the cast's own words d
   expect(await ops.inOrder(USER, "chat-nowhere", [MARA], false)).toEqual(nowhere);
   expect(await ops.takeIn(USER, "chat-nowhere", [MARA])).toEqual(nowhere);
 });
+
+test("one job on a character's record at a time, whichever work: a press of either kind while a job of the other goes on for it starts nothing, and says which job has it", async () => {
+  const release = Promise.withResolvers<void>();
+  const held: Answer = async () => {
+    await release.promise;
+    return { pieces: [{ text: "Done." }] };
+  };
+  const b = await openTurnBed({ off: OFF, answers: routed([...VOICED], held, held, 40) });
+  beds.push(b);
+  await play(b, "I ask whether the boat came.");
+  const takeIn = async (characters: string[]): Promise<Pressed> => (await b.page<Pressed>("POST", `/api/v1/chats/${CHAT}/jobs/take-in`, { characters })).body;
+
+  const ordering = await press(b, { characters: [MARA] });
+  const job = ordering.jobs[0]?.job.id ?? "";
+  expect(await takeIn([MARA])).toEqual({ jobs: [], refused: [{ character: MARA, why: `${MARA}'s record is being put in order already in job ${job}, so no second job was started.` }] });
+
+  const taking = await takeIn([ASH]);
+  const other = taking.jobs[0]?.job.id ?? "";
+  expect(await press(b, { characters: [ASH] })).toEqual({ jobs: [], refused: [{ character: ASH, why: `What ${ASH} has perceived is being taken in already in job ${other}, which has what waits in hand, so no second job was started.` }] });
+  release.resolve();
+  await b.until("every job to end", async () => (await b.turns.harness.jobs.list({ user: USER, chat: CHAT })).jobs.every((j) => j.ended !== undefined) || null);
+});
