@@ -236,6 +236,8 @@ export interface CastDeps {
   approvals?: Pick<ApprovalsPort, "permission">;
   /** Settings over `CAST_DEFAULTS`. */
   settings?: Partial<CastSettings>;
+  /** The sizes of a character's start over `CAST_START_DEFAULTS`: what `cast_query` judges a mind grown by (`mindTokens`). */
+  start?: Partial<CastStart>;
   /** A text's tokens at the chat's characters to a token (RPH's `tokens.charsPerToken`): what an answer counts the size of what it names by (plan 3.2 §7.1). Absent: no size is said. */
   tokens?: (text: string) => number;
   /**

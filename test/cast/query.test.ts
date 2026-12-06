@@ -141,9 +141,36 @@ describe("cast_query reads one turn", () => {
   test("without turn, an answer is what it always was: every turn's entries, and the sources and base", async () => {
     const { b } = await threeTurns();
     const data = dataOf(await b.call("cast_query", { who: "Mira" }, null));
-    expect(Object.keys(data)).toEqual(["character", "sources", "base", "growth", "mind", "relationships", "knowledge", "history", "perceptions", "away", "notes"]);
+    expect(Object.keys(data)).toEqual(["character", "sources", "base", "growth", "mind", "relationships", "knowledge", "history", "perceptions", "away", "notes", "waits"]);
     expect(textsOf(data.mind)).toEqual(["The tide is late.", "Ask the ferryman.", "A letter is overdue."]);
     expect(textsOf(data.history)).toEqual(["Left the guild in anger."]);
     expect((data.base as JsonObject).seed).toEqual({ text: "A herbalist who left the guild.", version: 1 });
+  });
+});
+
+describe("cast_query of a character with no part", () => {
+  test("gives what waits on its record: the perceptions not taken in, the carried files not filed by name, and its mind's count and size, with whether it is all handed whole", async () => {
+    const tokens = (text: string): number => Math.ceil(text.length / 4);
+    const b = await openBench({ tokens, start: { mindTokens: 30 } });
+    const turn = await b.t.begin();
+    await b.call("cast_update", { operations: [{ op: "cast", who: "Mira", as: "principal" }] }, turn.id);
+    const mira = charactersOf(b.t.db, USER, [CHAT])[0]?.id ?? "";
+    await b.t.write(
+      turn,
+      [
+        { character: mira, part: "perception", item: null, value: { of: turn.id, reach: "whole", content: "The ferry bell rang." } },
+        { character: mira, part: "mind", item: `imported:${mira}:core.md`, value: { kind: "imported", file: "core.md", text: "# Mira", filed: false } },
+        { character: mira, part: "mind", item: `imported:${mira}:now.md`, value: { kind: "imported", file: "now.md", text: "Waiting.", filed: true } },
+        { character: mira, part: "mind", item: null, value: { kind: "want", text: "To find the guild's ledger before the reeve does." } },
+        { character: mira, part: "mind", item: null, value: { kind: "belief", text: "The reeve reads her letters." } },
+      ],
+      "author",
+    );
+    await b.t.tie(turn);
+    const waits = dataOf(await b.call("cast_query", { who: "Mira" }, null)).waits as JsonObject;
+    expect(waits).toMatchObject({ perceptions: 1, files: ["core.md"], mind: { count: 2, whole: false } });
+    expect((waits.mind as JsonObject).tokens).toBeGreaterThan(30);
+    // Asked of one part, or of one turn, it is not given.
+    expect(dataOf(await b.call("cast_query", { who: "Mira", part: "mind" }, null)).waits).toBeUndefined();
   });
 });
