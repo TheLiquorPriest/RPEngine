@@ -7,7 +7,6 @@ import { decodeCalendarView } from "../../src/packs/calendar/ui/panel";
 import { decodeCastView } from "../../src/packs/castlife/ui/panel";
 import { decodeFinanceView } from "../../src/packs/economy/ui/decode";
 import { decodeGearView } from "../../src/packs/gear/ui/panel";
-import { decodeKnownView } from "../../src/packs/minds/ui/known";
 import { decodeYouView } from "../../src/packs/sheets/ui/panel";
 import { decodeQuestsView } from "../../src/packs/story/ui/panel";
 import { decodeGarageView } from "../../src/packs/vehicles/ui/panel";
@@ -19,7 +18,6 @@ const DECODERS: Record<string, (value: unknown) => unknown> = {
   "castlife.cast": decodeCastView,
   "economy.money": decodeFinanceView,
   "gear.gear": decodeGearView,
-  "minds.known": decodeKnownView,
   "sheets.you": decodeYouView,
   "story.quests": decodeQuestsView,
   "vehicles.garage": decodeGarageView,
