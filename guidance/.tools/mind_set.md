@@ -8,7 +8,7 @@ arguments:
   entries.kind: "attention (what holds it), feeling, belief, want, plan or hiding (what you hide)."
   entries.text: "What it is now, in your own words: a sentence or two. With an id, it stands in place of what was there."
   entries.about: "The people, places, things and topics it is about."
-  entries.from: "The ids of the perceptions or memories it comes from, something you came to see among them."
+  entries.from: "The ids of the memories it comes from, something you came to see among them. A perception is taken in with remember, not by naming it here."
   entries.drop: "true, with its id, when it is no longer on your mind: settled, done, answered, or gone. false to bring it back."
   entries.why: "Why it changed or went, in a few words."
   entries.source: "Where it comes from: its kind alone (prose, lore, author, gm, character, player, default or invented), or an object with the kind in from. lore, message and roll cite an entry, message or roll by id."

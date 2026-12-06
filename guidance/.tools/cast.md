@@ -19,7 +19,7 @@ A character's own tools write its own record, in its own words, as lists in one 
 
     remember {"memories": [{"text": "She went pale at the letter, and I poured her cider as if I had not seen.", "gist": "Pretended not to see her go pale.", "weight": 2, "who": ["Wren"], "from": ["p-4"]}]}
 
-self_read reads a character's own record, for the agent that plays it: `part` one of perceptions, imported, memories, relationships, knowledge, history or game-side (leave it out for every part with its size), then what of it: `id` (with `to`, a range of ids), `day`, `scene`, `name`, `subject` or `tier`, as the part takes, `skip` to read on, and `how` gist for each entry by its gist with the size of the whole.
+self_read reads a character's own record, for the agent that plays it: `part` one of perceptions, imported, mind, memories, relationships, knowledge, history or game-side (leave it out for every part with its size), then what of it: `id` (with `to`, a range of ids), `day`, `scene`, `name`, `subject` or `tier`, as the part takes, `skip` to read on, and `how` gist for each entry by its gist with the size of the whole.
 
     self_read {"part": "perceptions", "day": "Sat 1 Mar 2031", "how": "gist"}
     self_read {"part": "perceptions", "id": "p-4", "to": "p-9"}

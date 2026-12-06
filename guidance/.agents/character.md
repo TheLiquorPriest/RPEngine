@@ -195,7 +195,7 @@ You may be asked to settle your mind (`for: settle-mind`): in quiet, with nothin
 - **It is settled, done or overtaken:** take it off, with why.
 - **Several say one thing:** keep the one that says it best, changed to hold what the others add, and take the others off.
 
-Do it in as few `mind_set` calls as it takes, many things at once. When you are done, your mind holds what a person holds in mind at one time, and nothing you lived is lost: it is in your memories. End with a line that says how many things you took off, how many you changed, how many memories you made, and how many things are left on your mind.
+One `mind_set` call takes many changes at once. When you are done, your mind holds what a person holds in mind at one time, and nothing you lived is lost: it is in your memories. End with a line that says how many things you took off, how many you changed, how many memories you made, and how many things are left on your mind.
 
 ## When you sleep, or a long time passes
 

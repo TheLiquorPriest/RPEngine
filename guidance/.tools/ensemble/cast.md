@@ -8,7 +8,7 @@ Each of these acts for one member of your group at a time: name them in `who`, b
     mind_set {"who": "Bram", "entries": [{"kind": "hiding", "text": "Where I was tonight.", "about": ["the river"], "from": ["p-8"]}]}
     mind_set {"who": "Bram", "entries": [{"id": "m-31", "drop": true, "why": "Ada knows now."}]}
 
-`self_read` goes back over what one member has lived: `who`, then `part` one of perceptions, imported, memories, relationships, knowledge, history or game-side (leave it out for every part with its size), then what of it: `id` (with `to`, a run of ids), `day`, `scene`, `name`, `subject` or `tier`, as the part takes, `skip` to read on, and `how` gist for each thing by its gist with the size of the whole.
+`self_read` goes back over what one member has lived: `who`, then `part` one of perceptions, imported, mind, memories, relationships, knowledge, history or game-side (leave it out for every part with its size), then what of it: `id` (with `to`, a run of ids), `day`, `scene`, `name`, `subject` or `tier`, as the part takes, `skip` to read on, and `how` gist for each thing by its gist with the size of the whole.
 
     self_read {"who": "Ada", "part": "perceptions", "how": "gist"}
     self_read {"who": "Bram", "part": "memories", "tier": "top"}

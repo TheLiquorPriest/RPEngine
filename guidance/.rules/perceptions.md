@@ -37,7 +37,7 @@ A secret whose mark keeps it from a character reaches that character only when t
 
 A perception is what its character is given of what it lived: at its session's next stretch it is given what it perceived since, without being woken for it. A character present and not played this turn is not woken: it lives it at its next stretch.
 
-Its own session then takes it in. A perception is taken in when what its session writes names it: a memory, a mind entry or a relationship that lists it, or a `taken` for one that leaves nothing to remember. Being given it does not take it in, so until its session has written one of these, the reminders of this rule come again.
+Its own session then takes it in. A perception is taken in when its session has written what it keeps of it: a memory that names it, or a `taken` for one that leaves nothing to remember. What happened is kept as a memory and nowhere else; what is on a character's mind is what is live in it now, and is no place to keep an event. Being given a perception does not take it in, so until its session has written one of these, the reminders of this rule come again.
 
 - For a principal who acted this turn, it takes them in right after the reply: the keeper says to its session, at the settle, to take in what it perceived (`say`, `for: take-in`), and does not wait for it.
 - For one who was only present, memory work runs when the scene ends or when it next acts, whichever comes first: at the scene's end, as a job of its session (`job_start` with `agent`, `plays` naming it and `for: take-in`), so that the next turn is not held for it; if it acts first, its session is given the newest of them whole at the start of that stretch, and the earlier ones counted, with the `self_read` call that reads them.

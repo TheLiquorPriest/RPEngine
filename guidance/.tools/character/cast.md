@@ -8,7 +8,7 @@ Each of these keeps what you lived in your own words, as lists, all at once. `re
     mind_set {"entries": [{"kind": "plan", "text": "Ask her about the letter once the bar is empty.", "about": ["Wren"], "from": ["p-4"]}]}
     mind_set {"entries": [{"id": "m-12", "drop": true, "why": "I asked her, and she told me."}, {"id": "m-9", "text": "She is frightened of her brother, not of me."}]}
 
-`self_read` goes back over what you have lived: `part` one of perceptions, imported, memories, relationships, knowledge, history or game-side (leave it out for every part with its size), then what of it: `id` (with `to`, a run of ids), `day`, `scene`, `name`, `subject` or `tier`, as the part takes, `skip` to read on, and `how` gist for each thing by its gist with the size of the whole.
+`self_read` goes back over what you have lived: `part` one of perceptions, imported, mind, memories, relationships, knowledge, history or game-side (leave it out for every part with its size), then what of it: `id` (with `to`, a run of ids), `day`, `scene`, `name`, `subject` or `tier`, as the part takes, `skip` to read on, and `how` gist for each thing by its gist with the size of the whole.
 
     self_read {"part": "perceptions", "day": "Sat 1 Mar 2031", "how": "gist"}
     self_read {"part": "perceptions", "id": "p-4", "to": "p-9"}
