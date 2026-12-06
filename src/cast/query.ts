@@ -11,7 +11,7 @@ import type { JsonObject, JsonValue } from "rp-harness/contract";
 import { oneOf, QUESTION, type Reply, TEXT, WHOLE, YES_NO } from "../iface/kit";
 import { nearestOf } from "../iface/reading";
 import { textOf } from "../iface/texts";
-import { askOf, holdingsFor, minds, whoKnows } from "./knowledge";
+import { askOf, knownOf, minds, secretsShown, whoKnows } from "./knowledge";
 import { baseView, type CastCall, type CastReading, type CastToolSpec, growthOver, itemView, nearOf, readingOr, sourceView, whoView } from "./kit";
 import { perceptionView } from "./perceive";
 import { baseHistory, baseOf, bindingsOf, type CastItem, type CastRecord, castingInForce, castingItemId, castOn, type Character, charactersOf, findCharacter, nameKey, type RowPart } from "./record";
@@ -140,13 +140,18 @@ async function query(args: JsonObject, call: CastCall): Promise<Reply> {
     for (const name of parts) {
       const rowPart = ROWS[name];
       if (rowPart === undefined) continue;
+      // What a character knows, read whole, is the one reading of it (`knownOf`), read apart below in its place among the parts.
+      if (rowPart === "knowledge" && wrote === null) {
+        if (across === null) into[name] = [];
+        continue;
+      }
       const matches = (wrote === null ? reading.record.of(character.id, rowPart, history) : (wrote.get(character.id) ?? []).filter((item) => item.part === rowPart)).filter(
         (item) => (rowPart !== "relationship" || towardThem(item)) && says(item, words) && (rowPart !== "knowledge" || ask.fact === null || item.fields.secret === ask.fact),
       );
       if (across !== null && matches.length === 0) continue;
       held ||= matches.length > 0;
       const shown = matches.slice(skip, skip + call.settings.queryItems);
-      const view = (item: CastItem): JsonObject => (rowPart === "perception" ? { ...perceptionView(reading, item), ...(history ? { history: itemView(reading, item, true).history ?? [] } : {}) } : { ...itemView(reading, item, history), ...(rowPart === "knowledge" ? { kept_in: "cast" } : {}) });
+      const view = (item: CastItem): JsonObject => (rowPart === "perception" ? { ...perceptionView(reading, item), ...(history ? { history: itemView(reading, item, true).history ?? [] } : {}) } : itemView(reading, item, history));
       const spec = gists ? ROW_GISTS[rowPart] : undefined;
       into[name] = shown.map((item) => (spec === undefined ? view(item) : gist(spec, view(item))));
       // What is left out is counted, and sized where a counter is given: an answer that is not the whole says how much more there is.
@@ -179,7 +184,7 @@ async function query(args: JsonObject, call: CastCall): Promise<Reply> {
       return answered({ characters });
     }
     if (part !== "knowledge" && typeof args.secret !== "string") return castList(call, reading, reply);
-    const knowers = whoKnows(call, reading, charactersOf(db, user, reading.chats), ask);
+    const knowers = await whoKnows(call, reading, charactersOf(db, user, reading.chats), ask);
     if (knowers.length === 0) return reply.line("no_knowers", {});
     return reply.data({ knowers });
   }
@@ -213,10 +218,15 @@ async function query(args: JsonObject, call: CastCall): Promise<Reply> {
   }
 
   readRows(character, data, null);
-  // What the minds' own record holds for the world's person it is: the facts it holds and the secrets, each as the minds keep it. It stands outside turns.
-  if (parts.includes("knowledge") && turn === null) {
-    const held = holdingsFor(minds(call), character, ask);
-    if (held.length > 0) data.held = gists ? held.map((h) => gist(GISTS.held, h)) : held;
+  // What it knows, as every reader of it reads it: its rows, what filing its carried notes will carry, and the lore secrets it holds.
+  if (parts.includes("knowledge") && wrote === null) {
+    const ctx = minds(call);
+    const known = await secretsShown(call, ctx, knownOf(reading, ctx, character, ask, { struck: history, secrets: true, row: (item) => itemView(reading, item, history) }));
+    const shown = known.slice(skip, skip + call.settings.queryItems);
+    data.knowledge = gists ? shown.map((k) => gist(GISTS.knowledge, k)) : shown;
+    const rest = known.slice(skip + shown.length);
+    const left = rest.length > 0 ? sizeOf(rest, tokens) : undefined;
+    if (rest.length > 0) more.push({ count: rest.length, part: "knowledge", skip: skip + shown.length, ...(left !== undefined ? { tokens: left } : {}) });
   }
   return answered(data);
 }

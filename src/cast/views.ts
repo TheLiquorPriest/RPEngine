@@ -497,7 +497,7 @@ export async function castViews(names: readonly string[], input: CastViewInput):
           sceneOf: input.scenes?.([...new Set(waiting.map((p) => perceivedTurn(p.item)))]) ?? new Map(),
           memories: memoriesNow(record, character.id, clock?.now ?? null, settings).map((m) => ({ tier: m.tier, tokens: size(memoryView(m, clock)) })),
           absent,
-          knowledge: ownKnowledge(reading, character.id).map(size),
+          knowledge: ownKnowledge(reading, character).map(size),
           history: ownHistory(reading, character.id).map(size),
           // Its old mind files are the `imported` view's to show or list, where that is given beside the outline.
           files: asked.includes("imported") && input.layouts.imported !== undefined ? [] : filesWaiting(reading, character.id, input.tokens),

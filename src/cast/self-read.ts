@@ -124,7 +124,11 @@ function entriesOf(part: ListPart, own: OwnReading, self: Self, call: CastCall):
       });
     }
     case "knowledge":
-      return ownKnowledge(own, self.character.id).map((whole) => ({ id: String(whole.id), whole, at: record.items.get(String(whole.id))?.at ?? null, turn: null, names: [...namesIn(whole.about), ...namesIn(whole.told_by)] }));
+      // A statement filing its carried notes will carry has no row yet, and so no id to be read by.
+      return ownKnowledge(own, self.character).map((whole) => {
+        const id = typeof whole.id === "string" ? whole.id : "";
+        return { id, whole, at: id === "" ? null : (record.items.get(id)?.at ?? null), turn: null, names: [...namesIn(whole.about), ...namesIn(whole.told_by)] };
+      });
     case "history":
       return ownHistory(own, self.character.id).map((whole) => ({ id: String(whole.id), whole, at: record.items.get(String(whole.id))?.at ?? null, turn: null, names: [] }));
   }
@@ -198,7 +202,7 @@ async function selfRead(args: JsonObject, call: CastCall): Promise<Reply> {
         // A perception of its own that it has taken in is no longer read here; any other id is one it does not have, whoever's it is.
         const item = self.reading.record.items.get(id);
         if (name === "perceptions" && item !== undefined && item.part === "perception" && item.character === self.character.id && !item.dropped) return reply.line("own_taken", { id }).fail();
-        return reply.line("own_unknown_id", { part: name, id: JSON.stringify(id), near: textOf(nearIds(id, all.map((entry) => entry.id), self.near)) }).fail();
+        return reply.line("own_unknown_id", { part: name, id: JSON.stringify(id), near: textOf(nearIds(id, all.flatMap((entry) => (entry.id === "" ? [] : [entry.id])), self.near)) }).fail();
       }
       places.push(at);
     }

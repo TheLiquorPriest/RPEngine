@@ -6,6 +6,7 @@
 // already, struck or not, is not carried again, so a second filing writes nothing twice; who holds a lore secret stays in the pack's
 // shape, untouched. Only where the person is certain (`mindsCarried`) is anything carried or closed. Nothing of the pack is deleted.
 
+import type { JsonObject } from "rp-harness/contract";
 import type { ReadContext } from "../engine/registry";
 import type { Reply } from "../iface/kit";
 import type { Stamp } from "../iface/source";
@@ -32,25 +33,34 @@ export interface MindsCarry {
 /** Nothing to carry. */
 const NONE: MindsCarry = { writes: [], events: [] };
 
+/** A statement the pack holds that a character knows, as filing carries it into a row: its fields, and the story time it was learned (null: none kept). */
+export interface CarriedStatement {
+  fact: string;
+  value: JsonObject;
+  at: number | null;
+}
+
 /**
- * What marking `character`'s `minds` notes filed carries at the reading `record` is, read against the world `ctx` the call reads (none:
- * the chat plays no world the store can read, and nothing is carried). A row's story time is its holding's, when it was learned; the
- * plans close at the reading's story time.
+ * What filing `character`'s `minds` notes would carry at the reading `record`, read against the world `ctx` the call reads (none: the
+ * chat plays no world the store can read, and nothing is carried), each as its row will hold it: the fact's own words, how it was
+ * learned, who told it, whether it is believed and how surely, whom it is kept from and what it is about (by the world's names, and by
+ * reference), as `cast_update`'s `knowledge` writes them. What every reading of knowledge shows marked `carried` until the row is
+ * written, and what the row then holds, are one.
  */
-export function mindsCarry(ctx: ReadContext | null, record: CastRecord, character: Pick<Character, "id">): MindsCarry {
+export function carriedStatements(ctx: ReadContext | null, record: CastRecord, character: Pick<Character, "id">): { entity: string | null; statements: CarriedStatement[] } {
   const pending = record.pending(character.id);
   const entity = pending.entity;
-  if (ctx === null || entity === null) return NONE;
+  if (ctx === null || entity === null) return { entity: null, statements: [] };
   const slice = readSlice(ctx.state);
   const held = holdingsOf(slice, entity);
   const facts = factsOf(slice);
   const nameOf = (id: string): string => ctx.state.entities[id]?.name ?? id;
-  const writes = pending.facts.flatMap((fact): CastWrite[] => {
+  const statements = pending.facts.flatMap((fact): CarriedStatement[] => {
     const h = held[fact];
     if (h === undefined) return [];
     const about = facts[fact]?.about ?? [];
     const refs = about.filter((id) => ctx.state.entities[id] !== undefined).map((id) => `entity:${id}`);
-    const value = {
+    const value: JsonObject = {
       text: factText(ctx.world, facts[fact], fact),
       learned: h.how,
       ...(h.by !== null ? { told_by: nameOf(h.by) } : {}),
@@ -60,10 +70,22 @@ export function mindsCarry(ctx: ReadContext | null, record: CastRecord, characte
       ...(about.length > 0 ? { about: about.map(nameOf) } : {}),
       ...(refs.length > 0 ? { about_refs: refs } : {}),
     };
-    return [{ character: character.id, part: "knowledge", item: carriedItemId(character.id, fact), value, ...(Number.isFinite(h.since.at) ? { at: h.since.at } : {}), stamp: IMPORT_STAMP }];
+    return [{ fact, value, at: Number.isFinite(h.since.at) ? h.since.at : null }];
   });
+  return { entity, statements };
+}
+
+/**
+ * What marking `character`'s `minds` notes filed writes beside the mark (`MindsCarry`): a row of each carried statement, at the story
+ * time it was learned (where none was kept, the filing's), and the pack's event that closes each plan it holds open for them, at the
+ * reading's story time.
+ */
+export function mindsCarry(ctx: ReadContext | null, record: CastRecord, character: Pick<Character, "id">): MindsCarry {
+  const { entity, statements } = carriedStatements(ctx, record, character);
+  if (ctx === null || entity === null) return NONE;
+  const writes = statements.map((s): CastWrite => ({ character: character.id, part: "knowledge", item: carriedItemId(character.id, s.fact), value: s.value, ...(s.at !== null ? { at: s.at } : {}), stamp: IMPORT_STAMP }));
   const reason = say("reason_carried");
-  const events = pending.plans.map((plan): LedgerEvent => ({ type: MINDS_EVENTS.plan, data: { entity, plan, status: "dropped", at: ctx.state.clock, reason } }));
+  const events = record.pending(character.id).plans.map((plan): LedgerEvent => ({ type: MINDS_EVENTS.plan, data: { entity, plan, status: "dropped", at: ctx.state.clock, reason } }));
   return { writes, events };
 }
 
