@@ -29,5 +29,8 @@ switches_set: The jobs' switches now stand: {{#off}}all jobs are switched off{{/
 take_in_needs_characters: Nothing was started: give characters, the names or ids of the characters to take in.
 take_in_started: {{n}} {{#one}}job is{{/one}}{{^one}}jobs are{{/one}} started to take in what the characters perceived{{#anyRefused}}; {{refused}} could not be started, and the data says why{{/anyRefused}}.
 take_in_none: No job was started; the data says why for each character.
+settle_needs_characters: Nothing was started: give characters, the names or ids of the characters whose minds to settle, or grown true for every character whose mind has grown past what it is shown whole.
+settle_started: {{n}} {{#one}}job is{{/one}}{{^one}}jobs are{{/one}} started in which {{#one}}a character settles its mind{{/one}}{{^one}}characters settle their minds{{/one}}{{#anyRefused}}; {{refused}} could not be started, and the data says why{{/anyRefused}}.
+settle_none: No job was started; {{#noneGrown}}no character's mind holds more than it is shown whole{{/noneGrown}}{{^noneGrown}}the data says why for each character{{/noneGrown}}.
 refused: RPE did not do it, and nothing was changed: {{why}}
 not_given: RPE gave no bootstrap to this tool, so nothing was done.
