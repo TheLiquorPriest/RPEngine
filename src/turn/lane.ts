@@ -78,7 +78,7 @@ import { afterTurns } from "../store/turn-reads";
 import { RunTimes } from "./spans";
 import { globalConfig, turnSettings, usageRowsKeptDays } from "./settings";
 import { SinceKept } from "./since";
-import { closedScenesAt, countedOn, type SceneRef, scenesAcross, scenesOf, type Stage, stagesAt } from "./stage";
+import { closedScenesAt, countedOn, type SceneRef, scenesAcross, scenesClosedIn, scenesOf, type Stage, stagesAt } from "./stage";
 import { guidanceTexts } from "./texts";
 import { OwnJobs } from "./own-jobs";
 import { Talks } from "./talk";
@@ -716,6 +716,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
         const of = new Map<string, SceneRef | null>();
         return store.afar(() => ({ of: scenesOf(store, user, chat, turns, of), closed: closedScenesAt(store, user, chat, at) }));
       },
+      closedIn: ({ user, chat }, turn) => store.afar(() => scenesClosedIn(store, user, chat, turn)),
       jobs: castJobs,
       playerMind: async (scope) => playerMindOf(readConfig(await portTexts(files, scope), app.log, [CAST_PLAYER_MIND])),
       settings: async (scope) => (await turnSettings(files, scope, app.log)).cast,
@@ -898,8 +899,9 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       const searcher = make({ store, meaning, personPlayed: (at, plays) => lore.personPlayed(at, plays), snippet: async (scope) => (await turnSettings(files, scope, app.log)).gapSnippet });
       return { name: searcher.name, search: (scope: Scope, query: GapQuery) => searcher.search(joined(scope), query) };
     }),
-    // Every fact RPE counts is a chat's: a job of no chat has none of them.
-    facts: { defs: () => facts.defs(), read: async (scope, names) => (scope.chat === undefined ? {} : await facts.read(joined(scope), names)) },
+    // Every fact RPE counts is a chat's: a job of no chat has none of them. Read for the agent RPH names, where it names one: a fact of
+    // what an agent can put right counts that agent's own, and a job's agent reads its job's own world.
+    facts: { defs: () => facts.defs(), read: async (scope, names, agent) => (scope.chat === undefined ? {} : await facts.read(joined(scope), names, agent)) },
     models: app.models,
     // The one home of the decision whether a write goes ahead: each lane Auto, Confirm or Never as he set it for the chat. A continue's held turn is the turn it was joined to.
     approvals: { permission: (scope, lane) => approvals.permission(joined(scope), lane), ask: (scope, ask, signal) => approvals.ask(joined(scope), ask, signal) },

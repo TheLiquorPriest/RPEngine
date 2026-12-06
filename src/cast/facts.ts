@@ -5,11 +5,15 @@
 // (`path.untaken.turns`); who still holds any of a scene that has closed (`scene.untaken`); and for whom story time has passed a sleep, or
 // the setting's hours, since it last dreamt (`dream.due`). All count only turns RPE played: a turn a migration carried owes none of this
 // (§15.2). A perception waits from the turn it was written in, and none waits that a job of the character's own agent has in hand
-// (`waiting.ts`; the jobs are the host's to say). Each counts everyone, grouped by casting, with the names it counts (`names`, and per
-// casting `namesBy`), so a rule's header picks the castings it cares about. Who was on stage, and in which scene each turn was played,
-// is the caller's to say. Code decides nothing about whose perceptions or memories matter, and holds nothing back for any of it: it counts.
+// (`waiting.ts`; the jobs are the host's to say). The facts of what waits to be taken in count only the characters a session plays
+// (`sessionOf`: a principal, a supporting character in a group) and that are not parked, each held row with the address of that session (`session`), since
+// nobody takes in what one no session plays perceived. Each counts everyone so, grouped by casting, with the names it counts (`names`,
+// and per casting `namesBy`), so a rule's header picks the castings it cares about; the rows of a field are every one's, whatever the
+// pick. Who was on stage, and in which scene each turn was played, is the caller's to say. Code decides nothing about whose perceptions
+// or memories matter, and holds nothing back for any of it: it counts.
 // And, for a turn, who on stage cast as principal or supporting has a base that lacks one or more of its six parts (`cast.base.lacking`):
-// an extra has a name and a line and no base, and a character not cast yet has none, so neither is counted.
+// an extra has a name and a line and no base, and a character not cast yet has none, so neither is counted; who on stage belongs to no
+// group (`cast.group.lacking`); and who was in a scene the turn closed and holds no history entry for it (`scene.history.owed`).
 
 import type { FactDef, FactValue, JsonValue, Scope } from "rp-harness/contract";
 import type { Store, UserStore } from "../store";
@@ -17,7 +21,8 @@ import { type CastSettings, castClock } from "./kit";
 import { castAt, type CastAt } from "./path";
 import { perceivedTurn } from "./perceive";
 import type { JsonObject } from "../shared/json";
-import { BASE_PARTS, baseOf, bindingsOf, type Character, castingInForce, CASTINGS, CastRecord, charactersOf, chatLine, findCharacter, nameKey } from "./record";
+import { sessionOf } from "./ensemble";
+import { BASE_PARTS, baseOf, bindingsOf, type Character, castingInForce, CASTINGS, CastRecord, charactersOf, chatLine, findCharacter, groupKey, nameKey } from "./record";
 import { personOfCharacter, worldAt } from "./secrets";
 import { type SourceReader, sourcesNow } from "./sources";
 import { perceptionTokens } from "./take-in";
@@ -30,7 +35,7 @@ type Group = (typeof UNPERCEIVED_GROUPS)[number];
 /** The fields of a count of who is missing a perception: `missing` and what each of its items carries, each turn among them. */
 const MISSING_FIELDS = ["missing", "missing.name", "missing.casting", "missing.turns", "missing.turns.message", "missing.turns.time", "missing.turns.place"];
 /** The fields of a count of who holds perceptions not taken in: `held` and what each of its items carries. */
-const HELD_FIELDS = ["held", "held.name", "held.casting", "held.perceptions", "held.tokens", "held.since", "held.turns"];
+const HELD_FIELDS = ["held", "held.name", "held.casting", "held.session", "held.perceptions", "held.tokens", "held.since", "held.turns"];
 
 /** How a stage was read: the open scene the Author recorded, where the owner's character stands (no scene recorded), or not recorded at all. */
 export type StageHow = "scene" | "owner" | "none";
@@ -81,24 +86,24 @@ export const CAST_FACT_DEFS: readonly FactDef[] = [
   },
   {
     name: "stage.untaken",
-    counts: "Characters on stage this turn (read as stage.unperceived reads it) who hold perceptions their own agent has not taken in, of this turn or any earlier one RPE played, each counted once, by casting. A perception is taken in once a memory, a mind entry or a relationship of the character's own names it as where it came from, or the character says it was taken in with nothing to remember. A perception waits from the turn it was written in, whatever turn it is of, and none waits that a job of the character's own agent has in hand: one going on or waiting to, or ended after this turn began, started after the perception was written. held: each with its casting, how many it holds (perceptions), how large they are as the chat counts tokens (tokens: what its own agent would be handed of them), the reply of the turn the oldest was written in (since; null while that turn's reply is not on the path) and how many turns RPE played since that turn, this one included (turns).",
+    counts: "Characters a session plays (a principal who is not parked; a supporting character in a group) on stage this turn (read as stage.unperceived reads it) who hold perceptions that session has not taken in, of this turn or any earlier one RPE played, each counted once, by casting. A perception is taken in once a memory of the character's own names it as where it came from, or the character says it was taken in with nothing to remember. A perception waits from the turn it was written in, whatever turn it is of, and none waits that a job of the character's own agent has in hand: one going on or waiting to, or ended after this turn began, started after the perception was written. held: each with its casting, the address of the session that plays it (session: @character:<id>, or @ensemble:<group key>), how many it holds (perceptions), how large they are as the chat counts tokens (tokens: what its own agent would be handed of them), the reply of the turn the oldest was written in (since; null while that turn's reply is not on the path) and how many turns RPE played since that turn, this one included (turns).",
     by: [...UNPERCEIVED_GROUPS],
     fields: HELD_FIELDS,
   },
   {
     name: "path.untaken",
-    counts: "Characters who hold perceptions written in earlier turns RPE played on the chat's path that their own agent has not taken in (as stage.untaken says it, a job's in hand left out), each counted once, by casting, whether or not they are on stage now. held: each with its casting, how many of those it holds (perceptions), how large they are (tokens), the reply of the turn the oldest was written in (since) and how many turns RPE played since that turn, the one read included (turns).",
+    counts: "Characters a session plays (a principal who is not parked; a supporting character in a group) who hold perceptions written in earlier turns RPE played on the chat's path that it has not taken in (as stage.untaken says it, a job's in hand left out), each counted once, by casting, whether or not they are on stage now. held: each with its casting, the address of the session that plays it (session: @character:<id>, or @ensemble:<group key>), how many of those it holds (perceptions), how large they are (tokens), the reply of the turn the oldest was written in (since) and how many turns RPE played since that turn, the one read included (turns).",
     by: [...UNPERCEIVED_GROUPS],
     fields: HELD_FIELDS,
   },
   {
     name: "path.untaken.turns",
-    counts: "In turns, not characters: the most turns RPE has played since the turn a perception was written in, of those written in earlier turns that a character still holds without its own agent having taken it in and no job of its agent has in hand, the turn read included (one written in the turn just before reads 1). Each group is the most of the characters of that casting; picking several adds them, so pick one. Perceptions of a scene that has closed are left out: scene.untaken counts those. names: the characters it measures, those of each casting under namesBy.",
+    counts: "In turns, not characters: the most turns RPE has played since the turn a perception was written in, of those written in earlier turns that a character a session plays and who is not parked still holds without that session having taken it in and no job of its agent has in hand, the turn read included (one written in the turn just before reads 1). Each group is the most of the characters of that casting; picking several adds them, so pick one. Perceptions of a scene that has closed are left out: scene.untaken counts those. names: the characters it measures, those of each casting under namesBy.",
     by: [...UNPERCEIVED_GROUPS],
   },
   {
     name: "scene.untaken",
-    counts: "Characters who hold perceptions their own agent has not taken in from turns RPE played in a scene the story record now holds closed, each counted once, by casting. held: each with its casting, how many of those it holds (perceptions), how large they are (tokens), the reply of the turn of the oldest (since) and the scenes they are of (scenes, by title or id).",
+    counts: "Characters a session plays (a principal who is not parked; a supporting character in a group) who hold perceptions it has not taken in from turns RPE played in a scene the story record now holds closed, each counted once, by casting. held: each with its casting, the address of the session that plays it (session: @character:<id>, or @ensemble:<group key>), how many of those it holds (perceptions), how large they are (tokens), the reply of the turn of the oldest (since) and the scenes they are of (scenes, by title or id).",
     by: [...UNPERCEIVED_GROUPS],
     fields: [...HELD_FIELDS, "held.scenes"],
   },
@@ -118,6 +123,17 @@ export const CAST_FACT_DEFS: readonly FactDef[] = [
     counts: "Characters on stage at the turn, cast as principal or supporting, whose base lacks one or more of its six parts (seed, soul, inner_voice, background, appearance, lines): no version of the part, or a latest version with no words; by casting. An extra and one not yet cast have no base and are not counted. lacking: each with the character, its casting and the parts it lacks.",
     by: [...UNPERCEIVED_GROUPS],
     fields: ["lacking", "lacking.who", "lacking.casting", "lacking.parts"],
+  },
+  {
+    name: "cast.group.lacking",
+    counts: "Characters on stage at the turn (read as stage.unperceived reads it) who belong to no group: their casting names none, or a name of no letter or digit; by casting. A supporting character in no group is played by no session.",
+    by: [...UNPERCEIVED_GROUPS],
+  },
+  {
+    name: "scene.history.owed",
+    counts: "Characters named in who of a scene the turn's own writes closed who hold no history entry whose beats name a beat lying in that scene, each counted once, by casting. A scene closed in an earlier turn owes nothing. held: the principals and supporting characters among them, each with its name, its casting and the scenes it is owed for (scenes, by title or id); an extra and one not cast keep no history.",
+    by: [...UNPERCEIVED_GROUPS],
+    fields: ["held", "held.name", "held.casting", "held.scenes"],
   },
   { name: "cast.growth.proposed", counts: "Characters with growth a reflection proposed that the Author has not accepted." },
   {
@@ -168,6 +184,48 @@ function baseLacking(store: Store, scope: Scope, turn: string | null, onStage: r
     return parts.length === 0 ? [] : [{ name: character.name, group, parts: parts.join(", ") }];
   });
   return valueOf(rows, { lacking: rows.map((r) => ({ who: r.name, casting: r.group, parts: r.parts })) });
+}
+
+/** Each of `onStage` that belongs to no group: none named, or a name of no letter or digit, which names no group (`groupsOn`); by casting. */
+function groupLacking(record: CastRecord, onStage: readonly Character[], groupOf: (c: Character) => Group): FactValue {
+  return valueOf(
+    onStage.flatMap((character) => {
+      const group = castingInForce(record, character)?.group ?? null;
+      return group !== null && /[\p{L}\p{N}]/u.test(groupKey(group)) ? [] : [{ name: character.name, group: groupOf(character) }];
+    }),
+  );
+}
+
+/** A scene a turn's writes closed, as the story record holds it at that turn: its id, title, who was in it (by name), and the ids of the beats that lie in it. */
+export interface ClosedScene {
+  id: string;
+  title: string | null;
+  who: string[];
+  beats: string[];
+}
+
+/**
+ * `scene.history.owed`: of `closed`, the scenes the turn read closed, each character its `who` names (as the cast finds the name) who
+ * holds no history entry whose `beats` name a beat lying in that scene; by casting, each once. Its rows (`held`) are the principals and
+ * supporting characters among them, each with its casting and the titles of the scenes it is owed for (its id where it has none).
+ */
+function historyOwed(record: CastRecord, closed: readonly ClosedScene[], named: (said: string) => Character | null, groupOf: (c: Character) => Group): FactValue {
+  const owed = new Map<string, { name: string; group: Group; scenes: string[] }>();
+  for (const scene of closed) {
+    for (const said of scene.who) {
+      const character = named(said);
+      if (character === null) continue;
+      const written = record.of(character.id, "history").some((h) => Array.isArray(h.fields.beats) && h.fields.beats.some((beat) => scene.beats.includes(String(beat))));
+      if (written) continue;
+      const row = owed.get(character.id) ?? { name: character.name, group: groupOf(character), scenes: [] };
+      const title = scene.title ?? scene.id;
+      if (!row.scenes.includes(title)) row.scenes.push(title);
+      owed.set(character.id, row);
+    }
+  }
+  const rows = [...owed.values()];
+  // The rows are those who keep a history: principals and supporting characters. An extra and one not cast keep none.
+  return valueOf(rows, { held: rows.filter((r) => r.group === "principal" || r.group === "supporting").map((r) => ({ name: r.name, casting: r.group, scenes: r.scenes })) });
 }
 
 /** The characters with growth proposed and not accepted on the reading. */
@@ -250,13 +308,15 @@ export function castFacts(deps: {
   settings(scope: Scope): Promise<Pick<CastSettings, "dreamAfterHours">>;
   /** A text's tokens as the chat counts them, for how large what waits is (`held.tokens`); without it the counts say no size. */
   tokens?(scope: Scope): Promise<(text: string) => number>;
+  /** The scenes a turn's own writes closed (`ClosedScene`), from the story record, which the host reads; without it none is read as closed by a turn. */
+  closedIn?(scope: { user: string; chat: string }, turn: string): Promise<readonly ClosedScene[]>;
 }): CastFacts {
   return {
     area: "cast",
     defs: CAST_FACT_DEFS,
     async read(scope, names) {
       const user = deps.store.user(scope.user);
-      const wanted = { stage: names.includes("stage.unperceived"), path: names.includes("path.unperceived"), older: names.includes("cast.base.older"), lacking: names.includes("cast.base.lacking"), proposed: names.includes("cast.growth.proposed"), growthWaits: names.includes("cast.growth.waiting"), mind: names.includes("cast.playerMind") };
+      const wanted = { stage: names.includes("stage.unperceived"), path: names.includes("path.unperceived"), older: names.includes("cast.base.older"), lacking: names.includes("cast.base.lacking"), ungrouped: names.includes("cast.group.lacking"), history: names.includes("scene.history.owed"), proposed: names.includes("cast.growth.proposed"), growthWaits: names.includes("cast.growth.waiting"), mind: names.includes("cast.playerMind") };
       const waits = new Set(WAITING_FACTS.filter((n) => names.includes(n)));
       // His own setting for the chat, whether or not RPE has met it: 1 when his character has a mind.
       const mind: Record<string, FactValue> = wanted.mind ? { "cast.playerMind": await deps.playerMind(scope).then((on): FactValue => ({ count: on ? 1 : 0, names: [on ? "on" : "off"] })) } : {};
@@ -269,6 +329,8 @@ export function castFacts(deps: {
           ...(wanted.older ? { "cast.base.older": { count: 0, names: [], fields: { sources: [] } } } : {}),
           ...(wanted.proposed ? { "cast.growth.proposed": { count: 0, names: [] } } : {}),
           ...(wanted.lacking ? { "cast.base.lacking": valueOf([], { lacking: [] }) } : {}),
+          ...(wanted.ungrouped ? { "cast.group.lacking": valueOf([]) } : {}),
+          ...(wanted.history ? { "scene.history.owed": valueOf([], { held: [] }) } : {}),
           ...(wanted.growthWaits ? { "cast.growth.waiting": valueOf([], { proposed: [] }) } : {}),
           ...mind,
         };
@@ -289,7 +351,7 @@ export function castFacts(deps: {
       const inHand = inHandOf(jobs, at, began, playedByIn(deps.store.db, scope.user, chats));
       const waiting = waits.size === 0 ? [] : waitingOf(record, characters, played, inHand).filter((w) => w.untaken.length > 0 || waits.has("dream.due"));
       const groupOf = (character: Character): Group => castingInForce(record, character)?.as ?? "uncast";
-      const asked = [...(turn !== null && (wanted.stage || wanted.lacking || waits.has("stage.untaken")) ? [turn] : []), ...(wanted.path ? earlier : [])];
+      const asked = [...(turn !== null && (wanted.stage || wanted.lacking || wanted.ungrouped || waits.has("stage.untaken")) ? [turn] : []), ...(wanted.path ? earlier : [])];
       const stage = asked.length === 0 ? new Map<string, StageRead>() : await deps.onStage({ user: scope.user, chat: scope.chat }, asked);
 
       // The turns each character holds a perception of: a turn is theirs, and so is any turn of the same moment (the story's date and
@@ -347,7 +409,11 @@ export function castFacts(deps: {
         const messages = [...new Set(gaps.flatMap((g) => g.turns.map((t) => at.replyOf(t)).filter((m): m is number => m !== null)))].sort((a, b) => a - b);
         values["path.unperceived"] = valueOf(gaps, { messages, read: readsOf(earlier.map((t) => stage.get(t)?.how ?? "none")), missing: missingOf(gaps) });
       }
-      if (waits.size > 0) Object.assign(values, await waitingValues({ deps, scope, at, played, record, waiting, groupOf, waits, busy: (character) => inHand(character).length > 0, onStage: onStageNow }));
+      const addressOf = (character: Character): string | null => {
+        const session = sessionOf(character, castingInForce(record, character));
+        return session === null ? null : `@${session.key}`;
+      };
+      if (waits.size > 0) Object.assign(values, await waitingValues({ deps, scope, at, played, record, waiting, groupOf, waits, busy: (character) => inHand(character).length > 0, onStage: onStageNow, addressOf, parked: (character) => castingInForce(record, character)?.parked === true }));
       if (wanted.older) {
         try {
           values["cast.base.older"] = await baseOlder(deps, scope, chats);
@@ -358,6 +424,8 @@ export function castFacts(deps: {
       if (wanted.proposed) values["cast.growth.proposed"] = growthProposed(record, characters);
       if (wanted.growthWaits) values["cast.growth.waiting"] = growthWaiting(record, characters, at, played, scope.turn ?? null, groupOf);
       if (wanted.lacking) values["cast.base.lacking"] = baseLacking(deps.store, scope, turn, onStageNow, groupOf, await deps.playerMind(scope));
+      if (wanted.ungrouped) values["cast.group.lacking"] = groupLacking(record, onStageNow, groupOf);
+      if (wanted.history) values["scene.history.owed"] = historyOwed(record, turn === null || deps.closedIn === undefined ? [] : await deps.closedIn({ user: scope.user, chat: scope.chat }, turn), characterNamed, groupOf);
       Object.assign(values, mind);
       return values;
     },
@@ -378,6 +446,10 @@ interface WaitingInput {
   onStage: readonly Character[];
   /** Whether a job of the character's own agent has its perceptions in hand at the reading (`InHand`). */
   busy(character: Character): boolean;
+  /** The address of the session that plays a character, as a `say` takes it (`@character:<id>`, `@ensemble:<group key>`); null: none plays it. */
+  addressOf(character: Character): string | null;
+  /** Whether a character's casting parks it: its session rests and is not woken. */
+  parked(character: Character): boolean;
 }
 
 /** The facts of what waits for the characters' own agents, those of `waits` alone. */
@@ -388,18 +460,22 @@ async function waitingValues(input: WaitingInput): Promise<Record<string, FactVa
   const count = (await input.deps.tokens?.(scope)) ?? null;
   const reading = { record: input.record, clock: castClock(input.deps.store, scope.user, scope.chat, scope.turn ?? null) };
   const size = count === null ? null : (item: Untaken["item"]): number => perceptionTokens(reading, item, count);
-  const rowOf = (w: Waiting, untaken: readonly Untaken[], more: JsonObject = {}) => ({ name: w.character.name, group: groupOf(w.character), held: { ...heldOf(at, played, w.character.name, groupOf(w.character), untaken, size), ...more } });
+  // Each row with the address of the session that plays its character (`sessionOf`): what a word or a job for its memory work goes to.
+  const rowOf = (w: Waiting, untaken: readonly Untaken[], more: JsonObject = {}) => ({ name: w.character.name, group: groupOf(w.character), held: { ...heldOf(at, played, w.character.name, groupOf(w.character), untaken, size), session: input.addressOf(w.character) as string, ...more } });
+  // What waits is counted only for the characters a session plays: nobody can take in what one no session plays perceived. Nor for
+  // one parked: its session rests and is not woken; the user's own presses and the job in order still reach it.
+  const playedBy = waiting.filter((w) => input.addressOf(w.character) !== null && !input.parked(w.character));
 
   if (waits.has("stage.untaken")) {
     const here = new Set(input.onStage.map((c) => c.id));
     out["stage.untaken"] = heldValue(
-      waiting.filter((w) => here.has(w.character.id) && w.untaken.length > 0).map((w) => rowOf(w, w.untaken)),
+      playedBy.filter((w) => here.has(w.character.id) && w.untaken.length > 0).map((w) => rowOf(w, w.untaken)),
       "held",
     );
   }
   // Of earlier turns: those of the path before the turn read (a job's, placed on the path, among them).
   const earlierOf = (w: Waiting): Untaken[] => w.untaken.filter((u) => u.turn !== scope.turn);
-  if (waits.has("path.untaken")) out["path.untaken"] = heldValue(waiting.flatMap((w) => (earlierOf(w).length > 0 ? [rowOf(w, earlierOf(w))] : [])), "held");
+  if (waits.has("path.untaken")) out["path.untaken"] = heldValue(playedBy.flatMap((w) => (earlierOf(w).length > 0 ? [rowOf(w, earlierOf(w))] : [])), "held");
 
   if (waits.has("path.untaken.turns") || waits.has("scene.untaken")) {
     // The scene a perception is of is the scene of the turn it is of, whenever it was written. In the path's order, so each state read
@@ -411,7 +487,7 @@ async function waitingValues(input: WaitingInput): Promise<Record<string, FactVa
       return scene !== null && scenes.closed.has(scene.id) ? scene.id : null;
     };
     if (waits.has("path.untaken.turns")) {
-      const measured = waiting.flatMap((w) => {
+      const measured = playedBy.flatMap((w) => {
         const open = earlierOf(w).filter((u) => closedOf(u) === null);
         return open.length === 0 ? [] : [{ name: w.character.name, group: groupOf(w.character), turns: turnsSince(at, played, (open[0] as Untaken).index) }];
       });
@@ -420,7 +496,7 @@ async function waitingValues(input: WaitingInput): Promise<Record<string, FactVa
       out["path.untaken.turns"] = { ...counted, count: Math.max(0, ...measured.map((m) => m.turns)) };
     }
     if (waits.has("scene.untaken")) {
-      const rows = waiting.flatMap((w) => {
+      const rows = playedBy.flatMap((w) => {
         const of = w.untaken.filter((u) => closedOf(u) !== null);
         if (of.length === 0) return [];
         const named = [...new Set(of.map((u) => closedOf(u) as string))].map((id) => scenes.closed.get(id)?.title ?? id);

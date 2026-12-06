@@ -206,7 +206,7 @@ Each file listed as not yet filed is a part of you as an older telling kept it: 
 - **Something true of who you are** that neither who you are nor how you have grown says: say it with `reflect`, as growth you propose, from the memories that bear it out. Setting down who you are is the Author's; you propose.
 - **A file that is about the story's shape and not about you** (your arc in it) is the keeper's to file: leave it, and name it in your last line.
 
-When you have taken from a file everything that is yours to keep, mark it filed: its name in `filed` of a `remember`, alone or beside the memories it gave you. A file marked filed is not put before you again; it stays on your record as it was written. Marking the notes kept of you (`minds`) does two more things for you as it is marked: what that older record held that you know becomes part of what you know, and the plans it still held open for you are closed.
+When you have taken from a file everything that is yours to keep, mark it filed: its name in `filed`, at the top of a `remember` call beside `memories`, or in a call with `filed` alone where the file gave you nothing to keep. A file marked filed is not put before you again; it stays on your record as it was written. Marking the notes kept of you (`minds`) does two more things for you as it is marked: what that older record held that you know becomes part of what you know, and the plans it still held open for you are closed.
 
 ### 3. Settle your mind
 

@@ -29,7 +29,7 @@ import { CHARACTER_STAMP, PROVENANCE_READS, readOwnSource, sourceLines, sourceSh
 import { playsGroup } from "./ensemble";
 import { minds } from "./knowledge";
 import { storyTimeBefore } from "./refs";
-import { listOf, nearOwn, notAnItem, ownIds, readFields, type Self, selfOr, strangers, unchecked } from "./self";
+import { listOf, nearOwn, notAnItem, ownIds, readFields, type Self, selfOr, strangers, topLeft, unchecked } from "./self";
 import { CAST_LANE, ignoredOf, type ItemRead, type Kind, leftOut, needed, type Reads, refused } from "./update";
 
 /** A memory as the character's own answers show it: in full, or as its gist alone, marked faint, once it has faded. */
@@ -53,7 +53,7 @@ const MEMORY_FIELDS = ["text", "gist", "weight", "tone", "who", "about"];
 
 /** `who`: for an ensemble's agent, the member a call acts for (`selfOr`); a character's names it alone, or leaves it out. */
 const RECALL_READS: Reads = { reads: ["cue", "skip", "top", "who"], needs: ["cue"], newNeeds: [] };
-const MEMORY_READS: Reads = { reads: ["id", ...MEMORY_FIELDS, "from", "top", "taken", "when", "filed", ...PROVENANCE_READS], needs: [], newNeeds: ["text", "gist"] };
+const MEMORY_READS: Reads = { reads: ["id", ...MEMORY_FIELDS, "from", "top", "taken", "when", ...PROVENANCE_READS], needs: [], newNeeds: ["text", "gist"] };
 const REFLECT_READS: Reads = { reads: ["from", ...MEMORY_FIELDS, "growth", "top", ...PROVENANCE_READS], needs: ["from", "text", "gist"], newNeeds: [] };
 const DREAM_READS: Reads = { reads: ["keep", "fade", "connect", "who", ...PROVENANCE_READS], needs: [], newNeeds: [] };
 const CONNECTION_READS: Reads = { reads: ["memories", ...MEMORY_FIELDS, ...PROVENANCE_READS], needs: ["memories", "text", "gist"], newNeeds: [] };
@@ -162,10 +162,15 @@ export const RECALL: CastToolSpec = {
 
 // ---------------------------------------------------------------- remember
 
+/** What `remember` reads at the top of a call, besides an ensemble's `who`: the memories, and the carried files the call marks filed. */
+const REMEMBER_TOP = ["memories", "filed"];
+
 async function remember(args: JsonObject, call: CastCall): Promise<Reply> {
   const reply = call.reply();
-  const list = args.memories;
-  if (!Array.isArray(list) || list.length === 0) return reply.line("no_memories_sent", {}).fail();
+  const list = args.memories === undefined || args.memories === null ? [] : args.memories;
+  // The carried files the call names as filed, at its top: a text or a list of texts. A call may do nothing but that.
+  const naming = listOf(args.filed).filter((said) => !(typeof said === "string" && said.trim() === ""));
+  if (!Array.isArray(list) || (list.length === 0 && naming.length === 0)) return reply.line("no_memories_sent", {}).fail();
   const self = selfOr(call, reply, args.who);
   if (self === null) return reply;
   const items: ItemRead[] = [];
@@ -192,9 +197,9 @@ async function remember(args: JsonObject, call: CastCall): Promise<Reply> {
     const it: ItemRead = { n, op: "memory", fatal: [], unread: [], ignored: ignoredOf(given, MEMORY_READS.reads) };
     items.push(it);
     const value: JsonObject = {};
-    readFields(call, it, given, { id: "name", ...memoryKinds(call.settings), from: "texts", top: "flag", taken: "texts", when: "text", filed: "texts" }, value);
+    readFields(call, it, given, { id: "name", ...memoryKinds(call.settings), from: "texts", top: "flag", taken: "texts", when: "text" }, value);
     readOwnSource(call, it, given);
-    const { id, taken, when, filed, ...fields } = value;
+    const { id, taken, when, ...fields } = value;
     if (id !== undefined && strangers(self, "memory", [id]).length > 0) {
       it.fatal.push({ line: "unknown_id", fields: { n, op: "memory", who: self.character.name, part: "memory", id: JSON.stringify(id), near: nearOwn(self, "memory", String(id)) } });
       continue;
@@ -227,9 +232,9 @@ async function remember(args: JsonObject, call: CastCall): Promise<Reply> {
     }
     // A memory that said when it happened, given the perceptions it comes from, is of their moment from now on: its `when` comes off.
     const unsaid = named !== undefined && typeof named.fields.when === "string" && fields.from !== undefined && moment !== undefined;
-    // Nothing to remember: the perceptions are only marked taken in, and are not given again; carried files are only marked filed; or a
-    // memory's `when` that could not be read leaves it as it is.
-    const only = Object.keys(fields).length === 0 && (taken !== undefined || filed !== undefined || (id !== undefined && typeof when === "string"));
+    // Nothing to remember: the perceptions are only marked taken in, and are not given again; or a memory's `when` that could not be
+    // read leaves it as it is.
+    const only = Object.keys(fields).length === 0 && (taken !== undefined || (id !== undefined && typeof when === "string"));
     if (only) {
       // Nothing of a memory is written.
     } else if (id === undefined) needed(it, ["text", "gist"].filter((f) => fields[f] === undefined));
@@ -238,18 +243,21 @@ async function remember(args: JsonObject, call: CastCall): Promise<Reply> {
       if (!only) numbered.set(writes.length, n);
       if (!only) writes.push({ character: self.character.id, part: "memory", item: (id as string | undefined) ?? null, value: fields, ...((id === undefined || fields.when !== undefined || unsaid) && moment !== undefined ? { at: moment } : {}), ...(unsaid ? { unset: ["when"] } : {}), ...stampOn(it.prov) });
       for (const p of taken === undefined ? [] : ownIds(self, it, "perception", "taken", taken, false)) writes.push({ character: self.character.id, part: "perception", item: p, value: { taken: true }, ...stampOn(it.prov) });
-      // Each carried file named that waits to be filed is marked filed, once whatever names it; one that is none of theirs, or filed already, is said.
-      for (const said of Array.isArray(filed) ? filed : []) {
-        const file = typeof said === "string" ? fileNamed(waiting, said) : undefined;
-        if (file === undefined) it.unread.push({ line: "own_no_file", fields: { name: String(said), files: textOf(waiting.map(fileName)) }, kept: true });
-        else if (!filing.includes(file)) {
-          filing.push(file);
-          writes.push({ character: self.character.id, part: "mind", item: file.id, value: { filed: true }, ...stampOn(it.prov) });
-        }
-      }
     }
   }
   if (items.some((it) => it.fatal.length > 0)) return refused(reply, items, () => MEMORY_READS);
+  // Then each carried file the top of the call names that waits to be filed is marked filed, once however often it is named, as the
+  // character's own bookkeeping (no source of the call's is read for it); one that is none of theirs, or filed already, is said.
+  const noFile: string[] = [];
+  for (const said of naming) {
+    const text = typeof said === "string" || typeof said === "number" ? String(said).trim() : null;
+    const file = text === null ? undefined : fileNamed(waiting, text);
+    if (file === undefined) noFile.push(text ?? JSON.stringify(said));
+    else if (!filing.includes(file)) {
+      filing.push(file);
+      writes.push({ character: self.character.id, part: "mind", item: file.id, value: { filed: true }, stamp: CHARACTER_STAMP });
+    }
+  }
   const putting = writes.filter((w) => w.value.top === true);
   const leaving = leavingTop(self, call.settings, new Set(putting.flatMap((w) => (w.item === null ? [] : [w.item]))), putting.filter((w) => w.item === null).length);
   // Marking the older minds pack's notes filed carries the rest of that pack, in the same write: its holdings as rows, its open plans closed.
@@ -259,14 +267,22 @@ async function remember(args: JsonObject, call: CastCall): Promise<Reply> {
     if (carry !== null) recordCarried(call.deps.store, self.writer, carry.events);
     return made;
   }, call.tool);
+  // What still waits to be filed once this call's filing is written.
+  const left = waiting.filter((f) => !filing.includes(f)).map(fileName);
+  // `filed` inside a memory is not read there, and marks nothing: said plainly once for the call, with what still waits, and not named
+  // again among the keys a memory's own line says it was written without.
+  const inside = items.filter((it) => it.ignored.includes("filed"));
+  for (const it of inside) it.ignored = it.ignored.filter((k) => k !== "filed");
+  if (inside.length > 0) reply.report("filed_inside", left.length > 0 ? { files: textOf(left) } : {});
   for (const it of items) leftOut(reply, it, MEMORY_READS.reads);
+  for (const name of noFile) reply.report("own_no_file", { name, files: textOf(waiting.map(fileName)) });
   sourceLines(reply, items);
   saidLeft(reply, call.settings, leaving);
   if (filing.length > 0) {
-    const left = waiting.filter((f) => !filing.includes(f)).map(fileName);
     reply.line("own_filed", { who: self.character.name, files: textOf(filing.map(fileName)), count: filing.length, ...(filing.length === 1 ? { one: true } : {}), ...(left.length > 0 ? { left: textOf(left) } : {}) });
   }
   if (carry !== null) carriedLines(reply, self.character.name, carry);
+  topLeft(call, reply, args, REMEMBER_TOP);
   const written = rows.slice(0, writes.length);
   const shown = after(call, reply, self, new Map(written.map((r, i) => [r.item, writes[i]])));
   if (shown === null) return reply;
@@ -278,7 +294,7 @@ export const REMEMBER: CastToolSpec = {
   family: "cast",
   tier: "write",
   lane: CAST_LANE,
-  properties: { who: {}, memories: { type: "array", items: { type: "object", properties: unchecked(MEMORY_READS.reads) } } },
+  properties: { who: {}, memories: { type: "array", items: { type: "object", properties: unchecked(MEMORY_READS.reads) } }, filed: {} },
   required: [],
   example: { memories: [{ text: "She went pale at the letter, and I poured her cider as if I had not seen.", gist: "Pretended not to see her go pale.", weight: 2, tone: "ashamed", who: ["Wren"], about: ["the letter"], from: ["p-4"] }] },
   run: remember,

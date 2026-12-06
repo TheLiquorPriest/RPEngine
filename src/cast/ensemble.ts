@@ -94,16 +94,34 @@ export function playedAt(store: Store, scope: { user: string; chat?: string; tur
 /** The session that plays a character: its own, or its group's. */
 export type Player = { character: Character } | { group: Group };
 
+/** The standing session a character's casting puts it in: its key, and the definition that plays it. */
+export interface SessionOf {
+  key: string;
+  definition: "character" | "ensemble";
+}
+
 /**
- * The session that plays a character on a reading, the one place it is decided: a principal is played by its own (`character:<id>`), a
- * supporting character with a group by its group's (`ensemble:<key>`). Anyone else (an extra, a supporting character with no group,
- * one not cast) is played by no session of its own: null. `characters` are the chat line's, from which a group's members are read.
+ * The session that plays a character with this casting, the one decision of who plays whom: a principal is played by its own
+ * (`character:<id>`), a supporting character with a group by its group's (`ensemble:<key>`, a group whose name holds a letter or a
+ * digit). Anyone else (an extra, a supporting character in no group, one not cast) is played by no session: null.
+ */
+export function sessionOf(character: Pick<Character, "id">, casting: Pick<Member, "as" | "group"> | null): SessionOf | null {
+  if (casting?.as === "principal") return { key: `character:${character.id}`, definition: "character" };
+  if (casting?.as !== "supporting" || casting.group === null) return null;
+  const key = groupKey(casting.group);
+  return /[\p{L}\p{N}]/u.test(key) ? { key: `ensemble:${key}`, definition: "ensemble" } : null;
+}
+
+/**
+ * The session that plays a character on a reading (`sessionOf`), with the group it plays where it is a group's. `characters` are the
+ * chat line's, from which a group's members are read.
  */
 export function playerOf(record: CastRecord, characters: readonly Character[], character: Character): Player | null {
   const casting = castingInForce(record, character);
-  if (casting?.as === "principal") return { character };
-  if (casting?.as !== "supporting" || casting.group === null) return null;
-  const group = groupsOn(record, characters).get(groupKey(casting.group));
+  const session = sessionOf(character, casting);
+  if (session === null) return null;
+  if (session.definition === "character") return { character };
+  const group = casting?.group == null ? undefined : groupsOn(record, characters).get(groupKey(casting.group));
   return group === undefined ? null : { group };
 }
 
