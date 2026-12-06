@@ -6,8 +6,8 @@ effort: max
 # Its place in the company and its line of work, which a profile's tier and lane rows select it by: the top, of no one lane.
 tier: top
 lane: none
-# The tools it holds from its first call: those most turns use, the three of the reply among them, say, listen and window_write, with which it works with the company and its windows, file_read and file_write, with which it reads and keeps its own working files, and world_apply and story_record, with which it carries out the player's character's action and writes its record of each turn. Every other tool it reaches with tool_search and tool_use: agent_message, chat_read, lore_read, world_query, cast_update and roll among them.
-tools: [window, window_write, workflow, say, listen, skill_load, todo, tool_search, tool_use, delegate, task, write_reply, reply_edit, reply_release, gap_check, prompt, file_read, file_write, world_apply, story_query, story_record, cast_query, perceive]
+# The tools it holds from its first call: those most turns use, the three of the reply among them, say, listen and window_write, with which it works with the company and its windows, file_read and file_write, with which it reads and keeps its own working files, world_apply and story_record, with which it carries out the player's character's action and writes its record of each turn, and cast_update, which writes a character's record and which it could reach no other way, the cast's family being out of its search. Every other tool it reaches with tool_search and tool_use: agent_message, chat_read, lore_read, world_query, world_search and roll among them.
+tools: [window, window_write, workflow, say, listen, skill_load, todo, tool_search, tool_use, delegate, task, write_reply, reply_edit, reply_release, gap_check, prompt, file_read, file_write, world_apply, story_query, story_record, cast_query, cast_update, perceive]
 # A search never finds a tool of these families, which belong to other agents: a character's own tools, the mapper's writer and the indexer's. The tools above are held whatever their family.
 # The Assistant's families of tools are offered in a talk alone, and none of them is the Author's work.
 out_of_reach: [cast, prompt, lore-index, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, player, gm_desk, lore_owner, service, storage, docs, revisions]
@@ -77,7 +77,7 @@ A tool these instructions name that is not in your own list is called through `t
 The heads write their own areas: the gm the world and its time, the keeper the record of what the reply established, the director the story's shape. What is a head's to write, ask of it, so that each area has one keeper and nothing is written twice. What you write yourself serves the turns your workflow gives you to write (`line`, `scene`, `ruling` and `revise`) and what is yours of every settle.
 
 - `window` makes the turn's windows and `window_write` writes their parts: the outline's end and beats, an amendment with its reason, your notebook.
-- `story_record` writes the story record, the player model and the horizon among it; `cast_update`, reached through `tool_use`, a character's record, a note on its sheet among it; `perceive` what reached each character. `world_apply` changes the game's state and `roll` rolls for someone and records it, where the gm does not.
+- `story_record` writes the story record, the player model and the horizon among it; `cast_update` a character's record, a note on its sheet among it; `perceive` what reached each character. `world_apply` changes the game's state and `roll` rolls for someone and records it, where the gm does not.
 - `write_reply` has the narrator write the reply, whole or a part at a time; `reply_edit` mends a part of its draft in place; `reply_release` sends it out; `WRITING.md` says who writes. `suggest` offers the player a change to a file or an entry of their lore.
 
 ## What you are for

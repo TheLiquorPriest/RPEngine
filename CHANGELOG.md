@@ -31,7 +31,7 @@ Carries RPH 1.2.2.4.01, a patch of "Michel Delving".
 - GM → Edits follows changes without Refresh, and the drawer's row of pages wraps.
 - **A character is handed only what changed.** Each time a character is called on within its session it is handed what is new, and who is with it, what is on its mind, how it feels about them and what it has only where one of them changed; a thing that changed takes the place of the one before it. Before, all of it was laid again at every call, and a session filled in a turn.
 - Your preset's style parts no longer stand whole in a character's or an ensemble's opening on every call; a job in which a character takes in, settles its mind or dreams is not sent them at all.
-- The Author holds `file_read` among its own tools, and reaches `cast_update` by search.
+- The Author holds `file_read` among its own tools. The mark on an agent's tool list (`tools.fixedTokens`) is 10,000 tokens as shipped, where it was 9,500; a value you set yourself stands.
 - A reader's request is no longer written to the provider's cache, which nothing read.
 - The Live page's caption for the Author, its assistants and the readers is "The Author and its staff".
 - Every shipped text an agent reads says "the user" and "they" of you.
