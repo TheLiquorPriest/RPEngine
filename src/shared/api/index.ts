@@ -7341,6 +7341,16 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
+  /** Makes one test search on the saved web search provider and says whether it answered and, where it did not, why. Changes nothing. */
+  "POST /api/v1/connections/web/test": {
+    params: Record<string, never>;
+    query: Record<string, never>;
+    body: undefined;
+    reply: { ok: boolean; ms: number; said: string | null };
+    paged: false;
+    long: false;
+    joined: false;
+  };
   /** The extension's word that a new app file has arrived, with the hash stated for it, answered at once: after the answer RPE reads the source it was set up from, takes the build only when every file matches, starts it for real on a scratch copy of its data, and swaps onto it once no turn or job runs; the Runtime page shows each stage. */
   "POST /api/v1/ext/arrived": {
     params: Record<string, never>;
