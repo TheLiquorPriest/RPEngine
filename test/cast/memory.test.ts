@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { AgentRef, JsonObject } from "rp-harness/contract";
 import { CAST_DEFAULTS, type CastSettings } from "../../src/cast/kit";
-import { memoriesNow, type MemoryNow } from "../../src/cast/memory";
+import { memoriesNow, type MemoryNow, untakenPerceptions } from "../../src/cast/memory";
 import { settingClock } from "../../src/store/blank";
 import { engine, tick } from "../store/fixtures";
 import { type Bench, dataOf, openBench, texts, wordsFromFiles } from "./rig";
@@ -200,6 +200,28 @@ describe("a character's memory", () => {
     const accepted = await b.call("cast_update", { operations: [{ op: "growth", who: "Bram", id: String(data.proposed_growth), accept: true }] }, turn.id);
     expect(accepted.error).toBeUndefined();
     expect(await growth()).toEqual([expect.objectContaining({ proposed: false, text: "Reads every seal before he passes a letter on." })]);
+  });
+
+  test("a perception is taken in by a memory that names it or by the mark that nothing is to be remembered; a mind entry or a relationship that names it takes nothing in", async () => {
+    const b = await openBench();
+    const first = await bram(b);
+    const turn = await b.t.begin();
+    const more = await b.call("perceive", { perceptions: [{ who: "Bram", reach: "whole", content: "Hale counts the coins twice." }, { who: "Bram", reach: "whole", content: "The cellar door is open." }] }, turn.id);
+    const [second, third] = (dataOf(more).perceptions as JsonObject[]).map((p) => String(p.id));
+    await b.t.tie(turn);
+    const id = b.t.record().items.values().find((i) => i.part === "casting")?.character ?? "";
+    const waiting = (): string[] => untakenPerceptions(b.t.record(), id).map((p) => p.id);
+
+    const named = await b.t.begin();
+    expect((await b.call("mind_set", { entries: [{ kind: "attention", text: "Wren's face at the letter.", from: [first] }] }, named.id, BRAM)).error).toBeUndefined();
+    expect((await b.call("relate", { relationships: [{ with: "Hale", text: "Counts too carefully.", from: [second] }] }, named.id, BRAM)).error).toBeUndefined();
+    await b.t.tie(named);
+    // What the mind entry and the relationship name stays theirs as written, and still waits.
+    expect(b.t.record().items.values().find((i) => i.part === "mind")?.fields.from).toEqual([first]);
+    expect(waiting()).toEqual([first, second, third]);
+
+    await remember(b, [{ text: "Wren went pale at a letter.", gist: "Wren went pale.", from: [first] }, { taken: [second] }]);
+    expect(waiting()).toEqual([third]);
   });
 
   test("a memory written in a turn is gone once that turn is swiped, and back when the swipe is shown again; an agent that plays no one has no memory to write", async () => {
