@@ -5527,6 +5527,21 @@ export interface CarriedBootstrap {
 }
 ```
 
+### `CarriedKnowledgeRow`
+
+A statement of what the character knows that the older minds pack of an earlier build holds, and that marking its notes (`minds`) filed carries into an entry of its own: no entry yet, so no id, and nothing to change or strike.
+
+```ts
+export interface CarriedKnowledgeRow {
+  /** Always true: recorded by an earlier build, not yet an entry. */
+  carried: boolean;
+  /** Its fields as the entry will hold them: its words (`text`), how it was learned, who told it, whether it is believed and how surely, whom it is kept from, what it is about. */
+  fields: { [key: string]: JsonValue };
+  /** Story time it was learned, as the engine shows a time; null where none is kept or the chat shows none. */
+  date: string | null;
+}
+```
+
 ### `CarriedText`
 
 One text an old engine's record of a reply names, kept word for word beside its turn: the part of the record that names it, where it was in today's user storage, and its words (null where today's clean-up had removed it).
@@ -5798,7 +5813,7 @@ export interface CharacterReply {
   mind: EntryItems;
   memories: MemoryItems;
   relationships: EntryItems;
-  knowledge: EntryItems;
+  knowledge: KnowledgeItems;
   history: EntryItems;
   perceptions: PerceptionItems;
   files: MindFileItems;
@@ -7530,6 +7545,24 @@ export interface KeyMade {
   made: number;
   /** When it runs out, epoch milliseconds; null: it has no end. */
   ends: number | null;
+}
+```
+
+### `KnowledgeItems`
+
+What the character knows: its entries, bounded as the entries are, then the statements an earlier build holds that are not entries yet (`carried`), each listed after them.
+
+```ts
+export interface KnowledgeItems {
+  items: EntryRow[];
+  /** How many the record holds in all. */
+  total: number;
+  /** How many older ones are left out before what is given. */
+  before: number;
+  /** How many newer ones are left out after it. */
+  after: number;
+  /** The statements carried from an earlier build that have no entry yet, in the order of their facts. */
+  carried: CarriedKnowledgeRow[];
 }
 ```
 
