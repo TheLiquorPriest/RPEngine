@@ -71,7 +71,7 @@ describe("the Cast page", () => {
     expect(text).toContain("Odile Holt");
     expect(text).toContain("principal, pinned by you");
     expect(text).toContain("Runs the ferry, owes nobody.");
-    expect(text).toContain("carried by the migration, and played on RPE · mind 1 (1 struck) · memories 2 · knowledge 1 · perceptions 1 · carried mind files 2 (1 filed) · 1 perception its own agent has not taken in, the oldest of message 4 (2 turns ago) · never dreamt");
+    expect(text).toContain("carried by the migration, and played on RPE · mind 1 (1 struck) · memories 2 · knowledge 1 · perceptions 1 · carried mind files 2 (1 filed) · 1 perception the agent that plays it has not taken in, the oldest of message 4 (2 turns ago) · never dreamt");
     expect(text).toContain("Tobin Reede");
     expect(text).toContain("not cast");
     expect(text).toContain("nothing written yet");
@@ -83,7 +83,7 @@ describe("the Cast page", () => {
   test("a principal opened shows what waits for its own agent, and a press that asks first, saying what it runs and on which connection, then starts it", () => {
     const opened = { list: CAST, open: ODILE.id, character: ODILE_RECORD };
     const first = view(opened);
-    expect(section(first.tree, "waits")).toContain("1 perception its own agent has not taken in, the oldest of message 4 (2 turns ago) · never dreamt");
+    expect(section(first.tree, "waits")).toContain("1 perception the agent that plays it has not taken in, the oldest of message 4 (2 turns ago) · never dreamt");
     press(first.tree, "Have its agent take them in now");
     expect(first.pressed).toEqual([["take in", "ask"]]);
 
@@ -145,7 +145,7 @@ describe("the Cast page", () => {
     const none = { ...ODILE.waits, perceptions: 0, since: null, turns: 0 };
     expect(section(view({ list: CAST, open: ODILE.id, character: ODILE_RECORD }).tree, "waits").startsWith("What waits on its record")).toBe(true);
     // A principal with a perception waiting.
-    expect(sheet(ODILE)).toEqual(["1 perception its own agent has not taken in, the oldest of message 4 (2 turns ago) · never dreamt", "1 perception not taken in, 1 carried file not filed · 2 on its mind, 40 tokens"]);
+    expect(sheet(ODILE)).toEqual(["1 perception the agent that plays it has not taken in, the oldest of message 4 (2 turns ago) · never dreamt", "1 perception not taken in, 1 carried file not filed · 2 on its mind, 40 tokens"]);
     // A principal with none and one carried file: one line, the dream after the counts.
     expect(sheet({ ...ODILE, waits: { ...none, dreamt: { message: 6, date: "4 Thawmonth" } } })).toEqual(["0 perceptions not taken in, 1 carried file not filed · 2 on its mind, 40 tokens · last dreamt at message 6, 4 Thawmonth"]);
     // A supporting member of a group, and an extra, with none.

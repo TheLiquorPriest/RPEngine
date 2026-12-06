@@ -394,14 +394,14 @@ function dreamWords(waits: CastMemberRow["waits"]): string {
   return waits.dreamt === null ? "never dreamt" : `last dreamt${waits.dreamt.message === null ? "" : ` at message ${waits.dreamt.message}`}${waits.dreamt.date === null ? "" : `, ${waits.dreamt.date}`}`;
 }
 
-/** What waits for a character's own agent, in one line: the perceptions it has not taken in and when it last dreamt. Empty for one that is no principal and has nothing waiting. */
+/** What waits for the agent that plays a character (its own, or its group's), in one line: the perceptions it has not taken in and when it last dreamt. Empty for one that is no principal and has nothing waiting. */
 export function waitsWords(member: CastMemberRow): string {
   const { waits } = member;
   if (member.casting?.as !== "principal" && waits.perceptions === 0) return "";
   const held =
     waits.perceptions === 0
       ? "no perception waits to be taken in"
-      : `${counted(waits.perceptions, "perception")} its own agent has not taken in${waits.since === null ? "" : `, the oldest of message ${waits.since}`}${waits.turns === 0 ? "" : ` (${counted(waits.turns, "turn")} ago)`}`;
+      : `${counted(waits.perceptions, "perception")} the agent that plays it has not taken in${waits.since === null ? "" : `, the oldest of message ${waits.since}`}${waits.turns === 0 ? "" : ` (${counted(waits.turns, "turn")} ago)`}`;
   return `${held} · ${dreamWords(waits)}`;
 }
 
