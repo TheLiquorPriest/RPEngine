@@ -247,3 +247,25 @@ describe("self_read, part mind", () => {
     expect(handed[0]?.text).not.toContain("The door");
   });
 });
+
+describe("mind_set's answer", () => {
+  test("ends with how much the mind holds now, sized as self_read sizes it, and what the call added, changed and took off; a call refused holds nothing of it", async () => {
+    const { b, door, till } = await minded();
+    const turn = await b.t.begin();
+    const r = await b.play("mind_set", { entries: [{ id: door, text: "Wren at the door." }, { id: till, drop: true, why: "Counted." }, { kind: "want", text: "A quiet night." }] }, turn.id, BRAM);
+    expect(r.error).toBeUndefined();
+    expect(wordsFromFiles(r)).toBe(true);
+    await b.t.tie(turn);
+    const sized = async (): Promise<number> => (dataOf(await b.call("self_read", { part: "mind" }, null, BRAM)).mind as JsonObject[]).reduce((sum, whole) => sum + tokensOf(JSON.stringify(whole)), 0);
+    expect(texts(r).at(-1)).toBe(`Bram's mind now holds 4 things, ${await sized()} tokens; this call added 1, changed 1, took off 1.`);
+
+    const one = await b.t.begin();
+    const added = await b.play("mind_set", { entries: [{ kind: "belief", text: "The reeve is bluffing." }] }, one.id, BRAM);
+    await b.t.tie(one);
+    expect(texts(added).at(-1)).toBe(`Bram's mind now holds 5 things, ${await sized()} tokens; this call added 1.`);
+
+    const refused = await b.play("mind_set", { entries: [{ id: "m-999", text: "Nothing." }] }, null, BRAM);
+    expect(refused.error).toBe(true);
+    expect(texts(refused).join("\n")).not.toContain("mind now holds");
+  });
+});
