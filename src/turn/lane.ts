@@ -740,7 +740,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       specs: CAST_TOOLS,
       // The cast counts sizes as the chat does, and reads by scene what the story record says of each turn (plan 3.2 §6.4): both are the turn's to hand it. Its near matches are offered as the engine's are, by the chat's settings.
       make: ({ texts, settings, tokens, receipts, asked }) =>
-        castTools({ store, writes: app.writes, files: texts, sources, books: bookTexts(options.books), secretFact: (user, shown) => secretFacts.secretFactOf(user, shown), search: memorySearch, now: () => clock.now(), settings: settings.cast, near: settings.engine, tokens, scenes: ({ user, chat }, at, turns) => scenesAcross(store, user, chat, at, turns), lastUse, ...receipts, ...asked }),
+        castTools({ store, writes: app.writes, files: texts, sources, books: bookTexts(options.books), secretFact: (user, shown) => secretFacts.secretFactOf(user, shown), secretShown: (user, fact, world) => secretFacts.shownSecretId(user, fact, world), search: memorySearch, now: () => clock.now(), settings: settings.cast, near: settings.engine, tokens, scenes: ({ user, chat }, at, turns) => scenesAcross(store, user, chat, at, turns), lastUse, ...receipts, ...asked }),
     },
     { specs: STORY_TOOLS, make: ({ texts, settings, tokens, receipts }) => storyTools({ store, writes: app.writes, files: texts, overlay, settings: settings.story, lastUse, tokens, ...receipts }) },
     { specs: LORE_TOOLS, make: ({ scope }) => loreTools({ index: loreIndex, guidance: loadGuidance(files, scope), log: app.log }) },

@@ -20,6 +20,7 @@
 
 import type { AgentRef, AttachMoment, ChatMessage, ChatPort, JsonObject, JsonValue, Log, Scope } from "rp-harness/contract";
 import type { PromptPart, TemplatePart } from "../app/guidance";
+import { isSinceView, SINCE_VIEWS } from "../cast/since";
 import { newestWithin } from "../cast/zoom";
 import { turnDue, type Say } from "../play/due";
 import { playAnswers } from "../play/service";
@@ -31,19 +32,6 @@ import { RPE_GUIDANCE } from "../tree";
 import { PARTS } from "../turn";
 import { changeSaid } from "../turn/card-words";
 import { jobsEndedBetween } from "../turn/jobs";
-
-/** Each view's name, as a definition's `given:` names it, and the prompt part that lays it out. */
-export const SINCE_VIEWS = {
-  "world:since": "world-since",
-  "story:since": "story-since",
-  "turn:since": "turn-since",
-  "chat:since": "chat-since",
-} as const;
-export type SinceView = keyof typeof SINCE_VIEWS;
-
-export function isSinceView(ref: string): ref is SinceView {
-  return Object.hasOwn(SINCE_VIEWS, ref);
-}
 
 /** How large a view's whole part may be, and how the chat counts tokens, as the chat's levels set them. */
 export interface SinceSizes {

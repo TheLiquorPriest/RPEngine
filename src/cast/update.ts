@@ -46,6 +46,7 @@ import {
   castingInForce,
   castingItemId,
   awayItemId,
+  type CastWrite,
   type CastWriter,
   type CastItem,
   type Character,
@@ -62,6 +63,8 @@ import {
   writeBase,
   writeCast,
 } from "./record";
+import { MINDS_FILE } from "./carried";
+import { carriedLines, type MindsCarry, mindsCarry, recordCarried } from "./carry";
 import { fileName, fileNamed, importedFiles, isFiled } from "./imported";
 import { type Named, namesIn, storyTimeOf, towardOf } from "./refs";
 import { forgetsOf, type HoldingGiven, holdingChanges, personNamed, secretResolver, secretsHeld, secretsLetGo, SecretWorld, worldAt } from "./secrets";
@@ -209,6 +212,8 @@ interface Planned {
   item?: string | null;
   /** For `filed`: the carried mind files it marks filed, by their items' ids. */
   files?: string[];
+  /** For `filed` of the `minds` notes: what marking them carries (`carry.ts`). */
+  carry?: MindsCarry;
   /** A binding's source, and what Lumiverse holds of it now. */
   source?: { kind: SourceKind; ref: string; now: SourceNow | null };
   /** For a base: each bound source's revision as it was read for this call. */
@@ -599,6 +604,8 @@ async function readOp(r: Reading, n: number, raw: JsonValue): Promise<OpRead> {
       (named.length === 0 ? out.fatal : out.unread).push(...said);
       planned.files = named.map((f) => f.id);
       planned.value = { files: named.map(fileName), ...(value.drop === true ? { drop: true } : {}) };
+      // Marking the older minds pack's notes filed carries the rest of that pack with it; marking them unfiled takes nothing back.
+      if (value.drop !== true && named.some((f) => fileName(f) === MINDS_FILE)) planned.carry = mindsCarry(r.ctx(), r.cast.record, character);
       return out;
     }
   }
@@ -660,6 +667,8 @@ async function update(args: JsonObject, call: CastCall): Promise<Reply> {
     const target = u.writeTarget({ chat: scope.chat, turn, job });
     if (world.facts.length > 0) u.record(target, holdingChanges(world.facts, CAST_LANE, call.agent.id, job).map((c) => ({ ...c, ...LORE_STAMP })));
     const items = new Map<number, string>();
+    // What filing a character's notes carries is written once a call, whatever names them twice.
+    const carried = new Set<string>();
     for (const p of planned) {
       const id = ids.get(p.character) ?? p.character;
       if (p.op === "bind" && p.source !== undefined) {
@@ -668,11 +677,10 @@ async function update(args: JsonObject, call: CastCall): Promise<Reply> {
       } else if (p.op === "base") {
         writeBase(db, { user, chat: scope.chat, turn, by, agent: call.agent.id, now }, id, p.value as Partial<Record<BasePart, string>>, p.seen ?? {});
       } else if (p.op === "filed" && p.files !== undefined) {
-        writeCast(
-          store,
-          writer,
-          p.files.map((item) => ({ character: id, part: "mind", item, value: { filed: p.value.drop !== true }, ...stampOn(p.prov) })),
-        );
+        const carry = p.carry !== undefined && !carried.has(id) ? p.carry : undefined;
+        if (carry !== undefined) carried.add(id);
+        writeCast(store, writer, [...p.files.map((item): CastWrite => ({ character: id, part: "mind", item, value: { filed: p.value.drop !== true }, ...stampOn(p.prov) })), ...(carry?.writes ?? [])]);
+        if (carry !== undefined) recordCarried(store, writer, carry.events);
       } else if (p.part !== undefined) {
         const item = p.part === "casting" ? castingItemId(id) : p.part === "relationship" ? relationshipItemId(id, p.toward ?? (p.value.with as string)) : p.part === "away" ? awayItemId(id) : (p.item ?? null);
         const [row] = writeCast(store, writer, [{ character: id, part: p.part, item, value: p.value, ...stampOn(p.prov) }]);
@@ -695,6 +703,7 @@ async function update(args: JsonObject, call: CastCall): Promise<Reply> {
   if (after === null) return reply;
   const operations: JsonObject[] = [];
   const receipt: JsonObject[] = [];
+  const said = new Set<string>();
   for (const o of ops) {
     leftOut(reply, o, readsOf(o.op as Op).reads);
     sourceLines(reply, [o]);
@@ -724,6 +733,10 @@ async function update(args: JsonObject, call: CastCall): Promise<Reply> {
       }
     } else if (p.op === "filed") {
       done.now = { files: importedFiles(after.record, id).map((f) => ({ file: fileName(f), filed: isFiled(f) })) };
+      if (p.carry !== undefined && !said.has(id)) {
+        said.add(id);
+        carriedLines(reply, p.name, p.carry);
+      }
     } else {
       const itemId = written.items.get(p.n);
       const item = itemId === undefined ? undefined : after.record.items.get(itemId);

@@ -5,6 +5,7 @@
 
 import { describe, expect, test } from "bun:test";
 import type { JsonObject } from "rp-harness/contract";
+import { CAST_DEFAULTS } from "../../src/cast/kit";
 import type { BookReader } from "../../src/cast/secrets";
 import { knowersOf } from "../../src/packs/minds/core/knowledge";
 import { heldSecrets } from "../../src/shared/minds";
@@ -18,6 +19,8 @@ const SECRET = "wi:vale-book:e-7:0";
 const SECRET_LIVE = "book:vale-book/e-7#1";
 const KEY = "wi:vale-book:e-7:1";
 const KEY_LIVE = "book:vale-book/e-7#2";
+/** The ids the lore shows the book's two secrets by. */
+const SHOWN = async (_user: string, fact: string): Promise<string | null> => ({ [SECRET]: "e-7#1", [KEY]: "e-7#2" })[fact] ?? null;
 
 /** The book entries Lumiverse holds, read live; what was read, in order. */
 function shelf(): { read: BookReader; asked: string[] } {
@@ -142,7 +145,7 @@ describe("striking what gave a holding", () => {
   });
 
   test("correcting a perception with what they now know, or the secrets they hold, strikes the knowledge the old version gave and no longer gives, lets its secret go, and says so", async () => {
-    const b = await openBench({ books: shelf().read });
+    const b = await openBench({ books: shelf().read, secretShown: SHOWN });
     await cast(b);
     const first = await b.t.begin();
     const read = await b.call("perceive", { perceptions: [{ who: "Bram", reach: "whole", content: "He reads the letter.", knows: ["The letter is from the reeve.", "Wren had a sealed letter."], secrets: [SECRET] }] }, first.id);
@@ -160,11 +163,17 @@ describe("striking what gave a holding", () => {
     expect(c?.knowledge).toHaveLength(1);
     await b.t.tie(second);
 
+    // His rows, then the one secret he holds now, once, as the lore shows it; the secret he no longer holds is nowhere in his answer.
     const known = dataOf(await b.call("cast_query", { who: "Bram", part: "knowledge" }, null)).knowledge as JsonObject[];
-    expect(known.map((k) => [k.id, k.text ?? k.secret])).toEqual([
+    expect(known.map((k) => [k.id ?? null, k.text ?? k.secret])).toEqual([
       [sealed, "Wren had a sealed letter."],
       [(c?.knowledge as string[])[0], KEY],
+      [null, "Odile keeps the only key."],
     ]);
+    expect(known.filter((k) => k.held === true)).toEqual([{ fact: KEY, secret: "e-7#2", text: "Odile keeps the only key.", learned: "witnessed", belief: "true", sure: CAST_DEFAULTS.secretConfidence, held: true }]);
+    expect(JSON.stringify(known)).not.toContain(SECRET);
+    // Who holds no secret is answered with its rows alone.
+    expect(dataOf(await b.call("cast_query", { who: "Wren", part: "knowledge" }, null)).knowledge).toEqual([]);
     expect(heldSecrets(minds(b), "bram").lore).toEqual([KEY_LIVE]);
     expect(knowersOf(minds(b) as never, SECRET)).toEqual([]);
 
@@ -173,7 +182,8 @@ describe("striking what gave a holding", () => {
     const again = await b.call("perceive", { perceptions: [{ who: "Bram", id: String(p?.id), moment: "At the bar" }] }, third.id);
     expect((dataOf(again).perceptions as JsonObject[])[0]).not.toHaveProperty("struck");
     await b.t.tie(third);
-    expect(dataOf(await b.call("cast_query", { who: "Bram", part: "knowledge" }, null)).knowledge).toHaveLength(2);
+    // His two rows and the one secret he holds, as they stood.
+    expect(dataOf(await b.call("cast_query", { who: "Bram", part: "knowledge" }, null)).knowledge).toHaveLength(3);
   });
 });
 
@@ -282,7 +292,7 @@ describe("a holding written whole, and held by the character's own person", () =
 
 describe("who knows a thing", () => {
   test("by words or by a secret's id: the character's own statements and what the minds hold for the person it is, each with where it is kept and how it was learned; across the cast, each who knows it", async () => {
-    const b = await openBench({ books: shelf().read });
+    const b = await openBench({ books: shelf().read, secretShown: SHOWN });
     await cast(b);
     const turn = await b.t.begin();
     const r = await b.call(
@@ -299,11 +309,14 @@ describe("who knows a thing", () => {
     await b.t.tie(turn);
 
     const one = dataOf(await b.call("cast_query", { who: "Odile", part: "knowledge" }, null));
-    expect((one.knowledge as JsonObject[]).map((k) => [k.text ?? k.secret, k.kept_in])).toEqual([
-      ["Bram saw the reeve's letter.", "cast"],
-      [SECRET, "cast"],
+    // Her rows, each with its id, then the secret the minds hold for her, marked held: one list.
+    expect((one.knowledge as JsonObject[]).map((k) => [k.text ?? k.secret, typeof k.id === "string" ? "row" : k.held === true ? "held" : null])).toEqual([
+      ["Bram saw the reeve's letter.", "row"],
+      [SECRET, "row"],
+      ["The reeve forged the seal.", "held"],
     ]);
-    expect(one.held).toEqual([expect.objectContaining({ fact: SECRET, text: "The reeve forged the seal.", how: "told", told_by: "Bram", belief: "true", kept_in: "minds" })]);
+    expect((one.knowledge as JsonObject[]).filter((k) => k.held === true)).toEqual([expect.objectContaining({ fact: SECRET, secret: "e-7#1", text: "The reeve forged the seal.", learned: "told", told_by: "Bram", belief: "true", held: true })]);
+    expect(one).not.toHaveProperty("held");
 
     // By a secret's id, in the form today's lore gives it.
     const bySecret = dataOf(await b.call("cast_query", { secret: SECRET_LIVE }, null));
@@ -331,7 +344,8 @@ describe("what a statement of knowledge is about", () => {
     expect(r.reports).toEqual([expect.stringContaining("Hollow Hall")]);
     await b.t.tie(turn);
     const [known] = (dataOf(await b.call("cast_query", { who: "Bram", part: "knowledge" }, null)).knowledge as JsonObject[]) ?? [];
-    expect(known).toMatchObject({ kept_in: "cast" });
+    // A row of the record: the one the operation wrote, by its id.
+    expect(known).toMatchObject({ id: (dataOf(r).operations as JsonObject[])[0]?.id ?? "" });
     expect((known?.fields as JsonObject | undefined) ?? known).toMatchObject({ about: ["Tam", "Market Square", "Hollow Hall"], about_refs: ["entity:tam", "place:market_square"] });
   });
 });

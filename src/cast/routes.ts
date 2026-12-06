@@ -38,6 +38,7 @@ import { IMPORTED_KIND } from "./carried";
 import { fileName, importedFiles, importedText, isFiled } from "./imported";
 import type { OnStage, StageRead } from "./facts";
 import { CAST_DEFAULTS, type CastCall, type CastClock, castClock, castLines, type CastSettings, datedAt, nearIds, type NearSettings } from "./kit";
+import { knownOf } from "./knowledge";
 import { memoriesNow, takenIn, type Tier } from "./memory";
 import { castAt } from "./path";
 import { perceivedTurn, perceiveAsPlayer, struckWith } from "./perceive";
@@ -76,6 +77,7 @@ import {
   type CastCharacter,
   type CastCounts,
   type CastEdited,
+  type CastCarriedKnowledgeShown,
   type CastEntryShown,
   type CastHeld,
   type CastKind,
@@ -521,7 +523,9 @@ async function characterShown(deps: CastRoutesDeps, r: Reading, character: Chara
       return { ...entryShown(r, i), tier: now?.tier ?? null, strength: now?.strength ?? null, faint: now?.faint ?? false };
     }),
     relationships: list("relationships", all("relationship"), (i) => entryShown(r, i)),
-    knowledge: list("knowledge", all("knowledge"), (i) => entryShown(r, i)),
+    // Its entries as the record keeps them, then, after the page of them that ends the list (`after` 0), what an earlier build holds that
+    // it knows and filing its notes carries into entries (`knownOf`).
+    knowledge: knowledgeShown(list("knowledge", all("knowledge"), (i) => entryShown(r, i)), () => carriedShown(r, character)),
     history: list("history", all("history"), (i) => entryShown(r, i)),
     perceptions: list("perceptions", all("perception"), (i) => {
       const of = perceivedTurn(i);
@@ -534,6 +538,21 @@ async function characterShown(deps: CastRoutesDeps, r: Reading, character: Chara
       (i) => ({ ...entryShown(r, i), ...(isRecord(i.fields.minds) ? { fields: { ...i.fields, minds: mindsShown(i.fields.minds as JsonObject, ctx, r.clock) } } : {}), file: fileName(i), text: importedText(r.store.db, r.user, i), filed: isFiled(i) }),
     ),
   };
+}
+
+/** A page of a character's knowledge entries, with the carried statements after them on the page that ends the list, and on no other. */
+function knowledgeShown<P extends { after: number }>(page: P, carried: () => CastCarriedKnowledgeShown[]): P & { carried: CastCarriedKnowledgeShown[] } {
+  return { ...page, carried: page.after === 0 ? carried() : [] };
+}
+
+/** What an earlier build holds that a character knows and that has no entry yet, as the one reading of knowledge gives it (`knownOf`): each statement's fields and the story time it was learned. */
+function carriedShown(r: Reading, character: Character): CastCarriedKnowledgeShown[] {
+  const ctx = worldAt(r.store, r.user, r.record.at.turn, null, r.record.at.chat);
+  return knownOf(r, ctx, character, { words: [], fact: null }, { struck: false, secrets: false }).flatMap((known) => {
+    if (known.carried !== true) return [];
+    const { carried: _carried, date, ...fields } = known;
+    return [{ carried: true, fields, date: typeof date === "string" ? date : null }];
+  });
 }
 
 /** What the owner's edit of a character works on: the database inside the queued write, the record as it stood, the character, and who writes. */

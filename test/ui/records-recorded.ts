@@ -65,7 +65,7 @@ export const ODILE_RECORD: CharacterReply = {
     { ...entry("mem-2", "memory", { text: "Tobin paid in copper." }), tier: "top", strength: 0.9, faint: false },
   ]),
   relationships: bound([]),
-  knowledge: bound([entry("know-1", "knowledge", { text: "The reeve skims the toll." })]),
+  knowledge: { ...bound([entry("know-1", "knowledge", { text: "The reeve skims the toll." })]), carried: [] },
   history: bound([]),
   perceptions: bound([{ ...entry("perc-1", "perception", { text: "Tobin looked away at the reeve's name." }), of: { turn: "turn-6", message: 10 } }]),
   files: bound([

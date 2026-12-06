@@ -14,14 +14,21 @@
 // all is answered whole, and nothing is written.
 
 import type { JsonObject } from "rp-harness/contract";
+import type { ReadContext } from "../engine/registry";
 import type { Reply } from "../iface/kit";
+import { textOf } from "../iface/texts";
 import type { Provenance, Stamp } from "../iface/source";
 import { isRecord } from "../shared/json";
 import { type CastCall, type CastClock, type CastSettings, type CastToolSpec, datedAt, readingOr } from "./kit";
 import { dimmedOf, memoriesNow, type MemoryNow, strongestFirst, touches, weightOf } from "./memory";
-import { type CastWrite, dreamItemId, writeCast } from "./record";
+import { type CastItem, type CastWrite, dreamItemId, writeCast } from "./record";
+import { MINDS_FILE } from "./carried";
+import { carriedLines, mindsCarry, recordCarried } from "./carry";
+import { fileName, fileNamed, importedFiles, isFiled } from "./imported";
 import { CHARACTER_STAMP, PROVENANCE_READS, readOwnSource, sourceLines, sourceShown, stampOn } from "./source";
 import { playsGroup } from "./ensemble";
+import { minds } from "./knowledge";
+import { storyTimeBefore } from "./refs";
 import { listOf, nearOwn, notAnItem, ownIds, readFields, type Self, selfOr, strangers, unchecked } from "./self";
 import { CAST_LANE, ignoredOf, type ItemRead, type Kind, leftOut, needed, type Reads, refused } from "./update";
 
@@ -46,7 +53,7 @@ const MEMORY_FIELDS = ["text", "gist", "weight", "tone", "who", "about"];
 
 /** `who`: for an ensemble's agent, the member a call acts for (`selfOr`); a character's names it alone, or leaves it out. */
 const RECALL_READS: Reads = { reads: ["cue", "skip", "top", "who"], needs: ["cue"], newNeeds: [] };
-const MEMORY_READS: Reads = { reads: ["id", ...MEMORY_FIELDS, "from", "top", "taken", ...PROVENANCE_READS], needs: [], newNeeds: ["text", "gist"] };
+const MEMORY_READS: Reads = { reads: ["id", ...MEMORY_FIELDS, "from", "top", "taken", "when", "filed", ...PROVENANCE_READS], needs: [], newNeeds: ["text", "gist"] };
 const REFLECT_READS: Reads = { reads: ["from", ...MEMORY_FIELDS, "growth", "top", ...PROVENANCE_READS], needs: ["from", "text", "gist"], newNeeds: [] };
 const DREAM_READS: Reads = { reads: ["keep", "fade", "connect", "who", ...PROVENANCE_READS], needs: [], newNeeds: [] };
 const CONNECTION_READS: Reads = { reads: ["memories", ...MEMORY_FIELDS, ...PROVENANCE_READS], needs: ["memories", "text", "gist"], newNeeds: [] };
@@ -163,6 +170,16 @@ async function remember(args: JsonObject, call: CastCall): Promise<Reply> {
   if (self === null) return reply;
   const items: ItemRead[] = [];
   const writes: CastWrite[] = [];
+  // The carried files that wait to be filed, and those this call files, in the order it names them.
+  const waiting = importedFiles(self.reading.record, self.character.id).filter((f) => !isFiled(f));
+  const filing: CastItem[] = [];
+  // The story time a `when` gives, read against the world the call reads; none where the chat plays no world the store can read.
+  let world: ReadContext | null | undefined;
+  const whenWorld = (): ReadContext | null => (world ??= minds(call));
+  const whenOf = (said: string): number | null => {
+    const ctx = whenWorld();
+    return ctx === null ? null : storyTimeBefore(ctx, said);
+  };
   /** Which memory of the call each write of a memory is, by the write's place among the writes: a receipt names each id by it. */
   const numbered = new Map<number, number>();
   for (const [i, raw] of list.entries()) {
@@ -175,9 +192,9 @@ async function remember(args: JsonObject, call: CastCall): Promise<Reply> {
     const it: ItemRead = { n, op: "memory", fatal: [], unread: [], ignored: ignoredOf(given, MEMORY_READS.reads) };
     items.push(it);
     const value: JsonObject = {};
-    readFields(call, it, given, { id: "name", ...memoryKinds(call.settings), from: "texts", top: "flag", taken: "texts" }, value);
+    readFields(call, it, given, { id: "name", ...memoryKinds(call.settings), from: "texts", top: "flag", taken: "texts", when: "text", filed: "texts" }, value);
     readOwnSource(call, it, given);
-    const { id, taken, ...fields } = value;
+    const { id, taken, when, filed, ...fields } = value;
     if (id !== undefined && strangers(self, "memory", [id]).length > 0) {
       it.fatal.push({ line: "unknown_id", fields: { n, op: "memory", who: self.character.name, part: "memory", id: JSON.stringify(id), near: nearOwn(self, "memory", String(id)) } });
       continue;
@@ -191,24 +208,65 @@ async function remember(args: JsonObject, call: CastCall): Promise<Reply> {
         moment = earliestOf(self, from);
       } else delete fields.from;
     }
-    const only = taken !== undefined && Object.keys(fields).length === 0;
+    // A memory that names no perception, of something before now: of the story time its `when` gives, the words kept beside it; one
+    // written again with its id and a `when` moves there (`itemOf`). One that names perceptions, in this call or when it was written, is
+    // of theirs, and its `when` is not taken, which is said. Words the calendar does not read leave it where it is (a new one of now),
+    // and are said.
+    const named = id === undefined ? undefined : self.reading.record.items.get(id as string);
+    const perceived = fields.from !== undefined || (Array.isArray(named?.fields.from) && named.fields.from.length > 0);
+    if (typeof when === "string") {
+      if (perceived) it.unread.push({ line: "own_when_from", fields: { n, when, who: self.character.name }, kept: true });
+      else {
+        const at = whenOf(when);
+        if (at === null) it.unread.push({ line: "own_when_unread", fields: { n, when, who: self.character.name, ...(named !== undefined ? { stands: true } : {}) }, kept: true });
+        else {
+          moment = at;
+          fields.when = when;
+        }
+      }
+    }
+    // A memory that said when it happened, given the perceptions it comes from, is of their moment from now on: its `when` comes off.
+    const unsaid = named !== undefined && typeof named.fields.when === "string" && fields.from !== undefined && moment !== undefined;
+    // Nothing to remember: the perceptions are only marked taken in, and are not given again; carried files are only marked filed; or a
+    // memory's `when` that could not be read leaves it as it is.
+    const only = Object.keys(fields).length === 0 && (taken !== undefined || filed !== undefined || (id !== undefined && typeof when === "string"));
     if (only) {
-      // Nothing to remember of them: the perceptions are only marked taken in, and are not given again.
+      // Nothing of a memory is written.
     } else if (id === undefined) needed(it, ["text", "gist"].filter((f) => fields[f] === undefined));
     else if (Object.keys(fields).length === 0) it.fatal.push({ line: "needs_one", fields: { n, op: "memory", fields: MEMORY_READS.reads.filter((f) => f !== "id" && !(PROVENANCE_READS as readonly string[]).includes(f)) } });
     if (it.fatal.length === 0) {
       if (!only) numbered.set(writes.length, n);
-      if (!only) writes.push({ character: self.character.id, part: "memory", item: (id as string | undefined) ?? null, value: fields, ...(id === undefined && moment !== undefined ? { at: moment } : {}), ...stampOn(it.prov) });
+      if (!only) writes.push({ character: self.character.id, part: "memory", item: (id as string | undefined) ?? null, value: fields, ...((id === undefined || fields.when !== undefined || unsaid) && moment !== undefined ? { at: moment } : {}), ...(unsaid ? { unset: ["when"] } : {}), ...stampOn(it.prov) });
       for (const p of taken === undefined ? [] : ownIds(self, it, "perception", "taken", taken, false)) writes.push({ character: self.character.id, part: "perception", item: p, value: { taken: true }, ...stampOn(it.prov) });
+      // Each carried file named that waits to be filed is marked filed, once whatever names it; one that is none of theirs, or filed already, is said.
+      for (const said of Array.isArray(filed) ? filed : []) {
+        const file = typeof said === "string" ? fileNamed(waiting, said) : undefined;
+        if (file === undefined) it.unread.push({ line: "own_no_file", fields: { name: String(said), files: textOf(waiting.map(fileName)) }, kept: true });
+        else if (!filing.includes(file)) {
+          filing.push(file);
+          writes.push({ character: self.character.id, part: "mind", item: file.id, value: { filed: true }, ...stampOn(it.prov) });
+        }
+      }
     }
   }
   if (items.some((it) => it.fatal.length > 0)) return refused(reply, items, () => MEMORY_READS);
   const putting = writes.filter((w) => w.value.top === true);
   const leaving = leavingTop(self, call.settings, new Set(putting.flatMap((w) => (w.item === null ? [] : [w.item]))), putting.filter((w) => w.item === null).length);
-  const rows = await call.deps.writes.run(() => writeCast(call.deps.store, self.writer, [...writes, ...offTop(self, leaving, items.find((it) => it.prov !== undefined)?.prov)]), call.tool);
+  // Marking the older minds pack's notes filed carries the rest of that pack, in the same write: its holdings as rows, its open plans closed.
+  const carry = filing.some((f) => f.fields.file === MINDS_FILE) ? mindsCarry(whenWorld(), self.reading.record, self.character) : null;
+  const rows = await call.deps.writes.run(() => {
+    const made = writeCast(call.deps.store, self.writer, [...writes, ...offTop(self, leaving, items.find((it) => it.prov !== undefined)?.prov), ...(carry?.writes ?? [])]);
+    if (carry !== null) recordCarried(call.deps.store, self.writer, carry.events);
+    return made;
+  }, call.tool);
   for (const it of items) leftOut(reply, it, MEMORY_READS.reads);
   sourceLines(reply, items);
   saidLeft(reply, call.settings, leaving);
+  if (filing.length > 0) {
+    const left = waiting.filter((f) => !filing.includes(f)).map(fileName);
+    reply.line("own_filed", { who: self.character.name, files: textOf(filing.map(fileName)), count: filing.length, ...(filing.length === 1 ? { one: true } : {}), ...(left.length > 0 ? { left: textOf(left) } : {}) });
+  }
+  if (carry !== null) carriedLines(reply, self.character.name, carry);
   const written = rows.slice(0, writes.length);
   const shown = after(call, reply, self, new Map(written.map((r, i) => [r.item, writes[i]])));
   if (shown === null) return reply;

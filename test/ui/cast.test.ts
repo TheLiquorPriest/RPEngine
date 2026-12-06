@@ -165,6 +165,23 @@ describe("the Cast page", () => {
     expect(elements(tree).some((e) => e.type === "input" && e.props.value === "her looks and her trade")).toBe(true);
   });
 
+  test("what an earlier build holds that the character knows is listed after its entries, marked carried with what that means, with nothing to strike", () => {
+    const record: CharacterReply = { ...ODILE_RECORD, knowledge: { ...ODILE_RECORD.knowledge, carried: [{ carried: true, fields: { text: "Tobin owes the ferry a season.", learned: "told", told_by: "Tobin", belief: "true", sure: 0.8 }, date: "2 Thawmonth" }] } };
+    const { tree } = view({ list: CAST, open: ODILE.id, character: record });
+    const list = elements(tree).find((e) => e.props["data-list"] === "knowledge");
+    const items = elements(list?.props.children).filter((e) => e.type === "li");
+    expect(items.map((e) => e.props["data-entry"] ?? (e.props["data-carried"] === "true" ? "carried" : null))).toEqual(["know-1", "carried"]);
+    const carried = items[1];
+    expect(textOf(carried?.props.children)).toContain("knowledge, 2 Thawmonth");
+    expect(textOf(carried?.props.children)).toContain("Tobin owes the ferry a season.");
+    expect(textOf(carried?.props.children)).not.toContain("Strike");
+    const badge = elements(carried?.props.children).find((e) => textOf(e.props.children) === "carried");
+    expect(badge?.props.title).toBe("Recorded by an earlier build. It becomes an entry of its own, which you can change or strike, once this character's record is put in order.");
+    // A character whose only knowledge is carried still shows what it knows.
+    const only: CharacterReply = { ...record, knowledge: { ...record.knowledge, items: [], total: 0 }, perceptions: { ...record.perceptions, items: [], total: 0 } };
+    expect(section(view({ list: CAST, open: ODILE.id, character: only }).tree, "knows")).toContain("Tobin owes the ferry a season.");
+  });
+
   test("Strike sends the entry and which; what the cast did comes back in its own terms, and a refusal in RPE's words", () => {
     const opened = view({ list: CAST, open: ODILE.id, character: ODILE_RECORD });
     press(entry(opened.tree, "mind-1"), "Strike");
