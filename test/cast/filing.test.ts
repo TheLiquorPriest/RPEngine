@@ -288,6 +288,26 @@ describe("marking the older minds pack's notes filed", () => {
     expect(b.t.record().of(id, "knowledge")).toEqual([]);
     expect((pack(b).chars.bram?.plans ?? []).filter((p) => p.status === "open").map((p) => p.id)).toEqual(["pl-cellar", "pl-guess"]);
   });
+
+  test("a character whose own person the pack does not hold is carried nothing, though the pack holds another of its name", async () => {
+    const world = inventedWorld();
+    world.entities.bram_twin = { id: "bram_twin", kind: "character", name: "Bram Junior", tier: "background", fields: { place: "market_square" }, relations: [] };
+    const b = await openBench({}, world);
+    const first = await b.t.begin();
+    expect((await b.play("cast_update", { operations: [{ op: "cast", who: "Bram", as: "principal", person: "bram_twin" }] }, first.id)).error).toBeUndefined();
+    await b.t.writes.run(() => b.t.s.addChanges(first.id, PACK));
+    await b.t.tie(first);
+    const bram = charactersOf(b.t.db, USER, [CHAT]).find((c) => c.name === "Bram");
+    expect(bram?.person).toBe("bram_twin");
+    const id = bram?.id ?? "";
+    expect(b.t.record().pending(id)).toEqual({ entity: null, facts: [], plans: [] });
+    const turn = await b.t.begin();
+    const r = await b.play("remember", { memories: [{ filed: ["minds"] }] }, turn.id, BRAM);
+    expect(lines(r)).toEqual(["Filed: minds. It is not given again, and stays on the record as written. Nothing carried waits to be filed now."]);
+    await b.t.tie(turn);
+    expect(b.t.record().of(id, "knowledge")).toEqual([]);
+    expect((pack(b).chars.bram?.plans ?? []).filter((p) => p.status === "open").map((p) => p.id)).toEqual(["pl-cellar", "pl-guess"]);
+  });
 });
 
 describe("what a character knows, in one reading", () => {
