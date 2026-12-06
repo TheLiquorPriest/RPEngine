@@ -146,11 +146,17 @@ describe("reading what a fix entry asks for", () => {
     { op: "spawn", kind: "person", name: "Rosie", id: "rosie", tier: "background", place: "cafe", agent: true },
     { op: "despawn", entity: "dev" },
     { op: "restore", entity: "dev" },
-    { op: "mind_pin", entity: "dev", level: "near" },
-    { op: "mind_refresh", entity: "dev" },
-    { op: "mind_intent", entity: "dev", text: "Close early", approach: "proactive" },
     { op: "effect", effect: "price", args: { asset: "idx" } },
     { op: "feed", section: "people", to: null },
+  ];
+
+  /** The minds controls an earlier build's GM edit recorded: no request takes them now, and an entry that holds them is still read. */
+  const MIND_OPS: FixOp[] = [
+    { op: "mind_pin", entity: "dev", level: "near" },
+    { op: "mind_refresh", entity: "dev" },
+    { op: "mind_memory", entity: "dev", part: "note", id: null, value: { text: "Owes the miller" } },
+    { op: "mind_intent", entity: "dev", text: "Close early", approach: "proactive" },
+    { op: "mind_knowledge", entity: "dev", fact: "f-1", holding: null },
   ];
 
   test("the agent's ops and every op the GM editor sends read back as they were", () => {
@@ -163,6 +169,21 @@ describe("reading what a fix entry asks for", () => {
     // A write stored by an earlier build that named its readers reads back without them.
     expect(parseFixOps([{ op: "ws_write", path: "notes/inn.md", hash: INN, readers: "gm" }])).toEqual([{ op: "ws_write", path: "notes/inn.md", hash: INN }]);
     expect(parseFixOps([{ op: "ws_write", path: "notes/inn.md", hash: INN, readers: 1 }])).toEqual([{ op: "ws_write", path: "notes/inn.md", hash: INN }]);
+  });
+
+  test("a minds control an earlier build recorded reads back from a stored entry and resolves again as it did; a new request that holds one is refused", () => {
+    expect(parseFixOps(MIND_OPS)).toEqual(MIND_OPS);
+    expect(parseFixOps([...EDIT_OPS.slice(0, 3), ...MIND_OPS])).toEqual([...EDIT_OPS.slice(0, 3), ...MIND_OPS]);
+    // An entry that holds one resolves as its operations resolve, with the generator it had.
+    const stored = { gm: true as const, edit: { ops: MIND_OPS.slice(0, 2) } };
+    expect(resolveFix(reg, world, start, stored, "run")).toEqual(resolveEdit(reg, world, start, MIND_OPS.slice(0, 2), { ...GM, again: true }));
+    expect(resolveFix(reg, world, start, stored, "run")).not.toBeNull();
+    // No request takes one, alone or among others the editor sends; the request is not read at all.
+    for (const op of MIND_OPS) {
+      expect(parseEditOps([op])).toBeNull();
+      expect(parseEditOps([EDIT_OPS[0], op])).toBeNull();
+      expect(parseEditOps([op], 64)).toBeNull();
+    }
   });
 
   test("malformed ops, none and too many are refused; the GM editor's request still refuses the agent's ops", () => {
