@@ -1,5 +1,5 @@
 ---
-description: Tells the session of a character or of an ensemble, once in the session's life and with the first call of its work, that the teller's guidance on how the story is written is at hand in its window, a line for each part, and that the parts on how people speak are read whole before its first words. The definitions say the same in their own terms; this puts it in front of the agent at the moment its work begins. Change the words and what it asks follows; switch it off (`stack.off: [rules/style-at-hand]`) and the definitions' own words still stand.
+description: Tells the session of a character or of an ensemble, once in the session's life and with the first call of its work, that the teller's guidance on how the story is written is at hand in its window, a line for each part, and that the parts on how people speak are read whole before its first words. The definitions say the same in their own terms; this puts it in front of the agent at the moment its work begins. Change the words and what it asks follows; switch it off under stack.off, as rules/style-at-hand, and the definitions' own words still stand.
 title: The writing guidance at hand
 agents: [character, ensemble]
 at: run-start

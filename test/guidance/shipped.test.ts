@@ -71,8 +71,8 @@ const APPENDIX_E: readonly string[] = [
   ...["reply-contract", "prompt-frame", "briefing", "world-state", "lore-map", "delegate-brief", "question", "compaction", "continue-after-rule", "carried", "progress", "notices", "judge", "engine-answers"].map((name) => `.prompts/${name}.md`),
 ];
 
-/** The rules in force at the shipped level (E.1, E.2, E.3): the two for the agents, the reminders, the three of build 3.2.1.3 that put a skill before an agent (combat before the GM in a fight, vehicles before it while someone is aboard, verse before the Author whose brief asks for it), the consent rule as the Assistant and a character have it, and the four of the window and the skills: the Author's window trimmed as its turn begins (`window-open`) and kept clear of answers (`window-heavy`), the window of the agents that work for it (`window-working`), and the skills read against a turn (`skills-due`) or against a task (`skills-at-start`). */
-const IN_FORCE = ["consent", "perceptions", "perceptions-owed", "perceptions-missing", "memory-owed", "memory-late", "memory-scene-end", "dream-due", "unsourced", "engine-silent", "intent-owed", "intent-owed-end", "press-owed", "growth-waiting", "reply-missing", "history-leaving", "window-heavy", "save-before-compaction", "fight-open", "aboard", "verse-in-brief", "assistant/consent", "character/consent", "window-open", "window-working", "skills-due", "skills-at-start"];
+/** The rules in force at the shipped level (E.1, E.2, E.3): the two for the agents, the reminders, the three of build 3.2.1.3 that put a skill before an agent (combat before the GM in a fight, vehicles before it while someone is aboard, verse before the Author whose brief asks for it), the consent rule as the Assistant and a character have it, and the four of the window and the skills: the Author's window trimmed as its turn begins (`window-open`) and kept clear of answers (`window-heavy`), the window of the agents that work for it (`window-working`), and the skills read against a turn (`skills-due`) or against a task (`skills-at-start`); and the one that puts the teller's writing guidance before a character's or an ensemble's session, at hand (`style-at-hand`). */
+const IN_FORCE = ["consent", "perceptions", "perceptions-owed", "perceptions-missing", "memory-owed", "memory-late", "memory-scene-end", "dream-due", "unsourced", "engine-silent", "intent-owed", "intent-owed-end", "press-owed", "growth-waiting", "reply-missing", "history-leaving", "window-heavy", "save-before-compaction", "fight-open", "aboard", "verse-in-brief", "assistant/consent", "character/consent", "window-open", "window-working", "skills-due", "skills-at-start", "style-at-hand"];
 
 /** The examples the build added beyond E.3's four, for the owner's approval: two on the Author's record of a turn, one on what is left of its limits. */
 const BUILD_EXAMPLES = [".rules/examples/intent-missing.md", ".rules/examples/turn-unrecorded.md", ".rules/examples/limits-left.md"];
@@ -354,7 +354,7 @@ test("the mapper and Build's five hold `task`, and start only themselves", async
 });
 
 /** The tools the Author reaches with `tool_search` and `tool_use` and does not hold (plan 3.2.2.4 §2.1.1, with `chat_read`, `lore_read` and `world_query` gone to search first so that the list stays within the mark): none of their families is out of its reach. */
-const AUTHOR_SEARCHED = ["agent_message", "agent_drop", "job_start", "suggest", "chat_read", "lore_read", "world_query", "file_read", "file_find", "chat_search", "lore_search", "archive_search", "web_search", "world_search", "roll", "revision_drop"];
+const AUTHOR_SEARCHED = ["agent_message", "agent_drop", "job_start", "suggest", "chat_read", "lore_read", "world_query", "cast_update", "file_find", "chat_search", "lore_search", "archive_search", "web_search", "world_search", "roll", "revision_drop"];
 
 test("the reader holds no tool and starts nobody, and the Author's assistant holds no tool that writes to the player or starts another kind of agent", async () => {
   const reader = await guidance.definition("reader");
@@ -374,7 +374,8 @@ test("the Author's fixed tools, as RPH's loader reads them, are the twenty-three
     "write_reply", "reply_edit", "reply_release",
     // The player's character's action carried out, and the Author's record of each turn written, in most turns (`TURN.md`, parts 6 and 9).
     "world_apply", "story_record",
-    "gap_check", "prompt", "file_write", "story_query", "cast_query", "cast_update", "perceive",
+    // Its own working files read and kept in every turn; `cast_update`, which few of its turns use, is reached by search.
+    "gap_check", "prompt", "file_read", "file_write", "story_query", "cast_query", "perceive",
   ];
   expect(fixed).toHaveLength(23);
   const author = await guidance.definition("author");
