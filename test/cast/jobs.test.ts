@@ -53,6 +53,7 @@ describe("a job's cast rows", () => {
     expect(dataOf(await b.call("cast_query", { who: "Bram", part: "knowledge" }, next.id))["knowledge"]).toEqual([
       expect.objectContaining({ text: "The seal is forged." }),
       expect.objectContaining({ secret: SECRET }),
+      expect.objectContaining({ fact: SECRET, held: true, learned: "witnessed" }),
     ]);
     await b.t.tie(next);
     expect(await contents(b, null)).toEqual(["The ledger shows the forgery."]);
