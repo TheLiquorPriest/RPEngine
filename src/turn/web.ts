@@ -8,7 +8,7 @@
 // whose words hold neither the address nor the key; the harness logs it. His press of Test on the Connections page makes one search for
 // the word "test" on the saved provider and answers in the words of `.prompts/connections-answers.md` (`web_works`, `web_fails`).
 
-import type { SearchHit, WebSearchPort } from "rp-harness/contract";
+import type { SearchHit, WebSearchCause, WebSearchPort } from "rp-harness/contract";
 import { type App, route, RouteError, shape } from "../app";
 import type { ConfigRead } from "../app/config-read";
 import type { Fields } from "../app/guidance";
@@ -37,18 +37,6 @@ function providerOf(value: JsonValue | null): WebProvider | null {
   if (!isRecord(value) || typeof value.address !== "string" || value.address.trim() === "") return null;
   return { address: value.address, key: typeof value.key === "string" && value.key !== "" ? value.key : null };
 }
-
-/**
- * The contract's `WebSearchCause` (`rp-harness/contract`), which the RPH this build pins does not carry yet: this declaration is to be
- * replaced by that import when the pin moves.
- */
-export type WebSearchCause =
-  | { kind: "status"; status: number }
-  | { kind: "page" }
-  | { kind: "late"; seconds: number }
-  | { kind: "unreachable" }
-  | { kind: "moved" }
-  | { kind: "other"; words: string };
 
 /** What Bun's fetch says when it meets a redirect it was told not to follow. */
 const REDIRECT_REFUSED = /\bUnexpectedRedirect\b/;
