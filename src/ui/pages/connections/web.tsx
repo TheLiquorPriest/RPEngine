@@ -5,7 +5,17 @@ import { useState } from "preact/hooks";
 import { useApp } from "../../app";
 import { Badge, Banner, Button, Section } from "../../../frontend/components";
 import { useRead } from "../../reading";
+import type { RpeClient } from "../../client";
 import { errorWords } from "../../words";
+
+/** His press of Test: the sentence the route answers with, none where the guidance has no line for it, or RPE's refusal in its words. */
+export async function testWeb(client: Pick<RpeClient, "call">): Promise<string | null> {
+  try {
+    return (await client.call("POST /api/v1/connections/web/test", {})).said;
+  } catch (error) {
+    return errorWords(error);
+  }
+}
 
 export function WebSearchSection() {
   const app = useApp();
@@ -16,6 +26,8 @@ export function WebSearchSection() {
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [said, setSaid] = useState<string | null>(null);
+  const [testing, setTesting] = useState(false);
+  const [tested, setTested] = useState<string | null>(null);
   const now = shown.value;
   const typed = address ?? now?.address ?? "";
   const save = (to: string | null): void => {
@@ -30,6 +42,7 @@ export function WebSearchSection() {
         setKey("");
         setRemoveKey(false);
         setSaid(answer.address === null ? "Web search is off: no provider is set." : "Saved: web_search goes there.");
+        setTested(null);
         shown.again();
       },
       (error: unknown) => {
@@ -37,6 +50,15 @@ export function WebSearchSection() {
         setProblem(errorWords(error));
       },
     );
+  };
+  const test = (): void => {
+    if (testing) return;
+    setTesting(true);
+    setTested(null);
+    testWeb(app.client).then((words) => {
+      setTesting(false);
+      setTested(words);
+    });
   };
   return (
     <Section id="web-search" title="Web search">
@@ -51,6 +73,7 @@ export function WebSearchSection() {
         <span class="label">Address of the provider</span>
         <input class="lre-input" value={typed} spellcheck={false} placeholder="https://" onInput={(e) => setAddress((e.currentTarget as HTMLInputElement).value)} />
       </label>
+      <p class="rpe-line">{"RPE asks this address for JSON: ?q=<words>&limit=<n>&format=json. A SearXNG instance answers at /search, with JSON switched on in its settings."}</p>
       <label class="lre-field">
         <span class="label">Its key, where it wants one {now?.key ? "(leave empty to keep the one kept)" : ""}</span>
         <input class="lre-input" type="password" autoComplete="off" value={key} onInput={(e) => setKey((e.currentTarget as HTMLInputElement).value)} />
@@ -69,7 +92,17 @@ export function WebSearchSection() {
             Switch web search off
           </Button>
         )}
+        {now?.address ? (
+          <Button variant="ghost" busy={testing} onClick={test}>
+            Test
+          </Button>
+        ) : null}
       </div>
+      {tested === null ? null : (
+        <p class="rpe-line" data-web-test>
+          {tested}
+        </p>
+      )}
       {said === null ? null : <p class="rpe-line" data-said>{said}</p>}
       {problem === null ? null : (
         <Banner tone="neg" icon="alert" title="Not saved">
