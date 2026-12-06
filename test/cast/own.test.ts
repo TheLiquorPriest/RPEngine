@@ -194,7 +194,7 @@ describe("self_read, part mind", () => {
     const own: CastViewInput["own"] = { plays: "Bram", newlyPerceivedTokens: null, mindTokens: 0, importedTokens: null, foldTokens: null };
     const listed = (await castViews(["mind"], { store: b.t.store, user: USER, chat: CHAT, turn: null, character: "Bram", present: [], sources: b.t.shelf.reader, layouts, tokens: tokensOf, own }))[0]?.text ?? "";
     expect(listed).toContain(`4 things, ${total} tokens in all.`);
-    expect([...listed.matchAll(/^- \[([^\]]+)\] \w+, (\d+) tokens: /gm)].map((m) => [m[1], Number(m[2])])).toEqual(wholes.map((whole, i) => [whole.id, sizes[i]]));
+    expect([...listed.matchAll(/^- \[([^\]]+)\] \w+, (\d+) tokens: /gm)].map((m) => [m[1], Number(m[2])])).toEqual(wholes.map((whole, i) => [String(whole.id), sizes[i] ?? 0]));
 
     const ids = async (args: JsonObject): Promise<JsonValue[]> => (dataOf(await read({ part: "mind", ...args })).mind as JsonObject[]).map((m) => m.id as JsonValue);
     expect(await ids({ id: letter })).toEqual([letter]);
