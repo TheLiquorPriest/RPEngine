@@ -3484,6 +3484,19 @@ Sets the web search provider web_search asks, or takes it away; a key follows th
 | Body | [`WebProviderSet`](#webproviderset) |
 | Reply | [`WebProviderShown`](#webprovidershown) |
 
+### `POST /api/v1/connections/web/test`
+
+Makes one test search on the saved web search provider and says whether it answered and, where it did not, why. Changes nothing.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | none |
+| Query | none |
+| Body | none |
+| Reply | `{ ok: boolean; ms: number; said: string | null }` |
+
 ## Settings
 
 ### `GET /api/v1/settings`
