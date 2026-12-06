@@ -7,6 +7,7 @@
 import type { AgentRef } from "rp-harness/contract";
 import { ENSEMBLE_DEFINITION, ENSEMBLE_PREFIX, groupKey } from "../shared/cast-group";
 import type { Store } from "../store";
+import { nearIds, type NearSettings } from "./kit";
 import { castAt } from "./path";
 import { CastRecord, type Character, castingInForce, castOn, charactersOf, chatLine, findCharacter, type Member, nameKey } from "./record";
 
@@ -104,6 +105,24 @@ export function playerOf(record: CastRecord, characters: readonly Character[], c
   if (casting?.as !== "supporting" || casting.group === null) return null;
   const group = groupsOn(record, characters).get(groupKey(casting.group));
   return group === undefined ? null : { group };
+}
+
+/**
+ * The names nearest to what was said where `playedAt` found nobody (`NamesPort.near`), nearest first and no more than an answer about a
+ * name that is not there lists (`engine.nearMatches`, `engine.nearDistance`; `nearIds` is the helper `cast_query` offers them by, here
+ * over the same names): for `ensemble`, the names and the keys of the groups the castings at the scope's reading name; for any other
+ * definition, the names of the chat line's characters, as `cast_query` offers them for a `who` it does not know. Nothing for a job of
+ * no chat, and nothing where the cast holds none.
+ */
+export function nearAt(store: Store, scope: { user: string; chat?: string; turn?: string }, definition: string, said: string, near: NearSettings): string[] {
+  if (scope.chat === undefined || said.trim() === "") return [];
+  const { chat } = scope;
+  if (definition === ENSEMBLE_DEFINITION) {
+    const here = castHere(store, scope.user, chat, scope.turn ?? null);
+    const names = here === null ? [] : [...groupsOn(here.record, here.characters).values()].flatMap((g) => [g.name, g.key]);
+    return nearIds(unprefixed(said), [...new Set(names)], near);
+  }
+  return nearIds(said, [...new Set(charactersOf(store.db, scope.user, chatLine(store.user(scope.user), chat)).map((c) => c.name))], near);
 }
 
 /** A text's words, lower case, each between spaces, so a name is found as whole words. */

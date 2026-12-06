@@ -31,7 +31,7 @@
 import type { Database } from "bun:sqlite";
 import { type Fields, type Guidance, loadGuidance, type TemplatePart } from "../app/guidance";
 import type { AgentRef, AttachMoment, ConsentGrant, ContextBlock, FilesPort, GapCheck, JobView, JsonObject, Log, RuleFiring, RunScope, Scope, TurnEvents } from "rp-harness/contract";
-import { castViews, chatLine, findCharacter, type MemorySearch, type SourceReader, TAKE_IN_PART, TAKE_IN_VIEW, takeInViews, viewNames } from "../cast";
+import { castViews, chatLine, findCharacter, isSinceView, type MemorySearch, type SourceReader, TAKE_IN_PART, TAKE_IN_VIEW, takeInViews, viewNames } from "../cast";
 import { castHere, type Group, groupAt, groupsOn, memberNamed, membersInPlay, playsGroup } from "../cast/ensemble";
 import { untakenPerceptions } from "../cast/memory";
 import { groupKey } from "../shared/cast-group";
@@ -360,8 +360,28 @@ function perceivedApartOf(refs: readonly string[]): string[] {
   });
 }
 
+/** The cast view that gives what reached a character since its session last worked. */
+const PERCEIVED_SINCE = "perceived-since";
+
 /** The views that give a character's perceptions not yet taken in, beside which its outline lists none of them (plan 3.2 §6.2). */
-const PERCEPTIONS_APART: readonly string[] = ["perceived-since", TAKE_IN_VIEW];
+const PERCEPTIONS_APART: readonly string[] = [PERCEIVED_SINCE, TAKE_IN_VIEW];
+
+/**
+ * Whether the view `ref` names gives what is new since the stretch a session goes on from: the company's views of what changed
+ * (`SINCE_VIEWS`), and a cast view whose list holds `perceived-since`, alone or among others. What such a view gives is added to what the
+ * session was handed under its name before and never takes its place (`ContextBlock.adds`); every other view says how things stand, and
+ * its newer copy stands for the one before.
+ */
+export function givesWhatIsNew(ref: string): boolean {
+  if (isSinceView(ref)) return true;
+  const list = CAST_NAMED.exec(ref)?.[2];
+  return list !== undefined && viewNames(list).includes(PERCEIVED_SINCE);
+}
+
+/** A view as a block RPH hands an agent: marked as adding where it gives what is new since. */
+function blockOf(name: string, text: string): ContextBlock {
+  return { name, text, ...(givesWhatIsNew(name) ? { adds: true as const } : {}) };
+}
 
 /**
  * The cast's views that `ref` names of a character (by its name or id, or `self` for the one `agent` plays), each laid out by its part in
@@ -607,12 +627,12 @@ export function turnEvents(deps: EventsDeps): TurnEvents {
       if (moment.preview !== true) await tell(at, "attachments", { agent, refs, moment });
       // RPE's own views are a chat's: a job of no chat is given only what a host's view gives by name (Build's, for its model jobs).
       if (at.chat === undefined) {
-        const given: { name: string; text: string }[] = [];
+        const given: ContextBlock[] = [];
         for (const { ref, own } of refs) {
           if (own) continue;
           try {
             const text = (await deps.views?.(at, agent, ref, moment)) ?? null;
-            if (text !== null) given.push({ name: ref, text });
+            if (text !== null) given.push(blockOf(ref, text));
           } catch (error) {
             deps.log.warn("What a job of no chat was to be given by name could not be read.", { agent: agent.id, ref, error: error instanceof Error ? error.message : String(error) });
           }
@@ -625,7 +645,7 @@ export function turnEvents(deps: EventsDeps): TurnEvents {
       const { handedBy } = moment;
       const asked = refs.flatMap(({ ref, own, from }) => (own || (handedBy !== undefined && from === "delegate" && !ownTo(deps, at, { plays: handedBy }, ref)) ? [] : [ref]));
       const given = await givenViews(deps, at, agent, asked, moment);
-      return given.flatMap(({ ref, text }) => (text === null ? [] : [{ name: ref, text }]));
+      return given.flatMap(({ ref, text }) => (text === null ? [] : [blockOf(ref, text)]));
     },
     consent: (scope, grant) => keep(scope, "consent", grant.by, grant.topic, grant),
     gapCheck: (scope, check) => keep(scope, "gap-check", check.by, check.topic, check),

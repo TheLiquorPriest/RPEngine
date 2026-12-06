@@ -14,7 +14,7 @@ import type { AgentRef, JsonObject, LoreEntry, LoreHit } from "rp-harness/contra
 import { createFolderHost } from "rp-harness/hosts/folder";
 import type { Answer, RecordedRequest, Reply } from "rp-harness/testing/rig";
 import { CastRecord, chatLine, findCharacter } from "../../src/cast";
-import { playedAt } from "../../src/cast/ensemble";
+import { nearAt, playedAt } from "../../src/cast/ensemble";
 import { castAt } from "../../src/cast/path";
 import { charactersOf } from "../../src/cast/record";
 import { lorePort } from "../../src/lore/port";
@@ -123,6 +123,22 @@ describe("what plays names", () => {
     expect(playedAt(b.t.store, scope, "Harlow", "character")).toEqual(harlow);
     expect(playedAt(b.t.store, scope, KEY, "character")).toBeUndefined();
     expect(playedAt(b.t.store, scope, "Odile", "ensemble")).toBeUndefined();
+  });
+
+  test("where `played` finds nobody, the names nearest to what was said: the groups' names and keys for an ensemble, the characters' for another definition, as many as the chat's near matches say", async () => {
+    const b = await household();
+    const scope = { user: USER, chat: CHAT };
+    const near = { nearMatches: 3, nearDistance: 0.25 };
+    // A group named one letter off: its name and its key, the prefix that marks a group changing nothing.
+    expect(nearAt(b.t.store, scope, "ensemble", "The Harlow Househod", near).sort()).toEqual([HOUSEHOLD, KEY].sort());
+    expect(nearAt(b.t.store, scope, "ensemble", "ensemble:The Harlow Househod", near).sort()).toEqual([HOUSEHOLD, KEY].sort());
+    // A character named one letter off: the cast's names, nearest first, no more than the settings list.
+    expect(nearAt(b.t.store, scope, "character", "Adaa", near)).toHaveLength(3);
+    expect(nearAt(b.t.store, scope, "character", "Adaa", near)[0]).toBe("Ada");
+    expect(nearAt(b.t.store, scope, "character", "Adaa", { ...near, nearMatches: 1 })).toEqual(["Ada"]);
+    expect(nearAt(b.t.store, scope, "character", "Adaa", { ...near, nearMatches: 0 })).toEqual([]);
+    // No chat, no names.
+    expect(nearAt(b.t.store, { user: USER }, "character", "Adaa", near)).toEqual([]);
   });
 });
 

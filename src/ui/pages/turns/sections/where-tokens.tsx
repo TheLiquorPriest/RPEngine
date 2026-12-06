@@ -84,7 +84,7 @@ function CallLine(props: { call: CallShown; released: number | null }) {
 }
 
 /** What an agent did to its own window, in the words its line begins with. */
-const WINDOW_WORDS: Readonly<Record<AgentUse["window"][number]["action"], string>> = { let_go: "Let go of", note: "Put a note of its own in place of", restore: "Brought back", handoff: "Went on in a fresh window, keeping" };
+const WINDOW_WORDS: Readonly<Record<AgentUse["window"][number]["action"], string>> = { let_go: "Let go of", note: "Put a note of its own in place of", restore: "Brought back", handoff: "Went on in a fresh window, keeping", replaced: "A newer copy took the place of" };
 
 function WindowLine(props: { change: AgentUse["window"][number] }) {
   const { change } = props;
