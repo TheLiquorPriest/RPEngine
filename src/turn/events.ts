@@ -298,7 +298,7 @@ const MEMBERS = "members";
 /** The part that lays out `cast:members(…)`. */
 const CAST_MEMBERS = "cast-members";
 /** The sizes of a character's own start where its agent holds no `self_read` to open what a start holds back: none, so every view is whole, as before there were sizes. */
-const WHOLE_START = { newlyPerceivedTokens: null, importedTokens: null, foldTokens: null } as const;
+const WHOLE_START = { newlyPerceivedTokens: null, mindTokens: null, importedTokens: null, foldTokens: null } as const;
 
 /**
  * Whether two words for a character (an id, as RPH's `AgentRef.plays` gives it for a standing session, or a name, as an agent wrote it)
