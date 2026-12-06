@@ -35,7 +35,7 @@ import { type App, LIVE_JOBS, RouteError, WritesClosed } from "../app";
 import type { JobTools } from "../app/hooks";
 import { portTexts, readConfig } from "../app/config-read";
 import { type BookReader, CAST_PLAYER_MIND, CAST_TOOLS, castFacts, CastRecord, castTools, chatLine, findCharacter, type JobsOf, MemorySearch, playerMindOf, type SourceReader } from "../cast";
-import { groupAt, playedAt, playsGroup } from "../cast/ensemble";
+import { groupAt, nearAt, playedAt, playsGroup } from "../cast/ensemble";
 import { castAt } from "../cast/path";
 import { charactersOf } from "../cast/record";
 import { holdersOf } from "../quests/holders";
@@ -891,10 +891,12 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     // an ensemble by its group's name. What an agent's `plays` names, told the definition that would play it (`playedAt`): a character by
     // its id or its name, the chats this one carries on from among them, or for an ensemble a group by its key or name, never a character
     // (plan 3.2.2 part 7, point 25). A standing session is keyed by the id answered, so a session is one character's or one group's
-    // whichever way a call names it.
+    // whichever way a call names it. Where a name finds nobody, the names nearest to it (`nearAt`, offered as the cast's tools offer them, by the
+    // chat's `engine.nearMatches` and `engine.nearDistance`): the groups for `ensemble`, the cast's characters for every other definition, as `playedAt` looks for one.
     names: {
       agent: (scope, agent) => agentNaming(agent, scope.chat === undefined ? () => null : playsGroup(agent) ? (plays) => groupAt(store, scope.user, scope.chat, scope.turn ?? null, plays)?.name ?? null : characterName(store, scope.user, scope.chat)),
       played: async (scope, plays, definition) => playedAt(store, scope, plays, definition),
+      near: async (scope, definition, name) => nearAt(store, scope, definition, name, (await turnSettings(files, scope, app.log)).engine),
     },
     store: durable,
     trace,
