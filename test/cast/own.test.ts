@@ -4,7 +4,7 @@
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { TemplatePart } from "../../src/app/guidance";
-import type { AgentRef, JsonObject } from "rp-harness/contract";
+import type { AgentRef, JsonObject, JsonValue, ToolResult } from "rp-harness/contract";
 import { charactersOf } from "../../src/cast/record";
 import { type CastViewInput, type CastViewName, castViews } from "../../src/cast/views";
 import { type Bench, CHAT, dataOf, openBench, shippedLayouts, texts, tokensOf, USER, wordsFromFiles } from "./rig";
@@ -148,5 +148,102 @@ describe("relate", () => {
     ]);
     expect(b.t.record(turn).items.size).toBe(1);
     expect(texts(await b.play("relate", {}, turn.id, BRAM))).toEqual(["relationships cannot be read: send a list of the people you feel something about."]);
+  });
+});
+
+/** Bram cast as a principal, with the chat's count of tokens, and four things set down on his mind over four turns; the door changed last, so it is the newest touched. */
+async function minded(): Promise<{ b: Bench; door: string; till: string; cornered: string; letter: string }> {
+  const b = await openBench({ tokens: tokensOf });
+  const cast = await b.t.begin();
+  expect((await b.play("cast_update", { operations: [{ op: "cast", who: "Bram", as: "principal" }] }, cast.id)).error).toBeUndefined();
+  await b.t.tie(cast);
+  const set = async (entry: JsonObject): Promise<string> => {
+    const turn = await b.t.begin();
+    const r = await b.play("mind_set", { entries: [entry] }, turn.id, BRAM);
+    expect(r.error).toBeUndefined();
+    await b.t.tie(turn);
+    return String((dataOf(r).entries as JsonObject[])[0]?.id);
+  };
+  const door = await set({ kind: "attention", text: "The door, every time it opens.", about: ["Wren"] });
+  const till = await set({ kind: "plan", text: "Count the till twice.\nThen lock it and take the key upstairs." });
+  const cornered = await set({ kind: "feeling", text: "Cornered.", about: ["the reeve"] });
+  const letter = await set({ kind: "hiding", text: "He read the letter before he sealed it again.", about: ["Wren", "the letter"] });
+  await set({ id: door, text: "The door, and whether Wren comes through it." });
+  return { b, door, till, cornered, letter };
+}
+
+describe("self_read, part mind", () => {
+  test("reads what is on the mind newest touched first, each thing whole with its id: all of it, by id, a run of ids, name, subject, skip, by gist and with a question; its sizes are those its view lists", async () => {
+    const { b, door, till, cornered, letter } = await minded();
+    const read = (args: JsonObject): Promise<ToolResult> => b.call("self_read", args, null, BRAM);
+    const all = await read({ part: "mind" });
+    expect(all.error).toBeUndefined();
+    expect(wordsFromFiles(all)).toBe(true);
+    const wholes = dataOf(all).mind as JsonObject[];
+    expect(wholes.map((m) => m.id)).toEqual([door, letter, cornered, till]);
+    expect(wholes[0]).toMatchObject({ id: door, kind: "attention", text: "The door, and whether Wren comes through it.", about: ["Wren"] });
+    const sizes = wholes.map((whole) => tokensOf(JSON.stringify(whole)));
+    const total = sizes.reduce((sum, n) => sum + n, 0);
+
+    // With no part, the mind is among the parts, counted and sized.
+    const parts = dataOf(await read({})).parts as JsonObject[];
+    expect(parts.map((p) => p.part)).toEqual(["perceptions", "imported", "mind", "memories", "relationships", "knowledge", "history", "game-side"]);
+    expect(parts.find((p) => p.part === "mind")).toEqual({ part: "mind", count: 4, tokens: total });
+
+    // Its own agent's view with no room lists every thing in the same order, each with the size self_read brings, and all of it with their sum.
+    const own: CastViewInput["own"] = { plays: "Bram", newlyPerceivedTokens: null, mindTokens: 0, importedTokens: null, foldTokens: null };
+    const listed = (await castViews(["mind"], { store: b.t.store, user: USER, chat: CHAT, turn: null, character: "Bram", present: [], sources: b.t.shelf.reader, layouts, tokens: tokensOf, own }))[0]?.text ?? "";
+    expect(listed).toContain(`4 things, ${total} tokens in all.`);
+    expect([...listed.matchAll(/^- \[([^\]]+)\] \w+, (\d+) tokens: /gm)].map((m) => [m[1], Number(m[2])])).toEqual(wholes.map((whole, i) => [whole.id, sizes[i]]));
+
+    const ids = async (args: JsonObject): Promise<JsonValue[]> => (dataOf(await read({ part: "mind", ...args })).mind as JsonObject[]).map((m) => m.id as JsonValue);
+    expect(await ids({ id: letter })).toEqual([letter]);
+    expect(await ids({ id: cornered, to: till })).toEqual([cornered, till]);
+    expect(await ids({ to: letter })).toEqual([door, letter]);
+    expect(await ids({ name: "wren" })).toEqual([door, letter]);
+    expect(await ids({ subject: "till KEY" })).toEqual([till]);
+    expect(await ids({ skip: 3 })).toEqual([till]);
+
+    // By gist: a one-line thing is its text; a longer one its first line, which the answer says is no gist; each with its size whole.
+    const gist = await read({ part: "mind", how: "gist" });
+    expect(wordsFromFiles(gist)).toBe(true);
+    expect(dataOf(gist).mind).toEqual([
+      { id: door, kind: "attention", text: "The door, and whether Wren comes through it.", tokens: sizes[0] },
+      { id: letter, kind: "hiding", text: "He read the letter before he sealed it again.", tokens: sizes[1] },
+      { id: cornered, kind: "feeling", text: "Cornered.", tokens: sizes[2] },
+      { id: till, kind: "plan", first: "Count the till twice.", tokens: sizes[3] },
+    ]);
+    expect(texts(gist).join("\n")).toContain("where one has none, first is the first line of its text, which is no gist");
+
+    // What it is not read by, and an id it does not have, are said.
+    const byDay = await read({ part: "mind", day: "Mon 3 Mar" });
+    expect(byDay.error).toBe(true);
+    expect(wordsFromFiles(byDay)).toBe(true);
+    expect(texts(byDay)[0]).toStartWith("mind is not read by day.");
+    const unknown = await read({ part: "mind", id: "m-999" });
+    expect(unknown.error).toBe(true);
+    expect(texts(unknown)[0]).toStartWith('You have no "m-999" in mind.');
+
+    // Asked with a question, the reader is handed the things whole, and the caller its answer alone.
+    const handed: { name: string; text: string }[] = [];
+    const answer = await b.tools.get("self_read")?.run(
+      { part: "mind", name: "the reeve", question: "What corners him?" },
+      {
+        scope: { user: USER, chat: CHAT, session: "s-1" },
+        agent: BRAM,
+        run: "run-1",
+        callId: "call-q",
+        signal: new AbortController().signal,
+        onUpdate: () => undefined,
+        reader: async (_question, sources) => {
+          handed.push(...sources);
+          return { content: [{ type: "text", text: "READER-ANSWER the reeve." }] };
+        },
+      },
+    );
+    expect(answer?.content).toEqual([{ type: "text", text: "READER-ANSWER the reeve." }]);
+    expect(handed).toHaveLength(1);
+    expect(handed[0]?.text).toContain(cornered);
+    expect(handed[0]?.text).not.toContain("The door");
   });
 });
