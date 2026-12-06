@@ -3,15 +3,54 @@
 // reminder due for one agent counts that agent's writes, never another's it cannot put right. What is left to settle (`unsettledOf`,
 // the briefing's "Not yet sure, sourced or applied" and the Turn page's list) leaves out the same, and keeps a person's own changes.
 
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import type { AgentRef } from "rp-harness/contract";
 import { KNOWLEDGE_BY, KNOWLEDGE_LANE } from "../../src/lore";
 import { MINDS_EVENTS } from "../../src/shared/minds";
 import { turnFacts } from "../../src/turn/facts";
 import { CHAT, openBench, USER } from "../cast/rig";
+import { CHAT as BED_CHAT, CONNECTION, openTurnBed, PRESET, settledTurn, type TurnBed, USER as BED_USER } from "./bed";
 
 const AUTHOR: AgentRef = { id: "author-1", definition: "author" };
 const GM: AgentRef = { id: "gm-1", definition: "gm", parent: "author-1" };
+
+const beds: TurnBed[] = [];
+afterEach(async () => {
+  for (const b of beds.splice(0)) await b.close();
+});
+
+describe("unsourced.writes, as the harness reads it through the port RPE gives it", () => {
+  test("read for one agent of a played turn, it counts that agent's own writes with no source and no other's; read for none, every agent's", async () => {
+    const b = await openTurnBed({
+      off: ["rules/unsourced", "rules/turn-unrecorded", "rules/perceptions-owed", "rules/perceptions-missing", "rules/memory-owed", "rules/memory-late", "rules/memory-scene-end"],
+      answers: [
+        // The Author casts Wren naming no source; the agent that plays her remembers, naming hers.
+        { pieces: [{ text: "<intent>Wren answers for herself.</intent>" }, { call: "cast_update", args: { operations: [{ op: "cast", who: "Wren Hale", as: "principal", line: "The keeper of the light." }] } }] },
+        { pieces: [{ call: "delegate", args: { agent: "character", brief: "The player asks whether the boat came.", plays: "Wren Hale" } }] },
+        { pieces: [{ call: "remember", args: { memories: [{ text: "He asked after the boat, and I had no answer.", gist: "No answer about the boat.", source: "character" }] } }] },
+        { pieces: [{ text: "I look past him at the sea. It is late." }] },
+        { pieces: [{ text: "<reply>Wren looks past you at the sea. \"It's late.\"</reply>" }] },
+      ],
+    });
+    beds.push(b);
+    b.host.send(BED_CHAT, "I ask whether the boat came.");
+    const out = await b.host.generate({ chat: BED_CHAT, connection: CONNECTION, preset: PRESET });
+    expect(out.error).toBeNull();
+    const turn = await settledTurn(b, out.generationId!);
+    const changes = b.turns.store.user(BED_USER).changes(turn.id).filter((c) => c.job === null && c.handle !== null);
+    const handleOf = (by: string): string => changes.find((c) => c.by === by)?.handle ?? "";
+    const author: AgentRef = { id: handleOf("author"), definition: "author" };
+    const wren: AgentRef = { id: handleOf("character"), definition: "character", plays: "Wren Hale" };
+    const unsourced = changes.filter((c) => c.handle === author.id && c.source === null).length;
+    expect(unsourced).toBeGreaterThan(0);
+    expect(changes.filter((c) => c.handle === wren.id).map((c) => c.source)).toContain("character");
+    expect(changes.filter((c) => c.handle === wren.id && c.source === null)).toEqual([]);
+    const read = async (agent?: AgentRef) => (await b.turns.env.facts.read({ user: BED_USER, chat: BED_CHAT, session: b.turns.runs.record(BED_USER, turn.id)!.session, turn: turn.id }, ["unsourced.writes"], agent))["unsourced.writes"];
+    expect(await read(author)).toEqual({ count: unsourced });
+    expect(await read(wren)).toEqual({ count: 0 });
+    expect(await read()).toEqual({ count: unsourced });
+  });
+});
 
 describe("unsourced.writes", () => {
   test("counts the reminded agent's own writes with no source, never RPE's own record or another agent's", async () => {
