@@ -354,3 +354,20 @@ describe("what a character knows, in one reading", () => {
     expect(held).toEqual({ fact: SECRET, text: "The reeve owes the Lamplighters forty crowns.", learned: "witnessed", belief: "true", sure: 1, held: true });
   });
 });
+
+describe("an ensemble's session files for one member at a time", () => {
+  test("remember with who and filed marks that member's files filed and carries their notes, as their own agent's would", async () => {
+    const { b, id } = await carriedOver();
+    const cast = await b.t.begin();
+    expect((await b.play("cast_update", { operations: [{ op: "cast", who: "Bram", as: "supporting", group: "The Lamp and Ladle", source: "author" }] }, cast.id)).error).toBeUndefined();
+    await b.t.tie(cast);
+    const ensemble: AgentRef = { id: "ensemble-1", definition: "ensemble", plays: "the-lamp-and-ladle" };
+    const turn = await b.t.begin();
+    const r = await b.play("remember", { who: "Bram", memories: [{ filed: ["core.md", "minds"] }] }, turn.id, ensemble);
+    expect(r.error).toBeUndefined();
+    expect(wordsFromFiles(r)).toBe(true);
+    await b.t.tie(turn);
+    expect(importedFiles(b.t.record(), id).filter((f) => !isFiled(f)).map((f) => f.fields.file)).toEqual(["now.md"]);
+    expect(b.t.record().of(id, "knowledge").map((k) => k.id)).toEqual([CLAIM, TOLD, STAGE].map((f) => `carried:${id}:${f}`));
+  });
+});
