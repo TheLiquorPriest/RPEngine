@@ -7,7 +7,6 @@ import castlife from "../packs/castlife/ui";
 import d20 from "../packs/d20/ui";
 import economy from "../packs/economy/ui";
 import gear from "../packs/gear/ui";
-import minds from "../packs/minds/ui";
 import orgs from "../packs/orgs/ui";
 import sheets from "../packs/sheets/ui";
 import space from "../packs/space/ui";
@@ -25,4 +24,4 @@ const core: UiPackDef = {
   },
 };
 
-export const UI_PACKS: readonly UiPackDef[] = [core, sheets, economy, vehicles, gear, castlife, orgs, calendar, story, space, combat, minds, d20];
+export const UI_PACKS: readonly UiPackDef[] = [core, sheets, economy, vehicles, gear, castlife, orgs, calendar, story, space, combat, d20];
