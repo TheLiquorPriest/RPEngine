@@ -34,8 +34,10 @@ import type { Stores } from "../adapter/lumiverse/stores";
 import { type App, LIVE_JOBS, RouteError, WritesClosed } from "../app";
 import type { JobTools } from "../app/hooks";
 import { portTexts, readConfig } from "../app/config-read";
-import { type BookReader, CAST_PLAYER_MIND, CAST_TOOLS, castFacts, CastRecord, castTools, chatLine, findCharacter, type JobsOf, MemorySearch, playerMindOf, type SourceReader } from "../cast";
-import { groupAt, playedAt, playsGroup } from "../cast/ensemble";
+import { type BookReader, CAST_PLAYER_MIND, CAST_TOOLS, castFacts, CastRecord, castTools, chatLine, findCharacter, type JobRead, type JobsOf, MemorySearch, playerMindOf, type SourceReader } from "../cast";
+import { castHere, type Group, groupAt, groupsOn, nearAt, playedAt, playsGroup } from "../cast/ensemble";
+import { groupKey } from "../shared/cast-group";
+import { groupJobReader } from "./group-jobs";
 import { castAt } from "../cast/path";
 import { charactersOf } from "../cast/record";
 import { holdersOf } from "../quests/holders";
@@ -684,8 +686,19 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
         cursor = page.next;
       } while (cursor !== undefined);
     }
-    // An ensemble's job plays a group, never the person its key would name: it is no character's job.
-    return out.map((j) => ({ id: j.id, plays: playsGroup({ definition: j.agent }) ? null : (j.plays ?? null), ...(j.for !== undefined ? { for: j.for } : {}), state: j.state, started: j.started, ended: j.ended ?? null, turn: j.scope.turn ?? null }));
+    // An ensemble's job plays a group, never the person its key would name: it is no character's job, and is its group's, for the
+    // members its brief names (`groupJobMembers`), among the group's members as the cast stands at the chat's head.
+    const any = out.some((j) => playsGroup({ definition: j.agent }));
+    const groups = any ? castHere(store, user, chat, null) : null;
+    const byKey = groups === null ? new Map<string, Group>() : groupsOn(groups.record, groups.characters);
+    const membersOf = any ? await groupJobReader(files, { user, chat, session: NO_SESSION }) : null;
+    return out.map((j): JobRead => {
+      const plays: string | null = j.plays ?? null;
+      if (!playsGroup({ definition: j.agent })) return { id: j.id, plays, ...(j.for !== undefined ? { for: j.for } : {}), state: j.state, started: j.started, ended: j.ended ?? null, turn: j.scope.turn ?? null };
+      const group = plays === null ? undefined : byKey.get(groupKey(plays));
+      const members = group === undefined || membersOf === null ? [] : membersOf(group, j);
+      return { id: j.id, plays: null, ...(plays !== null ? { group: plays } : {}), ...(members.length > 0 ? { members: members.map((m) => m.character.id) } : {}), ...(j.for !== undefined ? { for: j.for } : {}), state: j.state, started: j.started, ended: j.ended ?? null, turn: j.scope.turn ?? null };
+    });
   };
   // Who was on stage at each turn the cast counts, and how that was read (R-56, `countedOn`): the open scene's own list of who is in it; with none recorded, who the state places where the owner's character stands; with neither, nobody. With the place and the story's time there.
   // The scene each turn was played in, and those closed at the reading, from the story record. Whether his own character has a mind is his setting for the chat (`cast.playerMind`), read at each use; the cast's settings are the chat's.
@@ -740,7 +753,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       specs: CAST_TOOLS,
       // The cast counts sizes as the chat does, and reads by scene what the story record says of each turn (plan 3.2 §6.4): both are the turn's to hand it. Its near matches are offered as the engine's are, by the chat's settings.
       make: ({ texts, settings, tokens, receipts, asked }) =>
-        castTools({ store, writes: app.writes, files: texts, sources, books: bookTexts(options.books), secretFact: (user, shown) => secretFacts.secretFactOf(user, shown), search: memorySearch, now: () => clock.now(), settings: settings.cast, near: settings.engine, tokens, scenes: ({ user, chat }, at, turns) => scenesAcross(store, user, chat, at, turns), lastUse, ...receipts, ...asked }),
+        castTools({ store, writes: app.writes, files: texts, sources, books: bookTexts(options.books), secretFact: (user, shown) => secretFacts.secretFactOf(user, shown), secretShown: (user, fact, world) => secretFacts.shownSecretId(user, fact, world), search: memorySearch, now: () => clock.now(), settings: settings.cast, start: settings.castStart, jobs: castJobs, near: settings.engine, tokens, scenes: ({ user, chat }, at, turns) => scenesAcross(store, user, chat, at, turns), lastUse, ...receipts, ...asked }),
     },
     { specs: STORY_TOOLS, make: ({ texts, settings, tokens, receipts }) => storyTools({ store, writes: app.writes, files: texts, overlay, settings: settings.story, lastUse, tokens, ...receipts }) },
     { specs: LORE_TOOLS, make: ({ scope }) => loreTools({ index: loreIndex, guidance: loadGuidance(files, scope), log: app.log }) },
@@ -810,6 +823,10 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     now: () => clock.now(),
     jobEnded: (user, chat, turn) => lane.sessionsAfter(user, chat, turn),
     jobTold: (job) => JOB_KIND.publish(app.live, LIVE_JOBS, { job: jobRowOf(job, globalConfig(app.paths.files, app.log)) }),
+    job: async (user, id) => {
+      const job = await harness.jobs.get(user, id);
+      return job === undefined ? null : { brief: job.brief, ...(job.for !== undefined ? { for: job.for } : {}) };
+    },
     kept: (user, chat, turn) => prompts.keptAt(user, chat, turn),
     log: app.log,
   };
@@ -891,10 +908,12 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     // an ensemble by its group's name. What an agent's `plays` names, told the definition that would play it (`playedAt`): a character by
     // its id or its name, the chats this one carries on from among them, or for an ensemble a group by its key or name, never a character
     // (plan 3.2.2 part 7, point 25). A standing session is keyed by the id answered, so a session is one character's or one group's
-    // whichever way a call names it.
+    // whichever way a call names it. Where a name finds nobody, the names nearest to it (`nearAt`, offered as the cast's tools offer them, by the
+    // chat's `engine.nearMatches` and `engine.nearDistance`): the groups for `ensemble`, the cast's characters for every other definition, as `playedAt` looks for one.
     names: {
       agent: (scope, agent) => agentNaming(agent, scope.chat === undefined ? () => null : playsGroup(agent) ? (plays) => groupAt(store, scope.user, scope.chat, scope.turn ?? null, plays)?.name ?? null : characterName(store, scope.user, scope.chat)),
       played: async (scope, plays, definition) => playedAt(store, scope, plays, definition),
+      near: async (scope, definition, name) => nearAt(store, scope, definition, name, (await turnSettings(files, scope, app.log)).engine),
     },
     store: durable,
     trace,

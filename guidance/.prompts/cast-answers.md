@@ -6,6 +6,8 @@ no_chat: There is no chat {{id}} in the engine's records.
 no_chat_run: {{tool}} works on a chat's cast, and this run belongs to no chat: nothing was done.
 question_none: {{tool}} handed your question to nobody: a question is answered by a reader, and you are given none (a reader has none of its own). Call it again without the question and read the answer yourself.
 no_turn: There is no turn {{id}} in this chat.
+no_reply: There is no reply {{message}} on this path, so no turn is read by that number.
+no_turn_here: turn this reads the turn at hand, and {{tool}} was called outside any turn. Give the number of a reply instead.
 turn_joined: Turn {{turn}} was joined to turn {{joined}}, the turn the continue extended, so nothing was read or written here. Address turn {{joined}} instead.
 store_unread: The cast could not read that call: {{why}}
 engine_fault: {{tool}} failed in the engine, not in your call: the fault is in RPE's log. Nothing was recorded.
@@ -45,7 +47,7 @@ no_character: There is no {{who}} in the cast{{#near}}; the nearest names are {{
 no_knowers: No one the cast holds knows that.
 notes_kept: The notes kept on a character are for those who run the story, and {{tool}} gives none to an agent that plays a character.
 not_cast: {{who}} has no casting on this path.
-more: {{count}} more in {{part}}{{#tokens}}, {{tokens}} tokens whole{{/tokens}}. Ask again with skip {{skip}} to see them.
+more: {{count}} more in {{part}}{{#who}} for {{who}}{{/who}}{{#tokens}}, {{tokens}} tokens whole{{/tokens}}. Ask again with {{#who}}who {{who}} and {{/who}}skip {{skip}} to see them.
 gists: {{#one}}This is its gist{{/one}}{{^one}}These are {{items}} gists{{/one}}: what the record holds that stands for each entry{{#first}}; where one has none, first is the first line of its text, which is no gist{{/first}}.{{#whole}} This shows {{shown}} tokens of {{whole}}; tokens is the size of each whole.{{/whole}} cast_query with the same who and part and no how reads them whole, and words narrows it.
 no_perceptions: perceptions cannot be read: send a list of perceptions.
 no_message: Operation {{n}} ({{op}}): there is no reply {{message}} on this path.
@@ -66,6 +68,11 @@ own_none: You hold nothing in {{part}}{{#narrowed}} that matches{{/narrowed}}.
 own_unknown_id: You have no {{id}} in {{part}}.{{#near}} The nearest you have: {{near}}.{{/near}}
 own_taken: {{id}} is taken in already and is not read again here: whatever you kept of it is in your memories, and recall brings those back.
 own_no_file: You carry no old mind file {{name}} that waits to be filed.{{#files}} Those that wait: {{files}}.{{/files}}
+own_filed: Filed: {{files}}. {{#one}}It is{{/one}}{{^one}}They are{{/one}} not given again, and {{#one}}stays{{/one}}{{^one}}stay{{/one}} on the record as written.{{#left}} Still to file: {{left}}.{{/left}}{{^left}} Nothing carried waits to be filed now.{{/left}}
+own_when_unread: Memory {{n}}: {{when}} is not a time the story's calendar reads, so the memory {{#stands}}stays where it stood{{/stands}}{{^stands}}is kept as of now{{/stands}}. Write it again with its id and a when the calendar reads (a date, a day and an hour, or how long ago) to set it where it belongs.
+own_when_from: Memory {{n}} names what was perceived, so it is of that moment: its when ({{when}}) was not taken.
+carried_knowledge: With the notes filed, {{count}} {{#one}}statement{{/one}}{{^one}}statements{{/one}} the older record held of what {{who}} knows {{#one}}is{{/one}}{{^one}}are{{/one}} now {{#one}}a row{{/one}}{{^one}}rows{{/one}} of their knowledge.
+carried_plans: With the notes filed, {{count}} {{#one}}plan{{/one}}{{^one}}plans{{/one}} the older record still held open for {{who}} {{#one}}is{{/one}}{{^one}}are{{/one}} closed there.
 own_no_days: Nothing in {{part}} has a date, so none of it is read by day. Ask by id{{#scenes}} or by scene{{/scenes}}.
 own_unknown_day: Nothing in {{part}} is of {{day}}.{{#days}} The nearest days it holds: {{days}}.{{/days}}
 own_no_scenes: No scene is recorded for anything in {{part}}. Ask by id or by day.
@@ -81,11 +88,15 @@ more_memories: {{count}} more memories touch {{cue}}. Recall again with skip {{s
 top_left: Top of mind holds {{limit}} at most, so {{count}} left it to make room, the weakest first: {{ids}}. They stay memories; recall brings them back.
 recall_not_kept: The player allows no writes to the {{lane}} lane, so recalling changed nothing: no memory was strengthened{{#top}} and none was put at top of mind{{/top}}. What touches the cue is shown as it stands.
 no_entries_sent: entries cannot be read: send what is on your mind as a list of entries.
+mind_holds: {{who}}'s mind now holds {{count}} {{#one}}thing{{/one}}{{^one}}things{{/one}}, {{tokens}} tokens{{#added}}; this call added {{added}}{{/added}}{{#changed}}, changed {{changed}}{{/changed}}{{#dropped}}, took off {{dropped}}{{/dropped}}.
 no_relationships_sent: relationships cannot be read: send a list of the people you feel something about.
 page_no_entry: {{who}} has no entry {{id}} on this chat's record.
 page_pin_needs_casting: A pin holds a casting: say how large a part {{who}} plays to pin it.
 page_nothing_to_edit: Nothing was sent to change in {{who}}'s record.
 page_note_needs_text: A new note on {{who}} needs its words: send text.
 page_not_taken: The request has {{field}}, which it does not take.{{#choices}} It takes {{choices}}.{{/choices}}
-page_take_in_going: {{who}}'s own agent is at work already in job {{job}}, which has what waits for it in hand, so no second job was started.
+page_take_in_going: What {{who}} has perceived is being taken in already in job {{job}}, which has what waits in hand, so no second job was started.
+page_in_order_going: {{who}}'s record is being put in order already in job {{job}}, so no second job was started.
+page_in_order_nothing: Nothing waits for {{who}}: every perception is taken in, no carried file is unfiled, and its mind is shown to it whole. No job was started.
+page_in_order_not_played: No session plays {{who}} on this path ({{#as}}cast as {{as}}{{#ungrouped}}, in no group{{/ungrouped}}{{/as}}{{^as}}not cast{{/as}}), and a record is put in order by the agent that plays the character. Cast {{who}} as a principal, or as a supporting character with a group, first. No job was started.
 still_struck: {{id}}{{#text}} ({{text}}){{/text}} stays struck: it was struck apart from {{from}}, so taking that strike back leaves it as it is.{{#secret}} The secret it gave, {{secret}}, is not held again.{{/secret}}

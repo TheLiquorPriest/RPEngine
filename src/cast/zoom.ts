@@ -27,9 +27,10 @@ import { beatsAt } from "./beats";
 import { gameSide } from "./game";
 import { fileName, importedFiles, importedText, isFiled } from "./imported";
 import { type CastClock, datedAt } from "./kit";
+import { knownOf } from "./knowledge";
 import { untakenPerceptions } from "./memory";
 import { perceivedTurn } from "./perceive";
-import { awayItemId, type CastItem, type CastRecord, castingInForce, type Character, findCharacter, nameKey, RELATIONSHIP_DIMENSIONS } from "./record";
+import { awayItemId, type CastItem, type CastRecord, castingInForce, type Character, findCharacter, MIND_KINDS, nameKey, RELATIONSHIP_DIMENSIONS } from "./record";
 import { towardName } from "./refs";
 import { personNamed, personOfCharacter, worldAt } from "./secrets";
 import type { Layout } from "./views";
@@ -97,6 +98,32 @@ export function untakenSized(reading: Pick<OwnReading, "record" | "clock">, char
   });
 }
 
+/** A thing on a character's mind, as its own agent reads it (`mindSized`). */
+export interface OwnMind {
+  item: CastItem;
+  /** The thing whole: its id, its fields as written, and its date in story time where the clock shows one. */
+  whole: JsonObject;
+  /** The size of `whole`, in tokens as the chat counts them. */
+  tokens: number;
+}
+
+/**
+ * What is on a character's mind now, of the kinds a mind holds (a file carried from an older telling is none of them), the newest
+ * touched first: the thing whose latest write took effect last leads. Each whole as `self_read` gives it, and sized as it is: what
+ * the `mind` view lays out, cuts at its size and lists, and what a line's count and size are made of, so that they agree.
+ */
+export function mindSized(reading: Pick<OwnReading, "record" | "clock">, character: string, tokens: Tokens): OwnMind[] {
+  const latest = (item: CastItem): number => item.rows.at(-1)?.s ?? -1;
+  return reading.record
+    .of(character, "mind")
+    .filter((item) => (MIND_KINDS as readonly unknown[]).includes(item.fields.kind))
+    .sort((a, b) => latest(b) - latest(a))
+    .map((item) => {
+      const whole: JsonObject = { id: item.id, ...item.fields, ...datedAt(reading.clock, item.at) };
+      return { item, whole, tokens: tokens(JSON.stringify(whole)) };
+    });
+}
+
 /**
  * What a standing session's character perceived since the stretch it goes on from (plan 3.2 §6.2), oldest first, sized as
  * `untakenSized` sizes them, and of those not yet taken in, as `self_read` reads them. `since` is the turn of that stretch and `sinceAt`
@@ -149,22 +176,24 @@ export function ownRelationship(reading: OwnReading, ctx: ReadContext | null, it
 }
 
 /** What of a statement of knowledge is the character's own: the statement, who told them, how they came by it in words, and what it is about. */
-const KNOWN = ["text", "told_by", "how", "about"] as const;
+const KNOWN = ["text", "told_by", "how", "about", "learned", "belief", "sure", "kept_from"] as const;
 
 /**
- * What a character knows, as statements: each knowledge row that holds words, oldest first, with the fields of `KNOWN` it holds and
- * its date. A row that only gives a secret holds no words of its own: the secrets a character holds reach it through the lore, by
- * the lore's own rule of which holdings count, and are none of this.
+ * What a character knows, as statements, as its own agent reads them (`knownOf`, the one reading of knowledge): each knowledge row
+ * that holds words, oldest first, with its id, then each statement filing its carried notes will carry, marked `carried` and with no id,
+ * each with the fields of `KNOWN` it holds and its date. A row that only gives a secret holds no words of its own: the secrets a
+ * character holds reach it through the lore, by the lore's own rule of which holdings count, and are none of this.
  */
-export function ownKnowledge(reading: Pick<OwnReading, "record" | "clock">, character: string): JsonObject[] {
-  return reading.record.of(character, "knowledge").flatMap((row): JsonObject[] => {
-    if (typeof row.fields.text !== "string") return [];
-    const out: JsonObject = { id: row.id };
+export function ownKnowledge(reading: OwnReading, character: Character): JsonObject[] {
+  const ctx = worldAt(reading.store, reading.user, reading.turn, reading.job, reading.chat);
+  return knownOf(reading, ctx, character, { words: [], fact: null }, { struck: false, secrets: false }).flatMap((known): JsonObject[] => {
+    if (typeof known.text !== "string") return [];
+    const out: JsonObject = typeof known.id === "string" ? { id: known.id } : {};
     for (const field of KNOWN) {
-      const value = row.fields[field];
+      const value = known[field];
       if (value !== undefined) out[field] = value;
     }
-    return [{ ...out, ...datedAt(reading.clock, row.at) }];
+    return [{ ...out, ...(known.carried === true ? { carried: true } : {}), ...(typeof known.date === "string" ? { date: known.date } : {}) }];
   });
 }
 
@@ -405,14 +434,13 @@ export const GISTS = {
   perception: { gist: "knows", text: "content", keep: ["moment", "date", "message", "dropped"] },
   memory: { gist: "gist", text: "text", keep: ["tier", "faint", "date"] },
   relationship: { text: "text", keep: ["with", ...RELATIONSHIP_DIMENSIONS, "dropped"] },
-  knowledge: { text: "text", keep: ["date", "kept_in", "dropped"] },
+  knowledge: { text: "text", keep: ["date", "dropped", "carried", "held", "fact", "secret"] },
   history: { text: "text", keep: ["date", "dropped"] },
   growth: { text: "text", keep: ["date", "proposed", "dropped"] },
   mind: { text: "text", keep: ["kind", "file", "filed", "dropped"] },
   away: { text: "whereabouts", keep: ["until", "dropped"] },
   file: { gist: "summary", text: "text", keep: ["file"] },
   base: { text: "text", keep: ["version", "by"] },
-  held: { text: "text", keep: ["fact", "kept_in"] },
 } as const satisfies Record<string, GistOf>;
 
 /** Whether a value holds words: a text that is not blank, or a list with one. */

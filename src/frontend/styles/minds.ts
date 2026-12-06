@@ -1,4 +1,4 @@
-// Character minds: GM → Minds (the minds pack's tab), Play → What you know, and the notes under Build's Needs and
+// Character minds: GM → Minds (the minds pack's tab), and the notes under Build's Needs and
 // Routines parts. Built on the tokens only.
 
 export const MINDS_CSS = `
@@ -48,9 +48,6 @@ textarea.lre-input.lre-minds-prompt-input{min-height:200px;font-family:var(--lre
 .lre-minds-choice-mark{display:inline-flex;align-items:center;gap:var(--lre-s1);font-size:var(--lre-fs-sm);font-weight:600;color:var(--lre-accent-text)}
 .lre-minds-choice-text{font-size:var(--lre-fs-sm);color:var(--lre-muted);overflow-wrap:anywhere}
 .lre-minds-choice[aria-checked=true] .lre-minds-choice-text{color:var(--lre-fg)}
-/* Play → What you know (packs/minds/ui/known.tsx) */
-.lre-known-tags{display:flex;flex-wrap:wrap;align-items:center;gap:var(--lre-s1) var(--lre-s2);min-width:0}
-.lre-known-kept{font-size:var(--lre-fs-sm);color:var(--lre-muted);overflow-wrap:anywhere}
 /* GM → Minds (packs/minds/ui/gm.tsx): the list, a character's page and the change pages over it */
 .lre-gm-minds-pages{animation:none}
 .lre-gm-minds{display:flex;flex-direction:column;gap:var(--lre-s3);min-width:0}

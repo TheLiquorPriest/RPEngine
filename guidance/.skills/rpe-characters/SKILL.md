@@ -16,12 +16,14 @@ The card and the persona are written in Lumiverse, and RPE does not write them. 
 
 ## The base
 
-The base is who they are, in four short parts. It stands outside the turns: a swipe does not take it back, and every version is kept (`cast_query`, part `base`, with `history`).
+The base is who they are, in six short parts. It stands outside the turns: a swipe does not take it back, and every version is kept (`cast_query`, part `base`, with `history`).
 
 - **Seed:** who they are, in two lines.
 - **Soul:** what drives them, and what they will not do.
 - **Inner Voice:** how they think, and how they talk to themselves.
 - **Background:** where they come from.
+- **Appearance:** how they look, as someone meeting them would see it.
+- **Lines:** a few lines of their own, as they would say them, so that whoever plays them hears their voice.
 
 ### Drawing it out of the user
 
@@ -31,8 +33,10 @@ Ask, one part at a time, and write down their own words:
 - **Soul.** What do they want most? What do they need, which is often not the same thing? What would they never do, even to get what they want? What are they afraid of?
 - **Inner Voice.** How do they think: in pictures or lists, sure of themselves or second-guessing? What do they say to themselves when things go wrong? Ask for a line they would say aloud and one they would only think. Which words do they reach for, and which would they never use? Short sentences or long?
 - **Background.** Where are they from? Which one or two things in their past made them who they are? What do they still carry of it?
+- **Appearance.** What does someone see who meets them: build, face, how they carry themselves, what they are usually wearing?
+- **Lines.** Ask for three or four things they would say, in their own words: one easy, one under strain, one they say often.
 
-Where the sources already say a thing, they lead. Ask only about what they leave open, and say so. Keep each part short: a base is read on every call of the character's agent. Read the draft back to the user, change what they change, and write it with `cast_update` (`base`, with `seed`, `soul`, `inner_voice`, `background`). To undo it, write the earlier version back. You can read it from the base's history.
+Where the sources already say a thing, they lead. Ask only about what they leave open, and say so. Keep each part short: a base is read on every call of the character's agent. Read the draft back to the user, change what they change, and write it with `cast_update` (`base`, with `seed`, `soul`, `inner_voice`, `background`, `appearance`, `lines`). To undo it, write the earlier version back. You can read it from the base's history.
 
 ### Growth
 
@@ -80,6 +84,7 @@ Trust and life off stage are set on the sheet alone: no tool of yours sets them,
 A character's memories, what is on its mind and how it feels about people are written by its own agent, from what it perceived, in its own voice. Never write a memory for a character. A memory written from outside is not one it lived.
 
 - **What waits.** Perceptions its agent has not yet taken in are counted on its record. To have it take them in now, start its own agent's take-in as a job of the user's (`owner_job_start`: the `character` definition, playing that character, started for `take-in`).
+- **A record to put in order.** Three things can wait on a character's record: perceptions its agent has not taken in, files an earlier build left with it that are not filed, and a mind that has grown into a second memory (what is on a mind is what is live in the character now, a few things of each kind; what happened to it is its memories). `cast_query` with the character and no part shows what waits and how much is on its mind. Its own agent puts all three in order in one job: `cast_put_in_order`, for the characters the user names, or with `all` for every character with something waiting. It takes in what waits, files what it carried and marks each file filed, and settles its mind: what is live stays, what happened is kept as a memory, the rest comes off. Nothing the character lived is lost, and the carried files stay on its record. Each is a job on the user's account, so ask first.
 - **A wrong entry.** Strike it with `cast_strike`, and take the strike back the same way. Say what was struck. Where the cause is a wrong perception, correct the perception first, or the agent will write the same thing again.
 - **How memory fades.** Memories fade over story days unless they matter or are recalled, and dreams settle them. The settings under "Characters and their memories" (`cast.fadeDays`, `cast.topOfMind` and the rest) set how fast. Change them only on the user's word, and say what each change does.
 
@@ -91,6 +96,8 @@ Every character's agent reads it. A secret written there is known to every chara
 
 ## Old mind files from the previous build
 
-A chat carried from the previous build brought each character's old mind files, word for word, and the notes the older minds pack kept of them. Until they are filed, their agent is given them by name and size, and `cast_query` (part `mind`) reads them.
+A chat carried from the previous build brought each character's old mind files, word for word, and the notes the older minds pack kept of them. Until they are filed, their agent is given them by name and size, and `cast_query` (part `mind`) reads them. They are the character as that build kept it: three things in them go stale as the story goes on (what it felt, believed and meant to do then), so they should not wait long.
 
-Filing them is the bootstrap job's work. It files what belongs to the base and the history itself, and has the character's own agent file the rest into its memories and relationships, in its own voice. Start one for the chat (the skill `rpe-bootstrap` says how). Once what matters in them is filed, they are marked filed (`cast_update`, `filed`, naming each file, and `minds` for the pack's notes). They stay on the record. The same operation with `drop` takes the mark away, and the agent is given them once more.
+A character's own agent files them when its record is put in order (`cast_put_in_order`, above): into its memories, each with when it happened, and into how it feels about people, in its own voice; what they say of who it is that its base lacks, it proposes as growth, which the Author decides. It marks each file filed as it goes. Marking the notes (`minds`) also carries what the older pack held that the character knows into its knowledge, and closes the plans that pack still held open for it.
+
+For a character no agent plays, file what matters yourself and mark the files with `cast_update` (`filed`, naming each file, and `minds` for the pack's notes). Filed files stay on the record. The same operation with `drop` takes the mark away, and the agent is given them once more.

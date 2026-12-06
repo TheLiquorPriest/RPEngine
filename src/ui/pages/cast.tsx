@@ -15,14 +15,14 @@
 
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { CastMemberRow, CastReply, BaseDocument, CharacterListName, CharacterReply, DefinitionRun, EntryRow, EntryCounts, EntryItems, CastStrikeReply, CastRole, JobView, MemoryBand, PerceptionRecordReply } from "../../shared/api";
+import type { CastMemberRow, CastReply, BaseDocument, CarriedKnowledgeRow, CharacterListName, CharacterReply, DefinitionRun, EntryRow, EntryCounts, EntryItems, CastStrikeReply, CastRole, JobView, KnowledgeItems, MemoryBand, PerceptionRecordReply } from "../../shared/api";
 import { groupKey } from "../../shared/cast-group";
 import { isRecord } from "../../shared/json";
 import { useApp } from "../app";
 import { Badge, Banner, Button, Disclosure, Empty, PageHeader, Pre, Row, SearchField, Section } from "../../frontend/components";
 import { isJoined, replyOf, type RpeClient } from "../client";
 import { onChatChange } from "../live-watch";
-import { EntryCard, type EntryCardProps, type StrikeAsk, writeWords } from "../records";
+import { EntryCard, type EntryCardProps, Fields, type StrikeAsk, writeWords } from "../records";
 import { counted, errorWords, num } from "../words";
 import type { PageEntry } from "../page-entry";
 import { KeptSlot } from "../kept/slot";
@@ -69,6 +69,8 @@ export interface CastShown {
   drafts: Drafts;
   /** The press that starts the jobs in which characters' own agents take in what waits: the open character's, or from the list everyone's who holds any; null while it is not pressed. */
   takeIn: TakeInShown | null;
+  /** The press that starts the jobs in which the agents that play characters put their records in order: the open character's, or from the list everyone's with something waiting; null while it is not pressed. */
+  inOrder: InOrderShown | null;
 }
 
 /** A step of that press: asked (the confirm shown), go (started), cancel (not now). */
@@ -87,7 +89,16 @@ export interface TakeInShown {
   problem: string | null;
 }
 
-export const NO_CAST: CastShown = { list: null, ensembles: {}, find: "", open: null, character: null, loading: true, problem: null, striking: null, struck: null, strikeProblem: null, at: null, joined: null, skips: {}, stage: null, editing: null, edited: null, editProblem: null, drafts: {}, takeIn: null };
+/** Where the press that puts records in order stands: asked, for the characters it names by id; the start out; the jobs it started and the characters none was started for with why; or why nothing was started. */
+export interface InOrderShown {
+  who: string[];
+  stage: "asked" | "out" | "started" | "refused";
+  jobs: { character: string; job: JobView }[];
+  refused: { character: string; why: string }[];
+  problem: string | null;
+}
+
+export const NO_CAST: CastShown = { list: null, ensembles: {}, find: "", open: null, character: null, loading: true, problem: null, striking: null, struck: null, strikeProblem: null, at: null, joined: null, skips: {}, stage: null, editing: null, edited: null, editProblem: null, drafts: {}, takeIn: null, inOrder: null };
 
 export interface CastReader {
   /** Opens a character, as it stands at the chat's newest turn or, with `at`, at that turn. */
@@ -104,6 +115,8 @@ export interface CastReader {
   draft(name: string, value: string | boolean): void;
   /** A step of the press that starts the jobs in which characters' own agents take in what waits: asked for `who` by name, or for the open character where none is given. */
   takeIn(step: TakeInStep, who?: readonly string[]): void;
+  /** A step of the press that starts the jobs in which the agents that play characters put their records in order: asked for `who` by id, or for the open character where none is given. */
+  inOrder(step: TakeInStep, who?: readonly string[]): void;
   /** Narrows the list to the characters whose name, line or group holds these words. */
   find(words: string): void;
   /** Reads the cast again, and the character open. */
@@ -180,12 +193,12 @@ export function readCast(client: Pick<RpeClient, "call">, chat: string, onChange
   readList();
   return {
     open(character, at) {
-      show({ open: character, at: at ?? null, joined: null, character: null, struck: null, strikeProblem: null, skips: {}, stage: null, edited: null, editProblem: null, drafts: {}, takeIn: null });
+      show({ open: character, at: at ?? null, joined: null, character: null, struck: null, strikeProblem: null, skips: {}, stage: null, edited: null, editProblem: null, drafts: {}, takeIn: null, inOrder: null });
       readOne(character);
       readStage();
     },
     close() {
-      show({ open: null, at: null, joined: null, character: null, struck: null, strikeProblem: null, skips: {}, stage: null, edited: null, editProblem: null, drafts: {}, takeIn: null });
+      show({ open: null, at: null, joined: null, character: null, struck: null, strikeProblem: null, skips: {}, stage: null, edited: null, editProblem: null, drafts: {}, takeIn: null, inOrder: null });
     },
     strike(ask) {
       const character = shown.open;
@@ -285,6 +298,29 @@ export function readCast(client: Pick<RpeClient, "call">, chat: string, onChange
           if (shown.open !== null) readOne(shown.open);
         },
         (error: unknown) => show({ takeIn: { ...asked, stage: "refused", runsOn: null, problem: errorWords(error) } }),
+      );
+    },
+    inOrder(step, who) {
+      if (step === "cancel") {
+        show({ inOrder: null });
+        return;
+      }
+      if (step === "ask") {
+        const ids = who ?? (shown.character === null ? [] : [shown.character.character.id]);
+        if (ids.length > 0) show({ inOrder: { who: [...ids], stage: "asked", jobs: [], refused: [], problem: null } });
+        return;
+      }
+      const asked = shown.inOrder;
+      if (asked?.stage !== "asked") return;
+      show({ inOrder: { ...asked, stage: "out" } });
+      client.call("POST /api/v1/chats/:chat/jobs/take-in", { chat }, { body: { characters: asked.who, for: "in-order" } }).then(replyOf).then(
+        (answer) => {
+          show({ inOrder: { ...asked, stage: answer.jobs.length > 0 ? "started" : "refused", jobs: answer.jobs, refused: answer.refused } });
+          if (answer.jobs.length === 0) return;
+          readList();
+          if (shown.open !== null) readOne(shown.open);
+        },
+        (error: unknown) => show({ inOrder: { ...asked, stage: "refused", problem: errorWords(error) } }),
       );
     },
     find(words) {
@@ -439,11 +475,85 @@ function TakeInPress(props: { members: readonly CastMemberRow[]; label: string; 
   );
 }
 
+/** What waits on a character's record to be put in order, in the page's two counts: the perceptions not taken in and the carried files not filed; and how much is on its mind. */
+export function recordWords(waits: CastMemberRow["waits"]): string {
+  const mind = waits.mind.tokens === undefined ? `${num(waits.mind.count)} on its mind` : `${num(waits.mind.count)} on its mind, ${counted(waits.mind.tokens, "token")}`;
+  return `${counted(waits.perceptions, "perception")} not taken in, ${counted(waits.files.length, "carried file")} not filed · ${mind}`;
+}
+
+const IN_ORDER_HELP =
+  "The agent that plays this character takes in what it has perceived and not taken in, files what an earlier build left with it into its memories and what it feels for people, and goes through everything on its mind: what is live stays, what happened is kept as a memory, what is settled comes off. Nothing it lived is lost, and the files stay on its record. This runs as a job on your account.";
+const ALL_IN_ORDER_HELP = "Starts a job for each character with something waiting: perceptions not taken in, carried files not filed, or a mind that has grown.";
+
 /**
- * What waits for the open character's own agent, and the press that starts the job in which its agent takes it in. Read at the chat's
- * newest turn only: at an earlier turn there is no press.
+ * The press that starts the jobs in which the agents that play characters put their records in order, for the characters `members`
+ * holds: it asks him first, then says what was started and what was not, the server's why for each.
  */
-function WaitsSection(props: { member: CastMemberRow; at: string | null; takeIn: TakeInShown | null; onTakeIn(step: TakeInStep): void }) {
+function InOrderPress(props: { members: readonly CastMemberRow[]; every: boolean; label: string; help: string; inOrder: InOrderShown | null; onInOrder(step: TakeInStep): void }) {
+  const { members, inOrder } = props;
+  // The sheet's press is for its one character; the list's for each of those it names, however many.
+  const one = props.every ? undefined : members[0];
+  if (inOrder?.stage === "asked" || inOrder?.stage === "out") {
+    return (
+      <div class="lre-stack" data-confirm="true">
+        <span class="rpe-meta">
+          {one !== undefined
+            ? `This starts a job of yours, in which the agent that plays ${one.name} puts ${one.name}'s record in order. It spends on your account, and what it writes counts from the next turn.`
+            : "This starts jobs of yours that put these records in order, one for each character with a session of its own and one for each group's members together. They spend on your account, and what they write counts from the next turn."}
+        </span>
+        {one !== undefined ? null : (
+          <ul class="rpe-meta" data-in-order-who>
+            {members.map((m) => (
+              <li key={m.id}>
+                {m.name}: {recordWords(m.waits)}
+              </li>
+            ))}
+          </ul>
+        )}
+        <div class="lre-inline rpe-wrap">
+          <Button size="sm" busy={inOrder.stage === "out"} disabled={inOrder.stage === "out"} onClick={() => props.onInOrder("go")}>
+            {one !== undefined ? "Start it" : "Start them"}
+          </Button>
+          <Button size="sm" variant="ghost" disabled={inOrder.stage === "out"} onClick={() => props.onInOrder("cancel")}>
+            Not now
+          </Button>
+        </div>
+      </div>
+    );
+  }
+  const started = inOrder?.jobs ?? [];
+  const refused = inOrder?.refused ?? [];
+  return (
+    <div class="lre-stack">
+      {started.length === 0 ? null : (
+        <Banner tone="info" icon="check" title={started.length === 1 ? `Job ${started[0]?.job.id} started` : `${counted(started.length, "job")} started`}>
+          <span>
+            {started.length === 1
+              ? "The agent that plays it puts its record in order; the Jobs page follows the job. What it writes counts from the next turn."
+              : `These records are being put in order: ${started.map((s) => `${s.character} (job ${s.job.id})`).join(", ")}; the Jobs page follows the jobs. What is written counts from the next turn.`}
+          </span>
+        </Banner>
+      )}
+      {inOrder?.stage === "refused" || refused.length > 0 ? (
+        <Banner tone="neg" icon="alert" title={started.length === 0 ? "No job was started" : "Not started for everyone"}>
+          <span data-problem>{inOrder?.problem ?? refused.map((r) => (one !== undefined ? r.why : `${r.character}: ${r.why}`)).join(" ")}</span>
+        </Banner>
+      ) : null}
+      <div class="lre-inline rpe-wrap">
+        <Button size="sm" onClick={() => props.onInOrder("ask")}>
+          {props.label}
+        </Button>
+      </div>
+      <p class="rpe-meta">{props.help}</p>
+    </div>
+  );
+}
+
+/**
+ * What waits for the open character's own agent, and the presses: a principal's take-in, and for anyone a session plays, putting its
+ * record in order. Read at the chat's newest turn only: at an earlier turn there is no press.
+ */
+function WaitsSection(props: { member: CastMemberRow; at: string | null; takeIn: TakeInShown | null; onTakeIn(step: TakeInStep): void; inOrder: InOrderShown | null; onInOrder(step: TakeInStep): void }) {
   const { member } = props;
   const words = waitsWords(member);
   return (
@@ -451,7 +561,11 @@ function WaitsSection(props: { member: CastMemberRow; at: string | null; takeIn:
       <p class="rpe-line" data-waits>
         {words === "" ? "Nothing waits: it is no principal, and holds no perception it has not taken in." : words}
       </p>
-      {props.at !== null || words === "" ? null : <TakeInPress members={[member]} label="Have its agent take them in now" takeIn={props.takeIn} onTakeIn={props.onTakeIn} />}
+      <p class="rpe-line" data-record-waits>
+        {recordWords(member.waits)}
+      </p>
+      {props.at !== null || words === "" || member.casting?.as !== "principal" ? null : <TakeInPress members={[member]} label="Have its agent take them in now" takeIn={props.takeIn} onTakeIn={props.onTakeIn} />}
+      {props.at !== null || !member.waits.played ? null : <InOrderPress members={[member]} every={false} label="Put in order" help={IN_ORDER_HELP} inOrder={props.inOrder} onInOrder={props.onInOrder} />}
     </Section>
   );
 }
@@ -479,6 +593,32 @@ function WaitsForAll(props: { members: readonly CastMemberRow[]; takeIn: TakeInS
         label={holding.length === 1 ? "Have its agent take them in now" : "Have their agents take them in now"}
         takeIn={props.takeIn}
         onTakeIn={(step) => props.onTakeIn(step, step === "ask" ? holding.map((m) => m.name) : undefined)}
+      />
+    </Section>
+  );
+}
+
+/**
+ * At the head of the cast's list: the characters a session plays with something on their records to put in order, counted, with one
+ * press that starts a job for each. Nothing where none has anything.
+ */
+function RecordsToPutInOrder(props: { members: readonly CastMemberRow[]; inOrder: InOrderShown | null; onInOrder(step: TakeInStep, who?: readonly string[]): void }) {
+  const waiting = props.members.filter((m) => m.waits.inOrder);
+  if (waiting.length === 0 && props.inOrder === null) return null;
+  // The press is for those it was asked for: who has something waiting may change under a confirm that is open.
+  const asked = props.inOrder === null ? waiting : props.members.filter((m) => props.inOrder?.who.includes(m.id));
+  return (
+    <Section id="in-order-all" title="Records to put in order">
+      <p class="rpe-line" data-in-order>
+        {counted(waiting.length, "character has", "characters have")} something waiting.
+      </p>
+      <InOrderPress
+        members={asked.length === 0 ? waiting : asked}
+        every
+        label="Put every record in order"
+        help={ALL_IN_ORDER_HELP}
+        inOrder={props.inOrder}
+        onInOrder={(step) => props.onInOrder(step, step === "ask" ? waiting.map((m) => m.id) : undefined)}
       />
     </Section>
   );
@@ -573,6 +713,8 @@ export interface CastViewProps {
   onDraft(name: string, value: string | boolean): void;
   /** A step of the press that starts the jobs in which characters' own agents take in what waits: for the open character, or from the list for the characters named. */
   onTakeIn(step: TakeInStep, who?: readonly string[]): void;
+  /** A step of the press that starts the jobs in which the agents that play characters put their records in order: for the open character, or from the list for the characters given by id. */
+  onInOrder(step: TakeInStep, who?: readonly string[]): void;
   /** The money of the world's person a character is (Cast → Money), drawn by the kept chunk; absent, the record shows no Money section. */
   money?(party: string): ComponentChildren;
   /** The session panel of the character open ("Their session"), mounted by the page; absent, the sheet shows no session section. */
@@ -581,13 +723,16 @@ export interface CastViewProps {
   onFind(words: string): void;
 }
 
-/** What a casting write said, as words: its size, whether it is pinned, its line and why. */
+/** What a casting write said, as words: its size, whether it is pinned, its group and whether it is parked, its line and why. */
 function castingWords(wrote: Record<string, unknown>): string {
   const as = typeof wrote.as === "string" ? wrote.as : null;
   const line = typeof wrote.line === "string" ? `“${wrote.line}”` : null;
   const why = typeof wrote.why === "string" ? wrote.why : null;
   const pin = wrote.pinned === true ? "pinned by you" : wrote.pinned === false ? "pin taken away" : null;
-  const words = [as, pin, line, why === null ? null : `because ${why}`].filter((w) => w !== null).join(", ");
+  // A row takes a character out of its group with a null group, or with a blank one, which the cast reads as none.
+  const group = typeof wrote.group === "string" && wrote.group.trim() !== "" ? `in the group ${wrote.group.trim()}` : wrote.group === null || typeof wrote.group === "string" ? "taken out of its group" : null;
+  const parked = wrote.parked === true ? "parked" : wrote.parked === false ? "no longer parked" : null;
+  const words = [as, pin, group, parked, line, why === null ? null : `because ${why}`].filter((w) => w !== null).join(", ");
   return words === "" ? "no change to the casting itself" : words;
 }
 
@@ -653,6 +798,9 @@ function MindsNotes(props: { notes: Record<string, unknown> }) {
   );
 }
 
+/** What the badge of a statement carried from an earlier build says when asked. */
+const CARRIED_HELP = "Recorded by an earlier build. It becomes an entry of its own, which you can change or strike, once this character's record is put in order.";
+
 /** The sections of the sheet, in its order (2.1.7). */
 export type SheetSection = "who" | "looks" | "speaks" | "past" | "wants" | "people" | "knows" | "remembers" | "owns" | "lore" | "notes" | "casting" | "session";
 
@@ -713,6 +861,30 @@ function CharacterView(props: CastViewProps & { character: CharacterReply }) {
   const dated = (entry: EntryRow) =>
     card(entry, entry.date === null ? entry.part : `${entry.part}, ${entry.date}`, waiting(entry) ? { marks: <Badge tone="warn">{`proposed: waits for the Author's decision since ${entry.message === null ? "this turn" : `message ${entry.message}`}`}</Badge> } : {});
   const pager = (id: CharacterListName, items: { total: number; before: number; after: number }) => <Pager id={id} items={items} skip={skip(id)} size={c.listed} onMore={props.onMore} />;
+  // A statement an earlier build holds that has no entry yet: listed after the entries, with nothing to change or strike.
+  const carriedCard = (k: CarriedKnowledgeRow, i: number) => (
+    <li key={`carried-${i}`} class="rpe-entry lre-stack" data-carried="true">
+      <span class="lre-inline rpe-wrap">
+        <span class="rpe-strong">{k.date === null ? "knowledge" : `knowledge, ${k.date}`}</span>
+        <Badge title={CARRIED_HELP}>carried</Badge>
+      </span>
+      <Fields fields={k.fields} />
+    </li>
+  );
+  const knowledge = (list: KnowledgeItems) => (
+    <div class="lre-stack" data-list="knowledge">
+      <span class="rpe-caption">{`Knowledge (${list.total})`}</span>
+      {list.items.length === 0 && list.carried.length === 0 ? (
+        <p class="lre-muted rpe-line">None.</p>
+      ) : (
+        <ul class="lre-stack rpe-plain">
+          {list.items.map(dated)}
+          {list.carried.map(carriedCard)}
+        </ul>
+      )}
+      {pager("knowledge", list)}
+    </div>
+  );
   const entries = (id: CharacterListName, title: string, list: EntryItems) => (
     <div class="lre-stack" data-list={id}>
       <span class="rpe-caption">{`${title} (${list.total})`}</span>
@@ -784,7 +956,7 @@ function CharacterView(props: CastViewProps & { character: CharacterReply }) {
     past: written("background") || c.history.total > 0,
     wants: c.mind.total > 0,
     people: c.relationships.total > 0,
-    knows: c.knowledge.total > 0 || c.perceptions.total > 0 || gaps.length > 0,
+    knows: c.knowledge.total > 0 || c.knowledge.carried.length > 0 || c.perceptions.total > 0 || gaps.length > 0,
     remembers: c.memories.total > 0 || c.character.waits.perceptions > 0,
     owns: c.character.person !== null || c.game !== null || c.away !== null,
     lore: c.sources.length > 0,
@@ -865,7 +1037,7 @@ function CharacterView(props: CastViewProps & { character: CharacterReply }) {
       case "knows":
         return (
           <>
-            {entries("knowledge", "Knowledge", c.knowledge)}
+            {knowledge(c.knowledge)}
             <div class="lre-stack" data-list="perceptions">
               <span class="rpe-caption">{`Perceptions (${c.perceptions.total})`}</span>
               {c.perceptions.items.length === 0 ? (
@@ -916,7 +1088,7 @@ function CharacterView(props: CastViewProps & { character: CharacterReply }) {
               )}
               {pager("memories", c.memories)}
             </div>
-            <WaitsSection member={c.character} at={shown.at} takeIn={shown.takeIn} onTakeIn={props.onTakeIn} />
+            <WaitsSection member={c.character} at={shown.at} takeIn={shown.takeIn} onTakeIn={props.onTakeIn} inOrder={shown.inOrder} onInOrder={props.onInOrder} />
           </>
         );
       case "owns":
@@ -1132,6 +1304,7 @@ export function CastView(props: CastViewProps) {
     <div class="lre-stack rpe-page" data-page="cast">
       <PageHeader title="Cast" subtitle="Every character this chat knows, by casting; open one for their sheet." />
       {problem}
+      {shown.list === null ? null : <RecordsToPutInOrder members={characters} inOrder={shown.inOrder} onInOrder={props.onInOrder} />}
       {shown.list === null ? null : <WaitsForAll members={characters} takeIn={shown.takeIn} onTakeIn={props.onTakeIn} />}
       {shown.list === null ? (
         shown.loading ? (
@@ -1196,6 +1369,7 @@ export function CastPage(props: { chat: string }) {
       onNewest={() => reader.current?.newest()}
       onDraft={(name, value) => reader.current?.draft(name, value)}
       onTakeIn={(step, who) => reader.current?.takeIn(step, who)}
+      onInOrder={(step, who) => reader.current?.inOrder(step, who)}
       onFind={(words) => reader.current?.find(words)}
       money={(party) => <KeptMoney chat={chat} party={party} />}
       session={(character, casting, pinned) => <SessionPanel chat={chat} character={character} casting={casting} pinned={pinned} />}

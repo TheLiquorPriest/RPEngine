@@ -16,10 +16,10 @@ export const ODILE: CastMemberRow = {
   casting: { as: "principal", pinned: true, line: "Runs the ferry, owes nobody." },
   from: { carried: true, played: true },
   counts: counts({ mind: { held: 1, struck: 1 }, memories: { held: 2, struck: 0 }, knowledge: { held: 1, struck: 0 }, perceptions: { held: 1, struck: 0 }, files: { held: 2, struck: 0, filed: 1 } }),
-  waits: { perceptions: 1, since: 4, turns: 2, dreamt: null },
+  waits: { perceptions: 1, since: 4, turns: 2, dreamt: null, files: ["plans.md"], mind: { count: 2, tokens: 40, whole: true, grown: false }, played: true, inOrder: true },
 };
 
-export const TOBIN: CastMemberRow = { id: "char-tobin", name: "Tobin Reede", chat: CHAT, person: null, casting: null, from: { carried: false, played: false }, counts: counts({}), waits: { perceptions: 0, since: null, turns: 0, dreamt: null } };
+export const TOBIN: CastMemberRow = { id: "char-tobin", name: "Tobin Reede", chat: CHAT, person: null, casting: null, from: { carried: false, played: false }, counts: counts({}), waits: { perceptions: 0, since: null, turns: 0, dreamt: null, files: [], mind: { count: 0, whole: true, grown: false }, played: false, inOrder: false } };
 
 export const CAST: CastReply = { chat: CHAT, turn: null, characters: [ODILE, TOBIN] };
 
@@ -65,7 +65,7 @@ export const ODILE_RECORD: CharacterReply = {
     { ...entry("mem-2", "memory", { text: "Tobin paid in copper." }), tier: "top", strength: 0.9, faint: false },
   ]),
   relationships: bound([]),
-  knowledge: bound([entry("know-1", "knowledge", { text: "The reeve skims the toll." })]),
+  knowledge: { ...bound([entry("know-1", "knowledge", { text: "The reeve skims the toll." })]), carried: [] },
   history: bound([]),
   perceptions: bound([{ ...entry("perc-1", "perception", { text: "Tobin looked away at the reeve's name." }), of: { turn: "turn-6", message: 10 } }]),
   files: bound([

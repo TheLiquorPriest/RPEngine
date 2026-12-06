@@ -48,6 +48,14 @@ How they seemed: {{depiction}}
 - {{.}}
 {{/reactions}}
 {{/mind}}
+{{#knows}}
+
+That older record also holds {{count}} {{#one}}statement{{/one}}{{^one}}statements{{/one}} of what they know. cast_query reads {{#one}}it{{/one}}{{^one}}them{{/one}} already with the rest of their knowledge, marked carried; {{#one}}it becomes a row{{/one}}{{^one}}they become rows{{/one}} of it when these notes are marked filed.
+{{/knows}}
+{{#plans}}
+
+It holds {{count}} {{#one}}plan{{/one}}{{^one}}plans{{/one}} of theirs still open, from then. Marking these notes filed closes {{#one}}it{{/one}}{{^one}}them{{/one}}: what they mean to do now is on their mind.
+{{/plans}}
 {{/minds}}
 {{#listed}}
 

@@ -4,7 +4,7 @@ description: The layout of what waits for a character's own agent to take in, as
 ### What waits for you to take in
 {{#none}}
 
-Nothing waits: every perception has been taken in, and no old mind file is waiting to be filed.
+Nothing waits: every perception has been taken in, and no carried file is waiting to be filed.
 {{/none}}
 {{#whole}}
 
@@ -19,8 +19,8 @@ Nothing waits: every perception has been taken in, and no old mind file is waiti
 {{/batches}}
 {{#files}}
 
-Old mind files not yet filed ({{count}}), each opened by its name:
+Carried from an older telling and not yet filed ({{count}}). They are filed when you put your record in order, and are no part of a take-in. self_read reads one whole (part imported, with the file's name); a part of yourself is handed one by the name here:
 {{#items}}
-- `cast:self({{view}})`, about {{tokens}} tokens.
+- {{file}}: `cast:self({{view}})`, about {{tokens}} tokens.
 {{/items}}
 {{/files}}

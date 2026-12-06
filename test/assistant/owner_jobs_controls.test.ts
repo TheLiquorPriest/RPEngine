@@ -57,6 +57,7 @@ test("every job control of the Jobs page answers true when it is called once thr
   true_("owner_jobs_switch", await offer.call("owner_jobs_switch", { held: true }));
   true_("owner_jobs_switch", await offer.call("owner_jobs_switch", { held: false }));
   true_("cast_take_in", await offer.call("cast_take_in", { characters: ["Bram"] }));
+  true_("cast_put_in_order", await offer.call("cast_put_in_order", { characters: ["Bram"] }));
 
   // A restart interrupts what runs (durable.resumeJobs is off): the user resumes one.
   await b.restart();

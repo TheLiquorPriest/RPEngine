@@ -12,7 +12,7 @@ import { PAGES } from "../../src/ui/page-list";
 import { type CastShown, CastView, NO_CAST, readCast } from "../../src/ui/pages/cast";
 import { hashOf, routeOfHash } from "../../src/ui/web";
 import { askingClient, settle } from "./asking";
-import { CARRIED_FILE, CAST, CHAT, MARKUP, ODILE, ODILE_RECORD } from "./records-recorded";
+import { CARRIED_FILE, CAST, CHAT, MARKUP, ODILE, ODILE_RECORD, TOBIN } from "./records-recorded";
 import { banners, elements, expand, press, textOf } from "./vnodes";
 
 /** Where a fixture's run comes from: nothing set, the connection and model the user's default and its own, the provider's own effort. */
@@ -31,6 +31,7 @@ function view(shown: Partial<CastShown>, money?: (party: string) => string, sess
       onNewest: () => pressed.push("newest"),
       onDraft: (name, value) => pressed.push(["draft", name, value]),
       onTakeIn: (step, who) => pressed.push(who === undefined ? ["take in", step] : ["take in", step, who]),
+      onInOrder: (step, who) => pressed.push(who === undefined ? ["in order", step] : ["in order", step, who]),
       onFind: (words) => pressed.push(["find", words]),
       ...(money === undefined ? {} : { money }),
       ...(session === undefined ? {} : { session }),
@@ -134,6 +135,67 @@ describe("the Cast page", () => {
     expect(elements(quiet.tree).some((e) => e.props["data-section"] === "waits-all")).toBe(false);
   });
 
+  test("an opened character a session plays shows what waits on its record and Put in order with its help; the press asks first, then says what was started; the take-in press is a principal's alone", () => {
+    const opened = { list: CAST, open: ODILE.id, character: ODILE_RECORD };
+    const first = view(opened);
+    expect(section(first.tree, "waits")).toContain("1 perception not taken in, 1 carried file not filed · 2 on its mind, 40 tokens");
+    expect(section(first.tree, "waits")).toContain("The agent that plays this character takes in what it has perceived and not taken in, files what an earlier build left with it into its memories and what it feels for people, and goes through everything on its mind: what is live stays, what happened is kept as a memory, what is settled comes off. Nothing it lived is lost, and the files stay on its record. This runs as a job on your account.");
+    press(first.tree, "Put in order");
+    expect(first.pressed).toEqual([["in order", "ask"]]);
+
+    const asked = view({ ...opened, inOrder: { who: [ODILE.id], stage: "asked", jobs: [], refused: [], problem: null } });
+    expect(section(asked.tree, "waits")).toContain("This starts a job of yours, in which the agent that plays Odile Holt puts Odile Holt's record in order. It spends on your account, and what it writes counts from the next turn.");
+    press(asked.tree, "Start it");
+    press(asked.tree, "Not now");
+    expect(asked.pressed).toEqual([["in order", "go"], ["in order", "cancel"]]);
+
+    const started = view({ ...opened, inOrder: { who: [ODILE.id], stage: "started", jobs: [{ character: "Odile Holt", job: { id: "job-9" } as JobView }], refused: [], problem: null } });
+    expect(banners(started.tree).map((b) => b.title)).toEqual(["Job job-9 started"]);
+    expect(section(started.tree, "waits")).toContain("The agent that plays it puts its record in order; the Jobs page follows the job. What it writes counts from the next turn.");
+    const refused = view({ ...opened, inOrder: { who: [ODILE.id], stage: "refused", jobs: [], refused: [{ character: "Odile Holt", why: "Nothing waits for Odile Holt." }], problem: null } });
+    expect(banners(refused.tree).map((b) => b.title)).toEqual(["No job was started"]);
+    expect(section(refused.tree, "waits")).toContain("Nothing waits for Odile Holt.");
+
+    // A supporting character in a group: Put in order, and no take-in press of its own. With no size at hand, the mind's count alone.
+    const member = { ...ODILE, casting: { as: "supporting" as const, pinned: false, line: null, group: "The Ferry" }, waits: { ...ODILE.waits, mind: { count: 2, whole: true, grown: false } } };
+    const supporting = view({ list: { ...CAST, characters: [member, TOBIN] }, open: ODILE.id, character: { ...ODILE_RECORD, character: member } });
+    expect(section(supporting.tree, "waits")).toContain("1 perception not taken in, 1 carried file not filed · 2 on its mind");
+    expect(section(supporting.tree, "waits")).not.toContain("2 on its mind,");
+    const buttons = elements(supporting.tree).filter((e) => e.type === "button").map((e) => textOf(e.props.children));
+    expect([buttons.includes("Put in order"), buttons.includes("Have its agent take them in now")]).toEqual([true, false]);
+    // No session plays it: neither press.
+    const unplayed = view({ list: CAST, open: TOBIN.id, character: { ...ODILE_RECORD, character: TOBIN } });
+    expect(elements(unplayed.tree).some((e) => e.type === "button" && ["Put in order", "Have its agent take them in now"].includes(textOf(e.props.children)))).toBe(false);
+  });
+
+  test("at the head of the list, the characters a session plays with something waiting are counted, and one press puts every record in order: it asks first, naming each with what waits, then says what was started and what was not", () => {
+    const shown = view({ list: CAST });
+    expect(section(shown.tree, "in-order-all")).toContain("1 character has something waiting.");
+    expect(section(shown.tree, "in-order-all")).toContain("Starts a job for each character with something waiting: perceptions not taken in, carried files not filed, or a mind that has grown.");
+    press(shown.tree, "Put every record in order");
+    expect(shown.pressed).toEqual([["in order", "ask", [ODILE.id]]]);
+
+    const asked = view({ list: CAST, inOrder: { who: [ODILE.id], stage: "asked", jobs: [], refused: [], problem: null } });
+    const words = section(asked.tree, "in-order-all");
+    expect(words).toContain("This starts jobs of yours that put these records in order, one for each character with a session of its own and one for each group's members together. They spend on your account, and what they write counts from the next turn.");
+    expect(words).toContain(`${ODILE.name}: 1 perception not taken in, 1 carried file not filed · 2 on its mind, 40 tokens`);
+    press(asked.tree, "Start them");
+    expect(asked.pressed).toEqual([["in order", "go"]]);
+
+    const two = { ...TOBIN, waits: { ...TOBIN.waits, played: true, inOrder: true, files: ["core.md", "now.md"] } };
+    const list = { ...CAST, characters: [ODILE, two] };
+    const done = view({ list, inOrder: { who: [ODILE.id, two.id], stage: "started", jobs: [{ character: ODILE.name, job: { id: "job-7" } as JobView }, { character: two.name, job: { id: "job-8" } as JobView }], refused: [], problem: null } });
+    expect(banners(done.tree).map((b) => b.title)).toEqual(["2 jobs started"]);
+    expect(section(done.tree, "in-order-all")).toContain(`These records are being put in order: ${ODILE.name} (job job-7), ${two.name} (job job-8); the Jobs page follows the jobs. What is written counts from the next turn.`);
+    const partly = view({ list, inOrder: { who: [ODILE.id, two.id], stage: "started", jobs: [{ character: ODILE.name, job: { id: "job-7" } as JobView }], refused: [{ character: two.name, why: "Jobs are switched off." }], problem: null } });
+    expect(banners(partly.tree).map((b) => b.title)).toEqual(["Job job-7 started", "Not started for everyone"]);
+    expect(section(partly.tree, "in-order-all")).toContain(`${two.name}: Jobs are switched off.`);
+
+    // Nobody a session plays has anything waiting: no such section.
+    const quiet = view({ list: { ...CAST, characters: CAST.characters.map((m) => ({ ...m, waits: { ...m.waits, inOrder: false } })) } });
+    expect(elements(quiet.tree).some((e) => e.props["data-section"] === "in-order-all")).toBe(false);
+  });
+
   test("one character opened shows its whole record: the base in force and its earlier versions, memories with tier, strength and fading, struck entries as struck, and every carried mind file word for word with its filed mark", () => {
     const { tree, text } = view({ list: CAST, open: ODILE.id, character: ODILE_RECORD });
     expect(section(tree, "who")).toContain("A ferrywoman who keeps the crossing open, toll or no toll.");
@@ -163,6 +225,23 @@ describe("the Cast page", () => {
     expect(section(tree, "castings")).toContain("turn turn-2, message 3 · by migration · carried by the migration");
     expect(section(tree, "lore")).toContain("Odile Holt");
     expect(elements(tree).some((e) => e.type === "input" && e.props.value === "her looks and her trade")).toBe(true);
+  });
+
+  test("what an earlier build holds that the character knows is listed after its entries, marked carried with what that means, with nothing to strike", () => {
+    const record: CharacterReply = { ...ODILE_RECORD, knowledge: { ...ODILE_RECORD.knowledge, carried: [{ carried: true, fields: { text: "Tobin owes the ferry a season.", learned: "told", told_by: "Tobin", belief: "true", sure: 0.8 }, date: "2 Thawmonth" }] } };
+    const { tree } = view({ list: CAST, open: ODILE.id, character: record });
+    const list = elements(tree).find((e) => e.props["data-list"] === "knowledge");
+    const items = elements(list?.props.children).filter((e) => e.type === "li");
+    expect(items.map((e) => e.props["data-entry"] ?? (e.props["data-carried"] === "true" ? "carried" : null))).toEqual(["know-1", "carried"]);
+    const carried = items[1];
+    expect(textOf(carried?.props.children)).toContain("knowledge, 2 Thawmonth");
+    expect(textOf(carried?.props.children)).toContain("Tobin owes the ferry a season.");
+    expect(textOf(carried?.props.children)).not.toContain("Strike");
+    const badge = elements(carried?.props.children).find((e) => textOf(e.props.children) === "carried");
+    expect(badge?.props.title).toBe("Recorded by an earlier build. It becomes an entry of its own, which you can change or strike, once this character's record is put in order.");
+    // A character whose only knowledge is carried still shows what it knows.
+    const only: CharacterReply = { ...record, knowledge: { ...record.knowledge, items: [], total: 0 }, perceptions: { ...record.perceptions, items: [], total: 0 } };
+    expect(section(view({ list: CAST, open: ODILE.id, character: only }).tree, "knows")).toContain("Tobin owes the ferry a season.");
   });
 
   test("Strike sends the entry and which; what the cast did comes back in its own terms, and a refusal in RPE's words", () => {
@@ -268,6 +347,32 @@ describe("the Cast page", () => {
     expect(shown.at(-1)?.takeIn).toMatchObject({ stage: "started", jobs: [{ character: ODILE.name }] });
     expect(await start({ jobs: [], refused: [{ character: ODILE.name, why: "Her own agent is at work already in job job-7." }] })).toEqual([]);
     expect(shown.at(-1)?.takeIn).toMatchObject({ stage: "refused", refused: [{ why: "Her own agent is at work already in job job-7." }] });
+  });
+
+  test("Put in order posts to the take-in route for in-order with the ids of the characters asked for, then reads the cast and the open character again; one that started none reads nothing again", async () => {
+    const { client, asked } = askingClient();
+    const shown: CastShown[] = [];
+    const reader = readCast(client, CHAT, (s) => shown.push(s));
+    asked[0]?.answer(CAST);
+    await settle();
+    reader.open(ODILE.id);
+    asked[1]?.answer(ODILE_RECORD);
+    await settle();
+    const start = async (answer: { jobs: { character: string; job: JobView }[]; refused: { character: string; why: string }[] }): Promise<string[]> => {
+      const before = asked.length;
+      reader.inOrder("ask");
+      expect(asked.length).toBe(before);
+      reader.inOrder("go");
+      const post = asked.at(-1);
+      expect(post).toMatchObject({ key: "POST /api/v1/chats/:chat/jobs/take-in", body: { characters: [ODILE.id], for: "in-order" } });
+      post?.answer(answer);
+      await settle();
+      return asked.slice(before + 1).map((a) => a.key);
+    };
+    expect(await start({ jobs: [{ character: ODILE.name, job: { id: "job-7" } as JobView }], refused: [] })).toEqual(["GET /api/v1/chats/:chat/cast", "GET /api/v1/chats/:chat/cast/:character"]);
+    expect(shown.at(-1)?.inOrder).toMatchObject({ stage: "started", jobs: [{ character: ODILE.name }] });
+    expect(await start({ jobs: [], refused: [{ character: ODILE.name, why: "Nothing waits." }] })).toEqual([]);
+    expect(shown.at(-1)?.inOrder).toMatchObject({ stage: "refused", refused: [{ why: "Nothing waits." }] });
   });
 
   test("the base shows the growth laid over it, each source its title and how it stands against the base, an away principal where it is and what it means to do, its game side, its castings in words, its memories by tier and its mind by kind", () => {
@@ -415,6 +520,52 @@ describe("the Cast page", () => {
     const one = view({ list: CAST, open: ODILE.id, character: { ...ODILE_RECORD, character: { ...ODILE_RECORD.character, person: "odile_holt" } } }, money);
     expect(textOf(elements(one.tree).find((e) => e.props["data-money"] === true)?.props.children)).toBe("Moneythe money of odile_holt");
     expect(asked).toEqual(["odile_holt"]);
+  });
+
+  test("the casting's form sends a group or a parking alone as the session panel does, and the whole casting only where the casting, its pin or its line changed", () => {
+    const pressed = (character: CharacterReply, drafts: Record<string, string | boolean>): unknown => {
+      const shown = view({ list: CAST, open: ODILE.id, character, drafts });
+      press(shown.tree, "Set casting");
+      return shown.pressed.at(-1);
+    };
+    const unpinned: CharacterReply = { ...RICH, character: { ...ODILE, casting: { as: "supporting", pinned: false, line: "Runs the ferry." } } };
+    // Pinned, as it stands: the group goes with the casting and its pin as they stand.
+    expect(pressed(RICH, { "casting.group": "The Ferry" })).toEqual({ what: "casting", body: { as: "principal", pin: true, group: "The Ferry" } });
+    // Not pinned, as it stands: the group goes alone, naming no casting.
+    expect(pressed(unpinned, { "casting.group": "The Ferry" })).toEqual({ what: "casting", body: { as: null, pin: false, group: "The Ferry" } });
+    expect(pressed(unpinned, { "casting.parked": true })).toEqual({ what: "casting", body: { as: null, pin: false, parked: true } });
+    // Changed: how large a part, its pin or its line is a casting of his own, and goes whole with the group.
+    expect(pressed(unpinned, { "casting.group": "The Ferry", "casting.as": "extra" })).toEqual({ what: "casting", body: { as: "extra", pin: false, line: "Runs the ferry.", group: "The Ferry" } });
+    expect(pressed(unpinned, { "casting.group": "The Ferry", "casting.pin": true })).toEqual({ what: "casting", body: { as: "supporting", pin: true, line: "Runs the ferry.", group: "The Ferry" } });
+    expect(pressed(unpinned, { "casting.group": "The Ferry", "casting.line": "Keeps the toll." })).toEqual({ what: "casting", body: { as: "supporting", pin: false, line: "Keeps the toll.", group: "The Ferry" } });
+    // Not cast yet, there is no casting to leave as it is.
+    expect(pressed({ ...RICH, character: TOBIN }, { "casting.group": "The Ferry" })).toEqual({ what: "casting", body: { as: "supporting", pin: false, group: "The Ferry" } });
+  });
+
+  test("a casting's row says its group and its parked mark, and says it changed nothing only where it holds neither", () => {
+    const row = (wrote: CharacterReply["castings"][number]["wrote"]) => ({ turn: "turn-2", message: 3, imported: false, by: "player", wrote });
+    const castings = [
+      row({ group: "The Ferry" }),
+      row({ group: null }),
+      row({ group: "  " }),
+      row({ parked: true }),
+      row({ parked: false }),
+      row({ as: "supporting", pinned: false, group: " The Mill ", parked: true, line: "Keeps the toll.", why: "She asked." }),
+      row({}),
+    ];
+    const { tree } = view({ list: CAST, open: ODILE.id, character: { ...RICH, castings } });
+    const rows = elements(elements(tree).find((e) => e.props["data-section"] === "castings")?.props.children)
+      .filter((e) => e.type === "span" && e.props.class === "rpe-line")
+      .map((e) => textOf(e.props.children));
+    expect(rows).toEqual([
+      "in the group The Ferry",
+      "taken out of its group",
+      "taken out of its group",
+      "parked",
+      "no longer parked",
+      "supporting, pin taken away, in the group The Mill, parked, “Keeps the toll.”, because She asked.",
+      "no change to the casting itself",
+    ]);
   });
 
   test("the list is by casting: principals, supporting characters under their group with their ensemble's state, extras with their line, those not cast; words narrow it", () => {

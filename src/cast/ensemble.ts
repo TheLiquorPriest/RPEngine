@@ -7,8 +7,9 @@
 import type { AgentRef } from "rp-harness/contract";
 import { ENSEMBLE_DEFINITION, ENSEMBLE_PREFIX, groupKey } from "../shared/cast-group";
 import type { Store } from "../store";
+import { nearIds, type NearSettings } from "./kit";
 import { castAt } from "./path";
-import { CastRecord, type Character, castOn, charactersOf, chatLine, findCharacter, type Member, nameKey } from "./record";
+import { CastRecord, type Character, castingInForce, castOn, charactersOf, chatLine, findCharacter, type Member, nameKey } from "./record";
 
 export { ENSEMBLE_DEFINITION, ENSEMBLE_PREFIX };
 
@@ -90,17 +91,87 @@ export function playedAt(store: Store, scope: { user: string; chat?: string; tur
   return character(plays) ?? group(plays);
 }
 
+/** The session that plays a character: its own, or its group's. */
+export type Player = { character: Character } | { group: Group };
+
+/**
+ * The session that plays a character on a reading, the one place it is decided: a principal is played by its own (`character:<id>`), a
+ * supporting character with a group by its group's (`ensemble:<key>`). Anyone else (an extra, a supporting character with no group,
+ * one not cast) is played by no session of its own: null. `characters` are the chat line's, from which a group's members are read.
+ */
+export function playerOf(record: CastRecord, characters: readonly Character[], character: Character): Player | null {
+  const casting = castingInForce(record, character);
+  if (casting?.as === "principal") return { character };
+  if (casting?.as !== "supporting" || casting.group === null) return null;
+  const group = groupsOn(record, characters).get(groupKey(casting.group));
+  return group === undefined ? null : { group };
+}
+
+/**
+ * The names nearest to what was said where `playedAt` found nobody (`NamesPort.near`), nearest first and no more than an answer about a
+ * name that is not there lists (`engine.nearMatches`, `engine.nearDistance`; `nearIds` is the helper `cast_query` offers them by, here
+ * over the same names): for `ensemble`, the names and the keys of the groups the castings at the scope's reading name; for any other
+ * definition, the names of the chat line's characters, as `cast_query` offers them for a `who` it does not know. Nothing for a job of
+ * no chat, and nothing where the cast holds none.
+ */
+export function nearAt(store: Store, scope: { user: string; chat?: string; turn?: string }, definition: string, said: string, near: NearSettings): string[] {
+  if (scope.chat === undefined || said.trim() === "") return [];
+  const { chat } = scope;
+  if (definition === ENSEMBLE_DEFINITION) {
+    const here = castHere(store, scope.user, chat, scope.turn ?? null);
+    const names = here === null ? [] : [...groupsOn(here.record, here.characters).values()].flatMap((g) => [g.name, g.key]);
+    return nearIds(unprefixed(said), [...new Set(names)], near);
+  }
+  return nearIds(said, [...new Set(charactersOf(store.db, scope.user, chatLine(store.user(scope.user), chat)).map((c) => c.name))], near);
+}
+
 /** A text's words, lower case, each between spaces, so a name is found as whole words. */
 const wordsOf = (text: string): string => ` ${text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `;
 
 /**
- * The members a stretch plays now (plan 3.2.2 §2.1.6): those on stage (`present`, by the names the stage gives) and those the moment
- * names, by name or id as whole words (`said`: the task it was handed, the message that continues it), in the cast's order. Code
+ * The members `said` names, by name or id as whole words, in the cast's order: the longest name first, taking every stretch of the
+ * words it fills, so a member whose name is part of another's ("Corran" in "Ash Corran") is named only where it stands alone. Code
  * matches names; it never reads what a text means.
+ */
+export function membersNamed(members: readonly Member[], said: readonly string[]): Member[] {
+  let words = wordsOf(said.join(" "));
+  const found = new Set<Member>();
+  const keys = members.flatMap((m) => [m.character.name, m.character.id].map((w) => ({ m, key: wordsOf(w) }))).filter((k) => k.key.trim() !== "");
+  for (const { m, key } of keys.sort((a, b) => b.key.length - a.key.length)) {
+    if (!words.includes(key)) continue;
+    found.add(m);
+    // Every stretch of it, one at a time: two side by side share the space between them, which each taking gives back.
+    while (words.includes(key)) words = words.replace(key, " ");
+  }
+  return members.filter((m) => found.has(m));
+}
+
+/**
+ * The members a stretch of a turn plays now (plan 3.2.2 §2.1.6): those on stage (`present`, by the names the stage gives) and those the
+ * moment names (`said`: the task it was handed, the message that continues it; `membersNamed`), in the cast's order.
  */
 export function membersInPlay(group: Pick<Group, "members">, present: readonly string[], said: readonly string[]): Member[] {
   const here = new Set(present.map(nameKey));
-  const words = wordsOf(said.join(" "));
-  const named = (w: string): boolean => wordsOf(w).trim() !== "" && words.includes(wordsOf(w));
-  return group.members.filter((m) => here.has(nameKey(m.character.name)) || named(m.character.name) || named(m.character.id));
+  const named = new Set(membersNamed(group.members, said));
+  return group.members.filter((m) => here.has(nameKey(m.character.name)) || named.has(m));
+}
+
+/** What marks the place of the members' names when a group's brief is laid out again to find them (`membersOfBrief`). */
+const NAMES_MARK = "\u0001names\u0001";
+
+/**
+ * The members a group's job is for, read back from its brief as stored: `line` lays out the brief its start was given, with the names
+ * in the place of `{{names}}` (null: the line is not at hand). Where the brief is that line, the members named in the stretch of it that
+ * is the names, and nowhere else; where it is not (the line's words changed since, or it was written otherwise), those the whole brief
+ * names. Each by `membersNamed`. None where it names none.
+ */
+export function membersOfBrief(group: Pick<Group, "members">, brief: string, line: ((names: string) => string | null) | null): Member[] {
+  const shaped = line?.(NAMES_MARK) ?? null;
+  const at = shaped === null ? -1 : shaped.indexOf(NAMES_MARK);
+  if (shaped !== null && at >= 0) {
+    const before = shaped.slice(0, at);
+    const after = shaped.slice(at + NAMES_MARK.length);
+    if (brief.length >= before.length + after.length && brief.startsWith(before) && brief.endsWith(after)) return membersNamed(group.members, [brief.slice(before.length, brief.length - after.length)]);
+  }
+  return membersNamed(group.members, [brief]);
 }

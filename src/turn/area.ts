@@ -9,7 +9,7 @@
 
 import type { Clock, CreateHarnessOptions } from "rp-harness";
 import type { RunScope } from "rp-harness/contract";
-import { loadGuidance } from "../app/guidance";
+import { type Fields, loadGuidance } from "../app/guidance";
 import { loreBooks } from "../adapter/lumiverse/books";
 import type { ChatChange } from "../adapter/lumiverse/events";
 import { connectionRoutes, type App, type Area } from "../app";
@@ -37,7 +37,7 @@ import { namedStretches } from "./stage";
 import { HARNESS_MIGRATIONS, PROMPT_MIGRATIONS } from "./tables";
 import { EMPTY_REPLY_KIND, leadConnection, NO_SESSION, type MigratedSource, TURN_HALTED_KIND, turnErrorWords } from "./turns";
 import { type UsageOps, usageOps, usageRoutes } from "./usage-routes";
-import { WEB_SETTING_DEFS, webRoutes } from "./web";
+import { CONNECTIONS_ANSWERS, WEB_SETTING_DEFS, webRoutes } from "./web";
 
 /** What the turn lane takes from the composition. */
 export interface TurnTakes {
@@ -343,7 +343,12 @@ export function turnArea(takes: TurnTakes): TurnArea {
       const ops = revisionOps({ lane, db: at.db, words: (user, chat, line, fields) => turnErrorWords(made().files, { user, chat }, line, fields) });
       revisions = ops;
       at.routes.add("revisions", reviseRoutes(ops));
-      at.routes.add("web", webRoutes(at.secrets));
+      // His press of Test on the Connections page answers in a line of the Assistant's connections answers, as the guidance in force words it for him.
+      const webWords = async (line: string, fields: Fields): Promise<string | undefined> => {
+        const part = await loadGuidance(made().files, { user: owner(), session: NO_SESSION }).part(CONNECTIONS_ANSWERS);
+        return part?.format === "lines" ? part.line(line, fields) : undefined;
+      };
+      at.routes.add("web", webRoutes({ secrets: at.secrets, config: shared, words: webWords }));
       at.routes.add("maps", mapRoutes({ store: turns.store, writes: at.writes, live: at.live, config: async (chat) => (await chatSettings(chat)).map }));
       await lane.preload();
       preparer = new Preparer({ store, user: owner, write: (write, label) => at.writes.run(() => write(), label), log: at.log });

@@ -131,9 +131,10 @@ A call of several operations:
 - `how`: how they learned it.
 - `secret`: a secret the lore marks that they hold, by the id the lore map shows. It is theirs from now on, as when a perception names it; given in place of another, the other is theirs no longer, unless other knowledge of theirs still gives it. A new entry needs text, a secret, or both.
 - `told_by`: of a secret: who told them, by name or id; left out, they found it out themselves. Named as themselves, it is kept as first hand and said.
-- `learned`: of a secret: how they came by it: authored, witnessed, told, inferred or guessed. Left out: told when someone told them, else witnessed.
-- `belief`: of a secret: what they take it to be: true, false or uncertain. Left out: true.
-- `sure`: of a secret: how sure they are, from 0 to 1. Left out: the setting cast.secretConfidence.
+- `learned`: how they came by it: authored, witnessed, told, inferred or guessed. Left out, of a secret: told when someone told them, else witnessed.
+- `belief`: what they take it to be: true, false or uncertain. Left out, of a secret: true.
+- `sure`: how sure they are, from 0 to 1. Left out, of a secret: the setting cast.secretConfidence.
+- A statement carried from an earlier build holds these as that build kept them, and `kept_from` (whom they keep it from) where it kept one.
 - `about`: the people, places, things, quests or quest stages of the world it is about, by name or id (a stage as quest:<id>/<stage>). Each is kept by its reference, so the record follows it through a rename; a name the world does not hold is kept as you wrote it and answered with the nearest.
 - `drop`: true to strike it; say why. Struck knowledge of a secret takes the secret back from them, unless other knowledge of theirs still gives it.
 
@@ -154,8 +155,9 @@ A call of several operations:
 
 ### filed
 
-- `files`: the old mind files carried over from the earlier build that have been filed into the record, by name (core.md), and the notes the older minds pack kept of the character (minds). From then on their agent is no longer given them; they stay on the record.
-- `drop`: true to mark the files not filed again, so their agent is given them once more.
+- `files`: the old mind files carried over from the earlier build that have been filed into the record, by name (core.md), and the notes the older minds pack kept of the character (minds). From then on their agent is no longer given them; they stay on the record. A character's own agent marks its files itself as it puts its record in order (`remember`, `filed`); this operation is for a character no agent plays, and for a file the story's side files (one about the character's arc, into its history).
+- Marking `minds` also carries what the older pack held that the character knows into its knowledge, a row for each statement, and closes the plans that pack still held open for it. The answer says how many of each.
+- `drop`: true to mark the files not filed again, so their agent is given them once more. It takes back neither the knowledge carried nor the plans closed.
 
 ```json
 {"op": "filed", "who": "Bram", "files": ["core.md", "minds"]}

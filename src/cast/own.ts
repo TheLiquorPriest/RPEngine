@@ -15,13 +15,14 @@ import type { JsonObject } from "rp-harness/contract";
 import type { ReadContext } from "../engine/registry";
 import type { Reply } from "../iface/kit";
 import { isRecord } from "../shared/json";
-import { type CastCall, type CastToolSpec, itemView, nearOf, readingOr } from "./kit";
+import { type CastCall, type CastReading, type CastToolSpec, itemView, nearOf, readingOr } from "./kit";
 import { type CastRow, type CastWrite, type CastWriter, MIND_KINDS, RELATIONSHIP_DIMENSIONS, relationshipItemId, writeCast } from "./record";
 import { PROVENANCE_READS, readOwnSource, sourceLines, sourceShown, stampOn } from "./source";
 import { towardOf } from "./refs";
 import { worldAt } from "./secrets";
 import { listOf, nearOwn, notAnItem, ownIds, readFields, selfOr, unchecked } from "./self";
 import { CAST_LANE, ignoredOf, type ItemRead, type Kind, leftOut, needed, outsideDimensions, type Reads, refused } from "./update";
+import { mindSized } from "./zoom";
 
 /** What one entry of the mind reads, each as its kind. */
 const ENTRY: Readonly<Record<string, Kind>> = { id: "name", kind: MIND_KINDS, text: "text", about: "texts", from: "texts", drop: "flag", why: "text" };
@@ -37,9 +38,10 @@ const RELATIONSHIP_READS: Reads = { reads: [...Object.keys(RELATIONSHIP), ...PRO
 /**
  * Writes what a call read, and answers with each item it wrote as it now stands, with the source it was recorded with, and with what was
  * left out. Its receipt (plan §5.2) is each entry's number in the call and the id it was written under: every entry of a call that is
- * written at all makes one write, so the writes stand in the entries' order.
+ * written at all makes one write, so the writes stand in the entries' order. `then` adds what the answer ends with, from the record as
+ * the call left it.
  */
-async function writeOwn(call: CastCall, reply: Reply, writer: CastWriter, items: readonly ItemRead[], writes: readonly CastWrite[], reads: Reads, key: string): Promise<Reply> {
+async function writeOwn(call: CastCall, reply: Reply, writer: CastWriter, items: readonly ItemRead[], writes: readonly CastWrite[], reads: Reads, key: string, then?: (after: CastReading) => void): Promise<Reply> {
   if (items.some((it) => it.fatal.length > 0)) return refused(reply, items, () => reads);
   const rows: CastRow[] = await call.deps.writes.run(() => writeCast(call.deps.store, writer, writes), call.tool);
   for (const it of items) leftOut(reply, it, reads.reads);
@@ -51,7 +53,9 @@ async function writeOwn(call: CastCall, reply: Reply, writer: CastWriter, items:
     const item = after.record.items.get(id);
     return item === undefined ? [] : [{ ...itemView(after, item), source: sources.get(id) ?? null }];
   });
-  return reply.data({ [key]: shown }).receipt({ [key]: rows.map((r, i) => ({ n: items[i]?.n ?? i + 1, id: r.item })) });
+  reply.data({ [key]: shown }).receipt({ [key]: rows.map((r, i) => ({ n: items[i]?.n ?? i + 1, id: r.item })) });
+  then?.(after);
+  return reply;
 }
 
 // ---------------------------------------------------------------- mind_set
@@ -92,7 +96,22 @@ async function mindSet(args: JsonObject, call: CastCall): Promise<Reply> {
     else if (!Object.keys(fields).some((k) => k !== "why")) it.fatal.push({ line: "needs_one", fields: { n, op: "mind", fields: Object.keys(ENTRY).filter((f) => f !== "id" && f !== "why") } });
     if (it.fatal.length === 0) writes.push({ character: self.character.id, part: "mind", item: (id as string | undefined) ?? null, value: fields, ...stampOn(it.prov) });
   }
-  return writeOwn(call, reply, self.writer, items, writes, ENTRY_READS, "entries");
+  // How much the mind holds now, all of it sized as its view and self_read size it, and what this call did to it.
+  const added = writes.filter((w) => w.item === null).length;
+  const dropped = writes.filter((w) => w.item !== null && w.value.drop === true).length;
+  const changed = writes.length - added - dropped;
+  return writeOwn(call, reply, self.writer, items, writes, ENTRY_READS, "entries", (after) => {
+    const mind = mindSized(after, self.character.id, call.deps.tokens ?? (() => 0));
+    reply.line("mind_holds", {
+      who: self.character.name,
+      count: mind.length,
+      ...(mind.length === 1 ? { one: true } : {}),
+      tokens: mind.reduce((sum, m) => sum + m.tokens, 0),
+      ...(added > 0 ? { added } : {}),
+      ...(changed > 0 ? { changed } : {}),
+      ...(dropped > 0 ? { dropped } : {}),
+    });
+  });
 }
 
 export const MIND_SET: CastToolSpec = {
@@ -105,7 +124,7 @@ export const MIND_SET: CastToolSpec = {
   example: {
     entries: [
       { kind: "feeling", text: "Cornered, and angry at being cornered.", about: ["the reeve"] },
-      { kind: "plan", text: "Read the next sealed letter before I pass it on.", from: ["p-4"] },
+      { kind: "plan", text: "Read the next sealed letter before I pass it on.", from: ["mem-4"] },
     ],
   },
   run: mindSet,

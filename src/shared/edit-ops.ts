@@ -4,7 +4,6 @@
 
 import type { DomainId, EntityId, FieldId, KindId, PlaceId, RelationTypeId, SlotId, StageId, TierId, TrackId } from "./ids";
 import type { JsonObject, JsonValue } from "./json";
-import type { MindEditOp } from "./minds";
 import type { OrgOp } from "./org-ops";
 import type { RoutineEditOp } from "./routines";
 import type { ItemOp, PlaceOp } from "./things";
@@ -26,10 +25,8 @@ import type { FacetId, FacetValueId, LifeStateId, SectionFeed } from "./world";
  *    tags, both whole; the chat holds them from then on over the world's definition.
  *  - `spawn` adds an entity; `despawn` takes one out of the world (`gone`, its relations unlinked)
  *    and `restore` brings it back.
- *  - `mind_pin`, `mind_refresh`, `mind_memory`, `mind_intent`: a character's mind (DESIGN §24.9): pin
- *    their fidelity, ask for a fresh mind next turn, edit or delete a note, commitment or plan, and
- *    set what they mean to do now and how they go about it; `mind_knowledge`: one holding of a fact
- *    the chat knows (§24.11), anyone's, the player character's too, set whole or taken away (`MindEditOp`).
+ *  - No request takes a character's mind (`mind_pin`, `mind_refresh`, `mind_memory`, `mind_intent`) or a holding of a fact (`mind_knowledge`):
+ *    the cast record keeps them. An edit an earlier build recorded with one still resolves, as a `FixOp` (`MindEditOp`, `shared/minds.ts`).
  *  - `routine_follow`, `routine_block`, `schedule_override`: a character's routine and schedules in
  *    this chat (DESIGN §8): how they follow it, one block of it, one of their schedules (`RoutineEditOp`).
  *  - `effect` runs a pack effect registered for GM edits (`EffectDef.gm`) with literal arguments:
@@ -62,7 +59,6 @@ export type EditOp =
   | { op: "spawn"; kind: KindId; name: string; id?: EntityId; tier?: TierId; place?: PlaceId; agent?: boolean }
   | { op: "despawn"; entity: EntityId }
   | { op: "restore"; entity: EntityId }
-  | MindEditOp
   | RoutineEditOp
   | { op: "effect"; effect: string; args: JsonObject }
   | { op: "feed"; section: SlotId; to: SectionFeed | null }

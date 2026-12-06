@@ -42,7 +42,7 @@ describe("the GM edit tools", () => {
       const ops = isRecord(tool.inputSchema.properties) ? tool.inputSchema.properties.ops : undefined;
       return isRecord(ops) && ops.type === "array" ? [[tool.name, ops.maxItems]] : [];
     });
-    expect(limits.length).toBeGreaterThanOrEqual(3);
+    expect(limits.length).toBeGreaterThanOrEqual(2);
     expect(limits).toEqual(limits.map(([name]) => [name, EDIT_OPS_MAX]));
   });
 });

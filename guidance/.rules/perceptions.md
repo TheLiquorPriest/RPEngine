@@ -37,7 +37,7 @@ A secret whose mark keeps it from a character reaches that character only when t
 
 A perception is what its character is given of what it lived: at its session's next stretch it is given what it perceived since, without being woken for it. A character present and not played this turn is not woken: it lives it at its next stretch.
 
-Its own session then takes it in. A perception is taken in when what its session writes names it: a memory, a mind entry or a relationship that lists it, or a `taken` for one that leaves nothing to remember. Being given it does not take it in, so until its session has written one of these, the reminders of this rule come again.
+Its own session then takes it in. A perception is taken in when its session has written what it keeps of it: a memory that names it, or a `taken` for one that leaves nothing to remember. What happened is kept as a memory and nowhere else; what is on a character's mind is what is live in it now, and is no place to keep an event. Being given a perception does not take it in, so until its session has written one of these, the reminders of this rule come again.
 
 - For a principal who acted this turn, it takes them in right after the reply: the keeper says to its session, at the settle, to take in what it perceived (`say`, `for: take-in`), and does not wait for it.
 - For one who was only present, memory work runs when the scene ends or when it next acts, whichever comes first: at the scene's end, as a job of its session (`job_start` with `agent`, `plays` naming it and `for: take-in`), so that the next turn is not held for it; if it acts first, its session is given the newest of them whole at the start of that stretch, and the earlier ones counted, with the `self_read` call that reads them.
@@ -53,4 +53,4 @@ When the player covers hours in one message, write perceptions per moment, in or
 
 If you are told that characters were on stage in an earlier turn and have nothing recorded for it, those are owed like this turn's. Write each before that character acts. A character acts when it does anything in the story: at a campfire, in its own session's work, or voiced in a reply.
 
-A turn carried over from the earlier build owes none. That build played it, and what its characters took from it came with them: the old mind files on their records, given to them whole until they are filed. Filing them is the bootstrap job's work, which the player starts, not a turn's.
+A turn carried over from the earlier build owes none. That build played it, and what its characters took from it came with them: the old mind files on their records, listed to them until they are filed. Each character files its own when its record is put in order, which the player starts, from the Cast page or in the bootstrap job; it is not a turn's work.

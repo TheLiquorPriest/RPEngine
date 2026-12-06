@@ -30,6 +30,7 @@ import type {
 } from "./ids";
 import type { EntityDef } from "./world";
 import type { EditOp } from "./edit-ops";
+import type { MindEditOp } from "./minds";
 import type { ItemFix } from "./things";
 
 export const LEDGER_NAMESPACE = "lumi_rp_engine";
@@ -307,8 +308,8 @@ export interface FixItemOp {
   change: ItemFix;
 }
 
-/** What one `fix` entry asks for, in order: GM edits, plus an agent's workspace changes, clock sets and ✎ fixes, a thing's among them. */
-export type FixOp = EditOp | WorkspaceOp | ClockOp | FixSetOp | FixItemOp;
+/** What one `fix` entry asks for, in order: GM edits, plus an agent's workspace changes, clock sets and ✎ fixes, a thing's among them, and the minds controls an earlier build's GM edit recorded (`MindEditOp`: a request is refused them). */
+export type FixOp = EditOp | MindEditOp | WorkspaceOp | ClockOp | FixSetOp | FixItemOp;
 
 /** A GM edit's or ✎ fix's request, kept on its `fix` entry (`PostEntry.edit`). */
 export type FixDirective = { ops: FixOp[] } | { clock: string };

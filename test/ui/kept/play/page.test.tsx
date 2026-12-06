@@ -81,7 +81,7 @@ describe("the Play page", () => {
     expect(held.length).toBeGreaterThan(0);
     expect([...shown].filter((id) => !id.startsWith("core.")).sort()).toEqual([...held].sort());
     // Every pack whose panel the state holds and today's frontend draws: the weather's is shown in the HUD alone, and with the tabletop rules on in the recorded chat, You is d20's sheet, not the sheets pack's.
-    expect(new Set(held.map((id) => id.split(".")[0]))).toEqual(new Set(["calendar", "space", "economy", "gear", "vehicles", "castlife", "d20", "story", "minds", "orgs"]));
+    expect(new Set(held.map((id) => id.split(".")[0]))).toEqual(new Set(["calendar", "space", "economy", "gear", "vehicles", "castlife", "d20", "story", "orgs"]));
     expect(shown.has("core.scene") && shown.has("core.journal")).toBe(true);
     await leave(root);
   });

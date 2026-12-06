@@ -1,7 +1,7 @@
 // `self_read` (plan 3.2 §6.4, §7.1): a character's own record, opened a part at a time by the agent that plays it. A character's
 // agent starts with a small standing self and an outline of the rest; this is the call the outline's lines name. It reads what it
-// perceived and has not taken in, its old mind files not yet filed, its memories, how it feels about people, what it knows, its
-// history and its game side: by id or a range of ids, by day, by scene, by name, by subject or by tier, as each part takes; whole,
+// perceived and has not taken in, its old mind files not yet filed, what is on its mind now, its memories, how it feels about people,
+// what it knows, its history and its game side: by id or a range of ids, by day, by scene, by name, by subject or by tier, as each part takes; whole,
 // or by gist (`how`), an answer that is not everything it matched saying how much it shows of how much and the call that reads on.
 // Asked a `question` (§7.4), its answer goes to a reader, which answers the question from it (`hostTool`).
 //
@@ -26,10 +26,10 @@ import { towardOf } from "./refs";
 import { worldAt } from "./secrets";
 import { type Self, selfOr } from "./self";
 import { mindsShown } from "./views";
-import { filesWaiting, type GistOf, gistOf, GISTS, ownHistory, ownKnowledge, type OwnReading, ownRelationship, sideData, sideFields, sideGist, untakenSized } from "./zoom";
+import { filesWaiting, type GistOf, gistOf, GISTS, mindSized, ownHistory, ownKnowledge, type OwnReading, ownRelationship, sideData, sideFields, sideGist, untakenSized } from "./zoom";
 
 /** The parts of its own record a character reads. */
-const SELF_PARTS = ["perceptions", "imported", "memories", "relationships", "knowledge", "history", "game-side"] as const;
+const SELF_PARTS = ["perceptions", "imported", "mind", "memories", "relationships", "knowledge", "history", "game-side"] as const;
 type SelfPart = (typeof SELF_PARTS)[number];
 /** A part that is a list of entries: every one but the game side, which is one thing. */
 type ListPart = Exclude<SelfPart, "game-side">;
@@ -46,6 +46,7 @@ type Selector = (typeof SELECTORS)[number];
 const TAKES: Readonly<Record<SelfPart, readonly Selector[]>> = {
   perceptions: ["id", "to", "day", "scene", "subject", "skip"],
   imported: ["name"],
+  mind: ["id", "to", "name", "subject", "skip"],
   memories: ["id", "to", "day", "tier", "name", "subject", "skip"],
   relationships: ["id", "name", "subject", "skip"],
   knowledge: ["id", "to", "name", "subject", "skip"],
@@ -95,9 +96,9 @@ function textsIn(value: JsonValue | undefined): string[] {
 const namesIn = (value: JsonValue | undefined): string[] => textsIn(value).filter((text) => text.trim() !== "");
 
 /** What stands for an entry of each part (`GISTS`). */
-const GIST_OF: Readonly<Record<ListPart, GistOf>> = { perceptions: GISTS.perception, imported: GISTS.file, memories: GISTS.memory, relationships: GISTS.relationship, knowledge: GISTS.knowledge, history: GISTS.history };
+const GIST_OF: Readonly<Record<ListPart, GistOf>> = { perceptions: GISTS.perception, imported: GISTS.file, mind: GISTS.mind, memories: GISTS.memory, relationships: GISTS.relationship, knowledge: GISTS.knowledge, history: GISTS.history };
 
-/** A part's entries, every one the character holds of it, in the record's order. */
+/** A part's entries, every one the character holds of it, in the record's order; what is on its mind, the newest touched first, as its view lists it. */
 function entriesOf(part: ListPart, own: OwnReading, self: Self, call: CastCall): Entry[] {
   const { record, clock } = own;
   const size = call.deps.tokens ?? (() => 0);
@@ -110,6 +111,9 @@ function entriesOf(part: ListPart, own: OwnReading, self: Self, call: CastCall):
         const whole: JsonObject = file.text !== null ? { file: file.file, text: file.text } : { file: file.file, ...mindsShown(file.item.fields.minds as JsonObject, worldAt(own.store, own.user, own.turn, own.job, own.chat), clock) };
         return { id: file.file, whole, at: null, turn: null, names: [file.file, file.file.replace(/\.md$/i, ""), file.item.id], tokens: file.tokens };
       });
+    case "mind":
+      // In the order the mind's view lays it out and lists its rest, so that a run of ids from the list reads what the list names.
+      return mindSized(own, self.character.id, size).map((m) => ({ id: m.item.id, whole: m.whole, at: m.item.at, turn: null, names: namesIn(m.item.fields.about) }));
     case "memories":
       return memoriesNow(record, self.character.id, self.now, call.settings).map((m) => ({ id: m.item.id, whole: memoryView(m, clock), at: m.item.at, turn: null, names: [...namesIn(m.item.fields.who), ...namesIn(m.item.fields.about)], tier: m.tier, faint: m.faint }));
     case "relationships": {
@@ -120,7 +124,11 @@ function entriesOf(part: ListPart, own: OwnReading, self: Self, call: CastCall):
       });
     }
     case "knowledge":
-      return ownKnowledge(own, self.character.id).map((whole) => ({ id: String(whole.id), whole, at: record.items.get(String(whole.id))?.at ?? null, turn: null, names: [...namesIn(whole.about), ...namesIn(whole.told_by)] }));
+      // A statement filing its carried notes will carry has no row yet, and so no id to be read by.
+      return ownKnowledge(own, self.character).map((whole) => {
+        const id = typeof whole.id === "string" ? whole.id : "";
+        return { id, whole, at: id === "" ? null : (record.items.get(id)?.at ?? null), turn: null, names: [...namesIn(whole.about), ...namesIn(whole.told_by)] };
+      });
     case "history":
       return ownHistory(own, self.character.id).map((whole) => ({ id: String(whole.id), whole, at: record.items.get(String(whole.id))?.at ?? null, turn: null, names: [] }));
   }
@@ -194,7 +202,7 @@ async function selfRead(args: JsonObject, call: CastCall): Promise<Reply> {
         // A perception of its own that it has taken in is no longer read here; any other id is one it does not have, whoever's it is.
         const item = self.reading.record.items.get(id);
         if (name === "perceptions" && item !== undefined && item.part === "perception" && item.character === self.character.id && !item.dropped) return reply.line("own_taken", { id }).fail();
-        return reply.line("own_unknown_id", { part: name, id: JSON.stringify(id), near: textOf(nearIds(id, all.map((entry) => entry.id), self.near)) }).fail();
+        return reply.line("own_unknown_id", { part: name, id: JSON.stringify(id), near: textOf(nearIds(id, all.flatMap((entry) => (entry.id === "" ? [] : [entry.id])), self.near)) }).fail();
       }
       places.push(at);
     }

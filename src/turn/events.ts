@@ -31,8 +31,10 @@
 import type { Database } from "bun:sqlite";
 import { type Fields, type Guidance, loadGuidance, type TemplatePart } from "../app/guidance";
 import type { AgentRef, AttachMoment, ConsentGrant, ContextBlock, FilesPort, GapCheck, JobView, JsonObject, Log, RuleFiring, RunScope, Scope, TurnEvents } from "rp-harness/contract";
-import { castViews, chatLine, findCharacter, type MemorySearch, type SourceReader, TAKE_IN_PART, TAKE_IN_VIEW, takeInViews, viewNames } from "../cast";
+import { castViews, chatLine, findCharacter, isSinceView, type MemorySearch, type SourceReader, TAKE_IN_PART, TAKE_IN_VIEW, takeInViews, viewNames } from "../cast";
 import { castHere, type Group, groupAt, groupsOn, memberNamed, membersInPlay, playsGroup } from "../cast/ensemble";
+import type { Member } from "../cast/record";
+import { groupJobMembers } from "./group-jobs";
 import { untakenPerceptions } from "../cast/memory";
 import { groupKey } from "../shared/cast-group";
 import { SELF_READ } from "../cast/self-read";
@@ -84,6 +86,8 @@ export interface EventsDeps {
   jobEnded(user: string, chat: string, turn: string): Promise<void>;
   /** RPH told a job's change of state: told live to every page that follows his jobs, in every chat. */
   jobTold(job: JobView): void;
+  /** What a job was asked to do (its brief) and the purpose its start named, as RPH keeps them; null for a job it does not hold. A group's session started for a job is given its brief as a message, never as its task, so the members it is for are read from here. */
+  job?(user: string, job: string): Promise<{ brief: string; for?: string } | null>;
   /** What time brings due, for what is due an agent is given by name (`world:due`). */
   due: DueSource;
   /**
@@ -298,7 +302,7 @@ const MEMBERS = "members";
 /** The part that lays out `cast:members(…)`. */
 const CAST_MEMBERS = "cast-members";
 /** The sizes of a character's own start where its agent holds no `self_read` to open what a start holds back: none, so every view is whole, as before there were sizes. */
-const WHOLE_START = { newlyPerceivedTokens: null, importedTokens: null, foldTokens: null } as const;
+const WHOLE_START = { newlyPerceivedTokens: null, mindTokens: null, importedTokens: null, foldTokens: null } as const;
 
 /**
  * Whether two words for a character (an id, as RPH's `AgentRef.plays` gives it for a standing session, or a name, as an agent wrote it)
@@ -358,8 +362,28 @@ function perceivedApartOf(refs: readonly string[]): string[] {
   });
 }
 
+/** The cast view that gives what reached a character since its session last worked. */
+const PERCEIVED_SINCE = "perceived-since";
+
 /** The views that give a character's perceptions not yet taken in, beside which its outline lists none of them (plan 3.2 §6.2). */
-const PERCEPTIONS_APART: readonly string[] = ["perceived-since", TAKE_IN_VIEW];
+const PERCEPTIONS_APART: readonly string[] = [PERCEIVED_SINCE, TAKE_IN_VIEW];
+
+/**
+ * Whether the view `ref` names gives what is new since the stretch a session goes on from: the company's views of what changed
+ * (`SINCE_VIEWS`), and a cast view whose list holds `perceived-since`, alone or among others. What such a view gives is added to what the
+ * session was handed under its name before and never takes its place (`ContextBlock.adds`); every other view says how things stand, and
+ * its newer copy stands for the one before.
+ */
+export function givesWhatIsNew(ref: string): boolean {
+  if (isSinceView(ref)) return true;
+  const list = CAST_NAMED.exec(ref)?.[2];
+  return list !== undefined && viewNames(list).includes(PERCEIVED_SINCE);
+}
+
+/** A view as a block RPH hands an agent: marked as adding where it gives what is new since. */
+function blockOf(name: string, text: string): ContextBlock {
+  return { name, text, ...(givesWhatIsNew(name) ? { adds: true as const } : {}) };
+}
 
 /**
  * The cast's views that `ref` names of a character (by its name or id, or `self` for the one `agent` plays), each laid out by its part in
@@ -403,9 +427,10 @@ async function castText(deps: EventsDeps, scope: Scope, agent: AgentRef, charact
   // A character's own views are laid out as its agent's definition words them (`.prompts/<definition>/cast-base.md`, …); anyone else's in the general wording.
   const guidance = of.itsOwn ? loadGuidance(deps.files, scope).as(agent.definition) : loadGuidance(deps.files, scope);
   const [layouts, settings, plan] = await Promise.all([castLayouts(guidance, names), turnSettings(deps.files, scope, deps.log), names.includes(TAKE_IN_VIEW) ? guidance.part(TAKE_IN_PART) : undefined]);
+  // What is laid out for nothing, each name by its own part: what waits as work by the take-in's.
   const none = (fields: Fields): string | null => {
     const words = names.flatMap((name) => {
-      const layout = layouts[name as keyof typeof layouts];
+      const layout = name === TAKE_IN_VIEW ? (plan?.format === "template" ? plan : undefined) : layouts[name as keyof typeof layouts];
       return layout === undefined ? [] : [nothing(layout, fields)];
     });
     return words.length === 0 ? null : words.filter((w) => w !== "").join("\n\n");
@@ -440,12 +465,23 @@ async function castText(deps: EventsDeps, scope: Scope, agent: AgentRef, charact
   return text !== "" ? text : none({ name: of.name ?? character });
 }
 
+/** The members of `group` the job `id` of its session is for (`groupJobMembers`); none where they cannot be known, which the log says. */
+async function jobMembers(deps: EventsDeps, scope: Scope, group: Group, id: string): Promise<Member[]> {
+  const job = deps.job === undefined ? null : await deps.job(scope.user, id);
+  const members = job === null ? [] : await groupJobMembers(deps.files, scope, group, job);
+  if (members.length === 0) deps.log.warn("A job of a group's session names none of the group's members, so its views show no member.", { job: id, group: group.key, found: job !== null });
+  return members;
+}
+
 /**
  * `cast:members(<views>)` for an ensemble's agent (plan 3.2.2 §2.1.6), laid out by `cast-members`: each member it plays now (on stage, or
- * named in the moment it was handed) under the member's name, with the views asked, each made from what that member alone may know and
- * sized as a character's own start, worded as its definition words its own views; what the member perceived since and who is with them
- * read from the stretch's `since` and `sinceAt`, as a character's are (where the same call gives that, their outline lists none of it).
- * Every other member in a line: their name, their casting's line, and how many of their perceptions wait. Null where the part is off.
+ * named in the moment it was handed; for a job, those its brief names and no others) under the member's name, with the views asked, each made
+ * from what that member alone may know and sized as a character's own start, worded as its definition words its own views; what the
+ * member perceived since and who is with them read from the stretch's `since` and `sinceAt`, as a character's are (where the same call
+ * gives that, their outline lists none of it).
+ * Every other member in a line, where the views asked are those of what reached them or waits as work (`perceived-since`, `take-in`),
+ * so that a definition that lists each view as an item of its own names them once: their name, their casting's line, and how many of
+ * their perceptions wait. Null where the part is off.
  */
 async function membersView(deps: EventsDeps, scope: Scope, agent: AgentRef, names: readonly string[], moment: AttachMoment, apart: readonly string[]): Promise<string | null> {
   const layout = await loadGuidance(deps.files, scope).as(agent.definition).part(CAST_MEMBERS);
@@ -454,14 +490,16 @@ async function membersView(deps: EventsDeps, scope: Scope, agent: AgentRef, name
   const group = here === null || agent.plays === undefined ? undefined : groupsOn(here.record, here.characters).get(groupKey(agent.plays));
   if (here === null || group === undefined) return nothing(layout);
   const stage = stageAt(deps.store, scope.user, scope.chat, scope.turn ?? null);
-  const playing = membersInPlay(group, stage?.who ?? [], [moment.task, moment.message ?? ""]);
+  // A job of the group's session is for the members its brief names, and those alone; a stretch of a turn plays those on stage and
+  // those its moment names.
+  const playing = agent.job === undefined ? membersInPlay(group, stage?.who ?? [], [moment.task, moment.message ?? ""]) : await jobMembers(deps, scope, group, agent.job);
   const perceivedApart = names.includes("outline") && apart.includes(MEMBERS);
   const shown: JsonObject[] = [];
   for (const m of playing) {
     const views = await castText(deps, scope, agent, m.character.id, names, moment, { itsOwn: true, plays: m.character.id, perceivedApart, name: m.character.name });
     shown.push({ name: m.character.name, ...(views !== null && views !== "" ? { views } : {}) });
   }
-  const others = group.members.filter((m) => !playing.includes(m)).map((m): JsonObject => {
+  const others = !names.some((name) => PERCEPTIONS_APART.includes(name)) ? [] : group.members.filter((m) => !playing.includes(m)).map((m): JsonObject => {
     const waiting = untakenPerceptions(here.record, m.character.id).length;
     return { name: m.character.name, ...(m.line !== null ? { line: m.line } : {}), ...(waiting > 0 ? { waiting, one: waiting === 1 } : {}) };
   });
@@ -599,12 +637,12 @@ export function turnEvents(deps: EventsDeps): TurnEvents {
       if (moment.preview !== true) await tell(at, "attachments", { agent, refs, moment });
       // RPE's own views are a chat's: a job of no chat is given only what a host's view gives by name (Build's, for its model jobs).
       if (at.chat === undefined) {
-        const given: { name: string; text: string }[] = [];
+        const given: ContextBlock[] = [];
         for (const { ref, own } of refs) {
           if (own) continue;
           try {
             const text = (await deps.views?.(at, agent, ref, moment)) ?? null;
-            if (text !== null) given.push({ name: ref, text });
+            if (text !== null) given.push(blockOf(ref, text));
           } catch (error) {
             deps.log.warn("What a job of no chat was to be given by name could not be read.", { agent: agent.id, ref, error: error instanceof Error ? error.message : String(error) });
           }
@@ -617,7 +655,7 @@ export function turnEvents(deps: EventsDeps): TurnEvents {
       const { handedBy } = moment;
       const asked = refs.flatMap(({ ref, own, from }) => (own || (handedBy !== undefined && from === "delegate" && !ownTo(deps, at, { plays: handedBy }, ref)) ? [] : [ref]));
       const given = await givenViews(deps, at, agent, asked, moment);
-      return given.flatMap(({ ref, text }) => (text === null ? [] : [{ name: ref, text }]));
+      return given.flatMap(({ ref, text }) => (text === null ? [] : [blockOf(ref, text)]));
     },
     consent: (scope, grant) => keep(scope, "consent", grant.by, grant.topic, grant),
     gapCheck: (scope, check) => keep(scope, "gap-check", check.by, check.topic, check),

@@ -3861,7 +3861,7 @@ Worked example:
 
 #### gm_edit
 
-Makes the GM page's edits in this chat as the user's own act: the operations are all applied, or none, as one edit, with the id that takes it back, which the answer gives. A locked field may be written; what the world's rules advise against is applied past, and said. It changes the chat's world as it stands now; the next turn is told of it. Money is in minor units (2500 is 25.00). Edits of characters' minds are gm_mind_edit, and of their routines gm_routine_change. Read the ids with gm_read first, and say exactly what was changed and how it is taken back.
+Makes the GM page's edits in this chat as the user's own act: the operations are all applied, or none, as one edit, with the id that takes it back, which the answer gives. A locked field may be written; what the world's rules advise against is applied past, and said. It changes the chat's world as it stands now; the next turn is told of it. Money is in minor units (2500 is 25.00). Edits of characters' routines are gm_routine_change. A character's mind, memories and knowledge are no part of the GM page: they are its record, on the Cast page. Read the ids with gm_read first, and say exactly what was changed and how it is taken back.
 
 Changes what its receipt names.
 
@@ -3927,32 +3927,6 @@ Worked example:
     "all": true
   },
   "to": true
-}
-```
-
-#### gm_mind_edit
-
-Changes characters' minds as the GM page does, as the user's own act: the operations are all applied, or none, as one edit, with the id that takes it back. A mind is a character's: what you set here is what they are taken to think or mean to do, so say exactly what you changed. This build does not run the minds on request; a fresh mind is asked for with mind_refresh and made at the next turn.
-
-Changes what its receipt names.
-
-| Argument | Shape | Needed | What it is |
-|---|---|---|---|
-| `ops` | list of object | yes | The operations, in order: mind_pin {entity, level: live, near, far or background, or null to unpin} pins a character's fidelity; mind_refresh {entity} asks for a fresh mind next turn; mind_memory {entity, part: note, commitment or plan, id, value} edits one (value: the fields to change), adds one (id null) or deletes one (value null); mind_intent {entity, text?, approach?} sets what they mean to do now and how they go about it; mind_knowledge {entity, fact, holding} sets or takes away one holding of a fact. |
-| `tell` | true or false |  | True to tell the next turn's Author of the edit, false not to. Left out, the choice the user has made for this kind of edit. |
-| `chat` | text | yes | The chat it works on, by its id (chats_list gives them). Leave it out to work on this thread's chat. |
-
-Worked example:
-
-```json
-{
-  "ops": [
-    {
-      "op": "mind_pin",
-      "entity": "danny_okafor",
-      "level": "live"
-    }
-  ]
 }
 ```
 
@@ -4971,6 +4945,28 @@ Changes what its receipt names.
 | Argument | Shape | Needed | What it is |
 |---|---|---|---|
 | `characters` | list of text | yes | The characters, by name or id; two names of one character start one job. |
+| `chat` | text | yes | The chat it works on, by its id (chats_list gives them). Leave it out to work on this thread's chat. |
+
+Worked example:
+
+```json
+{
+  "characters": [
+    "a-character-name"
+  ]
+}
+```
+
+#### cast_put_in_order
+
+Does the Cast page's Put in order: starts a job of the chat as the user's own and tied to no turn for each character named, in which the agent that plays the character brings its record in order (a principal's own session; for a supporting character its group's session, the members of one group together in one job). It takes in what the character has perceived and not taken in. It files what an earlier build left with it (its old mind files and the notes kept of it) into its memories and how it feels about people, and marks each filed, which also carries what that build held that it knows into its knowledge. And it goes through everything on its mind: what is live stays, what happened is kept as a memory and taken off, what is settled or said twice is taken off. Nothing a character lived is lost by it, and the carried files stay on its record. A character the cast does not hold, one no session plays, one with nothing waiting, or one whose record is being put in order already, is answered with why and no second job is started. Each job spends tokens on the user's account and changes the character's record, so ask the user first, naming the characters and what waits for each (cast_query with no part gives, for a character, what waits and how much is on its mind).
+
+Changes what its receipt names.
+
+| Argument | Shape | Needed | What it is |
+|---|---|---|---|
+| `characters` | list of text |  | The characters, by name or id; two names of one character start one job. Leave it out with all true. |
+| `all` | true or false |  | true: every character a session plays with something waiting (perceptions not taken in, carried files not filed, or a mind grown past what is shown to it whole since its record was last put in order), in place of names. |
 | `chat` | text | yes | The chat it works on, by its id (chats_list gives them). Leave it out to work on this thread's chat. |
 
 Worked example:
@@ -7791,5 +7787,5 @@ For each domain skill: the everyday operations and engine tools its text names i
 
 - Names: `world_query`, `set`, `world_apply`, `act`, `fact`, `relate`, `pay`, `place`.
 - Actions it names, carried out by `act`: `org_admit`, `org_leave`, `org_remove`, `org_title`, `org_appoint`, `org_position`, `job_hire`, `chat_with`, `give_gift`, `org_dues`, `org_pay_schedule`, `org_share_out`, `org_entry`, `org_rename`, `org_restructure`, `org_merge`, `org_wind_up`, `org_delegate`, `org_revoke`, `org_decisions`, `org_vote_rule`, `org_goal`, `org_order`, `org_plan_status`, `party_name`, `party_tier`, `party_purse`, `party_hire`, `org_vote`, `org_motion_end`, `org_approve`, `org_deny`, `org_found`.
-- Names with no engine tool, operation or action of that name: `tool_search`.
+- Names with no engine tool, operation or action of that name: `tool_search`, `cast_query`.
 - Its families' tools it does not name: `gm_org`, `orgs_who_may`, `orgs_list`, `orgs_read`.

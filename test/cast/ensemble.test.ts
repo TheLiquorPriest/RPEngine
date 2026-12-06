@@ -6,18 +6,23 @@
 // word and definition here is invented; the definition `ensemble` is this test's own.
 
 import { afterEach, describe, expect, test } from "bun:test";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentRef, JsonObject, LoreEntry, LoreHit } from "rp-harness/contract";
+import { createFolderHost } from "rp-harness/hosts/folder";
 import type { Answer, RecordedRequest, Reply } from "rp-harness/testing/rig";
 import { CastRecord, chatLine, findCharacter } from "../../src/cast";
-import { playedAt } from "../../src/cast/ensemble";
+import { membersInPlay, membersNamed, membersOfBrief, nearAt, playedAt } from "../../src/cast/ensemble";
 import { castAt } from "../../src/cast/path";
-import { charactersOf } from "../../src/cast/record";
+import { charactersOf, type Member } from "../../src/cast/record";
 import { lorePort } from "../../src/lore/port";
 import type { Lore } from "../../src/lore/lore";
 import { reachable } from "../../src/iface/reality";
+import { SHIPPED_GUIDANCE } from "../../src/iface/texts";
 import { placesOf } from "../../src/tree/view";
+import { type EventsDeps, givenViews } from "../../src/turn/events";
 import { stateSearcher, storySearcher } from "../../src/turn/searchers";
 import { CHAT as TURN_CHAT, CONNECTION, openTurnBed, PRESET, settledTurn, type TurnBed, USER as TURN_USER } from "../turn/bed";
 import { type Bench, CHAT, dataOf, openBench, texts, USER } from "./rig";
@@ -119,6 +124,22 @@ describe("what plays names", () => {
     expect(playedAt(b.t.store, scope, KEY, "character")).toBeUndefined();
     expect(playedAt(b.t.store, scope, "Odile", "ensemble")).toBeUndefined();
   });
+
+  test("where `played` finds nobody, the names nearest to what was said: the groups' names and keys for an ensemble, the characters' for another definition, as many as the chat's near matches say", async () => {
+    const b = await household();
+    const scope = { user: USER, chat: CHAT };
+    const near = { nearMatches: 3, nearDistance: 0.25 };
+    // A group named one letter off: its name and its key, the prefix that marks a group changing nothing.
+    expect(nearAt(b.t.store, scope, "ensemble", "The Harlow Househod", near).sort()).toEqual([HOUSEHOLD, KEY].sort());
+    expect(nearAt(b.t.store, scope, "ensemble", "ensemble:The Harlow Househod", near).sort()).toEqual([HOUSEHOLD, KEY].sort());
+    // A character named one letter off: the cast's names, nearest first, no more than the settings list.
+    expect(nearAt(b.t.store, scope, "character", "Adaa", near)).toHaveLength(3);
+    expect(nearAt(b.t.store, scope, "character", "Adaa", near)[0]).toBe("Ada");
+    expect(nearAt(b.t.store, scope, "character", "Adaa", { ...near, nearMatches: 1 })).toEqual(["Ada"]);
+    expect(nearAt(b.t.store, scope, "character", "Adaa", { ...near, nearMatches: 0 })).toEqual([]);
+    // No chat, no names.
+    expect(nearAt(b.t.store, { user: USER }, "character", "Adaa", near)).toEqual([]);
+  });
 });
 
 describe("the lore and the folder of an ensemble", () => {
@@ -148,6 +169,56 @@ describe("the lore and the folder of an ensemble", () => {
     expect(placesOf(scope, "001-t-1", { definition: "ensemble", ensemble: null }).writable).toEqual([]);
     expect(placesOf(scope, "001-t-1", { definition: "character", character: "ada" }).writable).toEqual(["workspace/cast/ada/"]);
     expect(placesOf(scope, "001-t-1", { definition: "keeper" }).writable).toContain("workspace/ensembles/");
+  });
+});
+
+// ---------------------------------------------------------------- the members' views, as the shipped ensemble is given them
+
+describe("the members' views", () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** What RPE gives the household's session by each name, read through the shipped guidance as the shipped level of a folder host, its definition holding self_read. */
+  async function given(b: Bench, refs: string[], task: string): Promise<Map<string, string | null>> {
+    const dir = mkdtempSync(join(tmpdir(), "rpe-ensemble-views-"));
+    dirs.push(dir);
+    cpSync(SHIPPED_GUIDANCE, join(dir, "files", "defaults"), { recursive: true });
+    mkdirSync(join(dir, "files", "chats", "hero", CHAT), { recursive: true });
+    mkdirSync(join(dir, "host", "chats", CHAT), { recursive: true });
+    writeFileSync(join(dir, "host", "chats", CHAT, "chat.json"), JSON.stringify({ character: "hero" }));
+    const host = await createFolderHost({ dir, user: USER });
+    const quiet = { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined };
+    const deps = { store: b.t.store, files: host.files, sources: b.t.shelf.reader, tools: async () => ["self_read"], log: quiet } as unknown as EventsDeps;
+    const out = await givenViews(deps, { user: USER, chat: CHAT, session: "s-1" }, ENSEMBLE, refs, { task });
+    return new Map(out.map(({ ref, text }) => [ref, text]));
+  }
+
+  test("the rest of the group is a line each only beside what reached a member or waits; a member's mind past its size names the member in the call that reads the rest", async () => {
+    const b = await household();
+    const turn = await b.t.begin();
+    // More on Ada's mind than the shipped size hands whole.
+    const long = "The back stairs creak on the fourth step, and she has counted every night who climbs them after the lamps are out. ".repeat(6);
+    const set = await b.play("mind_set", { who: "Ada", entries: Array.from({ length: 10 }, (_, i) => ({ kind: "attention", text: `THING-${i} ${long}` })) }, turn.id, ENSEMBLE);
+    expect(set.error).toBeUndefined();
+    expect(texts(set).at(-1)).toMatch(/^Ada's mind now holds 10 things, \d+ tokens; this call added 10\.$/);
+    // Cole, of the household too, is not here, and what reached him waits.
+    expect((await b.play("cast_update", { operations: [{ op: "cast", who: "Cole", as: "supporting", group: HOUSEHOLD }] }, turn.id)).error).toBeUndefined();
+    expect((await b.play("perceive", { perceptions: [{ who: "Cole", reach: "whole", content: "A lantern by the river." }] }, turn.id)).error).toBeUndefined();
+    await b.t.tie(turn);
+
+    const views = await given(b, ["cast:members(mind)", "cast:members(relationships:present)", "cast:members(perceived-since)"], "Ada answers the door.");
+    const mind = views.get("cast:members(mind)") ?? "";
+    expect(mind).toContain("## Ada");
+    expect(mind).toMatch(/^Set down earlier, and not shown whole here: \d+ things?, \d+ tokens\. self_read reads them: who Ada, part mind; with an id, that one whole\.$/m);
+    expect(mind).toContain("THING-9");
+    expect(mind).not.toContain("The rest of");
+    expect(views.get("cast:members(relationships:present)") ?? "").not.toContain("The rest of");
+    // Beside what reached Ada, every other member is a line, with what of theirs waits.
+    const since = views.get("cast:members(perceived-since)") ?? "";
+    expect(since).toContain(`## The rest of ${HOUSEHOLD}`);
+    expect(since).toContain("- Cole (1 perception waits to be taken in)");
   });
 });
 
@@ -326,4 +397,36 @@ describe("a group whose key is a character's name", () => {
     const jobs = await b.turns.castJobs({ user: TURN_USER, chat: TURN_CHAT }, 0);
     expect(jobs.find((j) => j.id === id)?.plays).toBeNull();
   }, 120_000);
+});
+
+describe("the members words name", () => {
+  const member = (id: string, name: string): Member => ({ character: { id, name } as Member["character"], as: "supporting", pinned: false, line: null, group: "The Lamp", parked: false });
+  const ASH = member("c-ash", "Ash Corran");
+  const CORRAN = member("c-corran", "Corran");
+  const MARK = member("c-mark", "Mark");
+  const lamp = { members: [ASH, CORRAN, MARK] };
+  const names = (ms: readonly Member[]): string[] => ms.map((m) => m.character.name);
+  /** The group's brief as `in_order_members` lays it out, by its shape: words of its own around the names. */
+  const line = (list: string): string => `Put the records of these members of your group in order: ${list}. Then mark each filed, and settle their mind.`;
+
+  test("the longest name first, each stretch of words taken once: a name inside another's is named only where it stands alone", () => {
+    expect(names(membersNamed(lamp.members, ["Ash Corran"]))).toEqual(["Ash Corran"]);
+    expect(names(membersNamed(lamp.members, ["Ash Corran, Corran"]))).toEqual(["Ash Corran", "Corran"]);
+    expect(names(membersNamed(lamp.members, ["Ash Corran waits; Ash Corran Ash Corran again."]))).toEqual(["Ash Corran"]);
+    expect(names(membersNamed(lamp.members, ["Ash Corran and Corran"]))).toEqual(["Ash Corran", "Corran"]);
+    expect(names(membersNamed(lamp.members, ["c-corran"]))).toEqual(["Corran"]);
+    // A turn's stretch: those on stage, and those its words name, the same way.
+    expect(names(membersInPlay(lamp, ["Mark"], ["Ash Corran waits by the lamp."]))).toEqual(["Ash Corran", "Mark"]);
+  });
+
+  test("a group's job is for the members in the stretch of its brief that is the names, and none its other words name; where the line no longer fits, the whole brief", () => {
+    expect(names(membersOfBrief(lamp, line("Ash Corran"), line))).toEqual(["Ash Corran"]);
+    expect(names(membersOfBrief(lamp, line("Ash Corran, Mark"), line))).toEqual(["Ash Corran", "Mark"]);
+    // Read by the whole brief, "mark each filed" would name Mark: the stretch of the names does not.
+    expect(names(membersOfBrief(lamp, line("Corran"), line))).toEqual(["Corran"]);
+    // Words that are not the line: the whole brief, longest name first.
+    expect(names(membersOfBrief(lamp, "Look after Ash Corran today.", line))).toEqual(["Ash Corran"]);
+    expect(names(membersOfBrief(lamp, "Look after Ash Corran today.", null))).toEqual(["Ash Corran"]);
+    expect(membersOfBrief(lamp, line("Nobody Here"), line)).toEqual([]);
+  });
 });

@@ -1089,7 +1089,7 @@ Its own: `minds.commitment`, `minds.commitment_edit`, `minds.consolidated`, `min
 
 ### Panels and slots
 
-Panels: `minds.known`. Slots it writes: `knowledge`, `minds`.
+Panels: none. Slots it writes: `knowledge`, `minds`.
 
 ### Lint codes
 

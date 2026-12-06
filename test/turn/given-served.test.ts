@@ -37,6 +37,14 @@ test("at a chat's newest turn, every name of RPE's a shipped definition is given
   expect(given.status).toBe(200);
   const shipped = given.body.definitions.filter((d) => SHIPPED.includes(d.name));
   expect(shipped.map((d) => d.name).sort()).toEqual([...SHIPPED].sort());
+  // A start for one batch is handed nothing; one that puts a record in order is handed what waits, the whole mind and the outline, each found.
+  const purposes = new Map(shipped.find((d) => d.name === "character")?.purposes.map((p) => [p.name, p.given]) ?? []);
+  expect(purposes.get("batch")).toEqual([]);
+  expect(purposes.get("in-order")?.map((g) => [g.name, g.found])).toEqual([
+    ["cast:self(take-in)", true],
+    ["cast:self(mind:all)", true],
+    ["cast:self(outline)", true],
+  ]);
   expect(Object.fromEntries(shipped.filter((d) => d.missing.length > 0).map((d) => [d.name, d.missing]))).toEqual({});
 }, 60_000);
 

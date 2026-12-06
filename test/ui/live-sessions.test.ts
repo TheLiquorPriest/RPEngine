@@ -111,6 +111,9 @@ describe("a turn's agents by session and lane", () => {
       render(h(AgentTree, { run, now: 2_000 }), root as unknown as HTMLElement);
       const text = root.textContent ?? "";
       expect(text).toContain("Lane: cast");
+      // The agents of no lane (the Author's own among them) stand under the words given for them.
+      expect(text).toContain("The Author and its staff");
+      expect(text).not.toContain("No lane");
       expect(text).toContain("the run's lead");
       expect(text).toContain("Stretch st-1, for turn t-40, under turn t-40 (going on from stretch st-0); it took 1 message that woke it and 0 payloads");
       expect(text).toContain("author said to character:c-1, waking it, and went on without waiting");

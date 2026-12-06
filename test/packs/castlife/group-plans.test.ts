@@ -7,7 +7,6 @@ import type { JsonObject } from "../../../src/shared/json";
 import type { LedgerEvent } from "../../../src/shared/ledger";
 import { MINDS_EVENTS, PLAN_PRIORITY, sharedPlanId, type MindPlan } from "../../../src/shared/minds";
 import { calendarOf, formatStamp } from "../../../src/engine/calendar";
-import { resolveEdit } from "../../../src/engine/edits";
 import { resolveAction } from "../../../src/engine/resolve";
 import { createRng } from "../../../src/engine/rng";
 import type { Working } from "../../../src/engine/working";
@@ -47,10 +46,11 @@ function held(w: Working, people: string[], id: string): ([string, string[]] | n
   });
 }
 
-function gm(w: Working, ops: JsonObject[]): void {
-  const out = resolveEdit(reg, w.world, w.state, ops as never, { gm: true, runSeed: "seed" });
-  if ("rejection" in out) throw new Error(out.rejection.reason);
-  record(w, out.events);
+/** The `minds.plan_edit` event the pack records for a GM's edit of a plan, the plan whole as `who` holds it with `changes` laid over it, or taken away (null); applied as the engine applies an event. */
+function planEdit(w: Working, who: string, id: string, changes: Partial<MindPlan> | null): LedgerEvent {
+  const held = readCharacter(w.state, who).plans.find((p) => p.id === id);
+  if (!held) throw new Error(`${who} holds no plan ${id}`);
+  return { type: MINDS_EVENTS.planEdit, data: { entity: who, plan: id, value: changes === null ? null : JSON.parse(JSON.stringify({ ...held, ...changes })) } };
 }
 
 describe("one plan shared by everyone in it", () => {
@@ -93,11 +93,11 @@ describe("one plan shared by everyone in it", () => {
     const [plan] = drinks(w, ["Jordan Price", "Rosa Delgado"]);
     if (!plan) throw new Error("no plan");
     record(w, [memory(w, "maya", [plan])]);
-    // From Jordan's page: an hour later, and Rosa out of it.
-    gm(w, [{ op: "mind_memory", entity: "jordan", part: "plan", id: plan.id, value: { when: { from: at(w, 0, "20:00"), to: at(w, 0, "22:00") }, with: ["maya"] } }]);
+    // From Jordan's page: an hour later, and Rosa out of it, as the pack records the edit.
+    record(w, [planEdit(w, "jordan", plan.id, { when: { from: at(w, 0, "20:00"), to: at(w, 0, "22:00") }, with: ["maya"] })]);
     expect(held(w, ["maya", "jordan", "rosa"], plan.id)).toEqual([["open", ["jordan"]], ["open", ["maya"]], null]);
     expect(readCharacter(w.state, "maya").plans.find((p) => p.id === plan.id)?.when.from).toBe(at(w, 0, "20:00"));
-    gm(w, [{ op: "mind_memory", entity: "maya", part: "plan", id: plan.id, value: null }]);
+    record(w, [planEdit(w, "maya", plan.id, null)]);
     expect(held(w, ["maya", "jordan"], plan.id)).toEqual([null, null]);
   });
 

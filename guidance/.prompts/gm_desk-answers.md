@@ -1,5 +1,5 @@
 ---
-description: The sentences the Assistant's tools of the GM page answer with (gm_read, gm_edits_list, gm_edit, gm_edit_undo, gm_time, gm_mind_edit, gm_routine_change, gm_marker). A tool's answer is data from RPE and these lines, filled with that data. One line per name, a name, a colon, then its text. Change the words freely. Delete a line and that answer is given with no words.
+description: The sentences the Assistant's tools of the GM page answer with (gm_read, gm_edits_list, gm_edit, gm_edit_undo, gm_time, gm_routine_change, gm_marker). A tool's answer is data from RPE and these lines, filled with that data. One line per name, a name, a colon, then its text. Change the words freely. Delete a line and that answer is given with no words.
 format: lines
 ---
 unavailable: The GM page's work is not ready to be reached from this thread: nothing was done.
