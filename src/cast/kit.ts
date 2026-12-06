@@ -23,6 +23,7 @@ import type { FactId } from "../shared/minds";
 import type { MemorySearch } from "./search";
 import type { BookReader, SecretFactOf } from "./secrets";
 import type { SourceReader, SourceState } from "./sources";
+import type { JobsOf } from "./waiting";
 
 /** Every fixed value of the cast's tools, each a setting with this default. */
 export const CAST_DEFAULTS = Object.freeze({
@@ -238,6 +239,8 @@ export interface CastDeps {
   settings?: Partial<CastSettings>;
   /** The sizes of a character's start over `CAST_START_DEFAULTS`: what `cast_query` judges a mind grown by (`mindTokens`). */
   start?: Partial<CastStart>;
+  /** The chat's jobs, as the Cast page reads them (`JobsOf`): what `cast_query` counts in hand and when a record was last put in order; absent: none. */
+  jobs?: JobsOf;
   /** A text's tokens at the chat's characters to a token (RPH's `tokens.charsPerToken`): what an answer counts the size of what it names by (plan 3.2 §7.1). Absent: no size is said. */
   tokens?: (text: string) => number;
   /**

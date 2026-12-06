@@ -5777,11 +5777,11 @@ export interface CastWaits {
   dreamt: { message: number | null; date: string | null } | null;
   /** The names of its carried files not yet filed (the minds notes among them while filing them would carry or close anything). */
   files: string[];
-  /** What is on its mind: how many things, their size in tokens as the chat counts them (absent where no count is at hand), and whether the setting cast.mindTokens hands all of it to its own agent whole. */
-  mind: { count: number; tokens?: number; whole: boolean };
+  /** What is on its mind: how many things, their size in tokens as the chat counts them (absent where no count is at hand), whether the setting cast.mindTokens hands all of it to its own agent whole, and whether it has grown: past that, and since its record was last put in order. */
+  mind: { count: number; tokens?: number; whole: boolean; grown: boolean };
   /** Whether a session plays it, which putting its record in order needs: its own as a principal's, or its group's as a supporting character's. */
   played: boolean;
-  /** Whether a session plays it and something on its record waits to be put in order (a perception not taken in, a carried file not filed, a mind larger than cast.mindTokens): those the press over all starts a job for. */
+  /** Whether a session plays it and something on its record waits to be put in order (a perception not taken in, a carried file not filed, a mind grown past cast.mindTokens since its record was last put in order): those the press over all starts a job for. */
   inOrder: boolean;
 }
 ```

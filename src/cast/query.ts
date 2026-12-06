@@ -16,7 +16,7 @@ import { baseView, type CastCall, type CastReading, CAST_START_DEFAULTS, type Ca
 import { perceptionView } from "./perceive";
 import { baseHistory, baseOf, bindingsOf, type CastItem, type CastRecord, castingInForce, castingItemId, castOn, type Character, charactersOf, findCharacter, nameKey, type RowPart } from "./record";
 import { sourcesNow } from "./sources";
-import { recordWaits } from "./waiting";
+import { jobsAt, playedByIn, recordWaits } from "./waiting";
 import { towardOf } from "./refs";
 import { type GistOf, gistOf, GISTS, sizeOf } from "./zoom";
 
@@ -224,7 +224,11 @@ async function query(args: JsonObject, call: CastCall): Promise<Reply> {
   if (part === undefined && turn === null) {
     const { tokens: count, start } = call.deps;
     const size = count === undefined ? null : { tokens: count, mindTokens: start?.mindTokens === undefined ? CAST_START_DEFAULTS.mindTokens : start.mindTokens, clock: reading.clock };
-    const [w] = recordWaits(reading.record, [character], reading.user.playedOf(reading.record.at.turns), () => [], size);
+    // What a job going on has in hand, and when its record was last put in order, from the chat's jobs as the Cast page reads them.
+    const { at } = reading.record;
+    const began = at.turn === null ? Number.POSITIVE_INFINITY : (reading.user.turn(at.turn)?.created ?? Number.POSITIVE_INFINITY);
+    const jobs = call.deps.jobs === undefined ? [] : await call.deps.jobs({ user, chat: call.scope.chat }, 0);
+    const [w] = recordWaits(reading.record, [character], reading.user.playedOf(at.turns), jobsAt(jobs, at, began, playedByIn(db, user, reading.chats)), size);
     if (w !== undefined) data.waits = { perceptions: w.untaken.length, files: w.files, mind: w.mind };
   }
   // What it knows, as every reader of it reads it: its rows, what filing its carried notes will carry, and the lore secrets it holds.

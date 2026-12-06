@@ -114,7 +114,7 @@ import {
 import { freshnessOf, type SourceNow, type SourceReader, sourcesNow } from "./sources";
 import { perceptionTokens, takeInBatches } from "./take-in";
 import { CAST_LANE, type Unread } from "./update";
-import { anyWaits, inHandOf, type InHand, type JobsOf, playedByIn, recordWaits, turnsSince } from "./waiting";
+import { type JobsAt, jobsAt, type JobsOf, playedByIn, recordWaits, turnsSince, waitsUnasked } from "./waiting";
 import { playerOf } from "./ensemble";
 
 export const CAST_PATH = "/api/v1/chats/:chat/cast";
@@ -368,17 +368,17 @@ async function sizedBy(deps: CastRoutesDeps, user: string, chat: string): Promis
 }
 
 /**
- * The jobs of each character's own agent that have its perceptions in hand at the reading, read as the cast's facts read them
- * (`inHandOf`): what a job going on was given is in its hands, and is not counted as waiting for another.
+ * What the chat's jobs, read once for the request, say of each character at the reading (`jobsAt`): what a job going on was given is in
+ * its hands, as the cast's facts read it, and is not counted as waiting for another; and when its record was last put in order.
  */
-async function inHandAt(deps: CastRoutesDeps, r: Reading): Promise<(character: Character) => InHand[]> {
+async function jobsAtReading(deps: CastRoutesDeps, r: Reading): Promise<JobsAt> {
   const { turn, chat } = r.record.at;
   const began = turn === null ? Number.POSITIVE_INFINITY : (r.s.turn(turn)?.created ?? Number.POSITIVE_INFINITY);
-  return inHandOf(await deps.jobs({ user: r.user, chat }, began), r.record.at, began, playedByIn(r.store.db, r.user, r.chats));
+  return jobsAt(await deps.jobs({ user: r.user, chat }, 0), r.record.at, began, playedByIn(r.store.db, r.user, r.chats));
 }
 
 /** Each character on the reading as the cast lists it, in the order given, with what waits for its own agent (`waiting.ts`; what a job of it has in hand, by `inHand`, left out) and, by `size`, how large that is and how many batches its agent would take it in as. */
-function membersOf(r: Reading, characters: readonly Character[], size: Sized, inHand: (character: Character) => readonly InHand[]): CastMemberShown[] {
+function membersOf(r: Reading, characters: readonly Character[], size: Sized, jobs: JobsAt): CastMemberShown[] {
   const counts = new Map<string, CastCounts>();
   const from = new Map<string, { carried: boolean; played: boolean }>();
   for (const item of r.record.items.values()) {
@@ -399,7 +399,7 @@ function membersOf(r: Reading, characters: readonly Character[], size: Sized, in
   const { at } = r.record;
   const played = r.s.playedOf(at.turns);
   const all = charactersOf(r.store.db, r.user, r.chats);
-  const waiting = new Map(recordWaits(r.record, characters, played, inHand, size === null ? null : { tokens: size.tokens, mindTokens: size.mindTokens, clock: r.clock }).map((w) => [w.character.id, w]));
+  const waiting = new Map(recordWaits(r.record, characters, played, jobs, size === null ? null : { tokens: size.tokens, mindTokens: size.mindTokens, clock: r.clock }).map((w) => [w.character.id, w]));
   return characters.map((c) => {
     const casting = castingInForce(r.record, c);
     const w = waiting.get(c.id);
@@ -422,9 +422,9 @@ function membersOf(r: Reading, characters: readonly Character[], size: Sized, in
         turns: oldest === undefined ? 0 : turnsSince(at, played, oldest.index),
         dreamt: dreamt === null ? null : { message: at.order.has(dreamt.turn) ? at.replyOf(dreamt.turn) : null, date: datedAt(r.clock, dreamt.at).date ?? null },
         files: w?.files ?? [],
-        mind: w?.mind ?? { count: 0, whole: true },
+        mind: w?.mind ?? { count: 0, whole: true, grown: false },
         played: session,
-        inOrder: session && w !== undefined && anyWaits(w),
+        inOrder: session && w !== undefined && waitsUnasked(w),
       },
     };
   });
@@ -499,7 +499,7 @@ async function characterShown(deps: CastRoutesDeps, r: Reading, character: Chara
   const standing = new Map(memoriesNow(r.record, character.id, r.clock?.now ?? null, settings).map((m) => [m.item.id, m]));
   const versions = baseHistory(db, r.user, character.id, chat);
   const newest = new Map(versions.map((v) => [v.part, v.version]));
-  const [member] = membersOf(r, [character], await sizedBy(deps, r.user, chat), await inHandAt(deps, r));
+  const [member] = membersOf(r, [character], await sizedBy(deps, r.user, chat), await jobsAtReading(deps, r));
   const base = [...baseOf(db, r.user, character.id, chat).values()].sort((a, b) => BASE_PARTS.indexOf(a.part) - BASE_PARTS.indexOf(b.part));
   const away = r.record.items.get(awayItemId(character.id));
   // The older minds pack's notes of a character are one of its carried files, shown with the names and dates the world gives them at the reading's point.
@@ -598,7 +598,7 @@ export async function edited(deps: CastRoutesDeps, user: string, chat: string, s
   const r = readingAt(deps.store, user, chat, null);
   const character = charactersOf(deps.store.db, user, r.chats).find((c) => c.id === done.id) as Character;
   const lines = await castLines(deps.files(user, chat));
-  return { changed: done.changed, character: membersOf(r, [character], await sizedBy(deps, user, chat), await inHandAt(deps, r))[0] as CastMemberShown, notes: (done.notes ?? []).flatMap((u) => lines.line(u.line, u.fields) ?? []) };
+  return { changed: done.changed, character: membersOf(r, [character], await sizedBy(deps, user, chat), await jobsAtReading(deps, r))[0] as CastMemberShown, notes: (done.notes ?? []).flatMap((u) => lines.line(u.line, u.fields) ?? []) };
 }
 
 /** The revision of each source bound to a character as Lumiverse holds it now, for the base the owner redraws to say what it was drawn against; one Lumiverse cannot be asked about, or holds none, is left out. */
@@ -626,7 +626,7 @@ export function castOps(deps: CastRoutesDeps) {
       inWords(deps, user, chat, async (): Promise<CastList> => {
         const at = asked(deps.store, user, chat, turn);
         const r = readingAt(deps.store, user, chat, at);
-        return { chat, turn: at, characters: membersOf(r, charactersOf(deps.store.db, user, r.chats), await sizedBy(deps, user, chat), await inHandAt(deps, r)) };
+        return { chat, turn: at, characters: membersOf(r, charactersOf(deps.store.db, user, r.chats), await sizedBy(deps, user, chat), await jobsAtReading(deps, r)) };
       }),
     /** Everything on one character's record, by kind; each list bounded by cast.queryItems, read further back with `part` and `skip`. */
     character: (user: string, chat: string, who: string, ask: { turn?: string | undefined; part?: CharacterList | undefined; skip?: number | undefined }) =>
