@@ -15,7 +15,7 @@ cast_update takes `operations`, written in order in one write: `cast`, `bind`, `
     cast_update {"operations": [{"op": "knowledge", "who": "Bram", "text": "The reeve's seal has a chipped corner.", "how": "He saw it on the letter."}]}
     perceive {"perceptions": [{"who": "Bram", "moment": "Wren opens the letter", "reach": "part", "content": "From behind the bar: Wren breaks a seal and goes pale.", "missed": "What the letter says.", "knows": ["Wren had a sealed letter."]}]}
 
-A character's own tools write its own record, in its own words, as lists in one write. recall takes `cue`. remember takes `memories`, each with `text`, `gist`, `weight` and the people and places it is about; reflect turns memories (`from`) into a realization; dream takes `keep`, `fade` and `connect`; mind_set takes `entries`, each a `kind` and its `text`; relate takes `relationships`, each `with` a person.
+A character's own tools write its own record, in its own words, as lists in one write. recall takes `cue`. remember takes `memories`, each with `text`, `gist`, `weight` and the people and places it is about; reflect turns memories (`from`) into a realization; dream takes `keep`, `fade` and `connect`; mind_set takes `entries`, each a thing to add to what is on the character's mind (a `kind` and its `text`), to change (its `id` and the new `text`) or to take off (its `id` and `drop`); relate takes `relationships`, each `with` a person.
 
     remember {"memories": [{"text": "She went pale at the letter, and I poured her cider as if I had not seen.", "gist": "Pretended not to see her go pale.", "weight": 2, "who": ["Wren"], "from": ["p-4"]}]}
 

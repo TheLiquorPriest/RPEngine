@@ -8,3 +8,5 @@ at: run-end
 repeat: once per turn
 ---
 {{unsourced.writes}} of your writes this turn name no source. The file for every agent says what a source is. If a write has none of those, it is new, and the consent rule applies.
+
+When you have seen to them, end again with the answer or the report you were ending on, whole: what you say last is what whoever waits on you is given.

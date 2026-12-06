@@ -12,3 +12,5 @@ Since they last dreamt, these characters have slept or lived a long stretch: {{d
 - {{name}} ({{casting}}): {{#slept}}a sleep has begun{{/slept}}{{^slept}}{{hours}} story hours have passed{{/slept}} since {{#dreamt}}its last dream, at message {{dreamt}}{{/dreamt}}{{^dreamt}}it first perceived anything; it has never dreamt{{/dreamt}}.
 {{/dream.due.due}}
 Wake its session to dream: say to it (`@character:` and its name) that it sleeps, or how much time has passed, and do not wait for it; `job_start` with `agent: character`, `plays` naming it and the same words does the same without holding the next turn. A dream settles the memories its session already has, so if it also holds perceptions it has not taken in, the same words ask for both: those first, then the dream. One stretch of its session's work at a time: a character whose session has a job going on is not listed here until that job is done. See the perceptions rule, "How they reach the character".
+
+When you have seen to it, end again with your line to the Author, whole: what you say last is what it reads.

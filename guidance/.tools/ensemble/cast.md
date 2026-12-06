@@ -1,11 +1,12 @@
 ---
 description: How an ensemble's own tools are called, in its terms - recall, remember, reflect, dream, mind_set, relate and self_read, each for one member of the group, named in who. It says how to call them, not when.
 ---
-Each of these acts for one member of your group at a time: name them in `who`, by name. Without it, or naming someone who is not of the group, nothing is done and you are told who the members are. Each keeps what that member lived in their own words, as lists, all at once. `recall` takes `cue`. `remember` takes `memories`, each with `text`, `gist`, `weight` and the people and places it is about; `reflect` turns a member's memories (`from`) into what they have come to see, the people it is about in `about`; `dream` takes `keep`, `fade` and `connect`; `mind_set` takes `entries`, each a `kind` and its `text`; `relate` takes `relationships`, each `with` a person.
+Each of these acts for one member of your group at a time: name them in `who`, by name. Without it, or naming someone who is not of the group, nothing is done and you are told who the members are. Each keeps what that member lived in their own words, as lists, all at once. `recall` takes `cue`. `remember` takes `memories`, each with `text`, `gist`, `weight` and the people and places it is about; `reflect` turns a member's memories (`from`) into what they have come to see, the people it is about in `about`; `dream` takes `keep`, `fade` and `connect`; `mind_set` takes `entries`, each a thing to add to what is on that member's mind (a `kind` and its `text`), to change (its `id` and the new `text`) or to take off (its `id` and `drop`); `relate` takes `relationships`, each `with` a person.
 
     recall {"who": "Ada", "cue": "the cellar door"}
     remember {"who": "Ada", "memories": [{"text": "Bram came in late again, boots wet to the knee.", "gist": "Bram late, soaked.", "weight": 1, "who": ["Bram"], "from": ["p-7"]}]}
     mind_set {"who": "Bram", "entries": [{"kind": "hiding", "text": "Where I was tonight.", "about": ["the river"], "from": ["p-8"]}]}
+    mind_set {"who": "Bram", "entries": [{"id": "m-31", "drop": true, "why": "Ada knows now."}]}
 
 `self_read` goes back over what one member has lived: `who`, then `part` one of perceptions, imported, memories, relationships, knowledge, history or game-side (leave it out for every part with its size), then what of it: `id` (with `to`, a run of ids), `day`, `scene`, `name`, `subject` or `tier`, as the part takes, `skip` to read on, and `how` gist for each thing by its gist with the size of the whole.
 
