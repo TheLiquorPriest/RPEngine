@@ -23,6 +23,7 @@ wants_texts: a text, or a list of texts
 wants_whole: a whole number from 0
 op_takes: {{op}} reads {{reads}}{{#needs}}, and needs {{needs}}{{/needs}}{{#new_needs}}, and a new one needs {{new_needs}}{{/new_needs}}.{{#ignored}} It does not read {{ignored}}.{{/ignored}}
 not_read: Operation {{n}} ({{op}}) was written without {{left}}. It reads {{reads}}.
+top_not_read: {{left}} at the top of the call was not read: there {{tool}} reads {{reads}}. What belongs to one item of a list goes inside that item.
 out_of_range: Operation {{n}} ({{op}}): {{field}} runs from {{min}} to {{max}}, and you sent {{value}}.
 past_scale: Operation {{n}} ({{op}}): {{field}} runs from {{min}} to {{max}}, and you sent {{value}}. It was kept as sent.
 no_ref: Operation {{n}} ({{op}}): {{said}} names nothing in the world{{#near}}; the nearest are {{near}}{{/near}}. It was kept as you wrote it, without a reference.

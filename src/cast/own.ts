@@ -20,7 +20,7 @@ import { type CastRow, type CastWrite, type CastWriter, MIND_KINDS, RELATIONSHIP
 import { PROVENANCE_READS, readOwnSource, sourceLines, sourceShown, stampOn } from "./source";
 import { towardOf } from "./refs";
 import { worldAt } from "./secrets";
-import { listOf, nearOwn, notAnItem, ownIds, readFields, selfOr, unchecked } from "./self";
+import { listOf, nearOwn, notAnItem, ownIds, readFields, selfOr, topLeft, unchecked } from "./self";
 import { CAST_LANE, ignoredOf, type ItemRead, type Kind, leftOut, needed, outsideDimensions, type Reads, refused } from "./update";
 import { mindSized } from "./zoom";
 
@@ -100,7 +100,7 @@ async function mindSet(args: JsonObject, call: CastCall): Promise<Reply> {
   const added = writes.filter((w) => w.item === null).length;
   const dropped = writes.filter((w) => w.item !== null && w.value.drop === true).length;
   const changed = writes.length - added - dropped;
-  return writeOwn(call, reply, self.writer, items, writes, ENTRY_READS, "entries", (after) => {
+  const done = await writeOwn(call, reply, self.writer, items, writes, ENTRY_READS, "entries", (after) => {
     const mind = mindSized(after, self.character.id, call.deps.tokens ?? (() => 0));
     reply.line("mind_holds", {
       who: self.character.name,
@@ -112,6 +112,8 @@ async function mindSet(args: JsonObject, call: CastCall): Promise<Reply> {
       ...(dropped > 0 ? { dropped } : {}),
     });
   });
+  topLeft(call, reply, args, ["entries"]);
+  return done;
 }
 
 export const MIND_SET: CastToolSpec = {
@@ -171,7 +173,9 @@ async function relate(args: JsonObject, call: CastCall): Promise<Reply> {
     const toward = towardOf(call.deps.store.db, call.scope.user, self.reading.chats, ctx ??= worldAt(call.deps.store, call.scope.user, call.scope.turn ?? null, call.agent.job ?? null, call.scope.chat), value.with);
     writes.push({ character: self.character.id, part: "relationship", item: relationshipItemId(self.character.id, toward.ref), value: { ...value, with: toward.name, toward: toward.ref }, ...stampOn(it.prov) });
   }
-  return writeOwn(call, reply, self.writer, items, writes, RELATIONSHIP_READS, "relationships");
+  const done = await writeOwn(call, reply, self.writer, items, writes, RELATIONSHIP_READS, "relationships");
+  topLeft(call, reply, args, ["relationships"]);
+  return done;
 }
 
 export const RELATE: CastToolSpec = {

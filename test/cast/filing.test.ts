@@ -1,5 +1,5 @@
 // A character carried over from the earlier build files what it carried itself: its own agent marks each old mind file filed with
-// `remember` (`filed`), alone or beside the memories a file gave it; a file filed is no longer handed to it and stays on the record as
+// `remember` (`filed`, at the top of the call), alone or beside the memories a file gave it; a file filed is no longer handed to it and stays on the record as
 // it was written. Bram here is carried as the migration carries a character: his old mind files as rows of his mind, and the older
 // minds pack's own record of him (its notes, its plans, the facts he holds) as that pack's events of the first turn. Every name, word and
 // date here is invented.
@@ -79,7 +79,7 @@ describe("filing what a character carried, by its own agent", () => {
   test("remember with filed alone marks a file filed: it is not handed again, it reads whole from the record, and the answer says what still waits", async () => {
     const { b, id } = await carriedOver();
     const turn = await b.t.begin();
-    const r = await b.play("remember", { memories: [{ filed: ["core"] }] }, turn.id, BRAM);
+    const r = await b.play("remember", { filed: ["core"] }, turn.id, BRAM);
     expect(r.error).toBeUndefined();
     expect(wordsFromFiles(r)).toBe(true);
     expect(lines(r)).toEqual(["Filed: core.md. It is not given again, and stays on the record as written. Still to file: now.md, minds."]);
@@ -89,15 +89,17 @@ describe("filing what a character carried, by its own agent", () => {
     expect(core !== undefined && isFiled(core)).toBe(true);
     expect(core === undefined ? null : (importedText(b.t.db, USER, core) ?? core.fields.text)).toBe(CORE);
     expect(files.filter((f) => !isFiled(f)).map((f) => f.fields.file)).toEqual(["now.md", "minds"]);
+    // The mark is Bram's own bookkeeping, as recalling is: it never counts as a write with no source.
+    expect(b.t.s.changes(turn.id).filter((c) => c.handle === BRAM.id).map((c) => [c.op, c.source])).toEqual([[expect.any(String), "character"]]);
   });
 
-  test("beside a memory, a file of theirs is filed and the memory written; a name that is none of theirs, or one filed already, is said, and the rest is written", async () => {
+  test("beside the memories, a file of theirs is filed after the memory is written; a name that is none of theirs, or one filed already, is said, and the rest is written", async () => {
     const { b, id } = await carriedOver();
     const first = await b.t.begin();
-    expect((await b.play("remember", { memories: [{ filed: ["core.md"] }] }, first.id, BRAM)).error).toBeUndefined();
+    expect((await b.play("remember", { filed: "core.md" }, first.id, BRAM)).error).toBeUndefined();
     await b.t.tie(first);
     const turn = await b.t.begin();
-    const r = await b.play("remember", { memories: [{ text: "Wren was waiting at the door again.", gist: "Wren at the door.", filed: ["now.md", "core.md", "diary.md", "now"] }] }, turn.id, BRAM);
+    const r = await b.play("remember", { memories: [{ text: "Wren was waiting at the door again.", gist: "Wren at the door.", source: "character" }], filed: ["now.md", "core.md", "diary.md", "now"] }, turn.id, BRAM);
     expect(r.error).toBeUndefined();
     expect(wordsFromFiles(r)).toBe(true);
     expect(r.reports).toEqual([
@@ -105,15 +107,43 @@ describe("filing what a character carried, by its own agent", () => {
       "You carry no old mind file diary.md that waits to be filed. Those that wait: now.md, minds.",
     ]);
     expect(lines(r)).toEqual(["Filed: now.md. It is not given again, and stays on the record as written. Still to file: minds."]);
+    const written = b.t.s.changes(turn.id).filter((c) => c.handle === BRAM.id);
+    expect(written.map((c) => c.source)).toEqual(["character", "character"]);
+    expect(JSON.stringify(written[1]?.value)).toContain("filed");
     await b.t.tie(turn);
     expect(b.t.record().of(id, "memory").map((m) => m.fields.gist)).toEqual(["Wren at the door."]);
     expect(importedFiles(b.t.record(), id).filter((f) => !isFiled(f)).map((f) => f.fields.file)).toEqual(["minds"]);
   });
 
+  test("filed inside a memory is not read there: it is named as a key the memory does not read, the memory is written, and no file is filed", async () => {
+    const { b, id } = await carriedOver();
+    const turn = await b.t.begin();
+    const r = await b.play("remember", { memories: [{ text: "Wren was waiting at the door again.", gist: "Wren at the door.", source: "character", filed: ["core.md"] }] }, turn.id, BRAM);
+    expect(r.error).toBeUndefined();
+    expect(wordsFromFiles(r)).toBe(true);
+    expect(r.reports).toEqual(["Operation 1 (memory) was written without filed. It reads id, text, gist, weight, tone, who, about, from, top, taken, when."]);
+    expect(lines(r)).toEqual([]);
+    await b.t.tie(turn);
+    expect(b.t.record().of(id, "memory").map((m) => m.fields.gist)).toEqual(["Wren at the door."]);
+    expect(importedFiles(b.t.record(), id).filter((f) => !isFiled(f)).map((f) => f.fields.file)).toEqual(["core.md", "now.md", "minds"]);
+  });
+
+  test("a call with neither memories nor filed is refused as before, and nothing is written", async () => {
+    const { b, id } = await carriedOver();
+    const turn = await b.t.begin();
+    for (const args of [{}, { memories: [] }, { filed: [] }, { memories: [], filed: "" }] as JsonObject[]) {
+      const r = await b.play("remember", args, turn.id, BRAM);
+      expect(r.error).toBe(true);
+      expect(lines(r)).toEqual(["memories cannot be read: send a list of memories."]);
+    }
+    expect(b.t.s.changes(turn.id).filter((c) => c.handle === BRAM.id)).toEqual([]);
+    expect(importedFiles(b.t.record(turn), id).every((f) => !isFiled(f))).toBe(true);
+  });
+
   test("a swipe of the turn that filed takes the mark back, and the file is handed again", async () => {
     const { b, id } = await carriedOver();
     const turn = await b.t.begin();
-    expect((await b.play("remember", { memories: [{ filed: ["core.md", "now.md"] }] }, turn.id, BRAM)).error).toBeUndefined();
+    expect((await b.play("remember", { filed: ["core.md", "now.md"] }, turn.id, BRAM)).error).toBeUndefined();
     await b.t.tie(turn);
     expect(importedFiles(b.t.record(), id).filter((f) => !isFiled(f)).map((f) => f.fields.file)).toEqual(["minds"]);
     await b.t.tie(await b.t.swipe(), "another reply");
@@ -173,7 +203,7 @@ describe("marking the older minds pack's notes filed", () => {
     const before = structuredClone(pack(b));
     const secretsBefore = heldSecrets(pack(b), "bram");
     const turn = await b.t.begin();
-    const r = await b.play("remember", { memories: [{ filed: ["minds"] }] }, turn.id, BRAM);
+    const r = await b.play("remember", { filed: ["minds"] }, turn.id, BRAM);
     expect(r.error).toBeUndefined();
     expect(wordsFromFiles(r)).toBe(true);
     expect(lines(r)).toEqual([
@@ -218,14 +248,14 @@ describe("marking the older minds pack's notes filed", () => {
   test("a second filing writes nothing twice; unfiling takes back neither the rows nor the closings; a struck row is not carried again", async () => {
     const { b, id } = await carriedOver();
     const first = await b.t.begin();
-    expect((await b.play("remember", { memories: [{ filed: ["minds"] }] }, first.id, BRAM)).error).toBeUndefined();
+    expect((await b.play("remember", { filed: ["minds"] }, first.id, BRAM)).error).toBeUndefined();
     await b.t.tie(first);
     const rowsOf = (): number[] => b.t.record().of(id, "knowledge", true).map((k) => k.rows.length);
     expect(rowsOf()).toEqual([1, 1, 1]);
 
     // By remember again: nothing waits by that name.
     const again = await b.t.begin();
-    const twice = await b.play("remember", { memories: [{ filed: ["minds"] }] }, again.id, BRAM);
+    const twice = await b.play("remember", { filed: ["minds"] }, again.id, BRAM);
     expect(twice.reports).toEqual(["You carry no old mind file minds that waits to be filed. Those that wait: core.md, now.md."]);
     // Unfiled and struck one by the Author, then filed again by cast_update: the mark alone is written.
     const back = await b.play("cast_update", { operations: [{ op: "filed", who: "Bram", files: ["minds"], drop: true }, { op: "knowledge", who: "Bram", id: `carried:${id}:${TOLD}`, drop: true, why: "Odile moved the coin." }] }, again.id);
@@ -244,7 +274,7 @@ describe("marking the older minds pack's notes filed", () => {
   test("a swipe of the filing's turn takes back the mark, the rows and the closings; showing it again brings them back", async () => {
     const { b, id } = await carriedOver();
     const turn = await b.t.begin();
-    expect((await b.play("remember", { memories: [{ filed: ["minds"] }] }, turn.id, BRAM)).error).toBeUndefined();
+    expect((await b.play("remember", { filed: ["minds"] }, turn.id, BRAM)).error).toBeUndefined();
     const filed = await b.t.tie(turn);
     const open = (): JsonValue[] => (pack(b).chars.bram?.plans ?? []).filter((p) => p.status === "open").map((p) => p.id as JsonValue);
     expect(open()).toEqual([]);
@@ -282,7 +312,7 @@ describe("marking the older minds pack's notes filed", () => {
     await b.t.tie(first);
     const id = charactersOf(b.t.db, USER, [CHAT]).find((c) => c.name === "Bram")?.id ?? "";
     const turn = await b.t.begin();
-    const r = await b.play("remember", { memories: [{ filed: ["minds"] }] }, turn.id, BRAM);
+    const r = await b.play("remember", { filed: ["minds"] }, turn.id, BRAM);
     expect(lines(r)).toEqual(["Filed: minds. It is not given again, and stays on the record as written. Nothing carried waits to be filed now."]);
     await b.t.tie(turn);
     expect(b.t.record().of(id, "knowledge")).toEqual([]);
@@ -302,7 +332,7 @@ describe("marking the older minds pack's notes filed", () => {
     const id = bram?.id ?? "";
     expect(b.t.record().pending(id)).toEqual({ entity: null, facts: [], plans: [] });
     const turn = await b.t.begin();
-    const r = await b.play("remember", { memories: [{ filed: ["minds"] }] }, turn.id, BRAM);
+    const r = await b.play("remember", { filed: ["minds"] }, turn.id, BRAM);
     expect(lines(r)).toEqual(["Filed: minds. It is not given again, and stays on the record as written. Nothing carried waits to be filed now."]);
     await b.t.tie(turn);
     expect(b.t.record().of(id, "knowledge")).toEqual([]);
@@ -336,7 +366,7 @@ describe("the minds notes wait while filing them would carry or close anything",
     const own = dataOf(await b.call("self_read", { part: "knowledge" }, null, BRAM)).knowledge as JsonObject[];
     expect(own.filter((k) => k.carried === true)).toHaveLength(3);
     const turn = await b.t.begin();
-    const r = await b.play("remember", { memories: [{ filed: ["minds"] }] }, turn.id, BRAM);
+    const r = await b.play("remember", { filed: ["minds"] }, turn.id, BRAM);
     expect(r.reports).toBeUndefined();
     expect(lines(r)).toEqual([
       "Filed: minds. It is not given again, and stays on the record as written. Still to file: core.md, now.md.",
@@ -442,7 +472,7 @@ describe("what a character knows, in one reading", () => {
     expect(own).toEqual([{ text: "Odile hides coin under the third cask.", told_by: "Odile", about: ["Odile"], learned: "told", belief: "uncertain", sure: 0.5, kept_from: ["Wren"], carried: true, date: expect.any(String) }]);
 
     const filing = await b.t.begin();
-    expect((await b.play("remember", { memories: [{ filed: ["minds"] }] }, filing.id, BRAM)).error).toBeUndefined();
+    expect((await b.play("remember", { filed: ["minds"] }, filing.id, BRAM)).error).toBeUndefined();
     // Read at the filing's own turn, before its reply is tied: the rows, and nothing carried beside them.
     expect((dataOf(await b.call("cast_query", { who: "Bram", part: "knowledge" }, filing.id)).knowledge as JsonObject[]).map(marked)).toEqual([...statements.after, secret]);
     await b.t.tie(filing);
@@ -455,18 +485,35 @@ describe("what a character knows, in one reading", () => {
 });
 
 describe("an ensemble's session files for one member at a time", () => {
-  test("remember with who and filed marks that member's files filed and carries their notes, as their own agent's would", async () => {
+  test("remember with who, memories and filed writes that member's memory, then marks their files filed and carries their notes, as their own agent's would", async () => {
     const { b, id } = await carriedOver();
     const cast = await b.t.begin();
     expect((await b.play("cast_update", { operations: [{ op: "cast", who: "Bram", as: "supporting", group: "The Lamp and Ladle", source: "author" }] }, cast.id)).error).toBeUndefined();
     await b.t.tie(cast);
     const ensemble: AgentRef = { id: "ensemble-1", definition: "ensemble", plays: "the-lamp-and-ladle" };
     const turn = await b.t.begin();
-    const r = await b.play("remember", { who: "Bram", memories: [{ filed: ["core.md", "minds"] }] }, turn.id, ensemble);
+    const r = await b.play("remember", { who: "Bram", memories: [{ text: "The reeve's man counted the casks twice.", gist: "The casks counted twice.", source: "character" }], filed: ["core.md", "minds"] }, turn.id, ensemble);
     expect(r.error).toBeUndefined();
     expect(wordsFromFiles(r)).toBe(true);
+    expect(r.reports ?? []).toEqual([]);
+    expect(lines(r)[0]).toBe("Filed: core.md, minds. They are not given again, and stay on the record as written. Still to file: now.md.");
     await b.t.tie(turn);
+    expect(b.t.record().of(id, "memory").map((m) => m.fields.gist)).toEqual(["The casks counted twice."]);
     expect(importedFiles(b.t.record(), id).filter((f) => !isFiled(f)).map((f) => f.fields.file)).toEqual(["now.md"]);
     expect(b.t.record().of(id, "knowledge").map((k) => k.id)).toEqual([CLAIM, TOLD, STAGE].map((f) => `carried:${id}:${f}`));
+  });
+
+  test("a key the ensemble's remember does not read at its top is named, with who among what it reads, and the call is done", async () => {
+    const { b, id } = await carriedOver();
+    const cast = await b.t.begin();
+    expect((await b.play("cast_update", { operations: [{ op: "cast", who: "Bram", as: "supporting", group: "The Lamp and Ladle", source: "author" }] }, cast.id)).error).toBeUndefined();
+    await b.t.tie(cast);
+    const ensemble: AgentRef = { id: "ensemble-1", definition: "ensemble", plays: "the-lamp-and-ladle" };
+    const turn = await b.t.begin();
+    const r = await b.play("remember", { who: "Bram", source: "character", filed: "now.md" }, turn.id, ensemble);
+    expect(r.error).toBeUndefined();
+    expect(r.reports).toEqual(["source at the top of the call was not read: there remember reads who, memories, filed. What belongs to one item of a list goes inside that item."]);
+    await b.t.tie(turn);
+    expect(importedFiles(b.t.record(), id).filter((f) => !isFiled(f)).map((f) => f.fields.file)).toEqual(["core.md", "minds"]);
   });
 });

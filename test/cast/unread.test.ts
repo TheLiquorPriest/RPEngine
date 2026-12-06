@@ -75,7 +75,7 @@ describe("the cast's tools, never refused for what they do not read", () => {
     const remembered = await b.play("remember", { memories: [{ text: "Wren came in soaked and would not say from where.", gist: "Wren's silence about the causeway.", weight: "2", mood: "uneasy" }] }, turn.id, BRAM);
     expect(remembered.error).toBeUndefined();
     expect(wordsFromFiles(remembered)).toBe(true);
-    expect(remembered.reports).toEqual(["Operation 1 (memory) was written without mood. It reads id, text, gist, weight, tone, who, about, from, top, taken, when, filed."]);
+    expect(remembered.reports).toEqual(["Operation 1 (memory) was written without mood. It reads id, text, gist, weight, tone, who, about, from, top, taken, when."]);
     const [memory] = dataOf(remembered).memories as JsonObject[];
     expect(memory?.weight).toBe(2);
     const reflected = await b.play("reflect", { from: [String(memory?.id), "mem-404"], text: "She is hiding the crossing from me.", gist: "Wren hides the crossing." }, turn.id, BRAM);
@@ -84,5 +84,30 @@ describe("the cast's tools, never refused for what they do not read", () => {
     // The memory it named that is Bram's is kept; the one that is not is left out and said.
     expect(reflected.reports).toEqual(['Operation 1 (reflect): Bram has no memory "mem-404" on this path. The nearest Bram has: mem-2.']);
     expect(((dataOf(reflected).realization as JsonObject).memories as string[]).length).toBe(1);
+  });
+
+  test("a key at the top of a character's own call that its tool does not read there is named once, with what the tool reads there, and the call is done", async () => {
+    const b = await bench();
+    const turn = await b.t.begin();
+    const said = (tool: string, left: string, reads: string): string[] => [`${left} at the top of the call was not read: there ${tool} reads ${reads}. What belongs to one item of a list goes inside that item.`];
+    const remembered = await b.play("remember", { source: "character", memories: [{ text: "Wren left her oilskin on the peg.", gist: "Wren's oilskin on the peg.", source: "character" }] }, turn.id, BRAM);
+    expect(remembered.error).toBeUndefined();
+    expect(wordsFromFiles(remembered)).toBe(true);
+    expect(remembered.reports).toEqual(said("remember", "source", "memories, filed"));
+    expect(dataOf(remembered).memories as JsonObject[]).toHaveLength(1);
+    const minded = await b.play("mind_set", { mood: "uneasy", entries: [{ kind: "feeling", text: "Uneasy about the oilskin.", source: "character" }] }, turn.id, BRAM);
+    expect(minded.error).toBeUndefined();
+    expect(minded.reports).toEqual(said("mind_set", "mood", "entries"));
+    expect(dataOf(minded).entries as JsonObject[]).toHaveLength(1);
+    const related = await b.play("relate", { trust: 10, warmth: 20, relationships: [{ with: "Wren", text: "I would lend her my own coat.", source: "character" }] }, turn.id, BRAM);
+    expect(related.error).toBeUndefined();
+    expect(related.reports).toEqual(said("relate", "trust, warmth", "relationships"));
+    expect(dataOf(related).relationships as JsonObject[]).toHaveLength(1);
+    const read = await b.play("self_read", { part: "memories", mood: "uneasy" }, turn.id, BRAM);
+    expect(read.error).toBeUndefined();
+    expect(read.reports).toEqual(said("self_read", "mood", "part, id, to, day, scene, name, subject, tier, skip, how, question"));
+    expect(dataOf(read).memories as JsonObject[]).toHaveLength(1);
+    // Bram naming himself in who is read, and never said.
+    expect((await b.play("mind_set", { who: "Bram", entries: [{ kind: "want", text: "A dry night.", source: "character" }] }, turn.id, BRAM)).reports ?? []).toEqual([]);
   });
 });

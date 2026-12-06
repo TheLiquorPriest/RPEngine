@@ -899,8 +899,9 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       const searcher = make({ store, meaning, personPlayed: (at, plays) => lore.personPlayed(at, plays), snippet: async (scope) => (await turnSettings(files, scope, app.log)).gapSnippet });
       return { name: searcher.name, search: (scope: Scope, query: GapQuery) => searcher.search(joined(scope), query) };
     }),
-    // Every fact RPE counts is a chat's: a job of no chat has none of them.
-    facts: { defs: () => facts.defs(), read: async (scope, names) => (scope.chat === undefined ? {} : await facts.read(joined(scope), names)) },
+    // Every fact RPE counts is a chat's: a job of no chat has none of them. Read for the agent RPH names, where it names one: a fact of
+    // what an agent can put right counts that agent's own, and a job's agent reads its job's own world.
+    facts: { defs: () => facts.defs(), read: async (scope, names, agent) => (scope.chat === undefined ? {} : await facts.read(joined(scope), names, agent)) },
     models: app.models,
     // The one home of the decision whether a write goes ahead: each lane Auto, Confirm or Never as he set it for the chat. A continue's held turn is the turn it was joined to.
     approvals: { permission: (scope, lane) => approvals.permission(joined(scope), lane), ask: (scope, ask, signal) => approvals.ask(joined(scope), ask, signal) },

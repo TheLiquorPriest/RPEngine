@@ -138,11 +138,11 @@ test("Put in order: her own agent takes in what waits, files both files, and set
       case 1:
         return { pieces: [{ call: "self_read", args: { part: "imported", name: "core.md" } }] };
       case 2:
-        return { pieces: [{ call: "remember", args: { memories: [{ text: "My brother was lost on the bar, ten winters back.", gist: "My brother was lost on the bar.", weight: 4, when: "ten years ago", source: "character" }, { filed: ["core.md"] }] as JsonObject[] } }] };
+        return { pieces: [{ call: "remember", args: { memories: [{ text: "My brother was lost on the bar, ten winters back.", gist: "My brother was lost on the bar.", weight: 4, when: "ten years ago", source: "character" }] as JsonObject[], filed: ["core.md"] } }] };
       case 3:
         return { pieces: [{ call: "self_read", args: { part: "imported", name: "now.md" } }] };
       case 4:
-        return { pieces: [{ call: "remember", args: { memories: [{ filed: ["now.md"] }] } }] };
+        return { pieces: [{ call: "remember", args: { filed: ["now.md"] } }] };
       case 5:
         return { pieces: [{ call: "remember", args: { memories: mind.past.map((_, i) => ({ text: `The ferry ran late yesterday, time ${i + 1}.`, gist: `The ferry ran late, ${i + 1}.`, weight: 1, when: "yesterday", source: "character" })) } }] };
       case 6:
