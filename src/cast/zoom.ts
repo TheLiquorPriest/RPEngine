@@ -434,7 +434,7 @@ export const GISTS = {
   perception: { gist: "knows", text: "content", keep: ["moment", "date", "message", "dropped"] },
   memory: { gist: "gist", text: "text", keep: ["tier", "faint", "date"] },
   relationship: { text: "text", keep: ["with", ...RELATIONSHIP_DIMENSIONS, "dropped"] },
-  knowledge: { text: "text", keep: ["date", "dropped", "carried", "held", "secret"] },
+  knowledge: { text: "text", keep: ["date", "dropped", "carried", "held", "fact", "secret"] },
   history: { text: "text", keep: ["date", "dropped"] },
   growth: { text: "text", keep: ["date", "proposed", "dropped"] },
   mind: { text: "text", keep: ["kind", "file", "filed", "dropped"] },

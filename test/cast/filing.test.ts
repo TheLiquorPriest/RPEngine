@@ -385,10 +385,10 @@ describe("the minds notes wait while filing them would carry or close anything",
 
 describe("what a character knows, in one reading", () => {
   /** The Cast page's route of one character, as the application mounts it. */
-  async function page(b: Bench, character: string): Promise<CastCharacter> {
+  async function page(b: Bench, character: string, query: Record<string, string> = {}): Promise<CastCharacter> {
     const deps: CastRoutesDeps = { store: b.t.store, writes: b.t.writes, files: () => shippedTexts(), settings: async () => ({}), onStage: async () => new Map(), sources: b.t.shelf.reader, changed: () => undefined, now: () => 7, jobs: async () => [] };
     const [, oneRoute] = castRoutes(deps);
-    return await callRoute(oneRoute, { params: { chat: CHAT, character }, query: {}, user: USER });
+    return await callRoute(oneRoute, { params: { chat: CHAT, character }, query, user: USER });
   }
   /** Each statement by its words and how it is marked: a row by its id, one carried as carried, a held secret by its fact. */
   const marked = (k: JsonObject): JsonValue[] => [k.text ?? null, typeof k.id === "string" ? k.id : k.carried === true ? "carried" : k.held === true ? `held ${String(k.fact)}` : null];
@@ -431,6 +431,12 @@ describe("what a character knows, in one reading", () => {
 
     const before = await readers();
     expect(before).toEqual({ own: statements.before, query: [...statements.before, secret], knowers: [...statements.before, secret], outline: "4", page: statements.before });
+    // The carried statements come after the page of entries that ends the list, and on no other.
+    const earlier = await page(b, id, { part: "knowledge", skip: "1" });
+    expect([earlier.knowledge.items, earlier.knowledge.after, earlier.knowledge.carried]).toEqual([[], 1, []]);
+    // Asked by gist, a held secret keeps its fact, so that it can still be told.
+    const gist = (dataOf(await b.call("cast_query", { who: "Bram", part: "knowledge", how: "gist" }, null)).knowledge as JsonObject[]).find((k) => k.held === true);
+    expect(gist).toMatchObject({ fact: SECRET, held: true });
     // The character's own reading gives each statement with how it came to know it, whether it believes it, how surely and whom it keeps it from.
     const own = dataOf(await b.call("self_read", { part: "knowledge", subject: "cask" }, null, BRAM)).knowledge as JsonObject[];
     expect(own).toEqual([{ text: "Odile hides coin under the third cask.", told_by: "Odile", about: ["Odile"], learned: "told", belief: "uncertain", sure: 0.5, kept_from: ["Wren"], carried: true, date: expect.any(String) }]);
