@@ -457,7 +457,7 @@ const traceEvent = shape.named(
     }),
     shape.object({
       kind: shape.literal("window"),
-      action: shape.oneOf("let_go", "note", "restore", "handoff"),
+      action: shape.oneOf("let_go", "note", "restore", "handoff", "replaced"),
       items: shape.list(shape.object({ id: T, tokens: N })),
       sparedTokens: N,
       costTokens: N,
