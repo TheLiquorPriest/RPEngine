@@ -46,18 +46,21 @@ describe("mind_set", () => {
     expect(feeling).toMatchObject({ kind: "feeling", text: "Cornered.", about: ["the reeve"] });
     expect(plan).toMatchObject({ kind: "plan", text: "Read the next letter before passing it on." });
     await b.t.tie(turn);
-    expect(await view(b, "mind")).toBe(["### On Bram's mind", "", "Feeling:", "- Cornered. (about the reeve)", "", "Plans:", "- Read the next letter before passing it on."].join("\n"));
+    const shown = await view(b, "mind");
+    const size = /^2 things, (\d+) tokens in all\.$/m.exec(shown)?.[1];
+    expect(shown).toBe(["### On Bram's mind", "", `2 things, ${size} tokens in all.`, "", "Feeling:", `- [${feeling?.id}] Cornered. (about the reeve)`, "", "Plans:", `- [${plan?.id}] Read the next letter before passing it on.`].join("\n"));
 
     const later = await b.t.begin();
     const changed = await b.play("mind_set", { entries: [{ id: String(feeling?.id), drop: "true", why: "The reeve left town." }] }, later.id, BRAM);
     expect(changed.error).toBeUndefined();
     expect((dataOf(changed).entries as JsonObject[])[0]).toMatchObject({ id: feeling?.id, dropped: true, why: "The reeve left town." });
     await b.t.tie(later);
-    expect(await view(b, "mind")).toBe(["### On Bram's mind", "", "Plans:", "- Read the next letter before passing it on."].join("\n"));
+    const left = await view(b, "mind");
+    expect(left).toBe(["### On Bram's mind", "", `1 thing, ${/^1 thing, (\d+) tokens in all\.$/m.exec(left)?.[1]} tokens in all.`, "", "Plans:", `- [${plan?.id}] Read the next letter before passing it on.`].join("\n"));
 
     // A swipe of the turn that let it go brings it back.
     await b.t.tie(await b.t.swipe(), "another reply");
-    expect(await view(b, "mind")).toContain("- Cornered. (about the reeve)");
+    expect(await view(b, "mind")).toContain(`- [${feeling?.id}] Cornered. (about the reeve)`);
   });
 
   test("an entry that cannot be read at all answers the call in the file's words, and nothing is written; another's entry, or a carried file, is not theirs to set", async () => {
