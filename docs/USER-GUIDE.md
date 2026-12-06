@@ -312,7 +312,7 @@ A person's sheet shows where they are, or **Last seen** (from Cast life 2); thei
 
 ### Story
 
-**Story** has four tabs.
+**Story** has three tabs.
 
 - **Quests**: quests, puzzles, secrets and agendas, sorted into **Active**, **Done** and **Failed**, each with its stage and objectives. A quest's sheet shows where it stands, **Stages gone by** (each stage the quest has been moved past, with whether it was done or failed and why, as the Author gave it), its objectives, each marked done or not yet, what you have learned, and its hints, which stay closed until you open them one at a time (**Show a hint**, then **Show another hint**); opening one is done at once, with Undo. When what moves a quest on has happened, its sheet says so, and the Author moves the quest on at its next turn. Only what you know is shown. To answer a puzzle, say it in the chat. The quests as the Author keeps them, secrets and all, are on the [Quests page](#places-and-quests).
 - **Journal**: what each turn recorded that your character may know, newest first, and what took no effect and why, filtered by **All**, **Notes & montages** or **Not applied**. It reads the newest 100 turns at a time (**Turns the Journal reads at a time**, `taps.journalPage`). **Save to lore…** keeps the latest reply, or a part of the chat you select or paste, as a lore entry in the world's draft in Build.
