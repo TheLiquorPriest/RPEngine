@@ -10,9 +10,12 @@ import type { TemplatePart } from "../../src/app/guidance";
 import { importedFiles, importedText, isFiled } from "../../src/cast/imported";
 import { heldSecrets } from "../../src/shared/minds";
 import { charactersOf, type CastWrite } from "../../src/cast/record";
+import { type CastCharacter, castRoutes, type CastRoutesDeps } from "../../src/cast/index";
 import { type CastViewName, castViews } from "../../src/cast/views";
+import { shippedTexts } from "../../src/iface/texts";
+import { callRoute } from "../app/call";
 import { inventedWorld } from "../store/fixtures";
-import { type Bench, CHAT, openBench, shippedLayouts, texts, tokensOf, USER, wordsFromFiles } from "./rig";
+import { type Bench, CHAT, dataOf, openBench, shippedLayouts, texts, tokensOf, USER, wordsFromFiles } from "./rig";
 
 const BRAM: AgentRef = { id: "bram-1", definition: "character", plays: "Bram" };
 
@@ -284,5 +287,70 @@ describe("marking the older minds pack's notes filed", () => {
     await b.t.tie(turn);
     expect(b.t.record().of(id, "knowledge")).toEqual([]);
     expect((pack(b).chars.bram?.plans ?? []).filter((p) => p.status === "open").map((p) => p.id)).toEqual(["pl-cellar", "pl-guess"]);
+  });
+});
+
+describe("what a character knows, in one reading", () => {
+  /** The Cast page's route of one character, as the application mounts it. */
+  async function page(b: Bench, character: string): Promise<CastCharacter> {
+    const deps: CastRoutesDeps = { store: b.t.store, writes: b.t.writes, files: () => shippedTexts(), settings: async () => ({}), onStage: async () => new Map(), sources: b.t.shelf.reader, changed: () => undefined, now: () => 7, jobs: async () => [] };
+    const [, oneRoute] = castRoutes(deps);
+    return await callRoute(oneRoute, { params: { chat: CHAT, character }, query: {}, user: USER });
+  }
+  /** Each statement by its words and how it is marked: a row by its id, one carried as carried, a held secret by its fact. */
+  const marked = (k: JsonObject): JsonValue[] => [k.text ?? null, typeof k.id === "string" ? k.id : k.carried === true ? "carried" : k.held === true ? `held ${String(k.fact)}` : null];
+
+  test("before and after filing, self_read, cast_query with and without who, the outline's count and the Cast page name the same statements, none twice", async () => {
+    const { b, id } = await carriedOver();
+    const turn = await b.t.begin();
+    expect((await b.play("cast_update", { operations: [{ op: "knowledge", who: "Bram", text: "The cellar floods in spring.", how: "He mopped it.", source: "author" }] }, turn.id)).error).toBeUndefined();
+    await b.t.tie(turn);
+    const row = b.t.record().of(id, "knowledge")[0]?.id ?? "";
+    const statements = {
+      before: [
+        ["The cellar floods in spring.", row],
+        ["The reeve pads his ledger.", "carried"],
+        ["Odile hides coin under the third cask.", "carried"],
+        ["Wren was asked to carry the sealed letter.", "carried"],
+      ],
+      after: [
+        ["The cellar floods in spring.", row],
+        ["The reeve pads his ledger.", `carried:${id}:${CLAIM}`],
+        ["Odile hides coin under the third cask.", `carried:${id}:${TOLD}`],
+        ["Wren was asked to carry the sealed letter.", `carried:${id}:${STAGE}`],
+      ],
+    };
+    const secret = ["The reeve owes the Lamplighters forty crowns.", `held ${SECRET}`];
+    const readers = async (): Promise<{ own: JsonValue[][]; query: JsonValue[][]; knowers: JsonValue[][]; outline: string; page: JsonValue[][] }> => {
+      const own = dataOf(await b.call("self_read", { part: "knowledge" }, null, BRAM)).knowledge as JsonObject[];
+      const query = dataOf(await b.call("cast_query", { who: "Bram", part: "knowledge" }, null)).knowledge as JsonObject[];
+      const knowers = dataOf(await b.call("cast_query", { part: "knowledge", words: "the" }, null)).knowers as JsonObject[];
+      const parts = dataOf(await b.call("self_read", {}, null, BRAM)).parts as JsonObject[];
+      const shown = await page(b, id);
+      return {
+        own: own.map(marked),
+        query: query.map(marked),
+        knowers: ((knowers.find((k) => k.who === "Bram")?.knows as JsonObject[]) ?? []).map(marked),
+        outline: JSON.stringify(parts.find((p) => p.part === "knowledge")?.count),
+        page: [...shown.knowledge.items.map((k) => [(k.fields.text as JsonValue) ?? null, k.id]), ...shown.knowledge.carried.map((k) => [(k.fields.text as JsonValue) ?? null, "carried"])],
+      };
+    };
+
+    const before = await readers();
+    expect(before).toEqual({ own: statements.before, query: [...statements.before, secret], knowers: [...statements.before, secret], outline: "4", page: statements.before });
+    // The character's own reading gives each statement with how it came to know it, whether it believes it, how surely and whom it keeps it from.
+    const own = dataOf(await b.call("self_read", { part: "knowledge", subject: "cask" }, null, BRAM)).knowledge as JsonObject[];
+    expect(own).toEqual([{ text: "Odile hides coin under the third cask.", told_by: "Odile", about: ["Odile"], learned: "told", belief: "uncertain", sure: 0.5, kept_from: ["Wren"], carried: true, date: expect.any(String) }]);
+
+    const filing = await b.t.begin();
+    expect((await b.play("remember", { memories: [{ filed: ["minds"] }] }, filing.id, BRAM)).error).toBeUndefined();
+    // Read at the filing's own turn, before its reply is tied: the rows, and nothing carried beside them.
+    expect((dataOf(await b.call("cast_query", { who: "Bram", part: "knowledge" }, filing.id)).knowledge as JsonObject[]).map(marked)).toEqual([...statements.after, secret]);
+    await b.t.tie(filing);
+    expect(await readers()).toEqual({ own: statements.after, query: [...statements.after, secret], knowers: [...statements.after, secret], outline: "4", page: statements.after });
+
+    // A held secret is shown as the lore keeps it, by its fact, with how it was learned.
+    const held = (dataOf(await b.call("cast_query", { who: "Bram", part: "knowledge" }, null)).knowledge as JsonObject[]).find((k) => k.held === true);
+    expect(held).toEqual({ fact: SECRET, text: "The reeve owes the Lamplighters forty crowns.", learned: "witnessed", belief: "true", sure: 1, held: true });
   });
 });
