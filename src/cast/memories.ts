@@ -200,9 +200,12 @@ async function remember(args: JsonObject, call: CastCall): Promise<Reply> {
         moment = earliestOf(self, from);
       } else delete fields.from;
     }
-    // A new memory that names no perception, of something before now: of the story time its `when` gives, the words kept beside it. One
-    // that names perceptions is of theirs, whatever `when` says. Words the calendar does not read leave it of now, and are said.
-    if (typeof when === "string" && moment === undefined && id === undefined) {
+    // A memory that names no perception, of something before now: of the story time its `when` gives, the words kept beside it; one
+    // written again with its id and a `when` moves there (`itemOf`). One that names perceptions, in this call or when it was written, is
+    // of theirs, whatever `when` says. Words the calendar does not read leave it where it is (a new one of now), and are said.
+    const named = id === undefined ? undefined : self.reading.record.items.get(id as string);
+    const perceived = fields.from !== undefined || (Array.isArray(named?.fields.from) && named.fields.from.length > 0);
+    if (typeof when === "string" && !perceived) {
       const at = whenOf(when);
       if (at === null) it.unread.push({ line: "own_when_unread", fields: { n, when, who: self.character.name }, kept: true });
       else {
@@ -210,14 +213,15 @@ async function remember(args: JsonObject, call: CastCall): Promise<Reply> {
         fields.when = when;
       }
     }
-    const only = taken !== undefined && Object.keys(fields).length === 0;
+    // Nothing to remember: the perceptions are only marked taken in, and are not given again; or a memory's `when` that could not be read leaves it as it is.
+    const only = Object.keys(fields).length === 0 && (taken !== undefined || (id !== undefined && typeof when === "string"));
     if (only) {
-      // Nothing to remember of them: the perceptions are only marked taken in, and are not given again.
+      // Nothing of a memory is written.
     } else if (id === undefined) needed(it, ["text", "gist"].filter((f) => fields[f] === undefined));
     else if (Object.keys(fields).length === 0) it.fatal.push({ line: "needs_one", fields: { n, op: "memory", fields: MEMORY_READS.reads.filter((f) => f !== "id" && !(PROVENANCE_READS as readonly string[]).includes(f)) } });
     if (it.fatal.length === 0) {
       if (!only) numbered.set(writes.length, n);
-      if (!only) writes.push({ character: self.character.id, part: "memory", item: (id as string | undefined) ?? null, value: fields, ...(id === undefined && moment !== undefined ? { at: moment } : {}), ...stampOn(it.prov) });
+      if (!only) writes.push({ character: self.character.id, part: "memory", item: (id as string | undefined) ?? null, value: fields, ...((id === undefined || fields.when !== undefined) && moment !== undefined ? { at: moment } : {}), ...stampOn(it.prov) });
       for (const p of taken === undefined ? [] : ownIds(self, it, "perception", "taken", taken, false)) writes.push({ character: self.character.id, part: "perception", item: p, value: { taken: true }, ...stampOn(it.prov) });
     }
   }

@@ -235,6 +235,48 @@ describe("a character's memory", () => {
     expect(now(b).get("She went pale.")?.item.fields).not.toHaveProperty("when");
   });
 
+  test("a memory written again with its id and a when moves to that story time, its latest when standing; a later change without one leaves it there; a swipe of the move takes it back; one that names perceptions does not move", async () => {
+    const b = await openBench();
+    const seen = await bram(b);
+    await days(b, 12);
+    const clock = (): number => b.t.s.headState("chat-a").state.world.clock;
+    const written = clock();
+    const [keys, pale] = await remember(b, [
+      { text: "My aunt handed me the inn's keys.", gist: "The keys." },
+      { text: "She went pale at the letter.", gist: "She went pale.", from: [seen] },
+    ]);
+    const perceived = now(b).get("She went pale.")?.item.at;
+    const at = (): number | null | undefined => now(b).get("The keys.")?.item.at;
+    expect(at()).toBe(written);
+
+    const move = await b.t.begin();
+    const moved = await b.call("remember", { memories: [{ id: String(keys?.id), when: "ten days ago" }, { id: String(pale?.id), when: "ten days ago" }] }, move.id, BRAM);
+    expect(moved.error).toBeUndefined();
+    await b.t.tie(move);
+    const tenAgo = clock() - 10 * DAY;
+    expect(at()).toBe(tenAgo);
+    expect(now(b).get("The keys.")?.item.fields.when).toBe("ten days ago");
+    expect(now(b).get("She went pale.")?.item.at).toBe(perceived ?? -1);
+
+    await remember(b, [{ id: String(keys?.id), weight: 4 }]);
+    expect(at()).toBe(tenAgo);
+    const asked = await b.t.begin();
+    const unread = await b.call("remember", { memories: [{ id: String(keys?.id), when: "a while ago" }] }, asked.id, BRAM);
+    await b.t.tie(asked);
+    expect(unread.error).toBeUndefined();
+    expect(at()).toBe(tenAgo);
+    expect(unread.reports).toEqual(["Memory 1: a while ago is not a time the story's calendar reads, so the memory is kept as of now. Write it again with its id and a when the calendar reads (a date, a day and an hour, or how long ago) to set it where it belongs."]);
+    await remember(b, [{ id: String(keys?.id), when: "yesterday" }]);
+    const yesterday = Math.floor(clock() / DAY) * DAY - DAY;
+    expect(at()).toBe(yesterday);
+    expect(now(b).get("The keys.")?.item.fields.when).toBe("yesterday");
+
+    // A swipe of the turn that moved it last takes it back to where the move before put it.
+    await b.t.tie(await b.t.swipe(), "another reply");
+    expect(at()).toBe(tenAgo);
+    expect(now(b).get("The keys.")?.item.fields.when).toBe("ten days ago");
+  });
+
   test("a perception is taken in by a memory that names it or by the mark that nothing is to be remembered; a mind entry or a relationship that names it takes nothing in", async () => {
     const b = await openBench();
     const first = await bram(b);

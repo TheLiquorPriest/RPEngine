@@ -428,7 +428,10 @@ function itemOf(character: string, id: string, part: RowPart, rows: readonly Row
   // The turn that wrote it last is the one at the latest place; of writes at one place, the later.
   let last = rows[0] as RowState;
   for (const r of rows) if (r.n >= last.n) last = r;
-  return { part, id, character, fields, opened: (rows[0] as RowState).turn, touched: last.turn, at: (rows[0] as RowState).at, dropped, rows: shown };
+  // A memory is of the moment its character said it happened (`when`), the latest such write's; else of its first write's.
+  let told: RowState | undefined;
+  if (part === "memory") for (const r of rows) if (typeof r.value.when === "string" && (told === undefined || r.n >= told.n)) told = r;
+  return { part, id, character, fields, opened: (rows[0] as RowState).turn, touched: last.turn, at: (told ?? (rows[0] as RowState)).at, dropped, rows: shown };
 }
 
 /**
