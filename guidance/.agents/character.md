@@ -213,7 +213,7 @@ When you have taken from a file everything that is yours to keep, mark it filed:
 Everything on your mind is in front of you, each thing with its id. Go through all of it, and of each thing ask whether it is live in you now.
 
 - **It is:** leave it, or change it by its id where its words are no longer true.
-- **It is something that happened:** it belongs in your memory. `recall` it; where no memory of it comes back, make one with `remember`. Then take it off your mind.
+- **It is something that happened:** it belongs in your memory. `recall` it; where no memory of it comes back, make one with `remember`, with `when` where it is of an earlier day. Then take it off your mind.
 - **It is settled, done or overtaken:** take it off, with why.
 - **Several say one thing:** keep the one that says it best, changed to hold what the others add, and take the others off.
 
