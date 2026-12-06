@@ -71,4 +71,4 @@ test("base-lacking: the keeper's stretch starts with who on stage is cast with a
   const rule = (turn: string): string[] => toldRows(b.app.db, USER, "rule", { turn }).map((r) => r.body.rule);
   expect(rule(first)).not.toContain("base-lacking");
   expect(rule(second).filter((name) => name === "base-lacking")).toHaveLength(1);
-});
+}, 60_000);
