@@ -10,7 +10,7 @@ import { calendarOf, placeOffset } from "../engine/calendar";
 import { placeOfEntity } from "../engine/scope";
 import { findPlaces } from "../engine/places-in-play";
 import type { ReadContext } from "../engine/registry";
-import { writtenTime } from "../engine/time";
+import { writtenPast, writtenTime } from "../engine/time";
 import { isFound, Reading } from "../iface/reading";
 import type { Database } from "bun:sqlite";
 import { type CastCall, nearOf } from "./kit";
@@ -61,6 +61,16 @@ export function namesIn(call: CastCall): (said: string) => Named {
 export function storyTimeOf(ctx: ReadContext, said: string): number | null {
   const stands = placeOfEntity(ctx.state, ctx.world.pov);
   return writtenTime(calendarOf(ctx.world), ctx.state.clock, said, (at) => placeOffset(ctx.world, at, stands));
+}
+
+/**
+ * The story time (minutes of the world's clock) words give of a time gone by, read at the place of the world's point of view, as the
+ * cast's dates are shown (`castClock`): a date as a character's own record shows it, a stamp, a date alone, a span ago, yesterday, or
+ * a clock time as the last one before now (`writtenPast`). None where they read as none of these, or as a time after now.
+ */
+export function storyTimeBefore(ctx: ReadContext, said: string): number | null {
+  const stands = placeOfEntity(ctx.state, ctx.world.pov);
+  return writtenPast(calendarOf(ctx.world), ctx.state.clock, said, (at) => placeOffset(ctx.world, at, stands));
 }
 
 /** Who a relationship is toward: the character of the chat (by its id) or, the world's person by its entity, the name as written kept beside it. */
