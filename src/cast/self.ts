@@ -62,6 +62,17 @@ export function selfOr(call: CastCall, reply: Reply, who?: JsonValue): Self | nu
   return { reading, character, now, writer: { user: call.scope.user, turn: call.scope.turn ?? null, chat: call.scope.chat, by: call.agent.definition, agent: call.agent.id, job: call.agent.job ?? null, at: now, now: (call.deps.now ?? Date.now)() }, near: nearOf(call) };
 }
 
+/**
+ * The keys at the top of a call that its tool does not read there, said in one report (`top_not_read`) with what it reads: `reads`, the
+ * keys a character's agent sends, and `who` beside them for an ensemble's. A character's `who` is read too (it names the character
+ * itself, `selfOr`), so it is never said; it is named among the reads for an ensemble alone. The call is done as it would be without them.
+ */
+export function topLeft(call: CastCall, reply: Reply, args: JsonObject, reads: readonly string[]): void {
+  const shown = playsGroup(call.agent) ? ["who", ...reads] : [...reads];
+  const left = Object.keys(args).filter((k) => k !== "who" && !reads.includes(k) && args[k] !== undefined && args[k] !== null);
+  if (left.length > 0) reply.report("top_not_read", { tool: call.tool, left: textOf(left), reads: textOf(shown) });
+}
+
 /** Arguments that hold nothing back: the file says what each is, and this code reads each in whatever shape it comes. */
 export function unchecked(names: readonly string[]): Record<string, JsonObject> {
   return Object.fromEntries(names.map((name) => [name, {}]));

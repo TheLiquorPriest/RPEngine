@@ -389,16 +389,20 @@ function originWords(member: CastMemberRow): string {
   return carried && played ? "carried by the migration, and played on RPE" : carried ? "carried by the migration" : played ? "played on RPE" : "nothing written yet";
 }
 
-/** What waits for a character's own agent, in one line: the perceptions it has not taken in and when it last dreamt. Empty for one that is no principal and has nothing waiting. */
+/** When a character last dreamt, in words: at which message and on which day, where those are known; or that it never dreamt. */
+function dreamWords(waits: CastMemberRow["waits"]): string {
+  return waits.dreamt === null ? "never dreamt" : `last dreamt${waits.dreamt.message === null ? "" : ` at message ${waits.dreamt.message}`}${waits.dreamt.date === null ? "" : `, ${waits.dreamt.date}`}`;
+}
+
+/** What waits for the agent that plays a character (its own, or its group's), in one line: the perceptions it has not taken in and when it last dreamt. Empty for one that is no principal and has nothing waiting. */
 export function waitsWords(member: CastMemberRow): string {
   const { waits } = member;
   if (member.casting?.as !== "principal" && waits.perceptions === 0) return "";
   const held =
     waits.perceptions === 0
-      ? "nothing waits for its own agent"
-      : `${counted(waits.perceptions, "perception")} its own agent has not taken in${waits.since === null ? "" : `, the oldest of message ${waits.since}`}${waits.turns === 0 ? "" : ` (${counted(waits.turns, "turn")} ago)`}`;
-  const dream = waits.dreamt === null ? "never dreamt" : `last dreamt${waits.dreamt.message === null ? "" : ` at message ${waits.dreamt.message}`}${waits.dreamt.date === null ? "" : `, ${waits.dreamt.date}`}`;
-  return `${held} · ${dream}`;
+      ? "no perception waits to be taken in"
+      : `${counted(waits.perceptions, "perception")} the agent that plays it has not taken in${waits.since === null ? "" : `, the oldest of message ${waits.since}`}${waits.turns === 0 ? "" : ` (${counted(waits.turns, "turn")} ago)`}`;
+  return `${held} · ${dreamWords(waits)}`;
 }
 
 /** What a definition runs on in this chat, in words for the confirm. */
@@ -556,13 +560,17 @@ function InOrderPress(props: { members: readonly CastMemberRow[]; every: boolean
 function WaitsSection(props: { member: CastMemberRow; at: string | null; takeIn: TakeInShown | null; onTakeIn(step: TakeInStep): void; inOrder: InOrderShown | null; onInOrder(step: TakeInStep): void }) {
   const { member } = props;
   const words = waitsWords(member);
+  // A principal with no perception waiting: the counts below say so, and of the line above only the dream is left, which joins them.
+  const dreamAlone = words !== "" && member.waits.perceptions === 0;
   return (
-    <Section id="waits" title="What waits for its own agent">
-      <p class="rpe-line" data-waits>
-        {words === "" ? "Nothing waits: it is no principal, and holds no perception it has not taken in." : words}
-      </p>
+    <Section id="waits" title="What waits on its record">
+      {dreamAlone ? null : (
+        <p class="rpe-line" data-waits>
+          {words === "" ? "It is no principal, and holds no perception it has not taken in." : words}
+        </p>
+      )}
       <p class="rpe-line" data-record-waits>
-        {recordWords(member.waits)}
+        {dreamAlone ? `${recordWords(member.waits)} · ${dreamWords(member.waits)}` : recordWords(member.waits)}
       </p>
       {props.at !== null || words === "" || member.casting?.as !== "principal" ? null : <TakeInPress members={[member]} label="Have its agent take them in now" takeIn={props.takeIn} onTakeIn={props.onTakeIn} />}
       {props.at !== null || !member.waits.played ? null : <InOrderPress members={[member]} every={false} label="Put in order" help={IN_ORDER_HELP} inOrder={props.inOrder} onInOrder={props.onInOrder} />}

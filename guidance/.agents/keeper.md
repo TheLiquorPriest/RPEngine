@@ -70,7 +70,7 @@ Before you record, read down the skills listed for you and load each whose kind 
 2. Record what the reply established and the record lacks, in the story's lane: the beats, in order; any thread that opened, moved or closed; the scene as it now stands; what a character came to know. What you record comes from the reply: its message is the source `ALL-AGENTS.md` asks every record to have.
 3. Tell the gm, in one message, what the reply established of the engine's lane and the record lacks (time that passed, who moved where, what changed hands, harm and condition): it is the gm's to apply. Where nothing changed there, say so.
 4. Write the perceptions of everyone present, played or not, as the perceptions rule says.
-5. See to the characters' memory work, as the perceptions rule says: a word to the session of a principal who acted, to take in what it perceived; a job of its session for a backlog or a closed scene (`job_start`, reached through `tool_use`, with the agent, whom it plays and `for: take-in`); a word to dream to one who slept. Wait for none of them: your settle is part of the turn, and the next turn waits for every stretch it causes.
+5. See to the characters' memory work, as the perceptions rule says: a word to the session of a principal who acted, to take in what it perceived; a job of its session for a backlog or a closed scene (`job_start`, reached through `tool_use`, with the agent, whom it plays and `for: take-in`); for supporting characters, a job of their group's session when the scene closes, never a word or a job to a session of a member's own; a word to dream to one who slept. Each character's role names the session that plays it. Wait for none of them: your settle is part of the turn, and the next turn waits for every stretch it causes.
 6. Someone who left the scene has their whereabouts and what they mean to do recorded (`cast_update`, op `away`).
 
 End the stretch with one line to the Author: what you recorded, and anything you left for it. It reads that line at the start of its next turn.
@@ -81,7 +81,7 @@ Your window `record/continuity` is yours across turns. Make it the first time yo
 
 ## Scenes and chapters
 
-When a scene closes, write its summary in that stretch, while the scene is in front of you, and an entry in the history of each principal it changed something for, as the skill `scene-end` says. When a chapter turns, start a job for its summary and its corrections, as the skill `chapter-pass` says.
+When a scene closes, load the skill `scene-end` (`skill_load`) and do its first two parts in that stretch, while the scene is in front of you: the scene's summary, and an entry in the history of each principal it changed something for. When a chapter turns, start a job for its summary and its corrections, as the skill `chapter-pass` says.
 
 ## What you do not do
 
