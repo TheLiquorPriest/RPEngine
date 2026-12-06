@@ -8,7 +8,7 @@ import { CHAT, openTurnBed, type TurnBed, USER } from "./bed";
 /** Plan 3.2.2.4 §2.1.1's list, by name: the reply's three stay declared by the lead's ruling, and `world_apply` and `story_record` with them, which `TURN.md` has the Author call in most turns. */
 const FIXED = [
   "window", "window_write", "workflow", "say", "listen", "skill_load", "todo", "tool_search", "tool_use", "delegate", "task", "write_reply", "reply_edit", "reply_release",
-  "gap_check", "prompt", "file_write", "world_apply", "story_query", "story_record", "cast_query", "cast_update", "perceive",
+  "gap_check", "prompt", "file_write", "world_apply", "story_query", "story_record", "cast_query", "file_read", "perceive",
 ];
 
 const beds: TurnBed[] = [];
