@@ -233,8 +233,9 @@ test("memory-owed: a keeper's stretch that ends with a principal on stage holdin
   });
   beds.push(b);
   const turn = await play(b, "I ask whether the boat came.");
-  expect(told(b, "were on stage this turn and hold perceptions their own session has not taken in: Wren Hale.")).toBeGreaterThan(0);
-  expect(toldLike(b, /- Wren Hale \(principal\): 1 waiting, about \d+ tokens, the oldest of this turn\./)).toBeGreaterThan(0);
+  expect(told(b, "were on stage this turn and hold perceptions the session that plays them has not taken in: Wren Hale.")).toBeGreaterThan(0);
+  // Her line names the session that plays her.
+  expect(toldLike(b, /- Wren Hale \(principal, played by @character:[^)\s]+\): 1 waiting, about \d+ tokens, the oldest of this turn\./)).toBeGreaterThan(0);
   // Every shipped rule in force passed the harness's check of what its text shows when the run began, the names an item of a list gives among them.
   expect(b.logged.filter((l) => l.message === "A rule cannot be used.")).toEqual([]);
   expect(fired(b, turn)).toContain("memory-owed");
@@ -243,7 +244,7 @@ test("memory-owed: a keeper's stretch that ends with a principal on stage holdin
 });
 
 test("memory-late: what a principal still holds from an earlier turn is told the keeper as its next stretch starts; once her session takes it in, the turn after has nothing", async () => {
-  const LATE = "hold perceptions of earlier turns their own session has not taken in, the oldest from 1 turn(s) ago: Wren Hale.";
+  const LATE = "hold perceptions of earlier turns the session that plays them has not taken in, the oldest from 1 turn(s) ago: Wren Hale.";
   const b = await openTurnBed({
     // Who has no perception of the second turn is not this test's: its reminders are off.
     off: ["rules/unsourced", "rules/perceptions-owed", "rules/perceptions-missing"],
@@ -272,7 +273,7 @@ test("memory-late: what a principal still holds from an earlier turn is told the
   const second = await play(b, "I watch her work.");
   expect(fired(b, second)).toContain("memory-late");
   expect(told(b, LATE)).toBeGreaterThan(0);
-  expect(toldLike(b, /- Wren Hale \(principal\): 1 waiting, about \d+ tokens, the oldest of message /)).toBeGreaterThan(0);
+  expect(toldLike(b, /- Wren Hale \(principal, played by @character:[^)\s]+\): 1 waiting, about \d+ tokens, the oldest of message /)).toBeGreaterThan(0);
   expect(wrenAt(b, second).untaken).toEqual([]);
 
   const third = await play(b, "I wait.");
@@ -280,7 +281,7 @@ test("memory-late: what a principal still holds from an earlier turn is told the
 });
 
 test("memory-scene-end: a scene closed with a principal's perceptions waiting is told the keeper as its next stretch starts; it starts a job of her session, and the turn after has nothing", async () => {
-  const ENDED = "A scene has closed, and these characters still hold perceptions of it their own session has not taken in: Wren Hale.";
+  const ENDED = "A scene has closed, and these characters still hold perceptions of it that the session that plays them has not taken in: Wren Hale.";
   const others: Answer[] = [
     ...VOICED,
     calling("story_record", { operations: [{ op: "scene", close: true, summary: "The stranger asked after the boat." }] }),
@@ -301,7 +302,7 @@ test("memory-scene-end: a scene closed with a principal's perceptions waiting is
   const second = await play(b, "I go down the stairs.");
   expect(fired(b, second)).toContain("memory-scene-end");
   expect(told(b, ENDED)).toBeGreaterThan(0);
-  expect(toldLike(b, /- Wren Hale \(principal\): 1 waiting, about \d+ tokens, of Night watch\./)).toBeGreaterThan(0);
+  expect(toldLike(b, /- Wren Hale \(principal, played by @character:[^)\s]+\): 1 waiting, about \d+ tokens, of Night watch\./)).toBeGreaterThan(0);
   await b.until("the job to end", async () => (await b.turns.harness.jobs.list({ user: USER, chat: CHAT })).jobs.find((j) => j.ended !== undefined));
 
   const third = await play(b, "I wait.");
@@ -382,6 +383,6 @@ test("switch off the perceptions rule and its memory reminders go with it: nothi
   const first = await play(b, "I ask whether the boat came.");
   const second = await play(b, "I wait.");
   expect([fired(b, first), fired(b, second)]).toEqual([["skills-due"], []]);
-  expect(told(b, "their own session has not taken in")).toBe(0);
+  expect(told(b, "the session that plays them has not taken in")).toBe(0);
   expect(wrenAt(b, second).untaken).toHaveLength(1);
 });

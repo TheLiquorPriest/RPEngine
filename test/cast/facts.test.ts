@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import type { AgentRef, FactValue, JsonObject, ToolResult } from "rp-harness/contract";
+import type { AgentRef, FactValue, JsonObject, JsonValue, ToolResult } from "rp-harness/contract";
 import { renderTemplate } from "rp-harness/helpers";
 import { factProblems } from "rp-harness/testing/kit";
 import { CAST_FACT_DEFS, castFacts } from "../../src/cast/facts";
@@ -21,6 +21,35 @@ function shipped(rule: string, name: string, value: FactValue | undefined): stri
   let fields: JsonObject = { ".": value?.count ?? 0, ...(value?.names !== undefined ? { names: value.names } : {}), ...(value?.fields ?? {}) };
   for (const part of name.split(".").toReversed()) fields = { [part]: fields };
   return renderTemplate(split(readFileSync(resolve(import.meta.dir, `../../guidance/.rules/${rule}.md`), "utf8")).body, fields).text ?? "";
+}
+
+/**
+ * A shipped rule's text filled from facts' values as RPH lays them out for a rule's text (`factFields`): each under its dotted name, its
+ * count its own value, beside its names, its counts by group and its fields; the fact the rule's header tests by groups (`pick`) counts and
+ * names only those groups, its fields' rows whole.
+ */
+function told(rule: string, values: Readonly<Record<string, FactValue | undefined>>, pick?: { name: string; groups: readonly string[] }): string {
+  const root: JsonObject = {};
+  for (const name of Object.keys(values).sort((a, b) => a.split(".").length - b.split(".").length)) {
+    const v = values[name];
+    if (v === undefined) continue;
+    const picked = pick?.name === name ? pick.groups : undefined;
+    const node: JsonObject = { ...(v.fields ?? {}) };
+    node["."] = picked === undefined ? v.count : picked.reduce((n, g) => n + (v.by?.[g] ?? 0), 0);
+    const named = picked !== undefined && v.namesBy !== undefined ? picked.flatMap((g) => v.namesBy?.[g] ?? []) : v.names;
+    if (named !== undefined) node.names = [...named];
+    let at = root;
+    const parts = name.split(".");
+    for (const part of parts.slice(0, -1)) {
+      const next = at[part];
+      if (typeof next === "object" && next !== null && !Array.isArray(next)) at = next;
+      else at = at[part] = next === undefined ? {} : { ".": next as JsonValue };
+    }
+    const last = parts[parts.length - 1] ?? name;
+    const there = at[last];
+    at[last] = typeof there === "object" && there !== null && !Array.isArray(there) ? { ...there, ...node } : node;
+  }
+  return renderTemplate(split(readFileSync(resolve(import.meta.dir, `../../guidance/.rules/${rule}.md`), "utf8")).body, root).text ?? "";
 }
 
 /** No scene recorded for any turn, and the cast's settings as shipped. */
@@ -524,6 +553,14 @@ describe("who a session plays, a group lacking, and history owed at a scene's cl
     const now = await read(first.id);
     expect(now["stage.untaken"]).toMatchObject({ count: 2, names: ["Bram", "Odile"], by: { principal: 1, supporting: 1, extra: 0, uncast: 0 }, namesBy: { principal: ["Bram"], supporting: ["Odile"], extra: [], uncast: [] } });
     expect((now["stage.untaken"]?.fields?.held as JsonObject[]).map(({ name, casting, session }) => ({ name, casting, session }))).toEqual(rows);
+    // memory-owed's header picks principals: its names are Bram's alone, and its rows are every one's a session plays, each with its session.
+    const bramRow = `- Bram (principal, played by ${rows[0]?.session}):`;
+    const odileRow = "- Odile (supporting, played by @ensemble:the-hart-s-staff):";
+    expect(told("memory-owed", now, { name: "stage.untaken", groups: ["principal"] }).split("\n").slice(0, 3)).toEqual([
+      "These characters were on stage this turn and hold perceptions the session that plays them has not taken in: Bram.",
+      `${bramRow} 1 waiting, the oldest of this turn.`,
+      `${odileRow} 1 waiting, the oldest of this turn.`,
+    ]);
     await b.t.tie(first);
 
     // The turn after, in another scene: what they hold is of an earlier turn, and once the first scene is closed, of a closed scene.
@@ -533,11 +570,21 @@ describe("who a session plays, a group lacking, and history owed at a scene's cl
     expect(later["path.untaken"]).toMatchObject({ count: 2, names: ["Bram", "Odile"], namesBy: { supporting: ["Odile"] } });
     expect((later["path.untaken"]?.fields?.held as JsonObject[]).map(({ name, casting, session }) => ({ name, casting, session }))).toEqual(rows);
     expect(later["path.untaken.turns"]).toMatchObject({ count: 1, names: ["Bram", "Odile"], by: { principal: 1, supporting: 1, extra: 0, uncast: 0 } });
+    expect(told("memory-late", later, { name: "path.untaken.turns", groups: ["principal"] }).split("\n").slice(0, 3)).toEqual([
+      "These characters hold perceptions of earlier turns the session that plays them has not taken in, the oldest from 1 turn(s) ago: Bram.",
+      `${bramRow} 1 waiting, the oldest of message 1, 1 turn(s) ago.`,
+      `${odileRow} 1 waiting, the oldest of message 1, 1 turn(s) ago.`,
+    ]);
     closed.set("sc-1", { id: "sc-1", title: "Supper" });
     const ended = await read(second.id);
     expect(ended["scene.untaken"]).toMatchObject({ count: 2, names: ["Bram", "Odile"] });
     expect((ended["scene.untaken"]?.fields?.held as JsonObject[]).map(({ name, casting, session, scenes }) => ({ name, casting, session, scenes }))).toEqual(rows.map((r) => ({ ...r, scenes: ["Supper"] })));
     expect(ended["path.untaken.turns"]).toMatchObject({ count: 0, names: [] });
+    expect(told("memory-scene-end", ended, { name: "scene.untaken", groups: ["principal", "supporting"] }).split("\n").slice(0, 3)).toEqual([
+      "A scene has closed, and these characters still hold perceptions of it that the session that plays them has not taken in: Bram, Odile.",
+      `${bramRow} 1 waiting, of Supper.`,
+      `${odileRow} 1 waiting, of Supper.`,
+    ]);
 
     // Pell given a group: his session is the group's, and he is counted from then on.
     await b.call("cast_update", { operations: [{ op: "cast", who: "Pell", as: "supporting", group: "The Hart's Staff" }] }, second.id);
@@ -558,7 +605,9 @@ describe("who a session plays, a group lacking, and history owed at a scene's cl
     const first = await b.t.begin();
     await b.call("cast_update", { operations: [{ op: "cast", who: "Bram", as: "principal" }, { op: "cast", who: "Odile", as: "supporting", group: "The Hart's Staff" }, { op: "cast", who: "Pell", as: "supporting" }, { op: "cast", who: "Quill", as: "supporting" }, { op: "cast", who: "Tam", as: "extra" }] }, first.id);
     stage.set(first.id, ["Bram", "Odile", "Pell", "Tam"]);
-    expect(await read(first.id)).toEqual({ count: 3, names: ["Bram", "Pell", "Tam"], by: { principal: 1, supporting: 1, extra: 1, uncast: 0 }, namesBy: { principal: ["Bram"], supporting: ["Pell"], extra: ["Tam"], uncast: [] } });
+    const lacking = await read(first.id);
+    expect(lacking).toEqual({ count: 3, names: ["Bram", "Pell", "Tam"], by: { principal: 1, supporting: 1, extra: 1, uncast: 0 }, namesBy: { principal: ["Bram"], supporting: ["Pell"], extra: ["Tam"], uncast: [] } });
+    expect(told("group-lacking", { "cast.group.lacking": lacking }, { name: "cast.group.lacking", groups: ["supporting"] }).split("\n")[0]).toBe("These characters on stage are cast as supporting and belong to no group: Pell.");
     await b.call("cast_update", { operations: [{ op: "cast", who: "Pell", as: "supporting", group: "The Hart's Staff" }] }, first.id);
     expect(await read(first.id)).toMatchObject({ by: { supporting: 0 }, namesBy: { supporting: [] } });
   });
@@ -592,6 +641,11 @@ describe("who a session plays, a group lacking, and history owed at a scene's cl
       namesBy: { principal: ["Odile"], supporting: ["Pell"], extra: [], uncast: [] },
       fields: { held: [{ name: "Odile", scenes: ["Supper"] }, { name: "Pell", scenes: ["Supper"] }] },
     });
+    expect(told("history-owed", { "scene.history.owed": await read(second.id) }, { name: "scene.history.owed", groups: ["principal"] }).split("\n").slice(0, 3)).toEqual([
+      "This turn closed a scene, and these principals who were in it have no entry in their history for it: Odile.",
+      "- Odile: Supper",
+      "- Pell: Supper",
+    ]);
     // An entry naming one of the scene's beats settles it.
     await b.call("cast_update", { operations: [{ op: "history", who: "Odile", text: "She dropped the plate.", beats: [early?.item ?? ""] }] }, second.id);
     expect(await read(second.id)).toMatchObject({ count: 1, names: ["Pell"] });
