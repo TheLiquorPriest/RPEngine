@@ -98,4 +98,5 @@ page_not_taken: The request has {{field}}, which it does not take.{{#choices}} I
 page_take_in_going: {{who}}'s own agent is at work already in job {{job}}, which has what waits for it in hand, so no second job was started.
 page_in_order_going: {{who}}'s own agent is putting its record in order already in job {{job}}, so no second job was started.
 page_in_order_nothing: Nothing waits for {{who}}: every perception is taken in, no carried file is unfiled, and its mind is shown to it whole. No job was started.
+page_in_order_not_played: No agent of its own plays {{who}} on this path ({{#as}}cast as {{as}}{{/as}}{{^as}}not cast{{/as}}), and a record is put in order by the agent that plays the character. Cast {{who}} as a principal or a supporting character first. No job was started.
 still_struck: {{id}}{{#text}} ({{text}}){{/text}} stays struck: it was struck apart from {{from}}, so taking that strike back leaves it as it is.{{#secret}} The secret it gave, {{secret}}, is not held again.{{/secret}}
