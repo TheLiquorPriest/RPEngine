@@ -669,6 +669,14 @@ export interface CastWaits {
   since: number | null;
   turns: number;
   dreamt: { message: number | null; date: string | null } | null;
+  /** The names of its carried files not yet filed (the minds notes among them while filing them would carry or close anything). */
+  files: string[];
+  /** What is on its mind: how many things, their size in tokens as the chat counts them (absent where no count is at hand), whether the setting cast.mindTokens hands all of it to its own agent whole, and whether it has grown: past that, and since its record was last put in order. */
+  mind: { count: number; tokens?: number; whole: boolean; grown: boolean };
+  /** Whether a session plays it, which putting its record in order needs: its own as a principal's, or its group's as a supporting character's. */
+  played: boolean;
+  /** Whether a session plays it and something on its record waits to be put in order (a perception not taken in, a carried file not filed, a mind grown past cast.mindTokens since its record was last put in order): those the press over all starts a job for. */
+  inOrder: boolean;
 }
 
 /** The lists of a character's record the answer bounds. */
@@ -4505,9 +4513,11 @@ export interface TagCheck {
 /** A tag check asked for: the job it runs as, at once; or why none was started (jobs off, the day's count or tokens reached, no such connection, the check's part missing or not as it needs, his job-start hook). */
 export type TagCheckStarted = { job: JobView } | { refusal: JobRefusal };
 
-/** The characters whose own agents are to take in what each has perceived and not yet taken in, by their names as the cast holds them: one character, several, or every one that holds any. A job is started for each. */
+/** The characters whose records the agents that play them are to work on, by their names as the cast holds them, and which work: take-in (left out), taking in what each has perceived and not yet taken in; in-order, putting each record in order, where all true names every character with something waiting in place of names. A job is started for each character its own session plays, and one for each group's session for the members of it named. */
 export interface TakeInAsk {
-  characters: string[];
+  characters?: string[];
+  for?: "take-in" | "in-order";
+  all?: boolean;
 }
 
 /** The jobs started, one for each character, each as it stands after the call; and the characters no job was started for, each with why. */
@@ -6064,7 +6074,7 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
-  /** He starts jobs of the chat, as his own and tied to no turn, one for each character he names: in each, the character's own agent (the character definition, playing that character, started for the purpose take-in) takes in what it has perceived and not yet taken in, briefed by the line take_in of `.prompts/cast-jobs.md`. Where a great deal waits, its agent hands it out in batches to instances of itself (the setting cast.takeInTokens). Each name is found as the cast finds it, and two names of one character start one job. A character whose job was not started is answered with why, in the words of `.prompts/cast-answers.md` or RPE's own: a name the cast does not hold (no_character), or one a take-in of which is going on already in a job of the chat, which is named (page_take_in_going; a job of its own agent for anything else holds nothing back); the others' jobs are started all the same. */
+  /** He starts jobs of the chat, as his own and tied to no turn, in which the agent that plays a character works on its record: a principal's own session (the character definition, playing it), a supporting character's group's session (the ensemble definition, playing the group, one job for the members of it named). For take-in (for left out), it takes in what it has perceived and not yet taken in, briefed by the line take_in, or take_in_members for a group, of `.prompts/cast-jobs.md`; where a great deal waits, its agent hands it out in batches to instances of itself (the setting cast.takeInTokens); a character no session plays is taken in by the character definition, playing it. For in-order, it puts the record in order (takes in what waits, files the carried files, settles the mind), briefed by in_order or in_order_members; all true names every character a session plays that has something waiting (a perception not taken in, a carried file not filed, a mind larger than cast.mindTokens). Each name is found as the cast finds it, and two names of one character start one job. A character whose job was not started is answered with why, in the words of `.prompts/cast-answers.md` or RPE's own: a name the cast does not hold (no_character); a job of the chat going on for that character, of either work, which is named in its own line (page_take_in_going for a take-in, page_in_order_going for a record being put in order; a job of its session for anything else, or of its group's session for other members, holds nothing back); for in-order, a character no session plays (page_in_order_not_played) or one with nothing waiting (page_in_order_nothing). The others' jobs are started all the same. */
   "POST /api/v1/chats/:chat/jobs/take-in": {
     params: { chat: string };
     query: Record<string, never>;

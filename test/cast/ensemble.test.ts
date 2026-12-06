@@ -14,9 +14,9 @@ import type { AgentRef, JsonObject, LoreEntry, LoreHit } from "rp-harness/contra
 import { createFolderHost } from "rp-harness/hosts/folder";
 import type { Answer, RecordedRequest, Reply } from "rp-harness/testing/rig";
 import { CastRecord, chatLine, findCharacter } from "../../src/cast";
-import { nearAt, playedAt } from "../../src/cast/ensemble";
+import { membersInPlay, membersNamed, membersOfBrief, nearAt, playedAt } from "../../src/cast/ensemble";
 import { castAt } from "../../src/cast/path";
-import { charactersOf } from "../../src/cast/record";
+import { charactersOf, type Member } from "../../src/cast/record";
 import { lorePort } from "../../src/lore/port";
 import type { Lore } from "../../src/lore/lore";
 import { reachable } from "../../src/iface/reality";
@@ -397,4 +397,36 @@ describe("a group whose key is a character's name", () => {
     const jobs = await b.turns.castJobs({ user: TURN_USER, chat: TURN_CHAT }, 0);
     expect(jobs.find((j) => j.id === id)?.plays).toBeNull();
   }, 120_000);
+});
+
+describe("the members words name", () => {
+  const member = (id: string, name: string): Member => ({ character: { id, name } as Member["character"], as: "supporting", pinned: false, line: null, group: "The Lamp", parked: false });
+  const ASH = member("c-ash", "Ash Corran");
+  const CORRAN = member("c-corran", "Corran");
+  const MARK = member("c-mark", "Mark");
+  const lamp = { members: [ASH, CORRAN, MARK] };
+  const names = (ms: readonly Member[]): string[] => ms.map((m) => m.character.name);
+  /** The group's brief as `in_order_members` lays it out, by its shape: words of its own around the names. */
+  const line = (list: string): string => `Put the records of these members of your group in order: ${list}. Then mark each filed, and settle their mind.`;
+
+  test("the longest name first, each stretch of words taken once: a name inside another's is named only where it stands alone", () => {
+    expect(names(membersNamed(lamp.members, ["Ash Corran"]))).toEqual(["Ash Corran"]);
+    expect(names(membersNamed(lamp.members, ["Ash Corran, Corran"]))).toEqual(["Ash Corran", "Corran"]);
+    expect(names(membersNamed(lamp.members, ["Ash Corran waits; Ash Corran Ash Corran again."]))).toEqual(["Ash Corran"]);
+    expect(names(membersNamed(lamp.members, ["Ash Corran and Corran"]))).toEqual(["Ash Corran", "Corran"]);
+    expect(names(membersNamed(lamp.members, ["c-corran"]))).toEqual(["Corran"]);
+    // A turn's stretch: those on stage, and those its words name, the same way.
+    expect(names(membersInPlay(lamp, ["Mark"], ["Ash Corran waits by the lamp."]))).toEqual(["Ash Corran", "Mark"]);
+  });
+
+  test("a group's job is for the members in the stretch of its brief that is the names, and none its other words name; where the line no longer fits, the whole brief", () => {
+    expect(names(membersOfBrief(lamp, line("Ash Corran"), line))).toEqual(["Ash Corran"]);
+    expect(names(membersOfBrief(lamp, line("Ash Corran, Mark"), line))).toEqual(["Ash Corran", "Mark"]);
+    // Read by the whole brief, "mark each filed" would name Mark: the stretch of the names does not.
+    expect(names(membersOfBrief(lamp, line("Corran"), line))).toEqual(["Corran"]);
+    // Words that are not the line: the whole brief, longest name first.
+    expect(names(membersOfBrief(lamp, "Look after Ash Corran today.", line))).toEqual(["Ash Corran"]);
+    expect(names(membersOfBrief(lamp, "Look after Ash Corran today.", null))).toEqual(["Ash Corran"]);
+    expect(membersOfBrief(lamp, line("Nobody Here"), line)).toEqual([]);
+  });
 });
