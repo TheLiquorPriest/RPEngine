@@ -124,7 +124,7 @@ export const MIND_SET: CastToolSpec = {
   example: {
     entries: [
       { kind: "feeling", text: "Cornered, and angry at being cornered.", about: ["the reeve"] },
-      { kind: "plan", text: "Read the next sealed letter before I pass it on.", from: ["p-4"] },
+      { kind: "plan", text: "Read the next sealed letter before I pass it on.", from: ["mem-4"] },
     ],
   },
   run: mindSet,
