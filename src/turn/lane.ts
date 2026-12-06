@@ -37,7 +37,7 @@ import { portTexts, readConfig } from "../app/config-read";
 import { type BookReader, CAST_PLAYER_MIND, CAST_TOOLS, castFacts, CastRecord, castTools, chatLine, findCharacter, type JobRead, type JobsOf, MemorySearch, playerMindOf, type SourceReader } from "../cast";
 import { castHere, type Group, groupAt, groupsOn, nearAt, playedAt, playsGroup } from "../cast/ensemble";
 import { groupKey } from "../shared/cast-group";
-import { groupJobMembers } from "./group-jobs";
+import { groupJobReader } from "./group-jobs";
 import { castAt } from "../cast/path";
 import { charactersOf } from "../cast/record";
 import { holdersOf } from "../quests/holders";
@@ -688,17 +688,17 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     }
     // An ensemble's job plays a group, never the person its key would name: it is no character's job, and is its group's, for the
     // members its brief names (`groupJobMembers`), among the group's members as the cast stands at the chat's head.
-    const groups = out.some((j) => playsGroup({ definition: j.agent })) ? castHere(store, user, chat, null) : null;
+    const any = out.some((j) => playsGroup({ definition: j.agent }));
+    const groups = any ? castHere(store, user, chat, null) : null;
     const byKey = groups === null ? new Map<string, Group>() : groupsOn(groups.record, groups.characters);
-    return await Promise.all(
-      out.map(async (j): Promise<JobRead> => {
-        const plays: string | null = j.plays ?? null;
-        if (!playsGroup({ definition: j.agent })) return { id: j.id, plays, ...(j.for !== undefined ? { for: j.for } : {}), state: j.state, started: j.started, ended: j.ended ?? null, turn: j.scope.turn ?? null };
-        const group = plays === null ? undefined : byKey.get(groupKey(plays));
-        const members = group === undefined ? [] : await groupJobMembers(files, { user, chat, session: NO_SESSION }, group, j);
-        return { id: j.id, plays: null, ...(plays !== null ? { group: plays } : {}), ...(members.length > 0 ? { members: members.map((m) => m.character.id) } : {}), ...(j.for !== undefined ? { for: j.for } : {}), state: j.state, started: j.started, ended: j.ended ?? null, turn: j.scope.turn ?? null };
-      }),
-    );
+    const membersOf = any ? await groupJobReader(files, { user, chat, session: NO_SESSION }) : null;
+    return out.map((j): JobRead => {
+      const plays: string | null = j.plays ?? null;
+      if (!playsGroup({ definition: j.agent })) return { id: j.id, plays, ...(j.for !== undefined ? { for: j.for } : {}), state: j.state, started: j.started, ended: j.ended ?? null, turn: j.scope.turn ?? null };
+      const group = plays === null ? undefined : byKey.get(groupKey(plays));
+      const members = group === undefined || membersOf === null ? [] : membersOf(group, j);
+      return { id: j.id, plays: null, ...(plays !== null ? { group: plays } : {}), ...(members.length > 0 ? { members: members.map((m) => m.character.id) } : {}), ...(j.for !== undefined ? { for: j.for } : {}), state: j.state, started: j.started, ended: j.ended ?? null, turn: j.scope.turn ?? null };
+    });
   };
   // Who was on stage at each turn the cast counts, and how that was read (R-56, `countedOn`): the open scene's own list of who is in it; with none recorded, who the state places where the owner's character stands; with neither, nobody. With the place and the story's time there.
   // The scene each turn was played in, and those closed at the reading, from the story record. Whether his own character has a mind is his setting for the chat (`cast.playerMind`), read at each use; the cast's settings are the chat's.

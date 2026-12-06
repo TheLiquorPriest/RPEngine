@@ -29,12 +29,20 @@ export function isOwnPurpose(purpose: string | undefined): purpose is OwnPurpose
 }
 
 /**
- * The members of `group` a job of its session is for, read back from its brief (`membersOfBrief`) by the line of its purpose as the
- * chat's guidance words it now; a job of another purpose by its whole brief. None where it names none.
+ * How the members of a group a job of its session is for are read back from its brief (`membersOfBrief`), by the line of its purpose
+ * as the chat's guidance words it now, the part read once for every job asked of; a job of another purpose by its whole brief. None
+ * where it names none.
  */
-export async function groupJobMembers(files: Pick<FilesPort, "layers" | "read">, scope: Scope, group: Pick<Group, "members">, job: { brief: string; for?: string }): Promise<Member[]> {
-  if (!isOwnPurpose(job.for)) return membersOfBrief(group, job.brief, null);
+export async function groupJobReader(files: Pick<FilesPort, "layers" | "read">, scope: Scope): Promise<(group: Pick<Group, "members">, job: { brief: string; for?: string }) => Member[]> {
   const part = await loadGuidance(files, scope).part(CAST_JOBS_PART);
-  const name = OWN_JOBS[job.for].members;
-  return membersOfBrief(group, job.brief, part?.format === "lines" ? (names) => part.line(name, { names }) ?? null : null);
+  return (group, job) => {
+    if (!isOwnPurpose(job.for) || part?.format !== "lines") return membersOfBrief(group, job.brief, null);
+    const name = OWN_JOBS[job.for].members;
+    return membersOfBrief(group, job.brief, (names) => part.line(name, { names }) ?? null);
+  };
+}
+
+/** The members of `group` one job of its session is for (`groupJobReader`). */
+export async function groupJobMembers(files: Pick<FilesPort, "layers" | "read">, scope: Scope, group: Pick<Group, "members">, job: { brief: string; for?: string }): Promise<Member[]> {
+  return (await groupJobReader(files, scope))(group, job);
 }
