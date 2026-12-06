@@ -39,7 +39,8 @@ const text = (drafts: Drafts, name: string, fallback: string): string => {
 
 /**
  * Sets how large a part it plays, pinned so it stands over the Author's or not, its line, its group and whether it is parked; takes a pin
- * away. The group and parking are sent only where he changed them.
+ * away. The group and parking are sent only where he changed them; sent where the casting, its pin and its line stand as they were, they go
+ * as the session panel sends them (`cast-session.tsx`), so that no row says the casting again beside the group.
  */
 export function CastingEditor(props: FormProps & { member: CastMemberRow }) {
   const { casting } = props.member;
@@ -52,6 +53,9 @@ export function CastingEditor(props: FormProps & { member: CastMemberRow }) {
   const parkedNow = casting?.parked ?? false;
   const held = props.drafts["casting.parked"];
   const parked = typeof held === "boolean" ? held : parkedNow;
+  // Only what he changed of the group and the parking goes. A casting that stands as it was is not said again.
+  const changed: Pick<CastingAsk, "group" | "parked"> = { ...(group.trim() === groupNow ? {} : { group: group.trim() === "" ? null : group.trim() }), ...(parked === parkedNow ? {} : { parked }) };
+  const standing = casting !== null && as === casting.as && pin === casting.pinned && line.trim() === (casting.line ?? "");
   return (
     <Disclosure summary="Set its casting">
       <div class="lre-stack" data-edit="casting">
@@ -85,7 +89,7 @@ export function CastingEditor(props: FormProps & { member: CastMemberRow }) {
             onClick={() =>
               props.onEdit({
                 what: "casting",
-                body: { as, pin, ...(line.trim() === "" ? {} : { line: line.trim() }), ...(group.trim() === groupNow ? {} : { group: group.trim() === "" ? null : group.trim() }), ...(parked === parkedNow ? {} : { parked }) },
+                body: standing ? { ...(pin ? { as, pin: true } : { as: null, pin: false }), ...changed } : { as, pin, ...(line.trim() === "" ? {} : { line: line.trim() }), ...changed },
               })
             }
           >
