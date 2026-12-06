@@ -340,5 +340,26 @@ export const family: AssistantFamily = {
         });
       },
     },
+    {
+      name: "cast_put_in_order",
+      tier: "write",
+      at: "chat",
+      properties: { characters: TEXTS, all: YES_NO },
+      required: [],
+      example: { characters: ["a-character-name"] },
+      async run(args, call) {
+        return await refusing(call, async () => {
+          const { ops } = jobsOf(call);
+          const named = names(args.characters) ?? [];
+          const all = args.all === true;
+          if (named.length === 0 && !all) return call.reply().line("in_order_needs_characters").fail();
+          const done = await ops.inOrder(call.scope.user, chatOf(call), named, all);
+          // Asked for every character and none named, a list with nobody in it is nothing waiting for anyone.
+          const noneWaiting = named.length === 0 && done.jobs.length === 0 && done.refused.length === 0;
+          const reply = call.reply().line(done.jobs.length === 0 ? "in_order_none" : "in_order_started", { n: done.jobs.length, one: done.jobs.length === 1, refused: done.refused.length, anyRefused: done.refused.length > 0, noneWaiting }).data({ chat: chatOf(call), started: plain(done.jobs), refused: plain(done.refused) });
+          return done.jobs.length === 0 ? reply : receipt(reply, { changed: done.jobs.map((j) => `job:${j.job.id}`), changes: [] });
+        });
+      },
+    },
   ],
 };
