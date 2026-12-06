@@ -593,6 +593,49 @@ describe("who a session plays, a group lacking, and history owed at a scene's cl
     expect((grouped["scene.untaken"]?.fields?.held as JsonObject[]).find((r) => r.name === "Pell")).toMatchObject({ casting: "supporting", session: "@ensemble:the-hart-s-staff" });
   });
 
+  test("a parked principal's session rests: what it holds is in none of the four facts of what waits, and once it plays again it is back", async () => {
+    const b = await openBench();
+    const stage = new Map<string, string[]>();
+    const scenes = new Map<string, { id: string; title: string | null }>();
+    const closed = new Map<string, { id: string; title: string | null }>();
+    const facts = castFacts({ ...UNSCENED, store: b.t.store, sources: b.t.shelf.reader, playerMind: async () => false, onStage: onStageOf(stage), scenes: async (_scope, turns) => ({ of: new Map(turns.map((t) => [t, scenes.get(t) ?? null])), closed }) });
+    const FACTS = ["stage.untaken", "path.untaken", "path.untaken.turns", "scene.untaken"];
+    const read = async (turn: string) => {
+      const values = await facts.read({ user: USER, chat: CHAT, session: "s-1", turn }, FACTS);
+      expect(factProblems(CAST_FACT_DEFS, values)).toEqual([]);
+      return values;
+    };
+    const named = (values: Record<string, FactValue>): Record<string, string[] | undefined> => Object.fromEntries(FACTS.map((f) => [f, values[f]?.names]));
+    const first = await b.t.begin();
+    await b.call("cast_update", { operations: [{ op: "cast", who: "Bram", as: "principal" }, { op: "cast", who: "Wren", as: "principal" }] }, first.id);
+    stage.set(first.id, ["Bram", "Wren"]);
+    scenes.set(first.id, { id: "sc-1", title: "Supper" });
+    for (const who of ["Bram", "Wren"]) await b.call("perceive", { perceptions: [{ who, reach: "whole", content: `${who} hears the bell.` }] }, first.id);
+    expect(named(await read(first.id))["stage.untaken"]).toEqual(["Bram", "Wren"]);
+    await b.call("cast_update", { operations: [{ op: "cast", who: "Bram", as: "principal", parked: true }] }, first.id);
+    const parked = await read(first.id);
+    expect(parked["stage.untaken"]).toMatchObject({ count: 1, names: ["Wren"] });
+    expect((parked["stage.untaken"]?.fields?.held as JsonObject[]).map((r) => r.name)).toEqual(["Wren"]);
+    await b.t.tie(first);
+
+    const second = await b.t.begin();
+    scenes.set(second.id, { id: "sc-2", title: "Morning" });
+    const later = await read(second.id);
+    expect(named(later)).toMatchObject({ "path.untaken": ["Wren"], "path.untaken.turns": ["Wren"] });
+    expect((later["path.untaken"]?.fields?.held as JsonObject[]).map((r) => r.name)).toEqual(["Wren"]);
+    closed.set("sc-1", { id: "sc-1", title: "Supper" });
+    const ended = await read(second.id);
+    expect(ended["scene.untaken"]).toMatchObject({ count: 1, names: ["Wren"] });
+    expect((ended["scene.untaken"]?.fields?.held as JsonObject[]).map((r) => r.name)).toEqual(["Wren"]);
+
+    // Unparked, he is counted again in each.
+    await b.call("cast_update", { operations: [{ op: "cast", who: "Bram", as: "principal", parked: false }] }, second.id);
+    expect(named(await read(second.id))["scene.untaken"]).toEqual(["Bram", "Wren"]);
+    closed.clear();
+    stage.set(second.id, ["Bram"]);
+    expect(named(await read(second.id))).toMatchObject({ "stage.untaken": ["Bram"], "path.untaken": ["Bram", "Wren"], "path.untaken.turns": ["Bram", "Wren"] });
+  });
+
   test("cast.group.lacking counts who on stage belongs to no group, by casting; one off stage, or given a group, is not counted", async () => {
     const b = await openBench();
     const stage = new Map<string, string[]>();

@@ -267,12 +267,18 @@ async function remember(args: JsonObject, call: CastCall): Promise<Reply> {
     if (carry !== null) recordCarried(call.deps.store, self.writer, carry.events);
     return made;
   }, call.tool);
+  // What still waits to be filed once this call's filing is written.
+  const left = waiting.filter((f) => !filing.includes(f)).map(fileName);
+  // `filed` inside a memory is not read there, and marks nothing: said plainly once for the call, with what still waits, and not named
+  // again among the keys a memory's own line says it was written without.
+  const inside = items.filter((it) => it.ignored.includes("filed"));
+  for (const it of inside) it.ignored = it.ignored.filter((k) => k !== "filed");
+  if (inside.length > 0) reply.report("filed_inside", left.length > 0 ? { files: textOf(left) } : {});
   for (const it of items) leftOut(reply, it, MEMORY_READS.reads);
   for (const name of noFile) reply.report("own_no_file", { name, files: textOf(waiting.map(fileName)) });
   sourceLines(reply, items);
   saidLeft(reply, call.settings, leaving);
   if (filing.length > 0) {
-    const left = waiting.filter((f) => !filing.includes(f)).map(fileName);
     reply.line("own_filed", { who: self.character.name, files: textOf(filing.map(fileName)), count: filing.length, ...(filing.length === 1 ? { one: true } : {}), ...(left.length > 0 ? { left: textOf(left) } : {}) });
   }
   if (carry !== null) carriedLines(reply, self.character.name, carry);
