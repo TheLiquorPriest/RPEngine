@@ -358,7 +358,7 @@ export function AgentTree(props: { run: RunNode; now: number; notices?: NoticeLi
         ? run.roots.map((id) => <AgentBox key={id} run={run} id={id} now={now} depth={0} notices={notices} />)
         : lanes.map((lane) => (
             <section key={lane.lane ?? ""} class="rpe-lane" data-lane={lane.lane ?? ""}>
-              <p class="rpe-caption">{lane.lane === null ? "No lane" : `Lane: ${lane.lane}`}</p>
+              <p class="rpe-caption">{lane.lane === null ? "The Author and its staff" : `Lane: ${lane.lane}`}</p>
               {lane.items.map((item) =>
                 "session" in item ? <SessionBox key={`session:${item.session.key}`} run={run} session={item.session} now={now} notices={notices} /> : <AgentBox key={item.agent.ref.id} run={run} id={item.agent.ref.id} now={now} depth={0} notices={notices} />,
               )}

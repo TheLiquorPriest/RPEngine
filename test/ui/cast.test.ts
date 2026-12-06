@@ -12,7 +12,7 @@ import { PAGES } from "../../src/ui/page-list";
 import { type CastShown, CastView, NO_CAST, readCast } from "../../src/ui/pages/cast";
 import { hashOf, routeOfHash } from "../../src/ui/web";
 import { askingClient, settle } from "./asking";
-import { CARRIED_FILE, CAST, CHAT, MARKUP, ODILE, ODILE_RECORD } from "./records-recorded";
+import { CARRIED_FILE, CAST, CHAT, MARKUP, ODILE, ODILE_RECORD, TOBIN } from "./records-recorded";
 import { banners, elements, expand, press, textOf } from "./vnodes";
 
 /** Where a fixture's run comes from: nothing set, the connection and model the user's default and its own, the provider's own effort. */
@@ -415,6 +415,52 @@ describe("the Cast page", () => {
     const one = view({ list: CAST, open: ODILE.id, character: { ...ODILE_RECORD, character: { ...ODILE_RECORD.character, person: "odile_holt" } } }, money);
     expect(textOf(elements(one.tree).find((e) => e.props["data-money"] === true)?.props.children)).toBe("Moneythe money of odile_holt");
     expect(asked).toEqual(["odile_holt"]);
+  });
+
+  test("the casting's form sends a group or a parking alone as the session panel does, and the whole casting only where the casting, its pin or its line changed", () => {
+    const pressed = (character: CharacterReply, drafts: Record<string, string | boolean>): unknown => {
+      const shown = view({ list: CAST, open: ODILE.id, character, drafts });
+      press(shown.tree, "Set casting");
+      return shown.pressed.at(-1);
+    };
+    const unpinned: CharacterReply = { ...RICH, character: { ...ODILE, casting: { as: "supporting", pinned: false, line: "Runs the ferry." } } };
+    // Pinned, as it stands: the group goes with the casting and its pin as they stand.
+    expect(pressed(RICH, { "casting.group": "The Ferry" })).toEqual({ what: "casting", body: { as: "principal", pin: true, group: "The Ferry" } });
+    // Not pinned, as it stands: the group goes alone, naming no casting.
+    expect(pressed(unpinned, { "casting.group": "The Ferry" })).toEqual({ what: "casting", body: { as: null, pin: false, group: "The Ferry" } });
+    expect(pressed(unpinned, { "casting.parked": true })).toEqual({ what: "casting", body: { as: null, pin: false, parked: true } });
+    // Changed: how large a part, its pin or its line is a casting of his own, and goes whole with the group.
+    expect(pressed(unpinned, { "casting.group": "The Ferry", "casting.as": "extra" })).toEqual({ what: "casting", body: { as: "extra", pin: false, line: "Runs the ferry.", group: "The Ferry" } });
+    expect(pressed(unpinned, { "casting.group": "The Ferry", "casting.pin": true })).toEqual({ what: "casting", body: { as: "supporting", pin: true, line: "Runs the ferry.", group: "The Ferry" } });
+    expect(pressed(unpinned, { "casting.group": "The Ferry", "casting.line": "Keeps the toll." })).toEqual({ what: "casting", body: { as: "supporting", pin: false, line: "Keeps the toll.", group: "The Ferry" } });
+    // Not cast yet, there is no casting to leave as it is.
+    expect(pressed({ ...RICH, character: TOBIN }, { "casting.group": "The Ferry" })).toEqual({ what: "casting", body: { as: "supporting", pin: false, group: "The Ferry" } });
+  });
+
+  test("a casting's row says its group and its parked mark, and says it changed nothing only where it holds neither", () => {
+    const row = (wrote: CharacterReply["castings"][number]["wrote"]) => ({ turn: "turn-2", message: 3, imported: false, by: "player", wrote });
+    const castings = [
+      row({ group: "The Ferry" }),
+      row({ group: null }),
+      row({ group: "  " }),
+      row({ parked: true }),
+      row({ parked: false }),
+      row({ as: "supporting", pinned: false, group: " The Mill ", parked: true, line: "Keeps the toll.", why: "She asked." }),
+      row({}),
+    ];
+    const { tree } = view({ list: CAST, open: ODILE.id, character: { ...RICH, castings } });
+    const rows = elements(elements(tree).find((e) => e.props["data-section"] === "castings")?.props.children)
+      .filter((e) => e.type === "span" && e.props.class === "rpe-line")
+      .map((e) => textOf(e.props.children));
+    expect(rows).toEqual([
+      "in the group The Ferry",
+      "taken out of its group",
+      "taken out of its group",
+      "parked",
+      "no longer parked",
+      "supporting, pin taken away, in the group The Mill, parked, “Keeps the toll.”, because She asked.",
+      "no change to the casting itself",
+    ]);
   });
 
   test("the list is by casting: principals, supporting characters under their group with their ensemble's state, extras with their line, those not cast; words narrow it", () => {

@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { charactersOf } from "../../src/cast/record";
-import { CHAT, dataOf, openBench, USER } from "./rig";
+import type { JsonObject } from "rp-harness/contract";
+import { castAt } from "../../src/cast/path";
+import { castingItemId, charactersOf } from "../../src/cast/record";
+import { type Bench, CHAT, dataOf, openBench, texts, USER, wordsFromFiles } from "./rig";
 
 describe("cast_query's base", () => {
   test("has the growth the Author accepted laid over it, and leaves out what a reflection only proposed", async () => {
@@ -19,5 +21,129 @@ describe("cast_query's base", () => {
     await b.t.tie(turn);
     const data = dataOf(await b.call("cast_query", { who: "Mira", part: "base" }, null));
     expect(data.base).toEqual({ seed: { text: "A herbalist who left the guild.", version: 1 }, growth: [{ text: "Distrusts the guild.", cause: "The dismissal." }] });
+  });
+});
+
+/** Three replies on a chat of Mira and Bram, each turn writing its own entries; `reply` is the number each reply stands at on the path. */
+async function threeTurns(settings: { queryItems?: number } = {}): Promise<{ b: Bench; mira: string; bram: string; reply: number[]; corrected: string }> {
+  const b = await openBench({ settings });
+  const first = await b.t.begin();
+  await b.call("cast_update", { operations: [{ op: "cast", who: "Mira", as: "principal" }, { op: "cast", who: "Bram", as: "supporting" }, { op: "base", who: "Mira", seed: "A herbalist who left the guild." }] }, first.id);
+  const [mira = "", bram = ""] = charactersOf(b.t.db, USER, [CHAT]).map((c) => c.id);
+  const [early] = await b.t.write(first, [
+    { character: mira, part: "history", item: null, value: { text: "Left the guild." } },
+    { character: bram, part: "mind", item: null, value: { kind: "worry", text: "The cellar floods." } },
+  ]);
+  await b.t.tie(first);
+  const second = await b.t.begin();
+  await b.t.write(second, [
+    // An entry of the first turn, corrected in the second, is written in the second as well.
+    { character: mira, part: "history", item: early?.item ?? null, value: { text: "Left the guild in anger." } },
+    { character: mira, part: "mind", item: null, value: { kind: "worry", text: "The tide is late." } },
+    { character: mira, part: "mind", item: null, value: { kind: "plan", text: "Ask the ferryman." } },
+    { character: bram, part: "knowledge", item: null, value: { text: "The ferry runs at dawn." } },
+  ]);
+  await b.t.tie(second);
+  const third = await b.t.begin();
+  await b.t.write(third, [{ character: mira, part: "mind", item: null, value: { kind: "worry", text: "A letter is overdue." } }]);
+  await b.t.tie(third);
+  const at = castAt(b.t.s, CHAT, null);
+  return { b, mira, bram, reply: [first, second, third].map((t) => at.replyOf(t.id) ?? -1), corrected: early?.item ?? "" };
+}
+
+const characters = (data: JsonObject): Record<string, JsonObject> => data.characters as Record<string, JsonObject>;
+const textsOf = (rows: unknown): string[] => (rows as JsonObject[]).map((r) => String(r.text));
+
+describe("cast_query reads one turn", () => {
+  test("by a reply's number with no who, every character that wrote in it, each under its name, and only what it wrote there", async () => {
+    const { b, mira, bram, reply } = await threeTurns();
+    const data = dataOf(await b.play("cast_query", { turn: reply[1] ?? -1 }, null));
+    const held = characters(data);
+    expect(Object.keys(held)).toEqual(["Mira", "Bram"]);
+    expect(held.Mira?.id).toBe(mira);
+    expect(held.Bram?.id).toBe(bram);
+    // The first turn's entry is here because the second one corrected it; the third turn's mind entry is not.
+    expect(textsOf(held.Mira?.history)).toEqual(["Left the guild in anger."]);
+    expect(textsOf(held.Mira?.mind)).toEqual(["The tide is late.", "Ask the ferryman."]);
+    expect(textsOf(held.Bram?.knowledge)).toEqual(["The ferry runs at dawn."]);
+    // A part nobody wrote in this turn is left out, and what stands outside turns is no part of it.
+    expect(Object.keys(held.Bram ?? {})).toEqual(["id", "knowledge"]);
+    const third = characters(dataOf(await b.call("cast_query", { turn: reply[2] ?? -1 }, null)));
+    expect(Object.keys(third)).toEqual(["Mira"]);
+    expect(textsOf(third.Mira?.mind)).toEqual(["A letter is overdue."]);
+    // The same reply by its digits: an argument is read in whatever shape it was sent.
+    expect(dataOf(await b.call("cast_query", { turn: `${reply[1]}` }, null))).toEqual(data);
+    expect(dataOf(await b.play("cast_query", { turn: ` ${reply[1]} ` }, null))).toEqual(data);
+  });
+
+  test("with a who, that character's parts as they always are, of the turn only, and with no sources and no base", async () => {
+    const { b, reply } = await threeTurns();
+    const data = dataOf(await b.call("cast_query", { who: "Mira", turn: reply[0] ?? -1 }, null));
+    // Its casting was written in this turn, so it is here too; the sources and the base are not.
+    expect(Object.keys(data)).toEqual(["character", "casting", "growth", "mind", "relationships", "knowledge", "history", "perceptions", "away", "notes"]);
+    expect(textsOf(data.history)).toEqual(["Left the guild in anger."]);
+    expect(data.mind).toEqual([]);
+    const only = dataOf(await b.call("cast_query", { who: "Mira", part: "mind", turn: reply[1] ?? -1 }, null));
+    expect(textsOf(only.mind)).toEqual(["The tide is late.", "Ask the ferryman."]);
+    expect(Object.keys(only)).toEqual(["character", "mind"]);
+    expect(dataOf(await b.call("cast_query", { who: "Mira", part: "base", turn: reply[1] ?? -1 }, null))).toEqual({ character: expect.objectContaining({ name: "Mira" }) });
+  });
+
+  test("a casting row written in the turn is read, and one written in no turn of the asked kind is not", async () => {
+    const { b, reply } = await threeTurns();
+    const first = dataOf(await b.call("cast_query", { who: "Mira", part: "casting", turn: reply[0] ?? -1 }, null));
+    expect(first.casting).toEqual(expect.objectContaining({ id: castingItemId(charactersOf(b.t.db, USER, [CHAT])[0]?.id ?? ""), as: "principal" }));
+    expect(dataOf(await b.call("cast_query", { who: "Mira", part: "casting", turn: reply[1] ?? -1 }, null)).casting).toBeUndefined();
+    expect(Object.keys(characters(dataOf(await b.call("cast_query", { part: "casting", turn: reply[0] ?? -1 }, null))))).toEqual(["Mira", "Bram"]);
+  });
+
+  test("this is the turn at hand, before its reply is saved; with no turn at hand it says so", async () => {
+    const { b } = await threeTurns();
+    const open = await b.t.begin();
+    const stay = charactersOf(b.t.db, USER, [CHAT])[1]?.id ?? "";
+    await b.t.write(open, [{ character: stay, part: "mind", item: null, value: { kind: "worry", text: "The bell rang twice." } }]);
+    const now = await b.play("cast_query", { turn: "this" }, open.id);
+    expect(Object.keys(characters(dataOf(now)))).toEqual(["Bram"]);
+    expect(textsOf(characters(dataOf(now)).Bram?.mind)).toEqual(["The bell rang twice."]);
+    const outside = await b.call("cast_query", { turn: "this" }, null);
+    expect(outside.error).toBe(true);
+    expect(texts(outside)).toEqual(["turn this reads the turn at hand, and cast_query was called outside any turn. Give the number of a reply instead."]);
+    expect(wordsFromFiles(outside)).toBe(true);
+  });
+
+  test("a number no reply holds, and a value that is neither this nor a whole number, are said so", async () => {
+    const { b, reply } = await threeTurns();
+    const none = await b.call("cast_query", { who: "Mira", turn: 99 }, null);
+    expect(none.error).toBe(true);
+    expect(texts(none)).toEqual(["There is no reply 99 on this path, so no turn is read by that number."]);
+    expect(wordsFromFiles(none)).toBe(true);
+    expect(texts(await b.call("cast_query", { who: "Mira", turn: "99" }, null))).toEqual(texts(none));
+    // A reply after the turn a call is made in is not on the path it reads.
+    const early = await b.call("cast_query", { turn: reply[2] ?? -1 }, castAt(b.t.s, CHAT, null).turns[0] ?? null);
+    expect(texts(early)).toEqual([`There is no reply ${reply[2]} on this path, so no turn is read by that number.`]);
+    for (const turn of ["last", -1, 1.5, true, "-1", "1.5", "4x", ""]) {
+      const bad = await b.call("cast_query", { turn }, null);
+      expect(bad.error).toBe(true);
+      expect(texts(bad)).toEqual([`turn cannot be read: you sent ${JSON.stringify(turn)}.`]);
+    }
+  });
+
+  test("what is left out of a turn's answer is counted by character, and read on with who and skip", async () => {
+    const { b, reply } = await threeTurns({ queryItems: 1 });
+    const r = await b.call("cast_query", { turn: reply[1] ?? -1 }, null);
+    expect(wordsFromFiles(r)).toBe(true);
+    expect(textsOf(characters(dataOf(r)).Mira?.mind)).toEqual(["The tide is late."]);
+    expect(texts(r).filter((t) => !t.startsWith("{"))).toEqual(["1 more in mind for Mira. Ask again with who Mira and skip 1 to see them."]);
+    const onward = dataOf(await b.call("cast_query", { who: "Mira", part: "mind", turn: reply[1] ?? -1, skip: 1 }, null));
+    expect(textsOf(onward.mind)).toEqual(["Ask the ferryman."]);
+  });
+
+  test("without turn, an answer is what it always was: every turn's entries, and the sources and base", async () => {
+    const { b } = await threeTurns();
+    const data = dataOf(await b.call("cast_query", { who: "Mira" }, null));
+    expect(Object.keys(data)).toEqual(["character", "sources", "base", "growth", "mind", "relationships", "knowledge", "history", "perceptions", "away", "notes"]);
+    expect(textsOf(data.mind)).toEqual(["The tide is late.", "Ask the ferryman.", "A letter is overdue."]);
+    expect(textsOf(data.history)).toEqual(["Left the guild in anger."]);
+    expect((data.base as JsonObject).seed).toEqual({ text: "A herbalist who left the guild.", version: 1 });
   });
 });

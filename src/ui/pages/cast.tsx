@@ -581,13 +581,16 @@ export interface CastViewProps {
   onFind(words: string): void;
 }
 
-/** What a casting write said, as words: its size, whether it is pinned, its line and why. */
+/** What a casting write said, as words: its size, whether it is pinned, its group and whether it is parked, its line and why. */
 function castingWords(wrote: Record<string, unknown>): string {
   const as = typeof wrote.as === "string" ? wrote.as : null;
   const line = typeof wrote.line === "string" ? `“${wrote.line}”` : null;
   const why = typeof wrote.why === "string" ? wrote.why : null;
   const pin = wrote.pinned === true ? "pinned by you" : wrote.pinned === false ? "pin taken away" : null;
-  const words = [as, pin, line, why === null ? null : `because ${why}`].filter((w) => w !== null).join(", ");
+  // A row takes a character out of its group with a null group, or with a blank one, which the cast reads as none.
+  const group = typeof wrote.group === "string" && wrote.group.trim() !== "" ? `in the group ${wrote.group.trim()}` : wrote.group === null || typeof wrote.group === "string" ? "taken out of its group" : null;
+  const parked = wrote.parked === true ? "parked" : wrote.parked === false ? "no longer parked" : null;
+  const words = [as, pin, group, parked, line, why === null ? null : `because ${why}`].filter((w) => w !== null).join(", ");
   return words === "" ? "no change to the casting itself" : words;
 }
 
