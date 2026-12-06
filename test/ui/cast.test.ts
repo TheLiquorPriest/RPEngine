@@ -31,6 +31,7 @@ function view(shown: Partial<CastShown>, money?: (party: string) => string, sess
       onNewest: () => pressed.push("newest"),
       onDraft: (name, value) => pressed.push(["draft", name, value]),
       onTakeIn: (step, who) => pressed.push(who === undefined ? ["take in", step] : ["take in", step, who]),
+      onInOrder: (step, who) => pressed.push(who === undefined ? ["in order", step] : ["in order", step, who]),
       onFind: (words) => pressed.push(["find", words]),
       ...(money === undefined ? {} : { money }),
       ...(session === undefined ? {} : { session }),
@@ -132,6 +133,67 @@ describe("the Cast page", () => {
     // No principal holds anything: the list shows no such section. One who is no principal is started from its own page.
     const quiet = view({ list: { ...CAST, characters: CAST.characters.map((m, at) => ({ ...m, casting: at === 0 ? null : m.casting, waits: { ...m.waits, perceptions: at === 0 ? 5 : 0 } })) } });
     expect(elements(quiet.tree).some((e) => e.props["data-section"] === "waits-all")).toBe(false);
+  });
+
+  test("an opened character a session plays shows what waits on its record and Put in order with its help; the press asks first, then says what was started; the take-in press is a principal's alone", () => {
+    const opened = { list: CAST, open: ODILE.id, character: ODILE_RECORD };
+    const first = view(opened);
+    expect(section(first.tree, "waits")).toContain("1 perception not taken in, 1 carried file not filed · 2 on its mind, 40 tokens");
+    expect(section(first.tree, "waits")).toContain("This runs as a job on your account.");
+    press(first.tree, "Put in order");
+    expect(first.pressed).toEqual([["in order", "ask"]]);
+
+    const asked = view({ ...opened, inOrder: { who: ["Odile Holt"], stage: "asked", jobs: [], refused: [], problem: null } });
+    expect(section(asked.tree, "waits")).toContain("This starts a job of yours, in which Odile Holt's own agent puts its record in order. It spends on your account, and what it writes counts from the next turn.");
+    press(asked.tree, "Start it");
+    press(asked.tree, "Not now");
+    expect(asked.pressed).toEqual([["in order", "go"], ["in order", "cancel"]]);
+
+    const started = view({ ...opened, inOrder: { who: ["Odile Holt"], stage: "started", jobs: [{ character: "Odile Holt", job: { id: "job-9" } as JobView }], refused: [], problem: null } });
+    expect(banners(started.tree).map((b) => b.title)).toEqual(["Job job-9 started"]);
+    expect(section(started.tree, "waits")).toContain("Its agent puts its record in order; the Jobs page follows it. What it writes counts from the next turn.");
+    const refused = view({ ...opened, inOrder: { who: ["Odile Holt"], stage: "refused", jobs: [], refused: [{ character: "Odile Holt", why: "Nothing waits for Odile Holt." }], problem: null } });
+    expect(banners(refused.tree).map((b) => b.title)).toEqual(["No job was started"]);
+    expect(section(refused.tree, "waits")).toContain("Nothing waits for Odile Holt.");
+
+    // A supporting character in a group: Put in order, and no take-in press of its own. With no size at hand, the mind's count alone.
+    const member = { ...ODILE, casting: { as: "supporting" as const, pinned: false, line: null, group: "The Ferry" }, waits: { ...ODILE.waits, mind: { count: 2, whole: true } } };
+    const supporting = view({ list: { ...CAST, characters: [member, TOBIN] }, open: ODILE.id, character: { ...ODILE_RECORD, character: member } });
+    expect(section(supporting.tree, "waits")).toContain("1 perception not taken in, 1 carried file not filed · 2 on its mind");
+    expect(section(supporting.tree, "waits")).not.toContain("2 on its mind,");
+    const buttons = elements(supporting.tree).filter((e) => e.type === "button").map((e) => textOf(e.props.children));
+    expect([buttons.includes("Put in order"), buttons.includes("Have its agent take them in now")]).toEqual([true, false]);
+    // No session plays it: neither press.
+    const unplayed = view({ list: CAST, open: TOBIN.id, character: { ...ODILE_RECORD, character: TOBIN } });
+    expect(elements(unplayed.tree).some((e) => e.type === "button" && ["Put in order", "Have its agent take them in now"].includes(textOf(e.props.children)))).toBe(false);
+  });
+
+  test("at the head of the list, the characters a session plays with something waiting are counted, and one press puts every record in order: it asks first, naming each with what waits, then says what was started and what was not", () => {
+    const shown = view({ list: CAST });
+    expect(section(shown.tree, "in-order-all")).toContain("1 character has something waiting.");
+    expect(section(shown.tree, "in-order-all")).toContain("Starts a job for each character with something waiting: perceptions not taken in, carried files not filed, or a mind that has grown.");
+    press(shown.tree, "Put every record in order");
+    expect(shown.pressed).toEqual([["in order", "ask", [ODILE.name]]]);
+
+    const asked = view({ list: CAST, inOrder: { who: [ODILE.name], stage: "asked", jobs: [], refused: [], problem: null } });
+    const words = section(asked.tree, "in-order-all");
+    expect(words).toContain("This starts a job of yours for each of these, in which its own agent puts its record in order. They spend on your account, and what they write counts from the next turn.");
+    expect(words).toContain(`${ODILE.name}: 1 perception not taken in, 1 carried file not filed · 2 on its mind, 40 tokens`);
+    press(asked.tree, "Start them");
+    expect(asked.pressed).toEqual([["in order", "go"]]);
+
+    const two = { ...TOBIN, waits: { ...TOBIN.waits, played: true, inOrder: true, files: ["core.md", "now.md"] } };
+    const list = { ...CAST, characters: [ODILE, two] };
+    const done = view({ list, inOrder: { who: [ODILE.name, two.name], stage: "started", jobs: [{ character: ODILE.name, job: { id: "job-7" } as JobView }, { character: two.name, job: { id: "job-8" } as JobView }], refused: [], problem: null } });
+    expect(banners(done.tree).map((b) => b.title)).toEqual(["2 jobs started"]);
+    expect(section(done.tree, "in-order-all")).toContain(`Their agents put their records in order: ${ODILE.name} (job job-7), ${two.name} (job job-8); the Jobs page follows them. What they write counts from the next turn.`);
+    const partly = view({ list, inOrder: { who: [ODILE.name, two.name], stage: "started", jobs: [{ character: ODILE.name, job: { id: "job-7" } as JobView }], refused: [{ character: two.name, why: "Jobs are switched off." }], problem: null } });
+    expect(banners(partly.tree).map((b) => b.title)).toEqual(["Job job-7 started", "Not started for everyone"]);
+    expect(section(partly.tree, "in-order-all")).toContain(`${two.name}: Jobs are switched off.`);
+
+    // Nobody a session plays has anything waiting: no such section.
+    const quiet = view({ list: { ...CAST, characters: CAST.characters.map((m) => ({ ...m, waits: { ...m.waits, inOrder: false } })) } });
+    expect(elements(quiet.tree).some((e) => e.props["data-section"] === "in-order-all")).toBe(false);
   });
 
   test("one character opened shows its whole record: the base in force and its earlier versions, memories with tier, strength and fading, struck entries as struck, and every carried mind file word for word with its filed mark", () => {
@@ -285,6 +347,32 @@ describe("the Cast page", () => {
     expect(shown.at(-1)?.takeIn).toMatchObject({ stage: "started", jobs: [{ character: ODILE.name }] });
     expect(await start({ jobs: [], refused: [{ character: ODILE.name, why: "Her own agent is at work already in job job-7." }] })).toEqual([]);
     expect(shown.at(-1)?.takeIn).toMatchObject({ stage: "refused", refused: [{ why: "Her own agent is at work already in job job-7." }] });
+  });
+
+  test("Put in order posts to the take-in route for in-order with the characters asked for, then reads the cast and the open character again; one that started none reads nothing again", async () => {
+    const { client, asked } = askingClient();
+    const shown: CastShown[] = [];
+    const reader = readCast(client, CHAT, (s) => shown.push(s));
+    asked[0]?.answer(CAST);
+    await settle();
+    reader.open(ODILE.id);
+    asked[1]?.answer(ODILE_RECORD);
+    await settle();
+    const start = async (answer: { jobs: { character: string; job: JobView }[]; refused: { character: string; why: string }[] }): Promise<string[]> => {
+      const before = asked.length;
+      reader.inOrder("ask");
+      expect(asked.length).toBe(before);
+      reader.inOrder("go");
+      const post = asked.at(-1);
+      expect(post).toMatchObject({ key: "POST /api/v1/chats/:chat/jobs/take-in", body: { characters: [ODILE.name], for: "in-order" } });
+      post?.answer(answer);
+      await settle();
+      return asked.slice(before + 1).map((a) => a.key);
+    };
+    expect(await start({ jobs: [{ character: ODILE.name, job: { id: "job-7" } as JobView }], refused: [] })).toEqual(["GET /api/v1/chats/:chat/cast", "GET /api/v1/chats/:chat/cast/:character"]);
+    expect(shown.at(-1)?.inOrder).toMatchObject({ stage: "started", jobs: [{ character: ODILE.name }] });
+    expect(await start({ jobs: [], refused: [{ character: ODILE.name, why: "Nothing waits." }] })).toEqual([]);
+    expect(shown.at(-1)?.inOrder).toMatchObject({ stage: "refused", refused: [{ why: "Nothing waits." }] });
   });
 
   test("the base shows the growth laid over it, each source its title and how it stands against the base, an away principal where it is and what it means to do, its game side, its castings in words, its memories by tier and its mind by kind", () => {
