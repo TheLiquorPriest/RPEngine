@@ -129,13 +129,48 @@ export function nearAt(store: Store, scope: { user: string; chat?: string; turn?
 const wordsOf = (text: string): string => ` ${text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `;
 
 /**
- * The members a stretch plays now (plan 3.2.2 §2.1.6): those on stage (`present`, by the names the stage gives) and those the moment
- * names, by name or id as whole words (`said`: the task it was handed, the message that continues it), in the cast's order. Code
+ * The members `said` names, by name or id as whole words, in the cast's order: the longest name first, each stretch of the words taken
+ * by one name only, so a member whose name is part of another's ("Corran" in "Ash Corran") is named only where it stands alone. Code
  * matches names; it never reads what a text means.
+ */
+export function membersNamed(members: readonly Member[], said: readonly string[]): Member[] {
+  let words = wordsOf(said.join(" "));
+  const found = new Set<Member>();
+  const keys = members.flatMap((m) => [m.character.name, m.character.id].map((w) => ({ m, key: wordsOf(w) }))).filter((k) => k.key.trim() !== "");
+  for (const { m, key } of keys.sort((a, b) => b.key.length - a.key.length)) {
+    if (!words.includes(key)) continue;
+    found.add(m);
+    words = words.replace(key, " ");
+  }
+  return members.filter((m) => found.has(m));
+}
+
+/**
+ * The members a stretch of a turn plays now (plan 3.2.2 §2.1.6): those on stage (`present`, by the names the stage gives) and those the
+ * moment names (`said`: the task it was handed, the message that continues it; `membersNamed`), in the cast's order.
  */
 export function membersInPlay(group: Pick<Group, "members">, present: readonly string[], said: readonly string[]): Member[] {
   const here = new Set(present.map(nameKey));
-  const words = wordsOf(said.join(" "));
-  const named = (w: string): boolean => wordsOf(w).trim() !== "" && words.includes(wordsOf(w));
-  return group.members.filter((m) => here.has(nameKey(m.character.name)) || named(m.character.name) || named(m.character.id));
+  const named = new Set(membersNamed(group.members, said));
+  return group.members.filter((m) => here.has(nameKey(m.character.name)) || named.has(m));
+}
+
+/** What marks the place of the members' names when a group's brief is laid out again to find them (`membersOfBrief`). */
+const NAMES_MARK = "\u0001names\u0001";
+
+/**
+ * The members a group's job is for, read back from its brief as stored: `line` lays out the brief its start was given, with the names
+ * in the place of `{{names}}` (null: the line is not at hand). Where the brief is that line, the members named in the stretch of it that
+ * is the names, and nowhere else; where it is not (the line's words changed since, or it was written otherwise), those the whole brief
+ * names. Each by `membersNamed`. None where it names none.
+ */
+export function membersOfBrief(group: Pick<Group, "members">, brief: string, line: ((names: string) => string | null) | null): Member[] {
+  const shaped = line?.(NAMES_MARK) ?? null;
+  const at = shaped === null ? -1 : shaped.indexOf(NAMES_MARK);
+  if (shaped !== null && at >= 0) {
+    const before = shaped.slice(0, at);
+    const after = shaped.slice(at + NAMES_MARK.length);
+    if (brief.length >= before.length + after.length && brief.startsWith(before) && brief.endsWith(after)) return membersNamed(group.members, [brief.slice(before.length, brief.length - after.length)]);
+  }
+  return membersNamed(group.members, [brief]);
 }

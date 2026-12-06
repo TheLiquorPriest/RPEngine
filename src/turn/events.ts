@@ -33,6 +33,8 @@ import { type Fields, type Guidance, loadGuidance, type TemplatePart } from "../
 import type { AgentRef, AttachMoment, ConsentGrant, ContextBlock, FilesPort, GapCheck, JobView, JsonObject, Log, RuleFiring, RunScope, Scope, TurnEvents } from "rp-harness/contract";
 import { castViews, chatLine, findCharacter, isSinceView, type MemorySearch, type SourceReader, TAKE_IN_PART, TAKE_IN_VIEW, takeInViews, viewNames } from "../cast";
 import { castHere, type Group, groupAt, groupsOn, memberNamed, membersInPlay, playsGroup } from "../cast/ensemble";
+import type { Member } from "../cast/record";
+import { groupJobMembers } from "./group-jobs";
 import { untakenPerceptions } from "../cast/memory";
 import { groupKey } from "../shared/cast-group";
 import { SELF_READ } from "../cast/self-read";
@@ -84,8 +86,8 @@ export interface EventsDeps {
   jobEnded(user: string, chat: string, turn: string): Promise<void>;
   /** RPH told a job's change of state: told live to every page that follows his jobs, in every chat. */
   jobTold(job: JobView): void;
-  /** What a job was asked to do (its brief), as RPH keeps it; null for a job it does not hold. A group's session started for a job is given its brief as a message, never as its task, so the members it is for are read from here. */
-  jobBrief?(user: string, job: string): Promise<string | null>;
+  /** What a job was asked to do (its brief) and the purpose its start named, as RPH keeps them; null for a job it does not hold. A group's session started for a job is given its brief as a message, never as its task, so the members it is for are read from here. */
+  job?(user: string, job: string): Promise<{ brief: string; for?: string } | null>;
   /** What time brings due, for what is due an agent is given by name (`world:due`). */
   due: DueSource;
   /**
@@ -463,9 +465,17 @@ async function castText(deps: EventsDeps, scope: Scope, agent: AgentRef, charact
   return text !== "" ? text : none({ name: of.name ?? character });
 }
 
+/** The members of `group` the job `id` of its session is for (`groupJobMembers`); none where they cannot be known, which the log says. */
+async function jobMembers(deps: EventsDeps, scope: Scope, group: Group, id: string): Promise<Member[]> {
+  const job = deps.job === undefined ? null : await deps.job(scope.user, id);
+  const members = job === null ? [] : await groupJobMembers(deps.files, scope, group, job);
+  if (members.length === 0) deps.log.warn("A job of a group's session names none of the group's members, so its views show no member.", { job: id, group: group.key, found: job !== null });
+  return members;
+}
+
 /**
  * `cast:members(<views>)` for an ensemble's agent (plan 3.2.2 §2.1.6), laid out by `cast-members`: each member it plays now (on stage, or
- * named in the moment it was handed or in the brief of the job it runs for) under the member's name, with the views asked, each made
+ * named in the moment it was handed; for a job, those its brief names and no others) under the member's name, with the views asked, each made
  * from what that member alone may know and sized as a character's own start, worded as its definition words its own views; what the
  * member perceived since and who is with them read from the stretch's `since` and `sinceAt`, as a character's are (where the same call
  * gives that, their outline lists none of it).
@@ -480,9 +490,9 @@ async function membersView(deps: EventsDeps, scope: Scope, agent: AgentRef, name
   const group = here === null || agent.plays === undefined ? undefined : groupsOn(here.record, here.characters).get(groupKey(agent.plays));
   if (here === null || group === undefined) return nothing(layout);
   const stage = stageAt(deps.store, scope.user, scope.chat, scope.turn ?? null);
-  // A job of the group's session names the members it is for in its brief.
-  const brief = agent.job === undefined || deps.jobBrief === undefined ? null : await deps.jobBrief(scope.user, agent.job);
-  const playing = membersInPlay(group, stage?.who ?? [], [moment.task, moment.message ?? "", brief ?? ""]);
+  // A job of the group's session is for the members its brief names, and those alone; a stretch of a turn plays those on stage and
+  // those its moment names.
+  const playing = agent.job === undefined ? membersInPlay(group, stage?.who ?? [], [moment.task, moment.message ?? ""]) : await jobMembers(deps, scope, group, agent.job);
   const perceivedApart = names.includes("outline") && apart.includes(MEMBERS);
   const shown: JsonObject[] = [];
   for (const m of playing) {
