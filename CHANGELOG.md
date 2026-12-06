@@ -4,7 +4,7 @@ What each published build of RPE added, changed and mended, newest first, in the
 
 ## 3.2.2.4.00 "Drogo" (alpha), cut and not yet published
 
-Carries RPH 1.2.2.4.01, a patch of "Michel Delving".
+Carries RPH 1.2.2.4.02, a patch of "Michel Delving".
 
 **Added**
 
@@ -16,8 +16,8 @@ Carries RPH 1.2.2.4.01, a patch of "Michel Delving".
 - **Realities linked.** A reality can be linked to another world or revision. The HUD and the Map name the reality you are in, and the World and GM pages mark a person who is away.
 - **Revising a past turn** through the Assistant: the Author writes that turn again with your change, and its reply is added as a new swipe. Nothing is edited or deleted, and flipping the swipe back undoes it. The setting `turn.revise.reply` says where the text goes.
 - **A character's mind is what is on it now.** Each thing on a character's mind has an id, and the character changes it or takes it off when it is no longer so; what happened to it is kept as a memory and nowhere else. It is shown the newest of its mind whole and a line for each of the rest (the setting `cast.mindTokens`), and reads the rest back when it needs it.
-- **Put in order**, on the Cast page and through the Assistant: one job in which a character's own agent brings its whole record in order. It takes in what it has perceived and not taken in, files what an earlier build left with it and marks each file filed, and goes through everything on its mind, keeping what is live, keeping what happened as memories and taking the rest off. One character, or every character with something waiting. It runs as a job on your account, and only on your press.
-- **One record for each character.** What a character knows is one list, the same for the Author, for the character itself and on the Cast page; what an earlier build recorded that it knows is in it. A character's history in the story is written when a scene closes, for each principal it changed something for. A character on stage whose base lacks a part (how they look, a few lines of their own) is named to the keeper, which draws it. A memory filed from the past says when it happened.
+- **Put in order**, on the Cast page and through the Assistant: one job in which the agent that plays a character brings its whole record in order. It takes in what the character has perceived and not taken in, files what an earlier build left with it and marks each file filed, and goes through everything on its mind, keeping what is live, keeping what happened as memories and taking the rest off. One character, or every character with something waiting; the members of a group together, by their group's session. The Cast page says what waits for each. It runs as a job on your account, and only on your press.
+- **One record for each character.** What a character knows is one list, the same for the Author, for the character itself and on the Cast page. What an earlier build recorded that it knows is in that list, marked carried until its record is put in order, when each such statement becomes an entry of its own and the plans that build still held open are closed. A character's history in the story is written when a scene closes, for each principal it changed something for. A character on stage whose base lacks a part (how they look, a few lines of their own) is named to the keeper, which draws it. A memory can say when it happened, so one filed from the past stands in the past.
 - **Things at hand.** A definition can give its agent a thing as one line (what it is, its size, how to bring it whole) in place of laying it whole: `at-hand:` before its name in `given:`. The shipped character and ensemble are given your preset's style parts so, and read the parts on speech before their first words.
 - **A Test press for the web search provider** on the Connections page, which says whether it answers and, where it does not, why.
 - `cast_query` reads what was written in one turn (`turn`), for one character or for the whole cast in one call.
@@ -27,13 +27,14 @@ Carries RPH 1.2.2.4.01, a patch of "Michel Delving".
 
 - The depths `direct`, `assisted` and `full` are withdrawn; the five workflows stand in their place. A copy of your own of one of them stays yours, and the Files page lists it under **Updates under your own files**.
 - The reminders of the record (perceptions, memory work, dreams, messages about to leave the prompt) go to the keeper, and the engine's to the GM.
-- A take-in is refused only while a take-in of that character runs.
+- A take-in is refused only while a job is already taking in for that character or putting its record in order. On the Cast page the take-in press is for principals; a member of a group is taken in by its group's session, never by a session of its own.
 - GM → Edits follows changes without Refresh, and the drawer's row of pages wraps.
-- **A character is handed only what changed.** Each time a character is called on within its session it is handed what is new, and who is with it, what is on its mind, how it feels about them and what it has only where one of them changed; a thing that changed takes the place of the one before it. Before, all of it was laid again at every call, and a session filled in a turn.
+- **A character is handed only what changed.** Each time a character is called on within its session it is handed what has reached it since, which stays with it from then on, and who is with it, what is on its mind, how it feels about them and what it has only where one of them changed; a thing that changed takes the place of the one before it. The GM, the director and the keeper are handed what is new since they last worked in the same way. Before, all of it was laid again at every call, and a session filled in a turn.
 - Your preset's style parts no longer stand whole in a character's or an ensemble's opening on every call; a job in which a character takes in, settles its mind or dreams is not sent them at all.
 - The Author holds `file_read` among its own tools. The mark on an agent's tool list (`tools.fixedTokens`) is 10,000 tokens as shipped, where it was 9,500; a value you set yourself stands.
 - A reader's request is no longer written to the provider's cache, which nothing read.
 - The Live page's caption for the Author, its assistants and the readers is "The Author and its staff".
+- Play → Story no longer has the tab **What you know**: it showed the record of the build before this series, which nothing has written since.
 - Every shipped text an agent reads says "the user" and "they" of you.
 
 **Mended**
@@ -45,12 +46,15 @@ Carries RPH 1.2.2.4.01, a patch of "Michel Delving".
 - **Searching by meaning** failed on a chat that held one text longer than the embedding model takes: such a text is embedded from its start (the setting `embedding.inputTokens`), and where the model still refuses it, it is cut again and sent again.
 - The narrator's second part of a reply found the provider's cache lapsed and sent its whole prompt again; the narrator is kept warm between parts. Its records name its tier and lane.
 - A job's report was its answer to a reminder that reached it as it ended; an agent now ends again on its report.
+- **A session grew by one more copy of anything its agent brought back into its window**, at every later call. It is there once.
+- Taking in for a member of a group, from the Cast page or through the Assistant, started a session of that member's own beside its group's.
 
 **To know before you update**
 
 - Two migrations (the cast's records and the turns'), with the database copied first. No chat is folded again.
 - Copies of your own of shipped definitions keep the wording they were made from: the company reaches a chat only once the Files page's update of each copy is taken.
-- **A chat played on earlier builds has records to put in order, and they stay as they are until you press Put in order.** Each character still carries the mind files and notes of the build before this series, never filed, and everything its agent ever set down as on its mind. From this build a character keeps its mind true as it plays; the Cast page says what waits for each and has the press. Until you press it, nothing of theirs is changed.
+- **A chat played on earlier builds has records to put in order, and they stay as they are until you press Put in order.** Each character still carries the mind files and notes of the build before this series, never filed, and everything its agent ever set down as on its mind. From this build a character keeps its mind true as it plays; the Cast page says what waits for each and has the press. Until you press it, nothing of theirs is changed. A record is put in order by the session that plays the character: a principal's own, or a supporting character's group's. A supporting character in no group has no press until you give it a group or make it a principal.
+- **A session that began on an earlier build keeps what that build laid in it**, each view again at every call, until it is compacted or opened afresh. From this build on nothing is laid twice.
 - **The Assistant no longer edits a character's mind through the GM page's tools** (`gm_mind_edit` is gone, from the command line and the MCP server too). That tool wrote a record of the build before this series, which no character has read since. A character's mind, memories and knowledge are corrected on the Cast page, or by asking the Assistant to.
 - **A SearXNG provider** answers at `/search`, with the JSON format switched on in its own settings. The Connections page's Test says whether yours does.
 
