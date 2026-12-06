@@ -14,6 +14,7 @@ import { importedFiles, isFiled } from "../../src/cast/imported";
 import { untakenPerceptions } from "../../src/cast/memory";
 import { castAt } from "../../src/cast/path";
 import { dataOf, linesOf, TALK_OF_CHAT, talkOffer } from "../assistant/talk";
+import { jobOps } from "../../src/turn/job-routes";
 import { CHAT, CONNECTION, openTurnBed, PRESET, settledTurn, type TurnBed, USER } from "./bed";
 
 const beds: TurnBed[] = [];
@@ -170,7 +171,7 @@ test("Put in order: her own agent takes in what waits, files both files, and set
 
   // While it works, a second press starts no second job, naming the one at work.
   await b.until("her agent's first call", () => firsts.length > 0 || null);
-  expect(await press(b, { characters: [MARA] })).toEqual({ jobs: [], refused: [{ character: MARA, why: `${MARA}'s own agent is putting its record in order already in job ${job}, so no second job was started.` }] });
+  expect(await press(b, { characters: [MARA] })).toEqual({ jobs: [], refused: [{ character: MARA, why: `${MARA}'s record is being put in order already in job ${job}, so no second job was started.` }] });
   // She is handed what waits, the files by name, and every thing on her mind whole with its id.
   const given = firsts[0] as string;
   expect(held(given)).toHaveLength(2);
@@ -219,7 +220,7 @@ test("Put every record in order starts a job for each character a session plays 
   expect((await b.turns.harness.sessions.standing(USER, CHAT)).map((s) => s.key).sort()).toEqual([`character:${idOf(b, MARA)}`, "ensemble:the-lamp"]);
 
   // An extra named alone is started nothing: no session plays it.
-  expect(await press(b, { characters: [FEN] })).toEqual({ jobs: [], refused: [{ character: FEN, why: `No agent of its own plays ${FEN} on this path (cast as extra), and a record is put in order by the agent that plays the character. Cast ${FEN} as a principal or a supporting character first. No job was started.` }] });
+  expect(await press(b, { characters: [FEN] })).toEqual({ jobs: [], refused: [{ character: FEN, why: `No session plays ${FEN} on this path (cast as extra), and a record is put in order by the agent that plays the character. Cast ${FEN} as a principal, or as a supporting character with a group, first. No job was started.` }] });
   expect(linesOf(await offer.call("cast_put_in_order", { characters: [FEN] }))).toEqual(["No job was started; the data says why for each character."]);
 });
 
@@ -236,4 +237,114 @@ test("with nothing waiting for any character a session plays, the Assistant's to
   const none = await offer.call("cast_put_in_order", { all: true });
   expect(linesOf(none)).toEqual(["No job was started; nothing waits for any character."]);
   expect((await b.turns.harness.jobs.list({ user: USER, chat: CHAT })).jobs).toEqual([]);
+});
+
+const CORRAN = "Corran";
+
+/** The Author's turn: Mara a principal; Ash Corran and Corran, his father, of The Lamp; one thing reached each. */
+const LAMP: Answer[] = [
+  calling(
+    "cast_update",
+    {
+      operations: [
+        { op: "cast", who: MARA, as: "principal", line: "The keeper of the light." },
+        { op: "cast", who: ASH, as: "supporting", group: "The Lamp", line: "Keeps the lamp's oil." },
+        { op: "cast", who: CORRAN, as: "supporting", group: "The Lamp", line: "Ash's father." },
+      ],
+    },
+    "Cast.",
+  ),
+  {
+    pieces: [
+      { text: "<reply>The boat is late.</reply>" },
+      {
+        call: "perceive",
+        args: {
+          perceptions: [
+            { who: MARA, reach: "whole", content: "The stranger climbed the stairs." },
+            { who: ASH, reach: "whole", content: "The lamp guttered twice." },
+            { who: CORRAN, reach: "whole", content: "A gull struck the glass." },
+          ],
+        },
+      },
+    ],
+  },
+  { pieces: [{ text: "Nothing more." }] },
+];
+
+test("two presses at once start one job of a session for a record and answer the other that it is under way; a group's job is for the members it was started for alone, which no reader counts as waiting while it works, and the group's other members are started beside it", async () => {
+  const release = Promise.withResolvers<void>();
+  const theirs: string[] = [];
+  const held: Answer = async (request) => {
+    if (sent(request).includes("members of your group")) theirs.push(sent(request));
+    await release.promise;
+    return { pieces: [{ text: "Done." }] };
+  };
+  const b = await openTurnBed({ off: OFF, answers: routed([...LAMP], held, held, 40) });
+  beds.push(b);
+  await play(b, "I ask whether the boat came.");
+
+  // Two presses for Mara at the same moment, and two for Ash: one job each, the other answered that it is under way.
+  const presses = await Promise.all([press(b, { characters: [MARA] }), press(b, { characters: [MARA] }), press(b, { characters: [ASH] }), press(b, { characters: [ASH] })]);
+  expect(presses.map((p) => [p.jobs.map((j) => j.character), p.refused.map((r) => r.why.replace(/job [\w-]+/, "job J"))])).toEqual([
+    [[MARA], []],
+    [[], [`${MARA}'s record is being put in order already in job J, so no second job was started.`]],
+    [[ASH], []],
+    [[], [`${ASH}'s record is being put in order already in job J, so no second job was started.`]],
+  ]);
+
+  // Ash's job is for Ash alone: it is handed what reached him and nothing of Corran's, whose name is a part of his.
+  await b.until("the group's session to be called", () => theirs.length > 0 || null);
+  expect(theirs[0]).toContain("The lamp guttered twice.");
+  expect(theirs[0]).not.toContain("A gull struck the glass.");
+  // What a job has in hand waits for no one: the page and cast_query count alike; Corran's perception still waits.
+  expect([(await waitsOf(b, MARA))?.perceptions, (await waitsOf(b, ASH))?.perceptions, (await waitsOf(b, CORRAN))?.perceptions]).toEqual([0, 0, 1]);
+  const offer = await talkOffer(b, TALK_OF_CHAT);
+  const asked = async (who: string): Promise<JsonObject> => (dataOf(await offer.call("cast_query", { who }))[0] as JsonObject).waits as JsonObject;
+  expect([(await asked(ASH)).perceptions, (await asked(CORRAN)).perceptions]).toEqual([0, 1]);
+  // Over all, while the two jobs work: Corran alone, in a job of the group's session of his own beside Ash's.
+  const all = await press(b, { all: true });
+  expect([all.jobs.map((j) => j.character), all.refused]).toEqual([[CORRAN], []]);
+  const ofGroup = (await b.turns.harness.jobs.list({ user: USER, chat: CHAT })).jobs.filter((j) => j.agent === "ensemble");
+  expect(ofGroup.map((j) => j.brief.includes(`group in order: ${CORRAN}.`))).toEqual(expect.arrayContaining([true, false]));
+  expect(ofGroup).toHaveLength(2);
+
+  release.resolve();
+  await b.until("every job to end", async () => (await b.turns.harness.jobs.list({ user: USER, chat: CHAT })).jobs.every((j) => j.ended !== undefined) || null);
+});
+
+test("a large mind that is all live waits once: after its record was put in order it is counted again only where something on it was written since; named, it can always be put in order", async () => {
+  const b = await openTurnBed({ off: OFF, global: "cast:\n  mindTokens: 40\n", answers: routed([calling("cast_update", { operations: [{ op: "cast", who: MARA, as: "principal" }] }, "Cast."), { pieces: [{ text: "<reply>Mara trims the wick.</reply>" }] }, { pieces: [{ text: "Nothing more." }] }], { pieces: [{ text: "All of it is live." }] }, { pieces: [{ text: "Done." }] }, 20) });
+  beds.push(b);
+  await play(b, "I wait.");
+  const id = idOf(b, MARA);
+  const think = async (text: string): Promise<void> => {
+    await b.app.writes.run(() => writeCast(b.turns.store, { user: USER, turn: null, chat: CHAT, by: "player", agent: null, job: null, at: null, now: b.turns.env.clock.now() }, [{ character: id, part: "mind", item: null, value: { kind: "want", text } }]));
+  };
+  for (const n of [1, 2, 3, 4]) await think(`The lamp must be kept burning through the storm, every hour of it, night ${n}.`);
+  expect(await waitsOf(b, MARA)).toMatchObject({ mind: { whole: false, grown: true }, inOrder: true });
+
+  const first = await press(b, { all: true });
+  expect(first.jobs.map((j) => j.character)).toEqual([MARA]);
+  await jobsDone(b, 1);
+  // Its agent found all of it live and left it: it is counted no more, and over all nothing is started.
+  expect(await waitsOf(b, MARA)).toMatchObject({ mind: { whole: false, grown: false }, inOrder: false });
+  expect(await press(b, { all: true })).toEqual({ jobs: [], refused: [] });
+  // Named, it is put in order all the same: its mind is still more than is shown whole.
+  const named = await press(b, { characters: [MARA] });
+  expect(named.jobs.map((j) => j.character)).toEqual([MARA]);
+  await jobsDone(b, 2);
+  // One thing set on it since: it is counted again.
+  await think("The relief keeper is late.");
+  expect(await waitsOf(b, MARA)).toMatchObject({ mind: { grown: true }, inOrder: true });
+  expect((await press(b, { all: true })).jobs.map((j) => j.character)).toEqual([MARA]);
+});
+
+test("a chat the store does not hold answers each name as the cast's own words do", async () => {
+  const b = await openTurnBed({ off: OFF, answers: [] });
+  beds.push(b);
+  const ops = jobOps({ turns: b.turns, shared: () => ({}) as never });
+  const nowhere = { jobs: [], refused: [{ character: MARA, why: `There is no ${MARA} in the cast.` }] };
+  expect(await ops.inOrder(USER, "chat-nowhere", [MARA], false)).toEqual(nowhere);
+  expect(await ops.takeIn(USER, "chat-nowhere", [MARA])).toEqual(nowhere);
 });

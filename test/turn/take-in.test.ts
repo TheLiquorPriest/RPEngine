@@ -219,7 +219,7 @@ test("the press starts one job for each character the cast holds, however its na
 
   // While her agent is at work, what its job was given is in its hands: the Cast page counts none of it, and a second press starts no second job, naming the one at work.
   expect(await waits()).toBe(0);
-  expect(await press([WREN])).toEqual({ jobs: [], refused: [{ character: WREN, why: `${WREN}'s own agent is at work already in job ${job}, which has what waits for it in hand, so no second job was started.` }] });
+  expect(await press([WREN])).toEqual({ jobs: [], refused: [{ character: WREN, why: `What ${WREN} has perceived is being taken in already in job ${job}, which has what waits in hand, so no second job was started.` }] });
   expect((await b.turns.harness.jobs.list({ user: USER, chat: CHAT })).jobs.map((j) => j.id)).toEqual([job]);
 
   // Let go, it takes in every perception once, in one memory.
