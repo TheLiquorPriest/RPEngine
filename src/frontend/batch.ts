@@ -6,8 +6,6 @@
 
 import type { DomainId, EntityId, Level, PlaceId, TierId } from "../shared/ids";
 import { pointerOf } from "../shared/json-patch";
-import type { Fidelity, MindApproach } from "../shared/minds";
-import { FIDELITIES } from "../shared/minds";
 import type { PartyTier } from "../shared/party";
 import type { EditOp } from "../shared/edit-ops";
 import type { JsonPatchOp } from "../shared/json-patch";
@@ -21,11 +19,6 @@ export interface SelectGroup {
   id: string;
   label: string;
   ids: readonly string[];
-}
-
-/** The characters by fidelity, Live first (GM → World and Minds): each level's group, the empty ones left out. */
-export function fidelityGroups(characters: readonly { entity: EntityId; fidelity: { level: Fidelity } }[], label: Record<Fidelity, string>): SelectGroup[] {
-  return FIDELITIES.map((level) => ({ id: level, label: label[level], ids: characters.filter((c) => c.fidelity.level === level).map((c) => c.entity) })).filter((g) => g.ids.length > 0);
 }
 
 /** The world's entities by tier, in the tiers' order (Build → Entities): each tier's group, the empty ones left out. */
@@ -85,31 +78,20 @@ export type BulkChange =
   | { kind: "level"; domain: DomainId; level: Level | null }
   /** Their routine's role in this chat (`routine_follow`), or null for the world's. */
   | { kind: "role"; role: RoutineRole | null }
-  /** Their fidelity pinned in this chat (`mind_pin`), or null to go by score. */
-  | { kind: "pin"; level: Fidelity | null }
-  /** What they mean to do now and how (`mind_intent`); blank text and no approach clear it. */
-  | { kind: "intent"; text: string; approach: MindApproach | null }
   | { kind: "move"; to: PlaceId }
   /** Their tier in the player character's party (ORG-SPEC §3.12), or null to take them out of it. */
   | { kind: "party"; tier: PartyTier | null };
 
-/** Whether a kind of change is a character's (their mind or routine): it applies only to the characters among those selected. */
+/** Whether a kind of change is a character's (their routine): it applies only to the characters among those selected. */
 export function forCharacters(kind: BulkChange["kind"]): boolean {
-  return kind === "role" || kind === "pin" || kind === "intent";
-}
-
-/** An intent's text as it is sent, its spaces tidied; null when it is longer than `max`, the length for an intent. */
-export function intentText(text: string, max: number): string | null {
-  const tidy = text.trim().replace(/\s+/g, " ");
-  return tidy.length > max ? null : tidy;
+  return kind === "role";
 }
 
 /**
- * The ops that make a change for each entity, in order; null when the change can't be made (an
- * intent over its cap). A party tier is set only where it changes something, keeping since when
+ * The ops that make a change for each entity, in order. A party tier is set only where it changes something, keeping since when
  * each joined, and only those in the party are taken out of it.
  */
-export function bulkOps(ids: readonly EntityId[], change: BulkChange, gm: Pick<GmView, "entities" | "minds">): EditOp[] | null {
+export function bulkOps(ids: readonly EntityId[], change: BulkChange, gm: Pick<GmView, "entities">): EditOp[] {
   switch (change.kind) {
     case "tier":
       return ids.map((entity) => ({ op: "entity", entity, tier: change.tier }));
@@ -117,12 +99,6 @@ export function bulkOps(ids: readonly EntityId[], change: BulkChange, gm: Pick<G
       return ids.map((entity) => ({ op: "entity", entity, levels: { [change.domain]: change.level } }));
     case "role":
       return ids.map((entity) => ({ op: "routine_follow", entity, role: change.role }));
-    case "pin":
-      return ids.map((entity) => ({ op: "mind_pin", entity, level: change.level }));
-    case "intent": {
-      const text = intentText(change.text, gm.minds.lengths.gmIntent);
-      return text === null ? null : ids.map((entity) => ({ op: "mind_intent", entity, text, approach: change.approach }));
-    }
     case "move":
       return ids.map((entity) => ({ op: "move", entity, to: change.to }));
     case "party":
