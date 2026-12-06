@@ -8,7 +8,7 @@ import type { AgentRef } from "rp-harness/contract";
 import { ENSEMBLE_DEFINITION, ENSEMBLE_PREFIX, groupKey } from "../shared/cast-group";
 import type { Store } from "../store";
 import { castAt } from "./path";
-import { CastRecord, type Character, castOn, charactersOf, chatLine, findCharacter, type Member, nameKey } from "./record";
+import { CastRecord, type Character, castingInForce, castOn, charactersOf, chatLine, findCharacter, type Member, nameKey } from "./record";
 
 export { ENSEMBLE_DEFINITION, ENSEMBLE_PREFIX };
 
@@ -88,6 +88,22 @@ export function playedAt(store: Store, scope: { user: string; chat?: string; tur
   if (definition !== undefined) return character(plays);
   if (plays.trim().toLowerCase().startsWith(ENSEMBLE_PREFIX)) return group(plays);
   return character(plays) ?? group(plays);
+}
+
+/** The session that plays a character: its own, or its group's. */
+export type Player = { character: Character } | { group: Group };
+
+/**
+ * The session that plays a character on a reading, the one place it is decided: a principal is played by its own (`character:<id>`), a
+ * supporting character with a group by its group's (`ensemble:<key>`). Anyone else (an extra, a supporting character with no group,
+ * one not cast) is played by no session of its own: null. `characters` are the chat line's, from which a group's members are read.
+ */
+export function playerOf(record: CastRecord, characters: readonly Character[], character: Character): Player | null {
+  const casting = castingInForce(record, character);
+  if (casting?.as === "principal") return { character };
+  if (casting?.as !== "supporting" || casting.group === null) return null;
+  const group = groupsOn(record, characters).get(groupKey(casting.group));
+  return group === undefined ? null : { group };
 }
 
 /** A text's words, lower case, each between spaces, so a name is found as whole words. */

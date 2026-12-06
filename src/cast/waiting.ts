@@ -9,10 +9,13 @@
 
 import type { Database } from "bun:sqlite";
 import type { JobState } from "rp-harness/contract";
+import { fileName, importedFiles, isFiled } from "./imported";
+import type { CastClock } from "./kit";
 import { type CastAt } from "./path";
 import { untakenPerceptions } from "./memory";
 import { perceivedTurn } from "./perceive";
 import { type CastItem, type CastRecord, type Character, dreamItemId, findCharacter } from "./record";
+import { mindSized, type Tokens } from "./zoom";
 
 /**
  * A perception its own agent has not taken in: the turn it is of (`of`), and the turn it came into the record in (`turn`, the turn it
@@ -35,10 +38,11 @@ export interface InHand {
   turn: string | null;
 }
 
-/** A job of the chat, as what waits reads it: its id, whom its agent plays (by name; null: no one), the purpose its start named (absent: none), its state, when it started and ended, and the turn that started it (null: none). */
+/** A job of the chat, as what waits reads it: its id, whom its agent plays (by name; null: no one), the group a group's session plays in it (absent: none), the purpose its start named (absent: none), its state, when it started and ended, and the turn that started it (null: none). */
 export interface JobRead {
   id: string;
   plays: string | null;
+  group?: string;
   for?: string;
   state: JobState;
   started: number;
@@ -120,4 +124,40 @@ export function waitingOf(record: CastRecord, characters: readonly Character[], 
 /** The turns RPE played on the reading's path after the one at `index`, the turn read included. */
 export function turnsSince(at: CastAt, played: ReadonlySet<string>, index: number): number {
   return at.turns.filter((t, i) => i > index && played.has(t)).length;
+}
+
+/** What a record holds that its own agent is to put in order: what waits to be taken in (`Waiting`), the carried files not filed, and how much is on its mind. */
+export interface RecordWaits extends Waiting {
+  /** The names of its carried files not yet filed (the `minds` notes among them while filing them would still carry or close anything). */
+  files: string[];
+  /** What is on its mind: how many things, their size in tokens as the chat counts them (absent where no count is at hand), and whether `cast.mindTokens` holds all of it whole. */
+  mind: { count: number; tokens?: number; whole: boolean };
+}
+
+/** How what is on a mind is sized: the chat's count of tokens, the size of a mind its own agent is handed whole (`cast.mindTokens`; null: all of it), and the clock its dates are written by. */
+export interface MindSize {
+  tokens: Tokens;
+  mindTokens: number | null;
+  clock: CastClock | null;
+}
+
+/**
+ * What waits on each of `characters`' records at the record's reading, the one count of it the route that starts the jobs, the Cast
+ * page, the Assistant's tool and `cast_query` read: what waits to be taken in, as `waitingOf` counts it; the carried files not filed;
+ * and what is on its mind, sized by `size` (null: no count at hand, and no mind is counted as grown). A mind is whole where all of it
+ * fits `cast.mindTokens`, each thing sized as its own agent is handed it (`mindSized`).
+ */
+export function recordWaits(record: CastRecord, characters: readonly Character[], played: ReadonlySet<string>, inHand: (character: Character) => readonly InHand[], size: MindSize | null): RecordWaits[] {
+  return waitingOf(record, characters, played, inHand).map((w) => {
+    const files = importedFiles(record, w.character.id).filter((f) => !isFiled(f)).map(fileName);
+    const mind = mindSized({ record, clock: size?.clock ?? null }, w.character.id, size?.tokens ?? (() => 0));
+    const tokens = mind.reduce((n, m) => n + m.tokens, 0);
+    const whole = size === null || size.mindTokens === null || tokens <= size.mindTokens;
+    return { ...w, files, mind: { count: mind.length, ...(size === null ? {} : { tokens }), whole } };
+  });
+}
+
+/** Whether anything waits on a record: a perception not taken in, a carried file not filed, or a mind grown past what is handed whole. */
+export function anyWaits(w: Pick<RecordWaits, "untaken" | "files" | "mind">): boolean {
+  return w.untaken.length > 0 || w.files.length > 0 || !w.mind.whole;
 }
