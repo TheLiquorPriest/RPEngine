@@ -84,7 +84,9 @@ async function query(args: JsonObject, call: CastCall): Promise<Reply> {
   if (args.history !== undefined && typeof args.history !== "boolean") return unreadable("history", args.history, [true, false]);
   if (args.skip !== undefined && !(typeof args.skip === "number" && Number.isInteger(args.skip) && args.skip >= 0)) return unreadable("skip", args.skip);
   if (args.how !== undefined && !(HOWS as readonly JsonValue[]).includes(args.how)) return unreadable("how", args.how, HOWS);
-  if (args.turn !== undefined && args.turn !== "this" && !(typeof args.turn === "number" && Number.isInteger(args.turn) && args.turn >= 0)) return unreadable("turn", args.turn);
+  // A reply's number is read as it was sent: a number, or its digits.
+  const asked = typeof args.turn === "string" && /^\s*\d+\s*$/.test(args.turn) ? Number(args.turn) : args.turn;
+  if (asked !== undefined && asked !== "this" && !(typeof asked === "number" && Number.isInteger(asked) && asked >= 0)) return unreadable("turn", args.turn);
   // A note is kept about a character for the Author, the keeper and the owner: an agent that plays a character, or a group of them, is given none of anyone's.
   const playing = call.agent.plays !== undefined;
   if (playing && part === "notes") return reply.line("notes_kept", { tool: call.tool }).fail();
@@ -100,11 +102,11 @@ async function query(args: JsonObject, call: CastCall): Promise<Reply> {
   const user = call.scope.user;
   // Asked of one turn: the turn at hand, or the turn of the reply with that number on this path.
   let turn: string | null = null;
-  if (args.turn === "this") {
+  if (asked === "this") {
     turn = call.scope.turn ?? null;
     if (turn === null) return reply.line("no_turn_here", { tool: call.tool }).fail();
-  } else if (typeof args.turn === "number") {
-    const message = args.turn;
+  } else if (typeof asked === "number") {
+    const message = asked;
     const { at } = reading.record;
     turn = at.turns.find((t) => at.replyOf(t) === message) ?? null;
     if (turn === null) return reply.line("no_reply", { message }).fail();

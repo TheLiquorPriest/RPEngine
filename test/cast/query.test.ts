@@ -71,6 +71,9 @@ describe("cast_query reads one turn", () => {
     const third = characters(dataOf(await b.call("cast_query", { turn: reply[2] ?? -1 }, null)));
     expect(Object.keys(third)).toEqual(["Mira"]);
     expect(textsOf(third.Mira?.mind)).toEqual(["A letter is overdue."]);
+    // The same reply by its digits: an argument is read in whatever shape it was sent.
+    expect(dataOf(await b.call("cast_query", { turn: `${reply[1]}` }, null))).toEqual(data);
+    expect(dataOf(await b.play("cast_query", { turn: ` ${reply[1]} ` }, null))).toEqual(data);
   });
 
   test("with a who, that character's parts as they always are, of the turn only, and with no sources and no base", async () => {
@@ -114,10 +117,11 @@ describe("cast_query reads one turn", () => {
     expect(none.error).toBe(true);
     expect(texts(none)).toEqual(["There is no reply 99 on this path, so no turn is read by that number."]);
     expect(wordsFromFiles(none)).toBe(true);
+    expect(texts(await b.call("cast_query", { who: "Mira", turn: "99" }, null))).toEqual(texts(none));
     // A reply after the turn a call is made in is not on the path it reads.
     const early = await b.call("cast_query", { turn: reply[2] ?? -1 }, castAt(b.t.s, CHAT, null).turns[0] ?? null);
     expect(texts(early)).toEqual([`There is no reply ${reply[2]} on this path, so no turn is read by that number.`]);
-    for (const turn of ["last", -1, 1.5, true]) {
+    for (const turn of ["last", -1, 1.5, true, "-1", "1.5", "4x", ""]) {
       const bad = await b.call("cast_query", { turn }, null);
       expect(bad.error).toBe(true);
       expect(texts(bad)).toEqual([`turn cannot be read: you sent ${JSON.stringify(turn)}.`]);
