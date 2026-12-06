@@ -4,7 +4,7 @@ What each published build of RPE added, changed and mended, newest first, in the
 
 ## 3.2.2.4.00 "Drogo" (alpha), 6 Dec 2026
 
-Carries RPH 1.2.2.4.02, a patch of "Michel Delving".
+Carries RPH 1.2.2.4.03, a patch of "Michel Delving".
 
 **Added**
 
@@ -48,6 +48,7 @@ Carries RPH 1.2.2.4.02, a patch of "Michel Delving".
 - A job's report was its answer to a reminder that reached it as it ended; an agent now ends again on its report.
 - **A session grew by one more copy of anything its agent brought back into its window**, at every later call. It is there once.
 - Taking in for a member of a group, from the Cast page or through the Assistant, started a session of that member's own beside its group's.
+- An agent that spoke into a shared window with nobody else in it, and waited for an answer, waited until you spoke there or stopped the turn. It is told at once that its words woke nobody.
 
 **To know before you update**
 
