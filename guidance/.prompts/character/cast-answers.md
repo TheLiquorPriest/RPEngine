@@ -31,4 +31,5 @@ more_memories: {{count}} more memories touch {{cue}}. Recall again with skip {{s
 top_left: The top of your mind holds {{limit}} at most, so {{count}} slipped down out of it to make room, the weakest first: {{ids}}. They are still memories; recall brings them back.
 recall_not_kept: The story allows no change to the {{lane}} lane to be written, so remembering changed nothing: no memory was strengthened{{#top}} and none was kept at the top of your mind{{/top}}. What touches the cue is shown as it stands.
 no_entries_sent: Nothing was set: send what is on your mind as a list of entries.
+mind_holds: Your mind now holds {{count}} {{#one}}thing{{/one}}{{^one}}things{{/one}}, {{tokens}} tokens{{#added}}; this call added {{added}}{{/added}}{{#changed}}, changed {{changed}}{{/changed}}{{#dropped}}, took off {{dropped}}{{/dropped}}.
 no_relationships_sent: Nothing was set: send the people you feel something about as a list.

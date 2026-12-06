@@ -18,4 +18,4 @@ arguments:
   memories.precision: "How exact it is: exact, approximate, vague or unknown."
   memories.standing: "How sure it is: established, proposed or assumed."
 ---
-Commits to memory what you lived, as many memories as you need at once. A memory belongs to the moment it was made in: if that moment is told again differently, or taken back, the memory goes with it. You are told each memory's id; where the answer is short, the rest of it is kept where it says.
+Commits to memory what you lived, as many memories as you need at once. This is where what happened is kept: a memory holds an event as you lived it, and nothing else of yours does. What it leaves you feeling, wanting or meaning to do now is on your mind (mind_set), and goes from there when it is no longer so; the memory stays. A memory belongs to the moment it was made in: if that moment is told again differently, or taken back, the memory goes with it. You are told each memory's id; where the answer is short, the rest of it is kept where it says.
