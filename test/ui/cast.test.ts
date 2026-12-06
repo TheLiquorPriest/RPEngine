@@ -139,7 +139,7 @@ describe("the Cast page", () => {
     const opened = { list: CAST, open: ODILE.id, character: ODILE_RECORD };
     const first = view(opened);
     expect(section(first.tree, "waits")).toContain("1 perception not taken in, 1 carried file not filed · 2 on its mind, 40 tokens");
-    expect(section(first.tree, "waits")).toContain("This runs as a job on your account.");
+    expect(section(first.tree, "waits")).toContain("The agent that plays this character takes in what it has perceived and not taken in, files what an earlier build left with it into its memories and what it feels for people, and goes through everything on its mind: what is live stays, what happened is kept as a memory, what is settled comes off. Nothing it lived is lost, and the files stay on its record. This runs as a job on your account.");
     press(first.tree, "Put in order");
     expect(first.pressed).toEqual([["in order", "ask"]]);
 
