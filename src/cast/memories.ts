@@ -14,6 +14,7 @@
 // all is answered whole, and nothing is written.
 
 import type { JsonObject } from "rp-harness/contract";
+import type { ReadContext } from "../engine/registry";
 import type { Reply } from "../iface/kit";
 import type { Provenance, Stamp } from "../iface/source";
 import { isRecord } from "../shared/json";
@@ -22,6 +23,8 @@ import { dimmedOf, memoriesNow, type MemoryNow, strongestFirst, touches, weightO
 import { type CastWrite, dreamItemId, writeCast } from "./record";
 import { CHARACTER_STAMP, PROVENANCE_READS, readOwnSource, sourceLines, sourceShown, stampOn } from "./source";
 import { playsGroup } from "./ensemble";
+import { minds } from "./knowledge";
+import { storyTimeBefore } from "./refs";
 import { listOf, nearOwn, notAnItem, ownIds, readFields, type Self, selfOr, strangers, unchecked } from "./self";
 import { CAST_LANE, ignoredOf, type ItemRead, type Kind, leftOut, needed, type Reads, refused } from "./update";
 
@@ -46,7 +49,7 @@ const MEMORY_FIELDS = ["text", "gist", "weight", "tone", "who", "about"];
 
 /** `who`: for an ensemble's agent, the member a call acts for (`selfOr`); a character's names it alone, or leaves it out. */
 const RECALL_READS: Reads = { reads: ["cue", "skip", "top", "who"], needs: ["cue"], newNeeds: [] };
-const MEMORY_READS: Reads = { reads: ["id", ...MEMORY_FIELDS, "from", "top", "taken", ...PROVENANCE_READS], needs: [], newNeeds: ["text", "gist"] };
+const MEMORY_READS: Reads = { reads: ["id", ...MEMORY_FIELDS, "from", "top", "taken", "when", ...PROVENANCE_READS], needs: [], newNeeds: ["text", "gist"] };
 const REFLECT_READS: Reads = { reads: ["from", ...MEMORY_FIELDS, "growth", "top", ...PROVENANCE_READS], needs: ["from", "text", "gist"], newNeeds: [] };
 const DREAM_READS: Reads = { reads: ["keep", "fade", "connect", "who", ...PROVENANCE_READS], needs: [], newNeeds: [] };
 const CONNECTION_READS: Reads = { reads: ["memories", ...MEMORY_FIELDS, ...PROVENANCE_READS], needs: ["memories", "text", "gist"], newNeeds: [] };
@@ -163,6 +166,12 @@ async function remember(args: JsonObject, call: CastCall): Promise<Reply> {
   if (self === null) return reply;
   const items: ItemRead[] = [];
   const writes: CastWrite[] = [];
+  // The story time a `when` gives, read against the world the call reads; none where the chat plays no world the store can read.
+  let world: ReadContext | null | undefined;
+  const whenOf = (said: string): number | null => {
+    world ??= minds(call);
+    return world === null ? null : storyTimeBefore(world, said);
+  };
   /** Which memory of the call each write of a memory is, by the write's place among the writes: a receipt names each id by it. */
   const numbered = new Map<number, number>();
   for (const [i, raw] of list.entries()) {
@@ -175,9 +184,9 @@ async function remember(args: JsonObject, call: CastCall): Promise<Reply> {
     const it: ItemRead = { n, op: "memory", fatal: [], unread: [], ignored: ignoredOf(given, MEMORY_READS.reads) };
     items.push(it);
     const value: JsonObject = {};
-    readFields(call, it, given, { id: "name", ...memoryKinds(call.settings), from: "texts", top: "flag", taken: "texts" }, value);
+    readFields(call, it, given, { id: "name", ...memoryKinds(call.settings), from: "texts", top: "flag", taken: "texts", when: "text" }, value);
     readOwnSource(call, it, given);
-    const { id, taken, ...fields } = value;
+    const { id, taken, when, ...fields } = value;
     if (id !== undefined && strangers(self, "memory", [id]).length > 0) {
       it.fatal.push({ line: "unknown_id", fields: { n, op: "memory", who: self.character.name, part: "memory", id: JSON.stringify(id), near: nearOwn(self, "memory", String(id)) } });
       continue;
@@ -190,6 +199,16 @@ async function remember(args: JsonObject, call: CastCall): Promise<Reply> {
         fields.from = from;
         moment = earliestOf(self, from);
       } else delete fields.from;
+    }
+    // A new memory that names no perception, of something before now: of the story time its `when` gives, the words kept beside it. One
+    // that names perceptions is of theirs, whatever `when` says. Words the calendar does not read leave it of now, and are said.
+    if (typeof when === "string" && moment === undefined && id === undefined) {
+      const at = whenOf(when);
+      if (at === null) it.unread.push({ line: "own_when_unread", fields: { n, when, who: self.character.name }, kept: true });
+      else {
+        moment = at;
+        fields.when = when;
+      }
     }
     const only = taken !== undefined && Object.keys(fields).length === 0;
     if (only) {

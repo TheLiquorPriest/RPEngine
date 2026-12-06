@@ -202,6 +202,39 @@ describe("a character's memory", () => {
     expect(await growth()).toEqual([expect.objectContaining({ proposed: false, text: "Reads every seal before he passes a letter on." })]);
   });
 
+  test("a memory with when, naming no perception, stands at the story time it gives with its words kept; one the calendar cannot read is of now, and said; one that names perceptions keeps their moment", async () => {
+    const b = await openBench();
+    const seen = await bram(b);
+    const perceived = b.t.record().items.get(seen)?.at;
+    await days(b, 12);
+    const turn = await b.t.begin();
+    const at = b.t.s.headState("chat-a").state.world.clock;
+    const r = await b.call(
+      "remember",
+      {
+        memories: [
+          { text: "My aunt handed me the inn's keys and left for the coast.", gist: "The keys.", when: "ten days ago" },
+          { text: "The reeve's first visit.", gist: "The reeve.", when: "a while ago" },
+          { text: "She went pale at the letter.", gist: "She went pale.", from: [seen], when: "ten days ago" },
+        ],
+      },
+      turn.id,
+      BRAM,
+    );
+    expect(r.error).toBeUndefined();
+    expect(wordsFromFiles(r)).toBe(true);
+    expect(r.reports).toEqual(["Memory 2: a while ago is not a time the story's calendar reads, so the memory is kept as of now. Write it again with its id and a when the calendar reads (a date, a day and an hour, or how long ago) to set it where it belongs."]);
+    await b.t.tie(turn);
+    const keys = now(b).get("The keys.");
+    expect(keys?.item.at).toBe(at - 10 * DAY);
+    expect(keys?.item.fields.when).toBe("ten days ago");
+    expect(keys?.tier).toBe("long");
+    expect(now(b).get("The reeve.")?.item.at).toBe(at);
+    expect(now(b).get("The reeve.")?.item.fields).not.toHaveProperty("when");
+    expect(now(b).get("She went pale.")?.item.at).toBe(perceived ?? -1);
+    expect(now(b).get("She went pale.")?.item.fields).not.toHaveProperty("when");
+  });
+
   test("a perception is taken in by a memory that names it or by the mark that nothing is to be remembered; a mind entry or a relationship that names it takes nothing in", async () => {
     const b = await openBench();
     const first = await bram(b);
