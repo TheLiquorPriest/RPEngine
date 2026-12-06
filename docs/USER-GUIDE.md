@@ -312,10 +312,9 @@ A person's sheet shows where they are, or **Last seen** (from Cast life 2); thei
 
 ### Story
 
-**Story** has four tabs.
+**Story** has three tabs.
 
 - **Quests**: quests, puzzles, secrets and agendas, sorted into **Active**, **Done** and **Failed**, each with its stage and objectives. A quest's sheet shows where it stands, **Stages gone by** (each stage the quest has been moved past, with whether it was done or failed and why, as the Author gave it), its objectives, each marked done or not yet, what you have learned, and its hints, which stay closed until you open them one at a time (**Show a hint**, then **Show another hint**); opening one is done at once, with Undo. When what moves a quest on has happened, its sheet says so, and the Author moves the quest on at its next turn. Only what you know is shown. To answer a puzzle, say it in the chat. The quests as the Author keeps them, secrets and all, are on the [Quests page](#places-and-quests).
-- **What you know**: the facts your character holds, newest first, while the chat tracks who knows what (**Track who knows what**, `secrets.tracked`, on as shipped): each with how you came by it (**Told by** someone, **You saw it**, **From the start**, **You worked it out**, **A guess**) and since when, and badges for a suspicion, an open question or what you make of it.
 - **Journal**: what each turn recorded that your character may know, newest first, and what took no effect and why, filtered by **All**, **Notes & montages** or **Not applied**. It reads the newest 100 turns at a time (**Turns the Journal reads at a time**, `taps.journalPage`). **Save to lore…** keeps the latest reply, or a part of the chat you select or paste, as a lore entry in the world's draft in Build.
 - **Calendar**: the date and the clock, today's holidays and what is coming up, with **Pause clock** or **Resume clock**.
 
@@ -860,7 +859,7 @@ What the Author chose and each phase it entered are on Live and on the turn's pa
 
 ### Tools and their guides
 
-Each agent's definition lists the tools it holds (`tools:`), and their descriptions go with every call it makes. The rest it reaches by search: `tool_search` finds a tool and `tool_use` calls it, unless its header puts that tool's family out of its reach (`out_of_reach:`). The Agents page shows, for each agent, its list with each tool's size, the families it reaches and those out of its reach. A list larger than **Size of an agent's tool list** (`tools.fixedTokens`, 9,500 tokens as shipped) is marked on the Agents page and still sent whole: the size is advice, never a cap, and the tools that write the reply, which every lead holds, are not counted against it.
+Each agent's definition lists the tools it holds (`tools:`), and their descriptions go with every call it makes. The rest it reaches by search: `tool_search` finds a tool and `tool_use` calls it, unless its header puts that tool's family out of its reach (`out_of_reach:`). The Agents page shows, for each agent, its list with each tool's size, the families it reaches and those out of its reach. A list larger than **Size of an agent's tool list** (`tools.fixedTokens`, 10,000 tokens as shipped) is marked on the Agents page and still sent whole: the size is advice, never a cap, and the tools that write the reply, which every lead holds, are not counted against it.
 
 A long description is cut to what a call needs and ends by naming its **guide**, a file beside it named `<tool>.guide.md` in `.tools/`: every word the description leaves out, with worked calls. An agent reads a guide whole with `tool_search` and its argument `guide`, before a call it has not made; a guide is never in an opening. The shipped tools with a guide are `world_apply`, `world_query`, `cast_query`, `cast_update`, `story_query`, `story_record`, `perceive`, `realities` (the guide `reality_open` and `travel` name too), `delegate`, `prompt`, `lore_read`, `file_write`, `task` and `window`. A guide is changed, replaced or written as any file; `tool_search` with a family's name gives that family's guide (`.tools/things.md` and the like).
 

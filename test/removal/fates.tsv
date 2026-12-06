@@ -727,14 +727,14 @@ src/packs/minds/core/intent.ts	removed	PlanSwap-10	classic	read by the classic m
 src/packs/minds/core/knowledge-channels.ts	kept	packs
 src/packs/minds/core/knowledge-section.ts	kept	packs
 src/packs/minds/core/knowledge.ts	kept	packs
-src/packs/minds/core/known.ts	kept	packs
+src/packs/minds/core/known.ts	removed	PlanSwap-9	ui	the view Play's What you know drew from, taken with the panel
 src/packs/minds/core/lint.ts	kept	packs
 src/packs/minds/core/section.ts	kept	packs
 src/packs/minds/core/state.ts	kept	packs
 src/packs/minds/ui/gm.tsx	removed	PlanSwap-9	ui	GM mode's Minds tab, drawn only by GM mode
-src/packs/minds/ui/index.ts	kept	packs
-src/packs/minds/ui/known.tsx	kept	packs
-src/packs/minds/ui/ops.ts	kept	packs
+src/packs/minds/ui/index.ts	removed	PlanSwap-9	ui	the minds pack's UI registration, whose one panel, What you know, is taken from Play
+src/packs/minds/ui/known.tsx	removed	PlanSwap-9	ui	Play's What you know panel, taken from Play
+src/packs/minds/ui/ops.ts	removed	PlanSwap-9	ui	the minds panel's edit controls (pin, notes, commitments, plans, intents, holdings), imported by nothing; no request takes a mind edit now
 src/packs/minds/ui/run.tsx	removed	PlanSwap-9	ui	GM mode's minds run, drawn only by its Minds tab
 src/packs/orgs/core/access.ts	kept	packs
 src/packs/orgs/core/actions.ts	kept	packs

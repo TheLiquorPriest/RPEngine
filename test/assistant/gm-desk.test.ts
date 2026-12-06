@@ -12,7 +12,7 @@ afterEach(async () => {
   for (const b of beds.splice(0)) await b.close();
 });
 
-const TOOLS = ["gm_read", "gm_edits_list", "gm_edit", "gm_edit_undo", "gm_time", "gm_mind_edit", "gm_routine_change", "gm_marker"];
+const TOOLS = ["gm_read", "gm_edits_list", "gm_edit", "gm_edit_undo", "gm_time", "gm_routine_change", "gm_marker"];
 
 async function bed(): Promise<TurnBed> {
   const b = await openTurnBed({ answers: [] });
@@ -141,12 +141,9 @@ test("a time control and a change to how the chat plays are edits of his, each w
   expect((await own()).realism.levels.gear).toBe(1);
 });
 
-test("the edits of a character's mind and of a routine go through the same one edit with its Undo, and a person's day is read", async () => {
+test("the edit of a routine goes through the same one edit with its Undo, and a person's day is read", async () => {
   const b = await bed();
   const offer = await talkOffer(b, TALK_OF_CHAT);
-  const mind = await offer.call("gm_mind_edit", { ops: [{ op: "mind_pin", entity: "bram", level: "live" }] });
-  expect(mind?.error).toBeUndefined();
-  expect(receiptOf(mind).changes.length).toBeGreaterThan(0);
   const routine = await offer.call("gm_routine_change", { ops: [{ op: "routine_follow", entity: "bram", mode: "no_invitations" }] });
   expect(routine?.error).toBeUndefined();
   expect(receiptOf(routine).changed).toEqual([`edit ${(dataOf(routine)[0] as { undo: string }).undo}`]);
@@ -159,5 +156,5 @@ test("the edits of a character's mind and of a routine go through the same one e
   expect(JSON.stringify(await changed())).toContain("bram");
   expect((await offer.call("gm_edit_undo", { edit: (dataOf(routine)[0] as { undo: string }).undo }))?.error).toBeUndefined();
   expect(JSON.stringify(await changed())).not.toContain("bram");
-  expect(((dataOf(await offer.call("gm_edits_list"))[0]) as { edits: unknown[] }).edits).toHaveLength(1);
+  expect(((dataOf(await offer.call("gm_edits_list"))[0]) as { edits: unknown[] }).edits).toHaveLength(0);
 });

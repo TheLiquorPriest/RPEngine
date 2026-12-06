@@ -1430,34 +1430,6 @@ export const MINDS_OUTLET = "lre_minds";
 export const KNOWLEDGE_SLOT = "knowledge";
 export const KNOWLEDGE_OUTLET = "lre_knowledge";
 
-// ---------------------------------------------------------------- Play → What you know
-
-/** Play's What you know panel (DESIGN §24.11). */
-export const KNOWN_PANEL = "minds.known";
-
-/** One fact the player character holds, as What you know shows it: its claim, how and since when, what they make of it, and whom they keep it from, by name. */
-export interface KnownItem {
-  /** The row's key: opaque, never the fact's id, which may name a secret track or lore entry (DESIGN §7). */
-  key: string;
-  claim: string;
-  how: HoldingHow;
-  byName: string | null;
-  sinceText: string;
-  belief: HoldingBelief;
-  confidence: number;
-  /** Held less surely than the user's threshold. */
-  suspicion: boolean;
-  /** The fact is an open question. */
-  open: boolean;
-  keptFrom: string[] | "everyone" | null;
-}
-
-/** What you know: whether the chat tracks knowledge, and the player character's holdings, newest first. */
-export interface KnownView {
-  tracking: boolean;
-  items: KnownItem[];
-}
-
 // ---------------------------------------------------------------- the GM view and its controls
 
 /** One character in the GM view's minds panel (DESIGN §24.9): everything, secrets included. */

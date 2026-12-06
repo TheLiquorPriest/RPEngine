@@ -1,7 +1,7 @@
 // The Assistant's `gm_desk` family: what the user does on the GM page, for a user who asks the Assistant to do it. The reads are the GM
 // view of the chat (everything as it stands, secrets included), a person's day and
 // the edits he made; the writes are the page's own edits, each one edit of his with its Undo: the operations (a field, a spawn, a
-// money correction, an organization, a track's stage, a character's mind, a routine), a time control, and what the chat plays by from
+// money correction, an organization, a track's stage, a routine), a time control, and what the chat plays by from
 // now on. Each calls the service the GM routes call (`src/play/desk.ts`), which the play area gives once its routes are made. There is
 // no tool that runs the minds: this build has no route that does (`src/ui/kept/calls/`: `lre.minds` is served by none). Words:
 // `.tools/<tool>.md`, `.tools/gm_desk.md`, `.prompts/gm_desk-answers.md`.
@@ -174,8 +174,8 @@ function edited(call: AssistantCall, done: { applied: boolean; undo: string | nu
   return receipt(reply.line(line.done, { ...fields, undo: done.undo, words: done.words, has_words: done.words !== "", reports: done.reports.join(" "), has_reports: done.reports.length > 0 }).data({ undo: done.undo, reports: done.reports }), { changed: [`edit ${done.undo}`], changes: done.units });
 }
 
-/** The tools that edit by operations: the one call, which the three tools' own words tell apart. */
-function editing(name: "gm_edit" | "gm_mind_edit" | "gm_routine_change", example: JsonObject): AssistantSpec {
+/** The tools that edit by operations: the one call, which the two tools' own words tell apart. */
+function editing(name: "gm_edit" | "gm_routine_change", example: JsonObject): AssistantSpec {
   return {
     name,
     tier: "write",
@@ -330,7 +330,6 @@ export const family: AssistantFamily = {
     editing("gm_edit", { ops: [{ op: "set", entity: "danny_okafor", field: "mood", value: "calm" }] }),
     gmEditUndo,
     gmTime,
-    editing("gm_mind_edit", { ops: [{ op: "mind_pin", entity: "danny_okafor", level: "live" }] }),
     editing("gm_routine_change", { ops: [{ op: "routine_follow", entity: "danny_okafor", mode: "no_invitations" }] }),
     gmMarker,
   ],

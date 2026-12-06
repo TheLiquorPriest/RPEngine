@@ -18,6 +18,7 @@ export type CoverageRow = { readonly tools: readonly string[] } | { readonly exc
 export type Coverage = { readonly [T in RequestType]: [OpsOf<T>] extends [never] ? CoverageRow : { readonly [O in OpsOf<T> & string]: CoverageRow } };
 
 const PATCHED = "lre_edit's JSON Patch (the patch op) writes any item or part of the draft, all of it or none and at the version read, which this one-item save of Build's forms can't promise";
+const NO_MINDS_ROUTE = "A GM's Run minds now and its progress: no route serves it in this build, where the cast record keeps the minds, so there is nothing for a tool to send.";
 
 export const COVERAGE: Coverage = {
   "lre.hello": { excluded: "The connection's own handshake, sent once as it opens (naming this client and checking the agent API): every live tool rides on it." },
@@ -43,11 +44,6 @@ export const COVERAGE: Coverage = {
     spawn: { tools: ["lre_gm_edit"] },
     despawn: { tools: ["lre_gm_edit"] },
     restore: { tools: ["lre_gm_edit"] },
-    mind_pin: { tools: ["lre_gm_edit", "lre_mind_edit"] },
-    mind_refresh: { tools: ["lre_gm_edit", "lre_mind_edit"] },
-    mind_memory: { tools: ["lre_gm_edit", "lre_mind_edit"] },
-    mind_intent: { tools: ["lre_gm_edit", "lre_mind_edit"] },
-    mind_knowledge: { tools: ["lre_gm_edit", "lre_mind_edit"] },
     routine_follow: { tools: ["lre_gm_edit", "lre_routine_edit"] },
     routine_block: { tools: ["lre_gm_edit", "lre_routine_edit"] },
     schedule_override: { tools: ["lre_gm_edit", "lre_routine_edit"] },
@@ -58,12 +54,12 @@ export const COVERAGE: Coverage = {
     org: { tools: ["lre_gm_edit"] },
   },
   "lre.gm": { tools: ["lre_gm"] },
-  "lre.gm.part": { tools: ["lre_gm", "lre_minds", "lre_orgs"] },
+  "lre.gm.part": { tools: ["lre_gm", "lre_orgs"] },
   "lre.chat.export": { tools: ["lre_sandbox_open"] },
   "lre.sections": { tools: ["lre_sections"] },
   "lre.marker": { tools: ["lre_marker", "lre_upgrade"] },
   "lre.keep": { tools: ["lre_keep"] },
-  "lre.minds": { run: { tools: ["lre_minds_run"] }, cancel: { tools: ["lre_minds_cancel"] }, status: { tools: ["lre_minds"] } },
+  "lre.minds": { run: { excluded: NO_MINDS_ROUTE }, cancel: { excluded: NO_MINDS_ROUTE }, status: { excluded: NO_MINDS_ROUTE } },
   "lre.routine": { day: { tools: ["lre_day"] }, changed: { tools: ["lre_routine_changes"] } },
   "lre.character": { get: { excluded: "The Character page's and sheet's read, shaped for their pickers: lre_draft reads the same person from the draft and lre_gm from the chat, with nothing this view adds that a tool needs." } },
   "lre.things": {

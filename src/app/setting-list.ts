@@ -168,7 +168,7 @@ const HARNESS_WORDS: Readonly<Record<string, { readonly name: string; readonly a
  */
 export const HARNESS_DEFAULTS: Readonly<Record<string, JsonValue>> = {
   // The shipped definitions' lists as they now are, the reply's tools left out (`toolMark`), with room to spare.
-  "tools.fixedTokens": 9_500,
+  "tools.fixedTokens": 10_000,
 };
 
 /**
