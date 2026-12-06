@@ -90,7 +90,7 @@ describe("perceive", () => {
     expect(knowersOf(minds(b) as never, SECRET)).toEqual(["odile"]);
     expect(heldSecrets(minds(b), "odile").lore).toEqual([SECRET_LIVE]);
     for (const other of ["bram", "wren", "tam"]) expect(heldSecrets(minds(b), other).lore).toEqual([]);
-    expect(await knowledge(b, "Odile")).toEqual([expect.objectContaining({ secret: SECRET, told_by: "Bram" })]);
+    expect(await knowledge(b, "Odile")).toEqual([expect.objectContaining({ secret: SECRET, told_by: "Bram" }), expect.objectContaining({ fact: SECRET, held: true, learned: "told", told_by: "Bram" })]);
 
     await b.t.tie(await b.t.swipe());
     expect(knowersOf(minds(b) as never, SECRET)).toEqual([]);
@@ -117,7 +117,11 @@ describe("perceive", () => {
     expect(r.error).toBeUndefined();
     await b.t.tie(third);
     expect(heldSecrets(minds(b), "odile").lore).toEqual([SECRET_LIVE]);
-    expect((await knowledge(b, "Odile")).map((k) => k.text ?? k.secret)).toEqual(["The reeve is a forger.", SECRET]);
+    expect((await knowledge(b, "Odile")).map((k) => [k.text ?? k.secret, k.held === true])).toEqual([
+      ["The reeve is a forger.", false],
+      [SECRET, false],
+      ["The reeve forged the seal.", true],
+    ]);
   });
 
   test("the player's character, cast, can be made a secret's holder: the secret is no longer kept from the player", async () => {

@@ -15,14 +15,14 @@
 
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { CastMemberRow, CastReply, BaseDocument, CharacterListName, CharacterReply, DefinitionRun, EntryRow, EntryCounts, EntryItems, CastStrikeReply, CastRole, JobView, MemoryBand, PerceptionRecordReply } from "../../shared/api";
+import type { CastMemberRow, CastReply, BaseDocument, CarriedKnowledgeRow, CharacterListName, CharacterReply, DefinitionRun, EntryRow, EntryCounts, EntryItems, CastStrikeReply, CastRole, JobView, KnowledgeItems, MemoryBand, PerceptionRecordReply } from "../../shared/api";
 import { groupKey } from "../../shared/cast-group";
 import { isRecord } from "../../shared/json";
 import { useApp } from "../app";
 import { Badge, Banner, Button, Disclosure, Empty, PageHeader, Pre, Row, SearchField, Section } from "../../frontend/components";
 import { isJoined, replyOf, type RpeClient } from "../client";
 import { onChatChange } from "../live-watch";
-import { EntryCard, type EntryCardProps, type StrikeAsk, writeWords } from "../records";
+import { EntryCard, type EntryCardProps, Fields, type StrikeAsk, writeWords } from "../records";
 import { counted, errorWords, num } from "../words";
 import type { PageEntry } from "../page-entry";
 import { KeptSlot } from "../kept/slot";
@@ -656,6 +656,9 @@ function MindsNotes(props: { notes: Record<string, unknown> }) {
   );
 }
 
+/** What the badge of a statement carried from an earlier build says when asked. */
+const CARRIED_HELP = "Recorded by an earlier build. It becomes an entry of its own, which you can change or strike, once this character's record is put in order.";
+
 /** The sections of the sheet, in its order (2.1.7). */
 export type SheetSection = "who" | "looks" | "speaks" | "past" | "wants" | "people" | "knows" | "remembers" | "owns" | "lore" | "notes" | "casting" | "session";
 
@@ -716,6 +719,30 @@ function CharacterView(props: CastViewProps & { character: CharacterReply }) {
   const dated = (entry: EntryRow) =>
     card(entry, entry.date === null ? entry.part : `${entry.part}, ${entry.date}`, waiting(entry) ? { marks: <Badge tone="warn">{`proposed: waits for the Author's decision since ${entry.message === null ? "this turn" : `message ${entry.message}`}`}</Badge> } : {});
   const pager = (id: CharacterListName, items: { total: number; before: number; after: number }) => <Pager id={id} items={items} skip={skip(id)} size={c.listed} onMore={props.onMore} />;
+  // A statement an earlier build holds that has no entry yet: listed after the entries, with nothing to change or strike.
+  const carriedCard = (k: CarriedKnowledgeRow, i: number) => (
+    <li key={`carried-${i}`} class="rpe-entry lre-stack" data-carried="true">
+      <span class="lre-inline rpe-wrap">
+        <span class="rpe-strong">{k.date === null ? "knowledge" : `knowledge, ${k.date}`}</span>
+        <Badge title={CARRIED_HELP}>carried</Badge>
+      </span>
+      <Fields fields={k.fields} />
+    </li>
+  );
+  const knowledge = (list: KnowledgeItems) => (
+    <div class="lre-stack" data-list="knowledge">
+      <span class="rpe-caption">{`Knowledge (${list.total})`}</span>
+      {list.items.length === 0 && list.carried.length === 0 ? (
+        <p class="lre-muted rpe-line">None.</p>
+      ) : (
+        <ul class="lre-stack rpe-plain">
+          {list.items.map(dated)}
+          {list.carried.map(carriedCard)}
+        </ul>
+      )}
+      {pager("knowledge", list)}
+    </div>
+  );
   const entries = (id: CharacterListName, title: string, list: EntryItems) => (
     <div class="lre-stack" data-list={id}>
       <span class="rpe-caption">{`${title} (${list.total})`}</span>
@@ -787,7 +814,7 @@ function CharacterView(props: CastViewProps & { character: CharacterReply }) {
     past: written("background") || c.history.total > 0,
     wants: c.mind.total > 0,
     people: c.relationships.total > 0,
-    knows: c.knowledge.total > 0 || c.perceptions.total > 0 || gaps.length > 0,
+    knows: c.knowledge.total > 0 || c.knowledge.carried.length > 0 || c.perceptions.total > 0 || gaps.length > 0,
     remembers: c.memories.total > 0 || c.character.waits.perceptions > 0,
     owns: c.character.person !== null || c.game !== null || c.away !== null,
     lore: c.sources.length > 0,
@@ -868,7 +895,7 @@ function CharacterView(props: CastViewProps & { character: CharacterReply }) {
       case "knows":
         return (
           <>
-            {entries("knowledge", "Knowledge", c.knowledge)}
+            {knowledge(c.knowledge)}
             <div class="lre-stack" data-list="perceptions">
               <span class="rpe-caption">{`Perceptions (${c.perceptions.total})`}</span>
               {c.perceptions.items.length === 0 ? (

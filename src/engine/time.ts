@@ -10,7 +10,7 @@ import { heldBy } from "../shared/finance";
 import { INTERRUPT_CLASSES } from "../shared/ids";
 import type { LedgerEvent, TimelapseEvent, TimelapseTarget } from "../shared/ledger";
 import { activitySpanEnd, type WorldDoc } from "../shared/world";
-import { calendarOf, clockAt, clockOfSeconds, clockOfStamp, clockPlus, clockSeconds, dateAt, formatClock, MINUTES_PER_DAY, nextTimeOfDay, parseHHMM, placeOffset, shortestSlot, slotIndexAt, slotStart, type Calendar } from "./calendar";
+import { calendarOf, clockAt, clockOfSeconds, clockOfStamp, clockPlus, clockSeconds, dateAt, dayIndexOf, formatClock, MINUTES_PER_DAY, nextTimeOfDay, parseHHMM, placeOffset, shortestSlot, slotIndexAt, slotStart, type Calendar } from "./calendar";
 import { ENGINE_EVENTS, readEngineSlice, signalOf, type Signal } from "./engine-pack";
 import type { ReadContext, Rejection } from "./registry";
 import type { Registry } from "./registry-impl";
@@ -483,6 +483,156 @@ export function writtenTime(cal: Calendar, now: number, said: string, offsetAt: 
   const offset = offsetAt(now);
   const local = now + offset;
   return (tomorrow ? clockAt(cal, dateAt(cal, local).dayIndex + 1, minute) : nextTimeOfDay(cal, local, minute)) - offset;
+}
+
+/** A calendar's names of one kind (months, weekdays), short and in full, each with its number from 0, as typed text is read. */
+function namesOf(short: readonly string[], full: readonly string[]): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const list of [short, full]) for (const [i, name] of list.entries()) if (!out.has(plain(name))) out.set(plain(name), i);
+  return out;
+}
+
+/** A pattern that matches any of `names`, the longest first. */
+const anyOf = (names: Iterable<string>): string => longestFirst([...names].map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+
+/** A date written as the engine shows one (`formatDay`, `formatClock`), in the calendar's own names: its weekday (optional), day, month and year; then, optionally, a time of day on a 12- or 24-hour clock. */
+function shownDate(cal: Calendar, said: string): { dayIndex: number; minute: number } | null {
+  const months = namesOf(cal.system.monthNames, cal.system.fullMonthNames);
+  const weekdays = namesOf(cal.system.weekdayNames, cal.system.fullWeekdayNames);
+  const words = said.toLowerCase().replace(/[^a-z0-9:\-]+/g, " ").trim();
+  const at = new RegExp(`^(?:(${anyOf(weekdays.keys())}) )?(\\d{1,2}) (${anyOf(months.keys())}) (-?\\d{1,6})(?: (?:at )?(\\d{1,2})(?::(\\d{2}))?(?::(\\d{2}))? ?(am|pm)?)?$`).exec(words);
+  if (at === null) return null;
+  const [, weekday, dayText, monthText, yearText, hourText, minuteText, secondText, half] = at;
+  const month = (months.get(monthText ?? "") ?? -1) + 1;
+  const year = Number(yearText);
+  const day = Number(dayText);
+  if (month < 1 || day < 1 || day > cal.system.monthLength(year, month)) return null;
+  const abs = cal.system.abs(year, month, day);
+  if (weekday !== undefined && weekdays.get(weekday) !== cal.system.weekday(abs)) return null;
+  let minute = 0;
+  if (hourText !== undefined) {
+    const hour = Number(hourText);
+    const within = Number(minuteText ?? 0);
+    const second = Number(secondText ?? 0);
+    if (within > 59 || second > 59) return null;
+    if (half !== undefined) {
+      if (hour < 1 || hour > 12) return null;
+      minute = (hour % 12) * 60 + within + (half === "pm" ? 720 : 0);
+    } else {
+      if (minuteText === undefined || hour > 23) return null;
+      minute = hour * 60 + within;
+    }
+    minute += second / 60;
+  }
+  return { dayIndex: abs - cal.epochAbs, minute };
+}
+
+/** The start of a part of the world's day named by its id or label, exactly; null for any other words. */
+function dayPartStart(cal: Calendar, words: string): number | null {
+  const part = cal.dayParts.find((p) => plain(p.id) === words || plain(p.label) === words);
+  return part === undefined ? null : parseHHMM(part.start);
+}
+
+/**
+ * The minute of a day a time written after the day is: a clock time or a part of the day, after "at", "in the" or "during the" or
+ * none ("Tuesday evening", "yesterday at 10pm"); after "at", an hour alone on the 24-hour clock ("on Tuesday at 9"). Null otherwise.
+ */
+function timeOnDay(cal: Calendar, words: string): number | null {
+  const hour = /^at (\d{1,2})$/.exec(words);
+  if (hour !== null) return Number(hour[1]) <= 23 ? Number(hour[1]) * 60 : null;
+  return writtenMinute(cal, words.replace(/^(?:at |in the |during the )/, "").replace(WRITTEN_LEAD, ""));
+}
+
+/** A span of the calendar's months or years ("two years", "a month"): how many of which; null for anything else. */
+function writtenCalendarSpan(words: string): { count: number; unit: "month" | "year" } | null {
+  const m = new RegExp(`^(${longestFirst(Object.keys(WRITTEN_COUNTS))}|\\d+) (month|year)s?$`).exec(words);
+  if (m === null) return null;
+  const count = WRITTEN_COUNTS[m[1] ?? ""] ?? Number(m[1]);
+  return count > 0 ? { count, unit: m[2] === "year" ? "year" : "month" } : null;
+}
+
+/**
+ * A time gone by as it is written, in minutes of the world's clock (`now`; `offsetAt` is the zone of the place it is read for, as
+ * `writtenTime`'s): a date as the engine shows one, in the calendar's own names ("Sat 1 Mar 2031, 8:00 AM", "1 March 2031"), or as a
+ * stamp (`YYYY-MM-DD HH:MM`), a date alone read as the start of that day; a span gone by ("two hours ago", "three days earlier",
+ * "a year before", "last week"), in the calendar's own months and years where it counts in those; "yesterday", "the day before
+ * yesterday" and a weekday in the calendar's own names ("Tuesday", "on Tue", "last Tuesday": the last such day before today, never
+ * today), each alone (its start) or with a clock time or a part of the day ("Tuesday evening", "on Tuesday at 9"); "today" and
+ * "earlier today" (its start), a part of the day this day ("this morning", "tonight"); and a clock time or a part of the day alone or
+ * after "last" ("last night"), as the last one before now. Null for words that are none of these, and for a time after now.
+ */
+export function writtenPast(cal: Calendar, now: number, said: string, offsetAt: (clock: number) => number = () => 0): number | null {
+  const offset = offsetAt(now);
+  const local = now + offset;
+  const today = dateAt(cal, local);
+  /** A local reading of the calendar's clock as the world's clock: what the place's zone makes of it. */
+  const world = (reading: number): number => reading - offsetAt(reading);
+  const read = ((): number | null => {
+    const stamp = clockOfStamp(cal, said);
+    if (stamp !== null) return world(stamp);
+    const date = /^\s*(-?\d{1,6})-(\d{2})-(\d{2})\s*$/.exec(said);
+    if (date !== null) {
+      const [year, month, day] = [Number(date[1]), Number(date[2]), Number(date[3])];
+      if (month < 1 || month > cal.system.months || day < 1 || day > cal.system.monthLength(year, month)) return null;
+      return world(clockAt(cal, dayIndexOf(cal, year, month, day), 0));
+    }
+    const shown = shownDate(cal, said);
+    if (shown !== null) return world(clockPlus(clockAt(cal, shown.dayIndex, 0), shown.minute));
+    const words = said
+      .toLowerCase()
+      .replace(/([ap])\.\s?m\.?/g, "$1m")
+      .replace(/[^a-z0-9:.]+/g, " ")
+      .replace(/\.+(?= |$)/g, "")
+      .trim()
+      .replace(/\b(?:a |an )?half (?:an? )?hour\b/g, "30 minutes")
+      .replace(/\b(?:a |an )?quarter (?:of )?(?:an? )?hour\b/g, "15 minutes");
+    // "Last week", "last month", "last year" are a week, a month and a year ago.
+    const lastSpan = /^last (week|month|year)$/.exec(words);
+    const gone = lastSpan !== null ? ["", `a ${lastSpan[1]}`] : /^(.+) (?:ago|earlier|before)$/.exec(words);
+    if (gone !== null) {
+      const length = gone[1] ?? "";
+      const span = writtenSpan(length);
+      if (span !== null) return clockPlus(now, -span);
+      const counted = writtenCalendarSpan(length);
+      if (counted === null) return null;
+      // The same day and time of a month or a year gone by, on the last day of a shorter month.
+      const back = counted.unit === "year" ? counted.count * cal.system.months : counted.count;
+      const index = today.year * cal.system.months + (today.month - 1) - back;
+      const year = Math.floor(index / cal.system.months);
+      const month = index - year * cal.system.months + 1;
+      const day = Math.min(today.day, cal.system.monthLength(year, month));
+      return world(clockPlus(clockAt(cal, dayIndexOf(cal, year, month, day), today.minuteOfDay), today.second / 60));
+    }
+    // A day before today, alone (its start) or with a clock time or a part of the day: yesterday, the day before it, or the last of a weekday.
+    const onDay = (day: number, time: string | undefined): number | null => {
+      const minute = time === undefined ? 0 : timeOnDay(cal, time);
+      return minute === null ? null : world(clockAt(cal, day, minute));
+    };
+    const yesterday = /^(the day before )?yesterday(?: (.+))?$/.exec(words);
+    if (yesterday !== null) return onDay(today.dayIndex - (yesterday[1] === undefined ? 1 : 2), yesterday[2]);
+    const weekdays = namesOf(cal.system.weekdayNames, cal.system.fullWeekdayNames);
+    const weekday = new RegExp(`^(?:on |last )?(${anyOf(weekdays.keys())})(?: (.+))?$`).exec(words);
+    if (weekday !== null) {
+      const wanted = weekdays.get(weekday[1] ?? "");
+      // The last such day before today, never today itself: as far back as one turn of the calendar's week.
+      for (let back = 1; wanted !== undefined && back <= cal.system.weekdayNames.length; back++) if (cal.system.weekday(cal.epochAbs + today.dayIndex - back) === wanted) return onDay(today.dayIndex - back, weekday[2]);
+      return null;
+    }
+    // Today, alone or "earlier today" (its start); a part of the day this day ("this morning", "tonight"), unread where it is still to come.
+    if (words === "today" || words === "earlier today") return world(clockAt(cal, today.dayIndex, 0));
+    const thisPart = words === "tonight" ? "night" : /^this (.+)$/.exec(words)?.[1];
+    if (thisPart !== undefined) {
+      const start = dayPartStart(cal, thisPart);
+      return start === null ? null : world(clockAt(cal, today.dayIndex, start));
+    }
+    // "Last night", "last evening": the last such part of the day to have begun, as the part alone is read.
+    const lastPart = /^last (.+)$/.exec(words)?.[1];
+    const minute = lastPart !== undefined ? dayPartStart(cal, lastPart) : writtenMinute(cal, words.replace(WRITTEN_LEAD, ""));
+    if (minute === null) return null;
+    const sameDay = clockAt(cal, today.dayIndex, minute);
+    return world(sameDay <= local ? sameDay : clockAt(cal, today.dayIndex - 1, minute));
+  })();
+  return read !== null && read <= now ? read : null;
 }
 
 // ---------------------------------------------------------------- timelapse

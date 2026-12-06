@@ -169,6 +169,21 @@ const entryItems = shape.named("EntryItems", "A list of entries, bounded: the ne
 const memoryItems = shape.named("MemoryItems", "A list of memories, bounded as the entries are.", shape.object({ items: shape.list(memoryRow), ...boundedFields }));
 const perceptionItems = shape.named("PerceptionItems", "A list of perceptions, bounded as the entries are.", shape.object({ items: shape.list(perceptionRow), ...boundedFields }));
 const fileItems = shape.named("MindFileItems", "A list of carried mind files, bounded as the entries are.", shape.object({ items: shape.list(mindFileRow), ...boundedFields }));
+const carriedKnowledgeRow = shape.named(
+  "CarriedKnowledgeRow",
+  "A statement of what the character knows that the older minds pack of an earlier build holds, and that marking its notes (`minds`) filed carries into an entry of its own: no entry yet, so no id, and nothing to change or strike.",
+  shape.object({
+    carried: field(shape.yesNo(), "Always true: recorded by an earlier build, not yet an entry."),
+    fields: field(shape.record(shape.json()), "Its fields as the entry will hold them: its words (`text`), how it was learned, who told it, whether it is believed and how surely, whom it is kept from, what it is about."),
+    date: field(nullable(T), "Story time it was learned, as the engine shows a time; null where none is kept or the chat shows none."),
+  }),
+);
+export type CastCarriedKnowledgeShown = Infer<typeof carriedKnowledgeRow>;
+const knowledgeItems = shape.named(
+  "KnowledgeItems",
+  "What the character knows: its entries, bounded as the entries are, then the statements an earlier build holds that are not entries yet (`carried`), each listed after them.",
+  shape.object({ items: shape.list(entryRow), ...boundedFields, carried: field(shape.list(carriedKnowledgeRow), "The statements carried from an earlier build that have no entry yet, in the order of their facts.") }),
+);
 
 const growthOver = shape.named(
   "GrowthOverBase",
@@ -200,7 +215,7 @@ export const characterReply = shape.named(
     mind: field(entryItems, "What is on its mind; the carried mind files are under `files`."),
     memories: memoryItems,
     relationships: entryItems,
-    knowledge: entryItems,
+    knowledge: knowledgeItems,
     history: entryItems,
     perceptions: perceptionItems,
     files: fileItems,

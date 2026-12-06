@@ -158,7 +158,7 @@ const REST_SAMPLE: JsonObject = { count: 1, one: true, tokens: 1, items: [{ id: 
 
 /**
  * The older minds pack's notes of a character (`carried.ts`) as the layout shows them: each note, commitment, witnessed thing and
- * the latest mind with its date in story time where the clock shows one, and the people and places they name by what the world calls
+ * the latest mind with its date in story time where the clock shows one, the counts of what filing them carries and closes, and the people and places they name by what the world calls
  * them now (the id where it holds none). Every word is the pack's own; none is added.
  */
 export function mindsShown(notes: JsonObject, ctx: ReadContext | null, clock: CastClock | null): JsonObject {
@@ -178,6 +178,8 @@ export function mindsShown(notes: JsonObject, ctx: ReadContext | null, clock: Ca
     const m = notes.mind;
     out.mind = { level: m.level ?? "", monologue: m.monologue ?? "", depiction: m.depiction ?? "", intent: m.intent ?? "", reactions: Array.isArray(m.reactions) ? m.reactions : [], ...(typeof m.mood === "string" ? { mood: m.mood } : {}), ...(placed(m.place) !== undefined ? { place: placed(m.place) as string } : {}), ...dated(m.at) };
   }
+  // How many statements of what they know marking the notes filed carries, and how many of their plans it closes (`CastRecord.items`).
+  for (const part of ["knows", "plans"] as const) if (isRecord(notes[part])) out[part] = notes[part];
   return out;
 }
 
@@ -495,7 +497,7 @@ export async function castViews(names: readonly string[], input: CastViewInput):
           sceneOf: input.scenes?.([...new Set(waiting.map((p) => perceivedTurn(p.item)))]) ?? new Map(),
           memories: memoriesNow(record, character.id, clock?.now ?? null, settings).map((m) => ({ tier: m.tier, tokens: size(memoryView(m, clock)) })),
           absent,
-          knowledge: ownKnowledge(reading, character.id).map(size),
+          knowledge: ownKnowledge(reading, character).map(size),
           history: ownHistory(reading, character.id).map(size),
           // Its old mind files are the `imported` view's to show or list, where that is given beside the outline.
           files: asked.includes("imported") && input.layouts.imported !== undefined ? [] : filesWaiting(reading, character.id, input.tokens),

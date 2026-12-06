@@ -19,6 +19,7 @@ import { castAt } from "./path";
 import { IMPORTED_KIND } from "./carried";
 import { importedText } from "./imported";
 import { type BaseVersion, type CastItem, CastRecord, type Character, chatLine } from "./record";
+import type { FactId } from "../shared/minds";
 import type { MemorySearch } from "./search";
 import type { BookReader, SecretFactOf } from "./secrets";
 import type { SourceReader, SourceState } from "./sources";
@@ -223,6 +224,8 @@ export interface CastDeps {
   books?: BookReader;
   /** Turns the id the lore shows a secret by (`e-112#2`, `w-31`) into the fact it is; without it only today's own forms of a fact id are read. */
   secretFact?: SecretFactOf;
+  /** The id the lore shows a secret's fact by (`e-112#2`, `w-31`; `world`: the chat's, for a world entry's), null for none; without it a held secret is shown by its fact alone. */
+  secretShown?: (user: string, fact: FactId, world?: string) => Promise<string | null>;
   /** Finds a character's memories by the words of a cue through the index file; without it, recall reads every memory. */
   search?: MemorySearch;
   /** What keeps the values each line of the answers part was last said with in a chat, for the Prompts preview; none: nothing is kept. */
