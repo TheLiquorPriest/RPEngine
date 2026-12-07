@@ -220,7 +220,7 @@ test("Put every record in order starts a job for each character a session plays 
   expect((await b.turns.harness.sessions.standing(USER, CHAT)).map((s) => s.key).sort()).toEqual([`character:${idOf(b, MARA)}`, "ensemble:the-lamp"]);
 
   // An extra named alone is started nothing: no session plays it.
-  expect(await press(b, { characters: [FEN] })).toEqual({ jobs: [], refused: [{ character: FEN, why: `No session plays ${FEN} on this path (cast as extra), and a record is put in order by the agent that plays the character. Cast ${FEN} as a principal, or as a supporting character with a group, first. No job was started.` }] });
+  expect(await press(b, { characters: [FEN] })).toEqual({ jobs: [], refused: [{ character: FEN, why: `No session plays ${FEN} on this path (cast as extra), and a record is put in order by the agent that plays the character. Cast ${FEN} as a principal or as a supporting character first. No job was started.` }] });
   expect(linesOf(await offer.call("cast_put_in_order", { characters: [FEN] }))).toEqual(["No job was started; the data says why for each character."]);
 });
 
