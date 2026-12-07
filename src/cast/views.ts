@@ -384,7 +384,7 @@ export async function castViews(names: readonly string[], input: CastViewInput):
       // answer as the reply, which holds only for a character with a session, where `cast.line` is on and its sheet trusts it.
       if (casting !== null) {
         const sheet = sheetSettings(db, input.user, chats, character.id);
-        // The session that plays it (`sessionOf`): none for a supporting character in no group, which the view then names none of.
+        // The session that plays it (`sessionOf`): its own, or its group's.
         const session = sessionOf(character, casting);
         fields = {
           ...head,

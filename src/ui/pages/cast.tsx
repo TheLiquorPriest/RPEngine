@@ -394,10 +394,10 @@ function dreamWords(waits: CastMemberRow["waits"]): string {
   return waits.dreamt === null ? "never dreamt" : `last dreamt${waits.dreamt.message === null ? "" : ` at message ${waits.dreamt.message}`}${waits.dreamt.date === null ? "" : `, ${waits.dreamt.date}`}`;
 }
 
-/** What waits for the agent that plays a character (its own, or its group's), in one line: the perceptions it has not taken in and when it last dreamt. Empty for one that is no principal and has nothing waiting. */
+/** What waits for the agent that plays a character (its own, or its group's), in one line: the perceptions it has not taken in and when it last dreamt. Empty, where nothing waits, for one no session of its own plays (`own`). */
 export function waitsWords(member: CastMemberRow): string {
   const { waits } = member;
-  if (member.casting?.as !== "principal" && waits.perceptions === 0) return "";
+  if (!waits.own && waits.perceptions === 0) return "";
   const held =
     waits.perceptions === 0
       ? "no perception waits to be taken in"
@@ -554,37 +554,36 @@ function InOrderPress(props: { members: readonly CastMemberRow[]; every: boolean
 }
 
 /**
- * What waits for the open character's own agent, and the presses: a principal's take-in, and for anyone a session plays, putting its
- * record in order. Read at the chat's newest turn only: at an earlier turn there is no press.
+ * What waits for the agent that plays the open character, and the presses: its take-in, where a session of its own plays it, and for
+ * anyone a session plays, putting its record in order. Read at the chat's newest turn only: at an earlier turn there is no press.
  */
 function WaitsSection(props: { member: CastMemberRow; at: string | null; takeIn: TakeInShown | null; onTakeIn(step: TakeInStep): void; inOrder: InOrderShown | null; onInOrder(step: TakeInStep): void }) {
   const { member } = props;
   const words = waitsWords(member);
-  // A principal with no perception waiting: the counts below say so, and of the line above only the dream is left, which joins them.
+  // One its own session plays with no perception waiting: the counts below say so, and of the line above only the dream is left, which joins them.
   const dreamAlone = words !== "" && member.waits.perceptions === 0;
   return (
     <Section id="waits" title="What waits on its record">
       {dreamAlone ? null : (
         <p class="rpe-line" data-waits>
-          {words === "" ? "It is no principal, and holds no perception it has not taken in." : words}
+          {words === "" ? "No session of its own plays it, and it holds no perception that has not been taken in." : words}
         </p>
       )}
       <p class="rpe-line" data-record-waits>
         {dreamAlone ? `${recordWords(member.waits)} · ${dreamWords(member.waits)}` : recordWords(member.waits)}
       </p>
-      {props.at !== null || words === "" || member.casting?.as !== "principal" ? null : <TakeInPress members={[member]} label="Have its agent take them in now" takeIn={props.takeIn} onTakeIn={props.onTakeIn} />}
+      {props.at !== null || words === "" || !member.waits.own ? null : <TakeInPress members={[member]} label="Have its agent take them in now" takeIn={props.takeIn} onTakeIn={props.onTakeIn} />}
       {props.at !== null || !member.waits.played ? null : <InOrderPress members={[member]} every={false} label="Put in order" help={IN_ORDER_HELP} inOrder={props.inOrder} onInOrder={props.onInOrder} />}
     </Section>
   );
 }
 
 /**
- * Above the cast's list: the principals who hold perceptions their own agents have not taken in, counted, with one press that starts a
- * job for each. A principal is the casting that is run as an agent of its own; another character's is started from its own page.
- * Nothing where no principal holds any.
+ * Above the cast's list: the characters a session of their own plays (`own`) who hold perceptions it has not taken in, counted, with
+ * one press that starts a job for each. A group's member is taken in with its group. Nothing where none holds any.
  */
 function WaitsForAll(props: { members: readonly CastMemberRow[]; takeIn: TakeInShown | null; onTakeIn(step: TakeInStep, who?: readonly string[]): void }) {
-  const holding = props.members.filter((m) => m.casting?.as === "principal" && m.waits.perceptions > 0);
+  const holding = props.members.filter((m) => m.waits.own && m.waits.perceptions > 0);
   if (holding.length === 0) return null;
   const perceptions = holding.reduce((n, m) => n + m.waits.perceptions, 0);
   const sized = holding.every((m) => m.waits.tokens !== undefined);
@@ -592,9 +591,9 @@ function WaitsForAll(props: { members: readonly CastMemberRow[]; takeIn: TakeInS
   // The press is for those it was asked for: who holds something may change under a confirm that is open.
   const asked = props.takeIn === null ? holding : holding.filter((m) => props.takeIn?.who.includes(m.name));
   return (
-    <Section id="waits-all" title="What waits for the principals' own agents">
+    <Section id="waits-all" title="What waits for the characters' own sessions">
       <p class="rpe-line" data-waits>
-        {counted(holding.length, "principal holds", "principals hold")} {counted(perceptions, "perception")} their own agents have not taken in{sized ? `, about ${counted(tokens, "token")}` : ""}.
+        {counted(holding.length, "character holds", "characters hold")} {counted(perceptions, "perception")} their own sessions have not taken in{sized ? `, about ${counted(tokens, "token")}` : ""}.
       </p>
       <TakeInPress
         members={asked.length === 0 ? holding : asked}
@@ -837,7 +836,7 @@ export const SHARES: Readonly<Record<CastRole, readonly SheetSection[]>> = {
 
 const SHARE_WORDS: Readonly<Record<CastRole, string>> = {
   principal: "A principal has the whole sheet, and a session of its own.",
-  supporting: "A supporting character has the short sheet: who they are in two lines, how they look, a few lines of their own, what they want, the people they meet, what they remember as their ensemble kept it, its group, and its ensemble's session.",
+  supporting: "A supporting character has the short sheet: who they are in two lines, how they look, a few lines of their own, what they want, the people they meet, what they remember as the session that plays them kept it, its group, and that session: its group's ensemble, or a session of its own while it is in no group.",
   extra: "An extra has its line; the gm's lane voices it.",
 };
 

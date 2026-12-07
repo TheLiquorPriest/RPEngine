@@ -107,11 +107,11 @@ describe("the Cast page", () => {
     const principal = { as: "principal" as const, pinned: false, line: null };
     const list = {
       ...CAST,
-      characters: CAST.characters.map((m, at) => ({ ...m, casting: m.casting ?? principal, waits: at === 0 ? { ...m.waits, perceptions: 412, tokens: 41000, batches: 2 } : { ...m.waits, perceptions: 3, tokens: 900, batches: 1 } })),
+      characters: CAST.characters.map((m, at) => ({ ...m, casting: m.casting ?? principal, waits: { ...m.waits, played: true, own: true, ...(at === 0 ? { perceptions: 412, tokens: 41000, batches: 2 } : { perceptions: 3, tokens: 900, batches: 1 }) } })),
     };
     const [first, second] = list.characters.map((m) => m.name) as [string, string];
     const shown = view({ list });
-    expect(section(shown.tree, "waits-all")).toContain("2 principals hold 415 perceptions their own agents have not taken in, about 41,900 tokens.");
+    expect(section(shown.tree, "waits-all")).toContain("2 characters hold 415 perceptions their own sessions have not taken in, about 41,900 tokens.");
     press(shown.tree, "Have their agents take them in now");
     expect(shown.pressed).toEqual([["take in", "ask", [first, second]]]);
 
@@ -130,8 +130,8 @@ describe("the Cast page", () => {
     expect(banners(done.tree).map((b) => b.title)).toEqual(["Job job-7 started", "Not started for everyone"]);
     expect(section(done.tree, "waits-all")).toContain(`${second}: Jobs are switched off.`);
 
-    // No principal holds anything: the list shows no such section. One who is no principal is started from its own page.
-    const quiet = view({ list: { ...CAST, characters: CAST.characters.map((m, at) => ({ ...m, casting: at === 0 ? null : m.casting, waits: { ...m.waits, perceptions: at === 0 ? 5 : 0 } })) } });
+    // None its own session plays holds anything: the list shows no such section.
+    const quiet = view({ list: { ...CAST, characters: CAST.characters.map((m, at) => ({ ...m, casting: at === 0 ? null : m.casting, waits: { ...m.waits, perceptions: at === 0 ? 5 : 0, ...(at === 0 ? { played: false, own: false } : {}) } })) } });
     expect(elements(quiet.tree).some((e) => e.props["data-section"] === "waits-all")).toBe(false);
   });
 
@@ -149,14 +149,14 @@ describe("the Cast page", () => {
     // A principal with none and one carried file: one line, the dream after the counts.
     expect(sheet({ ...ODILE, waits: { ...none, dreamt: { message: 6, date: "4 Thawmonth" } } })).toEqual(["0 perceptions not taken in, 1 carried file not filed · 2 on its mind, 40 tokens · last dreamt at message 6, 4 Thawmonth"]);
     // A supporting member of a group, and an extra, with none.
-    const member = { ...ODILE, casting: { as: "supporting" as const, pinned: false, line: null, group: "The Ferry" }, waits: { ...none, files: [] } };
-    expect(sheet(member)).toEqual(["It is no principal, and holds no perception it has not taken in.", "0 perceptions not taken in, 0 carried files not filed · 2 on its mind, 40 tokens"]);
-    expect(sheet({ ...member, casting: { as: "extra" as const, pinned: false, line: "A fisher." } })).toEqual(["It is no principal, and holds no perception it has not taken in.", "0 perceptions not taken in, 0 carried files not filed · 2 on its mind, 40 tokens"]);
+    const member = { ...ODILE, casting: { as: "supporting" as const, pinned: false, line: null, group: "The Ferry" }, waits: { ...none, files: [], own: false } };
+    expect(sheet(member)).toEqual(["No session of its own plays it, and it holds no perception that has not been taken in.", "0 perceptions not taken in, 0 carried files not filed · 2 on its mind, 40 tokens"]);
+    expect(sheet({ ...member, casting: { as: "extra" as const, pinned: false, line: "A fisher." }, waits: { ...member.waits, played: false } })).toEqual(["No session of its own plays it, and it holds no perception that has not been taken in.", "0 perceptions not taken in, 0 carried files not filed · 2 on its mind, 40 tokens"]);
     // In the list, a principal with none reads so.
     expect(view({ list: { ...CAST, characters: [{ ...ODILE, waits: none }] } }).text).toContain(" · no perception waits to be taken in · never dreamt");
   });
 
-  test("an opened character a session plays shows what waits on its record and Put in order with its help; the press asks first, then says what was started; the take-in press is a principal's alone", () => {
+  test("an opened character a session plays shows what waits on its record and Put in order with its help; the press asks first, then says what was started; the take-in press is for one a session of its own plays", () => {
     const opened = { list: CAST, open: ODILE.id, character: ODILE_RECORD };
     const first = view(opened);
     expect(section(first.tree, "waits")).toContain("1 perception not taken in, 1 carried file not filed · 2 on its mind, 40 tokens");
@@ -178,12 +178,17 @@ describe("the Cast page", () => {
     expect(section(refused.tree, "waits")).toContain("Nothing waits for Odile Holt.");
 
     // A supporting character in a group: Put in order, and no take-in press of its own. With no size at hand, the mind's count alone.
-    const member = { ...ODILE, casting: { as: "supporting" as const, pinned: false, line: null, group: "The Ferry" }, waits: { ...ODILE.waits, mind: { count: 2, whole: true, grown: false } } };
+    const member = { ...ODILE, casting: { as: "supporting" as const, pinned: false, line: null, group: "The Ferry" }, waits: { ...ODILE.waits, own: false, mind: { count: 2, whole: true, grown: false } } };
     const supporting = view({ list: { ...CAST, characters: [member, TOBIN] }, open: ODILE.id, character: { ...ODILE_RECORD, character: member } });
     expect(section(supporting.tree, "waits")).toContain("1 perception not taken in, 1 carried file not filed · 2 on its mind");
     expect(section(supporting.tree, "waits")).not.toContain("2 on its mind,");
     const buttons = elements(supporting.tree).filter((e) => e.type === "button").map((e) => textOf(e.props.children));
     expect([buttons.includes("Put in order"), buttons.includes("Have its agent take them in now")]).toEqual([true, false]);
+    // A supporting character in no group: a session of its own plays it, and both presses are its own.
+    const alone = { ...ODILE, casting: { as: "supporting" as const, pinned: false, line: null }, waits: { ...ODILE.waits, played: true, own: true } };
+    const own = view({ list: { ...CAST, characters: [alone, TOBIN] }, open: ODILE.id, character: { ...ODILE_RECORD, character: alone } });
+    const presses = elements(own.tree).filter((e) => e.type === "button").map((e) => textOf(e.props.children));
+    expect([presses.includes("Put in order"), presses.includes("Have its agent take them in now")]).toEqual([true, true]);
     // No session plays it: neither press.
     const unplayed = view({ list: CAST, open: TOBIN.id, character: { ...ODILE_RECORD, character: TOBIN } });
     expect(elements(unplayed.tree).some((e) => e.type === "button" && ["Put in order", "Have its agent take them in now"].includes(textOf(e.props.children)))).toBe(false);
