@@ -77,7 +77,7 @@ export function CastingEditor(props: FormProps & { member: CastMemberRow }) {
           <input class="lre-input" value={line} spellcheck={false} onInput={(e) => props.onDraft("casting.line", typed(e))} />
         </label>
         <label class="lre-field">
-          <span class="label">Its group: a supporting character is played by its group's ensemble, with the others who share it (empty: none)</span>
+          <span class="label">Its group: a supporting character is played by its group's ensemble, with the others who share it (empty: none, and a session of its own plays it)</span>
           <input class="lre-input" value={group} spellcheck={false} onInput={(e) => props.onDraft("casting.group", typed(e))} />
         </label>
         <label class="lre-inline">

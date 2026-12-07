@@ -32,7 +32,7 @@ If the player pinned a casting, it stands.
 
 ## Groups
 
-Supporting characters are played together, by group: one session for each group, which plays each member from their short record and keeps what each lived apart. Put together those who would know the same things: a household, the crew of one ship, the regulars of one inn, one side of a quarrel. A session can keep several people's knowledge apart only so far, and people who share a place and a life rarely need it to.
+Supporting characters are played together, by group: one session for each group, which plays each member from their short record and keeps what each lived apart. Put together those who would know the same things: a household, the crew of one ship, the regulars of one inn, one side of a quarrel. A session can keep several people's knowledge apart only so far, and people who share a place and a life rarely need it to. A supporting character in no group is played by a session of its own until it is given one.
 
 Name a group for what its members share ("the Harlow household", "the night watch at the east gate"), never as a person is named: a group that bears a person's name will be taken for that person. Write it on each member's casting (`cast_update`, `cast`, with `group`), and change it as their lives change.
 

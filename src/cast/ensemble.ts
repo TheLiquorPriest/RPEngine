@@ -101,15 +101,14 @@ export interface SessionOf {
 }
 
 /**
- * The session that plays a character with this casting, the one decision of who plays whom: a principal is played by its own
- * (`character:<id>`), a supporting character with a group by its group's (`ensemble:<key>`, a group whose name holds a letter or a
- * digit). Anyone else (an extra, a supporting character in no group, one not cast) is played by no session: null.
+ * The session that plays a character with this casting, the one decision of who plays whom: a supporting character with a group is
+ * played by its group's (`ensemble:<key>`, a group whose name holds a letter or a digit); a principal, and a supporting character in no
+ * group until it is given one, by its own (`character:<id>`). An extra and one not cast are played by no session: null.
  */
 export function sessionOf(character: Pick<Character, "id">, casting: Pick<Member, "as" | "group"> | null): SessionOf | null {
-  if (casting?.as === "principal") return { key: `character:${character.id}`, definition: "character" };
-  if (casting?.as !== "supporting" || casting.group === null) return null;
-  const key = groupKey(casting.group);
-  return /[\p{L}\p{N}]/u.test(key) ? { key: `ensemble:${key}`, definition: "ensemble" } : null;
+  if (casting?.as !== "principal" && casting?.as !== "supporting") return null;
+  const key = casting.as === "supporting" && casting.group !== null ? groupKey(casting.group) : "";
+  return /[\p{L}\p{N}]/u.test(key) ? { key: `ensemble:${key}`, definition: "ensemble" } : { key: `character:${character.id}`, definition: "character" };
 }
 
 /**

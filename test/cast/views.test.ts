@@ -219,8 +219,8 @@ describe("the views a definition's given list names", () => {
     const t = await openTable();
     const id = await bram(t);
     const role = async (settings: CastViewInput["settings"] = {}): Promise<string | undefined> => (await castViews(["role"], { ...input(t), settings }))[0]?.text;
-    // A supporting character in no group is played by no session: its role names none, and it answers as nobody.
-    expect(await role()).toBe(["### Bram's role", "", "- Cast as supporting. The innkeeper of the Gilded Hart."].join("\n"));
+    // A supporting character in no group is played by a session of its own until it is given a group.
+    expect(await role()).toBe(["### Bram's role", "", "- Cast as supporting. The innkeeper of the Gilded Hart.", `- Played by the session character:${id}.`].join("\n"));
     await t.writes.run((db) => setSheetSetting(db, USER, CHAT, id, "line", true, 5));
     await t.writes.run((db) => setSheetSetting(db, USER, CHAT, id, "offscreen", "told", 5));
     await t.play([{ character: id, part: "casting", item: castingItemId(id), value: { as: "supporting", line: "The innkeeper of the Gilded Hart.", group: "The Hart's Staff", parked: true } }]);
@@ -239,6 +239,9 @@ describe("the views a definition's given list names", () => {
     // An extra has no session: the gm lane voices it, and it answers as nobody.
     await t.play([{ character: id, part: "casting", item: castingItemId(id), value: { as: "extra", line: "The innkeeper.", group: null, parked: false } }]);
     expect(await role()).toBe(["### Bram's role", "", "- Cast as extra. The innkeeper.", "- No session of its own: the gm lane voices it.", "- Off-screen, as its sheet says: told."].join("\n"));
+    // A principal is played by its own session, as a supporting character in no group is.
+    await t.play([{ character: id, part: "casting", item: castingItemId(id), value: { as: "principal", line: "The innkeeper.", group: null, parked: false } }]);
+    expect(await role()).toContain(`- Cast as principal. The innkeeper.\n- Played by the session character:${id}.`);
   });
 
   test("views read the path: a growth written in a swiped turn is gone from the base, and back with the swipe", async () => {

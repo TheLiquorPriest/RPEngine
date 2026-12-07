@@ -332,12 +332,13 @@ export function SessionView(props: SessionViewProps) {
             </label>
             <div class="lre-inline rpe-wrap">
               <Button size="sm" busy={shown.writing === "group"} disabled={busy || group.trim() === (s.settings.group ?? "")} onClick={() => props.onWrite({ what: "group", group: group.trim() === "" ? null : group.trim() })}>
-                {group.trim() === "" ? "Clear its group" : "Set its group"}
+                {group.trim() === "" && s.settings.group !== null ? "Clear its group" : "Set its group"}
               </Button>
             </div>
           </div>
         )}
-        {casting !== "principal" && !s.settings.parked ? null : (
+        {/* Parking rests a session of the character's own: shown where one plays it (`sessionOf`), or where it is parked already. */}
+        {(casting === "extra" || s.key.startsWith("ensemble:")) && !s.settings.parked ? null : (
           <label class="lre-inline" data-parked>
             <input type="checkbox" checked={s.settings.parked} disabled={busy} onChange={(e) => props.onWrite({ what: "parked", parked: checked(e) })} /> <span>Parked: its session rests and is not woken, and its sheet stays; unparked, it comes back with its window as it rested</span>
           </label>

@@ -244,11 +244,11 @@ test("the Author's briefing holds the views of those on stage its header names: 
   await settledTurn(b, await play(b, "normal", "I watch them work."));
 
   // The first turn began with no scene open, so nobody was on stage; the second has both, and is given Wren's history alone, and the
-  // role of each (plan 3.2.2.4 §2.1.1: the briefing's on-stage block holds each character's `role` view); Bram, in no group, is played by no session.
+  // role of each (plan 3.2.2.4 §2.1.1: the briefing's on-stage block holds each character's `role` view); Bram, in no group, by a session of his own.
   const onStage = b.requests.map((r) => r.briefing.find((block) => block.name === "on-stage")?.text ?? null);
   expect(onStage[0]).toBeNull();
   expect(onStage[1]).toBe(
-    "### Wren Hale's history in the story\n- HISTORY-WREN She lit the lamp the night the Mary Bell went down.\n\n### Wren Hale's role\n\n- Cast as principal.\n- Played by the session character:c-1.\n\n### Bram Coyle's role\n\n- Cast as supporting.",
+    "### Wren Hale's history in the story\n- HISTORY-WREN She lit the lamp the night the Mary Bell went down.\n\n### Wren Hale's role\n\n- Cast as principal.\n- Played by the session character:c-1.\n\n### Bram Coyle's role\n\n- Cast as supporting.\n- Played by the session character:c-2.",
   );
   const seen = JSON.stringify(b.model.requests.at(-1)?.messages);
   expect(seen).toContain("## On stage");

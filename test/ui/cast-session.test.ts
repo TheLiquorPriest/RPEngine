@@ -101,6 +101,9 @@ describe("the session panel", () => {
     const cleared = view({ session: { ...SESSION, settings: { ...SESSION.settings, group: "The Ferry" } }, group: "" });
     press(cleared.tree, "Clear its group");
     expect(cleared.wrote).toEqual([{ what: "group", group: null }]);
+    // With no group to clear, the press offers to set one, and waits for a name.
+    const grouped = (tree: Parameters<typeof press>[0]): string[] => elements(tree).filter((e) => e.type === "button").map((e) => textOf(e.props.children)).filter((t) => t.endsWith("its group"));
+    expect(grouped(view({ session: SESSION, group: "" }).tree)).toEqual(["Set its group"]);
     expect(view({ session: SESSION, lineOn: false }).text).toContain("cast.line is off in this chat: its trust counts once you switch it on.");
     expect(banners(view({ session: SESSION, writeProblem: "A turn of this chat is running." }).tree)).toEqual([{ title: "Not done", text: "Not doneA turn of this chat is running." }]);
   });

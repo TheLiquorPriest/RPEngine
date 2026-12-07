@@ -45,7 +45,7 @@ How a character has changed since its base is its growth. Its own agent proposes
 ## Casting
 
 - **Principal:** the story follows them. They get their own session, which plays them across turns, and their own memories.
-- **Supporting:** they matter to a scene or a thread. Their group's session plays them, and everything they perceive is kept.
+- **Supporting:** they matter to a scene or a thread. Their group's session plays them, or a session of their own while they are in no group, and everything they perceive is kept.
 - **Extra:** a name and a line.
 - **The player's character:** the persona, with no agent or memories, unless the setting `cast.playerMind` gives it a mind of its own.
 
@@ -61,7 +61,7 @@ On the Cast page each character opens as one sheet, in this order: who they are,
 
 ## Groups
 
-Supporting characters are played together by their group: one session for each group (`ensemble:` and the group's key), which plays each member from their short sheet and keeps what each one lived apart. The group is a field of their casting (`cast_update`, `cast`, with `group`). Name a group for what its members share ("the Harlow household"), never as a person is named: a group named like a person is taken for that person. Put together people who would know the same things, since one session keeps several people's knowledge apart only so far.
+Supporting characters are played together by their group: one session for each group (`ensemble:` and the group's key), which plays each member from their short sheet and keeps what each one lived apart. One in no group is played by a session of its own (`character:` and their id) until it is given a group. The group is a field of their casting (`cast_update`, `cast`, with `group`). Name a group for what its members share ("the Harlow household"), never as a person is named: a group named like a person is taken for that person. Put together people who would know the same things, since one session keeps several people's knowledge apart only so far.
 
 When one of them comes to matter, they move up: cast them `principal` and clear their group. Their group's session gives their own new session what they lived as themselves, and it opens at the first words said to it. Say so to the user before you do it: from then on the character's voice is their own session's.
 
