@@ -370,3 +370,67 @@ test("one job on a character's record at a time, whichever work: a press of eith
   release.resolve();
   await b.until("every job to end", async () => (await b.turns.harness.jobs.list({ user: USER, chat: CHAT })).jobs.every((j) => j.ended !== undefined) || null);
 });
+
+const WICK = "Wick Dorran";
+const QUILL = "Quill Marsh";
+
+test("who plays whom, for the five castings: a principal and a supporting character in no group by their own sessions, a member by its group's; the take-in press and all cover the one in no group through its own; an extra and one not cast no session plays", async () => {
+  const cast: Answer[] = [
+    calling(
+      "cast_update",
+      {
+        operations: [
+          { op: "cast", who: MARA, as: "principal", line: "The keeper of the light." },
+          { op: "cast", who: ASH, as: "supporting", group: "The Lamp", line: "Keeps the lamp's oil." },
+          { op: "cast", who: WICK, as: "supporting", line: "Rows the mail boat." },
+          { op: "cast", who: FEN, as: "extra", line: "A fisher on the jetty." },
+        ],
+      },
+      "Cast.",
+    ),
+    { pieces: [{ text: "<reply>The boat is late.</reply>" }, { call: "perceive", args: { perceptions: [MARA, ASH, WICK, FEN, QUILL].map((who) => ({ who, reach: "whole", content: `${who} hears the bell.` })) } }] },
+    { pieces: [{ text: "Nothing more." }] },
+  ];
+  const b = await openTurnBed({ off: OFF, answers: routed(cast, { pieces: [{ text: "Done." }] }, { pieces: [{ text: "Done." }] }, 40) });
+  beds.push(b);
+  await play(b, "I ask whether the boat came.");
+  const flags = async (name: string) => {
+    const w = (await waitsOf(b, name)) as (Waits & { own: boolean }) | undefined;
+    return [w?.played, w?.own];
+  };
+  expect(await Promise.all([MARA, ASH, WICK, FEN, QUILL].map(flags))).toEqual([
+    [true, true],
+    [true, false],
+    [true, true],
+    [false, false],
+    [false, false],
+  ]);
+
+  // The take-in press for the one in no group starts a job of its own session, playing it.
+  const took = (await b.page<Pressed>("POST", `/api/v1/chats/${CHAT}/jobs/take-in`, { characters: [WICK] })).body;
+  expect([took.jobs.map((j) => j.character), took.refused]).toEqual([[WICK], []]);
+  await jobsDone(b, 1);
+  const [first] = (await b.turns.harness.jobs.list({ user: USER, chat: CHAT })).jobs;
+  expect([first?.agent, first?.plays, first?.for]).toEqual(["character", WICK, "take-in"]);
+
+  // All: a job for each character a session plays with something waiting, his among them through his own session.
+  const offer = await talkOffer(b, TALK_OF_CHAT);
+  const all = await offer.call("cast_put_in_order", { all: true });
+  expect((dataOfTalk(all).started as { character: string }[]).map((j) => j.character)).toEqual([MARA, ASH, WICK]);
+  await jobsDone(b, 4);
+  const jobs = (await b.turns.harness.jobs.list({ user: USER, chat: CHAT })).jobs.filter((j) => j.for === "in-order");
+  expect(jobs.map((j) => [j.agent, j.plays]).sort()).toEqual([
+    ["character", MARA],
+    ["character", WICK],
+    ["ensemble", "the-lamp"],
+  ]);
+  expect((await b.turns.harness.sessions.standing(USER, CHAT)).map((s) => s.key).sort()).toEqual([`character:${idOf(b, MARA)}`, `character:${idOf(b, WICK)}`, "ensemble:the-lamp"].sort());
+
+  // An extra and one not cast: no session plays them, and Put in order is refused for each.
+  const refused = await press(b, { characters: [FEN, QUILL] });
+  expect(refused.jobs).toEqual([]);
+  expect(refused.refused.map((r) => [r.character, r.why.startsWith(`No session plays ${r.character} on this path (`)])).toEqual([
+    [FEN, true],
+    [QUILL, true],
+  ]);
+}, 60_000);

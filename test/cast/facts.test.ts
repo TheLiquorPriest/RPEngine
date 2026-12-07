@@ -524,11 +524,11 @@ describe("what waits for a character's own agent", () => {
   });
 });
 
-describe("who a session plays, a group lacking, and history owed at a scene's close", () => {
+describe("who a session plays, and history owed at a scene's close", () => {
   const onStageOf = (stage: Map<string, string[]>) => async (_scope: unknown, turns: readonly string[]) =>
     new Map(turns.flatMap((t) => (stage.has(t) ? [[t, { who: stage.get(t) ?? [], how: "scene" as const, place: null, time: null }] as const] : [])));
 
-  test("what waits to be taken in counts only those a session plays, a principal and a supporting character in a group, each row naming that session; one in no group, an extra and one not cast are counted by none", async () => {
+  test("what waits to be taken in counts those a session plays, each row naming it: a principal and a supporting character in no group by their own, a member of a group by its group's; an extra and one not cast by none", async () => {
     const b = await openBench();
     const stage = new Map<string, string[]>();
     const scenes = new Map<string, { id: string; title: string | null }>();
@@ -542,24 +542,30 @@ describe("who a session plays, a group lacking, and history owed at a scene's cl
     const first = await b.t.begin();
     const cast = await b.call("cast_update", { operations: [{ op: "cast", who: "Bram", as: "principal" }, { op: "cast", who: "Odile", as: "supporting", group: "The Hart's Staff" }, { op: "cast", who: "Pell", as: "supporting" }, { op: "cast", who: "Tam", as: "extra" }] }, first.id);
     expect(cast.error).toBeUndefined();
-    stage.set(first.id, ["Bram", "Odile", "Pell", "Tam"]);
+    await b.t.writes.run((db) => addCharacter(db, USER, CHAT, "Quill", 1));
+    const ALL = ["Bram", "Odile", "Pell", "Tam", "Quill"];
+    stage.set(first.id, ALL);
     scenes.set(first.id, { id: "sc-1", title: "Supper" });
-    for (const who of ["Bram", "Odile", "Pell", "Tam"]) expect((await b.call("perceive", { perceptions: [{ who, reach: "whole", content: `${who} hears the bell.` }] }, first.id)).error).toBeUndefined();
+    for (const who of ALL) expect((await b.call("perceive", { perceptions: [{ who, reach: "whole", content: `${who} hears the bell.` }] }, first.id)).error).toBeUndefined();
     const ids = new Map(charactersOf(b.t.store.db, USER, [CHAT]).map((c) => [c.name, c.id]));
     const rows = [
       { name: "Bram", casting: "principal", session: `@character:${ids.get("Bram")}` },
       { name: "Odile", casting: "supporting", session: "@ensemble:the-hart-s-staff" },
+      { name: "Pell", casting: "supporting", session: `@character:${ids.get("Pell")}` },
     ];
+    const PLAYED = ["Bram", "Odile", "Pell"];
     const now = await read(first.id);
-    expect(now["stage.untaken"]).toMatchObject({ count: 2, names: ["Bram", "Odile"], by: { principal: 1, supporting: 1, extra: 0, uncast: 0 }, namesBy: { principal: ["Bram"], supporting: ["Odile"], extra: [], uncast: [] } });
+    expect(now["stage.untaken"]).toMatchObject({ count: 3, names: PLAYED, by: { principal: 1, supporting: 2, extra: 0, uncast: 0 }, namesBy: { principal: ["Bram"], supporting: ["Odile", "Pell"], extra: [], uncast: [] } });
     expect((now["stage.untaken"]?.fields?.held as JsonObject[]).map(({ name, casting, session }) => ({ name, casting, session }))).toEqual(rows);
     // memory-owed's header picks principals: its names are Bram's alone, and its rows are every one's a session plays, each with its session.
     const bramRow = `- Bram (principal, played by ${rows[0]?.session}):`;
     const odileRow = "- Odile (supporting, played by @ensemble:the-hart-s-staff):";
-    expect(told("memory-owed", now, { name: "stage.untaken", groups: ["principal"] }).split("\n").slice(0, 3)).toEqual([
+    const pellRow = `- Pell (supporting, played by ${rows[2]?.session}):`;
+    expect(told("memory-owed", now, { name: "stage.untaken", groups: ["principal"] }).split("\n").slice(0, 4)).toEqual([
       "These characters were on stage this turn and hold perceptions the session that plays them has not taken in: Bram.",
       `${bramRow} 1 waiting, the oldest of this turn.`,
       `${odileRow} 1 waiting, the oldest of this turn.`,
+      `${pellRow} 1 waiting, the oldest of this turn.`,
     ]);
     await b.t.tie(first);
 
@@ -567,30 +573,30 @@ describe("who a session plays, a group lacking, and history owed at a scene's cl
     const second = await b.t.begin();
     scenes.set(second.id, { id: "sc-2", title: "Morning" });
     const later = await read(second.id);
-    expect(later["path.untaken"]).toMatchObject({ count: 2, names: ["Bram", "Odile"], namesBy: { supporting: ["Odile"] } });
+    expect(later["path.untaken"]).toMatchObject({ count: 3, names: PLAYED, namesBy: { supporting: ["Odile", "Pell"], extra: [], uncast: [] } });
     expect((later["path.untaken"]?.fields?.held as JsonObject[]).map(({ name, casting, session }) => ({ name, casting, session }))).toEqual(rows);
-    expect(later["path.untaken.turns"]).toMatchObject({ count: 1, names: ["Bram", "Odile"], by: { principal: 1, supporting: 1, extra: 0, uncast: 0 } });
-    expect(told("memory-late", later, { name: "path.untaken.turns", groups: ["principal"] }).split("\n").slice(0, 3)).toEqual([
+    expect(later["path.untaken.turns"]).toMatchObject({ count: 1, names: PLAYED, by: { principal: 1, supporting: 1, extra: 0, uncast: 0 } });
+    expect(told("memory-late", later, { name: "path.untaken.turns", groups: ["principal"] }).split("\n").slice(0, 4)).toEqual([
       "These characters hold perceptions of earlier turns the session that plays them has not taken in, the oldest from 1 turn(s) ago: Bram.",
       `${bramRow} 1 waiting, the oldest of message 1, 1 turn(s) ago.`,
       `${odileRow} 1 waiting, the oldest of message 1, 1 turn(s) ago.`,
+      `${pellRow} 1 waiting, the oldest of message 1, 1 turn(s) ago.`,
     ]);
     closed.set("sc-1", { id: "sc-1", title: "Supper" });
     const ended = await read(second.id);
-    expect(ended["scene.untaken"]).toMatchObject({ count: 2, names: ["Bram", "Odile"] });
+    expect(ended["scene.untaken"]).toMatchObject({ count: 3, names: PLAYED, namesBy: { extra: [], uncast: [] } });
     expect((ended["scene.untaken"]?.fields?.held as JsonObject[]).map(({ name, casting, session, scenes }) => ({ name, casting, session, scenes }))).toEqual(rows.map((r) => ({ ...r, scenes: ["Supper"] })));
     expect(ended["path.untaken.turns"]).toMatchObject({ count: 0, names: [] });
-    expect(told("memory-scene-end", ended, { name: "scene.untaken", groups: ["principal", "supporting"] }).split("\n").slice(0, 3)).toEqual([
-      "A scene has closed, and these characters still hold perceptions of it that the session that plays them has not taken in: Bram, Odile.",
+    expect(told("memory-scene-end", ended, { name: "scene.untaken", groups: ["principal", "supporting"] }).split("\n").slice(0, 4)).toEqual([
+      "A scene has closed, and these characters still hold perceptions of it that the session that plays them has not taken in: Bram, Odile, Pell.",
       `${bramRow} 1 waiting, of Supper.`,
       `${odileRow} 1 waiting, of Supper.`,
+      `${pellRow} 1 waiting, of Supper.`,
     ]);
 
-    // Pell given a group: his session is the group's, and he is counted from then on.
+    // Pell given a group: his group's session plays him from then on.
     await b.call("cast_update", { operations: [{ op: "cast", who: "Pell", as: "supporting", group: "The Hart's Staff" }] }, second.id);
-    const grouped = await read(second.id);
-    expect(grouped["scene.untaken"]).toMatchObject({ count: 3, names: ["Bram", "Odile", "Pell"], namesBy: { supporting: ["Odile", "Pell"] } });
-    expect((grouped["scene.untaken"]?.fields?.held as JsonObject[]).find((r) => r.name === "Pell")).toMatchObject({ casting: "supporting", session: "@ensemble:the-hart-s-staff" });
+    expect(((await read(second.id))["scene.untaken"]?.fields?.held as JsonObject[]).find((r) => r.name === "Pell")).toMatchObject({ casting: "supporting", session: "@ensemble:the-hart-s-staff" });
   });
 
   test("a parked principal's session rests: what it holds is in none of the four facts of what waits, and once it plays again it is back", async () => {
@@ -634,25 +640,6 @@ describe("who a session plays, a group lacking, and history owed at a scene's cl
     closed.clear();
     stage.set(second.id, ["Bram"]);
     expect(named(await read(second.id))).toMatchObject({ "stage.untaken": ["Bram"], "path.untaken": ["Bram", "Wren"], "path.untaken.turns": ["Bram", "Wren"] });
-  });
-
-  test("cast.group.lacking counts who on stage belongs to no group, by casting; one off stage, or given a group, is not counted", async () => {
-    const b = await openBench();
-    const stage = new Map<string, string[]>();
-    const facts = castFacts({ ...UNSCENED, store: b.t.store, sources: b.t.shelf.reader, playerMind: async () => false, onStage: onStageOf(stage) });
-    const read = async (turn: string) => {
-      const values = await facts.read({ user: USER, chat: CHAT, session: "s-1", turn }, ["cast.group.lacking"]);
-      expect(factProblems(CAST_FACT_DEFS, values)).toEqual([]);
-      return values["cast.group.lacking"];
-    };
-    const first = await b.t.begin();
-    await b.call("cast_update", { operations: [{ op: "cast", who: "Bram", as: "principal" }, { op: "cast", who: "Odile", as: "supporting", group: "The Hart's Staff" }, { op: "cast", who: "Pell", as: "supporting" }, { op: "cast", who: "Quill", as: "supporting" }, { op: "cast", who: "Tam", as: "extra" }] }, first.id);
-    stage.set(first.id, ["Bram", "Odile", "Pell", "Tam"]);
-    const lacking = await read(first.id);
-    expect(lacking).toEqual({ count: 3, names: ["Bram", "Pell", "Tam"], by: { principal: 1, supporting: 1, extra: 1, uncast: 0 }, namesBy: { principal: ["Bram"], supporting: ["Pell"], extra: ["Tam"], uncast: [] } });
-    expect(told("group-lacking", { "cast.group.lacking": lacking }, { name: "cast.group.lacking", groups: ["supporting"] }).split("\n")[0]).toBe("These characters on stage are cast as supporting and belong to no group: Pell.");
-    await b.call("cast_update", { operations: [{ op: "cast", who: "Pell", as: "supporting", group: "The Hart's Staff" }] }, first.id);
-    expect(await read(first.id)).toMatchObject({ by: { supporting: 0 }, namesBy: { supporting: [] } });
   });
 
   test("scene.history.owed: who a scene this turn closed names and holds no history entry for its beats; one with an entry, one not in it, and a scene closed in an earlier turn owe nothing", async () => {

@@ -405,7 +405,8 @@ function membersOf(r: Reading, characters: readonly Character[], size: Sized, jo
     const w = waiting.get(c.id);
     const oldest = w?.untaken[0];
     const dreamt = w?.dreamt ?? null;
-    const session = playerOf(r.record, all, c) !== null;
+    const player = playerOf(r.record, all, c);
+    const session = player !== null;
     const batches = size === null || w === undefined ? null : takeInBatches(w.untaken.map((u) => ({ item: u.item, tokens: perceptionTokens(r, u.item, size.tokens) })), size.most);
     return {
       id: c.id,
@@ -424,6 +425,7 @@ function membersOf(r: Reading, characters: readonly Character[], size: Sized, jo
         files: w?.files ?? [],
         mind: w?.mind ?? { count: 0, whole: true, grown: false },
         played: session,
+        own: player !== null && "character" in player,
         inOrder: session && w !== undefined && waitsUnasked(w),
       },
     };

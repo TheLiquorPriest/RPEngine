@@ -76,7 +76,8 @@ const waitsRow = shape.named(
     dreamt: nullable(shape.object({ message: nullable(N), date: nullable(T) })),
     files: field(shape.list(T), "The names of its carried files not yet filed (the minds notes among them while filing them would carry or close anything)."),
     mind: field(shape.object({ count: N, tokens: shape.optional(N), whole: shape.yesNo(), grown: shape.yesNo() }), "What is on its mind: how many things, their size in tokens as the chat counts them (absent where no count is at hand), whether the setting cast.mindTokens hands all of it to its own agent whole, and whether it has grown: past that, and since its record was last put in order."),
-    played: field(shape.yesNo(), "Whether a session plays it, which putting its record in order needs: its own as a principal's, or its group's as a supporting character's."),
+    played: field(shape.yesNo(), "Whether a session plays it, which putting its record in order needs: its own as a principal's or a supporting character's in no group, or its group's as a member's."),
+    own: field(shape.yesNo(), "Whether a session of its own plays it (a principal's, or a supporting character's in no group): what it has perceived is taken in by that session, which its page's take-in press starts. A group's member is taken in with its group."),
     inOrder: field(shape.yesNo(), "Whether a session plays it and something on its record waits to be put in order (a perception not taken in, a carried file not filed, a mind grown past cast.mindTokens since its record was last put in order): those the press over all starts a job for."),
   }),
 );
