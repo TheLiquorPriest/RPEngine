@@ -111,7 +111,7 @@ describe("the Cast page", () => {
     };
     const [first, second] = list.characters.map((m) => m.name) as [string, string];
     const shown = view({ list });
-    expect(section(shown.tree, "waits-all")).toContain("2 principals hold 415 perceptions their own agents have not taken in, about 41,900 tokens.");
+    expect(section(shown.tree, "waits-all")).toContain("2 characters hold 415 perceptions their own sessions have not taken in, about 41,900 tokens.");
     press(shown.tree, "Have their agents take them in now");
     expect(shown.pressed).toEqual([["take in", "ask", [first, second]]]);
 
@@ -150,8 +150,8 @@ describe("the Cast page", () => {
     expect(sheet({ ...ODILE, waits: { ...none, dreamt: { message: 6, date: "4 Thawmonth" } } })).toEqual(["0 perceptions not taken in, 1 carried file not filed · 2 on its mind, 40 tokens · last dreamt at message 6, 4 Thawmonth"]);
     // A supporting member of a group, and an extra, with none.
     const member = { ...ODILE, casting: { as: "supporting" as const, pinned: false, line: null, group: "The Ferry" }, waits: { ...none, files: [], own: false } };
-    expect(sheet(member)).toEqual(["It is no principal, and holds no perception it has not taken in.", "0 perceptions not taken in, 0 carried files not filed · 2 on its mind, 40 tokens"]);
-    expect(sheet({ ...member, casting: { as: "extra" as const, pinned: false, line: "A fisher." }, waits: { ...member.waits, played: false } })).toEqual(["It is no principal, and holds no perception it has not taken in.", "0 perceptions not taken in, 0 carried files not filed · 2 on its mind, 40 tokens"]);
+    expect(sheet(member)).toEqual(["No session of its own plays it, and it holds no perception that has not been taken in.", "0 perceptions not taken in, 0 carried files not filed · 2 on its mind, 40 tokens"]);
+    expect(sheet({ ...member, casting: { as: "extra" as const, pinned: false, line: "A fisher." }, waits: { ...member.waits, played: false } })).toEqual(["No session of its own plays it, and it holds no perception that has not been taken in.", "0 perceptions not taken in, 0 carried files not filed · 2 on its mind, 40 tokens"]);
     // In the list, a principal with none reads so.
     expect(view({ list: { ...CAST, characters: [{ ...ODILE, waits: none }] } }).text).toContain(" · no perception waits to be taken in · never dreamt");
   });

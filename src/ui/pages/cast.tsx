@@ -566,7 +566,7 @@ function WaitsSection(props: { member: CastMemberRow; at: string | null; takeIn:
     <Section id="waits" title="What waits on its record">
       {dreamAlone ? null : (
         <p class="rpe-line" data-waits>
-          {words === "" ? "It is no principal, and holds no perception it has not taken in." : words}
+          {words === "" ? "No session of its own plays it, and it holds no perception that has not been taken in." : words}
         </p>
       )}
       <p class="rpe-line" data-record-waits>
@@ -591,9 +591,9 @@ function WaitsForAll(props: { members: readonly CastMemberRow[]; takeIn: TakeInS
   // The press is for those it was asked for: who holds something may change under a confirm that is open.
   const asked = props.takeIn === null ? holding : holding.filter((m) => props.takeIn?.who.includes(m.name));
   return (
-    <Section id="waits-all" title="What waits for the principals' own agents">
+    <Section id="waits-all" title="What waits for the characters' own sessions">
       <p class="rpe-line" data-waits>
-        {counted(holding.length, "principal holds", "principals hold")} {counted(perceptions, "perception")} their own agents have not taken in{sized ? `, about ${counted(tokens, "token")}` : ""}.
+        {counted(holding.length, "character holds", "characters hold")} {counted(perceptions, "perception")} their own sessions have not taken in{sized ? `, about ${counted(tokens, "token")}` : ""}.
       </p>
       <TakeInPress
         members={asked.length === 0 ? holding : asked}
@@ -836,7 +836,7 @@ export const SHARES: Readonly<Record<CastRole, readonly SheetSection[]>> = {
 
 const SHARE_WORDS: Readonly<Record<CastRole, string>> = {
   principal: "A principal has the whole sheet, and a session of its own.",
-  supporting: "A supporting character has the short sheet: who they are in two lines, how they look, a few lines of their own, what they want, the people they meet, what they remember as their ensemble kept it, its group, and its ensemble's session.",
+  supporting: "A supporting character has the short sheet: who they are in two lines, how they look, a few lines of their own, what they want, the people they meet, what they remember as the session that plays them kept it, its group, and that session: its group's ensemble, or a session of its own while it is in no group.",
   extra: "An extra has its line; the gm's lane voices it.",
 };
 
