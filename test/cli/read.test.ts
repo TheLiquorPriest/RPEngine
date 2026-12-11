@@ -3,7 +3,8 @@
 // entries page from `from`, the outline saying where the next page starts.
 
 import { describe, expect, test } from "bun:test";
-import { BODY_LIMIT, readAt } from "../../src/cli/read";
+import { bodyLimitFor, BODY_LIMIT, readAt } from "../../src/cli/read";
+import { readMcpAnswerChars } from "../../src/shared/mcp-settings";
 
 /** The value a read answers (the JSON after its header line). */
 function value(text: string): unknown {
@@ -71,5 +72,20 @@ describe("readAt", () => {
     const next = readAt({ big }, { what: "the view", pointer: "/big", from: Number(at) });
     expect(next.text).toContain(`- [${at}] thing_${at}`);
     expect(next.text).not.toContain("- [0] thing_0");
+  });
+
+  test("bodyLimitFor(null) lifts the body cap so large objects read whole, and readMcpAnswerChars parses block, flow and cleared YAML values", () => {
+    const big = Array.from({ length: 500 }, (_, i) => ({ id: `item_${i}`, note: "x".repeat(60) }));
+    expect(readAt({ big }, { what: "the view", pointer: "/big" }).text).toContain("too big for one answer");
+    const whole = readAt({ big }, { what: "the view", pointer: "/big", bodyLimit: bodyLimitFor(null) });
+    expect(whole.ok).toBe(true);
+    expect(whole.text).not.toContain("too big for one answer");
+    expect(value(whole.text)).toHaveLength(500);
+
+    expect(readMcpAnswerChars("mcpServer:\n  answerChars: 48000 # comment\n")).toBe(48_000);
+    expect(readMcpAnswerChars("mcpServer: { answerChars: ~ }\n")).toBeNull();
+    expect(readMcpAnswerChars("mcpServer:\n  answerChars: null\n")).toBeNull();
+    expect(readMcpAnswerChars("mcpServer:\n  answerChars: 0\n")).toBeUndefined();
+    expect(readMcpAnswerChars("history:\n  window: 40\n")).toBeUndefined();
   });
 });

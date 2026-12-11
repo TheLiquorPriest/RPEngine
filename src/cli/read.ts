@@ -11,10 +11,14 @@ import { parsePointer, pointerOf } from "../shared/json-patch";
 import { keyedItem } from "../shared/gm-parts";
 import { nameOf } from "../shared/world-diff";
 
-/** The most one answer holds. */
-export const ANSWER_LIMIT = 24_000;
-/** What a value's text may take in an answer, leaving room for its header and hints. */
-export const BODY_LIMIT = 20_000;
+import { bodyLimitFor, MCP_ANSWER_CHARS_DEFAULT, MCP_BODY_CHARS_DEFAULT } from "../shared/mcp-settings";
+
+/** The most one answer holds by default. */
+export const ANSWER_LIMIT = MCP_ANSWER_CHARS_DEFAULT;
+/** What a value's text may take in an answer by default, leaving room for its header and hints. */
+export const BODY_LIMIT = MCP_BODY_CHARS_DEFAULT;
+
+export { bodyLimitFor };
 
 export function count(n: number, one: string, many = `${one}s`): string {
   return `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
@@ -79,15 +83,15 @@ function itemLine(index: number, item: unknown): string {
   return `- [${index}] ${clip(JSON.stringify(item) ?? "null", 160)}`;
 }
 
-/** The outline of a large object or list from its entry `from`, within BODY_LIMIT, saying where the next page starts. */
-function outline(value: unknown, pointer: string, from = 0): string {
+/** The outline of a large object or list from its entry `from`, within `bodyLimit`, saying where the next page starts. */
+function outline(value: unknown, pointer: string, from = 0, bodyLimit = BODY_LIMIT): string {
   const lines: string[] = [];
   let used = 0;
   const entries: [string, unknown][] = Array.isArray(value) ? value.map((v, i) => [String(i), v]) : isRecord(value) ? Object.entries(value) : [];
   for (let i = from; i < entries.length; i++) {
     const [key, v] = entries[i] ?? ["", null];
     const line = Array.isArray(value) ? itemLine(i, v) : outlineLine(key, v);
-    if (used + line.length > BODY_LIMIT) {
+    if (used + line.length > bodyLimit) {
       lines.push(`(${count(entries.length - i, "more entry", "more entries")}: read on with from ${i}, or read one with pointer ${pointer}/<${Array.isArray(value) ? "index, id or name" : "key"}>)`);
       break;
     }
@@ -111,6 +115,8 @@ export interface ReadOptions {
   /** With `from` (0 by default), at most this many entries. */
   limit?: number;
   compact?: boolean;
+  /** Maximum characters for the value's body text (`BODY_LIMIT` by default; `Infinity` for no cap). */
+  bodyLimit?: number;
 }
 
 /** An item's key in a list, for a keyed token: its `id`, a party's money by `party`, an organization's page by its `page.id`. */
@@ -177,28 +183,29 @@ export function readAt(root: unknown, options: ReadOptions): ReadResult {
     const holds = keys.length > 0 ? ` ${there} holds ${clip(keys.join(", "), 1500)}.` : ` ${there} is ${kindOf(parent)}.`;
     return { ok: false, text: `Nothing at ${pointer} in ${options.what}.${holds}` };
   }
-  if (options.from !== undefined || options.limit !== undefined) return entriesOf(value, where, indexed, options.from ?? 0, options.limit);
+  const bodyLimit = options.bodyLimit ?? BODY_LIMIT;
+  if (options.from !== undefined || options.limit !== undefined) return entriesOf(value, where, indexed, options.from ?? 0, options.limit, bodyLimit);
   const text = jsonText(value, options.compact);
   if (options.offset !== undefined) {
     let offset = Math.floor(options.offset);
     if (!(offset >= 0) || offset >= text.length) return { ok: false, text: `offset ${options.offset} is outside ${where}: its JSON text has ${count(text.length, "character")} (offsets 0–${text.length - 1}).` };
     // An offset between a pair's halves starts at the pair: the page then holds the whole character.
     if (offset > 0 && cutAt(text, offset) < offset) offset -= 1;
-    const end = cutAt(text, Math.min(text.length, offset + BODY_LIMIT));
+    const end = cutAt(text, Math.min(text.length, offset + bodyLimit));
     const next = end < text.length ? `\n\n(Continues: read on with offset ${end}.)` : "\n\n(That is the end.)";
     return { ok: true, text: `${where}, characters ${offset}–${end} of ${text.length}:\n\n${text.slice(offset, end)}${next}` };
   }
-  if (text.length <= BODY_LIMIT) return { ok: true, text: `${where}, ${kindOf(value)}:\n\n${text}` };
+  if (text.length <= bodyLimit) return { ok: true, text: `${where}, ${kindOf(value)}:\n\n${text}` };
   if (!isRecord(value) && !Array.isArray(value)) {
-    const end = cutAt(text, BODY_LIMIT);
+    const end = cutAt(text, bodyLimit);
     return { ok: true, text: `${where}, ${kindOf(value)}, characters 0–${end} of ${text.length}:\n\n${text.slice(0, end)}\n\n(Continues: read on with offset ${end}.)` };
   }
   const deeper = Array.isArray(value) ? `${indexed}/0` : `${indexed}/<key>`;
-  return { ok: true, text: `${where} is ${kindOf(value)}, ${count(text.length, "character")} as JSON: too big for one answer, so here is its outline. Read a part with pointer "${deeper}", page through its entries with from, or through its JSON with offset 0.\n\n${outline(value, indexed)}` };
+  return { ok: true, text: `${where} is ${kindOf(value)}, ${count(text.length, "character")} as JSON: too big for one answer, so here is its outline. Read a part with pointer "${deeper}", page through its entries with from, or through its JSON with offset 0.\n\n${outline(value, indexed, 0, bodyLimit)}` };
 }
 
 /** A page of a list's or object's entries from `from`: whole when they fit, else outlined, saying where the next page starts. */
-function entriesOf(value: JsonValue, where: string, pointer: string, from: number, limit: number | undefined): ReadResult {
+function entriesOf(value: JsonValue, where: string, pointer: string, from: number, limit: number | undefined, bodyLimit: number): ReadResult {
   if (!Array.isArray(value) && !isRecord(value)) return { ok: false, text: `from and limit page a list or an object, and ${where} is ${kindOf(value)}: read it with offset instead.` };
   const entries = Array.isArray(value) ? value.map((v, i): [string, JsonValue] => [String(i), v]) : Object.entries(value);
   const start = Math.floor(from);
@@ -207,7 +214,7 @@ function entriesOf(value: JsonValue, where: string, pointer: string, from: numbe
   const page = Array.isArray(value) ? value.slice(start, end) : Object.fromEntries(entries.slice(start, end));
   const text = jsonText(page);
   const next = (at: number): string => (at < entries.length ? `(Continues: read on with from ${at}.)` : "(That is the end.)");
-  if (text.length <= BODY_LIMIT) return { ok: true, text: `${where}, entries ${start}–${Math.max(start, end - 1)} of ${entries.length}${Array.isArray(value) ? " (by index)" : ""}:\n\n${text}\n\n${next(end)}` };
+  if (text.length <= bodyLimit) return { ok: true, text: `${where}, entries ${start}–${Math.max(start, end - 1)} of ${entries.length}${Array.isArray(value) ? " (by index)" : ""}:\n\n${text}\n\n${next(end)}` };
   // Too big whole: an outline of the entries from `from`, which says where it stopped.
-  return { ok: true, text: `${where}, entries from ${start} of ${entries.length}, too big for one answer as JSON, so here is their outline:\n\n${outline(Array.isArray(value) ? value.slice(0, end) : Object.fromEntries(entries.slice(0, end)), pointer, start)}` };
+  return { ok: true, text: `${where}, entries from ${start} of ${entries.length}, too big for one answer as JSON, so here is their outline:\n\n${outline(Array.isArray(value) ? value.slice(0, end) : Object.fromEntries(entries.slice(0, end)), pointer, start, bodyLimit)}` };
 }

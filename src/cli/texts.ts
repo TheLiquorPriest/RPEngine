@@ -81,16 +81,17 @@ const GUIDE_KEPT: Readonly<Record<string, true>> = { "The world model": true, "H
  * can read them. A topic that names a heading returns that section with its subsections; any other
  * is looked up.
  */
-export function guide(topic?: string): string {
+export function guide(topic?: string, answerLimit: number | null = ANSWER_LIMIT): string {
+  const limit = answerLimit === null ? Number.POSITIVE_INFINITY : answerLimit;
   const wanted = (topic ?? "").trim().toLowerCase();
   if (wanted === "") {
-    if (guideText.length <= ANSWER_LIMIT) return guideText;
+    if (guideText.length <= limit) return guideText;
     const out = new Set<number>();
     // Room for the closing note that names what was left out.
     let size = guideBlocks.reduce((n, b) => n + b.text.length + 2, 400);
     const optional = guideBlocks.flatMap((b, i) => (hasOwn(GUIDE_KEPT, b.title) ? [] : [i]));
     for (const i of optional.sort((a, b) => (guideBlocks[b]?.text.length ?? 0) - (guideBlocks[a]?.text.length ?? 0))) {
-      if (size <= ANSWER_LIMIT) break;
+      if (size <= limit) break;
       out.add(i);
       size -= (guideBlocks[i]?.text.length ?? 0) + 2;
     }
@@ -109,14 +110,14 @@ export function guide(topic?: string): string {
       parts.push(s);
     }
     const text = render(parts);
-    if (text.length <= ANSWER_LIMIT) return text;
+    if (text.length <= limit) return text;
   }
-  return lookup(guideSections, wanted, 4);
+  return lookup(guideSections, wanted, 4, answerLimit === null ? Number.POSITIVE_INFINITY : undefined);
 }
 
 /** A lookup in the bundled docs, all of them or the one named. */
-export function docs(query: string, doc?: string): string {
+export function docs(query: string, doc?: string, bodyLimit = BODY_LIMIT): string {
   if (doc !== undefined && !hasOwn(docSections, doc)) return `There is no doc "${doc}". The docs: ${Object.keys(DOCS).join(", ")}.`;
   const sections = doc === undefined ? allSections : (docSections[doc] ?? []);
-  return lookup(sections, query);
+  return lookup(sections, query, 5, bodyLimit);
 }

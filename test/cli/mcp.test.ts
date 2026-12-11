@@ -31,7 +31,7 @@ function serve(fake: FakeLumiverse, readOnly = false): { feed(text: string): voi
 const rpc = (id: number | string | null, method: string, params?: unknown): string => `${JSON.stringify({ jsonrpc: "2.0", ...(id !== null ? { id } : {}), method, ...(params !== undefined ? { params } : {}) })}\n`;
 const resultOf = (replies: RpcReply[], id: number | string): Record<string, unknown> => {
   const reply = replies.find((r) => r.id === id);
-  if (!reply || !isRecord(reply.result)) throw new Error(`no result for ${String(id)}: ${JSON.stringify(reply)}`);
+  if (!reply || !("result" in reply) || !isRecord(reply.result)) throw new Error(`no result for ${String(id)}: ${JSON.stringify(reply)}`);
   return reply.result;
 };
 const textOf = (result: Record<string, unknown>): string => {
@@ -45,12 +45,14 @@ describe("the MCP server", () => {
     const s = serve(new FakeLumiverse());
     s.feed(rpc(1, "initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "t", version: "1" } }));
     s.feed(rpc(2, "initialize", { protocolVersion: "1999-01-01" }));
+    s.feed(rpc(4, "initialize", { protocolVersion: PROTOCOL_VERSIONS[0] }));
     s.feed(rpc(null, "notifications/initialized"));
     s.feed(rpc(3, "ping"));
     const replies = await s.replies();
-    expect(replies).toHaveLength(3);
+    expect(replies).toHaveLength(4);
     expect(resultOf(replies, 1)).toMatchObject({ protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "lumirpengine" } });
     expect(resultOf(replies, 2).protocolVersion).toBe(PROTOCOL_VERSIONS[0]);
+    expect(resultOf(replies, 4).protocolVersion).toBe(PROTOCOL_VERSIONS[0]);
     expect(String(resultOf(replies, 1).instructions)).toContain("never leave one lying around");
     expect(resultOf(replies, 3)).toEqual({});
   });
@@ -86,8 +88,10 @@ describe("the MCP server", () => {
     expect(resultOf(replies, 1).isError).toBeUndefined();
     expect(resultOf(replies, 2).isError).toBe(true);
     expect(textOf(resultOf(replies, 2))).toContain("The starters: fantasy_town, mystery_manor, modern_slice_of_life");
-    expect(replies.find((r) => r.id === 3)?.error).toEqual({ code: -32601, message: "Method not found: resources/list" });
-    expect(replies.find((r) => r.id === 4)?.error?.code).toBe(-32602);
+    const r3 = replies.find((r) => r.id === 3);
+    expect(r3 && "error" in r3 ? r3.error : undefined).toEqual({ code: -32601, message: "Method not found: resources/list" });
+    const r4 = replies.find((r) => r.id === 4);
+    expect(r4 && "error" in r4 ? r4.error.code : undefined).toBe(-32602);
     expect(textOf(resultOf(replies, 5))).toContain("Unknown argument topik. This tool takes topic.");
   });
 
@@ -114,8 +118,8 @@ describe("the MCP server", () => {
     const replies = await s.replies();
     expect(replies.find((r) => r.id === 1)).toEqual({ jsonrpc: "2.0", id: 1, error: { code: -32602, message: "Unknown tool: lre_no_such_tool" } });
     const nullId = replies.find((r) => r.id === null);
-    expect(nullId?.error?.code).toBe(-32600);
-    expect(nullId?.result).toBeUndefined();
+    expect(nullId && "error" in nullId ? nullId.error.code : undefined).toBe(-32600);
+    expect(nullId && "result" in nullId ? nullId.result : undefined).toBeUndefined();
   });
 
   test("every tool says how it acts: the read-only ones exactly those read-only mode keeps, and the ones that can lose work destructive", async () => {

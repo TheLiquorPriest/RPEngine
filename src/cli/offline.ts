@@ -12,7 +12,7 @@ import { checkWorld, ENGINE_VERSION, EXPORT_FORMAT, exportFile, load, MAP_SCHEMA
 import type { LoadResult, PlaytestTurn, RunResult } from "./local-engine";
 import type { Args } from "./args";
 import { intArg, neededText, textArg, ToolError } from "./args";
-import { BODY_LIMIT, clip, readAt } from "./read";
+import { ANSWER_LIMIT, BODY_LIMIT, bodyLimitFor, clip, readAt } from "./read";
 import type { ToolResult } from "./report";
 import { contentsOf, entityKindsOf, json, lintSummary, schemaIssues } from "./report";
 import { docs, DOCS, guide } from "./texts";
@@ -20,21 +20,22 @@ import type { ToolContext } from "./tools";
 
 const STARTER_IDS = STARTER_INFO.filter((t) => hasOwn(STARTER_WORLDS, t.id)).map((t) => t.id);
 
-export function guideTool(args: Args): ToolResult {
-  return { text: guide(textArg(args, "topic")) };
+export function guideTool(args: Args, answerChars?: number | null): ToolResult {
+  const answerLimit = answerChars === undefined ? ANSWER_LIMIT : answerChars;
+  return { text: guide(textArg(args, "topic"), answerLimit) };
 }
 
-export function docsTool(args: Args): ToolResult {
+export function docsTool(args: Args, bodyLimit = BODY_LIMIT): ToolResult {
   const query = neededText(args, "query", 'words to look up, such as "account opening" or "stage formula"');
   const doc = textArg(args, "doc");
   if (doc !== undefined && !hasOwn(DOCS, doc)) throw new ToolError(`doc is one of ${Object.keys(DOCS).join(", ")}.`);
-  return { text: docs(query, doc) };
+  return { text: docs(query, doc, bodyLimit) };
 }
 
-export function schemaTool(args: Args): ToolResult {
+export function schemaTool(args: Args, bodyLimit = BODY_LIMIT): ToolResult {
   const which = textArg(args, "schema") ?? "world";
   if (which !== "world" && which !== "map") throw new ToolError('schema is "world" (lre-world-v1) or "map" (lre-map-v1).');
-  const read = readAt(which === "map" ? MAP_SCHEMA : worldSchemaJson, { what: which === "map" ? "the map schema (lre-map-v1)" : "the world schema (lre-world-v1)", pointer: textArg(args, "pointer") ?? "", offset: intArg(args, "offset", 0, Number.MAX_SAFE_INTEGER) });
+  const read = readAt(which === "map" ? MAP_SCHEMA : worldSchemaJson, { what: which === "map" ? "the map schema (lre-map-v1)" : "the world schema (lre-world-v1)", pointer: textArg(args, "pointer") ?? "", offset: intArg(args, "offset", 0, Number.MAX_SAFE_INTEGER), bodyLimit });
   return read.ok ? { text: read.text } : { text: read.text, isError: true };
 }
 
@@ -49,11 +50,11 @@ export function templateFile(id: string): JsonValue | null {
   return info && make ? exportFile(make(id, info.name)) : null;
 }
 
-export function templateTool(args: Args): ToolResult {
+export function templateTool(args: Args, bodyLimit = BODY_LIMIT): ToolResult {
   const id = neededText(args, "id", `a starter's id: ${STARTER_IDS.join(", ")}`);
   const file = templateFile(id);
   if (file === null) throw new ToolError(`There is no starter "${id}". The starters: ${STARTER_IDS.join(", ")}.`);
-  const read = readAt(file, { what: `the starter ${id} as an export file`, pointer: textArg(args, "pointer") ?? "", offset: intArg(args, "offset", 0, Number.MAX_SAFE_INTEGER) });
+  const read = readAt(file, { what: `the starter ${id} as an export file`, pointer: textArg(args, "pointer") ?? "", offset: intArg(args, "offset", 0, Number.MAX_SAFE_INTEGER), bodyLimit });
   return read.ok ? { text: read.text } : { text: read.text, isError: true };
 }
 
@@ -175,7 +176,7 @@ export function fitTurn(turn: PlaytestTurn, room: number): { user: string; reply
 export type RunKind = "playtest" | "check_world";
 
 /** Playtest or Check world on a loaded world, with the bundled engine. */
-export function runWorld(kind: RunKind, world: WorldDoc, from: string, writtenBy: string | null, plan: { turns: readonly string[]; days: number }): ToolResult {
+export function runWorld(kind: RunKind, world: WorldDoc, from: string, writtenBy: string | null, plan: { turns: readonly string[]; days: number }, bodyLimit = bodyLimitFor()): ToolResult {
   let result: RunResult;
   try {
     result = kind === "playtest" ? playtest(world, plan.turns) : checkWorld(world, plan.days);
@@ -186,7 +187,7 @@ export function runWorld(kind: RunKind, world: WorldDoc, from: string, writtenBy
   const notes: string[] = [];
   if (writtenBy !== null && writtenBy !== ENGINE_VERSION) notes.push(`This world was last written by engine ${writtenBy}; these runs use the engine bundled here (${ENGINE_VERSION}), so play on your Lumiverse may differ.`);
   if (lint.errors > 0) notes.push(`The world has ${lint.errors} lint error${lint.errors === 1 ? "" : "s"} (lre_check lists them): LumiRPEngine won't commit it as it is.`);
-  const room = Math.floor((BODY_LIMIT - 1500) / Math.max(1, result.turns.length));
+  const room = Number.isFinite(bodyLimit) ? Math.floor((bodyLimit - 1500) / Math.max(1, result.turns.length)) : Number.POSITIVE_INFINITY;
   return {
     text: json({
       world: { id: world.id, name: world.name },

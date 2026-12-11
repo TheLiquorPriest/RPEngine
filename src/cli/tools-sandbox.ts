@@ -10,7 +10,7 @@ import type { Args } from "./args";
 import { intArg, neededText, textArg, textsArg, ToolError } from "./args";
 import { LreError } from "./connection";
 import { fitTurn } from "./offline";
-import { BODY_LIMIT } from "./read";
+import { bodyLimitFor } from "./read";
 import type { ToolResult } from "./report";
 import { json } from "./report";
 import { ADVANCE_MAX_DAYS, advance, closeSandbox, cutDigest, goOn, openList, openSandbox, playTurns, SANDBOX_BUDGET_MS, SANDBOX_MAX, SANDBOX_PARTS, sandboxGm, sandboxOf, TURNS_MAX, type Advance, type Sandbox, type SandboxTurn } from "./sandbox";
@@ -42,8 +42,8 @@ function turnsOf(args: Args, needed: boolean): string[] {
 
 /** Turns as one answer holds them, each within its share of `room`: its reply and notes cut to fit (`fitTurn`), its money to the holders it moved most; the sandbox's log keeps each whole. */
 function turnsOut(turns: readonly SandboxTurn[], room: number): JsonValue[] {
-  const share = Math.floor(room / Math.max(1, turns.length));
-  return turns.map((t) => JSON.parse(JSON.stringify({ ...fitTurn(t, Math.max(400, share - 700)), clock: t.clock, money: t.money.slice(0, 5), ...(t.money.length > 5 ? { moreMoney: t.money.length - 5 } : {}) })) as JsonValue);
+  const share = Number.isFinite(room) ? Math.floor(room / Math.max(1, turns.length)) : Number.POSITIVE_INFINITY;
+  return turns.map((t) => JSON.parse(JSON.stringify({ ...fitTurn(t, Number.isFinite(share) ? Math.max(400, share - 700) : Number.POSITIVE_INFINITY), clock: t.clock, money: t.money.slice(0, 5), ...(t.money.length > 5 ? { moreMoney: t.money.length - 5 } : {}) })) as JsonValue);
 }
 
 /** An advance as one answer holds it: each month's lists cut as short as the answer needs, the whole of each kept in the sandbox's log; one whose time ran out says how to go on. */
@@ -83,15 +83,17 @@ async function openTool(args: Args, ctx: ToolContext): Promise<ToolResult> {
     clock: openList().find((o) => o.sandbox === sb.id)?.clock ?? null,
     note: "A scratch copy of the chat's head, on this machine: nothing done here reaches the chat or your Lumiverse, and no model runs. Fast-forward with lre_sandbox_advance, try typed turns with lre_sandbox_turns, read it with lre_sandbox_read, and close it with lre_sandbox_close.",
   };
-  const shown = turnsOut(played, moved ? Math.floor(BODY_LIMIT * 0.4) : BODY_LIMIT - 2000);
-  const room = BODY_LIMIT - json({ ...opened, turns: shown }).length;
+  const bodyLimit = bodyLimitFor(ctx.answerChars);
+  const shown = turnsOut(played, Number.isFinite(bodyLimit) ? (moved ? Math.floor(bodyLimit * 0.4) : bodyLimit - 2000) : Number.POSITIVE_INFINITY);
+  const room = Number.isFinite(bodyLimit) ? bodyLimit - json({ ...opened, turns: shown }).length : Number.POSITIVE_INFINITY;
   return { text: json({ ...opened, ...(played.length > 0 ? { turns: shown } : {}), ...(moved ? { advance: advanceOut(sb, moved, room, budget) } : {}), open: openList() }) };
 }
 
-async function turnsTool(args: Args): Promise<ToolResult> {
+async function turnsTool(args: Args, ctx: ToolContext): Promise<ToolResult> {
   const sb = sandboxIdOf(args);
   const played = playTurns(sb, turnsOf(args, true));
-  return { text: json({ sandbox: sb.id, turns: turnsOut(played, BODY_LIMIT - 500) }) };
+  const bodyLimit = bodyLimitFor(ctx.answerChars);
+  return { text: json({ sandbox: sb.id, turns: turnsOut(played, bodyLimit - 500) }) };
 }
 
 async function advanceTool(args: Args, ctx: ToolContext): Promise<ToolResult> {
@@ -102,17 +104,19 @@ async function advanceTool(args: Args, ctx: ToolContext): Promise<ToolResult> {
   if (days === undefined && (cursor === undefined || cursor === "")) throw new ToolError(`Give days: how many days to move the clock on (1 to ${ADVANCE_MAX_DAYS}); or cursor, from an advance whose time ran out.`);
   const budget = budgetOf(ctx);
   const moved = days !== undefined ? advance(sb, days, budget) : goOn(sb, cursor ?? "", budget);
-  return { text: json({ sandbox: sb.id, ...advanceOut(sb, moved, BODY_LIMIT - 200, budget) }) };
+  const bodyLimit = bodyLimitFor(ctx.answerChars);
+  return { text: json({ sandbox: sb.id, ...advanceOut(sb, moved, bodyLimit - 200, budget) }) };
 }
 
-async function readTool(args: Args): Promise<ToolResult> {
+async function readTool(args: Args, ctx: ToolContext): Promise<ToolResult> {
   const sb = sandboxIdOf(args);
+  const bodyLimit = bodyLimitFor(ctx.answerChars);
   if (textArg(args, "part")?.trim() === LOG) {
     const picked = ["entity", "party", "account", "org", "kind", "compact"].filter((k) => args[k] !== undefined);
     if (picked.length > 0) throw new ToolError(`part ${LOG} reads what the sandbox did, not its GM view: give ${picked.join(", ")} without it.`);
-    return readOut(sb.log, `what sandbox ${sb.id} did, oldest first: each typed turn and each advance with every month's digest`, args);
+    return readOut(sb.log, `what sandbox ${sb.id} did, oldest first: each typed turn and each advance with every month's digest`, args, bodyLimit);
   }
-  return gmRead(args, sandboxGm(sb));
+  return gmRead(args, sandboxGm(sb), bodyLimit);
 }
 
 async function closeTool(args: Args): Promise<ToolResult> {

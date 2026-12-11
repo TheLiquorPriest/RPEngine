@@ -1053,6 +1053,12 @@ The server, sign-in and tokens, the database, the command line, the service and 
 | `commandLine.startMs` | `30000` ms | RPE-global.yml | from RPE's next start | beyond Appendix D.1, for the owner's approval | rpe up waits for RPE to start: Milliseconds rpe up waits for RPE to answer once it has started RPE's service, before it puts back what it did. Below 1000: RPE seldom starts within a second, and rpe up then puts back what it did. Above 600000: rpe up waits over ten minutes for RPE to start. |
 | `commandLine.askEveryMs` | `250` ms | RPE-global.yml | from RPE's next start | beyond Appendix D.1, for the owner's approval | rpe up asks whether RPE answers every: Milliseconds between rpe up's asks whether RPE answers yet, while it waits for RPE's service to start. Below 10: rpe up asks over a hundred times a second. Above 60000: rpe up asks less than once a minute, so it sees RPE up late. |
 
+### MCP server for outside harnesses
+
+| Setting | Default | Where | In force | Appendix D.1 | What it does |
+|---|---|---|---|---|---|
+| `mcpServer.answerChars` | `24000` characters | RPE-global.yml | at its next use | beyond Appendix D.1, for the owner's approval | Largest MCP tool answer: Characters of one answer from the lumirpengine MCP server and command line; larger JSON values are outlined or paged by pointer, entries or offset. Empty for no cap. Below 2000: An answer shorter than 2,000 characters leaves little room for outlines, headers and hints. Above 200000: Answers over 200,000 characters are handed whole to the calling harness's context. |
+
 ### The service
 
 | Setting | Default | Where | In force | Appendix D.1 | What it does |
