@@ -16,6 +16,8 @@ import type { ChatKeeping, StandingKept, WindowKept } from "./keeping";
 import type { ChatStorage, NoteFile, NoteFiles, TreeStorage } from "./storage";
 import type { SuggestionState, TreeSuggestion } from "./suggestions";
 import type { MovesProblem } from "./moves";
+import type { ApplyAllItem, ApplyAllResult } from "./service";
+import type { SplitOverrideChoice, WholeFileSplitPreview, WholeFileSplitResult } from "./split";
 import type { FileUpdate, MovedSettings, SettledFile, UpdateDid, UpdateHow } from "./updates";
 import type { FileVersionRow } from "./versions";
 
@@ -439,6 +441,138 @@ export const fileUpdateAppliedReply = shape.named(
   }),
 );
 
+// ---------------------------------------------------------------- whole-file definition splits & apply-all
+
+const splitOverrideChoice = shape.named(
+  "SplitOverrideChoice",
+  "One header line of a whole-file definition overridden by a profile or a connection's effort setting in some chat: carried only on the user's explicit choice, warning that as a key it stands over both.",
+  shape.object({
+    key: shape.oneOf("connection", "effort"),
+    field: shape.oneOf("model", "effort"),
+    value: T,
+    chats: shape.list(T),
+    by: shape.oneOf("profile", "connection-effort", "both"),
+    warning: T,
+  }),
+);
+type SplitOverrideMirrored = Holds<Exactly<Infer<typeof splitOverrideChoice>, SplitOverrideChoice>>;
+
+const wholeFileSplitPreview = shape.named(
+  "WholeFileSplitPreview",
+  "One whole-file agent definition from an earlier build at a user's level, with what \"Split into its own files\" would carry and what it would leave.",
+  shape.object({
+    chat: nullable(T),
+    chats: shape.list(T),
+    path: T,
+    level: ownLevel,
+    character: nullable(T),
+    folder: nullable(T),
+    name: T,
+    targetName: T,
+    hash: T,
+    known: shape.yesNo(),
+    shippedExists: shape.yesNo(),
+    clean: shape.yesNo(),
+    carry: shape.list(T),
+    leave: shape.list(T),
+    overridden: shape.list(splitOverrideChoice),
+    orderChanges: shape.list(T),
+    bodyDiffers: shape.yesNo(),
+    shippedParts: shape.list(T),
+    summary: T,
+    speaks: opt(shape.list(T)),
+    starts: opt(shape.list(T)),
+  }),
+);
+type SplitPreviewMirrored = Holds<Exactly<Infer<typeof wholeFileSplitPreview>, WholeFileSplitPreview>>;
+
+const wholeFileSplitResult = shape.named(
+  "WholeFileSplitResult",
+  "What splitting a whole-file definition into its own folder wrote, what it removed, and the version keeping the removed file.",
+  shape.object({
+    path: T,
+    level: ownLevel,
+    chat: nullable(T),
+    name: T,
+    targetName: T,
+    written: shape.list(T),
+    removed: T,
+    version: nullable(N),
+    bodyKept: shape.yesNo(),
+    shippedParts: shape.list(T),
+    carried: shape.list(T),
+    left: shape.list(T),
+    overridden: shape.list(splitOverrideChoice),
+  }),
+);
+type SplitResultMirrored = Holds<Exactly<Infer<typeof wholeFileSplitResult>, WholeFileSplitResult>>;
+
+export const fileSplitsQuery = {
+  chat: opt(T, "The chat whose levels are read beside the user's own; left out, every chat."),
+  path: opt(T, "One whole-file definition alone, by its path in the chat's view."),
+  level: opt(ownLevel, "The level the whole-file definition stands at."),
+};
+
+export const fileSplitsReply = shape.named(
+  "FileSplitsReply",
+  "Every whole-file definition from an earlier build at a user's level, with what splitting each would carry and leave.",
+  shape.object({ splits: shape.list(wholeFileSplitPreview) }),
+);
+
+export const fileSplitBody = shape.named(
+  "FileSplitAsk",
+  "Splits a whole-file agent definition from an earlier build into its own folder at its level, or previews it without writing.",
+  shape.object({
+    chat: opt(nullable(T)),
+    path: T,
+    level: opt(ownLevel),
+    expect: opt(T),
+    carry: opt(shape.list(T)),
+    carryOverridden: opt(shape.yesNo()),
+    preview: opt(shape.yesNo()),
+  }),
+);
+
+export const fileSplitReply = shape.named(
+  "FileSplitReply",
+  "The split preview and, when applied (not preview), what was written and removed.",
+  shape.object({ preview: wholeFileSplitPreview, result: nullable(wholeFileSplitResult) }),
+);
+
+const applyAllItem = shape.named(
+  "ApplyAllItem",
+  "One waiting update, moved-settings carry, or whole-file split handled or left by \"Bring all up to date\".",
+  shape.object({
+    kind: shape.oneOf("update", "settings", "split"),
+    path: T,
+    level: ownLevel,
+    chat: nullable(T),
+    did: opt(T),
+    reason: opt(T),
+  }),
+);
+type ApplyAllItemMirrored = Holds<Exactly<Infer<typeof applyAllItem>, ApplyAllItem>>;
+
+export const fileUpdatesApplyAllBody = shape.named(
+  "FileUpdatesApplyAllAsk",
+  "Applies every clean waiting file update and every clean whole-file split (or previews them without writing).",
+  shape.object({
+    chat: opt(nullable(T)),
+    preview: opt(shape.yesNo()),
+  }),
+);
+
+export const fileUpdatesApplyAllReply = shape.named(
+  "FileUpdatesApplyAllReply",
+  "What \"Bring all up to date\" applied (or would apply) cleanly, and what was left for manual choice.",
+  shape.object({
+    preview: shape.yesNo(),
+    applied: shape.list(applyAllItem),
+    remaining: shape.list(applyAllItem),
+  }),
+);
+type ApplyAllResultMirrored = Holds<Exactly<Infer<typeof fileUpdatesApplyAllReply>, ApplyAllResult>>;
+
 // ---------------------------------------------------------------- suggestions
 
 export const suggestionState = shape.named("SuggestionStatus", "Where an agent's suggestion stands: waiting on the user, accepted, or dismissed.", shape.oneOf("open", "accepted", "dismissed"));
@@ -693,4 +827,4 @@ export const partPreviewReply = shape.named(
 type PreviewMirrored = Holds<Exactly<Infer<typeof partPreview>, PartPreview>>;
 
 /** The checks above hold, and are read by no one. */
-export type Mirrors = [KindMirrored, GuidanceMirrored, ProblemMirrored, VersionMirrored, EntryMirrored, ListedMirrored, ListedPageMirrored, DiffMirrored, StateMirrored, SuggestionMirrored, ChatStorageMirrored, StorageMirrored, KindMirrored2, PruneItemMirrored, NoteMirrored, NotesMirrored, PrunedMirrored, StackMirrored, PreviewMirrored, RuleMirrored];
+export type Mirrors = [KindMirrored, GuidanceMirrored, ProblemMirrored, VersionMirrored, EntryMirrored, ListedMirrored, ListedPageMirrored, DiffMirrored, StateMirrored, SuggestionMirrored, ChatStorageMirrored, StorageMirrored, KindMirrored2, PruneItemMirrored, NoteMirrored, NotesMirrored, PrunedMirrored, StackMirrored, PreviewMirrored, RuleMirrored, SplitOverrideMirrored, SplitPreviewMirrored, SplitResultMirrored, ApplyAllItemMirrored, ApplyAllResultMirrored];

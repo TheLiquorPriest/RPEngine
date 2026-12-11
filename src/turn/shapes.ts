@@ -398,6 +398,49 @@ export const turnReply = shape.named(
       shape.list(shape.object({ id: T, text: nullable(T), state: nullable(T), stakes: nullable(T) })),
       "The threads the turn opened or wrote anything of that stay open, each with its words, its state and its stakes as the story record holds them at the turn.",
     ),
+    wholeFiles: opt(shape.list(T), "Definitions from an earlier build kept whole (or keeping a custom system-prompt.md) that ran this turn, people's definitions first."),
+  }),
+);
+
+export const wholeFileInForceShape = shape.named(
+  "WholeFileInForce",
+  "One definition from an earlier build still in force for a chat.",
+  shape.object({
+    name: T,
+    path: T,
+    level: shape.oneOf("global", "character", "chat"),
+    kind: shape.oneOf("whole-file", "kept-body"),
+    holdsBack: nullable(T),
+  }),
+);
+
+export const wholeFilesWaitingReply = shape.named(
+  "WholeFilesWaitingReply",
+  "Whether a chat's turn is waiting on the user's choice about whole-file definitions from an earlier build.",
+  shape.object({
+    waiting: shape.yesNo(),
+    names: shape.list(T),
+    items: shape.list(wholeFileInForceShape),
+  }),
+);
+
+export const wholeFilesAnswerBody = shape.named(
+  "WholeFilesAnswerAsk",
+  "The user's answer to the first-message whole-file definition question.",
+  shape.object({
+    choice: shape.oneOf("bring_up_to_date", "play_as_is"),
+  }),
+);
+
+export const wholeFilesAnswerReply = shape.named(
+  "WholeFilesAnswerReply",
+  "Result of answering the first-message whole-file definition question.",
+  shape.object({
+    answered: shape.yesNo(),
+    choice: shape.oneOf("bring_up_to_date", "play_as_is"),
+    applied: shape.list(T),
+    remaining: shape.list(wholeFileInForceShape),
+    openFiles: shape.yesNo(),
   }),
 );
 

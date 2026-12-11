@@ -69,6 +69,7 @@ import { livedText, placeAttempt, type Refused, REVISE_ASKED, REVISE_LINES, REVI
 import { endRevision, keepRevision, type RevisionReport, type RevisionRow, revisionFor, revisionOf, revisionsToFinish, runningRevisions } from "./revisions";
 import { CARRIED_SESSION, endedError, type IntakeStep, type NotGiven, type Run, type RunRecord, type Runs, type Stretch } from "./runs";
 import type { HaltedRow, HaltedTurns, ResumeSeam } from "./resume";
+import { recordTurnWholeFiles, type WholeFileGate, type WholeFileInForce, wholeFilesStartData } from "./whole-files";
 import { maskWorldInfoScanExclusions, SCAN_SETTING, scannedSteps, scanSettingsOf } from "./scan";
 import type { Approvals } from "./approvals";
 import type { FactsRegistry } from "./facts";
@@ -415,6 +416,8 @@ export interface TurnLaneDeps {
    * turn was never tried, the Assistant is started in a job of the chat to try it first. Never holds the lane up; its own failures are its own.
    */
   tryFirst?(halted: HaltedRow, resumable: ResumableTurn): void;
+  /** The first-message whole-file definition gate (`4.01-crossing.md` §2.6, `whole-files.ts`). */
+  wholeFiles?: WholeFileGate;
   /** The harness, once built. */
   harness(): Harness;
   /** The Lumiverse user this RPE plays for; null before one is set. */
@@ -788,6 +791,16 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       const [settings, progress, notices, errors] = await Promise.all([turnSettings(this.#d.files, base, this.#d.log), guidance.part(PARTS.progress), guidance.part(PARTS.notices), guidance.part(PARTS.errors)]);
       lap("settings");
 
+      // First-message whole-file definition gate (`4.01-crossing.md` §2.6): ask before running when any enabled
+      // definition in force is still a whole file from an earlier build (or a split copy keeping `system-prompt.md`).
+      let wholeFiles: WholeFileInForce[] = [];
+      if (resuming === null && this.#d.wholeFiles !== undefined) {
+        const defs = await this.#d.harness().definitions.list(base);
+        const gate = await this.#d.wholeFiles.check(user, chat, defs, signal);
+        if (gate.action === "aborted" || gate.action === "open_files" || signal.aborted) return;
+        wholeFiles = gate.items;
+      }
+
       // The previous turn's run: waited for up to its limit, then stopped where it stands; Lumiverse stopping this request first ends the
       // wait, and the request, there, the previous run going on. The last turn's run as kept, before this one's joins it.
       const stopped = await waited(this.#previous(user, chat, settings, lines(progress), out, signal), this.#d.runs.ofChat(user, chat).length > 0);
@@ -810,6 +823,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       // The turn the tag's message is tied to, of this chat: a continue's held turn is told as a continue of it, and plays in its session.
       const named = tied !== null && tied.turn.chat === chat ? tied.turn : null;
       const begun = start === null ? await this.#resumedTurn(user, chat, resuming?.turn, lines(errors)) : await this.#d.writes.run(() => store.beginTurn({ chat, kind: tag.kind, generation: tag.generation, on: start.node }), "beginning a turn");
+      if (wholeFiles.length > 0) await recordTurnWholeFiles(this.#d.writes, user, begun.id, wholeFiles);
       if (stopped.length > 0) this.#stoppedAt.set(`${user}\n${begun.id}`, stopped.length);
       if (resuming === null) {
         // The knowledge switch and threshold in force are recorded at the turn's start where the state there differs, so every reader
@@ -990,6 +1004,12 @@ export class TurnLane implements TurnPlayer, ChatChanges {
         // before the Author's first call. Not told apart, it stands where Lumiverse put it in the prompt, and no line comes from it.
         const typed = tagged.feedback;
         if (typed?.found === "separated") asked.push(...said(lines(notices)?.line("feedback_typed", { text: typed.text, position: typed.position })));
+        const wholeData = wholeFilesStartData(wholeFiles);
+        if (wholeData !== null) {
+          asked.push(
+            `Definitions kept whole from an earlier build (new lanes do not stand in this chat): ${wholeData.lines.map((l) => (l.holds_back ? `${l.name}: ${l.holds_back}` : l.name)).join("; ")}.`,
+          );
+        }
         lap("briefing");
         const sampling = samplingOf(tagged.parameters);
         const maxTokens = maxTokensOf(tagged.parameters);

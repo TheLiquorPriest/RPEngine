@@ -674,6 +674,34 @@ Where a turn's tokens went: the agents of its runs, each with what it was handed
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
 | Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
 
+### `GET /api/v1/chats/:chat/whole-files`
+
+Whether a chat's turn is currently waiting on the user's choice about whole-file definitions from an earlier build.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `chat` |
+| Query | none |
+| Body | none |
+| Reply | [`WholeFilesWaitingReply`](#wholefileswaitingreply) |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+
+### `POST /api/v1/chats/:chat/whole-files/answer`
+
+Answers the first-message whole-file definition question for a chat: bring clean files up to date, or play as they are.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `chat` |
+| Query | none |
+| Body | [`WholeFilesAnswerAsk`](#wholefilesanswerask) |
+| Reply | [`WholeFilesAnswerReply`](#wholefilesanswerreply) |
+| The chat | taken on first, as the route keeps or changes something of it: RPE's record of the chat and its folders are made, by what Lumiverse says of it; a chat Lumiverse does not have is refused with 404 |
+
 ### `GET /api/v1/usage`
 
 What a span of his model calls spent, in tokens and as the weighted figure, in all and by definition, by operation, by part, by chat and by day: the calls of his newest turns (`turns`), their jobs' among them, or the calls that began in a stretch of time (`from`, `to`), of one chat or of every chat and of none; with the weights in force, and how long the rows are kept where that is not for good.
@@ -2326,6 +2354,32 @@ One file of the tree whole, as it is on disk, for a download: its bytes with its
 | Params | `*` (the rest of the path) |
 | Answers | the file's bytes, `application/octet-stream`, with its name in `content-disposition: attachment`; 404 for no such file |
 
+### `POST /api/v1/files-split`
+
+Splits a user's whole-file agent definition from an earlier build into its own folder at its level (carrying only in-force differences from shipped text, or splitting an own agent whole), removing the `.md` copy and keeping it as an earlier version regardless of `files.versionsKept`; with `preview: true`, previews without writing.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | none |
+| Query | none |
+| Body | [`FileSplitAsk`](#filesplitask) |
+| Reply | [`FileSplitReply`](#filesplitreply) |
+
+### `GET /api/v1/files-splits`
+
+Lists every whole-file agent definition from an earlier build at a user's level (global, character, chat), with what "Split into its own files" would carry and leave, and any header lines overridden by a profile or connection's effort in some chat.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | none |
+| Query | `chat` (may be left out): `string`, The chat whose levels are read beside the user's own; left out, every chat<br>`path` (may be left out): `string`, One whole-file definition alone, by its path in the chat's view<br>`level` (may be left out): `"global" | "character" | "chat"`, The level the whole-file definition stands at |
+| Body | none |
+| Reply | [`FileSplitsReply`](#filesplitsreply) |
+
 ### `GET /api/v1/files-stack`
 
 The exact stack an agent gets in a chat, part by part, each with the file it comes from and its text, and the briefing's parts with the situations that add them; then what the agent is handed whole at the start of each run, in the order it is handed (what its definition lists in `given:`, then each file pinned for it), each with why it is there. With no chat, the stack the shipped and global levels give.
@@ -2364,6 +2418,19 @@ Does with an update that waits for one of the user's own files what he chose: `m
 | Query | none |
 | Body | [`FileUpdateApplyAsk`](#fileupdateapplyask) |
 | Reply | [`FileUpdateApplied`](#fileupdateapplied) |
+
+### `POST /api/v1/files-updates/apply-all`
+
+"Bring all up to date": applies every clean waiting file update, moved-settings carry, and clean whole-file split (or previews them without writing when `preview: true`), and lists the rest with why each was left.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | none |
+| Query | none |
+| Body | [`FileUpdatesApplyAllAsk`](#fileupdatesapplyallask) |
+| Reply | [`FileUpdatesApplyAllReply`](#fileupdatesapplyallreply) |
 
 ### `GET /api/v1/files-versions`
 
@@ -5106,6 +5173,21 @@ export interface AgentWorkflowsReply {
 }
 ```
 
+### `ApplyAllItem`
+
+One waiting update, moved-settings carry, or whole-file split handled or left by "Bring all up to date".
+
+```ts
+export interface ApplyAllItem {
+  kind: "update" | "settings" | "split";
+  path: string;
+  level: "global" | "character" | "chat";
+  chat: string | null;
+  did?: string;
+  reason?: string;
+}
+```
+
 ### `ApplyNowAsk`
 
 The chat whose open session starts its opening block afresh.
@@ -6881,6 +6963,43 @@ export interface FileReply {
 }
 ```
 
+### `FileSplitAsk`
+
+Splits a whole-file agent definition from an earlier build into its own folder at its level, or previews it without writing.
+
+```ts
+export interface FileSplitAsk {
+  chat?: string | null;
+  path: string;
+  level?: "global" | "character" | "chat";
+  expect?: string;
+  carry?: string[];
+  carryOverridden?: boolean;
+  preview?: boolean;
+}
+```
+
+### `FileSplitReply`
+
+The split preview and, when applied (not preview), what was written and removed.
+
+```ts
+export interface FileSplitReply {
+  preview: WholeFileSplitPreview;
+  result: WholeFileSplitResult | null;
+}
+```
+
+### `FileSplitsReply`
+
+Every whole-file definition from an earlier build at a user's level, with what splitting each would carry and leave.
+
+```ts
+export interface FileSplitsReply {
+  splits: WholeFileSplitPreview[];
+}
+```
+
 ### `FileSwitchAsk`
 
 A file's name switched off or on again in the `stack.off` list of a level's config: the global level's, or a chat's, which names the chat.
@@ -7006,6 +7125,29 @@ What is done with an update that waits for a file of the user's: `merge` brings 
 
 ```ts
 export type FileUpdateHow = "merge" | "shipped" | "keep" | "text" | "carry";
+```
+
+### `FileUpdatesApplyAllAsk`
+
+Applies every clean waiting file update and every clean whole-file split (or previews them without writing).
+
+```ts
+export interface FileUpdatesApplyAllAsk {
+  chat?: string | null;
+  preview?: boolean;
+}
+```
+
+### `FileUpdatesApplyAllReply`
+
+What "Bring all up to date" applied (or would apply) cleanly, and what was left for manual choice.
+
+```ts
+export interface FileUpdatesApplyAllReply {
+  preview: boolean;
+  applied: ApplyAllItem[];
+  remaining: ApplyAllItem[];
+}
 ```
 
 ### `FileUpdatesReply`
@@ -11424,6 +11566,21 @@ export interface Span {
 }
 ```
 
+### `SplitOverrideChoice`
+
+One header line of a whole-file definition overridden by a profile or a connection's effort setting in some chat: carried only on the user's explicit choice, warning that as a key it stands over both.
+
+```ts
+export interface SplitOverrideChoice {
+  key: "connection" | "effort";
+  field: "model" | "effort";
+  value: string;
+  chats: string[];
+  by: "profile" | "connection-effort" | "both";
+  warning: string;
+}
+```
+
 ### `StackHandedRow`
 
 One thing an agent is handed whole at the start of each of its runs, after its stack: a name its definition lists in `given:`, or a file pinned for it; for a pin, the file as the view holds it now, or why nothing is handed.
@@ -12903,6 +13060,8 @@ export interface TurnReply {
   quests: { id: string; name: string; kind: string }[];
   /** The threads the turn opened or wrote anything of that stay open, each with its words, its state and its stakes as the story record holds them at the turn. */
   threads: ({ id: string; text: string | null; state: string | null; stakes: string | null })[];
+  /** Definitions from an earlier build kept whole (or keeping a custom system-prompt.md) that ran this turn, people's definitions first. */
+  wholeFiles?: string[];
 }
 ```
 
@@ -13282,6 +13441,108 @@ The web search provider he set, as the Connections page shows it: its address (n
 export interface WebProviderShown {
   address: string | null;
   key: boolean;
+}
+```
+
+### `WholeFileInForce`
+
+One definition from an earlier build still in force for a chat.
+
+```ts
+export interface WholeFileInForce {
+  name: string;
+  path: string;
+  level: "global" | "character" | "chat";
+  kind: "whole-file" | "kept-body";
+  holdsBack: string | null;
+}
+```
+
+### `WholeFilesAnswerAsk`
+
+The user's answer to the first-message whole-file definition question.
+
+```ts
+export interface WholeFilesAnswerAsk {
+  choice: "bring_up_to_date" | "play_as_is";
+}
+```
+
+### `WholeFilesAnswerReply`
+
+Result of answering the first-message whole-file definition question.
+
+```ts
+export interface WholeFilesAnswerReply {
+  answered: boolean;
+  choice: "bring_up_to_date" | "play_as_is";
+  applied: string[];
+  remaining: WholeFileInForce[];
+  openFiles: boolean;
+}
+```
+
+### `WholeFileSplitPreview`
+
+One whole-file agent definition from an earlier build at a user's level, with what "Split into its own files" would carry and what it would leave.
+
+```ts
+export interface WholeFileSplitPreview {
+  chat: string | null;
+  chats: string[];
+  path: string;
+  level: "global" | "character" | "chat";
+  character: string | null;
+  folder: string | null;
+  name: string;
+  targetName: string;
+  hash: string;
+  known: boolean;
+  shippedExists: boolean;
+  clean: boolean;
+  carry: string[];
+  leave: string[];
+  overridden: SplitOverrideChoice[];
+  orderChanges: string[];
+  bodyDiffers: boolean;
+  shippedParts: string[];
+  summary: string;
+  speaks?: string[];
+  starts?: string[];
+}
+```
+
+### `WholeFileSplitResult`
+
+What splitting a whole-file definition into its own folder wrote, what it removed, and the version keeping the removed file.
+
+```ts
+export interface WholeFileSplitResult {
+  path: string;
+  level: "global" | "character" | "chat";
+  chat: string | null;
+  name: string;
+  targetName: string;
+  written: string[];
+  removed: string;
+  version: number | null;
+  bodyKept: boolean;
+  shippedParts: string[];
+  carried: string[];
+  left: string[];
+  overridden: SplitOverrideChoice[];
+}
+```
+
+### `WholeFilesWaitingReply`
+
+Whether a chat's turn is waiting on the user's choice about whole-file definitions from an earlier build.
+
+```ts
+export interface WholeFilesWaitingReply {
+  waiting: boolean;
+  names: string[];
+  items: WholeFileInForce[];
 }
 ```
 

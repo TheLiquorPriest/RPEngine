@@ -60,7 +60,7 @@ import { STORY_FACT_SETTING_DEFS, STORY_TOOLS, storyCoverage, storyFacts, storyT
 import { storyAt } from "../story/path";
 import { StoryRecord } from "../story/record";
 import { HistoryHide } from "../story/hide";
-import { carriedKeysFor, CharacterCalls, type ChatFolders, chatPlacer, CHATS_FOLDER, GeneratedFiles, harnessReads, NO_CHAT, promptMapFields, pruneChat, retentionOf, sessionDatabases, Tidy, TREE_SETTING_DEFS, TreeChats, type TreeFiles, treeFiles, TreeNotes, TreeSuggestions, turnFolderName } from "../tree";
+import { carriedKeysFor, CharacterCalls, type ChatFolders, chatPlacer, CHATS_FOLDER, FileVersions, GeneratedFiles, harnessReads, listWholeFileSplits, NO_CHAT, OwnFiles, promptMapFields, pruneChat, retentionOf, sessionDatabases, splitWholeFile, Tidy, TREE_SETTING_DEFS, TreeChats, type TreeFiles, treeFiles, TreeNotes, TreeSuggestions, turnFolderName } from "../tree";
 import { Approvals } from "./approvals";
 import { type EventsDeps, givenViews, ownTo, toldRows, turnEvents } from "./events";
 import { FactsRegistry, turnFacts } from "./facts";
@@ -90,6 +90,7 @@ import { type TurnTrace, turnTrace } from "./trace";
 import { agentNaming, characterName, type MigratedSource, NO_SESSION, tokenCount, turnErrorWords, TURN_HALTED_KIND, TurnLane } from "./turns";
 import { REVISE_TOOLS, reviseTools } from "./revise";
 import { HaltedTurns, harnessResumes, type ResumeSeam } from "./resume";
+import { WHOLE_FILES_KIND, WholeFileGate } from "./whole-files";
 import { haltedView, tryFirstStarter } from "./try-first";
 import type { Writes as LumiverseWrites } from "../adapter/lumiverse/writes";
 import { CallRows } from "./usage";
@@ -427,6 +428,8 @@ export interface Turns {
   reaches(scope: RunScope): Promise<boolean>;
   /** The turns that stopped before they finished and can be gone on with. */
   halted: HaltedTurns;
+  /** The first-message whole-file definition gate (`4.01-crossing.md` §2.6). */
+  wholeFiles: WholeFileGate;
   /** RPH's resume, through RPE's one seam to it: what the jobs' routes go on with a job by. */
   resumes: ResumeSeam;
 }
@@ -1072,6 +1075,33 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
   app.kept.addAll(() => harness.kept());
   // The tidy that runs by itself after a turn's reply has landed (item 10, `tree/tidy.ts`): off as shipped, and never of a chat with a turn going on.
   const tidy = new Tidy({ files: app.paths.files, chats, backups: app.paths.backups, writes: app.writes, now: () => clock.now(), turning: (user, chat) => runs.ofChat(user, chat).length > 0, ...harnessReads(harness), db: app.db, suggestions, log: app.log });
+  // First-message whole-file definition gate (`4.01-crossing.md` §2.6): waits on the user's choice before running on whole files.
+  const wholeFiles = new WholeFileGate({
+    db: app.db,
+    writes: app.writes,
+    now: () => clock.now(),
+    definitionsOf: (user, chat) => harness.definitions.list({ user, chat, session: NO_SESSION }),
+    splitClean: async (user, chat) => {
+      const own = new OwnFiles({
+        files: app.paths.files,
+        chats,
+        writes: app.writes,
+        now: () => clock.now(),
+        place,
+        versions: new FileVersions({ db: app.db, writes: app.writes, now: () => clock.now() }),
+      });
+      const splitDeps = { files: app.paths.files, db: app.db, chats, own };
+      const splits = await listWholeFileSplits(splitDeps, user, chat);
+      const done: string[] = [];
+      for (const sp of splits) {
+        if (!sp.clean) continue;
+        await splitWholeFile(splitDeps, user, { chat: sp.chat, path: sp.path, level: sp.level, expect: sp.hash });
+        done.push(sp.path);
+      }
+      return done;
+    },
+    notify: (chat, waiting) => WHOLE_FILES_KIND.publish(app.live, chat, { waiting }),
+  });
   const lane = new TurnLane({
     store,
     writes: app.writes,
@@ -1139,6 +1169,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       return await writes.addSwipe(user, chat, message, text);
     },
     tryFirst: tryFirstStarter({ files, harness: () => harness, ownJobs, halted, told: (row) => TURN_HALTED_KIND.publish(app.live, row.chat, { turn: row.turn, message: row.message, cause: row.cause }), log: app.log }),
+    wholeFiles,
     owner,
     clock,
     log: app.log,
@@ -1185,6 +1216,6 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       return new Map(here.map((e) => [e.id, { tokens: e.hash === null ? null : Math.ceil(e.chars / settings.charsPerToken), status: e.status === "gone" ? null : e.status, lead: did?.get(e.id) ?? null }] as const));
     },
   };
-  built = { lane, store, harness, env, facts, files, chats, take, place, prompts, loreTurns, runs, requests, approvals, writes: app.writes, marks, trace, calls, ledger, lore, secretSettings, secretMarks, loreIndex, notes, suggestions, projection, meaning, stateIndex, given, sources, placeSources, castKnowledge, castJobs, hide, talks, ownJobs, reaches, halted, resumes };
+  built = { lane, store, harness, env, facts, files, chats, take, place, prompts, loreTurns, runs, requests, approvals, writes: app.writes, marks, trace, calls, ledger, lore, secretSettings, secretMarks, loreIndex, notes, suggestions, projection, meaning, stateIndex, given, sources, placeSources, castKnowledge, castJobs, hide, talks, ownJobs, reaches, halted, wholeFiles, resumes };
   return built;
 }

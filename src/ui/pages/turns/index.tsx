@@ -545,6 +545,11 @@ export function TurnView(props: TurnViewProps) {
         }
       />
       {settle === undefined ? null : <SettleNotice shown={settle.shown} />}
+      {turn.wholeFiles === undefined || turn.wholeFiles.length === 0 ? null : (
+        <Banner tone="warn" icon="alert" title="Files from an earlier build">
+          <span data-turn-whole-files>{`This build's shape is not in force in this chat: ${turn.wholeFiles.join(", ")} run on files from an earlier build. Nothing this build is held to can be read from this turn.`}</span>
+        </Banner>
+      )}
       <LaterRuns runs={later} />
       {props.problem === null ? null : (
         <Banner tone="neg" icon="alert" title="Part of this turn could not be read">

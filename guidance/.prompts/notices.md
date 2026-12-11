@@ -77,3 +77,6 @@ notice_order: {{markers}} moved: the prompt's parts are in a different order tha
 notice_preset: This prompt is from {{#now}}{{now.name}}{{#now.revision}}, revision {{now.revision}}{{/now.revision}}{{/now}}{{^now}}a preset the chat application did not name{{/now}}, where the turn before was from {{#was}}{{was.name}}{{#was.revision}}, revision {{was.revision}}{{/was.revision}}{{/was}}{{^was}}a preset it did not name{{/was}}.
 notice_picture_left_out: [A picture stood here ({{type}}). It could not be made ready for your model, so it was left out.]
 notice_first_message: [The chat begins here.]
+whole_file_ask: {{count}} {{#one}}agent this turn would run is{{/one}}{{^one}}agents this turn would run are{{/one}} defined by a file kept whole from an earlier build: {{names}}. Such a file runs as it was written then, and does not have what this build's agents have gained. Split {{#one}}it{{/one}}{{^one}}them{{/one}} now, keeping every change of yours, or play this turn on {{#one}}it{{/one}}{{^one}}them{{/one}} as {{#one}}it stands{{/one}}{{^one}}they stand{{/one}}?
+whole_file_split: Split and keep my changes
+whole_file_keep: Play on as they stand
