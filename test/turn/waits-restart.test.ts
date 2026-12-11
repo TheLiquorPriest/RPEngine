@@ -363,6 +363,11 @@ describe("Waits and approvals across real restarts (4.99 (b)-(c))", () => {
     expect(bed.current.turns.store.user(USER).turn(turnId)?.status).toBe("open");
     expect(latest.released).toBeNull();
     expect(latest.session).not.toBe("st-author");
+    // End-to-end verification on RPH 1.2.2.4.11: graceful restart natively populated `turn_halted` and `/halted`!
+    expect(bed.current.turns.halted.of(USER, turnId)).toMatchObject({ turn: turnId, chat: CHAT, session: latest.session, cause: "restart" });
+    const haltedRoute = await bed.current.page<{ halted: { turn: string; cause: string }[] }>("GET", `/api/v1/chats/${CHAT}/halted`);
+    expect(haltedRoute.status).toBe(200);
+    expect(haltedRoute.body.halted).toEqual([expect.objectContaining({ turn: turnId, cause: "restart" })]);
 
     const clearHaltedAndMarks = async () => {
       await bed.current.app.writes.run((db) => {
