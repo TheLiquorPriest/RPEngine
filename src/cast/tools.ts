@@ -8,6 +8,7 @@
 import type { HostTool } from "rp-harness/contract";
 import { areaTools } from "../iface/kit";
 import { type CastDeps, castLines, castWords, type CastToolSpec } from "./kit";
+import { LOOK } from "./look";
 import { DREAM, RECALL, REFLECT, REMEMBER } from "./memories";
 import { MIND_SET, RELATE } from "./own";
 import { PERCEIVE } from "./perceive";
@@ -15,7 +16,7 @@ import { CAST_QUERY } from "./query";
 import { SELF_READ } from "./self-read";
 import { CAST_UPDATE } from "./update";
 
-export const CAST_TOOLS: readonly CastToolSpec[] = [CAST_QUERY, CAST_UPDATE, PERCEIVE, RECALL, REMEMBER, REFLECT, DREAM, MIND_SET, RELATE, SELF_READ];
+export const CAST_TOOLS: readonly CastToolSpec[] = [CAST_QUERY, CAST_UPDATE, PERCEIVE, RECALL, REMEMBER, REFLECT, DREAM, MIND_SET, RELATE, SELF_READ, LOOK];
 
 /**
  * The cast's tools for a chat, as RPH holds them: each with its description and arguments' texts

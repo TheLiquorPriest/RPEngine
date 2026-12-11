@@ -15,18 +15,20 @@
 // an extra has a name and a line and no base, and a character not cast yet has none, so neither is counted; and who was in a scene the
 // turn closed and holds no history entry for it (`scene.history.owed`).
 
-import type { FactDef, FactValue, JsonValue, Scope } from "rp-harness/contract";
+import type { AgentRef, FactDef, FactValue, JsonValue, Scope } from "rp-harness/contract";
 import type { Store, UserStore } from "../store";
 import { type CastSettings, castClock } from "./kit";
 import { castAt, type CastAt } from "./path";
 import { perceivedTurn } from "./perceive";
 import type { JsonObject } from "../shared/json";
-import { sessionOf } from "./ensemble";
+import { groupKey } from "../shared/cast-group";
+import { groupsOn, playsGroup, sessionOf } from "./ensemble";
 import { BASE_PARTS, baseOf, bindingsOf, type Character, castingInForce, CASTINGS, CastRecord, charactersOf, chatLine, findCharacter, nameKey } from "./record";
 import { personOfCharacter, worldAt } from "./secrets";
 import { type SourceReader, sourcesNow } from "./sources";
 import { perceptionTokens } from "./take-in";
 import { inHandOf, type JobsOf, playedByIn, turnsSince, type Untaken, type Waiting, waitingOf } from "./waiting";
+import { carriedToward, type OwnReading } from "./zoom";
 
 /** The groups a count breaks down into: each casting, and those on stage the cast has not cast on this path (or does not hold). */
 export const UNPERCEIVED_GROUPS = [...CASTINGS, "uncast"] as const;
@@ -138,6 +140,7 @@ export const CAST_FACT_DEFS: readonly FactDef[] = [
     fields: ["proposed", "proposed.who", "proposed.casting", "proposed.id", "proposed.text", "proposed.cause", "proposed.since", "proposed.turns"],
   },
   { name: "cast.playerMind", counts: "1 when the owner has switched on a mind of his own for his character (the setting cast.playerMind), so his persona is cast with an agent and memory work as any principal is; 0 when it has none." },
+  { name: "scene.opened.carried", counts: "1 for a played person's session (character or ensemble) at the first piece of a scene in which someone present is one they carry something toward (wants, plans, or regard bearing on them); 0 otherwise. names: the present people carried toward." },
 ];
 
 /** The names of the facts of what waits for a character's own agent. */
@@ -236,7 +239,7 @@ function growthWaiting(record: CastRecord, characters: readonly Character[], at:
 export interface CastFacts {
   area: "cast";
   defs: readonly FactDef[];
-  read(scope: Scope, names: readonly string[]): Promise<Record<string, FactValue>>;
+  read(scope: Scope, names: readonly string[], agent?: AgentRef): Promise<Record<string, FactValue>>;
 }
 
 /** Who on a stage has no perception of a turn, each once: the cast's character (null: one the cast does not hold), their name, casting group, and the turns. */
@@ -295,13 +298,15 @@ export function castFacts(deps: {
   tokens?(scope: Scope): Promise<(text: string) => number>;
   /** The scenes a turn's own writes closed (`ClosedScene`), from the story record, which the host reads; without it none is read as closed by a turn. */
   closedIn?(scope: { user: string; chat: string }, turn: string): Promise<readonly ClosedScene[]>;
+  /** Whether `agent` already ran a prior piece in any of `turns` (the turns of the current scene); without it, `scene.opened.carried` checks whether any earlier turn on the path was already in that scene. */
+  priorPieceInScene?(input: { user: string; chat: string; turns: readonly string[]; agent: AgentRef }): Promise<boolean> | boolean;
 }): CastFacts {
   return {
     area: "cast",
     defs: CAST_FACT_DEFS,
-    async read(scope, names) {
+    async read(scope, names, agent) {
       const user = deps.store.user(scope.user);
-      const wanted = { stage: names.includes("stage.unperceived"), path: names.includes("path.unperceived"), older: names.includes("cast.base.older"), lacking: names.includes("cast.base.lacking"), history: names.includes("scene.history.owed"), proposed: names.includes("cast.growth.proposed"), growthWaits: names.includes("cast.growth.waiting"), mind: names.includes("cast.playerMind") };
+      const wanted = { stage: names.includes("stage.unperceived"), path: names.includes("path.unperceived"), older: names.includes("cast.base.older"), lacking: names.includes("cast.base.lacking"), history: names.includes("scene.history.owed"), proposed: names.includes("cast.growth.proposed"), growthWaits: names.includes("cast.growth.waiting"), mind: names.includes("cast.playerMind"), carried: names.includes("scene.opened.carried") };
       const waits = new Set(WAITING_FACTS.filter((n) => names.includes(n)));
       // His own setting for the chat, whether or not RPE has met it: 1 when his character has a mind.
       const mind: Record<string, FactValue> = wanted.mind ? { "cast.playerMind": await deps.playerMind(scope).then((on): FactValue => ({ count: on ? 1 : 0, names: [on ? "on" : "off"] })) } : {};
@@ -316,6 +321,7 @@ export function castFacts(deps: {
           ...(wanted.lacking ? { "cast.base.lacking": valueOf([], { lacking: [] }) } : {}),
           ...(wanted.history ? { "scene.history.owed": valueOf([], { held: [] }) } : {}),
           ...(wanted.growthWaits ? { "cast.growth.waiting": valueOf([], { proposed: [] }) } : {}),
+          ...(wanted.carried ? { "scene.opened.carried": { count: 0, names: [] } } : {}),
           ...mind,
         };
       }
@@ -335,7 +341,7 @@ export function castFacts(deps: {
       const inHand = inHandOf(jobs, at, began, playedByIn(deps.store.db, scope.user, chats));
       const waiting = waits.size === 0 ? [] : waitingOf(record, characters, played, inHand).filter((w) => w.untaken.length > 0 || waits.has("dream.due"));
       const groupOf = (character: Character): Group => castingInForce(record, character)?.as ?? "uncast";
-      const asked = [...(turn !== null && (wanted.stage || wanted.lacking || waits.has("stage.untaken")) ? [turn] : []), ...(wanted.path ? earlier : [])];
+      const asked = [...(turn !== null && (wanted.stage || wanted.lacking || wanted.carried || waits.has("stage.untaken")) ? [turn] : []), ...(wanted.path ? earlier : [])];
       const stage = asked.length === 0 ? new Map<string, StageRead>() : await deps.onStage({ user: scope.user, chat: scope.chat }, asked);
 
       // The turns each character holds a perception of: a turn is theirs, and so is any turn of the same moment (the story's date and
@@ -409,6 +415,19 @@ export function castFacts(deps: {
       if (wanted.growthWaits) values["cast.growth.waiting"] = growthWaiting(record, characters, at, played, scope.turn ?? null, groupOf);
       if (wanted.lacking) values["cast.base.lacking"] = baseLacking(deps.store, scope, turn, onStageNow, groupOf, await deps.playerMind(scope));
       if (wanted.history) values["scene.history.owed"] = historyOwed(record, turn === null || deps.closedIn === undefined ? [] : await deps.closedIn({ user: scope.user, chat: scope.chat }, turn), characterNamed, groupOf);
+      if (wanted.carried) {
+        values["scene.opened.carried"] = await sceneOpenedCarried({
+          deps,
+          scope,
+          agent,
+          turn,
+          earlier,
+          chats,
+          record,
+          characters,
+          present: turn === null ? [] : (stage.get(turn)?.who ?? []),
+        });
+      }
       Object.assign(values, mind);
       return values;
     },
@@ -571,4 +590,75 @@ function firstPerceived(record: CastRecord, character: Character, played: Readon
     .filter((p) => !order.has(p.turn) || played.has(p.turn))
     .sort((a, b) => (order.get(a.turn) ?? turns.length) - (order.get(b.turn) ?? turns.length));
   return all[0];
+}
+
+/**
+ * `scene.opened.carried` (`4.01-tasks.md` 4.71 (e)): 1 (with `names` listing the present people
+ * carried toward) for a played person's session at the first piece of an open scene in which
+ * someone present is one they carry something toward (`carriedToward`); 0 otherwise.
+ */
+async function sceneOpenedCarried(input: {
+  deps: {
+    store: Store;
+    scenes: ScenesOf;
+    priorPieceInScene?(arg: { user: string; chat: string; turns: readonly string[]; agent: AgentRef }): Promise<boolean> | boolean;
+  };
+  scope: Scope;
+  agent: AgentRef | undefined;
+  turn: string | null;
+  earlier: readonly string[];
+  chats: readonly string[];
+  record: CastRecord;
+  characters: readonly Character[];
+  present: readonly string[];
+}): Promise<FactValue> {
+  const { deps, scope, agent, turn, earlier, chats, record, characters, present } = input;
+  if (agent === undefined || agent.plays === undefined || turn === null || present.length === 0) {
+    return { count: 0, names: [] };
+  }
+  const scenes = await deps.scenes({ user: scope.user, chat: scope.chat }, [...earlier, turn], turn);
+  const current = scenes.of.get(turn) ?? null;
+  if (current === null || scenes.closed.has(current.id)) return { count: 0, names: [] };
+
+  const sceneTurns = [...earlier.filter((t) => scenes.of.get(t)?.id === current.id), turn];
+  if (deps.priorPieceInScene !== undefined) {
+    if (await deps.priorPieceInScene({ user: scope.user, chat: scope.chat, turns: sceneTurns, agent })) {
+      return { count: 0, names: [] };
+    }
+  } else if (sceneTurns.length > 1) {
+    return { count: 0, names: [] };
+  }
+
+  const reading: OwnReading = {
+    store: deps.store,
+    user: scope.user,
+    chat: scope.chat,
+    chats,
+    turn,
+    job: agent.job ?? null,
+    record,
+    clock: castClock(deps.store, scope.user, scope.chat, turn),
+  };
+  const names: string[] = [];
+  const seen = new Set<string>();
+  const add = (who: string): void => {
+    const k = nameKey(who);
+    if (!seen.has(k)) {
+      seen.add(k);
+      names.push(who);
+    }
+  };
+  if (playsGroup(agent)) {
+    const presentKeys = new Set(present.map(nameKey));
+    const members = groupsOn(record, characters).get(groupKey(agent.plays))?.members ?? [];
+    for (const m of members) {
+      if (!presentKeys.has(nameKey(m.character.name))) continue;
+      for (const carried of carriedToward(reading, m.character, present)) add(carried.who);
+    }
+  } else {
+    const self = findCharacter(deps.store.db, scope.user, chats, agent.plays);
+    if (self === null) return { count: 0, names: [] };
+    for (const carried of carriedToward(reading, self, present)) add(carried.who);
+  }
+  return names.length > 0 ? { count: 1, names } : { count: 0, names: [] };
 }

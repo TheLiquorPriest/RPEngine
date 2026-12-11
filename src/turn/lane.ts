@@ -776,6 +776,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
         return store.afar(() => ({ of: scenesOf(store, user, chat, turns, of), closed: closedScenesAt(store, user, chat, at) }));
       },
       closedIn: ({ user, chat }, turn) => store.afar(() => scenesClosedIn(store, user, chat, turn)),
+      priorPieceInScene: ({ user, turns, agent }) => ledger.hasPriorPieceInTurns(user, turns, agent),
       jobs: castJobs,
       playerMind: async (scope) => playerMindOf(readConfig(await portTexts(files, scope), app.log, [CAST_PLAYER_MIND])),
       settings: async (scope) => (await turnSettings(files, scope, app.log)).cast,
@@ -865,7 +866,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       specs: CAST_TOOLS,
       // The cast counts sizes as the chat does, and reads by scene what the story record says of each turn (plan 3.2 §6.4): both are the turn's to hand it. Its near matches are offered as the engine's are, by the chat's settings.
       make: ({ texts, settings, tokens, receipts, asked }) =>
-        castTools({ store, writes: app.writes, files: texts, sources, books: bookTexts(options.books), secretFact: (user, shown) => secretFacts.secretFactOf(user, shown), secretShown: (user, fact, world) => secretFacts.shownSecretId(user, fact, world), search: memorySearch, now: () => clock.now(), settings: settings.cast, start: settings.castStart, jobs: castJobs, near: settings.engine, tokens, scenes: ({ user, chat }, at, turns) => scenesAcross(store, user, chat, at, turns), lastUse, nearLook, ...receipts, ...asked }),
+        castTools({ store, writes: app.writes, files: texts, sources, books: bookTexts(options.books), secretFact: (user, shown) => secretFacts.secretFactOf(user, shown), secretShown: (user, fact, world) => secretFacts.shownSecretId(user, fact, world), search: memorySearch, now: () => clock.now(), settings: settings.cast, start: settings.castStart, jobs: castJobs, near: settings.engine, mapSettings: settings.map, tokens, scenes: ({ user, chat }, at, turns) => scenesAcross(store, user, chat, at, turns), lastUse, nearLook, ...receipts, ...asked }),
     },
     { specs: STORY_TOOLS, make: ({ texts, settings, tokens, receipts }) => storyTools({ store, writes: app.writes, files: texts, overlay, settings: settings.story, lastUse, tokens, nearLook, ...receipts }) },
     { specs: LORE_TOOLS, make: ({ scope }) => loreTools({ index: loreIndex, guidance: loadGuidance(files, scope), log: app.log }) },

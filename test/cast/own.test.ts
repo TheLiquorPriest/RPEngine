@@ -41,7 +41,7 @@ describe("mind_set", () => {
     const r = await b.play("mind_set", { entries: [{ kind: "feeling", text: "Cornered.", about: "the reeve" }, { kind: "plan", text: "Read the next letter before passing it on.", mood: "grim" }] }, turn.id, BRAM);
     expect(r.error).toBeUndefined();
     expect(wordsFromFiles(r)).toBe(true);
-    expect(r.reports).toEqual(["Operation 2 (mind) was written without mood. It reads id, kind, text, about, from, drop, why."]);
+    expect(r.reports).toEqual(["Operation 2 (mind) was written without mood. It reads id, kind, text, about, from, because, drop, why."]);
     const [feeling, plan] = dataOf(r).entries as JsonObject[];
     expect(feeling).toMatchObject({ kind: "feeling", text: "Cornered.", about: ["the reeve"] });
     expect(plan).toMatchObject({ kind: "plan", text: "Read the next letter before passing it on." });
@@ -84,11 +84,11 @@ describe("mind_set", () => {
     expect(wordsFromFiles(r)).toBe(true);
     expect(texts(r)).toEqual([
       `Operation 1 (mind): Bram has no mind "${hersId}" on this path.`,
-      "mind reads id, kind, text, about, from, drop, why, and a new one needs kind, text.",
+      "mind reads id, kind, text, about, from, because, drop, why, and a new one needs kind, text.",
       `Operation 2 (mind): Bram has no mind "imported:${bram}:core.md" on this path.`,
-      "mind reads id, kind, text, about, from, drop, why, and a new one needs kind, text.",
+      "mind reads id, kind, text, about, from, because, drop, why, and a new one needs kind, text.",
       "Operation 3 (mind) needs kind.",
-      "mind reads id, kind, text, about, from, drop, why, and a new one needs kind, text.",
+      "mind reads id, kind, text, about, from, because, drop, why, and a new one needs kind, text.",
       "Nothing was written. Send the call again with that put right.",
     ]);
     expect(b.t.record(turn).of(bram, "mind").map((m) => m.fields.kind)).toEqual(["imported"]);
@@ -185,7 +185,7 @@ describe("self_read, part mind", () => {
 
     // With no part, the mind is among the parts, counted and sized.
     const parts = dataOf(await read({})).parts as JsonObject[];
-    expect(parts.map((p) => p.part)).toEqual(["perceptions", "imported", "mind", "memories", "relationships", "knowledge", "history", "game-side"]);
+    expect(parts.map((p) => p.part)).toEqual(["perceptions", "imported", "mind", "memories", "relationships", "knowledge", "history", "lived", "game-side"]);
     expect(parts.find((p) => p.part === "mind")).toEqual({ part: "mind", count: 4, tokens: total });
 
     // Its own agent's view with no room lists every thing in the same order, each with the size self_read brings, and all of it with their sum.

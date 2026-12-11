@@ -475,7 +475,7 @@ describe("self_read", () => {
     const index = await b.call("self_read", {}, null, BRAM);
     expect(wordsFromFiles(index)).toBe(true);
     const parts = dataOf(index).parts as JsonObject[];
-    expect(parts.map((p) => [p.part, p.count])).toEqual([["perceptions", ids.length], ["imported", 0], ["mind", 0], ["memories", 0], ["relationships", 2], ["knowledge", 9], ["history", 1], ["game-side", 1]]);
+    expect(parts.map((p) => [p.part, p.count])).toEqual([["perceptions", ids.length], ["imported", 0], ["mind", 0], ["memories", 0], ["relationships", 2], ["knowledge", 9], ["history", 1], ["lived", ids.length], ["game-side", 1]]);
     for (const p of parts) expect({ part: p.part, sized: typeof p.tokens === "number" }).toEqual({ part: p.part, sized: Number(p.count) > 0 });
   });
 

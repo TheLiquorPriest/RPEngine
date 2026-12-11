@@ -21,6 +21,7 @@ import { IMPORTED_KIND } from "./carried";
 import { importedText } from "./imported";
 import { type BaseVersion, type CastItem, CastRecord, type Character, chatLine } from "./record";
 import type { FactId } from "../shared/minds";
+import type { MapConfig } from "../shared/map-config";
 import type { MemorySearch } from "./search";
 import type { BookReader, SecretFactOf } from "./secrets";
 import type { SourceReader, SourceState } from "./sources";
@@ -256,6 +257,8 @@ export interface CastDeps {
   now?: () => number;
   /** Four-source look before making (`near: true` and post-make near list across world, caller-visible lore, story, and chat; task 4.66 (a)). */
   nearLook?: NearLookPort;
+  /** The chat's map settings, for grid line of sight in `look`. */
+  mapSettings?: MapConfig;
 }
 
 /** How many near matches an answer lists, and how near a match must be. */

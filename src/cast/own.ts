@@ -26,7 +26,7 @@ import { CAST_LANE, ignoredOf, type ItemRead, type Kind, leftOut, needed, outsid
 import { mindSized } from "./zoom";
 
 /** What one entry of the mind reads, each as its kind. */
-const ENTRY: Readonly<Record<string, Kind>> = { id: "name", kind: MIND_KINDS, text: "text", about: "texts", from: "texts", drop: "flag", why: "text" };
+const ENTRY: Readonly<Record<string, Kind>> = { id: "name", kind: MIND_KINDS, text: "text", about: "texts", from: "texts", because: "text", drop: "flag", why: "text" };
 const ENTRY_READS: Reads = { reads: [...Object.keys(ENTRY), ...PROVENANCE_READS], needs: [], newNeeds: ["kind", "text"] };
 
 /** Where a feeling, a plan or a stand toward someone can come from: the character's own perceptions and memories, a realization among them. */
@@ -127,6 +127,7 @@ const ENTRY_PROPERTIES: Record<string, JsonObject> = {
   text: TEXT,
   about: TEXT_OR_TEXTS,
   from: TEXT_OR_TEXTS,
+  because: TEXT,
   drop: YES_NO,
   why: TEXT,
   ...PROVENANCE_PROPERTIES,
