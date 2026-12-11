@@ -119,8 +119,59 @@ function settingMatches(key: string): boolean {
 /** config.json's keys: the install's facts. */
 const CONFIG_KEYS = new Set(configFacts().map((fact) => fact.key));
 
-/** The facts RPH keeps that a rule can name (a dotted name in the docs that is no setting). */
-const RULE_FACTS: Record<string, true> = { "limits.left": true };
+/** The facts RPE and RPH keep that a rule can name (a dotted name in the docs that is no setting). */
+const RULE_FACTS: Record<string, true> = {
+  "limits.left": true,
+  "window.over": true,
+  "improvise.set": true,
+  "scene.opened.carried": true,
+  "raised.waiting": true,
+  "turn.owed.untold": true,
+  "cast.playerMind": true,
+};
+
+/** Exact top-level and nested keys of an agent folder's six YAML files (`4.01-definitions.md` §2.1). */
+const FOLDER_AGENT_KEYS = new Set(["description", "tier", "lane", "standing", "hearsAtWork", "enabled"]);
+const FOLDER_CONFIG_SCALAR = new Set(["connection", "model", "effort", "toolsAs", "cacheRetention", "deferred", "profile", "weightyProfile"]);
+const FOLDER_CONFIG_GROUPS = new Set(["sampling", "limits", "jobs"]);
+const FOLDER_CONTEXT_MAPS = new Set(["reads", "opening", "given", "prompt"]);
+const FOLDER_CONTEXT_SIZES = new Set(["thinkingCrosses", "tellTokens", "tellAtSceneEnd", "compactAtCloseTokens", "compactAtWorkTokens"]);
+const FOLDER_TOOLS_MAPS = new Set(["tools", "families"]);
+const FOLDER_PERMS_MAPS = new Set(["speak", "start", "windows"]);
+const FOLDER_PERMS_FIXED: Readonly<Record<string, ReadonlySet<string>>> = {
+  reply: new Set(["mend", "release"]),
+  sessions: new Set(["read", "pause", "stop", "tidy"]),
+  records: new Set(["world", "story", "cast"]),
+};
+const FOLDER_WAYS = new Set(["session", "helper", "fork", "job", "job-helper", "reader", "talk"]);
+
+/** Strip one valid scenario prefix (`as.<way>`, `for.<purpose>`, `playing.user`, `session.<key>`) from a folder-YAML key. */
+function stripFolderScenario(parts: readonly string[]): readonly string[] {
+  const [a, b, ...rest] = parts;
+  if (a === "as" && b !== undefined && FOLDER_WAYS.has(b)) return rest;
+  if (a === "for" && b !== undefined && b.length > 0) return rest;
+  if (a === "playing" && b === "user") return rest;
+  if (a === "session" && b !== undefined && b.length > 0) return rest;
+  return parts;
+}
+
+/** Whether a dotted key is a valid key (or scenario key) of an agent definition folder's six YAML files. */
+function folderDefKey(key: string): boolean {
+  const raw = key.split(".");
+  if (raw.length === 1 && FOLDER_AGENT_KEYS.has(raw[0]!)) return true;
+  const parts = stripFolderScenario(raw);
+  if (parts.length === 0) return raw.length === 2 && raw[0] === "playing" && raw[1] === "user";
+  const [head, second, ...tail] = parts;
+  if (head === undefined) return false;
+  if (FOLDER_CONFIG_SCALAR.has(head) || head === "draw") return second === undefined;
+  if (FOLDER_CONFIG_GROUPS.has(head)) return second !== undefined && tail.length === 0;
+  if (head === "sizes") return second !== undefined && FOLDER_CONTEXT_SIZES.has(second) && tail.length === 0;
+  if (FOLDER_CONTEXT_MAPS.has(head)) return second !== undefined && (tail.length === 0 || (tail.length === 1 && (tail[0] === "state" || tail[0] === "before")));
+  if (FOLDER_TOOLS_MAPS.has(head) || head === "skills" || FOLDER_PERMS_MAPS.has(head)) return second !== undefined && tail.length === 0;
+  const fixed = FOLDER_PERMS_FIXED[head];
+  if (fixed !== undefined) return second !== undefined && fixed.has(second) && tail.length === 0;
+  return false;
+}
 
 /** Every leaf of a YAML mapping, as a dotted key. */
 function leaves(value: unknown, prefix = ""): string[] {
@@ -184,13 +235,13 @@ describe("the standalone docs", () => {
     // A dotted name in code is a setting, unless it is a file's name.
     for (const { path, span } of SPANS) {
       const key = span.replace(/:.*$/, "").trim();
-      if (!/^[a-z][A-Za-z]*(\.([A-Za-z]+|<connection>))+$/.test(key) || /\.(json|db|js|md|yml|yaml|ts|service)$/.test(key)) continue;
-      if (!settingMatches(key) && !CONFIG_KEYS.has(key) && !Object.hasOwn(RULE_FACTS, key) && !treeKey(key)) wrong.push(`${path}: ${key}`);
+      if (!/^[a-z][A-Za-z]*(\.([A-Za-z]+|<connection>))+$/.test(key) || /\.(json|db|sqlite|js|md|yml|yaml|ts|service)$/.test(key)) continue;
+      if (!settingMatches(key) && !CONFIG_KEYS.has(key) && !Object.hasOwn(RULE_FACTS, key) && !treeKey(key) && !folderDefKey(key)) wrong.push(`${path}: ${key}`);
     }
     // A YAML example sets only settings a reader takes, each to a value it takes.
     for (const page of PAGES) {
       for (const block of page.blocks.filter((b) => b.lang === "yaml")) {
-        for (const key of leaves(Bun.YAML.parse(block.body))) if (!settingMatches(key) && !treeKey(key)) wrong.push(`${page.path}: the example sets ${key}`);
+        for (const key of leaves(Bun.YAML.parse(block.body))) if (!settingMatches(key) && !treeKey(key) && !folderDefKey(key)) wrong.push(`${page.path}: the example sets ${key}`);
       }
     }
     expect(wrong).toEqual([]);
