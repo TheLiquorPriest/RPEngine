@@ -47,7 +47,7 @@ import { replyRoutes } from "./replies";
 import { stateRoutes } from "./state-routes";
 import { talkRoutes } from "./talk-routes";
 import { worldRoutes } from "./world-routes";
-import { type ChangeView, chatsReply, fileReply, folderReply, goOnAsk, goOnReply, haltedReply, improvisedActionAsk, improvisedActionReply, letGoReply, nextMessageAnswerAsk, nextMessageAnswerReply, nextMessageReply, pieceTraceReply, requestReply, type RunView, settleReply, stopReply, type TurnFileEntry, turnLedgerReply, turnReply, turnsReply, valuesShown, wholeFilesAnswerBody, wholeFilesAnswerReply, wholeFilesWaitingReply, worldReply } from "./shapes";
+import { type ChangeView, chatsReply, fileReply, folderReply, goOnAsk, goOnReply, haltedReply, improvisedActionAsk, improvisedActionReply, letGoReply, nextMessageAnswerAsk, nextMessageAnswerReply, nextMessageReply, objectionActionAsk, objectionActionReply, pieceTraceReply, requestReply, type RunView, settleReply, stopReply, type TurnFileEntry, turnLedgerReply, turnReply, turnsReply, understudySeenReply, valuesShown, wholeFilesAnswerBody, wholeFilesAnswerReply, wholeFilesWaitingReply, worldReply } from "./shapes";
 import { turnWholeFiles } from "./whole-files";
 import { haltedShownOf } from "./resume";
 import { realitiesHeld, realitiesShown, stateIn } from "../play/realities";
@@ -711,6 +711,33 @@ export function turnRoutes(deps: TurnRoutesDeps) {
         });
         if (result === null) throw new RouteError(404, `No improvised item ${id} was found on turn ${params.turn} of chat ${params.chat}.`);
         return result;
+      },
+    }),
+    route({
+      method: "POST",
+      path: "/api/v1/chats/:chat/turns/:turn/objections/:id",
+      access: "page",
+      group: "turns",
+      does: "Answers a person's objection when `cast.objections` is `ask`: keeps it as theirs (`keep`) or asks the Co-writer to have that part written again (`revise`).",
+      body: objectionActionAsk,
+      reply: objectionActionReply,
+      handle: async ({ user, params, body }) => {
+        const turnId = params.turn === "-" ? "" : params.turn;
+        const resolved = await turns.ledger.resolveObjection(user, params.chat, turnId, params.id, body.action);
+        if (resolved === null) throw new RouteError(404, `No objection ${params.id} was found on chat ${params.chat}.`);
+        return { id: resolved.id, who: resolved.who, words: resolved.words, status: resolved.status };
+      },
+    }),
+    route({
+      method: "POST",
+      path: "/api/v1/chats/:chat/understudy/seen",
+      access: "page",
+      group: "turns",
+      does: "Marks the chat's first-turn understudy notice chip as seen.",
+      reply: understudySeenReply,
+      handle: async ({ user, params }) => {
+        await turns.ledger.markUnderstudyNoticeSeen(user, params.chat);
+        return { seen: true };
       },
     }),
     route({

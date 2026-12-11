@@ -26,6 +26,7 @@ import type { Database } from "bun:sqlite";
 import type { AgentOperation, AgentRef, FilesPort, JobView, LiveApi, Log, Release, ReleasedPart, Scope, SharedWindowView, TraceRecord, Usage, UsageCost, WaitView, WindowsApi } from "rp-harness/contract";
 import { portTexts, readConfig } from "../app/config-read";
 import type { Setting } from "../app/setting-list";
+import { CAST_OBJECTIONS, CAST_PLAYER_MIND, CAST_UNDERSTUDY, type ObjectionMode, objectionsOf, type UnderstudyMode } from "../cast/kit";
 import { CastRecord, chatLine, findCharacter } from "../cast/record";
 import { castAt } from "../cast/path";
 import { perceivedTurn } from "../cast/perceive";
@@ -37,6 +38,8 @@ import { storyAt } from "../story/path";
 import { isRecord } from "../shared/json";
 import type { ImprovisedStatus, ImproviseKind } from "../shared/improvise";
 import { normalizeSourceKind } from "../shared/moves";
+import { canonicalDefinitionName } from "../shared/session-name";
+import { understudyFirstKvKey } from "../shared/state-view";
 import type { Store } from "../store";
 import type { Writes } from "./kv";
 import { playedUnder, type RunKind, type RunRecord, type Runs } from "./runs";
@@ -234,11 +237,37 @@ export interface LedgerSaidToPerson {
   at: number;
 }
 
-/** A person's objection to what was settled for them (seam for 4.73). */
+/** A person's objection to what was settled for them (`cast.objections`, task 4.73 (d)). */
 export interface LedgerObjection {
+  id?: string;
   who: string;
   characterId?: string;
   words: string;
+  status?: "open" | "kept" | "revised";
+  mode?: ObjectionMode;
+}
+
+/** Persisted objection record kept in `turn_ledger_meta` (`kind = 'objection'`, `extra = chat`). */
+export interface StoredObjection {
+  id: string;
+  chat: string;
+  turn: string;
+  who: string;
+  characterId?: string;
+  words: string;
+  mode: ObjectionMode;
+  status: "open" | "kept" | "revised";
+  delivered: boolean;
+  created: number;
+  resolvedAt: number | null;
+}
+
+/** First-turn understudy tracking persisted once per chat in `kv` (`understudyFirstKvKey(chat)`). */
+export interface FirstUnderstudyState {
+  turn: string;
+  value: UnderstudyMode;
+  at: number;
+  seen: boolean;
 }
 
 /** What a person was told had landed otherwise than they played it (seam for 4.72). */
@@ -769,6 +798,21 @@ function trimCompact(text: string, max: number): string {
   return `${clean.slice(0, max - 1).trimEnd()}…`;
 }
 
+/** Whether a line spoken to the keeper or Co-writer expresses an objection to what was settled for a person (`4.73 (d)`). */
+function looksLikeObjection(text: string): boolean {
+  const lower = text.toLowerCase();
+  return (
+    lower.includes("not what i would have done") ||
+    lower.includes("not what they would have done") ||
+    lower.includes("not what he would have done") ||
+    lower.includes("not what she would have done") ||
+    lower.includes("would not have done") ||
+    lower.includes("wouldn't have done") ||
+    lower.includes("out of character") ||
+    /\bobjection\b/.test(lower)
+  );
+}
+
 /** Active state tracked in memory for runs currently in flight; released as each run ends. */
 interface LiveAgentState {
   user: string;
@@ -801,6 +845,10 @@ export interface TurnLedgerDeps {
   log: Log;
   /** Optional hook to read Promises from the record (defaults to `promisesOfTurn`, extensible by 4.69). */
   readPromises?: (user: string, chat: string, turn: string) => LedgerPromise[];
+  /** Optional callback whenever a chat's chip-visible state changes (first-turn understudy notice, objection ask chip, played_for). */
+  changed?: (chat: string) => void;
+  /** Optional callback when an objection should trigger Co-writer revision (`cast.objections === "revise"` or user pressed "Have that part written again"). */
+  onObjectionRevise?: (input: { user: string; chat: string; turn: string; objection: StoredObjection }) => Promise<void> | void;
 }
 
 export class TurnLedgerStore {
@@ -863,13 +911,16 @@ export class TurnLedgerStore {
   // ---------------------------------------------------------------- turn lifecycle & message
 
   /** Records the turn's header and message at intake; called inside a queued write. */
-  beginTurn(db: Database, info: { user: string; turn: string; chat: string; session: string; message: LedgerMessage }): void {
+  beginTurn(db: Database, info: { user: string; turn: string; chat: string; session: string; message: LedgerMessage; understudy?: UnderstudyMode }): void {
     db.run(
       `INSERT INTO turn_ledger (user, turn, chat, session, message, released_at, created)
        VALUES (?, ?, ?, ?, ?, NULL, ?)
        ON CONFLICT (user, turn) DO UPDATE SET session = excluded.session, message = excluded.message`,
       [info.user, info.turn, info.chat, info.session, JSON.stringify(info.message), info.message.received],
     );
+    if (info.understudy !== undefined) {
+      this.ensureFirstUnderstudyTurnSync(db, info.user, info.chat, info.turn, info.understudy, info.message.received);
+    }
   }
 
   /** Updates fields on the turn's message record (e.g., once answered user message id/text or workflow is known); inside a queued write. */
@@ -1116,6 +1167,64 @@ export class TurnLedgerStore {
     return false;
   }
 
+  /** Records the chat's first turn under `cast.understudy` once in `kv` (sync, inside a queued write). Returns true iff this turn is that first turn. */
+  ensureFirstUnderstudyTurnSync(db: Database, user: string, chat: string, turn: string, value: UnderstudyMode, at: number): boolean {
+    const hasKv = db.query<{ n: number }, []>("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'kv'").get()?.n === 1;
+    if (!hasKv) return false;
+    const key = understudyFirstKvKey(chat);
+    const existing = db.query<{ value: string }, [string, string]>("SELECT value FROM kv WHERE user = ? AND key = ?").get(user, key);
+    if (existing !== null) {
+      const parsed = parseJson<FirstUnderstudyState | null>(existing.value, null);
+      return parsed !== null && parsed.turn === turn;
+    }
+    const state: FirstUnderstudyState = { turn, value, at, seen: false };
+    db.run("INSERT OR IGNORE INTO kv (user, key, value) VALUES (?, ?, ?)", [user, key, JSON.stringify(state)]);
+    return true;
+  }
+
+  /** Async wrapper for `ensureFirstUnderstudyTurnSync`, publishing a live state update when the first-turn notice opens. */
+  async ensureFirstUnderstudyTurn(user: string, chat: string, turn: string, value: UnderstudyMode): Promise<boolean> {
+    const key = understudyFirstKvKey(chat);
+    const existing = this.d.db.query<{ value: string }, [string, string]>("SELECT value FROM kv WHERE user = ? AND key = ?").get(user, key);
+    if (existing !== null) {
+      const parsed = parseJson<FirstUnderstudyState | null>(existing.value, null);
+      return parsed !== null && parsed.turn === turn;
+    }
+    let isFirst = false;
+    await this.#queue((db) => {
+      isFirst = this.ensureFirstUnderstudyTurnSync(db, user, chat, turn, value, this.d.now());
+    }, "recording first understudy turn");
+    if (isFirst) this.d.changed?.(chat);
+    return isFirst;
+  }
+
+  /** Whether `turn` is the recorded first turn under `cast.understudy` for `chat` (read-only, for preview/checks). */
+  isFirstUnderstudyTurn(user: string, chat: string, turn: string | undefined): boolean {
+    if (turn === undefined) return false;
+    const hasKv = this.d.db.query<{ n: number }, []>("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'kv'").get()?.n === 1;
+    if (!hasKv) return false;
+    const existing = this.d.db.query<{ value: string }, [string, string]>("SELECT value FROM kv WHERE user = ? AND key = ?").get(user, understudyFirstKvKey(chat));
+    if (existing === null) return true;
+    const parsed = parseJson<FirstUnderstudyState | null>(existing.value, null);
+    return parsed !== null && parsed.turn === turn;
+  }
+
+  /** Marks the chat's first-turn understudy chip dismissed/seen. */
+  async markUnderstudyNoticeSeen(user: string, chat: string): Promise<boolean> {
+    const key = understudyFirstKvKey(chat);
+    let updated = false;
+    await this.#queue((db) => {
+      const row = db.query<{ value: string }, [string, string]>("SELECT value FROM kv WHERE user = ? AND key = ?").get(user, key);
+      if (row === null) return;
+      const parsed = parseJson<FirstUnderstudyState | null>(row.value, null);
+      if (parsed === null || parsed.seen) return;
+      db.run("INSERT OR REPLACE INTO kv (user, key, value) VALUES (?, ?, ?)", [user, key, JSON.stringify({ ...parsed, seen: true })]);
+      updated = true;
+    }, "marking understudy notice seen");
+    if (updated) this.d.changed?.(chat);
+    return updated;
+  }
+
   /** Seam for 4.73: records what the understudy played for the user's character in a reply part. */
   async setUserCharacterPlay(user: string, turn: string, part: string, what: string): Promise<void> {
     await this.#queue((db) => {
@@ -1134,6 +1243,183 @@ export class TurnLedgerStore {
       .query<{ played_for_user: string | null }, [string, string, string]>("SELECT played_for_user FROM turn_ledger_part WHERE user = ? AND turn = ? AND part = ?")
       .get(user, turn, part);
     return row !== null && row.played_for_user !== null && row.played_for_user.trim() !== "" ? row.played_for_user.trim() : null;
+  }
+
+  /**
+   * Reads understudy lines/actions recorded during `turn` (optionally narrowed to specific `tables`, e.g. `play/b01`).
+   * Returns `{ name, what }` or null when the understudy said/did nothing in those tables.
+   */
+  understudyPlayForTurn(user: string, turn: string, tables?: ReadonlySet<string>): { name: string; what: string } | null {
+    const runs = this.d.runs.ofTurn(user, turn);
+    const under = playedUnder(turn, runs);
+    const rows = this.d.db
+      .query<{ value: string }, [string, string]>(
+        "SELECT value FROM turn_ledger_meta WHERE user = ? AND turn IN (SELECT value FROM json_each(?)) AND kind = 'understudy_table_play' ORDER BY rowid",
+      )
+      .all(user, JSON.stringify(under));
+    let name = "";
+    const lines: string[] = [];
+    for (const r of rows) {
+      const parsed = parseJson<{ name?: string; window?: string | null; text?: string } | null>(r.value, null);
+      if (parsed === null || typeof parsed.text !== "string" || parsed.text.trim() === "") continue;
+      if (tables !== undefined && tables.size > 0 && parsed.window !== null && parsed.window !== undefined && !tables.has(parsed.window)) continue;
+      if (name === "" && typeof parsed.name === "string" && parsed.name.trim() !== "") name = parsed.name.trim();
+      const t = parsed.text.trim();
+      if (!lines.includes(t)) lines.push(t);
+    }
+    if (lines.length === 0) return null;
+    return { name, what: trimCompact(lines.join(" / "), 400) };
+  }
+
+  /** Records a person's objection (`cast.objections`, task 4.73 (d)) on the turn's ledger, notifies chat if `ask`, and triggers revision callback if `revise`. */
+  async recordObjection(input: {
+    user: string;
+    chat: string;
+    turn: string;
+    who: string;
+    characterId?: string;
+    words: string;
+    mode?: ObjectionMode;
+  }): Promise<StoredObjection> {
+    let mode: ObjectionMode | undefined = input.mode;
+    if (mode === undefined) {
+      try {
+        const read = readConfig(await portTexts(this.d.files, { user: input.user, chat: input.chat, session: "" }), this.d.log, [CAST_OBJECTIONS, CAST_UNDERSTUDY, CAST_PLAYER_MIND]);
+        mode = objectionsOf(read);
+      } catch {
+        mode = "kept";
+      }
+    }
+    const namer = new ChatSessionNamer(this.d.store, input.user, input.chat);
+    const resolved = namer.resolveRef(input.who);
+    const whoName = resolved.displayName || input.who.trim();
+    const characterId = input.characterId ?? resolved.characterId;
+    const words = input.words.trim();
+    const now = this.d.now();
+    const id = `obj-${now.toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+    const stored: StoredObjection = {
+      id,
+      chat: input.chat,
+      turn: input.turn,
+      who: whoName,
+      ...(characterId !== undefined ? { characterId } : {}),
+      words,
+      mode,
+      status: mode === "kept" ? "kept" : mode === "revise" ? "revised" : "open",
+      delivered: false,
+      created: now,
+      resolvedAt: mode === "ask" ? null : now,
+    };
+    await this.#queue((db) => {
+      db.run(
+        "INSERT OR REPLACE INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, 'objection', ?, ?, ?)",
+        [input.user, input.turn, id, JSON.stringify(stored), input.chat],
+      );
+    }, "recording character objection on ledger");
+    this.d.changed?.(input.chat);
+    if (mode === "revise") {
+      await this.d.onObjectionRevise?.({ user: input.user, chat: input.chat, turn: input.turn, objection: stored });
+    }
+    return stored;
+  }
+
+  /** Open `ask`-mode objections for `chat` whose turn is on the chat's path or still open. */
+  openObjections(user: string, chat: string): StoredObjection[] {
+    const s = this.d.store.user(user);
+    if (s.chat(chat) === null) return [];
+    const allowed = new Set<string>(s.path(chat).flatMap((e) => (e.turn === null ? [] : [e.turn])));
+    for (const r of this.d.db.query<{ id: string }, [string, string]>("SELECT id FROM turn WHERE user = ? AND chat = ? AND status = 'open'").all(user, chat)) {
+      allowed.add(r.id);
+    }
+    const rows = this.d.db
+      .query<{ turn: string; value: string }, [string, string]>(
+        "SELECT turn, value FROM turn_ledger_meta WHERE user = ? AND kind = 'objection' AND extra = ? ORDER BY rowid",
+      )
+      .all(user, chat);
+    const out: StoredObjection[] = [];
+    for (const r of rows) {
+      const parsed = parseJson<StoredObjection | null>(r.value, null);
+      if (parsed === null || parsed.status !== "open" || parsed.mode !== "ask") continue;
+      if (r.turn !== "" && !allowed.has(r.turn)) continue;
+      out.push(parsed);
+    }
+    return out;
+  }
+
+  /** Objections on `chat`'s path or open turns not yet laid before the Co-writer. */
+  undeliveredObjections(user: string, chat: string): StoredObjection[] {
+    const s = this.d.store.user(user);
+    if (s.chat(chat) === null) return [];
+    const allowed = new Set<string>(s.path(chat).flatMap((e) => (e.turn === null ? [] : [e.turn])));
+    for (const r of this.d.db.query<{ id: string }, [string, string]>("SELECT id FROM turn WHERE user = ? AND chat = ? AND status = 'open'").all(user, chat)) {
+      allowed.add(r.id);
+    }
+    const rows = this.d.db
+      .query<{ turn: string; value: string }, [string, string]>(
+        "SELECT turn, value FROM turn_ledger_meta WHERE user = ? AND kind = 'objection' AND extra = ? ORDER BY rowid",
+      )
+      .all(user, chat);
+    const out: StoredObjection[] = [];
+    for (const r of rows) {
+      const parsed = parseJson<StoredObjection | null>(r.value, null);
+      if (parsed === null || parsed.delivered) continue;
+      if (r.turn !== "" && !allowed.has(r.turn)) continue;
+      out.push(parsed);
+    }
+    return out;
+  }
+
+  /** Marks objections as laid before the Co-writer. */
+  async markObjectionsDelivered(user: string, chat: string, ids: readonly string[]): Promise<void> {
+    if (ids.length === 0) return;
+    const set = new Set(ids);
+    await this.#queue((db) => {
+      const rows = db
+        .query<{ turn: string; key: string; value: string }, [string, string]>(
+          "SELECT turn, key, value FROM turn_ledger_meta WHERE user = ? AND kind = 'objection' AND extra = ?",
+        )
+        .all(user, chat);
+      for (const r of rows) {
+        if (!set.has(r.key)) continue;
+        const parsed = parseJson<StoredObjection | null>(r.value, null);
+        if (parsed === null || parsed.delivered) continue;
+        db.run(
+          "INSERT OR REPLACE INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, 'objection', ?, ?, ?)",
+          [user, r.turn, r.key, JSON.stringify({ ...parsed, delivered: true }), chat],
+        );
+      }
+    }, "marking objections delivered to Co-writer");
+  }
+
+  /** Resolves an `ask`-mode objection when the player presses Keep it as theirs (`keep`) or Have that part written again (`revise`). */
+  async resolveObjection(user: string, chat: string, turn: string, id: string, action: "keep" | "revise"): Promise<StoredObjection | null> {
+    const row = this.d.db
+      .query<{ turn: string; key: string; value: string }, [string, string, string]>(
+        "SELECT turn, key, value FROM turn_ledger_meta WHERE user = ? AND kind = 'objection' AND key = ? AND extra = ?",
+      )
+      .get(user, id, chat);
+    if (row === null) return null;
+    const parsed = parseJson<StoredObjection | null>(row.value, null);
+    if (parsed === null) return null;
+    const nextStatus = action === "revise" ? "revised" : "kept";
+    const updated: StoredObjection = {
+      ...parsed,
+      status: nextStatus,
+      // Re-deliver to Co-writer when user explicitly chooses revision so Co-writer hears the user's decision.
+      delivered: action === "revise" ? false : parsed.delivered,
+      resolvedAt: this.d.now(),
+    };
+    await this.#queue((db) => {
+      db.run(
+        "INSERT OR REPLACE INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, 'objection', ?, ?, ?)",
+        [user, row.turn || turn, row.key, JSON.stringify(updated), chat],
+      );
+    }, "resolving character objection");
+    this.d.changed?.(chat);
+    if (action === "revise") {
+      await this.d.onObjectionRevise?.({ user, chat, turn: row.turn || turn, objection: updated });
+    }
+    return updated;
   }
 
   /** Seam for 4.58: registers the list of turns an owed piece's start listed so its clean end closes them all. */
@@ -1540,6 +1826,51 @@ export class TurnLedgerStore {
             [user, turn, record.run, from, event.to, event.window === true ? 1 : 0, trimCompact(event.text, MAX_SPEECH_CHARS), event.wait ? 1 : 0, event.wake ? 1 : 0, record.at],
           );
         }, "recording inter-session speech on ledger");
+        if (scope.chat !== undefined && event.from !== "owner" && event.text.trim() !== "") {
+          const chatId = scope.chat;
+          try {
+            const namer = new ChatSessionNamer(this.d.store, user, chatId);
+            const fromRes = namer.resolve({ key: from, definition: agent?.definition, plays: agent?.plays });
+            // 4.73 (c): record what the understudy says or does at a table (or when played during a turn).
+            const toClean = event.to.trim().replace(/^@/, "");
+            const isTableWindow = event.window === true && toClean.startsWith("play/");
+            const isPlaySpeech = isTableWindow || (!event.window && toClean !== "keeper" && toClean !== "clerk" && canonicalDefinitionName(toClean) !== "co-writer");
+            if (fromRes.isUnderstudy === true && isPlaySpeech) {
+              const char = fromRes.characterId !== undefined ? namer.findPerson(fromRes.characterId) : null;
+              const playKey = `${isTableWindow ? toClean : "direct"}:${record.at}:${Math.random().toString(36).slice(2, 6)}`;
+              const payload = {
+                who: from,
+                ...(fromRes.characterId !== undefined ? { characterId: fromRes.characterId } : {}),
+                name: char?.name ?? fromRes.displayName,
+                window: isTableWindow ? toClean : null,
+                text: trimCompact(event.text, 300),
+                at: record.at,
+              };
+              void this.#queue((db) => {
+                db.run(
+                  "INSERT OR REPLACE INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, 'understudy_table_play', ?, ?, ?)",
+                  [user, turn, playKey, JSON.stringify(payload), chatId],
+                );
+              }, "recording understudy table play on ledger");
+            }
+            // 4.73 (d): capture a person's word that what was settled for them is not what they would have done.
+            const targetDef = canonicalDefinitionName(toClean);
+            const isObjectionTarget = !event.window && (targetDef === "co-writer" || targetDef === "keeper");
+            const isObjectionSpeaker = fromRes.role === "person" || canonicalDefinitionName(from) === "keeper";
+            if (isObjectionTarget && isObjectionSpeaker && looksLikeObjection(event.text)) {
+              void this.recordObjection({
+                user,
+                chat: chatId,
+                turn,
+                who: fromRes.role === "person" ? (fromRes.characterId ? `character:${fromRes.characterId}` : from) : from,
+                ...(fromRes.characterId !== undefined ? { characterId: fromRes.characterId } : {}),
+                words: trimCompact(event.text, 400),
+              });
+            }
+          } catch {
+            // Best-effort classification; never interrupt trace recording.
+          }
+        }
         if (event.wait && event.callId !== undefined && agent !== undefined) {
           const live = this.#agents.get(this.#agentKey(record.run, agent.id));
           if (live !== undefined) {
@@ -1712,6 +2043,8 @@ export class TurnLedgerStore {
         const state: LedgerPieceState = event.status === "failed" ? "failed" : event.status === "stopped" || event.status === "limit" ? "stopped" : "done";
         const err = state === "failed" ? (live?.error ?? "failed") : null;
         const endAt = record.at;
+        const finalText = live?.lastText ?? null;
+        const wasOwed = live?.owed === true;
         this.#agents.delete(this.#agentKey(record.run, agent.id));
         void this.#queue((db) => {
           db.run(
@@ -1719,6 +2052,34 @@ export class TurnLedgerStore {
             [state, endAt, err, user, record.run, agent.id],
           );
         }, "ending agent piece on ledger");
+        // 4.73 (c): when the understudy answers during play (not an owed/background job), record what it said or did.
+        if (event.status === "done" && scope.chat !== undefined && !wasOwed && agent.job === undefined && finalText !== null && finalText.trim() !== "") {
+          const chatId = scope.chat;
+          try {
+            const namer = new ChatSessionNamer(this.d.store, user, chatId);
+            const fromRes = namer.resolve({ key: agent.key, definition: agent.definition, plays: agent.plays });
+            if (fromRes.isUnderstudy === true) {
+              const char = fromRes.characterId !== undefined ? namer.findPerson(fromRes.characterId) : null;
+              const playKey = `piece:${record.run}:${agent.id}`;
+              const payload = {
+                who: agent.key ?? agent.id,
+                ...(fromRes.characterId !== undefined ? { characterId: fromRes.characterId } : {}),
+                name: char?.name ?? fromRes.displayName,
+                window: null,
+                text: trimCompact(finalText, 300),
+                at: endAt,
+              };
+              void this.#queue((db) => {
+                db.run(
+                  "INSERT OR IGNORE INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, 'understudy_table_play', ?, ?, ?)",
+                  [user, turn, playKey, JSON.stringify(payload), chatId],
+                );
+              }, "recording understudy piece play on ledger");
+            }
+          } catch {
+            // Best-effort classification; never interrupt trace recording.
+          }
+        }
         // Task 4.56 (c): a piece that was stopped or failed closes nothing; only a clean end (`done`) closes owed items.
         if (event.status === "done" && scope.chat !== undefined) {
           void this.#onTurn(user, turn, () => this.#closeOnCleanEnd(user, scope.chat!, turn, record.run, agent.id, endAt));
@@ -1732,19 +2093,25 @@ export class TurnLedgerStore {
   onPartReleased(scope: Scope & { turn: string }, part: ReleasedPart, at: number = this.d.now(), writerWords: string | null = null): void {
     const noted = this.#partBeats.get(`${scope.user}\0${scope.turn}\0${part.part}`);
     const beats = part.beats !== undefined && part.beats.length > 0 ? part.beats : (noted ?? []);
+    const existingPlayedFor = this.playedForUser(scope.user, scope.turn, part.part);
+    const inferredPlayedFor = existingPlayedFor ?? this.understudyPlayForTurn(scope.user, scope.turn)?.what ?? null;
     void this.#queue((db) => {
       db.run(
         `INSERT INTO turn_ledger_part (user, turn, part, ord, by_ref, beats, released_at, length, writer_words, played_for_user)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (user, turn, part) DO UPDATE SET
            ord = excluded.ord,
            by_ref = COALESCE(excluded.by_ref, turn_ledger_part.by_ref),
            beats = CASE WHEN excluded.beats <> '[]' THEN excluded.beats ELSE turn_ledger_part.beats END,
            released_at = COALESCE(turn_ledger_part.released_at, excluded.released_at),
            length = excluded.length,
-           writer_words = COALESCE(turn_ledger_part.writer_words, excluded.writer_words)`,
-        [scope.user, scope.turn, part.part, part.order, part.by === undefined ? null : JSON.stringify(part.by), JSON.stringify(beats), at, part.text.length, writerWords],
+           writer_words = COALESCE(turn_ledger_part.writer_words, excluded.writer_words),
+           played_for_user = COALESCE(turn_ledger_part.played_for_user, excluded.played_for_user)`,
+        [scope.user, scope.turn, part.part, part.order, part.by === undefined ? null : JSON.stringify(part.by), JSON.stringify(beats), at, part.text.length, writerWords, inferredPlayedFor],
       );
+      if (inferredPlayedFor !== null) {
+        db.run("INSERT OR IGNORE INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, 'played_for_user', ?, ?, NULL)", [scope.user, scope.turn, part.part, inferredPlayedFor]);
+      }
     }, "recording released reply part on ledger");
   }
 
@@ -1898,6 +2265,7 @@ export class TurnLedgerStore {
       owed.push({ item: "close", lane: "author", person: null });
 
       const allBeatNames = outline.beats.filter((b) => b.part !== "end").map((b) => b.part);
+      const turnUnderstudyPlay = this.understudyPlayForTurn(user, turn)?.what ?? null;
 
       await this.#queue((db) => {
         // Ensure a header exists (in case a test triggered release without `beginTurn`).
@@ -1911,11 +2279,19 @@ export class TurnLedgerStore {
         if (existingParts.length === 0) {
           db.run(
             `INSERT OR IGNORE INTO turn_ledger_part (user, turn, part, ord, by_ref, beats, released_at, length, writer_words, played_for_user)
-             VALUES (?, ?, 'whole', 1, ?, ?, ?, ?, ?, NULL)`,
-            [user, turn, JSON.stringify(release.by), JSON.stringify(allBeatNames), at, release.length, writerWords],
+             VALUES (?, ?, 'whole', 1, ?, ?, ?, ?, ?, ?)`,
+            [user, turn, JSON.stringify(release.by), JSON.stringify(allBeatNames), at, release.length, writerWords, turnUnderstudyPlay],
           );
+          if (turnUnderstudyPlay !== null) {
+            db.run("INSERT OR IGNORE INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, 'played_for_user', 'whole', ?, NULL)", [user, turn, turnUnderstudyPlay]);
+          }
         } else {
           db.run("UPDATE turn_ledger_part SET released_at = COALESCE(released_at, ?) WHERE user = ? AND turn = ?", [at, user, turn]);
+          if (turnUnderstudyPlay !== null && existingParts.every((p) => p.played_for_user === null)) {
+            const firstPart = existingParts[0]!.part;
+            db.run("UPDATE turn_ledger_part SET played_for_user = COALESCE(played_for_user, ?) WHERE user = ? AND turn = ? AND part = ?", [turnUnderstudyPlay, user, turn, firstPart]);
+            db.run("INSERT OR IGNORE INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, 'played_for_user', ?, ?, NULL)", [user, turn, firstPart, turnUnderstudyPlay]);
+          }
         }
         for (const item of owed) {
           db.run(
@@ -2197,6 +2573,10 @@ export class TurnLedgerStore {
       .all(user, underJson)
       .map((s) => ({ from: s.from, to: s.to, window: s.is_window === 1, text: s.text, wait: s.wait === 1, wake: s.wake === 1, at: s.at, run: s.run }));
 
+    const metaPlayedFor = new Map<string, string>();
+    for (const m of metaRows) {
+      if (m.kind === "played_for_user" && m.value.trim() !== "") metaPlayedFor.set(m.key, m.value.trim());
+    }
     const parts: LedgerReplyPart[] = this.d.db
       .query<PartDbRow, [string, string]>("SELECT part, ord, by_ref, beats, released_at, length, writer_words, played_for_user FROM turn_ledger_part WHERE user = ? AND turn IN (SELECT value FROM json_each(?)) ORDER BY ord, part")
       .all(user, underJson)
@@ -2208,7 +2588,7 @@ export class TurnLedgerStore {
         releasedAt: p.released_at,
         length: p.length,
         writerWords: p.writer_words,
-        playedForUser: p.played_for_user,
+        playedForUser: p.played_for_user ?? metaPlayedFor.get(p.part) ?? null,
       }));
 
     // Read owed items and resolve closures against the chat's current path (task 4.56 (c)).
@@ -2447,7 +2827,17 @@ export class TurnLedgerStore {
         const whoRaw = typeof parsed?.who === "string" ? parsed.who : m.key;
         const words = typeof parsed?.words === "string" ? parsed.words : m.value;
         const entry = recordName(whoRaw);
-        objections.push({ who: entry.displayName || whoRaw, ...(entry.characterId !== undefined ? { characterId: entry.characterId } : {}), words });
+        const id = typeof parsed?.id === "string" ? parsed.id : m.key;
+        const status = parsed?.status === "open" || parsed?.status === "kept" || parsed?.status === "revised" ? parsed.status : undefined;
+        const mode = parsed?.mode === "kept" || parsed?.mode === "ask" || parsed?.mode === "revise" ? parsed.mode : undefined;
+        objections.push({
+          ...(id !== "" ? { id } : {}),
+          who: entry.displayName || whoRaw,
+          ...(entry.characterId !== undefined ? { characterId: entry.characterId } : {}),
+          words,
+          ...(status !== undefined ? { status } : {}),
+          ...(mode !== undefined ? { mode } : {}),
+        });
       } else if (m.kind === "landed_otherwise") {
         const parsed = parseJson<Record<string, unknown> | null>(m.value, null);
         const whoRaw = typeof parsed?.who === "string" ? parsed.who : m.key;

@@ -302,6 +302,7 @@ const GROUPS: Readonly<Record<string, readonly [group: string, section: string]>
   jobs: ["Jobs", "Jobs"],
   bootstrap: ["Bootstrap", "Jobs"],
   story: ["The story record", "Story and characters"],
+  "cast.understudy": ["Your character's understudy", "Story and characters"],
   cast: ["Characters and their memories", "Story and characters"],
   // What a standing session is given whole of what is new: a head's of what changed beside a character's of what it perceived and of what is on its mind.
   "briefing.sessionSinceTokens": ["What a session is given of what is new", "Story and characters"],

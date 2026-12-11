@@ -1006,6 +1006,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
                 feedback: tagged.feedback?.found === "separated" ? tagged.feedback.text : null,
                 received,
               },
+              understudy: settings.understudy,
             });
           }
           this.#d.runs.put(db, run);

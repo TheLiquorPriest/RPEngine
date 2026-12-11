@@ -716,6 +716,19 @@ export interface CastingRow {
   parked?: boolean;
 }
 
+/** Starts the keeper's Go over what is known job (`for: known`), one person at a time, for the characters named or everyone. */
+export interface CastKnownAsk {
+  characters?: string[];
+  all?: boolean;
+}
+
+/** The keeper job started for Go over what is known, the characters it covers, and any names the cast did not hold. */
+export interface CastKnownReply {
+  job: JobView;
+  characters: string[];
+  refused: { character: string; why: string }[];
+}
+
 /** A character as the cast lists it: its casting (null: none yet), where its record came from (carried by a migration, played on RPE), its counts, and what waits for its own agent. */
 export interface CastMemberRow {
   id: string;
@@ -730,6 +743,22 @@ export interface CastMemberRow {
   person: string | null;
   counts: EntryCounts;
   waits: CastWaits;
+}
+
+/** The understudy preparation job (`for: prepare`), or why nothing was started (e.g. `cast.understudy` is `off` or the session has already lived part of the story). */
+export interface CastPrepareReply {
+  started: boolean;
+  job: JobView | null;
+  character: { id: string; name: string } | null;
+  why: string | null;
+}
+
+/** Previews for the three Cast page presses (Weigh what is carried, Go over what is known, Prepare the understudy) and the chat's Cast press jobs listed with the work owed. */
+export interface CastPressesReply {
+  weigh: { jobs: number; targets: string[]; preview: string };
+  known: { characters: string[]; preview: string };
+  prepare: { shown: boolean; understudy: "off" | "mind" | "spirit" | "free"; hasLived: boolean; character: { id: string; name: string } | null; preview: string };
+  jobs: JobRow[];
 }
 
 /** Every character the chat knows, with what each holds on the path read; `turn` null: at the chat's newest. */
@@ -817,6 +846,12 @@ export interface CastWaits {
   own: boolean;
   /** Whether a session plays it and something on its record waits to be put in order (a perception not taken in, a carried file not filed, a mind grown past cast.mindTokens since its record was last put in order): those the press over all starts a job for. */
   inOrder: boolean;
+}
+
+/** Starts Weigh what is carried jobs (`for: weigh`): for each character named, or with `all` true (or no names) every character a session plays; members of one ensemble group go over theirs in one job. */
+export interface CastWeighAsk {
+  characters?: string[];
+  all?: boolean;
 }
 
 /** The lists of a character's record the answer bounds. */
@@ -2364,11 +2399,14 @@ export interface LedgerNameEntry {
   isUnderstudy?: boolean;
 }
 
-/** A person's objection to what was settled for them (seam for 4.73). */
+/** A person's objection to what was settled for them (`cast.objections`, task 4.73 (d)). */
 export interface LedgerObjection {
+  id?: string;
   who: string;
   characterId?: string;
   words: string;
+  status?: "open" | "kept" | "revised";
+  mode?: "kept" | "ask" | "revise";
 }
 
 /** The turn's outline read from the shared window `turn.outlineWindow` names. */
@@ -3458,6 +3496,19 @@ export interface NoteWritten {
 
 /** Something a run's lead was not given, as a fact its briefing told: pictures its model does not take, or parts that are neither text nor a picture, with the messages of the prompt that held them; or a part of the briefing that could not be made, with why. */
 export type NotGiven = { what: "pictures" | "parts"; messages: number[]; count: number } | { what: "world-state" | "on-stage"; error: string };
+
+/** The player's decision on a person's objection when `cast.objections` is `ask`: keep it as theirs (`keep`) or have that part written again (`revise`). */
+export interface ObjectionActionAsk {
+  action: "keep" | "revise";
+}
+
+/** The settled state of a person's objection after the player's decision. */
+export interface ObjectionActionReply {
+  id: string;
+  who: string;
+  words: string;
+  status: "open" | "kept" | "revised";
+}
 
 /** A chat that was on today and was on none of RPE's connections when the run read it, as it stands now: the connection it is pinned to in Lumiverse (null: none, so it follows the one active for you) and its name; where none, the connection active for you now with its name and whether it is one of RPE's; whether RPE has played it; and whether it is on RPE now (pinned to one of RPE's connections, or pinned to none while the one active for you is one of RPE's). Your step, in Lumiverse: choose one of RPE's connections for it. */
 export interface OffRpeShown {
@@ -6112,6 +6163,11 @@ export interface TurnUseReply {
   weights: UsageWeightsShown;
 }
 
+/** Confirms the chat's first-turn understudy notice has been dismissed. */
+export interface UnderstudySeenReply {
+  seen: boolean;
+}
+
 /** What undoing a change of a turn recorded (the ids of the changes that reverse it, his own, citing it) and what is left, as report codes (a part a later change has written since, or one with no reversal) and, each part one sentence, in the play answers' words: its kind, what it was done to and why it stays. */
 export interface UndoReply {
   recorded: string[];
@@ -7342,11 +7398,51 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
+  /** Reads the previews for the Cast page's three presses (Weigh what is carried, Go over what is known, Prepare the understudy) and the chat's Cast press jobs listed with the work owed. */
+  "GET /api/v1/chats/:chat/jobs/cast-presses": {
+    params: { chat: string };
+    query: Record<string, never>;
+    body: undefined;
+    reply: CastPressesReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Cast page press Go over what is known: starts one job of the keeper (for: known) to go over what each person is recorded as knowing against what they have since lived, one person at a time. */
+  "POST /api/v1/chats/:chat/jobs/known": {
+    params: { chat: string };
+    query: Record<string, never>;
+    body: CastKnownAsk;
+    reply: CastKnownReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Cast page press Prepare the understudy: starts a job (for: prepare) of the player character's understudy session to take in the persona and what the player has said and done in this chat, as its own. Refuses cleanly when cast.understudy is off or the session has already lived part of the story. */
+  "POST /api/v1/chats/:chat/jobs/prepare": {
+    params: { chat: string };
+    query: Record<string, never>;
+    body: undefined;
+    reply: CastPrepareReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
   /** He starts jobs of the chat, as his own and tied to no turn, in which the agent that plays a character works on its record: its own session, a principal's or a supporting character's in no group (the character definition, playing it), a group member's group's session (the ensemble definition, playing the group, one job for the members of it named). For take-in (for left out), it takes in what it has perceived and not yet taken in, briefed by the line take_in, or take_in_members for a group, of `.prompts/cast-jobs.md`; where a great deal waits, its agent hands it out in batches to instances of itself (the setting cast.takeInTokens); a character no session plays is taken in by the character definition, playing it. For in-order, it puts the record in order (takes in what waits, files the carried files, settles the mind), briefed by in_order or in_order_members; all true names every character a session plays that has something waiting (a perception not taken in, a carried file not filed, a mind larger than cast.mindTokens). Each name is found as the cast finds it, and two names of one character start one job. A character whose job was not started is answered with why, in the words of `.prompts/cast-answers.md` or RPE's own: a name the cast does not hold (no_character); a job of the chat going on for that character, of either work, which is named in its own line (page_take_in_going for a take-in, page_in_order_going for a record being put in order; a job of its session for anything else, or of its group's session for other members, holds nothing back); for in-order, a character no session plays (page_in_order_not_played) or one with nothing waiting (page_in_order_nothing). The others' jobs are started all the same. */
   "POST /api/v1/chats/:chat/jobs/take-in": {
     params: { chat: string };
     query: Record<string, never>;
     body: TakeInAsk;
+    reply: TakeInReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Cast page press Weigh what is carried: starts a job (for: weigh) per character session (or ensemble group session) so each person weighs their carried plans and wants. */
+  "POST /api/v1/chats/:chat/jobs/weigh": {
+    params: { chat: string };
+    query: Record<string, never>;
+    body: CastWeighAsk;
     reply: TakeInReply;
     paged: false;
     long: false;
@@ -8482,6 +8578,16 @@ export interface ApiRoutes {
     long: false;
     joined: true;
   };
+  /** Answers a person's objection when `cast.objections` is `ask`: keeps it as theirs (`keep`) or asks the Co-writer to have that part written again (`revise`). */
+  "POST /api/v1/chats/:chat/turns/:turn/objections/:id": {
+    params: { chat: string; turn: string; id: string };
+    query: Record<string, never>;
+    body: ObjectionActionAsk;
+    reply: ObjectionActionReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
   /** Holds a turn's run before its next model call (the call in flight finishes; Stop still stops it). */
   "POST /api/v1/chats/:chat/turns/:turn/pause": {
     params: { chat: string; turn: string };
@@ -8561,6 +8667,16 @@ export interface ApiRoutes {
     paged: false;
     long: false;
     joined: true;
+  };
+  /** Marks the chat's first-turn understudy notice chip as seen. */
+  "POST /api/v1/chats/:chat/understudy/seen": {
+    params: { chat: string };
+    query: Record<string, never>;
+    body: undefined;
+    reply: UnderstudySeenReply;
+    paged: false;
+    long: false;
+    joined: false;
   };
   /** What moving the chat to a revision of its world would bring in, entity by entity and part by part, each with the pick it defaults to and why; a secret row is marked out of the player's sight. */
   "GET /api/v1/chats/:chat/upgrade": {

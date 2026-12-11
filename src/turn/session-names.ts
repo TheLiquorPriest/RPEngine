@@ -3,9 +3,8 @@
 // (with their Cast sheet id, or `"Your character's understudy"` for the user's own character),
 // an ensemble's group name, or its lane's canonical name through `4.62`'s moves helper.
 
-import { groupAt } from "../cast/ensemble";
-import { bindingsOf, charactersOf, chatLine, findCharacter, type Character } from "../cast/record";
-import { worldAt } from "../cast/secrets";
+import { groupAt, isUserCharacter } from "../cast/ensemble";
+import { charactersOf, chatLine, findCharacter, type Character } from "../cast/record";
 import { canonicalDefinitionName, laneDisplayName, standingRoleOf, type StandingRole, UNDERSTUDY_NAME } from "../shared/session-name";
 import type { Store } from "../store";
 
@@ -32,18 +31,10 @@ export class ChatSessionNamer {
     const u = store.user(user);
     this.#chats = chatLine(u, chat);
     const chars = charactersOf(store.db, user, this.#chats);
-    let pov: string | null = null;
-    try {
-      pov = worldAt(store, user, null, null, chat)?.world.pov ?? null;
-    } catch {
-      pov = null;
-    }
     for (const c of chars) {
       this.#byId.set(c.id, c);
       this.#byNameLower.set(c.name.trim().toLowerCase(), c);
-      const hasPersona = bindingsOf(store.db, user, c.id).some((b) => b.kind === "persona");
-      const isPov = pov !== null && (c.person === pov || c.id === pov);
-      if (hasPersona || isPov) this.#understudyIds.add(c.id);
+      if (isUserCharacter(store, user, chat, c)) this.#understudyIds.add(c.id);
     }
   }
 

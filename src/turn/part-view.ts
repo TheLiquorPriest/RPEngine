@@ -17,6 +17,7 @@
 
 import type { AgentRef, AttachMoment, JsonObject, Log, Scope, SharedWindowView, WindowsApi } from "rp-harness/contract";
 import { type Fields, type Guidance, loadGuidance } from "../app/guidance";
+import { isUserCharacter } from "../cast/ensemble";
 import { baseOf, charactersOf, chatLine, findCharacter, type Character } from "../cast/record";
 import type { Store } from "../store";
 import type { TreeFiles } from "../tree";
@@ -238,6 +239,8 @@ export async function renderReplyPart(
   }
 
   const beatsOut: JsonObject[] = [];
+  const allPartTables = new Set<string>();
+  const understudyTableLines: { name: string; text: string }[] = [];
   const playedBeatCount = selectedParts.filter((p) => {
     const m = parseBeatFirstLine(p.versions.at(-1)?.text ?? "").mode;
     return m === "campfire" || m === "tabletop";
@@ -303,10 +306,17 @@ export async function renderReplyPart(
 
     const tables: JsonObject[] = [];
     for (const winName of tableNames) {
+      allPartTables.add(winName);
       const view = await readWindow(winName);
       if (view !== undefined) {
         for (const who of [view.members.owner, ...view.members.writers, ...view.members.readers]) addPersonFromRaw(who);
-        for (const line of view.conversation) addPersonFromRaw(line.from);
+        for (const line of view.conversation) {
+          addPersonFromRaw(line.from);
+          const speaker = resolveCharacter(line.from);
+          if (speaker !== null && isUserCharacter(deps.store, scope.user, scope.chat, speaker, turnId) && line.text.trim() !== "") {
+            understudyTableLines.push({ name: speaker.name, text: line.text.trim() });
+          }
+        }
       }
       const tokens = view === undefined ? undefined : windowTokens(view, settings.charsPerToken);
       tables.push({ window: winName, ...(tokens !== undefined ? { tokens } : {}) });
@@ -390,12 +400,37 @@ export async function renderReplyPart(
     if (voice !== null) peopleOut.push({ name: c.name, voice });
   }
 
-  // Understudy play for the player's character in this part (4.73 seam).
-  const playedForRaw = deps.ledger.playedForUser(scope.user, turnId, partName);
+  // Understudy play for the player's character in this part (`4.73 (c)`):
+  // checks explicit ledger mark first, then lines spoken by the understudy at this part's tables, then turn ledger understudy speech.
+  let playedForRaw = deps.ledger.playedForUser(scope.user, turnId, partName);
+  let understudyName = "";
+  if (playedForRaw === null) {
+    if (understudyTableLines.length > 0) {
+      understudyName = understudyTableLines[0]!.name;
+      const joined = [...new Set(understudyTableLines.map((l) => l.text))].join(" / ");
+      playedForRaw = joined.length > 400 ? `${joined.slice(0, 399).trimEnd()}…` : joined;
+    } else {
+      const fromLedger = deps.ledger.understudyPlayForTurn(scope.user, turnId, allPartTables.size > 0 ? allPartTables : undefined);
+      if (fromLedger !== null) {
+        understudyName = fromLedger.name;
+        playedForRaw = fromLedger.what;
+      }
+    }
+    if (playedForRaw !== null && moment.preview !== true) {
+      await deps.ledger.setUserCharacterPlay(scope.user, turnId, partName, playedForRaw);
+    }
+  }
   let playedFor: JsonObject | undefined;
   if (playedForRaw !== null) {
-    const resolved = resolveCharacter(playedForRaw);
-    let name = resolved?.name ?? "";
+    let name = understudyName;
+    if (name === "") {
+      const resolved = resolveCharacter(playedForRaw);
+      name = resolved?.name ?? "";
+    }
+    if (name === "") {
+      const userChar = allCharacters.find((c) => isUserCharacter(deps.store, scope.user, scope.chat, c, turnId));
+      if (userChar !== undefined) name = userChar.name;
+    }
     if (name === "") {
       try {
         const state = u.turn(turnId) !== null ? u.stateAt(turnId).state : u.headState(scope.chat).state;
@@ -407,7 +442,9 @@ export async function renderReplyPart(
         name = playedForRaw;
       }
     }
-    playedFor = { name };
+    const noticesPart = await guidance.part("notices").catch(() => undefined);
+    const label = noticesPart?.format === "lines" ? noticesPart.line("played_for", { name }) : undefined;
+    playedFor = { name, what: playedForRaw, ...(label !== undefined ? { mark: label } : {}) };
   }
 
   const fields: Fields = {

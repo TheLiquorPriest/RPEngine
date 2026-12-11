@@ -49,7 +49,7 @@ import type {
 import { portTexts, readConfig } from "../app/config-read";
 import { type Fields, type Guidance, loadGuidance, splitFile, type TemplatePart } from "../app/guidance";
 import type { Setting } from "../app/setting-list";
-import { CAST_PLAYER_MIND, chatLine, playerMindOf } from "../cast";
+import { CAST_PLAYER_MIND, CAST_UNDERSTUDY, chatLine, type UnderstudyMode, understudyOf } from "../cast";
 import { charactersOf } from "../cast/record";
 import type { TurnLoreMap } from "../lore/indexing";
 import { type Store } from "../store";
@@ -68,9 +68,7 @@ export const TURN_START_VIEW = "turn:start";
 export const TURN_START_PART = "start";
 
 /** How far the player's understudy goes (`cast.understudy`, `4.01-means.md` section 3.6). */
-export type UnderstudyMode = "off" | "mind" | "spirit" | "free";
-
-const UNDERSTUDY_MODES: ReadonlySet<string> = new Set(["off", "mind", "spirit", "free"]);
+export type { UnderstudyMode };
 
 /** One job or piece of background work that ended since the Author's last piece, for `since.ended`. */
 export interface EndedWork {
@@ -201,27 +199,14 @@ export function leftOutMessages(leftOut: readonly HistoryRange[] | undefined): n
   return total;
 }
 
-const UNDERSTUDY_SETTING: Setting = {
-  key: "cast.understudy",
-  default: null,
-  takes: { type: "oneOf", values: ["off", "mind", "spirit", "free"] },
-  orNone: true,
-  perConnection: false,
-  name: "Player character understudy",
-  about: "How far the understudy goes for the player's character.",
-  effect: "turn",
-};
-
 /**
- * Reads `cast.understudy` from the scope's config levels (plug-in seam for task 4.73), falling
- * back to `cast.playerMind` (`true` -> `"spirit"`) and the patch default `"spirit"` (`4.01-means.md` §3.6).
+ * Reads `cast.understudy` from the scope's config levels (`4.01-means.md` §3.6, task 4.73 (a)),
+ * carrying explicit `cast.playerMind` (`true` -> `"spirit"`, `false` -> `"off"`), defaulting to `"spirit"`.
  */
 async function readUnderstudy(files: FilesPort, scope: Scope): Promise<UnderstudyMode> {
   try {
-    const read = readConfig(await portTexts(files, scope), null, [UNDERSTUDY_SETTING, CAST_PLAYER_MIND]);
-    const explicit = read.value(UNDERSTUDY_SETTING);
-    if (typeof explicit === "string" && UNDERSTUDY_MODES.has(explicit)) return explicit as UnderstudyMode;
-    if (playerMindOf(read)) return "spirit";
+    const read = readConfig(await portTexts(files, scope), null, [CAST_UNDERSTUDY, CAST_PLAYER_MIND]);
+    return understudyOf(read);
   } catch {
     // Config could not be parsed; fall through to the shipped default.
   }
@@ -395,6 +380,7 @@ export async function renderTurnStart(
     places,
     factsPart,
     contractPart,
+    noticesPart,
   ] = await Promise.all([
     deps.facts.read(scope, ["previous.run.stopped", "lore.unindexed", "cast.base.older", "cast.growth.proposed", "history.unsummarized"], agent).catch((): Record<string, import("rp-harness/contract").FactValue> => ({})),
     harness.definitions.list(scope).catch(() => []),
@@ -405,6 +391,7 @@ export async function renderTurnStart(
     deps.files.places(scope),
     guidance.part("turn-facts"),
     guidance.part("reply-contract"),
+    guidance.part("notices"),
   ]);
 
   // 1. turn & turn_facts.
@@ -497,6 +484,23 @@ export async function renderTurnStart(
     }
   }
 
+  // 5. Understudy (first turn under `cast.understudy` tracked once per chat, task 4.73 (a)).
+  let isFirstUnderstudy = false;
+  if (deps.ledger !== undefined && scope.turn !== undefined) {
+    isFirstUnderstudy =
+      moment.preview === true
+        ? deps.ledger.isFirstUnderstudyTurn(scope.user, scope.chat, scope.turn)
+        : await deps.ledger.ensureFirstUnderstudyTurn(scope.user, scope.chat, scope.turn, understudyMode);
+  } else {
+    isFirstUnderstudy = isFirstStanding;
+  }
+  if (isFirstUnderstudy && noticesPart?.format === "lines") {
+    const doesLine = noticesPart.line(`understudy_does_${understudyMode}`, {}) ?? "";
+    const firstNotice = noticesPart.line("understudy_first", { value: understudyMode, does: doesLine });
+    if (firstNotice !== undefined && firstNotice.trim() !== "" && !otherSinceLines.includes(firstNotice.trim())) {
+      otherSinceLines.push(firstNotice.trim());
+    }
+  }
   const hasSince =
     laneLines.length > 0 ||
     owedLines.length > 0 ||
@@ -513,10 +517,9 @@ export async function renderTurnStart(
       }
     : undefined;
 
-  // 5. Understudy.
   const understudyField: JsonObject = {
     [understudyMode]: true,
-    ...(isFirstStanding ? { first: true } : {}),
+    ...(isFirstUnderstudy ? { first: true } : {}),
   };
 
   // 6. Settings that bear on this turn.

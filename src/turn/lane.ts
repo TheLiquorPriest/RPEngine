@@ -36,7 +36,7 @@ import { type App, LIVE_JOBS, RouteError, WritesClosed } from "../app";
 import { writeSetting } from "../app/settings-routes";
 import type { JobTools } from "../app/hooks";
 import { portTexts, readConfig } from "../app/config-read";
-import { type BookReader, CAST_PLAYER_MIND, CAST_TOOLS, castFacts, CastRecord, castTools, chatLine, findCharacter, type JobRead, type JobsOf, MemorySearch, playerMindOf, type SourceReader } from "../cast";
+import { type BookReader, CAST_OBJECTIONS, CAST_PLAYER_MIND, CAST_TOOLS, CAST_UNDERSTUDY, castFacts, CastRecord, castTools, chatLine, findCharacter, type JobRead, type JobsOf, MemorySearch, objectionsOf, playerMindOf, type SourceReader, understudyOf } from "../cast";
 import { castHere, type Group, groupAt, groupsOn, nearAt, playedAt, playsGroup } from "../cast/ensemble";
 import { groupKey } from "../shared/cast-group";
 import { groupJobReader } from "./group-jobs";
@@ -512,7 +512,38 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
   // Each model call's row, written from the trace's records as they pass (`usage.ts`).
   const calls = new CallRows(app.db, app.writes, app.log);
   // Each turn's structured ledger (4.56): message, outline, pieces, speech, reply parts, hours/spots, owed items, promises.
-  const ledger = new TurnLedgerStore({ db: app.db, writes: app.writes, store, runs, files, windows: () => harness.windows, live: () => harness.live, now: () => clock.now(), log: app.log });
+  const ledger = new TurnLedgerStore({
+    db: app.db,
+    writes: app.writes,
+    store,
+    runs,
+    files,
+    windows: () => harness.windows,
+    live: () => harness.live,
+    now: () => clock.now(),
+    log: app.log,
+    changed: (chat) => app.live.publish(chat, { kind: "state", data: {} }),
+    onObjectionRevise: async ({ user, chat, turn, objection }) => {
+      try {
+        const defs = await harness.definitions.list({ user, chat, session: NO_SESSION }).catch(() => []);
+        const target = defs.some((d) => !d.off && d.name === "co-writer")
+          ? "@co-writer"
+          : defs.some((d) => !d.off && d.name === "author-assistant")
+            ? "@author-assistant"
+            : null;
+        if (target === null) return;
+        await harness.live.tell(
+          user,
+          chat,
+          target,
+          `Revision requested (${objection.who}, turn ${turn}): ${objection.who} says that what was told of them is not what they would have done: ${objection.words}`,
+          { wake: false },
+        );
+      } catch (error) {
+        app.log.warn("Could not notify Co-writer of requested objection revision.", { chat, turn, error: error instanceof Error ? error.message : String(error) });
+      }
+    },
+  });
   // The next-message gate (4.58 (d)): asks, waits, or stops active owed work at next request when a message arrives while work is owed.
   const nextMessage = new NextMessageGate({
     ledger,
@@ -790,7 +821,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       closedIn: ({ user, chat }, turn) => store.afar(() => scenesClosedIn(store, user, chat, turn)),
       priorPieceInScene: ({ user, turns, agent }) => ledger.hasPriorPieceInTurns(user, turns, agent),
       jobs: castJobs,
-      playerMind: async (scope) => playerMindOf(readConfig(await portTexts(files, scope), app.log, [CAST_PLAYER_MIND])),
+      playerMind: async (scope) => playerMindOf(readConfig(await portTexts(files, scope), app.log, [CAST_UNDERSTUDY, CAST_PLAYER_MIND])),
       settings: async (scope) => (await turnSettings(files, scope, app.log)).cast,
       tokens: async (scope) => tokenCount((await turnSettings(files, scope, app.log)).charsPerToken),
     }),
@@ -1059,6 +1090,35 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       const target = job.key ?? job.agent;
       await ledger.recordDeliveryFailure(user, turn, target, job.report?.trim() || "delivery failed");
     },
+    playerMessages: async (scope) => {
+      const parts = options.lumiverse();
+      if (parts === null) return [];
+      const info = await parts.chat.info(scope).catch(() => null);
+      if (info === null || info.length <= 0) return [];
+      const msgs = await parts.chat.read(scope, { from: 0, to: info.length }).catch(() => []);
+      return msgs.flatMap((m) => (m.role === "user" && typeof m.text === "string" && m.text.trim() !== "" ? [{ message: m.index, text: m.text }] : []));
+    },
+    coWriterObjections: async (scope, preview) => {
+      const read = readConfig(await portTexts(files, scope), app.log, [CAST_OBJECTIONS]);
+      const mode = objectionsOf(read);
+      const pending = ledger.undeliveredObjections(scope.user, scope.chat);
+      if (pending.length === 0) return null;
+      const lines = [
+        `Objection setting (cast.objections): ${mode}.`,
+        ...pending.map(
+          (o) =>
+            `- Turn ${o.turn}, ${o.who} [${o.status}]: ${o.who} says it is not what they would have done: ${o.words}`,
+        ),
+      ];
+      if (!preview) {
+        await ledger.markObjectionsDelivered(
+          scope.user,
+          scope.chat,
+          pending.map((o) => o.id),
+        );
+      }
+      return lines.join("\n");
+    },
     log: app.log,
   };
   const events = turnEvents(eventsDeps);
@@ -1188,8 +1248,18 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     // chat's `engine.nearMatches` and `engine.nearDistance`): the groups for `ensemble`, the cast's characters for every other definition, as `playedAt` looks for one.
     names: {
       agent: (scope, agent) => agentNaming(agent, scope.chat === undefined ? () => null : playsGroup(agent) ? (plays) => groupAt(store, scope.user, scope.chat, scope.turn ?? null, plays)?.name ?? null : characterName(store, scope.user, scope.chat)),
-      played: async (scope, plays, definition) => playedAt(store, scope, plays, definition),
-      near: async (scope, definition, name) => nearAt(store, scope, definition, name, (await turnSettings(files, scope, app.log)).engine),
+      played: async (scope, plays, definition) => {
+        const found = playedAt(store, scope, plays, definition);
+        if (found?.user === true && scope.chat !== undefined) {
+          const read = readConfig(await portTexts(files, scope), app.log, [CAST_UNDERSTUDY, CAST_PLAYER_MIND]);
+          if (understudyOf(read) === "off") return undefined;
+        }
+        return found;
+      },
+      near: async (scope, definition, name) => {
+        const settings = await turnSettings(files, scope, app.log);
+        return nearAt(store, scope, definition, name, settings.engine, settings.understudy === "off");
+      },
       canRead: async (scope, played, rawRef) => {
         const ref = marksOff(rawRef);
         // Shared windows and files are judged by the harness's own rules (membership and Places.own).

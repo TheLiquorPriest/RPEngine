@@ -73,7 +73,7 @@
 import type { Carry, FilesPort, LanePermission, Log, Scope } from "rp-harness/contract";
 import { type ConfigRead, diskTextsNow, portTexts, readConfig } from "../app/config-read";
 import type { Setting } from "../app/setting-list";
-import { CAST_START_DEFAULTS, CAST_VIEW_DEFAULTS, castSettingsOf, type CastStart, castStartOf, type CastViewSettings } from "../cast";
+import { CAST_OBJECTIONS, CAST_PLAYER_MIND, CAST_SETTINGS_RETIRED, CAST_START_DEFAULTS, CAST_UNDERSTUDY, CAST_VIEW_DEFAULTS, castSettingsOf, type CastStart, castStartOf, type CastViewSettings, type ObjectionMode, objectionsOf, type UnderstudyMode, understudyOf } from "../cast";
 import { IFACE_DEFAULTS, IFACE_SETTING_DEFS, type IfaceSettings } from "../iface";
 import { MAP_DEFAULTS, MAP_SETTINGS, type MapConfig, mapConfigRead } from "../iface/map";
 import { WORLD_STATE_DEFAULTS, WORLD_STATE_SETTING_DEFS, type WorldStateSettings } from "../store";
@@ -242,6 +242,10 @@ export interface TurnSettings {
   replyForms: Readonly<Record<string, "tags" | "two-step">>;
   /** The six improvising boxes (`improvise.<kind>`, patch 4.01 §4.2, task 4.67): chat's value over user's over shipped. */
   improvise: ImproviseBoxes;
+  /** How far the user's character's understudy plays them (`cast.understudy`, carrying `cast.playerMind`, task 4.73 (a)). */
+  understudy: UnderstudyMode;
+  /** What becomes of a person's objection to what was settled for them (`cast.objections`, task 4.73 (d)). */
+  objections: ObjectionMode;
 }
 
 /** Whose messages are the story: as Lumiverse has it, everyone's, or the replies alone (R-176). */
@@ -337,6 +341,8 @@ export const TURN_DEFAULTS: Readonly<TurnSettings> = Object.freeze({
   wholeHoldSet: false,
   replyForm: "tags",
   replyForms: {},
+  understudy: "spirit",
+  objections: "kept",
   improvise: IMPROVISE_DEFAULTS,
 });
 
@@ -946,8 +952,9 @@ export function usageWeights(read: ConfigRead, connections: readonly { id: strin
 /** The turn's settings for a scope, as its levels' config files set them over the defaults. */
 export async function turnSettings(files: FilesPort, scope: Scope, log: Log): Promise<TurnSettings> {
   const extraRph = [LEAD, RESUME_TURNS, SILENCE, REPLY_PARTS_AT_ONCE, REPLY_RELEASE_PARTS, REPLY_FORM, REPLY_FORMS].filter((s): s is NonNullable<typeof s> => s !== undefined);
-  const read = readConfig(await portTexts(files, scope), log, [...TURN_SETTINGS, ...extraRph]);
+  const read = readConfig(await portTexts(files, scope), log, [...TURN_SETTINGS, CAST_UNDERSTUDY, CAST_OBJECTIONS, CAST_PLAYER_MIND, ...extraRph]);
   read.retired(STORY_SETTINGS_RETIRED);
+  read.retired(CAST_SETTINGS_RETIRED);
   const previousRun = read.value(DEFS.previousRun) as number | null;
   const replyForms: Record<string, "tags" | "two-step"> = {};
   if (REPLY_FORMS !== undefined) {
@@ -1040,6 +1047,8 @@ export async function turnSettings(files: FilesPort, scope: Scope, log: Log): Pr
       commitments: read.value(DEFS.improviseCommitments) as ImproviseCommitmentsBox,
       facts: read.value(DEFS.improviseFacts) as ImproviseFactsBox,
     },
+    understudy: understudyOf(read),
+    objections: objectionsOf(read),
   };
 }
 

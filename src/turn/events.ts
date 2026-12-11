@@ -35,8 +35,9 @@ import type { Setting } from "../app/setting-list";
 import type { AgentRef, AttachMoment, ConsentGrant, ContextBlock, FilesPort, GapCheck, JobView, JsonObject, Log, RuleFiring, RunScope, Scope, TurnEvents } from "rp-harness/contract";
 import { castViews, chatLine, findCharacter, isSinceView, type MemorySearch, type SourceReader, TAKE_IN_PART, TAKE_IN_VIEW, takeInViews, viewNames } from "../cast";
 import { castAt } from "../cast/path";
-import { castHere, type Group, groupAt, groupsOn, memberNamed, membersInPlay, playsGroup } from "../cast/ensemble";
-import { castingInForce, CastRecord, charactersOf, type Member } from "../cast/record";
+import { castHere, type Group, groupAt, groupsOn, isUserCharacter, memberNamed, membersInPlay, playsGroup } from "../cast/ensemble";
+import { baseOf, castingInForce, CastRecord, charactersOf, type Member } from "../cast/record";
+import { canonicalDefinitionName } from "../shared/session-name";
 import { groupJobMembers } from "./group-jobs";
 import { untakenPerceptions } from "../cast/memory";
 import { groupKey } from "../shared/cast-group";
@@ -124,6 +125,10 @@ export interface EventsDeps {
   spotOf?(user: string, turn: string, key: string): Promise<string | null> | string | null;
   /** Called when a background Promise delivery job (`for: "deliver"`) fails, so the ledger records it while the Promise stands (task 4.69 (g)). */
   onDeliveryFailed?(user: string, turn: string, job: JobView): Promise<void> | void;
+  /** Reads the user's messages in `chat` (for the Cast page's Prepare the understudy view `cast:prepare`). */
+  playerMessages?(scope: Scope): Promise<{ message: number; text: string }[]>;
+  /** Renders `cast.objections` setting and any undelivered objections for the Co-writer's next piece (`4.73 (d)`). */
+  coWriterObjections?(scope: Scope, preview: boolean): Promise<string | null>;
   log: Log;
 }
 
@@ -344,8 +349,72 @@ interface Reading {
   maps: boolean;
 }
 
+/** The Cast page press views: `cast:prepare` (understudy preparation) and `cast:known` / `cast:known(<names>)` (keeper knowledge review). */
+const CAST_PREPARE_VIEW = "cast:prepare";
+const CAST_KNOWN_VIEW = /^cast:known(?:\(([^)]*)\))?$/;
+
+/** Renders `cast:prepare`: who the user's character is (base/persona) + the player's own messages newest-first as lines by name. */
+async function castPrepareView(deps: EventsDeps, scope: Scope, agent: AgentRef): Promise<string> {
+  const u = deps.store.user(scope.user);
+  const chats = u.chat(scope.chat) !== null ? chatLine(u, scope.chat) : [scope.chat];
+  const chars = charactersOf(deps.store.db, scope.user, chats);
+  const userChar =
+    (agent.plays !== undefined ? findCharacter(deps.store.db, scope.user, chats, agent.plays) : null) ??
+    chars.find((c) => isUserCharacter(deps.store, scope.user, scope.chat, c)) ??
+    null;
+  const lines: string[] = [];
+  if (userChar !== null) {
+    lines.push(`# ${userChar.name} [${userChar.id}]`);
+    const base = baseOf(deps.store.db, scope.user, userChar.id, scope.chat);
+    for (const [part, ver] of base) {
+      if (ver.text.trim() !== "") lines.push(`## ${part}\n${ver.text.trim()}`);
+    }
+  }
+  const messages = (await deps.playerMessages?.(scope).catch(() => [])) ?? [];
+  if (messages.length > 0) {
+    lines.push("## Player messages (newest first)");
+    for (const m of [...messages].reverse()) {
+      const firstLine = m.text.replace(/\s+/g, " ").trim();
+      const snippet = firstLine.length > 180 ? `${firstLine.slice(0, 179)}…` : firstLine;
+      lines.push(`- message ${m.message}: ${snippet} (\`chat_read\` at ${m.message})`);
+    }
+  }
+  return lines.join("\n\n");
+}
+
+/** Renders `cast:known` or `cast:known(<names>)`: one person at a time, each recorded knowledge statement by id. */
+function castKnownView(deps: EventsDeps, scope: Scope, rawNames: string | undefined): string {
+  const u = deps.store.user(scope.user);
+  if (u.chat(scope.chat) === null) return "";
+  const chats = chatLine(u, scope.chat);
+  const record = CastRecord.read(deps.store, scope.user, castAt(u, scope.chat, scope.turn ?? null));
+  const requested = (rawNames ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => s !== "");
+  const targets =
+    requested.length === 0
+      ? charactersOf(deps.store.db, scope.user, chats)
+      : requested
+          .map((name) => findCharacter(deps.store.db, scope.user, chats, name))
+          .filter((c): c is NonNullable<typeof c> => c !== null);
+  const seen = new Set<string>();
+  const sections: string[] = [];
+  for (const c of targets) {
+    if (seen.has(c.id)) continue;
+    seen.add(c.id);
+    const known = record.of(c.id, "knowledge");
+    const items = known.map((k) => `- [${k.id}] ${typeof k.fields.text === "string" ? k.fields.text : JSON.stringify(k.fields)}`);
+    sections.push(`## ${c.name} [${c.id}]\n${items.length > 0 ? items.join("\n") : "- (no recorded knowledge)"}`);
+  }
+  return sections.join("\n\n");
+}
+
 /** The text of the turn's own view that `ref` names, null when nothing lays it out; undefined for a name that is none of the turn's own. */
 async function turnView(r: Reading, ref: string, agent: AgentRef, moment: AttachMoment): Promise<string | null | undefined> {
+  if (ref === CAST_PREPARE_VIEW) return await castPrepareView(r.deps, r.scope, agent);
+  const knownMatch = CAST_KNOWN_VIEW.exec(ref);
+  if (knownMatch !== null) return castKnownView(r.deps, r.scope, knownMatch[1]);
   switch (ref) {
     case VIEWS.start:
       return (await r.deps.turnStart?.(r.scope, agent, moment, r.guidance())) ?? null;
@@ -832,7 +901,14 @@ export function turnEvents(deps: EventsDeps): TurnEvents {
       const { handedBy } = moment;
       const asked = refs.flatMap(({ ref, own, from }) => (own || (handedBy !== undefined && from === "delegate" && !ownTo(deps, at, { plays: handedBy }, ref)) ? [] : [ref]));
       const given = await givenViews(deps, at, agent, asked, moment);
-      return given.flatMap(({ ref, text }) => (text === null ? [] : [blockOf(ref, text)]));
+      const blocks = given.flatMap(({ ref, text }) => (text === null ? [] : [blockOf(ref, text)]));
+      if (canonicalDefinitionName(agent.definition) === "co-writer" && deps.coWriterObjections !== undefined) {
+        const objText = await deps.coWriterObjections(at, moment.preview === true).catch(() => null);
+        if (objText !== null && objText.trim() !== "") {
+          blocks.push({ name: "cast:objections", text: objText.trim(), adds: true });
+        }
+      }
+      return blocks;
     },
     consent: (scope, grant) => keep(scope, "consent", grant.by, grant.topic, grant),
     gapCheck: (scope, check) => keep(scope, "gap-check", check.by, check.topic, check),

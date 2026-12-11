@@ -12,20 +12,29 @@ import type { FilesPort, Scope } from "rp-harness/contract";
 
 /** The part whose lines brief the jobs he starts for the session that plays a character. */
 export const CAST_JOBS_PART = "cast-jobs";
+/** The part whose lines brief the company jobs RPE starts outside a reply's path (`known`, `books`, `build_further`, `deliver`). */
+export const COMPANY_JOBS_PART = "company-jobs";
 /** The purpose a character's own agent is started for when it takes in what it perceived (plan 3.2 §6.3). */
 export const TAKE_IN_PURPOSE = "take-in";
+/** The purpose a character's or group's session is started for by the Cast page's Weigh what is carried press (`4.73 (e)`). */
+export const WEIGH_PURPOSE = "weigh";
+/** The purpose the keeper is started for by the Cast page's Go over what is known press (`4.73 (e)`). */
+export const KNOWN_PURPOSE = "known";
+/** The purpose the user's character's understudy session is started for by the Cast page's Prepare the understudy press (`4.73 (e)`). */
+export const PREPARE_PURPOSE = "prepare";
 export { IN_ORDER_PURPOSE };
 
-/** The two jobs, each with its briefs (one character's, a group's members') and the line that names one going on. */
+/** The Cast page jobs of played sessions, each with its briefs (one character's, a group's members') and the line that names one going on. */
 export const OWN_JOBS = {
   [TAKE_IN_PURPOSE]: { brief: "take_in", members: "take_in_members", going: "page_take_in_going" },
   [IN_ORDER_PURPOSE]: { brief: "in_order", members: "in_order_members", going: "page_in_order_going" },
+  [WEIGH_PURPOSE]: { brief: "weigh", members: "weigh_members", going: "page_in_order_going" },
 } as const;
 export type OwnPurpose = keyof typeof OWN_JOBS;
 
-/** Whether a purpose is one of those two. */
+/** Whether a purpose is one of those character/group Cast page jobs. */
 export function isOwnPurpose(purpose: string | undefined): purpose is OwnPurpose {
-  return purpose === TAKE_IN_PURPOSE || purpose === IN_ORDER_PURPOSE;
+  return purpose === TAKE_IN_PURPOSE || purpose === IN_ORDER_PURPOSE || purpose === WEIGH_PURPOSE;
 }
 
 /**
