@@ -3,7 +3,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { h } from "preact";
-import type { SettingView, StorageKindsReply, StoragePruneReply, StorageReply } from "../../../src/shared/api";
+import type { ChatKeepingReply, SettingView, StorageKindsReply, StoragePruneReply, StorageReply } from "../../../src/shared/api";
 import { NO_STORAGE, StorageView, type StorageViewProps, storageCalls, storageControl, type StorageShown } from "../../../src/ui/pages/storage";
 import { askingClient, settle } from "../asking";
 import { elements, expand, press, textOf } from "../vnodes";
@@ -20,7 +20,7 @@ const SETTINGS = new Map<string, SettingView>([
 
 function view(shown: Partial<StorageShown>) {
   const calls: string[] = [];
-  const props: StorageViewProps = { shown: { ...NO_STORAGE, ...shown }, settings: SETTINGS, onSetting: (k) => void calls.push(`setting:${k}`), onMore: () => void calls.push("more"), onNotes: (c) => void calls.push(`notes:${c}`), onKeeping: (c) => void calls.push(`keeping:${c}`), onOpenFile: (c, p) => void calls.push(`file:${c}:${p}`), onPrune: (a) => void calls.push(`prune:${a.what}`), onConfirm: () => void calls.push("confirm"), onDismiss: () => void calls.push("dismiss"), onAskBackup: () => void calls.push("backup"), onMakeBackup: () => void calls.push("make"), onDismissBackup: () => void calls.push("no-backup") };
+  const props: StorageViewProps = { shown: { ...NO_STORAGE, ...shown }, settings: SETTINGS, onSetting: (k) => void calls.push(`setting:${k}`), onMore: () => void calls.push("more"), onNotes: (c) => void calls.push(`notes:${c}`), onKeeping: (c) => void calls.push(`keeping:${c}`), onCompact: (c) => void calls.push(`compact:${c}`), onOpenFile: (c, p) => void calls.push(`file:${c}:${p}`), onPrune: (a) => void calls.push(`prune:${a.what}`), onConfirm: () => void calls.push("confirm"), onDismiss: () => void calls.push("dismiss"), onAskBackup: () => void calls.push("backup"), onMakeBackup: () => void calls.push("make"), onDismissBackup: () => void calls.push("no-backup") };
   const tree = expand(h(StorageView, props));
   return { tree, text: textOf(tree), calls };
 }
@@ -188,7 +188,9 @@ describe("the Storage page", () => {
   });
 
   test("a chat's standing sessions are listed by key with what waits for them and said plainly to live as long as the chat, with no press of their own; a window has its press, and its prune says it cannot come back", () => {
-    const keeping = {
+    const keeping: ChatKeepingReply = {
+      database: { path: "rph.sqlite", bytes: 120_000, wal: 8_000, shm: 0 },
+      earlierStores: [],
       standing: [{ session: "st-character-c-12", path: "sessions/st-character-c-12/", files: 3, bytes: 90_000, database: 80_000, key: "character:c-12", definition: "character", plays: "c-12", state: "idle" as const, stretches: 4, last: { turn: "t-4", status: "done", began: Date.UTC(2026, 10, 1), ended: Date.UTC(2026, 10, 1) }, waiting: { words: 0, payloads: 2 } }],
       windows: [{ name: "gm/table", life: "scene" as const, path: "sessions/s-1/windows/gm/table/", session: "s-1", closed: true, files: 3, bytes: 1_200, written: Date.UTC(2026, 10, 1), inside: [] }],
       turnWindows: { count: 5, bytes: 4_000 },
@@ -204,5 +206,36 @@ describe("the Storage page", () => {
     const asked = view({ prune: { ask: { what: "window", chat: "c1", name: "sessions/s-1/windows/gm/table/" }, title: "The window gm/table of c1-f", plan: { plan: "p", removed: false, files: 3, bytes: 1_200, items: [{ kind: "window", path: "chats/a/c1-f/sessions/s-1/windows/gm/table", files: 3, bytes: 1_200 }], sessionsKept: null }, busy: false, done: null, problem: null } });
     expect(asked.text).toContain("A window removed cannot come back");
     expect(asked.text).toContain("A shared window: chats/a/c1-f/sessions/s-1/windows/gm/table");
+  });
+
+  test("the chat's database with its compact press, and earlier stores carried and uncarried with their cause, are shown in keeping view", async () => {
+    const keeping: ChatKeepingReply = {
+      database: { path: "rph.sqlite", bytes: 64_000, wal: 4_000, shm: 0 },
+      earlierStores: [
+        { session: "s-carried", sessions: ["s-carried"], keys: [], path: "sessions/s-carried/rph.sqlite", bytes: 24_000, state: { carried: Date.UTC(2026, 10, 2) } },
+        { session: "s-uncarried", sessions: [], keys: [], path: "sessions/s-uncarried/rph.sqlite", bytes: 16_000, state: { uncarried: { code: "seat_uncarried", cause: "corrupt header" } } },
+      ],
+      standing: [],
+      windows: [],
+      turnWindows: { count: 0, bytes: 0 },
+    };
+    const page = view({
+      chats: CHATS(["c1"], null),
+      kept: "c1",
+      keeping,
+      compacting: { chat: "c1", busy: false, result: { bytes: { before: 64_000, after: 40_000 } }, problem: null },
+    });
+    expect(page.text).toContain("rph.sqlite");
+    expect(page.text).toContain("Compact database");
+    expect(page.text).toContain("Compacted:");
+    expect(page.text).toContain("s-carried");
+    expect(page.text).toContain("Carried");
+    expect(page.text).toContain("s-uncarried");
+    expect(page.text).toContain("Uncarried");
+    expect(page.text).toContain("seat_uncarried: corrupt header");
+    expect(page.text).toContain("Prune carried earlier databases");
+    press(page.tree, "Compact database");
+    press(page.tree, "Prune carried earlier databases");
+    expect(page.calls).toEqual(["compact:c1", "prune:earlier-stores"]);
   });
 });

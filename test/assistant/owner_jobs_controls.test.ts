@@ -36,7 +36,7 @@ function true_(name: string, answer: ToolResult | undefined): void {
 }
 
 test("every job control of the Jobs page answers true when it is called once through a talk of a chat", async () => {
-  const b = await openTurnBed({ global: "durable:\n  resumeJobs: false\n", answers: [holding("one"), holding("two"), holding("three"), { pieces: [{ text: "Resumed." }] }, { pieces: [{ text: "Taken in." }] }] });
+  const b = await openTurnBed({ global: "durable:\n  resumeJobs: false\njobs:\n  atOnce: 2\n", answers: [holding("one"), holding("two"), holding("three"), { pieces: [{ text: "Resumed." }] }, { pieces: [{ text: "Taken in." }] }] });
   beds.push(b);
   await b.app.writes.run((db) => addCharacter(db, USER, CHAT, "Bram", 1));
   const offer = await talkOffer(b, TALK_OF_CHAT);

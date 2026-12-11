@@ -21,18 +21,22 @@
 // held is left out, and said.
 
 import type { Database } from "bun:sqlite";
-import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { CallLane, JsonObject, JsonValue } from "rp-harness/contract";
+import { readList } from "rp-harness/helpers";
 import type { ReadContext } from "../engine/registry";
-import type { Reply } from "../iface/kit";
+import { NUMBER, oneOf, type Reply, TEXT, TEXTS, YES_NO } from "../iface/kit";
+import { classifyCastOp, improviseBoxFlags, summarizeNear } from "../iface/improvise";
+import { clipLine, isCastMakingOp, isCastNearLook, localNearSearch, namesNear, NEAR_CAST_OPS, type NearAsk, type NearResult, nearTokens, renderNear } from "../iface/near";
 import { type Fields, type Lines, textOf } from "../iface/texts";
 import { isRecord } from "../shared/json";
+import { sessionDisplayName } from "../shared/session-name";
 import type { LedgerEvent } from "../shared/ledger";
 import { type FactId, HOLDING_BELIEFS, HOLDING_HOWS, type HoldingBelief, type HoldingHow } from "../shared/minds";
 import type { Lane } from "../store";
 import { nearestOf } from "../iface/reading";
-import { type Provenance, provenanceData } from "../iface/source";
+import { PROVENANCE_PROPERTIES, type Provenance, provenanceData } from "../iface/source";
 import { type Beat, beatsAt, resolveBeats } from "./beats";
-import { baseView, type CastCall, type CastReading, type CastToolSpec, growthOver, itemView, nearIds, nearOf, type NearSettings, readingOr, sourceView, whoView } from "./kit";
+import { baseView, type CastCall, type CastReading, type CastToolSpec, findCastOverwrites, growthOver, itemView, nearIds, nearOf, type NearSettings, readingOr, reportCastOverwrites, sourceView, whoView } from "./kit";
 import { LORE_STAMP, PROVENANCE_READS, readSource, shownReads, sourceLines, stampOn } from "./source";
 import {
   addCharacter,
@@ -68,6 +72,7 @@ import { carriedLines, type MindsCarry, mindsCarry, recordCarried } from "./carr
 import { fileName, fileNamed, importedFiles, isFiled } from "./imported";
 import { type Named, namesIn, storyTimeOf, towardOf } from "./refs";
 import { forgetsOf, type HoldingGiven, holdingChanges, personNamed, secretResolver, secretsHeld, secretsLetGo, SecretWorld, worldAt } from "./secrets";
+import { ownCastTarget, rejectPerceiveRight } from "./self";
 import { type SourceNow, type SourceReader, sourcesNow } from "./sources";
 
 /** The lane every operation of the tool writes to: the cast is the story's side of a turn. */
@@ -97,15 +102,57 @@ const ARGS: Readonly<Record<Op, Readonly<Record<string, Kind>>>> = {
   filed: { files: "texts", drop: "flag" },
 };
 
-/** The arguments an operation may carry, in the order the tool's file lists them. */
-const UPDATE_ARGUMENTS = ["op", "who", "id", "as", "line", "person", "group", "parked", "card", "persona", "entry", "memory", "defines", "seed", "soul", "inner_voice", "background", "appearance", "lines", "text", "cause", "beats", "with", ...RELATIONSHIP_DIMENSIONS, "whereabouts", "place", "names", "intention", "until", "played_to", "how", "secret", "told_by", "learned", "belief", "sure", "about", "files", "accept", "drop", "why", ...PROVENANCE_READS];
+const TEXT_OR_TEXTS: JsonObject = { anyOf: [TEXTS, TEXT] };
 
 /**
- * The arguments an operation may carry, each once, whichever operations read it. None holds back a
- * value: the file says what each is, and this code reads each in whatever shape it comes, so the
- * harness never refuses a call for what it carries.
+ * The arguments an operation may carry, each with its JSON schema so RPH/Pi checks types and fixed
+ * choices before the tool runs; unknown keys stay open so an operation reports what it did not read.
  */
-export const UPDATE_PROPERTIES: Record<string, JsonObject> = Object.fromEntries(UPDATE_ARGUMENTS.map((name) => [name, {}]));
+export const UPDATE_PROPERTIES: Record<string, JsonObject> = {
+  op: oneOf(UPDATE_OPERATIONS),
+  who: TEXT,
+  id: TEXT,
+  as: oneOf(CASTINGS),
+  line: TEXT,
+  person: TEXT,
+  group: { anyOf: [TEXT, { type: "null" }] },
+  parked: YES_NO,
+  card: TEXT,
+  persona: TEXT,
+  entry: TEXT,
+  memory: TEXT,
+  defines: TEXT,
+  seed: TEXT,
+  soul: TEXT,
+  inner_voice: TEXT,
+  background: TEXT,
+  appearance: TEXT,
+  lines: TEXT,
+  text: TEXT,
+  cause: TEXT,
+  beats: TEXT_OR_TEXTS,
+  with: TEXT,
+  ...Object.fromEntries(RELATIONSHIP_DIMENSIONS.map((d) => [d, NUMBER])),
+  whereabouts: TEXT,
+  place: TEXT,
+  names: TEXT_OR_TEXTS,
+  intention: TEXT,
+  until: TEXT,
+  played_to: TEXT,
+  how: TEXT,
+  secret: TEXT,
+  told_by: TEXT,
+  learned: oneOf(HOLDING_HOWS),
+  belief: oneOf(HOLDING_BELIEFS),
+  sure: { type: "number", minimum: 0, maximum: 1 },
+  about: TEXT_OR_TEXTS,
+  files: TEXT_OR_TEXTS,
+  accept: YES_NO,
+  drop: YES_NO,
+  why: TEXT,
+  near: YES_NO,
+  ...PROVENANCE_PROPERTIES,
+};
 
 /** Something a call says that cannot be read: the answers' line that says so, and its fields; `kept` when it is one item left out of a list whose other items were kept, or a value kept as sent (`applied`) though it is past what it should be. */
 export interface Unread {
@@ -275,7 +322,16 @@ export function readArg(lines: Lines, n: number, op: string, field: string, kind
       return name === "" ? undefined : name;
     }
     case "texts": {
-      const list = Array.isArray(said) ? said : [said];
+      const parsed = readList(said);
+      const list =
+        parsed !== undefined
+          ? parsed
+          : typeof said === "string" && /[\r\n]/.test(said)
+            ? said
+                .split(/\r?\n/)
+                .map((line) => line.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, "").trim())
+                .filter((line) => line !== "")
+            : [said];
       if (!list.every((x) => typeof x === "string" || typeof x === "number")) return unreadable([], "texts");
       const texts = list.map((x) => String(x).trim()).filter((x) => x !== "");
       return texts.length === 0 ? undefined : texts;
@@ -328,7 +384,7 @@ function readsOf(op: string): Reads {
   const name = op as Op;
   return {
     // The source, precision and standing belong to the operations written as changes: a binding and a base are written beside them.
-    reads: ["who", ...Object.keys(ARGS[name]), ...(name === "bind" || name === "base" ? [] : PROVENANCE_READS)],
+    reads: ["who", ...(NEAR_CAST_OPS.has(name) ? ["near"] : []), ...Object.keys(ARGS[name]), ...(name === "bind" || name === "base" ? [] : PROVENANCE_READS)],
     needs: name === "relationship" ? ["who", "with"] : name === "filed" ? ["who", "files"] : ["who"],
     // Knowledge is words, a secret, or both: a new one needs one of them, which `readOp` says when it has neither. A casting needs `as` where none is in force.
     newNeeds: name === "growth" || name === "history" || name === "note" ? ["text"] : name === "cast" ? ["as"] : [],
@@ -386,7 +442,11 @@ async function readOp(r: Reading, n: number, raw: JsonValue): Promise<OpRead> {
   let character: { id: string; name: string; person: string | null } | null = null;
   if (isUnread(who)) out.fatal.push(who);
   else if (who === undefined) out.fatal.push({ line: "needs", fields: { n, op, fields: ["who"] } });
-  else character = characterNamed(r.call, r.cast, r.fresh, who as string);
+  else if (r.call.right === "own") {
+    const own = ownCastTarget(r.call, r.cast, who as string);
+    if (isUnread(own)) out.fatal.push(own);
+    else character = own;
+  } else character = characterNamed(r.call, r.cast, r.fresh, who as string);
 
   const value: JsonObject = {};
   for (const [field, kind] of Object.entries(ARGS[name])) {
@@ -625,14 +685,108 @@ function onceEach(read: SourceReader, scope: { user: string; chat: string }): (k
   };
 }
 
+function castPreState(call: CastCall): import("../store").StoreState | null {
+  const u = call.deps.store.user(call.scope.user);
+  if (u.chat(call.scope.chat) === null) return null;
+  const turn = call.scope.turn ?? null;
+  const job = call.agent.job ?? null;
+  return (turn === null ? u.headFor(call.scope.chat, job) : u.stateFor(turn, job)).state;
+}
+
+function castNearAsk(call: CastCall, op: string, given: JsonObject, state: import("../store").StoreState | null): NearAsk {
+  const str = (key: string): string | undefined => (typeof given[key] === "string" && given[key].trim() !== "" ? given[key].trim() : undefined);
+  const who = str("who") ?? op;
+  const words = [str("line"), str("seed"), str("soul"), str("background"), str("appearance"), str("text"), str("how")].filter((s): s is string => s !== undefined).join(" ");
+  const people: string[] = [who];
+  if (str("told_by") !== undefined) people.push(str("told_by")!);
+  const about: JsonValue | undefined = given.about;
+  if (Array.isArray(about)) {
+    for (const a of about) if (typeof a === "string" && a.trim() !== "") people.push(a.trim());
+  } else if (typeof about === "string" && about.trim() !== "") {
+    people.push(about.trim());
+  }
+  return {
+    scope: call.scope,
+    agent: call.agent,
+    name: who,
+    kind: op,
+    ...(words !== "" ? { words } : {}),
+    people,
+    ...(state !== null ? { state } : {}),
+    readTool: "cast_query",
+  };
+}
+
+async function runCastNear(call: CastCall, op: string, given: JsonObject, state: import("../store").StoreState | null, preChars: readonly Character[], cast: CastReading): Promise<NearResult> {
+  const ask = castNearAsk(call, op, given, state);
+  if (call.deps.nearLook !== undefined) return await call.deps.nearLook(ask);
+  const nearDist = nearOf(call).nearDistance;
+  const res = localNearSearch(state, call.deps.store.envOf(call.scope.user), ask, { nearDistance: nearDist });
+  const seen = new Set(res.stands.map((s) => `${s.in}:${s.id}`));
+  for (const c of preChars) {
+    if (namesNear(ask.name, c.name, nearDist) && !seen.has(`cast:${c.id}`)) {
+      seen.add(`cast:${c.id}`);
+      res.stands.push({ id: c.id, name: c.name, what: "cast", in: "cast", open: `cast_query ${JSON.stringify({ who: c.name })}` });
+    }
+    if (namesNear(ask.name, c.name, nearDist) && (op === "history" || op === "knowledge")) {
+      const toks = nearTokens([ask.name, ask.words ?? ""].join(" "));
+      for (const item of cast.record.of(c.id, op)) {
+        const text = typeof item.fields.text === "string" ? item.fields.text : "";
+        if (text === "") continue;
+        const itToks = nearTokens(text);
+        if ((toks.length === 0 || toks.some((t) => itToks.includes(t))) && !seen.has(`cast:${item.id}`)) {
+          seen.add(`cast:${item.id}`);
+          res.stands.push({ id: item.id, name: clipLine(text, 70), what: `cast ${op}`, where: c.name, in: "cast", open: `cast_query ${JSON.stringify({ who: c.name, part: op })}` });
+        }
+      }
+    }
+  }
+  return res;
+}
+
+async function castLanes(args: JsonObject): Promise<readonly CallLane[]> {
+  const list = args.operations;
+  if (!Array.isArray(list) || list.length === 0) return [];
+  const writing = list.filter((raw) => !(isRecord(raw) && typeof raw.op === "string" && isCastNearLook(raw.op.trim(), raw as JsonObject)));
+  if (writing.length === 0) return [];
+  return [{ lane: CAST_LANE, args: { operations: writing } }];
+}
+
 async function update(args: JsonObject, call: CastCall): Promise<Reply> {
   const reply = call.reply();
+  const denied = rejectPerceiveRight(call, reply);
+  if (denied !== null) return denied;
+  if (call.right === "own" && call.agent.plays === undefined) return reply.line("plays_none", { tool: call.tool }).fail();
   const list = args.operations;
   if (!Array.isArray(list) || list.length === 0) return reply.line("no_operations", {}).fail();
   const cast = readingOr(call, reply);
   if (cast === null) return reply;
   const { store, writes } = call.deps;
   const scope = { user: call.scope.user, chat: call.scope.chat };
+  const preState = castPreState(call);
+  const preChars = charactersOf(store.db, scope.user, cast.chats);
+
+  const nearOnlyIdx = new Set<number>();
+  for (const [i, raw] of list.entries()) {
+    if (isRecord(raw) && typeof raw.op === "string" && isCastNearLook(raw.op.trim(), raw as JsonObject)) nearOnlyIdx.add(i);
+  }
+  if (nearOnlyIdx.size === list.length) {
+    const operations: JsonObject[] = [];
+    for (const [i, raw] of list.entries()) {
+      const given = raw as JsonObject;
+      const op = String(given.op).trim();
+      const res = await runCastNear(call, op, given, preState, preChars, cast);
+      const near = renderNear(reply, call.lines, res, { n: i + 1, op, nearOnly: true });
+      operations.push({ n: i + 1, op, near });
+    }
+    return reply.data({ operations });
+  }
+
+  const perm = call.permissions?.[CAST_LANE];
+  if (perm !== undefined && (perm.setting === "never" || (perm.setting === "confirm" && perm.answer !== undefined && !perm.answer.go))) {
+    return reply.line("nothing_recorded", {}).fail();
+  }
+
   const read = onceEach(call.deps.sources, scope);
 
   const fresh = new Map<string, string>();
@@ -642,7 +796,10 @@ async function update(args: JsonObject, call: CastCall): Promise<Reply> {
   let beatsOf: Beat[] | null | undefined;
   const reading: Reading = { call, cast, fresh, bound: new Map(), read, world, ctx: () => (ctxOf ??= worldAt(store, scope.user, at ?? null, call.agent.job ?? null, scope.chat)), names: namesIn(call), beats: () => (beatsOf === undefined ? (beatsOf = beatsAt(store, scope.user, cast.record.at, call.agent.job ?? null)) : beatsOf) };
   const ops: OpRead[] = [];
-  for (const [i, raw] of list.entries()) ops.push(await readOp(reading, i + 1, raw));
+  for (const [i, raw] of list.entries()) {
+    if (nearOnlyIdx.has(i)) ops.push({ n: i + 1, op: String((raw as JsonObject).op).trim(), fatal: [], unread: [], ignored: [] });
+    else ops.push(await readOp(reading, i + 1, raw));
+  }
   if (ops.some((o) => o.fatal.length > 0)) return refused(reply, ops, readsOf);
   // Where each operation that is written as a change comes from: a binding and a base are written beside the changes, and carry none.
   for (const [i, o] of ops.entries()) {
@@ -657,6 +814,18 @@ async function update(args: JsonObject, call: CastCall): Promise<Reply> {
   const turn = call.scope.turn ?? null;
   const by = call.agent.definition;
   const job = call.agent.job ?? null;
+  // Detect writes overwriting a value last set by a later turn on the active chat path (`4.01-means.md` §5.6, task 4.72 (d)).
+  const castOverwrites = findCastOverwrites(
+    store,
+    user,
+    scope.chat,
+    turn,
+    planned.flatMap((p) => {
+      if (p.part === undefined || p.character.startsWith("new:")) return [];
+      const item = p.part === "casting" ? castingItemId(p.character) : p.part === "relationship" ? relationshipItemId(p.character, p.toward ?? (p.value.with as string)) : p.part === "away" ? awayItemId(p.character) : (p.item ?? null);
+      return [{ n: p.n, op: p.op, name: p.name, character: p.character, part: p.part, item, value: p.value }];
+    }),
+  );
   // A call with no turn (a job of his own) is recorded as changes of no turn, kept where the store keeps a job's: the writer names the chat.
   const writer: CastWriter = { user, turn, chat: scope.chat, by, agent: call.agent.id, job, at: cast.clock?.now ?? null, now };
   const written = await writes.run((db) => {
@@ -667,6 +836,7 @@ async function update(args: JsonObject, call: CastCall): Promise<Reply> {
     const target = u.writeTarget({ chat: scope.chat, turn, job });
     if (world.facts.length > 0) u.record(target, holdingChanges(world.facts, CAST_LANE, call.agent.id, job).map((c) => ({ ...c, ...LORE_STAMP })));
     const items = new Map<number, string>();
+    const changes = new Map<number, number>();
     // What filing a character's notes carries is written once a call, whatever names them twice.
     const carried = new Set<string>();
     for (const p of planned) {
@@ -684,14 +854,17 @@ async function update(args: JsonObject, call: CastCall): Promise<Reply> {
       } else if (p.part !== undefined) {
         const item = p.part === "casting" ? castingItemId(id) : p.part === "relationship" ? relationshipItemId(id, p.toward ?? (p.value.with as string)) : p.part === "away" ? awayItemId(id) : (p.item ?? null);
         const [row] = writeCast(store, writer, [{ character: id, part: p.part, item, value: p.value, ...stampOn(p.prov) }]);
-        if (row !== undefined) items.set(p.n, row.item);
+        if (row !== undefined) {
+          items.set(p.n, row.item);
+          if (row.change !== undefined) changes.set(p.n, row.change);
+        }
         // The world's person a character is: kept on the character, outside the turn, as a binding of a source is.
         if (p.person !== undefined) setPerson(db, user, id, p.person);
         const events = [...(p.holds?.events ?? []), ...(p.forgets?.flatMap((f) => f.events) ?? [])];
         if (events.length > 0) u.record(target, holdingChanges(events, CAST_LANE, call.agent.id, job).map((c) => ({ ...c, ...(stampOn(p.prov).stamp ?? {}) })));
       }
     }
-    return { ids, items };
+    return { ids, items, changes };
   }, call.tool);
 
   // One made here that no operation of the call casts is said to be in the cast now, not yet cast.
@@ -701,13 +874,24 @@ async function update(args: JsonObject, call: CastCall): Promise<Reply> {
   // How each part now stands, read again as the turn sees it.
   const after = readingOr(call, reply);
   if (after === null) return reply;
+  await reportCastOverwrites(call, reply, castOverwrites);
   const operations: JsonObject[] = [];
   const receipt: JsonObject[] = [];
   const said = new Set<string>();
-  for (const o of ops) {
+  for (const [idx, o] of ops.entries()) {
+    if (nearOnlyIdx.has(idx)) {
+      const given = list[idx] as JsonObject;
+      const op = o.op as string;
+      const res = await runCastNear(call, op, given, preState, preChars, cast);
+      const near = renderNear(reply, call.lines, res, { n: o.n, op, nearOnly: true });
+      operations.push({ n: o.n, op, near });
+      continue;
+    }
     leftOut(reply, o, readsOf(o.op as Op).reads);
-    sourceLines(reply, [o]);
     const p = o.planned;
+    const rawGiven = isRecord(list[idx]) ? (list[idx] as JsonObject) : null;
+    const impKind = p === undefined ? null : classifyCastOp(p.op, rawGiven ?? {}, { isNewCharacter: p.character.startsWith("new:") });
+    sourceLines(reply, [o], call.agent.definition, { boxes: call.deps.improvise?.boxes, kindOf: () => impKind });
     if (p === undefined) continue;
     const id = written.ids.get(p.character) ?? p.character;
     const who = whoView({ id, name: p.name });
@@ -747,6 +931,46 @@ async function update(args: JsonObject, call: CastCall): Promise<Reply> {
       const gone = p.forgets?.flatMap((f) => (f.events.length > 0 ? [f.fact] : [])) ?? [];
       if (gone.length > 0) done.lets_go = short.lets_go = gone;
     }
+    let nearRes: NearResult | undefined;
+    if (rawGiven !== null && isCastMakingOp(p.op, rawGiven)) {
+      const rawRes = await runCastNear(call, p.op, rawGiven, preState, preChars, cast);
+      // Exclude the target character itself from `stands` when updating or adding a record to an already-existing cast member.
+      nearRes = p.character.startsWith("new:")
+        ? rawRes
+        : { ...rawRes, stands: rawRes.stands.filter((s) => !(s.in === "cast" && s.id === id)) };
+      const rendered = renderNear(reply, call.lines, nearRes, { n: p.n, op: p.op, nearOnly: false });
+      if (nearRes.stands.length > 0 || nearRes.bears.length > 0 || nearRes.loreUnindexed === true) done.near = rendered;
+    }
+    if (p.prov?.source?.from === "improvised" && call.deps.improvise !== undefined) {
+      const changeId = written.changes.get(p.n);
+      const itemId = written.items.get(p.n);
+      if (changeId !== undefined && itemId !== undefined && p.part !== undefined) {
+        const flags = improviseBoxFlags(call.deps.improvise.boxes, impKind);
+        const byKey = call.agent.plays !== undefined ? `character:${call.agent.plays}` : call.agent.definition;
+        const what =
+          typeof p.value.text === "string" && p.value.text.trim() !== ""
+            ? p.value.text.trim()
+            : typeof p.value.line === "string" && p.value.line.trim() !== ""
+              ? `${p.name}: ${p.value.line.trim()}`
+              : p.name;
+        await call.deps.improvise.record({
+          user,
+          chat: scope.chat,
+          turn: turn ?? "",
+          id: changeId,
+          changeIds: [changeId],
+          op: p.op,
+          lane: CAST_LANE,
+          kind: impKind,
+          box: flags.box,
+          what,
+          who: sessionDisplayName({ key: byKey, definition: call.agent.definition, plays: call.agent.plays ?? null }),
+          byKey,
+          near: summarizeNear(nearRes),
+          target: { kind: "cast", character: id, part: p.part, item: itemId },
+        });
+      }
+    }
     operations.push(done);
     receipt.push(short);
   }
@@ -758,9 +982,10 @@ export const CAST_UPDATE: CastToolSpec = {
   family: "cast",
   tier: "write",
   lane: CAST_LANE,
-  // Nothing the code reads is held back by the schema: a call it cannot read is answered in the answers' words, with what would work.
-  properties: { operations: { type: "array", items: { type: "object", properties: UPDATE_PROPERTIES } } },
-  required: [],
+  lanes: castLanes,
+  right: "records.cast",
+  properties: { operations: { type: "array", minItems: 1, items: { type: "object", properties: UPDATE_PROPERTIES, required: ["op", "who"] } } },
+  required: ["operations"],
   example: {
     operations: [
       { op: "cast", who: "Bram", as: "supporting", line: "The innkeeper of the Gilded Hart." },

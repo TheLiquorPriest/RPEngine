@@ -8,21 +8,30 @@
 // World page alone, behind its gate, as the tree does.
 
 import type { Scope } from "rp-harness/contract";
-import { type Infer, route, RouteError, shape } from "../app";
+import { type Infer, jobRow, route, RouteError, shape } from "../app";
 import { portTexts, readConfig } from "../app/config-read";
 import { loadGuidance } from "../app/guidance";
 import { PAGE_SETTINGS } from "../app/page-settings";
 import { isRecord } from "../shared/json";
 import { PAGE_SETTING_DEFS } from "../shared/page-settings";
+import { formatMoney } from "../shared/world";
+import { own } from "../engine/pack-kit";
+import { bookFindingsOf } from "../packs/economy/core/journal";
+import { ledgerHolders } from "../packs/economy/core/model";
+import { isParty } from "../packs/economy/core/pay";
 import { Lines } from "../iface";
 import { worldSearchFound } from "../iface/fixed";
 import { SEARCH_KINDS } from "../iface/kit";
 import { type QuestListed, Reading } from "../iface/reading";
 import { indexedSearch } from "../iface/search";
-import { type ChangeRow, JoinedTurnError, scenePlaceOf, STORE_OPS, type Store, timeDue, type TreeView, type UserStore } from "../store";
+import { textOf } from "../iface/texts";
+import { livePromiseOf, promiseOf } from "../places";
+import { BUILD_FURTHER_MODES, type ChangeRow, JoinedTurnError, scenePlaceOf, STORE_OPS, type Store, timeDue, type TreeView, type UserStore } from "../store";
 import { aboutOf, eventOf } from "../store/fold";
 import { readingOf, thingOf } from "../store/search";
+import { jobRowOf } from "./jobs";
 import type { Turns } from "./lane";
+import type { Expected } from "./own-jobs";
 import { turnSettings } from "./settings";
 import { NO_SESSION } from "./turns";
 import { compiledWorld } from "./world-overview";
@@ -101,7 +110,20 @@ const searchReply = shape.named(
   "What the words found in the chat's world, best first, as `world_search` finds it: each thing's ref, what sort it is (person, thing, place, group or quest), its name, its kind's label, where it is (its ref and name; null where it is nowhere), and what the words matched; then how many more were found than are given.",
   shape.object({
     words: T,
-    hits: shape.list(shape.object({ ref: T, kind: shape.oneOf(...SEARCH_KINDS), name: T, what: T, where: nullable(T), whereName: nullable(T), matched: T })),
+    hits: shape.list(
+      shape.object({
+        ref: T,
+        kind: shape.oneOf(...SEARCH_KINDS),
+        name: T,
+        what: T,
+        where: nullable(T),
+        whereName: nullable(T),
+        matched: T,
+        promised: opt(shape.yesNo()),
+        settled: opt(shape.list(T)),
+        owed: opt(shape.list(T)),
+      }),
+    ),
     more: N,
   }),
 );
@@ -127,6 +149,9 @@ const kindRow = shape.named(
     away: opt(T, "Where it is gone to another reality the chat holds: that reality's name. Left out where it is not away."),
     open: nullable(shape.yesNo()),
     stage: nullable(T),
+    promised: opt(shape.yesNo()),
+    settled: opt(shape.list(T)),
+    owed: opt(shape.list(T)),
   }),
 );
 
@@ -136,6 +161,136 @@ const kindsReply = shape.named(
   // A page (`shape.page`) with the sort and the count beside its items.
   { ...shape.object({ kind: shape.oneOf(...(Object.keys(KINDS) as KindTab[])), items: shape.list(kindRow), total: N, next: nullable(T) }), page: true as const },
 );
+
+const bookFindingCharge = shape.object({
+  id: T,
+  account: T,
+  accountName: T,
+  owner: nullable(T),
+  ownerName: nullable(T),
+  payer: T,
+  payerName: T,
+  at: N,
+  amount: T,
+  memo: T,
+});
+
+const bookFindingOutside = shape.object({
+  party: T,
+  partyName: T,
+  at: N,
+  amount: T,
+  memo: T,
+});
+
+const checkBooksAsk = shape.object({
+  who: opt(shape.list(shape.text({ blank: false })), "Parties to check, by name or id. Leave out with `all: true` to check every party with accounts."),
+  all: opt(shape.yesNo(), "`true`: check every party with accounts."),
+});
+
+const checkBooksReply = shape.named(
+  "CheckBooksReply",
+  "The Clerk job started from the World page's Check the books (`for: \"books\"`, tied to no turn), the parties checked, and the current book findings (charges drawn on another party's account and parties who paid with no accounts).",
+  shape.object({
+    job: jobRow,
+    parties: shape.list(T),
+    findings: shape.object({
+      wrongAccountCharges: shape.list(bookFindingCharge),
+      outsidePayers: shape.list(bookFindingOutside),
+    }),
+  }),
+);
+
+const worldPromiseItem = shape.named(
+  "WorldPromiseShown",
+  "One outstanding Promise on the World page ('Promised, and not yet built'): what it is, what is settled and owed, which turn made it, when it was promised, who stands in or on it now, and any begun/confirm/failure status.",
+  shape.object({
+    ref: T,
+    id: T,
+    name: T,
+    what: T,
+    settled: shape.list(T),
+    owed: shape.list(T),
+    turn: T,
+    n: N,
+    at: N,
+    stands: shape.list(T),
+    begun: shape.yesNo(),
+    waitingConfirm: shape.yesNo(),
+    error: opt(T),
+  }),
+);
+
+const worldPromisesReply = shape.named(
+  "WorldPromisesReply",
+  "The chat's outstanding Promises, oldest first, for the World page's 'Promised, and not yet built' list.",
+  shape.object({ promises: shape.list(worldPromiseItem) }),
+);
+
+const deliverPromisesAsk = shape.object({
+  name: opt(shape.text({ blank: false }), "The promised thing, by name, id, or tree ref. Leave out with `all: true`."),
+  all: opt(shape.yesNo(), "`true`: deliver every outstanding Promise, oldest first."),
+});
+
+const deliverPromisesReply = shape.named(
+  "DeliverPromisesReply",
+  "The Clerk `for: \"deliver\"` job(s) started for one or all outstanding Promises on the World page.",
+  shape.object({
+    jobs: shape.list(jobRow),
+    promises: shape.list(shape.object({ ref: T, id: T, name: T })),
+  }),
+);
+
+const buildFurtherPlace = shape.named(
+  "BuildFurtherPlaceShown",
+  "One place that could be built further on the World page ('Could be built further'), with its parent and whether a build-further job is ready, held for an active turn, or running.",
+  shape.object({
+    ref: T,
+    id: T,
+    name: T,
+    parent: nullable(T),
+    parentName: nullable(T),
+    status: shape.oneOf("ready", "held", "running"),
+    heldForTurn: nullable(T),
+    job: nullable(T),
+  }),
+);
+
+const buildFurtherListReply = shape.named(
+  "BuildFurtherListReply",
+  "The chat's places that could be built further and its active `worldState.buildFurther` setting.",
+  shape.object({
+    mode: shape.oneOf(...BUILD_FURTHER_MODES),
+    places: shape.list(buildFurtherPlace),
+  }),
+);
+
+const buildFurtherAsk = shape.object({
+  place: shape.field(shape.text({ blank: false }), "The place to build further, by name, id, or tree ref."),
+});
+
+const startBuildFurtherReply = shape.named(
+  "StartBuildFurtherReply",
+  "Result of pressing Build further on the World page: either the Clerk `for: \"build-further\"` job started, or `held: true` while a turn is currently at play in that place.",
+  shape.object({
+    held: shape.yesNo(),
+    heldForTurn: nullable(T),
+    job: nullable(jobRow),
+    place: shape.object({ ref: T, id: T, name: T }),
+  }),
+);
+
+const leaveBuildFurtherReply = shape.named(
+  "LeaveBuildFurtherReply",
+  "Result of pressing Leave it on a place in 'Could be built further': the place is dismissed from the list.",
+  shape.object({
+    left: shape.yesNo(),
+    place: shape.object({ ref: T, id: T, name: T }),
+  }),
+);
+
+const COMPANY_JOBS_PART = "company-jobs";
+const BOOKS_PURPOSE = "books";
 
 /** Who the page's search reads the world as: no agent, no job, so the head (or the turn) as it stands. */
 const PAGE_READER = { id: "world-page", definition: "world-page" } as const;
@@ -224,6 +379,147 @@ export function worldOps(turns: Turns) {
         rows: [...rows.values()],
       };
     },
+    /**
+     * Starts a Clerk job (`for: "books"`, tied to no turn, user's own) for the World page's Check the books and Assistant `books_check` (4.74).
+     * Proposes corrections without posting anything.
+     */
+    async checkBooks(user: string, chat: string, ask: Infer<typeof checkBooksAsk> = {}): Promise<Infer<typeof checkBooksReply>> {
+      const s = turns.store.user(user);
+      if (s.chat(chat) === null) throw new RouteError(404, `Chat ${chat} is not on RPE.`);
+      const scope: Scope = { user, chat, session: NO_SESSION };
+      const folded = s.headState(chat);
+      const doc = turns.store.env.worlds(folded.state.world.revision);
+      const ctx = doc ? turns.store.env.registry.context(doc, folded.state.world) : null;
+
+      const requested = (ask.who ?? []).map((w) => w.trim()).filter((w) => w !== "");
+      const partyIds: string[] = [];
+      const specificNames: string[] = [];
+      if (ctx !== null) {
+        if (requested.length > 0 && ask.all !== true) {
+          for (const raw of requested) {
+            const lower = raw.toLowerCase();
+            const byId = own(ctx.state.entities, raw);
+            const matched = byId && isParty(ctx, raw)
+              ? ([raw, byId] as const)
+              : Object.entries(ctx.state.entities).find(([id, e]) => isParty(ctx, id) && e.name.trim().toLowerCase() === lower);
+            if (!matched) throw new RouteError(400, `No party named ${raw} is in chat ${chat}.`);
+            if (!partyIds.includes(matched[0])) {
+              partyIds.push(matched[0]);
+              specificNames.push(matched[1].name);
+            }
+          }
+        } else {
+          const allHolders = new Set<string>(ledgerHolders(ctx));
+          const current = bookFindingsOf(ctx);
+          for (const o of current.outsidePayers) allHolders.add(o.party);
+          for (const id of [...allHolders].sort()) partyIds.push(id);
+        }
+      }
+
+      const guidance = loadGuidance(turns.files, scope);
+      const part = await guidance.part(COMPANY_JOBS_PART);
+      const brief = part?.format === "lines" ? part.line(BOOKS_PURPOSE, specificNames.length > 0 ? { names: textOf(specificNames) } : {}) : undefined;
+      if (brief === undefined || brief.trim() === "") {
+        throw new RouteError(409, `No job was started: the part ${COMPANY_JOBS_PART} is switched off or has no line ${BOOKS_PURPOSE}, which briefs the job.`);
+      }
+
+      const defs = await turns.harness.definitions.list(scope);
+      const activeNames = new Set(defs.filter((d) => !d.off).map((d) => d.name));
+      const definition = activeNames.has("clerk") ? "clerk" : activeNames.has("gm-assistant") ? "gm-assistant" : activeNames.has("gm") ? "gm" : "clerk";
+
+      let expected: Expected | undefined;
+      let started;
+      try {
+        started = await turns.harness.jobs.start(
+          scope,
+          { agent: definition, brief, for: BOOKS_PURPOSE },
+          () => {
+            expected = turns.ownJobs.expect({ user, chat, agent: definition });
+          },
+        );
+      } finally {
+        if (expected !== undefined) turns.ownJobs.forget(expected);
+      }
+      if ("refused" in started) {
+        const why = started.refused === "off" ? `The definition ${definition} is switched off.` : started.refused === "agent" ? `There is no definition ${definition}.` : `The job was refused (${started.refused}).`;
+        throw new RouteError(409, `No job was started: ${why}`);
+      }
+
+      const nameOf = (id: string): string => (ctx ? (own(ctx.state.entities, id)?.name ?? id) : id);
+      const money = (cents: number): string => (doc ? formatMoney(Math.abs(cents), doc.currency) : String(Math.abs(cents)));
+      const rawFindings = ctx ? bookFindingsOf(ctx) : { wrongAccountCharges: [], outsidePayers: [] };
+      const partySet = new Set(partyIds);
+      const filterParty = requested.length > 0 && ask.all !== true;
+
+      const wrongAccountCharges = rawFindings.wrongAccountCharges
+        .filter((c) => !filterParty || partySet.has(c.payer) || (c.owner !== null && partySet.has(c.owner)))
+        .map((c) => ({
+          id: c.id,
+          account: c.account,
+          accountName: nameOf(c.account),
+          owner: c.owner,
+          ownerName: c.owner === null ? null : nameOf(c.owner),
+          payer: c.payer,
+          payerName: nameOf(c.payer),
+          at: c.at,
+          amount: money(c.cents),
+          memo: c.memo,
+        }));
+      const outsidePayers = rawFindings.outsidePayers
+        .filter((o) => !filterParty || partySet.has(o.party))
+        .map((o) => ({
+          party: o.party,
+          partyName: nameOf(o.party),
+          at: o.at,
+          amount: money(o.cents),
+          memo: o.memo,
+        }));
+
+      const shared = readConfig(await portTexts(turns.files, scope), turns.env.log, PAGE_SETTINGS);
+      return {
+        job: jobRowOf(started, shared),
+        parties: partyIds,
+        findings: { wrongAccountCharges, outsidePayers },
+      };
+    },
+    /** Lists the chat's outstanding Promises, oldest first, for the World page's "Promised, and not yet built" (4.70). */
+    listPromises(user: string, chat: string): Infer<typeof worldPromisesReply> {
+      return { promises: turns.buildFurther.listPromises(user, chat) };
+    },
+    /** Starts Clerk `for: "deliver"` job(s) for one named Promise or all outstanding Promises oldest first (4.70). */
+    async deliverPromises(user: string, chat: string, ask: Infer<typeof deliverPromisesAsk>): Promise<Infer<typeof deliverPromisesReply>> {
+      const scope: Scope = { user, chat, session: NO_SESSION };
+      const started = await turns.buildFurther.deliverPromises(user, chat, {
+        ...(ask.name !== undefined ? { name: ask.name } : {}),
+        ...(ask.all !== undefined ? { all: ask.all } : {}),
+        pressed: true,
+      });
+      const shared = readConfig(await portTexts(turns.files, scope), turns.env.log, PAGE_SETTINGS);
+      return {
+        jobs: started.jobs.map((j) => jobRowOf(j, shared)),
+        promises: started.promises,
+      };
+    },
+    /** Lists places that "Could be built further" and the chat's active `worldState.buildFurther` mode (4.70). */
+    async buildFurtherCandidates(user: string, chat: string): Promise<Infer<typeof buildFurtherListReply>> {
+      return await turns.buildFurther.candidates(user, chat);
+    },
+    /** Starts a Clerk `for: "build-further"` job for `place`, or holds it while an active turn plays in that place (4.70). */
+    async startBuildFurther(user: string, chat: string, ask: Infer<typeof buildFurtherAsk>): Promise<Infer<typeof startBuildFurtherReply>> {
+      const scope: Scope = { user, chat, session: NO_SESSION };
+      const res = await turns.buildFurther.startBuildFurther(user, chat, { place: ask.place, pressed: true });
+      const shared = res.job === null ? null : readConfig(await portTexts(turns.files, scope), turns.env.log, PAGE_SETTINGS);
+      return {
+        held: res.held,
+        heldForTurn: res.heldForTurn,
+        job: res.job === null || shared === null ? null : jobRowOf(res.job, shared),
+        place: res.place,
+      };
+    },
+    /** Marks a place as dismissed ("Leave it") so it leaves "Could be built further" (4.70). */
+    async leaveBuildFurther(user: string, chat: string, ask: Infer<typeof buildFurtherAsk>): Promise<Infer<typeof leaveBuildFurtherReply>> {
+      return await turns.buildFurther.leavePlace(user, chat, ask.place);
+    },
   };
 }
 
@@ -305,7 +601,19 @@ export function worldRoutes(turns: Turns) {
         const most = query.limit ?? settings.searchHits;
         const things = readingOf(reading.state, env);
         const view = reading.view();
-        const hits = found.slice(0, most).map((h) => ({ ref: h.ref, kind: (things === null ? null : thingOf(things, h.ref)?.kind) ?? ("quest" as const), name: h.name, what: h.what, where: h.where ?? null, whereName: h.where === undefined ? null : view.nameOf(h.where), matched: h.matched }));
+        const hits = found.slice(0, most).map((h) => {
+          const mark = livePromiseOf(reading.state, reading.ctx, h.ref);
+          return {
+            ref: h.ref,
+            kind: (things === null ? null : thingOf(things, h.ref)?.kind) ?? ("quest" as const),
+            name: h.name,
+            what: h.what,
+            where: h.where ?? null,
+            whereName: h.where === undefined ? null : view.nameOf(h.where),
+            matched: h.matched,
+            ...(mark !== null ? { promised: true, settled: mark.settled, owed: mark.owed } : {}),
+          };
+        });
         return { words, hits, more: Math.max(0, found.length - most) };
       },
     }),
@@ -378,7 +686,23 @@ export function worldRoutes(turns: Turns) {
               const place = above(l.ref).find((r) => r.startsWith("place:")) ?? null;
               const entity = l.ref.startsWith("entity:") ? world.entities[l.id] : undefined;
               const away = awayTo(entity);
-              return { ref: l.ref, id: l.id, name: l.name ?? l.id, what: l.what, where: l.parent, whereName: l.parent === null ? null : view.nameOf(l.parent), place, placeName: place === null ? null : view.nameOf(place), tier: entity?.tier ?? null, gone: l.gone, ...(away === null ? {} : { away: realities.get(away) ?? away }), open: null, stage: null };
+              const mark = promiseOf(looked, l.ref);
+              return {
+                ref: l.ref,
+                id: l.id,
+                name: l.name ?? l.id,
+                what: l.what,
+                where: l.parent,
+                whereName: l.parent === null ? null : view.nameOf(l.parent),
+                place,
+                placeName: place === null ? null : view.nameOf(place),
+                tier: entity?.tier ?? null,
+                gone: l.gone,
+                ...(away === null ? {} : { away: realities.get(away) ?? away }),
+                open: null,
+                stage: null,
+                ...(mark !== null && !l.gone ? { promised: true, settled: mark.settled, owed: mark.owed } : {}),
+              };
             });
         }
         // A page starts after the row its cursor sealed (`after`, a ref), wherever that row stands now.
@@ -387,6 +711,64 @@ export function worldRoutes(turns: Turns) {
         const last = from + items.length;
         return { kind: tab as KindTab, items, total: rows.length, next: last < rows.length ? (items[items.length - 1]?.ref ?? null) : null };
       },
+    }),
+    route({
+      method: "POST",
+      path: "/api/v1/chats/:chat/world/check-books",
+      access: "page",
+      group: "state",
+      does: "Starts the Clerk job for the World page's Check the books (`for: \"books\"`, as his own job tied to no turn): goes over each party's postings against what the story told and proposes each correction without posting anything.",
+      body: checkBooksAsk,
+      reply: checkBooksReply,
+      handle: async ({ user, params, body }) => await ops.checkBooks(user, params.chat, body),
+    }),
+    route({
+      method: "GET",
+      path: "/api/v1/chats/:chat/world/promises",
+      access: "page",
+      group: "state",
+      does: "Lists the chat's outstanding Promises, oldest first, for the World page's 'Promised, and not yet built' section.",
+      reply: worldPromisesReply,
+      handle: ({ user, params }) => ops.listPromises(user, params.chat),
+    }),
+    route({
+      method: "POST",
+      path: "/api/v1/chats/:chat/world/promises/deliver",
+      access: "page",
+      group: "state",
+      does: "Starts Clerk `for: \"deliver\"` job(s) (tied to no turn, user's own) for one named Promise or all outstanding Promises oldest first, as the World page's Deliver now press does.",
+      body: deliverPromisesAsk,
+      reply: deliverPromisesReply,
+      handle: async ({ user, params, body }) => await ops.deliverPromises(user, params.chat, body),
+    }),
+    route({
+      method: "GET",
+      path: "/api/v1/chats/:chat/world/build-further",
+      access: "page",
+      group: "state",
+      does: "Lists places that could be built further for the World page's 'Could be built further' section, along with the chat's `worldState.buildFurther` setting.",
+      reply: buildFurtherListReply,
+      handle: async ({ user, params }) => await ops.buildFurtherCandidates(user, params.chat),
+    }),
+    route({
+      method: "POST",
+      path: "/api/v1/chats/:chat/world/build-further",
+      access: "page",
+      group: "state",
+      does: "Starts a Clerk `for: \"build-further\"` job for one place (tied to no turn), or holds it until an active turn playing in that place releases its reply.",
+      body: buildFurtherAsk,
+      reply: startBuildFurtherReply,
+      handle: async ({ user, params, body }) => await ops.startBuildFurther(user, params.chat, body),
+    }),
+    route({
+      method: "POST",
+      path: "/api/v1/chats/:chat/world/build-further/leave",
+      access: "page",
+      group: "state",
+      does: "Marks a place dismissed ('Leave it') so it leaves the World page's 'Could be built further' list.",
+      body: buildFurtherAsk,
+      reply: leaveBuildFurtherReply,
+      handle: async ({ user, params, body }) => await ops.leaveBuildFurther(user, params.chat, body),
     }),
   ] as const;
 }

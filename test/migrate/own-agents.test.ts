@@ -6,6 +6,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { findChoices, matcherOf } from "../../src/migrate/model-choices";
+import { carryPins } from "../../src/migrate/pins";
 import { switchOn } from "../../src/migrate/switch-on";
 
 const RPE = [
@@ -76,5 +77,70 @@ describe("switching an attached file on", () => {
     expect(await switchOn("imported/agents/gm.md", deps)).toMatchObject({ switched: false, inForce: { level: "shipped", text: "RPE's gm." }, attached: "His gm." });
     expect(written).toHaveLength(3);
     await expect(switchOn("imported/.prompts/x.md", deps)).rejects.toThrow("cannot be switched on");
+  });
+
+  test("switches on an imported agent folder (copying YAML and markdown parts, never original.json) and checks shipped folder conflicts", async () => {
+    const { root, shipped, written, deps } = await tree();
+    await put(root, "imported/agents/scout/agent.yml", "description: Walks ahead.\n");
+    await put(root, "imported/agents/scout/config.yml", "connection: default\neffort: high\n");
+    await put(root, "imported/agents/scout/system-prompt.md", "Walk ahead.\n");
+    await put(root, "imported/agents/scout/original.json", '{"id":"scout"}\n');
+    await put(root, "imported/agents/gm/system-prompt.md", "His gm.\n");
+    await put(shipped, ".agents/gm/system-prompt.md", "RPE's gm.\n");
+
+    expect(await switchOn("imported/agents/scout", deps)).toEqual({ switched: true, from: "imported/agents/scout", to: ".agents/scout" });
+    expect(written.map(([p]) => p).sort()).toEqual([".agents/scout/agent.yml", ".agents/scout/config.yml", ".agents/scout/system-prompt.md"]);
+    // Already switched on at global -> conflict returned.
+    expect(await switchOn("imported/agents/scout", deps)).toMatchObject({ switched: false, inForce: { level: "global" } });
+    // Conflict against shipped folder -> returned without writing.
+    expect(await switchOn("imported/agents/gm", deps)).toMatchObject({ switched: false, inForce: { level: "shipped", text: "RPE's gm.\n" }, attached: "His gm.\n" });
+  });
+
+  test("carryPins writes pins as YAML keys in each agent's context.yml, respects user removals on rerun, and removes dropped pins", async () => {
+    const { root, shipped } = await tree();
+    await put(shipped, ".agents/gm/agent.yml", "description: Rules.\n");
+    const globalConfig = join(root, "RPE-global.yml");
+    const chatConfig = join(root, "chats/wren/bell/RPE.yml");
+
+    const first = await carryPins({
+      wanted: [
+        { config: null, file: "@global/notes/house.md", role: "main" },
+        { config: chatConfig, file: "notes/clue.md", role: "gm" },
+        { config: chatConfig, file: "notes/scout-map.md", role: "scout" },
+        { config: chatConfig, file: "notes/unknown.md", role: "mystery" },
+      ],
+      globalConfig,
+      shipped: join(shipped, ".agents"),
+      own: new Set(["scout"]),
+      earlier: new Map(),
+      agentsFolder: ".agents",
+    });
+
+    expect(first.carried.carried).toBe(4);
+    expect(first.carried.forOwn).toEqual([{ file: "notes/scout-map.md", agent: "scout" }]);
+    expect(first.carried.forAuthor).toEqual([{ file: "notes/unknown.md", role: "mystery" }]);
+    expect(Bun.YAML.parse(await readFile(join(root, ".agents/author/context.yml"), "utf8"))).toEqual({ pins: { "@global/notes/house.md": "on" } });
+    expect(Bun.YAML.parse(await readFile(join(root, "chats/wren/bell/agents/gm/context.yml"), "utf8"))).toEqual({ pins: { "notes/clue.md": "on" } });
+    expect(Bun.YAML.parse(await readFile(join(root, "chats/wren/bell/agents/scout/context.yml"), "utf8"))).toEqual({ pins: { "notes/scout-map.md": "on" } });
+    expect(Bun.YAML.parse(await readFile(join(root, "chats/wren/bell/agents/author/context.yml"), "utf8"))).toEqual({ pins: { "notes/unknown.md": "on" } });
+
+    // User manually removes gm's pin, and today's side drops scout's pin.
+    await rm(join(root, "chats/wren/bell/agents/gm/context.yml"));
+    const second = await carryPins({
+      wanted: [
+        { config: null, file: "@global/notes/house.md", role: "main" },
+        { config: chatConfig, file: "notes/clue.md", role: "gm" },
+        { config: chatConfig, file: "notes/unknown.md", role: "mystery" },
+      ],
+      globalConfig,
+      shipped: join(shipped, ".agents"),
+      own: new Set(["scout"]),
+      earlier: first.put,
+      agentsFolder: ".agents",
+    });
+    expect(second.carried.takenOut).toBe(1);
+    expect(second.carried.removed).toBe(1);
+    expect(await readFile(join(root, "chats/wren/bell/agents/gm/context.yml"), "utf8").catch(() => null)).toBeNull();
+    expect(await readFile(join(root, "chats/wren/bell/agents/scout/context.yml"), "utf8").catch(() => null)).toBeNull();
   });
 });

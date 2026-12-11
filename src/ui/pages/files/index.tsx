@@ -25,7 +25,7 @@ import { OpenTabs } from "./tabs";
 import { unreadIn } from "./standing";
 import { StackSection } from "./stack";
 import { type SuggestionActions, SuggestionsSection } from "./suggestions";
-import { type UpdateActions, UpdateNote, UpdatesList } from "./updates";
+import { SplitNote, type UpdateActions, UpdateNote, UpdatesList } from "./updates";
 import { VersionedSection } from "./versions";
 import { Waiting } from "./waiting";
 import { saveAs } from "./download";
@@ -72,7 +72,8 @@ export function FilesView(props: FilesViewProps) {
   const unread = unreadIn(shown.browse.items);
   // The update that waits for the open file, where one does: the file of this view at the path open. While its merge is being settled the editor's own banner says the rest.
   const behind = open === null || open.settling !== null ? undefined : updates.files?.find((f) => f.path === open.path && inViewOf(f, props.chat));
-  const waiting = (updates.files ?? []).filter((f) => f.settled === null && updates.done[updateKey(f)] === undefined).length;
+  const wholeSplit = open === null ? undefined : (updates.splits ?? []).find((s) => s.path === open.path && inViewOf(s, props.chat));
+  const waiting = (updates.files ?? []).filter((f) => f.settled === null && updates.done[updateKey(f)] === undefined).length + (updates.splits ?? []).length;
   const aside = open !== null || updates.viewing;
   return (
     <div class="lre-stack rpe-page" data-page="files" data-chat={props.chat ?? undefined}>
@@ -118,7 +119,21 @@ export function FilesView(props: FilesViewProps) {
                 open={open}
                 entry={entry}
                 unread={unread.has(open.path)}
-                {...(behind === undefined ? {} : { updateNote: <UpdateNote file={behind} busy={updates.busy.includes(updateKey(behind))} refused={updates.refused[updateKey(behind)]} onUpdate={(how) => props.onUpdate(updateKey(behind), how)} onList={() => props.onUpdatesView(true)} /> })}
+                {...(wholeSplit !== undefined
+                  ? {
+                      updateNote: (
+                        <SplitNote
+                          split={wholeSplit}
+                          chat={props.chat}
+                          busy={updates.busy.includes(updateKey(wholeSplit))}
+                          refused={updates.refused[updateKey(wholeSplit)]}
+                          onSplit={(carry) => props.onSplitDefinition?.(wholeSplit.path, wholeSplit.level, wholeSplit.chat, wholeSplit.hash, carry)}
+                        />
+                      ),
+                    }
+                  : behind === undefined
+                    ? {}
+                    : { updateNote: <UpdateNote file={behind} busy={updates.busy.includes(updateKey(behind))} refused={updates.refused[updateKey(behind)]} onUpdate={(how) => props.onUpdate(updateKey(behind), how)} onList={() => props.onUpdatesView(true)} /> })}
               />
               {entry === undefined || open.mode !== "read" ? null : <MovePanel {...props} entry={entry} />}
               {props.underOpen}
@@ -325,6 +340,8 @@ export function FilesPage(props: { chat: string | null; at?: readonly string[] }
       onUpdate={(key, how) => control?.applyUpdate(key, how)}
       onUpdatesClean={() => control?.applyClean()}
       onUpdateBack={(key) => control?.putBack(key)}
+      onSplitDefinition={(path, level, splitChat, expect, carry) => control?.splitDefinition(path, level, splitChat, expect, carry)}
+      onBringAllUpToDate={() => control?.bringAllUpToDate()}
       onLeaveSettling={() => control?.leaveSettling()}
     />
   );

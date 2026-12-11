@@ -18,7 +18,8 @@ import { holdsOf, isThing } from "../engine/things";
 import { findStage } from "../quests/read";
 import { openQuests, questSliceOf, questViews } from "../quests/record";
 import type { TreeView } from "../store/view";
-import { JoinedTurnError, type RealityId, type StoreState, type TurnRow } from "../store/types";
+import { applyChecked, type FoldEnv, type Item } from "../store/fold";
+import { JoinedTurnError, type ChangeInput, type RealityId, type StoreState, type TurnRow } from "../store/types";
 import { sceneOf } from "../store/realities";
 import { reachable, realityState, realityText } from "./reality";
 import type { Call, EngineDeps, IfaceSettings, Reply } from "./kit";
@@ -59,7 +60,7 @@ export interface Missed {
  * staged changes were dropped, the turn was joined to another (`into`), which holds its changes now, or the reality the call
  * names is not open on its line (with those the call may reach).
  */
-export type Unreadable = { missing: "chat" | "turn" | "reality"; id: string; exist: string[] } | { missing: "gone"; id: string; what: "turn" | "job" } | { missing: "joined"; id: string; into: string };
+export type Unreadable = { missing: "chat" | "turn" | "reality" | "trial"; id: string; exist: string[] } | { missing: "gone"; id: string; what: "turn" | "job" } | { missing: "joined"; id: string; into: string };
 
 /** A scope found unreadable after a reading was made (a turn joined to another in between): thrown to the tool wrapper, which tells it as the fact. */
 export class ScopeError extends Error {
@@ -73,6 +74,7 @@ export class ScopeError extends Error {
 export function saysUnreadable(reply: Reply, why: Unreadable): Reply {
   if (why.missing === "gone") return reply.line("scope_gone", { what: why.what, id: why.id }).fail();
   if (why.missing === "joined") return reply.line("turn_joined", { id: why.id, into: why.into }).fail();
+  if (why.missing === "trial") return reply.line("trial_none", { name: why.id, trials: textOf(why.exist) }).fail();
   return reply.line(`no_${why.missing}`, { id: why.id, exist: textOf(why.exist) }).fail();
 }
 
@@ -96,7 +98,28 @@ const wordsOf = (s: string): string[] =>
 const POINTS: Readonly<Record<string, string>> = { world: "world", groups: "groups", elsewhere: "elsewhere" };
 
 /** What a reading needs of a call: its scope and agent, the answers' lines, the reality it names (none: the scene's), the store and what it folds with, and how near a near match is. A call of an engine tool fits it, and so does what another area makes to read the world by the same names. */
-export type ReadingCall = Pick<Call, "scope" | "agent" | "lines" | "reality"> & { deps: Pick<EngineDeps, "store" | "env" | "person">; settings: Pick<IfaceSettings, "nearMatches" | "nearDistance"> };
+export type ReadingCall = Pick<Call, "scope" | "agent" | "lines" | "reality" | "trial" | "wakingWindow"> & { deps: Pick<EngineDeps, "store" | "env" | "person">; settings: Pick<IfaceSettings, "nearMatches" | "nearDistance"> };
+
+/** Folds an ordered list of `ChangeInput`s onto a cloned `StoreState` without touching SQLite. */
+export function foldInputsOnto(env: FoldEnv, base: StoreState, changes: readonly ChangeInput[], turnId: string): StoreState {
+  const cloned = structuredClone(base);
+  if (changes.length === 0) return cloned;
+  const items: Item[] = changes.map((c, i) => ({
+    op: c.op,
+    value: structuredClone(c.value),
+    turn: turnId,
+    n: 0,
+    by: c.by ?? null,
+    cite: c.cite ?? null,
+    change: -(i + 1),
+    precision: c.precision ?? null,
+    standing: c.standing ?? null,
+    source: c.source ?? null,
+    reality: c.reality ?? null,
+  }));
+  applyChecked(env, cloned, items, new Set());
+  return cloned;
+}
 
 /** A quest as a reading lists them (`Reading.quests`). */
 export interface QuestListed {
@@ -123,17 +146,19 @@ export class Reading {
     readonly doc: WorldDoc,
     readonly ctx: ReadContext,
     readonly turn: TurnRow | null,
+    /** True when this reading stands over a named trial's state rather than the turn's staged state. */
+    readonly fromTrial: boolean = false,
   ) {}
 
   /**
    * The state the store folds for the call's scope, the scene's reality at its top, and its turn: at its turn, with what the turn has
    * staged, and for a job's agent with what the job has recorded so far (plan §10.9: nobody else sees that until the job ends), or at
-   * the chat's head when the call belongs to no turn (a job he started reads it with its own changes so far on top). When the scope
-   * has none, why: the chat or turn it names is an id the store does not have (with what does exist), its staged changes were
-   * dropped, or it was joined to another turn (the fact is told, never followed: PlanTurn's one place resolves a join).
+   * the chat's head when the call belongs to no turn (a job he started reads it with its own changes so far on top). When `call.trial`
+   * names an open trial of the turn (or `call.wakingWindow` names an open table trial when `call.trial` is absent), reads that trial's
+   * state instead.
    */
-  static folded(call: ReadingCall): { state: StoreState; turn: TurnRow | null } | Unreadable {
-    const { store } = call.deps;
+  static folded(call: ReadingCall): { state: StoreState; turn: TurnRow | null; fromTrial?: boolean } | Unreadable {
+    const { store, env } = call.deps;
     const near = call.settings.nearMatches;
     if (store.chat(call.scope.chat) === null) return { missing: "chat", id: call.scope.chat, exist: store.chats().slice(-near).map((c) => c.id) };
     let turn: TurnRow | null = null;
@@ -142,6 +167,17 @@ export class Reading {
       if (turn === null || turn.chat !== call.scope.chat) return { missing: "turn", id: call.scope.turn, exist: store.line(call.scope.chat).slice(-near).map((t) => t.turn) };
       if (turn.joined !== null) return { missing: "joined", id: turn.id, into: turn.joined };
       if (turn.status === "dropped") return { missing: "gone", id: turn.id, what: "turn" };
+    }
+    const explicitTrial = typeof call.trial === "string" && call.trial.trim() !== "" ? call.trial.trim() : undefined;
+    if (explicitTrial !== undefined) {
+      if (turn === null) return { missing: "trial", id: explicitTrial, exist: [] };
+      const open = store.trials.openByName(turn.id, explicitTrial);
+      if (open === null) return { missing: "trial", id: explicitTrial, exist: store.trials.openOfTurn(turn.id).map((t) => t.name) };
+      return { state: foldInputsOnto(env, open.baseState, open.changes, turn.id), turn, fromTrial: true };
+    }
+    if (call.trial === undefined && call.wakingWindow !== undefined && turn !== null) {
+      const tableTrial = store.trials.openByName(turn.id, call.wakingWindow);
+      if (tableTrial !== null) return { state: foldInputsOnto(env, tableTrial.baseState, tableTrial.changes, turn.id), turn, fromTrial: true };
     }
     try {
       return { state: (turn ? store.stateFor(turn.id, call.agent.job ?? null) : store.headFor(call.scope.chat, call.agent.job ?? null)).state, turn };
@@ -165,12 +201,22 @@ export class Reading {
     if (state === undefined) return { missing: "reality", id: call.reality ?? "", exist: reachable(whole, call).map(realityText) };
     const doc = env.worlds(state.world.revision);
     if (doc === undefined) throw new Error(`the world revision ${state.world.revision} of chat ${call.scope.chat} cannot be loaded`);
-    return new Reading(call, whole, state, doc, env.registry.context(doc, state.world), folded.turn);
+    return new Reading(call, whole, state, doc, env.registry.context(doc, state.world), folded.turn, folded.fromTrial === true);
+  }
+
+  /** Builds a `Reading` over an already-folded `StoreState` (used inside trial execution and re-runs). */
+  static overState(call: ReadingCall, whole: StoreState, turn: TurnRow | null, fromTrial = true): Reading | Unreadable {
+    const { env } = call.deps;
+    const state = call.reality === undefined ? whole : realityState(whole, call.reality);
+    if (state === undefined) return { missing: "reality", id: call.reality ?? "", exist: reachable(whole, call).map(realityText) };
+    const doc = env.worlds(state.world.revision);
+    if (doc === undefined) throw new Error(`the world revision ${state.world.revision} of chat ${call.scope.chat} cannot be loaded`);
+    return new Reading(call, whole, state, doc, env.registry.context(doc, state.world), turn, fromTrial);
   }
 
   /** This call's reading over another state of the same world: a draft's, as it stands, so a later operation finds what an earlier one made. */
   over(state: StoreState, ctx: ReadContext): Reading {
-    return new Reading(this.call, this.whole, state, this.doc, ctx, this.turn);
+    return new Reading(this.call, this.whole, state, this.doc, ctx, this.turn, this.fromTrial);
   }
 
   /** This call's reading of another reality of the same state, with that reality's world, as a call that names it reads it; undefined for one not open. */
@@ -180,7 +226,7 @@ export class Reading {
     const { env } = this.call.deps;
     const doc = env.worlds(state.world.revision);
     if (doc === undefined) throw new Error(`the world revision ${state.world.revision} of chat ${this.call.scope.chat} cannot be loaded`);
-    return new Reading({ ...this.call, reality }, this.whole, state, doc, env.registry.context(doc, state.world), this.turn);
+    return new Reading({ ...this.call, reality }, this.whole, state, doc, env.registry.context(doc, state.world), this.turn, this.fromTrial);
   }
 
   /** The reality this reading reads: the one at the top of its state. */
@@ -210,7 +256,7 @@ export class Reading {
     const { store } = this.call.deps;
     const reality = this.call.reality;
     try {
-      if (reality !== undefined) this.tree ??= store.viewIn(realityState(this.whole, reality) ?? this.whole);
+      if (this.fromTrial || reality !== undefined) this.tree ??= store.viewIn(this.state);
       else this.tree ??= this.turn ? store.viewFor(this.turn.id, this.call.agent.job ?? null) : store.viewHeadFor(this.call.scope.chat, this.call.agent.job ?? null);
     } catch (error) {
       if (error instanceof JoinedTurnError) throw new ScopeError({ missing: "joined", id: error.turn, into: error.joined });

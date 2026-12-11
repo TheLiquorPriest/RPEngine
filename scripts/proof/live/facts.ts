@@ -88,14 +88,20 @@ export async function lumiverseVersion(host: Pick<Lumiverse, "call">): Promise<s
 
 const FENCE = /^---[ \t]*$/;
 
-/** The header of an agent definition: the YAML between the two `---` lines at the top, as RPH reads it; an empty record where there is none that parses. */
+/** The header of an agent definition: the YAML between the two `---` lines at the top, or a plain YAML config mapping (`config.yml`), as RPH reads it; an empty record where there is none that parses. */
 export function headerOf(text: string): Record<string, unknown> {
-  const lines = (text.startsWith("\uFEFF") ? text.slice(1) : text).replace(/\r\n?/g, "\n").split("\n");
-  if (!FENCE.test(lines[0] ?? "")) return {};
-  const end = lines.findIndex((line, i) => i > 0 && FENCE.test(line));
-  if (end === -1) return {};
+  const normalized = (text.startsWith("\uFEFF") ? text.slice(1) : text).replace(/\r\n?/g, "\n");
+  const lines = normalized.split("\n");
+  let yamlText: string;
+  if (FENCE.test(lines[0] ?? "")) {
+    const end = lines.findIndex((line, i) => i > 0 && FENCE.test(line));
+    if (end === -1) return {};
+    yamlText = lines.slice(1, end).join("\n");
+  } else {
+    yamlText = normalized;
+  }
   try {
-    const header: unknown = Bun.YAML.parse(lines.slice(1, end).join("\n"));
+    const header: unknown = Bun.YAML.parse(yamlText);
     return isRecord(header) ? header : {};
   } catch {
     return {};
@@ -110,13 +116,27 @@ export async function agentFacts(rpe: RpeReader): Promise<AgentFacts[]> {
   const streamAnyway = Array.isArray(view("reply.streamAnyway")) ? (view("reply.streamAnyway") as unknown[]).filter((v): v is string => typeof v === "string") : [];
   const byConnection = (pattern: string, c: ConnectionShown): unknown => settings.settings.find((s) => s.pattern === pattern && (s.setFor?.key === c.id || s.setFor?.key === c.name) && s.value !== null)?.value;
   const agents: AgentFacts[] = [];
-  const named = files.filter((f) => f.level === "shipped" && /^@shipped\/\.agents\/[^/]+\.md$/.test(f.path)).map((f) => f.path);
-  for (const path of named) {
-    const name = path.replace(/^@shipped\/\.agents\//, "").replace(/\.md$/, "");
-    // The user's own definition of the same name stands in the shipped one's place, as the tree gives it.
-    const own = files.find((f) => f.path === `.agents/${name}.md` && f.kind === "yours");
-    const header = headerOf(await rpe.viewFile("", own?.path ?? path));
-    const wanted = typeof header.model === "string" && header.model.trim() !== "" ? header.model.trim() : "default";
+  const folderNames = files
+    .filter((f) => f.level === "shipped" && /^@shipped\/\.agents\/[^/_][^/]*\/agent\.yml$/.test(f.path))
+    .map((f) => f.path.replace(/^@shipped\/\.agents\//, "").replace(/\/agent\.yml$/, ""));
+  const wholeNames = files
+    .filter((f) => f.level === "shipped" && /^@shipped\/\.agents\/[^/]+\.md$/.test(f.path))
+    .map((f) => f.path.replace(/^@shipped\/\.agents\//, "").replace(/\.md$/, ""));
+  const names = [...new Set([...folderNames, ...wholeNames])].sort();
+  for (const name of names) {
+    // The user's own definition or config of the same name stands over the shipped one, as the tree gives it.
+    const ownWhole = files.find((f) => f.path === `.agents/${name}.md` && f.kind === "yours");
+    const ownConfig = files.find((f) => f.path === `.agents/${name}/config.yml` && f.kind === "yours");
+    const shippedConfig = files.find((f) => f.path === `@shipped/.agents/${name}/config.yml`);
+    const shippedWhole = files.find((f) => f.path === `@shipped/.agents/${name}.md`);
+    const header = ownWhole
+      ? headerOf(await rpe.viewFile("", ownWhole.path))
+      : {
+          ...(shippedConfig ? headerOf(await rpe.viewFile("", shippedConfig.path)) : shippedWhole ? headerOf(await rpe.viewFile("", shippedWhole.path)) : {}),
+          ...(ownConfig ? headerOf(await rpe.viewFile("", ownConfig.path)) : {}),
+        };
+    const modelKey = typeof header.connection === "string" && header.connection.trim() !== "" ? header.connection.trim() : typeof header.model === "string" && header.model.trim() !== "" ? header.model.trim() : "default";
+    const wanted = modelKey;
     const connection = wanted === "default" ? shown.connections.find((c) => c.id === shown.default) : shown.connections.find((c) => c.name === wanted || c.id === wanted);
     if (connection === undefined) throw new Error(`the ${name} agent runs on "${wanted}", and RPE's connections hold no such connection${wanted === "default" ? " (RPE has no default one)" : ""}`);
     if (connection.model === undefined || connection.model === "") throw new Error(`RPE's connection ${connection.name} names no model, so the ${name} agent's model is not known`);

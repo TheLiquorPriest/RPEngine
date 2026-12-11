@@ -2,7 +2,7 @@
 description: rules_add as the model is told it - what the tool does, and what each of its arguments is.
 doing: adding a row to one of the rules' tables
 arguments:
-  table: "What the row is: a skill, a class, a trait (a feat, a race, a class feature), a condition, a size, a weapon, an armour, a creature or a difficulty."
+  table: "What the row is: a skill, a class, a trait (a feat, a race, a class feature), a condition, a size, a weapon, an armor, a creature or a difficulty."
   id: "The row's key in its table: letters, digits, underscores, dots and hyphens."
   row: "The row's columns, by name. Each table's own columns are named in the answer when a row lacks one."
 ---

@@ -1,0 +1,75 @@
+# Tool reach for the Author (`4.01.md`, section 2.5; `4.01-context.md`, section 2.10).
+# Holds full session machinery plus the executive tools from its first call; search reaches every read
+# of the world, story, cast, lore and chat, the world's writes for when Simulation fails, and `turn-reads`.
+
+tools:
+  # Full session machinery.
+  window: "held"
+  window_write: "held"
+  say: "held"
+  listen: "held"
+  task: "held"
+  delegate: "held"
+  tool_search: "held"
+  tool_use: "held"
+  skill_load: "held"
+  todo: "held"
+  file_read: "held"
+  file_write: "held"
+  file_find: "held"
+  # Executive, reply, direction and core story/cast tools (`4.01.md`, section 2.5).
+  workflow: "held"
+  write_reply: "held"
+  reply_edit: "held"
+  reply_release: "held"
+  session: "held"
+  gap_check: "held"
+  story_query: "held"
+  story_record: "held"
+  cast_query: "held"
+  # Reachable by search/use: prompt slices, swipe carry, Promises and engine friction reporting.
+  prompt: "reach"
+  play_carry: "reach"
+  promises: "reach"
+  friction: "reach"
+  # Prompt mapping belongs to `mapper` alone.
+  prompt_map_write: "off"
+
+families:
+  # Character-own cast tools stay out of search (`cast_query` stays held above).
+  cast: "out"
+  # The Author leads turn revisions (`_all` keeps `revise` out for everyone else).
+  revise: "reach"
+
+as:
+  # A helper of the Author's own (`author/helper.md`): asks the Author, never writes or releases the reply.
+  helper:
+    tools:
+      ask_author: "held"
+      workflow: "off"
+      write_reply: "off"
+      reply_edit: "off"
+      reply_release: "off"
+      session: "off"
+    families:
+      reply: "out"
+      revise: "out"
+  # A helper started inside the Author's bootstrap job behaves like an Author helper.
+  job-helper:
+    tools:
+      ask_author: "held"
+      workflow: "off"
+      write_reply: "off"
+      reply_edit: "off"
+      reply_release: "off"
+      session: "off"
+    families:
+      reply: "out"
+      revise: "out"
+
+for:
+  # Bootstrap job (`author/bootstrap.md`): draws principals' bases and writes cast records from chat history.
+  bootstrap:
+    tools:
+      cast_update: "held"
+      perceive: "reach"

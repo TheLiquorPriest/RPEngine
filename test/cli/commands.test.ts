@@ -12,6 +12,7 @@ import { CredentialStore } from "../../src/cli/credentials";
 import { McpServer } from "../../src/cli/mcp";
 import { templateFile } from "../../src/cli/offline";
 import { McpSession } from "../../src/cli/serve";
+import { callTool } from "../../src/cli/tools";
 import { isRecord } from "../../src/shared/json";
 import { FakeLumiverse, USER } from "./fake-lumiverse";
 
@@ -73,15 +74,15 @@ async function serverOf(argv: string[], io: CliIO): Promise<{ mcp: McpServer; cl
 
 async function call(mcp: McpServer, name: string, args: Record<string, unknown> = {}): Promise<{ text: string; isError: boolean }> {
   const reply = await mcp.handle({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } });
-  const result = reply !== null && !Array.isArray(reply) && isRecord(reply.result) ? reply.result : {};
+  const result = reply !== null && !Array.isArray(reply) && "result" in reply && isRecord(reply.result) ? reply.result : {};
   const first = Array.isArray(result.content) ? result.content[0] : undefined;
   return { text: isRecord(first) && typeof first.text === "string" ? first.text : JSON.stringify(reply), isError: result.isError === true };
 }
 
 async function toolNames(mcp: McpServer): Promise<string[]> {
   const reply = await mcp.handle({ jsonrpc: "2.0", id: 1, method: "tools/list" });
-  const tools = reply !== null && !Array.isArray(reply) && isRecord(reply.result) && Array.isArray(reply.result.tools) ? reply.result.tools : [];
-  return tools.flatMap((t) => (isRecord(t) && typeof t.name === "string" ? [t.name] : []));
+  const tools = reply !== null && !Array.isArray(reply) && "result" in reply && isRecord(reply.result) && Array.isArray(reply.result.tools) ? reply.result.tools : [];
+  return tools.flatMap((t: unknown) => (isRecord(t) && typeof t.name === "string" ? [t.name] : []));
 }
 
 /** The routes asked, in order, as "METHOD /path". */
@@ -148,6 +149,37 @@ describe("a running mcp server", () => {
       expect(t.err.join("\n")).toContain(`--sandbox-budget (or LRE_SANDBOX_BUDGET) is "${value}"`);
     }
     expect(fake.requests).toEqual([]);
+  });
+
+  test("--answer-limit, LRE_ANSWER_LIMIT and mcpServer.answerChars in RPE-global.yml set the answer limit, with none for no cap", async () => {
+    const fake = new FakeLumiverse();
+    const answerChars = async (argv: string[], options: { env?: Record<string, string>; files?: Record<string, string> } = {}): Promise<number | null | undefined> => {
+      const io = terminal(fake, options).io;
+      const result = await run(argv, io);
+      if (!("mcp" in result)) throw new Error(`mcp didn't start: exit ${result.code}`);
+      const session = new McpSession({ bundled: kit, mcp: result.mcp, io, files: { realpath: nowhere, stat: nowhere, read: nowhere, uid: null }, host: "test-host", log: () => undefined });
+      session.close();
+      return session.context.answerChars;
+    };
+    expect(await answerChars(["mcp"])).toBeUndefined();
+    expect(await answerChars(["mcp", "--answer-limit", "8000"])).toBe(8000);
+    expect(await answerChars(["mcp", "--answer-limit=none"], { env: { LRE_ANSWER_LIMIT: "12000" } })).toBeNull();
+    expect(await answerChars(["mcp"], { env: { LRE_ANSWER_LIMIT: "12000" } })).toBe(12_000);
+    expect(await answerChars(["mcp"], { env: { RPE_DATA: "/rpe" }, files: { "/rpe/files/RPE-global.yml": "mcpServer:\n  answerChars: 48000\n" } })).toBe(48_000);
+    expect(await answerChars(["mcp"], { env: { RPE_DATA: "/rpe" }, files: { "/rpe/files/RPE-global.yml": "mcpServer:\n  answerChars: ~\n" } })).toBeNull();
+    expect(await answerChars(["mcp", "--answer-limit", "5000"], { env: { RPE_DATA: "/rpe" }, files: { "/rpe/files/RPE-global.yml": "mcpServer:\n  answerChars: 48000\n" } })).toBe(5000);
+    for (const value of ["0", "-5", "1.5", "big"]) {
+      const t = terminal(fake);
+      expect(await run(["mcp", "--answer-limit", value], t.io)).toEqual({ code: 2 });
+      expect(t.err.join("\n")).toContain(`--answer-limit (or LRE_ANSWER_LIMIT) is "${value}"`);
+    }
+
+    // Effect in tool answers: a small limit clips, and null (no cap) leaves the full guide intact.
+    const capped = await callTool("lre_guide", {}, { readFile: () => "", readOnly: false, live: () => { throw new Error("offline"); }, serialize: (_k, fn) => fn(), answerChars: 4000 });
+    expect(capped.text.length).toBeLessThanOrEqual(4000);
+    const uncapped = await callTool("lre_guide", {}, { readFile: () => "", readOnly: false, live: () => { throw new Error("offline"); }, serialize: (_k, fn) => fn(), answerChars: null });
+    expect(uncapped.text.length).toBeGreaterThan(24_000);
+    expect(uncapped.text).not.toContain("Left out so the rest fits one answer");
   });
 });
 

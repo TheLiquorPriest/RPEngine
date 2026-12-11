@@ -8,7 +8,8 @@
 
 import type { AgentUse, CallShown, JobUse, TurnReply, TurnUseReply } from "../../../../shared/api";
 import { Badge, Disclosure, Row } from "../../../../frontend/components";
-import { clock, counted, duration, num, tokenWords, when } from "../../../words";
+import { cachedCostOf, uncachedCostOf } from "../../../../shared/usage-sum";
+import { clock, counted, duration, num, tokenWords, usageCostWords, usd, when } from "../../../words";
 import { JOB_STATE_WORDS } from "../../jobs/words";
 import { operationWords, partWords, SENT_FROM_WORDS, spentLine, tokensLine, WeightsNote } from "../../usage/words";
 import type { TurnSection } from "../types";
@@ -25,6 +26,27 @@ const ASKED_WORDS: Readonly<Record<NonNullable<CallShown["cache"]>["asked"], str
 /** Whether a call's request went out after its run released the reply. */
 export function afterReply(call: Pick<CallShown, "started">, released: number | null): boolean {
   return released !== null && call.started >= released;
+}
+
+function callMoneyWords(call: CallShown): string {
+  if (!call.costKnown) return "Pre-build (cost not recorded)";
+  if (call.cost === null) return "Unpriced (cost not recorded)";
+  const atLeast = call.cutShort ? "at least " : "";
+  const source = call.cost.totalFromProvider === true ? "provider-billed" : "reckoned";
+  return `${atLeast}${usd(call.cost.total)} (uncached ${usd(uncachedCostOf(call.cost))}, cached ${usd(cachedCostOf(call.cost))} · ${source})`;
+}
+
+function partCostFor(call: CallShown, part: NonNullable<CallShown["parts"]>[number]): number | undefined {
+  if (call.partsSpent === null) return undefined;
+  let sum = 0;
+  let any = false;
+  for (const s of call.partsSpent) {
+    if (s.part === part.part && (s.name ?? null) === (part.name ?? null) && s.cost !== undefined) {
+      sum += s.cost;
+      any = true;
+    }
+  }
+  return any ? sum : undefined;
 }
 
 function CallLine(props: { call: CallShown; released: number | null }) {
@@ -53,14 +75,18 @@ function CallLine(props: { call: CallShown; released: number | null }) {
             {cold.mark}
           </Badge>
         )}
-        {call.error === null ? null : (
+        {call.stop === "resending" ? (
+          <Badge tone="warn" title={call.error ?? "The request was cut to fit and sent again smaller."}>
+            resent smaller
+          </Badge>
+        ) : call.error === null ? null : (
           <Badge tone="neg" title={call.error}>
             failed
           </Badge>
         )}
       </span>
       <span class="rpe-meta lre-num">
-        {tokens} · weighs {num(call.weighted)}
+        {tokens} · weighs {num(call.weighted)} · {callMoneyWords(call)}
         {call.cache === null ? "" : ` · ${ASKED_WORDS[call.cache.asked]}`}
         {call.sinceLast === null ? "" : ` · ${duration(call.sinceLast)} after its last request ended`} · ended: {call.stop}
       </span>
@@ -70,12 +96,17 @@ function CallLine(props: { call: CallShown; released: number | null }) {
         </span>
       ) : (
         <span class="rpe-use-parts" data-parts>
-          {call.parts.map((part, i) => (
-            <span key={`${part.part}:${part.name ?? ""}:${i}`} data-part={part.part} title={`${num(part.chars)} characters`}>
-              {i === 0 ? "" : " · "}
-              {partWords(part.part, part.name)} {num(part.tokens)}
-            </span>
-          ))}
+          {call.parts.map((part, i) => {
+            const pCost = partCostFor(call, part);
+            return (
+              <span key={`${part.part}:${part.name ?? ""}:${i}`} data-part={part.part} title={`${num(part.chars)} characters`}>
+                {i === 0 ? "" : " · "}
+                {partWords(part.part, part.name)} {num(part.tokens)}
+                {pCost === undefined ? "" : ` (${usd(pCost)})`}
+              </span>
+            );
+          })}
+          {call.answerCost === null ? "" : ` · answer (${usd(call.answerCost)})`}
           {call.parts.length === 0 ? "No part was told." : " (tokens by RPH's own estimate)"}
         </span>
       )}
@@ -84,7 +115,7 @@ function CallLine(props: { call: CallShown; released: number | null }) {
 }
 
 /** What an agent did to its own window, in the words its line begins with. */
-const WINDOW_WORDS: Readonly<Record<AgentUse["window"][number]["action"], string>> = { let_go: "Let go of", note: "Put a note of its own in place of", restore: "Brought back", handoff: "Went on in a fresh window, keeping", replaced: "A newer copy took the place of" };
+const WINDOW_WORDS: Readonly<Record<AgentUse["window"][number]["action"], string>> = { let_go: "Let go of", note: "Put a note of its own in place of", restore: "Brought back", handoff: "Went on in a fresh window, keeping", replaced: "A newer copy took the place of", rescued: "Shortened to fit the window:" };
 
 function WindowLine(props: { change: AgentUse["window"][number] }) {
   const { change } = props;
@@ -152,7 +183,7 @@ function JobCalls(props: { job: JobUse }) {
   const row = job.job;
   const state = row === null ? null : JOB_STATE_WORDS[row.state];
   // What the rows of its calls add up to; where none is kept, what RPH counted for it.
-  const spent = job.spent.calls > 0 ? spentLine(job.spent) : row === null ? "No row of its calls is kept." : `No row of its calls is kept. RPH counted ${counted(row.usage.calls, "call")} · ${tokenWords(row.usage)}.`;
+  const spent = job.spent.calls > 0 ? spentLine(job.spent) : row === null ? "No row of its calls is kept." : `No row of its calls is kept. RPH counted ${counted(row.usage.calls, "call")} · ${tokenWords(row.usage)}${row.usage.calls > 0 || row.usage.cost !== undefined ? ` · ${usageCostWords(row.usage)}` : ""}.`;
   return (
     <div class="lre-stack" data-job={job.id}>
       <Row

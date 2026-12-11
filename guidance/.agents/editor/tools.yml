@@ -1,0 +1,46 @@
+# Tool reach for the Editor (`4.01.md`, section 2.5).
+# Holds full helper machinery plus `gap_check`, `cast_query`, `lore_read` and `reply_edit` (gated by `reply.mend: "lent"`).
+
+tools:
+  # Helper machinery.
+  window: "held"
+  window_write: "held"
+  say: "held"
+  listen: "held"
+  task: "held"
+  delegate: "held"
+  tool_search: "held"
+  tool_use: "held"
+  skill_load: "held"
+  todo: "held"
+  file_read: "held"
+  file_write: "held"
+  file_find: "held"
+  ask_author: "held"
+  # Reading and lent-mending tools (`4.01.md`, section 2.5).
+  gap_check: "held"
+  cast_query: "held"
+  lore_read: "held"
+  reply_edit: "held"
+  # Reads matching the narrator's search reach.
+  world_query: "reach"
+  world_search: "reach"
+  lore_search: "reach"
+  chat_read: "reach"
+  chat_search: "reach"
+  story_query: "reach"
+  prompt: "reach"
+  # Closed specialist/engine/executive tools.
+  prompt_map_write: "off"
+  promises: "off"
+  friction: "off"
+  weather_read: "off"
+  session: "off"
+
+families:
+  # Reply family out (`reply_edit` stays held above); cast family out (`cast_query` stays held above).
+  reply: "out"
+  cast: "out"
+  turn-reads: "out"
+  jobs: "out"
+  suggestions: "out"

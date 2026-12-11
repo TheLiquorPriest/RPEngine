@@ -7,6 +7,12 @@ export { stateScan } from "./search";
 export { HISTORY_PARTS, type HistoryTexts, historyLines, historyTexts, installHistoryLines, installHistoryTexts, isHistoryFile, linesOf, withHistoryLines } from "./history-lines";
 export { bestiaryOf, bestiaryRow, rulesetData, rulesetEntry, rulesetParts, rulesetPlayed, BESTIARY_TABLE, BESTIARY_COLUMNS, BESTIARY_SCHEMA, type BestiaryRow, type RulesetPart } from "./bestiary";
 export { OPERATIONS, OPERATION_NAMES } from "./apply";
+export { DELIVER_OP, PROMISE_OP, PROMISES } from "./ops-promise";
+export { FRICTION } from "./friction";
+export { allPromises, deliverCallFor, isPromised, promiseOf, promisesOf, type PromiseMark } from "../places/fold";
+export { evaluateStandard, isPromiseLive, livePromiseOf, livePromises, standsInOrOn } from "../places/promises";
+export { TRIAL } from "./trials";
+export { foldInputsOnto } from "./reading";
 export { shippedTexts, SHIPPED_GUIDANCE, Lines, Template, toolText, type GuidanceFiles, type TextKind, type ToolText } from "./texts";
 export {
   IFACE_DEFAULTS,
@@ -25,7 +31,9 @@ export {
   type ToolSpec,
   type Writes,
 } from "./kit";
-export { MARKS } from "./source";
+export { emitImprovisedLine, provenanceOf, SOURCE_KINDS, type Cited, type Provenance } from "./source";
+export { classifyCastOp, classifyStoryOp, classifyWorldOp, improviseBoxFlags, summarizeNear, type ImprovisedRecordInput, type ImprovisedTarget, type ImprovisePort } from "./improvise";
+export { isCastMakingOp, isCastNearLook, isStoryMakingOp, isStoryNearLook, isWorldMakingOp, isWorldNearLook, localNearSearch, NEAR_CAST_OPS, NEAR_STORY_OPS, NEAR_WORLD_OPS, nearData, renderNear, type NearAsk, type NearBearing, type NearLookPort, type NearResult, type NearStanding } from "./near";
 export { timelapseOperation } from "./time-press";
 export { MAP_TOOLS } from "./maptools";
 export type { GridMoves, MapLayer, MapPrinted, MapView } from "./map/ports";

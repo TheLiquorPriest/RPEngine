@@ -193,7 +193,17 @@ export type ChipKind =
   /** The outline gate (DESIGN §5.1 preview gates): the turn's outline waits, no reply written, on Play, Edit (its lines) or Cancel; Play and Edit resume the turn with that outline. */
   | "outline_gate"
   /** An agent turn's review card (INC2-SPEC C13): its changes that ask first, with Apply all and No (a pick through `lre.review`); at a gate the turn waits on it. */
-  | "review";
+  | "review"
+  /** Next-message gate while an earlier turn's owed work is still being recorded (`turn.onNextMessage`, patch 4.01 §5.1): asks Wait or Go on with "Do this every time", or shows waiting state with Go on. */
+  | "next_message"
+  /** Something improvised whose box is `asked` (`4.01-tasks.md` §4.67 (c), §5.1): non-blocking Accept / Mend / Strike under the reply while play goes on. */
+  | "improvised_ask"
+  /** First-turn understudy notice (`4.01-tasks.md` §4.73 (a), §5.1): shows the active `cast.understudy` value and where to change it. */
+  | "understudy_notice"
+  /** A person's objection where `cast.objections` is `ask` (`4.01-tasks.md` §4.73 (d), §5.1): Keep it as theirs / Have that part written again. */
+  | "objection_ask"
+  /** Quiet reply mark showing what the understudy played for the user's character in a turn (`4.01-tasks.md` §4.73 (c)). */
+  | "played_for_user";
 
 /**
  * A value a chip action asks for before it's sent, in its `lre.chip` payload: an amount in the
@@ -241,6 +251,49 @@ export interface Chip {
 
 /** The id a press on a stopped turn's Resume goes by as a chip's (`lre.chip`, choice `resume`): this, then the turn's id. RPE asks Lumiverse for the reply itself. */
 export const HALTED_CHIP = "halted:";
+
+/** The id a press on the first-message whole-file definitions question goes by as a chip (`4.01-tasks.md` §5.1 line 597): this, then the chat id. */
+export const WHOLE_FILES_CHIP = "whole-files:";
+
+/** The id a press on the per-agent carry report chip goes by (`4.01-tasks.md` §5.1 line 598): this, then the chat id. */
+export const CARRY_REPORT_CHIP = "carry-report:";
+
+/** Safe `kv` key for per-chat whole-file gate state (`waiting` or `accepted`), matching `kv.ts`'s segment grammar. */
+export function wholeFilesKvKey(kind: "waiting" | "accepted", chat: string): string {
+  let hex = "";
+  for (let i = 0; i < chat.length; i++) hex += chat.charCodeAt(i).toString(16).padStart(4, "0");
+  return `whole-files/${kind}/${hex || "0"}`;
+}
+
+/** The id a press on the next-message chip goes by (`lre.chip`, choice `wait` or `go on`): this, then the gate's id. */
+export const NEXT_MESSAGE_CHIP = "next-message:";
+
+/** The id a press on an improvised-asked chip goes by (`lre.chip`, choice `accept`, `mend`, or `strike`): this, then `<turn>:<id>`. */
+export const IMPROVISED_CHIP = "improvised:";
+
+/** The id a press on the first-turn understudy notice chip goes by (`4.01-tasks.md` §5.1 line 601): this, then the chat id. */
+export const UNDERSTUDY_CHIP = "understudy:";
+
+/** The id a press on an objection-asked chip goes by (`4.01-tasks.md` §5.1 line 600, choice `keep` or `revise`): this, then `<turn>:<id>`. */
+export const OBJECTION_CHIP = "objection:";
+
+/** The id of a quiet reply mark chip showing what the understudy played for the user's character (`4.01-tasks.md` §4.73 (c)). */
+export const PLAYED_FOR_CHIP = "played-for:";
+
+/** Safe `kv` key for per-chat first-turn understudy notice tracking (`4.01-tasks.md` §4.73 (a), §5.1). */
+export function understudyFirstKvKey(chat: string): string {
+  let hex = "";
+  for (let i = 0; i < chat.length; i++) hex += chat.charCodeAt(i).toString(16).padStart(4, "0");
+  return `understudy/first/${hex || "0"}`;
+}
+
+/** The sentence of each `cast.understudy` value from the setting's own words (`4.01-tasks.md` §4.2, §5.1). */
+export const UNDERSTUDY_VALUE_WORDS: Readonly<Record<"off" | "mind" | "spirit" | "free", string>> = Object.freeze({
+  off: "Never. They are your words alone, no mind is kept for them, and where play needs more of them the reply stops on that moment.",
+  mind: "A session keeps their mind, their memories and how they regard people, as any principal's, and never speaks or acts for them; the reply stops as with off.",
+  spirit: "That session also plays them where a moment needs more of them than you wrote, in the spirit of what you wrote and true to who they are, and the reply does not stop for it.",
+  free: "It also plays them as any principal where you leave a span open.",
+});
 
 /**
  * How a chip's choice is finished by a reply Lumiverse starts, which only a page can start; null

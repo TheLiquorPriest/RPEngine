@@ -1,25 +1,26 @@
 ---
 # A workflow the Author chooses from the index of workflows in its opening. `when` says when it fits; the
 # composer's Depth control offers it by the same line.
-when: the moment goes on and something in it must be right (a fact, a ruling, a roll, a principal's words), and no principal's choice is at stake
+when: the moment goes on and something in it has to be right (a fact, a ruling, a roll, the lore, what one or two people would truly say), with no choice at stake that the story will carry
 # Its phases, in order, each a name and one line; the Author marks each with `workflow` as it enters it.
 phases:
-  read: That the moment goes on, and that nothing in it is a principal's to decide.
   # Entering it gives the skill outline whole.
-  outline:
-    line: The turn's outline, worked back from its end, each beat marked, what must be ruled ruled, then locked.
+  plan:
+    line: What has to be right found and asked of whoever holds it, all at once; a short outline where the moment has more than one beat.
     skills: [outline]
-  draft: The reply written from the locked outline, by you or the narrator, and released.
-  settle: The keeper and the gm told what the turn asks of each.
+  tell: The reply written from what came back, by you or the narrator, read for how it lands, and released.
+  close: What the turn owes said to the keeper and the Clerk; your own close.
 ---
-**Scene.** The moment goes on as it stands, but the reply rests on something that has to be right: a fact, a ruling, a roll, the words one person would truly say. Nobody who matters makes a choice in it. You plan it, have ruled what must be ruled, and write from the plan.
+**Scene.** The moment goes on. Find what in it has to be right, ask whoever holds it, and write. Anyone in it you do not ask is still a person: have the Co-writer settle what they do from who they are.
 
-**Read.** Judge that no principal's choice is at stake: nobody the story follows decides something here that the story will carry. If one does, the turn is `production`'s, since a choice of theirs is theirs to make, played and not planned.
+**Plan.** Write where the reply ends, and the one to three beats that get there, each with who is in it and how it is filled: told, asked or ruled. A moment of one beat needs no window; for more, make the outline as the skill `outline` says. Then say to each lane the turn needs, in one message, what this turn asks of it and the beat it bears on, and wait for them together:
 
-**Outline.** Make the window `outline` and work it as the skill `outline` says: the end, then each beat back to the player's action, each marked. Mark a beat `settled` or `ruled` or `written`, never `played by`: a beat that needs playing makes this a `production`. Where a principal only speaks, say to its session, waiting for its answer, what its person perceives of the moment, and nothing it could not know, and ask for its words; set them in the beat, marked to be set down as spoken. Say to the gm, waiting for its answer, what must be ruled, naming those beats; it rules them in its window `sandbox` and answers with each outcome, which you write into the beat. Then lock the outline. Judge before you lock: no gap from one beat to the next, and nothing in it that is a principal's to decide.
+- the GM, where the world decides something, and wherever a beat is in a place the world does not hold built;
+- the Co-writer, where the lore or a thread bears, for what the lore says of such a place, and for the people of a told beat who are not asked;
+- a person or two, asked what they say or do, each told only what their person perceives.
 
-**Draft.** Write the reply from the locked outline yourself, or hand it to the narrator where `WRITING.md` says, attaching the outline (`window:outline`). Release it.
+A beat that turns out to want playing does not make this another kind of turn: mark it for a table, and the director seats it.
 
-**Settle.** Say to the keeper and to the gm, without waiting, that the reply is out and what this turn asks of each. Then do what is yours of the settle (`TURN.md`, part 9).
+**Tell.** Set the answers on your outline. Write the reply yourself where you hold it in one piece; brief the narrator where the telling is long or this chat wants the separate voice (`WRITING.md`). Read it for how it lands, hear what the Co-writer says of anything that was raised, mend or send back, and release.
 
-You hold `outline` alone this turn. The gm's rulings stay in `sandbox`, which you may read and need not hold.
+**Close.** Say to the keeper and to the Clerk, without waiting, that the reply is out and what this turn owes each. Then do your own close (`TURN.md`, part 7).

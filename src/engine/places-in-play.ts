@@ -39,6 +39,8 @@ export interface PlaceMade {
   by: string;
   at: number;
   why: string;
+  /** Built by `stage` or `deliver` (4.68 / 4.69): does not count toward `placeCap`. */
+  staged?: true;
 }
 
 /**
@@ -156,11 +158,49 @@ export function playedWorld(world: WorldDoc, state: Readonly<WorldState>): World
   const draft = chatDraftOf(state);
   const made = madePlacesOf(state);
   if (draft === NO_DRAFT && made === NONE) return base;
-  let byMade = PLAYED.get(draft);
-  let byBase = byMade?.get(made);
-  const hit = byBase?.get(base);
-  if (hit !== undefined) return hit;
-  const drafted = draftedWorld(base, draft);
+  // Map scopes outside `base.places` (vehicles in `state.entities`, or places made in play in `made`) must be visible to `compileMaps`.
+  let extraScopes: Set<string> | undefined;
+  if (isRecord(draft.maps)) {
+    for (const raw of Object.values(draft.maps)) {
+      const scope = isRecord(raw) && isRecord(raw.value) && typeof raw.value.scope === "string" ? raw.value.scope : null;
+      if (scope !== null && !hasOwn(base.places, scope) && (hasOwn(state.entities, scope) || hasOwn(made, scope))) {
+        extraScopes ??= new Set();
+        extraScopes.add(scope);
+      }
+    }
+  }
+  if (extraScopes === undefined) {
+    let byMade = PLAYED.get(draft);
+    let byBase = byMade?.get(made);
+    const hit = byBase?.get(base);
+    if (hit !== undefined) return hit;
+    const drafted = draftedWorld(base, draft);
+    let places: Record<PlaceId, PlaceDef> | null = null;
+    for (const [id, def] of Object.entries(made)) {
+      if (hasOwn(drafted.places, id)) continue;
+      places ??= { ...drafted.places };
+      places[id] = def;
+    }
+    const played = places === null ? drafted : { ...drafted, places };
+    if (played !== base) {
+      BASES.set(played, base);
+      for (const part of PLAYED_PARTS) {
+        const held: unknown = played[part];
+        if (isRecord(held) && held !== base[part]) ORIGIN.set(held, { of: base });
+      }
+    }
+    if (byMade === undefined) {
+      byMade = new WeakMap();
+      PLAYED.set(draft, byMade);
+    }
+    if (byBase === undefined) {
+      byBase = new WeakMap();
+      byMade.set(made, byBase);
+    }
+    byBase.set(base, played);
+    return played;
+  }
+  const drafted = draftedWorld(base, draft, extraScopes);
   let places: Record<PlaceId, PlaceDef> | null = null;
   for (const [id, def] of Object.entries(made)) {
     if (hasOwn(drafted.places, id)) continue;
@@ -175,21 +215,12 @@ export function playedWorld(world: WorldDoc, state: Readonly<WorldState>): World
       if (isRecord(held) && held !== base[part]) ORIGIN.set(held, { of: base });
     }
   }
-  if (byMade === undefined) {
-    byMade = new WeakMap();
-    PLAYED.set(draft, byMade);
-  }
-  if (byBase === undefined) {
-    byBase = new WeakMap();
-    byMade.set(made, byBase);
-  }
-  byBase.set(base, played);
   return played;
 }
 
-/** How many places a chat has made: every one its slice holds, kept into the world or not. */
+/** How many places a chat has made toward its `placeCap`: places built by `stage` or `deliver` are not counted (4.68 (f)). */
 export function placesMade(state: Readonly<WorldState>): number {
-  return Object.keys(madePlacesOf(state)).length;
+  return Object.values(madePlacesOf(state)).filter((p) => p.made?.staged !== true).length;
 }
 
 // ---------------------------------------------------------------- finding
@@ -312,6 +343,8 @@ export interface PlaceOpOptions {
   advise?: boolean;
   /** The places a chat makes before each further one is advised, where the world sets no `placeCap` (the setting `engine.placesBeforeReport`). */
   cap?: number;
+  /** Built by `stage` or `deliver`: does not count toward `placeCap` and never advises `place_past_cap`. */
+  uncounted?: boolean;
 }
 
 /**
@@ -351,16 +384,18 @@ function makePlace(ctx: ReadContext, op: Extract<PlaceOp, { do: "make" }>, opts:
     }
   }
   if (same.size > 0) advice.push({ code: "same_name", values: { name, same: [...same.values()].join(", ") } });
-  const cap = typeof ctx.world.placeCap === "number" || opts.cap === undefined ? placeCapsOf(ctx.world).chat : opts.cap;
-  const made = placesMade(ctx.state);
-  if (made >= cap) {
-    if (!advising) return reject("place_cap", cap === 0 ? say("why_this_world_makes_no_places_in_play") : say("why_this_chat_has_made_cap_places_already", { cap: cap }));
-    advice.push({ code: "place_past_cap", values: { name, cap, made } });
+  if (opts.uncounted !== true) {
+    const cap = typeof ctx.world.placeCap === "number" || opts.cap === undefined ? placeCapsOf(ctx.world).chat : opts.cap;
+    const made = placesMade(ctx.state);
+    if (made >= cap) {
+      if (!advising) return reject("place_cap", cap === 0 ? say("why_this_world_makes_no_places_in_play") : say("why_this_chat_has_made_cap_places_already", { cap: cap }));
+      advice.push({ code: "place_past_cap", values: { name, cap, made } });
+    }
   }
   const id = madeId(ctx, name, op.parent, opts.salt);
   const description = op.description?.trim() ?? "";
   const fields: JsonObject = { ...(description !== "" ? { description } : {}), ...(aliases.length > 0 ? { aliases } : {}), ...(op.entry !== undefined && isAudience(op.entry) ? { entry: op.entry } : {}) };
-  const def: MadePlace = { id, name, parent: op.parent, fields, made: { as: op.as, by: opts.by, at: ctx.state.clock, why: op.why.trim() } };
+  const def: MadePlace = { id, name, parent: op.parent, fields, made: { as: op.as, by: opts.by, at: ctx.state.clock, why: op.why.trim(), ...(opts.uncounted === true ? { staged: true as const } : {}) } };
   return { events: [placeEvent(id, def)], made: id, ...(advice.length > 0 ? { advice } : {}) };
 }
 

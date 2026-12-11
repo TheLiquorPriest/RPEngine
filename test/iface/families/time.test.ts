@@ -18,7 +18,7 @@ function marketHours(w: WorldDoc): void {
 
 describe("time", () => {
   test("every tool is found by a search on its own words, and the weather and a routine by the word", async () => {
-    expect(NAMES).toEqual(["gm_routine_edit", "weather_set", "weather_clear", "time_day"]);
+    expect(NAMES).toEqual(["gm_routine_edit", "weather_set", "weather_read", "weather_clear", "time_day"]);
     await eachFoundByItsWords(NAMES);
     const docs = await descriptions();
     expect(searchByWords("weather", docs)).toContain("weather_set");

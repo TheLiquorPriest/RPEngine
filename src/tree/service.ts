@@ -6,11 +6,11 @@
 
 import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
-import type { LayerLevel, RuleView } from "rp-harness/contract";
+import type { LayerLevel, RuleView, RunAs } from "rp-harness/contract";
 import { RouteError } from "../app";
 import { isMissing, readText } from "../app/disk";
 import { valuesAt } from "../app/yaml";
-import { configText, inForceOf, itemOf, kindAt, listingContext, nameList, namesInForce, OFF_KEY, PINS_KEY, pinPath, pinRecords, placeAt, type TreeFileEntry, userMayWrite, writtenItem, writtenKey } from "./catalog";
+import { agentNameOfItem, configText, inForceOf, isSharedAgentFolder, itemOf, kindAt, listingContext, nameList, namesInForce, neverWaits, OFF_KEY, PINS_KEY, pinPath, pinRecords, placeAt, type TreeFileEntry, userMayWrite, writtenItem, writtenKey } from "./catalog";
 import { type DefaultStanding, defaultStanding, defaultUpdateTexts, type DiffLine, type FileWritten, lineDiff, recordSettled, settledOf, settledSinceLast, updatesSince } from "./defaults";
 import { walk } from "./files";
 import { CHATS_FOLDER, MOUNTS, SHIPPED_FOLDER } from "./layout";
@@ -22,6 +22,7 @@ import { hashOf, readBytes, readLines } from "./ranged";
 import { chatOf, LEVELS, levelOf, type RouteKit, viewPathOf } from "./route-kit";
 import { treeSettingsOf } from "./settings";
 import { rphStanding, withStanding } from "./standing";
+import { listWholeFileSplits, type OwnLevel, previewWholeFileSplit, splitWholeFile, type WholeFileSplitPreview, type WholeFileSplitResult } from "./split";
 import type { TreeFileDiff } from "./shapes";
 import type { TreeSuggestion } from "./suggestions";
 import { type FileUpdate, type MovedName, type MovedSettings, type SettledFile, standingOf, type UpdateDid, type UpdateHow, type UpdateStanding } from "./updates";
@@ -228,6 +229,23 @@ function judging(loc: ChatLocation): () => Promise<Judged> {
   return () => (read ??= Promise.all([namesInForce(loc), treeSettingsOf(loc)]).then(([names, s]) => ({ layered: names.layered, cells: s.diffCells, alike: s.updateAlike })));
 }
 
+/** One item acted on or left behind by "Bring all up to date". */
+export interface ApplyAllItem {
+  kind: "update" | "settings" | "split";
+  path: string;
+  level: OwnLevel;
+  chat: string | null;
+  did?: string;
+  reason?: string;
+}
+
+/** Result of "Bring all up to date" (either previewed or applied). */
+export interface ApplyAllResult {
+  preview: boolean;
+  applied: ApplyAllItem[];
+  remaining: ApplyAllItem[];
+}
+
 export function yourFiles(kit: RouteKit) {
   const { deps, own, versions } = kit;
 
@@ -408,6 +426,7 @@ export function yourFiles(kit: RouteKit) {
   const behindOf = async (user: string, where: Where, at: FoundFile, kept: Kept, judged: () => Promise<Judged>, marks: MergeMarks, readers: boolean): Promise<Behind | null> => {
     const layer = treeLayers().find((l) => l.level === at.level);
     const item = layer === undefined || at.level === "shipped" || !userMayWrite(at.level, at.rest, at.kind) ? null : itemOf(layer, at.rest, at.kind);
+    if (layer !== undefined && neverWaits(layer, at.rest)) return null;
     const place = item === null ? null : placeAt(at.level, at.rest, "shipped");
     if (item === null || place === null || at.level === "shipped") return null;
     const shipped = viewPath("shipped", place);
@@ -601,10 +620,11 @@ export function yourFiles(kit: RouteKit) {
       return { path: at.path, at: kept.at, gone: at.is !== "file", lines: lineDiff(kept.text, now, (await treeSettingsOf(loc)).diffCells) };
     },
 
-    /** The exact stack an agent gets in a chat, part by part, then what it is handed whole at the start of each run. */
-    async stack(user: string, ask: { chat: string | null; agent: string }) {
-      const [parts, definitions] = await Promise.all([deps.stack(user, ask.chat, ask.agent), deps.guidance(user, ask.chat).definitions()]);
-      const given = definitions.find((d) => d.name === ask.agent)?.given ?? [];
+    /** The exact stack an agent gets in a chat (for an optional scenario `run`), part by part, then what it is handed whole at the start of each run. */
+    async stack(user: string, ask: { chat: string | null; agent: string; run?: RunAs }) {
+      const [parts, definitions] = await Promise.all([deps.stack(user, ask.chat, ask.agent, ask.run), deps.guidance(user, ask.chat).definitions()]);
+      const def = definitions.find((d) => d.name === ask.agent);
+      const given = ask.run?.purpose !== undefined && def?.purposes?.[ask.run.purpose] !== undefined ? def.purposes[ask.run.purpose]! : (def?.given ?? []);
       return { agent: ask.agent, parts, handed: await handedOf(own.locationOf(user, ask.chat), ask.agent, given) };
     },
 
@@ -737,6 +757,14 @@ export function yourFiles(kit: RouteKit) {
       const loc = await own.locationFor(user, chat);
       const at = await own.found(loc, viewPathOf(ask.path));
       if (at.is === "folder") {
+        // "Delete" on a shipped agent folder switches the agent off via `enabled: false` in its `agent.yml`.
+        const shippedLayer = at.level === "shipped" ? treeLayers().find((l) => l.level === "shipped") : undefined;
+        if (shippedLayer !== undefined && at.rest.length === 2 && kindAt(shippedLayer, at.rest[0]) === "agents" && at.rest[1] !== undefined && !isSharedAgentFolder(at.rest[1])) {
+          const level = levelOf(ask.level ?? (chat === null ? "global" : "chat"), OFF_LEVELS, chat);
+          await own.switchAgent(user, loc, level, at.rest[1], true);
+          await kit.written(user, chat, at.path, level);
+          return { removed: at.path, switchedOff: level };
+        }
         await own.removeFolder(user, at, ask.contents === true, ask.dropVersions === true);
         await kit.written(user, chat, at.path, at.level);
         return { removed: at.path };
@@ -750,12 +778,14 @@ export function yourFiles(kit: RouteKit) {
       const level = levelOf(ask.level ?? (chat === null ? "global" : "chat"), OFF_LEVELS, chat);
       const listed = await kit.entryOf(user, loc, at.path);
       if (listed?.item === null || listed === null) throw new RouteError(400, `${at.path} is not a file RPH takes by its name, so no \`stack.off\` list can name it.`);
-      await own.switchOff(loc, level, listed.item, true);
+      const agent = agentNameOfItem(listed.item);
+      if (agent !== null) await own.switchAgent(user, loc, level, agent, true);
+      else await own.switchOff(loc, level, listed.item, true);
       await kit.written(user, chat, at.path, level);
       return { removed: at.path, switchedOff: level };
     },
 
-    /** A file's name switched off or on again in the `stack.off` list of a level's config; for a hooks file, one hook of it by its name. */
+    /** A file's name switched off or on again: an agent writes `enabled` in its `agent.yml`, any other file its name in the level's `stack.off`; for a hooks file, one hook of it by its name. */
     async switchName(user: string, ask: { chat: string | null; path: string; level: LayerLevel; off: boolean; hook?: string }) {
       const { chat } = ask;
       const level = levelOf(ask.level, OFF_LEVELS, chat);
@@ -768,7 +798,9 @@ export function yourFiles(kit: RouteKit) {
       if (ask.hook !== undefined && hook === undefined) throw new RouteError(400, `${listed.path} names no hook ${ask.hook}.`);
       const name = hook === undefined ? listed.item : `hooks/${hook.name}`;
       if (name === null) throw new RouteError(400, `${listed.path} is not a file RPH takes by its name, so no \`stack.off\` list can name it${listed.hooks === undefined ? "" : ": name one of its hooks"}.`);
-      await own.switchOff(loc, level, name, ask.off);
+      const agent = hook === undefined ? agentNameOfItem(name) : null;
+      if (agent !== null) await own.switchAgent(user, loc, level, agent, ask.off);
+      else await own.switchOff(loc, level, name, ask.off);
       await kit.written(user, chat, listed.path, level);
       return { path: listed.path, level, file: await shown(user, chat, loc, listed.path) };
     },
@@ -792,12 +824,12 @@ export function yourFiles(kit: RouteKit) {
       return await rule();
     },
 
-    /** A file pinned for an agent, or the pin taken away, in the `stack.pins` list of a level's config. */
+    /** A file pinned for an agent, or the pin taken away, in the agent's `context.yml` at `level`. */
     async pin(user: string, ask: { chat: string | null; path: string; level: LayerLevel; agent: string; pinned: boolean }) {
       const { chat } = ask;
       const level = levelOf(ask.level, OFF_LEVELS, chat);
       const loc = await own.locationFor(user, chat);
-      const path = await own.pin(loc, level, viewPathOf(ask.path), ask.agent, ask.pinned);
+      const path = await own.pinAgent(user, loc, level, viewPathOf(ask.path), ask.agent, ask.pinned);
       await kit.written(user, chat, path, level);
       return { path, level, file: await shown(user, chat, loc, path) };
     },
@@ -986,6 +1018,150 @@ export function yourFiles(kit: RouteKit) {
     async standingBehind(user: string, changed: readonly string[]): Promise<number> {
       const paths = new Set(changed.map((path) => `${MOUNTS.shipped}${path}`));
       return (await behindAll(user, null, PAGE_MARKS, await keptOf(user))).behind.filter((b) => b.settled === null && paths.has(b.shipped)).length;
+    },
+
+    /** Lists whole-file definitions at a user's level with split previews (`4.01-definitions.md` §8.2 & §8.3), or one specific path. */
+    async wholeFileSplits(user: string, ask: { chat: string | null; path?: string; level?: OwnLevel }): Promise<{ splits: WholeFileSplitPreview[] }> {
+      const splitDeps = { files: deps.files, db: deps.db, chats: deps.chats, own };
+      if (ask.path !== undefined) {
+        const one = await previewWholeFileSplit(splitDeps, user, { chat: ask.chat, path: viewPathOf(ask.path), level: ask.level });
+        return { splits: [one] };
+      }
+      const splits = await listWholeFileSplits(splitDeps, user, ask.chat);
+      return { splits };
+    },
+
+    /**
+     * Splits a user's whole-file definition (`<agents>/<name>.md`) into its own folder (`<agents>/<targetName>/`) at
+     * the copy's level, or previews the split without writing when `preview: true`.
+     */
+    async splitDefinition(
+      user: string,
+      ask: { chat: string | null; path: string; level?: OwnLevel; expect?: string; carry?: readonly string[]; carryOverridden?: boolean; preview?: boolean },
+    ): Promise<{ preview: WholeFileSplitPreview; result: WholeFileSplitResult | null }> {
+      const splitDeps = { files: deps.files, db: deps.db, chats: deps.chats, own };
+      const path = viewPathOf(ask.path);
+      const preview = await previewWholeFileSplit(splitDeps, user, { chat: ask.chat, path, level: ask.level });
+      if (ask.preview === true) return { preview, result: null };
+      const result = await splitWholeFile(splitDeps, user, {
+        chat: ask.chat,
+        path,
+        level: ask.level,
+        expect: ask.expect,
+        carry: ask.carry,
+        carryOverridden: ask.carryOverridden,
+      });
+      for (const writtenPath of result.written) await kit.written(user, result.chat, writtenPath, result.level);
+      await kit.written(user, result.chat, result.removed, result.level);
+      return { preview, result };
+    },
+
+    /**
+     * "Bring all up to date" (`4.01-tasks.md` §4.62 (c), §5.5): applies every clean waiting file update, every clean
+     * moved-settings carry, and every clean whole-file split (no body conflict with shipped text and no ambiguous
+     * chat-profile/connection override choice needed), and lists the remaining items with why each was left.
+     */
+    async applyAllUpdates(user: string, ask: { chat: string | null; preview?: boolean }): Promise<ApplyAllResult> {
+      const isPreview = ask.preview === true;
+      const applied: ApplyAllItem[] = [];
+      const remaining: ApplyAllItem[] = [];
+      const splitDeps = { files: deps.files, db: deps.db, chats: deps.chats, own };
+
+      const [waiting, splits] = await Promise.all([
+        this.updatesWaiting(user, { chat: ask.chat }),
+        listWholeFileSplits(splitDeps, user, ask.chat),
+      ]);
+
+      // 1. Waiting file updates (unsettled only).
+      for (const f of waiting.files) {
+        if (f.settled !== null) continue;
+        if (f.moved !== undefined) {
+          if (f.moved.blocked !== null) {
+            remaining.push({ kind: "update", path: f.path, level: f.level, chat: f.chat, reason: f.moved.blocked });
+            continue;
+          }
+          if (!f.moved.placed) {
+            remaining.push({ kind: "update", path: f.path, level: f.level, chat: f.chat, reason: `The ${f.level} level has no place for ${f.moved.shipped}.` });
+            continue;
+          }
+          if (f.moved.taken) {
+            remaining.push({ kind: "update", path: f.path, level: f.level, chat: f.chat, reason: `A file already stands at ${f.moved.to}.` });
+            continue;
+          }
+          const clean = f.untouched || (f.merge !== null && f.merge.clean);
+          if (!clean) {
+            remaining.push({ kind: "update", path: f.path, level: f.level, chat: f.chat, reason: f.merge === null ? "Not made from a known shipped text." : "Both changed the same lines." });
+            continue;
+          }
+          if (isPreview) {
+            applied.push({ kind: "update", path: f.path, level: f.level, chat: f.chat, did: f.untouched ? "shipped" : "carried" });
+          } else {
+            try {
+              const res = await this.updateApply(user, { chat: f.chat, path: f.path, level: f.level, how: "carry", expect: f.hash });
+              applied.push({ kind: "update", path: f.path, level: f.level, chat: f.chat, did: res.did });
+            } catch (error) {
+              remaining.push({ kind: "update", path: f.path, level: f.level, chat: f.chat, reason: error instanceof Error ? error.message : String(error) });
+            }
+          }
+          continue;
+        }
+        if (f.gone) {
+          remaining.push({ kind: "update", path: f.path, level: f.level, chat: f.chat, reason: "The shipped file was taken away and needs your choice." });
+          continue;
+        }
+        const clean = f.untouched || (f.merge !== null && f.merge.clean);
+        if (!clean) {
+          remaining.push({ kind: "update", path: f.path, level: f.level, chat: f.chat, reason: f.merge === null ? "Not made from a known shipped text." : "Both changed the same lines." });
+          continue;
+        }
+        if (isPreview) {
+          applied.push({ kind: "update", path: f.path, level: f.level, chat: f.chat, did: f.untouched || f.merge?.same === true ? "shipped" : "merged" });
+        } else {
+          try {
+            const res = await this.updateApply(user, { chat: f.chat, path: f.path, level: f.level, how: "merge", expect: f.hash });
+            applied.push({ kind: "update", path: f.path, level: f.level, chat: f.chat, did: res.did });
+          } catch (error) {
+            remaining.push({ kind: "update", path: f.path, level: f.level, chat: f.chat, reason: error instanceof Error ? error.message : String(error) });
+          }
+        }
+      }
+
+      // 2. Moved settings in user configs.
+      for (const s of waiting.settings) {
+        if (isPreview) {
+          applied.push({ kind: "settings", path: s.path, level: s.level, chat: s.chat, did: "carried" });
+        } else {
+          try {
+            const res = await this.updateApply(user, { chat: s.chat, path: s.path, level: s.level, how: "carry", expect: s.hash });
+            applied.push({ kind: "settings", path: s.path, level: s.level, chat: s.chat, did: res.did });
+          } catch (error) {
+            remaining.push({ kind: "settings", path: s.path, level: s.level, chat: s.chat, reason: error instanceof Error ? error.message : String(error) });
+          }
+        }
+      }
+
+      // 3. Whole-file definitions from an earlier build.
+      for (const sp of splits) {
+        if (!sp.clean) {
+          const reasons: string[] = [];
+          if (sp.known && sp.bodyDiffers) reasons.push("Its body differs from the shipped text and needs your review.");
+          if (sp.overridden.length > 0) reasons.push("A header line is overridden by a profile or connection in some chat and needs your choice.");
+          remaining.push({ kind: "split", path: sp.path, level: sp.level, chat: sp.chat, reason: reasons.join(" ") || "Needs your manual choice." });
+          continue;
+        }
+        if (isPreview) {
+          applied.push({ kind: "split", path: sp.path, level: sp.level, chat: sp.chat, did: "split" });
+        } else {
+          try {
+            await this.splitDefinition(user, { chat: sp.chat, path: sp.path, level: sp.level, expect: sp.hash });
+            applied.push({ kind: "split", path: sp.path, level: sp.level, chat: sp.chat, did: "split" });
+          } catch (error) {
+            remaining.push({ kind: "split", path: sp.path, level: sp.level, chat: sp.chat, reason: error instanceof Error ? error.message : String(error) });
+          }
+        }
+      }
+
+      return { preview: isPreview, applied, remaining };
     },
   };
 }

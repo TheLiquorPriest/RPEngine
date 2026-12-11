@@ -20,6 +20,7 @@ function quietClient(): RpeClient & { listeners: Map<string, LiveListener> } {
     preparing: createStore(new Map()),
     call: () => new Promise<never>(() => undefined),
     raw: () => new Promise<never>(() => undefined),
+    rawBytes: () => new Promise<never>(() => undefined),
     follow(chat, listener) {
       listeners.set(chat, listener);
       return () => listeners.delete(chat);

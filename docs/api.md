@@ -289,6 +289,34 @@ The newest turn on the chat's path in one read, as the turn's own route gives it
 | Reply | [`TurnReply`](#turnreply) |
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
 
+### `GET /api/v1/chats/:chat/next-message`
+
+The chat's current next-message gate when a message arrived while an earlier turn's owed work was still being recorded, or null when none is waiting.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `chat` |
+| Query | none |
+| Body | none |
+| Reply | [`NextMessageReply`](#nextmessagereply) |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+
+### `POST /api/v1/chats/:chat/next-message/answer`
+
+Delivers the player's answer (wait or go on, optionally saving turn.onNextMessage) to a waiting next-message chip.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `chat` |
+| Query | none |
+| Body | [`NextMessageAnswerAsk`](#nextmessageanswerask) |
+| Reply | [`NextMessageAnswerReply`](#nextmessageanswerreply) |
+| The chat | taken on first, as the route keeps or changes something of it: RPE's record of the chat and its folders are made, by what Lumiverse says of it; a chat Lumiverse does not have is refused with 404 |
+
 ### `GET /api/v1/chats/:chat/prompt`
 
 The prompt map of the chat's preset as found in a turn's prompt: each slice's marker, kind, line, behaviour, text, where and how it was found and what the breakdown said; the text no slice claims; the turn's notices and front; Lumiverse's clipping; and the old engines' blocks still in the preset.
@@ -377,7 +405,7 @@ One revision of a past turn: what he asked, where it stands, the text its run wr
 
 ### `POST /api/v1/chats/:chat/settle`
 
-Settle now: a run on the chat's newest turn that writes nothing into the chat; answers the turn and the run begun, or a refusal in the turn-errors part's words.
+Record now: begins whatever the chat's newest turn still owes (or on legacy whole-file definitions, runs a settle run on the newest turn that writes nothing into the chat); answers the turn and the run begun, or a refusal in the turn-errors part's words.
 
 | | |
 |---|---|
@@ -449,6 +477,21 @@ Undoes one change of a turn as his own (source player): records the changes that
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
 | Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
 
+### `POST /api/v1/chats/:chat/turns/:turn/faults/:fault/strike`
+
+Strikes one engine fault line recorded via `friction` from a turn's ledger on the user's word.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `chat`, `turn`, `fault` |
+| Query | none |
+| Body | none |
+| Reply | [`StrikeFaultReply`](#strikefaultreply) |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+| Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
+
 ### `GET /api/v1/chats/:chat/turns/:turn/files`
 
 The whole of a turn's folder, every level down, each entry with its size; none for a turn that has no folder.
@@ -509,6 +552,36 @@ One turn of the chat that stopped before it finished, as the chat's list gives i
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
 | Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
 
+### `POST /api/v1/chats/:chat/turns/:turn/improvised/:id`
+
+Accepts, mends, or strikes an improvised item recorded during a turn (or from its chat chip): accept clears the improvised mark, mend updates its fields and clears the mark, and strike removes or drops the improvised record from state.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `chat`, `turn`, `id` |
+| Query | none |
+| Body | [`ImprovisedActionAsk`](#improvisedactionask) |
+| Reply | [`ImprovisedActionReply`](#improvisedactionreply) |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+| Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
+
+### `GET /api/v1/chats/:chat/turns/:turn/ledger`
+
+One turn's structured ledger alone, with no trace embedded: message, outline from `turn.outlineWindow`, pieces tagged with the turn, deduplicated usage, inter-session speech, reply parts, beat hours and spots, owed items resolved against the chat's path, promises read from the store, and engine fault lines.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `chat`, `turn` |
+| Query | none |
+| Body | none |
+| Reply | [`TurnLedgerReply`](#turnledgerreply) |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+| Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
+
 ### `POST /api/v1/chats/:chat/turns/:turn/let-go`
 
 Lets a turn that stopped before it finished go (Discard this attempt): an attempt that saved nothing is dropped with its changes that were not yet applied, and its empty reply taken away where lumiverse.reply.removeEmpty is on; one whose reply went out in part keeps that reply and its changes. Says whether the turn was kept to go on with.
@@ -539,6 +612,21 @@ Whether a turn runs now and whether his pause holds it, read at once, for a page
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
 | Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
 
+### `POST /api/v1/chats/:chat/turns/:turn/objections/:id`
+
+Answers a person's objection when `cast.objections` is `ask`: keeps it as theirs (`keep`) or asks the Co-writer to have that part written again (`revise`).
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `chat`, `turn`, `id` |
+| Query | none |
+| Body | [`ObjectionActionAsk`](#objectionactionask) |
+| Reply | [`ObjectionActionReply`](#objectionactionreply) |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+| Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
+
 ### `POST /api/v1/chats/:chat/turns/:turn/pause`
 
 Holds a turn's run before its next model call (the call in flight finishes; Stop still stops it).
@@ -551,6 +639,34 @@ Holds a turn's run before its next model call (the call in flight finishes; Stop
 | Query | none |
 | Body | none |
 | Reply | [`TurnControlled`](#turncontrolled) |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+| Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
+
+### `GET /api/v1/chats/:chat/turns/:turn/pictures/*`
+
+Reads bytes of a picture kept during a turn of the chat.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `chat`, `turn`, `*` (the rest of the path) |
+| Answers | the picture's bytes with verified image content-type and nosniff; 400 for an unsafe path, 404 when not kept for this turn or missing |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+| Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
+
+### `GET /api/v1/chats/:chat/turns/:turn/pieces/:piece/trace`
+
+One piece's trace records alone, read on demand by the piece id shown on the turn's ledger.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `chat`, `turn`, `piece` |
+| Query | none |
+| Body | none |
+| Reply | [`PieceTraceReply`](#piecetracereply) |
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
 | Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
 
@@ -616,14 +732,14 @@ Says something to the Author while the turn runs: the lead hears it at its next 
 
 ### `POST /api/v1/chats/:chat/turns/:turn/stop`
 
-Stops a turn going on now; says whether it was running.
+Stops a turn going on now (or, with only=owed, only its post-reply owed work); says whether anything was stopped.
 
 | | |
 |---|---|
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
 | Params | `chat`, `turn` |
-| Query | none |
+| Query | `only` (may be left out): `"owed"`, When "owed", stops only post-reply owed pieces tagged with this turn<br>`atNextRequest` (may be left out): `boolean`, When true, stops each piece before its next model request, keeping the call in flight |
 | Body | none |
 | Reply | [`StopReply`](#stopreply) |
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
@@ -643,6 +759,61 @@ Where a turn's tokens went: the agents of its runs, each with what it was handed
 | Reply | [`TurnUseReply`](#turnusereply) |
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
 | Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
+
+### `POST /api/v1/chats/:chat/understudy/seen`
+
+Marks the chat's first-turn understudy notice chip as seen.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `chat` |
+| Query | none |
+| Body | none |
+| Reply | [`UnderstudySeenReply`](#understudyseenreply) |
+| The chat | taken on first, as the route keeps or changes something of it: RPE's record of the chat and its folders are made, by what Lumiverse says of it; a chat Lumiverse does not have is refused with 404 |
+
+### `GET /api/v1/chats/:chat/whole-files`
+
+Whether a chat's turn is currently waiting on the user's choice about whole-file definitions from an earlier build.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `chat` |
+| Query | none |
+| Body | none |
+| Reply | [`WholeFilesWaitingReply`](#wholefileswaitingreply) |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+
+### `POST /api/v1/chats/:chat/whole-files/answer`
+
+Answers the first-message whole-file definition question for a chat: bring clean files up to date, or play as they are.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `chat` |
+| Query | none |
+| Body | [`WholeFilesAnswerAsk`](#wholefilesanswerask) |
+| Reply | [`WholeFilesAnswerReply`](#wholefilesanswerreply) |
+| The chat | taken on first, as the route keeps or changes something of it: RPE's record of the chat and its folders are made, by what Lumiverse says of it; a chat Lumiverse does not have is refused with 404 |
+
+### `GET /api/v1/live/runs`
+
+The runs currently live (with carry/held waiting states), active waits (including post-restart `taken-up`, approval, and tool waits), and `watchLive` / `watchTaskGraph` summaries.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | none |
+| Query | `chat` (may be left out): `string` |
+| Body | none |
+| Reply | [`LiveRunsReply`](#liverunsreply) |
 
 ### `GET /api/v1/usage`
 
@@ -1227,6 +1398,62 @@ The world's tree for a chat: the level asked for, then each level below it to th
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
 | Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
 
+### `GET /api/v1/chats/:chat/world/build-further`
+
+Lists places that could be built further for the World page's 'Could be built further' section, along with the chat's `worldState.buildFurther` setting.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `chat` |
+| Query | none |
+| Body | none |
+| Reply | [`BuildFurtherListReply`](#buildfurtherlistreply) |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+
+### `POST /api/v1/chats/:chat/world/build-further`
+
+Starts a Clerk `for: "build-further"` job for one place (tied to no turn), or holds it until an active turn playing in that place releases its reply.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `chat` |
+| Query | none |
+| Body | `{ place: string }` |
+| Reply | [`StartBuildFurtherReply`](#startbuildfurtherreply) |
+| The chat | taken on first, as the route keeps or changes something of it: RPE's record of the chat and its folders are made, by what Lumiverse says of it; a chat Lumiverse does not have is refused with 404 |
+
+### `POST /api/v1/chats/:chat/world/build-further/leave`
+
+Marks a place dismissed ('Leave it') so it leaves the World page's 'Could be built further' list.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `chat` |
+| Query | none |
+| Body | `{ place: string }` |
+| Reply | [`LeaveBuildFurtherReply`](#leavebuildfurtherreply) |
+| The chat | taken on first, as the route keeps or changes something of it: RPE's record of the chat and its folders are made, by what Lumiverse says of it; a chat Lumiverse does not have is refused with 404 |
+
+### `POST /api/v1/chats/:chat/world/check-books`
+
+Starts the Clerk job for the World page's Check the books (`for: "books"`, as his own job tied to no turn): goes over each party's postings against what the story told and proposes each correction without posting anything.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `chat` |
+| Query | none |
+| Body | `{ who?: string[]; all?: boolean }` |
+| Reply | [`CheckBooksReply`](#checkbooksreply) |
+| The chat | taken on first, as the route keeps or changes something of it: RPE's record of the chat and its folders are made, by what Lumiverse says of it; a chat Lumiverse does not have is refused with 404 |
+
 ### `GET /api/v1/chats/:chat/world/kinds/:kind`
 
 A page of one sort of the chat's world, for the World page's Browse: its people, places, things, groups, records (whatever is none of those) or quests, from the tree at the chat's head or at a turn, in the scene's reality or one the page looks into, in the tree's order, each with where it sits, the place above it, its tier and whether it is gone (and to which reality, for one away). Filtered to what is within a level (`at`), held straight by someone or something (`held`), at the scene's place (`here`), of a tier (`tier`), and by whether it is gone. It holds everything, secrets included.
@@ -1241,6 +1468,34 @@ A page of one sort of the chat's world, for the World page's Browse: its people,
 | Reply | [`WorldKindsReply`](#worldkindsreply), a page at a time |
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
 | Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
+
+### `GET /api/v1/chats/:chat/world/promises`
+
+Lists the chat's outstanding Promises, oldest first, for the World page's 'Promised, and not yet built' section.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `chat` |
+| Query | none |
+| Body | none |
+| Reply | [`WorldPromisesReply`](#worldpromisesreply) |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+
+### `POST /api/v1/chats/:chat/world/promises/deliver`
+
+Starts Clerk `for: "deliver"` job(s) (tied to no turn, user's own) for one named Promise or all outstanding Promises oldest first, as the World page's Deliver now press does.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `chat` |
+| Query | none |
+| Body | `{ name?: string; all?: boolean }` |
+| Reply | [`DeliverPromisesReply`](#deliverpromisesreply) |
+| The chat | taken on first, as the route keeps or changes something of it: RPE's record of the chat and its folders are made, by what Lumiverse says of it; a chat Lumiverse does not have is refused with 404 |
 
 ### `GET /api/v1/chats/:chat/world/search`
 
@@ -2296,6 +2551,32 @@ One file of the tree whole, as it is on disk, for a download: its bytes with its
 | Params | `*` (the rest of the path) |
 | Answers | the file's bytes, `application/octet-stream`, with its name in `content-disposition: attachment`; 404 for no such file |
 
+### `POST /api/v1/files-split`
+
+Splits a user's whole-file agent definition from an earlier build into its own folder at its level (carrying only in-force differences from shipped text, or splitting an own agent whole), removing the `.md` copy and keeping it as an earlier version regardless of `files.versionsKept`; with `preview: true`, previews without writing.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | none |
+| Query | none |
+| Body | [`FileSplitAsk`](#filesplitask) |
+| Reply | [`FileSplitReply`](#filesplitreply) |
+
+### `GET /api/v1/files-splits`
+
+Lists every whole-file agent definition from an earlier build at a user's level (global, character, chat), with what "Split into its own files" would carry and leave, and any header lines overridden by a profile or connection's effort in some chat.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | none |
+| Query | `chat` (may be left out): `string`, The chat whose levels are read beside the user's own; left out, every chat<br>`path` (may be left out): `string`, One whole-file definition alone, by its path in the chat's view<br>`level` (may be left out): `"global" | "character" | "chat"`, The level the whole-file definition stands at |
+| Body | none |
+| Reply | [`FileSplitsReply`](#filesplitsreply) |
+
 ### `GET /api/v1/files-stack`
 
 The exact stack an agent gets in a chat, part by part, each with the file it comes from and its text, and the briefing's parts with the situations that add them; then what the agent is handed whole at the start of each run, in the order it is handed (what its definition lists in `given:`, then each file pinned for it), each with why it is there. With no chat, the stack the shipped and global levels give.
@@ -2305,7 +2586,7 @@ The exact stack an agent gets in a chat, part by part, each with the file it com
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
 | Params | none |
-| Query | `chat` (may be left out): `string`, The chat the agent runs in; left out, the shipped and global levels alone<br>`agent`: `string`, The agent's definition |
+| Query | `chat` (may be left out): `string`, The chat the agent runs in; left out, the shipped and global levels alone<br>`agent`: `string`, The agent's definition<br>`as` (may be left out): `"session" | "helper" | "fork" | "job" | "job-helper" | "reader" | "talk"`, The way the agent is run<br>`for` (may be left out): `string`, The purpose the agent is run for<br>`playingUser` (may be left out): `boolean`, Whether the agent plays the user's own character<br>`session` (may be left out): `string`, The session key |
 | Body | none |
 | Reply | [`StackReply`](#stackreply) |
 
@@ -2334,6 +2615,19 @@ Does with an update that waits for one of the user's own files what he chose: `m
 | Query | none |
 | Body | [`FileUpdateApplyAsk`](#fileupdateapplyask) |
 | Reply | [`FileUpdateApplied`](#fileupdateapplied) |
+
+### `POST /api/v1/files-updates/apply-all`
+
+"Bring all up to date": applies every clean waiting file update, moved-settings carry, and clean whole-file split (or previews them without writing when `preview: true`), and lists the rest with why each was left.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | none |
+| Query | none |
+| Body | [`FileUpdatesApplyAllAsk`](#fileupdatesapplyallask) |
+| Reply | [`FileUpdatesApplyAllReply`](#fileupdatesapplyallreply) |
 
 ### `GET /api/v1/files-versions`
 
@@ -2438,6 +2732,19 @@ What a chat keeps beyond its turns, read from its folder and from RPH: each stan
 | Query | `chat`: `string`, The chat whose keeping is listed |
 | Body | none |
 | Reply | [`ChatKeepingReply`](#chatkeepingreply) |
+
+### `POST /api/v1/storage/compact`
+
+Compacts a chat's database (`VACUUM`) through RPH, reclaiming free room unless work is under way.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | none |
+| Query | none |
+| Body | [`CompactAsk`](#compactask) |
+| Reply | [`CompactReply`](#compactreply) |
 
 ### `GET /api/v1/storage/kinds`
 
@@ -2604,6 +2911,132 @@ Undoes one compaction of a session by its id: from its next turn the turns the s
 | Reply | [`SessionCompactions`](#sessioncompactions) |
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
 
+### `GET /api/v1/chats/:chat/sessions/housekeeping`
+
+Preview of Housekeeping now for the chat: each session's size, what by-hand would let go, and what by-each-session would call.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `chat` |
+| Query | none |
+| Body | none |
+| Reply | [`HousekeepingPreviewReply`](#housekeepingpreviewreply) |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+
+### `POST /api/v1/chats/:chat/sessions/housekeeping`
+
+Runs or previews Housekeeping now for the chat: by hand (zero model calls) or by each session (for: tidy, ordered people -> heads -> Author).
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `chat` |
+| Query | none |
+| Body | [`HousekeepingAsk`](#housekeepingask) |
+| Reply | [`HousekeepingReply`](#housekeepingreply) |
+| The chat | taken on first, as the route keeps or changes something of it: RPE's record of the chat and its folders are made, by what Lumiverse says of it; a chat Lumiverse does not have is refused with 404 |
+
+### `GET /api/v1/chats/:chat/sessions/standing`
+
+The chat's standing sessions for the Sessions page: each named by whom it plays (with Cast sheet link) or its lane, what it is doing, its window size against tellTokens, its largest held items, and when it last put itself in order. Ordered people first, then heads, the Author last.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `chat` |
+| Query | none |
+| Body | none |
+| Reply | [`StandingSessionsReply`](#standingsessionsreply) |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+
+### `GET /api/v1/chats/:chat/sessions/standing/:key/holding`
+
+What one standing session currently holds in its window, largest first, for the Sessions page's Let go… press.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `chat`, `key` |
+| Query | none |
+| Body | none |
+| Reply | [`StandingHoldingReply`](#standingholdingreply) |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+
+### `POST /api/v1/chats/:chat/sessions/standing/:key/let-go`
+
+Lets named items of one standing session's window go, or hands it off to a fresh window with a note, calling no model.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `chat`, `key` |
+| Query | none |
+| Body | [`SessionLetGoAsk`](#sessionletgoask) |
+| Reply | [`SessionLetGoReply`](#sessionletgoreply) |
+| The chat | taken on first, as the route keeps or changes something of it: RPE's record of the chat and its folders are made, by what Lumiverse says of it; a chat Lumiverse does not have is refused with 404 |
+
+### `POST /api/v1/chats/:chat/sessions/standing/:key/pause`
+
+Pauses one standing session before its next call, or resumes it when go is true.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `chat`, `key` |
+| Query | none |
+| Body | [`SessionPauseAsk`](#sessionpauseask) |
+| Reply | [`SessionControlReply`](#sessioncontrolreply) |
+| The chat | taken on first, as the route keeps or changes something of it: RPE's record of the chat and its folders are made, by what Lumiverse says of it; a chat Lumiverse does not have is refused with 404 |
+
+### `POST /api/v1/chats/:chat/sessions/standing/:key/say`
+
+Says the user's own word to one standing session of the chat.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `chat`, `key` |
+| Query | none |
+| Body | [`SessionSayAsk`](#sessionsayask) |
+| Reply | [`SessionSayReply`](#sessionsayreply) |
+| The chat | taken on first, as the route keeps or changes something of it: RPE's record of the chat and its folders are made, by what Lumiverse says of it; a chat Lumiverse does not have is refused with 404 |
+
+### `POST /api/v1/chats/:chat/sessions/standing/:key/stop`
+
+Stops one standing session's current piece of work.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `chat`, `key` |
+| Query | none |
+| Body | none |
+| Reply | [`SessionControlReply`](#sessioncontrolreply) |
+| The chat | taken on first, as the route keeps or changes something of it: RPE's record of the chat and its folders are made, by what Lumiverse says of it; a chat Lumiverse does not have is refused with 404 |
+
+### `POST /api/v1/chats/:chat/sessions/standing/:key/tidy`
+
+Asks one standing session to put itself in order (for: tidy), lets its earlier pieces go by hand with zero model calls, or previews what it would do.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `chat`, `key` |
+| Query | none |
+| Body | [`SessionTidyAsk`](#sessiontidyask) |
+| Reply | [`SessionTidyReply`](#sessiontidyreply) |
+| The chat | taken on first, as the route keeps or changes something of it: RPE's record of the chat and its folders are made, by what Lumiverse says of it; a chat Lumiverse does not have is refused with 404 |
+
 ### `GET /api/v1/sessions/measurements`
 
 The kept reports of the session measurement, newest received first, a page at a time: each with when it ran, the connection and model it ran on, the judging connection and whether its recommendation is written. One report whole is read by its id.
@@ -2741,6 +3174,48 @@ He starts a job of the chat, as his own and tied to no turn, with any agent defi
 | Reply | [`JobReply`](#jobreply) |
 | The chat | taken on first, as the route keeps or changes something of it: RPE's record of the chat and its folders are made, by what Lumiverse says of it; a chat Lumiverse does not have is refused with 404 |
 
+### `GET /api/v1/chats/:chat/jobs/cast-presses`
+
+Reads the previews for the Cast page's three presses (Weigh what is carried, Go over what is known, Prepare the understudy) and the chat's Cast press jobs listed with the work owed.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `chat` |
+| Query | none |
+| Body | none |
+| Reply | [`CastPressesReply`](#castpressesreply) |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+
+### `POST /api/v1/chats/:chat/jobs/known`
+
+Cast page press Go over what is known: starts one job of the keeper (for: known) to go over what each person is recorded as knowing against what they have since lived, one person at a time.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `chat` |
+| Query | none |
+| Body | [`CastKnownAsk`](#castknownask) |
+| Reply | [`CastKnownReply`](#castknownreply) |
+| The chat | taken on first, as the route keeps or changes something of it: RPE's record of the chat and its folders are made, by what Lumiverse says of it; a chat Lumiverse does not have is refused with 404 |
+
+### `POST /api/v1/chats/:chat/jobs/prepare`
+
+Cast page press Prepare the understudy: starts a job (for: prepare) of the player character's understudy session to take in the persona and what the player has said and done in this chat, as its own. Refuses cleanly when cast.understudy is off or the session has already lived part of the story.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `chat` |
+| Query | none |
+| Body | none |
+| Reply | [`CastPrepareReply`](#castpreparereply) |
+| The chat | taken on first, as the route keeps or changes something of it: RPE's record of the chat and its folders are made, by what Lumiverse says of it; a chat Lumiverse does not have is refused with 404 |
+
 ### `POST /api/v1/chats/:chat/jobs/take-in`
 
 He starts jobs of the chat, as his own and tied to no turn, in which the agent that plays a character works on its record: its own session, a principal's or a supporting character's in no group (the character definition, playing it), a group member's group's session (the ensemble definition, playing the group, one job for the members of it named). For take-in (for left out), it takes in what it has perceived and not yet taken in, briefed by the line take_in, or take_in_members for a group, of `.prompts/cast-jobs.md`; where a great deal waits, its agent hands it out in batches to instances of itself (the setting cast.takeInTokens); a character no session plays is taken in by the character definition, playing it. For in-order, it puts the record in order (takes in what waits, files the carried files, settles the mind), briefed by in_order or in_order_members; all true names every character a session plays that has something waiting (a perception not taken in, a carried file not filed, a mind larger than cast.mindTokens). Each name is found as the cast finds it, and two names of one character start one job. A character whose job was not started is answered with why, in the words of `.prompts/cast-answers.md` or RPE's own: a name the cast does not hold (no_character); a job of the chat going on for that character, of either work, which is named in its own line (page_take_in_going for a take-in, page_in_order_going for a record being put in order; a job of its session for anything else, or of its group's session for other members, holds nothing back); for in-order, a character no session plays (page_in_order_not_played) or one with nothing waiting (page_in_order_nothing). The others' jobs are started all the same.
@@ -2752,6 +3227,20 @@ He starts jobs of the chat, as his own and tied to no turn, in which the agent t
 | Params | `chat` |
 | Query | none |
 | Body | [`TakeInAsk`](#takeinask) |
+| Reply | [`TakeInReply`](#takeinreply) |
+| The chat | taken on first, as the route keeps or changes something of it: RPE's record of the chat and its folders are made, by what Lumiverse says of it; a chat Lumiverse does not have is refused with 404 |
+
+### `POST /api/v1/chats/:chat/jobs/weigh`
+
+Cast page press Weigh what is carried: starts a job (for: weigh) per character session (or ensemble group session) so each person weighs their carried plans and wants.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `chat` |
+| Query | none |
+| Body | [`CastWeighAsk`](#castweighask) |
 | Reply | [`TakeInReply`](#takeinreply) |
 | The chat | taken on first, as the route keeps or changes something of it: RPE's record of the chat and its folders are made, by what Lumiverse says of it; a chat Lumiverse does not have is refused with 404 |
 
@@ -3046,7 +3535,98 @@ Switches all his jobs off or on, holds them or lets them go, and answers the swi
 
 ### `GET /api/v1/agents`
 
-Every definition in force for a chat, or for none: its file, level, what it replaces, whether it is off, its effort and limits as its header says them, its tools, what it reads and is given, and what it runs on (its connection, its model, its effort and its limits, the settings for it standing over its header) as RPH resolves them.
+Every definition in force for a chat, or for none, resolved for an optional scenario (`as`, `for`, `playingUser`, `session`): its file, level, what it replaces, whether it is off, its effort and limits, its tools, what it reads and is given, what it runs on, and whether this is before the first turn after an update.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | none |
+| Query | `chat` (may be left out): `string`, The chat whose stack of definitions is read; left out, the shipped level and the user's own<br>`as` (may be left out): [`AgentWay`](#agentway), A way the agent is run: session, helper, fork, job, job-helper, reader, or talk<br>`for` (may be left out): `string`, A purpose the agent is run for (table, take-in, referee, ...)<br>`playingUser` (may be left out): `boolean`, Whether the agent plays the user's own character<br>`session` (may be left out): `string`, The session key |
+| Body | none |
+| Reply | [`AgentsReply`](#agentsreply) |
+
+### `POST /api/v1/agents/:agent/copy`
+
+Copies an agent into a new agent folder at the global level (`@global/.agents/<name>/`), never as a whole-file `.md` copy.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `agent` |
+| Query | none |
+| Body | [`AgentCopyBody`](#agentcopybody) |
+| Reply | [`AgentCopiedReply`](#agentcopiedreply) |
+
+### `GET /api/v1/agents/:agent/detail`
+
+Scenario-aware six-part inspector for one agent: its files by name, resolved keys with file and level, declared scenarios, general keys shadowed by a scenario section, tool/right disagreements, runs that fell to general keys, user own words, and shipped/replaced parts.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `agent` |
+| Query | `chat` (may be left out): `string`, The chat whose stack of definitions is read; left out, the shipped level and the user's own<br>`as` (may be left out): [`AgentWay`](#agentway), A way the agent is run: session, helper, fork, job, job-helper, reader, or talk<br>`for` (may be left out): `string`, A purpose the agent is run for (table, take-in, referee, ...)<br>`playingUser` (may be left out): `boolean`, Whether the agent plays the user's own character<br>`session` (may be left out): `string`, The session key |
+| Body | none |
+| Reply | [`AgentDetailReply`](#agentdetailreply) |
+
+### `GET /api/v1/agents/:agent/handed`
+
+What an agent is handed before it does anything in a chat (for an optional scenario), part by part: each part of its opening with its characters and tokens (those the briefing is handed for a situation listed with their situations, not counted), the block whole, each tool of its fixed list and the list whole against the most the user allows, their sum, and a lead's kept block and list where its session is open.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `agent` |
+| Query | `chat` (may be left out): `string`, The chat whose stack of definitions is read; left out, the shipped level and the user's own<br>`as` (may be left out): [`AgentWay`](#agentway), A way the agent is run: session, helper, fork, job, job-helper, reader, or talk<br>`for` (may be left out): `string`, A purpose the agent is run for (table, take-in, referee, ...)<br>`playingUser` (may be left out): `boolean`, Whether the agent plays the user's own character<br>`session` (may be left out): `string`, The session key |
+| Body | none |
+| Reply | [`Handed`](#handed) |
+
+### `PUT /api/v1/agents/:agent/key`
+
+Writes or removes one key in one YAML file (`agent`, `config`, `tools`, `skills`, `permissions`, `context`) of an agent's folder at a user level, leaving every other line and comment byte-for-byte intact and keeping earlier versions.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `agent` |
+| Query | none |
+| Body | [`AgentKeyWriteBody`](#agentkeywritebody) |
+| Reply | [`AgentKeyWrittenReply`](#agentkeywrittenreply) |
+
+### `PUT /api/v1/agents/:agent/part`
+
+Writes or removes one markdown part of an agent's folder (`own` for `<agent>.md`, or `identity`, `system-prompt`, or a named part). Empty text removes the user's part at that level.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `agent` |
+| Query | none |
+| Body | [`AgentPartWriteBody`](#agentpartwritebody) |
+| Reply | [`AgentPartWrittenReply`](#agentpartwrittenreply) |
+
+### `GET /api/v1/agents/:agent/tools`
+
+The fixed list of tools an agent's requests carry in a chat (for an optional scenario), as declared and counted in tokens, and every tool the registry holds there, so one a definition lists and nobody registers can be told.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `agent` |
+| Query | `chat` (may be left out): `string`, The chat whose stack of definitions is read; left out, the shipped level and the user's own<br>`as` (may be left out): [`AgentWay`](#agentway), A way the agent is run: session, helper, fork, job, job-helper, reader, or talk<br>`for` (may be left out): `string`, A purpose the agent is run for (table, take-in, referee, ...)<br>`playingUser` (may be left out): `boolean`, Whether the agent plays the user's own character<br>`session` (may be left out): `string`, The session key |
+| Body | none |
+| Reply | [`AgentToolsReply`](#agenttoolsreply) |
+
+### `GET /api/v1/agents/carry-report`
+
+Differences recorded when the install carry compared what each agent ran on before and after carrying per-agent config settings into agent folders.
 
 | | |
 |---|---|
@@ -3055,33 +3635,33 @@ Every definition in force for a chat, or for none: its file, level, what it repl
 | Params | none |
 | Query | `chat` (may be left out): `string`, The chat whose stack of definitions is read; left out, the shipped level and the user's own |
 | Body | none |
-| Reply | [`AgentsReply`](#agentsreply) |
+| Reply | [`CarryReportReply`](#carryreportreply) |
 
-### `GET /api/v1/agents/:agent/handed`
+### `POST /api/v1/agents/carry-report/seen`
 
-What an agent is handed before it does anything in a chat, part by part: each part of its opening with its characters and tokens (those the briefing is handed for a situation listed with their situations, not counted), the block whole, each tool of its fixed list and the list whole against the most the user allows, their sum, and a lead's kept block and list where its session is open.
+Marks the install carry comparison report as seen for a chat (or global when omitted).
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | none |
+| Query | none |
+| Body | [`CarryReportSeenBody`](#carryreportseenbody) |
+| Reply | `{ ok: true }` |
+
+### `GET /api/v1/agents/general-runs`
+
+Every run whose agent's files had no section for its way or purpose and fell back to its general keys.
 
 | | |
 |---|---|
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
-| Params | `agent` |
+| Params | none |
 | Query | `chat` (may be left out): `string`, The chat whose stack of definitions is read; left out, the shipped level and the user's own |
 | Body | none |
-| Reply | [`Handed`](#handed) |
-
-### `GET /api/v1/agents/:agent/tools`
-
-The fixed list of tools an agent's requests carry in a chat, as declared and counted in tokens, and every tool the registry holds there, so one a definition lists and nobody registers can be told.
-
-| | |
-|---|---|
-| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
-| Body limit | takes no body |
-| Params | `agent` |
-| Query | `chat` (may be left out): `string`, The chat whose stack of definitions is read; left out, the shipped level and the user's own |
-| Body | none |
-| Reply | [`AgentToolsReply`](#agenttoolsreply) |
+| Reply | [`AgentGeneralRunsReply`](#agentgeneralrunsreply) |
 
 ### `GET /api/v1/agents/handed`
 
@@ -3108,6 +3688,19 @@ How each skill in force stands before each definition's agents in a chat, for th
 | Query | `chat` (may be left out): `string`, The chat whose stack of definitions is read; left out, the shipped level and the user's own |
 | Body | none |
 | Reply | [`AgentSkillsReply`](#agentskillsreply) |
+
+### `POST /api/v1/agents/skills/lay`
+
+Lays a skill before everyone who plays, leads, settles, tells or reads people: writes `always` into `_tier.cast/skills.yml` and the `skills.yml` of `director`, `co-writer`, `narrator`, and `editor`, and `listed` into `_all/skills.yml`, at the chosen level, and nothing else.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | none |
+| Query | none |
+| Body | [`SkillLayBody`](#skilllaybody) |
+| Reply | [`SkillLayReply`](#skilllayreply) |
 
 ### `GET /api/v1/agents/workflows`
 
@@ -3366,6 +3959,19 @@ Makes a connection the default.
 | Body | none |
 | Reply | nothing (204) |
 
+### `GET /api/v1/connections/:id/models`
+
+Lists the models offered by a connection's provider (`chat`, `picture`, or `classifier`).
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `id` |
+| Query | `of` (may be left out): `"chat" | "picture" | "classifier"`, Kind of models to list; chat when left out |
+| Body | none |
+| Reply | [`ConnectionModelsReply`](#connectionmodelsreply) |
+
 ### `GET /api/v1/connections/:id/signin`
 
 Where the sign-in of a connection that signs in to its provider stands: signed in or not, until when, its open flow.
@@ -3458,6 +4064,20 @@ Tests a connection with one small call: how long it took, and the model that ans
 | Body | none |
 | Reply | [`ConnectionTested`](#connectiontested) |
 
+### `POST /api/v1/connections/pictures/test`
+
+Draws one small test picture on the configured picture connection and model, reporting any failure in RPE's words.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | none |
+| Query | none |
+| Body | `{ prompt?: string }` |
+| Reply | [`PictureTestReply`](#picturetestreply) |
+| Long | over TCP it answers at once, status 202, with `{ answer: <id> }`, and its reply is read from `GET /api/v1/answers/:id` once ready |
+
 ### `GET /api/v1/connections/web`
 
 The web search provider web_search asks: its address, and whether a key is kept for it.
@@ -3523,6 +4143,19 @@ Writes one setting into one level's config file, as the user would write it, and
 | Params | none |
 | Query | none |
 | Body | [`SettingsWrite`](#settingswrite) |
+| Reply | [`SettingsReply`](#settingsreply) |
+
+### `POST /api/v1/settings/carry`
+
+Carries per-agent keys set in a level's config file where they are no longer read (every carriable key, or one named by `level` and/or `key`) into the agents' own files or profile folders, recording them as carried, and answers every setting as it then stands.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | none |
+| Query | none |
+| Body | [`SettingsCarry`](#settingscarry) |
 | Reply | [`SettingsReply`](#settingsreply) |
 
 ### `PUT /api/v1/settings/many`
@@ -4519,6 +5152,95 @@ The extension's record of a generation it stopped because it could not tell whos
 | Params | none |
 | Answers | JSON: `{ kept: true }`, or 400 for a record the extension does not send |
 
+### `GET /api/v1/external`
+
+Lists everything the user's files name that runs a command or calls out, including MCP server sign-in states and per-origin switches.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | none |
+| Query | `chat` (may be left out): `string`, Optional chat id; when absent, reads the user's shared levels |
+| Body | none |
+| Reply | [`ExternalShown`](#externalshown) |
+
+### `GET /api/v1/external/servers/:name/signin`
+
+Where an MCP server's sign-in stands: whether needed, signed in, until when, open flow, last failure, and called origins.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `name` |
+| Query | none |
+| Body | none |
+| Reply | [`ServerSignInState`](#serversigninstate) |
+
+### `POST /api/v1/external/servers/:name/signin`
+
+Starts or renews an MCP server's sign-in (never opening a harness localhost listener): returns signedIn, waiting origins, or an authorization flow URL.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `name` |
+| Query | none |
+| Body | `{ redirect?: string }` |
+| Reply | [`ServerSignInStart`](#serversigninstart) |
+
+### `DELETE /api/v1/external/servers/:name/signin`
+
+Signs out of an MCP server, forgetting its stored tokens and registered client.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `name` |
+| Query | none |
+| Body | none |
+| Reply | nothing (204) |
+
+### `POST /api/v1/external/servers/:name/signin/cancel`
+
+Cancels an open MCP server sign-in flow.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `name` |
+| Query | none |
+| Body | `{ flow: string }` |
+| Reply | nothing (204) |
+
+### `POST /api/v1/external/servers/:name/signin/finish`
+
+Finishes an open MCP server sign-in flow with the final browser redirect URL (or code and state), storing tokens only in the secrets file.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `name` |
+| Query | none |
+| Body | `{ flow: string; url: string } | { flow: string; code: string; state: string; iss?: string }` |
+| Reply | [`ServerSignInState`](#serversigninstate) |
+
+### `GET /api/v1/external/signin/callback`
+
+Receives an MCP server OAuth 2.1 browser redirect, completes the sign-in with the authorization code and state, and returns a completion page.
+
+| | |
+|---|---|
+| Access | public: anyone who reaches RPE |
+| Body limit | takes no body |
+| Params | none |
+| Answers | an HTML completion page stating whether signing in to the MCP server succeeded or why it did not, with no tokens or codes |
+
 ### `GET /api/v1/service`
 
 How RPE runs: under its service or by hand, since when, where it listens, its build, whether its service put the known-good copy back, and the memory it holds now against its service's limit.
@@ -4758,6 +5480,7 @@ What a page following a chat on `/api/v1/live` is sent: each event is `{ chat, s
 | `empty_reply` | `{ turn: string; message: string; off: boolean }` | A turn ended before a word of its reply went out, and the empty reply Lumiverse kept for it stays in the chat, by its turn and message; `off` says the setting lumiverse.reply.removeEmpty is off (false: it is on, and taking the reply away failed). The page says what to do with it. |
 | `turn_halted` | `{ turn: string; message: string | null; cause: "failed" | "stopped" | "limit" | "restart" } | { turn: string; gone: true }` | A turn of the chat stopped before it finished and its work can be gone on with, by its turn, the message its reply went to (null where Lumiverse kept none) and why it stopped; or such a turn was gone on with to its end or let go (`gone`). The line under its reply, the HUD and the drawer offer Resume while it stands. |
 | `talk` | `{ talk: string; say: "progress" | "thinking" | "content" | "finish" | "error"; text?: string; agent?: string; error?: JsonValue }` | What the agent of one of his Assistant's threads writes, as it writes it: a progress line, a piece of its thinking (with whose it is) or of its words, the end of its answer, or how it failed. The thread's run's trace comes beside it. |
+| `whole_files` | `{ waiting: boolean }` | Whether a chat's turn is waiting on the user's choice about whole-file definitions from an earlier build changed. |
 | `history_hide` | `{ state: "done" | "failed"; words?: string; hidden?: number; shown?: number }` | RPE's hide of old messages in Lumiverse for the chat ended: `done` with how many it hid (`hidden`) or showed again (`shown`), or `failed` with the words of why (the next turn tries again). The chat's activity line shows a failure. |
 | `world` | [`WorldChanged`](#worldchanged) | A world of his changed: the page reads what it shows of that world again. |
 | `build_job` | [`BuildJobChanged`](#buildjobchanged) | A job of his changed: the page shows its progress or its result. |
@@ -4802,12 +5525,127 @@ export interface Advice {
 }
 ```
 
+### `AgentCopiedReply`
+
+Result of copying an agent as a new folder at the global level.
+
+```ts
+export interface AgentCopiedReply {
+  agent: string;
+  name: string;
+  folder: string;
+  files: string[];
+}
+```
+
+### `AgentCopyBody`
+
+Copies an agent as a new agent folder at the global level (`@global/.agents/<name>/`), never as a whole-file `.md` copy.
+
+```ts
+export interface AgentCopyBody {
+  chat?: string | null;
+  name: string;
+}
+```
+
+### `AgentDetailReply`
+
+Scenario-aware six-part inspector for one agent: its resolved definition, all files in its chain, declared scenarios, general keys shadowed by a scenario section, tool/right disagreements, runs that fell to general keys, user own words, and shipped/replaced markdown parts.
+
+```ts
+export interface AgentDetailReply {
+  chat: string | null;
+  agent: AgentShown;
+  scenario: { as?: AgentWay; for?: string; playingUser?: boolean; session?: string };
+  scenarios: { id: string; label: string; as?: AgentWay; for?: string; playingUser?: boolean; session?: string }[];
+  files: ({ name: string; folder: string; path: string; level: LayerLevel; kind: "yaml" | "markdown" | "whole"; shared: boolean })[];
+  shadowed: ({ file: "agent" | "config" | "tools" | "skills" | "permissions" | "context"; key: string; scenarios: string[] })[];
+  disagreements: ({ tool: string; right: string; kind: "held-closed" | "open-off"; message: string })[];
+  generalRuns: GeneralRunShown[];
+  ownWords: { path: string; level: LayerLevel; text: string }[];
+  shippedParts: { name: string; path: string; level: LayerLevel; replaced: boolean }[];
+}
+```
+
+### `AgentGeneralRunsReply`
+
+Every run that fell back to general keys in this chat or globally.
+
+```ts
+export interface AgentGeneralRunsReply {
+  chat: string | null;
+  runs: GeneralRunShown[];
+}
+```
+
+### `AgentKeyWriteBody`
+
+Writes or removes one key in one YAML file of an agent's folder at a user level, leaving every other line and comment byte-for-byte intact.
+
+```ts
+export interface AgentKeyWriteBody {
+  chat?: string | null;
+  level: "global" | "character" | "chat";
+  file: "agent" | "config" | "tools" | "skills" | "permissions" | "context";
+  key: string;
+  section?: string;
+  value?: JsonValue;
+  remove?: boolean;
+  none?: boolean;
+}
+```
+
+### `AgentKeyWrittenReply`
+
+Result of writing or removing one YAML key in an agent's folder, with any scenario sections that shadow a general key.
+
+```ts
+export interface AgentKeyWrittenReply {
+  agent: string;
+  file: "agent" | "config" | "tools" | "skills" | "permissions" | "context";
+  key: string;
+  section: string | null;
+  path: string;
+  level: LayerLevel;
+  changed: boolean;
+  shadowedBy: string[];
+}
+```
+
 ### `AgentOperation`
 
 What an agent's calls are for: a lead's turn, a sub-agent's work, an instance of a task, the reply's writer, a job's agent, a compaction's summary, the save before one, a judging model's question, a tag check's turn, a reader's answer about what it read, a read that keeps the provider's cache warm, a standing session's stretch.
 
 ```ts
 export type AgentOperation = "lead" | "sub" | "task" | "writer" | "job" | "compaction" | "save" | "judge" | "tag-check" | "reader" | "warm" | "stretch";
+```
+
+### `AgentPartWriteBody`
+
+Writes or removes one markdown part of an agent's folder (`own` for `<agent>.md`, or `identity`, `system-prompt`, or a named part). Empty text removes the user's part at that level.
+
+```ts
+export interface AgentPartWriteBody {
+  chat?: string | null;
+  level: "global" | "character" | "chat";
+  part: string;
+  text: string;
+}
+```
+
+### `AgentPartWrittenReply`
+
+Result of writing or removing one markdown part of an agent's folder.
+
+```ts
+export interface AgentPartWrittenReply {
+  agent: string;
+  part: string;
+  path: string;
+  level: LayerLevel;
+  removed: boolean;
+}
 ```
 
 ### `AgentRef`
@@ -4854,6 +5692,8 @@ export interface AgentShown {
   level: LayerLevel;
   replaces: { level: LayerLevel; path: string }[];
   off: boolean;
+  parts?: DefinitionPartView[];
+  sources?: DefinitionKeySource[];
   model?: string;
   effort?: Effort;
   limits?: DefinitionLimitsView;
@@ -4890,12 +5730,13 @@ export interface AgentSkillsReply {
 
 ### `AgentsReply`
 
-Every definition in force for a chat, or for none: the shipped and global levels as a new chat takes them.
+Every definition in force for a chat, or for none: the shipped and global levels as a new chat takes them, and whether this is before the first turn after an update.
 
 ```ts
 export interface AgentsReply {
   chat: string | null;
   agents: AgentShown[];
+  beforeFirstTurnAfterUpdate?: boolean;
 }
 ```
 
@@ -4935,6 +5776,14 @@ export interface AgentUse {
 }
 ```
 
+### `AgentWay`
+
+How an agent is run: session, helper, fork, job, job-helper, reader, or talk.
+
+```ts
+export type AgentWay = "session" | "helper" | "fork" | "job" | "job-helper" | "reader" | "talk";
+```
+
 ### `AgentWorkflowsReply`
 
 Every workflow in force for a chat, or for none: the shipped and global levels a new chat takes.
@@ -4943,6 +5792,21 @@ Every workflow in force for a chat, or for none: the shipped and global levels a
 export interface AgentWorkflowsReply {
   chat: string | null;
   workflows: WorkflowView[];
+}
+```
+
+### `ApplyAllItem`
+
+One waiting update, moved-settings carry, or whole-file split handled or left by "Bring all up to date".
+
+```ts
+export interface ApplyAllItem {
+  kind: "update" | "settings" | "split";
+  path: string;
+  level: "global" | "character" | "chat";
+  chat: string | null;
+  did?: string;
+  reason?: string;
 }
 ```
 
@@ -5131,6 +5995,14 @@ export interface BaseVersionRow {
 }
 ```
 
+### `BeatMode`
+
+A beat's fill mark from its first line in the outline window.
+
+```ts
+export type BeatMode = "told" | "asked" | "campfire" | "tabletop" | "ruled";
+```
+
 ### `BetweenChange`
 
 One change along the path between two turns: its id, the turn it is of, or that it stands just before (empty for one placed after the newest turn, at the head), and that turn's number; whether it was placed before that turn (a job's, or his own edit) rather than the turn's own; whether it is his own edit; its lane, operation and words, who made it, its value, whether it applies at the later of the two, and the parts of its level it wrote (what the value's history is asked by).
@@ -5268,6 +6140,34 @@ export interface BootstrapStartShown {
 }
 ```
 
+### `BuildFurtherListReply`
+
+The chat's places that could be built further and its active `worldState.buildFurther` setting.
+
+```ts
+export interface BuildFurtherListReply {
+  mode: "weighed" | "all" | "asked";
+  places: BuildFurtherPlaceShown[];
+}
+```
+
+### `BuildFurtherPlaceShown`
+
+One place that could be built further on the World page ('Could be built further'), with its parent and whether a build-further job is ready, held for an active turn, or running.
+
+```ts
+export interface BuildFurtherPlaceShown {
+  ref: string;
+  id: string;
+  name: string;
+  parent: string | null;
+  parentName: string | null;
+  status: "ready" | "held" | "running";
+  heldForTurn: string | null;
+  job: string | null;
+}
+```
+
 ### `BuildJob`
 
 A job Build ran or runs: its id, its kind, its world, where it stands, how far it is, the words it ended with, its result so far or at the end, the input it was given and when it last changed.
@@ -5376,7 +6276,7 @@ export type CallBreakPoint = "before" | "thinking" | "tool-call" | "text" | "sho
 
 ### `CallCache`
 
-What a model call asked of its provider's cache, and what came of it: the lifetime asked (none, the short one, the long one), where the request placed its marks, and, where the call read nothing from the cache though its agent had sent this front before (cold), why: more time had passed since its last request than the lifetime that request asked (lapsed), or something the provider keys its cache on changed (changed).
+What a model call asked of its provider's cache, and what came of it: the lifetime asked, where the request placed its marks, whether it ran cold and why, expected and missed cached tokens, miss cost, and the first differing part.
 
 ```ts
 export interface CallCache {
@@ -5384,15 +6284,19 @@ export interface CallCache {
   marks?: ({ at: "system" | "tools" | "messages"; index: number; lifetime: "short" | "long" })[];
   cold?: true;
   cause?: "lapsed" | "changed";
+  expected?: number;
+  missed?: number;
+  missCost?: number;
+  differs?: { part: RequestPartKind; name?: string };
 }
 ```
 
 ### `CallFailureKind`
 
-What broke a model call that failed. Made again as the settings say: connection (refused, reset, cut, or the stream ended early), timeout (timed out, or went silent too long), overloaded (the provider is busy or asks to slow down), server (a fault of the provider's server), other. Never made again: credit, key, invalid, too-long, unmade (never sent). refused (the provider refused the request under its own policy) is made again as its own settings say, then goes on on the connection named for refused calls, where one is.
+What broke a model call that failed. Made again as the settings say: connection (refused, reset, cut, or the stream ended early), timeout (timed out, or went silent too long), overloaded (the provider is busy or asks to slow down), server (a fault of the provider's server), other. Never made again: credit, key, invalid, too-long, unmade (never sent). refused (the provider refused the request under its own policy) is made again as its own settings say, then goes on on the connection named for refused calls, where one is. restarted: the host stopped while the call was in flight.
 
 ```ts
-export type CallFailureKind = "connection" | "timeout" | "overloaded" | "server" | "other" | "credit" | "key" | "invalid" | "too-long" | "unmade" | "refused";
+export type CallFailureKind = "connection" | "timeout" | "overloaded" | "server" | "other" | "credit" | "key" | "invalid" | "too-long" | "unmade" | "refused" | "restarted";
 ```
 
 ### `CallPermission`
@@ -5409,10 +6313,10 @@ export interface CallPermission {
 
 ### `CallRefusal`
 
-Why a tool call never ran: a limit spent before it started, past the most tool calls one answer of its agent may make, the thing it calls out to not switched on for the user, its lane set to Never, the user's no with his reason, a rule that held it, a permission or rule that could not be asked, or a hook of his that blocked it with its reason.
+Why a tool call never ran: a limit spent before it started, past the most tool calls one answer of its agent may make, the thing it calls out to not switched on for the user, its lane set to Never, the user's no with his reason, a rule that held it, a permission or rule that could not be asked, a hook of his that blocked it with its reason, or a right closed to the calling agent.
 
 ```ts
-export type CallRefusal = { by: "limit"; hit: LimitHit } | { by: "answer"; max: number } | { by: "switch"; thing: { kind: "hook" | "rule-command" | "command-tool" | "mcp-server" | "http-tool" | "connection"; name: string; target: string }; state: "on" | "waiting" | "off" } | { by: "never"; lane: string } | { by: "declined"; lane: string; reason?: string } | { by: "hold"; rule: string } | { by: "unasked"; error: string } | { by: "hook"; hook: string; reason: string };
+export type CallRefusal = { by: "limit"; hit: LimitHit } | { by: "answer"; max: number } | { by: "switch"; thing: { kind: "hook" | "rule-command" | "command-tool" | "mcp-server" | "http-tool" | "mcp-sign-in" | "connection" | "code-mode"; name: string; target: string }; state: "on" | "waiting" | "off" } | { by: "never"; lane: string } | { by: "declined"; lane: string; reason?: string } | { by: "hold"; rule: string } | { by: "unasked"; error: string } | { by: "hook"; hook: string; reason: string } | { by: "right"; right: string };
 ```
 
 ### `CallShown`
@@ -5445,6 +6349,20 @@ export interface CallShown {
   /** Tokens written, reasoning among them. */
   output: number;
   reasoning: number | null;
+  /** Tokens of pictures drawn among `output`. */
+  imageOutput: number;
+  /** What this call cost in US dollars; null when unpriced or kept before money was recorded (`costKnown: false`). */
+  cost: UsageCost | null;
+  /** False when kept before RPE recorded money (`4.97`); true otherwise (even if the model was unpriced). */
+  costKnown: boolean;
+  /** Provider-scaled request parts with per-part cache and dollar share (`call_ended.parts`); null when unrecorded. */
+  partsSpent: PartSpend[] | null;
+  /** Dollar share attributed to the model's answer (`call_ended.answerCost`); null when unrecorded. */
+  answerCost: number | null;
+  /** True when stopped before finishing cleanly, so cost/tokens are 'at least'. */
+  cutShort: boolean;
+  /** Harness estimate when provider reported no usage. */
+  estimated: { calls: number; input: number; output: number } | null;
   /** What it weighs: its tokens as one figure, by the weights of its connection as the settings stood when this was read. */
   weighted: number;
   /** Its request by part; null for a call of a turn played before RPH told them, whose row carries its totals alone. */
@@ -5459,7 +6377,7 @@ export interface CallShown {
 
 ### `CallsSpent`
 
-What a set of model calls spent together: how many; the tokens sent, those read from the provider's cache and written to it among them; of those, the tokens read from the cache and the tokens written to it, and of the written ones those of the calls that asked the cache's long lifetime; the tokens the model wrote, its reasoning among them; and its reasoning, where the provider reported it. No figure adds a cached token twice: input already holds them. And the same as one weighted figure.
+What a set of model calls spent together: calls, tokens (with reasoning and image output), the weighted figure, and the dollar cost breakdown.
 
 ```ts
 export interface CallsSpent {
@@ -5470,8 +6388,10 @@ export interface CallsSpent {
   cacheWriteLong: number;
   output: number;
   reasoning: number;
+  imageOutput: number;
   /** The weighted figure, a whole number: each token sent fresh counted 1, and each read from the cache, written to it (at its long lifetime, or not) and written by the model counted by its weight, each call by the weights of its connection as the settings stood when this was read. Tokens weighed, never money. */
   weighted: number;
+  cost: CostBreakdown;
 }
 ```
 
@@ -5588,12 +6508,51 @@ export interface CarriedTurnsReply {
 }
 ```
 
+### `CarryDiffView`
+
+One difference recorded when the install carry compared what each agent ran on before and after carrying per-agent config settings into agent folders.
+
+```ts
+export interface CarryDiffView {
+  id: number;
+  chat: string | null;
+  at: number;
+  agent: string;
+  scenario: string;
+  key: string;
+  before: JsonValue;
+  now: JsonValue;
+  seen: boolean;
+}
+```
+
 ### `CarryMode`
 
 How much of a scene's earlier turns its next turn carries: what the Author did in them (continuing), its record of each (records), or only the summary the scene opened with (nothing).
 
 ```ts
 export type CarryMode = "continuing" | "records" | "nothing";
+```
+
+### `CarryReportReply`
+
+Every difference the install carry's comparison recorded for the chat (and the shared global level), for the Agents page and the first message after an update.
+
+```ts
+export interface CarryReportReply {
+  chat: string | null;
+  diffs: CarryDiffView[];
+}
+```
+
+### `CarryReportSeenBody`
+
+Marks the carry comparison report's differences as seen for the chat (or global when omitted).
+
+```ts
+export interface CarryReportSeenBody {
+  chat?: string | null;
+}
 ```
 
 ### `CastEditedReply`
@@ -5640,6 +6599,29 @@ export interface CastingRow {
 }
 ```
 
+### `CastKnownAsk`
+
+Starts the keeper's Go over what is known job (`for: known`), one person at a time, for the characters named or everyone.
+
+```ts
+export interface CastKnownAsk {
+  characters?: string[];
+  all?: boolean;
+}
+```
+
+### `CastKnownReply`
+
+The keeper job started for Go over what is known, the characters it covers, and any names the cast did not hold.
+
+```ts
+export interface CastKnownReply {
+  job: JobView;
+  characters: string[];
+  refused: { character: string; why: string }[];
+}
+```
+
 ### `CastMemberRow`
 
 A character as the cast lists it: its casting (null: none yet), where its record came from (carried by a migration, played on RPE), its counts, and what waits for its own agent.
@@ -5658,6 +6640,32 @@ export interface CastMemberRow {
   person: string | null;
   counts: EntryCounts;
   waits: CastWaits;
+}
+```
+
+### `CastPrepareReply`
+
+The understudy preparation job (`for: prepare`), or why nothing was started (e.g. `cast.understudy` is `off` or the session has already lived part of the story).
+
+```ts
+export interface CastPrepareReply {
+  started: boolean;
+  job: JobView | null;
+  character: { id: string; name: string } | null;
+  why: string | null;
+}
+```
+
+### `CastPressesReply`
+
+Previews for the three Cast page presses (Weigh what is carried, Go over what is known, Prepare the understudy) and the chat's Cast press jobs listed with the work owed.
+
+```ts
+export interface CastPressesReply {
+  weigh: { jobs: number; targets: string[]; preview: string };
+  known: { characters: string[]; preview: string };
+  prepare: { shown: boolean; understudy: "off" | "mind" | "spirit" | "free"; hasLived: boolean; character: { id: string; name: string } | null; preview: string };
+  jobs: JobRow[];
 }
 ```
 
@@ -5788,6 +6796,17 @@ export interface CastWaits {
 }
 ```
 
+### `CastWeighAsk`
+
+Starts Weigh what is carried jobs (`for: weigh`): for each character named, or with `all` true (or no names) every character a session plays; members of one ensemble group go over theirs in one job.
+
+```ts
+export interface CastWeighAsk {
+  characters?: string[];
+  all?: boolean;
+}
+```
+
 ### `CharacterListName`
 
 The lists of a character's record the answer bounds.
@@ -5832,6 +6851,19 @@ export interface CharacterReply {
 }
 ```
 
+### `ChatDatabaseKept`
+
+A chat's database (rph.sqlite) with its write-ahead log and shared-memory sizes.
+
+```ts
+export interface ChatDatabaseKept {
+  path: string;
+  bytes: number;
+  wal: number;
+  shm: number;
+}
+```
+
 ### `ChatExportReply`
 
 A chat's head as one document: the chat and the world it plays (null where it plays none), the revision in force, the engine that folded it, the run's seed, the clock in minutes since the world's epoch, the world as played (its document) and the engine's state as plain JSON.
@@ -5859,10 +6891,12 @@ export type ChatImportOutcome = "imported" | "replaced" | "played on RPE: left a
 
 ### `ChatKeepingReply`
 
-What a chat keeps beyond its turns: its standing sessions, its scenes' and its own shared windows, and its turns' windows by their count and size (each goes with its turn).
+What a chat keeps beyond its turns: its database, any earlier per-session databases and what became of them, its standing sessions, its scenes' and its own shared windows, and its turns' windows by their count and size.
 
 ```ts
 export interface ChatKeepingReply {
+  database: ChatDatabaseKept | null;
+  earlierStores: EarlierStoreKept[];
   standing: StandingKept[];
   windows: WindowKept[];
   turnWindows: { count: number; bytes: number };
@@ -6011,6 +7045,18 @@ export interface ChatWindowReply {
 }
 ```
 
+### `CheckBooksReply`
+
+The Clerk job started from the World page's Check the books (`for: "books"`, tied to no turn), the parties checked, and the current book findings (charges drawn on another party's account and parties who paid with no accounts).
+
+```ts
+export interface CheckBooksReply {
+  job: JobRow;
+  parties: string[];
+  findings: { wrongAccountCharges: ({ id: string; account: string; accountName: string; owner: string | null; ownerName: string | null; payer: string; payerName: string; at: number; amount: string; memo: string })[]; outsidePayers: { party: string; partyName: string; at: number; amount: string; memo: string }[] };
+}
+```
+
 ### `CheckStoppedShown`
 
 A generation RPE's extension stopped because it could not tell whose chat it was: neither RPE's registration nor the connection's own record could be read.
@@ -6030,6 +7076,14 @@ export interface CheckStoppedShown {
 }
 ```
 
+### `ClassifyFailure`
+
+Why a rule's question was not answered by the classifier named for rules' questions.
+
+```ts
+export type ClassifyFailure = { code: "part" } | { code: "classifies_none"; connection: string; provider: string } | { code: "unknown_model"; connection: string; model: string; apis: string[]; api?: string } | { code: "connection_gone" | "connection_waits" | "secrets_unread" | "no_key" | "no_signin" | "signin_unrenewed" | "signin_store" | "redirected" | "writes_none"; connection: string } | { code: "too_long"; connection: string; model: string; window: number; tokens: number } | { code: "too_big"; connection: string; max: number; value: number } | { code: "failed"; connection: string; model: string; kind: CallFailureKind; status?: number; said?: string; tries: number } | { code: "no_answer"; connection: string; model: string; tries: number; probability?: number } | { code: "stopped" };
+```
+
 ### `CommandStatus`
 
 How RPE stands as its own command line is told: the keys in force, the switches and the builds in words.
@@ -6045,6 +7099,17 @@ export interface CommandStatus {
 }
 ```
 
+### `CompactAsk`
+
+The chat whose database is compacted.
+
+```ts
+export interface CompactAsk {
+  /** The chat whose database is compacted. */
+  chat: string;
+}
+```
+
 ### `CompactionShown`
 
 A compaction of a session: its summary, the turn whose work it was, what it stands for, why it was made, its size before and after in tokens, and whether it still stands; one he undid is marked.
@@ -6057,12 +7122,20 @@ export interface CompactionShown {
   at: number;
   of: "turns" | "run";
   turns: string[];
-  reason?: "would-not-fit" | "refused" | "asked" | "fold";
+  reason?: "would-not-fit" | "background" | "refused" | "asked" | "fold";
   before?: number;
   after?: number;
   stands: boolean;
   undone?: true;
 }
+```
+
+### `CompactReply`
+
+Result of compacting a chat's database (VACUUM): bytes before and after, or why compaction was refused (working or none).
+
+```ts
+export type CompactReply = { bytes: { before: number; after: number } } | { refused: "working"; sessions: string[]; jobs: string[] } | { refused: "none" };
 ```
 
 ### `ConnectionAuth`
@@ -6085,6 +7158,7 @@ export interface ConnectionInput {
   auth: ConnectionAuth;
   baseUrl?: string | null;
   api?: string | null;
+  settings?: { [key: string]: string } | null;
   model?: string | null;
   effort?: Effort | null;
   /** Exactly these headers, a text setting a value and null keeping the stored one; null takes them all away. */
@@ -6094,6 +7168,17 @@ export interface ConnectionInput {
   retries?: number | null;
   /** The user's limits for its models, by model id; null clears them. */
   limits?: { [key: string]: ModelLimitsEntry } | null;
+}
+```
+
+### `ConnectionModelsReply`
+
+The models offered for a connection (chat, picture or classifier).
+
+```ts
+export interface ConnectionModelsReply {
+  connection: string;
+  models: ModelChoice[];
 }
 ```
 
@@ -6133,6 +7218,8 @@ export interface ConnectionShown {
   baseUrl?: string;
   /** The API a compatible server speaks, where it may speak more than one. */
   api?: string;
+  /** Non-secret values its provider asks beside its key, by name. */
+  settings?: { [key: string]: string };
   /** Its model, for an agent whose definition names none. */
   model?: string;
   /** Its own effort, for an agent that names none. */
@@ -6198,6 +7285,43 @@ export interface ConsentGrant {
 }
 ```
 
+### `CostBreakdown`
+
+Dollar cost summary in US dollars across calls: total, uncached and cached sums, component breakdown, provider-billed vs price-reckoned sums, and unpriced, pre-build and cut-short call counts.
+
+```ts
+export interface CostBreakdown {
+  total: number | null;
+  uncached: number | null;
+  cached: number | null;
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  billed: { calls: number; total: number };
+  reckoned: { calls: number; total: number };
+  pricedCalls: number;
+  unpricedCalls: number;
+  preBuildCalls: number;
+  cutShortCalls: number;
+}
+```
+
+### `DefinitionKeySource`
+
+Where a key of an agent's definition is set: its key, file, level, line, value, and any whole file that holds it back.
+
+```ts
+export interface DefinitionKeySource {
+  key: string;
+  path: string;
+  level: LayerLevel;
+  line?: number;
+  value?: JsonValue;
+  heldBy?: string;
+}
+```
+
 ### `DefinitionLimitsView`
 
 An agent's limits as a definition's header and the settings write them: `time` and `callTime` in seconds. Each absent is no limit of its own.
@@ -6215,6 +7339,20 @@ export interface DefinitionLimitsView {
   toolsPerAnswer?: number;
   toolsAtOnce?: number;
   messages?: number;
+}
+```
+
+### `DefinitionPartView`
+
+One part of an agent's prompt as its stack holds it: its part name, file, level, SHA-256, and any whole file that holds it back.
+
+```ts
+export interface DefinitionPartView {
+  part: string;
+  path: string;
+  level: LayerLevel;
+  hash: string;
+  heldBy?: string;
 }
 ```
 
@@ -6243,9 +7381,20 @@ export interface DefinitionSkill {
   definition: string;
   skill: string;
   mode: SkillMode;
-  from: { by: "setting"; entry: string; level: LayerLevel; path: string } | { by: "header"; entry: string; level: LayerLevel; path: string } | { by: "default" };
+  from: { by: "setting"; entry: string; level: LayerLevel; path: string; line?: number } | { by: "header"; entry: string; level: LayerLevel; path: string; line?: number } | { by: "default" };
   rules: ({ name: string; path: string; level: LayerLevel; trigger: "always" | "pattern" | "question" | "moment" | "command" | "interval" })[];
   phases: { workflow: string; phase: string; path: string; level: LayerLevel }[];
+}
+```
+
+### `DeliverPromisesReply`
+
+The Clerk `for: "deliver"` job(s) started for one or all outstanding Promises on the World page.
+
+```ts
+export interface DeliverPromisesReply {
+  jobs: JobRow[];
+  promises: { ref: string; id: string; name: string }[];
 }
 ```
 
@@ -6300,6 +7449,22 @@ export interface DueShown {
   when: string;
   at: string | null;
   changes: string[];
+}
+```
+
+### `EarlierStoreKept`
+
+An earlier per-session database (sessions/<id>/rph.sqlite) and what RPH says became of carrying it into the chat's database.
+
+```ts
+export interface EarlierStoreKept {
+  /** The root session id whose database it was. */
+  session: string;
+  sessions: string[];
+  keys: string[];
+  path: string;
+  bytes: number;
+  state: { carried: number; inPart?: SeatUnkept; namedChat?: string } | { uncarried: SeatUnkept } | { forgotten: number } | { duplicate: { of: string; written: number } };
 }
 ```
 
@@ -6480,6 +7645,34 @@ export interface ExtensionStatusReply {
 }
 ```
 
+### `ExternalEntry`
+
+One thing a scope's files name that runs a command or calls out: a rule's command, a command or HTTP tool, an MCP server, a sign-in origin it calls, a hook, or code mode.
+
+```ts
+export interface ExternalEntry {
+  kind: "hook" | "rule-command" | "command-tool" | "mcp-server" | "http-tool" | "mcp-sign-in" | "code-mode";
+  name: string;
+  runs: string;
+  path: string;
+  level: LayerLevel;
+  state: "on" | "waiting" | "off";
+  problem?: string;
+  signIn?: ServerSignInState;
+}
+```
+
+### `ExternalShown`
+
+Everything the user's files name that runs a command or calls out, with where each MCP server's sign-in stands.
+
+```ts
+export interface ExternalShown {
+  /** Each external entry listed by RPH for the scope. */
+  entries: ExternalEntry[];
+}
+```
+
 ### `FactNotKnown`
 
 A fact of "done enough" that could not be read, and why, as a code: `unreadable`, its records could not be read (RPE's log has what failed).
@@ -6521,7 +7714,7 @@ export interface FactShown {
 Where a value or a fact came from.
 
 ```ts
-export type FactSource = "prose" | "lore" | "author" | "gm" | "character" | "player" | "import" | "default" | "invented";
+export type FactSource = "prose" | "lore" | "author" | "gm" | "character" | "player" | "import" | "default" | "improvised";
 ```
 
 ### `FactsReply`
@@ -6599,6 +7792,43 @@ One file of a turn's folder, by its path below the folder, as text.
 export interface FileReply {
   name: string;
   text: string;
+}
+```
+
+### `FileSplitAsk`
+
+Splits a whole-file agent definition from an earlier build into its own folder at its level, or previews it without writing.
+
+```ts
+export interface FileSplitAsk {
+  chat?: string | null;
+  path: string;
+  level?: "global" | "character" | "chat";
+  expect?: string;
+  carry?: string[];
+  carryOverridden?: boolean;
+  preview?: boolean;
+}
+```
+
+### `FileSplitReply`
+
+The split preview and, when applied (not preview), what was written and removed.
+
+```ts
+export interface FileSplitReply {
+  preview: WholeFileSplitPreview;
+  result: WholeFileSplitResult | null;
+}
+```
+
+### `FileSplitsReply`
+
+Every whole-file definition from an earlier build at a user's level, with what splitting each would carry and leave.
+
+```ts
+export interface FileSplitsReply {
+  splits: WholeFileSplitPreview[];
 }
 ```
 
@@ -6727,6 +7957,29 @@ What is done with an update that waits for a file of the user's: `merge` brings 
 
 ```ts
 export type FileUpdateHow = "merge" | "shipped" | "keep" | "text" | "carry";
+```
+
+### `FileUpdatesApplyAllAsk`
+
+Applies every clean waiting file update and every clean whole-file split (or previews them without writing).
+
+```ts
+export interface FileUpdatesApplyAllAsk {
+  chat?: string | null;
+  preview?: boolean;
+}
+```
+
+### `FileUpdatesApplyAllReply`
+
+What "Bring all up to date" applied (or would apply) cleanly, and what was left for manual choice.
+
+```ts
+export interface FileUpdatesApplyAllReply {
+  preview: boolean;
+  applied: ApplyAllItem[];
+  remaining: ApplyAllItem[];
+}
 ```
 
 ### `FileUpdatesReply`
@@ -6923,6 +8176,21 @@ export interface GapCheck {
 }
 ```
 
+### `GeneralRunShown`
+
+A run of an agent in a way or for a purpose its files have no section for: it ran on its general keys.
+
+```ts
+export interface GeneralRunShown {
+  agent: string;
+  ways: AgentWay[];
+  purpose?: string;
+  missingWays: AgentWay[];
+  missingPurpose?: string;
+  at: number;
+}
+```
+
 ### `GivenName`
 
 A name a definition's `given:`, or one of its purposes, lists: what kind of thing it is, who finds it (RPH its own kinds, RPE its views), whether RPE gives it at the chat's newest turn (null for RPH's, found at the run), and its size there in tokens, at the chat's characters to a token (null for RPH's and for a name nothing provides).
@@ -7009,10 +8277,10 @@ export interface GrowthOverBase {
 
 ### `GuidanceKind`
 
-A kind of guidance a folder of the tree holds: the agents' definitions, skills, rules, hooks, prompt parts, tools or workflows.
+A kind of guidance a folder of the tree holds: the agents' definitions, skills, rules, hooks, prompt parts, tools, workflows or profiles.
 
 ```ts
-export type GuidanceKind = "agents" | "skills" | "rules" | "hooks" | "prompts" | "tools" | "workflows";
+export type GuidanceKind = "agents" | "skills" | "rules" | "hooks" | "prompts" | "tools" | "workflows" | "profiles";
 ```
 
 ### `HaltCause`
@@ -7042,7 +8310,7 @@ export interface HaltedTurn {
   turn: string;
   message: string | null;
   cause: HaltCause;
-  error?: { code: "no-reply" | "limit" | "provider" | "stopped" | "failed" | "no-definition" | "no-tags" | "hook" | "resume"; resume?: ResumeRefusal; hook?: string; limit?: LimitHit; detail?: string; agent?: string; text?: string; broke?: { failure: CallFailureKind; tries: number; category?: string; connection?: string } };
+  error?: { code: "no-reply" | "limit" | "provider" | "stopped" | "failed" | "no-definition" | "no-tags" | "hook" | "resume" | "closed"; resume?: ResumeRefusal; hook?: string; limit?: LimitHit; detail?: string; agent?: string; text?: string; broke?: { failure: CallFailureKind; tries: number; category?: string; connection?: string } };
   limit?: LimitHit;
   at: number;
   calls: number;
@@ -7052,6 +8320,7 @@ export interface HaltedTurn {
   lead: { definition: string; connection: string; model: string; effort?: Effort };
   points: ResumePoint[];
   whole: boolean;
+  parked: boolean;
   tried: string | null;
 }
 ```
@@ -7067,6 +8336,22 @@ export interface Handed {
   tools: { list: { name: string; family: string; chars: number; tokens: number }[]; chars: number; tokens: number; most: number };
   total: number;
   kept?: { opening: number; tools: number };
+}
+```
+
+### `HeldWindowItemShown`
+
+One item held in a standing session's window, with its name, kind, description, token size, and state.
+
+```ts
+export interface HeldWindowItemShown {
+  name: string;
+  kind: string;
+  what: string;
+  tokens: number;
+  state: "carried" | "let_go" | "at_hand";
+  line?: number;
+  note?: string;
 }
 ```
 
@@ -7158,6 +8443,122 @@ export interface HorizonPartShown {
   assumed: number;
   proposed: number;
   none: number;
+}
+```
+
+### `HousekeepingAsk`
+
+Run or preview Housekeeping now for the chat: by hand (default, zero model calls) or by each session (for: tidy).
+
+```ts
+export interface HousekeepingAsk {
+  how?: "hand" | "ask";
+  preview?: boolean;
+}
+```
+
+### `HousekeepingPlanRow`
+
+What Housekeeping now sees and would do for one standing session.
+
+```ts
+export interface HousekeepingPlanRow {
+  key: string;
+  displayName: string;
+  characterId?: string;
+  isUnderstudy?: boolean;
+  role: "person" | "head" | "author";
+  tokens: number;
+  tellTokens: number | null;
+  largest: { name: string; what: string; tokens: number }[];
+  handItems: string[];
+  handPieces: string[];
+  handTokens: number;
+  handMode: "let_go" | "handoff" | "none";
+  askCalls: number;
+  askTokens: number;
+}
+```
+
+### `HousekeepingPreviewReply`
+
+Preview of Housekeeping now across every standing session of a chat, ordered people first, then heads, the Author last.
+
+```ts
+export interface HousekeepingPreviewReply {
+  totalSessions: number;
+  totalTokens: number;
+  afterUpdate: boolean;
+  askEstimate: { calls: number; tokens: number };
+  sessions: HousekeepingPlanRow[];
+}
+```
+
+### `HousekeepingReply`
+
+Preview or execution result of Housekeeping now for a chat.
+
+```ts
+export interface HousekeepingReply {
+  how: "hand" | "ask";
+  preview: boolean;
+  afterUpdate: boolean;
+  totalSessions: number;
+  totalTokens: number;
+  askEstimate?: { calls: number; tokens: number };
+  sessions?: HousekeepingPlanRow[];
+  results?: HousekeepingResultRow[];
+}
+```
+
+### `HousekeepingResultRow`
+
+Outcome of Housekeeping now for one standing session.
+
+```ts
+export interface HousekeepingResultRow {
+  key: string;
+  displayName: string;
+  role: "person" | "head" | "author";
+  action: "let_go" | "handoff" | "tidy" | "none";
+  names?: string[];
+  tokens?: number;
+  became?: "at-work" | "inbox" | "woken" | "window" | null;
+  purpose?: "tidy";
+}
+```
+
+### `ImprovisedActionAsk`
+
+The player's action on an improvised item: accept (clear the improvised mark), mend (update its fields and accept), or strike (remove/drop it from state).
+
+```ts
+export interface ImprovisedActionAsk {
+  /** Which action to take on the improvised item. */
+  action: "accept" | "mend" | "strike";
+  /** Mended name (for an entity, place, or quest). */
+  name?: string;
+  /** Mended description (for an entity or place). */
+  description?: string;
+  /** Mended text or single-field replacement (from the chat chip or Turn page). */
+  text?: string;
+  /** Mended value (for a world fact). */
+  value?: string;
+  /** Additional mended fields to apply to the item. */
+  fields?: { [key: string]: JsonValue };
+}
+```
+
+### `ImprovisedActionReply`
+
+Outcome of Accept, Mend, or Strike on an improvised item.
+
+```ts
+export interface ImprovisedActionReply {
+  id: number;
+  action: "accept" | "mend" | "strike";
+  status: "accepted" | "mended" | "struck";
+  what: string;
 }
 ```
 
@@ -7308,7 +8709,7 @@ export interface JobRow {
 
 ### `JobShownReply`
 
-One job: its record, its run's trace as the live view shows a turn's, what its run spent by agent (null before it spent anything or after the record was let go), and how full each of its agents' windows is while it runs.
+One job: its record, its run's trace as the live view shows a turn's, what its run spent by agent (null before it spent anything or after the record was let go), how full each of its agents' windows is while it runs, and live wait/retry/task state from the harness's watches.
 
 ```ts
 export interface JobShownReply {
@@ -7316,6 +8717,10 @@ export interface JobShownReply {
   trace: TraceRecord[];
   usage: RunUsage | null;
   windows: { agent: AgentRef; gauge: WindowGauge }[];
+  waiting?: RunWait;
+  waits?: WaitView[];
+  live?: LiveWatchSummary;
+  tasks?: TaskGraphNodeSummary[];
 }
 ```
 
@@ -7402,9 +8807,13 @@ export interface JobView {
   state: JobState;
   scope: RunScope;
   startedBy: AgentRef | "user";
+  /** The session it was started in. */
+  startedIn?: string;
   started: number;
   ended?: number;
   usage: Usage;
+  /** What its limits had counted when it was last kept. */
+  counted?: Usage;
   report?: string;
   limit?: LimitHit;
   /** For a job ended before its agent was done (cancelled, at a limit, off the path, interrupted): who ended it. */
@@ -7417,6 +8826,10 @@ export interface JobView {
   leave?: string[];
   /** The character its agent plays, as its start named it. */
   plays?: string;
+  /** The standing session its agent ran as, where its definition stands: the job's run is that session's stretch. */
+  key?: string;
+  /** True where this job is work owed, tied to its turn. */
+  owed?: true;
   /** The limits of its own its start gave. */
   limits?: JobLimits;
   /** The names in attach nobody could find. */
@@ -7433,8 +8846,8 @@ export interface JobView {
   check?: { connection: string };
   /** What its start said becomes of it after a restart that cuts it off: never taken up again, listed as interrupted. */
   afterRestart?: "interrupted";
-  /** The standing session its agent ran as, where its definition stands: the job's run is that session's stretch. */
-  key?: string;
+  /** For a job a restart cut off that could not be gone on with because its session's database could not be opened: why. */
+  unkept?: SeatUnkept;
 }
 ```
 
@@ -7596,6 +9009,359 @@ A level of the agents' tree: what ships, the user's own, a character's, a chat's
 export type LayerLevel = "shipped" | "global" | "character" | "chat";
 ```
 
+### `LeaveBuildFurtherReply`
+
+Result of pressing Leave it on a place in 'Could be built further': the place is dismissed from the list.
+
+```ts
+export interface LeaveBuildFurtherReply {
+  left: boolean;
+  place: { ref: string; id: string; name: string };
+}
+```
+
+### `LedgerBeat`
+
+One beat (or `end`) of a turn's outline, read from the window `turn.outlineWindow` names: its part name, first line as written, beat mark, weighty flag, people keys only, lock/version, hour and spot.
+
+```ts
+export interface LedgerBeat {
+  part: string;
+  order: number;
+  firstLine: string;
+  mode: BeatMode | null;
+  weighty: boolean;
+  people: string[];
+  locked: boolean;
+  version: number;
+  hour: string | null;
+  spot: string | null;
+}
+```
+
+### `LedgerFault`
+
+One engine fault line recorded via `friction` (`4.01-means.md` §4.11, task 4.70 (c)).
+
+```ts
+export interface LedgerFault {
+  id?: string;
+  surface: string;
+  needed: string;
+  instead?: string;
+  doneInPlace: string;
+  by: string;
+  at?: number;
+}
+```
+
+### `LedgerHour`
+
+A beat's hour read from `turn.hoursWindow` or recorded on the ledger.
+
+```ts
+export interface LedgerHour {
+  beat: string;
+  hour: string;
+  window: string | null;
+}
+```
+
+### `LedgerImprovised`
+
+One improvised change recorded during a turn, with who made it, what stood near, its box, its kind, and its review status (4.67).
+
+```ts
+export interface LedgerImprovised {
+  id: number;
+  op: string;
+  lane: string;
+  what: string;
+  who: string;
+  near: string | null;
+  box: string | null;
+  kind?: "detail" | "things" | "past" | "lore" | "commitments" | "facts" | null;
+  status?: "open" | "accepted" | "mended" | "struck";
+}
+```
+
+### `LedgerLandedOtherwise`
+
+What a person was told had landed otherwise than they played it (seam for 4.72).
+
+```ts
+export interface LedgerLandedOtherwise {
+  who: string;
+  characterId?: string;
+  what: string;
+}
+```
+
+### `LedgerMessage`
+
+The message that opened a turn and how the host sent it.
+
+```ts
+export interface LedgerMessage {
+  /** The player's message text; null where none was present. */
+  text: string | null;
+  /** The host's message id once tied; null before. */
+  id: string | null;
+  kind: TurnRunKind;
+  /** Whether the host asked for the reply whole rather than streamed. */
+  whole: boolean;
+  /** Who sent the message (name or id), as the host tagged it. */
+  speaker: string | null;
+  /** The host message id targeted by a swipe, regenerate, or continue. */
+  target: string | null;
+  /** The swipe index targeted, where the host named one. */
+  swipe: number | null;
+  /** The workflow or depth choice asked alongside the message, if any. */
+  workflow: string | null;
+  /** Feedback typed in the host's regenerate dialog, where separated. */
+  feedback: string | null;
+  /** When the request reached RPE, in milliseconds since 1970. */
+  received: number;
+}
+```
+
+### `LedgerNameEntry`
+
+Pre-resolved display name and optional Cast sheet link for a session or agent key appearing on the ledger.
+
+```ts
+export interface LedgerNameEntry {
+  displayName: string;
+  characterId?: string;
+  isUnderstudy?: boolean;
+}
+```
+
+### `LedgerObjection`
+
+A person's objection to what was settled for them (`cast.objections`, task 4.73 (d)).
+
+```ts
+export interface LedgerObjection {
+  id?: string;
+  who: string;
+  characterId?: string;
+  words: string;
+  status?: "open" | "kept" | "revised";
+  mode?: "kept" | "ask" | "revise";
+}
+```
+
+### `LedgerOutline`
+
+The turn's outline read from the shared window `turn.outlineWindow` names.
+
+```ts
+export interface LedgerOutline {
+  window: string;
+  present: boolean;
+  locked: boolean;
+  beats: LedgerBeat[];
+}
+```
+
+### `LedgerOverwrittenLater`
+
+A write that replaced a value a later turn had set (seam for 4.72).
+
+```ts
+export interface LedgerOverwrittenLater {
+  who: string;
+  turn: string;
+  what: string;
+}
+```
+
+### `LedgerOwedClosure`
+
+The piece that closed an owed item, with the turn that piece belongs to.
+
+```ts
+export interface LedgerOwedClosure {
+  piece: string;
+  run: string;
+  agent: string;
+  turn: string;
+  at: number;
+}
+```
+
+### `LedgerOwedItem`
+
+One item owed after a reply goes out, resolved against the chat's current path: an item closed by a turn that later leaves the path becomes open again.
+
+```ts
+export interface LedgerOwedItem {
+  item: string;
+  lane: string;
+  person: string | null;
+  status: "open" | "begun" | "closed";
+  closedBy: LedgerOwedClosure | null;
+}
+```
+
+### `LedgerPiece`
+
+One piece of work tagged with a turn: whose, woken by whom, state, who waits on it, deduplicated calls/tokens/spend/estimates, and time. Never carries trace records.
+
+```ts
+export interface LedgerPiece {
+  id: string;
+  run: string;
+  agent: string;
+  definition: string;
+  key: string | null;
+  plays: string | null;
+  operation: AgentOperation | null;
+  purpose: string | null;
+  job: string | null;
+  owed: boolean;
+  wokenBy: string | null;
+  window: string | null;
+  state: LedgerPieceState;
+  waitingOn: string[];
+  waitedOnBy: string[];
+  usage: Usage;
+  cutShort: number;
+  started: number;
+  ended: number | null;
+  ms: number;
+  error: string | null;
+}
+```
+
+### `LedgerPieceState`
+
+Where a piece of work tagged with a turn stands.
+
+```ts
+export type LedgerPieceState = "working" | "waiting" | "done" | "failed" | "stopped";
+```
+
+### `LedgerPromise`
+
+A Promise made by a turn, read directly from the store record and held nowhere in the ledger.
+
+```ts
+export interface LedgerPromise {
+  ref: string;
+  name: string;
+  kind: string;
+  settled: string | null;
+  owed: string[];
+  delivered: boolean;
+  at?: number;
+  begun?: boolean;
+  waitingConfirm?: boolean;
+  error?: string;
+}
+```
+
+### `LedgerReplyPart`
+
+One part of a turn's reply: who wrote it, which beats it tells, when it went out, its length, the words its writer ended with, and what was played for the user's character.
+
+```ts
+export interface LedgerReplyPart {
+  part: string;
+  order: number;
+  by: AgentRef | null;
+  beats: string[];
+  releasedAt: number | null;
+  length: number;
+  writerWords: string | null;
+  playedForUser: string | null;
+}
+```
+
+### `LedgerSaidToPerson`
+
+One line said by a lane to a person during a turn.
+
+```ts
+export interface LedgerSaidToPerson {
+  personKey: string;
+  personName: string;
+  characterId?: string;
+  fromKey: string;
+  fromName: string;
+  text: string;
+  at: number;
+}
+```
+
+### `LedgerSpeech`
+
+Words said between sessions (or into a shared window) during a turn.
+
+```ts
+export interface LedgerSpeech {
+  from: string;
+  to: string;
+  window: boolean;
+  text: string;
+  wait: boolean;
+  wake: boolean;
+  at: number;
+  run: string;
+}
+```
+
+### `LedgerSpot`
+
+A beat's or table's spot recorded on the ledger.
+
+```ts
+export interface LedgerSpot {
+  kind: "beat" | "table";
+  key: string;
+  spot: string;
+  beat: string | null;
+}
+```
+
+### `LedgerTrial`
+
+One named trial opened during a turn, with its owner, status (open, kept, or dropped), starting hour, purpose, whether it belongs to a table, and what it drew.
+
+```ts
+export interface LedgerTrial {
+  name: string;
+  who: string;
+  status: "open" | "kept" | "dropped";
+  at: string | null;
+  for: string | null;
+  table: boolean;
+  draws: LedgerTrialDraw[];
+}
+```
+
+### `LedgerTrialDraw`
+
+One draw or chance outcome recorded inside a turn's trial, kept on the ledger whether the trial was kept or dropped.
+
+```ts
+export interface LedgerTrialDraw {
+  op: string;
+  what: string;
+  result: string;
+  at?: string;
+}
+```
+
+### `LedgerTurnState`
+
+A turn's lifecycle state on its ledger: open until its reply is released, replied while anything is owed, settled when nothing is owed.
+
+```ts
+export type LedgerTurnState = "open" | "replied" | "settled";
+```
+
 ### `LetGoReply`
 
 Whether the turn was kept to go on with and is let go now: an attempt that saved nothing is dropped with its changes, and one whose reply went out in part keeps that reply.
@@ -7666,6 +9432,7 @@ export interface LevelNode {
   facts: LevelFact[];
   children: string[];
   parent: string | null;
+  promise?: { for: string | null; settled: string[]; owed: string[]; turn: TurnId; n: number };
   /** Where an entity is gone to another reality the chat holds, having travelled there from the one the tree is of: that reality's name. Left out where it is not away. */
   away?: string;
 }
@@ -7751,7 +9518,7 @@ export interface LiveBatch {
 One event as the live socket sends it: of a chat (or of ~jobs, ~user, or an address), numbered from 1 for each, of one of the kinds the socket carries, with that kind's data; an event of a kind declared with a key carries it.
 
 ```ts
-export type LiveEvent = { chat: string; seq: number; kind: "trace"; at: number; data: TraceRecord } | { chat: string; seq: number; kind: "delta"; at: number; data: TraceDelta } | { chat: string; seq: number; kind: "reply"; at: number; data: ReplyPiece } | { chat: string; seq: number; kind: "released"; at: number; data: ReplyReleased } | { chat: string; seq: number; kind: "state"; key: "state"; at: number; data: Record<string, never> } | { chat: string; seq: number; kind: "handler_failed"; at: number; data: { op: string; error: string; turn: string; change: number | null } } | { chat: string; seq: number; kind: "requests"; at: number; data: { waiting: number } } | { chat: string; seq: number; kind: "folder"; at: number; data: { turn: string; path: string } } | { chat: string; seq: number; kind: "job"; at: number; data: { job: JobRow } } | { chat: string; seq: number; kind: "empty_reply"; at: number; data: { turn: string; message: string; off: boolean } } | { chat: string; seq: number; kind: "turn_halted"; at: number; data: { turn: string; message: string | null; cause: "failed" | "stopped" | "limit" | "restart" } | { turn: string; gone: true } } | { chat: string; seq: number; kind: "talk"; at: number; data: { talk: string; say: "progress" | "thinking" | "content" | "finish" | "error"; text?: string; agent?: string; error?: JsonValue } } | { chat: string; seq: number; kind: "history_hide"; at: number; data: { state: "done" | "failed"; words?: string; hidden?: number; shown?: number } } | { chat: string; seq: number; kind: "world"; at: number; data: WorldChanged } | { chat: string; seq: number; kind: "build_job"; at: number; data: BuildJobChanged } | { chat: string; seq: number; kind: "extension"; at: number; data: ExtensionStatusReply };
+export type LiveEvent = { chat: string; seq: number; kind: "trace"; at: number; data: TraceRecord } | { chat: string; seq: number; kind: "delta"; at: number; data: TraceDelta } | { chat: string; seq: number; kind: "reply"; at: number; data: ReplyPiece } | { chat: string; seq: number; kind: "released"; at: number; data: ReplyReleased } | { chat: string; seq: number; kind: "state"; key: "state"; at: number; data: Record<string, never> } | { chat: string; seq: number; kind: "handler_failed"; at: number; data: { op: string; error: string; turn: string; change: number | null } } | { chat: string; seq: number; kind: "requests"; at: number; data: { waiting: number } } | { chat: string; seq: number; kind: "folder"; at: number; data: { turn: string; path: string } } | { chat: string; seq: number; kind: "job"; at: number; data: { job: JobRow } } | { chat: string; seq: number; kind: "empty_reply"; at: number; data: { turn: string; message: string; off: boolean } } | { chat: string; seq: number; kind: "turn_halted"; at: number; data: { turn: string; message: string | null; cause: "failed" | "stopped" | "limit" | "restart" } | { turn: string; gone: true } } | { chat: string; seq: number; kind: "talk"; at: number; data: { talk: string; say: "progress" | "thinking" | "content" | "finish" | "error"; text?: string; agent?: string; error?: JsonValue } } | { chat: string; seq: number; kind: "whole_files"; at: number; data: { waiting: boolean } } | { chat: string; seq: number; kind: "history_hide"; at: number; data: { state: "done" | "failed"; words?: string; hidden?: number; shown?: number } } | { chat: string; seq: number; kind: "world"; at: number; data: WorldChanged } | { chat: string; seq: number; kind: "build_job"; at: number; data: BuildJobChanged } | { chat: string; seq: number; kind: "extension"; at: number; data: ExtensionStatusReply };
 ```
 
 ### `LiveMessage`
@@ -7770,6 +9537,19 @@ The first and the last number of the events the hub dropped before a batch, for 
 export interface LiveMissed {
   from: number;
   to: number;
+}
+```
+
+### `LiveRunsReply`
+
+Runs currently live or waiting (including `RunView.waiting` on carry/held), recorded waits across restarts, and current `watchLive` / `watchTaskGraph` summaries.
+
+```ts
+export interface LiveRunsReply {
+  runs: RunView[];
+  waits: WaitView[];
+  live: LiveWatchSummary[];
+  tasks: TaskGraphNodeSummary[];
 }
 ```
 
@@ -7803,6 +9583,19 @@ What became of his words: at-work, heard at the session's next request; inbox, t
 ```ts
 export interface LiveTold {
   became: "at-work" | "inbox" | "woken" | "window" | null;
+}
+```
+
+### `LiveWatchSummary`
+
+Compact snapshot of a conversation's `pi.live` document from `harness.watches.watchLive`, including retry backoff, waiting/active tool slots, and newest run failure.
+
+```ts
+export interface LiveWatchSummary {
+  run: string;
+  retry?: { attempt: number; at: number; error: string };
+  tools: ({ callId: string; name: string; status: "pending" | "running" | "sleeping" | "waiting" | "done" })[];
+  failure?: { taskId: number; reason: string; detail?: string };
 }
 ```
 
@@ -8691,6 +10484,31 @@ export interface MissingPermissionShown {
 }
 ```
 
+### `ModelChoice`
+
+One model offered by a connection's provider, by id and display name.
+
+```ts
+export interface ModelChoice {
+  id: string;
+  name: string;
+}
+```
+
+### `ModelCost`
+
+A model's price in US dollars per million tokens, and where it came from.
+
+```ts
+export interface ModelCost {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  from: "user" | "pi" | "earlier" | "connection";
+}
+```
+
 ### `ModelFigure`
 
 A figure of a model the Connections page asks for where nobody has given it.
@@ -8706,13 +10524,13 @@ One limit of a model, in tokens, and where it came from.
 ```ts
 export interface ModelLimit {
   tokens: number;
-  from: "user" | "pi" | "connection";
+  from: "user" | "pi" | "earlier" | "connection";
 }
 ```
 
 ### `ModelLimits`
 
-A model's limits as RPH uses them, each found on its own: the user's entry, else pi's catalog, else what the connection's server reported; null where nobody knows it; whether it takes audio and video, the user's entry else the server's report, never asked for (a request passed through that carries one the model is said to take none of is refused); and the figures nobody has given, in the order the page asks for them.
+A model's limits as RPH uses them, each found on its own: the user's entry, else pi's catalog, else an earlier catalog, else what the connection's server reported; null where nobody knows it; whether it takes audio and video; its price; and the figures nobody has given, in the order the page asks for them.
 
 ```ts
 export interface ModelLimits {
@@ -8721,13 +10539,14 @@ export interface ModelLimits {
   pictures: ModelPictures | null;
   audio: ModelMedia | null;
   video: ModelMedia | null;
+  cost: ModelCost | null;
   asked: ModelFigure[];
 }
 ```
 
 ### `ModelLimitsEntry`
 
-A model's figures as entered or reported: its context window and its longest answer, in tokens, and whether it takes pictures, audio and video.
+A model's figures as entered or reported: its context window and its longest answer, in tokens, whether it takes pictures, audio and video, and its price.
 
 ```ts
 export interface ModelLimitsEntry {
@@ -8736,6 +10555,7 @@ export interface ModelLimitsEntry {
   pictures?: boolean;
   audio?: boolean;
   video?: boolean;
+  cost?: { input: number; output: number; cacheRead?: number; cacheWrite?: number };
 }
 ```
 
@@ -8757,7 +10577,7 @@ Whether a model takes pictures, and where that came from.
 ```ts
 export interface ModelPictures {
   takes: boolean;
-  from: "user" | "pi" | "connection";
+  from: "user" | "pi" | "earlier" | "connection";
 }
 ```
 
@@ -8798,6 +10618,61 @@ export interface MoveProblem {
   kind: "unread" | "malformed" | "twice" | "loop" | "missing";
   /** For `unread`, the parser's words; for `missing`, the file the move ends at; for `malformed` of the list's `moves` or `splits`, that key; null otherwise. */
   detail: string | null;
+}
+```
+
+### `NextMessageAnswerAsk`
+
+The player's answer to the next-message chip: wait for owed work to finish, or go on now (stopping active owed pieces at their next request), optionally saving the choice as turn.onNextMessage.
+
+```ts
+export interface NextMessageAnswerAsk {
+  /** Whether to wait until owed work finishes or go on now. */
+  choice: "wait" | "go on";
+  /** When true, writes turn.onNextMessage at the chat level so this choice runs every time. */
+  remember?: boolean;
+}
+```
+
+### `NextMessageAnswerReply`
+
+Whether the answer reached a waiting next-message gate.
+
+```ts
+export interface NextMessageAnswerReply {
+  answered: boolean;
+  state: "answered" | "none";
+}
+```
+
+### `NextMessagePendingShown`
+
+A chat's pending next-message gate while an earlier turn's owed work is still being recorded.
+
+```ts
+export interface NextMessagePendingShown {
+  /** The gate's identifier. */
+  id: string;
+  /** Whether the gate is asking the player or holding the message until owed work finishes. */
+  state: "asking" | "waiting";
+  /** What is still owed, by lane. */
+  owed: string[];
+  /** How many unrecorded replies the record is behind. */
+  behind: number;
+  /** Turns with active owed work. */
+  turns: TurnId[];
+  /** When the gate opened, in milliseconds since 1970. */
+  askedAt: number;
+}
+```
+
+### `NextMessageReply`
+
+The chat's current next-message gate, or null when no message is waiting on owed work.
+
+```ts
+export interface NextMessageReply {
+  pending: NextMessagePendingShown | null;
 }
 ```
 
@@ -8920,6 +10795,29 @@ Something a run's lead was not given, as a fact its briefing told: pictures its 
 export type NotGiven = { what: "pictures" | "parts"; messages: number[]; count: number } | { what: "world-state" | "on-stage"; error: string };
 ```
 
+### `ObjectionActionAsk`
+
+The player's decision on a person's objection when `cast.objections` is `ask`: keep it as theirs (`keep`) or have that part written again (`revise`).
+
+```ts
+export interface ObjectionActionAsk {
+  action: "keep" | "revise";
+}
+```
+
+### `ObjectionActionReply`
+
+The settled state of a person's objection after the player's decision.
+
+```ts
+export interface ObjectionActionReply {
+  id: string;
+  who: string;
+  words: string;
+  status: "open" | "kept" | "revised";
+}
+```
+
 ### `OffRpeShown`
 
 A chat that was on today and was on none of RPE's connections when the run read it, as it stands now: the connection it is pinned to in Lumiverse (null: none, so it follows the one active for you) and its name; where none, the connection active for you now with its name and whether it is one of RPE's; whether RPE has played it; and whether it is on RPE now (pinned to one of RPE's connections, or pinned to none while the one active for you is one of RPE's). Your step, in Lumiverse: choose one of RPE's connections for it.
@@ -9018,6 +10916,21 @@ export interface PartPreviewReply {
   text?: string;
   missing: string[];
   problems: { line?: number; message: string }[];
+}
+```
+
+### `PartSpend`
+
+One part of a model call's request as its provider counted it: total sent, read from cache, written to cache, and its share of the call's cost.
+
+```ts
+export interface PartSpend {
+  part: RequestPartKind;
+  name?: string;
+  tokens: number;
+  cacheRead: number;
+  cacheWrite: number;
+  cost?: number;
 }
 ```
 
@@ -9151,6 +11064,27 @@ export interface PersonAsk {
 }
 ```
 
+### `PictureTestReply`
+
+Result of drawing a test picture on the configured picture connection and model: drawn details or why none came in RPE's own words.
+
+```ts
+export type PictureTestReply = { ok: true; status: "drawn"; connection: string; model: string; count: number; mimeType?: string } | { ok: false; status: "none"; error: string } | { ok: false; status: "failed"; code: "draws_none" | "unknown_model" | "takes_no_pictures" | "connection_gone" | "connection_waits" | "secrets_unread" | "no_key" | "no_signin" | "signin_unrenewed" | "signin_store" | "redirected" | "writes_none" | "too_big" | "failed" | "no_picture" | "stopped"; error: string };
+```
+
+### `PieceTraceReply`
+
+One piece's trace records alone, read on demand by piece id.
+
+```ts
+export interface PieceTraceReply {
+  piece: string;
+  run: string;
+  agent: string;
+  trace: TraceRecord[];
+}
+```
+
 ### `PlaceBase`
 
 What the place is and looks like, in the words that stand: the Author's or the player's own, or, until one is written, the world's. `world` says whose; `older`: an entry bound to the place changed, went or was bound since the base was drawn.
@@ -9221,7 +11155,7 @@ export interface PlaceFactRow {
   beat: PlaceBeatRef | null;
   precision: "exact" | "approximate" | "vague" | "unknown" | null;
   standing: "established" | "proposed" | "assumed" | null;
-  source: "prose" | "lore" | "author" | "gm" | "character" | "player" | "import" | "default" | "invented" | null;
+  source: "prose" | "lore" | "author" | "gm" | "character" | "player" | "import" | "default" | "improvised" | null;
   by: string | null;
 }
 ```
@@ -9259,6 +11193,21 @@ export interface PlaceKnownRow {
 }
 ```
 
+### `PlacePromise`
+
+An outstanding Promise mark on a place: what it was made for, what is settled, what of the engine's standard is still owed, which turn made it, and the world_apply deliver call.
+
+```ts
+export interface PlacePromise {
+  for: string | null;
+  settled: string[];
+  owed: string[];
+  turn: TurnId;
+  n: number;
+  call: string;
+}
+```
+
 ### `PlaceRecord`
 
 A place's record, at the chat's newest turn or as it stood at one of its turns, in its nine parts: its sources, its base, what the story changed there since, its features, who and what is here, its ways, its access and state, its history and who knows of it.
@@ -9285,6 +11234,7 @@ export interface PlaceRecord {
   access: { entry: PlaceEntry | null; light: "lit" | "dark" | null; facts: { items: PlaceFactRow[]; more: number }; doors: ({ at: number[]; state: "open" | "closed" | "locked" })[] };
   history: { items: ({ beat: string; text: string | null; message: number | null; turn: TurnId })[]; more: number };
   known: PlaceKnownRow[];
+  promise?: PlacePromise | null;
 }
 ```
 
@@ -9300,6 +11250,7 @@ export interface PlaceRow {
   kind: "place" | "room" | "spot" | "venue";
   grid: boolean;
   made: boolean;
+  promised?: boolean;
 }
 ```
 
@@ -9509,7 +11460,7 @@ export interface PromptTurnShown {
 
 ### `ProviderOffer`
 
-A provider the Connections page offers, how its connections may sign their calls, the APIs it speaks, whether a connection of it must give its address, and whether it makes embeddings (for a connection that signs with a key or with nothing; one signed in makes none).
+A provider the Connections page offers, how its connections may sign their calls, the APIs it speaks, whether a connection of it must give its address, what it can do (embed, draw, classify, write), and any extra settings it asks beside a key.
 
 ```ts
 export interface ProviderOffer {
@@ -9519,6 +11470,22 @@ export interface ProviderOffer {
   apis: string[];
   needsBaseUrl: boolean;
   embeds: boolean;
+  draws: boolean;
+  classifies: boolean;
+  writes: boolean;
+  settings: ProviderSetting[];
+}
+```
+
+### `ProviderSetting`
+
+A non-secret value a provider asks beside a key.
+
+```ts
+export interface ProviderSetting {
+  name: string;
+  label: string;
+  about?: string;
 }
 ```
 
@@ -9550,19 +11517,32 @@ One place a prune takes from: a turn folder's snapshots, a closed session (its s
 
 ```ts
 export interface PruneItem {
-  kind: "turn-folder" | "session" | "standing-session" | "chat" | "window" | "suggestions" | "note-versions" | "chat-rows" | "derived-rows" | "workspace-file" | "job-session" | "empty-folder" | "backup";
+  kind: "turn-folder" | "session" | "earlier-store" | "standing-session" | "chat" | "window" | "suggestions" | "note-versions" | "chat-rows" | "derived-rows" | "workspace-file" | "job-session" | "empty-folder" | "backup";
   path: string;
   files: number;
   bytes: number;
 }
 ```
 
-### `PruneWhat`
+### `PruneSpared`
 
-What a prune takes: a chat's old turn folders (turns), its sessions' files whatever is kept (sessions; never a standing session nor a scene's shared window), a deleted chat's other files (chat), one scene's or the chat's own shared window he names by its folder (window), a backup (backup), decided suggestions (suggestions) and note versions (versions) past what is kept, a deleted chat's rows (rows), a chat's derived rows (derived); by its setting, closed sessions past Closed sessions kept (closed-sessions), workspace files past their days (workspace), jobs of no chat's sessions past their days (job-sessions), empty folders RPE drew (empty-folders); or every kind by its setting at once (tidy).
+A session spared during prune planning (for example because work is under way in its chat or an earlier store is uncarried).
 
 ```ts
-export type PruneWhat = "turns" | "sessions" | "chat" | "window" | "backup" | "suggestions" | "versions" | "rows" | "derived" | "closed-sessions" | "workspace" | "job-sessions" | "empty-folders" | "tidy";
+export interface PruneSpared {
+  session: string;
+  why: "working" | "held" | "uncarried" | "unwritten";
+  sessions: string[];
+  jobs: string[];
+}
+```
+
+### `PruneWhat`
+
+What a prune takes: a chat's old turn folders (turns), its sessions' files whatever is kept (sessions; never a standing session nor a scene's shared window), carried earlier per-session databases (earlier-stores; never uncarried ones), a deleted chat's other files (chat), one scene's or the chat's own shared window he names by its folder (window), a backup (backup), decided suggestions (suggestions) and note versions (versions) past what is kept, a deleted chat's rows (rows), a chat's derived rows (derived); by its setting, closed sessions past Closed sessions kept (closed-sessions), workspace files past their days (workspace), jobs of no chat's sessions past their days (job-sessions), empty folders RPE drew (empty-folders); or every kind by its setting at once (tidy).
+
+```ts
+export type PruneWhat = "turns" | "sessions" | "earlier-stores" | "chat" | "window" | "backup" | "suggestions" | "versions" | "rows" | "derived" | "closed-sessions" | "workspace" | "job-sessions" | "empty-folders" | "tidy";
 ```
 
 ### `QuestClosedRow`
@@ -9737,7 +11717,7 @@ export type RehearsalShown = { state: "none" } | { state: "running"; since: numb
 
 ### `Release`
 
-The reply's release: whose text, in which form, the file for a file released, its length, and for the reply draft released its parts' names in the order they were sent.
+The reply's release: whose text, in which form, the file for a file released, its length, for the reply draft released its parts' names in the order they were sent, and any pictures drawn to go with the reply.
 
 ```ts
 export interface Release {
@@ -9746,6 +11726,7 @@ export interface Release {
   path?: string;
   length: number;
   parts?: string[];
+  pictures?: string[];
 }
 ```
 
@@ -9761,7 +11742,7 @@ export interface RepliesReply {
 
 ### `ReplyLine`
 
-The line under one reply, by the swipe shown: whether RPE played it (false: made without RPE, no turn tied to it), whether it is an empty reply (nothing written in it, as Lumiverse keeps one when a generation fails or is stopped before its first word with thinking already shown; never played), the old engine that played a carried one, its turn, the joined form where that turn was a continue's held turn joined to another (the line is then the joined turn's), the world's date and time at the turn's end and the place his character was in (null where the clock was never set, or no place holds him), each lane's changes, the turn's marks, and, where the turn's record of the reply was not finished (its newest run failed, reached a limit or was stopped once the reply had begun to go out), why in the reply-errors part's words and whether Settle now settles it (the turn is the newest of the chat's own on its path and no run of the chat goes on).
+The line under one reply, by the swipe shown: whether RPE played it (false: made without RPE, no turn tied to it), whether it is an empty reply (nothing written in it, as Lumiverse keeps one when a generation fails or is stopped before its first word with thinking already shown; never played), the old engine that played a carried one, its turn, the joined form where that turn was a continue's held turn joined to another (the line is then the joined turn's), the world's date and time at the turn's end and the place his character was in (null where the clock was never set, or no place holds him), each lane's changes, the turn's marks, any pictures released with the reply, and, where the turn's record of the reply was not finished (its newest run failed, reached a limit or was stopped once the reply had begun to go out), why in the reply-errors part's words and whether Settle now settles it (the turn is the newest of the chat's own on its path and no run of the chat goes on).
 
 ```ts
 export interface ReplyLine {
@@ -9775,9 +11756,24 @@ export interface ReplyLine {
   place: string | null;
   lanes: LaneShown[];
   marks: { kind: string }[];
+  pictures: ReplyPicture[];
   unfinished: { why: string; settle: boolean } | null;
   /** Where the reply's turn stopped before it finished and its work can be gone on with: the turn as RPH keeps it, which the line offers to go on with in place of why its record was not finished. */
   halted: HaltedTurn | null;
+}
+```
+
+### `ReplyPicture`
+
+One picture released with a reply: its path, the authenticated route serving its bytes, its media type, and its pixel size where known.
+
+```ts
+export interface ReplyPicture {
+  path: string;
+  route: string;
+  mimeType: string;
+  width?: number;
+  height?: number;
 }
 ```
 
@@ -10128,6 +12124,7 @@ export interface RuleView {
   inForce: boolean;
   why?: "off" | "needs" | "example" | "broken" | "judge";
   judge?: "part" | "yes" | "connection";
+  classifier?: "part" | "connection" | "classifies_none" | "unknown_model";
   replaces: { level: LayerLevel; path: string }[];
   /** The skills whose whole text follows the rule's own, by name; absent where it names none. */
   skills?: string[];
@@ -10143,7 +12140,7 @@ export interface RunOutcome {
   status: "released" | "no-reply" | "stopped" | "limit" | "failed";
   released: boolean;
   limit?: LimitHit;
-  error?: { code: "no-reply" | "limit" | "provider" | "stopped" | "failed" | "no-definition" | "no-tags" | "hook" | "resume"; resume?: ResumeRefusal; hook?: string; limit?: LimitHit; detail?: string; agent?: string; text?: string; broke?: { failure: CallFailureKind; tries: number; category?: string; connection?: string } };
+  error?: { code: "no-reply" | "limit" | "provider" | "stopped" | "failed" | "no-definition" | "no-tags" | "hook" | "resume" | "closed"; resume?: ResumeRefusal; hook?: string; limit?: LimitHit; detail?: string; agent?: string; text?: string; broke?: { failure: CallFailureKind; tries: number; category?: string; connection?: string } };
   usage: Usage;
 }
 ```
@@ -10178,12 +12175,14 @@ export interface RunShown {
   intentRecord: string | null;
   timings: TurnMoments;
   usage: Usage;
+  /** True when this run's usage row was recorded before money was stored. */
+  preBuildUsage?: true;
   /** What this run sent to the chat. */
   reply: ReplySoFar;
   /** What Lumiverse saved for it where that is not what was released (beyond the prefill in front and a continue's join): the saved text whole, beside `reply`; null where it is the same, or nothing is saved yet. */
   saved: string | null;
   /** Why the reply failed, when it did. */
-  error: { code: "no-reply" | "limit" | "provider" | "stopped" | "failed" | "no-definition" | "no-tags" | "hook" | "resume"; resume?: ResumeRefusal; hook?: string; limit?: LimitHit; detail?: string; agent?: string; text?: string; broke?: { failure: CallFailureKind; tries: number; category?: string; connection?: string } } | null;
+  error: { code: "no-reply" | "limit" | "provider" | "stopped" | "failed" | "no-definition" | "no-tags" | "hook" | "resume" | "closed"; resume?: ResumeRefusal; hook?: string; limit?: LimitHit; detail?: string; agent?: string; text?: string; broke?: { failure: CallFailureKind; tries: number; category?: string; connection?: string } } | null;
   /** What stopped it where it stood; null for neither a limit nor the hold. */
   stoppedBy: StoppedBy | null;
   /** What went out as its reply is the Author's last plain text, sent by the setting `reply.lastText` in place of the error line. */
@@ -10199,10 +12198,10 @@ export interface RunShown {
 
 ### `RunSource`
 
-Where one of what an agent runs on comes from: its own setting (`agents.<definition>.connection`, `.model` or `.effort`, at the nearest level that sets it); the profile in force, by the row of its table that named it (`profiles.<profile>.<selector>`, the selector a definition's name, `lane:<lane>`, `tier:<tier>` or `*`); its connection's effort setting (`connections.<connection>.effort`, effort only); its definition's header; the user's default connection (connection only); the connection's own model or effort; or the provider's own (effort only).
+Where one of what an agent runs on comes from: a connection given outright; a key of the agent's files; a profile; its connection's effort setting; its own setting or definition header; the user's default connection; the connection's own model or effort; or the provider's own.
 
 ```ts
-export type RunSource = { by: "setting" } | { by: "profile"; profile: string; selector: string } | { by: "connection-setting" } | { by: "definition" } | { by: "default" } | { by: "connection" } | { by: "provider" };
+export type RunSource = { by: "given" } | { by: "key"; source: DefinitionKeySource; ours: boolean } | { by: "setting" } | { by: "profile"; profile: string; selector: string; section?: string; path?: string; line?: number } | { by: "connection-setting" } | { by: "definition" } | { by: "default" } | { by: "connection" } | { by: "provider" };
 ```
 
 ### `RunUsage`
@@ -10216,6 +12215,31 @@ export interface RunUsage {
   agents: { agent: AgentRef; usage: Usage }[];
   operations?: { operation: AgentOperation; usage: Usage }[];
 }
+```
+
+### `RunView`
+
+A run currently live in RPH: its scope, kind, agents, start time, hold state, working standing sessions, and what it waits on while carry or database access settles.
+
+```ts
+export interface RunView {
+  run: string;
+  scope: RunScope;
+  what: "turn" | "job" | "talk" | "stretch";
+  agents: AgentRef[];
+  started: number;
+  held: boolean;
+  sessions: SessionAtWork[];
+  waiting?: RunWait;
+}
+```
+
+### `RunWait`
+
+What a run waits on now: the carry of its chat's earlier databases (`carry`), or another process reading its chat's database (`held`), and since when it waits.
+
+```ts
+export type RunWait = { on: "carry"; since: number; root: string; of: number; done: number; bytes: number } | { on: "held"; since: number };
 ```
 
 ### `Sampling`
@@ -10260,6 +12284,22 @@ export interface Scope {
 }
 ```
 
+### `SeatUnkept`
+
+Why a session's database could not be opened or carried, as a code and its data.
+
+```ts
+export interface SeatUnkept {
+  code: "seat_copy_failed" | "seat_behind" | "seat_migration_refused" | "seat_unopened" | "seat_uncarried" | "seat_changed_in_copy" | "seat_carry_pending" | "seat_held" | "seat_carried_in_part";
+  path?: string;
+  to?: string;
+  version?: number;
+  current?: number;
+  cause?: string;
+  lines?: { [key: string]: number };
+}
+```
+
 ### `SentItem`
 
 One item an agent was handed as it started: its name, its size in tokens by RPH's own estimate, and who chose it: its definition's given, the call that started it, a file pinned for it, its definition's opening, or an item given again as a message continues the agent, its text having changed.
@@ -10269,6 +12309,29 @@ export interface SentItem {
   name: string;
   tokens: number;
   from: "definition" | "caller" | "pin" | "opening" | "again";
+}
+```
+
+### `ServerSignInStart`
+
+What starting an MCP server sign-in came to: renewed at once, waiting on origins whose mcp-sign-in switch is not on, or an open flow with the authorization address to open and the redirect URI.
+
+```ts
+export type ServerSignInStart = { signedIn: true } | { waits: string[] } | { flow: string; url: string; redirect: string };
+```
+
+### `ServerSignInState`
+
+Where signing in to an MCP server stands: whether a sign-in is needed, whether signed in, until when tokens hold, any open flow, why the last flow ended without signing in, and each origin its sign-in calls with that origin's switch state.
+
+```ts
+export interface ServerSignInState {
+  needed: boolean;
+  signedIn: boolean;
+  until: number | null;
+  flow: string | null;
+  ended: string | null;
+  calls: ({ origin: string; state: "on" | "waiting" | "off" })[];
 }
 ```
 
@@ -10365,6 +12428,22 @@ export interface Session {
 }
 ```
 
+### `SessionAtWork`
+
+A standing session working in a run now: its key, agent handle, lane, tier, current state, stretch id, and when its stretch began.
+
+```ts
+export interface SessionAtWork {
+  key: string;
+  agent: string;
+  agentLane?: string;
+  tier?: string;
+  state: "working" | "waiting" | "listening" | "paused";
+  stretch: string;
+  since: number;
+}
+```
+
 ### `SessionClosed`
 
 A session he closed: the session as it now stands, the scene of the story record closed with it, and the id of his change that closed the scene, which his Undo takes (both null where the record held no scene open).
@@ -10411,6 +12490,49 @@ export interface SessionControlled {
 }
 ```
 
+### `SessionControlReply`
+
+Outcome of pausing, resuming, or stopping a standing session.
+
+```ts
+export interface SessionControlReply {
+  key: string;
+  displayName: string;
+  done: boolean;
+}
+```
+
+### `SessionLetGoAsk`
+
+Let named items of a standing session's window go, or hand off to a fresh window with a note (zero model calls).
+
+```ts
+export interface SessionLetGoAsk {
+  names?: string[];
+  handoff?: boolean;
+  note?: string;
+  why?: string;
+}
+```
+
+### `SessionLetGoReply`
+
+Outcome of letting items go or handing off a standing session's window.
+
+```ts
+export interface SessionLetGoReply {
+  ok: boolean;
+  key: string;
+  displayName: string;
+  action: "let_go" | "handoff";
+  names?: string[];
+  kept?: string[];
+  tokens?: number;
+  why?: string;
+  name?: string;
+}
+```
+
 ### `SessionOne`
 
 A session as it now stands.
@@ -10418,6 +12540,16 @@ A session as it now stands.
 ```ts
 export interface SessionOne {
   session: SessionShown;
+}
+```
+
+### `SessionPauseAsk`
+
+Pause a standing session, or let it go on (`go: true`).
+
+```ts
+export interface SessionPauseAsk {
+  go?: boolean;
 }
 ```
 
@@ -10457,6 +12589,30 @@ export interface SessionReply {
 }
 ```
 
+### `SessionSayAsk`
+
+The user's word to one standing session.
+
+```ts
+export interface SessionSayAsk {
+  text: string;
+  wake?: boolean;
+  urgent?: boolean;
+}
+```
+
+### `SessionSayReply`
+
+What became of the user's word to a standing session.
+
+```ts
+export interface SessionSayReply {
+  key: string;
+  displayName: string;
+  became: "at-work" | "inbox" | "woken" | "window" | null;
+}
+```
+
 ### `SessionShown`
 
 A session as the Sessions page shows it: a scene's, a sub-agent's run, a job's run, a talk thread, or a standing session of the chat (its root, keyed by what it plays); open or closed, the turn that closed it (for his own close, the chat's newest turn when he closed it), when it was closed and what closed it (you, a turn's scene change, RPE's own close, the end of its run or of its job), a compaction asked for that waits for its next turn, and, for a scene's, the id of the story record's scene it was opened for.
@@ -10480,11 +12636,56 @@ export interface SessionShown {
   closedHow?: "user" | "turn" | "host" | "run" | "job";
   from?: { chat: string; session: string; turn: string };
   live?: true;
+  unkept?: SeatUnkept;
   turns: number;
   compactAsked?: true;
   held?: { hook: string; reason: string };
   hooked?: string;
   scene?: string;
+  /** Human-readable name for a standing session: the played person's name, Your character's understudy, or the lane's canonical name. */
+  displayName?: string;
+  /** Cast character id for linking to the person's sheet. */
+  characterId?: string;
+  /** True when this session plays the user's own character. */
+  isUnderstudy?: boolean;
+}
+```
+
+### `SessionTidyAsk`
+
+Ask a standing session to put itself in order (ask or hand), or preview what it would do.
+
+```ts
+export interface SessionTidyAsk {
+  how?: "ask" | "hand";
+  preview?: boolean;
+}
+```
+
+### `SessionTidyReply`
+
+Preview or result of putting one standing session in order.
+
+```ts
+export interface SessionTidyReply {
+  preview: boolean;
+  how: "ask" | "hand";
+  key: string;
+  displayName: string;
+  role: "person" | "head" | "author";
+  tokens?: number;
+  tellTokens?: number | null;
+  largest?: { name: string; what: string; tokens: number }[];
+  handItems?: string[];
+  handPieces?: string[];
+  handTokens?: number;
+  handMode?: "let_go" | "handoff" | "none";
+  calls?: number;
+  estimatedTokens?: number;
+  action?: "let_go" | "handoff" | "tidy" | "none";
+  names?: string[];
+  became?: "at-work" | "inbox" | "woken" | "window" | null;
+  purpose?: "tidy";
 }
 ```
 
@@ -10513,11 +12714,11 @@ export interface SessionUncompactAsk {
 
 ### `SetFor`
 
-What a setting set for one connection, one agent, one row of a profile or one standing session at a time is set for here: a connection, an agent definition, a profile's row or a session; the name, id or key its key writes (a profile's row: the profile and the selector, joined by a dot; a session: its key, `character:<id>` or `ensemble:<key>`); the name the page shows; whether one is in force now by that name (a profile's row: its selector is `*` or a definition in force; a session: always, since one is listed only where a file sets it); and, for a key with more than one name, each name in turn (the profile, then the selector).
+What a setting set for one connection, one agent, one row of a profile, one standing session or one tool at a time is set for here: a connection, an agent definition, a profile's row, a session or a tool; the name, id or key its key writes; the name the page shows; whether one is in force now by that name; and, for a key with more than one name, each name in turn.
 
 ```ts
 export interface SetFor {
-  kind: "connection" | "definition" | "profile" | "standing";
+  kind: "connection" | "definition" | "profile" | "standing" | "tool";
   key: string;
   name: string;
   known: boolean;
@@ -10525,9 +12726,21 @@ export interface SetFor {
 }
 ```
 
+### `SettingsCarry`
+
+Carries per-agent keys still set in a level's config file into the agents' own files or profile folders: every carriable key of the chat's levels (or global levels when `chat` is omitted), or one specific `level` and/or `key`.
+
+```ts
+export interface SettingsCarry {
+  chat?: string | null;
+  level?: LayerLevel;
+  key?: string;
+}
+```
+
 ### `SettingsReply`
 
-Each section of the page in order with one line on it; each level's config file, farthest first, with what is wrong with one that cannot be read (its settings are then passed over); every setting; and the install's facts.
+Each section of the page in order with one line on it; each level's config file, farthest first, with what is wrong with one that cannot be read (its settings are then passed over); every setting; any per-agent keys set in a config file where they are no longer read; and the install's facts.
 
 ```ts
 export interface SettingsReply {
@@ -10535,6 +12748,7 @@ export interface SettingsReply {
   sections: { title: string; about: string }[];
   files: ({ level: LayerLevel; file: string; problem: string | null })[];
   settings: SettingView[];
+  unread: UnreadSetting[];
   facts: InstallFact[];
 }
 ```
@@ -10624,6 +12838,8 @@ export interface SettingView {
   takes: Takes;
   /** What it takes, in words. */
   takesWords: string;
+  /** Plain-word labels for each choice of a oneOf setting, by value. */
+  values?: { [key: string]: string };
   /** What no value means, where the default is none or `~` may be set. */
   none: string | null;
   /** What holds where no level sets it, where that is not what `~` means: a definition's own value for one set per agent. */
@@ -10712,12 +12928,14 @@ export interface SheetSettingsEdited {
 
 ### `SignInStart`
 
-A sign-in started: its flow, to finish with what the user pastes back or to cancel; the address the user opens to sign in; and what to know first.
+A sign-in started: its flow, the address the user opens to sign in, what he pastes back (or null when the flow finishes by itself), any device code to enter, and what to know first.
 
 ```ts
 export interface SignInStart {
   flow: string;
   url: string;
+  paste: "code" | "address" | null;
+  code?: string;
   note: string;
 }
 ```
@@ -10728,11 +12946,35 @@ Where a provider's sign-in stands: signed in or not, until when its token holds 
 
 ```ts
 export interface SignInState {
-  provider: "anthropic" | "openai";
+  provider: string;
   signedIn: boolean;
   until: number | null;
   flow: string | null;
   ended: string | null;
+}
+```
+
+### `SkillLayBody`
+
+Lays a skill before everyone who plays, leads, settles, tells or reads people (`always` in `_tier.cast`, `director`, `co-writer`, `narrator`, `editor`, and `listed` in `_all`, at `level`).
+
+```ts
+export interface SkillLayBody {
+  chat?: string | null;
+  level: "global" | "character" | "chat";
+  skill: string;
+}
+```
+
+### `SkillLayReply`
+
+Files written by laying a skill before the cast.
+
+```ts
+export interface SkillLayReply {
+  skill: string;
+  level: LayerLevel;
+  files: string[];
 }
 ```
 
@@ -10806,6 +13048,21 @@ A stretch of a model's own writing, in milliseconds since 1970: from its first t
 export interface Span {
   from: number;
   to: number | null;
+}
+```
+
+### `SplitOverrideChoice`
+
+One header line of a whole-file definition overridden by a profile or a connection's effort setting in some chat: carried only on the user's explicit choice, warning that as a key it stands over both.
+
+```ts
+export interface SplitOverrideChoice {
+  key: "connection" | "effort";
+  field: "model" | "effort";
+  value: string;
+  chats: string[];
+  by: "profile" | "connection-effort" | "both";
+  warning: string;
 }
 ```
 
@@ -10921,6 +13178,26 @@ export interface StageTurn {
 }
 ```
 
+### `StandingHoldingReply`
+
+What one standing session currently holds in its window, largest first.
+
+```ts
+export interface StandingHoldingReply {
+  key: string;
+  displayName: string;
+  characterId?: string;
+  isUnderstudy?: boolean;
+  tokens: number;
+  count: number;
+  tellTokens?: number;
+  atWork: boolean;
+  on?: string;
+  lastTidyAt?: number;
+  items: HeldWindowItemShown[];
+}
+```
+
 ### `StandingKept`
 
 A standing session of a chat, as the Storage page lists it: its folder and what it holds (its database apart), and what RPH says of it, each null where RPH lists no session of that folder. It lives as long as its chat.
@@ -10952,9 +13229,45 @@ export interface StandingKept {
 }
 ```
 
+### `StandingSessionsReply`
+
+The chat's standing sessions ordered people first, then heads, the Author last.
+
+```ts
+export interface StandingSessionsReply {
+  sessions: StandingSessionSummary[];
+}
+```
+
+### `StandingSessionSummary`
+
+One standing session of a chat for the Sessions page: human display name, sheet link, current activity, token size, tell threshold, largest items, and last tidy time.
+
+```ts
+export interface StandingSessionSummary {
+  key: string;
+  session: string;
+  definition: string;
+  plays?: string;
+  displayName: string;
+  characterId?: string;
+  isUnderstudy?: boolean;
+  role: "person" | "head" | "author";
+  state: "idle" | "working" | "waiting" | "listening" | "paused";
+  atWork: boolean;
+  doing: string | null;
+  tokens: number;
+  tellTokens: number | null;
+  largest: ({ name: string; kind: string; what: string; tokens: number; state: "carried" | "let_go" | "at_hand" })[];
+  lastTidyAt: number | null;
+  stretches: number;
+  waiting: { words: number; payloads: number };
+}
+```
+
 ### `StandingShown`
 
-A standing session of the chat as Live shows it: as its records say it stands (its definition, what it plays, how many stretches, its last that ended, the words that wait for its next), and, while a stretch of it works in a run going on, that run and where the stretch stands.
+A standing session of the chat as Live shows it: as its records say it stands (its definition, what it plays, its human display name and Cast sheet link, how many stretches, its last that ended, the words that wait for its next), and, while a stretch of it works in a run going on, that run and where the stretch stands.
 
 ```ts
 export interface StandingShown {
@@ -10974,8 +13287,29 @@ export interface StandingShown {
   /** Words no stretch took that stand on the chat's line at its head. */
   waiting: { words: number; payloads: number };
   live?: true;
-  /** Where it works now: the run its stretch counts to, its agent there, and whether it works, waits, listens or is held. */
-  atWork?: { run: string; key: string; agent: string; agentLane?: string; tier?: string; state: "working" | "waiting" | "listening" | "paused"; stretch: string; since: number };
+  /** The last open of its database that failed, as the code and its data. */
+  unkept?: SeatUnkept;
+  /** Human-readable name: the played person's name, Your character's understudy, or the lane's canonical name. */
+  displayName?: string;
+  /** Cast character id for linking to the person's sheet. */
+  characterId?: string;
+  /** True when this session plays the user's own character. */
+  isUnderstudy?: boolean;
+  /** Where it works now: the run its stretch counts to, its agent there, whether it works, waits, listens or is held, and whether that run waits on carry or another reader. */
+  atWork?: { run: string; key: string; agent: string; agentLane?: string; tier?: string; state: "working" | "waiting" | "listening" | "paused"; stretch: string; since: number; waiting?: RunWait };
+}
+```
+
+### `StartBuildFurtherReply`
+
+Result of pressing Build further on the World page: either the Clerk `for: "build-further"` job started, or `held: true` while a turn is currently at play in that place.
+
+```ts
+export interface StartBuildFurtherReply {
+  held: boolean;
+  heldForTurn: string | null;
+  job: JobRow | null;
+  place: { ref: string; id: string; name: string };
 }
 ```
 
@@ -11016,7 +13350,7 @@ One kind RPE keeps: its id, the name the page calls it, how many, how big, the o
 
 ```ts
 export interface StorageKindRow {
-  /** Its id: notes, workspace, note-versions, suggestions, turn-folders, turn-folders-pruned, session-stores, session-files-earlier, sessions, standing-sessions, windows, job-sessions, empty-folders, yours, imported, shipped, database, migration-backups, database-copies or archives. */
+  /** Its id: notes, workspace, note-versions, suggestions, turn-folders, turn-folders-pruned, session-stores, session-stores-earlier, session-store-copies, session-files-earlier, sessions, standing-sessions, windows, job-sessions, empty-folders, yours, imported, shipped, database, migration-backups, database-copies or archives. */
   kind: string;
   /** What the page calls it. */
   name: string;
@@ -11074,6 +13408,8 @@ export interface StoragePruneReply {
   items: PruneItem[];
   /** Where the plan goes by `retention.closedSessions` (of a chat whose setting keeps a number): how many closed sessions that setting keeps, which stay; those spared whatever it says (open, at work, the newest scene's, a sub-agent's) are not counted. Null where the plan goes by no such setting. */
   sessionsKept: number | null;
+  /** Sessions spared during planning (because work is under way or an earlier database is uncarried). */
+  spared?: PruneSpared[];
 }
 ```
 
@@ -11348,6 +13684,17 @@ How a standing session's stretch ended, or that it is at work; cut: a restart cu
 
 ```ts
 export type StretchStatus = "working" | "done" | "asked" | "limit" | "stopped" | "failed" | "cut";
+```
+
+### `StrikeFaultReply`
+
+Result of striking one engine fault line from a turn's ledger.
+
+```ts
+export interface StrikeFaultReply {
+  struck: boolean;
+  fault: string;
+}
 ```
 
 ### `SuggestionAcceptAsk`
@@ -11656,10 +14003,10 @@ export interface TalkChangeWords {
 
 ### `TalkEntryShown`
 
-One entry of a thread, oldest first: his message (`steer` or `followUp` where it joined the agent's work; `unanswered` where no run took it, stopped before its run took it or with the run failed or cut off first, so the thread's next run takes it first), the agent's answer with its thinking (`error` where it failed or was stopped), or one of its tool calls with its arguments, its answer (empty while it runs), `error` where it failed, the ids of the store's changes it made, which Undo takes, those of them taken back already (an Undo of it, or of another change of the edit or the unit it was made in, which goes with it), and each in its own words.
+One entry of a thread, oldest first: his message (`steer` or `followUp` where it joined the agent's work; `unanswered` where no run took it, stopped before its run took it or with the run failed or cut off first, so the thread's next run takes it first; `tooLarge` where its size exceeded the window's remaining room), the agent's answer with its thinking (`error` where it failed or was stopped), or one of its tool calls with its arguments, its answer (empty while it runs), `error` where it failed, the ids of the store's changes it made, which Undo takes, those of them taken back already (an Undo of it, or of another change of the edit or the unit it was made in, which goes with it), and each in its own words.
 
 ```ts
-export type TalkEntryShown = { kind: "user"; id: string; at: number; text: string; steer?: true; followUp?: true; unanswered?: true } | { kind: "agent"; id: string; at: number; agent: AgentRef; text: string; thinking?: string; error?: true } | { kind: "tool"; id: string; at: number; agent: AgentRef; call: string; tool: string; arguments: JsonValue; answer: string; error?: true; changes: number[]; undone: number[]; worded: TalkChangeWords[] };
+export type TalkEntryShown = { kind: "user"; id: string; at: number; text: string; steer?: true; followUp?: true; unanswered?: true; tooLarge?: { size: number; room: number } } | { kind: "agent"; id: string; at: number; agent: AgentRef; text: string; thinking?: string; error?: true } | { kind: "tool"; id: string; at: number; agent: AgentRef; call: string; tool: string; arguments: JsonValue; answer: string; error?: true; changes: number[]; undone: number[]; worded: TalkChangeWords[] };
 ```
 
 ### `TalkMessage`
@@ -11764,6 +14111,21 @@ export interface TapReply {
 }
 ```
 
+### `TaskGraphNodeSummary`
+
+One task node from `harness.watches.watchTaskGraph`, showing helper/sub-task execution state after a restart or late join.
+
+```ts
+export interface TaskGraphNodeSummary {
+  id: number;
+  kind: string;
+  status: "pending" | "running" | "waiting" | "sleeping" | "completing";
+  phase?: string;
+  owner?: number;
+  blocked?: "missing_task" | "task_too_old" | "migration_failed";
+}
+```
+
 ### `TidyRun`
 
 The tidy's last run by itself: when, how many files and bytes it took, and what it took by kind of place (none, where nothing was due).
@@ -11773,7 +14135,7 @@ export interface TidyRun {
   at: number;
   files: number;
   bytes: number;
-  took: ({ kind: "turn-folder" | "session" | "standing-session" | "chat" | "window" | "suggestions" | "note-versions" | "chat-rows" | "derived-rows" | "workspace-file" | "job-session" | "empty-folder" | "backup"; places: number; files: number; bytes: number })[];
+  took: ({ kind: "turn-folder" | "session" | "earlier-store" | "standing-session" | "chat" | "window" | "suggestions" | "note-versions" | "chat-rows" | "derived-rows" | "workspace-file" | "job-session" | "empty-folder" | "backup"; places: number; files: number; bytes: number })[];
 }
 ```
 
@@ -11792,7 +14154,7 @@ export interface ToolCallView {
 
 ### `ToolResult`
 
-A tool's answer: what the model is shown, whether it failed, what it reports beyond it, its marks, data for the live view, and the path of the file that holds it whole where one does.
+A tool's answer: what the model is shown, whether it failed, what it reports beyond it, its marks, data for the live view, structured data for code mode, the path of the file that holds it whole where one does, and whether it was cut without being kept.
 
 ```ts
 export interface ToolResult {
@@ -11801,7 +14163,9 @@ export interface ToolResult {
   reports?: string[];
   marks?: string[];
   details?: JsonValue;
+  data?: JsonValue;
   kept?: string;
+  notKept?: true;
 }
 ```
 
@@ -11834,7 +14198,7 @@ export interface TraceDelta {
 What RPH did; each kind's fields are the facts of it.
 
 ```ts
-export type TraceEvent = { kind: "run_started"; run: "turn" | "job" | "talk" | "stretch"; turn?: TurnKind; lead: string; resumes?: { after: HaltCause; from?: number } } | { kind: "resumed"; run: "turn" | "job" | "talk"; agents: string[]; after: "restart" | "failed" | "stopped" | "limit" | "cancelled"; changed?: { connection?: string; model?: string; effort?: Effort }; back?: { call: number; writes: number }; whole?: false } | { kind: "agent_started"; definition: string; connection: string; model: string; effort?: Effort; set?: Effort; session: string; given: string[]; tools?: { tokens: number; most: number }; judges?: { rule: string; agent: string }; operation?: AgentOperation; for?: string; sent?: SentItem[]; api?: string; resumed?: true } | { kind: "tool_unheld"; tool: string; definition: string; reason: "unregistered" | "shadowed" | "withdrawn" } | { kind: "intent_began" } | { kind: "intent"; text: string } | { kind: "call_started"; call: number; connection: string; model: string; sampling?: Sampling; maxTokens?: number; messages: number; tools: number; request?: string; toolTokens?: number; openingTokens?: number; parts?: RequestPart[]; sinceLast?: number } | { kind: "call_ended"; call: number; model: string; text: string; thinking?: string; toolCalls: ToolCallView[]; stop: string; usage: Usage; ms: number; error?: string; cache?: CallCache } | { kind: "call_failed"; call: number; failure: CallFailureKind; words: string; at: CallBreakPoint; status?: number; tries: number; retries: number; retried: boolean; wait?: number; asked?: number; category?: string; kept?: string } | { kind: "call_fallback"; call: number; failure: CallFailureKind; from: { connection: string; model: string }; to?: { connection: string; model: string }; error?: string } | { kind: "connection_wait"; connection: string; for: "minute" | "place"; ms?: number } | { kind: "waiting"; for: "tool" | "agent"; callId: string; tool: string; ms?: number } | { kind: "connection_stand_in"; named: string; used: string } | { kind: "effort_lowered"; connection: string; model: string; asked: Effort; sent: Effort } | { kind: "warm_unmade"; why: "unreplayable" } | { kind: "tool_started"; callId: string; tool: string; args: JsonValue; via?: "tool_use" } | { kind: "tool_update"; callId: string; tool: string; partial: ToolResult } | { kind: "tool_ended"; callId: string; tool: string; result: ToolResult; clean: boolean; endedRun: boolean; ms: number; permission?: CallPermission; refused?: CallRefusal } | { kind: "rule_fired"; firing: RuleFiring } | { kind: "rule_failed"; rule: string; path: string; why: "time"; length: number } | { kind: "rule_failed"; rule: string; path: string; why: "command"; detail: string } | { kind: "rule_failed"; rule: string; path: string; why: "judge"; detail: string } | { kind: "rule_waiting"; rule: string; path: string; thing: { kind: "hook" | "rule-command" | "command-tool" | "mcp-server" | "http-tool" | "connection"; name: string; target: string }; state: "waiting" | "off" } | { kind: "hook"; hook: string; on: HookEvent; outcome: "ok" | "added" | "changed" | "blocked" | "failed" | "timed-out"; ms: number; callId?: string; text?: string } | { kind: "approval_asked"; callId: string; tool: string; lane: string } | { kind: "approval_answered"; callId: string; tool: string; lane: string; answer: { go: true } | { go: false; reason?: string } } | { kind: "prompt_notices"; notices: PromptNotice[]; pictures?: { message: number; count: number }[] } | { kind: "todo"; items: { text: string; done: boolean }[] } | { kind: "workflow"; workflow: string; by: "chosen" | "situation"; phase?: string; situations?: string[]; skills?: string[] } | { kind: "limit"; hit: LimitHit } | { kind: "paused"; call: number } | { kind: "resumed"; call: number; ms: number } | { kind: "said"; call: number; text: string } | { kind: "released"; release: Release } | { kind: "reply_part"; part: string; order: number; op: "written" | "rewritten" | "edited"; by: AgentRef; callId: string; length: number; file?: string } | { kind: "progress_missing"; time: number } | { kind: "compacted"; session: string; reason: "would-not-fit" | "refused" | "asked" | "fold"; of: "turns" | "run"; before: number; after: number; keptTurns?: number } | { kind: "window"; action: "let_go" | "note" | "restore" | "handoff" | "replaced"; items: { id: string; tokens: number }[]; sparedTokens: number; costTokens: number } | { kind: "session"; session: string; change: "opened" | "closed" | "forked" | "reopened" | "unreadable"; from?: string; turn?: string; by?: "user"; reason?: string; key?: string } | { kind: "job"; job: JobView } | { kind: "agent_ended"; status: "done" | "asked" | "limit" | "stopped" | "failed"; limit?: LimitHit; usage: Usage } | { kind: "stretch_began"; stretch: StretchBegan } | { kind: "spoke"; to: string; window?: true; text: string; attach?: string[]; wait: boolean; wake: boolean; urgent: boolean; callId?: string; from?: "owner" } | { kind: "heard"; item: string; from: string; text: string; wake: boolean; urgent: boolean; window?: string; taken: "start" | "request" | "listen" } | { kind: "window_changed"; window: string; life: WindowLife; op: "made" | "opened" | "closed" | "wrote" | "edited" | "locked" | "amended" | "said" | "members"; part?: string; version?: number; reason?: string; length?: number; file?: string; members?: { added?: ({ who: string; as: "owner" | "writer" | "reader" })[]; removed?: string[] }; by?: "owner"; callId?: string } | { kind: "run_ended"; outcome: RunOutcome };
+export type TraceEvent = { kind: "run_started"; run: "turn" | "job" | "talk" | "stretch"; turn?: TurnKind; lead: string; resumes?: { after: HaltCause; from?: number } } | { kind: "resumed"; run: "turn" | "job" | "talk"; agents: string[]; after: "restart" | "failed" | "stopped" | "limit" | "cancelled"; changed?: { connection?: string; model?: string; effort?: Effort }; back?: { call: number; writes: number }; whole?: false } | { kind: "agent_started"; definition: string; connection: string; model: string; effort?: Effort; set?: Effort; session: string; given: string[]; tools?: { tokens: number; most: number }; judges?: { rule: string; agent: string }; operation?: AgentOperation; for?: string; sent?: SentItem[]; api?: string; resumed?: true } | { kind: "tool_unheld"; tool: string; definition: string; reason: "unregistered" | "shadowed" | "withdrawn" } | { kind: "intent_began" } | { kind: "intent"; text: string } | { kind: "call_started"; call: number; connection: string; model: string; deferred?: true | "15m" | "1h" | "24h"; sampling?: Sampling; maxTokens?: number; messages: number; tools: number; request?: string; toolTokens?: number; openingTokens?: number; parts?: RequestPart[]; sinceLast?: number } | { kind: "call_deferred"; call: number; model: string; pollAt: number; expiresAt?: number } | { kind: "call_deferred_fallback"; call: number; waitedMs: number; reason: "wait" | "expired" } | { kind: "call_ended"; call: number; model: string; text: string; thinking?: string; toolCalls: ToolCallView[]; stop: string; usage: Usage; ms: number; error?: string; cache?: CallCache; parts?: PartSpend[]; answerCost?: number; pastWindow?: true; cutToFit?: true; cutShort?: true; deferred?: { waitedMs: number; billed?: true; fallback?: true } } | { kind: "call_failed"; call: number; failure: CallFailureKind; words: string; at: CallBreakPoint; status?: number; tries: number; retries: number; retried: boolean; wait?: number; asked?: number; category?: string; kept?: string; stop?: string } | { kind: "call_fallback"; call: number; failure: CallFailureKind; from: { connection: string; model: string }; to?: { connection: string; model: string }; error?: string } | { kind: "connection_wait"; connection: string; for: "minute" | "place"; ms?: number } | { kind: "picture_drawn"; callId: string; connection: string; model: string; pictures: number; usage: Usage; ms: number; said?: string; tries: number } | { kind: "picture_kept"; callId: string; kept: { path: string; mimeType: string; bytes: number; width?: number; height?: number; reply: boolean }[]; unkept?: { pictures: number; reason: string } } | { kind: "picture_failed"; callId: string; connection?: string; model?: string; failure: "connection" | "timeout" | "overloaded" | "server" | "other" | "credit" | "key" | "invalid" | "too-long" | "unmade" | "refused" | "restarted" | "draws_none" | "unknown_model" | "takes_no_pictures" | "connection_gone" | "connection_waits" | "secrets_unread" | "no_key" | "no_signin" | "signin_unrenewed" | "signin_store" | "redirected" | "writes_none" | "too_big" | "failed" | "no_picture" | "stopped"; status?: number; said?: string; tries: number; retries: number; retried: boolean; wait?: number; asked?: number; usage?: Usage } | { kind: "waiting"; for: "tool" | "agent"; callId: string; tool: string; ms?: number } | { kind: "connection_stand_in"; named: string; used: string } | { kind: "effort_lowered"; connection: string; model: string; asked: Effort; sent: Effort } | { kind: "warm_unmade"; why: "unreplayable" } | { kind: "warm_judged"; made: boolean; tokens: number; counted: "reported" | "estimated"; warmCost: number; missCost: number; savings: number; least: number } | { kind: "warm_unjudged"; why: "unpriced" } | { kind: "tool_started"; callId: string; tool: string; args: JsonValue; via?: "tool_use" | "codemode" } | { kind: "tool_update"; callId: string; tool: string; partial: ToolResult } | { kind: "tool_ended"; callId: string; tool: string; result: ToolResult; clean: boolean; endedRun: boolean; ms: number; permission?: CallPermission; permissions?: CallPermission[]; refused?: CallRefusal } | { kind: "rule_fired"; firing: RuleFiring } | { kind: "rule_failed"; rule: string; path: string; why: "time"; length: number } | { kind: "rule_failed"; rule: string; path: string; why: "command"; detail: string } | { kind: "rule_failed"; rule: string; path: string; why: "judge"; detail: string } | { kind: "rule_classified"; rule: string; path: string; probability: number; bar: number; fired: boolean } | { kind: "rule_unclassified"; rule: string; path: string; failure: ClassifyFailure } | { kind: "rule_waiting"; rule: string; path: string; thing: { kind: "hook" | "rule-command" | "command-tool" | "mcp-server" | "http-tool" | "mcp-sign-in" | "connection" | "code-mode"; name: string; target: string }; state: "waiting" | "off" } | { kind: "hook"; hook: string; on: HookEvent; outcome: "ok" | "added" | "changed" | "blocked" | "failed" | "timed-out"; ms: number; callId?: string; text?: string } | { kind: "approval_asked"; callId: string; tool: string; lane: string } | { kind: "approval_answered"; callId: string; tool: string; lane: string; answer: { go: true } | { go: false; reason?: string } } | { kind: "prompt_notices"; notices: PromptNotice[]; pictures?: { message: number; count: number }[] } | { kind: "todo"; items: { text: string; done: boolean }[] } | { kind: "workflow"; workflow: string; by: "chosen" | "situation"; phase?: string; situations?: string[]; skills?: string[] } | { kind: "limit"; hit: LimitHit } | { kind: "paused"; call: number } | { kind: "resumed"; call: number; ms: number } | { kind: "said"; call: number; text: string } | { kind: "released"; release: Release } | { kind: "part_released"; part: string; order: number; text: string; beats?: string[]; by?: AgentRef; final: boolean } | { kind: "reply_part"; part: string; order: number; op: "written" | "rewritten" | "edited"; by: AgentRef; callId: string; length: number; file?: string } | { kind: "progress_missing"; time: number } | { kind: "compacted"; session: string; reason: "would-not-fit" | "background" | "refused" | "asked" | "fold"; of: "turns" | "run"; before: number; after: number; keptTurns?: number } | { kind: "compaction_unplaced"; session: string; reason: "background"; of: "turns" | "run"; before: number } | { kind: "window"; action: "let_go" | "note" | "restore" | "handoff" | "replaced" | "rescued"; items: { id: string; tokens: number }[]; sparedTokens: number; costTokens: number } | { kind: "session"; session: string; change: "opened" | "closed" | "forked" | "reopened" | "unreadable"; from?: string; turn?: string; by?: "user"; reason?: string; key?: string } | { kind: "session"; session: string; change: "unkept"; turn?: string; key?: string; code: "seat_copy_failed" | "seat_behind" | "seat_migration_refused" | "seat_unopened" | "seat_uncarried" | "seat_changed_in_copy" | "seat_carry_pending" | "seat_held" | "seat_carried_in_part"; path?: string; to?: string; version?: number; current?: number; cause?: string; lines?: { [key: string]: number } } | { kind: "carry"; root: string; of: number; done: number; bytes: number } | { kind: "job"; job: JobView } | { kind: "agent_ended"; status: "done" | "asked" | "limit" | "stopped" | "failed"; limit?: LimitHit; usage: Usage } | { kind: "stretch_began"; stretch: StretchBegan } | { kind: "spoke"; to: string; window?: true; text: string; attach?: string[]; wait: boolean; wake: boolean; urgent: boolean; callId?: string; from?: "owner" } | { kind: "heard"; item: string; from: string; text: string; wake: boolean; urgent: boolean; window?: string; taken: "start" | "request" | "listen" } | { kind: "window_changed"; window: string; life: WindowLife; op: "made" | "opened" | "closed" | "wrote" | "edited" | "locked" | "amended" | "said" | "members"; part?: string; version?: number; reason?: string; length?: number; file?: string; members?: { added?: ({ who: string; as: "owner" | "writer" | "reader" })[]; removed?: string[] }; by?: "owner"; callId?: string } | { kind: "turn_settled"; turn: string } | { kind: "run_ended"; outcome: RunOutcome };
 ```
 
 ### `TraceRecord`
@@ -12097,14 +14461,54 @@ What a generation asks for.
 export type TurnKind = "new" | "swipe" | "regenerate" | "continue" | "impersonate";
 ```
 
+### `TurnLedgerReply`
+
+One turn's structured ledger alone, with no trace embedded (each piece's trace is read on demand by the piece): message, outline, pieces, deduplicated usage, inter-session speech, lane-to-person speech, reply parts, hours, spots, owed items, promises read from the record, named trials, improvised items, and seams for 4.70/4.72/4.73.
+
+```ts
+export interface TurnLedgerReply {
+  turn: TurnId;
+  chat: string;
+  state: LedgerTurnState;
+  releasedAt: number | null;
+  wholeFiles: string[];
+  engineOff: boolean;
+  message: LedgerMessage;
+  outline: LedgerOutline;
+  pieces: LedgerPiece[];
+  usage: Usage;
+  said: LedgerSpeech[];
+  saidToPeople: LedgerSaidToPerson[];
+  parts: LedgerReplyPart[];
+  hours: LedgerHour[];
+  spots: LedgerSpot[];
+  owed: LedgerOwedItem[];
+  objections: LedgerObjection[];
+  promises: LedgerPromise[];
+  trials: LedgerTrial[];
+  improvised: LedgerImprovised[];
+  landedOtherwise: LedgerLandedOtherwise[];
+  overwrittenLater: LedgerOverwrittenLater[];
+  faults: LedgerFault[];
+  names: { [key: string]: LedgerNameEntry };
+  enginePermission?: "auto" | "confirm" | "never";
+}
+```
+
 ### `TurnLiveState`
 
-Whether a turn runs now, and whether his pause holds its run.
+Whether a turn runs now, whether his pause holds its run, any carry/held wait on the run, recorded wait reasons (including post-restart `taken-up`, approval, and tool waits), active `watchLive` state (retry/tool slots), task graph nodes, and whether a post-restart run is parked or has resumable work.
 
 ```ts
 export interface TurnLiveState {
   running: boolean;
   paused: boolean;
+  waiting?: RunWait | null;
+  waits?: WaitView[];
+  live?: LiveWatchSummary | null;
+  tasks?: TaskGraphNodeSummary[];
+  parked?: boolean;
+  resumable?: boolean;
 }
 ```
 
@@ -12142,6 +14546,23 @@ export interface TurnLoreRow {
   status: "new" | "changed" | "same" | null;
   /** What the turn's lead did with it by the end of its run: kept it whole in its window, or let it go to one line; null where the turn's trace is not kept. */
   lead: "kept" | "let_go" | null;
+}
+```
+
+### `TurnLostPicture`
+
+A picture drawn and paid for during a turn, or recorded kept, that was lost (no `picture_kept` after `picture_drawn`, an unkept report, or a kept file no longer readable).
+
+```ts
+export interface TurnLostPicture {
+  callId: string;
+  connection: string;
+  model: string;
+  count: number;
+  reason: "not_kept" | "unkept" | "missing_file";
+  detail?: string;
+  path?: string;
+  at: number;
 }
 ```
 
@@ -12200,6 +14621,39 @@ export interface TurnMore {
 }
 ```
 
+### `TurnPicture`
+
+One picture kept during a turn: its path in files, the authenticated route serving its bytes, its media type, byte size and pixel size where known, which connection and model drew it, the prompt it asked for, any words the model wrote beside it, who asked for it, whether it went out with the reply, and whether its file is missing.
+
+```ts
+export interface TurnPicture {
+  path: string;
+  route: string;
+  mimeType: string;
+  bytes: number;
+  width?: number;
+  height?: number;
+  connection?: string;
+  model?: string;
+  prompt?: string;
+  said?: string;
+  by?: AgentRef;
+  forReply: boolean;
+  missing: boolean;
+}
+```
+
+### `TurnPictures`
+
+Every picture of a turn: those kept (and whether each went with the reply) and any paid-for draw or kept picture that was lost.
+
+```ts
+export interface TurnPictures {
+  kept: TurnPicture[];
+  lost: TurnLostPicture[];
+}
+```
+
 ### `TurnReply`
 
 One turn, read on from where a page has read to, and each of its runs.
@@ -12217,8 +14671,10 @@ export interface TurnReply {
   /** Its marks, in the order they were set; none for a turn that carries none. */
   marks: TurnMark[];
   timings: TurnMoments;
-  /** Every agent of its runs together: model calls and tokens. The jobs it started are not among them: each has its own. */
+  /** Every agent of its runs together: model calls, tokens, and money spent. The jobs it started are not among them: each has its own. */
   usage: Usage;
+  /** True when any of the turn's runs carries a pre-build usage row recorded before money was stored. */
+  preBuildUsage?: true;
   /** The jobs its runs started, the first started first, each by its row as a list of jobs shows it, with what it spent as RPH counts it; none for a turn that started none, or whose jobs' records are no longer kept. */
   jobs: JobRow[];
   /** What the kept rows of its calls weigh, whole numbers: each token sent fresh counted 1 and the rest by the weights the settings hold as this is read (`usage.weights.*`, a connection's own over them). Tokens weighed, never money. Null where no row of its calls is kept: a turn played before the rows were, and not read in. */
@@ -12231,7 +14687,7 @@ export interface TurnReply {
   /** The message of the empty reply this turn left in the chat, where it ended before a word of its reply went out and that reply still stands there empty (read from Lumiverse now); null for any other turn. It stays unless the setting lumiverse.reply.removeEmpty takes it away. */
   emptyReply: string | null;
   /** Why its reply failed, when it did: its reply's run's, never a Settle now run's (that one is among its runs). */
-  error: { code: "no-reply" | "limit" | "provider" | "stopped" | "failed" | "no-definition" | "no-tags" | "hook" | "resume"; resume?: ResumeRefusal; hook?: string; limit?: LimitHit; detail?: string; agent?: string; text?: string; broke?: { failure: CallFailureKind; tries: number; category?: string; connection?: string } } | null;
+  error: { code: "no-reply" | "limit" | "provider" | "stopped" | "failed" | "no-definition" | "no-tags" | "hook" | "resume" | "closed"; resume?: ResumeRefusal; hook?: string; limit?: LimitHit; detail?: string; agent?: string; text?: string; broke?: { failure: CallFailureKind; tries: number; category?: string; connection?: string } } | null;
   /** Its runs' events as far as the read reaches, in order: of the run asked for (the turn's first when none), those numbered `from` on; and every record of each run that began after it. */
   trace: TraceRecord[];
   /** The lore of the turn's prompt, by id, as its intake kept it: the entries Lumiverse activated for it (Lumiverse's ids), and the entries its lore map showed the Author (RPE's ids, as the map writes them). */
@@ -12250,8 +14706,8 @@ export interface TurnReply {
   todos: { agent: string; open: string[] }[];
   /** Its changes by lane, each lane's in order. */
   changes: { lane: string; changes: TurnChange[] }[];
-  /** The Unsettled list: each change of the turn, and each placed after it before the next turn, that carries a report, did not apply, has no source, or is an invention with no gap check or consent. */
-  unsettled: ({ change: TurnChange; lane: string; turn: string | null; about: string[]; why: ("reported" | "not_applied" | "unsourced" | "unchecked")[] })[];
+  /** The Unsettled list: each change of the turn, and each placed after it before the next turn, that carries a report or did not apply. */
+  unsettled: ({ change: TurnChange; lane: string; turn: string | null; about: string[]; why: ("reported" | "not_applied")[] })[];
   told: TurnTold;
   /** For a turn a migration carried: its message and swipe, and the old engine's record of it as kept; null for any other. */
   carried: { message: string; swipe: number; record: JsonValue } | null;
@@ -12261,6 +14717,14 @@ export interface TurnReply {
   quests: { id: string; name: string; kind: string }[];
   /** The threads the turn opened or wrote anything of that stay open, each with its words, its state and its stakes as the story record holds them at the turn. */
   threads: ({ id: string; text: string | null; state: string | null; stakes: string | null })[];
+  /** Every picture drawn in the turn: those kept (with which went with the reply) and any paid-for draw or kept file that was lost. */
+  pictures: TurnPictures;
+  /** Definitions from an earlier build kept whole (or keeping a custom system-prompt.md) that ran this turn, people's definitions first. */
+  wholeFiles?: string[];
+  /** Effective write permission for the engine lane on this chat; when `never`, the Turn page explains why nothing is staged, promised, or delivered. */
+  enginePermission?: "auto" | "confirm" | "never";
+  /** Promises made by this turn, read directly from the store record. */
+  promises?: ({ ref: string; name: string; kind: string; settled: string | null; owed: string[]; delivered: boolean; at?: number; begun?: boolean; waitingConfirm?: boolean; error?: string })[];
 }
 ```
 
@@ -12281,8 +14745,10 @@ export interface TurnRow {
   /** Its marks, in the order they were set; none for a turn that carries none. */
   marks: TurnMark[];
   timings: TurnMoments;
-  /** Every agent of its runs together: model calls and tokens. The jobs it started are not among them: each has its own. */
+  /** Every agent of its runs together: model calls, tokens, and money spent. The jobs it started are not among them: each has its own. */
   usage: Usage;
+  /** True when any of the turn's runs carries a pre-build usage row recorded before money was stored. */
+  preBuildUsage?: true;
   /** The jobs its runs started, the first started first, each by its row as a list of jobs shows it, with what it spent as RPH counts it; none for a turn that started none, or whose jobs' records are no longer kept. */
   jobs: JobRow[];
   /** What the kept rows of its calls weigh, whole numbers: each token sent fresh counted 1 and the rest by the weights the settings hold as this is read (`usage.weights.*`, a connection's own over them). Tokens weighed, never money. Null where no row of its calls is kept: a turn played before the rows were, and not read in. */
@@ -12311,10 +14777,12 @@ export interface TurnRunRow {
   kind: TurnRunKind;
   status: TurnState;
   /** Why the reply failed, when it did. */
-  error: { code: "no-reply" | "limit" | "provider" | "stopped" | "failed" | "no-definition" | "no-tags" | "hook" | "resume"; resume?: ResumeRefusal; hook?: string; limit?: LimitHit; detail?: string; agent?: string; text?: string; broke?: { failure: CallFailureKind; tries: number; category?: string; connection?: string } } | null;
+  error: { code: "no-reply" | "limit" | "provider" | "stopped" | "failed" | "no-definition" | "no-tags" | "hook" | "resume" | "closed"; resume?: ResumeRefusal; hook?: string; limit?: LimitHit; detail?: string; agent?: string; text?: string; broke?: { failure: CallFailureKind; tries: number; category?: string; connection?: string } } | null;
   timings: TurnMoments;
-  /** What this run alone spent: model calls and tokens. */
+  /** What this run alone spent: model calls, tokens, and money. */
   usage: Usage;
+  /** True when this run's usage row was recorded before money was stored. */
+  preBuildUsage?: true;
 }
 ```
 
@@ -12382,6 +14850,16 @@ export interface TurnUseReply {
 }
 ```
 
+### `UnderstudySeenReply`
+
+Confirms the chat's first-turn understudy notice has been dismissed.
+
+```ts
+export interface UnderstudySeenReply {
+  seen: boolean;
+}
+```
+
 ### `UndoReply`
 
 What undoing a change of a turn recorded (the ids of the changes that reverse it, his own, citing it) and what is left, as report codes (a part a later change has written since, or one with no reversal) and, each part one sentence, in the play answers' words: its kind, what it was done to and why it stays.
@@ -12391,6 +14869,23 @@ export interface UndoReply {
   recorded: string[];
   left: ReportShown[];
   leftWords: string[];
+}
+```
+
+### `UnreadSetting`
+
+A per-agent key set in a level's config file where it is no longer read (added or changed after carry, or having no place in the agents' own files): its level, file, optional line, dotted key, key path parts, value, the harness's own sentence saying where it lives now or why it cannot be carried, and whether the Carry it press can carry it.
+
+```ts
+export interface UnreadSetting {
+  level: LayerLevel;
+  file: string;
+  line?: number;
+  key: string;
+  parts: string[];
+  value: JsonValue;
+  message: string;
+  carriable: boolean;
 }
 ```
 
@@ -12435,7 +14930,7 @@ export interface UpdateStage {
 
 ### `Usage`
 
-Model calls and their tokens: sent (cached ones included), read from and written to the cache, written, and of those the reasoning.
+Model calls and their tokens: sent (cached ones included), read from and written to the cache, written, and of those the reasoning and picture tokens, their cost in US dollars where priced, and calls whose provider reported no usage.
 
 ```ts
 export interface Usage {
@@ -12445,6 +14940,26 @@ export interface Usage {
   cacheWrite: number;
   output: number;
   reasoning?: number;
+  imageOutput?: number;
+  cost?: UsageCost;
+  estimated?: { calls: number; input: number; output: number };
+}
+```
+
+### `UsageCost`
+
+What model calls cost, in US dollars: tokens sent fresh, written, read from and written to the cache, their total, whether every call was billed by its provider, how many were billed, and how many had no price.
+
+```ts
+export interface UsageCost {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  total: number;
+  totalFromProvider?: true;
+  billed?: number;
+  unpriced?: number;
 }
 ```
 
@@ -12478,16 +14993,20 @@ export interface UsageReply {
   total: CallsSpent;
   /** How many of its calls carry their request by part: the sums by part are of those alone. A call of a turn read in from a trace kept before RPH told the parts carries none. */
   withParts: number;
+  /** Total dollar share attributed to model answers across calls in the span. */
+  answerCost: { total: number | null; calls: number };
   /** By the agent definition that made the calls, the one that weighs most first. */
   byDefinition: { definition: string; spent: CallsSpent }[];
   /** By what the calls were for, the operation that weighs most first; null gathers the calls kept before RPH named it. */
   byOperation: ({ operation: AgentOperation | null; spent: CallsSpent })[];
-  /** By the part of the requests, and its name where it has one, the largest first: the calls that carried it, and its characters and its tokens by RPH's own estimate, added up over them. */
-  byPart: ({ part: RequestPartKind; name: string | null; calls: number; chars: number; tokens: number })[];
+  /** By the part of the requests, and its name where it has one, the largest first: calls, chars, estimated tokens, cached tokens, and dollar share where recorded. */
+  byPart: ({ part: RequestPartKind; name: string | null; calls: number; chars: number; tokens: number; cacheRead: number; cacheWrite: number; cost: number | null })[];
   /** By chat, the one that weighs most first; null gathers the jobs of no chat. */
   byChat: ({ chat: string | null; spent: CallsSpent })[];
   /** By the day each call began, as YYYY-MM-DD, the earliest first, counted in the offset asked. */
   byDay: { day: string; spent: CallsSpent }[];
+  /** Embeddings usage and cost for the user's current day (`UsageApi.day(user, 'embeddings')`), when available. */
+  embeddings: Usage | null;
   /** The weights every weighted figure here was worked out by. */
   weights: UsageWeightsShown;
   /** Where the rows of model calls are kept for a number of days alone (`usage.rowsKeptDays`): the setting and the days, so that a page can say that a reading in adds rows older than that, which the next turn's end removes. Null where they are kept for good. */
@@ -12545,7 +15064,7 @@ export interface ValueChangeShown {
   by: string | null;
   precision: "exact" | "approximate" | "vague" | "unknown" | null;
   standing: "established" | "proposed" | "assumed" | null;
-  source: "prose" | "lore" | "author" | "gm" | "character" | "player" | "import" | "default" | "invented" | null;
+  source: "prose" | "lore" | "author" | "gm" | "character" | "player" | "import" | "default" | "improvised" | null;
   reports: string[];
   value: string | null;
   kind: "value" | "fact";
@@ -12584,6 +15103,29 @@ One thing waiting on the user, by what it is, each with its press and whether it
 export type WaitingOnUser = { kind: "guidance"; path: string; done: boolean } | { kind: "agent"; id: string; path: string; done: boolean; pins: string[]; deadTools: string[] } | { kind: "skill"; id: string; path: string; done: boolean } | { kind: "connection"; where: string; connection: string; agent: string | null; path: string | null; done: boolean } | { kind: "paused"; chat: string; questions: number; answered: "keep" | "discard" | null; done: boolean } | { kind: "staged"; chat: string; staged: number; done: boolean } | { kind: "chat"; chat: string; chips: number; reviewCards: number; rollback: boolean; done: boolean } | { kind: "filing"; chat: string; characters: number; notes: boolean; done: boolean } | { kind: "row"; path: string; done: boolean } | { kind: "pin"; file: string; role: string; done: boolean } | { kind: "text"; id: string; reason: string; missing: string[]; path: string; done: boolean };
 ```
 
+### `WaitOn`
+
+What a run or call waits on before its next step: restart recovery (`taken-up`), pause/job hold (`hold`), chat concurrency slot (`place`), tool or helper answer (`answer`), or user approval (`approval`).
+
+```ts
+export type WaitOn = { on: "taken-up" } | { on: "hold"; reason: "paused" | "all" | "asking" } | { on: "place" } | { on: "answer"; call: string; tool: string; from: string[] } | { on: "approval"; call: string; id: string };
+```
+
+### `WaitView`
+
+A run or call currently waiting as recorded by RPH, including across restarts.
+
+```ts
+export interface WaitView {
+  run: string;
+  scope: RunScope;
+  what: "turn" | "job" | "talk" | "stretch";
+  agent: AgentRef;
+  wait: WaitOn;
+  since: number;
+}
+```
+
 ### `WebProviderSet`
 
 The web search provider he sets: its address (null takes it away and web_search is off), and a key for it (left out: the kept key stays only if the address is the same; null: no key).
@@ -12606,6 +15148,108 @@ export interface WebProviderShown {
 }
 ```
 
+### `WholeFileInForce`
+
+One definition from an earlier build still in force for a chat.
+
+```ts
+export interface WholeFileInForce {
+  name: string;
+  path: string;
+  level: "global" | "character" | "chat";
+  kind: "whole-file" | "kept-body";
+  holdsBack: string | null;
+}
+```
+
+### `WholeFilesAnswerAsk`
+
+The user's answer to the first-message whole-file definition question.
+
+```ts
+export interface WholeFilesAnswerAsk {
+  choice: "bring_up_to_date" | "play_as_is";
+}
+```
+
+### `WholeFilesAnswerReply`
+
+Result of answering the first-message whole-file definition question.
+
+```ts
+export interface WholeFilesAnswerReply {
+  answered: boolean;
+  choice: "bring_up_to_date" | "play_as_is";
+  applied: string[];
+  remaining: WholeFileInForce[];
+  openFiles: boolean;
+}
+```
+
+### `WholeFileSplitPreview`
+
+One whole-file agent definition from an earlier build at a user's level, with what "Split into its own files" would carry and what it would leave.
+
+```ts
+export interface WholeFileSplitPreview {
+  chat: string | null;
+  chats: string[];
+  path: string;
+  level: "global" | "character" | "chat";
+  character: string | null;
+  folder: string | null;
+  name: string;
+  targetName: string;
+  hash: string;
+  known: boolean;
+  shippedExists: boolean;
+  clean: boolean;
+  carry: string[];
+  leave: string[];
+  overridden: SplitOverrideChoice[];
+  orderChanges: string[];
+  bodyDiffers: boolean;
+  shippedParts: string[];
+  summary: string;
+  speaks?: string[];
+  starts?: string[];
+}
+```
+
+### `WholeFileSplitResult`
+
+What splitting a whole-file definition into its own folder wrote, what it removed, and the version keeping the removed file.
+
+```ts
+export interface WholeFileSplitResult {
+  path: string;
+  level: "global" | "character" | "chat";
+  chat: string | null;
+  name: string;
+  targetName: string;
+  written: string[];
+  removed: string;
+  version: number | null;
+  bodyKept: boolean;
+  shippedParts: string[];
+  carried: string[];
+  left: string[];
+  overridden: SplitOverrideChoice[];
+}
+```
+
+### `WholeFilesWaitingReply`
+
+Whether a chat's turn is waiting on the user's choice about whole-file definitions from an earlier build.
+
+```ts
+export interface WholeFilesWaitingReply {
+  waiting: boolean;
+  names: string[];
+  items: WholeFileInForce[];
+}
+```
+
 ### `WindowChange`
 
 What an agent did to its own window once (plan 3.2 §7.2), as the trace its folder keeps tells it: when; whether it let things go, put a note of its own in their place, brought them back whole, or went on in a fresh window with what it kept; each thing by its name in the window with its size; and what the change spares on each later call and takes once, in tokens by RPH's own estimate.
@@ -12614,7 +15258,7 @@ What an agent did to its own window once (plan 3.2 §7.2), as the trace its fold
 export interface WindowChange {
   /** When, in milliseconds since 1970. */
   at: number;
-  action: "let_go" | "note" | "restore" | "handoff" | "replaced";
+  action: "let_go" | "note" | "restore" | "handoff" | "replaced" | "rescued";
   /** Each thing by its name in the window's ledger, with its size in tokens. */
   items: { id: string; tokens: number }[];
   /** The tokens the change spares on each later call. */
@@ -12876,6 +15520,9 @@ export interface WorldKindRow {
   away?: string;
   open: boolean | null;
   stage: string | null;
+  promised?: boolean;
+  settled?: string[];
+  owed?: string[];
 }
 ```
 
@@ -12925,6 +15572,38 @@ export interface WorldOverviewReply {
   tokens: number;
   budget: number;
   missing: "no_turn" | "no_layout" | null;
+}
+```
+
+### `WorldPromiseShown`
+
+One outstanding Promise on the World page ('Promised, and not yet built'): what it is, what is settled and owed, which turn made it, when it was promised, who stands in or on it now, and any begun/confirm/failure status.
+
+```ts
+export interface WorldPromiseShown {
+  ref: string;
+  id: string;
+  name: string;
+  what: string;
+  settled: string[];
+  owed: string[];
+  turn: string;
+  n: number;
+  at: number;
+  stands: string[];
+  begun: boolean;
+  waitingConfirm: boolean;
+  error?: string;
+}
+```
+
+### `WorldPromisesReply`
+
+The chat's outstanding Promises, oldest first, for the World page's 'Promised, and not yet built' list.
+
+```ts
+export interface WorldPromisesReply {
+  promises: WorldPromiseShown[];
 }
 ```
 
@@ -13011,7 +15690,7 @@ What the words found in the chat's world, best first, as `world_search` finds it
 ```ts
 export interface WorldSearchReply {
   words: string;
-  hits: ({ ref: string; kind: "person" | "thing" | "place" | "group" | "quest"; name: string; what: string; where: string | null; whereName: string | null; matched: string })[];
+  hits: ({ ref: string; kind: "person" | "thing" | "place" | "group" | "quest"; name: string; what: string; where: string | null; whereName: string | null; matched: string; promised?: boolean; settled?: string[]; owed?: string[] })[];
   more: number;
 }
 ```

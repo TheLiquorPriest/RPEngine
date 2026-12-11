@@ -1,0 +1,30 @@
+# Tool reach for the Co-GM (`4.01.md`, section 2.5: as the GM, without the six `turn-reads`).
+# Inherits core world tools (`world_query`, `world_search`, `world_apply`, `trial`, `promises`,
+# `cast_query`, `gap_check`), `reply: "out"` and `cast: "out"` from `_lane.gm/tools.yml`.
+
+tools:
+  # Helper machinery.
+  window: "held"
+  window_write: "held"
+  say: "held"
+  listen: "held"
+  task: "held"
+  delegate: "held"
+  tool_search: "held"
+  tool_use: "held"
+  skill_load: "held"
+  todo: "held"
+  file_read: "held"
+  file_write: "held"
+  file_find: "held"
+  ask_author: "held"
+  # Dice, ruleset and weather matching the GM.
+  roll: "held"
+  ruleset_read: "held"
+  weather_read: "held"
+  # Engine friction reporting stays within reach.
+  friction: "reach"
+
+families:
+  # Helper staff does not inspect other sessions' work (`4.01.md`, section 2.5).
+  turn-reads: "out"

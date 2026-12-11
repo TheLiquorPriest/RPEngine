@@ -12,7 +12,7 @@ import type { Args } from "./args";
 import { boolArg, intArg, neededText, textArg, ToolError } from "./args";
 import { LreError } from "./connection";
 import type { Live } from "./live";
-import { BODY_LIMIT, jsonText, readAt } from "./read";
+import { bodyLimitFor, jsonText, readAt } from "./read";
 import type { ToolResult } from "./report";
 import { json } from "./report";
 import type { ToolModule } from "./tool-module";
@@ -80,7 +80,7 @@ async function settingsRead(args: Args, ctx: ToolContext): Promise<ToolResult> {
   if (section !== undefined && !hasOwn(SECTIONS, section) && section !== MODES_SECTION) throw new ToolError(`There is no settings section ${section}. Sections: ${[...Object.keys(SECTIONS), MODES_SECTION].join(", ")}.`);
   const root = await settingsRoot(ctx.live());
   const base = section === undefined ? "" : section === MODES_SECTION ? `/${MODES_SECTION}` : `/settings/${section}`;
-  const read = readAt(root, { what: "your LumiRPEngine settings", pointer: `${base}${textArg(args, "pointer") ?? ""}`, offset: intArg(args, "offset", 0, Number.MAX_SAFE_INTEGER) });
+  const read = readAt(root, { what: "your LumiRPEngine settings", pointer: `${base}${textArg(args, "pointer") ?? ""}`, offset: intArg(args, "offset", 0, Number.MAX_SAFE_INTEGER), bodyLimit: bodyLimitFor(ctx.answerChars) });
   return read.ok ? { text: read.text } : { text: read.text, isError: true };
 }
 
@@ -121,7 +121,7 @@ async function settingsSet(args: Args, ctx: ToolContext): Promise<ToolResult> {
     const values = Object.fromEntries(changed.map((k) => [k, isRecord(after.settings) ? (after.settings[k] ?? null) : null]));
     // The caveats read the preset and the chat with the settings now; the backend waits a bounded time for them.
     const caveats = (await live.conn.request("lre.settings.caveats", {})).caveats;
-    const shown = jsonText(values).length <= BODY_LIMIT / 2;
+    const shown = jsonText(values).length <= bodyLimitFor(ctx.answerChars) / 2;
     return {
       text: json({
         changed,
@@ -165,7 +165,7 @@ async function diagRead(args: Args, ctx: ToolContext): Promise<ToolResult> {
   // Records are GM-level (a step's reason or a failure can name someone the player hasn't met): only behind the spoiler gate.
   if (!spoilers) return { text: json({ ...summary, note: "The records are GM-level: a step's reason or a failure may name what the player hasn't found. Pass spoilers: true to read them. The activity line is player-safe." }) };
   const shown: JsonObject[] = [];
-  let room = BODY_LIMIT - 2000;
+  let room = bodyLimitFor(ctx.answerChars) - 2000;
   for (const record of records.slice(-last).reverse()) {
     const entry = diagRecord(record);
     const size = jsonText(entry).length;

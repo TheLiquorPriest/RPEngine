@@ -81,7 +81,7 @@ const CONTRACT = "rp-harness/contract";
 const HELPERS = "rp-harness/helpers";
 
 /** The entries RPH names for a host (CONTRACT condition 4, RPH `package.json` `exports`): RPE imports RPH through these and no other, a deep `rp-harness/src/...` never. */
-const HARNESS_ENTRIES: readonly string[] = ["rp-harness", CONTRACT, HELPERS, "rp-harness/hosts/folder", "rp-harness/testing/rig", "rp-harness/testing/kit"];
+const HARNESS_ENTRIES: readonly string[] = ["rp-harness", CONTRACT, HELPERS, "rp-harness/pi", "rp-harness/hosts/folder", "rp-harness/testing/rig", "rp-harness/testing/kit"];
 
 /** Why a zone's import of the harness package breaks its rule, or null where it keeps it. */
 function harnessImport(spec: string, typeOnly: boolean, zone: Zone, rule: Rule): string | null {

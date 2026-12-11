@@ -241,7 +241,7 @@ describe("a holding written through cast_update", () => {
     expect(half.error).toBeUndefined();
     expect(wordsFromFiles(half)).toBe(true);
     expect(half.reports).toContain("Operation 1 (knowledge): this chat holds no secret wi:vale-book:e-7:5; the nearest it holds are wi:vale-book:e-7:0, wi:vale-book:e-7:1.");
-    expect(half.reports).toContain("Operation 1 (knowledge) was written without secret. It reads who, id, text, secret, told_by, learned, belief, sure, about, how, drop, why.");
+    expect(half.reports).toContain("Operation 1 (knowledge) was written without secret. It reads who, near, id, text, secret, told_by, learned, belief, sure, about, how, drop, why.");
     const none = await b.call("cast_update", { operations: [{ op: "knowledge", who: "Odile", secret: "the cellar's secret" }] }, third.id);
     expect(none.error).toBe(true);
     expect(wordsFromFiles(none)).toBe(true);

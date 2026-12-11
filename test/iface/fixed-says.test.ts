@@ -3,7 +3,8 @@
 // a sum; and a write's answer shows what the packs keep apart (an account's status, a fight, a routine, classes and tags).
 
 import { describe, expect, test } from "bun:test";
-import type { JsonObject, ToolResult } from "rp-harness/contract";
+import type { HostTool, JsonObject, ToolResult } from "rp-harness/contract";
+import { asHarnessPasses } from "../story/rig";
 import { dataOf, rig, texts, wordsFromFiles } from "./rig";
 
 const SRC = { source: { from: "prose", message: "m-1" } };
@@ -17,18 +18,15 @@ function nowAt(r: ToolResult, at: string): JsonObject {
 describe("the reads say what they did", () => {
   test("a depth that cannot be read is refused naming depth; a search says how many more it found", async () => {
     const t = await rig();
-    const q = await t.call("world_query", { at: "world", depth: "deep" });
-    expect(q.error).toBe(true);
-    expect(texts(q)[0]).toContain("depth");
-    wordsFromFiles(q);
-    expect((await t.call("world_query", { at: "world", depth: "2" })).error).toBeUndefined();
+    const queryTool = t.tools.get("world_query") as HostTool;
+    const searchTool = t.tools.get("world_search") as HostTool;
+    expect(() => asHarnessPasses(queryTool, { at: "world", depth: "deep" })).toThrow("depth");
+    expect((await t.call("world_query", asHarnessPasses(queryTool, { at: "world", depth: "2" }))).error).toBeUndefined();
     const s = await t.call("world_search", { words: "the", limit: 1 });
     expect(texts(s)[0]).toMatch(/^Only the first 1 of what the matches are listed; \d+ more were found/);
     expect((dataOf(s).hits as JsonObject[]).length).toBe(1);
     wordsFromFiles(s);
-    const bad = await t.call("world_search", { words: "the", limit: "many" });
-    expect(bad.error).toBe(true);
-    expect(texts(bad)[0]).toContain("limit");
+    expect(() => asHarnessPasses(searchTool, { words: "the", limit: "many" })).toThrow("limit");
   });
 
   test("a number sent as text counts; text that is no number is refused naming the field", async () => {
@@ -52,9 +50,8 @@ describe("roll", () => {
     expect(unknown.error).toBe(true);
     expect(texts(unknown)[0]).toContain("nothing called nonesuch");
     wordsFromFiles(unknown);
-    const against = await t.call("roll", { who: "wren", for: "to climb", dice: "1d20", against: "hard" });
-    expect(against.error).toBe(true);
-    expect(texts(against)[0]).toContain("against cannot be read");
+    const rollTool = t.tools.get("roll") as HostTool;
+    expect(() => asHarnessPasses(rollTool, { who: "wren", for: "to climb", dice: "1d20", against: "hard" })).toThrow("against");
     const sum = await t.call("roll", { sum: "12.50 * 3 * 1.08" });
     expect(sum.error).toBeUndefined();
     expect(dataOf(sum).sum).toEqual({ expression: "12.50 * 3 * 1.08", total: 40.5 });

@@ -73,6 +73,14 @@ export interface GarageVehicle {
   canLend?: boolean;
   /** Who drives it, as recorded: none when no one is. */
   driver?: GarageParty;
+  /** Vehicle color (`color`, falling back to legacy `colour`). */
+  color?: string;
+  /** Tires state or type (4.74). */
+  tires?: string;
+  /** Fluids state (4.74). */
+  fluids?: string;
+  /** Service history entries (4.74). */
+  serviceHistory?: string[];
   /** Its free specs ("Engine": "5.0L V8"), when it has any. */
   specs?: VehicleSpec[];
 }
@@ -173,6 +181,18 @@ export function buildGarageView(ctx: ReadContext): GarageView {
     // What is in it, from the pass's index of what holds what (a walk of every entity for each vehicle was most of the garage).
     const cargo = [...new Set(contentsIndex(ctx.state).contents.get(id) ?? [])].filter((x) => !isGone(ctx.state, x) && seesEntity(x)).map((x) => own(ctx.state.entities, x)?.name ?? x);
     if (cargo.length > 0) v.cargo = cargo;
+    const color = strOf(e.fields.color) || strOf(e.fields.colour);
+    if (color !== "") v.color = color;
+    const tires = strOf(e.fields.tires);
+    if (tires !== "") v.tires = tires;
+    const fluids = strOf(e.fields.fluids);
+    if (fluids !== "") v.fluids = fluids;
+    if (Array.isArray(e.fields.service)) {
+      const history = e.fields.service
+        .map((item) => (typeof item === "string" ? item.trim() : typeof item === "object" && item !== null ? JSON.stringify(item) : ""))
+        .filter((s) => s !== "");
+      if (history.length > 0) v.serviceHistory = history;
+    }
     const specs = vehicleSpecsOf(e.fields.specs) ?? [];
     if (specs.length > 0) v.specs = specs;
     if (level >= 4) {

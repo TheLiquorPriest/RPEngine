@@ -65,6 +65,7 @@ export const family: AssistantFamily = {
     {
       name: "docs_search",
       tier: "read",
+      replay: "safe",
       properties: { query: TEXT, source: oneOf(DOC_SOURCES), limit: WHOLE },
       required: ["query"],
       example: { query: "tidy now storage" },
@@ -95,6 +96,7 @@ export const family: AssistantFamily = {
     {
       name: "docs_read",
       tier: "read",
+      replay: "safe",
       properties: { doc: TEXT, heading: TEXT, line: WHOLE, lines: WHOLE },
       required: [],
       example: { doc: "rpe/USER-GUIDE.md", heading: "Storage" },

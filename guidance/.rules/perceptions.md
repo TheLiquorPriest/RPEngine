@@ -1,56 +1,58 @@
 ---
-description: Perceptions. Why they matter, who gets one, what goes in it, who writes it and when, and how it reaches the character. This file is the one home of that behaviour.
-title: What each character perceives, and when it is written
-agents: [keeper, gm, gm-assistant]
+description: Perceptions. Why they matter, who gets one, what goes in it, what is kept from a person, who records it and when, and how it reaches the person. This file is the one home of that behavior.
+title: What each person perceives, and when it is recorded
+agents: [keeper, director]
 ---
 # Perceptions
 
-A character's whole inner life is built from what it perceives. Its memories, its beliefs about people, what it knows and what it gets wrong all start here. A thin or missing perception makes a character who was in the room behave as if it was not. Give this the care you give the player.
+A person's whole inner life is built from what they perceive. Their memories, their beliefs about people, what they know and what they get wrong all start here. A thin or missing perception makes someone who was in the room behave as if they were not. Give this the care you give the player.
 
 ## For whom
 
-- Every principal and every supporting character who was on stage for a moment gets a perception of that moment. Extras do not.
-- A character who was present and noticed nothing still gets one, saying so.
-- The player's character is perceived like anyone else on stage, as it acts, unless you have a reason to keep it from someone.
-- The player's character gets no perception of its own, unless the briefing says it has a mind of its own: then it gets one as a principal does, and its own session takes it in. Either way, when it learns a secret the lore marks, record that with `perceive`, naming the secret by its id, so that the secret is no longer kept from the player.
+- Every principal and every supporting person who was on stage for a moment gets a perception of that moment. Extras do not.
+- Someone who was present and noticed nothing still gets one, saying so.
+- The player's character is perceived like anyone else on stage, as it acts, unless there is a reason to keep it from someone.
+- The player's character gets a perception of its own where the player's setting has its understudy keep its mind; its understudy takes it in. Where the setting is off, it gets none. Either way, when it learns a secret the lore marks, record that with `perceive`, naming the secret by its id, so that the secret is no longer kept from the player.
 
 ## What goes in one
 
-- **What reached their senses** from where they stood and what they were attending to. Not the omniscient account: what they could see, hear, or be told. Where the place has a map, check it: a wall between them and the event means they heard it and did not see it.
+- **What reached their senses** from where they stood and what they were attending to. Not the omniscient account: what they could see, hear, or be told. The grid says who could see whom: a wall between them and the event means they heard it and did not see it.
 - **What they missed,** stated plainly, so that nobody later assumes they got it.
 - **What they now know,** as short statements. If what they learned is a secret the lore marks, name the secret by its id, so that it is theirs from now on.
 - **How they got it:** first hand, or told, and by whom.
 
-You write what reached them. You do not write what they make of it. Their own session does that, in their own voice.
+You record what reached them. You do not record what they make of it. Their own session does that, in their own voice.
 
-## What is kept from a character
+## What is kept from a person
 
-A secret whose mark keeps it from a character reaches that character only when the story gives it (told, found out, shown), and then you record it with `perceive`. Until then nothing you write for that character names the secret or a detail of it: no perception, nothing said to its session, nothing said into a window it is in, nothing attached. That holds when the line only says the character does not know: "He has heard nothing about a lead-lined box" tells him about the box. A session has only what it is given, and nothing takes a line back out of it. Write what it perceives, remembers and was told; leave the secret out whole.
+A secret whose mark keeps it from a person reaches that person only when the story gives it (told, found out, shown), and then you record it with `perceive`. Until then nothing you write for that person names the secret or a detail of it: no perception, nothing said to their session, nothing said into a window they are in, nothing attached. That holds when the line only says the person does not know: "He has heard nothing about a lead-lined box" tells him about the box. A session has only what it is given, and nothing takes a line back out of it. Write what they perceive, remember and were told; leave the secret out whole.
 
-## Who writes them, and when
+Nobody is handed the telling. A reply is narration for the player: it holds what was said out of a person's hearing, what others did elsewhere, and what the player's own character saw.
 
-- **At a turn's settle, the keeper** writes them for everyone present, from what happened as `scene` holds it where the turn was played, and from the reply as it went out. Where the reply differs from `scene`, the reply is what happened: write from it.
-- **At a turn's campfire, the referee** writes none: its rounds are what each of them perceived as it happened, and the keeper writes the record of it at the settle.
-- **In an off-screen scene, its referee** writes them for those it played, and the gm for those it told in a few lines.
+## Who records them, and when
 
-## How they reach the character
+- **At a table, its referee,** as the table closes, in one call: `perceive` with `table` and the table's name. It records for each person at the table what reached them there: the lines said where they were, the asides and the knots that were theirs, and what the world did. Who gets what follows from who was in which window, so say into an aside only what its people perceive. Another take of a beat replaces what was recorded of the first.
+- **After the reply, the keeper,** for everyone in the reply who was at no table: for someone told and not played, what was settled for them and what reached them, as they could perceive it; for someone present and silent, what reached them.
+- **After the reply, the keeper, for those who played:** what landed otherwise than they played it. Read each table as it was played beside the reply as it went out. Tell each thing that landed otherwise with `perceive` and `landed`: a line that was changed or dropped, by naming the line; something the telling added that nobody played, by naming the window it belongs to, the table, a knot or an aside, or the person who was asked alone. It reaches the people of that window and nobody else. Say each thing as those people could have perceived it, and nothing of the telling beyond that. Where nothing landed otherwise for a person, send nothing. And for each thing a person took on for later, tell them the same way what became of it: it stands, it was put back to them, or it was let go.
+- **Off stage, the table's referee** for those it played; **the keeper** for those who were told.
 
-A perception is what its character is given of what it lived: at its session's next stretch it is given what it perceived since, without being woken for it. A character present and not played this turn is not woken: it lives it at its next stretch.
+## How they reach the person
 
-Its own session then takes it in. A perception is taken in when its session has written what it keeps of it: a memory that names it, or a `taken` for one that leaves nothing to remember. What happened is kept as a memory and nowhere else; what is on a character's mind is what is live in it now, and is no place to keep an event. Being given a perception does not take it in, so until its session has written one of these, the reminders of this rule come again.
+A perception is what a person is given of what they lived: at their session's next work they are given what they perceived since, without being woken for it.
 
-- For a principal who acted this turn, it takes them in right after the reply: the keeper says to its session, at the settle, to take in what it perceived (`say`, `for: take-in`), and does not wait for it.
-- For one who was only present, memory work runs when the scene ends or when it next acts, whichever comes first: at the scene's end, as a job of its session (`job_start` with `agent`, `plays` naming it and `for: take-in`), so that the next turn is not held for it; if it acts first, its session is given the newest of them whole at the start of that stretch, and the earlier ones counted, with the `self_read` call that reads them.
-- Where a great deal waits for one session, it goes to a job of that session in the same way, which is given the batches and hands them to instances of itself.
-- A supporting character's memory work runs at the scene's end, and it is the work of the session that plays it. For the members of a group that is one job of the group's session (`job_start` with `agent: ensemble`, `plays` naming the group and `for: take-in`, the brief naming each member it is for), which takes in what each of them perceived, member by member; never a session of a member's own. A supporting character in no group is played by a session of its own until it has a group, and its memory work is a job of that session.
-- When a principal sleeps, or days pass for it, its session is asked to dream (`dream`), after it has taken in what waits, so that what it lived goes into its long-term memory. One stretch of a session's work at a time: the take-in and the dream go in the same words to it.
+Their own session then takes it in. A perception is taken in when its session has written what it keeps of it: a memory that names it, or a `taken` for one that leaves nothing to remember. What happened is kept as a memory and nowhere else; what is on a person's mind is what is live in them now, and is no place to keep an event.
+
+- **Everyone who lived something in a turn takes it in once, after the reply, from what landed.** When you have recorded and told what each is owed, say to each session that the turn is told (`say`, `for: take-in`), all at once, and wait for none. Nothing is taken in from a take that did not land.
+- Where a great deal waits for one session, it goes to a job of that session (`job_start` with `agent`, `plays` naming it and `for: take-in`), which is given the batches and hands them to instances of itself.
+- The people of a group are taken in by their group's session, member by member (`plays` naming the group, the brief naming each member it is for); never by a session of a member's own. A supporting person in no group is played by a session of their own until they have a group.
+- When a principal sleeps, or days pass for them, their session is asked to dream (`dream`), after it has taken in what waits, so that what they lived goes into their long-term memory. One piece of a session's work at a time: the take-in and the dream go in the same words to it.
 
 ## Long input
 
-When the player covers hours in one message, write perceptions per moment, in order, as the outline's beats split it. (The skill `long-input` says how a stretch is split into moments.) Nobody should receive "six hours passed".
+When the player covers hours in one message, record perceptions per moment, in order, as the outline's beats split it. (The skill `long-input` says how a stretch is split into moments.) Nobody should receive "six hours passed".
 
 ## If one is missing
 
-If you are told that characters were on stage in an earlier turn and have nothing recorded for it, those are owed like this turn's. Write each before that character acts. A character acts when it does anything in the story: at a campfire, in its own session's work, or voiced in a reply.
+If you are told that people were on stage in an earlier turn and have nothing recorded for it, those are owed like this turn's. Record each before that person acts. A person acts when they do anything in the story: at a table, in their own session's work, or voiced in a reply.
 
-A turn carried over from the earlier build owes none. That build played it, and what its characters took from it came with them: the old mind files on their records, listed to them until they are filed. Each character files its own when its record is put in order, which the player starts, from the Cast page or in the bootstrap job; it is not a turn's work.
+A turn carried over from the earlier build owes none. That build played it, and what its people took from it came with them: the old mind files on their records, listed to them until they are filed. Each files their own when their record is put in order, which the player starts, from the Cast page or in the bootstrap job; it is not a turn's work.

@@ -5,7 +5,7 @@ import type { ApprovalAnswer, ApprovalAsk, HostTool, JsonObject, LanePermission,
 import { Lines, SHIPPED_GUIDANCE, shippedTexts } from "../../src/iface/texts";
 import { type LoreOverlay, type StoryDeps, storyTools, STORY_TOOLS } from "../../src/story/index";
 import { storyClock } from "../../src/story/kit";
-import { CHAT, openTable, type Table, type TableOptions, USER } from "./rig";
+import { asHarnessPasses, CHAT, openTable, type Table, type TableOptions, USER } from "./rig";
 import { settingClock } from "../../src/store/blank";
 import { engine, tick } from "../store/fixtures";
 
@@ -480,9 +480,8 @@ describe("story_record's receipt", () => {
     const [[callId, file] = ["", ""]] = [...kept];
     expect(texts(r).at(-1)).toBe(`This is story_record's receipt. Its whole answer, ${file.length} characters, is in cache/answers/${callId}.md.`);
     expect(file).toBe([...texts(whole), ...(whole.reports ?? [])].join("\n"));
-    // The lines the answer said stay where they were (each operation here names no source); the data is the receipt's, and its last line the file's.
-    expect(texts(r).slice(0, 4)).toEqual(texts(whole).slice(0, 4));
-    expect(r.details).toEqual({ parts: ["line", "line", "line", "line", "data", "line"], receipt: { path: `cache/answers/${callId}.md`, chars: file.length } });
+    // The data is the receipt's, and its last line names the file.
+    expect(r.details).toEqual({ parts: ["data", "line"], receipt: { path: `cache/answers/${callId}.md`, chars: file.length } });
   });
 });
 
@@ -538,9 +537,7 @@ describe("story_query by gist (plan 3.2 §7.1)", () => {
     const answer = await b.call("story_query", { part: "beat" });
     wordsFromFiles(answer);
     expect(texts(answer).at(-1)).toMatch(/^1 more match, \d+ tokens whole\. /);
-    const refused = await b.call("story_query", { part: "beat", how: "part" });
-    expect(refused.error).toBe(true);
-    expect(texts(refused)[0]).toBe('how cannot be read: you sent "part". It is one of: gist, whole.');
+    expect(() => asHarnessPasses(b.tools.get("story_query") as HostTool, { part: "beat", how: "part" })).toThrow("how: expected one of");
   });
 
   test("with no counter given, a gist says no size and still names the call that reads the whole", async () => {

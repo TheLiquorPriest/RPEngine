@@ -64,16 +64,16 @@ describe("the first turn of a chat with no world", () => {
     // A fact with neither what it is about nor its key.
     expect(await refused({ operations: [{ op: "fact", subject: "Ada Lorne", value: "Keeps the light.", source: src }] })).toEqual([
       "Operation 1 (fact) needs about, key.",
-      "fact needs about, key, value, and also takes replaces, part, beat. It does not read subject.",
+      "fact needs about, key, value, and also takes replaces, part, beat, near. It does not read subject.",
       "Nothing was recorded. Send the call again with that put right.",
     ]);
     // Nothing at all.
-    expect(await refused({})).toEqual(["operations cannot be read. It is a list of operations, each with its op, one of: move, place, give, wear, store, pay, pass_time, set, fact, quest, relate, spawn, horizon, act."]);
+    expect(await refused({})).toEqual(["operations cannot be read. It is a list of operations, each with its op, one of: move, place, give, wear, store, pay, pass_time, set, fact, quest, relate, spawn, stage, promise, deliver, horizon, act."]);
     // Someone moved to a place nobody had made.
     expect(await refused({ operations: [{ op: "spawn", kind: "person", name: "Ada Lorne", source: src }, { op: "move", who: "Ada Lorne", to: ROCK, source: src }] })).toEqual([
       `Operation 2 (move): there is nothing called ${ROCK} that is a place. ${NOTHING_PLACE}`,
       PLACE_HINT,
-      "move needs who, to, and also takes with, square, near, zone, why.",
+      "move needs who, to, and also takes with, square, beside, zone, why.",
       "Nothing was recorded. Send the call again with that put right.",
     ]);
     // The place itself, which was refused as a kind that could not be read, is now made.

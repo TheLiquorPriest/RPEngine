@@ -1,6 +1,6 @@
 # The preset, and how its parts are used
 
-The assembled prompt is the Author's to read whole. Other agents get slices of it. This file says how a prompt is mapped into slices, and which slices suit whom.
+The assembled prompt is the Author's to read, by part or whole. Other agents get slices of it. This file says how a prompt is mapped into slices, and which slices suit whom.
 
 ## Mapping a prompt (for the mapper)
 
@@ -20,6 +20,6 @@ You are given the raw layout of the prompt the turn that started you held: the p
 - **The GM:** rules of the world that the preset states. Not style.
 - **Nobody but the Author:** instructions about how the whole reply is put together, and anything addressed to "the AI" about its conduct.
 
-## When the briefing says the prompt's shape changed
+## When your start says the prompt's shape changed
 
-Carry on. You still hold the whole prompt. A part that is new, gone or moved cannot be handed out by name until the prompt is mapped again; `TURN.md` says when that job is started.
+Carry on. The whole prompt is still yours to read (`prompt`). A part that is new, gone or moved cannot be handed out by name until the prompt is mapped again; `TURN.md` says when that job is started.

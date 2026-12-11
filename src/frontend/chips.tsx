@@ -66,6 +66,11 @@ const CHIP_ICON: Record<ChipKind, IconName> = {
   intent_gate: "pause",
   outline_gate: "list",
   review: "list",
+  next_message: "hourglass",
+  improvised_ask: "sparkle",
+  understudy_notice: "info",
+  objection_ask: "alert",
+  played_for_user: "info",
   untracked: "info",
 };
 
@@ -76,7 +81,7 @@ const ACTION_ICON: Partial<Record<string, IconName>> = { undo: "undo", regenerat
  * The receipt's order: what went wrong first, so it never hides behind "n more";
  * then time, money, the roll, the changes, how the message was read, and what the engine didn't track.
  */
-const RECEIPT_ORDER: readonly ChipKind[] = ["decline", "degraded", "pending", "turn", "elapsed", "price", "undo", "roll", "change", "not_action", "fix", "world_made", "mode_change", "untracked"];
+const RECEIPT_ORDER: readonly ChipKind[] = ["decline", "degraded", "pending", "played_for_user", "turn", "elapsed", "price", "undo", "roll", "change", "not_action", "fix", "world_made", "mode_change", "untracked"];
 
 /** Segments the receipt line shows before "n more". */
 const RECEIPT_SEGMENTS = 3;
@@ -121,7 +126,7 @@ export function MessageChips(props: { messageId: MessageId; clock: boolean }) {
         </span>
       ) : null}
       {done.length > 0 ? <Receipt chips={done} show={(chip) => show(chip, DefaultChip)} /> : null}
-      {chips.filter((chip) => chipRole(chip) === "decision").map((chip) => show(chip, chip.kind === "keep_report" ? KeepReportChip : chip.kind === "review" ? ReviewChip : DecisionCard))}
+      {chips.filter((chip) => chipRole(chip) === "decision").map((chip) => show(chip, chip.kind === "keep_report" ? KeepReportChip : chip.kind === "review" ? ReviewChip : chip.kind === "next_message" ? NextMessageChip : chip.kind === "improvised_ask" ? ImprovisedAskChip : DecisionCard))}
       {offers.length > 0 ? <div class="lre-chat-offers">{offers.map((chip) => show(chip, OfferChip))}</div> : null}
     </div>
   );
@@ -417,6 +422,89 @@ export function DetailLines(props: { lines: readonly string[] | undefined }) {
         </li>
       ))}
     </ul>
+  );
+}
+
+/** Next-message gate chip under the last reply (`turn.onNextMessage`, 4.01-tasks §5.1). */
+function NextMessageChip(props: ChipProps) {
+  const { chip } = props;
+  const [busy, choose] = useChipAction(chip, props.chatId);
+  const [remember, setRemember] = useState(false);
+  const asking = chip.actions.some((action) => action.id === "wait");
+  const hintOf = (id: string): string | undefined =>
+    id === "wait"
+      ? "Hold my message until it is recorded."
+      : id === "go on" && asking
+        ? "Play my message now. What is still owed is recorded after the new reply."
+        : undefined;
+  return (
+    <div class={busy ? "lre-chat-decision busy" : "lre-chat-decision"} data-kind={chip.kind} data-tone="warn" role="group" aria-label={chip.label}>
+      <div class="lre-chat-decision-head">
+        <Icon name={CHIP_ICON[chip.kind]} class="lre-chat-decision-icon" />
+        <div class="lre-chat-decision-text">
+          <strong class="lre-chat-decision-label">{chip.label}</strong>
+          {chip.detail ? <span class="lre-chat-decision-detail">{chip.detail}</span> : null}
+        </div>
+      </div>
+      <div class="lre-chat-actions">
+        {chip.actions.map((action) => {
+          const hint = hintOf(action.id);
+          const style = action.style === "primary" ? " primary" : action.style === "danger" ? " danger" : "";
+          return (
+            <button
+              key={action.id}
+              type="button"
+              class={`lre-btn small${style}`}
+              disabled={busy}
+              title={hint}
+              onClick={() => choose(action.id, asking && remember ? { remember: true } : undefined)}
+            >
+              {action.label}
+            </button>
+          );
+        })}
+      </div>
+      {asking ? (
+        <div class="lre-chat-decision-detail">
+          <div>
+            <strong>Wait:</strong> Hold my message until it is recorded.
+          </div>
+          <div>
+            <strong>Go on:</strong> Play my message now. What is still owed is recorded after the new reply.
+          </div>
+          <label class="lre-check">
+            <input type="checkbox" checked={remember} disabled={busy} onChange={(event) => setRemember(event.currentTarget.checked)} />
+            <span>Do this every time</span>
+          </label>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** Non-blocking chip for something improvised whose box is `asked` (`4.01-tasks.md` §4.67 (c), §5.1). */
+export function ImprovisedAskChip(props: ChipProps) {
+  const { chip } = props;
+  const controls = useChipControls(chip, props.chatId);
+  return (
+    <div class={controls.busy ? "lre-chat-decision busy" : "lre-chat-decision"} data-kind={chip.kind} data-tone="warn" role="group" aria-label={chip.label}>
+      <div class="lre-chat-decision-head">
+        <Icon name={CHIP_ICON[chip.kind]} class="lre-chat-decision-icon" />
+        <div class="lre-chat-decision-text">
+          <strong class="lre-chat-decision-label">{chip.label}</strong>
+          {chip.detail ? <span class="lre-chat-decision-detail">{chip.detail}</span> : null}
+        </div>
+      </div>
+      {chip.actions.length > 0 ? (
+        <div class="lre-chat-actions">
+          {chip.actions.map((action) => (
+            <ActionButton key={action.id} action={action} controls={controls} />
+          ))}
+        </div>
+      ) : null}
+      {controls.form}
+      <span class="lre-chat-decision-detail">Play goes on meanwhile. It stands as improvised until you answer.</span>
+    </div>
   );
 }
 

@@ -1,0 +1,4 @@
+# Runtime settings for the Co-GM (inheriting `connection` and `toolsAs` from `_all/config.yml`).
+
+# High effort matching the GM for rulings, staging rooms and delivering Promises.
+effort: "high"

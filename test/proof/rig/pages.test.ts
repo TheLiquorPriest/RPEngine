@@ -4,7 +4,7 @@
 // that chat's Live page at both widths.
 
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { scriptedModel } from "rp-harness/testing/rig";
+import { rigModels, scriptedModel } from "rp-harness/testing/rig";
 import { type Chrome, launchChrome } from "../../../scripts/proof/browser/chrome";
 import { BrowserDriver } from "../../../scripts/proof/browser/driver";
 import { openRigBed, RIG_CHAT, RIG_CHAT_NAME, RIG_PRESET, RIG_RPE_CONNECTION, type RigBed } from "../../../scripts/proof/rig/bed";
@@ -17,7 +17,8 @@ let bed: RigBed;
 beforeAll(async () => {
   chrome = await launchChrome();
   const model = scriptedModel([{ pieces: [{ text: "<intent>One exchange.</intent>" }, { text: "<reply>Wren looks up from the brass.</reply>" }] }], { contextWindow: 64_000, maxTokens: 4_000 });
-  bed = await openRigBed({ models: { agentModel: async () => model.agentModel("off") }, ui: await builtUi() });
+  const listed = rigModels([model]);
+  bed = await openRigBed({ models: { models: () => listed, agentModel: async () => model.agentModel("off") }, ui: await builtUi() });
   bed.host.send(RIG_CHAT, "I climb to the lamp room.");
   const out = await bed.host.generate({ chat: RIG_CHAT, connection: RIG_RPE_CONNECTION, preset: RIG_PRESET });
   if (out.error !== null) throw new Error(`the rig's scripted turn failed: ${out.error}`);

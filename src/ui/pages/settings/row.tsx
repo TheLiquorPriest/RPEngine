@@ -6,7 +6,7 @@
 import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
 import { Badge, Banner, Button } from "../../../frontend/components";
-import type { LayerLevel, LoreBooks, SettingView } from "../../../shared/api";
+import type { LayerLevel, LoreBooks, SettingView, UnreadSetting } from "../../../shared/api";
 import type { JsonValue } from "../../../shared/json";
 import { Icon } from "../../icons";
 import { SettingControl } from "./controls";
@@ -17,6 +17,8 @@ export interface RowActions {
   onWrite(key: string, level: LayerLevel, value: JsonValue, none: boolean): void;
   /** Takes the key away at `level`, so what a farther level sets, or the default, holds. */
   onTakeAway(key: string, level: LayerLevel): void;
+  /** Carries an unread per-agent config key (or all) into the agents' own files. */
+  onCarry?(level?: LayerLevel, key?: string): void;
 }
 
 export interface SettingRowProps extends RowActions {
@@ -38,6 +40,8 @@ export interface SettingRowProps extends RowActions {
   shipped?: string;
   /** A line under the name, for what the page knows of the setting beside it (a limit's use so far). */
   aside?: ComponentChildren;
+  /** Any unread config-file entries matching this setting's key (set where no longer read). */
+  unread?: readonly UnreadSetting[];
 }
 
 export function SettingRow(props: SettingRowProps) {
@@ -85,6 +89,16 @@ export function SettingRow(props: SettingRowProps) {
           <Icon name="alert" size={14} /> A file sets {JSON.stringify(s.passed.value)}, which is not taken, so {s.joined ? "it is passed over" : "the default holds"}: {s.passed.why}
         </p>
       )}
+      {(props.unread ?? []).map((u) => (
+        <p key={`${u.level}:${u.key}`} class="rpe-set-advice" role="note" data-unread-key={u.key}>
+          <Icon name="alert" size={14} /> Set here, where it is no longer read. {u.message}{" "}
+          {u.carriable && props.onCarry !== undefined ? (
+            <Button size="sm" variant="ghost" busy={props.busy === u.key} onClick={() => props.onCarry?.(u.level, u.key)}>
+              Carry it
+            </Button>
+          ) : null}
+        </p>
+      ))}
       <div class="rpe-set-foot">
         <span class="rpe-meta">{props.shipped ?? `${s.joined ? "Shipped" : "Default"}: ${valueWords(s, shippedValue(s), false)}`}</span>
         {back === null ? null : (

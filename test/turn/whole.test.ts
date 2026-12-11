@@ -15,7 +15,7 @@ afterEach(async () => {
 
 /** A bed whose every reply is asked for whole with the given hold, as the door hands a request with streaming off to the turn. */
 async function wholeBed(hold: number, options: TurnBedOptions): Promise<TurnBed> {
-  const b = await openTurnBed(options);
+  const b = await openTurnBed({ legacyAuthor: true, ...options });
   beds.push(b);
   const play = b.turns.lane.play.bind(b.turns.lane);
   b.turns.lane.play = (turn, out, signal) => play({ ...turn, whole: true, hold }, out, signal);

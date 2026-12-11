@@ -4,7 +4,7 @@ description: A song, a poem, a rhyme, a chant or a riddle in the story, made as 
 ---
 # Verse in the story
 
-A song in a story is sung by someone: a drunk at closing time, a mother at a cradle, a mourner at a grave. It sounds like them, not like a practised poet, and it is made of their world.
+A song in a story is sung by someone: a drunk at closing time, a mother at a cradle, a mourner at a grave. It sounds like them, not like a practiced poet, and it is made of their world.
 
 ## Whose it is
 
@@ -43,5 +43,5 @@ Scan in the language the verse is in, by what that language's own verse counts (
 ## Where it goes
 
 - Set it on its own lines, as the reply's form allows. Keep it as long as the moment holds: a verse or two in a scene, the whole song only when the scene is the song. Where you write the reply, the chat's own notes on writing come first.
-- Others react to it as they would. How the player's character takes it is the player's.
+- Others react to it as they would. How the player's character takes it is the player's, and their understudy's only as far as the player's setting allows.
 - Once sung, it stands. When it comes back, its words are the same.

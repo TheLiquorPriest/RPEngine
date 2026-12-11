@@ -5,7 +5,7 @@
 
 import type { AgentOperation, CallsSpent, RequestPartKind, SentItem, UsageWeightsShown } from "../../../shared/api";
 import { Button } from "../../../frontend/components";
-import { counted, num } from "../../words";
+import { breakdownCostWords, counted, num } from "../../words";
 
 /** What an agent's calls were for, as RPH names it, in the page's words. */
 export const OPERATION_WORDS: Readonly<Record<AgentOperation, string>> = {
@@ -79,9 +79,9 @@ export function tokensLine(of: TokensCounted): string {
   return `${num(of.input)} in${cached.length === 0 ? "" : ` (${cached.join(", ")})`} · ${num(of.output)} out${reasoning}`;
 }
 
-/** What a set of calls spent, in a line: its calls, its tokens, and what they weigh. */
+/** What a set of calls spent, in a line: its calls, its tokens, what they weigh, and what they cost. */
 export function spentLine(spent: CallsSpent): string {
-  return `${counted(spent.calls, "call")} · ${tokensLine(spent)} · weighs ${num(spent.weighted)}`;
+  return `${counted(spent.calls, "call")} · ${tokensLine(spent)} · weighs ${num(spent.weighted)} · ${breakdownCostWords(spent.cost)}`;
 }
 
 /** A share of a whole, in whole percents: "37%", "<1%" for a little, "" where the whole is nothing. */

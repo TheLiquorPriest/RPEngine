@@ -27,9 +27,9 @@
 // `liveSocket.maxChatIdChars` is refused.
 
 import type { ServerWebSocket, WebSocketHandler } from "bun";
-import type { JobRefusal, TraceDelta, TraceRecord } from "rp-harness/contract";
+import type { JobRefusal, RunView, RunWait, SessionAtWork, TraceDelta, TraceRecord, WaitOn, WaitView } from "rp-harness/contract";
 import type { JsonValue } from "../shared/json";
-import { type AnyShape, type CallAuth, type Exactly, type Holds, type Infer, problemsOf, rawRoute, shape } from "./routes";
+import { type AnyShape, type CallAuth, type Exactly, type Holds, type Infer, type Mutually, problemsOf, rawRoute, shape } from "./routes";
 
 export const LIVE_PATH = "/api/v1/live";
 export const LIVE_PROTOCOL = "rpe.live";
@@ -69,15 +69,43 @@ export const agentRef = shape.named(
     tier: opt(T, "Its definition's tier, as its header names it."),
   }),
 );
-export const usage = shape.named("Usage", "Model calls and their tokens: sent (cached ones included), read from and written to the cache, written, and of those the reasoning.", shape.object({ calls: N, input: N, cacheRead: N, cacheWrite: N, output: N, reasoning: opt(N) }));
+export const usageCost = shape.named(
+  "UsageCost",
+  "What model calls cost, in US dollars: tokens sent fresh, written, read from and written to the cache, their total, whether every call was billed by its provider, how many were billed, and how many had no price.",
+  shape.object({
+    input: N,
+    output: N,
+    cacheRead: N,
+    cacheWrite: N,
+    total: N,
+    totalFromProvider: opt(shape.literal(true)),
+    billed: opt(N),
+    unpriced: opt(N),
+  }),
+);
+export const usage = shape.named(
+  "Usage",
+  "Model calls and their tokens: sent (cached ones included), read from and written to the cache, written, and of those the reasoning and picture tokens, their cost in US dollars where priced, and calls whose provider reported no usage.",
+  shape.object({
+    calls: N,
+    input: N,
+    cacheRead: N,
+    cacheWrite: N,
+    output: N,
+    reasoning: opt(N),
+    imageOutput: opt(N),
+    cost: opt(usageCost),
+    estimated: opt(shape.object({ calls: N, input: N, output: N })),
+  }),
+);
 export const effort = shape.named("Effort", "How hard a model reasons on a call.", shape.oneOf("off", "minimal", "low", "medium", "high", "xhigh", "max"));
 const sampling = shape.named("Sampling", "Sampling by its usual names, as a preset sets it; each one absent is the connection's own.", shape.object({ temperature: opt(N), top_p: opt(N), top_k: opt(N), min_p: opt(N), frequency_penalty: opt(N), presence_penalty: opt(N), repetition_penalty: opt(N), seed: opt(N), stop: opt(shape.list(T)) }));
 const toolCall = shape.named("ToolCallView", "A tool call a model made: the model's id for it, the tool, its arguments, and when the model began writing it, where the provider gave it in pieces.", shape.object({ id: T, name: T, args: shape.json(), began: opt(N) }));
 const toolContent = shape.union(shape.object({ type: shape.literal("text"), text: T }), shape.object({ type: shape.literal("image"), data: T, mimeType: T }));
 const toolResult = shape.named(
   "ToolResult",
-  "A tool's answer: what the model is shown, whether it failed, what it reports beyond it, its marks, data for the live view, and the path of the file that holds it whole where one does.",
-  shape.object({ content: shape.list(toolContent), error: opt(shape.literal(true)), reports: opt(shape.list(T)), marks: opt(shape.list(T)), details: opt(shape.json()), kept: opt(T) }),
+  "A tool's answer: what the model is shown, whether it failed, what it reports beyond it, its marks, data for the live view, structured data for code mode, the path of the file that holds it whole where one does, and whether it was cut without being kept.",
+  shape.object({ content: shape.list(toolContent), error: opt(shape.literal(true)), reports: opt(shape.list(T)), marks: opt(shape.list(T)), details: opt(shape.json()), data: opt(shape.json()), kept: opt(T), notKept: opt(shape.literal(true)) }),
 );
 export const layerLevel = shape.named("LayerLevel", "A level of the agents' tree: what ships, the user's own, a character's, a chat's.", shape.oneOf("shipped", "global", "character", "chat"));
 const factValue = shape.object({ count: N, names: opt(shape.list(T)), by: opt(shape.record(N)), namesBy: opt(shape.record(shape.list(T))), fields: opt(shape.record(shape.json())) });
@@ -132,8 +160,8 @@ export const limitHit = shape.named(
 );
 const release = shape.named(
   "Release",
-  "The reply's release: whose text, in which form, the file for a file released, its length, and for the reply draft released its parts' names in the order they were sent.",
-  shape.object({ by: agentRef, form: shape.oneOf("tags", "message", "narrator", "narrator-live", "file"), path: opt(T), length: N, parts: opt(shape.list(T)) }),
+  "The reply's release: whose text, in which form, the file for a file released, its length, for the reply draft released its parts' names in the order they were sent, and any pictures drawn to go with the reply.",
+  shape.object({ by: agentRef, form: shape.oneOf("tags", "message", "narrator", "narrator-live", "file"), path: opt(T), length: N, parts: opt(shape.list(T)), pictures: opt(shape.list(T)) }),
 );
 const approvalAnswer = shape.union(shape.object({ go: shape.literal(true) }), shape.object({ go: shape.literal(false), reason: opt(T) }));
 const callPermission = shape.named(
@@ -142,10 +170,10 @@ const callPermission = shape.named(
   shape.object({ lane: T, setting: shape.oneOf("auto", "confirm", "never"), answer: opt(approvalAnswer) }),
 );
 /** A thing that runs a command or calls out, as its file names it: its kind, its name (what `rpe allow` takes) and what it runs or calls. */
-const switchThing = shape.object({ kind: shape.oneOf("hook", "rule-command", "command-tool", "mcp-server", "http-tool", "connection"), name: T, target: T });
+const switchThing = shape.object({ kind: shape.oneOf("hook", "rule-command", "command-tool", "mcp-server", "http-tool", "mcp-sign-in", "connection", "code-mode"), name: T, target: T });
 const callRefusal = shape.named(
   "CallRefusal",
-  "Why a tool call never ran: a limit spent before it started, past the most tool calls one answer of its agent may make, the thing it calls out to not switched on for the user, its lane set to Never, the user's no with his reason, a rule that held it, a permission or rule that could not be asked, or a hook of his that blocked it with its reason.",
+  "Why a tool call never ran: a limit spent before it started, past the most tool calls one answer of its agent may make, the thing it calls out to not switched on for the user, its lane set to Never, the user's no with his reason, a rule that held it, a permission or rule that could not be asked, a hook of his that blocked it with its reason, or a right closed to the calling agent.",
   shape.union(
     shape.object({ by: shape.literal("limit"), hit: limitHit }),
     shape.object({ by: shape.literal("answer"), max: N }),
@@ -155,7 +183,114 @@ const callRefusal = shape.named(
     shape.object({ by: shape.literal("hold"), rule: T }),
     shape.object({ by: shape.literal("unasked"), error: T }),
     shape.object({ by: shape.literal("hook"), hook: T, reason: T }),
+    shape.object({ by: shape.literal("right"), right: T }),
   ),
+);
+export const seatUnkept = shape.named(
+  "SeatUnkept",
+  "Why a session's database could not be opened or carried, as a code and its data.",
+  shape.object({
+    code: shape.oneOf("seat_copy_failed", "seat_behind", "seat_migration_refused", "seat_unopened", "seat_uncarried", "seat_changed_in_copy", "seat_carry_pending", "seat_held", "seat_carried_in_part"),
+    path: opt(T),
+    to: opt(T),
+    version: opt(N),
+    current: opt(N),
+    cause: opt(T),
+    lines: opt(shape.record(N)),
+  }),
+);
+export const carryProgressFields = { root: T, of: N, done: N, bytes: N } as const;
+export const runWaitShape = shape.named(
+  "RunWait",
+  "What a run waits on now: the carry of its chat's earlier databases (`carry`), or another process reading its chat's database (`held`), and since when it waits.",
+  shape.union(shape.object({ on: shape.literal("carry"), since: N, ...carryProgressFields }), shape.object({ on: shape.literal("held"), since: N })),
+);
+type RunWaitMirrored = Holds<Mutually<Infer<typeof runWaitShape>, RunWait>>;
+
+export const sessionAtWorkShape = shape.named(
+  "SessionAtWork",
+  "A standing session working in a run now: its key, agent handle, lane, tier, current state, stretch id, and when its stretch began.",
+  shape.object({
+    key: T,
+    agent: T,
+    agentLane: opt(T),
+    tier: opt(T),
+    state: shape.oneOf("working", "waiting", "listening", "paused"),
+    stretch: T,
+    since: N,
+  }),
+);
+type SessionAtWorkMirrored = Holds<Exactly<Infer<typeof sessionAtWorkShape>, SessionAtWork>>;
+
+export const runViewShape = shape.named(
+  "RunView",
+  "A run currently live in RPH: its scope, kind, agents, start time, hold state, working standing sessions, and what it waits on while carry or database access settles.",
+  shape.object({
+    run: T,
+    scope: runScope,
+    what: shape.oneOf("turn", "job", "talk", "stretch"),
+    agents: shape.list(agentRef),
+    started: N,
+    held: shape.yesNo(),
+    sessions: shape.list(sessionAtWorkShape),
+    waiting: opt(runWaitShape),
+  }),
+);
+type RunViewMirrored = Holds<Mutually<Infer<typeof runViewShape>, RunView>>;
+
+export const waitOnShape = shape.named(
+  "WaitOn",
+  "What a run or call waits on before its next step: restart recovery (`taken-up`), pause/job hold (`hold`), chat concurrency slot (`place`), tool or helper answer (`answer`), or user approval (`approval`).",
+  shape.union(
+    shape.object({ on: shape.literal("taken-up") }),
+    shape.object({ on: shape.literal("hold"), reason: shape.oneOf("paused", "all", "asking") }),
+    shape.object({ on: shape.literal("place") }),
+    shape.object({ on: shape.literal("answer"), call: T, tool: T, from: shape.list(T) }),
+    shape.object({ on: shape.literal("approval"), call: T, id: T }),
+  ),
+);
+type WaitOnMirrored = Holds<Exactly<Infer<typeof waitOnShape>, WaitOn>>;
+
+export const waitViewShape = shape.named(
+  "WaitView",
+  "A run or call currently waiting as recorded by RPH, including across restarts.",
+  shape.object({
+    run: T,
+    scope: runScope,
+    what: shape.oneOf("turn", "job", "talk", "stretch"),
+    agent: agentRef,
+    wait: waitOnShape,
+    since: N,
+  }),
+);
+type WaitViewMirrored = Holds<Exactly<Infer<typeof waitViewShape>, WaitView>>;
+
+export const liveWatchToolShape = shape.object({
+  callId: T,
+  name: T,
+  status: shape.oneOf("pending", "running", "sleeping", "waiting", "done"),
+});
+export const liveWatchSummaryShape = shape.named(
+  "LiveWatchSummary",
+  "Compact snapshot of a conversation's `pi.live` document from `harness.watches.watchLive`, including retry backoff, waiting/active tool slots, and newest run failure.",
+  shape.object({
+    run: T,
+    retry: opt(shape.object({ attempt: N, at: N, error: T })),
+    tools: shape.list(liveWatchToolShape),
+    failure: opt(shape.object({ taskId: N, reason: T, detail: opt(T) })),
+  }),
+);
+export const taskGraphNodeShape = shape.named(
+  "TaskGraphNodeSummary",
+  "One task node from `harness.watches.watchTaskGraph`, showing helper/sub-task execution state after a restart or late join.",
+  shape.object({
+    id: N,
+    kind: T,
+    status: shape.oneOf("pending", "running", "waiting", "sleeping", "completing"),
+    phase: opt(T),
+    owner: opt(N),
+    blocked: opt(shape.oneOf("missing_task", "task_too_old", "migration_failed")),
+  }),
 );
 const jobLimits = shape.named(
   "JobLimits",
@@ -182,9 +317,11 @@ export const jobView = shape.named(
     state: jobState,
     scope: runScope,
     startedBy: shape.union(agentRef, shape.literal("user")),
+    startedIn: opt(T, "The session it was started in."),
     started: N,
     ended: opt(N),
     usage,
+    counted: opt(usage, "What its limits had counted when it was last kept."),
     report: opt(T),
     limit: opt(limitHit),
     stoppedBy: opt(jobStopper, "For a job ended before its agent was done (cancelled, at a limit, off the path, interrupted): who ended it."),
@@ -192,6 +329,8 @@ export const jobView = shape.named(
     for: opt(T, "The purpose its start named, which chose what its definition handed it."),
     leave: opt(shape.list(T), "The names of its definition's list for that purpose that its start left out."),
     plays: opt(T, "The character its agent plays, as its start named it."),
+    key: opt(T, "The standing session its agent ran as, where its definition stands: the job's run is that session's stretch."),
+    owed: opt(shape.literal(true), "True where this job is work owed, tied to its turn."),
     limits: opt(jobLimits, "The limits of its own its start gave."),
     missing: opt(shape.list(T), "The names in attach nobody could find."),
     wrote: opt(shape.list(shape.named("JobWrite", "A write a job made: the tool, the lane it writes to where it names one, and the first line of the tool's own answer.", shape.object({ tool: T, lane: opt(T), line: T }))), "Each write it made, its sub-agents' included, in order."),
@@ -200,7 +339,7 @@ export const jobView = shape.named(
     more: opt(jobLimits, "What the owner gave it beyond its limits by carrying it on, added up over every time he did."),
     check: opt(shape.object({ connection: T }), "For a tag check: the connection it measures, by id."),
     afterRestart: opt(shape.literal("interrupted"), "What its start said becomes of it after a restart that cuts it off: never taken up again, listed as interrupted."),
-    key: opt(T, "The standing session its agent ran as, where its definition stands: the job's run is that session's stretch."),
+    unkept: opt(seatUnkept, "For a job a restart cut off that could not be gone on with because its session's database could not be opened: why."),
   }),
 );
 /**
@@ -249,8 +388,8 @@ export const jobRefusal = shape.named(
 type RefusalMirrored = Holds<Exactly<Infer<typeof jobRefusal>, JobRefusal>>;
 const callFailureKind = shape.named(
   "CallFailureKind",
-  "What broke a model call that failed. Made again as the settings say: connection (refused, reset, cut, or the stream ended early), timeout (timed out, or went silent too long), overloaded (the provider is busy or asks to slow down), server (a fault of the provider's server), other. Never made again: credit, key, invalid, too-long, unmade (never sent). refused (the provider refused the request under its own policy) is made again as its own settings say, then goes on on the connection named for refused calls, where one is.",
-  shape.oneOf("connection", "timeout", "overloaded", "server", "other", "credit", "key", "invalid", "too-long", "unmade", "refused"),
+  "What broke a model call that failed. Made again as the settings say: connection (refused, reset, cut, or the stream ended early), timeout (timed out, or went silent too long), overloaded (the provider is busy or asks to slow down), server (a fault of the provider's server), other. Never made again: credit, key, invalid, too-long, unmade (never sent). refused (the provider refused the request under its own policy) is made again as its own settings say, then goes on on the connection named for refused calls, where one is. restarted: the host stopped while the call was in flight.",
+  shape.oneOf("connection", "timeout", "overloaded", "server", "other", "credit", "key", "invalid", "too-long", "unmade", "refused", "restarted"),
 );
 const callBreakPoint = shape.named(
   "CallBreakPoint",
@@ -269,7 +408,7 @@ export const resumeRefusal = shape.named(
   ),
 );
 export const replyError = shape.object({
-  code: shape.oneOf("no-reply", "limit", "provider", "stopped", "failed", "no-definition", "no-tags", "hook", "resume"),
+  code: shape.oneOf("no-reply", "limit", "provider", "stopped", "failed", "no-definition", "no-tags", "hook", "resume", "closed"),
   resume: opt(resumeRefusal, "For resume: why the request's going on with its turn did not go on; nothing of the turn ran."),
   hook: opt(T, "For hook: the turn-start hook that blocked the turn; detail is its reason."),
   limit: opt(limitHit),
@@ -306,15 +445,70 @@ export const requestPart = shape.named(
   "One part of a model call's request, in characters and in tokens by RPH's own estimate. Its name says which: for the prompt, the kind of the slice its text is in; for the briefing, its block; for an item given, the item; for tool calls and results, the tool.",
   shape.object({ part: requestPartKind, name: opt(T), chars: N, tokens: N }),
 );
+export const partSpend = shape.named(
+  "PartSpend",
+  "One part of a model call's request as its provider counted it: total sent, read from cache, written to cache, and its share of the call's cost.",
+  shape.object({ part: requestPartKind, name: opt(T), tokens: N, cacheRead: N, cacheWrite: N, cost: opt(N) }),
+);
 export const callCache = shape.named(
   "CallCache",
-  "What a model call asked of its provider's cache, and what came of it: the lifetime asked (none, the short one, the long one), where the request placed its marks, and, where the call read nothing from the cache though its agent had sent this front before (cold), why: more time had passed since its last request than the lifetime that request asked (lapsed), or something the provider keys its cache on changed (changed).",
+  "What a model call asked of its provider's cache, and what came of it: the lifetime asked, where the request placed its marks, whether it ran cold and why, expected and missed cached tokens, miss cost, and the first differing part.",
   shape.object({
     asked: shape.oneOf("none", "short", "long"),
     marks: opt(shape.list(shape.object({ at: shape.oneOf("system", "tools", "messages"), index: N, lifetime: shape.oneOf("short", "long") }))),
     cold: opt(shape.literal(true)),
     cause: opt(shape.oneOf("lapsed", "changed")),
+    expected: opt(N),
+    missed: opt(N),
+    missCost: opt(N),
+    differs: opt(shape.object({ part: requestPartKind, name: opt(T) })),
   }),
+);
+const unmadeCode = shape.oneOf("connection_gone", "connection_waits", "secrets_unread", "no_key", "no_signin", "signin_unrenewed", "signin_store", "redirected", "writes_none");
+const drawFailureCode = shape.oneOf(
+  "connection",
+  "timeout",
+  "overloaded",
+  "server",
+  "other",
+  "credit",
+  "key",
+  "invalid",
+  "too-long",
+  "unmade",
+  "refused",
+  "restarted",
+  "draws_none",
+  "unknown_model",
+  "takes_no_pictures",
+  "connection_gone",
+  "connection_waits",
+  "secrets_unread",
+  "no_key",
+  "no_signin",
+  "signin_unrenewed",
+  "signin_store",
+  "redirected",
+  "writes_none",
+  "too_big",
+  "failed",
+  "no_picture",
+  "stopped",
+);
+const classifyFailure = shape.named(
+  "ClassifyFailure",
+  "Why a rule's question was not answered by the classifier named for rules' questions.",
+  shape.union(
+    shape.object({ code: shape.literal("part") }),
+    shape.object({ code: shape.literal("classifies_none"), connection: T, provider: T }),
+    shape.object({ code: shape.literal("unknown_model"), connection: T, model: T, apis: shape.list(T), api: opt(T) }),
+    shape.object({ code: unmadeCode, connection: T }),
+    shape.object({ code: shape.literal("too_long"), connection: T, model: T, window: N, tokens: N }),
+    shape.object({ code: shape.literal("too_big"), connection: T, max: N, value: N }),
+    shape.object({ code: shape.literal("failed"), connection: T, model: T, kind: callFailureKind, status: opt(N), said: opt(T), tries: N }),
+    shape.object({ code: shape.literal("no_answer"), connection: T, model: T, tries: N, probability: opt(N) }),
+    shape.object({ code: shape.literal("stopped") }),
+  ),
 );
 export const windowLife = shape.named("WindowLife", "How long a shared window lives: the turn, the scene, or the chat.", shape.oneOf("turn", "scene", "chat"));
 export const stretchCause = shape.named(
@@ -383,6 +577,7 @@ const traceEvent = shape.named(
       call: N,
       connection: T,
       model: T,
+      deferred: opt(shape.union(shape.literal(true), shape.oneOf("15m", "1h", "24h"))),
       sampling: opt(sampling),
       maxTokens: opt(N),
       messages: N,
@@ -393,8 +588,28 @@ const traceEvent = shape.named(
       parts: opt(shape.list(requestPart), "The request by part, whose characters add up to the whole request."),
       sinceLast: opt(N, "Milliseconds since this agent's last request ended; absent on its first."),
     }),
-    shape.object({ kind: shape.literal("call_ended"), call: N, model: T, text: T, thinking: opt(T), toolCalls: shape.list(toolCall), stop: T, usage, ms: N, error: opt(T), cache: opt(callCache) }),
-    shape.object({ kind: shape.literal("call_failed"), call: N, failure: callFailureKind, words: T, at: callBreakPoint, status: opt(N), tries: N, retries: N, retried: shape.yesNo(), wait: opt(N), asked: opt(N), category: opt(T), kept: opt(T) }),
+    shape.object({ kind: shape.literal("call_deferred"), call: N, model: T, pollAt: N, expiresAt: opt(N) }),
+    shape.object({ kind: shape.literal("call_deferred_fallback"), call: N, waitedMs: N, reason: shape.oneOf("wait", "expired") }),
+    shape.object({
+      kind: shape.literal("call_ended"),
+      call: N,
+      model: T,
+      text: T,
+      thinking: opt(T),
+      toolCalls: shape.list(toolCall),
+      stop: T,
+      usage,
+      ms: N,
+      error: opt(T),
+      cache: opt(callCache),
+      parts: opt(shape.list(partSpend)),
+      answerCost: opt(N),
+      pastWindow: opt(shape.literal(true)),
+      cutToFit: opt(shape.literal(true)),
+      cutShort: opt(shape.literal(true)),
+      deferred: opt(shape.object({ waitedMs: N, billed: opt(shape.literal(true)), fallback: opt(shape.literal(true)) })),
+    }),
+    shape.object({ kind: shape.literal("call_failed"), call: N, failure: callFailureKind, words: T, at: callBreakPoint, status: opt(N), tries: N, retries: N, retried: shape.yesNo(), wait: opt(N), asked: opt(N), category: opt(T), kept: opt(T), stop: opt(T) }),
     shape.object({
       kind: shape.literal("call_fallback"),
       call: N,
@@ -404,17 +619,43 @@ const traceEvent = shape.named(
       error: opt(T, "Why the connection named for it could not be had; the work ended on the failure."),
     }),
     shape.object({ kind: shape.literal("connection_wait"), connection: T, for: shape.oneOf("minute", "place"), ms: opt(N) }),
+    shape.object({ kind: shape.literal("picture_drawn"), callId: T, connection: T, model: T, pictures: N, usage, ms: N, said: opt(T), tries: N }),
+    shape.object({
+      kind: shape.literal("picture_kept"),
+      callId: T,
+      kept: shape.list(shape.object({ path: T, mimeType: T, bytes: N, width: opt(N), height: opt(N), reply: shape.yesNo() })),
+      unkept: opt(shape.object({ pictures: N, reason: T })),
+    }),
+    shape.object({
+      kind: shape.literal("picture_failed"),
+      callId: T,
+      connection: opt(T),
+      model: opt(T),
+      failure: drawFailureCode,
+      status: opt(N),
+      said: opt(T),
+      tries: N,
+      retries: N,
+      retried: shape.yesNo(),
+      wait: opt(N),
+      asked: opt(N),
+      usage: opt(usage),
+    }),
     shape.object({ kind: shape.literal("waiting"), for: shape.oneOf("tool", "agent"), callId: T, tool: T, ms: opt(N) }),
     shape.object({ kind: shape.literal("connection_stand_in"), named: T, used: T }),
     shape.object({ kind: shape.literal("effort_lowered"), connection: T, model: T, asked: effort, sent: effort }),
     shape.object({ kind: shape.literal("warm_unmade"), why: shape.oneOf("unreplayable") }),
-    shape.object({ kind: shape.literal("tool_started"), callId: T, tool: T, args: shape.json(), via: opt(shape.literal("tool_use")) }),
+    shape.object({ kind: shape.literal("warm_judged"), made: shape.yesNo(), tokens: N, counted: shape.oneOf("reported", "estimated"), warmCost: N, missCost: N, savings: N, least: N }),
+    shape.object({ kind: shape.literal("warm_unjudged"), why: shape.literal("unpriced") }),
+    shape.object({ kind: shape.literal("tool_started"), callId: T, tool: T, args: shape.json(), via: opt(shape.oneOf("tool_use", "codemode")) }),
     shape.object({ kind: shape.literal("tool_update"), callId: T, tool: T, partial: toolResult }),
-    shape.object({ kind: shape.literal("tool_ended"), callId: T, tool: T, result: toolResult, clean: shape.yesNo(), endedRun: shape.yesNo(), ms: N, permission: opt(callPermission), refused: opt(callRefusal) }),
+    shape.object({ kind: shape.literal("tool_ended"), callId: T, tool: T, result: toolResult, clean: shape.yesNo(), endedRun: shape.yesNo(), ms: N, permission: opt(callPermission), permissions: opt(shape.list(callPermission)), refused: opt(callRefusal) }),
     shape.object({ kind: shape.literal("rule_fired"), firing: ruleFiring }),
     shape.object({ kind: shape.literal("rule_failed"), rule: T, path: T, why: shape.literal("time"), length: N }),
     shape.object({ kind: shape.literal("rule_failed"), rule: T, path: T, why: shape.literal("command"), detail: T }),
     shape.object({ kind: shape.literal("rule_failed"), rule: T, path: T, why: shape.literal("judge"), detail: T }),
+    shape.object({ kind: shape.literal("rule_classified"), rule: T, path: T, probability: N, bar: N, fired: shape.yesNo() }),
+    shape.object({ kind: shape.literal("rule_unclassified"), rule: T, path: T, failure: classifyFailure }),
     shape.object({ kind: shape.literal("rule_waiting"), rule: T, path: T, thing: switchThing, state: shape.oneOf("waiting", "off") }),
     shape.object({
       kind: shape.literal("hook"),
@@ -435,6 +676,7 @@ const traceEvent = shape.named(
     shape.object({ kind: shape.literal("resumed"), call: N, ms: N }),
     shape.object({ kind: shape.literal("said"), call: N, text: T }),
     shape.object({ kind: shape.literal("released"), release }),
+    shape.object({ kind: shape.literal("part_released"), part: T, order: N, text: T, beats: opt(shape.list(T)), by: opt(agentRef), final: shape.yesNo() }),
     shape.object({
       kind: shape.literal("reply_part"),
       part: T,
@@ -449,15 +691,22 @@ const traceEvent = shape.named(
     shape.object({
       kind: shape.literal("compacted"),
       session: T,
-      reason: shape.oneOf("would-not-fit", "refused", "asked", "fold"),
+      reason: shape.oneOf("would-not-fit", "background", "refused", "asked", "fold"),
       of: shape.oneOf("turns", "run"),
       before: N,
       after: N,
       keptTurns: opt(N),
     }),
     shape.object({
+      kind: shape.literal("compaction_unplaced"),
+      session: T,
+      reason: shape.literal("background"),
+      of: shape.oneOf("turns", "run"),
+      before: N,
+    }),
+    shape.object({
       kind: shape.literal("window"),
-      action: shape.oneOf("let_go", "note", "restore", "handoff", "replaced"),
+      action: shape.oneOf("let_go", "note", "restore", "handoff", "replaced", "rescued"),
       items: shape.list(shape.object({ id: T, tokens: N })),
       sparedTokens: N,
       costTokens: N,
@@ -472,6 +721,21 @@ const traceEvent = shape.named(
       reason: opt(T),
       key: opt(T, "A standing session's key, where it is one."),
     }),
+    shape.object({
+      kind: shape.literal("session"),
+      session: T,
+      change: shape.literal("unkept"),
+      turn: opt(T),
+      key: opt(T),
+      code: shape.oneOf("seat_copy_failed", "seat_behind", "seat_migration_refused", "seat_unopened", "seat_uncarried", "seat_changed_in_copy", "seat_carry_pending", "seat_held", "seat_carried_in_part"),
+      path: opt(T),
+      to: opt(T),
+      version: opt(N),
+      current: opt(N),
+      cause: opt(T),
+      lines: opt(shape.record(N)),
+    }),
+    shape.object({ kind: shape.literal("carry"), ...carryProgressFields }),
     shape.object({ kind: shape.literal("job"), job: jobView }),
     shape.object({ kind: shape.literal("agent_ended"), status: shape.oneOf("done", "asked", "limit", "stopped", "failed"), limit: opt(limitHit), usage }),
     shape.object({ kind: shape.literal("stretch_began"), stretch: stretchBegan }),
@@ -511,6 +775,7 @@ const traceEvent = shape.named(
       by: opt(shape.literal("owner"), "The owner's words said into it."),
       callId: opt(T),
     }),
+    shape.object({ kind: shape.literal("turn_settled"), turn: T }),
     shape.object({ kind: shape.literal("run_ended"), outcome: runOutcome }),
   ),
 );
@@ -524,7 +789,7 @@ const traceDelta = shape.named(
   "Text of a model call as it streams: what arrived since the last piece, never numbered; the key of the agent whose piece it is, where it has one.",
   shape.object({ run: T, agent: T, call: N, text: opt(T), thinking: opt(T), at: N, key: opt(T) }),
 );
-type TraceMirrored = Holds<Exactly<Infer<typeof traceRecord>, TraceRecord>>;
+type TraceMirrored = Holds<Mutually<Infer<typeof traceRecord>, TraceRecord>>;
 type DeltaMirrored = Holds<Exactly<Infer<typeof traceDelta>, TraceDelta>>;
 
 /** A kind the live socket carries: what its data is, what it says, and the key a newer event of it replaces an older one by, for a reader that fell behind. */

@@ -59,6 +59,7 @@ export async function mountJobs(at: App, takes: JobTakes): Promise<JobHome> {
       JOB_KIND.publish(at.live, LIVE_USER, { jobId, kind, worldId, status, progress, ...(message === undefined ? {} : { message }), ...(result === undefined ? {} : { result: result as never }) });
     },
   });
+  await home.takeUp();
   await home.interruptStale();
   at.routes.add("worlds", jobsRoutes(home));
   return home;

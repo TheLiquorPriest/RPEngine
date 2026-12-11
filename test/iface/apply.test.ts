@@ -175,7 +175,7 @@ describe("answers that say what would work", () => {
     const said = texts(r).join("\n");
     expect(said.split("It is one of:")).toHaveLength(2);
     expect(said).toMatch(/kind cannot be read, you sent "building"\. It is one of: character, thing, person, .*, region \(Weather region\), .*\./);
-    expect(said).toContain("spawn needs name, and also takes kind, at, in, on, tier, fields, bestiary, type, class, qty, owner, description, why.");
+    expect(said).toContain("spawn needs name, and also takes kind, at, in, on, beside, tier, fields, bestiary, type, class, qty, owner, description, why, near.");
     expect(t.s.changes(t.turn.id)).toEqual([]);
     wordsFromFiles(r);
   });
@@ -192,7 +192,7 @@ describe("answers that say what would work", () => {
     expect(texts(r)).toEqual([
       "Operation 2 (move): there is nothing called Skerry Rock that is a place. By that name there is Skerry Rock [skerry_rock] (Weather region). Near: The Far Road [far_road], The Cellar [cellar], The Common Room [common_room], Thornbury [thornbury], Hollow Vale [vale].",
       "A place can be made earlier in this same call: place with a kind of place and its name, before the operation that names it.",
-      "move needs who, to, and also takes with, square, near, zone, why.",
+      "move needs who, to, and also takes with, square, beside, zone, why.",
       "Nothing was recorded. Send the call again with that put right.",
     ]);
     const near = await t.call("world_apply", { operations: [{ op: "move", who: "bram", to: "Celler", source: src }] });
@@ -203,9 +203,9 @@ describe("answers that say what would work", () => {
   test("an operation sent without what it needs says what that kind needs and takes, and what it was sent that it does not read", async () => {
     const t = await rig();
     const r = await t.call("world_apply", { operations: [{ op: "fact", subject: "bram", value: "Keeps a ledger of every debt.", source: src }] });
-    expect(texts(r)).toEqual(["Operation 1 (fact) needs about, key.", "fact needs about, key, value, and also takes replaces, part, beat. It does not read subject.", "Nothing was recorded. Send the call again with that put right."]);
+    expect(texts(r)).toEqual(["Operation 1 (fact) needs about, key.", "fact needs about, key, value, and also takes replaces, part, beat, near. It does not read subject.", "Nothing was recorded. Send the call again with that put right."]);
     const empty = await t.call("world_apply", {});
-    expect(texts(empty)).toEqual(["operations cannot be read. It is a list of operations, each with its op, one of: move, place, give, wear, store, pay, pass_time, set, fact, quest, relate, spawn, horizon, act."]);
+    expect(texts(empty)).toEqual(["operations cannot be read. It is a list of operations, each with its op, one of: move, place, give, wear, store, pay, pass_time, set, fact, quest, relate, spawn, stage, promise, deliver, horizon, act."]);
     for (const x of [r, empty]) wordsFromFiles(x);
   });
 

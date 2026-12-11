@@ -1,0 +1,6 @@
+# Shared skill standing for cast sessions (`character` and `ensemble`).
+# `voice` stands before them on every call; `verse` is listed for songs or rhymes; every other skill stays off via `_all`.
+
+skills:
+  voice: "always"
+  verse: "listed"

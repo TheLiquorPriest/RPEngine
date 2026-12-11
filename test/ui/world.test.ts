@@ -22,6 +22,8 @@ import { CHAT, EARLIER, worldAt } from "./recorded";
 import { banners, elements, expand, press, textOf } from "./vnodes";
 import { FOUND, NO_PEOPLE, OVERVIEW, PEOPLE_FIRST, PEOPLE_LAST, QUESTS } from "./world-state-recorded";
 
+const TEST_TIMERS = { now: () => 0, setTimeout: () => 0, clearTimeout: () => undefined };
+
 function worldView(answer: WorldReply | null, over: Partial<WorldViewProps> = {}): { text: string; tree: unknown; asked: WorldQuery[] } {
   const asked: WorldQuery[] = [];
   const props: WorldViewProps = { query: { ...WORLD_START, at: answer?.at ?? "world" }, answer, loading: false, problem: null, turns: EARLIER, onQuery: (next) => asked.push(next), ...over };
@@ -150,7 +152,7 @@ describe("the World page as it reads the chat's turns", () => {
         };
         const root = page.document.createElement("div") as PageElement;
         await act(() => {
-          render(h(AppContext.Provider, { value: { client, kept: () => new Promise(() => undefined) } as unknown as UiApp }, h(WorldPage, { chat: CHAT, at: ["world"] })), root as unknown as HTMLElement);
+          render(h(AppContext.Provider, { value: { client, timers: TEST_TIMERS, kept: () => new Promise(() => undefined) } as unknown as UiApp }, h(WorldPage, { chat: CHAT, at: ["world"] })), root as unknown as HTMLElement);
         });
         // The reads begin once the page is drawn; their answers are drawn once they are in.
         await act(() => settle());
@@ -205,7 +207,7 @@ describe("the World page as the web app draws it", () => {
         const errors: unknown[] = [];
         const root = page.document.createElement("div") as PageElement;
         await act(() => {
-          render(h(AppContext.Provider, { value: { client, kept: () => new Promise(() => undefined) } as unknown as UiApp }, h(Caught, { into: errors }, h(WorldPage, { chat: CHAT, at: ["world"] }))), root as unknown as HTMLElement);
+          render(h(AppContext.Provider, { value: { client, timers: TEST_TIMERS, kept: () => new Promise(() => undefined) } as unknown as UiApp }, h(Caught, { into: errors }, h(WorldPage, { chat: CHAT, at: ["world"] }))), root as unknown as HTMLElement);
         });
         await act(() => settle());
         expect(errors.map(String)).toEqual([]);
@@ -265,8 +267,8 @@ describe("the World page's Overview", () => {
     expect(said(tree, "changed")).toEqual(["story lane: 2 changes (set, move), to Moira Vell, Calder Point, by author"]);
     expect(said(tree, "changed_his")).toEqual(["yours engine lane: 1 change of your own, to The Lamp Room; 1 did not apply"]);
     expect(said(tree, "changed_none")).toEqual(["engine lane: nothing changed."]);
-    expect(said(tree, "unsettled_fact")).toEqual(["fact Moira Vell: age: “about sixty” (vague, assumed, unsourced, turn 30)"]);
-    expect(said(tree, "unsettled_value")).toEqual(["value The Lamp Room: glass: cracked (approximate, proposed, unsourced, turn 31)"]);
+    expect(said(tree, "unsettled_fact")).toEqual(["fact Moira Vell: age: “about sixty” (vague, assumed, turn 30)"]);
+    expect(said(tree, "unsettled_value")).toEqual(["value The Lamp Room: glass: cracked (approximate, proposed, turn 31)"]);
     expect(said(tree, "unsettled_change")).toEqual(["change set (between turns, by player, about Moira Vell, not applied): unknown_entity — {}"]);
     expect(said(tree, "unsettled_stopped")).toEqual(["no longer applies move (turn 30, about Tam): gone — {}"]);
     expect(said(tree, "unsettled_hold")).toEqual(["held_twice Brass lantern; the tidy would move Brass lantern to The Lamp Room"]);
@@ -330,7 +332,7 @@ describe("the World page's bar of views", () => {
       };
       const root = page.document.createElement("div") as PageElement;
       await act(() => {
-        render(h(AppContext.Provider, { value: { client, kept: () => new Promise(() => undefined) } as unknown as UiApp }, h(WorldPage, { chat: CHAT })), root as unknown as HTMLElement);
+        render(h(AppContext.Provider, { value: { client, timers: TEST_TIMERS, kept: () => new Promise(() => undefined) } as unknown as UiApp }, h(WorldPage, { chat: CHAT })), root as unknown as HTMLElement);
       });
       await act(() => settle());
       const bar = () => root.querySelectorAll(".lre-seg").find((e) => e.getAttribute("aria-label") === "Views of the world")?.querySelectorAll("button") ?? [];
@@ -357,7 +359,7 @@ describe("the World page's bar of views", () => {
       expect(root.childNodes).toHaveLength(0);
       // A link that carries an address of a level lands in the tree, at that level.
       await act(() => {
-        render(h(AppContext.Provider, { value: { client, kept: () => new Promise(() => undefined) } as unknown as UiApp }, h(WorldPage, { chat: CHAT, at: ["world"] })), root as unknown as HTMLElement);
+        render(h(AppContext.Provider, { value: { client, timers: TEST_TIMERS, kept: () => new Promise(() => undefined) } as unknown as UiApp }, h(WorldPage, { chat: CHAT, at: ["world"] })), root as unknown as HTMLElement);
       });
       await act(() => settle());
       expect(bar().map((b) => b.getAttribute("aria-pressed"))).toEqual(["false", "false", "true", "false", "false"]);
@@ -538,7 +540,7 @@ describe("the World page's Browse and the detail of a thing", () => {
       };
       const root = page.document.createElement("div") as PageElement;
       await act(() => {
-        render(h(AppContext.Provider, { value: { client, kept: () => new Promise(() => undefined) } as unknown as UiApp }, h(WorldPage, { chat: CHAT })), root as unknown as HTMLElement);
+        render(h(AppContext.Provider, { value: { client, timers: TEST_TIMERS, kept: () => new Promise(() => undefined) } as unknown as UiApp }, h(WorldPage, { chat: CHAT })), root as unknown as HTMLElement);
       });
       await act(() => settle());
       const button = (words: string) => root.querySelectorAll("button").find((b) => b.textContent === words);

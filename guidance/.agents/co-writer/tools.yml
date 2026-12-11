@@ -1,0 +1,41 @@
+# Tool reach for the Co-writer (`4.01.md`, section 2.5).
+# Inherits full session machinery and `reply: "out"` from `_tier.head/tools.yml`.
+
+tools:
+  # Lore, continuity, story record, cast reads (including `known_about`), chat reads and story weather.
+  lore_search: "held"
+  lore_read: "held"
+  gap_check: "held"
+  story_query: "held"
+  story_record: "held"
+  cast_query: "held"
+  chat_read: "held"
+  chat_search: "held"
+  weather_read: "held"
+  ask_author: "held"
+  # Within reach: Promises, engine friction, and mending a reply part when the Author lends it.
+  promises: "reach"
+  friction: "reach"
+  reply_edit: "reach"
+  # Prompt mapping belongs to `mapper` alone.
+  prompt_map_write: "off"
+
+families:
+  # Character-own cast tools stay out of search (`cast_query` stays held above).
+  cast: "out"
+
+for:
+  # Helper looking into the lore (`co-writer/lore.md`): reads lore and answers the asker directly.
+  lore:
+    tools:
+      story_record: "off"
+      reply_edit: "off"
+    families:
+      turn-reads: "out"
+  # Helper settling a told beat (`co-writer/told.md`): reads only that beat's people and writes `told`.
+  told:
+    tools:
+      story_record: "off"
+      reply_edit: "off"
+    families:
+      turn-reads: "out"

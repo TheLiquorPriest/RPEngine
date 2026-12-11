@@ -6,6 +6,7 @@
 // character (`ensemble.ts`): each call of its acts for the one member it names (`who`).
 
 import type { JsonObject, JsonValue } from "rp-harness/contract";
+import { readList } from "rp-harness/helpers";
 import type { Reply } from "../iface/kit";
 import { textOf } from "../iface/texts";
 import { groupKey } from "../shared/cast-group";
@@ -21,6 +22,37 @@ export interface Self {
   now: number | null;
   writer: CastWriter;
   near: NearSettings;
+}
+
+/** Refuses a cast-record write tool (other than `perceive`) when `records.cast` resolves to `"perceive"` or `"no"`. */
+export function rejectPerceiveRight(call: CastCall, reply: Reply): Reply | null {
+  if (call.right !== "perceive" && call.right !== "no") return null;
+  return reply.data({ refused: "right", right: call.right }).line("nothing_recorded", {}).fail();
+}
+
+/**
+ * Resolves `asked` strictly against the caller's own played character (or ensemble group members)
+ * when `records.cast` resolves to `"own"`; never creates a fresh character or reaches another.
+ */
+export function ownCastTarget(call: CastCall, cast: CastReading, asked: string): { id: string; name: string; person: string | null } | Unread {
+  const plays = call.agent.plays;
+  if (plays === undefined) return { line: "plays_none", fields: { tool: call.tool } };
+  const { db } = call.deps.store;
+  if (playsGroup(call.agent)) {
+    const members = groupsOn(cast.record, charactersOf(db, call.scope.user, cast.chats)).get(groupKey(plays))?.members ?? [];
+    const found = memberNamed({ members }, asked)?.character ?? null;
+    if (found === null) {
+      return { line: "who_member", fields: { tool: call.tool, ...(asked !== "" ? { asked } : {}), ...(members.length > 0 ? { members: textOf(members.map((m) => m.character.name)) } : {}) } };
+    }
+    return { id: found.id, name: found.name, person: found.person };
+  }
+  const own = findCharacter(db, call.scope.user, cast.chats, plays);
+  if (own === null) return { line: "no_character", fields: { who: plays } };
+  const target = findCharacter(db, call.scope.user, cast.chats, asked);
+  if (target === null || target.id !== own.id) {
+    return { line: "own_other", fields: { tool: call.tool, who: own.name, asked } };
+  }
+  return { id: own.id, name: own.name, person: own.person };
 }
 
 /**
@@ -73,14 +105,10 @@ export function topLeft(call: CastCall, reply: Reply, args: JsonObject, reads: r
   if (left.length > 0) reply.report("top_not_read", { tool: call.tool, left: textOf(left), reads: textOf(shown) });
 }
 
-/** Arguments that hold nothing back: the file says what each is, and this code reads each in whatever shape it comes. */
-export function unchecked(names: readonly string[]): Record<string, JsonObject> {
-  return Object.fromEntries(names.map((name) => [name, {}]));
-}
-
-/** A list argument as a call sent it; one item sent on its own is read as a list of one. */
+/** A list argument as a call sent it; a JSON string of a list is parsed via RPH's `readList`, and one item sent on its own is read as a list of one. */
 export function listOf(said: JsonValue | undefined): JsonValue[] {
-  return said === undefined || said === null ? [] : Array.isArray(said) ? said : [said];
+  if (said === undefined || said === null) return [];
+  return readList(said) ?? [said];
 }
 
 /** Reads `kinds` of an item into `value`; what cannot be read goes to the item's `unread`. */

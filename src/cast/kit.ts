@@ -4,22 +4,25 @@
 // every sentence of an answer from `.prompts/cast-answers.md`). An answer is data from the record
 // plus those lines, made with the engine's own answer builder, so every lane answers in one shape.
 
-import type { JsonObject } from "rp-harness/contract";
-import type { ApprovalsPort } from "rp-harness/contract";
+import type { ApprovalsPort, JsonObject, Scope, SharedWindowView } from "rp-harness/contract";
 import type { ConfigRead } from "../app/config-read";
 import type { NumberSettings, Setting } from "../app/setting-list";
 import { calendarOf, formatClock, formatDay, placeOffset } from "../engine/calendar";
 import { placeOfEntity } from "../engine/scope";
 import { type AreaCall, type AreaSpec, type AreaWords, IFACE_DEFAULTS, type IfaceSettings, type LastUseKeeper, type Reply, type Writes } from "../iface/kit";
+import { dedupeOverwrites, formatWasValue, isLaterTurn, laterPathContext, type OverwriteHit, reportOverwrites } from "../iface/replaced-later";
 import type { ReceiptKeeper } from "../iface/receipt";
+import type { NearLookPort } from "../iface/near";
+import type { ImprovisePort } from "../iface/improvise";
 import { nearestOf } from "../iface/reading";
 import { type GuidanceFiles, Lines } from "../iface/texts";
 import { clockRecorded, JoinedTurnError, type Store, StoreInputError, type UserStore } from "../store";
 import { castAt } from "./path";
 import { IMPORTED_KIND } from "./carried";
 import { importedText } from "./imported";
-import { type BaseVersion, type CastItem, CastRecord, type Character, chatLine } from "./record";
+import { type BaseVersion, type CastItem, CastRecord, type Character, chatLine, findCharacter, type RowPart } from "./record";
 import type { FactId } from "../shared/minds";
+import type { MapConfig } from "../shared/map-config";
 import type { MemorySearch } from "./search";
 import type { BookReader, SecretFactOf } from "./secrets";
 import type { SourceReader, SourceState } from "./sources";
@@ -94,10 +97,56 @@ export const CAST_SETTING_DEFS = {
   dreamAfterHours: { key: "cast.dreamAfterHours", default: CAST_DEFAULTS.dreamAfterHours, takes: { type: "number", least: 1 }, perConnection: false, name: "Story hours before a dream is due", about: "Story hours after a character last dreamt (or first perceived something, if it never has) from which the fact dream.due counts it, whether or not it slept; a sleep begun since its last dream counts it sooner. Only a rule that names the fact reads it.", effect: "turn" },
 } as const satisfies NumberSettings<keyof CastSettings>;
 
+/** The four settings of `cast.understudy` (`4.01.md` §6.5, `4.01-tasks.md` §4.2). */
+export const UNDERSTUDY_MODES = ["off", "mind", "spirit", "free"] as const;
+export type UnderstudyMode = (typeof UNDERSTUDY_MODES)[number];
+
+/** The sentence of each `cast.understudy` value from the setting's own words, for the first-turn notice (§5.1). */
+export const UNDERSTUDY_VALUE_SENTENCE: Readonly<Record<UnderstudyMode, string>> = Object.freeze({
+  off: "Never. They are your words alone, no mind is kept for them, and where play needs more of them the reply stops on that moment.",
+  mind: "A session keeps their mind, their memories and how they regard people, as any principal's, and never speaks or acts for them; the reply stops as with off.",
+  spirit: "That session also plays them where a moment needs more of them than you wrote, in the spirit of what you wrote and true to who they are, and the reply does not stop for it.",
+  free: "It also plays them as any principal where you leave a span open.",
+});
+
 /**
- * Whether his own character has a mind: the persona is cast with its own agent and memory work only when he turns this on (plan §7.1,
- * "the existing setting"; "Play as" stays disabled). Off as shipped, as today's `story.minds.playerMind` is carried by the migration. It
- * reaches the guidance as the fact `cast.playerMind`; code never casts the persona or refuses it.
+ * How far the user's own character is played when their message does not say what they do (`4.01.md` §6.5,
+ * `4.01-means.md` §3.6, `4.01-tasks.md` §4.2). The one setting for how the user's character is played; chat
+ * value stands over user global value.
+ */
+export const CAST_UNDERSTUDY: Setting = {
+  key: "cast.understudy",
+  default: "spirit",
+  takes: { type: "oneOf", values: UNDERSTUDY_MODES },
+  perConnection: false,
+  name: "Your character's understudy",
+  about:
+    "How far your own character is played when your message does not say what they do. off: never. They are your words alone, no mind is kept for them, and where play needs more of them the reply stops on that moment. mind: a session keeps their mind, their memories and how they regard people, as any principal's, and never speaks or acts for them; the reply stops as with off. spirit: that session also plays them where a moment needs more of them than you wrote, in the spirit of what you wrote and true to who they are, and the reply does not stop for it. free: it also plays them as any principal where you leave a span open. A line out of character in a message bounds it for that turn. Whatever it says or does for them is marked on the reply and on the turn's page.",
+  effect: "turn",
+};
+
+/** The three settings of `cast.objections` (`4.01-means.md` §5.10, `4.01-tasks.md` §4.2). */
+export const OBJECTION_MODES = ["kept", "ask", "revise"] as const;
+export type ObjectionMode = (typeof OBJECTION_MODES)[number];
+
+/**
+ * What becomes of a person's word that what was settled for them, in a moment that was told and not played,
+ * is not what they would have done (`4.01-means.md` §5.10, `4.01-tasks.md` §4.2).
+ */
+export const CAST_OBJECTIONS: Setting = {
+  key: "cast.objections",
+  default: "kept",
+  takes: { type: "oneOf", values: OBJECTION_MODES },
+  perConnection: false,
+  name: "When a person says it is not what they would have done",
+  about:
+    "What becomes of a person's word that what was settled for them, in a moment that was told and not played, is not what they would have done. kept: it is theirs all the same, with their own reading of it; their word is shown on the turn's page and goes to the Co-writer, which puts a revision to you where it finds the telling false to them. ask: you are asked each time. revise: the Co-writer has that part of the reply written again, as a revision of the turn.",
+  effect: "turn",
+};
+
+/**
+ * Retired setting read only to carry a chat or user into `cast.understudy` (`4.01-means.md` §3.6, `4.01-tasks.md` §4.2):
+ * not shown on the Settings page; explicit `true` carries to `"spirit"`, explicit `false` carries to `"off"`.
  */
 export const CAST_PLAYER_MIND: Setting = {
   key: "cast.playerMind",
@@ -105,13 +154,41 @@ export const CAST_PLAYER_MIND: Setting = {
   takes: { type: "yesNo" },
   perConnection: false,
   name: "Your character has a mind",
-  about: "Your own character is cast with an agent of its own, with its own memories and knowledge, as any principal is; off, it is the persona alone and has none. The shipped guidance reads it as the fact cast.playerMind.",
+  about: "Your character's mind is kept by their understudy now: set cast.understudy.",
   effect: "turn",
 };
 
-/** Whether his own character has a mind, as the levels set it. */
-export function playerMindOf(read: Pick<ConfigRead, "value">): boolean {
-  return read.value(CAST_PLAYER_MIND) === true;
+/** Keys the cast read once and reads no longer except to carry them (`ConfigRead.retired`, `4.01-tasks.md` §4.2). */
+export const CAST_SETTINGS_RETIRED: Readonly<Record<string, string>> = Object.freeze({
+  "cast.playerMind": "Your character's mind is kept by their understudy now: set cast.understudy.",
+});
+
+/**
+ * Resolves `cast.understudy` across config levels with legacy carry from `cast.playerMind` (`4.01-means.md` §3.6, task 4.73 (a)):
+ * - Explicit `cast.understudy` at any non-shipped level (`global`, `character`, `chat`) stands as set.
+ * - Otherwise, if `cast.playerMind` was explicitly set at any non-shipped level: `true` -> `"spirit"`, `false` -> `"off"`.
+ * - Otherwise (neither explicitly set): `"spirit"`.
+ */
+export function understudyOf(read: Pick<ConfigRead, "value" | "setAt">): UnderstudyMode {
+  const explicitUnderstudy = read.setAt(CAST_UNDERSTUDY).filter((s) => s.level !== "shipped");
+  if (explicitUnderstudy.length > 0) {
+    return read.value(CAST_UNDERSTUDY) as UnderstudyMode;
+  }
+  const explicitPlayerMind = read.setAt(CAST_PLAYER_MIND).filter((s) => s.level !== "shipped");
+  if (explicitPlayerMind.length > 0) {
+    return read.value(CAST_PLAYER_MIND) === true ? "spirit" : "off";
+  }
+  return read.value(CAST_UNDERSTUDY) as UnderstudyMode;
+}
+
+/** Resolves `cast.objections` across config levels (`kept`, `ask`, or `revise`). */
+export function objectionsOf(read: Pick<ConfigRead, "value">): ObjectionMode {
+  return read.value(CAST_OBJECTIONS) as ObjectionMode;
+}
+
+/** Whether the user's own character has a mind kept (`cast.understudy !== "off"`, following carry from `cast.playerMind`). */
+export function playerMindOf(read: Pick<ConfigRead, "value" | "setAt">): boolean {
+  return understudyOf(read) !== "off";
 }
 
 /**
@@ -205,8 +282,8 @@ export function castSettingsOf(read: Pick<ConfigRead, "value" | "numbers">): Cas
   return { ...read.numbers(CAST_SETTING_DEFS), line: read.value(CAST_LINE) === true };
 }
 
-/** Every setting the cast reads, as a config file writes it. */
-export const CAST_SETTINGS: readonly Setting[] = [...Object.values(CAST_SETTING_DEFS), ...Object.values(CAST_START_DEFS), CAST_PLAYER_MIND, CAST_LINE];
+/** Every setting the cast lists on the Settings page, as a config file writes it (`cast.playerMind` is retired and read only for carry). */
+export const CAST_SETTINGS: readonly Setting[] = [...Object.values(CAST_SETTING_DEFS), ...Object.values(CAST_START_DEFS), CAST_UNDERSTUDY, CAST_OBJECTIONS, CAST_LINE];
 
 /** The prompt part every answer's sentences come from. */
 export const CAST_ANSWERS = "cast-answers";
@@ -253,6 +330,24 @@ export interface CastDeps {
   near?: NearSettings;
   /** Milliseconds since 1970, for a row's time; `Date.now` when absent. */
   now?: () => number;
+  /** Four-source look before making (`near: true` and post-make near list across world, caller-visible lore, story, and chat; task 4.66 (a)). */
+  nearLook?: NearLookPort;
+  /** The chat's map settings, for grid line of sight in `look`. */
+  mapSettings?: MapConfig;
+  /** The chat's improvising boxes and non-blocking improvised item recorder (`4.01-tasks.md` §4.67). */
+  improvise?: ImprovisePort;
+  /** Shared window reader for `perceive` (`table` and `landed`, task 4.72 (a)–(b)). */
+  windows?: {
+    read(scope: Scope, name: string): Promise<SharedWindowView | undefined>;
+    playWindows?(scope: Scope): Promise<string[]>;
+  };
+  /** Turn ledger hooks for `perceive` (`landed` closures and "What landed otherwise", `table` beat lookup, and `replaced_later`; task 4.72). */
+  ledger?: {
+    recordLanded?(user: string, turn: string, entry: { who: string; characterId?: string; what: string; window?: string; line?: string }): Promise<void> | void;
+    closeLanded?(user: string, chat: string, people: readonly string[], targetTurn: string | null, closer: { piece: string; run: string; agent: string; turn: string; at: number }): Promise<void> | void;
+    recordOverwrittenLater?(user: string, turn: string, entry: { who: string; turn: string; what: string; was?: string }): Promise<void> | void;
+    tableBeat?(user: string, turn: string, table: string): string | null;
+  };
 }
 
 /** How many near matches an answer lists, and how near a match must be. */
@@ -439,4 +534,55 @@ export function sourceView(s: SourceState): JsonObject {
     ...(s.title !== null ? { title: s.title } : { gone: true }),
     ...(s.newer ? { newer_than_base: true } : {}),
   };
+}
+
+/** Detects cast item field writes tagged to an earlier turn that overwrite values last set by a later turn on the active chat path (`4.01-means.md` §5.6, task 4.72 (d)). */
+export function findCastOverwrites(
+  store: Store,
+  user: string,
+  chat: string,
+  writerTurn: string | null,
+  writes: readonly { n?: number; op?: string; name?: string; character: string; part: RowPart; item: string | null; value: JsonObject }[],
+): { writerTurn: string; hits: OverwriteHit[] } | null {
+  const userStore = store.user(user);
+  const ctx = laterPathContext(userStore, chat, writerTurn);
+  if (ctx === null) return null;
+  const headCast = CastRecord.read(store, user, castAt(userStore, chat, null));
+  const chats = chatLine(userStore, chat);
+  const hits: OverwriteHit[] = [];
+  for (const w of writes) {
+    if (w.item === null) continue;
+    const headItem = headCast.items.get(w.item);
+    if (headItem === undefined) continue;
+    for (const field of Object.keys(w.value)) {
+      if (field.startsWith("_") || field === "tokens" || field === "standing") continue;
+      const latestRow = headItem.rows.findLast((row) => Object.hasOwn(row.value, field));
+      const rowOrder = latestRow === undefined ? -1 : (headCast.at.order.get(latestRow.turn) ?? -1) + 1;
+      if (latestRow !== undefined && isLaterTurn({ turn: latestRow.turn, n: rowOrder }, ctx)) {
+        const prevVal = field === "drop" ? headItem.dropped : headItem.fields[field];
+        if (JSON.stringify(w.value[field] ?? null) === JSON.stringify(prevVal ?? null)) continue;
+        const whoLabel = w.name ?? findCharacter(store.db, user, chats, w.character)?.name ?? w.character;
+        const was = field === "drop" ? (headItem.dropped ? "dropped" : "standing") : formatWasValue(headItem.fields[field]);
+        hits.push({
+          ...(w.n !== undefined ? { n: w.n } : {}),
+          ...(w.op !== undefined ? { op: w.op } : {}),
+          turn: latestRow.turn,
+          what: `${whoLabel}'s ${w.part} (${field})`,
+          was,
+        });
+      }
+    }
+  }
+  return { writerTurn: ctx.writerTurn, hits: dedupeOverwrites(hits) };
+}
+
+/** Emits `replaced_later` lines on `reply` and records each cast overwrite on the turn ledger when wired. */
+export async function reportCastOverwrites(call: CastCall, reply: Reply, found: { writerTurn: string; hits: OverwriteHit[] } | null): Promise<void> {
+  if (found === null || found.hits.length === 0) return;
+  await reportOverwrites(reply, found.hits, {
+    user: call.scope.user,
+    writerTurn: found.writerTurn,
+    who: call.agent.key ?? call.agent.definition,
+    record: call.deps.ledger?.recordOverwrittenLater,
+  });
 }

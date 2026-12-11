@@ -28,6 +28,7 @@
 import type { AgentStatus, TodoItem } from "rp-harness/contract";
 import type { AgentRef, JobView, LiveEvent, Release, ReplyPiece, RunOutcome, RunScope, ToolResult, TraceDelta, TraceEvent, TraceRecord, TurnReply, TurnRunKind, Usage } from "../shared/api";
 import { isRecord } from "../shared/json";
+import { addUsage as mergeUsage } from "../shared/usage-sum";
 
 export type EventOf<K extends TraceEvent["kind"]> = Extract<TraceEvent, { kind: K }>;
 
@@ -609,8 +610,19 @@ export function agentState(agent: AgentNode, run: RunNode): AgentState {
 const ZERO: Usage = { calls: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
 
 export function addUsage(a: Usage, b: Usage): Usage {
-  const reasoning = (a.reasoning ?? 0) + (b.reasoning ?? 0);
-  return { calls: a.calls + b.calls, input: a.input + b.input, cacheRead: a.cacheRead + b.cacheRead, cacheWrite: a.cacheWrite + b.cacheWrite, output: a.output + b.output, ...(a.reasoning !== undefined || b.reasoning !== undefined ? { reasoning } : {}) };
+  const sum: Usage = {
+    calls: a.calls,
+    input: a.input,
+    cacheRead: a.cacheRead,
+    cacheWrite: a.cacheWrite,
+    output: a.output,
+    ...(a.reasoning !== undefined ? { reasoning: a.reasoning } : {}),
+    ...(a.imageOutput !== undefined ? { imageOutput: a.imageOutput } : {}),
+    ...(a.cost !== undefined ? { cost: { ...a.cost } } : {}),
+    ...(a.estimated !== undefined ? { estimated: { ...a.estimated } } : {}),
+  };
+  mergeUsage(sum, b);
+  return sum;
 }
 
 /** What an agent spent: as it said when it ended, else the sum of its calls answered so far. */

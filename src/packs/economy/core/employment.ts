@@ -40,6 +40,7 @@ import { minutesBetween } from "../../../engine/world-state";
 import { addToBooks, businessBooks, monthOf, monthsBetween, operatingAccount, totalsOf } from "./books";
 import { hiddenFrom, moneyLevel, orgRecord, outsideHidden, outsideName, shownLabel } from "./model";
 import type { FinanceApi, FinanceRegistry, FlowPosting } from "./module";
+import type { CycleTask } from "./cycle";
 import { addPay, addPayrollTaxes, payTaxes, taxTotal, yearPay, type PayTaxes } from "./taxes";
 import { unemploymentAccrual, unemploymentTotals, unemploymentView } from "./unemployment";
 
@@ -819,32 +820,37 @@ function payrollFlow(ctx: ReadContext, api: FinanceApi, job: Job): Flow | null {
 // ---------------------------------------------------------------- the player's timesheet
 
 /**
- * The timesheet for the player's attended-hours jobs (Money 3+): when a slot completes, each work
- * block of theirs that ended in it counts if they turned up: they are at the workplace now, or
- * arrived there or left it after the block began (their own visits, which every move keeps). A
- * block from before the chat began isn't on it: the paycheck counts those as attended.
+ * The timesheet for the player's attended-hours jobs (Money 3+): each attended work block ending
+ * in `(slot.start, slot.end]` is scheduled at its own end instant (`b.end`), before any later
+ * payday in the same slot, recording one entry per block so passing a span in pieces matches
+ * passing it whole.
  */
-function timesheet(slot: SlotInfo, ctx: ReadContext): LedgerEvent[] {
+function timesheetTasks(slot: SlotInfo, ctx: ReadContext): CycleTask[] {
   const pov = ctx.world.pov;
   if (ctx.levelOf(pov, "money") < 3) return [];
-  const out: LedgerEvent[] = [];
+  const tasks: CycleTask[] = [];
   const cal = calendarOf(ctx.world);
   const here = placeOfEntity(ctx.state, pov);
   const begun = chatStart(ctx.world);
   for (const job of allJobs(ctx)) {
-    if (job.worker !== pov || job.status !== "active" || hoursSource(ctx, job, slot.end) !== "attended") continue;
-    let minutes = 0;
-    const days = new Set<number>();
+    if (job.worker !== pov || job.status !== "active") continue;
     // Looked for past the slot's end, so a block running on past it isn't cut there and counted twice.
     for (const b of jobBlocks(ctx, job, Math.max(begun, slot.start - MINUTES_PER_DAY), slot.end + MINUTES_PER_DAY)) {
       if (b.end <= slot.start || b.end > slot.end) continue;
+      if (hoursSource(ctx, job, b.end) !== "attended") continue;
       if (!job.workplaces.some((w) => placeWithin(ctx.world, here, w) || (placeVisit(ctx.state, w)?.last ?? -Infinity) >= b.start)) continue;
-      minutes += b.end - b.start;
-      days.add(dateAt(cal, b.start).dayIndex);
+      const minutes = b.end - b.start;
+      if (minutes <= 0) continue;
+      const day = dateAt(cal, b.start).dayIndex;
+      tasks.push({
+        at: b.end,
+        rank: 2,
+        key: `timesheet:${job.id}:${b.end}`,
+        run: (r) => void r.emit([{ type: "economy.timesheet", data: { job: job.id, minutes, days: [day], since: numOf(payRecord(r.ctx.state, job.id).through), at: b.end } }]),
+      });
     }
-    if (minutes > 0) out.push({ type: "economy.timesheet", data: { job: job.id, minutes, days: [...days].sort((a, b) => a - b), since: numOf(payRecord(ctx.state, job.id).through) } });
   }
-  return out;
+  return tasks;
 }
 
 // ---------------------------------------------------------------- personnel: hiring, letting go, pay, hours, leave, positions, the pay schedule
@@ -1204,7 +1210,7 @@ export function payrollPosting(ctx: ReadContext, api: FinanceApi, flow: Flow, at
   if (check.gross === 0) return { cents: 0, lines: [], extra: [payslipEvent(ctx, job, check, at)] };
   const withheld = taxTotal(check.taxes) + check.deductions.reduce((a, d) => a + d.cents, 0);
   const memo = withheld > 0 ? say("memo_payroll_gross_withheld", { gross: api.money(ctx, check.gross), withheld: api.money(ctx, withheld) }) : say("memo_payroll");
-  const note = api.note(ctx, job.worker, "bill", "payday", { net: api.money(ctx, check.net), ...(withheld > 0 ? { gross: api.money(ctx, check.gross) } : {}) });
+  const note = api.note(ctx, job.worker, "bill", "payday", { net: api.money(ctx, check.net), ...(withheld > 0 ? { gross: api.money(ctx, check.gross) } : {}) }, at);
   // The employer's unemployment taxes on this pay (ORG-SPEC §3.11, Phase 5), accrued with it and paid each quarter.
   const accrued = unemploymentAccrual(api, ctx, job.party, job.worker, check.futaWages, at, () => paidHereThisYear(ctx, job, at));
   return { cents: check.gross, lines: check.lines, memo, kind: "income", category: "payroll", extra: [payslipEvent(ctx, job, check, at), ...(accrued ? [accrued] : []), ...note] };
@@ -1218,7 +1224,7 @@ export function registerEmployment(r: FinanceRegistry): void {
   for (const def of [PAYSLIP, TIMESHEET, COMMISSION]) core.event(def);
   r.flows({ id: "job", flows: (ctx) => allJobs(ctx).flatMap((job) => payrollFlow(ctx, api, job) ?? []) });
   r.amount("payroll", (ctx, flow, at) => payrollPosting(ctx, api, flow, at));
-  core.process({ id: "economy.timesheet", domain: "money", minLevel: 3, standing: true, step: (slot, ctx) => timesheet(slot, ctx) });
+  r.tasks((slot, ctx) => timesheetTasks(slot, ctx));
   // Whoever works for an organization is on its people's list (ORG-SPEC §3.2): every group kind's, a trust's among them.
   core.membership(GROUP_KIND, staffRows);
   // Hiring, letting go and pay are GM effects too (ORG-SPEC §7.2): with no `by`, the GM's, which ask for no power.

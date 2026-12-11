@@ -53,7 +53,7 @@ async function setup(): Promise<void> {
   const host = new Lumiverse(env.hostUrl, savedToken(env));
   const rpe = new RpeReader(need("FLOOR_RPE_URL").replace(/\/+$/, ""), need("FLOOR_RPE_TOKEN"));
   // The effort the shipped Author definition names, read as the server runs it (R-92): never one of the script's.
-  const definition = await rpe.viewFile("", "@shipped/.agents/author.md");
+  const definition = await rpe.viewFile("", "@shipped/.agents/author/config.yml").catch(() => rpe.viewFile("", "@shipped/.agents/author.md"));
   const effort = authorEffort(definition);
   if (effort === null) throw new Error("the shipped Author definition names no effort, so the floor has none to set plain generation to");
   const name = need("FLOOR_PLAIN_CONNECTION");

@@ -17,7 +17,7 @@ afterEach(async () => {
 
 async function bed(options: TurnBedOptions): Promise<TurnBed> {
   // The reminder of writes that name no source would ask for calls these tests do not script.
-  const b = await openTurnBed({ off: ["rules/unsourced"], ...options });
+  const b = await openTurnBed({ legacyAuthor: true,  off: ["rules/unsourced"], ...options });
   beds.push(b);
   return b;
 }

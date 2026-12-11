@@ -1,0 +1,4 @@
+# Runtime settings for the Clerk (inheriting `connection` and `toolsAs` from `_all/config.yml`).
+
+# Medium effort matching the Keeper for post-reply world recording, Promise delivery and book checks.
+effort: "medium"

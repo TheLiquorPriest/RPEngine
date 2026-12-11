@@ -15,11 +15,13 @@
 
 import type { JsonObject } from "rp-harness/contract";
 import type { ReadContext } from "../engine/registry";
-import type { Reply } from "../iface/kit";
+import { NUMBER, type Reply, TEXT, TEXTS, YES_NO } from "../iface/kit";
+import { improviseBoxFlags } from "../iface/improvise";
 import { textOf } from "../iface/texts";
-import type { Provenance, Stamp } from "../iface/source";
+import { PROVENANCE_PROPERTIES, type Provenance, type Stamp } from "../iface/source";
 import { isRecord } from "../shared/json";
-import { type CastCall, type CastClock, type CastSettings, type CastToolSpec, datedAt, readingOr } from "./kit";
+import { sessionDisplayName } from "../shared/session-name";
+import { type CastCall, type CastClock, type CastSettings, type CastToolSpec, datedAt, findCastOverwrites, readingOr, reportCastOverwrites } from "./kit";
 import { dimmedOf, memoriesNow, type MemoryNow, strongestFirst, touches, weightOf } from "./memory";
 import { type CastItem, type CastWrite, dreamItemId, writeCast } from "./record";
 import { MINDS_FILE } from "./carried";
@@ -29,7 +31,7 @@ import { CHARACTER_STAMP, PROVENANCE_READS, readOwnSource, sourceLines, sourceSh
 import { playsGroup } from "./ensemble";
 import { minds } from "./knowledge";
 import { storyTimeBefore } from "./refs";
-import { listOf, nearOwn, notAnItem, ownIds, readFields, type Self, selfOr, strangers, topLeft, unchecked } from "./self";
+import { listOf, nearOwn, notAnItem, ownIds, readFields, rejectPerceiveRight, type Self, selfOr, strangers, topLeft } from "./self";
 import { CAST_LANE, ignoredOf, type ItemRead, type Kind, leftOut, needed, type Reads, refused } from "./update";
 
 /** A memory as the character's own answers show it: in full, or as its gist alone, marked faint, once it has faded. */
@@ -150,12 +152,40 @@ async function recall(args: JsonObject, call: CastCall): Promise<Reply> {
   return reply;
 }
 
+const TEXT_OR_TEXTS: JsonObject = { anyOf: [TEXTS, TEXT] };
+
+const MEMORY_FIELD_PROPERTIES: Record<string, JsonObject> = {
+  text: TEXT,
+  gist: TEXT,
+  weight: NUMBER,
+  tone: TEXT,
+  who: TEXT_OR_TEXTS,
+  about: TEXT_OR_TEXTS,
+};
+
+const MEMORY_ITEM_PROPERTIES: Record<string, JsonObject> = {
+  id: TEXT,
+  ...MEMORY_FIELD_PROPERTIES,
+  from: TEXT_OR_TEXTS,
+  top: YES_NO,
+  taken: TEXT_OR_TEXTS,
+  when: TEXT,
+  ...PROVENANCE_PROPERTIES,
+};
+
+const CONNECTION_PROPERTIES: Record<string, JsonObject> = {
+  memories: TEXT_OR_TEXTS,
+  ...MEMORY_FIELD_PROPERTIES,
+  ...PROVENANCE_PROPERTIES,
+};
+
 export const RECALL: CastToolSpec = {
   name: "recall",
   family: "cast",
   tier: "read",
-  properties: unchecked(RECALL_READS.reads),
-  required: [],
+  // `recall` strengthens recalled memories in the store, so it is never marked `replay: "safe"`.
+  properties: { cue: TEXT, skip: { type: "integer", minimum: 0 }, top: YES_NO, who: TEXT },
+  required: ["cue"],
   example: { cue: "the reeve" },
   run: recall,
 };
@@ -167,6 +197,8 @@ const REMEMBER_TOP = ["memories", "filed"];
 
 async function remember(args: JsonObject, call: CastCall): Promise<Reply> {
   const reply = call.reply();
+  const denied = rejectPerceiveRight(call, reply);
+  if (denied !== null) return denied;
   const list = args.memories === undefined || args.memories === null ? [] : args.memories;
   // The carried files the call names as filed, at its top: a text or a list of texts. A call may do nothing but that.
   const naming = listOf(args.filed).filter((said) => !(typeof said === "string" && said.trim() === ""));
@@ -262,11 +294,19 @@ async function remember(args: JsonObject, call: CastCall): Promise<Reply> {
   const leaving = leavingTop(self, call.settings, new Set(putting.flatMap((w) => (w.item === null ? [] : [w.item]))), putting.filter((w) => w.item === null).length);
   // Marking the older minds pack's notes filed carries the rest of that pack, in the same write: its holdings as rows, its open plans closed.
   const carry = filing.some((f) => f.fields.file === MINDS_FILE) ? mindsCarry(whenWorld(), self.reading.record, self.character) : null;
+  const memOverwrites = findCastOverwrites(
+    call.deps.store,
+    self.writer.user,
+    call.scope.chat,
+    self.writer.turn,
+    writes.map((w, i) => ({ n: i + 1, op: "memory", name: self.character.name, character: w.character, part: w.part, item: w.item, value: w.value })),
+  );
   const rows = await call.deps.writes.run(() => {
     const made = writeCast(call.deps.store, self.writer, [...writes, ...offTop(self, leaving, items.find((it) => it.prov !== undefined)?.prov), ...(carry?.writes ?? [])]);
     if (carry !== null) recordCarried(call.deps.store, self.writer, carry.events);
     return made;
   }, call.tool);
+  await reportCastOverwrites(call, reply, memOverwrites);
   // What still waits to be filed once this call's filing is written.
   const left = waiting.filter((f) => !filing.includes(f)).map(fileName);
   // `filed` inside a memory is not read there, and marks nothing: said plainly once for the call, with what still waits, and not named
@@ -276,7 +316,7 @@ async function remember(args: JsonObject, call: CastCall): Promise<Reply> {
   if (inside.length > 0) reply.report("filed_inside", left.length > 0 ? { files: textOf(left) } : {});
   for (const it of items) leftOut(reply, it, MEMORY_READS.reads);
   for (const name of noFile) reply.report("own_no_file", { name, files: textOf(waiting.map(fileName)) });
-  sourceLines(reply, items);
+  sourceLines(reply, items, call.agent.definition, { boxes: call.deps.improvise?.boxes, kindOf: () => "past" });
   saidLeft(reply, call.settings, leaving);
   if (filing.length > 0) {
     reply.line("own_filed", { who: self.character.name, files: textOf(filing.map(fileName)), count: filing.length, ...(filing.length === 1 ? { one: true } : {}), ...(left.length > 0 ? { left: textOf(left) } : {}) });
@@ -284,6 +324,33 @@ async function remember(args: JsonObject, call: CastCall): Promise<Reply> {
   if (carry !== null) carriedLines(reply, self.character.name, carry);
   topLeft(call, reply, args, REMEMBER_TOP);
   const written = rows.slice(0, writes.length);
+  if (call.deps.improvise !== undefined) {
+    const flags = improviseBoxFlags(call.deps.improvise.boxes, "past");
+    const byKey = call.agent.plays !== undefined ? `character:${call.agent.plays}` : call.agent.definition;
+    for (const [writeIdx, n] of numbered) {
+      const it = items.find((x) => x.n === n);
+      const row = written[writeIdx];
+      const w = writes[writeIdx];
+      if (it?.prov?.source?.from !== "improvised" || row?.change === undefined || w === undefined) continue;
+      const what = typeof w.value.text === "string" && w.value.text.trim() !== "" ? w.value.text.trim() : typeof w.value.gist === "string" ? w.value.gist.trim() : row.item;
+      await call.deps.improvise.record({
+        user: call.scope.user,
+        chat: call.scope.chat,
+        turn: call.scope.turn ?? "",
+        id: row.change,
+        changeIds: [row.change],
+        op: "memory",
+        lane: CAST_LANE,
+        kind: "past",
+        box: flags.box,
+        what,
+        who: self.character.name || sessionDisplayName({ key: byKey, definition: call.agent.definition, plays: call.agent.plays ?? null }),
+        byKey,
+        near: null,
+        target: { kind: "cast", character: self.character.id, part: "memory", item: row.item },
+      });
+    }
+  }
   const shown = after(call, reply, self, new Map(written.map((r, i) => [r.item, writes[i]])));
   if (shown === null) return reply;
   return reply.data({ memories: shown }).receipt({ memories: written.flatMap((r, i) => (numbered.has(i) ? [{ n: numbered.get(i) ?? 0, id: r.item }] : [])) });
@@ -294,7 +361,8 @@ export const REMEMBER: CastToolSpec = {
   family: "cast",
   tier: "write",
   lane: CAST_LANE,
-  properties: { who: {}, memories: { type: "array", items: { type: "object", properties: unchecked(MEMORY_READS.reads) } }, filed: {} },
+  right: "records.cast",
+  properties: { who: TEXT, memories: { type: "array", items: { type: "object", properties: MEMORY_ITEM_PROPERTIES } }, filed: TEXT_OR_TEXTS },
   required: [],
   example: { memories: [{ text: "She went pale at the letter, and I poured her cider as if I had not seen.", gist: "Pretended not to see her go pale.", weight: 2, tone: "ashamed", who: ["Wren"], about: ["the letter"], from: ["p-4"] }] },
   run: remember,
@@ -304,6 +372,8 @@ export const REMEMBER: CastToolSpec = {
 
 async function reflect(args: JsonObject, call: CastCall): Promise<Reply> {
   const reply = call.reply();
+  const denied = rejectPerceiveRight(call, reply);
+  if (denied !== null) return denied;
   const it: ItemRead = { n: 1, op: "reflect", fatal: [], unread: [], ignored: ignoredOf(args, REFLECT_READS.reads) };
   const value: JsonObject = {};
   // An ensemble's `who` is the member who comes to see it (`selfOr`), and the people it is about are in `about`; a character's `who` is those people.
@@ -332,7 +402,7 @@ async function reflect(args: JsonObject, call: CastCall): Promise<Reply> {
   }, call.tool);
   saidLeft(reply, call.settings, leaving);
   leftOut(reply, it, REFLECT_READS.reads);
-  sourceLines(reply, [it]);
+  sourceLines(reply, [it], call.agent.definition);
   const shown = after(call, reply, self, new Map([[written.id, stampOn(it.prov)]]));
   if (shown === null) return reply;
   const proposed: JsonObject = written.growth !== null ? { proposed_growth: written.growth } : {};
@@ -344,8 +414,9 @@ export const REFLECT: CastToolSpec = {
   family: "cast",
   tier: "write",
   lane: CAST_LANE,
-  properties: unchecked(REFLECT_READS.reads),
-  required: [],
+  right: "records.cast",
+  properties: { from: TEXT_OR_TEXTS, ...MEMORY_FIELD_PROPERTIES, growth: TEXT, top: YES_NO, ...PROVENANCE_PROPERTIES },
+  required: ["from", "text", "gist"],
   example: { from: ["mem-12", "mem-19"], text: "Every time the reeve's seal comes through my door, someone gets hurt.", gist: "The reeve's letters bring harm.", weight: 3, who: ["the reeve"], growth: "No longer carries letters without reading the seal." },
   run: reflect,
 };
@@ -354,6 +425,8 @@ export const REFLECT: CastToolSpec = {
 
 async function dream(args: JsonObject, call: CastCall): Promise<Reply> {
   const reply = call.reply();
+  const denied = rejectPerceiveRight(call, reply);
+  if (denied !== null) return denied;
   const it: ItemRead = { n: 1, op: "dream", fatal: [], unread: [], ignored: ignoredOf(args, DREAM_READS.reads) };
   const value: JsonObject = {};
   readFields(call, it, args, { keep: "texts", fade: "texts" }, value);
@@ -410,10 +483,18 @@ async function dream(args: JsonObject, call: CastCall): Promise<Reply> {
   for (const c of connections) writes.push({ character: self.character.id, part: "memory", item: null, value: { ...c.fields, kind: "connection" }, ...stampOn(c.it.prov) });
   // The dream itself is kept as a row of the character's, at the story time of the turn, whatever it moved: when the character last dreamt is read from it.
   const mark: CastWrite = { character: self.character.id, part: "dream", item: dreamItemId(self.character.id), value: { moved: dreamWrites, connections: connections.length }, stamp: CHARACTER_STAMP };
+  const dreamOverwrites = findCastOverwrites(
+    call.deps.store,
+    self.writer.user,
+    call.scope.chat,
+    self.writer.turn,
+    writes.map((w, i) => ({ n: i + 1, op: "dream", name: self.character.name, character: w.character, part: w.part, item: w.item, value: w.value })),
+  );
   const rows = (await call.deps.writes.run(() => writeCast(call.deps.store, self.writer, [...writes, mark]), call.tool)).slice(0, writes.length);
+  await reportCastOverwrites(call, reply, dreamOverwrites);
   for (const x of items) leftOut(reply, x, readsOf(x.op ?? "").reads);
   // The dream names where it comes from only when it wrote something of its own: what it settled, dimmed or raised.
-  sourceLines(reply, dreamWrites > 0 ? items : items.filter((x) => x !== it));
+  sourceLines(reply, dreamWrites > 0 ? items : items.filter((x) => x !== it), call.agent.definition);
   const made = rows.filter((r) => !byId.has(r.item)).map((r) => r.item);
   const shown = after(call, reply, self, new Map([...rows.filter((r) => byId.has(r.item)), ...rows.filter((r) => !byId.has(r.item))].map((r) => [r.item, writes[rows.indexOf(r)]])));
   if (shown === null) return reply;
@@ -427,7 +508,8 @@ export const DREAM: CastToolSpec = {
   family: "cast",
   tier: "write",
   lane: CAST_LANE,
-  properties: { ...unchecked(["keep", "fade", "who", ...PROVENANCE_READS]), connect: { type: "array", items: { type: "object", properties: unchecked(CONNECTION_READS.reads) } } },
+  right: "records.cast",
+  properties: { keep: TEXT_OR_TEXTS, fade: TEXT_OR_TEXTS, who: TEXT, ...PROVENANCE_PROPERTIES, connect: { type: "array", items: { type: "object", properties: CONNECTION_PROPERTIES, required: ["memories", "text", "gist"] } } },
   required: [],
   example: { keep: ["mem-12"], fade: ["mem-14"], connect: [{ memories: ["mem-3", "mem-12"], text: "The cellar again. It was the cellar when I was a boy, too.", gist: "The cellar keeps coming back." }] },
   run: dream,

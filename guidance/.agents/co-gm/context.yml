@@ -1,0 +1,44 @@
+# Context layout for the Co-GM (`4.01-context.md`, section 2.10; `4.01-tasks.md`, section 1.5).
+
+reads:
+  ALL-AGENTS: "on"
+  rules: "on"
+  AGENTS: "on"
+  SIMULATION: "on"
+
+given:
+  # Default when started with no purpose: the spot and the ruleset index for a ruling.
+  "world:spot": "on"
+  "ruleset:index": "on"
+
+as:
+  # Started by the GM as a helper for one piece of world work.
+  helper:
+    prompt:
+      system-prompt: "on"
+
+for:
+  # A ruling, or an answer to a table (`co-gm/system-prompt.md`).
+  ruling:
+    given:
+      "*": "off"
+      "world:spot": "on"
+      "ruleset:index": "on"
+  # Building a table's room before a beat is seated; caller attaches beat line, lore/story and parent place.
+  spot:
+    given:
+      "*": "off"
+      "window:outline": "at-hand"
+  # Delivering a Promise a beat stands on; caller attaches the Promise and lore/story context.
+  deliver:
+    given:
+      "*": "off"
+      "world:promises": "on"
+  # Laying or revising a map when handed to the Co-GM.
+  map:
+    given:
+      "*": "off"
+      "chat:history[scene-window]": "on"
+      "prompt:kind(lore)": "on"
+      "world:spot": "on"
+      "cast:stage(role)": "on"

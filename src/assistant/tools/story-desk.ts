@@ -70,6 +70,7 @@ export const family: AssistantFamily = {
     {
       name: "story_read",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: { turn: TEXT, part: oneOf(LIST_PARTS), skip: WHOLE, at: TEXT, offset: WHOLE },
       required: [],
@@ -85,6 +86,7 @@ export const family: AssistantFamily = {
     {
       name: "story_timeline",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: { after: TEXT, limit: WHOLE },
       required: [],
@@ -100,6 +102,7 @@ export const family: AssistantFamily = {
     {
       name: "story_coverage",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: { at: TEXT, offset: WHOLE },
       required: [],
@@ -114,6 +117,7 @@ export const family: AssistantFamily = {
     {
       name: "story_so_far",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: { at: TEXT, offset: WHOLE },
       required: [],
@@ -165,6 +169,7 @@ export const family: AssistantFamily = {
     {
       name: "story_hidden",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: {},
       required: [],
@@ -200,6 +205,7 @@ export const family: AssistantFamily = {
     {
       name: "chat_window",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: {},
       required: [],

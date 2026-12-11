@@ -2,7 +2,7 @@
 description: file_preview as the model is told it - what the tool does, and what each of its arguments is.
 doing: previewing a prompt part
 arguments:
-  path: "The part's file: a prompt part (`@shipped/.prompts/briefing.md`) or a tool's description (`@global/.tools/lore_read.md`), as files_list gives it."
+  path: "The part's file: a prompt part (`@shipped/.prompts/start.md`) or a tool's description (`@global/.tools/lore_read.md`), as files_list gives it."
   text: "The part as you or the user are drafting it, header and body. Left out, the part in force."
   level: "Not used: the path names the level."
 ---

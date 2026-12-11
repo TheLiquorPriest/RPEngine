@@ -127,12 +127,12 @@ function band(v: JsonValue | undefined): JsonObject | undefined {
 const classes = readTool({
   name: "vehicles_classes",
   family: FAMILY,
+  replay: "safe",
   properties: { domain: oneOf(VEHICLE_DOMAINS), search: TEXT },
   required: [],
   example: { domain: "road", search: "van" },
   read(r, args, reply) {
     const domain = textArg(args, "domain");
-    if (domain !== undefined && !VEHICLE_DOMAINS.some((d) => d === domain)) return { line: "unreadable", fields: { field: "domain", value: JSON.stringify(args.domain), choices: textOf(VEHICLE_DOMAINS) } };
     const search = (textArg(args, "search") ?? "").toLowerCase();
     const air = worldHasAir(r.world);
     const rows = r.ctx.tables.get("vehicles.classes")?.rows ?? {};

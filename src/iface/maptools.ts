@@ -20,14 +20,18 @@
 import type { JsonObject, JsonValue } from "rp-harness/contract";
 import type { EntityId, PlaceId } from "../shared/ids";
 import { hasOwn, isRecord } from "../shared/json";
+import { normalizePositionalArg } from "../shared/moves";
 import type { LedgerEvent } from "../shared/ledger";
-import { standingGrid } from "../shared/grid";
+import { gridOf, standingGrid } from "../shared/grid";
 import { readMap } from "../shared/maps";
 import type { MapCellDef } from "../shared/world";
 import { own } from "../engine/pack-kit";
-import { placeOfEntity } from "../engine/scope";
+import { playedWorld } from "../engine/places-in-play";
+import { kindIs, placeOfEntity } from "../engine/scope";
 import type { WorldState } from "../engine/state";
 import { isThing } from "../engine/things";
+import { deliverCallFor, type PromiseMark } from "../places/fold";
+import { livePromiseOf } from "../places/promises";
 import { DOOR_STATES, MAP_SIDE_MAX, type DoorState } from "../packs/space/core/grid-play";
 import type { ChangeInput, Report } from "../store/types";
 import { foundIn, readTool, writeTool, type ReadDef, type WriteDef } from "./families/run";
@@ -44,8 +48,8 @@ import { beside, inZone, softPositions, stackedOn } from "./map/moves";
 import { doorEvent, draftChange, positionEvent, shapeEvent } from "./map/record";
 import { distanceData, farText, layersAt, mapsNear, mapWording, mapWords, reportFields, type MapWording, type Say, spotText, squareGiven, stepFields, timeText, whereWords, whoIs, type Layers } from "./map/words";
 import { NO_LAYOUT } from "./map/layout";
-import { find, isUnread, notOneOf, numberArg, textArg, type OpContext, type Unread } from "./ops";
-import { keepWhere, makeThing, moveTo, noSoft, putOnSupport, putThing } from "./ops-things";
+import { find, isUnread, notOneOf, numberArg, protectedByBuildFurther, textArg, type OpContext, type Unread } from "./ops";
+import { keepWhere, makeThing, moveTo, noSoft, putOnSupport, putPerson, putThing } from "./ops-things";
 import { type Found, isFound, type Reading } from "./reading";
 import { PROVENANCE_PROPERTIES, type Provenance, provenanceData, provenanceOf } from "./source";
 import { textOf } from "./texts";
@@ -75,7 +79,11 @@ function mapTool(spec: ToolSpec): ToolSpec {
     ...spec,
     async run(args, call) {
       const wording = await mapWording(call.deps.files);
-      const mapped: Call = { ...call, lines: wording.lines, reply: () => new Reply(wording.lines) };
+      const lines =
+        wording.lines.names.length === 0
+          ? wording.lines
+          : wording.lines.withFallback(call.lines, (name) => name.startsWith("trial_") || name === "needs_delivered" || name === "promised_line");
+      const mapped: Call = { ...call, lines, reply: () => new Reply(lines) };
       WORDING.set(mapped, wording);
       return spec.run(args, mapped);
     },
@@ -102,26 +110,95 @@ function configOf(call: Call): MapConfig {
   return call.deps.mapSettings ?? MAP_DEFAULTS;
 }
 
-/** The place a call is about: the place `at` names, or the one the someone or something it names is at; null when it is at none. */
-function placeOfAt(state: Readonly<WorldState>, at: Found): PlaceId | null {
-  return at.ref.startsWith("place:") ? at.id : placeOfEntity(state, at.id);
+/** The place or vehicle a call is about: the place `at` names, a vehicle whose inside has a grid (or the gridded vehicle someone stands inside), or the place someone/something is at; null when at none. */
+function placeOfAt(r: Reading, state: Readonly<WorldState>, at: Found): PlaceId | null {
+  if (at.ref.startsWith("place:")) return at.id;
+  const world = playedWorld(r.doc, state);
+  const entity = own(state.entities, at.id);
+  if (entity !== undefined && kindIs(r.registry, world, entity.kind, "vehicle") && gridOf(world, at.id) !== undefined) return at.id;
+  const directIn = entity?.relations.find((rel) => rel.type === "in")?.to;
+  if (directIn !== undefined && gridOf(world, directIn) !== undefined) return directIn;
+  return placeOfEntity(state, at.id);
+}
+
+/** Finds a place or a vehicle entity (for `map_lay`, which lays grids for both places and vehicles). */
+function findPlaceOrVehicle(o: OpContext, field: string): Found | Unread {
+  const said = textArg(o.args, field);
+  if (said !== undefined) {
+    const asPlace = o.reading.find(said, "place");
+    if (isFound(asPlace)) return asPlace;
+    const asEntity = o.reading.find(said, "entity");
+    if (isFound(asEntity)) {
+      const entity = own(o.draft.w.state.entities, asEntity.id);
+      if (entity !== undefined && kindIs(o.reading.registry, o.reading.world, entity.kind, "vehicle")) return asEntity;
+    }
+  }
+  return find(o, field, "place");
 }
 
 /** What there is where there is no map: what is kept there by zone or words, and the places near that have a map, so the answer says how a grid is laid (`map_lay`) and what to go by meanwhile. */
 function noGrid(r: Reading, state: Readonly<WorldState>, at: Found, call: Call): Unread {
-  const here = placeOfAt(state, at);
+  const here = placeOfAt(r, state, at);
   const say: Say = { lines: call.lines, world: r.world, state };
   const soft = here === null ? [] : softPositions(r.world, state, here);
   const maps = mapsNear(r.world, state, here, call.settings.nearMatches);
-  const inPlace = !at.ref.startsWith("place:") && here !== null ? { place: whoIs(say, here) } : {};
+  const inPlace = !at.ref.startsWith("place:") && here !== null && here !== at.id ? { place: whoIs(say, here) } : {};
   return { line: "no_grid", fields: { at: whoIs(say, at.id), ...inPlace, soft: soft.join("; "), maps: textOf(maps) }, data: { soft, maps } };
 }
 
-/** The grid of the place `at` names, or the one the someone or something it names stands on, as `state` has it; or the line that says there is none. */
+/** The grid of the place or vehicle `at` names, or the one the someone or something it names stands on, as `state` has it; or the line that says there is none. */
 function layersOn(r: Reading, state: Readonly<WorldState>, at: Found, call: Call): Layers | Unread {
-  const placeId = placeOfAt(state, at);
+  const placeId = placeOfAt(r, state, at);
   const layers = placeId === null ? null : layersAt(r.registry, r.doc, state, placeId, configOf(call));
   return layers ?? noGrid(r, state, at, call);
+}
+
+/** The live Promise mark on the place or vehicle that `at` resolves to, or null when whole/unpromised. */
+function promisedSpotOf(r: Reading, state: Readonly<WorldState>, at: Found): PromiseMark | null {
+  const fullState = { ...r.state, world: state as WorldState };
+  const direct = livePromiseOf(fullState, r.ctx, at.ref);
+  if (direct !== null) return direct;
+  const placeId = placeOfAt(r, state, at);
+  if (placeId === null) return null;
+  const ref = own(r.world.places, placeId) !== undefined ? `place:${placeId}` : `entity:${placeId}`;
+  return livePromiseOf(fullState, r.ctx, ref);
+}
+
+/** Structured JSON data for a promised target on a map tool response. */
+function promisedData(mark: PromiseMark): JsonObject {
+  return {
+    ref: mark.ref,
+    id: mark.id,
+    name: mark.name,
+    what: mark.what,
+    ...(mark.for !== undefined ? { for: mark.for } : {}),
+    settled: mark.settled,
+    owed: mark.owed,
+    call: deliverCallFor(mark),
+  };
+}
+
+/** Fields for `promised_line` in `engine-answers.md`. */
+function promisedLineFields(mark: PromiseMark): Record<string, string> {
+  const settled = mark.settled.join("; ");
+  return {
+    name: mark.name,
+    id: mark.id,
+    what: mark.what,
+    ...(mark.for !== undefined ? { for: mark.for } : {}),
+    ...(settled !== "" ? { settled } : {}),
+    owed: textOf(mark.owed),
+    call: deliverCallFor(mark),
+  };
+}
+
+/** `needs_delivered` refusal/answer payload for a map tool that needs the promised place's grid itself. */
+function needsDeliveredOf(tool: string, mark: PromiseMark): Unread {
+  return {
+    line: "needs_delivered",
+    fields: { tool, name: mark.name, owed: textOf(mark.owed), call: deliverCallFor(mark) },
+    data: { map: null, promised: promisedData(mark) },
+  };
 }
 
 /** A read where there is no map is answered with that fact, as the line and as data; the call is not refused. */
@@ -267,14 +344,23 @@ function sayRead(o: OpContext, read: readonly WordsRead[]): void {
 const view: ReadDef = {
   name: "map_view",
   family: FAMILY,
+  replay: "safe",
   properties: { at: TEXT, centre: SPOT },
   required: ["at"],
   example: { at: "The Common Room", centre: "Wren" },
   read(r, args, reply, call) {
     const at = foundIn(r, "at", args.at, "point");
     if (isUnread(at)) return at;
+    const promised = promisedSpotOf(r, r.state.world, at);
     const layers = layersOn(r, r.state.world, at, call);
-    if (isUnread(layers)) return answerNoGrid(reply, layers);
+    if (isUnread(layers)) {
+      if (promised !== null) {
+        reply.line("promised_line", promisedLineFields(promised));
+        reply.data({ map: null, promised: promisedData(promised) });
+        return undefined;
+      }
+      return answerNoGrid(reply, layers);
+    }
     const say: Say = { lines: call.lines, world: layers.world, state: r.state.world };
     const asked = args.centre === undefined || args.centre === null ? undefined : spotOn(say, layers, "centre", args.centre, (s) => foundIn(r, "centre", s, "entity"));
     if (asked !== undefined && isUnread(asked)) return asked;
@@ -284,7 +370,8 @@ const view: ReadDef = {
     const wording = WORDING.get(call) ?? { lines: call.lines, layout: NO_LAYOUT };
     const { text, grid, drawn, printed } = mapWords(wording, layers, r.state.world, { config: configOf(call), facts: r.state.facts, ...(centre ? { centre: centre.square } : {}) });
     reply.tree(text);
-    reply.data({ map: grid, drawn, place: whoIs(say, printed.scope), from: [...printed.from], to: [...printed.to], whole: printed.whole, ...(lost ? { unplaced: [lost] } : {}) });
+    if (promised !== null) reply.line("promised_line", promisedLineFields(promised));
+    reply.data({ map: grid, drawn, place: whoIs(say, printed.scope), from: [...printed.from], to: [...printed.to], whole: printed.whole, ...(lost ? { unplaced: [lost] } : {}), ...(promised !== null ? { promised: promisedData(promised) } : {}) });
     return undefined;
   },
 };
@@ -294,30 +381,38 @@ const view: ReadDef = {
 const measure: ReadDef = {
   name: "map_measure",
   family: FAMILY,
-  properties: { at: TEXT, from: SPOT, to: SPOT, within: WHOLE, area: oneOf(AREAS), size: WHOLE, toward: SPOT, speed: NUMBER },
+  replay: "safe",
+  properties: { at: TEXT, from: SPOT, to: SPOT, within: { type: "integer", minimum: 0 }, area: oneOf(AREAS), size: { type: "integer", minimum: 0 }, toward: SPOT, speed: NUMBER },
   required: ["from"],
   example: { from: "Wren", to: "the hooded traveller", within: 6 },
   read(r, args, reply, call) {
     const where = args.at !== undefined && args.at !== null ? foundIn(r, "at", args.at, "point") : typeof args.from === "string" ? foundIn(r, "from", args.from, "entity") : { line: "needs_field", fields: { field: "at" } };
     if (isUnread(where)) return where;
+    const promised = promisedSpotOf(r, r.state.world, where);
     const layers = layersOn(r, r.state.world, where, call);
-    if (isUnread(layers)) return answerNoGrid(reply, layers);
+    if (isUnread(layers)) {
+      if (promised !== null) {
+        const needed = needsDeliveredOf("map_measure", promised);
+        reply.line(needed.line, needed.fields);
+        if (promised.settled.length > 0) reply.line("promised_line", promisedLineFields(promised));
+        reply.data(needed.data ?? { map: null });
+        return undefined;
+      }
+      return answerNoGrid(reply, layers);
+    }
     const say: Say = { lines: call.lines, world: layers.world, state: r.state.world };
     const named = (field: string) => (s: string) => foundIn(r, field, s, "entity");
     const from = spotOn(say, layers, "from", args.from, named("from"));
     if (isUnread(from)) return from;
     const to = args.to === undefined || args.to === null ? undefined : spotOn(say, layers, "to", args.to, named("to"));
     if (to !== undefined && isUnread(to)) return to;
-    const range = args.within;
-    if (range !== undefined && range !== null && !(typeof range === "number" && Number.isInteger(range) && range >= 0)) return { line: "unreadable", fields: { field: "within", value: JSON.stringify(range) } };
-    const area = args.area;
-    // A list a line both tests and says is given as one text, so the line says it once (`notOneOf`).
-    if (area !== undefined && area !== null && !(AREAS as readonly unknown[]).includes(area)) return { line: "unreadable", fields: { field: "area", value: JSON.stringify(area), choices: textOf(AREAS) } };
-    const size = args.size;
-    if (area !== undefined && area !== null && !(typeof size === "number" && Number.isInteger(size) && size >= 0)) return { line: "needs_field", fields: { field: "size" } };
+    const range = typeof args.within === "number" ? args.within : undefined;
+    const area = typeof args.area === "string" ? args.area : undefined;
+    const size = typeof args.size === "number" ? args.size : undefined;
+    if (area !== undefined && size === undefined) return { line: "needs_field", fields: { field: "size" } };
     const aimed = area === "cone" || area === "line" || area === "cube" ? spotOn(say, layers, "toward", args.toward ?? undefined, named("toward")) : undefined;
     if (aimed !== undefined && isUnread(aimed)) return aimed;
-    if (to === undefined && (range === undefined || range === null) && (area === undefined || area === null)) return { line: "needs_any", fields: { fields: ["to", "within", "area"] } };
+    if (to === undefined && range === undefined && area === undefined) return { line: "needs_any", fields: { fields: ["to", "within", "area"] } };
     // What can be measured is: someone on no square is said to be, with where they are kept, and what depends on their square is left out.
     const lost: JsonObject[] = [];
     const placed = (field: string, s: At | Unplaced | undefined): At | undefined => {
@@ -380,7 +475,7 @@ const measure: ReadDef = {
 interface PieceAsk {
   who: Found;
   square?: Square;
-  near?: Found;
+  beside?: Found;
   zone?: string;
   on?: Found;
   lift: boolean;
@@ -390,7 +485,7 @@ interface PieceAsk {
   prov?: Provenance;
 }
 
-const WAYS = ["square", "near", "zone", "on", "lift"];
+const WAYS = ["square", "beside", "zone", "on", "lift"];
 
 /** What a piece names of its own source, precision and standing, over the call's own (what it leaves out is the call's); undefined when it names none, or what cannot be read. */
 function pieceProvenance(o: OpContext, raw: JsonObject): Provenance | Unread | undefined {
@@ -406,31 +501,32 @@ function pieceProvenance(o: OpContext, raw: JsonObject): Provenance | Unread | u
 
 function readPiece(o: OpContext, raw: JsonValue): PieceAsk | Unread {
   if (!isRecord(raw)) return { line: "unreadable_op", fields: { n: o.n, op: o.op, field: "pieces", value: JSON.stringify(raw) } };
-  const who = find(o, "who", "entity", false, raw.who);
+  const norm = normalizePositionalArg("map_place", "pieces", raw);
+  const who = find(o, "who", "entity", false, norm.who);
   if (isUnread(who)) return who;
-  const on = raw.on === undefined || raw.on === null ? undefined : find(o, "on", "thing", false, raw.on);
+  const on = norm.on === undefined || norm.on === null ? undefined : find(o, "on", "thing", false, norm.on);
   if (isUnread(on)) return on;
-  const near = raw.near === undefined || raw.near === null ? undefined : find(o, "near", "entity", false, raw.near);
-  if (isUnread(near)) return near;
-  const square = raw.square === undefined || raw.square === null ? undefined : squareGiven(raw.square);
-  if (square === null) return { line: "bad_square", fields: { n: o.n, op: o.op, field: "square", value: JSON.stringify(raw.square) } };
-  const size = raw.size === undefined || raw.size === null ? undefined : squareGiven(raw.size);
-  if (size === null || (size && (size[0] > MAP_SIDE_MAX || size[1] > MAP_SIDE_MAX))) return { line: "bad_size", fields: { n: o.n, op: o.op, value: JSON.stringify(raw.size), most: MAP_SIDE_MAX } };
-  const blocks = raw.blocks;
+  const beside = norm.beside === undefined || norm.beside === null ? undefined : find(o, "beside", "entity", false, norm.beside);
+  if (isUnread(beside)) return beside;
+  const square = norm.square === undefined || norm.square === null ? undefined : squareGiven(norm.square);
+  if (square === null) return { line: "bad_square", fields: { n: o.n, op: o.op, field: "square", value: JSON.stringify(norm.square) } };
+  const size = norm.size === undefined || norm.size === null ? undefined : squareGiven(norm.size);
+  if (size === null || (size && (size[0] > MAP_SIDE_MAX || size[1] > MAP_SIDE_MAX))) return { line: "bad_size", fields: { n: o.n, op: o.op, value: JSON.stringify(norm.size), most: MAP_SIDE_MAX } };
+  const blocks = norm.blocks;
   if (blocks !== undefined && blocks !== null && !(BLOCKS as readonly unknown[]).includes(blocks)) return notOneOf(o, "blocks", blocks, BLOCKS);
-  const prov = pieceProvenance(o, raw);
+  const prov = pieceProvenance(o, norm);
   if (prov !== undefined && isUnread(prov)) return prov;
-  const zone = typeof raw.zone === "string" && raw.zone.trim() !== "" ? raw.zone.trim() : undefined;
-  const ways = [square, near, zone, on, raw.lift === true ? true : undefined].filter((x) => x !== undefined).length;
+  const zone = typeof norm.zone === "string" && norm.zone.trim() !== "" ? norm.zone.trim() : undefined;
+  const ways = [square, beside, zone, on, norm.lift === true ? true : undefined].filter((x) => x !== undefined).length;
   if (ways > 1 || (ways === 0 && size === undefined && (blocks === undefined || blocks === null))) return { line: "needs_one", fields: { n: o.n, op: o.op, who: `${who.name} [${who.id}]`, fields: WAYS } };
   return {
     who,
     ...(square ? { square } : {}),
-    ...(near ? { near } : {}),
+    ...(beside ? { beside } : {}),
     ...(zone !== undefined ? { zone } : {}),
     ...(on ? { on } : {}),
-    lift: raw.lift === true,
-    walk: raw.walk === true,
+    lift: norm.lift === true,
+    walk: norm.walk === true,
     ...(size ? { size } : {}),
     ...(typeof blocks === "string" ? { blocks: blocks as Blocks } : {}),
     ...(prov ? { prov } : {}),
@@ -455,7 +551,7 @@ function roomAt(layers: Layers, s: Square): PlaceId {
 function noSquare(o: OpContext, r: Reading, state: Readonly<WorldState>, at: Found, who: EntityId, square: Square): Unread {
   const none = noGrid(r, state, at, o.call);
   const say: Say = { lines: o.call.lines, world: r.world, state };
-  const here = placeOfAt(state, at);
+  const here = placeOfAt(r, state, at);
   return { line: "no_square_no_map", fields: { n: o.n, op: o.op, what: whoIs(say, who), square: spotText(say, square), place: whoIs(say, here ?? at.id), soft: none.fields.soft ?? "", maps: none.fields.maps ?? "" }, ...(none.data ? { data: none.data } : {}) };
 }
 
@@ -469,7 +565,7 @@ function placePiece(o: OpContext, at: Found, p: PieceAsk, why: string, out: Json
     return isUnread(l) ? null : l;
   };
   let layers = refresh();
-  const room = placeOfAt(w.state, at);
+  const room = placeOfAt(o.reading, w.state, at);
   const say = (): Say => ({ lines: o.call.lines, world: layers?.world ?? o.reading.world, state: w.state });
   const entry: JsonObject = { who: whoIs(say(), id), ...(p.prov ? provenanceData(p.prov) : {}) };
   // What the piece names of its own source and standing marks the events it makes, apart from the call's.
@@ -482,8 +578,24 @@ function placePiece(o: OpContext, at: Found, p: PieceAsk, why: string, out: Json
     const fields = own(w.state.entities, id)?.fields;
     return typeof fields?.x === "number" || typeof fields?.y === "number" ? applied(o, [positionEvent({ scope: layers?.drawn.scope ?? room ?? "" }, id, null, null)]) : undefined;
   };
-  /** Someone or something at another place is brought to `to` first, and a thing lying on another comes off it. */
+  /** Someone or something at another place is brought to `to` first, and a thing lying on another comes off it; for a vehicle's interior grid, brings them inside the vehicle. */
   const bring = (to: PlaceId | null): Unread | undefined => {
+    const isVehicleGrid = layers !== null && !hasOwn(layers.world.places, layers.drawn.scope) && hasOwn(w.state.entities, layers.drawn.scope);
+    if (isVehicleGrid && layers !== null) {
+      const vehicleId = layers.drawn.scope;
+      const alreadyIn = own(w.state.entities, id)?.relations.some((rel) => rel.type === "in" && rel.to === vehicleId) === true;
+      if (alreadyIn) return undefined;
+      const here = placeOfEntity(w.state, id);
+      const failed = isThing(w.ctx, id) ? putThing(o, id, { in: vehicleId }, why) : putPerson(o, id, vehicleId, false);
+      if (failed) return failed;
+      flush();
+      reportAll(o, say(), [{ code: "brought", values: { what: id, to: vehicleId, ...(here !== null ? { from: here } : {}) } }]);
+      const bad = stale();
+      if (bad) return bad;
+      flush();
+      layers = refresh();
+      return undefined;
+    }
     const here = placeOfEntity(w.state, id);
     const onGrid = layers !== null && here !== null && standingGrid(layers.world, here)?.scope === layers.drawn.scope;
     const held = own(w.state.entities, id)?.relations.some((rel) => rel.type === "in") === true && isThing(w.ctx, id);
@@ -525,7 +637,7 @@ function placePiece(o: OpContext, at: Found, p: PieceAsk, why: string, out: Json
       o.reply.line("piece_lifted", { what: whoIs(say(), id), square: spotText(say(), was) });
     } else o.reply.line("already_so", { n: o.n, op: o.op, what: whoIs(say(), id) });
     entry.at = null;
-  } else if (p.square || p.near || p.zone !== undefined) {
+  } else if (p.square || p.beside || p.zone !== undefined) {
     let to: Square | null = p.square ?? null;
     // The square code chose (beside someone, in a zone) is an assumption, and in a crowded room one that someone stands on; with none to give, the words or the zone are the position.
     let chosen = false;
@@ -534,11 +646,11 @@ function placePiece(o: OpContext, at: Found, p: PieceAsk, why: string, out: Json
     if (layers === null) {
       if (p.square) return noSquare(o, o.reading, w.state, at, id, p.square);
       kept = "kept_no_map";
-    } else if (p.near) {
+    } else if (p.beside) {
       const others = lift(layers.moving, id);
-      if (standsAt(others, p.near.id) !== null) {
-        to = beside(layers.drawn, others, p.near.id);
-        if (to === null) [to, crowded] = [beside(layers.drawn, others, p.near.id, true), true];
+      if (standsAt(others, p.beside.id) !== null) {
+        to = beside(layers.drawn, others, p.beside.id);
+        if (to === null) [to, crowded] = [beside(layers.drawn, others, p.beside.id, true), true];
       }
       chosen = to !== null;
       if (to === null) kept = "kept_nowhere";
@@ -554,12 +666,12 @@ function placePiece(o: OpContext, at: Found, p: PieceAsk, why: string, out: Json
     if (kept !== null) {
       const failed = bring(room);
       if (failed) return failed;
-      const words = p.near ? [engineSay("eng_near_id", { id: o.reading.nameOf(p.near.id) })] : [];
+      const words = p.beside ? [engineSay("eng_near_id", { id: o.reading.nameOf(p.beside.id) })] : [];
       const stays = keepWhere(o, id, { ...noSoft(), words, ...(p.zone !== undefined ? { zone: p.zone } : {}) });
       if (stays) return stays;
       flush();
-      const shown = p.near ? (words[0] ?? "") : (p.zone ?? "");
-      reportAll(o, say(), [{ code: kept, values: { what: id, place: layers?.drawn.scope ?? room ?? at.id, ...(p.near ? { near: p.near.id } : {}), ...(p.zone !== undefined ? { zone: p.zone } : {}), kept: shown } }]);
+      const shown = p.beside ? (words[0] ?? "") : (p.zone ?? "");
+      reportAll(o, say(), [{ code: kept, values: { what: id, place: layers?.drawn.scope ?? room ?? at.id, ...(p.beside ? { near: p.beside.id } : {}), ...(p.zone !== undefined ? { zone: p.zone } : {}), kept: shown } }]);
       entry.at = null;
       entry.kept = shown;
     } else if (to !== null && layers !== null) {
@@ -608,14 +720,19 @@ const placeDef: WriteDef = {
   lane: "engine",
   properties: {
     at: TEXT,
-    pieces: { type: "array", minItems: 1, items: { type: "object", properties: { who: TEXT, square: SQUARE, near: TEXT, zone: TEXT, on: TEXT, lift: YES_NO, walk: YES_NO, size: SQUARE, blocks: oneOf(BLOCKS), ...PROVENANCE_PROPERTIES }, required: ["who"] } },
+    pieces: { type: "array", minItems: 1, items: { type: "object", properties: { who: TEXT, square: SQUARE, beside: TEXT, zone: TEXT, on: TEXT, lift: YES_NO, walk: YES_NO, size: SQUARE, blocks: oneOf(BLOCKS), ...PROVENANCE_PROPERTIES }, required: ["who"] } },
     why: TEXT,
   },
   required: ["at", "pieces"],
-  example: { at: "The Common Room", pieces: [{ who: "Wren", square: [6, 5], source: { from: "prose", message: "m-0040" } }, { who: "Bram", near: "Wren", standing: "assumed" }, { who: "lantern", on: "long table" }], source: { from: "prose", message: "m-0040" } },
+  example: { at: "The Common Room", pieces: [{ who: "Wren", square: [6, 5], source: { from: "prose", message: "m-0040" } }, { who: "Bram", beside: "Wren", standing: "assumed" }, { who: "lantern", on: "long table" }], source: { from: "prose", message: "m-0040" } },
   run(o) {
     const at = find(o, "at", "point");
     if (isUnread(at)) return at;
+    const promised = promisedSpotOf(o.reading, o.draft.w.state, at);
+    const existingLayers = layersOn(o.reading, o.draft.w.state, at, o.call);
+    if (isUnread(existingLayers) && promised !== null) {
+      return needsDeliveredOf("map_place", promised);
+    }
     const list = Array.isArray(o.args.pieces) ? o.args.pieces : [];
     if (list.length === 0) return { line: "needs", fields: { n: o.n, op: o.op, fields: ["pieces"] } };
     // Every piece is read before any is placed: one that cannot be read refuses the call whole.
@@ -629,6 +746,8 @@ const placeDef: WriteDef = {
     const out: JsonObject[] = [];
     const why = textArg(o.args, "why") ?? "";
     for (const p of asked) {
+      const guarded = protectedByBuildFurther(o, p.who.id);
+      if (guarded) return guarded;
       const failed = placePiece(o, at, p, why, out);
       if (failed) return failed;
     }
@@ -650,11 +769,10 @@ const doorDef: WriteDef = {
   run(o) {
     const at = find(o, "at", "point");
     if (isUnread(at)) return at;
-    const state = o.args.state;
-    if (!(DOOR_STATES as readonly unknown[]).includes(state)) return notOneOf(o, "state", state ?? null, DOOR_STATES);
-    const now = state as DoorState;
+    const now = o.args.state as DoorState;
+    const promised = promisedSpotOf(o.reading, o.draft.w.state, at);
     const layers = layersOn(o.reading, o.draft.w.state, at, o.call);
-    if (isUnread(layers)) return layers;
+    if (isUnread(layers)) return promised !== null ? needsDeliveredOf("map_door", promised) : layers;
     const say: Say = { lines: o.call.lines, world: layers.world, state: o.draft.w.state };
     const square = squareOn(say, layers, "door", o.args.door);
     if (isUnread(square)) return square;
@@ -713,7 +831,7 @@ function rowsOf(o: OpContext): string[] | Unread {
 function takeOut(o: OpContext): Unread | undefined {
   const w = o.draft.w;
   const r = o.reading;
-  const at = find(o, "place", "place");
+  const at = findPlaceOrVehicle(o, "place");
   if (isUnread(at)) return at;
   const held = Object.entries(r.world.maps).find(([, m]) => m.scope === at.id);
   const say: Say = { lines: o.call.lines, world: r.world, state: w.state };
@@ -764,7 +882,7 @@ const layDef: WriteDef = {
       const named: Named = isFound(known) ? { id: known.id, name: known.name, made: false } : { id: idFrom(said), name: said, made: true };
       laid = layOverSquare(r.doc, w.state, over.id, square, laying, config, named);
     } else {
-      const placeFound = find(o, "place", "place");
+      const placeFound = findPlaceOrVehicle(o, "place");
       if (isUnread(placeFound)) return placeFound;
       laid = layForPlace(r.doc, w.state, placeFound.id, laying, config);
     }
@@ -858,8 +976,9 @@ const editDef: WriteDef = {
     const w = o.draft.w;
     const at = find(o, "at", "point");
     if (isUnread(at)) return at;
+    const promised = promisedSpotOf(o.reading, w.state, at);
     const layers = layersOn(o.reading, w.state, at, o.call);
-    if (isUnread(layers)) return layers;
+    if (isUnread(layers)) return promised !== null ? needsDeliveredOf("map_edit", promised) : layers;
     const strokes = strokesOf(o);
     if (isUnread(strokes)) return strokes;
     const given = legendGiven(o, o.args.legend, true);

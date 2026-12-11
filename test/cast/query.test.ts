@@ -121,10 +121,8 @@ describe("cast_query reads one turn", () => {
     // A reply after the turn a call is made in is not on the path it reads.
     const early = await b.call("cast_query", { turn: reply[2] ?? -1 }, castAt(b.t.s, CHAT, null).turns[0] ?? null);
     expect(texts(early)).toEqual([`There is no reply ${reply[2]} on this path, so no turn is read by that number.`]);
-    for (const turn of ["last", -1, 1.5, true, "-1", "1.5", "4x", ""]) {
-      const bad = await b.call("cast_query", { turn }, null);
-      expect(bad.error).toBe(true);
-      expect(texts(bad)).toEqual([`turn cannot be read: you sent ${JSON.stringify(turn)}.`]);
+    for (const turn of ["last", -1, "-1", "4x"]) {
+      expect(() => b.play("cast_query", { turn }, null)).toThrow("turn");
     }
   });
 

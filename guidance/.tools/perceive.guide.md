@@ -43,9 +43,34 @@ The answer gives each perception's id, the ids of the knowledge it added, the se
 
 ### Where it comes from
 
-- `source`: Where the perception comes from, which is not who told it (told_by): its kind alone (prose, lore, author, gm, character, player, default or invented), or an object with the kind in from. lore, message and roll cite an entry, message or roll by id; an invention cites its gap_check and consent.
+- `source`: Where the perception comes from, which is not who told it (told_by): its kind alone (prose, lore, author, gm, character, player, default or improvised), or an object with the kind in from. lore, message and roll cite an entry, message or roll by id.
 - `precision`: How exact what you write is: exact, approximate, vague or unknown.
 - `standing`: How sure what you write is: established, proposed or assumed.
+
+## A table, in one call
+
+- `table`: The table, by the name of its window (play/ and its name). Every person who was a member of it, or of a window inside it, is recorded: for each beat played there, the lines said where they were, the asides and the knots that were theirs, and what the referee said the world did. Nobody is recorded as perceiving a window they were not in.
+- `played_to`: For a table off stage: the story time it was played to, marked for each person at it.
+
+The answer says who was recorded and for which beats. Called a second time, it adds only what was said since. Where a beat was played again, what was recorded of its earlier take is replaced.
+
+```json
+{"table": "play/kitchen"}
+```
+
+## What landed otherwise, after a reply
+
+- `landed`: Each thing that landed otherwise than it was played, in one write.
+- `line`: A line that was changed or dropped, as it was said. Its window is found from the line, and how it landed reaches the people of that window, beside the line it replaces.
+- `window`: For something the telling added, which has no line: the window it belongs to (the table, a knot, an aside), or the person, for someone asked alone.
+- `text`: How it landed, as those people could have perceived it.
+
+```json
+{"landed": [
+  {"line": "I never said I would stay.", "text": "What you said came out quieter than you meant it: \"I never said I'd stay.\" She heard it."},
+  {"window": "play/kitchen", "text": "As the talk died, the kettle boiled over and Ada took it off the hob."}
+]}
+```
 
 ## A worked call
 

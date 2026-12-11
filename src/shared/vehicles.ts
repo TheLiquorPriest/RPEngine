@@ -27,6 +27,8 @@ export interface VehicleDetails {
   make?: string;
   model?: string;
   year?: number;
+  color?: string;
+  /** Legacy alias for `color`, normalized to `color` on read/write. */
   colour?: string;
   plate?: string;
   odometer_mi?: number;
@@ -35,6 +37,12 @@ export interface VehicleDetails {
   fuel_pct?: number;
   /** What it would sell for, when the story or the GM says; else its class's typical used price. */
   value?: number;
+  /** Tires state or type (4.74). */
+  tires?: string;
+  /** Fluids state (4.74). */
+  fluids?: string;
+  /** Service history notes (4.74). */
+  service?: string[];
   /** Its free specs, as the story or the owner tells them (`vehicleSpecsOf`). */
   specs?: VehicleSpec[];
 }
@@ -71,7 +79,7 @@ export function specWords(spec: VehicleSpec): string {
 }
 
 /** The detail keys a make or a purchase may set, in the order the vehicle kind lists them. */
-export const VEHICLE_DETAIL_KEYS = ["make", "model", "year", "colour", "plate", "odometer_mi", "engine_hours", "condition", "fuel_pct", "value"] as const satisfies readonly (keyof VehicleDetails)[];
+export const VEHICLE_DETAIL_KEYS = ["make", "model", "year", "color", "plate", "odometer_mi", "engine_hours", "condition", "fuel_pct", "value", "tires", "fluids"] as const satisfies readonly (keyof VehicleDetails)[];
 
 /** A vehicle to make (`vehicles.spawn`): its class, whose it is, where it stands (or what holds it) and its home base. */
 export interface VehicleSpawn {

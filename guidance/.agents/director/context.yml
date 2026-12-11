@@ -1,0 +1,51 @@
+# Context layout for the Director and its referees (`4.01-context.md`, sections 2.4 and 2.10).
+# Inherits head compaction nets and `for.tidy` from `_tier.head/context.yml`.
+
+reads:
+  # Reads WORLD and SIMULATION as well as WRITING because its referees rule their tables (`4.01-context.md`, section 2.10).
+  ALL-AGENTS: "on"
+  rules: "on"
+  AGENTS: "on"
+  WORLD: "on"
+  SIMULATION: "on"
+  WRITING: "on"
+
+given:
+  # Story brief on first piece; recent chat, who is on stage, who is due off stage, and own tables window.
+  "story:brief": "first"
+  "chat:since": "on"
+  "cast:stage(role)": "on"
+  "offscreen:due": "on"
+  "window:director/tables": "on"
+
+as:
+  # Standing session woken for a turn's beats or by words during play.
+  session:
+    prompt:
+      system-prompt: "on"
+
+for:
+  # Owed life off stage after a turn closes (`company-jobs.md` `owed_offstage`), inheriting general context.
+  owed:
+    prompt:
+      system-prompt: "on"
+  # Table referee (`director/referee.md`): spot with Promises, who is present, outline at hand; no director past.
+  referee:
+    prompt:
+      system-prompt: "off"
+      referee: { state: "on", before: "own" }
+    given:
+      "*": "off"
+      "world:spot": "on"
+      "world:promises": "on"
+      "cast:stage(role)": "on"
+      "window:outline": "at-hand"
+  # Off-stage table job (`director/referee.md`): who is due off stage and their place.
+  offscreen:
+    prompt:
+      system-prompt: "off"
+      referee: { state: "on", before: "own" }
+    given:
+      "*": "off"
+      "offscreen:due": "on"
+      "world:spot": "on"

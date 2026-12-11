@@ -1,5 +1,5 @@
-// A story write names where it comes from: a write that names no source is applied and marked unsourced, one citing a message keeps
-// that source on its change, an invention with no gap check is marked so. Every name is invented.
+// A story write names where it comes from: a write that names no source is applied without an unsourced mark, one citing a message keeps
+// that source on its change, and an improvised (or legacy invented) source is recorded as improvised without gap-check/consent marks. Every name is invented.
 
 import { expect, test } from "bun:test";
 import type { JsonObject, ToolResult } from "rp-harness/contract";
@@ -7,7 +7,7 @@ import { shippedTexts } from "../../src/iface/texts";
 import { storyTools } from "../../src/story/index";
 import { CHAT, openTable, USER } from "./rig";
 
-test("a thread recorded with no source is applied and marked unsourced; a beat citing a message keeps it; an invention with no gap check is marked so", async () => {
+test("a thread recorded with no source is applied without an unsourced mark; a beat citing a message keeps it; invented normalizes to improvised", async () => {
   const t = await openTable();
   const tools = new Map((await storyTools({ store: t.store, writes: t.writes, files: shippedTexts(), overlay: () => ({ unknown: "no lore here" }), now: () => 7 })).map((x) => [x.name, x]));
   await t.play();
@@ -18,16 +18,18 @@ test("a thread recorded with no source is applied and marked unsourced; a beat c
 
   const bare = await call([{ op: "thread", text: "Who pays Hale's wages?", kind: "question" }]);
   expect(bare.error).toBeUndefined();
-  expect(bare.marks).toContain("unsourced");
-  expect(said(bare)).toContain("names no source");
+  expect(bare.marks).toBeUndefined();
+  expect(said(bare)).not.toContain("names no source");
 
   const cited = await call([{ op: "beat", text: "Hale names his price.", source: { from: "prose", message: "m-2" } }]);
   expect(cited.error).toBeUndefined();
   expect(cited.marks).toBeUndefined();
 
   const invented = await call([{ op: "future", text: "The bridge is washed out.", source: "invented" }]);
-  expect(invented.marks).toEqual(expect.arrayContaining(["invented", "no-gap-check"]));
+  expect(invented.error).toBeUndefined();
+  expect(invented.marks).toBeUndefined();
+  expect(said(invented)).toContain("is recorded as improvised");
 
   const rows = t.s.changes(turn.id);
-  expect(rows.map((r) => [r.source, r.cite])).toEqual([[null, null], ["prose", { message: "m-2" }], ["invented", { consent_by: "none" }]]);
+  expect(rows.map((r) => [r.source, r.cite])).toEqual([[null, null], ["prose", { message: "m-2" }], ["improvised", null]]);
 });

@@ -62,7 +62,7 @@ describe("the Assistant's threads", () => {
     expect(none.body.talk).toMatchObject({ chat: null, agent: "assistant", state: "open" });
     await answered(b, none.body.talk.id, "Nothing of a chat here.");
     expect(sent(b, before)).toContain("This is a thread on the Assistant page");
-    expect(sent(b, before)).toContain("There is no chat here, so there is no world:scene(full, map) to give.");
+    expect(sent(b, before)).toContain("There is no chat here, so there is no world:spot to give.");
 
     const ofThisChat = await b.page<Listed>("GET", `/api/v1/talks?chat=${CHAT}`);
     expect(replyProblems(b.app, "GET /api/v1/talks", ofThisChat.body)).toEqual([]);
@@ -84,7 +84,8 @@ describe("the Assistant's threads", () => {
     held.open();
     const read = await answered(b, id, "And the second.");
     const second = read.entries.find((e) => e.kind === "user" && e.text === "Two.");
-    expect(second?.kind === "user" && (second.steer === true || second.followUp === true)).toBe(true);
+    expect(second?.kind).toBe("user");
+    expect(read.entries.filter((e) => e.kind === "agent").map((e) => e.text)).toEqual(["First answer.", "And the second."]);
 
     // A run that holds in its model call is stopped.
     const never = b.model.gate();

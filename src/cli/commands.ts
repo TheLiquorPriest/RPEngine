@@ -4,6 +4,7 @@
 
 import type { JsonValue } from "../shared/json";
 import { hasOwn, isRecord } from "../shared/json";
+import { MCP_ANSWER_CHARS_DEFAULT, readMcpAnswerChars } from "../shared/mcp-settings";
 import type { Args } from "./args";
 import type { CredentialStore } from "./credentials";
 import { inClear, normalizeBase } from "./credentials";
@@ -31,6 +32,8 @@ export interface CliIO {
   credentials: CredentialStore;
   http: Http;
   openSocket: OpenSocket;
+  /** The user's home folder, used to locate `~/.local/share/rpe/files/RPE-global.yml` when `RPE_DATA` and `XDG_DATA_HOME` are unset. */
+  home?: string;
 }
 
 export const USAGE = `${CLI_NAME}: manage your LumiRPEngine worlds on Lumiverse from a shell or an agent
@@ -79,7 +82,7 @@ Your worlds on Lumiverse
   attach <worldId> <chatId>                   A chat plays the world
   upgrade <chatId> [--to <revision>] [--preview] [--spoilers]
 
-${moduleUsage()}  mcp [--read-only] [--pin] [--sandbox-budget <seconds|none>]
+${moduleUsage()}  mcp [--read-only] [--pin] [--sandbox-budget <seconds|none>] [--answer-limit <chars|none>]
                                               All of it as an MCP server on stdio, following LumiRPEngine's own
                                               tools (--pin, or LRE_PIN_KIT=1: keep these). A sandbox advance stops
                                               with a cursor to go on from once a call has run --sandbox-budget
@@ -88,7 +91,9 @@ ${moduleUsage()}  mcp [--read-only] [--pin] [--sandbox-budget <seconds|none>]
 
   <s> is draft, head or a revision. Everywhere: --url <base> (or LUMIVERSE_URL) picks the Lumiverse when you
   are signed in to several; --read-only (or LRE_READ_ONLY=1) refuses every change; --timeout <seconds|none>
-  (or LRE_TIMEOUT) is how long each request to LumiRPEngine may take (300 by default, none for no limit).`;
+  (or LRE_TIMEOUT) is how long each request to LumiRPEngine may take (300 by default, none for no limit);
+  --answer-limit <chars|none> (or LRE_ANSWER_LIMIT, else mcpServer.answerChars in RPE-global.yml) bounds
+  one tool answer (${MCP_ANSWER_CHARS_DEFAULT.toLocaleString("en-US")} by default, none for no cap).`;
 
 class UsageError extends Error {}
 
@@ -331,6 +336,35 @@ function timeoutOf(p: Parsed, env: CliIO["env"]): number | null | undefined {
   return limitOf(p, env, "--timeout", "LRE_TIMEOUT");
 }
 
+/** `--answer-limit`, else `LRE_ANSWER_LIMIT`, as a positive whole character count or `"none"` (`null`); undefined when unset. */
+function charsLimitOf(p: Parsed, env: CliIO["env"]): number | null | undefined {
+  const raw = one(p, "--answer-limit") ?? env.LRE_ANSWER_LIMIT;
+  if (raw === undefined || raw.trim() === "") return undefined;
+  if (raw.trim().toLowerCase() === "none") return null;
+  if (!/^\d+$/.test(raw.trim()) || Number(raw.trim()) < 1) throw new UsageError(`--answer-limit (or LRE_ANSWER_LIMIT) is ${JSON.stringify(raw)}: give a whole number of characters, at least 1, or none for no cap.`);
+  return Number(raw.trim());
+}
+
+/** Reads `mcpServer.answerChars` from the user's `RPE-global.yml` when an RPE data folder or home is known. */
+function answerCharsFromConfig(io: Pick<CliIO, "env" | "readFile" | "home">): number | null | undefined {
+  const rpeData = io.env.RPE_DATA?.trim();
+  const xdg = io.env.XDG_DATA_HOME?.trim();
+  const home = io.home?.trim() || io.env.HOME?.trim();
+  const dataDir = rpeData ? rpeData : xdg ? `${xdg.replace(/[/\\]+$/, "")}/rpe` : home ? `${home.replace(/[/\\]+$/, "")}/.local/share/rpe` : null;
+  if (!dataDir) return undefined;
+  try {
+    return readMcpAnswerChars(io.readFile(`${dataDir.replace(/[/\\]+$/, "")}/files/RPE-global.yml`));
+  } catch {
+    return undefined;
+  }
+}
+
+/** The answer limit in force: CLI flag, else environment variable, else `mcpServer.answerChars` in `RPE-global.yml`, else default (`undefined`). */
+function answerCharsOf(p: Parsed, io: Pick<CliIO, "env" | "readFile" | "home">): number | null | undefined {
+  const override = charsLimitOf(p, io.env);
+  return override !== undefined ? override : answerCharsFromConfig(io);
+}
+
 function liveFor(base: string, io: CliIO, timeoutMs: number | null | undefined): Live {
   if (io.credentials.get(base) === null) throw new LiveError("login", `Not signed in to ${base}. Run: ${CLI_NAME} login --url ${base}`);
   // Read again whenever the connection opens: a `login` while an `mcp` server runs takes effect without a restart.
@@ -344,7 +378,7 @@ interface Session {
 }
 
 /** The tools' context for one run: the host is reached only when a live tool first needs it. */
-function sessionFor(p: Parsed, io: CliIO, readOnly: boolean): Session {
+function sessionFor(p: Parsed, io: CliIO, readOnly: boolean, answerChars: number | null | undefined): Session {
   let live: Live | null = null;
   const queue = new KeyedQueue();
   const timeoutMs = timeoutOf(p, io.env);
@@ -355,6 +389,7 @@ function sessionFor(p: Parsed, io: CliIO, readOnly: boolean): Session {
     serialize: (key, work) => queue.run(key, work),
     // A sandbox lasts this one command, so an advance runs whole: a cursor would have nothing to go on with.
     sandboxBudgetMs: null,
+    answerChars,
   };
   return { ctx, close: () => live?.conn.close() };
 }
@@ -471,12 +506,13 @@ export async function run(argv: readonly string[], io: CliIO): Promise<RunResult
   let session: Session | null = null;
   try {
     const readOnly = readOnlyOf(p, io.env);
+    const answerChars = answerCharsOf(p, io);
     if (command === "mcp") {
       // Checked like any command's: a misspelled --read-only must refuse to start, never serve the write tools.
-      onlyOptions("mcp", p, ["--url", "--read-only", "--timeout", "--pin", "--sandbox-budget"], "mcp [--read-only] [--pin] [--url <base>] [--timeout <seconds|none>] [--sandbox-budget <seconds|none>]", false);
-      return { mcp: { readOnly, pin: pinOf(p, io.env), base: () => chooseBase(p, io), timeoutMs: timeoutOf(p, io.env), sandboxBudgetMs: limitOf(p, io.env, "--sandbox-budget", "LRE_SANDBOX_BUDGET") } };
+      onlyOptions("mcp", p, ["--url", "--read-only", "--timeout", "--pin", "--sandbox-budget", "--answer-limit"], "mcp [--read-only] [--pin] [--url <base>] [--timeout <seconds|none>] [--sandbox-budget <seconds|none>] [--answer-limit <chars|none>]", false);
+      return { mcp: { readOnly, pin: pinOf(p, io.env), base: () => chooseBase(p, io), timeoutMs: timeoutOf(p, io.env), sandboxBudgetMs: limitOf(p, io.env, "--sandbox-budget", "LRE_SANDBOX_BUDGET"), answerChars } };
     }
-    session = sessionFor(p, io, readOnly);
+    session = sessionFor(p, io, readOnly, answerChars);
     if (command === "login") {
       if (p.values["--password"] !== undefined) throw new UsageError(`${CLI_NAME} never takes a password as an argument: it would stay in your shell history and show in the process list. Type it at the prompt, or set LUMIVERSE_PASSWORD.`);
       onlyOptions("login", p, ["--url", "--username", "--allow-http"], "login [--url <base>] [--username <name>] [--allow-http]", false);
@@ -491,7 +527,7 @@ export async function run(argv: readonly string[], io: CliIO): Promise<RunResult
       io.err(`There is no command ${command}.\n\n${USAGE}`);
       return { code: 2 };
     }
-    onlyOptions(command, p, ["--url", "--read-only", "--timeout", ...mirror.options], mirror.usage);
+    onlyOptions(command, p, ["--url", "--read-only", "--timeout", "--answer-limit", ...mirror.options], mirror.usage);
     if (p.positionals.length < mirror.needs) throw new UsageError(`Usage: ${CLI_NAME} ${mirror.usage}`);
     const out = one(p, "--out");
     // A redirect wants the file itself (`template <id> > world.json`); a terminal gets the outline and paging.

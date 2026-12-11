@@ -1,0 +1,39 @@
+# Skill standing for the Author (`author/system-prompt.md` and `author/bootstrap.md`; `_all` sets `"*": "off"`).
+
+skills:
+  # Always laid before the Author: shaping moments, preserving player agency, and judging prose.
+  scene-craft: "always"
+  player-agency: "always"
+  prose-craft: "always"
+  # Company, story and world skills listed so the Author loads whichever a turn calls for;
+  # workflows also hand `outline` and `table` whole in their phases.
+  outline: "listed"
+  table: "listed"
+  story-arcs: "listed"
+  theme: "listed"
+  genre: "listed"
+  verse: "listed"
+  research: "listed"
+  worldbuilding: "listed"
+  continuity: "listed"
+  lore-proposals: "listed"
+  long-input: "listed"
+  scene-end: "listed"
+  chapter-pass: "listed"
+  casting: "listed"
+  combat: "listed"
+  economy: "listed"
+  groups: "listed"
+  items-and-wardrobe: "listed"
+  places-and-maps: "listed"
+  quests: "listed"
+  ruleset-and-sheets: "listed"
+  time: "listed"
+  vehicles: "listed"
+  weather: "listed"
+
+for:
+  # Bootstrap job: `bootstrap` stands before the Author whole (`author/bootstrap.md`).
+  bootstrap:
+    skills:
+      bootstrap: "always"

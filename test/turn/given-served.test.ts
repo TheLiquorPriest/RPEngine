@@ -16,7 +16,7 @@ afterEach(async () => {
   for (const b of beds.splice(0)) await b.close();
 });
 
-const SHIPPED = (await readdir(join(import.meta.dir, "../../guidance/.agents"))).filter((f) => f.endsWith(".md")).map((f) => f.slice(0, -3));
+const SHIPPED = (await readdir(join(import.meta.dir, "../../guidance/.agents"), { withFileTypes: true })).filter((e) => e.isDirectory() && !e.name.startsWith("_")).map((e) => e.name);
 
 /** The job once it has ended. */
 async function ended(b: TurnBed, id: string): Promise<JobView> {
@@ -70,7 +70,7 @@ test("a job that runs the Assistant's definition, of a chat or of none, is told 
     const sent = JSON.stringify(b.model.requests.slice(before).map((r) => r.messages));
     expect(sent).toContain("This is a job, not a thread");
     // A job of no chat is told that the chat's own views have no chat to come from.
-    if (at === "of no chat") expect(sent).toContain("There is no chat here, so there is no world:scene(full, map) to give.");
+    if (at === "of no chat") expect(sent).toContain("There is no chat here, so there is no world:spot to give.");
   }
   expect(b.logged.filter((l) => l.message === NOT_GIVEN)).toEqual([]);
 }, 60_000);

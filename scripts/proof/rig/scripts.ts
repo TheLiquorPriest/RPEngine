@@ -10,11 +10,10 @@
 // in the request's system messages. A request that holds none of them, or more than one, is answered with an error in
 // those words: no agent runs unscripted, and none runs on another's list.
 
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
-import type { StreamFn } from "@earendil-works/pi-agent-core";
-import { FakeClock, gate, type Answer, type Gate, type ModelSource, type Piece, type RecordedRequest, type Reply, scriptedModel, type ScriptedModel } from "rp-harness/testing/rig";
+import { FakeClock, gate, rigModels, scriptedModel, type AgentModel, type Answer, type Gate, type ModelSource, type Piece, type RecordedRequest, type Reply, type RigRoute, type ScriptedModel } from "rp-harness/testing/rig";
 
 /** A clock whose waits are real: a scripted reply's `wait` pieces take the time they say. */
 export class RealClock extends FakeClock {
@@ -85,19 +84,31 @@ export function withDelays(answer: Answer, delays: Delays): Answer {
   };
 }
 
-/** The agents of the shipped set by name, with the opening words of each one's definition body. */
+/** The agents of the shipped set by name, with the opening words of each one's definition body (`<name>/identity.md` or `<name>/system-prompt.md` for folders, `<name>.md` for whole files). */
 export function definitionsOf(guidance: string): Map<string, string> {
   const folder = join(guidance, ".agents");
   const found = new Map<string, string>();
-  for (const file of readdirSync(folder).filter((f) => f.endsWith(".md"))) {
-    const text = readFileSync(join(folder, file), "utf8").replace(/\r\n?/g, "\n");
-    const lines = text.split("\n");
-    const end = lines[0] === "---" ? lines.findIndex((line, i) => i > 0 && line === "---") : -1;
-    const body = lines.slice(end + 1).map((line) => line.trim()).filter((line) => line !== "");
-    // The first lines of the body that make a sentence of their own are what no other agent's definition holds.
-    const opening = body.find((line) => !line.startsWith("#"));
-    if (opening === undefined) throw new Error(`the shipped definition ${file} has no body to tell its agent by`);
-    found.set(file.replace(/\.md$/, ""), opening);
+  for (const entry of readdirSync(folder)) {
+    const full = join(folder, entry);
+    if (statSync(full).isDirectory()) {
+      if (entry.startsWith("_")) continue;
+      if (!existsSync(join(full, "agent.yml"))) continue;
+      const bodyFile = existsSync(join(full, "identity.md")) ? join(full, "identity.md") : join(full, "system-prompt.md");
+      if (!existsSync(bodyFile)) throw new Error(`the shipped definition folder ${entry} has no identity.md or system-prompt.md to tell its agent by`);
+      const text = readFileSync(bodyFile, "utf8").replace(/\r\n?/g, "\n");
+      const opening = text.split("\n").map((line) => line.trim()).find((line) => line !== "" && !line.startsWith("#"));
+      if (opening === undefined) throw new Error(`the shipped definition ${entry} has no body to tell its agent by`);
+      found.set(entry, opening);
+    } else if (entry.endsWith(".md")) {
+      const text = readFileSync(full, "utf8").replace(/\r\n?/g, "\n");
+      const lines = text.split("\n");
+      const end = lines[0] === "---" ? lines.findIndex((line, i) => i > 0 && line === "---") : -1;
+      const body = lines.slice(end + 1).map((line) => line.trim()).filter((line) => line !== "");
+      // The first lines of the body that make a sentence of their own are what no other agent's definition holds.
+      const opening = body.find((line) => !line.startsWith("#"));
+      if (opening === undefined) throw new Error(`the shipped definition ${entry} has no body to tell its agent by`);
+      found.set(entry.replace(/\.md$/, ""), opening);
+    }
   }
   return found;
 }
@@ -136,10 +147,26 @@ export class RigModels {
   /** Every request in the order it came, with the agent it was. */
   readonly seen: { agent: string; request: RecordedRequest }[] = [];
 
+  /** Every agent's scripted model in one pi-ai `Models`, routed by each request's definition. */
+  private readonly routed: ReturnType<typeof rigModels>;
+
   constructor(options: RigModelsOptions) {
     this.definitions = options.definitions;
     this.limits = { contextWindow: options.contextWindow ?? 200_000, maxTokens: options.maxTokens ?? 4_000 };
     for (const agent of options.definitions.keys()) this.models.set(agent, this.make(agent, options.scripts?.[agent] ?? []));
+    const route: RigRoute = (context) => {
+      const who = identify(context.messages, this.definitions);
+      if ("fault" in who) return who.fault;
+      const model = this.models.get(who.agent);
+      if (model === undefined) return `agent ${who.agent} has no scripted model`;
+      const before = model.requests.length;
+      queueMicrotask(() => {
+        const request = model.requests[before];
+        if (request !== undefined) this.seen.push({ agent: who.agent, request });
+      });
+      return model;
+    };
+    this.routed = rigModels([...this.models.values()], route);
   }
 
   private make(agent: string, answers: readonly Answer[]): ScriptedModel {
@@ -163,26 +190,12 @@ export class RigModels {
     return this.models.get(agent)?.left ?? 0;
   }
 
-  /** The stream function: each request goes to the list of the agent it is. */
-  private readonly streamFn: StreamFn = (asked, context, options) => {
-    const who = identify(context.messages, this.definitions);
-    const model = "agent" in who ? this.models.get(who.agent) : undefined;
-    if (model === undefined) {
-      const fault = "fault" in who ? who.fault : `agent ${who.agent} has no scripted model`;
-      return scriptedModel([() => {
-        throw new Error(fault);
-      }]).streamFn(asked, context, options);
-    }
-    const before = model.requests.length;
-    const stream = model.streamFn(asked, context, options);
-    // The request is kept, as its model keeps it, once the stream function has run: its record is its model's.
-    const request = model.requests[before];
-    if (request !== undefined && "agent" in who) this.seen.push({ agent: who.agent, request });
-    return stream;
-  };
+  /** The stream function: each request goes through `rigModels` to the list of the agent it is. */
+  private readonly streamFn: AgentModel["streamFn"] = (asked, context, options) => this.routed.streamSimple(asked, context, options);
 
   /** The model layer's place: every agent runs on its own script, at the effort its definition names. */
   readonly source: ModelSource = {
+    models: () => this.routed,
     agentModel: async (choice) => {
       const any = this.models.values().next().value;
       if (any === undefined) throw new Error("the rig has no agents to script");

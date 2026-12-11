@@ -1,0 +1,14 @@
+# The tools the mapper holds from its first call.
+# tool_search is held for tool guides (task's among them); it holds no tool_use, so it calls nothing beyond this list.
+tools:
+  prompt: "held"            # Reads a prompt part whose text was left out of the raw layout.
+  prompt_map_write: "held"  # Saves the finished prompt map whole in one call.
+  file_read: "held"         # Reads a fork's full answer when a receipt shows only its start.
+  window: "held"            # Manages its own context while mapping a long preset.
+  task: "held"              # Starts forks of itself to map stretches of a large preset in parallel.
+  tool_search: "held"       # Reads guides such as task's guide; holds no tool_use.
+  "*": "off"                # Calls nothing beyond its held list.
+
+# Keeps reply out alongside _all/tools.yml's families (Assistant's 27, workflow, revise, lore-index).
+families:
+  reply: "out"              # Never writes or releases the story's reply.

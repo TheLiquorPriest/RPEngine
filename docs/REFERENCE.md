@@ -397,13 +397,13 @@ Each is carried out by an agent with `world_apply`'s `act` operation: `action` i
 | Action | Label | Description | Parameters | Check | Outcomes and their effects | Minutes | Lexicon |
 |---|---|---|---|---|---|---|---|
 | `advance` | Take a level | Take a level in a class. It takes who and the class by name, and reads the rest from the ruleset: the level's hit points (rolled, the average or the most, as the ruleset has it), the skill points, and whether the level gives a feat or an ability point, which it says are open to be placed; the class features the level gives are named. Recorded. | `class: text`, `hp?: text` |  | `default`: `d20.advance` | `0` |  |
-| `attack` | Attack | Attack someone with a weapon or one of one's own attacks. It takes who attacks, the target and, unless it is what is readied, what with. It reads the rest: the weapon's row, the attack total, the target's defence (flat-footed until it has acted in a fight), the range from the grid, the natural die's rule, a threat and its confirming roll, the damage with its multiplier, the target's reduction and resistances, and the round spent from the magazine. The hit points and the states they leave the target in are then set. It is recorded as one attack, and into the fight under way. To rule it without dice, give the outcome hit, miss or critical: the damage of a hit is rolled all the same. | `target: ref → person`, `with?: text`, `full?: bool`, `touch?: bool`, `held?: text`, `shots?: text`, `nonlethal?: bool`, `concealment?: number`, `distance?: number`, `mods?: list`, `boost?: bool` |  | `critical`: `d20.attack`; `default`: `d20.attack`; `hit`: `d20.attack`; `miss`: `d20.attack` | `0` | attack, strike at, shoot at, swing at |
+| `attack` | Attack | Attack someone with a weapon or one of one's own attacks. It takes who attacks, the target and, unless it is what is readied, what with. It reads the rest: the weapon's row, the attack total, the target's defense (flat-footed until it has acted in a fight), the range from the grid, the natural die's rule, a threat and its confirming roll, the damage with its multiplier, the target's reduction and resistances, and the round spent from the magazine. The hit points and the states they leave the target in are then set. It is recorded as one attack, and into the fight under way. To rule it without dice, give the outcome hit, miss or critical: the damage of a hit is rolled all the same. | `target: ref → person`, `with?: text`, `full?: bool`, `touch?: bool`, `held?: text`, `shots?: text`, `nonlethal?: bool`, `concealment?: number`, `distance?: number`, `mods?: list`, `boost?: bool` |  | `critical`: `d20.attack`; `default`: `d20.attack`; `hit`: `d20.attack`; `miss`: `d20.attack` | `0` | attack, strike at, shoot at, swing at |
 | `award` | Award experience | Give experience, and say who has reached a level they have not yet taken. It takes who (and others who share it) and either the experience the story gives or who was overcome, whom the ruleset's own table prices and shares out, so that no sum is worked out by hand. Recorded for each. | `xp?: number`, `overcame?: list`, `also?: list`, `why?: text` |  | `default`: `d20.award` | `0` |  |
-| `check` | Check | Roll a skill or an ability for someone, against a difficulty or against another's roll. It takes names, not numbers: who rolls, the skill or ability, and the difficulty (one of the ruleset's by name, or a number the story sets) or whom they roll against. The total is read from the sheet (ranks, ability, class skill, armour, size, traits, conditions and effects), and the roll is recorded with where each part came from. To rule it without dice, give the outcome success or failure. | `skill: text`, `difficulty?: text`, `vs?: ref → person`, `vs_skill?: text`, `take?: text`, `aid?: list`, `mods?: list`, `boost?: bool` |  | `default`: `d20.check`; `failure`: `d20.check`; `success`: `d20.check` | `1` | roll for, make a check, use my skill |
+| `check` | Check | Roll a skill or an ability for someone, against a difficulty or against another's roll. It takes names, not numbers: who rolls, the skill or ability, and the difficulty (one of the ruleset's by name, or a number the story sets) or whom they roll against. The total is read from the sheet (ranks, ability, class skill, armor, size, traits, conditions and effects), and the roll is recorded with where each part came from. To rule it without dice, give the outcome success or failure. | `skill: text`, `difficulty?: text`, `vs?: ref → person`, `vs_skill?: text`, `take?: text`, `aid?: list`, `mods?: list`, `boost?: bool` |  | `default`: `d20.check`; `failure`: `d20.check`; `success`: `d20.check` | `1` | roll for, make a check, use my skill |
 | `condition` | Condition | Put a condition of the ruleset on someone, or take it off. It takes who, the condition by name, and how long: rounds (the one's own turns in a fight), minutes or hours, or until a save is made (which save, and its difficulty); with no length it lasts until it is taken off. What the condition changes comes from the ruleset's table, so no modifier is handed in. Recorded on the sheet. | `condition: text`, `off?: bool`, `rounds?: number`, `minutes?: number`, `hours?: number`, `save?: text`, `difficulty?: text`, `why?: text` |  | `default`: `d20.condition` | `0` |  |
 | `d20_rest` | Rest the night | Rest for the night. It takes who (and others who rest with them) and the hours, left out: the ruleset's night; the hours are told in the answer, and the clock is moved by pass_time. What comes back is the ruleset's, read from each sheet: hit points by level, nonlethal harm by the hour, and each daily gauge filled. Recorded for each. | `hours?: number`, `also?: list` |  | `default`: `d20.rest` | `rest_minutes(params.hours)` | rest for the night, sleep it off |
 | `effect` | Effect | Put a passing effect on someone, or take it off by its label: what a spell, a thing or a ruling gives for a while, where the ruleset has no condition for it. It takes who, a label, how long (as a condition does), and the effect's modifiers, each a number, its type, what it changes and why. Those numbers are the effect's own, since no sheet has them; the sheet counts them with the rest by the ruleset's rule for stacking. Recorded on the sheet. | `label: text`, `mods?: list`, `off?: bool`, `rounds?: number`, `minutes?: number`, `hours?: number`, `save?: text`, `difficulty?: text`, `why?: text` |  | `default`: `d20.effect` | `0` |  |
-| `harm` | Harm | Take hit points off someone, off several, or off everyone in an area, for harm no weapon gives: a fall, a fire, a trap, a ruling. It takes who is harmed (or a centre and a radius on the grid), the harm as dice or as a number the story gives, its type, and a save with its difficulty for half or none. It reads each one's saving total, reduction and resistance to the type, and the states the hit points leave them in. Each is recorded with its own harm. | `amount: text`, `type?: text`, `nonlethal?: bool`, `targets?: list`, `centre?: ref → person`, `radius?: number`, `save?: text`, `difficulty?: text`, `half?: bool`, `why?: text` |  | `default`: `d20.harm` | `0` |  |
+| `harm` | Harm | Take hit points off someone, off several, or off everyone in an area, for harm no weapon gives: a fall, a fire, a trap, a ruling. It takes who is harmed (or a center and a radius on the grid), the harm as dice or as a number the story gives, its type, and a save with its difficulty for half or none. It reads each one's saving total, reduction and resistance to the type, and the states the hit points leave them in. Each is recorded with its own harm. | `amount: text`, `type?: text`, `nonlethal?: bool`, `targets?: list`, `centre?: ref → person`, `radius?: number`, `save?: text`, `difficulty?: text`, `half?: bool`, `why?: text` |  | `default`: `d20.harm` | `0` |  |
 | `heal` | Heal | Give back hit points, take off nonlethal harm, give temporary hit points, or make someone who is dying stable. It takes who, the amount as dice or as a number the story gives, and which of these; hit points are held to the most the sheet gives, and the states that no longer hold are taken off. Recorded with what changed. | `amount?: text`, `nonlethal?: bool`, `temporary?: bool`, `stabilize?: bool`, `why?: text` |  | `default`: `d20.heal` | `0` |  |
 | `ranks` | Skill ranks | Set someone's ranks in a skill. It takes who, the skill and the ranks they have in all, and tells the most the skill takes at their level and the skill points left, both read from the sheet; ranks past the most are set all the same, and told. | `skill: text`, `ranks: number` |  | `default`: `d20.ranks` | `0` |  |
 | `reload` | Reload | Fill a weapon's magazine from the rounds carried. It takes who and the weapon (left out: what is readied), and moves as many rounds as the magazine holds and as are carried, reading both from the sheet and the gear. The rounds loaded are recorded. | `item?: text` |  | `default`: `d20.reload` | `0` | reload, change the magazine |
@@ -825,7 +825,7 @@ Each is carried out by an agent with `world_apply`'s `act` operation: `action` i
 
 ### Events
 
-Its own: `economy.accrue`, `economy.acquire`, `economy.anchor`, `economy.card_paid`, `economy.closes`, `economy.commission`, `economy.config`, `economy.consent_dividend`, `economy.credit`, `economy.decline`, `economy.delinquency`, `economy.depreciate`, `economy.dispose`, `economy.dividend_received`, `economy.donation`, `economy.estimated_tax`, `economy.exercise`, `economy.flow_renamed`, `economy.flow_run`, `economy.foundation_mark`, `economy.foundation_tax`, `economy.hold`, `economy.income`, `economy.invoice_paid`, `economy.lots`, `economy.mint`, `economy.modifier`, `economy.note`, `economy.open`, `economy.payout`, `economy.payslip`, `economy.penalty_tax`, `economy.price`, `economy.project_back`, `economy.project_begin`, `economy.project_drop`, `economy.project_note`, `economy.project_pause`, `economy.project_resume`, `economy.project_step`, `economy.quote`, `economy.remit`, `economy.revenue`, `economy.revenue_adjusted`, `economy.sale`, `economy.score`, `economy.settle`, `economy.spend`, `economy.stake_route`, `economy.statement`, `economy.status`, `economy.timesheet`, `economy.trust_distribution`, `economy.txn`, `economy.unbook`, `economy.unemployment_accrued`, `economy.unemployment_paid`, `economy.year_close`.
+Its own: `economy.accrue`, `economy.acquire`, `economy.anchor`, `economy.card_paid`, `economy.closes`, `economy.commission`, `economy.config`, `economy.consent_dividend`, `economy.credit`, `economy.decline`, `economy.delinquency`, `economy.depreciate`, `economy.dispose`, `economy.dividend_received`, `economy.donation`, `economy.estimated_tax`, `economy.exercise`, `economy.flow_renamed`, `economy.flow_run`, `economy.foundation_mark`, `economy.foundation_tax`, `economy.hold`, `economy.income`, `economy.invoice_paid`, `economy.lots`, `economy.mint`, `economy.modifier`, `economy.note`, `economy.open`, `economy.order`, `economy.payout`, `economy.payslip`, `economy.penalty_tax`, `economy.price`, `economy.project_back`, `economy.project_begin`, `economy.project_drop`, `economy.project_note`, `economy.project_pause`, `economy.project_resume`, `economy.project_step`, `economy.quote`, `economy.remit`, `economy.revenue`, `economy.revenue_adjusted`, `economy.sale`, `economy.score`, `economy.settle`, `economy.spend`, `economy.stake_route`, `economy.statement`, `economy.status`, `economy.timesheet`, `economy.trust_distribution`, `economy.txn`, `economy.unbook`, `economy.unemployment_accrued`, `economy.unemployment_paid`, `economy.year_close`.
 
 Checks it adds to: `post`.
 
@@ -847,15 +847,12 @@ Panels: `economy.money`. Slots it writes: `money`, `property`, `quest`.
 | Process | Domain | From level | Steps |
 |---|---|---|---|
 | `economy.accounts` | `money` | 3 | the world |
-| `economy.invoices` | `money` | 3 | the world |
 | `economy.markets` | `money` | 3 | the world |
 | `economy.money` | `money` | 2 | the world |
 | `economy.plans` | `money` | 0 | the world |
 | `economy.projects` | `money` | 3 | the world |
 | `economy.property_values` | `money` | 3 | the world |
 | `economy.settlements` | `money` | 3 | the world |
-| `economy.timesheet` | `money` | 3 | the world |
-| `economy.year_close` | `money` | 3 | the world |
 
 Detail on demand: `money` (version 2).
 
@@ -1508,9 +1505,10 @@ Extends `container`.
 | Field | Label | Type | Bounds | Default | Derived | Visibility | Notes |
 |---|---|---|---|---|---|---|---|
 | `class` | Vehicle class | text |  |  |  |  |  |
-| `colour` | Colour | text |  |  |  |  |  |
+| `color` | Color | text |  |  |  |  |  |
 | `driver` | Driver | ref |  |  |  |  |  |
 | `engine_hours` | Engine hours | number | ≥ 0 |  |  |  | live from vehicles 3; locked |
+| `fluids` | Fluids | text |  |  |  |  |  |
 | `fuel_pct` | Fuel % | number | 0 … 100 |  |  |  | live from vehicles 2; bound auto |
 | `home` | Home base | ref |  |  |  |  | live from vehicles 3 |
 | `last_service` | Last service (mi or h) | number | ≥ 0 |  |  |  | live from vehicles 4 |
@@ -1518,8 +1516,10 @@ Extends `container`.
 | `model` | Model | text |  |  |  |  |  |
 | `odometer_mi` | Odometer (mi) | number | ≥ 0 |  |  |  | live from vehicles 3; locked |
 | `plate` | Plate | text |  |  |  |  |  |
+| `service` | Service history | list |  |  |  |  |  |
 | `specs` | Specs ({label, value}) | list |  |  |  |  |  |
 | `status` | Status | enum: ok, needs_service, broken |  | `"ok"` |  |  | live from vehicles 1; bound confirm |
+| `tires` | Tires | text |  |  |  |  |  |
 | `value` | Value | money | ≥ 0 |  |  |  | live from money 3 |
 | `year` | Year | number |  |  |  |  |  |
 
@@ -1595,7 +1595,7 @@ Version 1 · realism domain `weather` · requires `space`.
 | Effect | Arguments |
 |---|---|
 | `weather.clear` | `region`, `state?` |
-| `weather.set` | `region`, `state`, `minutes?`, `until?` |
+| `weather.set` | `region`, `state?`, `temp?`, `minutes?`, `until?`, `untilClock?`, `stages?`, `by?`, `turn?` |
 
 ### Formula functions
 

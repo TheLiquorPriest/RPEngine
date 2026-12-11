@@ -13,7 +13,8 @@ import { useNoticeLines } from "../../notice-words";
 import { useRead } from "../../reading";
 import { Written } from "../../markdown";
 import { AgentTree, resumedWords } from "../../trace-view";
-import { counted, errorWords, limitCount, limitName, num, tokenWords, when } from "../../words";
+import { WaitStatusList } from "../../wait-view";
+import { counted, errorWords, limitCount, limitName, num, tokenWords, usageCostWords, when } from "../../words";
 import { type AgentWindow, CallsLine, WindowGauge } from "../run-usage";
 import { BootstrapAsk } from "./bootstrap";
 import { JobChanges, JobTold } from "./changes";
@@ -29,7 +30,7 @@ import { EFFORTS, POINT_NOTE, pointWords } from "../../halted";
  * again, Carry on or Resume here: each would run its agent with nothing to keep what it proposes.
  */
 export function controlsOf(job: JobView): { cancel: boolean; restart: boolean; carryOn: boolean; hold: boolean; release: boolean; pause: boolean; resume: boolean; word: boolean; answer: boolean } {
-  const takenUpHere = job.afterRestart === undefined;
+  const takenUpHere = job.afterRestart === undefined && !(job.attach?.some((a) => a.startsWith("build:job:")) ?? false);
   return {
     cancel: cancellable(job),
     restart: takenUpHere && (job.state === "failed" || job.state === "cancelled" || job.state === "interrupted"),
@@ -157,7 +158,7 @@ function JobShown(props: Omit<JobOpenProps, "id"> & { job: JobView }) {
       </p>
       {bootstrap ? <BootstrapBrief job={job} /> : <p class="rpe-line" data-brief>{job.brief}</p>}
       <p class="rpe-meta">
-        {`${job.id} · started by ${job.startedBy === "user" ? "you" : `the ${job.startedBy.definition}`} ${when(job.started)}${job.ended === undefined ? "" : `, ended ${when(job.ended)}`} · ${tokenWords(job.usage)}`}
+        {`${job.id} · started by ${job.startedBy === "user" ? "you" : `the ${job.startedBy.definition}`} ${when(job.started)}${job.ended === undefined ? "" : `, ended ${when(job.ended)}`} · ${tokenWords(job.usage)}${job.usage.calls > 0 || job.usage.cost !== undefined ? ` · ${usageCostWords(job.usage)}` : ""}`}
         {job.repeats === undefined ? "" : ` · it starts again job ${job.repeats}`}
       </p>
       <p class="rpe-line">
@@ -172,6 +173,14 @@ function JobShown(props: Omit<JobOpenProps, "id"> & { job: JobView }) {
         <p class="rpe-line" data-stopped-by>
           {stopped}
         </p>
+      )}
+      {run.value == null ? null : (
+        <WaitStatusList
+          waiting={run.value.waiting ?? null}
+          waits={run.value.waits}
+          live={run.value.live == null ? undefined : [run.value.live]}
+          tasks={run.value.tasks}
+        />
       )}
       {resumed.map((r) => (
         <p key={r.at} class="rpe-line" data-resumed>
@@ -307,7 +316,7 @@ function JobShown(props: Omit<JobOpenProps, "id"> & { job: JobView }) {
             {windows.map((w) => (
               <WindowGauge key={w.agent} w={w} />
             ))}
-            {run.value?.usage == null ? null : <p class="rpe-meta">{counted(run.value.usage.total.calls, "call")} in all, {tokenWords(run.value.usage.total)}.</p>}
+            {run.value?.usage == null ? null : <p class="rpe-meta">{counted(run.value.usage.total.calls, "call")} in all, {tokenWords(run.value.usage.total)}{run.value.usage.total.calls > 0 || run.value.usage.total.cost !== undefined ? ` · ${usageCostWords(run.value.usage.total)}` : ""}.</p>}
             {model.runs.map((r) => (
               <AgentTree key={r.run} run={r} now={now} notices={notices} />
             ))}

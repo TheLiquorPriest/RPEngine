@@ -32,6 +32,7 @@ import { type OverlayRow, overlayNoted } from "./overlays";
 import type { HeldSecret } from "./secrets/character";
 import type { LoreBookListing, LorePath, WorldAt } from "./sources";
 import { isRecord } from "../shared/json";
+import type { NarratorView } from "../shared/narrator-view";
 import type { WorldDoc } from "../shared/world";
 
 /** Every fixed value of the index, each a setting with this default. */
@@ -358,6 +359,11 @@ export class LoreIndex {
   /** The entries the character a reader plays may know (`Lore.readAs`), each with the notes the story has written on it (`noted`). */
   async readAs(at: LoreAt, plays: string, ids: readonly string[]): Promise<LoreEntry[]> {
     return this.noted(at, await this.deps.lore.readAs(at, plays, ids));
+  }
+
+  /** Entries read under the chat's narrator secret rules (`Lore.readAsNarrator`, task 4.59 (f)), each with its story overlays (`noted`). */
+  async readAsNarrator(at: LoreAt, ids: readonly string[], view: NarratorView, plays?: string): Promise<LoreEntry[]> {
+    return this.noted(at, await this.deps.lore.readAsNarrator(at, ids, view, plays));
   }
 
   /**

@@ -209,7 +209,7 @@ function edited(world: WorldDoc, map: MapDoc, edits: SquareEdits): { map: MapDoc
   let byEdits = EDITED.get(world);
   if (byEdits?.has(edits)) return byEdits.get(edits) ?? null;
   const drawn = editedMap(map, edits);
-  const compiled = compileMaps({ ...world, maps: { ...world.maps, [map.id]: drawn } });
+  const compiled = compileMaps({ ...world, maps: { ...world.maps, [map.id]: drawn } }, hasOwn(world.places, map.scope) ? undefined : new Set([map.scope]));
   const grid = hasOwn(compiled.grids, map.id) ? compiled.grids[map.id] : undefined;
   const out = grid ? { map: drawn, grid } : null;
   if (byEdits === undefined) {
@@ -512,9 +512,17 @@ export function movingOf(registry: Registry, world: WorldDoc, state: Readonly<Wo
   const pieces: Record<EntityId, Piece> = {};
   const unplaced: EntityId[] = [];
   const ids = Object.keys(state.entities).sort();
+  const isEntityScope = !hasOwn(world.places, drawn.scope) && hasOwn(state.entities, drawn.scope);
   for (const id of ids) {
     const e = state.entities[id];
     if (!e || isGone(state, id)) continue;
+    if (isEntityScope) {
+      if (!e.relations.some((r) => r.type === "in" && r.to === drawn.scope)) continue;
+      const spot = spotOf(world, state, id);
+      if (spot && spot.scope === drawn.scope) pieces[id] = { at: squareOf(spot), ...shaped(state, id) };
+      else unplaced.push(id);
+      continue;
+    }
     const place = e.fields.place;
     if (typeof place === "string" && place !== "") {
       if (standingGrid(world, place)?.scope !== drawn.scope) continue;
@@ -583,6 +591,14 @@ export function spotOf(world: WorldDoc, state: Readonly<WorldState>, entity: Ent
       const stand = standingGrid(world, place);
       const { x, y } = e.fields;
       return stand && typeof x === "number" && typeof y === "number" && cellIndex(stand.grid, { x, y }) !== null ? { scope: stand.scope, x, y } : null;
+    }
+    const directIn = e.relations.find((r) => r.type === "in")?.to;
+    if (directIn !== undefined) {
+      const innerGrid = gridOf(world, directIn);
+      if (innerGrid) {
+        const { x, y } = e.fields;
+        return typeof x === "number" && typeof y === "number" && cellIndex(innerGrid, { x, y }) !== null ? { scope: directIn, x, y } : null;
+      }
     }
     const holder = e.relations.find((r) => r.type === "in" || r.type === "on")?.to;
     if (holder === undefined) return null;

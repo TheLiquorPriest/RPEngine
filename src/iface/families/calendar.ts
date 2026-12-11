@@ -42,6 +42,7 @@ function fixedDay(text: string): { month: number; day: number } | null {
 const calendar = readTool({
   name: "calendar_read",
   family: FAMILY,
+  replay: "safe",
   properties: { holiday: TEXT },
   required: [],
   example: { holiday: "Harvest Day" },

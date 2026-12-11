@@ -37,6 +37,7 @@ export interface ProxyAnswer {
   statusText?: string;
   headers?: Record<string, string>;
   body?: string;
+  encoding?: "base64";
 }
 
 export interface PermissionChange {
@@ -56,7 +57,7 @@ export interface ExtSpindle {
   /** Generation events need `generation` (`worker-host.ts:2876-2907`); handlers get the payload and its user (`worker-runtime.ts:4773-4786`). */
   on(event: string, handler: (payload: unknown, userId?: string) => void): () => void;
   /** Through Lumiverse's server: loopback allowed, 30 s, 25 MB (`worker-host.ts:4647-4741`, `:771-772`). No way to cancel one. */
-  cors(url: string, init: { method: string; headers: Record<string, string>; body?: string }): Promise<ProxyAnswer>;
+  cors(url: string, init: { method: string; headers: Record<string, string>; body?: string; responseType?: "text" | "arraybuffer"; mediaType?: "image" | "audio" }): Promise<ProxyAnswer>;
   /** To one frontend session alone when one is named, else to every socket of the user (`worker-host.ts:2129-2160`). */
   sendToFrontend(payload: unknown, userId?: string, options?: { frontendSessionId?: string }): void;
   /** A `SPINDLE_BACKEND_MSG` from any socket of a user: a page, or RPE's relay socket (`ws/handler.ts:440-467`). */

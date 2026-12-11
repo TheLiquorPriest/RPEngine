@@ -1,0 +1,7 @@
+# What kind of agent the indexer is: company staff of no one lane, indexing lore entries into one-line summaries.
+description: "Reads lore entries a batch at a time and writes one index line for each, saying what kind of thing it is, what it says, what it defines and what it is related to. Started as a job, it hands each batch of the job's plan to an instance of itself."
+tier: "staff"         # Company staff, which a profile's tier row selects it by.
+lane: "none"          # Of no one lane.
+standing: false       # Started as a job, handing each batch to an instance of itself.
+hearsAtWork: false    # Job agent; nobody wakes it mid-work.
+enabled: true

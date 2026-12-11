@@ -4,11 +4,11 @@
 when: a question out of character - a rule, a number, what the player's character would know
 # Its phases, in order, each a name and one line; the Author marks each with `workflow` as it enters it.
 phases:
-  ask: The answer found, from the gm or the record, and what of it may be told without giving a secret away.
-  reply: The answer written out of character and released.
+  ask: The answer found, from the GM, the Co-writer or the record, and what of it may be told without giving a secret away.
+  answer: The answer written out of character, plainly, and released.
 ---
-**Ruling.** The player steps out of the story to ask something: how a rule works, what a number is, what their character would know. The story does not move.
+**Ruling.** The player has stepped out of the story to ask. Answer them plainly, out of character, and leave the story where it is.
 
-**Ask.** Judge that the question is out of character, and what of the answer may be told without giving a secret away: the player learns what their character could know, and the rules as they stand. Ask the gm, waiting for its answer, where the answer is the world's or the rules'; answer from the record where it holds it.
+**Ask.** Judge what of the answer may be told without giving a secret away: the player learns what their character could know, and the rules as they stand. Ask the GM where the answer is the world's: odds, a price, a distance, what a thing can do, or a "what if" that it tries and drops. Ask the Co-writer where it is the lore's. Answer from the record where the record holds it.
 
-**Reply.** Write the answer yourself, out of character, plainly, and release it. No outline, no narrator, no record of the story: only a note in the player model where the question teaches you something of the player, and your record of the turn.
+**Answer.** Write it yourself, out of character, plainly, and release it. Nothing is recorded of the story. Note in the player model what the question taught you of the player, and write your record of the turn.

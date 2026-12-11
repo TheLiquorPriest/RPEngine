@@ -16,6 +16,7 @@ import type { GuidanceKind, LayerLevel } from "rp-harness/contract";
 import { RouteError } from "../app";
 import { isMissing, oneFileAtATime, readText, writeWhole } from "../app/disk";
 import { LayoutRefused, valuesAt, withKeyAt } from "../app/yaml";
+import { setYamlKeys, type YamlValue } from "../shared/definition-file";
 import { kindAt, nameList, OFF_KEY, PINS_KEY, pinPath, pinRecords, placeAt, userMayWrite, writtenItem, writtenKey } from "./catalog";
 import type { ChatFolders, TreeChats, TreeWrites } from "./chats";
 import { recordWritten } from "./defaults";
@@ -142,6 +143,112 @@ export class OwnFiles {
       }
       await rm(at.disk, { force: true });
     });
+  }
+
+  /**
+   * Removes a file of the user's and ALWAYS keeps its text as an earlier version regardless of
+   * `files.versionsKept` (`4.01-definitions.md` §8.2: splitting a whole-file definition keeps the
+   * removed copy as a version whatever `files.versionsKept` says). Returns the kept version's timestamp.
+   */
+  async removeKeepingVersion(user: string, loc: ChatLocation, at: FoundFile, expect?: string): Promise<number | null> {
+    if (at.is !== "file") throw new RouteError(404, `The tree has no file ${at.path}.`);
+    if (!userMayWrite(at.level, at.rest, at.kind)) throw new RouteError(403, at.level === "shipped" ? "A shipped file is not removed: switch it off instead." : `${at.path} is not a file you remove: RPE makes it again.`);
+    const key = writtenKey(this.#d.files, at.disk);
+    let keptHash: string | null = null;
+    await oneFileAtATime(at.disk, async () => {
+      if (expect !== undefined) {
+        const now = await hashOf(at.disk);
+        if (now !== expect) throw new RouteError(409, `${at.path} ${now === null ? "is gone" : "has changed"} since it was read: nothing was removed.`, { hash: now });
+      }
+      if (at.kind === "yours" && this.#d.versions !== undefined) {
+        const before = await this.#held(at.disk);
+        if (before !== null) {
+          await this.#d.versions.keep(user, key, before, null);
+          keptHash = before.hash;
+        }
+      }
+      await rm(at.disk, { force: true });
+    });
+    if (keptHash === null || this.#d.versions === undefined) return null;
+    return this.#d.versions.list(user, key).find((v) => v.hash === keptHash)?.at ?? null;
+  }
+
+  /**
+   * Edits one or more keys of a YAML part at `path` (placed at `level`), leaving every other line and comment byte-for-byte intact,
+   * creating the file where there is none, keeping the text before as an earlier version, and removing the file if the last key is removed.
+   */
+  async writeYamlKeys(user: string, loc: ChatLocation, path: string, level: LayerLevel, edits: readonly { path: readonly string[]; value: YamlValue | undefined }[]): Promise<{ path: string; changed: boolean }> {
+    const from = await this.found(loc, path);
+    const place = placeAt(from.level, from.rest, level);
+    if (place === null) throw new RouteError(400, `The ${level} level has no place for ${from.path}.`);
+    const at = await this.found(loc, viewPath(level, place));
+    if (at.is === "folder") throw new RouteError(409, `${at.path} is a folder.`);
+    if (!userMayWrite(at.level, at.rest, at.kind)) throw new RouteError(403, at.level === "shipped" ? "The shipped files are read-only: write your own at the global, character or chat level." : `${at.path} is not a file you write: RPE makes it again.`);
+    const key = writtenKey(this.#d.files, at.disk);
+    let changed = false;
+    await oneFileAtATime(at.disk, async () => {
+      const beforeHeld = at.kind === "yours" ? await this.#held(at.disk) : null;
+      const before = (await readText(at.disk)) ?? "";
+      const after = setYamlKeys(before, edits);
+      if (after === before) return;
+      changed = true;
+      if (beforeHeld !== null && beforeHeld.hash !== heldOf(Buffer.from(after)).hash) {
+        await this.#d.versions?.keep(user, key, beforeHeld, await fileVersionsKeptOf(loc));
+      }
+      if (after === "") {
+        await rm(at.disk, { force: true });
+      } else {
+        await mkdir(dirname(at.disk), { recursive: true });
+        await writeWhole(at.disk, after);
+      }
+    });
+    if (changed) await recordWritten(this.#d.writes, user, key, this.#d.now());
+    return { path: at.path, changed };
+  }
+
+  /**
+   * Switches an agent off (`enabled: false`) or on again (removing `enabled`) in its own `agent.yml` at `level` (`4.01-definitions.md`,
+   * section 6). When switching on, also clears any legacy `stack.off` entry for `agents/<agent>` in `level`'s config file if present.
+   */
+  async switchAgent(user: string, loc: ChatLocation, level: LayerLevel, agent: string, off: boolean): Promise<string> {
+    const layer = treeLayers().find((l) => l.level === level);
+    const agentsFolder = layer?.folders.agents;
+    if (agentsFolder === undefined) throw new RouteError(400, `The ${level} level has no agents folder.`);
+    const target = viewPath(level, [agentsFolder, agent, "agent.yml"]);
+    const written = await this.writeYamlKeys(user, loc, target, level, [{ path: ["enabled"], value: off ? false : undefined }]);
+    if (!off) {
+      // Clear any legacy `stack.off` entry for this agent at `level` without creating a config file if none exists.
+      const cfg = layer?.config === undefined ? null : await locate(loc, viewPath(level, [layer.config]));
+      if (cfg !== null && cfg.ok && cfg.at.is === "file" && cfg.at.disk !== null) {
+        await this.switchOff(loc, level, `agents/${agent}`, false);
+      }
+    }
+    return written.path;
+  }
+
+  /**
+   * Pins the file at `path` for `agent`, or takes the pin away, in the agent's own `context.yml` (`pins.<file>: "on"`) at `level`
+   * (`4.01-definitions.md`, section 6). When unpinning, also clears any legacy `stack.pins` entry for `(file, agent)` in `level`'s config if present.
+   */
+  async pinAgent(user: string, loc: ChatLocation, level: LayerLevel, path: string, agent: string, pinned: boolean): Promise<string> {
+    let file = pinPath(path);
+    if (pinned) {
+      const at = await this.found(loc, file);
+      if (at.is !== "file") throw new RouteError(409, `${at.path} is not a file: only a file is pinned.`);
+      file = at.path;
+    }
+    const layer = treeLayers().find((l) => l.level === level);
+    const agentsFolder = layer?.folders.agents;
+    if (agentsFolder === undefined) throw new RouteError(400, `The ${level} level has no agents folder.`);
+    const target = viewPath(level, [agentsFolder, agent, "context.yml"]);
+    await this.writeYamlKeys(user, loc, target, level, [{ path: ["pins", file], value: pinned ? "on" : undefined }]);
+    if (!pinned) {
+      const cfg = layer?.config === undefined ? null : await locate(loc, viewPath(level, [layer.config]));
+      if (cfg !== null && cfg.ok && cfg.at.is === "file" && cfg.at.disk !== null) {
+        await this.#changeList(loc, level, PINS_KEY, pinRecords, "a list of records, each with a file and an agent", (pins) => pins.filter((p) => !(pinPath(p.file) === file && p.agent === agent)));
+      }
+    }
+    return file;
   }
 
   /**

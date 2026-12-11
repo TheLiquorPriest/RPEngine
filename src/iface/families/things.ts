@@ -16,7 +16,7 @@ import { slotOf, spotOf } from "../../engine/things";
 import { own } from "../../engine/pack-kit";
 import { pieceProblem, saveFindings } from "../../packs/gear/core/sets";
 import { oneOf, TEXT, TEXTS, WHOLE, YES_NO } from "../kit";
-import { find, isUnread, itemOptions, named, notAs, notOneOf, type OpContext, textArg, type Unread } from "../ops";
+import { find, isUnread, itemOptions, named, notAs, notOneOf, type OpContext, protectedByBuildFurther, textArg, type Unread } from "../ops";
 import { putThing } from "../ops-things";
 import { timeArg } from "../ops-time";
 import { editChange, isAlready, itemChange, notApplicable, optionalId, type WriteDef, writeTool } from "./run";
@@ -319,6 +319,8 @@ const remove: WriteDef = {
   run(o) {
     const item = find(o, "item", "thing", true);
     if (isUnread(item)) return item;
+    const guarded = protectedByBuildFurther(o, item.id);
+    if (guarded) return guarded;
     const from = o.draft.w.events.length;
     const refused = editChange(o, { op: "item", change: { do: "remove", item: item.id, why: textArg(o.args, "why") ?? "" } });
     if (refused !== null) {

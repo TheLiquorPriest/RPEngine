@@ -21,7 +21,7 @@ import { PAGES } from "../../src/ui/page-list";
 import { NO_FOLDER, TURN_SECTIONS, TurnsView, TurnView, type TurnViewProps } from "../../src/ui/pages/turns";
 import { changeWords, type TokensCounted, tokensLine } from "../../src/ui/pages/usage/words";
 import { applyRead, EMPTY_LIVE, runsOf } from "../../src/ui/live-model";
-import { answered, before, calling, CHAT, ended, JOB, jobRecord, recorder, RUN, SCOPE, spent, started, T0, TURN, turnRecords, type UsagePages, usagePages } from "../turn/usage-rig";
+import { answered, AUTHOR, before, calling, CHAT, ended, JOB, jobRecord, recorder, RUN, SCOPE, spent, started, T0, TURN, turnRecords, type UsagePages, usagePages } from "../turn/usage-rig";
 import { settle } from "./asking";
 import { openPage, type Page, PageEvent, type PageElement } from "./kept/dom";
 import { summaryOf, turnAt } from "./recorded";
@@ -154,19 +154,21 @@ describe("the Usage page, in both shells, from the routes", () => {
       expect(text).toContain("16,400 read from the provider's cache and 18,200 written to it (18,200 for its long lifetime)");
       // By agent, the one that weighs most first, each with its share of the weight.
       expect(shown.marked("data-row").filter((el) => el.closest("[data-figures]")?.getAttribute("data-figures") === "agents").map((el) => el.getAttribute("data-row"))).toEqual(["author", "gm", "historian", "place"]);
-      expect(shown.row("agents", "author")).toEqual({ calls: "4", input: "37,600", cacheRead: "16,400", cacheWrite: "18,200", output: "1,500", weighted: "48,540", share: "69%" });
+      expect(shown.row("agents", "author")).toEqual({ calls: "4", input: "37,600", cacheRead: "16,400", cacheWrite: "18,200", output: "1,500", weighted: "48,540", cost: "Unpriced", uncachedCost: "—", cachedCost: "—", share: "69%" });
       expect(shown.row("agents", "historian")).toMatchObject({ calls: "1", weighted: "6,500", share: "9%" });
       // By what the calls were for, in the page's words, and by part.
       expect(shown.row("operations", "lead")).toMatchObject({ calls: "4", weighted: "48,540" });
       for (const words of ["leading the turn", "a sub-agent's work", "a job"]) expect(text).toContain(words);
       // The lore of the chat's prompt: 8,000 of the 23,720 tokens the parts of these requests hold.
-      expect(shown.row("parts", "prompt\u0000lore")).toEqual({ calls: "4", chars: "32,000", tokens: "8,000", share: "34%" });
+      expect(shown.row("parts", "prompt\u0000lore")).toEqual({ calls: "4", chars: "32,000", tokens: "8,000", cost: "—", share: "34%" });
       for (const part of ["its opening block", "the chat's prompt: lore", "the briefing: world-state", "tool results: delegate", "given by name: story:brief", "its brief"]) expect(text).toContain(part);
-      // The weights, and that they are one provider's terms.
+      // The weights, and that they are one provider's terms; unpriced calls show "Unpriced", never "$0.00".
       expect(text).toContain("a token sent fresh counts 1, one read from the provider's cache 0.1, one written to it 1.25 (2 where its call asked the cache's long lifetime), and one the model wrote 5");
       expect(text).toContain("other providers' terms differ");
-      expect(text).toContain("never money");
-      expect(text).not.toMatch(/\$|USD|dollar|cents?\b|price|cost|spend less|fewer calls|too many/i);
+      expect(text).toContain("It is tokens weighed, never money.");
+      expect(text).toContain("Unpriced");
+      expect(text).not.toContain("$0.00");
+      expect(text).not.toMatch(/spend less|fewer calls|too many/i);
       // Of the chat the page is on; every chat's is one press away, and then the sums by chat show, by the chat's name.
       expect(text).not.toContain("By chat");
       await shown.press("Every chat");
@@ -195,11 +197,11 @@ describe("the Usage page, in both shells, from the routes", () => {
     expect(shown.marked("data-movers").map((el) => [el.getAttribute("data-movers"), el.textContent])).toContainEqual(["agents", "Grew most: place, +1,450 weighed. Shrank most: historian, −6,500 weighed."]);
     expect(shown.row("agents", "author").against).toBe("the same");
     expect(shown.row("agents", "place").against).toBe("new (+1,450)");
-    expect(shown.row("agents", "historian")).toEqual({ calls: "0", input: "0", cacheRead: "0", cacheWrite: "0", output: "0", weighted: "0", share: "", against: "gone (−6,500)" });
+    expect(shown.row("agents", "historian")).toEqual({ calls: "0", input: "0", cacheRead: "0", cacheWrite: "0", output: "0", weighted: "0", cost: "", uncachedCost: "", cachedCost: "", share: "", against: "gone (−6,500)" });
     expect(shown.row("operations", "job").against).toBe("gone (−6,500)");
     // By part, in tokens by RPH's own estimate: the place agent's opening block (900) and brief (60) came, the job's (800 and 100) went.
     expect(shown.marked("data-movers").map((el) => [el.getAttribute("data-movers"), el.textContent])).toContainEqual(["parts", "Grew most: its opening block, +100 tokens. Shrank most: its brief, −40 tokens."]);
-    expect(shown.row("parts", "opening\u0000")).toEqual({ calls: "4", chars: "19,600", tokens: "4,900", share: "41%", against: "+100 (+2%)" });
+    expect(shown.row("parts", "opening\u0000")).toEqual({ calls: "4", chars: "19,600", tokens: "4,900", cost: "—", share: "41%", against: "+100 (+2%)" });
     expect(shown.row("parts", "brief\u0000").against).toBe("−40 (−31%)");
     expect(shown.row("parts", "prompt\u0000lore").against).toBe("the same");
     // What is typed that is no span is said, and the span shown stays.
@@ -294,9 +296,9 @@ describe("where a turn's tokens went, on the Turn page", () => {
     // Each agent with what its calls add up to and what they weigh.
     const agents = elements(tree).filter((e) => e.props["data-agent"] !== undefined);
     expect(agents.map((e) => textOf(e.props.children).replace(/\s+/g, " "))).toEqual([
-      `author${tokensWeighed(2, { input: 18_800, cacheRead: 8_200, cacheWrite: 9_100, cacheWriteLong: 9_100, output: 750, reasoning: 120 }, 24_270)}1 call after the reply1 cold write1 change to its window`,
-      `gm${tokensWeighed(1, { input: 4_000, cacheRead: 0, cacheWrite: 0, output: 600 }, 7_000)}`,
-      `historian${tokensWeighed(1, { input: 2_500, cacheRead: 0, cacheWrite: 0, output: 800 }, 6_500)}`,
+      `author${tokensWeighed(2, { input: 18_800, cacheRead: 8_200, cacheWrite: 9_100, cacheWriteLong: 9_100, output: 750, reasoning: 120 }, 24_270)} · Unpriced model (no cost recorded)1 call after the reply1 cold write1 change to its window`,
+      `gm${tokensWeighed(1, { input: 4_000, cacheRead: 0, cacheWrite: 0, output: 600 }, 7_000)} · Unpriced model (no cost recorded)`,
+      `historian${tokensWeighed(1, { input: 2_500, cacheRead: 0, cacheWrite: 0, output: 800 }, 6_500)} · Unpriced model (no cost recorded)`,
     ]);
     // What each was handed as it started, with who chose it.
     expect(text).toContain("briefing 1,900 (its definition's) · prompt:* 5,200 (its definition's); 7,100 tokens in all, by RPH's own estimate.");
@@ -308,7 +310,7 @@ describe("where a turn's tokens went, on the Turn page", () => {
     expect(first).toContain("Call 1");
     expect(first).toContain("leading the turn");
     expect(first).toContain("model-gull on conn-harbor, high effort");
-    expect(first).toContain("9,000 in (8,200 written to it for its long lifetime) · 300 out (120 reasoning) · weighs 18,700 · asked the cache's long lifetime");
+    expect(first).toContain("9,000 in (8,200 written to it for its long lifetime) · 300 out (120 reasoning) · weighs 18,700 · Unpriced (cost not recorded) · asked the cache's long lifetime");
     expect(first).toContain("its opening block 1,500 · the chat's prompt: lore 2,000 · the briefing: world-state 1,900 (tokens by RPH's own estimate)");
     // The Author's second call went out after the reply was released, and read nothing from a cache it had written: both are marked, the cold write with why.
     expect(calls.map((e) => [e.props["data-call"], e.props["data-after-reply"] ?? "no", e.props["data-cold"] ?? "no"])).toEqual([
@@ -334,13 +336,14 @@ describe("where a turn's tokens went, on the Turn page", () => {
     expect(text).toContain("The jobs it started, each with its own use");
     expect(text).toContain("Job: historian");
     expect(text).toContain("Tally the tide tables.");
-    // The turn's own runs together, the weights, and that other providers' terms differ; never money.
-    expect(text).toContain(`Its own runs, every agent together${tokensWeighed(3, { input: 22_800, cacheRead: 8_200, cacheWrite: 9_100, cacheWriteLong: 9_100, output: 1_350, reasoning: 120 }, 31_270)}31,270`);
+    // The turn's own runs together, the weights, and that other providers' terms differ; weighed tokens remain weighed tokens (never money), while unpriced cost never renders "$0.00".
+    expect(text).toContain(`Its own runs, every agent together${tokensWeighed(3, { input: 22_800, cacheRead: 8_200, cacheWrite: 9_100, cacheWriteLong: 9_100, output: 1_350, reasoning: 120 }, 31_270)} · Unpriced model (no cost recorded)31,270`);
     expect(text).toContain("other providers' terms differ");
-    expect(text).not.toMatch(/\$|USD|dollar|price|cost/i);
+    expect(text).toContain("It is tokens weighed, never money.");
+    expect(text).not.toContain("$0.00");
     expect(textOf(elements(tree).find((e) => e.props["data-weighs"] !== undefined)?.props.children)).toBe("31,270");
     expect(text).toContain("The jobs its runs started, each with its own use, which is not among the turn's.");
-    expect(text).toContain("done2,500 in · 800 out · weighs 6,5001 call");
+    expect(text).toContain("done2,500 in · 800 out · weighs 6,500 · Unpriced (cost not recorded)1 call");
   });
 
   test("a turn none of whose calls is kept says so, and one whose rows were read in says each call carries its totals alone", async () => {
@@ -368,7 +371,7 @@ describe("where a turn's tokens went, on the Turn page", () => {
     const line = elements(tree).find((e) => e.props["data-turn"] === TURN);
     const words = textOf(line?.props.children).replace(/\s+/g, " ");
     expect(words).toContain("weighs 31,270");
-    expect(textOf(elements(tree).find((e) => e.props["data-turn-jobs"] !== undefined)?.props.children)).toBe("The job it started: 1 call · 2,500 in · 800 out · weighs 6,500");
+    expect(textOf(elements(tree).find((e) => e.props["data-turn-jobs"] !== undefined)?.props.children)).toBe("The job it started: 1 call · 2,500 in · 800 out · weighs 6,500 · Unpriced (cost not recorded)");
     expect(words).not.toContain("historian");
     expect(row.weighted).toEqual({ runs: 31_270, jobs: { [JOB]: 6_500 } });
   });
@@ -403,5 +406,58 @@ describe("the preview's stand-in answers", () => {
     // Each cut of the span adds up to its whole.
     for (const cut of [SPAN.byDefinition, SPAN.byOperation, SPAN.byChat, SPAN.byDay]) expect(cut.reduce((sum, each) => sum + each.spent.weighted, 0)).toBe(SPAN.total.weighted);
     expect(SPAN.total.calls - SPAN.withParts).toBe(9);
+  });
+
+  test("Usage page and Turn page display priced cached vs uncached, provider-billed vs reckoned, cutShort, embeddings, and pre-build unrecorded cost without $0.00", async () => {
+    const p = await usagePages();
+    beds.push(p);
+    await p.played({ id: "r-priced", turn: "turn-priced", received: T0 - 500, traceRun: "run-priced" });
+    const rec = recorder("run-priced", { ...SCOPE, turn: "turn-priced" }, T0);
+    const reckoned = spent(4_000, 1_500, 500, 200, undefined, { cost: { input: 0.006, cacheRead: 0.00045, cacheWrite: 0.001875, output: 0.003, total: 0.011325 } });
+    const billed = spent(2_000, 0, 0, 100, undefined, { cost: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, total: 0.02, totalFromProvider: true, billed: 1 } });
+    const cut = spent(1_000, 0, 0, 40, undefined, { cost: { input: 0.001, cacheRead: 0, cacheWrite: 0, output: 0.0006, total: 0.0016 } });
+    for (const r of [
+      rec(AUTHOR, 0, { kind: "run_started", run: "turn", turn: "new", lead: "author" }),
+      rec(AUTHOR, 1, started("author", { operation: "lead" })),
+      rec(AUTHOR, 10, calling(1, { parts: [{ part: "opening", chars: 2_000, tokens: 500 }] })),
+      rec(AUTHOR, 1_010, answered(1, reckoned, 1_000, { parts: [{ part: "opening", tokens: 4_000, cacheRead: 1_500, cacheWrite: 500, cost: 0.008325 }], answerCost: 0.003 })),
+      rec(AUTHOR, 1_020, calling(2)),
+      rec(AUTHOR, 2_020, answered(2, billed, 1_000)),
+      rec(AUTHOR, 2_030, calling(3)),
+      rec(AUTHOR, 2_500, answered(3, cut, 470, { cutShort: true })),
+      rec(AUTHOR, 2_501, ended(reckoned)),
+      rec(AUTHOR, 2_502, { kind: "run_ended", outcome: { status: "released", released: true, usage: reckoned } }),
+    ]) p.b.calls.record(r);
+    await p.b.calls.settled();
+    p.embeddings = { calls: 2, input: 3_000, cacheRead: 0, cacheWrite: 0, output: 0, cost: { input: 0.00015, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.00015 } };
+
+    const shown = await drawn(p, "web");
+    const text = shown.text();
+    expect(shown.whole("cost")).toBe("at least $0.0329");
+    expect(shown.whole("embeddings")).toBe("$0.00015");
+    expect(text).toContain("provider-billed $0.02 (1 call), reckoned $0.0129 (2 calls)");
+    expect(text).toContain("uncached $0.0306, cached $0.0023");
+    expect(text).toContain("Model answer share across 1 call: $0.0030.");
+    expect(text).toContain("It is tokens weighed, never money.");
+    expect(shown.row("agents", "author").uncachedCost).toBe("$0.0306");
+    expect(shown.row("agents", "author").cachedCost).toBe("$0.002325");
+    await shown.close();
+
+    // Turn view on the same priced turn shows Turn tokens Cost row, Where tokens went billed vs reckoned, and per-part + answer costs.
+    const use = await p.use("turn-priced");
+    const turn = turnAt();
+    turn.usage = { calls: 3, input: 7_000, cacheRead: 1_500, cacheWrite: 500, output: 340, cost: { input: 0.007, cacheRead: 0.00045, cacheWrite: 0.001875, output: 0.0036, total: 0.032925, billed: 1 } };
+    const { text: turnText } = turnView(turn, { use });
+    expect(turnText).toContain("$0.0329");
+    expect(turnText).toContain("provider-billed $0.02 (1 call), reckoned $0.0129 (2 calls)");
+    expect(turnText).toContain("answer ($0.0030)");
+
+    // Pre-build turn with `preBuildUsage: true` and `costKnown: false` never prints "$0.00" and explicitly says Pre-build.
+    const preTurn = turnAt();
+    preTurn.usage = { calls: 2, input: 1_000, cacheRead: 0, cacheWrite: 0, output: 100 };
+    preTurn.preBuildUsage = true;
+    const { text: preText } = turnView(preTurn, { use: null });
+    expect(preText).toContain("Pre-build (cost not recorded)");
+    expect(preText).not.toContain("$0.00");
   });
 });

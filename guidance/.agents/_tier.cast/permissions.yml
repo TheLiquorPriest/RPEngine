@@ -1,0 +1,10 @@
+# Shared rights for cast sessions (`character` and `ensemble`, `4.01.md`, section 2.5).
+# Every other right is inherited from `_all/permissions.yml`.
+
+windows:
+  # A person may write a part of the reply directly when the Author lends it to them.
+  reply: "lent"
+
+records:
+  # A person writes only their own record (and an ensemble writes only its own members' records).
+  cast: "own"

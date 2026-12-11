@@ -1,0 +1,4 @@
+# Runtime settings for the Author (inheriting `connection` and `toolsAs` from `_all/config.yml`).
+
+# Max effort for leading the company, planning turns and judging what goes out to the player.
+effort: "max"

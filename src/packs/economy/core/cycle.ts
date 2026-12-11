@@ -140,8 +140,10 @@ export function cycleTasks(ctx: ReadContext, from: number, to: number): CycleTas
     }
     const pending = journalOf(ctx.state, id).filter((j) => j.status === "pending" && typeof j.settles === "number" && j.settles <= to);
     if (pending.length > 0) {
-      const upto = Math.max(...pending.map((j) => numOf(j.settles)));
-      tasks.push({ at: Math.max(from + 1, Math.min(to, upto)), rank: 0, key: `settle:${id}`, run: (run) => void run.emit([{ type: FINANCE_EVENTS.settle, data: { account: id, upto } }]) });
+      const instants = [...new Set(pending.map((j) => numOf(j.settles)))].sort((a, b) => a - b);
+      for (const upto of instants) {
+        tasks.push({ at: upto, rank: 0, key: `settle:${id}:${upto}`, run: (run) => void run.emit([{ type: FINANCE_EVENTS.settle, data: { account: id, upto } }]) });
+      }
     }
   }
   if (depreciationDue(ctx)) for (const at of monthlyAt(cal, from, to, 1, DEPRECIATION_MINUTE)) tasks.push({ at, rank: 3, key: "depreciation", run: (run) => depreciateMonth(run, at) });

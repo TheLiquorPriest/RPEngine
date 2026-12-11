@@ -14,9 +14,10 @@ The answer gives each operation's number, its op, the character and the id it wr
 - `operations`: The operations, written in order, in one write.
 - `op`: The operation: cast, bind, base, growth, history, relationship, away, knowledge, note or filed.
 - `who`: The character, by name or id. Someone the cast does not hold yet is added, and cast only by a cast operation.
-- `source`: Where it comes from (not for bind or base): its kind alone (prose, lore, author, gm, character, player, default or invented), or an object with the kind in from. lore, message and roll cite an entry, message or roll by id; an invention cites its gap_check and consent.
+- `source`: Where it comes from (not for bind or base): its kind alone (prose, lore, author, gm, character, player, default or improvised), or an object with the kind in from. lore, message and roll cite an entry, message or roll by id.
 - `precision`: How exact what you write is: exact, approximate, vague or unknown.
 - `standing`: How sure what you write is: established, proposed or assumed.
+- `near`: true, on an operation that adds a person to the cast or gives them something of their past (cast, base, history, knowledge): it writes nothing, and answers what the cast, the lore, the story's record and the chat already hold near it. Without it the write is made, and the answer carries the same list.
 - `drop`: growth, history, relationship, knowledge, note: true to strike it; say why. (bind, away and filed: below.)
 - `why`: With drop: why it goes.
 

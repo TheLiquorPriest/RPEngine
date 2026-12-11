@@ -34,8 +34,8 @@ export interface SwitchesListingDeps {
 /** How many chats' files are looked at at once. */
 const AT_ONCE = 8;
 
-/** Where a file that may name something that runs or calls out lives: the hooks, rules and tools folders of any level, and a hooks file. */
-const KINDS = /(^|\/)(\.?(rules|hooks)|\.tools)(\/|$)|(^|\/)hooks\.yml$/;
+/** Where a file that may name something that runs or calls out lives: the hooks, rules, tools and agents folders of any level, `hooks.yml` and `mcp.json`. */
+const KINDS = /(^|\/)(\.?(rules|hooks|agents)|\.tools)(\/|$)|(^|\/)(hooks\.yml|mcp\.json)$/;
 
 /** Whether a file written at `path` (in the agents' view) can add or change what runs a command or calls out. */
 export function namesWhatRuns(path: string): boolean {

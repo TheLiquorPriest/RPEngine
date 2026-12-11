@@ -1,0 +1,13 @@
+# What is laid before the reader. Sizes are inherited from _all/context.yml.
+# Reads no company instruction files: a reader started by a played character plays that character too,
+# and answers solely from the texts handed to it.
+reads:
+  ALL-AGENTS: "off"
+  rules: "off"
+
+as:
+  # One run to answer a question about a source: the reading tool attaches the source whole,
+  # or its outline and size when past the door, with no extra views laid before it.
+  reader:
+    given:
+      "*": "off"

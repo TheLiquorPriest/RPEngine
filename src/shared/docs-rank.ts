@@ -2,6 +2,12 @@
 // `docs_search` (`src/assistant/tools/docs.ts`): a document is split at its headings into sections (long ones into parts), and the
 // sections are ranked by BM25 (a heading's words count three times their weight in the body, stopwords are dropped, words are lightly
 // stemmed, and ids such as `due_day` are kept whole). Pure: it reads no file and calls nothing.
+//
+// Evaluated against Pi's tool-name ranker (`rankDocuments` / `SearchDocument` exported via `rp-harness/pi` from `@earendil-works/pi-durable/search`,
+// task 4.102) and retained by design: `rankDocuments` (1) splits dotted and underscored identifiers like `due_day` into separate words,
+// (2) stems only plurals rather than `-ing`/`-ed` verbs (`billing` vs `bills`), (3) retains question words (`when`, `does`, `how`) under
+// coverage-first sorting so queries like `"when does a loan start billing"` rank a partial body match above `"When a loan bills"`, and
+// (4) returns tool-name strings only, discarding WeakMap corpus indexing and real numeric BM25 scores required by `docs_search`.
 
 /** One section of a document: its heading trail, the heading's depth, its body, and where its body is in the document. */
 export interface Section {

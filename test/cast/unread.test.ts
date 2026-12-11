@@ -51,7 +51,7 @@ describe("the cast's tools, never refused for what they do not read", () => {
     expect(wordsFromFiles(r)).toBe(true);
     expect(r.reports).toEqual([
       "Operation 1 (relationship) was written without mood. It reads who, with, text, trust, warmth, respect, fear, drop, why.",
-      "Operation 2 (knowledge) was written without from. It reads who, id, text, secret, told_by, learned, belief, sure, about, how, drop, why.",
+      "Operation 2 (knowledge) was written without from. It reads who, near, id, text, secret, told_by, learned, belief, sure, about, how, drop, why.",
     ]);
     const [rel, known] = dataOf(r).operations as JsonObject[];
     expect(rel?.wrote).toEqual({ with: "Wren", text: "She owes him for the lamp oil.", trust: 35, toward: "entity:wren" });
@@ -66,7 +66,7 @@ describe("the cast's tools, never refused for what they do not read", () => {
     expect(wordsFromFiles(r)).toBe(true);
     expect(texts(r)).toEqual(["Operation 2 (growth) needs text.", "growth reads who, id, text, cause, accept, drop, why, and needs who, and a new one needs text. It does not read weight.", "Nothing was written. Send the call again with that put right."]);
     expect(b.t.record(turn).items.size).toBe(1);
-    expect(texts(await b.play("cast_update", {}, turn.id))).toEqual(["operations cannot be read: send a list of operations."]);
+    expect(() => b.play("cast_update", {}, turn.id)).toThrow("operations: missing");
   });
 
   test("a character's memory actions write what they read and name what they left out; an id that is none of theirs is left out of what it came from", async () => {
@@ -105,7 +105,7 @@ describe("the cast's tools, never refused for what they do not read", () => {
     expect(dataOf(related).relationships as JsonObject[]).toHaveLength(1);
     const read = await b.play("self_read", { part: "memories", mood: "uneasy" }, turn.id, BRAM);
     expect(read.error).toBeUndefined();
-    expect(read.reports).toEqual(said("self_read", "mood", "part, id, to, day, scene, name, subject, tier, skip, how, question"));
+    expect(read.reports).toEqual(said("self_read", "mood", "part, id, to, day, scene, turn, name, subject, tier, skip, how, question"));
     expect(dataOf(read).memories as JsonObject[]).toHaveLength(1);
     // Bram naming himself in who is read, and never said.
     expect((await b.play("mind_set", { who: "Bram", entries: [{ kind: "want", text: "A dry night.", source: "character" }] }, turn.id, BRAM)).reports ?? []).toEqual([]);

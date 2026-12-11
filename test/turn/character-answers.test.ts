@@ -44,7 +44,7 @@ test("a character's agent reads the whole of its own call's clipped answer in th
   const kept: { author?: string; bram?: string; wren?: string } = {};
   let wrenRead: string[] = [];
   const delegate = (plays: string): Reply => calls(["delegate", { agent: "character", brief: "The player waits on the pier.", plays }]);
-  b = await openTurnBed({
+  b = await openTurnBed({ legacyAuthor: true, 
     contextWindow: 200_000,
     global: "results:\n  clipChars: 300\n",
     off: ["rules/unsourced", "rules/perceptions-owed"],

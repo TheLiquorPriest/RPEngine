@@ -388,7 +388,7 @@ describe("the cast's writing tools answer with receipts", () => {
     const who = { id: bram, name: "Bram" };
     // A bound source comes with its title as Lumiverse holds it; knowledge with the id it was written under.
     expect(dataOf(update)).toEqual({ operations: [{ n: 1, op: "bind", who, title: "The Gilded Hart" }, { n: 2, op: "cast", who }, { n: 3, op: "knowledge", who, id: expect.stringMatching(/^k-\d+$/) }] });
-    expect(update.reports).toEqual(["Operation 3 (knowledge) was written without colour. It reads who, id, text, secret, told_by, learned, belief, sure, about, how, drop, why."]);
+    expect(update.reports).toEqual(["Operation 3 (knowledge) was written without colour. It reads who, near, id, text, secret, told_by, learned, belief, sure, about, how, drop, why."]);
     expect(wholeOf(update, "cast_update", ["The innkeeper of the Gilded Hart.", "The reeve's seal has a chipped corner.", "He saw it on the letter."])).toContain('"now":');
 
     const perceived = await b.call("perceive", { perceptions: [{ who: "Bram", moment: "Wren opens the letter", reach: "part", content: "From behind the bar: Wren breaks a seal and goes pale.", missed: "What the letter says.", knows: ["Wren had a sealed letter."] }] }, turn.id);

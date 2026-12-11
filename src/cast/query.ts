@@ -8,17 +8,18 @@
 // question from it (`hostTool`).
 
 import type { JsonObject, JsonValue } from "rp-harness/contract";
-import { oneOf, QUESTION, type Reply, TEXT, WHOLE, YES_NO } from "../iface/kit";
+import { oneOf, QUESTION, type Reply, TEXT, TEXTS, YES_NO } from "../iface/kit";
 import { nearestOf } from "../iface/reading";
 import { textOf } from "../iface/texts";
 import { askOf, knownOf, minds, secretsShown, whoKnows } from "./knowledge";
 import { baseView, type CastCall, type CastReading, CAST_START_DEFAULTS, type CastToolSpec, growthOver, itemView, nearOf, readingOr, sourceView, whoView } from "./kit";
 import { perceptionView } from "./perceive";
 import { baseHistory, baseOf, bindingsOf, type CastItem, type CastRecord, castingInForce, castingItemId, castOn, type Character, charactersOf, findCharacter, nameKey, type RowPart } from "./record";
+import { listOf } from "./self";
 import { sourcesNow } from "./sources";
 import { jobsAt, playedByIn, recordWaits } from "./waiting";
 import { towardOf } from "./refs";
-import { type GistOf, gistOf, GISTS, sizeOf } from "./zoom";
+import { firstLine, type GistOf, gistOf, GISTS, sizeOf } from "./zoom";
 
 /** The parts a query can ask for, as the record's table names them. */
 export const QUERY_PARTS = ["sources", "base", "casting", "growth", "mind", "relationships", "knowledge", "history", "perceptions", "away", "notes"] as const;
@@ -34,18 +35,118 @@ const ROW_GISTS: Readonly<Partial<Record<RowPart, GistOf>>> = { growth: GISTS.gr
 const HOWS = ["gist", "whole"] as const;
 
 const QUERY_PROPERTIES: Record<string, JsonObject> = {
-  who: TEXT,
+  who: { anyOf: [TEXT, TEXTS] },
+  known_about: TEXT,
   part: oneOf(QUERY_PARTS),
   with: TEXT,
   words: TEXT,
   secret: TEXT,
   history: YES_NO,
-  skip: WHOLE,
+  skip: { type: "integer", minimum: 0 },
   how: oneOf(HOWS),
   // `this`, or a reply's number on the path (the number `since` and `touched` give): only what that turn wrote.
-  turn: { anyOf: [TEXT, WHOLE] },
+  turn: { anyOf: [{ const: "this" }, { type: "integer", minimum: 0 }] },
   ...QUESTION,
 };
+
+/** Stop words skipped when tokenizing a `known_about` matter phrase so phrasing differences still match. */
+const MATTER_STOPS = new Set(["a", "an", "the", "of", "and", "in", "on", "at", "to", "by", "for", "or", "with", "from", "about", "is", "are", "was", "were", "it", "its", "that", "this"]);
+
+/** Significant lowercase search tokens extracted from a `known_about` matter phrase. */
+function matterTokens(matter: string): string[] {
+  const all = matter
+    .toLowerCase()
+    .replace(/['’]s\b/g, "")
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter((w) => w !== "");
+  const filtered = all.filter((w) => !MATTER_STOPS.has(w));
+  return [...new Set(filtered.length > 0 ? filtered : all)];
+}
+
+/** How many `tokens` appear in `haystack`; returns 0 if below the relevance threshold. */
+function matterScore(haystack: string, tokens: readonly string[]): number {
+  if (tokens.length === 0) return 0;
+  const lower = haystack.toLowerCase().replace(/['’]s\b/g, "");
+  let matched = 0;
+  for (const t of tokens) if (lower.includes(t)) matched++;
+  const needed = tokens.length <= 2 ? tokens.length : Math.max(2, Math.ceil(tokens.length / 2));
+  return matched >= needed ? matched : 0;
+}
+
+/** Flattens string and string-array fields of an object into one searchable text. */
+function flatText(fields: JsonObject): string {
+  return Object.values(fields)
+    .flatMap((v) => (typeof v === "string" ? [v] : Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []))
+    .join("\n");
+}
+
+/** One concise line found by `cast_query` `known_about` for a character. */
+interface KnownAboutHit {
+  kind: "memory" | "knowledge" | "perception";
+  id?: string;
+  line: string;
+  from: string;
+  score: number;
+  order: number;
+}
+
+/** Searches a character's memories, knowledge statements, and perceptions for `matter`. */
+async function knownAboutPerson(
+  call: CastCall,
+  reading: CastReading,
+  character: Character,
+  tokens: readonly string[],
+): Promise<KnownAboutHit[]> {
+  const hits: KnownAboutHit[] = [];
+  let seq = 0;
+
+  // 1. Memories
+  for (const item of reading.record.of(character.id, "memory")) {
+    const score = matterScore(flatText(item.fields), tokens);
+    if (score === 0) continue;
+    const gist = typeof item.fields.gist === "string" && item.fields.gist.trim() !== "" ? item.fields.gist.trim() : undefined;
+    const text = typeof item.fields.text === "string" ? item.fields.text.trim() : "";
+    const line = gist ?? firstLine(text) ?? text;
+    if (line === "") continue;
+    hits.push({ kind: "memory", id: item.id, line, from: `memory ${item.id}`, score, order: seq++ });
+  }
+
+  // 2. Knowledge (rows, carried statements, and held secrets)
+  const ctx = minds(call);
+  const known = await secretsShown(call, ctx, knownOf(reading, ctx, character, { words: [], fact: null }, { struck: false, secrets: true }));
+  for (const entry of known) {
+    const score = matterScore(flatText(entry), tokens);
+    if (score === 0) continue;
+    const text = typeof entry.text === "string" ? entry.text.trim() : "";
+    const line = firstLine(text) ?? text;
+    if (line === "") continue;
+    const id = typeof entry.id === "string" && entry.id !== "" ? entry.id : undefined;
+    const secret = typeof entry.secret === "string" && entry.secret !== "" ? entry.secret : undefined;
+    const from = id !== undefined ? `knowledge ${id}` : secret !== undefined ? `secret ${secret}` : entry.carried === true ? "knowledge, carried" : "knowledge";
+    hits.push({ kind: "knowledge", ...(id !== undefined ? { id } : {}), line, from, score, order: seq++ });
+  }
+
+  // 3. Perceptions (what reached them)
+  for (const item of reading.record.of(character.id, "perception")) {
+    if (item.fields.reach === "none") continue;
+    const searchable = [
+      typeof item.fields.moment === "string" ? item.fields.moment : "",
+      typeof item.fields.content === "string" ? item.fields.content : "",
+      ...(Array.isArray(item.fields.knows) ? item.fields.knows.filter((x): x is string => typeof x === "string") : []),
+      typeof item.fields.told_by === "string" ? item.fields.told_by : "",
+    ].join("\n");
+    const score = matterScore(searchable, tokens);
+    if (score === 0) continue;
+    const knows = Array.isArray(item.fields.knows) ? item.fields.knows.filter((x): x is string => typeof x === "string" && x.trim() !== "") : [];
+    const matchingKnows = knows.filter((k) => matterScore(k, tokens) > 0);
+    const content = typeof item.fields.content === "string" ? item.fields.content.trim() : "";
+    const line = matchingKnows.length > 0 ? matchingKnows.join("; ") : (firstLine(content) ?? knows[0] ?? content);
+    if (line === "") continue;
+    hits.push({ kind: "perception", id: item.id, line, from: `perception ${item.id}`, score, order: seq++ });
+  }
+
+  return hits.sort((a, b) => b.score - a.score || a.order - b.order);
+}
 
 /** Whether every one of `words` is in what an entry says, case ignored. */
 function says(item: CastItem, words: readonly string[]): boolean {
@@ -79,21 +180,63 @@ async function query(args: JsonObject, call: CastCall): Promise<Reply> {
   const reply = call.reply();
   // The choices go in as one list in words: a list of values would say the sentence once for each.
   const unreadable = (field: string, value: JsonValue | undefined, choices: readonly JsonValue[] = []): Reply => reply.line("unreadable", { field, value: JSON.stringify(value), choices: textOf(choices) }).fail();
-  const part = args.part;
-  if (part !== undefined && !(QUERY_PARTS as readonly JsonValue[]).includes(part)) return unreadable("part", part, QUERY_PARTS);
-  for (const field of ["who", "with", "words"]) if (args[field] !== undefined && typeof args[field] !== "string") return unreadable(field, args[field]);
-  if (args.history !== undefined && typeof args.history !== "boolean") return unreadable("history", args.history, [true, false]);
-  if (args.skip !== undefined && !(typeof args.skip === "number" && Number.isInteger(args.skip) && args.skip >= 0)) return unreadable("skip", args.skip);
-  if (args.how !== undefined && !(HOWS as readonly JsonValue[]).includes(args.how)) return unreadable("how", args.how, HOWS);
+  const part = typeof args.part === "string" ? (args.part as QueryPart) : undefined;
   // A reply's number is read as it was sent: a number, or its digits.
   const asked = typeof args.turn === "string" && /^\s*\d+\s*$/.test(args.turn) ? Number(args.turn) : args.turn;
-  if (asked !== undefined && asked !== "this" && !(typeof asked === "number" && Number.isInteger(asked) && asked >= 0)) return unreadable("turn", args.turn);
   // A note is kept about a character for the Author, the keeper and the owner: an agent that plays a character, or a group of them, is given none of anyone's.
   const playing = call.agent.plays !== undefined;
+  const knownAbout = typeof args.known_about === "string" && args.known_about.trim() !== "" ? args.known_about.trim() : undefined;
+  // Code-enforced refusal for played-person sessions (`4.01-means.md` §3.8, task 4.71 (f)): never leak another person's record.
+  if (knownAbout !== undefined && playing) return reply.line("known_about_person", { tool: call.tool }).fail();
   if (playing && part === "notes") return reply.line("notes_kept", { tool: call.tool }).fail();
 
   const reading = readingOr(call, reply);
   if (reading === null) return reply;
+
+  // `known_about`: what each named person has said and learned of one matter across memories, knowledge, and perceptions.
+  if (knownAbout !== undefined) {
+    const { db } = call.deps.store;
+    const user = call.scope.user;
+    const allChars = charactersOf(db, user, reading.chats);
+    const rawWho = listOf(args.who).filter((x): x is string => typeof x === "string" && x.trim() !== "").map((x) => x.trim());
+    let targets: Character[];
+    if (rawWho.length === 0) {
+      targets = castOn(reading.record, allChars).map((m) => m.character);
+      if (targets.length === 0) return reply.line("no_cast", {});
+    } else {
+      targets = [];
+      const seen = new Set<string>();
+      const near = nearOf(call);
+      for (const said of rawWho) {
+        const found = findCharacter(db, user, reading.chats, said);
+        if (found === null) {
+          return reply.line("no_character", { who: said, near: textOf(nearestOf(said, allChars.map((c) => c.name), near).slice(0, near.nearMatches)) }).fail();
+        }
+        if (!seen.has(found.id)) {
+          seen.add(found.id);
+          targets.push(found);
+        }
+      }
+    }
+    const tokens = matterTokens(knownAbout);
+    reply.line("known_about_head", { matter: knownAbout });
+    const peopleData: JsonObject[] = [];
+    for (const character of targets) {
+      const hits = (await knownAboutPerson(call, reading, character, tokens)).slice(0, call.settings.queryItems);
+      if (hits.length === 0) {
+        reply.line("known_about_none", { who: character.name });
+      } else {
+        for (const h of hits) reply.line("known_about_item", { who: character.name, line: h.line, from: h.from });
+      }
+      peopleData.push({
+        who: character.name,
+        id: character.id,
+        items: hits.map((h): JsonObject => ({ kind: h.kind, ...(h.id !== undefined ? { id: h.id } : {}), line: h.line, from: h.from })),
+      });
+    }
+    return reply.data({ matter: knownAbout, people: peopleData });
+  }
+  if (Array.isArray(args.who)) return unreadable("who", args.who);
   const history = args.history === true;
   const words = typeof args.words === "string" ? args.words.toLowerCase().split(/\s+/).filter((w) => w !== "") : [];
   // A question of knowledge may name a secret by the id the lore shows it by: it is asked of the fact that id is.
@@ -248,6 +391,7 @@ export const CAST_QUERY: CastToolSpec = {
   name: "cast_query",
   family: "cast",
   tier: "read",
+  replay: "safe",
   properties: QUERY_PROPERTIES,
   required: [],
   example: { who: "Bram", part: "relationships", with: "Wren" },

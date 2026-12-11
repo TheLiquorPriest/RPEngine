@@ -13,7 +13,7 @@ import { markdown } from "../../markdown";
 import { counted, json, when } from "../../words";
 import type { AssistantShown, ListName, ListShown, ThreadShown } from "./desk";
 import { type EnterMode, ENTER_MODES, enterAction, enterChoiceWords, enterSends, enterWords } from "./composer";
-import { answerParts, type Ask, atWork, changeRows, type ChangeRow, joinedWords, type Tail, threadRows, toolTitle, UNANSWERED_WORDS } from "./model";
+import { answerParts, type Ask, atWork, changeRows, type ChangeRow, joinedWords, type Tail, threadRows, tooLargeWords, toolTitle, UNANSWERED_WORDS } from "./model";
 
 /** What the Assistant is for, and a few things to ask it, where no thread is yet: the page's own words. */
 export const ASKS: readonly string[] = [
@@ -200,11 +200,12 @@ function Entry(props: { entry: TalkEntryShown; thread: ThreadShown; onUndo(chang
   if (entry.kind === "user") {
     const joined = joinedWords(entry);
     return (
-      <li class="rpe-talk-user lre-stack" data-entry={entry.id} data-joined={joined === null ? undefined : entry.steer === true ? "steer" : "follow-up"} data-unanswered={entry.unanswered === true ? "true" : undefined}>
+      <li class="rpe-talk-user lre-stack" data-entry={entry.id} data-joined={joined === null ? undefined : entry.steer === true ? "steer" : "follow-up"} data-unanswered={entry.unanswered === true ? "true" : undefined} data-too-large={entry.tooLarge === undefined ? undefined : "true"}>
         <span class="rpe-meta">{`You · ${when(entry.at)}`}</span>
         <Pre text={entry.text} mono={false} />
         {joined === null ? null : <span class="rpe-meta">{joined}</span>}
         {entry.unanswered === true ? <span class="rpe-meta">{UNANSWERED_WORDS}</span> : null}
+        {entry.tooLarge === undefined ? null : <span class="rpe-meta">{tooLargeWords(entry.tooLarge)}</span>}
       </li>
     );
   }

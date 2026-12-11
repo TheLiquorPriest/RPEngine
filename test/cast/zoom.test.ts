@@ -475,7 +475,7 @@ describe("self_read", () => {
     const index = await b.call("self_read", {}, null, BRAM);
     expect(wordsFromFiles(index)).toBe(true);
     const parts = dataOf(index).parts as JsonObject[];
-    expect(parts.map((p) => [p.part, p.count])).toEqual([["perceptions", ids.length], ["imported", 0], ["mind", 0], ["memories", 0], ["relationships", 2], ["knowledge", 9], ["history", 1], ["game-side", 1]]);
+    expect(parts.map((p) => [p.part, p.count])).toEqual([["perceptions", ids.length], ["imported", 0], ["mind", 0], ["memories", 0], ["relationships", 2], ["knowledge", 9], ["history", 1], ["lived", ids.length], ["game-side", 1]]);
     for (const p of parts) expect({ part: p.part, sized: typeof p.tokens === "number" }).toEqual({ part: p.part, sized: Number(p.count) > 0 });
   });
 
@@ -533,10 +533,8 @@ describe("cast_query by gist", () => {
     expect(JSON.stringify(gists)).not.toContain(MISSED);
     expect(texts(r).at(-1)).toBe(`These are 12 gists: what the record holds that stands for each entry. This shows ${tokensOf(JSON.stringify(gists))} tokens of ${wholes.reduce((sum, whole) => sum + tokensOf(JSON.stringify(whole)), 0)}; tokens is the size of each whole. cast_query with the same who and part and no how reads them whole, and words narrows it.`);
 
-    // A how it does not take is answered with those it does; with none, the answer is as it was.
-    const odd = await b.call("cast_query", { who: "Bram", part: "perceptions", how: "part" }, null);
-    expect(odd.error).toBe(true);
-    expect(texts(odd)).toEqual(['how cannot be read: you sent "part". It is one of: gist, whole.']);
+    // A how it does not take is refused by RPH's schema check; with none, the answer is as it was.
+    expect(() => b.play("cast_query", { who: "Bram", part: "perceptions", how: "part" }, null)).toThrow("how: expected one of");
     expect(dataOf(await b.call("cast_query", { who: "Bram", part: "perceptions", how: "whole" }, null))).toEqual(dataOf(await b.call("cast_query", { who: "Bram", part: "perceptions" }, null)));
   });
 });

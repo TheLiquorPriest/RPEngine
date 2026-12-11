@@ -21,8 +21,23 @@ import { CHATS_FOLDER } from "../../src/tree";
 import { textOf } from "../../src/turn/request";
 import { StandInDb } from "../standin/db";
 
-/** What RPE gives of the optional ports the kit's play parts ask for: every one. */
-export const RPE_GIVES: KitGives = { standing: true, line: true, source: true, played: true, windows: true };
+/** What RPE gives of the optional ports the kit's play parts ask for: every one it currently implements. */
+export const RPE_GIVES: KitGives = {
+  standing: true,
+  carried: true,
+  watch: true,
+  line: true,
+  source: true,
+  played: true,
+  windows: true,
+  approvals: {
+    async set(place, _scope, lane, to) {
+      const paths = dataPaths(join(place, "rpe"));
+      await put(join(paths.files, "RPE-global.yml"), `permissions:\n  ${lane}: ${to}\n`);
+    },
+    tool: { name: "roll", lane: "engine", args: { sum: "2+2" } },
+  },
+};
 
 const json = (value: unknown): string => JSON.stringify(value);
 const QUIET: Log = { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined };
@@ -74,10 +89,12 @@ export const rpeKitFactory: KitFactory = async (seed, place) => {
   const paths = dataPaths(root);
   await prepareDataFolder(paths);
   const config = configOf({ port: 0, lumiverse: { url: "http://lumiverse.invalid", user, database: lumiverse.path, connection: "kit-connection" } }, {}, "the kit's config");
-  const composition = compose({ fetch: async () => Promise.reject(new Error("The kit's RPE reaches no network.")) });
+  const composition = compose({ fetch: async () => Promise.reject(new Error("The kit's RPE reaches no network.")), resumeOnStart: false });
   const app = await openApp({ paths, config, version: "kit", areas: composition.areas, ui: null, log: QUIET });
   const turns = composition.turns();
   if (turns === null) throw new Error("The turn lane did not mount.");
+  // The kit drives its own Harness over `turns.env`; close RPE's unused internal harness so background hooks (e.g. Presence) never trigger its job recovery against the kit's store.
+  await turns.harness.close();
   if (first) {
     const folders = await turns.place(user, chat);
     for (const f of seed.files) {

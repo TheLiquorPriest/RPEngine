@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { lineLog } from "../../src/app";
 import { IndexFile } from "../../src/app/index-file/index-file";
 import { Workers } from "../../src/app/workers/pool";
+import { grepLines } from "../../src/app/workers/grep";
 
 const log = lineLog(() => undefined);
 const closing: (() => Promise<void>)[] = [];
@@ -41,4 +42,11 @@ test("a thread with no task ends after the idle time, and the next task starts a
   await until("the writer's thread to end", () => index.threads === 0);
   await index.put("messages", "user-ann", [{ id: "m2", revision: "r1", scope: "chat-a", text: "the lamp is lit" }]);
   expect((await index.search("messages", "user-ann", "lamp", { limit: 10 })).map((hit) => hit.id).sort()).toEqual(["m1", "m2"]);
+});
+
+test("grepLines stops a backtracking single-line regex at its deadline via RPH's runPattern even without a pool", () => {
+  const started = performance.now();
+  const result = grepLines({ text: `${"a".repeat(60)}\n`, source: "(a+)+b", flags: "", lineChars: 1000, most: 10, until: started + 60 });
+  expect(performance.now() - started).toBeLessThan(1_500);
+  expect(result).toEqual({ hits: [], late: true });
 });

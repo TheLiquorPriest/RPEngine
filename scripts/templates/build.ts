@@ -20,6 +20,8 @@ import type { DataTable, ShippedRevision } from "../../src/shared/tables";
 import { isDataTable, tableRevision } from "../../src/shared/tables";
 import type { WorldDoc } from "../../src/shared/world";
 import { ALL_PACKS, defaultTables } from "../../src/packs/index";
+import { installHistoryLines } from "../../src/iface/history-lines";
+import { shippedTexts } from "../../src/iface/texts";
 import { recordShipped } from "../tables/build";
 import { convertTemplate } from "./convert";
 import { formatJson } from "./format";
@@ -80,6 +82,7 @@ export function recordStarter(kept: Readonly<Record<string, readonly ShippedRevi
 const readJson = (path: string): unknown => (existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as unknown) : null);
 
 if (import.meta.main) {
+  await installHistoryLines(shippedTexts());
   const check = process.argv.includes("--check");
   let failed = false;
   const registry = createRegistry(ALL_PACKS);

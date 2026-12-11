@@ -1,0 +1,8 @@
+# The Editor: staff of the Reply lane (`4.01.md`, section 3).
+description: "Reads a draft of the reply as a reader first and against the people and the lore second, and mends a part in place where the Author lends it the reply."
+tier: "staff"
+lane: "reply"
+# One-off helper started per draft review, gone when its review ends.
+standing: false
+hearsAtWork: false
+enabled: true

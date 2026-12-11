@@ -7,9 +7,10 @@
 // ends, done or at one of its limits. A piece the agent starts with `task` runs in the same RPH job (its `AgentRef.job`) and proposes
 // through the same tool: the job keeps who made each proposal, and tells a call that stood over another agent's whose it was (`propose_replaced`).
 // A cancel in Build cancels RPH's job. Nothing here writes to a world: he reviews and applies.
-// What a job's kind checked of its calls lives in this process alone, so a restart that cuts a job off leaves it interrupted in Build
-// ("run it again"), and its RPH job is started never to go on by itself after a restart (`afterRestart`), so it spends no call whose
-// proposals nothing would keep.
+// What a job's kind checks lives in Build's runner while it runs, with its proposals so far saved on `build_job`. Each kind says
+// whether it goes on across a restart (`resumeOnRestart`): kinds that read local drafts (`refine`, `index_text`, `describe_map`) reattach
+// to their RPH job and finish when it tells them; kinds tied to Lumiverse World Info books (`import_lore`, `propose_routines`) ask RPH
+// to mark them interrupted (`afterRestart: "interrupted"`).
 
 import type { AgentRef, FilesPort, HostTool, JobRefusal, JobsApi, JobState, JobView, Log, RunScope, ToolCtx, ToolResult, UserSessionScope } from "rp-harness/contract";
 import type { ViewHook } from "../../app";
@@ -41,14 +42,12 @@ export const BUILD_JOB_TOOLS: readonly string[] = [...READS, WORLD_PROPOSE];
 const ENDED: readonly JobState[] = ["done", "failed", "cancelled", "off-path", "interrupted"];
 
 export interface ModelJobsDeps {
-  rph: { jobs: JobsApi; files: FilesPort };
+  rph: { jobs: JobsApi; files: FilesPort; onJob: (listener: (job: JobView) => void) => () => void };
   worlds: WorldService;
   books: BuildBooks;
   log: Log;
   /** The jobs' limits as they stand. */
   limits(): Promise<JobLimits>;
-  /** How long between looks at a running RPH job, in ms. */
-  pollMs?: number;
   /** Whether the Assistant's families reach a run (a thread, or a job he started himself): such a run of no chat reads the stored world its call names. */
   reaches(scope: RunScope): Promise<boolean>;
 }
@@ -101,13 +100,18 @@ export class ModelJobs {
   /** The job home's runners of the five kinds. */
   runners(): Record<ModelKind, JobRunner> {
     const out = {} as Record<ModelKind, JobRunner>;
-    for (const kind of Object.keys(MODEL_KINDS) as ModelKind[]) out[kind] = { bound: (input, limits) => MODEL_KINDS[kind].bound(input, limits), run: (job) => this.run(kind, job) };
+    for (const kind of Object.keys(MODEL_KINDS) as ModelKind[]) {
+      out[kind] = { resumeOnRestart: MODEL_KINDS[kind].resumeOnRestart, bound: (input, limits) => MODEL_KINDS[kind].bound(input, limits), run: (job) => this.run(kind, job) };
+    }
     return out;
   }
 
   /** What a model job's agent is given by name (`build:job:<job>`): its input, as data. Null for any other name, or a job that does not run now. */
   readonly views: ViewHook = async (scope, _agent, ref) => {
-    const live = ref.startsWith(`${BUILD_GIVEN}:`) ? this.#building.get(ref.slice(BUILD_GIVEN.length + 1)) : undefined;
+    if (!ref.startsWith(`${BUILD_GIVEN}:`)) return null;
+    const jobId = ref.slice(BUILD_GIVEN.length + 1);
+    if (!this.#building.has(jobId)) await Promise.all(this.#starting.get(scope.user) ?? []);
+    const live = this.#building.get(jobId);
     return live === undefined || live.job.user !== scope.user ? null : JSON.stringify(live.run.given);
   };
 
@@ -125,8 +129,11 @@ export class ModelJobs {
         name: spec.name,
         family: spec.family,
         tier: spec.tier,
+        reading: true,
         description: text.description,
         parameters: described(spec.properties, spec.required, text),
+        dataSchema: spec.dataSchema ?? { type: "object" },
+        ...(spec.replay !== undefined ? { replay: spec.replay } : {}),
         run: async (args: JsonValue, ctx: ToolCtx): Promise<ToolResult> => {
           const live = await this.liveOf(ctx.scope.user, ctx.agent);
           // A Build job reads the world it was started on; a run the Assistant's families reach (a thread, a job of his) reads the stored world its call names. Any other run of no chat has none.
@@ -164,6 +171,7 @@ export class ModelJobs {
         tier: "read",
         description: text.description,
         parameters: described({ proposals: list, entries: list, map: object, routines: list, schedules: list }, [], text),
+        dataSchema: { type: "object" },
         run: (args: JsonValue, ctx: ToolCtx) => this.propose(args, ctx.scope.user, ctx.agent),
       });
     }
@@ -188,49 +196,96 @@ export class ModelJobs {
     const proposals = live.run.proposals((line, fields) => lines?.line(line, fields));
     live.job.report(1 - 1 / (live.calls + 1), { proposals });
     const said = lines?.line(unusable ? "propose_unusable" : "propose_kept", { standing: proposals.length });
-    return { content: [...(said === undefined ? [] : [{ type: "text" as const, text: said }]), { type: "text", text: JSON.stringify(answer) }], ...(unusable ? { error: true as const } : {}) };
+    return { content: [...(said === undefined ? [] : [{ type: "text" as const, text: said }]), { type: "text", text: JSON.stringify(answer) }], ...(unusable ? { error: true as const } : { data: answer as JsonValue }) };
+  }
+
+  /** Waits directly on the harness's job events and record without polling, resolving early if `signal` aborts. */
+  private waitHarnessJob(user: string, id: string, signal: AbortSignal, initial?: JobView): Promise<{ job?: JobView; stopped: boolean }> {
+    if (initial !== undefined && ENDED.includes(initial.state)) return Promise.resolve({ job: initial, stopped: false });
+    if (signal.aborted) return Promise.resolve({ stopped: true });
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let unsubscribe: () => void = () => undefined;
+      const finish = (outcome: { job?: JobView; stopped: boolean }): void => {
+        if (settled) return;
+        settled = true;
+        unsubscribe();
+        signal.removeEventListener("abort", onAbort);
+        resolve(outcome);
+      };
+      const onAbort = (): void => finish({ stopped: true });
+      unsubscribe = this.deps.rph.onJob((view) => {
+        if (view.id === id && ENDED.includes(view.state)) finish({ job: view, stopped: false });
+      });
+      signal.addEventListener("abort", onAbort, { once: true });
+      // Read RPH's current record after subscribing so no transition between start/reattach and listening is missed.
+      void this.deps.rph.jobs.get(user, id).then(
+        (current) => {
+          if (current === undefined || ENDED.includes(current.state)) finish({ job: current, stopped: false });
+        },
+        (error) => {
+          if (settled) return;
+          settled = true;
+          unsubscribe();
+          signal.removeEventListener("abort", onAbort);
+          reject(error);
+        },
+      );
+    });
   }
 
   private async run(kind: ModelKind, job: JobRun): Promise<{ result: JobResult; message?: string }> {
     const { rph, worlds, books, log } = this.deps;
+    const def = MODEL_KINDS[kind];
     const limits = await this.deps.limits();
-    const run = await MODEL_KINDS[kind].start({ user: job.user, world: job.world, input: job.input, limits, worlds, books });
+    const run = await def.start({ user: job.user, world: job.world, input: job.input, limits, worlds, books, partial: job.partial ?? null });
     const lines = linesOf(await userGuidance(rph.files, job.user).part(BUILD_JOBS_PART));
-    const draft = await worlds.worlds.working(job.world, job.user);
-    const brief = lines?.line(`brief_${kind}`, { world: job.world, name: draft.name, ...run.fields }) ?? "";
-    const live: Live = { job, run, calls: 0 };
+    const priorProposals = job.partial !== undefined && job.partial !== null && "proposals" in job.partial ? job.partial.proposals.length : 0;
+    const live: Live = { job, run, calls: priorProposals };
     this.#building.set(job.id, live);
     try {
-      // Held as starting before RPH is asked: its agent may call a tool before the start has answered.
-      const { promise: ready, resolve } = Promise.withResolvers<void>();
-      const pending = this.#starting.get(job.user) ?? new Set<Promise<unknown>>();
-      pending.add(ready);
-      this.#starting.set(job.user, pending);
-      let started: JobView | JobRefusal;
-      try {
-        started = await rph.jobs.start({ user: job.user }, { agent: MODEL_KINDS[kind].agent, brief, attach: [`${BUILD_GIVEN}:${job.id}`], afterRestart: "interrupted" });
-        if (!("refused" in started)) this.#live.set(started.id, live);
-      } catch (error) {
-        const words = error instanceof Error ? error.message : String(error);
-        throw new Error(lines?.line("job_not_started", { error: words }) ?? words);
-      } finally {
-        resolve();
-        pending.delete(ready);
-        if (pending.size === 0) this.#starting.delete(job.user);
-      }
-      if ("refused" in started) throw new Error(refusedWords(lines, started));
-      const id = started.id;
-      try {
-        let now: JobView | undefined = started;
-        while (now !== undefined && !ENDED.includes(now.state)) {
-          await Bun.sleep(this.deps.pollMs ?? 1000);
-          if (job.signal.aborted) {
-            await rph.jobs.cancel(job.user, id).catch((error: unknown) => log.warn("A Build job's RPH job could not be cancelled.", { job: id, error: error instanceof Error ? error.message : String(error) }));
-            return { result: { proposals: run.proposals((line, fields) => lines?.line(line, fields)) } };
+      let id: string;
+      let initial: JobView | undefined;
+      if (typeof job.harnessJob === "string") {
+        id = job.harnessJob;
+        this.#live.set(id, live);
+      } else {
+        const draft = await worlds.worlds.working(job.world, job.user);
+        const brief = lines?.line(`brief_${kind}`, { world: job.world, name: draft.name, ...run.fields }) ?? "";
+        // Held as starting before RPH is asked: its agent may call a tool before the start has answered.
+        const { promise: ready, resolve } = Promise.withResolvers<void>();
+        const pending = this.#starting.get(job.user) ?? new Set<Promise<unknown>>();
+        pending.add(ready);
+        this.#starting.set(job.user, pending);
+        let started: JobView | JobRefusal;
+        try {
+          started = await rph.jobs.start({ user: job.user }, { agent: def.agent, brief, attach: [`${BUILD_GIVEN}:${job.id}`], ...(def.resumeOnRestart ? {} : { afterRestart: "interrupted" }) });
+          if (!("refused" in started)) {
+            this.#live.set(started.id, live);
+            await job.keepHarnessJob?.(started.id);
           }
-          now = await rph.jobs.get(job.user, id);
+        } catch (error) {
+          const words = error instanceof Error ? error.message : String(error);
+          throw new Error(lines?.line("job_not_started", { error: words }) ?? words);
+        } finally {
+          resolve();
+          pending.delete(ready);
+          if (pending.size === 0) this.#starting.delete(job.user);
         }
-        if (now === undefined) throw new Error(lines?.line("job_gone") ?? "RPH no longer has the job");
+        if ("refused" in started) throw new Error(refusedWords(lines, started));
+        id = started.id;
+        initial = started;
+      }
+      try {
+        const waited = await this.waitHarnessJob(job.user, id, job.signal, initial);
+        if (waited.stopped) {
+          if (job.signal.reason !== "stop") {
+            await rph.jobs.cancel(job.user, id).catch((error: unknown) => log.warn("A Build job's RPH job could not be cancelled.", { job: id, error: error instanceof Error ? error.message : String(error) }));
+          }
+          return { result: { proposals: run.proposals((line, fields) => lines?.line(line, fields)) } };
+        }
+        const now = waited.job;
+        if (now === undefined) throw new Error(lines?.line("job_gone") ?? "job_gone");
         const cut = now.limit !== undefined;
         const { result, notes } = run.end(cut, (line, fields) => lines?.line(line, fields));
         const proposed = "proposals" in result ? result.proposals.length : 0;

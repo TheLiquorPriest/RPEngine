@@ -64,7 +64,7 @@ function perceivedIn(b: TurnBed, turn: string): number {
 }
 
 test("rules due at the end of a reply-only run are said together in one more call: a call that acts goes on, one that only writes ends the run; the intent record is asked for once a run", async () => {
-  const b = await openTurnBed({
+  const b = await openTurnBed({ legacyAuthor: true, 
     // Only the moment of a run's end is this test's: the reminders at a turn's start, and one of story hours, are off.
     off: ["rules/unsourced", "rules/memory-late", "rules/memory-scene-end", "rules/perceptions-missing", "rules/dream-due"],
     answers: [

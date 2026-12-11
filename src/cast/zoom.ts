@@ -19,7 +19,7 @@ import type { ReadContext } from "../engine/registry";
 import { lifeKnownTo } from "../engine/life";
 import { fieldDef, isGone } from "../engine/scope";
 import { contentsOf } from "../engine/things";
-import { canSeeEntity, canSeeField, canSeePlace, entityVisibility, isDiscoverable, visibilityOf } from "../engine/visibility";
+import { canSeeEntity, canSeeField, canSeePlace, entityVisibility, isDiscoverable, namesAny, visibilityOf } from "../engine/visibility";
 import { isRecord } from "../shared/json";
 import { ALIVE, type FieldDef, formatMoney, lifeStateOf } from "../shared/world";
 import type { Store } from "../store";
@@ -335,6 +335,149 @@ function seenOf(ctx: ReadContext, viewer: string | null, them: string): JsonObje
     // A list given as an object's own value (`.`): a block on it shows once, and `{{on}}` puts it in joined.
     ...(on.length > 0 ? { on: { ".": on } } : {}),
   };
+}
+
+// ---------------------------------------------------------------- what a person carries toward those present
+
+/** One want or plan carried toward a present person (`cast:self(carried)`, task 4.71 (d)). */
+export interface CarriedItem {
+  id: string;
+  text: string;
+  because?: string;
+}
+
+/** What `character` carries toward one present person: how they regard them, what they want, and what they mean to do. */
+export interface CarriedTowardPerson {
+  who: string;
+  regard?: string;
+  wants: CarriedItem[];
+  plans: CarriedItem[];
+}
+
+/** Strings held by a mind entry's explicit target fields (`about`, `toward`, `with`, `who`). */
+function entryTargets(fields: JsonObject): string[] {
+  const out: string[] = [];
+  for (const key of ["about", "toward", "with", "who"] as const) {
+    const val = fields[key];
+    if (typeof val === "string" && val.trim() !== "") out.push(val.trim());
+    else if (Array.isArray(val)) {
+      for (const one of val) if (typeof one === "string" && one.trim() !== "") out.push(one.trim());
+    }
+  }
+  return out;
+}
+
+/** Formats a character's relationship toward someone as one concise line (text plus numeric dimensions where written). */
+function regardLine(item: CastItem): string | undefined {
+  const parts: string[] = [];
+  if (typeof item.fields.text === "string" && item.fields.text.trim() !== "") parts.push(item.fields.text.trim());
+  const dims: string[] = [];
+  for (const d of RELATIONSHIP_DIMENSIONS) {
+    const v = item.fields[d];
+    if (typeof v === "number") dims.push(`${d.charAt(0).toUpperCase()}${d.slice(1)} ${v}.`);
+  }
+  if (dims.length > 0) parts.push(dims.join(" "));
+  return parts.length > 0 ? parts.join(" ") : undefined;
+}
+
+/**
+ * What `character` carries toward each person currently present (`present`, excluding themselves):
+ * their relationship (`regard`), `want` entries, and `plan` entries bearing on that person (either
+ * naming them in `about`/`toward`/`with`/`who` or mentioning their name/first name/alias in `text`
+ * or `because`). Only present people toward whom something is carried are returned, in `present`'s order.
+ */
+export function carriedToward(reading: OwnReading, character: Character, present: readonly string[]): CarriedTowardPerson[] {
+  const { store, user, chats, record } = reading;
+  const ctx = worldAt(store, user, reading.turn, reading.job, reading.chat);
+  const selfPerson = ctx === null ? null : personOfCharacter(ctx, character);
+  const selfEntityId = selfPerson !== null && "id" in selfPerson ? selfPerson.id : null;
+
+  interface Target {
+    who: string;
+    said: string;
+    castId: string | null;
+    entityId: string | null;
+    names: string[];
+    keys: Set<string>;
+  }
+
+  const seen = new Set<string>([nameKey(character.name), character.id]);
+  if (selfEntityId !== null) seen.add(selfEntityId);
+  const targets: Target[] = [];
+  for (const raw of present) {
+    const said = raw.trim();
+    if (said === "" || seen.has(nameKey(said))) continue;
+    const cast = findCharacter(store.db, user, chats, said);
+    if (cast?.id === character.id) continue;
+    const found = ctx === null ? null : cast !== null ? personOfCharacter(ctx, cast) : personNamed(ctx, said);
+    const entityId = found !== null && "id" in found ? found.id : null;
+    if (entityId !== null && entityId === selfEntityId) continue;
+    if (cast !== null && seen.has(cast.id)) continue;
+    if (entityId !== null && seen.has(entityId)) continue;
+
+    const who = cast?.name ?? (entityId !== null ? (ctx?.state.entities[entityId]?.name ?? said) : said);
+    seen.add(nameKey(said));
+    seen.add(nameKey(who));
+    if (cast !== null) seen.add(cast.id);
+    if (entityId !== null) seen.add(entityId);
+
+    const names = new Set<string>([who, said]);
+    const entity = entityId !== null ? ctx?.state.entities[entityId] : undefined;
+    if (entity !== undefined) {
+      names.add(entity.name);
+      const aliases = entity.fields.aliases;
+      if (typeof aliases === "string" && aliases.trim() !== "") names.add(aliases.trim());
+      else if (Array.isArray(aliases)) {
+        for (const a of aliases) if (typeof a === "string" && a.trim() !== "") names.add(a.trim());
+      }
+    }
+    const keys = new Set<string>([...names].map(nameKey));
+    if (cast !== null) keys.add(cast.id);
+    if (entityId !== null) keys.add(entityId);
+    targets.push({ who, said, castId: cast?.id ?? null, entityId, names: [...names], keys });
+  }
+  if (targets.length === 0) return [];
+
+  const rels = record.of(character.id, "relationship");
+  const minds = record.of(character.id, "mind").filter((m) => m.fields.kind === "want" || m.fields.kind === "plan");
+
+  const out: CarriedTowardPerson[] = [];
+  for (const target of targets) {
+    let regard: string | undefined;
+    for (const r of rels) {
+      const towardRef = typeof r.fields.toward === "string" ? r.fields.toward : null;
+      const towardLabel = towardName(store.db, user, chats, ctx, r);
+      const matchesRel =
+        (towardRef !== null && target.keys.has(towardRef)) ||
+        (towardLabel !== null && target.keys.has(nameKey(towardLabel))) ||
+        (typeof r.fields.with === "string" && target.keys.has(nameKey(r.fields.with)));
+      if (!matchesRel) continue;
+      const line = regardLine(r);
+      if (line !== undefined) {
+        regard = line;
+        break;
+      }
+    }
+
+    const wants: CarriedItem[] = [];
+    const plans: CarriedItem[] = [];
+    for (const m of minds) {
+      const explicit = entryTargets(m.fields);
+      const text = typeof m.fields.text === "string" ? m.fields.text.trim() : "";
+      const because = typeof m.fields.because === "string" && m.fields.because.trim() !== "" ? m.fields.because.trim() : undefined;
+      const matchesExplicit = explicit.some((ref) => target.keys.has(ref) || target.keys.has(nameKey(ref)) || namesAny(ref, target.names));
+      const matchesWords = !matchesExplicit && (namesAny(text, target.names) || (because !== undefined && namesAny(because, target.names)));
+      if (!matchesExplicit && !matchesWords) continue;
+      const entry: CarriedItem = { id: m.id, text, ...(because !== undefined ? { because } : {}) };
+      if (m.fields.kind === "want") wants.push(entry);
+      else plans.push(entry);
+    }
+
+    if (regard !== undefined || wants.length > 0 || plans.length > 0) {
+      out.push({ who: target.who, ...(regard !== undefined ? { regard } : {}), wants, plans });
+    }
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------- what a layout shows

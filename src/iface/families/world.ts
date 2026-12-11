@@ -17,8 +17,8 @@ import { nameOf } from "../../shared/world-diff";
 import { madePlaceViews, madeThings } from "../../engine/thing-gm";
 import { DraftMoved, WORLD_COLLECTIONS, WorldError } from "../../worlds/worlds";
 import type { EditorResult } from "../../worlds/worlds";
-import { OBJECT, type Call, type Reply, TEXT, type ToolSpec, WHOLE } from "../kit";
-import { numberArg, textArg } from "../ops";
+import { OBJECT, oneOf, type Call, type Reply, TEXT, type ToolSpec } from "../kit";
+import { textArg } from "../ops";
 import { Reading, saysUnreadable } from "../reading";
 import { textOf } from "../texts";
 
@@ -134,7 +134,8 @@ const read: ToolSpec = {
   name: "world_read",
   family: FAMILY,
   tier: "read",
-  properties: { world: TEXT, source: { type: "string", enum: [...SOURCES] }, revision: TEXT, at: TEXT },
+  replay: "safe",
+  properties: { world: TEXT, source: oneOf(SOURCES), revision: TEXT, at: TEXT },
   required: [],
   example: { at: "/entities/bram" },
   run: (args, call) =>
@@ -142,7 +143,6 @@ const read: ToolSpec = {
       const target = targetOf(call, reply, args);
       if (target === null) return reply;
       const source = textArg(args, "source") ?? "draft";
-      if (!(SOURCES as readonly string[]).includes(source)) return reply.line("unreadable", { field: "source", value: JSON.stringify(source), choices: textOf(SOURCES) }).fail();
       const revision = textArg(args, "revision");
       let tokens: string[];
       try {
@@ -182,7 +182,8 @@ const shape: ToolSpec = {
   name: "world_shape",
   family: FAMILY,
   tier: "read",
-  properties: { world: TEXT, collection: TEXT, part: TEXT },
+  replay: "safe",
+  properties: { world: TEXT, collection: oneOf(COLLECTIONS), part: oneOf(PARTS) },
   required: [],
   example: { collection: "entities" },
   run: (args, call) =>
@@ -190,14 +191,12 @@ const shape: ToolSpec = {
       const target = targetOf(call, reply, args);
       if (target === null) return reply;
       const draft = (await target.service.draft(target.user, target.world, { op: "get" })).draft as unknown as JsonValue;
-      const part = textArg(args, "part");
+      const part = textArg(args, "part") as WorldPart | undefined;
       if (part !== undefined) {
-        const found = PARTS.find((p) => p === part);
-        if (found === undefined) return reply.line("unreadable", { field: "part", value: JSON.stringify(part), choices: textOf(PARTS) }).fail();
-        const at = PART_AT[found];
+        const at = PART_AT[part];
         const value = at.length === 0 ? draft : getAt(draft, at);
         const members = isRecord(value) ? Object.entries(value).map(([key, v]) => ({ key, holds: held(v) })) : [];
-        return reply.data({ world: target.world, part: found, kept: value !== undefined, members: members as unknown as JsonValue });
+        return reply.data({ world: target.world, part, kept: value !== undefined, members: members as unknown as JsonValue });
       }
       if (textArg(args, "collection") === undefined) return reply.data({ world: target.world, collections: COLLECTIONS.map((c) => ({ collection: c, items: Object.keys((draft as JsonObject)[c] ?? {}).length })) as unknown as JsonValue, parts: [...PARTS] });
       const collection = collectionOf(reply, args);
@@ -221,6 +220,7 @@ const status: ToolSpec = {
   name: "world_status",
   family: FAMILY,
   tier: "read",
+  replay: "safe",
   properties: { world: TEXT },
   required: [],
   example: {},
@@ -237,15 +237,15 @@ const history: ToolSpec = {
   name: "world_history",
   family: FAMILY,
   tier: "read",
-  properties: { world: TEXT, limit: WHOLE },
+  replay: "safe",
+  properties: { world: TEXT, limit: { type: "integer", minimum: 1 } },
   required: [],
   example: { limit: 5 },
   run: (args, call) =>
     guarded(call, async (reply) => {
       const target = targetOf(call, reply, args);
       if (target === null) return reply;
-      const asked = args.limit === undefined || args.limit === null ? call.settings.worldListed : numberArg(args, "limit");
-      if (asked === undefined || !Number.isInteger(asked) || asked < 1) return reply.line("unreadable", { field: "limit", value: JSON.stringify(args.limit), wants: call.lines.line("wants_qty") ?? "" }).fail();
+      const asked = typeof args.limit === "number" ? args.limit : call.settings.worldListed;
       const all = (await target.service.read(target.user, target.world)).history;
       // Newest first, as many as asked and the setting allows.
       const shown = [...all].reverse().slice(0, Math.min(asked, call.settings.worldListed));
@@ -257,6 +257,7 @@ const made: ToolSpec = {
   name: "world_made",
   family: FAMILY,
   tier: "read",
+  replay: "safe",
   properties: { world: TEXT },
   required: [],
   example: {},
@@ -284,8 +285,8 @@ const made: ToolSpec = {
 // ---------------------------------------------------------------- the writes
 
 /** A write tool: it names its lane, the engine's, and records nothing of the store's: it changes the world's draft. */
-function writing(spec: Omit<ToolSpec, "family" | "tier" | "lane">): ToolSpec {
-  return { family: FAMILY, tier: "write", lane: "engine", ...spec };
+function writing(spec: Omit<ToolSpec, "family" | "tier" | "lane" | "right">): ToolSpec {
+  return { family: FAMILY, tier: "write", lane: "engine", right: "records.world", ...spec };
 }
 
 /** The `value` argument as the object an item or part is. */
@@ -303,7 +304,7 @@ function objectValue(call: Call, reply: Reply, args: JsonObject): JsonObject | n
 
 const put = writing({
   name: "world_put",
-  properties: { world: TEXT, collection: TEXT, id: TEXT, value: OBJECT },
+  properties: { world: TEXT, collection: oneOf(COLLECTIONS), id: TEXT, value: OBJECT },
   required: ["collection", "id", "value"],
   example: { collection: "entities", id: "bram", value: { name: "Bram", kind: "character" } },
   run: (args, call) =>
@@ -323,18 +324,15 @@ const put = writing({
 
 const set = writing({
   name: "world_set",
-  properties: { world: TEXT, part: TEXT, value: {} },
+  properties: { world: TEXT, part: oneOf(PARTS), value: {} },
   required: ["part", "value"],
   example: { part: "realism", value: { levels: { money: 2 } } },
   run: (args, call) =>
     guarded(call, async (reply) => {
       const target = targetOf(call, reply, args);
       if (target === null) return reply;
-      const said = textArg(args, "part");
-      if (said === undefined) return reply.line("needs_field", { field: "part" }).fail();
-      const part = PARTS.find((p) => p === said);
-      if (part === undefined) return reply.line("unreadable", { field: "part", value: JSON.stringify(said), choices: textOf(PARTS) }).fail();
-      if (args.value === undefined) return reply.line("needs_field", { field: "value" }).fail();
+      const part = textArg(args, "part") as WorldPart | undefined;
+      if (part === undefined) return reply.line("needs_field", { field: "part" }).fail();
       const done = await target.service.draft(target.user, target.world, { op: "set", part, value: args.value });
       return wrote(call, reply, target, done, { set: part });
     }),
@@ -342,22 +340,22 @@ const set = writing({
 
 const patch = writing({
   name: "world_patch",
-  properties: { world: TEXT, ops: { type: "array", items: OBJECT } },
+  properties: { world: TEXT, ops: { type: "array", minItems: 1, items: { type: "object", properties: { op: TEXT, path: TEXT }, required: ["op", "path"] } } },
   required: ["ops"],
   example: { ops: [{ op: "replace", path: "/entities/bram/name", value: "Bram Coyle" }] },
   run: (args, call) =>
     guarded(call, async (reply) => {
       const target = targetOf(call, reply, args);
       if (target === null) return reply;
-      if (!Array.isArray(args.ops) || args.ops.length === 0 || !args.ops.every((o) => isRecord(o) && typeof o.op === "string" && typeof o.path === "string")) return reply.line("unreadable", { field: "ops", value: JSON.stringify(args.ops ?? null), wants: call.lines.line("wants_patch") ?? "" }).fail();
-      const done = await target.service.draft(target.user, target.world, { op: "patch", ops: args.ops as unknown as JsonPatchOp[] });
-      return wrote(call, reply, target, done, { patched: args.ops.length });
+      const ops = args.ops as unknown as JsonPatchOp[];
+      const done = await target.service.draft(target.user, target.world, { op: "patch", ops });
+      return wrote(call, reply, target, done, { patched: ops.length });
     }),
 });
 
 const remove = writing({
   name: "world_remove",
-  properties: { world: TEXT, collection: TEXT, id: TEXT },
+  properties: { world: TEXT, collection: oneOf(COLLECTIONS), id: TEXT },
   required: ["collection", "id"],
   example: { collection: "entities", id: "bram" },
   run: (args, call) =>

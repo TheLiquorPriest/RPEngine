@@ -20,7 +20,7 @@ import type { ResultBodies } from "../../../shared/protocol";
 import type { CallContext, CallFile, ServedBody } from "../client";
 import { realityOf, Refusal } from "../client";
 import { replyOf } from "../../client";
-import { HALTED_CHIP } from "../../../shared/state-view";
+import { CARRY_REPORT_CHIP, HALTED_CHIP, IMPROVISED_CHIP, NEXT_MESSAGE_CHIP, OBJECTION_CHIP, UNDERSTUDY_CHIP, WHOLE_FILES_CHIP } from "../../../shared/state-view";
 import { goOnWords } from "../../halted";
 
 type Of<T extends RequestBody["type"]> = Extract<RequestBody, { type: T }>;
@@ -84,7 +84,7 @@ export const calls: CallFile = {
     request.type === "lre.edit" ||
     (request.type === "lre.chat.knowledge" && request.engine === undefined) ||
     (request.type === "lre.marker" && request.kind === "time" && request.preview !== true) ||
-    (request.type === "lre.chip" && (request.choice === "undo" || request.chip.startsWith(APPROVAL_CHIP) || request.chip.startsWith(HALTED_CHIP))),
+    (request.type === "lre.chip" && (request.choice === "undo" || request.chip.startsWith(APPROVAL_CHIP) || request.chip.startsWith(HALTED_CHIP) || request.chip.startsWith(NEXT_MESSAGE_CHIP) || request.chip.startsWith(WHOLE_FILES_CHIP) || request.chip.startsWith(CARRY_REPORT_CHIP) || request.chip.startsWith(IMPROVISED_CHIP) || request.chip.startsWith(UNDERSTUDY_CHIP) || request.chip.startsWith(OBJECTION_CHIP))),
   async serve(request, ctx): Promise<ServedBody> {
     switch (request.type) {
       case "lre.action": {
@@ -111,10 +111,59 @@ export const calls: CallFile = {
           const answer = replyOf(await ctx.client.call("POST /api/v1/chats/:chat/turns/:turn/go-on", { chat, turn: request.chip.slice(HALTED_CHIP.length) }, { body: {} }));
           return { applied: "started" in answer, pending: false, said: goOnWords(answer) };
         }
+        if (request.chip.startsWith(NEXT_MESSAGE_CHIP)) {
+          const choice = request.choice === "wait" ? "wait" : "go on";
+          const remember = request.payload?.remember === true;
+          const answer = await ctx.client.call("POST /api/v1/chats/:chat/next-message/answer", { chat }, { body: { choice, ...(remember ? { remember: true } : {}) } });
+          return { applied: answer.answered, pending: false };
+        }
         if (request.chip.startsWith(APPROVAL_CHIP)) {
           const approval = request.chip.slice(APPROVAL_CHIP.length);
           const answer = await ctx.client.call("POST /api/v1/chats/:chat/approvals/:approval/answer", { chat, approval }, { body: { go: request.choice === "go" } });
           return { applied: answer.answered, pending: false };
+        }
+        if (request.chip.startsWith(WHOLE_FILES_CHIP)) {
+          const targetChat = request.chip.slice(WHOLE_FILES_CHIP.length) || chat;
+          const choice = request.choice === "bring_up_to_date" ? "bring_up_to_date" : "play_as_is";
+          const answer = await ctx.client.call("POST /api/v1/chats/:chat/whole-files/answer", { chat: targetChat }, { body: { choice } });
+          return {
+            applied: answer.answered,
+            pending: false,
+            ...(answer.openFiles ? { said: "Some definitions need your manual choice on the Files page before they can be split." } : {}),
+          };
+        }
+        if (request.chip.startsWith(CARRY_REPORT_CHIP)) {
+          const targetChat = request.chip.slice(CARRY_REPORT_CHIP.length) || chat;
+          await ctx.client.call("POST /api/v1/agents/carry-report/seen", {}, { body: { chat: targetChat } });
+          return { applied: true, pending: false };
+        }
+        if (request.chip.startsWith(UNDERSTUDY_CHIP)) {
+          const targetChat = request.chip.slice(UNDERSTUDY_CHIP.length) || chat;
+          await ctx.client.call("POST /api/v1/chats/:chat/understudy/seen", { chat: targetChat }, {});
+          return { applied: true, pending: false };
+        }
+        if (request.chip.startsWith(OBJECTION_CHIP)) {
+          const rest = request.chip.slice(OBJECTION_CHIP.length);
+          const sep = rest.lastIndexOf(":");
+          const turnParam = sep >= 0 ? rest.slice(0, sep) || "-" : "-";
+          const idParam = sep >= 0 ? rest.slice(sep + 1) : rest;
+          const action = request.choice === "revise" ? "revise" : "keep";
+          await ctx.client.call("POST /api/v1/chats/:chat/turns/:turn/objections/:id", { chat, turn: turnParam, id: idParam }, { body: { action } });
+          return { applied: true, pending: false };
+        }
+        if (request.chip.startsWith(IMPROVISED_CHIP)) {
+          const rest = request.chip.slice(IMPROVISED_CHIP.length);
+          const sep = rest.lastIndexOf(":");
+          const turnParam = sep >= 0 ? rest.slice(0, sep) || "-" : "-";
+          const idParam = sep >= 0 ? rest.slice(sep + 1) : rest;
+          const action = request.choice === "mend" ? "mend" : request.choice === "strike" ? "strike" : "accept";
+          const text = typeof request.payload?.text === "string" ? request.payload.text : undefined;
+          await ctx.client.call(
+            "POST /api/v1/chats/:chat/turns/:turn/improvised/:id",
+            { chat, turn: turnParam, id: idParam },
+            { body: { action, ...(text !== undefined ? { text } : {}) } },
+          );
+          return { applied: true, pending: false };
         }
         const reply = await ctx.client.call("POST /api/v1/chats/:chat/edits/:edit/undo", { chat, edit: request.chip });
         return { applied: reply.applied, pending: false, ...(reply.words === "" ? {} : { said: reply.words }) };

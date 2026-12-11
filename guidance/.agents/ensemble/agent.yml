@@ -1,0 +1,8 @@
+# Supporting characters of one group, played together in one standing session (`4.01.md`, section 3; D101.3).
+description: "The supporting characters of one group, each in their own mind and voice. Each group is one session of the chat, which plays each member as themselves and goes on from its own work."
+tier: "cast"
+lane: "cast"
+# One standing session per group, keyed `ensemble:<group>`.
+standing: true
+hearsAtWork: true
+enabled: true

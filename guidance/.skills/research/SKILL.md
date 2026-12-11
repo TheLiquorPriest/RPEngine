@@ -12,7 +12,7 @@ Even an invented world borrows the real one: how far a horse goes in a day, what
 - The story is set in a real place or period, or the player's character has a real trade.
 - The player asks whether something is true to life.
 
-What the story's own lore and record decide is not research: a world's own facts are found in its lore and records, and what neither holds rests on the consent rule. Where the lore departs from the real world, the lore holds for this world.
+What the story's own lore and record decide is not research: a world's own facts are found in its lore and records, and what neither holds is made as the improvising rule says. Where the lore departs from the real world, the lore holds for this world.
 
 ## Asking well
 

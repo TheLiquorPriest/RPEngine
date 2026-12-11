@@ -5,6 +5,6 @@ fight_start names the two sides: `with`, those who fight on the player's side (n
 
 The world's rules that hear a fight start, take someone in or end are listed in the answer, not run. A fighter who is not there, or cannot fight by the world's rules, is in the fight all the same and the answer reports it; so is one who acts twice in a round, out of the order or beyond reach on the map. On a grid that counts rounds, the rounds fight_round plays move the clock. Each write also takes `source`, and `precision` and `standing` where you know them.
 
-    tool_use {"name": "fight_start", "args": {"with": ["Mara", "Wren"], "foes": ["Grey wolf"], "at": "Old mill", "source": {"from": "prose", "message": "m-12"}}}
-    tool_use {"name": "fight_round", "args": {"actions": [{"who": "Mara", "did": "swings her axe", "to": "Grey wolf", "result": "hit, 6 damage", "roll": "r-14"}, {"who": "Grey wolf", "did": "lunges", "to": "Wren", "result": "a miss"}], "source": {"from": "prose", "message": "m-13"}}}
+    tool_use {"name": "fight_start", "args": {"with": ["Mara", "Wren"], "foes": ["Gray wolf"], "at": "Old mill", "source": {"from": "prose", "message": "m-12"}}}
+    tool_use {"name": "fight_round", "args": {"actions": [{"who": "Mara", "did": "swings her axe", "to": "Gray wolf", "result": "hit, 6 damage", "roll": "r-14"}, {"who": "Gray wolf", "did": "lunges", "to": "Wren", "result": "a miss"}], "source": {"from": "prose", "message": "m-13"}}}
     tool_use {"name": "fight_end", "args": {"winner": "party", "source": {"from": "prose", "message": "m-15"}}}

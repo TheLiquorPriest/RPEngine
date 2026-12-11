@@ -1,0 +1,12 @@
+# Skill standing for the Clerk (inherits engine-lane skills from `_lane.gm/skills.yml` and `"*": "off"` from `_all`).
+
+skills:
+  # Continuity for reconciling the world record with replies; worldbuilding for delivering Promises and building further.
+  continuity: "listed"
+  worldbuilding: "listed"
+
+for:
+  # Check-the-books job loads `economy` whole so postings and accounts are checked by the economy rules.
+  books:
+    skills:
+      economy: "always"

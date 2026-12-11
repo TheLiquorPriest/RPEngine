@@ -1,6 +1,6 @@
 import { Row } from "../../../../frontend/components";
 import { agentUsage, type RunNode } from "../../../live-model";
-import { counted, tokenWords } from "../../../words";
+import { counted, tokenWords, usageCostWords } from "../../../words";
 import { EachRun } from "../parts";
 import type { TurnSection } from "../types";
 
@@ -11,7 +11,7 @@ function TokensByAgent(props: { run: RunNode }) {
     <div>
       {agents.map((agent) => {
         const usage = agentUsage(agent);
-        return <Row key={agent.ref.id} k={agent.ref.plays === undefined ? agent.ref.definition : `${agent.ref.definition}, playing ${agent.ref.plays}`} v={<span class="lre-num">{counted(usage.calls, "call")}</span>} sub={tokenWords(usage)} />;
+        return <Row key={agent.ref.id} k={agent.ref.plays === undefined ? agent.ref.definition : `${agent.ref.definition}, playing ${agent.ref.plays}`} v={<span class="lre-num">{counted(usage.calls, "call")}</span>} sub={`${tokenWords(usage)}${usage.calls > 0 || usage.cost !== undefined ? ` · ${usageCostWords(usage)}` : ""}`} />;
       })}
     </div>
   );

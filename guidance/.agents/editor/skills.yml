@@ -1,0 +1,7 @@
+# Skill standing for the Editor (`editor/system-prompt.md`; `_all` sets `"*": "off"`).
+
+skills:
+  # Every review reads prose; voice and player agency are listed for checking speech and agency.
+  prose-craft: "always"
+  voice: "listed"
+  player-agency: "listed"

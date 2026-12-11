@@ -30,29 +30,42 @@
 
 import type { Database } from "bun:sqlite";
 import { type Fields, type Guidance, loadGuidance, type TemplatePart } from "../app/guidance";
+import { portTexts, readConfig } from "../app/config-read";
+import type { Setting } from "../app/setting-list";
 import type { AgentRef, AttachMoment, ConsentGrant, ContextBlock, FilesPort, GapCheck, JobView, JsonObject, Log, RuleFiring, RunScope, Scope, TurnEvents } from "rp-harness/contract";
 import { castViews, chatLine, findCharacter, isSinceView, type MemorySearch, type SourceReader, TAKE_IN_PART, TAKE_IN_VIEW, takeInViews, viewNames } from "../cast";
-import { castHere, type Group, groupAt, groupsOn, memberNamed, membersInPlay, playsGroup } from "../cast/ensemble";
-import type { Member } from "../cast/record";
+import { castAt } from "../cast/path";
+import { castHere, type Group, groupAt, groupsOn, isUserCharacter, memberNamed, membersInPlay, playsGroup } from "../cast/ensemble";
+import { baseOf, castingInForce, CastRecord, charactersOf, type Member } from "../cast/record";
+import { canonicalDefinitionName } from "../shared/session-name";
 import { groupJobMembers } from "./group-jobs";
 import { untakenPerceptions } from "../cast/memory";
 import { groupKey } from "../shared/cast-group";
 import { SELF_READ } from "../cast/self-read";
+import { formatMoney } from "../shared/world";
+import { calendarOf, formatClock } from "../engine/calendar";
+import { own } from "../engine/pack-kit";
+import { awayTo, isGone } from "../engine/scope";
+import { bookFindingsOf } from "../packs/economy/core/journal";
 import { mapView, mapWording, noMapWords, rulesetData, rulesetParts, rulesetPlayed } from "../iface";
 import { LORE_BATCH, LORE_KNOWN, LORE_PLAN, type LoreIndex, type LoreProposals, loreBatchBlock, loreBatchNumber, loreKnownBlock, loreLines, loreNumberedBlock, lorePlanBlock } from "../lore";
-import { type DueSource, type Lane, type Store, type ViewLine, wordLine } from "../store";
+import { clockRecorded, type DueSource, inReality, type Lane, realitiesOf, type RealityListed, type Store, type StoreState, type ViewLine, wordLine } from "../store";
 import { sceneDigest, storyBrief } from "../story";
 import { storyAt } from "../story/path";
 import { StoryRecord } from "../story/record";
 import type { TreeNotes, TreeSuggestions } from "../tree";
 import type { Writes } from "./kv";
-import { endedError, type Runs } from "./runs";
+import { bestUsage, endedError, type Runs } from "./runs";
 import { turnSettings } from "./settings";
 import { namedIn, namedStretches, SCENE_WINDOW, scenesAcross, stageAt, stageCues } from "./stage";
 import { guidanceTexts } from "./texts";
 import { castLayouts, DRAWN_MAP, drawnLayer, PARTS, tokenCount } from "./turns";
+import { TURN_START_VIEW } from "./turn-start";
+import { parseTurnOwedView, parseTurnStagedView } from "./owed-views";
+import { parseReplyPartView } from "./part-view";
+import { parseCastBeatView } from "./beat-view";
 import { TURN_HALTED_ITEM } from "./try-first";
-import { type Compiled, compiledWorld } from "./world-overview";
+import { type Compiled, compiledPromises, compiledSpot, compiledWorld } from "./world-overview";
 
 export interface EventsDeps {
   db: Database;
@@ -97,11 +110,37 @@ export interface EventsDeps {
   views?: (scope: RunScope, agent: AgentRef, ref: string, moment?: AttachMoment) => Promise<string | null>;
   /** The first history message the prompt an agent's work reads kept (`TurnPrompts.keptAt`): where the part of the scene an agent is handed begins (`chat:history[scene-window]`), and so what the scene digest stands for. */
   kept(user: string, chat: string, turn: string | null): string | null;
+  /** Notes beats associated with a reply part when `write_reply` attaches a writer's context (`moment.reply`, 4.56). */
+  notePartBeats?(user: string, turn: string, part: string, beats: readonly string[] | undefined): void;
+  /** Notes that an agent is writing the telling (reply prose) for a turn (`4.59 (e)`). */
+  noteTellingWriter?(user: string, turn: string, agent: AgentRef): void;
+  /** The standing Author's start view (`turn:start`, patch 4.01 task 4.57), laid out by `guidance/.prompts/start.md`. */
+  turnStart?(scope: Scope, agent: AgentRef, moment: AttachMoment, guidance: Guidance): Promise<string | null>;
+  /** The post-reply owed view (`turn:owed(<lane>)`, patch 4.01 task 4.58 (b)), laid out by `guidance/.prompts/turn-owed.md`. */
+  turnOwed?(scope: Scope, agent: AgentRef, lane: "keeper" | "clerk" | "director", moment: AttachMoment, guidance: Guidance): Promise<string | null>;
+  /** What a turn staged before its reply (`turn:staged`, patch 4.01 task 4.58 (b)), laid out by `guidance/.prompts/turn-staged.md`. */
+  turnStaged?(scope: Scope, turn: string | undefined, guidance: Guidance): Promise<string | null>;
+  /** What the narrator/writer is laid with one part of a reply (`reply:part(<part>)`, patch 4.01 task 4.59 (a)), laid out by `guidance/.prompts/part-given.md`. */
+  replyPart?(scope: Scope, agent: AgentRef, part: string | undefined, moment: AttachMoment, guidance: Guidance): Promise<string | null>;
+  /** What Story's helper is laid for one told beat (`cast:beat(<beat>)`, patch 4.01 task 4.72 (c)), laid out by `guidance/.prompts/cast-beat.md`. */
+  castBeat?(scope: Scope, agent: AgentRef, beat: string | undefined, moment: AttachMoment, guidance: Guidance): Promise<string | null>;
+  /** Resolves a beat or table name to its staged spot tree ref (`world:spot(<table or beat>)`, task 4.68 (a)). */
+  spotOf?(user: string, turn: string, key: string): Promise<string | null> | string | null;
+  /** Called when a background Promise delivery job (`for: "deliver"`) fails, so the ledger records it while the Promise stands (task 4.69 (g)). */
+  onDeliveryFailed?(user: string, turn: string, job: JobView): Promise<void> | void;
+  /** Compiles `world:promise(<ref>)` for Clerk `for: "deliver"` jobs (`4.70 (a)`). */
+  promiseContext?(scope: Scope, ref: string): Promise<string | null>;
+  /** Compiles `world:build-further(<ref>)` for Clerk `for: "build-further"` jobs (`4.70 (b)`). */
+  buildFurtherContext?(scope: Scope, ref: string): Promise<string | null>;
+  /** Reads the user's messages in `chat` (for the Cast page's Prepare the understudy view `cast:prepare`). */
+  playerMessages?(scope: Scope): Promise<{ message: number; text: string }[]>;
+  /** Renders `cast.objections` setting and any undelivered objections for the Co-writer's next piece (`4.73 (d)`). */
+  coWriterObjections?(scope: Scope, preview: boolean): Promise<string | null>;
   log: Log;
 }
 
-/** The turn's own views an agent can be given by name (plan §5.4, §10.4, Appendix C; plan 3.2 §6.6: the scene digest and the ruleset's index), but the scene's. */
-const VIEWS = { storyBrief: "story:brief", sceneDigest: "story:scene-digest", due: "world:due", ruleset: "ruleset", rulesetIndex: "ruleset:index", reply: "turn:reply(saved)", result: "turn:result", mapDrawn: DRAWN_MAP } as const;
+/** The turn's own views an agent can be given by name (plan §5.4, §10.4, Appendix C; plan 3.2 §6.6: the scene digest and the ruleset's index; patch 4.01 §1: `turn:start`), but the scene's. */
+const VIEWS = { storyBrief: "story:brief", sceneDigest: "story:scene-digest", due: "world:due", books: "world:books", ruleset: "ruleset", rulesetIndex: "ruleset:index", reply: "turn:reply(saved)", result: "turn:result", mapDrawn: DRAWN_MAP, start: TURN_START_VIEW } as const;
 
 /** The field a view's layout shows its part for nothing by: set only when an agent is given that view by name with nothing in it. */
 const NONE = "none";
@@ -116,6 +155,107 @@ function nothing(layout: TemplatePart, fields: Fields = {}): string {
 
 /** The scene's state in full, with each place's map where `map` is named too: `world:scene(full)`, `world:scene(full, map)`. */
 const WORLD_SCENE = /^world:scene\(([^)]*)\)$/;
+
+/** The spot view (`world:spot`, `world:spot(<table or beat>)`, or comma-separated list of spots, task 4.68 (a)). */
+const WORLD_SPOT = /^world:spot(?:\(([^)]*)\))?$/;
+
+/** The promises view (`world:promises` or `world:promises(<where>)`, task 4.69 (f)). */
+const WORLD_PROMISES = /^world:promises(?:\(([^)]*)\))?$/;
+
+/** Single Promise delivery context (`world:promise(<ref>)`, task 4.70 (a)). */
+const WORLD_PROMISE_ONE = /^world:promise\(([^)]+)\)$/;
+
+/** Place build-further context (`world:build-further(<ref>)`, task 4.70 (b)). */
+const WORLD_BUILD_FURTHER = /^world:build-further\(([^)]+)\)$/;
+
+/** Minimal setting readers for the two off-screen dials shown on the GM's `world:due` view (task 4.68 (g)), avoiding a cross-zone import of `src/company/`. */
+const STEP_WORLD_SETTING: Setting = {
+  key: "offscreen.world",
+  default: "engine",
+  takes: { type: "oneOf", values: ["engine", "off"] as const },
+  perConnection: false,
+  name: "The world's own step",
+  about: "",
+  effect: "turn",
+};
+const STEP_REALITIES_SETTING: Setting = {
+  key: "offscreen.realities",
+  default: "rest",
+  takes: { type: "oneOf", values: ["engine", "rest"] as const },
+  perConnection: false,
+  name: "A reality where no principal stands",
+  about: "",
+  effect: "turn",
+};
+
+/** The reality a person stands in, present and not gone; else the one marked away to; null when none. */
+function personRealityId(state: StoreState, realities: readonly RealityListed[], person: string): string | null {
+  for (const listed of realities) {
+    const there = inReality(state, listed.id);
+    if (there === undefined) continue;
+    const e = there.world.entities[person];
+    if (e !== undefined && awayTo(e) === null && !isGone(there.world, person)) return listed.id;
+  }
+  const to = awayTo(state.world.entities[person]);
+  return to !== null && realities.some((r) => r.id === to) ? to : null;
+}
+
+/** The GM's `world:due` view: what falls due plus `world_step` / `world_step_off` and `reality_rests` / `reality_runs` (task 4.68 (g)). */
+async function dueView(r: Reading, agent: AgentRef): Promise<string | null> {
+  const world = await r.world(r.maps);
+  const lines = world?.state.sections.due;
+  if (world === null || lines === undefined) return null;
+  const { part } = world;
+  const said: ViewLine[] = lines.length > 0 ? lines : [{ kind: SECTION_NONE.due, depth: 0, fields: { minutes: world.ahead } }];
+  const dueText = said.flatMap((line) => wordLine(part, line) ?? []).join("\n");
+
+  const stepLines: ViewLine[] = [];
+  const read = readConfig(await portTexts(r.deps.files, r.scope), r.deps.log, [STEP_WORLD_SETTING, STEP_REALITIES_SETTING]);
+  const worldDial = read.value(STEP_WORLD_SETTING) as "engine" | "off";
+  const realitiesDial = read.value(STEP_REALITIES_SETTING) as "engine" | "rest";
+
+  const { store } = r.deps;
+  const { user, chat } = r.scope;
+  const u = store.user(user);
+  if (u.chat(chat) !== null) {
+    const turn = r.scope.turn ?? world.turn;
+    const state = (turn === null ? u.headFor(chat, agent.job ?? null) : agent.job === undefined ? u.stateAt(turn) : u.stateFor(turn, agent.job)).state;
+    const realities = realitiesOf(state, store.env.worlds);
+    if (realities.length > 1) {
+      const chats = chatLine(u, chat);
+      const record = CastRecord.read(store, user, castAt(u, chat, turn), agent.job ?? null);
+      const withPrincipal = new Set<string>();
+      for (const character of charactersOf(store.db, user, chats)) {
+        const casting = castingInForce(record, character);
+        if (casting?.as !== "principal") continue;
+        const rid = character.person === null ? null : personRealityId(state, realities, character.person);
+        withPrincipal.add(rid ?? realities[0]?.id ?? "");
+      }
+      for (const rel of realities) {
+        if (rel.scene || withPrincipal.has(rel.id)) continue;
+        const there = inReality(state, rel.id);
+        const doc = there === undefined ? undefined : store.env.worlds(there.world.revision);
+        const clock =
+          there !== undefined && doc !== undefined && clockRecorded(there)
+            ? formatClock(calendarOf(store.env.registry.context(doc, there.world).world), there.world.clock)
+            : null;
+        stepLines.push({
+          kind: realitiesDial === "engine" ? "reality_runs" : "reality_rests",
+          depth: 0,
+          fields: { name: rel.name, reality: rel.id, ...(clock !== null ? { clock } : {}) },
+        });
+      }
+    }
+  }
+  stepLines.push({ kind: worldDial === "engine" ? "world_step" : "world_step_off", depth: 0, fields: {} });
+  const stepText = stepLines.flatMap((line) => wordLine(part, line) ?? []).join("\n");
+
+  const fields: Record<string, string> = {};
+  if (dueText !== "") fields.due = dueText;
+  if (stepText !== "") fields.step = stepText;
+  if (Object.keys(fields).length === 0) return "";
+  return part.body.render(part.header, fields).trim();
+}
 
 /** Whether `ref` names the scene's state, and with its maps; null for any other name. */
 function sceneOf(ref: string): { maps: boolean } | null {
@@ -222,9 +362,75 @@ interface Reading {
   maps: boolean;
 }
 
+/** The Cast page press views: `cast:prepare` (understudy preparation) and `cast:known` / `cast:known(<names>)` (keeper knowledge review). */
+const CAST_PREPARE_VIEW = "cast:prepare";
+const CAST_KNOWN_VIEW = /^cast:known(?:\(([^)]*)\))?$/;
+
+/** Renders `cast:prepare`: who the user's character is (base/persona) + the player's own messages newest-first as lines by name. */
+async function castPrepareView(deps: EventsDeps, scope: Scope, agent: AgentRef): Promise<string> {
+  const u = deps.store.user(scope.user);
+  const chats = u.chat(scope.chat) !== null ? chatLine(u, scope.chat) : [scope.chat];
+  const chars = charactersOf(deps.store.db, scope.user, chats);
+  const userChar =
+    (agent.plays !== undefined ? findCharacter(deps.store.db, scope.user, chats, agent.plays) : null) ??
+    chars.find((c) => isUserCharacter(deps.store, scope.user, scope.chat, c)) ??
+    null;
+  const lines: string[] = [];
+  if (userChar !== null) {
+    lines.push(`# ${userChar.name} [${userChar.id}]`);
+    const base = baseOf(deps.store.db, scope.user, userChar.id, scope.chat);
+    for (const [part, ver] of base) {
+      if (ver.text.trim() !== "") lines.push(`## ${part}\n${ver.text.trim()}`);
+    }
+  }
+  const messages = (await deps.playerMessages?.(scope).catch(() => [])) ?? [];
+  if (messages.length > 0) {
+    lines.push("## Player messages (newest first)");
+    for (const m of [...messages].reverse()) {
+      const firstLine = m.text.replace(/\s+/g, " ").trim();
+      const snippet = firstLine.length > 180 ? `${firstLine.slice(0, 179)}…` : firstLine;
+      lines.push(`- message ${m.message}: ${snippet} (\`chat_read\` at ${m.message})`);
+    }
+  }
+  return lines.join("\n\n");
+}
+
+/** Renders `cast:known` or `cast:known(<names>)`: one person at a time, each recorded knowledge statement by id. */
+function castKnownView(deps: EventsDeps, scope: Scope, rawNames: string | undefined): string {
+  const u = deps.store.user(scope.user);
+  if (u.chat(scope.chat) === null) return "";
+  const chats = chatLine(u, scope.chat);
+  const record = CastRecord.read(deps.store, scope.user, castAt(u, scope.chat, scope.turn ?? null));
+  const requested = (rawNames ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => s !== "");
+  const targets =
+    requested.length === 0
+      ? charactersOf(deps.store.db, scope.user, chats)
+      : requested
+          .map((name) => findCharacter(deps.store.db, scope.user, chats, name))
+          .filter((c): c is NonNullable<typeof c> => c !== null);
+  const seen = new Set<string>();
+  const sections: string[] = [];
+  for (const c of targets) {
+    if (seen.has(c.id)) continue;
+    seen.add(c.id);
+    const known = record.of(c.id, "knowledge");
+    const items = known.map((k) => `- [${k.id}] ${typeof k.fields.text === "string" ? k.fields.text : JSON.stringify(k.fields)}`);
+    sections.push(`## ${c.name} [${c.id}]\n${items.length > 0 ? items.join("\n") : "- (no recorded knowledge)"}`);
+  }
+  return sections.join("\n\n");
+}
+
 /** The text of the turn's own view that `ref` names, null when nothing lays it out; undefined for a name that is none of the turn's own. */
-async function turnView(r: Reading, ref: string): Promise<string | null | undefined> {
+async function turnView(r: Reading, ref: string, agent: AgentRef, moment: AttachMoment): Promise<string | null | undefined> {
+  if (ref === CAST_PREPARE_VIEW) return await castPrepareView(r.deps, r.scope, agent);
+  const knownMatch = CAST_KNOWN_VIEW.exec(ref);
+  if (knownMatch !== null) return castKnownView(r.deps, r.scope, knownMatch[1]);
   switch (ref) {
+    case VIEWS.start:
+      return (await r.deps.turnStart?.(r.scope, agent, moment, r.guidance())) ?? null;
     case VIEWS.storyBrief: {
       const layout = await r.guidance().part(PARTS.storyBrief);
       if (layout?.format !== "template") return null;
@@ -235,7 +441,24 @@ async function turnView(r: Reading, ref: string): Promise<string | null | undefi
     case VIEWS.sceneDigest:
       return await sceneDigestView(r);
     case VIEWS.due:
-      return sectionOf(await r.world(r.maps), "due");
+      return await dueView(r, agent);
+    case VIEWS.books: {
+      const at = worldAt(r.deps, r.scope);
+      if (at === null) return null;
+      const ctx = r.deps.store.env.registry.context(at.doc, at.state.world);
+      const findings = bookFindingsOf(ctx);
+      if (findings.wrongAccountCharges.length === 0 && findings.outsidePayers.length === 0) return "";
+      const nameOf = (id: string): string => own(at.state.world.entities, id)?.name ?? id;
+      const money = (cents: number): string => formatMoney(Math.abs(cents), at.doc.currency);
+      const lines: string[] = [];
+      for (const c of findings.wrongAccountCharges) {
+        lines.push(`- [${c.id}] ${nameOf(c.payer)} paid ${money(c.cents)} (${c.memo || "charge"}) from ${nameOf(c.account)} (${c.owner ? `${nameOf(c.owner)}'s` : "another's"} account) — check with money_move`);
+      }
+      for (const o of findings.outsidePayers) {
+        lines.push(`- ${nameOf(o.party)} paid ${money(o.cents)} (${o.memo || "payment"}) from outside accounts (no accounts kept yet — use fill_in_detail)`);
+      }
+      return lines.join("\n");
+    }
     case VIEWS.ruleset:
       return rulesetView(r.deps, r.scope);
     case VIEWS.rulesetIndex:
@@ -253,8 +476,52 @@ async function turnView(r: Reading, ref: string): Promise<string | null | undefi
     case VIEWS.mapDrawn:
       return await drawnMap(r.deps, r.scope);
   }
+  const owedLane = parseTurnOwedView(ref);
+  if (owedLane !== null) return (await r.deps.turnOwed?.(r.scope, agent, owedLane, moment, r.guidance())) ?? null;
+  const staged = parseTurnStagedView(ref);
+  if (staged !== null) return (await r.deps.turnStaged?.(r.scope, staged.turn ?? r.scope.turn, r.guidance())) ?? null;
+  const replyPart = parseReplyPartView(ref);
+  if (replyPart !== null) return (await r.deps.replyPart?.(r.scope, agent, replyPart.part, moment, r.guidance())) ?? null;
+  const castBeat = parseCastBeatView(ref);
+  if (castBeat !== null) return (await r.deps.castBeat?.(r.scope, agent, castBeat.beat, moment, r.guidance())) ?? null;
   const halted = TURN_HALTED_ITEM.exec(ref)?.[1];
   if (halted !== undefined) return (await r.deps.haltedItem?.(r.scope, halted)) ?? null;
+  const spotMatch = WORLD_SPOT.exec(ref);
+  if (spotMatch !== null) {
+    const targets =
+      spotMatch[1] === undefined
+        ? []
+        : spotMatch[1]
+            .split(",")
+            .map((s) => s.trim())
+            .filter((s) => s !== "");
+    if (spotMatch[1] !== undefined && targets.length === 0) return null;
+    const block = await compiledSpot(r.deps, r.scope, r.guidance(), targets, {
+      ...(r.deps.spotOf !== undefined ? { spotOf: r.deps.spotOf } : {}),
+    });
+    return block === null ? null : block.text;
+  }
+  const promisesMatch = WORLD_PROMISES.exec(ref);
+  if (promisesMatch !== null) {
+    const where =
+      promisesMatch[1] === undefined
+        ? []
+        : promisesMatch[1]
+            .split(",")
+            .map((s) => s.trim())
+            .filter((s) => s !== "");
+    return await compiledPromises(r.deps, r.scope, r.guidance(), where, {
+      ...(r.deps.spotOf !== undefined ? { spotOf: r.deps.spotOf } : {}),
+    });
+  }
+  const promiseOneMatch = WORLD_PROMISE_ONE.exec(ref);
+  if (promiseOneMatch?.[1] !== undefined) {
+    return (await r.deps.promiseContext?.(r.scope, promiseOneMatch[1].trim())) ?? null;
+  }
+  const buildFurtherMatch = WORLD_BUILD_FURTHER.exec(ref);
+  if (buildFurtherMatch?.[1] !== undefined) {
+    return (await r.deps.buildFurtherContext?.(r.scope, buildFurtherMatch[1].trim())) ?? null;
+  }
   const scene = sceneOf(ref);
   return scene === null ? undefined : sectionOf(await r.world(scene.maps), "horizon");
 }
@@ -336,10 +603,10 @@ function groupOf(deps: EventsDeps, scope: Scope, agent: AgentRef): Group | null 
  * character and a group alike hold only what both would hold. Those on stage (`cast:stage(…)`, the cast area's) are never a character's
  * own, whatever a character is named.
  */
-function ownTo(deps: EventsDeps, scope: Scope, holder: { plays: string; definition?: string; job?: string }, ref: string): boolean {
+export function ownTo(deps: EventsDeps, scope: Scope, holder: { plays: string; definition?: string; job?: string }, ref: string): boolean {
   if (ref === LORE_KNOWN) return true;
   const named = CAST_NAMED.exec(ref)?.[1]?.trim();
-  if (named === undefined || named === "stage") return false;
+  if (named === undefined || named === "stage" || named === "beat") return false;
   const asCharacter = (): boolean => named === SELF || sameCharacter(deps, scope, named, holder.plays);
   const group = holder.definition === undefined || playsGroup({ definition: holder.definition }) ? groupNamed(deps, scope, holder.plays, holder.job) : null;
   const asGroup = group !== null && (named === MEMBERS || memberNamed(group, named) !== null);
@@ -401,7 +668,7 @@ function blockOf(name: string, text: string): ContextBlock {
 async function castNamed(deps: EventsDeps, scope: Scope, agent: AgentRef, ref: string, moment: AttachMoment, apart: readonly string[] = []): Promise<string | null> {
   const said = CAST_NAMED.exec(ref);
   const named = said?.[1]?.trim();
-  if (said?.[2] === undefined || named === undefined || named === "") return null;
+  if (said?.[2] === undefined || named === undefined || named === "" || named === "beat") return null;
   const names = viewNames(said[2]);
   const ensemble = playsGroup(agent);
   if (ensemble && named === MEMBERS) return await membersView(deps, scope, agent, names, moment, apart);
@@ -545,7 +812,7 @@ export async function givenViews(deps: EventsDeps, scope: Scope, agent: AgentRef
     try {
       // A preview hands nothing over, so the batch or plan it measures is held for nobody (plan 3.2 §6.3).
       const holder = moment.preview === true ? undefined : agent;
-      const mine = (await loreView(deps, scope, agent, ref, holder, inForce)) ?? (await turnView(reading, ref));
+      const mine = (await loreView(deps, scope, agent, ref, holder, inForce)) ?? (await turnView(reading, ref, agent, moment));
       out.push({ ref, text: mine !== undefined ? mine : ((await deps.views?.(scope, agent, ref, moment)) ?? (await castNamed(deps, scope, agent, ref, moment, apart))) });
     } catch (error) {
       deps.log.warn("What an agent was to be given by name could not be read.", { agent: agent.id, ref, error: error instanceof Error ? error.message : String(error) });
@@ -564,6 +831,7 @@ export interface Told {
 
 /** What else RPH told of a turn (`turn_told`): suggestions, attachments asked for, drops, the release and the end. */
 export function toldOf(db: Database, user: string, turn: string): Told[] {
+  if (db.query<{ n: number }, []>("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'turn_told'").get()?.n !== 1) return [];
   return db
     .query<{ kind: string; body: string; at: number }, [string, string]>("SELECT kind, body, at FROM turn_told WHERE user = ? AND turn = ? ORDER BY id")
     .all(user, turn)
@@ -635,6 +903,10 @@ export function turnEvents(deps: EventsDeps): TurnEvents {
     async attachments(at, agent, refs, moment) {
       // A preview started nobody: what it would hand over is measured and nothing of it is kept as given. A start's purpose is kept with it, in the moment.
       if (moment.preview !== true) await tell(at, "attachments", { agent, refs, moment });
+      if (moment.preview !== true && at.turn !== undefined && moment.reply !== undefined) {
+        deps.noteTellingWriter?.(at.user, at.turn, agent);
+        deps.notePartBeats?.(at.user, at.turn, moment.reply.part, moment.reply.beats);
+      }
       // RPE's own views are a chat's: a job of no chat is given only what a host's view gives by name (Build's, for its model jobs).
       if (at.chat === undefined) {
         const given: ContextBlock[] = [];
@@ -655,7 +927,14 @@ export function turnEvents(deps: EventsDeps): TurnEvents {
       const { handedBy } = moment;
       const asked = refs.flatMap(({ ref, own, from }) => (own || (handedBy !== undefined && from === "delegate" && !ownTo(deps, at, { plays: handedBy }, ref)) ? [] : [ref]));
       const given = await givenViews(deps, at, agent, asked, moment);
-      return given.flatMap(({ ref, text }) => (text === null ? [] : [blockOf(ref, text)]));
+      const blocks = given.flatMap(({ ref, text }) => (text === null ? [] : [blockOf(ref, text)]));
+      if (canonicalDefinitionName(agent.definition) === "co-writer" && deps.coWriterObjections !== undefined) {
+        const objText = await deps.coWriterObjections(at, moment.preview === true).catch(() => null);
+        if (objText !== null && objText.trim() !== "") {
+          blocks.push({ name: "cast:objections", text: objText.trim(), adds: true });
+        }
+      }
+      return blocks;
     },
     consent: (scope, grant) => keep(scope, "consent", grant.by, grant.topic, grant),
     gapCheck: (scope, check) => keep(scope, "gap-check", check.by, check.topic, check),
@@ -684,13 +963,16 @@ export function turnEvents(deps: EventsDeps): TurnEvents {
     async released(scope, release) {
       await tell(scope, "released", release);
     },
+    async picture(scope, picture) {
+      await tell(scope, "picture", picture);
+    },
     async ended(scope, outcome) {
       const turn = turnOf(scope);
       const run = deps.runs.running(scope.user, turn);
       if (run !== undefined) {
         run.status = outcome.status;
         run.ended = deps.now();
-        run.usage = outcome.usage;
+        run.usage = bestUsage(run.usage, outcome.usage);
         run.error = endedError(outcome, run.error);
       }
       await tell(scope, "ended", outcome);
@@ -726,6 +1008,16 @@ export function turnEvents(deps: EventsDeps): TurnEvents {
           const fields = { job: job.id, chat: scope.chat ?? null, turn: scope.turn ?? null, kind: job.check !== undefined ? "tag-check" : "job", agent: job.agent, state: job.state };
           if (job.state === "failed" || hit !== undefined) deps.log.warn(`A job ended ${hit !== undefined ? "at a limit" : job.state}: ${why}`, fields);
           else deps.log.info(`A job ended ${job.state}: ${why}`, fields);
+        }
+        // Owed work / delivery failure notice (`owed_failed` from `notices.md`, 4.58 (a), 4.69 (g)): keep what it recorded in force, leave the Promise/rest owed, and surface the notice.
+        if (job.state === "failed" && (job.owed === true || job.for === "owed" || job.for === "deliver") && scope.chat !== undefined && scope.turn !== undefined) {
+          const noticesPart = await loadGuidance(deps.files, { user: scope.user, chat: scope.chat, session: scope.session }).part(PARTS.notices).catch(() => undefined);
+          const whyText = job.report?.trim() || "failed";
+          const line = noticesPart?.format === "lines" ? noticesPart.line("owed_failed", { lane: job.key ?? job.agent, turn: scope.turn, why: whyText }) : undefined;
+          await tell(scope, "owed_failed", { job: job.id, lane: job.key ?? job.agent, turn: scope.turn, why: whyText, ...(line !== undefined ? { text: line } : {}) });
+          if (job.for === "deliver") {
+            await deps.onDeliveryFailed?.(scope.user, scope.turn, job);
+          }
         }
       }
       deps.jobTold(job);

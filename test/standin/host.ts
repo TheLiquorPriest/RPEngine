@@ -622,9 +622,14 @@ export class ExtensionHost {
    * Spindle's proxy (`spindle/worker-host.ts:4641-4741`): needs `cors_proxy`; the request goes through `safeFetch` (`safe-fetch.ts`) with Lumiverse's limits, 30 seconds on the host's clock until the body has ended and
    * 25 MiB of answer, loopback and private addresses allowed (`allowPrivate`), a JavaScript path or answer refused; the answer's body is read as text. A refusal reaches the worker as the error's own message.
    */
-  private async proxy(ext: Ext, url: string, init: { method: string; headers: Record<string, string>; body?: string }): Promise<ProxyAnswer> {
+  private async proxy(ext: Ext, url: string, init: { method: string; headers: Record<string, string>; body?: string; responseType?: "text" | "arraybuffer"; mediaType?: "image" | "audio" }): Promise<ProxyAnswer> {
     if (!ext.granted.has("cors_proxy")) throw new Error("Permission denied: cors_proxy — CORS proxy permission not granted");
     const res = await safeFetch(this, url, { method: init.method || "GET", headers: init.headers, ...(init.body !== undefined ? { body: init.body } : {}), timeoutMs: PROXY_TIMEOUT_MS, maxBytes: PROXY_MAX_BODY_BYTES, blockJavaScript: true });
+    if (init.responseType === "arraybuffer") {
+      const buf = new Uint8Array(await res.arrayBuffer());
+      if (buf.byteLength > PROXY_MAX_BODY_BYTES) throw new Error(`CORS proxy response too large (${buf.byteLength} bytes)`);
+      return { status: res.status, statusText: res.statusText, headers: Object.fromEntries(res.headers.entries()), body: Buffer.from(buf).toString("base64"), encoding: "base64" };
+    }
     return { status: res.status, statusText: res.statusText, headers: Object.fromEntries(res.headers.entries()), body: await readText(res, PROXY_MAX_BODY_BYTES) };
   }
 

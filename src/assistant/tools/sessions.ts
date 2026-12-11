@@ -4,8 +4,10 @@
 // placed after the chat's newest turn, exactly as the page's close is.
 
 import type { Carry, JsonValue } from "rp-harness/contract";
-import { oneOf, TEXT, WHOLE } from "../../iface/kit";
+import { oneOf, TEXT, TEXTS, WHOLE, YES_NO } from "../../iface/kit";
+import { resolveStandingSession } from "../../turn/housekeeping";
 import { sessionOps } from "../../turn/session-routes";
+import { shouldHideFigures, stripFigures } from "../figures";
 import { type AssistantCall, type AssistantFamily, receipt } from "../kit";
 import { pointedAnswer } from "../outline";
 import { plain } from "../plain";
@@ -16,6 +18,13 @@ const CARRY: readonly Carry[] = ["continuing", "records", "nothing"];
 
 function text(value: JsonValue | undefined): string {
   return typeof value === "string" ? value.trim() : "";
+}
+
+/** Reads a list of strings, also accepting a comma/newline-separated string when given as text (`4.01-means.md` §5.7). */
+function stringList(value: JsonValue | undefined): string[] {
+  if (Array.isArray(value)) return value.filter((v): v is string => typeof v === "string").map((v) => v.trim()).filter((v) => v !== "");
+  if (typeof value === "string") return value.split(/[\r\n,]+/).map((v) => v.trim()).filter((v) => v !== "");
+  return [];
 }
 
 /** The chat a tool `at` a chat works on: the kit never runs one without a chat. */
@@ -35,7 +44,10 @@ export const family: AssistantFamily = {
   tools: [
     {
       name: "sessions_list",
+      family: "turn-reads",
       tier: "read",
+      replay: "safe",
+      right: "sessions.read",
       at: "chat",
       properties: { after: TEXT, limit: WHOLE },
       required: [],
@@ -48,13 +60,18 @@ export const family: AssistantFamily = {
           const page = await opsOf(call).list(call.scope.user, chat, { ...(after === "" ? {} : { after }), ...(limit === undefined ? {} : { limit }) });
           const reply = call.reply();
           if (page.items.length === 0) return reply.line("sessions_none");
-          return reply.line("sessions_listed", { n: page.items.length, one: page.items.length === 1, more: page.next !== null }).data({ chat, items: plain(page.items), next: page.next });
+          const hide = await shouldHideFigures(call);
+          const itemsData = hide ? stripFigures(plain(page.items)) : plain(page.items);
+          return reply.line("sessions_listed", { n: page.items.length, one: page.items.length === 1, more: page.next !== null }).data({ chat, items: itemsData, next: page.next });
         });
       },
     },
     {
       name: "session_read",
+      family: "turn-reads",
       tier: "read",
+      replay: "safe",
+      right: "sessions.read",
       at: "chat",
       properties: { session: TEXT, carry: oneOf(CARRY) },
       required: ["session"],
@@ -63,10 +80,32 @@ export const family: AssistantFamily = {
         const chat = chatOf(call);
         return await refusing(call, async () => {
           const asked = CARRY.find((c) => c === args.carry);
-          const read = await opsOf(call).read(call.scope.user, chat, text(args.session), asked);
+          const rawSession = text(args.session);
+          const ops = opsOf(call);
+          const hide = await shouldHideFigures(call);
+          // Support both session id (`sess-...`) and standing session key/name (`@gm`, `@character:<id>`, played name).
+          let sessionId = rawSession;
+          let standingKey: string | null = null;
+          if (rawSession.startsWith("@") || !(await call.deps.turns().harness.sessions.get({ user: call.scope.user, chat, session: rawSession }))) {
+            const matched = await resolveStandingSession(call.deps.turns(), call.scope.user, chat, rawSession).catch(() => null);
+            if (matched !== null) {
+              sessionId = matched.view.session;
+              standingKey = matched.view.key;
+            }
+          }
+          const read = await ops.read(call.scope.user, chat, sessionId, asked);
+          const holding =
+            standingKey !== null || read.session.kind === "standing"
+              ? await ops.holding(call.scope.user, chat, standingKey ?? read.session.key ?? read.session.id).catch(() => null)
+              : null;
           const turns = read.session.turns;
           const compactions = read.compactions.length;
-          return call.reply().line("session_read", { session: read.session.id, kind: read.session.kind, state: read.session.state, turns, one: turns === 1, carry: read.carry, compactions, oneCompaction: compactions === 1 }).data({ chat, ...plainObject(read) });
+          const payload = { chat, ...plainObject(read), ...(holding === null ? {} : { holding: plain(holding) }) };
+          const outData = hide ? stripFigures(payload) : payload;
+          return call
+            .reply()
+            .line("session_read", { session: read.session.id, kind: read.session.kind, state: read.session.state, turns, one: turns === 1, carry: read.carry, compactions, oneCompaction: compactions === 1 })
+            .data(outData);
         });
       },
     },
@@ -146,6 +185,7 @@ export const family: AssistantFamily = {
     {
       name: "session_measurements",
       tier: "read",
+      replay: "safe",
       properties: { after: TEXT, limit: WHOLE },
       required: [],
       example: { limit: 20 },
@@ -161,6 +201,7 @@ export const family: AssistantFamily = {
     {
       name: "session_measurement",
       tier: "read",
+      replay: "safe",
       properties: { id: TEXT, at: TEXT, offset: WHOLE },
       required: ["id"],
       example: { id: "a-report-id" },
@@ -172,6 +213,119 @@ export const family: AssistantFamily = {
           const lines = { whole: "measurement_read", outline: "read_outline", piece: "read_piece", badPointer: "read_bad_pointer", nothingAt: "read_nothing_at" };
           const base = { id };
           return pointedAnswer(call.reply(), report, { at: text(args.at), offset: typeof args.offset === "number" && Number.isInteger(args.offset) ? args.offset : undefined, chars: call.settings.worldChars }, lines, base, base);
+        });
+      },
+    },
+    {
+      name: "session_say",
+      tier: "write",
+      at: "chat",
+      properties: { session: TEXT, text: TEXT, wake: YES_NO },
+      required: ["session", "text"],
+      example: { session: "@gm", text: "Keep the harbor quiet tonight.", wake: false },
+      async run(args, call) {
+        const chat = chatOf(call);
+        return await refusing(call, async () => {
+          const done = await opsOf(call).say(call.scope.user, chat, text(args.session), text(args.text), { wake: args.wake === true });
+          const reply = call.reply().data({ chat, ...plainObject(done) });
+          return receipt(reply, { changed: [`session:${done.key}`], changes: [] });
+        });
+      },
+    },
+    {
+      name: "session_tidy",
+      tier: "write",
+      at: "chat",
+      properties: { session: TEXT, how: oneOf(["ask", "hand"] as const), preview: YES_NO },
+      required: ["session"],
+      example: { session: "@gm", how: "ask", preview: true },
+      async run(args, call) {
+        const chat = chatOf(call);
+        return await refusing(call, async () => {
+          const how = args.how === "hand" ? "hand" : "ask";
+          const preview = args.preview === true;
+          const done = await opsOf(call).tidy(call.scope.user, chat, text(args.session), { how, preview });
+          const reply = call.reply().data({ chat, ...plainObject(done) });
+          return preview ? reply : receipt(reply, { changed: [`session:${done.key}`], changes: [] });
+        });
+      },
+    },
+    {
+      name: "session_let_go",
+      tier: "write",
+      at: "chat",
+      properties: { session: TEXT, names: TEXTS, handoff: YES_NO, note: TEXT, why: TEXT },
+      required: ["session"],
+      example: { session: "@gm", names: ["piece:t-1"], why: "Earlier turn is finished." },
+      async run(args, call) {
+        const chat = chatOf(call);
+        return await refusing(call, async () => {
+          const handoff = args.handoff === true;
+          const names = stringList(args.names);
+          const note = text(args.note);
+          const why = text(args.why);
+          const done = await opsOf(call).letGo(call.scope.user, chat, text(args.session), {
+            ...(handoff ? { handoff: true } : { names }),
+            ...(note === "" ? {} : { note }),
+            ...(why === "" ? {} : { why }),
+          });
+          const reply = call.reply().data({ chat, ...plainObject(done) });
+          if (!done.ok) return reply.fail();
+          return receipt(reply, { changed: [`session:${done.key}`], changes: [] });
+        });
+      },
+    },
+    {
+      name: "session_pause",
+      tier: "write",
+      at: "chat",
+      properties: { session: TEXT, go: YES_NO },
+      required: ["session"],
+      example: { session: "@gm", go: false },
+      async run(args, call) {
+        const chat = chatOf(call);
+        return await refusing(call, async () => {
+          const go = args.go === true;
+          const done = await opsOf(call).pauseStanding(call.scope.user, chat, text(args.session), { go });
+          const reply = call.reply().data({ chat, go, ...plainObject(done) });
+          return done.done ? receipt(reply, { changed: [`session:${done.key}`], changes: [] }) : reply;
+        });
+      },
+    },
+    {
+      name: "session_stop",
+      asks: true,
+      tier: "write",
+      at: "chat",
+      properties: { session: TEXT },
+      required: ["session"],
+      example: { session: "@gm" },
+      async run(args, call) {
+        const chat = chatOf(call);
+        return await refusing(call, async () => {
+          const done = await opsOf(call).stopStanding(call.scope.user, chat, text(args.session));
+          const reply = call.reply().data({ chat, ...plainObject(done) });
+          return done.done ? receipt(reply, { changed: [`session:${done.key}`], changes: [] }) : reply;
+        });
+      },
+    },
+    {
+      name: "sessions_housekeeping",
+      tier: "write",
+      at: "chat",
+      properties: { how: oneOf(["hand", "ask"] as const), preview: YES_NO },
+      required: [],
+      example: { how: "hand", preview: true },
+      async run(args, call) {
+        const chat = chatOf(call);
+        return await refusing(call, async () => {
+          const how = args.how === "ask" ? "ask" : "hand";
+          const preview = args.preview === true;
+          const done = await opsOf(call).housekeeping(call.scope.user, chat, { how, preview });
+          const reply = call.reply().data({ chat, ...plainObject(done) });
+          if (preview) return reply;
+          const changed = "results" in done ? done.results.map((r) => `session:${r.key}`) : [`chat:${chat}:sessions`];
+          return receipt(reply, { changed, changes: [] });
         });
       },
     },

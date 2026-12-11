@@ -16,6 +16,7 @@ const PATH_PROPERTIES = { path: TEXT } as const;
 const filesList: AssistantSpec = {
   name: "files_list",
   tier: "read",
+  replay: "safe",
   at: "level",
   properties: { folder: TEXT, search: TEXT, limit: WHOLE, after: TEXT },
   required: [],
@@ -39,6 +40,7 @@ const filesList: AssistantSpec = {
 const fileOpen: AssistantSpec = {
   name: "file_open",
   tier: "read",
+  replay: "safe",
   at: "level",
   properties: { ...PATH_PROPERTIES, line: WHOLE, lines: WHOLE, offset: WHOLE, length: WHOLE },
   required: ["path"],
@@ -138,6 +140,7 @@ const fileDelete: AssistantSpec = {
 const fileCompare: AssistantSpec = {
   name: "file_compare",
   tier: "read",
+  replay: "safe",
   at: "level",
   properties: { ...PATH_PROPERTIES, with: oneOf(["shipped", "update", "version"]), at: WHOLE },
   required: ["path"],

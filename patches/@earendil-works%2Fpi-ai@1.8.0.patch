@@ -1,0 +1,887 @@
+diff --git a/dist/utils/provider-env.d.ts b/dist/utils/provider-env.d.ts
+index a9388fcb1b3cf44da7de7b870635646409b79c29..3f06d9f5991d271c22d3b818682e7c315b9273ca 100644
+--- a/dist/utils/provider-env.d.ts
++++ b/dist/utils/provider-env.d.ts
+@@ -1,7 +1,16 @@
+ import type { ProviderEnv } from "../types.ts";
++/**
++ * Whether provider env lookups fall back to the process environment (process.env, then the Bun
++ * sandbox fallback) when the scoped env gives no value. On by default. An application that keeps
++ * every provider's configuration itself turns it off, so that no request, login or refresh reads
++ * an endpoint, a region, an account or a credential from the process environment: each value
++ * comes from the `env` it passes (`StreamOptions.env`, `AuthResult.env`) or is absent.
++ */
++export declare function setProviderEnvFallback(enabled: boolean): void;
+ /**
+  * Resolve a provider env value from scoped overrides, normal process.env, then
+- * the duplicated Bun sandbox fallback for direct pi-ai consumers.
++ * the duplicated Bun sandbox fallback for direct pi-ai consumers. The last two only while
++ * {@link setProviderEnvFallback} has not turned them off.
+  */
+ export declare function getProviderEnvValue(name: string, env?: ProviderEnv): string | undefined;
+ //# sourceMappingURL=provider-env.d.ts.map
+\ No newline at end of file
+diff --git a/dist/utils/provider-env.js b/dist/utils/provider-env.js
+index c50f7d233be7a6470a9e98bf4c85fa062065bf12..e79c972f51999228e1b6b1e7340cce729be611ca 100644
+--- a/dist/utils/provider-env.js
++++ b/dist/utils/provider-env.js
+@@ -31,11 +31,25 @@ function getBunSandboxEnvValue(name) {
+     }
+     return procEnvCache.get(name);
+ }
++let processEnvFallback = true;
++/**
++ * Whether provider env lookups fall back to the process environment (process.env, then the Bun
++ * sandbox fallback) when the scoped env gives no value. On by default. An application that keeps
++ * every provider's configuration itself turns it off, so that no request, login or refresh reads
++ * an endpoint, a region, an account or a credential from the process environment: each value
++ * comes from the `env` it passes (`StreamOptions.env`, `AuthResult.env`) or is absent.
++ */
++export function setProviderEnvFallback(enabled) {
++    processEnvFallback = enabled;
++}
+ /**
+  * Resolve a provider env value from scoped overrides, normal process.env, then
+- * the duplicated Bun sandbox fallback for direct pi-ai consumers.
++ * the duplicated Bun sandbox fallback for direct pi-ai consumers. The last two only while
++ * {@link setProviderEnvFallback} has not turned them off.
+  */
+ export function getProviderEnvValue(name, env) {
++    if (!processEnvFallback)
++        return env?.[name] || undefined;
+     return (env?.[name] ||
+         (typeof process !== "undefined" ? process.env[name] : undefined) ||
+         getBunSandboxEnvValue(name) ||
+diff --git a/dist/types.d.ts b/dist/types.d.ts
+index 3d11ef451d1a88367a662ebabea20e3947f4fd61..2359da71c496762dc1a2140b4c1f2d4211fd11ce 100644
+--- a/dist/types.d.ts
++++ b/dist/types.d.ts
+@@ -11,6 +11,7 @@ import type { OpenAIResponsesOptions } from "./api/openai-responses.ts";
+ import type { PiMessagesOptions } from "./api/pi-messages.ts";
+ import type { AnthropicMessagesCompat, BedrockCompat, GoogleCompat, MistralConversationsCompat, OpenAICompletionsCompat, OpenAIResponsesCompat, SystemOneCompat } from "./providers/compat-schema.ts";
+ import type { CacheRetention, ModelCost, ModelInputLimits, ModelInputModality, ModelPromptCache, ModelThinkingLevel, ThinkingLevel, ThinkingLevelMap } from "./providers/model-schema.ts";
++import type { EstimateOptions } from "./utils/estimate.ts";
+ import type { AssistantMessageDiagnostic } from "./utils/diagnostics.ts";
+ import type { AssistantMessageEventStream } from "./utils/event-stream.ts";
+ import type { ClientIdentity } from "./utils/identity.ts";
+@@ -44,6 +45,25 @@ export interface ProviderResponse {
+     status: number;
+     headers: Record<string, string>;
+ }
++/** A failed attempt of one provider request, as {@link ProviderRetry.decide} is asked about it. */
++export interface ProviderRequestFailure {
++    /** The HTTP status, where the provider answered with one. */
++    status?: number;
++    /** The response's headers; empty where none came. */
++    headers: Record<string, string>;
++    /** What the request threw. */
++    error: unknown;
++}
++/** A caller's policy for the retries inside one provider request (`ProviderRequestOptions.maxRetries`). */
++export interface ProviderRetry {
++    /**
++     * The delay in milliseconds before retry `retryIndex` (from 0) of a failed attempt, or `undefined` to fail with
++     * its error. Replaces the SDKs' own test and backoff, and `maxRetryDelayMs`, whole.
++     */
++    decide?: (failure: ProviderRequestFailure, retryIndex: number) => number | undefined | Promise<number | undefined>;
++    /** Sleeps `ms` before a retry, rejecting when `signal` aborts; default `setTimeout`. */
++    sleep?: (ms: number, signal: AbortSignal | undefined) => Promise<void>;
++}
+ /** Authentication, HTTP transport, and lifecycle callbacks shared by provider requests. */
+ export interface ProviderRequestOptions<TModel = Model<Api>> {
+     signal?: AbortSignal;
+@@ -164,6 +184,12 @@ export interface StreamOptions extends ProviderRequestOptions<Model<Api>> {
+      * For example, Anthropic uses `user_id` for abuse tracking and rate limiting.
+      */
+     metadata?: Record<string, unknown>;
++    /** Tokens always left for the answer when a thinking budget shares the response ceiling; default `MIN_ANSWER_TOKENS` (1024). */
++    minAnswerTokens?: number;
++    /** Ask a capable provider to return a durable handle and continue the request asynchronously. */
++    deferred?: boolean | {
++        window?: "15m" | "1h" | "24h";
++    };
+ }
+ export type ProviderStreamOptions = StreamOptions & Record<string, unknown>;
+ export interface DeferredFetchOptions extends ProviderRequestOptions<Model<Api>> {
+@@ -172,9 +198,14 @@ export interface DeferredFetchOptions extends ProviderRequestOptions<Model<Api>>
+      * Defaults to 0, which performs one status check.
+      */
+     wait?: number;
++    /** Optional session identifier for host routing. */
++    sessionId?: string;
+ }
+ /** Request options for best-effort deferred-response cancellation. */
+-export type DeferredCancelOptions = ProviderRequestOptions<Model<Api>>;
++export interface DeferredCancelOptions extends ProviderRequestOptions<Model<Api>> {
++    /** Optional session identifier for host routing. */
++    sessionId?: string;
++}
+ /**
+  * Maps known APIs to their full provider-specific stream option types.
+  * Type-only imports from API implementation modules are erased at emit, so
+@@ -258,6 +289,16 @@ export interface SimpleStreamOptions extends StreamOptions {
+     };
+     /** Custom token budgets for thinking levels (token-based providers only) */
+     thinkingBudgets?: ThinkingBudgets;
++    /**
++     * The room kept between a request's estimated input and its model's window when the reply's room is fitted to it:
++     * `max(tokens, ceil(input × share))`, kept only while it leaves at least `leastReply` for the reply, else `tokens`
++     * alone with the reply capped at `leastReply`. Absent fields: 4096 tokens, 0.15, 32768.
++     */
++    contextMargin?: {
++        tokens?: number;
++        share?: number;
++        leastReply?: number;
++    };
+ }
+ export type StreamFunction<TApi extends Api = Api, TOptions extends StreamOptions = StreamOptions> = (model: Model<TApi>, context: TranscriptContext, options?: TOptions) => AssistantMessageEventStream;
+ export type ImagesFunction<TOptions extends ImagesOptions = ImagesOptions> = (model: ImageModel<ImageApi>, context: ImagesContext, options?: TOptions) => Promise<AssistantImages>;
+@@ -333,6 +374,11 @@ export interface Usage {
+         total: number;
+         /** True when `total` is the billed cost reported by the provider. False when it is a catalog estimate; absent also means false. */
+         totalFromProvider?: boolean;
++        /**
++         * Of the calls summed here, those no price was known for: their tokens are counted and none of their cost; 1 on an
++         * answer whose model has no known price (a price of 0 is a price). Set by whoever knows it, such as the provider.
++         */
++        unpriced?: number;
+     };
+ }
+ export type StopReason = "pending" | "stop" | "length" | "toolUse" | "error" | "aborted" | "deferred";
+@@ -696,6 +742,8 @@ export interface Model<TApi extends Api> extends BaseModel<TApi> {
+     promptCache?: ModelPromptCache;
+     contextWindow: number;
+     maxTokens: number;
++    /** How this model's text and images are estimated (characters to a token, an image's characters); absent fields, pi-ai's defaults. */
++    estimate?: EstimateOptions;
+     /** Default sampling parameters for this model. See {@link StreamOptions.samplingParams}; per-request keys override these. */
+     samplingParams?: SamplingParams;
+     /** Sampling parameter overrides selected by the effective pi thinking level. */
+diff --git a/dist/utils/provider-retry.d.ts b/dist/utils/provider-retry.d.ts
+index 03afbea02d9e467fd9d618656522d345a5ecd405..f9984e2efc4e870246d9314027aa988fc0319ec6 100644
+--- a/dist/utils/provider-retry.d.ts
++++ b/dist/utils/provider-retry.d.ts
+@@ -1,5 +1,5 @@
+-import type { ProviderResponse } from "../types.ts";
+-interface ProviderRetryOptions {
++import type { ProviderResponse, ProviderRetry } from "../types.ts";
++interface ProviderRetryOptions extends ProviderRetry {
+     maxRetries?: number;
+     maxRetryDelayMs?: number;
+     signal?: AbortSignal;
+@@ -17,7 +17,8 @@ interface ProviderRetryOptions {
+  * request AbortSignal, so callers must invoke the SDK with `maxRetries: 0` and
+  * wrap the request with this helper. Provider-requested delays above
+  * `maxRetryDelayMs` fail immediately (60 seconds by default); set it to zero to
+- * disable the limit.
++ * disable the limit. A caller's `decide` replaces that policy whole: it is asked
++ * about every failed attempt while retries remain, and `maxRetryDelayMs` is not read.
+  */
+ export declare function retryProviderRequest<T>(request: () => Promise<T>, options?: ProviderRetryOptions): Promise<T>;
+ export {};
+diff --git a/dist/utils/provider-retry.js b/dist/utils/provider-retry.js
+index 649a6a9858ab9fb20b23cc84324f28d2cf808151..f6e5416ecc84ff9fb7701a191410df2d4443da4b 100644
+--- a/dist/utils/provider-retry.js
++++ b/dist/utils/provider-retry.js
+@@ -72,7 +72,8 @@ function abortableSleep(ms, signal) {
+  * request AbortSignal, so callers must invoke the SDK with `maxRetries: 0` and
+  * wrap the request with this helper. Provider-requested delays above
+  * `maxRetryDelayMs` fail immediately (60 seconds by default); set it to zero to
+- * disable the limit.
++ * disable the limit. A caller's `decide` replaces that policy whole: it is asked
++ * about every failed attempt while retries remain, and `maxRetryDelayMs` is not read.
+  */
+ export async function retryProviderRequest(request, options = {}) {
+     const maxRetries = options.maxRetries ?? 0;
+@@ -85,17 +86,36 @@ export async function retryProviderRequest(request, options = {}) {
+         catch (error) {
+             if (options.signal?.aborted)
+                 throw createAbortError();
+-            if (isProviderError(error) && error.status !== undefined) {
+-                const headers = error.headers ? headersToRecord(error.headers) : {};
++            const provider = isProviderError(error);
++            const headers = provider && error.headers ? headersToRecord(error.headers) : {};
++            if (provider && error.status !== undefined) {
+                 await options.onErrorResponse?.({ status: error.status, headers });
+             }
+-            if (retriesRemaining <= 0 || !isProviderError(error) || !isRetryableProviderError(error))
+-                throw error;
+-            if (error.status !== undefined && options.noRetryStatuses?.includes(error.status))
++            if (retriesRemaining <= 0)
+                 throw error;
+             const retryIndex = maxRetries - retriesRemaining;
++            let delayMs;
++            if (options.decide !== undefined) {
++                delayMs = await options.decide({ ...(provider && error.status !== undefined ? { status: error.status } : {}), headers, error }, retryIndex);
++                if (delayMs === undefined)
++                    throw error;
++            }
++            else {
++                if (!provider || !isRetryableProviderError(error))
++                    throw error;
++                if (error.status !== undefined && options.noRetryStatuses?.includes(error.status))
++                    throw error;
++                delayMs = getRetryDelayMs(error, retryIndex, options.maxRetryDelayMs);
++            }
+             retriesRemaining--;
+-            await abortableSleep(getRetryDelayMs(error, retryIndex, options.maxRetryDelayMs), options.signal);
++            try {
++                await (options.sleep ?? abortableSleep)(delayMs, options.signal);
++            }
++            catch (slept) {
++                if (options.signal?.aborted)
++                    throw createAbortError();
++                throw slept;
++            }
+         }
+     }
+ }
+diff --git a/dist/utils/retry.d.ts b/dist/utils/retry.d.ts
+index f59c2eca472e81072afe7eddf87c5823cffe50eb..9d9dc98720ea8ae9c98c034933661d5062792080 100644
+--- a/dist/utils/retry.d.ts
++++ b/dist/utils/retry.d.ts
+@@ -17,14 +17,32 @@ export interface RetryPolicy {
+ }
+ export declare const DEFAULT_MAX_AGENT_RETRY_DELAY_MS = 60000;
+ export declare function retryDelayMs(policy: Pick<RetryPolicy, "baseDelayMs" | "maxAgentDelayMs">, attempt: number): number;
++/**
++ * What {@link retryAssistantCall} reads of an answer: why it stopped, and its error's words where it failed. Every other
++ * field is handed back as the call gave it, so an answer of any kind that says these two is tried again (an
++ * `AssistantMessage`, an `AssistantImages`). Its `stopReason` must be able to say `"aborted"`: an abort during a backoff is
++ * handed back as the last answer with that reason and without its `errorMessage`.
++ */
++export interface RetryableAnswer {
++    stopReason: string;
++    errorMessage?: string;
++}
+ /** Optional callbacks emitted by {@link retryAssistantCall} around each retry. */
+-export interface RetryCallbacks {
++export interface RetryCallbacks<T extends RetryableAnswer = AssistantMessage> {
+     /** Emitted before the backoff sleep of each retry attempt (1-indexed). */
+     onRetryScheduled?: (attempt: number, maxAttempts: number, delayMs: number, errorMessage: string) => void | Promise<void>;
+     /** Emitted after the backoff sleep, immediately before the retried call starts. */
+     onRetryAttemptStart?: () => void | Promise<void>;
+     /** Emitted once when the loop ends: success if a later call completed normally. */
+     onRetryFinished?: (success: boolean, attempt: number, finalError?: string) => void | Promise<void>;
++    /**
++     * Decides each retry in place of {@link isRetryableAssistantError} and {@link retryDelayMs}: the delay before the
++     * retry `attempt` (1-indexed) in milliseconds, or `undefined` to return `response`. Still bounded by
++     * `policy.maxRetries`.
++     */
++    decide?: (response: T, attempt: number) => number | undefined | Promise<number | undefined>;
++    /** Sleeps `ms` before a retry, rejecting when `signal` aborts; default `setTimeout`. */
++    sleep?: (ms: number, signal: AbortSignal | undefined) => Promise<void>;
+ }
+ /**
+  * Run a single assistant-producing call with bounded retry on transient errors.
+@@ -44,7 +62,7 @@ export interface RetryCallbacks {
+  * When `policy` is undefined or disabled, the first response is returned unchanged
+  * (equivalent to calling `produce()` directly).
+  */
+-export declare function retryAssistantCall(produce: () => Promise<AssistantMessage>, policy: RetryPolicy | undefined, signal: AbortSignal | undefined, callbacks?: RetryCallbacks): Promise<AssistantMessage>;
++export declare function retryAssistantCall<T extends RetryableAnswer = AssistantMessage>(produce: () => Promise<T>, policy: RetryPolicy | undefined, signal: AbortSignal | undefined, callbacks?: RetryCallbacks<T>): Promise<T>;
+ /**
+  * Classifies whether a failed assistant message looks like a transient provider
+  * or transport error, so callers can decide if the last assistant turn should be
+@@ -55,4 +73,9 @@ export declare function retryAssistantCall(produce: () => Promise<AssistantMessa
+  * before restarting the assistant turn.
+  */
+ export declare function isRetryableAssistantError(message: AssistantMessage): boolean;
++/**
++ * Whether a provider's error text says a usage, quota, plan or billing limit was reached: a failure that resets after
++ * hours or needs the account changed, which no retry helps.
++ */
++export declare function isProviderLimitError(errorMessage: string): boolean;
+ //# sourceMappingURL=retry.d.ts.map
+\ No newline at end of file
+diff --git a/dist/utils/retry.js b/dist/utils/retry.js
+index 10ac5feffddd8868480fda78440995e11df5c8bc..db04507b97e4192ba642c755b04b9a90d937e1a3 100644
+--- a/dist/utils/retry.js
++++ b/dist/utils/retry.js
+@@ -207,6 +207,8 @@ function sleep(ms, signal) {
+  */
+ export async function retryAssistantCall(produce, policy, signal, callbacks) {
+     const maxAttempts = policy?.enabled ? policy.maxRetries : 0;
++    const decide = callbacks?.decide;
++    const pause = callbacks?.sleep ?? sleep;
+     let attempt = 0;
+     let lastRetry;
+     for (;;) {
+@@ -223,24 +225,26 @@ export async function retryAssistantCall(produce, policy, signal, callbacks) {
+                 await callbacks?.onRetryFinished?.(true, lastRetry.attempt);
+             return response;
+         }
++        // The caller's decision, where it gives one, stands for the classifier and the backoff.
++        const decided = attempt < maxAttempts && decide !== undefined ? await decide(response, attempt + 1) : undefined;
+         // Non-retryable, or budget exhausted: return the final error message.
+-        if (attempt >= maxAttempts || !isRetryableAssistantError(response)) {
++        if (attempt >= maxAttempts || (decide !== undefined ? decided === undefined : !isRetryableAssistantError(response))) {
+             if (lastRetry)
+                 await callbacks?.onRetryFinished?.(false, lastRetry.attempt, response.errorMessage);
+             return response;
+         }
+         attempt++;
+         lastRetry = { attempt, errorMessage: response.errorMessage || "Unknown error" };
+-        const delayMs = retryDelayMs(policy, attempt);
++        const delayMs = decided ?? retryDelayMs(policy, attempt);
+         await callbacks?.onRetryScheduled?.(attempt, maxAttempts, delayMs, lastRetry.errorMessage);
+         // Normalize aborts during retry backoff to the same AssistantMessage shape as
+         // provider stream aborts, so callers do not need to care when cancellation happened.
+         try {
+-            await sleep(delayMs, signal);
++            await pause(delayMs, signal);
+         }
+         catch (error) {
+             await callbacks?.onRetryFinished?.(false, attempt, lastRetry.errorMessage);
+-            if (error instanceof RetrySleepAbortError) {
++            if (error instanceof RetrySleepAbortError || signal?.aborted) {
+                 const { errorMessage: _errorMessage, ...rest } = response;
+                 return { ...rest, stopReason: "aborted" };
+             }
+@@ -262,8 +266,15 @@ export function isRetryableAssistantError(message) {
+     if (message.stopReason !== "error" || !message.errorMessage)
+         return false;
+     const errorMessage = message.errorMessage;
+-    if (NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN.test(errorMessage))
++    if (isProviderLimitError(errorMessage))
+         return false;
+     return RETRYABLE_PROVIDER_ERROR_PATTERN.test(errorMessage);
+ }
++/**
++ * Whether a provider's error text says a usage, quota, plan or billing limit was reached: a failure that resets after
++ * hours or needs the account changed, which no retry helps.
++ */
++export function isProviderLimitError(errorMessage) {
++    return NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN.test(errorMessage);
++}
+ //# sourceMappingURL=retry.js.map
+\ No newline at end of file
+diff --git a/dist/api/anthropic-messages.js b/dist/api/anthropic-messages.js
+index e54a4db070ccad890d530adf8fcda5e8acc31cd9..8d61bfcded99e71a5a78eef3e2b5dab67842f459 100644
+--- a/dist/api/anthropic-messages.js
++++ b/dist/api/anthropic-messages.js
+@@ -19,7 +19,7 @@ import { getSystemMessageText, renderSystemMessageUpdate } from "../utils/text.j
+ import { getCurrentTools, getInitialSystemMessage, resolveTranscript, } from "../utils/transcript.js";
+ import { getJsonSchemaToolParameters, prefersJsonSchemaStrictSampling, resolveJsonSchemaStrictSampling, } from "./constrained-sampling.js";
+ import { buildCopilotDynamicHeaders, hasCopilotVisionInput } from "./github-copilot-headers.js";
+-import { adjustMaxTokensForThinking, buildBaseOptions, clampMaxTokensToContext } from "./simple-options.js";
++import { adjustMaxTokensForThinking, buildBaseOptions, clampMaxTokensToContext, clampThinkingBudgetToAnswerRoom } from "./simple-options.js";
+ import { hasExceededStrictToolLimits, isStrictToolLimitErrorMessage, markStrictToolLimitsExceeded, } from "./strict-tool-limits.js";
+ import { splitErrorToolResultImages, transformMessages } from "./transform-messages.js";
+ /**
+@@ -862,13 +862,13 @@ export const streamSimple = (model, context, options) => {
+     }
+     // Undefined means the caller did not request an output cap; let the helper use the model cap.
+     // Do not coerce to 0 here, or the thinking budget would become the entire max_tokens value.
+-    const adjusted = adjustMaxTokensForThinking(base.maxTokens, model.maxTokens, options.reasoning, options.thinkingBudgets);
+-    const maxTokens = clampMaxTokensToContext(model, context, adjusted.maxTokens);
++    const adjusted = adjustMaxTokensForThinking(base.maxTokens, model.maxTokens, options.reasoning, options.thinkingBudgets, options.minAnswerTokens);
++    const maxTokens = clampMaxTokensToContext(model, context, adjusted.maxTokens, options.contextMargin);
+     return stream(model, context, {
+         ...base,
+         maxTokens,
+         thinkingEnabled: true,
+-        thinkingBudgetTokens: Math.min(adjusted.thinkingBudget, Math.max(0, maxTokens - 1024)),
++        thinkingBudgetTokens: clampThinkingBudgetToAnswerRoom(adjusted.thinkingBudget, maxTokens, options.minAnswerTokens),
+     });
+ };
+ function isOAuthToken(apiKey) {
+diff --git a/dist/api/bedrock-converse-stream.js b/dist/api/bedrock-converse-stream.js
+index 127be2f783b1ef1c0e7e655e451bb9809f3c1fe9..967f405651bb0a40b1e1f1021698125ba1be4041 100644
+--- a/dist/api/bedrock-converse-stream.js
++++ b/dist/api/bedrock-converse-stream.js
+@@ -16,7 +16,7 @@ import { ToolCallArgumentsStream } from "../utils/streaming-json.js";
+ import { getSystemMessageText } from "../utils/text.js";
+ import { collapseSystemMessages, getCurrentTools, getInitialSystemMessage, withoutInitialSystemMessage, } from "../utils/transcript.js";
+ import { getJsonSchemaToolParameters, prefersJsonSchemaStrictSampling, resolveJsonSchemaStrictSampling, } from "./constrained-sampling.js";
+-import { adjustMaxTokensForThinking, buildBaseOptions, clampMaxTokensToContext, clampReasoning, } from "./simple-options.js";
++import { adjustMaxTokensForThinking, buildBaseOptions, clampMaxTokensToContext, clampReasoning, clampThinkingBudgetToAnswerRoom, } from "./simple-options.js";
+ import { hasExceededStrictToolLimits, isStrictToolLimitErrorMessage, markStrictToolLimitsExceeded, } from "./strict-tool-limits.js";
+ import { splitErrorToolResultImages, transformMessages } from "./transform-messages.js";
+ const EMPTY_TEXT_PLACEHOLDER = "<empty>";
+@@ -450,15 +450,15 @@ export const streamSimple = (model, context, options) => {
+         }
+         // Undefined means the caller did not request an output cap; let the helper use the model cap.
+         // Do not coerce to 0 here, or the thinking budget would become the entire maxTokens value.
+-        const adjusted = adjustMaxTokensForThinking(base.maxTokens, model.maxTokens, options.reasoning, options.thinkingBudgets);
+-        const maxTokens = clampMaxTokensToContext(model, context, adjusted.maxTokens);
++        const adjusted = adjustMaxTokensForThinking(base.maxTokens, model.maxTokens, options.reasoning, options.thinkingBudgets, options.minAnswerTokens);
++        const maxTokens = clampMaxTokensToContext(model, context, adjusted.maxTokens, options.contextMargin);
+         return stream(model, context, {
+             ...base,
+             maxTokens,
+             reasoning: options.reasoning,
+             thinkingBudgets: {
+                 ...(options.thinkingBudgets || {}),
+-                [clampReasoning(options.reasoning)]: Math.min(adjusted.thinkingBudget, Math.max(0, maxTokens - 1024)),
++                [clampReasoning(options.reasoning)]: clampThinkingBudgetToAnswerRoom(adjusted.thinkingBudget, maxTokens, options.minAnswerTokens),
+             },
+         });
+     }
+diff --git a/dist/api/openai-completions.js b/dist/api/openai-completions.js
+index add29251fd9bef7ff0b15d151328905548f24f40..0a45eafa72354096e0e7a977f095732545e72600 100644
+--- a/dist/api/openai-completions.js
++++ b/dist/api/openai-completions.js
+@@ -701,7 +701,7 @@ function resolveClampedThinkingBudget(model, options, params) {
+     if (!options?.reasoningEffort || !model.reasoning)
+         return undefined;
+     const ceiling = params.max_tokens ?? params.max_completion_tokens ?? model.maxTokens;
+-    const budget = clampThinkingBudgetToAnswerRoom(thinkingBudgetForLevel(options.reasoningEffort, options.thinkingBudgets), ceiling);
++    const budget = clampThinkingBudgetToAnswerRoom(thinkingBudgetForLevel(options.reasoningEffort, options.thinkingBudgets), ceiling, options.minAnswerTokens);
+     return budget > 0 ? budget : undefined;
+ }
+ function buildChatTemplateValues(model, options, values, thinkingBudget) {
+diff --git a/dist/api/simple-options.d.ts b/dist/api/simple-options.d.ts
+index ae328766e609bc0390b31687c86ecc9d2c637a09..a773cacf4a1dab0050f33e98f77d12af9564ac10 100644
+--- a/dist/api/simple-options.d.ts
++++ b/dist/api/simple-options.d.ts
+@@ -1,6 +1,15 @@
+ import type { Api, Model, ModelThinkingLevel, SamplingParams, SimpleStreamOptions, StreamOptions, ThinkingBudgets, ThinkingLevel, TranscriptContext } from "../types.ts";
+-/** Fit maxTokens into the context window, leaving room for the input being counted higher than estimated. */
+-export declare function clampMaxTokensToContext(model: Model<Api>, context: TranscriptContext, maxTokens: number): number;
++/** The room kept between the estimated input and the window by default (`SimpleStreamOptions.contextMargin`). */
++export declare const DEFAULT_CONTEXT_MARGIN: {
++    readonly tokens: 4096;
++    readonly share: 0.15;
++    readonly leastReply: 32768;
++};
++/**
++ * Fit maxTokens into the context window, leaving room for the input being counted higher than estimated. The input is
++ * estimated as the model's `estimate` says; `margin` the caller's (`SimpleStreamOptions.contextMargin`).
++ */
++export declare function clampMaxTokensToContext(model: Model<Api>, context: TranscriptContext, maxTokens: number, margin?: SimpleStreamOptions["contextMargin"]): number;
+ export declare function resolveSamplingParams(model: Model<Api>, thinkingLevel: ModelThinkingLevel, requestParams?: SamplingParams): SamplingParams | undefined;
+ export declare function buildBaseOptions(model: Model<Api>, context: TranscriptContext, options?: SimpleStreamOptions, apiKey?: string): StreamOptions;
+ /** Tokens always left for the answer when a thinking budget shares the response ceiling. */
+@@ -8,9 +17,9 @@ export declare const MIN_ANSWER_TOKENS = 1024;
+ export declare const DEFAULT_THINKING_BUDGETS: ThinkingBudgets;
+ export declare function clampReasoning(effort: ThinkingLevel | undefined): Exclude<ThinkingLevel, "xhigh" | "max"> | undefined;
+ export declare function thinkingBudgetForLevel(reasoningLevel: ThinkingLevel, customBudgets?: ThinkingBudgets): number;
+-/** Cap a thinking budget so at least MIN_ANSWER_TOKENS remain under a shared response ceiling. */
+-export declare function clampThinkingBudgetToAnswerRoom(thinkingBudget: number, ceiling: number): number;
+-export declare function adjustMaxTokensForThinking(baseMaxTokens: number | undefined, modelMaxTokens: number, reasoningLevel: ThinkingLevel, customBudgets?: ThinkingBudgets): {
++/** Cap a thinking budget so at least `minAnswerTokens` (default MIN_ANSWER_TOKENS) remain under a shared response ceiling. */
++export declare function clampThinkingBudgetToAnswerRoom(thinkingBudget: number, ceiling: number, minAnswerTokens?: number): number;
++export declare function adjustMaxTokensForThinking(baseMaxTokens: number | undefined, modelMaxTokens: number, reasoningLevel: ThinkingLevel, customBudgets?: ThinkingBudgets, minAnswerTokens?: number): {
+     maxTokens: number;
+     thinkingBudget: number;
+ };
+diff --git a/dist/api/simple-options.js b/dist/api/simple-options.js
+index a119bf912008e77ec051af6d9701e24c9f2b468b..6bf94604a7aa67fd8d32872648de0d2322fea025 100644
+--- a/dist/api/simple-options.js
++++ b/dist/api/simple-options.js
+@@ -1,23 +1,36 @@
+ import { clampThinkingLevel } from "../models.js";
+ import { estimateContextTokens } from "../utils/estimate.js";
+-const CONTEXT_SAFETY_TOKENS = 4096;
+-// OpenRouter counts the input with its own tokenizer and rejects input + max_tokens above the
+-// window before routing. It counted prose up to 12% above the provider's count (#10497).
+-const CONTEXT_SAFETY_RATIO = 0.15;
+-// The 15% margin is kept only while it leaves at least this much output. Otherwise (a nearly full
+-// large window, or any small window such as a 32k local model) only the fixed margin is kept, and
+-// output is capped at this size so an OpenRouter overcount still fits for a while before compaction.
+-const MIN_OUTPUT_WITH_RATIO_MARGIN = 32768;
++/** The room kept between the estimated input and the window by default (`SimpleStreamOptions.contextMargin`). */
++export const DEFAULT_CONTEXT_MARGIN = {
++    tokens: 4096,
++    // OpenRouter counts the input with its own tokenizer and rejects input + max_tokens above the
++    // window before routing. It counted prose up to 12% above the provider's count (#10497).
++    share: 0.15,
++    // The 15% margin is kept only while it leaves at least this much output. Otherwise (a nearly full
++    // large window, or any small window such as a 32k local model) only the fixed margin is kept, and
++    // output is capped at this size so an OpenRouter overcount still fits for a while before compaction.
++    leastReply: 32768,
++};
+ const MIN_MAX_TOKENS = 1;
+-/** Fit maxTokens into the context window, leaving room for the input being counted higher than estimated. */
+-export function clampMaxTokensToContext(model, context, maxTokens) {
++/** A margin's field where it is a number of 0 or more, else its default. */
++function marginOf(margin, field) {
++    const given = margin?.[field];
++    return typeof given === "number" && Number.isFinite(given) && given >= 0 ? given : DEFAULT_CONTEXT_MARGIN[field];
++}
++/**
++ * Fit maxTokens into the context window, leaving room for the input being counted higher than estimated. The input is
++ * estimated as the model's `estimate` says; `margin` the caller's (`SimpleStreamOptions.contextMargin`).
++ */
++export function clampMaxTokensToContext(model, context, maxTokens, margin) {
+     if (model.contextWindow <= 0)
+         return Math.max(MIN_MAX_TOKENS, maxTokens);
+-    const input = estimateContextTokens(context).tokens;
+-    const margin = Math.max(CONTEXT_SAFETY_TOKENS, Math.ceil(input * CONTEXT_SAFETY_RATIO));
+-    let room = model.contextWindow - input - margin;
+-    if (room < MIN_OUTPUT_WITH_RATIO_MARGIN) {
+-        room = Math.min(MIN_OUTPUT_WITH_RATIO_MARGIN, model.contextWindow - input - CONTEXT_SAFETY_TOKENS);
++    const tokens = marginOf(margin, "tokens");
++    const leastReply = marginOf(margin, "leastReply");
++    const input = estimateContextTokens(context, model.estimate).tokens;
++    const kept = Math.max(tokens, Math.ceil(input * marginOf(margin, "share")));
++    let room = model.contextWindow - input - kept;
++    if (room < leastReply) {
++        room = Math.min(leastReply, model.contextWindow - input - tokens);
+     }
+     return Math.min(maxTokens, Math.max(MIN_MAX_TOKENS, room));
+ }
+@@ -33,7 +46,7 @@ export function buildBaseOptions(model, context, options, apiKey) {
+     return {
+         temperature: options?.temperature,
+         samplingParams,
+-        maxTokens: clampMaxTokensToContext(model, context, options?.maxTokens ?? model.maxTokens),
++        maxTokens: clampMaxTokensToContext(model, context, options?.maxTokens ?? model.maxTokens, options?.contextMargin),
+         signal: options?.signal,
+         telemetry: options?.telemetry,
+         apiKey: apiKey || options?.apiKey,
+@@ -53,6 +66,8 @@ export function buildBaseOptions(model, context, options, apiKey) {
+         maxRetryDelayMs: options?.maxRetryDelayMs,
+         metadata: options?.metadata,
+         env: options?.env,
++        minAnswerTokens: options?.minAnswerTokens,
++        ...(options?.deferred !== undefined ? { deferred: options.deferred } : {}),
+     };
+ }
+ /** Tokens always left for the answer when a thinking budget shares the response ceiling. */
+@@ -71,17 +86,21 @@ export function thinkingBudgetForLevel(reasoningLevel, customBudgets) {
+     const level = clampReasoning(reasoningLevel);
+     return budgets[level];
+ }
+-/** Cap a thinking budget so at least MIN_ANSWER_TOKENS remain under a shared response ceiling. */
+-export function clampThinkingBudgetToAnswerRoom(thinkingBudget, ceiling) {
+-    return Math.min(thinkingBudget, Math.max(0, ceiling - MIN_ANSWER_TOKENS));
++/** The tokens always left for the answer: `minAnswerTokens` where it is a number of 0 or more, else `MIN_ANSWER_TOKENS`. */
++function answerRoomOf(minAnswerTokens) {
++    return typeof minAnswerTokens === "number" && Number.isFinite(minAnswerTokens) && minAnswerTokens >= 0 ? minAnswerTokens : MIN_ANSWER_TOKENS;
++}
++/** Cap a thinking budget so at least `minAnswerTokens` (default MIN_ANSWER_TOKENS) remain under a shared response ceiling. */
++export function clampThinkingBudgetToAnswerRoom(thinkingBudget, ceiling, minAnswerTokens) {
++    return Math.min(thinkingBudget, Math.max(0, ceiling - answerRoomOf(minAnswerTokens)));
+ }
+ export function adjustMaxTokensForThinking(
+ // Undefined means no explicit caller cap. Use the model cap and fit thinking inside it.
+-baseMaxTokens, modelMaxTokens, reasoningLevel, customBudgets) {
++baseMaxTokens, modelMaxTokens, reasoningLevel, customBudgets, minAnswerTokens) {
+     let thinkingBudget = thinkingBudgetForLevel(reasoningLevel, customBudgets);
+     const maxTokens = baseMaxTokens === undefined ? modelMaxTokens : Math.min(baseMaxTokens + thinkingBudget, modelMaxTokens);
+     if (maxTokens <= thinkingBudget) {
+-        thinkingBudget = clampThinkingBudgetToAnswerRoom(thinkingBudget, maxTokens);
++        thinkingBudget = clampThinkingBudgetToAnswerRoom(thinkingBudget, maxTokens, minAnswerTokens);
+     }
+     return { maxTokens, thinkingBudget };
+ }
+diff --git a/dist/utils/estimate.d.ts b/dist/utils/estimate.d.ts
+index 6dcca6eff16b95b83e047a6e27b65d9d7694bf2c..838af521e47b21d4674b0a29b2f197d209c8141d 100644
+--- a/dist/utils/estimate.d.ts
++++ b/dist/utils/estimate.d.ts
+@@ -1,4 +1,24 @@
+ import type { ImageContent, Message, TextContent, TranscriptContext, Usage } from "../types.ts";
++/** Characters to a token where an estimate is given none (`EstimateOptions.charsPerToken`). */
++export declare const DEFAULT_CHARS_PER_TOKEN = 3.5;
++/** Characters an image is counted as where an estimate is given none (`EstimateOptions.imageChars`). */
++export declare const DEFAULT_IMAGE_CHARS = 4800;
++/**
++ * How text and images are estimated: the characters that make a token, and what an image is counted as, in characters or
++ * in tokens. A model gives its own (`Model.estimate`); a field that is absent, or not a number in range, takes the default.
++ */
++export interface EstimateOptions {
++    /** Characters to a token, above 0; default `DEFAULT_CHARS_PER_TOKEN`. */
++    charsPerToken?: number;
++    /** Characters an image is counted as, 0 or more; default `DEFAULT_IMAGE_CHARS`. */
++    imageChars?: number;
++    /**
++     * Tokens an image is counted as, a whole number of 0 or more, whatever `charsPerToken` is. Where given, it stands over
++     * `imageChars` in a count of tokens: a message's text is counted at `charsPerToken`, rounded up, and each image's tokens
++     * are added. `estimateMessageChars` still counts an image as `imageChars`.
++     */
++    imageTokens?: number;
++}
+ export interface ContextUsageEstimate {
+     /** Estimated total context tokens. */
+     tokens: number;
+@@ -10,8 +30,16 @@ export interface ContextUsageEstimate {
+     lastUsageIndex: number | null;
+ }
+ export declare function calculateContextTokens(usage: Usage): number;
+-export declare function estimateTextTokens(text: string): number;
+-export declare function estimateTextAndImageContentTokens(content: string | Array<TextContent | ImageContent>): number;
+-export declare function estimateMessageTokens(message: Message): number;
+-export declare function estimateContextTokens(context: TranscriptContext | readonly Message[]): ContextUsageEstimate;
++/** The tokens of `chars` characters of text: for an application that knows a text's length and not the text (a file's size, the sum of a request's parts). */
++export declare function estimateCharsTokens(chars: number, options?: EstimateOptions): number;
++export declare function estimateTextTokens(text: string, options?: EstimateOptions): number;
++export declare function estimateTextAndImageContentTokens(content: string | Array<TextContent | ImageContent>, options?: EstimateOptions): number;
++/**
++ * The characters a message is estimated from: its text, its thinking, a call's name and arguments as JSON, a system
++ * message's text and the tools it adds and removes as JSON, an image as `imageChars`. An application that measures a
++ * model's characters to a token from its usage divides these by the tokens reported.
++ */
++export declare function estimateMessageChars(message: Message, options?: EstimateOptions): number;
++export declare function estimateMessageTokens(message: Message, options?: EstimateOptions): number;
++export declare function estimateContextTokens(context: TranscriptContext | readonly Message[], options?: EstimateOptions): ContextUsageEstimate;
+ //# sourceMappingURL=estimate.d.ts.map
+\ No newline at end of file
+diff --git a/dist/utils/estimate.js b/dist/utils/estimate.js
+index 45be26d820bb38ab85340e7afb8cb4682db2e6b7..90f6f29a0f2f62e6f06ed9757c14f2bfe68507b9 100644
+--- a/dist/utils/estimate.js
++++ b/dist/utils/estimate.js
+@@ -1,6 +1,23 @@
+ import { getSystemMessageText } from "./text.js";
+-const CHARS_PER_TOKEN = 3.5;
+-const ESTIMATED_IMAGE_CHARS = 4800;
++/** Characters to a token where an estimate is given none (`EstimateOptions.charsPerToken`). */
++export const DEFAULT_CHARS_PER_TOKEN = 3.5;
++/** Characters an image is counted as where an estimate is given none (`EstimateOptions.imageChars`). */
++export const DEFAULT_IMAGE_CHARS = 4800;
++/** `options.charsPerToken` where it is a number above 0, else the default. */
++function charsPerTokenOf(options) {
++    const given = options?.charsPerToken;
++    return typeof given === "number" && Number.isFinite(given) && given > 0 ? given : DEFAULT_CHARS_PER_TOKEN;
++}
++/** `options.imageChars` where it is a number of 0 or more, else the default. */
++function imageCharsOf(options) {
++    const given = options?.imageChars;
++    return typeof given === "number" && Number.isFinite(given) && given >= 0 ? given : DEFAULT_IMAGE_CHARS;
++}
++/** `options.imageTokens` where it is a whole number of 0 or more, else undefined (an image then counts as `imageChars`). */
++function imageTokensOf(options) {
++    const given = options?.imageTokens;
++    return typeof given === "number" && Number.isInteger(given) && given >= 0 ? given : undefined;
++}
+ export function calculateContextTokens(usage) {
+     return usage.totalTokens || usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
+ }
+@@ -12,31 +29,41 @@ function safeJsonStringify(value) {
+         return "[unserializable]";
+     }
+ }
+-function estimateTextAndImageContentChars(content) {
++function estimateTextAndImageContentChars(content, options) {
+     if (typeof content === "string")
+         return content.length;
+     let chars = 0;
+     for (const block of content)
+-        chars += block.type === "text" ? block.text.length : ESTIMATED_IMAGE_CHARS;
++        chars += block.type === "text" ? block.text.length : imageCharsOf(options);
+     return chars;
+ }
+-export function estimateTextTokens(text) {
+-    return Math.ceil(text.length / CHARS_PER_TOKEN);
++/** The tokens of `chars` characters of text: for an application that knows a text's length and not the text (a file's size, the sum of a request's parts). */
++export function estimateCharsTokens(chars, options) {
++    return Math.ceil(chars / charsPerTokenOf(options));
+ }
+-export function estimateTextAndImageContentTokens(content) {
+-    return Math.ceil(estimateTextAndImageContentChars(content) / CHARS_PER_TOKEN);
++export function estimateTextTokens(text, options) {
++    return estimateCharsTokens(text.length, options);
+ }
+-export function estimateMessageTokens(message) {
++export function estimateTextAndImageContentTokens(content, options) {
++    const imageTokens = imageTokensOf(options);
++    if (imageTokens === undefined || typeof content === "string")
++        return Math.ceil(estimateTextAndImageContentChars(content, options) / charsPerTokenOf(options));
++    // An image counted in tokens: the text's tokens, and each image's beside them, whatever the characters to a token.
+     let chars = 0;
+-    if (message.role === "system") {
+-        return (estimateTextTokens(getSystemMessageText(message)) +
+-            estimateToolsTokens(message.toolsAdded) +
+-            estimateToolsTokens(message.toolsRemoved));
++    let images = 0;
++    for (const block of content) {
++        if (block.type === "text")
++            chars += block.text.length;
++        else
++            images += 1;
+     }
+-    if (message.role === "user")
+-        return estimateTextAndImageContentTokens(message.content);
+-    if (message.role === "toolResult")
+-        return estimateTextAndImageContentTokens(message.content);
++    return estimateCharsTokens(chars, options) + images * imageTokens;
++}
++function toolsChars(tools) {
++    return !tools || tools.length === 0 ? 0 : safeJsonStringify(tools).length;
++}
++function assistantChars(message) {
++    let chars = 0;
+     for (const block of message.content) {
+         if (block.type === "text") {
+             chars += block.text.length;
+@@ -48,7 +75,32 @@ export function estimateMessageTokens(message) {
+             chars += block.name.length + safeJsonStringify(block.arguments).length;
+         }
+     }
+-    return Math.ceil(chars / CHARS_PER_TOKEN);
++    return chars;
++}
++/**
++ * The characters a message is estimated from: its text, its thinking, a call's name and arguments as JSON, a system
++ * message's text and the tools it adds and removes as JSON, an image as `imageChars`. An application that measures a
++ * model's characters to a token from its usage divides these by the tokens reported.
++ */
++export function estimateMessageChars(message, options) {
++    if (message.role === "system")
++        return getSystemMessageText(message).length + toolsChars(message.toolsAdded) + toolsChars(message.toolsRemoved);
++    if (message.role === "user" || message.role === "toolResult")
++        return estimateTextAndImageContentChars(message.content, options);
++    return assistantChars(message);
++}
++export function estimateMessageTokens(message, options) {
++    const charsPerToken = charsPerTokenOf(options);
++    if (message.role === "system") {
++        return (estimateTextTokens(getSystemMessageText(message), options) +
++            Math.ceil(toolsChars(message.toolsAdded) / charsPerToken) +
++            Math.ceil(toolsChars(message.toolsRemoved) / charsPerToken));
++    }
++    if (message.role === "user")
++        return estimateTextAndImageContentTokens(message.content, options);
++    if (message.role === "toolResult")
++        return estimateTextAndImageContentTokens(message.content, options);
++    return Math.ceil(assistantChars(message) / charsPerToken);
+ }
+ function getLastAssistantUsageInfo(messages) {
+     let latestPrefixTimestamp = Number.NEGATIVE_INFINITY;
+@@ -71,25 +123,20 @@ function getLastAssistantUsageInfo(messages) {
+     }
+     return usageInfo;
+ }
+-export function estimateContextTokens(context) {
++export function estimateContextTokens(context, options) {
+     const messages = "messages" in context ? context.messages : context;
+     const usageInfo = getLastAssistantUsageInfo(messages);
+     if (usageInfo) {
+         const usageTokens = calculateContextTokens(usageInfo.usage);
+         let trailingTokens = 0;
+         for (let i = usageInfo.index + 1; i < messages.length; i++) {
+-            trailingTokens += estimateMessageTokens(messages[i]);
++            trailingTokens += estimateMessageTokens(messages[i], options);
+         }
+         return { tokens: usageTokens + trailingTokens, usageTokens, trailingTokens, lastUsageIndex: usageInfo.index };
+     }
+     let tokens = 0;
+     for (const message of messages)
+-        tokens += estimateMessageTokens(message);
++        tokens += estimateMessageTokens(message, options);
+     return { tokens, usageTokens: 0, trailingTokens: tokens, lastUsageIndex: null };
+ }
+-function estimateToolsTokens(tools) {
+-    if (!tools || tools.length === 0)
+-        return 0;
+-    return estimateTextTokens(safeJsonStringify(tools));
+-}
+ //# sourceMappingURL=estimate.js.map
+\ No newline at end of file
+diff --git a/dist/models.js b/dist/models.js
+index 47387260b0b5d21c25934c8e78f42fe21c80aa30..68c3a9fd714d83765e418d5a6c03df3a31e2ced5 100644
+--- a/dist/models.js
++++ b/dist/models.js
+@@ -12,6 +12,8 @@ export { ModelsError } from "./auth/resolve.js";
+ export { AI_TELEMETRY_SCHEMA } from "./telemetry.js";
+ export { getModelType, isModelType } from "./utils/model-operations.js";
+ const KNOWN_MODEL_TYPES = { chat: true, image: true, classifier: true };
++/** The usage a picture call's or a classification's span ends with where its provider reported none. */
++const NO_USAGE = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+ /** Models from stores and remote sources may have types that only newer versions know. */
+ function hasKnownModelType(model) {
+     return Object.hasOwn(KNOWN_MODEL_TYPES, getModelType(model));
+@@ -506,6 +508,13 @@ class ModelsImpl {
+         await provider.cancelDeferred(requestModel, handle, requestOptions);
+     }
+     async generateImages(model, context, options) {
++        // Observed as a request is: a `pi.ai.request` span with its stop, usage and cost.
++        const observed = observeModelRequest(model, options, false);
++        const result = await this.#generateImages(model, context, options);
++        observed.onResult({ ...result, usage: result.usage ?? NO_USAGE });
++        return result;
++    }
++    async #generateImages(model, context, options) {
+         try {
+             assertImageModel(model);
+             const provider = this.requireProvider(model);
+@@ -520,6 +529,13 @@ class ModelsImpl {
+         }
+     }
+     async classify(model, context, options) {
++        // Observed as a request is: a `pi.ai.request` span with its stop, usage and cost.
++        const observed = observeModelRequest(model, options, false);
++        const result = await this.#classify(model, context, options);
++        observed.onResult({ ...result, usage: result.usage ?? NO_USAGE });
++        return result;
++    }
++    async #classify(model, context, options) {
+         try {
+             assertClassifierModel(model);
+             assertClassifierInputSupported(model, context);
+diff --git a/dist/cache-warming.d.ts b/dist/cache-warming.d.ts
+index d93b9ade9a913dc14e1822349fa7a301c7a23ef0..fadca41b409b1b8a1e710709c2c247828074bc6a 100644
+--- a/dist/cache-warming.d.ts
++++ b/dist/cache-warming.d.ts
+@@ -48,6 +48,15 @@ export declare function isCacheWarmingReplayable(model: Model<Api>, options: Sim
+  * conversation's provider thread state (the refresh repeats the last request).
+  */
+ export declare function getCacheWarmingRequestOptions<T extends SimpleStreamOptions>(options: T, signal: AbortSignal): T;
++/**
++ * What a host may give in place of the numbers this module fixes: the least expected saving at which a refresh is sent
++ * (`CACHE_WARMING_MINIMUM_EXPECTED_SAVINGS` when absent), and the chance of a real request while the agent sits idle
++ * (`CACHE_WARMING_IDLE_CONTINUATION_PROBABILITY` when absent).
++ */
++export interface CacheWarmingOptions {
++    minimumExpectedSavings?: number;
++    idleContinuationProbability?: number;
++}
+ /** Decide whether refreshing the cache entry of a `promptTokens`-token request pays for itself in `phase`. */
+-export declare function evaluateCacheWarming(model: Model<Api>, promptTokens: number, phase: CacheWarmingPhase): CacheWarmingDecision;
++export declare function evaluateCacheWarming(model: Model<Api>, promptTokens: number, phase: CacheWarmingPhase, options?: CacheWarmingOptions): CacheWarmingDecision;
+ //# sourceMappingURL=cache-warming.d.ts.map
+\ No newline at end of file
+diff --git a/dist/cache-warming.js b/dist/cache-warming.js
+index a8d20590fee1d1adc82dae66230c92bc9d03620c..13d65be74ef342e43f7f012b3a7278127489e9ea 100644
+--- a/dist/cache-warming.js
++++ b/dist/cache-warming.js
+@@ -49,12 +49,12 @@ export function getCacheWarmingRequestOptions(options, signal) {
+     return { ...options, maxTokens: 1, disableContinuation: true, maxRetries: 0, signal };
+ }
+ /** Decide whether refreshing the cache entry of a `promptTokens`-token request pays for itself in `phase`. */
+-export function evaluateCacheWarming(model, promptTokens, phase) {
++export function evaluateCacheWarming(model, promptTokens, phase, options) {
+     const cacheHitCost = price(model, { cacheRead: promptTokens });
+     const cacheMissCost = price(model, model.cost.cacheWrite > 0 ? { cacheWrite: promptTokens } : { input: promptTokens });
+     const warmCost = price(model, { cacheRead: promptTokens, output: 1 });
+     const missCost = Math.max(0, cacheMissCost - cacheHitCost);
+-    const continuationProbability = phase === "idle" ? CACHE_WARMING_IDLE_CONTINUATION_PROBABILITY : 1;
++    const continuationProbability = phase === "idle" ? (options?.idleContinuationProbability ?? CACHE_WARMING_IDLE_CONTINUATION_PROBABILITY) : 1;
+     const economicsAvailable = promptTokens > 0 && (cacheHitCost > 0 || cacheMissCost > 0);
+     const expectedSavings = continuationProbability * missCost - warmCost;
+     return {
+@@ -64,7 +64,7 @@ export function evaluateCacheWarming(model, promptTokens, phase) {
+         continuationProbability,
+         expectedSavings,
+         economicsAvailable,
+-        action: expectedSavings >= CACHE_WARMING_MINIMUM_EXPECTED_SAVINGS ? "warm" : "stop",
++        action: expectedSavings >= (options?.minimumExpectedSavings ?? CACHE_WARMING_MINIMUM_EXPECTED_SAVINGS) ? "warm" : "stop",
+     };
+ }
+ function price(model, tokens) {
+diff --git a/dist/api/openai-decisions.js b/dist/api/openai-decisions.js
+index b8ddef0302d7535ba4229434be121151dc77f870..1349b632e16e25a2a2ef5b51f2e4e1bdffe5acbb 100644
+--- a/dist/api/openai-decisions.js
++++ b/dist/api/openai-decisions.js
+@@ -7,7 +7,7 @@ import { isRecord, parseClassifierUsage, postClassifierRequest, requiredNumber,
+  * The state is sent as JSON text. With images, the input becomes one user message with the state
+  * as `input_text` followed by `input_image` data URLs. Questions map to Decisions types:
+  * `choice` to `choice`, `score` to `score`, and `bool` to `predicate`. Predicates have no
+- * criteria field, so the meanings of true and false are appended to the instructions.
++ * criteria field, so the meanings of true and false are appended to the instructions as given.
+  *
+  * Only OpenAI API keys work: Sign in with ChatGPT tokens are rejected on this route.
+  */
+@@ -15,10 +15,7 @@ const LABEL = "OpenAI Decisions";
+ /** The endpoint accepts at most this many image parts per request. */
+ const MAX_IMAGES = 128;
+ function predicateInstructions(question) {
+-    const meanings = [
+-        question.criteria.true ? `True means: ${question.criteria.true}` : "",
+-        question.criteria.false ? `False means: ${question.criteria.false}` : "",
+-    ].filter(Boolean);
++    const meanings = [question.criteria.true, question.criteria.false].filter(Boolean);
+     return meanings.length > 0 ? `${question.instructions}\n\n${meanings.join("\n")}` : question.instructions;
+ }
+ function wireQuestion(name, question) {

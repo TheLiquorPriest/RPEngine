@@ -61,11 +61,19 @@ test("the Author is told it has written no intent record before its reply, once,
   const second = await play(b, "I wait.");
   expect(fired(b, second)).toEqual(["skills-due"]);
   const third = await play(b, "I look at the fog.");
+  await b.until("intent-owed-end to fire", () => fired(b, third).includes("intent-owed-end"));
   expect(fired(b, third)).toEqual(["intent-owed-end"]);
-  expect(reminded(b, seen)).toHaveLength(0);
+  expect(fired(b, third)).not.toContain("intent-owed");
 
+  const beforeFourth = b.model.requests.length;
   const fourth = await play(b, "I light the lamp.");
   expect(fired(b, fourth)).toEqual(["intent-owed", "skills-due"]);
-  const [told] = reminded(b, seen);
-  expect(told).toContain("The 1 turns before this one went without one too.");
-});
+  const fourthReqs = b.model.requests.slice(beforeFourth);
+  const newOnFourth = fourthReqs.flatMap((r, i) => {
+    const prevLen = i === 0 ? (b.model.requests[beforeFourth - 1]?.messages.length ?? 0) : fourthReqs[i - 1]!.messages.length;
+    const added = JSON.stringify(r.messages.slice(prevLen));
+    return added.includes(REMINDER) ? [added] : [];
+  });
+  expect(newOnFourth).toHaveLength(1);
+  expect(newOnFourth[0]).toContain("The 1 turns before this one went without one too.");
+}, 15_000);

@@ -14,17 +14,23 @@
 // not written again: the answer names that item and says it stands. Its receipt (plan §5.2) is each
 // operation's number, its op and the id it wrote under.
 
-import type { AgentRef, JsonObject, JsonValue } from "rp-harness/contract";
-import type { Reply } from "../iface/kit";
-import { MARKS, type Provenance, provenanceData, provenanceLeniently, type Stamp, stampOf } from "../iface/source";
+import type { AgentRef, CallLane, JsonObject, JsonValue } from "rp-harness/contract";
+import { readList } from "rp-harness/helpers";
+import { NUMBER, OBJECT, oneOf, type Reply, TEXT, TEXTS, YES_NO } from "../iface/kit";
+import { classifyStoryOp, improviseBoxFlags, summarizeNear } from "../iface/improvise";
+import { isStoryMakingOp, isStoryNearLook, localNearSearch, NEAR_STORY_OPS, type NearAsk, type NearResult, renderNear } from "../iface/near";
+import { formatWasValue, isLaterTurn, laterPathContext, type OverwriteHit, reportOverwrites } from "../iface/replaced-later";
+import { emitImprovisedLine, PROVENANCE_PROPERTIES, type Provenance, provenanceData, provenanceLeniently, type Stamp, stampOf } from "../iface/source";
 import { type Fields, type Lines, textOf } from "../iface/texts";
 import { DRAFT_TIERS } from "../shared/ledger";
 import { isRecord } from "../shared/json";
 import { jsonEqual } from "../shared/json-patch";
+import { sessionDisplayName } from "../shared/session-name";
 import { type Lane, STANDINGS, type Standing, type TreeView } from "../store";
 import { questRefOf } from "../quests/read";
 import { allSpans, itemView, nearIds, placeRefOf, recordOr, STORY_DEFAULTS, type StoryCall, type StoryClock, storyClock, type StoryToolSpec, treeOf, valueView } from "./kit";
-import { keyedItemId, recordStory, type StoryItem, type StoryOverlayWrite, type StoryPart, type StoryRecord, type StoryRecorded, type StoryWrite } from "./record";
+import { storyAt } from "./path";
+import { keyedItemId, recordStory, type StoryItem, type StoryOverlayWrite, type StoryPart, StoryRecord, type StoryRecorded, type StoryWrite } from "./record";
 
 /** The lane every operation of the tool writes to. */
 export const STORY_LANE: Lane = "story";
@@ -46,6 +52,8 @@ interface OpDef {
 }
 
 export const THREAD_KINDS = ["question", "promise", "setup"] as const;
+export const THREAD_ENDS = ["stands", "put_back", "let_go"] as const;
+export type ThreadEnd = (typeof THREAD_ENDS)[number];
 export const PLAYER_KINDS = ["enjoys", "avoids", "pacing", "request", "line"] as const;
 
 const DROP = { drop: "flag", why: "text" } as const;
@@ -63,13 +71,13 @@ const OPS: readonly OpDef[] = [
     args: { title: "text", place: "text", time: "text", who: "names", purpose: "text", tension: "text", wants: "text", ends: "text", summary: "text", from: "message", to: "message", close: "flag", ...DROP },
   },
   { name: "beat", part: "beat", finds: "new-or-id", args: { text: "text", who: "names", place: "text", quests: "names", time: "text", message: "message", from: "message", to: "message", ...DROP }, needs: ["text"] },
-  { name: "thread", part: "thread", finds: "new-or-id", args: { text: "text", kind: THREAD_KINDS, state: "text", stakes: "text", who: "names", payoff: "text", hot: "flag", close: "flag", ...DROP }, needs: ["text"] },
+  { name: "thread", part: "thread", finds: "new-or-id", args: { text: "text", kind: THREAD_KINDS, state: "text", stakes: "text", who: "names", payoff: "text", hot: "flag", close: "flag", by: "text", end: THREAD_ENDS, told: "flag", ...DROP }, needs: ["text"] },
   { name: "arc", part: "arc", finds: "arc", args: { began: "text", stands: "text", next: "text", ...DROP } },
   { name: "player", part: "player", finds: "new-or-id", args: { text: "text", kind: PLAYER_KINDS, ...DROP }, needs: ["text"] },
   { name: "future", part: "future", finds: "new-or-id", args: { text: "text", tier: "tier", due: "due", standing: STANDINGS, who: "names", place: "text", close: "flag", ...DROP }, needs: ["text"] },
   { name: "canon", part: "canon", finds: "new-or-id", args: { text: "text", who: "names", message: "message", ...DROP }, needs: ["text"] },
   { name: "retcon", part: "retcon", finds: "new-or-id", args: { text: "text", why: "text", of: "item", drop: "flag" }, needs: ["text"] },
-  { name: "record", part: "record", finds: "record", args: { intent: "text", decided: "text", why: "text", rulings: "text", consents: "text", next: "text", turn: "text" } },
+  { name: "record", part: "record", finds: "record", args: { intent: "text", decided: "text", why: "text", rulings: "text", next: "text", turn: "text" } },
 ];
 
 /** The operation that writes no story item: it hands the lore lane's overlay its note. */
@@ -80,15 +88,62 @@ export const STORY_OPERATIONS: readonly string[] = [...OPS.map((o) => o.name), O
 
 const BY_NAME: ReadonlyMap<string, OpDef> = new Map(OPS.map((o) => [o.name, o]));
 
-/** The arguments an operation may carry, in the order the tool's file lists them. */
-const RECORD_ARGUMENTS = ["op", "id", "new", "text", "title", "summary", "who", "place", "quests", "time", "message", "from", "to", "purpose", "tension", "wants", "ends", "kind", "state", "stakes", "payoff", "hot", "began", "stands", "next", "tier", "due", "standing", "source", "precision", "tone", "rules", "role", "of", "intent", "decided", "rulings", "consents", "turn", "entry", "close", "drop", "why"] as const;
+const NAMES: JsonObject = { anyOf: [TEXTS, TEXT] };
+const MESSAGE_REF: JsonObject = { anyOf: [TEXT, { type: "integer", minimum: 0 }] };
+const WORDS_OR_SHAPED: JsonObject = { anyOf: [TEXT, TEXTS, OBJECT] };
 
 /**
- * The arguments an operation may carry, each once, whichever operations read it. None holds back a
- * value: the file says what each is, and this code reads each in whatever shape it comes, so the
- * harness never refuses a call for what it carries.
+ * The arguments an operation may carry, each with its JSON schema so RPH/Pi checks types and fixed
+ * choices before the tool runs; unknown keys stay open so an operation reports what it did not read.
  */
-export const RECORD_PROPERTIES: Record<string, JsonObject> = Object.fromEntries(RECORD_ARGUMENTS.map((name) => [name, {}]));
+export const RECORD_PROPERTIES: Record<string, JsonObject> = {
+  op: oneOf(STORY_OPERATIONS),
+  id: TEXT,
+  new: YES_NO,
+  text: TEXT,
+  title: TEXT,
+  summary: TEXT,
+  who: NAMES,
+  place: TEXT,
+  quests: NAMES,
+  time: TEXT,
+  message: MESSAGE_REF,
+  from: MESSAGE_REF,
+  to: MESSAGE_REF,
+  purpose: TEXT,
+  tension: TEXT,
+  wants: WORDS_OR_SHAPED,
+  ends: WORDS_OR_SHAPED,
+  kind: oneOf([...THREAD_KINDS, ...PLAYER_KINDS]),
+  state: TEXT,
+  stakes: TEXT,
+  payoff: TEXT,
+  hot: YES_NO,
+  by: TEXT,
+  end: oneOf(THREAD_ENDS),
+  told: YES_NO,
+  near: YES_NO,
+  began: TEXT,
+  stands: TEXT,
+  next: TEXT,
+  tier: { type: "integer", enum: [...DRAFT_TIERS] },
+  due: { anyOf: [TEXT, NUMBER] },
+  standing: PROVENANCE_PROPERTIES.standing as JsonObject,
+  source: PROVENANCE_PROPERTIES.source as JsonObject,
+  precision: PROVENANCE_PROPERTIES.precision as JsonObject,
+  tone: TEXT,
+  rules: TEXT,
+  role: TEXT,
+  of: TEXT,
+  intent: TEXT,
+  decided: TEXT,
+  rulings: TEXT,
+  turn: TEXT,
+  entry: TEXT,
+  close: YES_NO,
+  drop: YES_NO,
+  why: TEXT,
+};
 
 /** Something an operation says that cannot be read: the answers' line that says so, and its fields. */
 export interface Unread {
@@ -172,7 +227,8 @@ function takesOf(op: string): { reads: string[]; needs: string[]; newNeeds: stri
   if (op === OVERLAY) return { reads: ["entry", "text"], needs: ["entry", "text"], newNeeds: [] };
   const def = BY_NAME.get(op) as OpDef;
   const finding = def.finds === "new-or-id" || def.finds === "record" ? ["id"] : def.finds === "span" ? ["id", "new"] : def.finds === "arc" ? ["who"] : [];
-  return { reads: [...new Set([...finding, ...Object.keys(def.args)])], needs: def.finds === "arc" ? ["who"] : [], newNeeds: [...(def.needs ?? [])] };
+  const near = NEAR_STORY_OPS.has(op) ? ["near"] : [];
+  return { reads: [...new Set([...finding, ...near, ...Object.keys(def.args)])], needs: def.finds === "arc" ? ["who"] : [], newNeeds: [...(def.needs ?? [])] };
 }
 
 /** One argument read as its kind, in any shape that says it; undefined when it is not given. */
@@ -191,7 +247,7 @@ function readArg(r: Reading, n: number, op: string, field: string, kind: Kind, s
       return text === "" || text === "[]" || text === "{}" ? undefined : text;
     }
     case "names": {
-      const list = Array.isArray(said) ? said : [said];
+      const list = readList(said) ?? [said];
       if (!list.every((x) => typeof x === "string" || typeof x === "number")) return unreadable([], "names");
       const names = list.map((x) => String(x).trim()).filter((x) => x !== "");
       return names.length === 0 ? undefined : names;
@@ -281,14 +337,20 @@ const RECORD_ID = keyedItemId("record", "");
 /** What a write carries to the store: its provenance as a change keeps it; none where the writer's own stands. */
 const stampOn = (prov: Provenance | undefined): { stamp?: Stamp } => (prov === undefined ? {} : { stamp: stampOf(prov) });
 
-/** The marks and lines an operation's provenance carries into the answer: the write was made all the same. */
-function provenanceLines(reply: Reply, n: number, op: string, prov: Provenance | undefined): void {
-  if (prov === undefined) return;
-  for (const mark of prov.marks) reply.mark(mark);
-  const fields = { n, op };
-  if (prov.marks.includes(MARKS.unsourced)) reply.line("unsourced", fields);
-  if (prov.marks.includes(MARKS.noGapCheck)) reply.line("invented_unchecked", fields);
-  if (prov.marks.includes(MARKS.noConsent)) reply.line("invented_unconsented", fields);
+/** The lines an operation's provenance carries into the answer: emits `improvised` (with `raised`/`asked` flags) when recorded as improvised. */
+function provenanceLines(
+  reply: Reply,
+  call: StoryCall,
+  n: number,
+  op: string,
+  given: JsonObject,
+  prov: Provenance | undefined,
+  by?: string,
+): { kind: ReturnType<typeof classifyStoryOp>; box: ReturnType<typeof improviseBoxFlags>["box"] } {
+  const kind = classifyStoryOp(op, given);
+  const flags = improviseBoxFlags(call.deps.improvise?.boxes, kind);
+  emitImprovisedLine(reply, n, op, prov, by, { raised: flags.raised, asked: flags.asked });
+  return { kind, box: flags.box };
 }
 
 /**
@@ -342,6 +404,9 @@ function readOp(r: Reading, n: number, raw: JsonValue): OpRead {
     else if (got !== undefined) value[field === "from" ? (def.part === "beat" ? "message" : "first") : field === "to" ? "last" : field] = got;
     // His correction can leave words, a time or a list of names empty: the field is set to nothing, as he sent it.
     else if (r.blanking === true && isBlank(given[field]) && (kind === "text" || kind === "due" || kind === "names")) value[field] = kind === "names" ? [] : "";
+  }
+  if (def.part === "thread" && (value.end === "put_back" || value.end === "let_go")) {
+    value.close = true;
   }
   const found = findItem(r, def, n, given, value);
   if (isUnread(found)) {
@@ -428,6 +493,53 @@ class OverlayRefused extends Error {
   }
 }
 
+function storyNearAsk(call: StoryCall, op: string, given: JsonObject, state: import("../store").StoreState | null, placeRef: (words: string) => string | null | undefined): NearAsk {
+  const str = (key: string): string | undefined => (typeof given[key] === "string" && given[key].trim() !== "" ? given[key].trim() : undefined);
+  const whoList: string[] = [];
+  if (typeof given.who === "string" && given.who.trim() !== "") whoList.push(given.who.trim());
+  else if (Array.isArray(given.who)) for (const w of given.who) if (typeof w === "string" && w.trim() !== "") whoList.push(w.trim());
+  if (str("by") !== undefined && !whoList.includes(str("by")!)) whoList.push(str("by")!);
+  const name = op === "arc" ? (whoList[0] ?? str("text") ?? op) : (str("text") ?? whoList[0] ?? op);
+  const placeName = str("place");
+  const resolved = placeName !== undefined ? placeRef(placeName) : undefined;
+  const placeId = typeof resolved === "string" && resolved.startsWith("place:") ? resolved.slice("place:".length) : undefined;
+  const words = [str("text"), str("state"), str("stakes"), str("payoff"), str("began"), str("stands"), str("next")].filter((s): s is string => s !== undefined).join(" ");
+  return {
+    scope: call.scope,
+    agent: call.agent,
+    name,
+    kind: op,
+    ...(placeId !== undefined ? { placeId } : {}),
+    ...(placeName !== undefined ? { placeName } : {}),
+    ...(words !== "" ? { words } : {}),
+    ...(whoList.length > 0 ? { people: whoList } : {}),
+    ...(state !== null ? { state } : {}),
+    readTool: "story_query",
+  };
+}
+
+async function runStoryNear(call: StoryCall, op: string, given: JsonObject, state: import("../store").StoreState | null, placeRef: (words: string) => string | null | undefined): Promise<NearResult> {
+  const ask = storyNearAsk(call, op, given, state, placeRef);
+  if (call.deps.nearLook !== undefined) return await call.deps.nearLook(ask);
+  return localNearSearch(state, call.deps.store.envOf(call.scope.user), ask, { nearDistance: call.settings.nearDistance });
+}
+
+function storyPreState(call: StoryCall): import("../store").StoreState | null {
+  const u = call.deps.store.user(call.scope.user);
+  if (u.chat(call.scope.chat) === null) return null;
+  const turn = call.scope.turn ?? null;
+  const job = call.agent.job ?? null;
+  return (turn === null ? u.headFor(call.scope.chat, job) : u.stateFor(turn, job)).state;
+}
+
+async function storyLanes(args: JsonObject): Promise<readonly CallLane[]> {
+  const list = args.operations;
+  if (!Array.isArray(list) || list.length === 0) return [];
+  const writing = list.filter((raw) => !(isRecord(raw) && typeof raw.op === "string" && isStoryNearLook(raw.op.trim(), raw as JsonObject)));
+  if (writing.length === 0) return [];
+  return [{ lane: STORY_LANE, args: { operations: writing } }];
+}
+
 async function recordOperations(args: JsonObject, call: StoryCall): Promise<Reply> {
   const reply = call.reply();
   const list = args.operations;
@@ -437,17 +549,41 @@ async function recordOperations(args: JsonObject, call: StoryCall): Promise<Repl
   if (record === null) return reply;
   const { store, writes } = call.deps;
   let view: TreeView | undefined;
+  const placeRef = (words: string) => placeRefOf((view ??= treeOf(call)), words);
+  const preState = storyPreState(call);
+
+  const nearOnlyIdx = new Set<number>();
+  for (const [i, raw] of list.entries()) {
+    if (isRecord(raw) && typeof raw.op === "string" && isStoryNearLook(raw.op.trim(), raw as JsonObject)) nearOnlyIdx.add(i);
+  }
+  if (nearOnlyIdx.size === list.length) {
+    const operations: JsonObject[] = [];
+    for (const [i, raw] of list.entries()) {
+      const given = raw as JsonObject;
+      const op = String(given.op).trim();
+      const res = await runStoryNear(call, op, given, preState, placeRef);
+      const near = renderNear(reply, call.lines, res, { n: i + 1, op, nearOnly: true });
+      operations.push({ n: i + 1, op, near });
+    }
+    return reply.data({ operations });
+  }
+
+  const perm = call.permissions?.[STORY_LANE];
+  if (perm !== undefined && (perm.setting === "never" || (perm.setting === "confirm" && perm.answer !== undefined && !perm.answer.go))) {
+    return reply.line("nothing_recorded", {}).fail();
+  }
+
   const reading: Reading = {
     record,
     clock: storyClock(store, call.scope.user, call.scope.chat, turn),
     turn,
     lines: call.lines,
     agent: call.agent,
-    placeRef: (words) => placeRefOf((view ??= treeOf(call)), words),
+    placeRef,
     questRef: (words) => questRefOf((view ??= treeOf(call)).world.tracks, record.quests, words),
     near: (said, part) => nearIds(call.lines, call.settings, record, said, part),
   };
-  const ops = list.map((raw, i) => readOp(reading, i + 1, raw));
+  const ops = list.map((raw, i) => (nearOnlyIdx.has(i) ? { n: i + 1, op: String((raw as JsonObject).op).trim(), fatal: [], unread: [], ignored: [] } : readOp(reading, i + 1, raw)));
   if (ops.some((o) => o.fatal.length > 0)) {
     // Every operation's trouble is said, each with what that kind of operation reads, so the call can be sent again put right in one go.
     for (const o of ops) {
@@ -467,6 +603,38 @@ async function recordOperations(args: JsonObject, call: StoryCall): Promise<Repl
   }
   // What the turn already holds word for word is not written again: the answer names the item that stands.
   const read = ops.flatMap((o) => (o.read === undefined || (o.read as Planned).stands === true ? [] : [o.read]));
+
+  // Detect writes overwriting a field last modified by a later turn on the active chat path (`4.01-means.md` §5.6, task 4.72 (d)).
+  const laterCtx = laterPathContext(store.user(call.scope.user), call.scope.chat, turn);
+  const storyOverwrites: OverwriteHit[] = [];
+  if (laterCtx !== null && read.length > 0) {
+    const headStory = StoryRecord.read(store, call.scope.user, storyAt(store.user(call.scope.user), call.scope.chat, null));
+    for (const r of read) {
+      if (r.op === OVERLAY) continue;
+      const p = r as Planned;
+      const headItem = headStory.items.get(p.item);
+      if (headItem === undefined) continue;
+      for (const field of Object.keys(p.value)) {
+        if (field.startsWith("_") || field === "standing") continue;
+        const latestRow = headItem.rows.findLast((row) => Object.hasOwn(row.value, field));
+        if (latestRow !== undefined && isLaterTurn({ turn: latestRow.turn, n: latestRow.n }, laterCtx)) {
+          const prevVal = field === "close" ? headItem.closedBy !== null : field === "drop" ? headItem.dropped : headItem.fields[field];
+          if (jsonEqual(p.value[field] ?? null, prevVal ?? null)) continue;
+          const was =
+            field === "close"
+              ? headItem.closedBy !== null
+                ? "closed"
+                : "open"
+              : field === "drop"
+                ? headItem.dropped
+                  ? "dropped"
+                  : "standing"
+                : formatWasValue(headItem.fields[field]);
+          storyOverwrites.push({ n: p.n, op: p.op, turn: latestRow.turn, what: `${p.part} ${p.item} (${field})`, was });
+        }
+      }
+    }
+  }
 
   const writer = { user: call.scope.user, chat: call.scope.chat, turn, by: call.agent.definition, agent: call.agent.id, job: call.agent.job ?? null };
   const overlay = call.deps.overlay;
@@ -503,20 +671,57 @@ async function recordOperations(args: JsonObject, call: StoryCall): Promise<Repl
   // How each item now stands, read again as the turn sees it.
   const after = recordOr(call, reply);
   if (after === null) return reply;
+  if (laterCtx !== null && storyOverwrites.length > 0) {
+    await reportOverwrites(reply, storyOverwrites, {
+      user: call.scope.user,
+      writerTurn: laterCtx.writerTurn,
+      who: call.agent.key ?? call.agent.definition,
+      record: call.deps.recordOverwrittenLater,
+    });
+  }
   const spans = allSpans(after);
   const operations: JsonObject[] = [];
   const receipt: JsonObject[] = [];
-  for (const o of ops) {
+  for (const [idx, o] of ops.entries()) {
+    if (nearOnlyIdx.has(idx)) {
+      const given = list[idx] as JsonObject;
+      const op = o.op as string;
+      const res = await runStoryNear(call, op, given, preState, placeRef);
+      const near = renderNear(reply, call.lines, res, { n: o.n, op, nearOnly: true });
+      operations.push({ n: o.n, op, near });
+      continue;
+    }
     // What an operation was recorded without is said once, with what it reads.
     for (const u of o.unread) reply.report(u.line, u.fields);
     const left = [...o.ignored, ...o.unread.map((u) => String(u.fields.field))];
     if (o.op !== undefined && left.length > 0) reply.report("not_read", { n: o.n, op: o.op, left: textOf(left), reads: textOf(takesOf(o.op).reads) });
     const r = o.read;
     if (r === undefined) continue;
-    provenanceLines(reply, r.n, r.op, r.prov);
+    const rawGiven = isRecord(list[idx]) ? (list[idx] as JsonObject) : {};
+    const { kind: impKind, box: impBox } = provenanceLines(reply, call, r.n, r.op, rawGiven, r.prov, call.agent.definition);
+    const byKey = call.agent.plays !== undefined ? `character:${call.agent.plays}` : call.agent.definition;
+    const whoName = sessionDisplayName({ key: byKey, definition: call.agent.definition, plays: call.agent.plays ?? null });
     if (r.op === OVERLAY) {
       const ov = r as PlannedOverlay;
       const done = written.get(ov.n);
+      if (ov.prov?.source?.from === "improvised" && done !== undefined && call.deps.improvise !== undefined) {
+        await call.deps.improvise.record({
+          user: call.scope.user,
+          chat: call.scope.chat,
+          turn: call.scope.turn ?? "",
+          id: done.change,
+          changeIds: [done.change],
+          op: ov.op,
+          lane: STORY_LANE,
+          kind: impKind,
+          box: impBox,
+          what: ov.note,
+          who: whoName,
+          byKey,
+          near: null,
+          target: { kind: "overlay", entry: ov.entry, note: ov.note },
+        });
+      }
       operations.push({ n: ov.n, op: ov.op, entry: ov.entry, wrote: { text: ov.note }, ...(ov.prov !== undefined ? provenanceData(ov.prov) : {}), ...(done !== undefined ? { written: { overlay: done.change, entry: ov.entry, note: ov.note } } : { recorded: false }) });
       // The entry is named as the lore lane knows it, which may be another id than the call's.
       receipt.push({ n: ov.n, op: ov.op, entry: ov.entry, ...(done !== undefined ? { overlay: done.change } : { recorded: false }) });
@@ -533,7 +738,40 @@ async function recordOperations(args: JsonObject, call: StoryCall): Promise<Repl
     const row = written.get(p.n);
     const item = row?.item == null ? undefined : after.items.get(row.item);
     for (const report of p.reports) reply.report(report.line, report.fields);
-    operations.push({ n: p.n, op: p.op, id: row?.item ?? null, wrote: valueView(after, p.value, reading.clock), ...(p.prov !== undefined ? provenanceData(p.prov) : {}), now: item === undefined ? null : itemView(after, item, reading.clock, spans) });
+    let nearPayload: JsonObject | undefined;
+    let nearRes: NearResult | undefined;
+    if (isRecord(list[idx]) && isStoryMakingOp(p.op, rawGiven)) {
+      nearRes = await runStoryNear(call, p.op, rawGiven, preState, placeRef);
+      const rendered = renderNear(reply, call.lines, nearRes, { n: p.n, op: p.op, nearOnly: false });
+      if (nearRes.stands.length > 0 || nearRes.bears.length > 0 || nearRes.loreUnindexed === true) nearPayload = rendered;
+    }
+    if (p.prov?.source?.from === "improvised" && row !== undefined && row.item !== null && call.deps.improvise !== undefined) {
+      const what =
+        typeof p.value.text === "string" && p.value.text.trim() !== ""
+          ? p.value.text.trim()
+          : typeof p.value.title === "string" && p.value.title.trim() !== ""
+            ? p.value.title.trim()
+            : typeof p.value.who === "string" && p.value.who.trim() !== ""
+              ? `${p.op}: ${p.value.who.trim()}`
+              : row.item;
+      await call.deps.improvise.record({
+        user: call.scope.user,
+        chat: call.scope.chat,
+        turn: call.scope.turn ?? "",
+        id: row.change,
+        changeIds: [row.change],
+        op: p.op,
+        lane: STORY_LANE,
+        kind: impKind,
+        box: impBox,
+        what,
+        who: whoName,
+        byKey,
+        near: summarizeNear(nearRes),
+        target: { kind: "story", part: p.part, item: row.item },
+      });
+    }
+    operations.push({ n: p.n, op: p.op, id: row?.item ?? null, wrote: valueView(after, p.value, reading.clock), ...(p.prov !== undefined ? provenanceData(p.prov) : {}), ...(nearPayload !== undefined ? { near: nearPayload } : {}), now: item === undefined ? null : itemView(after, item, reading.clock, spans) });
     receipt.push({ n: p.n, op: p.op, id: row?.item ?? null });
   }
   return reply.data({ operations }).receipt({ operations: receipt });
@@ -544,9 +782,10 @@ export const STORY_RECORD: StoryToolSpec = {
   family: "story",
   tier: "write",
   lane: STORY_LANE,
-  // Nothing the code reads is held back by the schema: a call it cannot read is answered in the answers' words, with what would work.
-  properties: { operations: { type: "array", items: { type: "object", properties: RECORD_PROPERTIES } } },
-  required: [],
+  lanes: storyLanes,
+  right: "records.story",
+  properties: { operations: { type: "array", minItems: 1, items: { type: "object", properties: RECORD_PROPERTIES, required: ["op"] } } },
+  required: ["operations"],
   example: {
     operations: [
       { op: "beat", text: "Bram slides the sealed letter across the bar.", who: ["Bram", "Wren"] },

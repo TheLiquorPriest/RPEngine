@@ -36,7 +36,7 @@ describe("a position that is not a square", () => {
     expect(set.error).toBeUndefined();
     expect(whereOf(state(), "bell")).toEqual({ words: "on the windowsill" });
     expect(state().entities.bell?.fields).not.toHaveProperty("said_on");
-    expect(whereOf(state(), "bram")).toEqual({ words: "near the hearth" });
+    expect(whereOf(state(), "bram")).toEqual({ words: "beside the hearth" });
     const gone = await t.call("world_apply", { operations: [{ op: "move", who: "bell", to: "cellar", source: src }, { op: "move", who: "bram", to: "cellar", source: src }] });
     expect(gone.error).toBeUndefined();
     expect(whereOf(state(), "bell")).toBeNull();

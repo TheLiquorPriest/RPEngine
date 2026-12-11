@@ -3,7 +3,7 @@
 // invented parts), a job the turn started with a call that wrote the provider's cache again, and a span of calls summed each way,
 // with the span before it. Weighed by the shipped weights. Every name and every figure is made up.
 
-import type { AgentUse, CallShown, CallsSpent, JobRow, RequestPart, RequestPartKind, TraceRecord, TurnReply, TurnRow, TurnUseReply, UsageReadInReply, UsageReply, UsageWeightsShown } from "../../src/shared/api";
+import type { AgentUse, CallShown, CallsSpent, CostBreakdown, JobRow, RequestPart, RequestPartKind, TraceRecord, TurnReply, TurnRow, TurnUseReply, UsageCost, UsageReadInReply, UsageReply, UsageWeightsShown } from "../../src/shared/api";
 
 /** The weights as RPE ships them, no connection with its own. */
 export const WEIGHTS: UsageWeightsShown = { cacheRead: 0.1, cacheWrite: 1.25, cacheWriteLong: 2, output: 5, connections: [] };
@@ -13,7 +13,49 @@ export function weigh(of: { input: number; cacheRead: number; cacheWrite: number
   return Math.round(of.input - of.cacheRead - of.cacheWrite + of.cacheRead * WEIGHTS.cacheRead + (of.cacheWrite - long) * WEIGHTS.cacheWrite + long * WEIGHTS.cacheWriteLong + of.output * WEIGHTS.output);
 }
 
-const NOTHING: CallsSpent = { calls: 0, input: 0, cacheRead: 0, cacheWrite: 0, cacheWriteLong: 0, output: 0, reasoning: 0, weighted: 0 };
+const EMPTY_COST: CostBreakdown = {
+  total: null,
+  uncached: null,
+  cached: null,
+  input: 0,
+  output: 0,
+  cacheRead: 0,
+  cacheWrite: 0,
+  billed: { calls: 0, total: 0 },
+  reckoned: { calls: 0, total: 0 },
+  pricedCalls: 0,
+  unpricedCalls: 0,
+  preBuildCalls: 0,
+  cutShortCalls: 0,
+};
+
+const NOTHING: CallsSpent = { calls: 0, input: 0, cacheRead: 0, cacheWrite: 0, cacheWriteLong: 0, output: 0, reasoning: 0, imageOutput: 0, weighted: 0, cost: EMPTY_COST };
+
+function plusCost(a: CostBreakdown, b: CostBreakdown): CostBreakdown {
+  const pricedCalls = a.pricedCalls + b.pricedCalls;
+  const input = a.input + b.input;
+  const output = a.output + b.output;
+  const cacheRead = a.cacheRead + b.cacheRead;
+  const cacheWrite = a.cacheWrite + b.cacheWrite;
+  const total = pricedCalls > 0 ? (a.total ?? 0) + (b.total ?? 0) : null;
+  const cached = pricedCalls > 0 ? cacheRead + cacheWrite : null;
+  const uncached = total === null || cached === null ? null : Math.max(0, total - cached);
+  return {
+    total,
+    uncached,
+    cached,
+    input,
+    output,
+    cacheRead,
+    cacheWrite,
+    billed: { calls: a.billed.calls + b.billed.calls, total: a.billed.total + b.billed.total },
+    reckoned: { calls: a.reckoned.calls + b.reckoned.calls, total: a.reckoned.total + b.reckoned.total },
+    pricedCalls,
+    unpricedCalls: a.unpricedCalls + b.unpricedCalls,
+    preBuildCalls: a.preBuildCalls + b.preBuildCalls,
+    cutShortCalls: a.cutShortCalls + b.cutShortCalls,
+  };
+}
 
 const plus = (a: CallsSpent, b: CallsSpent): CallsSpent => ({
   calls: a.calls + b.calls,
@@ -23,12 +65,50 @@ const plus = (a: CallsSpent, b: CallsSpent): CallsSpent => ({
   cacheWriteLong: a.cacheWriteLong + b.cacheWriteLong,
   output: a.output + b.output,
   reasoning: a.reasoning + b.reasoning,
+  imageOutput: a.imageOutput + b.imageOutput,
   weighted: a.weighted + b.weighted,
+  cost: plusCost(a.cost, b.cost),
 });
+
+function costForTokens(of: { input: number; cacheRead: number; cacheWrite: number; output: number }): UsageCost {
+  const uncachedIn = Math.max(0, of.input - of.cacheRead - of.cacheWrite);
+  const input = (uncachedIn * 3) / 1_000_000;
+  const cacheRead = (of.cacheRead * 0.3) / 1_000_000;
+  const cacheWrite = (of.cacheWrite * 3.75) / 1_000_000;
+  const output = (of.output * 15) / 1_000_000;
+  return { input, output, cacheRead, cacheWrite, total: input + output + cacheRead + cacheWrite };
+}
 
 /** What calls spent, as a sum gives it. */
 export function spentOf(calls: number, input: number, cacheRead: number, cacheWrite: number, output: number, reasoning = 0, long = 0): CallsSpent {
-  return { calls, input, cacheRead, cacheWrite, cacheWriteLong: long, output, reasoning, weighted: weigh({ input, cacheRead, cacheWrite, output }, long) };
+  const c = costForTokens({ input, cacheRead, cacheWrite, output });
+  const cached = c.cacheRead + c.cacheWrite;
+  return {
+    calls,
+    input,
+    cacheRead,
+    cacheWrite,
+    cacheWriteLong: long,
+    output,
+    reasoning,
+    imageOutput: 0,
+    weighted: weigh({ input, cacheRead, cacheWrite, output }, long),
+    cost: {
+      total: calls > 0 ? c.total : null,
+      uncached: calls > 0 ? c.input + c.output : null,
+      cached: calls > 0 ? cached : null,
+      input: c.input,
+      output: c.output,
+      cacheRead: c.cacheRead,
+      cacheWrite: c.cacheWrite,
+      billed: { calls: 0, total: 0 },
+      reckoned: { calls, total: c.total },
+      pricedCalls: calls,
+      unpricedCalls: 0,
+      preBuildCalls: 0,
+      cutShortCalls: 0,
+    },
+  };
 }
 
 const spentBy = (calls: readonly CallShown[]): CallsSpent =>
@@ -103,6 +183,13 @@ function agentsOf(records: readonly TraceRecord[]): AgentUse[] {
       cacheWrite: event.usage.cacheWrite,
       output: event.usage.output,
       reasoning: event.usage.reasoning ?? null,
+      imageOutput: event.usage.imageOutput ?? 0,
+      cost: event.usage.cost ?? costForTokens(event.usage),
+      costKnown: true,
+      partsSpent: null,
+      answerCost: null,
+      cutShort: false,
+      estimated: null,
       weighted: weigh(event.usage),
       parts: partsOf(agent.definition, event.call, event.usage.input),
       cache: { asked: "short" },
@@ -139,6 +226,13 @@ function jobOf(turn: TurnReply): { row: JobRow; agent: AgentUse } | null {
     cacheWrite,
     output,
     reasoning: null,
+    imageOutput: 0,
+    cost: costForTokens({ input, cacheRead: 0, cacheWrite, output }),
+    costKnown: true,
+    partsSpent: null,
+    answerCost: null,
+    cutShort: false,
+    estimated: null,
     weighted: weigh({ input, cacheRead: 0, cacheWrite, output }),
     parts: partsOf("historian", n, input),
     cache: { asked: "short" },
@@ -201,17 +295,21 @@ function by<K extends string | null>(cells: readonly Cell[], keyOf: (cell: Cell)
 }
 
 /** A span's reply from its cells and its parts. */
-function spanOf(cells: readonly Cell[], parts: UsageReply["byPart"], over: Pick<UsageReply, "from" | "to" | "turns" | "withParts">): UsageReply {
+function spanOf(cells: readonly Cell[], parts: { part: RequestPartKind; name: string | null; calls: number; chars: number; tokens: number; cacheRead?: number; cacheWrite?: number; cost?: number | null }[], over: Pick<UsageReply, "from" | "to" | "turns" | "withParts">): UsageReply {
   return {
     ...over,
     total: cells.map((cell) => cell.spent).reduce(plus, NOTHING),
+    answerCost: { total: null, calls: 0 },
     byDefinition: by(cells, (cell) => cell.definition).map(({ key, spent }) => ({ definition: key, spent })),
     byOperation: by(cells, (cell) => cell.operation).map(({ key, spent }) => ({ operation: key, spent })),
-    byPart: [...parts].sort((a, b) => b.tokens - a.tokens),
+    byPart: parts
+      .map((p) => ({ cacheRead: 0, cacheWrite: 0, cost: null, ...p }))
+      .sort((a, b) => b.tokens - a.tokens),
     byChat: by(cells, (cell) => cell.chat).map(({ key, spent }) => ({ chat: key, spent })),
     byDay: by(cells, (cell) => cell.day)
       .map(({ key, spent }) => ({ day: key, spent }))
       .sort((a, b) => (a.day < b.day ? -1 : 1)),
+    embeddings: null,
     weights: WEIGHTS,
     kept: null,
   };

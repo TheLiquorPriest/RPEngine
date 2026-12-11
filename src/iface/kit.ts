@@ -8,7 +8,7 @@ import type { QuestHolder } from "../quests/holders";
 import type { QuestsSettings } from "../quests/settings";
 import type { PlaceSourcesReader } from "../places/sources";
 import type { Database } from "bun:sqlite";
-import type { AgentRef, ApprovalsPort, HostTool, JsonObject, JsonSchema, JsonValue, RunScope, Scope, ToolContent, ToolCtx, ToolResult, ToolTier } from "rp-harness/contract";
+import type { AgentRef, ApprovalsPort, CallLane, CallPermission, HostTool, JsonObject, JsonSchema, JsonValue, RunScope, Scope, ToolContent, ToolCtx, ToolResult, ToolTier } from "rp-harness/contract";
 import type { NumberSettings, Setting } from "../app/setting-list";
 import type { MapConfig } from "../shared/map-config";
 import type { GridMoves, MapView } from "./map/ports";
@@ -16,8 +16,11 @@ import type { UserStore } from "../store/store";
 import type { FoldEnv } from "../store/fold";
 import type { ChangeInput, Lane, RealityId, StoreState } from "../store/types";
 import type { Part } from "../store/words";
+import type { WorldStateSettings } from "../store/world-state";
 import type { WorldService } from "../worlds/service";
 import { type ReceiptKeeper, receiptOf } from "./receipt";
+import type { ImprovisePort } from "./improvise";
+import type { NearLookPort } from "./near";
 import type { BoundPerson } from "./reality";
 import { type Fields, type GuidanceFiles, type Lines, type ToolText, toolText } from "./texts";
 
@@ -228,6 +231,45 @@ export interface EngineDeps {
   now?: () => number;
   /** The world's person the cast binds the character an agent plays to, by its id, for the realities that agent may reach (`reachable`). Absent: none is bound. */
   person?: BoundPerson;
+  /** Whether `name` is an open shared window of the turn (marks a trial opened under that name as a table's trial). */
+  isSharedWindow?: (scope: Scope, name: string) => Promise<boolean> | boolean;
+  /** Resolves a beat id (e.g. `b02`) to its recorded hour string on the turn ledger or hours window; null when unknown. */
+  beatHour?: (scope: Scope & { turn: string }, beat: string) => Promise<string | null> | string | null;
+  /** Records a beat's hour on the turn ledger when `pass_time` or `trial` `keep` reaches it (`TurnLedgerStore.setBeatHour`). */
+  recordBeatHour?: (user: string, turn: string, beat: string, hour: string) => Promise<void> | void;
+  /** Records a table's beat association on the turn ledger when a table trial opens (`TurnLedgerStore.setTableBeat`). */
+  recordTableBeat?: (user: string, turn: string, table: string, beat: string) => Promise<void> | void;
+  /** Whether the calling run/job is off stage (`for: "offscreen"` / `"offstage"`), which opens no trial and never passes the clock. */
+  isOffstage?: (info: { user: string; chat: string; turn?: string; job?: string; agent: AgentRef }) => Promise<boolean> | boolean;
+  /** World state settings (`worldState.*`) for spot rendering and `stage` grid size presets. */
+  worldState?: Partial<WorldStateSettings>;
+  /** Resolves a beat id or table window name to its staged spot ref on the turn ledger (`TurnLedgerStore.spotOf`). */
+  spotOf?: (user: string, turn: string, key: string) => Promise<string | null> | string | null;
+  /** Records a beat's or table's staged spot on the turn ledger (`TurnLedgerStore.setSpot`). */
+  recordSpot?: (user: string, turn: string, kind: "beat" | "table", key: string, spot: string, beat?: string | null) => Promise<void> | void;
+  /** Four-source look before making (`near: true` and post-make near list across world, caller-visible lore, story, and chat; task 4.66 (a)). */
+  nearLook?: NearLookPort;
+  /** Refs/names of Promise deliveries marked `begun` on the ledger after a stop (`TurnLedgerStore.begunDeliveriesOfChat`, task 4.69 (g)). */
+  begunDeliveries?: (user: string, chat: string) => Promise<ReadonlySet<string>> | ReadonlySet<string>;
+  /** Clears a `begun` delivery marker once `deliver` finishes it (`TurnLedgerStore.clearDeliveryBegun`, task 4.69 (g)). */
+  finishBegunDelivery?: (user: string, chat: string, ref: string) => Promise<void> | void;
+  /** The chat's improvising boxes and non-blocking improvised item recorder (`4.01-tasks.md` §4.67). */
+  improvise?: ImprovisePort;
+  /** Records a write that overwrote a value set by a later turn (`TurnLedgerStore.recordOverwrittenLater`, task 4.72 (d)). */
+  recordOverwrittenLater?: (user: string, turn: string, entry: { who: string; turn: string; what: string; was?: string }) => Promise<void> | void;
+  /** Records an engine fault line from `friction` onto a turn's ledger without touching world/story/cast state (task 4.70 (c)). */
+  recordFriction?: (entry: {
+    user: string;
+    chat: string;
+    turn: string;
+    surface: string;
+    needed: string;
+    instead: string;
+    by: string;
+    at: number;
+  }) => Promise<string | void> | string | void;
+  /** Whether the calling run/job is a Clerk `for: "build-further"` job, which only adds and never raises `placeCap` (task 4.70 (b)). */
+  isBuildFurther?: (info: { user: string; chat: string; turn?: string; job?: string; agent: AgentRef }) => Promise<boolean> | boolean;
 }
 
 // ---------------------------------------------------------------- answers
@@ -262,6 +304,8 @@ export interface Wrote {
 export class Reply {
   readonly parts: ToolContent[] = [];
   readonly kinds: PartKind[] = [];
+  readonly values: JsonValue[] = [];
+  readonly trees: string[] = [];
   readonly reports: string[] = [];
   /** Each report as data, in the order they were made. */
   readonly kept: KeptReport[] = [];
@@ -276,6 +320,7 @@ export class Reply {
   data(value: JsonValue): this {
     this.parts.push({ type: "text", text: JSON.stringify(value) });
     this.kinds.push("data");
+    this.values.push(value);
     return this;
   }
 
@@ -284,6 +329,7 @@ export class Reply {
     if (text.trim() === "") return this;
     this.parts.push({ type: "text", text });
     this.kinds.push("tree");
+    this.trees.push(text);
     return this;
   }
 
@@ -348,10 +394,21 @@ export class Reply {
     return this;
   }
 
+  /** The structured data this answer carries beside its words (for `ToolResult.data` and code-mode scripts). */
+  private structured(): JsonObject {
+    let out: JsonObject;
+    if (this.values.length === 0) out = {};
+    else if (this.values.every((v): v is JsonObject => typeof v === "object" && v !== null && !Array.isArray(v))) out = Object.assign({}, ...this.values);
+    else if (this.values.length === 1) out = { value: this.values[0] as JsonValue };
+    else out = { items: [...this.values] };
+    if (this.trees.length > 0 && !Object.hasOwn(out, "text")) out = { ...out, text: this.trees.join("\n") };
+    return out;
+  }
+
   result(): ToolResult {
     return {
       content: this.parts,
-      ...(this.failed ? { error: true as const } : {}),
+      ...(this.failed ? { error: true as const } : { data: this.structured() }),
       ...(this.reports.length > 0 ? { reports: [...this.reports] } : {}),
       ...(this.marks.size > 0 ? { marks: [...this.marks] } : {}),
       details: { ...this.details, parts: this.kinds },
@@ -365,12 +422,19 @@ export class Reply {
 export interface AreaCall {
   scope: Scope;
   agent: AgentRef;
+  run?: string;
   callId: string;
   signal: AbortSignal;
   /** The tool's own name, as the approvals and the details name it. */
   tool: string;
   /** The answers' lines in force, as this call says them. */
   lines: Lines;
+  /** For a tool that declares `lanes`: each lane's permission as RPH's gate resolved it, his word included. */
+  permissions?: Readonly<Record<string, CallPermission>>;
+  /** For a tool that declares `right`: the caller's resolved state of that right in `permissions.yml` (`ToolCtx.right`). */
+  right?: string;
+  /** The shared window whose line woke this piece of work (`ToolCtx.wakingWindow`); reads automatically read an open table trial of this name. */
+  wakingWindow?: string;
   reply(): Reply;
 }
 
@@ -385,6 +449,18 @@ export interface Call extends AreaCall {
    * scene's, read and written as before realities.
    */
   reality?: RealityId;
+  /** `true` for a dry-run trial, or a trial name for reading/writing inside a named trial (4.65). */
+  trial?: boolean | string;
+  /** The raw tool arguments (without `trial`), preserved when recording a call into a named trial so `keep` with `until` can re-run it. */
+  rawArgs?: JsonObject;
+  /** Pre-resolved beat hour strings for `stage` and `deliver` operations in this call (populated by `prepareStage`). */
+  beatHours?: ReadonlyMap<string, string | null>;
+  /** Pre-resolved refs/names of Promise deliveries marked `begun` after an earlier stop (task 4.69 (g)). */
+  begunDeliveries?: ReadonlySet<string>;
+  /** True when the calling run/job is a `for: "build-further"` job: only adds, never moves pre-existing entities, never raises `placeCap` (task 4.70 (b)). */
+  buildFurther?: boolean;
+  /** Entity ids that already existed in the chat's world before this `build-further` job started (protected from being moved/removed). */
+  preJobEntities?: ReadonlySet<string>;
 }
 
 /** The words every answer is given in, read once for the list of tools: the answers' lines and the tree's part. */
@@ -400,6 +476,16 @@ export interface AreaSpec<C extends AreaCall> {
   tier: ToolTier;
   /** For a tool all of whose writes go to one lane. `world_apply` names none: each operation says its own. */
   lane?: string;
+  /** The right in `permissions.yml` that gates this tool (`HostTool.right`). */
+  right?: string;
+  /** Its answer is something it read: RPH adds `whole` and `into` (`HostTool.reading`). Defaults to true for read-tier tools. */
+  reading?: boolean;
+  /** The schema of the structured `data` every non-error answer carries (`HostTool.dataSchema`); defaults to `{ type: "object" }`. */
+  dataSchema?: JsonSchema;
+  /** Set explicitly on tools that only read, so a call interrupted by a restart replays automatically (`HostTool.replay`). */
+  replay?: "safe";
+  /** For a tool whose one call writes to several lanes: dry-run read of each lane and what of the call he is shown for it. */
+  lanes?(args: JsonObject, call: C): Promise<readonly CallLane[]>;
   /**
    * Its arguments' schemas, with no description: each argument's text is in the tool's file. A tool that reads takes a question a
    * reader answers (`QUESTION`, plan 3.2 §7.4) by naming `question` among them: its own code is never given that argument.
@@ -540,8 +626,29 @@ export function hostTool<C extends AreaCall>(spec: AreaSpec<C>, text: ToolText, 
     family: spec.family,
     tier: spec.tier,
     ...(spec.lane !== undefined ? { lane: spec.lane } : {}),
+    ...(spec.right !== undefined ? { right: spec.right } : {}),
+    ...(spec.reading ?? spec.tier === "read" ? { reading: true as const } : {}),
+    ...(spec.lanes !== undefined
+      ? {
+          async lanes(args: JsonValue, ctx: AreaCtx): Promise<readonly CallLane[]> {
+            const all = typeof args === "object" && args !== null && !Array.isArray(args) ? args : {};
+            const { scope } = ctx;
+            if (scope.chat === undefined) return [];
+            const worded = area.linesAs === undefined ? area.lines : await area.linesAs(ctx.agent.definition);
+            const call = area.call({ scope, agent: ctx.agent, run: ctx.run, callId: ctx.callId, signal: ctx.signal, tool: spec.name, lines: worded, ...(ctx.permissions !== undefined ? { permissions: ctx.permissions } : {}), ...(ctx.right !== undefined ? { right: ctx.right } : {}), ...(ctx.wakingWindow !== undefined ? { wakingWindow: ctx.wakingWindow } : {}), reply: () => new Reply(worded) });
+            try {
+              return await spec.lanes!(all, call);
+            } catch (error) {
+              if (ctx.signal.aborted) throw error;
+              return [];
+            }
+          },
+        }
+      : {}),
     description: text.description,
     parameters: described(spec.properties, spec.required, text),
+    dataSchema: spec.dataSchema ?? OBJECT,
+    ...(spec.replay !== undefined ? { replay: spec.replay } : {}),
     async run(args: JsonValue, ctx: AreaCtx): Promise<ToolResult> {
       const all = typeof args === "object" && args !== null && !Array.isArray(args) ? args : {};
       // A question is the reader's, never the tool's own argument; asked with one and no `how`, the tool answers whole.
@@ -557,7 +664,7 @@ export function hostTool<C extends AreaCall>(spec: AreaSpec<C>, text: ToolText, 
       // Each line the call says is told to the chat's keeper as the answers part's last use there, once the call is over.
       const use = lastUse(worded, area.lastUse, scope, area.part);
       const lines = use.lines;
-      const call = area.call({ scope, agent: ctx.agent, callId: ctx.callId, signal: ctx.signal, tool: spec.name, lines, reply: () => new Reply(lines) });
+      const call = area.call({ scope, agent: ctx.agent, run: ctx.run, callId: ctx.callId, signal: ctx.signal, tool: spec.name, lines, ...(ctx.permissions !== undefined ? { permissions: ctx.permissions } : {}), ...(ctx.right !== undefined ? { right: ctx.right } : {}), ...(ctx.wakingWindow !== undefined ? { wakingWindow: ctx.wakingWindow } : {}), reply: () => new Reply(lines) });
       try {
         let reply: Reply;
         try {
@@ -572,7 +679,8 @@ export function hostTool<C extends AreaCall>(spec: AreaSpec<C>, text: ToolText, 
           const whole = reply.result();
           if (whole.error === true) return whole;
           if (ctx.reader === undefined) return new Reply(lines).line("question_none", { tool: spec.name }).fail().result();
-          return await ctx.reader(asks, [{ name: `${spec.name} ${JSON.stringify(rest)}`, text: answerText(whole) }]);
+          const answered = await ctx.reader(asks, [{ name: `${spec.name} ${JSON.stringify(rest)}`, text: answerText(whole) }]);
+          return answered.error === true || answered.data !== undefined ? answered : { ...answered, data: { answer: answerText(answered) } };
         }
         if (spec.tier !== "write" || area.receipts === undefined) return reply.result();
         try {
@@ -606,6 +714,7 @@ export const WHOLE: JsonObject = { type: "integer" };
 export const YES_NO: JsonObject = { type: "boolean" };
 export const TEXTS: JsonObject = { type: "array", items: { type: "string" } };
 export const OBJECT: JsonObject = { type: "object" };
+export const TRIAL_WRITE_ARG: JsonObject = { anyOf: [{ type: "boolean" }, { type: "string", minLength: 1 }] };
 
 export function oneOf(values: readonly string[]): JsonObject {
   return { type: "string", enum: [...values] };

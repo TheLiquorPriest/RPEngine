@@ -16,7 +16,7 @@ const BANKED = (w: { realism: { levels: Record<string, number> } }): void => {
 
 describe("money", () => {
   test("every tool is found by a search on its own words, and a price by the word", async () => {
-    expect(NAMES).toEqual(["gm_adjust_money", "open_account", "close_account", "apply_credit", "tax_status", "donate", "money_prices"]);
+    expect(NAMES).toEqual(["gm_adjust_money", "open_account", "close_account", "apply_credit", "tax_status", "donate", "money_prices", "money_journal", "money_move", "order", "calc"]);
     await eachFoundByItsWords(NAMES);
     expect(searchByWords("price", await descriptions())).toContain("money_prices");
     expect(searchByWords("loan", await descriptions())).toContain("apply_credit");

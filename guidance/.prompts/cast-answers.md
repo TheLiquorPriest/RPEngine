@@ -40,9 +40,17 @@ unknown_beat: Operation {{n}} ({{op}}): the story holds no beat {{id}}, so it is
 unknown_id: Operation {{n}} ({{op}}): {{who}} has no {{part}} {{id}} on this path.{{#near}} The nearest {{who}} has: {{near}}.{{/near}}
 no_file: Operation {{n}} ({{op}}): {{who}} has no old mind file {{file}} on this path.{{#files}} Theirs are: {{files}}.{{/files}}
 nothing_recorded: Nothing was written. Send the call again with that put right.
-unsourced: Operation {{n}} ({{op}}) names no source, so it is marked unsourced.
-invented_unchecked: Operation {{n}} ({{op}}) is recorded as invented and names no gap check, so it is marked so.
-invented_unconsented: Operation {{n}} ({{op}}) is recorded as invented and names no consent, so it is marked so.
+improvised: Operation {{n}} ({{op}}) is recorded as improvised{{#by}}, by {{by}}{{/by}}.{{#raised}} The player has what is improvised of this kind raised: say it to the Co-writer in a line.{{/raised}}{{#asked}} The player is asked whether it stands; it stands meanwhile.{{/asked}}
+near_only: {{#n}}Operation {{n}} ({{op}}) {{/n}}{{^n}}{{op}} {{/n}}made nothing: it was asked what stands near {{name}}.
+near_stands: Near {{name}} there already {{#one}}stands{{/one}}{{^one}}stand{{/one}}: {{found}}.{{#same}} If one of these is what you mean, use it; do not make a second.{{/same}}
+near_found: {{name}} [{{id}}] ({{what}}{{#where}}, {{where}}{{/where}})
+near_bears: What bears on {{name}} without naming it:
+near_lore: - The lore, [{{id}}] {{title}}{{#why}} ({{why}}){{/why}}: {{line}}
+near_story: - The story's record, {{part}}{{#id}} [{{id}}]{{/id}}: {{line}}
+near_chat: - Message {{message}}: "{{words}}"
+near_world: - The world, {{name}} [{{id}}]{{#where}} ({{where}}){{/where}}: {{line}}
+near_none: Nothing stands near {{name}}, and nothing in the lore, the story's record, the chat or the world bears on it.
+near_more: {{more}} more bear on it and are not listed; {{read}} reads them.
 pinned: Operation {{n}} (cast): the player pinned {{who}} as {{as}}, and that stands. Your casting is kept for when the pin is taken away.
 no_cast: No one is cast on this path yet.
 no_character: There is no {{who}} in the cast{{#near}}; the nearest names are {{near}}{{/near}}.
@@ -102,3 +110,37 @@ page_in_order_going: {{who}}'s record is being put in order already in job {{job
 page_in_order_nothing: Nothing waits for {{who}}: every perception is taken in, no carried file is unfiled, and its mind is shown to it whole. No job was started.
 page_in_order_not_played: No session plays {{who}} on this path ({{#as}}cast as {{as}}{{/as}}{{^as}}not cast{{/as}}), and a record is put in order by the agent that plays the character. Cast {{who}} as a principal or as a supporting character first. No job was started.
 still_struck: {{id}}{{#text}} ({{text}}){{/text}} stays struck: it was struck apart from {{from}}, so taking that strike back leaves it as it is.{{#secret}} The secret it gave, {{secret}}, is not held again.{{/secret}}
+replaced_later: {{#n}}Operation {{n}} ({{op}}): {{/n}}this wrote over what turn {{turn}} had set ({{what}}: {{was}}). If the later turn should stand, put it back.
+table_recorded: What reached each person at {{table}} is recorded{{#beats}}, for {{beats}}{{/beats}}, and is staged with the turn:
+table_recorded_item: - {{who}}: {{count}} {{#one}}perception{{/one}}{{^one}}perceptions{{/one}}{{#asides}}, with what was theirs alone in {{asides}}{{/asides}}
+table_since: Only what was said at {{table}} since it was last recorded was added.
+table_retaken: {{beat}} was played again at {{table}}: what was recorded of its earlier take is replaced.
+table_played_to: The time of those at {{table}} is marked as played to {{played_to}}: {{who}}.
+table_none: There is no table named {{table}} in this turn's play{{#near}}; the nearest are {{near}}{{/near}}. Nothing was recorded.
+table_no_person: Nobody at {{table}} plays a person, so there was nothing to record.
+landed_told: Operation {{n}} (landed): told to {{who}}{{#line}}, beside the line it replaces{{/line}}{{^line}}, as something of {{window}}{{/line}}. Nobody else receives it.
+landed_no_line: Operation {{n}} (landed): no line said in this turn's play reads so{{#near}}; the nearest are {{near}}{{/near}}. Name the line as it was said, or the window the thing belongs to.
+landed_no_window: Operation {{n}} (landed): there is no window {{window}} in this turn's play{{#near}}; the nearest are {{near}}{{/near}}. Nothing was told.
+landed_nobody: Operation {{n}} (landed): nobody who plays a person was in {{window}}, so nobody was told.
+known_about_head: What those named have said and learned of {{matter}}:
+known_about_item: - {{who}}: {{line}} ({{from}})
+known_about_none: - {{who}}: nothing they have said, learned or been reached by touches it.
+known_about_person: What those present know of a matter is for whoever leads a table or weighs what a person takes on, and {{tool}} gives none of it to an agent that plays a person: what you know of it is in your own memory.
+look_where: You are {{#place}}in {{place}}{{/place}}{{#within}}, in {{within}}{{/within}}.{{#hour}} It is {{hour}}{{#light}}, {{light}}{{/light}}{{#weather}}; {{weather}}{{/weather}}.{{/hour}}
+look_people: Here with you: {{people}}.
+look_person: {{name}}{{#where}}, {{where}}{{/where}}{{#doing}}, {{doing}}{{/doing}}
+look_stranger: someone you do not know{{#seen}} ({{seen}}){{/seen}}{{#where}}, {{where}}{{/where}}
+look_alone: Nobody else is here.
+look_things: At hand: {{things}}.
+look_thing: {{name}}{{#where}}, {{where}}{{/where}}
+look_ways: Ways out: {{ways}}.
+look_closer: To look closer at someone or something here, name them in at.
+look_at_person: {{name}}: {{seen}}{{#wearing}} Wearing {{wearing}}.{{/wearing}}{{#holding}} Holding {{holding}}.{{/holding}}{{#doing}} {{doing}}.{{/doing}}{{#where}} {{where}}.{{/where}}
+look_at_thing: {{name}}: {{seen}}{{#where}} {{where}}.{{/where}}{{#holds}} In it, as far as you can see: {{holds}}.{{/holds}}
+look_not_in_view: You cannot see {{at}} from where you are{{#near}}. What you can see: {{near}}{{/near}}.
+look_nowhere: Nothing says where you are right now. Ask whoever is running the moment.
+look_who: {{tool}} looks as one person, and you play several: name the one who looks in who.{{#members}} Yours: {{members}}.{{/members}}
+lived_head: What reached {{#you}}you{{/you}}{{^you}}{{who}}{{/you}}{{#scene}} in the scene {{scene}}{{/scene}}{{#day}} on {{day}}{{/day}}{{#turn}} in turn {{turn}}{{/turn}}, moment by moment{{#lines}}, a line each ({{tool}} with part lived and how whole gives each as it reached {{#you}}you{{/you}}{{^you}}them{{/you}}){{/lines}}:
+lived_item: - {{when}}{{#where}}, {{where}}{{/where}}: {{text}} [{{id}}]{{#taken}} (taken in){{/taken}}
+lived_none: Nothing reached {{#you}}you{{/you}}{{^you}}{{who}}{{/you}}{{#scene}} in the scene {{scene}}{{/scene}}{{#day}} on {{day}}{{/day}}{{#turn}} in turn {{turn}}{{/turn}}.
+lived_needs: lived is gone over by scene, day or turn: name one.{{#scenes}} The latest scenes: {{scenes}}.{{/scenes}}

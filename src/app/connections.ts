@@ -20,7 +20,8 @@
 // logged; and tested with one small call, whose answer never carries the key: RPH's model layer
 // takes every secret out of a provider's words, and nothing here does it again.
 
-import type { ConnectionInput, ConnectionList, ConnectionTest, ConnectionView, JobsApi, Log, ModelLimits, ModelsApi, ModelsPort, SignInProvider, SignInStart, SignInState, TagCheck, UserScope } from "rp-harness/contract";
+import type { ConnectionInput, ConnectionList, ConnectionTest, ConnectionView, DrawFailure, Drawn, JobsApi, Log, ModelChoice, ModelLimits, ModelsApi, ModelsPort, SignInProvider, SignInStart, SignInState, TagCheck, UserScope } from "rp-harness/contract";
+import { drawFailureWords } from "../shared/picture-failures";
 import type { JsonValue } from "../shared/json";
 import { isRecord } from "../shared/json";
 import type { DataPaths } from "./config";
@@ -149,7 +150,7 @@ export function modelsPort(paths: DataPaths, secrets: SecretsFile, owner: () => 
 }
 
 /** What the routes need of the model layer: `harness.models`. */
-export type ConnectionsApi = Pick<ModelsApi, "list" | "save" | "remove" | "setDefault" | "test" | "limits" | "signIn">;
+export type ConnectionsApi = Pick<ModelsApi, "list" | "save" | "remove" | "setDefault" | "test" | "limits" | "signIn" | "models" | "draw">;
 /** RPH's tag checks (C-20): one started as a job on the owner's press, and the newest record of each connection's. */
 export type TagChecks = Pick<JobsApi, "tagCheck" | "tagChecks">;
 
@@ -164,18 +165,26 @@ const auth = shape.named("ConnectionAuth", "How a connection signs its calls: wi
 const effort = shape.named("Effort", "How hard a model reasons on a call.", shape.oneOf("off", "minimal", "low", "medium", "high", "xhigh", "max"));
 const limitsEntry = shape.named(
   "ModelLimitsEntry",
-  "A model's figures as entered or reported: its context window and its longest answer, in tokens, and whether it takes pictures, audio and video.",
-  shape.object({ contextWindow: opt(N), maxTokens: opt(N), pictures: opt(shape.yesNo()), audio: opt(shape.yesNo()), video: opt(shape.yesNo()) }),
+  "A model's figures as entered or reported: its context window and its longest answer, in tokens, whether it takes pictures, audio and video, and its price.",
+  shape.object({
+    contextWindow: opt(N),
+    maxTokens: opt(N),
+    pictures: opt(shape.yesNo()),
+    audio: opt(shape.yesNo()),
+    video: opt(shape.yesNo()),
+    cost: opt(shape.object({ input: N, output: N, cacheRead: opt(N), cacheWrite: opt(N) })),
+  }),
 );
-const figureFrom = shape.oneOf("user", "pi", "connection");
+const figureFrom = shape.oneOf("user", "pi", "earlier", "connection");
 const limit = shape.named("ModelLimit", "One limit of a model, in tokens, and where it came from.", shape.object({ tokens: N, from: figureFrom }));
 const pictures = shape.named("ModelPictures", "Whether a model takes pictures, and where that came from.", shape.object({ takes: shape.yesNo(), from: figureFrom }));
 const media = shape.named("ModelMedia", "Whether a model takes audio, or video, and where that came from: pi's catalogue says neither, so the user's entry or the connection's server.", shape.object({ takes: shape.yesNo(), from: shape.oneOf("user", "connection") }));
+const modelCost = shape.named("ModelCost", "A model's price in US dollars per million tokens, and where it came from.", shape.object({ input: N, output: N, cacheRead: N, cacheWrite: N, from: figureFrom }));
 const figure = shape.named("ModelFigure", "A figure of a model the Connections page asks for where nobody has given it.", shape.oneOf("contextWindow", "maxTokens", "pictures"));
 const limits = shape.named(
   "ModelLimits",
-  "A model's limits as RPH uses them, each found on its own: the user's entry, else pi's catalog, else what the connection's server reported; null where nobody knows it; whether it takes audio and video, the user's entry else the server's report, never asked for (a request passed through that carries one the model is said to take none of is refused); and the figures nobody has given, in the order the page asks for them.",
-  shape.object({ contextWindow: shape.nullable(limit), maxTokens: shape.nullable(limit), pictures: shape.nullable(pictures), audio: shape.nullable(media), video: shape.nullable(media), asked: shape.list(figure) }),
+  "A model's limits as RPH uses them, each found on its own: the user's entry, else pi's catalog, else an earlier catalog, else what the connection's server reported; null where nobody knows it; whether it takes audio and video; its price; and the figures nobody has given, in the order the page asks for them.",
+  shape.object({ contextWindow: shape.nullable(limit), maxTokens: shape.nullable(limit), pictures: shape.nullable(pictures), audio: shape.nullable(media), video: shape.nullable(media), cost: shape.nullable(modelCost), asked: shape.list(figure) }),
 );
 /** A connection as the layer shows it, but for its key. */
 const viewFields = {
@@ -185,6 +194,7 @@ const viewFields = {
   auth,
   baseUrl: opt(T, "Where its calls go instead of the provider's own address."),
   api: opt(T, "The API a compatible server speaks, where it may speak more than one."),
+  settings: opt(shape.record(T), "Non-secret values its provider asks beside its key, by name."),
   model: opt(T, "Its model, for an agent whose definition names none."),
   effort: opt(effort, "Its own effort, for an agent that names none."),
   serialTools: opt(shape.literal(true), "It takes one tool call per answer."),
@@ -196,7 +206,28 @@ const viewFields = {
   default: shape.yesNo(),
   signedIn: opt(shape.yesNo(), "For a connection that signs in: whether the sign-in holds."),
 } as const;
-const providers = { default: shape.nullable(T), providers: shape.list(shape.named("ProviderOffer", "A provider the Connections page offers, how its connections may sign their calls, the APIs it speaks, whether a connection of it must give its address, and whether it makes embeddings (for a connection that signs with a key or with nothing; one signed in makes none).", shape.object({ id: T, name: T, auth: shape.list(auth), apis: shape.list(T), needsBaseUrl: shape.yesNo(), embeds: shape.yesNo() }))) } as const;
+const providerSetting = shape.named("ProviderSetting", "A non-secret value a provider asks beside a key.", shape.object({ name: T, label: T, about: opt(T) }));
+const providers = {
+  default: shape.nullable(T),
+  providers: shape.list(
+    shape.named(
+      "ProviderOffer",
+      "A provider the Connections page offers, how its connections may sign their calls, the APIs it speaks, whether a connection of it must give its address, what it can do (embed, draw, classify, write), and any extra settings it asks beside a key.",
+      shape.object({
+        id: T,
+        name: T,
+        auth: shape.list(auth),
+        apis: shape.list(T),
+        needsBaseUrl: shape.yesNo(),
+        embeds: shape.yesNo(),
+        draws: shape.yesNo(),
+        classifies: shape.yesNo(),
+        writes: shape.yesNo(),
+        settings: shape.list(providerSetting),
+      }),
+    ),
+  ),
+} as const;
 const tested = { ok: { ok: shape.literal(true), ms: N, model: T }, failed: { ok: shape.literal(false), ms: N, error: T } } as const;
 const connectionView = shape.object({ ...viewFields, key: shape.nullable(shape.object({ set: shape.yesNo(), waiting: shape.yesNo() })) });
 const connectionInput = shape.named(
@@ -209,6 +240,7 @@ const connectionInput = shape.named(
     auth,
     baseUrl: opt(shape.nullable(T)),
     api: opt(shape.nullable(T)),
+    settings: opt(shape.nullable(shape.record(T))),
     model: opt(shape.nullable(T)),
     effort: opt(shape.nullable(effort)),
     headers: opt(shape.nullable(shape.record(shape.nullable(T))), "Exactly these headers, a text setting a value and null keeping the stored one; null takes them all away."),
@@ -265,6 +297,54 @@ const tagCheckStarted = shape.named(
   shape.union(shape.object({ job: jobView }), shape.object({ refusal: jobRefusal })),
 );
 
+const modelChoice = shape.named("ModelChoice", "One model offered by a connection's provider, by id and display name.", shape.object({ id: T, name: T }));
+type ModelChoiceMirrored = Holds<Exactly<Infer<typeof modelChoice>, ModelChoice>>;
+
+const connectionModelsReply = shape.named(
+  "ConnectionModelsReply",
+  "The models offered for a connection (chat, picture or classifier).",
+  shape.object({ connection: T, models: shape.list(modelChoice) }),
+);
+
+const drawFailureCode = shape.oneOf(
+  "draws_none",
+  "unknown_model",
+  "takes_no_pictures",
+  "connection_gone",
+  "connection_waits",
+  "secrets_unread",
+  "no_key",
+  "no_signin",
+  "signin_unrenewed",
+  "signin_store",
+  "redirected",
+  "writes_none",
+  "too_big",
+  "failed",
+  "no_picture",
+  "stopped",
+);
+type DrawFailureCodeMirrored = Holds<Exactly<Infer<typeof drawFailureCode>, DrawFailure["code"]>>;
+
+const pictureTestAsk = shape.object({ prompt: opt(T, "The prompt to test picture drawing with; a short default when left out.") });
+const pictureTestReply = shape.named(
+  "PictureTestReply",
+  "Result of drawing a test picture on the configured picture connection and model: drawn details or why none came in RPE's own words.",
+  shape.union(
+    shape.object({ ok: shape.literal(true), status: shape.literal("drawn"), connection: T, model: T, count: N, mimeType: opt(T) }),
+    shape.object({ ok: shape.literal(false), status: shape.literal("none"), error: T }),
+    shape.object({ ok: shape.literal(false), status: shape.literal("failed"), code: drawFailureCode, error: T }),
+  ),
+);
+
+/** Formats `ModelsApi.draw` output into `PictureTestReply`. */
+function pictureTestOf(result: Drawn): Infer<typeof pictureTestReply> {
+  if (result.status === "none") return { ok: false, status: "none", error: "Choose both a connection and a model for pictures before testing." };
+  if (result.status === "failed") return { ok: false, status: "failed", code: result.failure.code, error: drawFailureWords(result.failure) };
+  const firstMime = result.pictures[0]?.mimeType;
+  return { ok: true, status: "drawn", connection: result.connection, model: result.model, count: result.pictures.length, ...(firstMime === undefined ? {} : { mimeType: firstMime }) };
+}
+
 /** A model's limits as RPH uses them, or why they could not be read (a provider no longer offered, a catalogue that failed), which is logged. */
 async function limitsOf(api: ConnectionsApi, log: Log, user: string, id: string, model?: string): Promise<{ limits: ModelLimits | null; problem: string | null }> {
   try {
@@ -304,23 +384,25 @@ async function layer<T>(call: () => Promise<T>): Promise<T> {
 // and how the sign-in stands.
 const signInStart = shape.named(
   "SignInStart",
-  "A sign-in started: its flow, to finish with what the user pastes back or to cancel; the address the user opens to sign in; and what to know first.",
-  shape.object({ flow: T, url: T, note: T }),
+  "A sign-in started: its flow, the address the user opens to sign in, what he pastes back (or null when the flow finishes by itself), any device code to enter, and what to know first.",
+  shape.object({ flow: T, url: T, paste: shape.nullable(shape.oneOf("code", "address")), code: opt(T), note: T }),
 );
 const signInState = shape.named(
   "SignInState",
   "Where a provider's sign-in stands: signed in or not, until when its token holds (RPH renews it when a call needs it), the flow open for it, and why its last flow ended without signing in.",
-  shape.object({ provider: shape.oneOf("anthropic", "openai"), signedIn: shape.yesNo(), until: shape.nullable(N), flow: shape.nullable(T), ended: shape.nullable(T) }),
+  shape.object({ provider: T, signedIn: shape.yesNo(), until: shape.nullable(N), flow: shape.nullable(T), ended: shape.nullable(T) }),
 );
 type StartMirrored = Holds<Exactly<Infer<typeof signInStart>, SignInStart>>;
 type StateMirrored = Holds<Exactly<Infer<typeof signInState>, SignInState>>;
 
 /** The provider a connection signs in to; refused for a connection that does not sign in, or whose provider has no sign-in. */
 async function signInProvider(api: ConnectionsApi, user: string, id: string): Promise<SignInProvider> {
-  const connection = (await api.list(user)).connections.find((c) => c.id === id);
+  const list = await api.list(user);
+  const connection = list.connections.find((c) => c.id === id);
   if (connection === undefined) throw new RouteError(404, `There is no connection ${id}.`);
   if (connection.auth !== "signin") throw new RouteError(400, `The connection ${connection.name} does not sign in to its provider: set it to sign in first.`);
-  if (connection.provider !== "anthropic" && connection.provider !== "openai") throw new RouteError(400, `${connection.name}'s provider, ${connection.provider}, has no sign-in; Anthropic and OpenAI have.`);
+  const offer = list.providers.find((p) => p.id === connection.provider);
+  if (offer === undefined || !offer.auth.includes("signin")) throw new RouteError(400, `${connection.name}'s provider, ${connection.provider}, has no sign-in.`);
   return connection.provider;
 }
 
@@ -337,6 +419,7 @@ function inputOf(view: ConnectionView, set: { name?: string; model?: string | nu
     auth: view.auth,
     ...(view.baseUrl === undefined ? {} : { baseUrl: view.baseUrl }),
     ...(view.api === undefined ? {} : { api: view.api }),
+    ...(view.settings === undefined ? {} : { settings: view.settings }),
     ...(model === undefined ? {} : { model }),
     ...(view.effort === undefined ? {} : { effort: view.effort }),
     ...(view.serialTools === undefined ? {} : { serialTools: view.serialTools }),
@@ -451,6 +534,27 @@ export function connectionRoutes(api: ConnectionsApi, checks: TagChecks, owner: 
     }),
     route({ method: "DELETE", path: "/api/v1/connections/:id", access: "page", group: "connections", does: "Removes a connection, and its key.", reply: shape.nothing(), handle: ({ params }) => service.remove(params.id) }),
     route({ method: "PUT", path: "/api/v1/connections/:id/default", access: "page", group: "connections", does: "Makes a connection the default.", reply: shape.nothing(), handle: ({ params }) => service.setDefault(params.id) }),
+    route({
+      method: "GET",
+      path: "/api/v1/connections/:id/models",
+      access: "page",
+      group: "connections",
+      does: "Lists the models offered by a connection's provider (`chat`, `picture`, or `classifier`).",
+      query: { of: opt(shape.oneOf("chat", "picture", "classifier"), "Kind of models to list; chat when left out.") },
+      reply: connectionModelsReply,
+      handle: async ({ params, query }) => ({ connection: params.id, models: await layer(() => api.models(owner(), params.id, query.of)) }),
+    }),
+    route({
+      method: "POST",
+      path: "/api/v1/connections/pictures/test",
+      access: "page",
+      group: "connections",
+      does: "Draws one small test picture on the configured picture connection and model, reporting any failure in RPE's words.",
+      body: pictureTestAsk,
+      reply: pictureTestReply,
+      long: true,
+      handle: async ({ body, signal }) => pictureTestOf(await layer(() => api.draw(owner(), { prompt: body.prompt?.trim() || "A simple red apple on white paper." }, signal))),
+    }),
     route({
       method: "POST",
       path: "/api/v1/connections/:id/test",

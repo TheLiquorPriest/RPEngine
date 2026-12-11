@@ -78,7 +78,7 @@ job_refused_agent: The job was not started: there is no agent named {{agent}}, o
 job_refused_hook: The job was not started: the hook {{hook}} kept it from starting ({{reason}}).
 job_limit: It stopped at its limit on {{limit}} ({{value}} of {{max}}); what it proposed by then is below.
 job_failed: The job's agent failed: {{report}}
-job_cancelled: The job was cancelled on the Jobs page.
+job_cancelled: The job was canceled on the Jobs page.
 job_off_path: The job was cut off.
 job_interrupted: The job was interrupted by a restart.
 job_gone: RPH no longer has the job.

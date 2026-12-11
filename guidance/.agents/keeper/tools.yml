@@ -1,0 +1,45 @@
+# Tool reach for the Keeper (`4.01.md`, section 2.5).
+# Inherits full session machinery and `reply: "out"` from `_tier.head/tools.yml`.
+
+tools:
+  # Story record, cast upkeep, perceptions (including `landed`), chat/world reads and starting chapter/take-in jobs.
+  story_record: "held"
+  story_query: "held"
+  cast_update: "held"
+  cast_query: "held"
+  perceive: "held"
+  chat_read: "held"
+  world_query: "held"
+  job_start: "held"
+  ask_author: "held"
+  # Engine friction reporting stays within reach of every head and keeper.
+  friction: "reach"
+  # Prompt mapping belongs to `mapper` alone.
+  prompt_map_write: "off"
+
+families:
+  # Character-own cast tools stay out of search (`cast_update`, `cast_query`, `perceive` stay held above).
+  cast: "out"
+
+for:
+  # Keeper's table, scene-end, chapter and known helpers/jobs do not start unrelated jobs or inspect other sessions.
+  table:
+    tools:
+      job_start: "off"
+    families:
+      turn-reads: "out"
+  scene-end:
+    tools:
+      job_start: "off"
+    families:
+      turn-reads: "out"
+  chapter:
+    tools:
+      job_start: "off"
+    families:
+      turn-reads: "out"
+  known:
+    tools:
+      job_start: "off"
+    families:
+      turn-reads: "out"

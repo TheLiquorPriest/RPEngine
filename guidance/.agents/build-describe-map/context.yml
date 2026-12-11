@@ -1,0 +1,2 @@
+# Inherits reads (ALL-AGENTS and rules off) and scenarios (as.job, as.job-helper, as.fork) from _lane.build/context.yml,
+# and sizes from _all/context.yml. Build attaches build:job:<id> by name when starting the job.

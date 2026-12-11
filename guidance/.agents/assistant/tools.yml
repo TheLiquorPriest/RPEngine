@@ -1,0 +1,54 @@
+# The tools the Assistant holds from its first call: those most talks use.
+# Every other tool in RPE, the Assistant's own 27 desk families among them, is found with tool_search and called with tool_use.
+tools:
+  chat_read: "held"     # Reads chat messages when the user asks about their chat.
+  lore_read: "held"     # Reads lore entries directly.
+  file_read: "held"     # Reads files across the user's levels and the chat's tree.
+  skill_load: "held"    # Loads the Assistant's skills and story-craft skills when a talk needs them.
+  todo: "held"          # Tracks multi-step user requests.
+  tool_search: "held"   # Finds every other tool of RPE and the Assistant's own families.
+  tool_use: "held"      # Calls tools found by tool_search.
+  world_query: "held"   # Reads the chat's world state.
+  story_query: "held"   # Reads the chat's story record.
+  cast_query: "held"    # Reads the chat's cast records.
+  window: "held"        # Lists, lets go of, brings back and hands off what its thread carries.
+  task: "held"          # Hands heavy reading to pieces of itself so the thread stays clean.
+  docs_search: "held"   # Searches RPE's, the harness's and Lumiverse's documents before answering how RPE works.
+  docs_read: "held"     # Reads sections of the documents docs_search finds.
+  "*": "reach"          # Every other tool not in an out family is within reach of tool_search and tool_use.
+
+# Re-opens the 27 Assistant desk and user-word families that _all/tools.yml keeps out of every company agent's reach,
+# plus lore-index and turn-reads. Keeps reply, workflow and revise out.
+families:
+  cast_desk: "reach"        # Cast page desk tools.
+  chat_requests: "reach"    # Chat request queue tools.
+  chats: "reach"            # Chat listing and lookup tools.
+  connections: "reach"      # Model connection management tools.
+  definitions: "reach"      # Agent definition reading and key-saving tools.
+  docs: "reach"             # Documentation search and read tools.
+  gm_desk: "reach"          # GM page desk tools.
+  lore_owner: "reach"       # Owner's lore books, entries, pins and proposals.
+  lore_pages: "reach"       # Chat lore page tools (secrecy, overlays, index status).
+  migration_acts: "reach"   # Migration controls and rehearsal tools.
+  owner_jobs: "reach"       # Owner's job listing and steering tools.
+  places_desk: "reach"      # Places page desk tools.
+  player: "reach"           # Play page controls.
+  prompt_map: "reach"       # Prompt map inspection and remapping tools.
+  quests_desk: "reach"      # Quests page desk tools.
+  revisions: "reach"        # Starting and managing past-turn revisions on the user's word.
+  rulefiles: "reach"        # Rule file inspection and management tools.
+  runs: "reach"             # Run inspection and steering tools.
+  service: "reach"          # Runtime status, restart and update tools.
+  sessions: "reach"         # Sessions page controls (say, tidy, let go, pause, stop, housekeeping).
+  settings: "reach"         # Settings reading and writing tools.
+  storage: "reach"          # Storage inspection, backup and pruning tools.
+  story_desk: "reach"       # Story page desk tools.
+  turns: "reach"            # Turn inspection, usage and resume tools.
+  world_pages: "reach"      # World page tools (Promises, build-further, book checks).
+  worlds: "reach"           # Stored worlds and Build tools.
+  yourfiles: "reach"        # Files page browsing, editing, switching, pinning and update tools.
+  lore-index: "reach"       # Lore index writing when the user asks for it.
+  turn-reads: "reach"       # The six read-only turn and session inspection tools.
+  reply: "out"              # Never writes or releases the story's reply.
+  workflow: "out"           # Turn workflows belong to the Author.
+  revise: "out"             # The revision lead tool belongs to the Author; the Assistant starts revisions via revisions.

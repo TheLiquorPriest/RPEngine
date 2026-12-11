@@ -18,11 +18,12 @@
 // registry (`src/app/switches.ts`): RPH asks it, for the run's user, before anything that runs a command or calls out, and before a
 // provider key goes to a connection whose place changed.
 
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { createHarness, type CreateHarnessOptions } from "rp-harness";
-import { SETTINGS as RPH_SETTINGS } from "rp-harness/helpers";
+import { marksOff, SETTINGS as RPH_SETTINGS } from "rp-harness/helpers";
 import { type LinesPart, loadGuidance } from "../app/guidance";
-import { type AssistantDeps, assistantToolNames, assistantTools, isTalk } from "../assistant";
+import { type AssistantDeps, assistantToolNames, assistantTools, isTalk, turnReadTools } from "../assistant";
 import type { AgentRef, AttachMoment, Clock, Environment, GapQuery, Harness, HostTool, JobRefusal, JobStart, JobState, JobView, JsonValue, RunScope, Scope, StoresPort, UserScope, UserSessionScope } from "rp-harness/contract";
 import type { ChatReads } from "../adapter/lumiverse/chat";
 import { forkOf } from "../adapter/lumiverse/events";
@@ -32,14 +33,18 @@ import type { IndexFeed } from "../adapter/lumiverse/index-feed";
 import type { LumiverseReads } from "../adapter/lumiverse/reads";
 import type { Stores } from "../adapter/lumiverse/stores";
 import { type App, LIVE_JOBS, RouteError, WritesClosed } from "../app";
+import { writeSetting } from "../app/settings-routes";
 import type { JobTools } from "../app/hooks";
 import { portTexts, readConfig } from "../app/config-read";
-import { type BookReader, CAST_PLAYER_MIND, CAST_TOOLS, castFacts, CastRecord, castTools, chatLine, findCharacter, type JobRead, type JobsOf, MemorySearch, playerMindOf, type SourceReader } from "../cast";
+import type { Setting } from "../app/setting-list";
+import { type BookReader, CAST_OBJECTIONS, CAST_PLAYER_MIND, CAST_TOOLS, CAST_UNDERSTUDY, castFacts, CastRecord, castTools, chatLine, findCharacter, type JobRead, type JobsOf, MemorySearch, objectionsOf, playerMindOf, type SourceReader, understudyOf } from "../cast";
 import { castHere, type Group, groupAt, groupsOn, nearAt, playedAt, playsGroup } from "../cast/ensemble";
 import { groupKey } from "../shared/cast-group";
 import { groupJobReader } from "./group-jobs";
+import { PLAY_CARRY_TOOLS, playCarryTools } from "./play-carry";
 import { castAt } from "../cast/path";
-import { charactersOf } from "../cast/record";
+import { charactersOf, sheetSettings } from "../cast/record";
+import { leavesOutSecrets } from "../engine/feed";
 import { holdersOf } from "../quests/holders";
 import { createRegistry } from "../engine/registry-impl";
 import { ENGINE_TOOLS, engineTools, gridMoves, mapView, mapWording } from "../iface";
@@ -56,13 +61,18 @@ import { type ChatRow, openStore, STATE_SEARCH_SETTING_DEFS, StateIndex, type St
 import type { StoreFailure } from "../store/store";
 import type { FoldJob, StoreBrief } from "../store/away";
 import { STORY_FACT_SETTING_DEFS, STORY_TOOLS, storyCoverage, storyFacts, storyTools } from "../story";
+import { storyAt } from "../story/path";
+import { StoryRecord } from "../story/record";
 import { HistoryHide } from "../story/hide";
-import { CharacterCalls, type ChatFolders, chatPlacer, CHATS_FOLDER, GeneratedFiles, harnessReads, NO_CHAT, promptMapFields, pruneChat, retentionOf, sessionDatabases, Tidy, TREE_SETTING_DEFS, TreeChats, type TreeFiles, treeFiles, TreeNotes, TreeSuggestions, turnFolderName } from "../tree";
+import { carriedKeysFor, CharacterCalls, type ChatFolders, chatPlacer, CHATS_FOLDER, FileVersions, GeneratedFiles, harnessReads, levelFiles, listWholeFileSplits, NO_CHAT, OwnFiles, promptMapFields, pruneChat, retentionOf, sessionDatabases, splitWholeFile, Tidy, TREE_SETTING_DEFS, TreeChats, type TreeFiles, treeFiles, TreeNotes, TreeSuggestions, turnFolderName } from "../tree";
 import { Approvals } from "./approvals";
-import { type EventsDeps, givenViews, toldRows, turnEvents } from "./events";
+import { BuildFurtherService } from "./build-further";
+import { type EventsDeps, givenViews, ownTo, toldRows, turnEvents } from "./events";
 import { FactsRegistry, turnFacts } from "./facts";
+import { ImprovisedStore } from "./improvise";
 import { JOB_KIND, jobRowOf } from "./jobs";
 import { kvStore, servedUser, storeUsers, type Writes } from "./kv";
+import { TurnLedgerStore } from "./ledger";
 import { PROMPT_MAP_FILE, PROMPT_MAP_FILENAME, type TurnPrompts, turnPrompts } from "./prompt";
 import { type LeadChoice, leadChoices, sceneRead } from "./lore-kept";
 import type { LoreTurns } from "../lore/sources";
@@ -71,10 +81,12 @@ import { FOLDER_KIND } from "./live-routes";
 import { Requests, REQUESTS_KIND } from "./requests";
 import { Runs } from "./runs";
 import { stateSearcher, storySearcher } from "./searchers";
+import { createNearLook } from "./near";
 import { webSearcher } from "./web";
 import { STORE_AREAS } from "./store-areas";
 import { unasked } from "../store/away";
 import { afterTurns } from "../store/turn-reads";
+import { clearForgotten } from "./forgotten";
 import { RunTimes } from "./spans";
 import { globalConfig, turnSettings, usageRowsKeptDays } from "./settings";
 import { SinceKept } from "./since";
@@ -83,9 +95,15 @@ import { guidanceTexts } from "./texts";
 import { OwnJobs } from "./own-jobs";
 import { Talks } from "./talk";
 import { type TurnTrace, turnTrace } from "./trace";
+import { renderTurnStart, TurnStartStore } from "./turn-start";
+import { renderTurnOwed, renderTurnStaged } from "./owed-views";
+import { renderReplyPart } from "./part-view";
+import { renderCastBeat } from "./beat-view";
+import { NextMessageGate } from "./next-message";
 import { agentNaming, characterName, type MigratedSource, NO_SESSION, tokenCount, turnErrorWords, TURN_HALTED_KIND, TurnLane } from "./turns";
 import { REVISE_TOOLS, reviseTools } from "./revise";
 import { HaltedTurns, harnessResumes, type ResumeSeam } from "./resume";
+import { WHOLE_FILES_KIND, WholeFileGate } from "./whole-files";
 import { haltedView, tryFirstStarter } from "./try-first";
 import type { Writes as LumiverseWrites } from "../adapter/lumiverse/writes";
 import { CallRows } from "./usage";
@@ -104,11 +122,22 @@ function servedFiles(owner: () => string | null, make: (user: string) => TreeFil
     if (made === null || made.user !== user) made = { user, files: make(user) };
     return made.files;
   };
+  const chatRead = <T extends Scope | UserScope>(scope: T): T =>
+    "chat" in scope && typeof scope.chat === "string" && scope.session === ""
+      ? ({ ...scope, session: NO_SESSION } as T)
+      : scope;
   return {
-    layers: async (scope) => now().layers(scope),
+    get disk() {
+      return now().disk;
+    },
+    layers: async (scope) => now().layers(chatRead(scope)),
     places: async (scope, agent) => now().places(scope, agent),
-    read: async (scope, path, range) => now().read(scope, path, range),
-    find: async (scope, query) => now().find(scope, query),
+    moved: async (scope) => (await now().moved?.(chatRead(scope))) ?? {},
+    carried: async (scope) => (await now().carried?.(chatRead(scope))) ?? [],
+    read: async (scope, path, range) => now().read(chatRead(scope), path, range),
+    readBytes: async (scope, path, span) => now().readBytes(chatRead(scope), path, span),
+    find: async (scope, query) => now().find(chatRead(scope), query),
+    watch: async (scope, targets, onChange) => now().watch(chatRead(scope), targets, onChange),
     write: async (scope, path, op, by) => {
       const out = await now().write(scope, path, op, by);
       if (out.status === "written") written(scope, out.path);
@@ -151,6 +180,10 @@ export function placingJobs(harness: Harness, place: (user: string, chat: string
         // Nothing awaited between his start's registration and RPH's start.
         his?.();
         return await jobs.start(scope, start);
+      },
+      owe: async (scope, start) => {
+        if (scope.chat !== NO_CHAT) await place(scope.user, scope.chat);
+        return await jobs.owe(scope, start);
       },
       cancel: (user, id) => jobs.cancel(user, id),
       setSwitches: (user, change) => jobs.setSwitches(user, change),
@@ -338,6 +371,8 @@ export interface TurnsOptions {
   harness?: Pick<CreateHarnessOptions, "models" | "ids">;
   /** In tests: RPE as a build before RPH's seat ran, with no database for RPH's root sessions (`Environment.durable`). */
   seat?: false;
+  /** In tests: skip resuming jobs on the internal harness at startup (used when a test harness drives `turns.env` directly). */
+  resumeOnStart?: false;
   clock?: Clock;
   /** RPH's resume as the lane reaches it (`resume.ts`); the seam over the harness this build is pinned to where none is given (tests give their own). */
   resumes?: (harness: () => Harness) => ResumeSeam;
@@ -368,6 +403,8 @@ export interface Turns {
   requests: Requests;
   /** The one home of the decision whether a write goes ahead, and the questions a lane set to Confirm waits on: what the card's routes read and answer. */
   approvals: Approvals;
+  /** Calls `listener` on every harness job state change (`TurnEvents.job`); returns an unsubscribe handle. */
+  onJob(listener: (job: JobView) => void): () => void;
   /** The application's write queue: what the routes that record something (an undo from the card) write through. */
   writes: App["writes"];
   /** The marks each turn carries apart from its run's status. */
@@ -375,6 +412,14 @@ export interface Turns {
   trace: TurnTrace;
   /** Each model call as a row of its own, and what each agent was handed (`usage.ts`): what a turn's use and the Usage page read. */
   calls: CallRows;
+  /** Each turn's structured ledger, without any embedded trace (`ledger.ts`, 4.56). */
+  ledger: TurnLedgerStore;
+  /** The next-message gate (`next-message.ts`, 4.58 (d)): asks, waits, or stops owed work when a message arrives while work is owed. */
+  nextMessage: NextMessageGate;
+  /** Recorded improvised writes, non-blocking `asked` chip state, and player Accept / Mend / Strike actions (`improvise.ts`, 4.67). */
+  improvised: ImprovisedStore;
+  /** Building places further & Promise deliveries with active-turn place hold (`build-further.ts`, 4.70). */
+  buildFurther: BuildFurtherService;
   lore: Lore;
   /** A chat's secrecy settings, as the turn's start records them and the lore's secrecy lane reads them. */
   secretSettings: SecretSettingsFor;
@@ -412,6 +457,8 @@ export interface Turns {
   reaches(scope: RunScope): Promise<boolean>;
   /** The turns that stopped before they finished and can be gone on with. */
   halted: HaltedTurns;
+  /** The first-message whole-file definition gate (`4.01-crossing.md` §2.6). */
+  wholeFiles: WholeFileGate;
   /** RPH's resume, through RPE's one seam to it: what the jobs' routes go on with a job by. */
   resumes: ResumeSeam;
 }
@@ -449,6 +496,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
           return findCharacter(store.db, scope.user, chatLine(store.user(scope.user), scope.chat), plays)?.id ?? null;
         },
         characterCalls,
+        carried: (user, loc) => carriedKeysFor(app.db, user, loc),
         writes: app.writes,
         now: () => clock.now(),
       }),
@@ -473,6 +521,68 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
   const runs = new Runs(app.db, app.writes);
   // Each model call's row, written from the trace's records as they pass (`usage.ts`).
   const calls = new CallRows(app.db, app.writes, app.log);
+  // Each turn's structured ledger (4.56): message, outline, pieces, speech, reply parts, hours/spots, owed items, promises.
+  const ledger = new TurnLedgerStore({
+    db: app.db,
+    writes: app.writes,
+    store,
+    runs,
+    files,
+    windows: () => harness.windows,
+    live: () => harness.live,
+    now: () => clock.now(),
+    log: app.log,
+    changed: (chat) => app.live.publish(chat, { kind: "state", data: {} }),
+    onObjectionRevise: async ({ user, chat, turn, objection }) => {
+      try {
+        const defs = await harness.definitions.list({ user, chat, session: NO_SESSION }).catch(() => []);
+        const target = defs.some((d) => !d.off && d.name === "co-writer")
+          ? "@co-writer"
+          : defs.some((d) => !d.off && d.name === "author-assistant")
+            ? "@author-assistant"
+            : null;
+        if (target === null) return;
+        await harness.live.tell(
+          user,
+          chat,
+          target,
+          `Revision requested (${objection.who}, turn ${turn}): ${objection.who} says that what was told of them is not what they would have done: ${objection.words}`,
+          { wake: false },
+        );
+      } catch (error) {
+        app.log.warn("Could not notify Co-writer of requested objection revision.", { chat, turn, error: error instanceof Error ? error.message : String(error) });
+      }
+    },
+  });
+  // The next-message gate (4.58 (d)): asks, waits, or stops active owed work at next request when a message arrives while work is owed.
+  const nextMessage = new NextMessageGate({
+    ledger,
+    store,
+    writes: app.writes,
+    clock,
+    log: app.log,
+    jobs: () => harness.jobs,
+    live: () => harness.live,
+    changed: (chat) => app.live.publish(chat, { kind: "state", data: {} }),
+    saveSetting: async (user, chat, value) => {
+      const folders = await place(user, chat);
+      await writeSetting(
+        {
+          settings: app.settings,
+          levels: async () => levelFiles({ files: app.paths.files, character: folders.character, chat: folders.chat }),
+        },
+        { level: "chat", chat, key: "turn.onNextMessage", value },
+      );
+    },
+  });
+  // Recorded improvised writes, `asked` chip state, and player Accept / Mend / Strike actions (`4.67`).
+  const improvised = new ImprovisedStore({
+    db: app.db,
+    store,
+    writes: app.writes,
+    clock,
+    changed: (chat) => app.live.publish(chat, { kind: "state", data: {} }),
+  });
   const requests = new Requests(app.db, app.writes, (chat, waiting) => REQUESTS_KIND.publish(app.live, chat, { waiting }));
   const marks = new TurnMarks(app.db, app.writes);
   const since = new SinceKept(app.db);
@@ -625,13 +735,16 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
         const acted = runs.running(user, turn)?.acted;
         return requests.unanswered(user, turn).flatMap((r) => ("what" in r.asked && r.asked.action !== null && acted?.has(r.asked.action.toLowerCase()) !== true ? [{ what: r.asked.what, on: r.asked.on, action: r.asked.action }] : []));
       },
+      untoldOwed: (user, chat, turn) => ledger.untoldOwedLanes(user, chat, turn),
+      improvise: async (scope) => (await turnSettings(files, scope, app.log)).improvise,
+      raisedWaiting: (user, chat, turn) => ledger.raisedWaiting(user, chat, turn),
     }),
   );
   facts.add(loreIndex.facts());
   // The story's counts work out the history window as the prompt's is cut, on the chat's own settings, hidden messages read as they let agents read them.
   facts.add(storyFacts({ store, history: async (scope) => ({ ...(await turnSettings(files, scope, app.log)), rpeHidden: hide.rpeHidden(scope.user, scope.chat) }), settings: global.numbers(STORY_FACT_SETTING_DEFS) }));
   // A press of an action the turn was told is answered the moment an `act` of that action ends in it.
-  const trace = turnTrace({ live: app.live, files, characters: characterCalls, runs: new RunTimes(runs, (user, turn, actions) => void app.writes.run((db) => requests.answer(db, user, turn, actions), "keeping the presses a turn acted on").catch((error: unknown) => app.log.error("The presses a turn acted on could not be kept.", { turn, error: error instanceof Error ? error.message : String(error) }))), calls, log: app.log });
+  const trace = turnTrace({ live: app.live, files, characters: characterCalls, runs: new RunTimes(runs, (user, turn, actions) => void app.writes.run((db) => requests.answer(db, user, turn, actions), "keeping the presses a turn acted on").catch((error: unknown) => app.log.error("The presses a turn acted on could not be kept.", { turn, error: error instanceof Error ? error.message : String(error) }))), calls, ledger, ...(options.seat === false ? { durable: false } : {}), log: app.log });
   app.kept.add("Turn runs going on", () => ({ count: runs.going }));
   app.kept.add("Turn folders the trace is writing to", () => ({ count: trace.held().folders }));
   app.kept.add("Trace records not yet written", () => ({ count: trace.held().writes }));
@@ -717,8 +830,9 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
         return store.afar(() => ({ of: scenesOf(store, user, chat, turns, of), closed: closedScenesAt(store, user, chat, at) }));
       },
       closedIn: ({ user, chat }, turn) => store.afar(() => scenesClosedIn(store, user, chat, turn)),
+      priorPieceInScene: ({ user, turns, agent }) => ledger.hasPriorPieceInTurns(user, turns, agent),
       jobs: castJobs,
-      playerMind: async (scope) => playerMindOf(readConfig(await portTexts(files, scope), app.log, [CAST_PLAYER_MIND])),
+      playerMind: async (scope) => playerMindOf(readConfig(await portTexts(files, scope), app.log, [CAST_UNDERSTUDY, CAST_PLAYER_MIND])),
       settings: async (scope) => (await turnSettings(files, scope, app.log)).cast,
       tokens: async (scope) => tokenCount((await turnSettings(files, scope, app.log)).charsPerToken),
     }),
@@ -742,23 +856,149 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     services: app.hooks.assistant,
     chatName: async (chat) => (await options.lumiverse()?.reads.chat(chat))?.name ?? null,
   };
+  // Four-source look before making (`4.01-means.md` §4.2, task 4.66 (a)): world, caller-visible lore, story record, and chat history.
+  const nearLook = createNearLook({
+    store,
+    loreIndex,
+    lorePorts: {
+      read: (s, ids, who) => lorePorts.read(s, ids, who),
+      search: (s, q, who) => lorePorts.search(s, q, who),
+    },
+    chatSearch: async (s, q) => (await chatNow(s)).search(s, q),
+    personPlayed: (at, plays) => lore.personPlayed(at, plays),
+  });
+  // Promise delivery and building-further service with active-turn place hold (task 4.70).
+  const buildFurther = new BuildFurtherService({
+    db: app.db,
+    writes: app.writes,
+    store,
+    runs,
+    ledger,
+    files,
+    harness: () => harness,
+    ownJobs,
+    due,
+    nearLook,
+    now: () => clock.now(),
+    log: app.log,
+  });
   // The chat's own tool areas, each with the specs it registers: `hostTools` makes their tools for a chat, `known` names them all.
   type ChatToolsAt = { scope: Scope; texts: ReturnType<typeof guidanceTexts>; wording: Awaited<ReturnType<typeof mapWording>>; settings: Awaited<ReturnType<typeof turnSettings>>; tokens: ReturnType<typeof tokenCount>; receipts: { receipts?: ReturnType<typeof receiptKeeper> }; asked: { approvals?: NonNullable<Environment["approvals"]> } };
   const chatAreas: readonly { specs: readonly { name: string }[]; make: (at: ChatToolsAt) => Promise<HostTool[]> }[] = [
     {
       specs: ENGINE_TOOLS,
       make: ({ scope, texts, wording, settings, tokens, receipts, asked }) =>
-        engineTools({ store: store.user(scope.user), env: store.envOf(scope.user), writes: app.writes, files: texts, person: (at, plays) => findCharacter(store.db, at.user, chatLine(store.user(at.user), at.chat), plays)?.person ?? null, search: indexedSearch(stateIndex, { user: scope.user, chat: scope.chat }), grid: gridMoves(wording.lines, settings.map), map: mapView(wording, settings.map), mapSettings: settings.map, due, dueAhead: settings.worldState.dueAhead, settings: settings.engine, places: settings.places, quests: settings.quests, placeSources, questHolders, lastUse, tokens, presses: (user, turn) => requests.pressesTold(user, turn).flatMap((r) => ("what" in r.asked ? [{ action: r.asked.action, values: r.asked.values }] : [])), ...receipts, ...(options.carried !== undefined ? { carried: options.carried } : {}), ...(options.worlds !== undefined ? { worlds: options.worlds } : {}), ...asked }),
+        engineTools({
+          store: store.user(scope.user),
+          env: store.envOf(scope.user),
+          writes: app.writes,
+          files: texts,
+          person: (at, plays) => findCharacter(store.db, at.user, chatLine(store.user(at.user), at.chat), plays)?.person ?? null,
+          search: indexedSearch(stateIndex, { user: scope.user, chat: scope.chat }),
+          grid: gridMoves(wording.lines, settings.map),
+          map: mapView(wording, settings.map),
+          mapSettings: settings.map,
+          due,
+          dueAhead: settings.worldState.dueAhead,
+          worldState: settings.worldState,
+          settings: settings.engine,
+          places: settings.places,
+          quests: settings.quests,
+          placeSources,
+          questHolders,
+          lastUse,
+          tokens,
+          now: () => clock.now(),
+          isSharedWindow: async (s, name) => (await harness.windows.read(s, name).catch(() => undefined)) !== undefined,
+          beatHour: (s, beat) => ledger.beatHour(s.user, s.chat, s.session, s.turn, beat),
+          recordBeatHour: (user, turn, beat, hour) => ledger.setBeatHour(user, turn, beat, hour),
+          recordTableBeat: (user, turn, table, beat) => ledger.setTableBeat(user, turn, table, beat),
+          spotOf: (user, turn, key) => ledger.spotOf(user, turn, key),
+          recordSpot: (user, turn, kind, key, spot, beat) => ledger.setSpot(user, turn, kind, key, spot, beat ?? null),
+          begunDeliveries: (user, chat) => ledger.begunDeliveriesOfChat(user, chat),
+          finishBegunDelivery: async (user, chat, ref) => {
+            await ledger.clearDeliveryBegun(user, chat, ref);
+            await ledger.clearDeliveryFailure(user, chat, ref);
+          },
+          recordFriction: ({ user, turn, surface, needed, instead, by, at }) =>
+            ledger.recordFriction(user, turn, { surface, needed, instead, by, at }),
+          isBuildFurther: ({ user, job }) => buildFurther.isBuildFurtherJob(user, job),
+          isOffstage: async ({ user, turn, job, agent }) => {
+            if (ledger.isOffstagePiece(user, turn, agent)) return true;
+            if (job !== undefined) {
+              const j = await harness.jobs.get(user, job).catch(() => undefined);
+              if (j?.for === "offscreen" || j?.for === "offstage") return true;
+            }
+            return false;
+          },
+          presses: (user, turn) => requests.pressesTold(user, turn).flatMap((r) => ("what" in r.asked ? [{ action: r.asked.action, values: r.asked.values }] : [])),
+          nearLook,
+          improvise: { boxes: settings.improvise, record: (item) => improvised.record(item) },
+          recordOverwrittenLater: (user, turn, entry) => ledger.recordOverwrittenLater(user, turn, entry),
+          ...receipts,
+          ...(options.carried !== undefined ? { carried: options.carried } : {}),
+          ...(options.worlds !== undefined ? { worlds: options.worlds } : {}),
+          ...asked,
+        }),
     },
     {
       specs: CAST_TOOLS,
       // The cast counts sizes as the chat does, and reads by scene what the story record says of each turn (plan 3.2 §6.4): both are the turn's to hand it. Its near matches are offered as the engine's are, by the chat's settings.
       make: ({ texts, settings, tokens, receipts, asked }) =>
-        castTools({ store, writes: app.writes, files: texts, sources, books: bookTexts(options.books), secretFact: (user, shown) => secretFacts.secretFactOf(user, shown), secretShown: (user, fact, world) => secretFacts.shownSecretId(user, fact, world), search: memorySearch, now: () => clock.now(), settings: settings.cast, start: settings.castStart, jobs: castJobs, near: settings.engine, tokens, scenes: ({ user, chat }, at, turns) => scenesAcross(store, user, chat, at, turns), lastUse, ...receipts, ...asked }),
+        castTools({
+          store,
+          writes: app.writes,
+          files: texts,
+          sources,
+          books: bookTexts(options.books),
+          secretFact: (user, shown) => secretFacts.secretFactOf(user, shown),
+          secretShown: (user, fact, world) => secretFacts.shownSecretId(user, fact, world),
+          search: memorySearch,
+          now: () => clock.now(),
+          settings: settings.cast,
+          start: settings.castStart,
+          jobs: castJobs,
+          near: settings.engine,
+          mapSettings: settings.map,
+          tokens,
+          scenes: ({ user, chat }, at, turns) => scenesAcross(store, user, chat, at, turns),
+          lastUse,
+          nearLook,
+          improvise: { boxes: settings.improvise, record: (item) => improvised.record(item) },
+          windows: {
+            read: (s, name) => harness.windows.read(s, name),
+            playWindows: (s) => (s.turn === undefined ? Promise.resolve([]) : ledger.playWindowNames(s.user, s.chat, s.session, s.turn)),
+          },
+          ledger: {
+            recordLanded: (user, turn, entry) => ledger.recordLanded(user, turn, entry),
+            closeLanded: (user, chat, people, targetTurn, closer) => ledger.closeLanded(user, chat, people, targetTurn, closer),
+            recordOverwrittenLater: (user, turn, entry) => ledger.recordOverwrittenLater(user, turn, entry),
+            tableBeat: (user, turn, table) => ledger.tableBeat(user, turn, table),
+          },
+          ...receipts,
+          ...asked,
+        }),
     },
-    { specs: STORY_TOOLS, make: ({ texts, settings, tokens, receipts }) => storyTools({ store, writes: app.writes, files: texts, overlay, settings: settings.story, lastUse, tokens, ...receipts }) },
+    {
+      specs: STORY_TOOLS,
+      make: ({ texts, settings, tokens, receipts }) =>
+        storyTools({
+          store,
+          writes: app.writes,
+          files: texts,
+          overlay,
+          settings: settings.story,
+          lastUse,
+          tokens,
+          nearLook,
+          improvise: { boxes: settings.improvise, record: (item) => improvised.record(item) },
+          recordOverwrittenLater: (user, turn, entry) => ledger.recordOverwrittenLater(user, turn, entry),
+          ...receipts,
+        }),
+    },
     { specs: LORE_TOOLS, make: ({ scope }) => loreTools({ index: loreIndex, guidance: loadGuidance(files, scope), log: app.log }) },
     { specs: REVISE_TOOLS, make: ({ scope, settings }) => reviseTools({ store, writes: app.writes, guidance: loadGuidance(files, scope), lead: settings.lead }) },
+    { specs: PLAY_CARRY_TOOLS, make: ({ texts }) => playCarryTools({ store, writes: app.writes, runs, ledger, files: texts, windows: () => harness.windows, sessions: () => harness.sessions }) },
   ];
   /**
    * The host's tools for a scope: one list for its session (the contract's `ToolsPort`), every family's in it, each on the chat's own
@@ -791,11 +1031,38 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     return into === null ? scope : { ...scope, turn: into };
   };
   // An ensemble's reader reads the lore as its members together (plan 3.2.2 §2.1.6), at the reading it is at: never as whom its `plays` would name as a character.
-  const lorePorts = lorePort(lore, loreIndex, (scope, reader) => {
-    if (!playsGroup(reader)) return null;
-    const group = reader.plays === undefined ? null : groupAt(store, scope.user, scope.chat, scope.turn ?? null, reader.plays, reader.job ?? null);
-    return (group?.members ?? []).map((m) => ({ id: m.character.id, name: m.character.name }));
-  });
+  // Any writer of the telling (`narrator`, a `write_reply`/`for: part` writer, a direct-reply lead, or a trusted `cast.line` person) is bound by `secrets.narrator.knowledge` and `secrets.narrator.secrets` (patch 4.01 task 4.59 (f)).
+  const lorePorts = lorePort(
+    lore,
+    loreIndex,
+    (scope, reader) => {
+      if (!playsGroup(reader)) return null;
+      const group = reader.plays === undefined ? null : groupAt(store, scope.user, scope.chat, scope.turn ?? null, reader.plays, reader.job ?? null);
+      return (group?.members ?? []).map((m) => ({ id: m.character.id, name: m.character.name }));
+    },
+    async (scope, reader) => {
+      const at = { user: scope.user, chat: scope.chat, ...(scope.turn !== undefined ? { turn: scope.turn } : {}) };
+      const world = lore.worldAt(at);
+      const { narrator } = await secretSettings({ user: scope.user, chat: scope.chat, world: world?.world ?? null });
+      if (!leavesOutSecrets(narrator)) return null;
+      if (reader.definition === "narrator" || reader.key === "narrator") return narrator;
+      if (ledger.isTellingWriter(scope.user, scope.turn, reader)) return narrator;
+      const settings = await turnSettings(files, scope, app.log).catch(() => null);
+      if (reader.plays !== undefined && !playsGroup(reader) && settings?.cast.line === true) {
+        const u = store.user(scope.user);
+        const chats = u.chat(scope.chat) !== null ? chatLine(u, scope.chat) : [scope.chat];
+        const char = findCharacter(store.db, scope.user, chats, reader.plays);
+        if (char !== null && sheetSettings(store.db, scope.user, chats, char.id).line === true) return narrator;
+      }
+      const isLead = reader.definition === "author" || (settings?.lead !== null && settings?.lead === reader.definition);
+      if (isLead) {
+        const defs = await harness.definitions.list(scope).catch(() => []);
+        const leadDef = defs.find((d) => d.name === reader.definition);
+        if (leadDef?.writer === undefined) return narrator;
+      }
+      return null;
+    },
+  );
   // The Assistant's threads: their ids and chats, what their tools changed, and `talk:gate`, which tells a thread from a job of his.
   const talks = new Talks({ db: app.db, writes: app.writes, store, files, live: app.live, log: app.log, now: () => clock.now(), harness: () => harness, place });
   // A job's end is told through `events.job`, which records it; the lane, made below, brings the sessions of its turn up to date. Each
@@ -803,7 +1070,9 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
   // page that has the job open reads it whole by its id. What tools an agent's definition holds is RPH's reading of the definition in
   // force at the scope, the one the Agents page lists. A view given by name is a host's first, then the threads' (`talk:gate`, and a
   // chat's view in a run of no chat, which no host gives).
+  const starts = new TurnStartStore();
   const views = async (scope: RunScope, agent: AgentRef, ref: string, moment?: AttachMoment): Promise<string | null> => (await options.views?.(scope, agent, ref, moment)) ?? (await talks.view(scope, ref)) ?? null;
+  const jobListeners = new Set<(job: JobView) => void>();
   const eventsDeps: EventsDeps = {
     db: app.db,
     writes: app.writes,
@@ -829,6 +1098,124 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       return job === undefined ? null : { brief: job.brief, ...(job.for !== undefined ? { for: job.for } : {}) };
     },
     kept: (user, chat, turn) => prompts.keptAt(user, chat, turn),
+    notePartBeats: (user, turn, part, beats) => ledger.notePartBeats(user, turn, part, beats),
+    noteTellingWriter: (user, turn, agent) => ledger.noteTellingWriter(user, turn, agent),
+    turnStart: (scope, agent, moment, guidance) =>
+      renderTurnStart(
+        {
+          store,
+          runs,
+          files,
+          facts,
+          ledger,
+          starts,
+          harness: () => harness,
+          kept: (at) => trace.kept(at),
+          now: () => clock.now(),
+          log: app.log,
+        },
+        scope,
+        agent,
+        moment,
+        guidance,
+      ),
+    turnOwed: (scope, agent, owedLane, moment, guidance) =>
+      renderTurnOwed(
+        {
+          store,
+          runs,
+          files,
+          ledger,
+          windows: () => harness.windows,
+          log: app.log,
+        },
+        scope,
+        agent,
+        owedLane,
+        moment,
+        guidance,
+      ),
+    turnStaged: (scope, turn, guidance) =>
+      renderTurnStaged(
+        {
+          store,
+          runs,
+          files,
+          ledger,
+          windows: () => harness.windows,
+          log: app.log,
+        },
+        scope,
+        turn,
+        guidance,
+      ),
+    replyPart: (scope, agent, part, moment, guidance) =>
+      renderReplyPart(
+        {
+          store,
+          files,
+          ledger,
+          windows: () => harness.windows,
+          log: app.log,
+        },
+        scope,
+        agent,
+        part,
+        moment,
+        guidance,
+      ),
+    castBeat: (scope, agent, beat, moment, guidance) =>
+      renderCastBeat(
+        {
+          store,
+          files,
+          sources,
+          search: memorySearch,
+          windows: () => harness.windows,
+          log: app.log,
+        },
+        scope,
+        agent,
+        beat,
+        moment,
+        guidance,
+      ),
+    spotOf: (user, turn, key) => ledger.spotOf(user, turn, key),
+    onDeliveryFailed: async (user, turn, job) => {
+      const target = job.key ?? job.agent;
+      await ledger.recordDeliveryFailure(user, turn, target, job.report?.trim() || "delivery failed");
+    },
+    promiseContext: (scope, ref) => buildFurther.renderPromiseContext(scope, ref),
+    buildFurtherContext: (scope, ref) => buildFurther.renderBuildFurtherContext(scope, ref),
+    playerMessages: async (scope) => {
+      const parts = options.lumiverse();
+      if (parts === null) return [];
+      const info = await parts.chat.info(scope).catch(() => null);
+      if (info === null || info.length <= 0) return [];
+      const msgs = await parts.chat.read(scope, { from: 0, to: info.length }).catch(() => []);
+      return msgs.flatMap((m) => (m.role === "user" && typeof m.text === "string" && m.text.trim() !== "" ? [{ message: m.index, text: m.text }] : []));
+    },
+    coWriterObjections: async (scope, preview) => {
+      const read = readConfig(await portTexts(files, scope), app.log, [CAST_OBJECTIONS]);
+      const mode = objectionsOf(read);
+      const pending = ledger.undeliveredObjections(scope.user, scope.chat);
+      if (pending.length === 0) return null;
+      const lines = [
+        `Objection setting (cast.objections): ${mode}.`,
+        ...pending.map(
+          (o) =>
+            `- Turn ${o.turn}, ${o.who} [${o.status}]: ${o.who} says it is not what they would have done: ${o.words}`,
+        ),
+      ];
+      if (!preview) {
+        await ledger.markObjectionsDelivered(
+          scope.user,
+          scope.chat,
+          pending.map((o) => o.id),
+        );
+      }
+      return lines.join("\n");
+    },
     log: app.log,
   };
   const events = turnEvents(eventsDeps);
@@ -855,6 +1242,18 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
         const from = store.user(scope.user).chat(scope.chat)?.sourceChat ?? null;
         return from === null ? undefined : { chat: from };
       },
+      // The scene a piece of work belongs to (4.51 / 4.55 (c)): the scene open at this turn or closed by it.
+      scene: async (scope) => {
+        const at = joined(scope);
+        const u = store.user(at.user);
+        if (u.chat(at.chat) === null) return undefined;
+        if (at.turn !== undefined) {
+          const found = scenesOf(store, at.user, at.chat, [at.turn]).get(at.turn);
+          if (found !== undefined && found !== null) return found.id;
+        }
+        const open = StoryRecord.read(store, at.user, storyAt(u, at.chat, at.turn ?? null)).current("scene");
+        return open !== null && open.closedBy === null ? open.id : undefined;
+      },
     },
     lore: { ...lorePorts, read: (scope, ids, reader) => lorePorts.read(joined(scope), ids, reader), search: (scope, query, reader) => lorePorts.search(joined(scope), query, reader) },
     prompt: prompts,
@@ -870,30 +1269,77 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     // Assistant's families reach (a thread, or a job he started himself: `reaches`) is given them besides: one of a chat beside the chat's
     // tools, one of no chat beside what the no-chat hook gives. Each of its tool calls keeps what it changed by the run's session, for a
     // thread's Undo and a job's page.
-    tools: {
-      all: async (scope) => {
-        const reach = await reaches(scope);
-        const families = reach ? await assistantTools(assistant, scope, files) : [];
-        const tools: HostTool[] =
-          scope.chat === undefined
-            ? [...((await options.jobTools?.give(scope)) ?? []), ...families]
-            : [
-                ...(await hostTools(joined(scope))).map((tool): HostTool => ({
-                  ...tool,
-                  run: (args, ctx) => {
-                    const at: AreaCtx = { ...ctx, scope: joined(ctx.scope), folders: ctx.scope };
-                    return tool.run(args, at);
-                  },
-                })),
-                ...families,
-              ];
-        if (!reach) return tools;
-        return tools.map((tool): HostTool => ({ ...tool, run: async (args, ctx) => await talks.made(ctx.scope, tool.name, ctx.callId, await tool.run(args, ctx)) }));
-      },
-      // Every tool `all` can return for some scope (RPH warns only of a listed name none of them is): the chat's areas, the Assistant's
-      // families and the no-chat hook's, each named from the list it is made from, so a tool added to one is known with it.
-      known: async () => [...new Set([...chatAreas.flatMap((area) => area.specs.map((spec) => spec.name)), ...assistantToolNames(), ...(options.jobTools?.names ?? [])])],
-    },
+    tools: (() => {
+      // One stable `lanes` wrapper per (session, tool) so repeated `tools.all` reads within a session keep identical tool descriptors while always calling the freshest implementation.
+      const stableLanes = new Map<string, { current: NonNullable<HostTool["lanes"]>; fn: NonNullable<HostTool["lanes"]> }>();
+      const lanesOf = (scope: RunScope, name: string, impl: NonNullable<HostTool["lanes"]>): NonNullable<HostTool["lanes"]> => {
+        const key = `${scope.user}\0${scope.chat ?? ""}\0${scope.session}\0${name}`;
+        let entry = stableLanes.get(key);
+        if (entry === undefined) {
+          const box = { current: impl, fn: ((args, ctx) => box.current(args, ctx)) as NonNullable<HostTool["lanes"]> };
+          if (stableLanes.size >= 256) {
+            const oldest = stableLanes.keys().next().value;
+            if (oldest !== undefined) stableLanes.delete(oldest);
+          }
+          stableLanes.set(key, box);
+          entry = box;
+        } else {
+          entry.current = impl;
+        }
+        return entry.fn;
+      };
+      return {
+        all: async (scope: RunScope) => {
+          // Inspection scopes (`NO_SESSION`, used by `problems()` and the Agents/Files pages, never an agent run)
+          // expose the union of all tools RPE can offer across chat runs, Assistant talks, and Build jobs so every
+          // shipped definition's `tools.yml` (company, Assistant, and Build) validates cleanly with zero false warnings.
+          if (scope.session === NO_SESSION) {
+            const seen = new Set<string>();
+            const push = (into: HostTool[], list: readonly HostTool[]): void => {
+              for (const tool of list) {
+                if (seen.has(tool.name)) continue;
+                seen.add(tool.name);
+                into.push(tool);
+              }
+            };
+            const inspected: HostTool[] = [];
+            if (scope.chat !== undefined) push(inspected, await hostTools(joined(scope)));
+            push(inspected, await turnReadTools(assistant, scope, files));
+            push(inspected, await assistantTools(assistant, scope, files));
+            push(inspected, (await options.jobTools?.give({ user: scope.user, session: scope.session })) ?? []);
+            return inspected;
+          }
+          const reach = await reaches(scope);
+          const families = reach ? await assistantTools(assistant, scope, files) : scope.chat !== undefined ? await turnReadTools(assistant, scope, files) : [];
+          const tools: HostTool[] =
+            scope.chat === undefined
+              ? [...((await options.jobTools?.give(scope)) ?? []), ...families]
+              : [
+                  ...(await hostTools(joined(scope))).map((tool): HostTool => ({
+                    ...tool,
+                    ...(tool.lanes !== undefined
+                      ? {
+                          lanes: lanesOf(scope, tool.name, (args, ctx) => {
+                            const at: AreaCtx = { ...ctx, scope: joined(ctx.scope), folders: ctx.scope };
+                            return tool.lanes!(args, at);
+                          }),
+                        }
+                      : {}),
+                    run: (args, ctx) => {
+                      const at: AreaCtx = { ...ctx, scope: joined(ctx.scope), folders: ctx.scope };
+                      return tool.run(args, at);
+                    },
+                  })),
+                  ...families,
+                ];
+          if (!reach) return tools;
+          return tools.map((tool): HostTool => ({ ...tool, run: async (args, ctx) => await talks.made(ctx.scope, tool.name, ctx.callId, await tool.run(args, ctx)) }));
+        },
+        // Every tool `all` can return for some scope (RPH warns only of a listed name none of them is): the chat's areas, the Assistant's
+        // families and the no-chat hook's, each named from the list it is made from, so a tool added to one is known with it.
+        known: async () => [...new Set([...chatAreas.flatMap((area) => area.specs.map((spec) => spec.name)), ...assistantToolNames(), ...(options.jobTools?.names ?? [])])],
+      };
+    })(),
     // `gap_check`'s places beside the chat and the lore: the folded state and the story record, at the check's turn as it is joined.
     searchers: [stateSearcher, storySearcher].map((make) => {
       const searcher = make({ store, meaning, personPlayed: (at, plays) => lore.personPlayed(at, plays), snippet: async (scope) => (await turnSettings(files, scope, app.log)).gapSnippet });
@@ -904,7 +1350,11 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     facts: { defs: () => facts.defs(), read: async (scope, names, agent) => (scope.chat === undefined ? {} : await facts.read(joined(scope), names, agent)) },
     models: app.models,
     // The one home of the decision whether a write goes ahead: each lane Auto, Confirm or Never as he set it for the chat. A continue's held turn is the turn it was joined to.
-    approvals: { permission: (scope, lane) => approvals.permission(joined(scope), lane), ask: (scope, ask, signal) => approvals.ask(joined(scope), ask, signal) },
+    approvals: {
+      permission: (scope, lane) => approvals.permission(joined(scope), lane),
+      asked: (scope, ask) => approvals.asked(joined(scope), ask),
+      settled: (scope, id, how) => approvals.settled(joined(scope), id, how),
+    },
     switches: app.switches,
     // An agent named in RPH's progress lines as the thinking block's headings name it: a character by the name the cast gives it in the chat,
     // an ensemble by its group's name. What an agent's `plays` names, told the definition that would play it (`playedAt`): a character by
@@ -914,8 +1364,31 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     // chat's `engine.nearMatches` and `engine.nearDistance`): the groups for `ensemble`, the cast's characters for every other definition, as `playedAt` looks for one.
     names: {
       agent: (scope, agent) => agentNaming(agent, scope.chat === undefined ? () => null : playsGroup(agent) ? (plays) => groupAt(store, scope.user, scope.chat, scope.turn ?? null, plays)?.name ?? null : characterName(store, scope.user, scope.chat)),
-      played: async (scope, plays, definition) => playedAt(store, scope, plays, definition),
-      near: async (scope, definition, name) => nearAt(store, scope, definition, name, (await turnSettings(files, scope, app.log)).engine),
+      played: async (scope, plays, definition) => {
+        const found = playedAt(store, scope, plays, definition);
+        if (found?.user === true && scope.chat !== undefined) {
+          const read = readConfig(await portTexts(files, scope), app.log, [CAST_UNDERSTUDY, CAST_PLAYER_MIND]);
+          if (understudyOf(read) === "off") return undefined;
+        }
+        return found;
+      },
+      near: async (scope, definition, name) => {
+        const settings = await turnSettings(files, scope, app.log);
+        return nearAt(store, scope, definition, name, settings.engine, settings.understudy === "off");
+      },
+      canRead: async (scope, played, rawRef) => {
+        const ref = marksOff(rawRef);
+        // Shared windows and files are judged by the harness's own rules (membership and Places.own).
+        if (ref.startsWith("window:") || ref.startsWith("file:") || (!ref.includes(":") && ref !== "ruleset")) return undefined;
+        const at = joined(scope);
+        if (ownTo(eventsDeps, at, { plays: played.id, definition: played.definition }, ref)) return true;
+        if (ref.startsWith("lore:")) {
+          const id = ref.slice("lore:".length);
+          const entries = await lorePorts.read(at, [id], { id: `${played.definition}:${played.id}`, definition: played.definition, plays: played.id });
+          return entries.length > 0;
+        }
+        return false;
+      },
     },
     store: durable,
     trace,
@@ -927,23 +1400,123 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       dropStaged: (scope, agent) => events.dropStaged(joined(scope), agent),
       ruleFired: (scope, firing) => events.ruleFired(joined(scope), firing),
       suggestion: (scope, agent, suggestion) => events.suggestion(joined(scope), agent, suggestion),
-      released: (scope, release) => events.released(joined(scope), release),
-      ended: (scope, outcome) => events.ended(joined(scope), outcome),
+      released: async (scope, release) => {
+        const at = joined(scope);
+        const now = clock.now();
+        if (at.turn !== undefined) ledger.captureReleaseWatermark(at.user, at.turn, now);
+        await events.released(at, release);
+        if (at.turn !== undefined) await ledger.onReleased({ user: at.user, chat: at.chat, session: at.session, turn: at.turn }, release, now);
+        if (at.chat !== undefined) {
+          await buildFurther.releaseHeld(at.user, at.chat, at.turn).catch((error: unknown) =>
+            app.log.warn("Releasing held build-further jobs after reply failed.", { chat: at.chat, error: error instanceof Error ? error.message : String(error) }),
+          );
+        }
+      },
+      partReleased: (scope, part) => {
+        const at = joined(scope);
+        if (at.turn !== undefined) {
+          ledger.onPartReleased({ user: at.user, chat: at.chat, session: at.session, turn: at.turn }, part, clock.now());
+          lane.onPartReleased(at.user, at.turn, part);
+        }
+      },
+      picture: (scope, picture) => events.picture?.(joined(scope), picture) ?? Promise.resolve(),
+      ended: async (scope, outcome) => {
+        const at = joined(scope);
+        await events.ended(at, outcome);
+        if (at.chat !== undefined) {
+          await buildFurther.releaseHeld(at.user, at.chat, at.turn).catch((error: unknown) =>
+            app.log.warn("Releasing held build-further jobs after turn end failed.", { chat: at.chat, error: error instanceof Error ? error.message : String(error) }),
+          );
+          if (at.turn !== undefined && outcome.released) {
+            const turnJobs = await harness.jobs.list({ user: at.user, chat: at.chat }).catch(() => ({ jobs: [] }));
+            const hasActiveTurnJob = turnJobs.jobs.some((j) => j.scope.turn === at.turn && j.ended === undefined);
+            if (!hasActiveTurnJob) {
+              await buildFurther.maybeAutoBuildFurther(at.user, at.chat, at.turn).catch((error: unknown) =>
+                app.log.warn("Auto build-further after turn end failed.", { chat: at.chat, turn: at.turn ?? null, error: error instanceof Error ? error.message : String(error) }),
+              );
+            }
+          }
+        }
+        if (at.turn !== undefined) {
+          for (const closed of scenesClosedIn(store, at.user, at.chat, at.turn)) {
+            await harness.sessions.sceneClosed(at, closed.id).catch((error: unknown) => app.log.warn("Telling sessions a scene closed failed.", { chat: at.chat, scene: closed.id, error: error instanceof Error ? error.message : String(error) }));
+          }
+        }
+      },
+      settled: async (scope) => {
+        const at = joined(scope);
+        if (at.turn !== undefined) {
+          await lane.settledTurn(at.user, at.chat, at.turn);
+          nextMessage.notify(at.user, at.chat);
+          await buildFurther.releaseHeld(at.user, at.chat, at.turn).catch((error: unknown) =>
+            app.log.warn("Releasing held build-further jobs after settle failed.", { chat: at.chat, error: error instanceof Error ? error.message : String(error) }),
+          );
+          await buildFurther.maybeAutoBuildFurther(at.user, at.chat, at.turn).catch((error: unknown) =>
+            app.log.warn("Auto build-further after settle failed.", { chat: at.chat, turn: at.turn ?? null, error: error instanceof Error ? error.message : String(error) }),
+          );
+          for (const closed of scenesClosedIn(store, at.user, at.chat, at.turn)) {
+            await harness.sessions.sceneClosed(at, closed.id).catch((error: unknown) => app.log.warn("Telling sessions a scene closed failed.", { chat: at.chat, scene: closed.id, error: error instanceof Error ? error.message : String(error) }));
+          }
+        }
+      },
       // RPH's first word of a job comes as it is queued, before its run builds its tools: a job of his own is known from it (`OwnJobs.told`).
       job: async (scope, job) => {
         ownJobs.told(job);
-        return events.job?.(joined(scope), job);
+        const at = joined(scope);
+        ledger.onJob(at, job);
+        await buildFurther.onJob(job).catch((error: unknown) =>
+          app.log.warn("Updating build-further job state failed.", { job: job.id, error: error instanceof Error ? error.message : String(error) }),
+        );
+        await events.job?.(at, job);
+        for (const listener of jobListeners) listener(job);
+        if (at.chat !== undefined) nextMessage.notify(at.user, at.chat);
+        if (job.ended !== undefined && at.chat !== undefined && at.turn !== undefined) {
+          for (const closed of scenesClosedIn(store, at.user, at.chat, at.turn)) {
+            await harness.sessions.sceneClosed({ user: at.user, chat: at.chat, session: at.session, turn: at.turn }, closed.id).catch((error: unknown) => app.log.warn("Telling sessions a scene closed failed.", { chat: at.chat, scene: closed.id, error: error instanceof Error ? error.message : String(error) }));
+          }
+        }
       },
+      forgotten: (scope, taken) => clearForgotten({ db: app.db, writes: app.writes, files: app.paths.files, chats }, scope, taken),
+    },
+    // Per-purpose concurrency bound for off-stage tables (`offscreen.atOnce`, task 4.75 (c) / RPH 4.49).
+    jobBound: async (scope, job) => {
+      if (job.for !== "offscreen" || scope.chat === undefined) return undefined;
+      const def: Setting = {
+        key: "offscreen.atOnce",
+        default: 1,
+        takes: { type: "whole", least: 1 },
+        perConnection: false,
+        name: "Tables off stage at once",
+        about: "How many tables off stage play at the same time; one more waits for a place. Each counts among the jobs as well (jobs.atOnce).",
+        effect: "use",
+      };
+      const atOnce = readConfig(await portTexts(files, { user: scope.user, chat: scope.chat, session: scope.session }), app.log, [def]).value(def) as number;
+      return { group: "offscreen", atOnce };
     },
     clock,
-    // Each root session's database (RPH build 2, on pi durable) in that session's own folder: a scene's, a talk thread's, a job's.
+    // Each chat's database and each root session's of no chat (`DurablePort`, 4.113 (a)).
     ...(options.seat === false ? {} : { durable: sessionDatabases({ files: app.paths.files, folders: (user, chat) => chats.folders(user, chat) }) }),
     // RPE's own setting keys, as its list declares them: they share sections with RPH's (`turn.*`, `limits.*`, `tools.*`), and RPH
     // passes them over where it logs a key in its sections that none of its settings names.
     settingKeys: app.settings.filter((s) => !RPH_SETTINGS.some((rph) => rph.key === s.key)).map((s) => s.key),
     log: app.log,
   };
-  const harness = placingJobs(createHarness(env, { appName: "RPE", ...options.harness }), place);
+  const assetPath = (raw: string | undefined): string | undefined => (raw === undefined || raw === "" ? undefined : isAbsolute(raw) ? raw : fileURLToPath(new URL(raw, import.meta.url)));
+  const picturesModule = assetPath(process.env.RPH_IMAGES_WASM);
+  const picturesWorker = assetPath(process.env.RPH_IMAGES_WORKER);
+  const codemodeModule = assetPath(process.env.RPH_CODEMODE_WASM);
+  const codemodeWorker = assetPath(process.env.RPH_CODEMODE_WORKER);
+  const harness = placingJobs(
+    createHarness(env, {
+      appName: "RPE",
+      ...(picturesModule !== undefined || picturesWorker !== undefined ? { pictures: { ...(picturesModule !== undefined ? { module: picturesModule } : {}), ...(picturesWorker !== undefined ? { worker: picturesWorker } : {}) } } : {}),
+      ...(codemodeModule !== undefined || codemodeWorker !== undefined ? { codemode: { ...(codemodeModule !== undefined ? { module: codemodeModule } : {}), ...(codemodeWorker !== undefined ? { worker: codemodeWorker } : {}) } } : {}),
+      ...options.harness,
+    }),
+    place,
+  );
+  approvals.bind(harness.approvals);
+  trace.attachWatches(harness.watches, owner(), async (scope) => (await harness.jobs.list({ user: scope.user })).jobs.filter((j) => j.scope.session === scope.session && (scope.chat === undefined || j.scope.chat === scope.chat)).map((j) => j.id));
   const resumes = (options.resumes ?? harnessResumes)(() => harness);
   const halted = new HaltedTurns(app.db, app.writes);
   const haltedDeps = { files, runs, kept: (scope: RunScope & { turn: string }) => trace.kept(scope), harness: () => harness, log: app.log };
@@ -951,6 +1524,33 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
   app.kept.addAll(() => harness.kept());
   // The tidy that runs by itself after a turn's reply has landed (item 10, `tree/tidy.ts`): off as shipped, and never of a chat with a turn going on.
   const tidy = new Tidy({ files: app.paths.files, chats, backups: app.paths.backups, writes: app.writes, now: () => clock.now(), turning: (user, chat) => runs.ofChat(user, chat).length > 0, ...harnessReads(harness), db: app.db, suggestions, log: app.log });
+  // First-message whole-file definition gate (`4.01-crossing.md` §2.6): waits on the user's choice before running on whole files.
+  const wholeFiles = new WholeFileGate({
+    db: app.db,
+    writes: app.writes,
+    now: () => clock.now(),
+    definitionsOf: (user, chat) => harness.definitions.list({ user, chat, session: NO_SESSION }),
+    splitClean: async (user, chat) => {
+      const own = new OwnFiles({
+        files: app.paths.files,
+        chats,
+        writes: app.writes,
+        now: () => clock.now(),
+        place,
+        versions: new FileVersions({ db: app.db, writes: app.writes, now: () => clock.now() }),
+      });
+      const splitDeps = { files: app.paths.files, db: app.db, chats, own };
+      const splits = await listWholeFileSplits(splitDeps, user, chat);
+      const done: string[] = [];
+      for (const sp of splits) {
+        if (!sp.clean) continue;
+        await splitWholeFile(splitDeps, user, { chat: sp.chat, path: sp.path, level: sp.level, expect: sp.hash });
+        done.push(sp.path);
+      }
+      return done;
+    },
+    notify: (chat, waiting) => WHOLE_FILES_KIND.publish(app.live, chat, { waiting }),
+  });
   const lane = new TurnLane({
     store,
     writes: app.writes,
@@ -965,6 +1565,9 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     runs,
     requests,
     marks,
+    ledger,
+    nextMessage,
+    starts,
     since,
     approvals,
     notes,
@@ -1017,6 +1620,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       return await writes.addSwipe(user, chat, message, text);
     },
     tryFirst: tryFirstStarter({ files, harness: () => harness, ownJobs, halted, told: (row) => TURN_HALTED_KIND.publish(app.live, row.chat, { turn: row.turn, message: row.message, cause: row.cause }), log: app.log }),
+    wholeFiles,
     owner,
     clock,
     log: app.log,
@@ -1036,8 +1640,10 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
   // told (§13.5). Either is RPH's, on its user's first call of the jobs: each user the store holds is listed once now that the harness
   // and the lane its end is told to are made, so his jobs go on or are shown as interrupted at once, before he calls. A list that
   // fails is logged, and the start goes on.
-  for (const user of storeUsers(app.db)) {
-    harness.jobs.list({ user, limit: 1 }).catch((error: unknown) => app.log.error("the jobs a restart cut off could not be listed at RPE's start", { user, error: error instanceof Error ? error.message : String(error) }));
+  if (options.resumeOnStart !== false) {
+    for (const user of storeUsers(app.db)) {
+      harness.jobs.list({ user, limit: 1 }).catch((error: unknown) => app.log.error("the jobs a restart cut off could not be listed at RPE's start", { user, error: error instanceof Error ? error.message : String(error) }));
+    }
   }
   const secretMarks = (at: LoreScope): Promise<LinesPart | undefined> => secretMarkLines(loadGuidance(files, chatLevels(at)));
   const given = (scope: Scope, agent: AgentRef, refs: readonly string[], moment: AttachMoment) => givenViews(eventsDeps, joined(scope), agent, refs, moment);
@@ -1061,6 +1667,6 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       return new Map(here.map((e) => [e.id, { tokens: e.hash === null ? null : Math.ceil(e.chars / settings.charsPerToken), status: e.status === "gone" ? null : e.status, lead: did?.get(e.id) ?? null }] as const));
     },
   };
-  built = { lane, store, harness, env, facts, files, chats, take, place, prompts, loreTurns, runs, requests, approvals, writes: app.writes, marks, trace, calls, lore, secretSettings, secretMarks, loreIndex, notes, suggestions, projection, meaning, stateIndex, given, sources, placeSources, castKnowledge, castJobs, hide, talks, ownJobs, reaches, halted, resumes };
+  built = { lane, store, harness, env, facts, files, chats, take, place, prompts, loreTurns, runs, requests, approvals, onJob: (listener) => { jobListeners.add(listener); return () => jobListeners.delete(listener); }, writes: app.writes, marks, trace, calls, ledger, nextMessage, improvised, buildFurther, lore, secretSettings, secretMarks, loreIndex, notes, suggestions, projection, meaning, stateIndex, given, sources, placeSources, castKnowledge, castJobs, hide, talks, ownJobs, reaches, halted, wholeFiles, resumes };
   return built;
 }

@@ -294,8 +294,9 @@ describe("one session plays the household", () => {
       answers: Array.from({ length: 30 }, () => route),
       areas: () => [{ name: "keys", fills: { views: async (_scope, agent) => (agent.definition === "ensemble" && keys.push(agent.key), null) } }],
     }));
-    await mkdir(join(b.app.paths.files, ".agents"), { recursive: true });
-    await writeFile(join(b.app.paths.files, ".agents", "ensemble.md"), ENSEMBLE_DEFINITION, "utf8");
+    await mkdir(join(b.app.paths.files, ".agents", "author"), { recursive: true });
+    await writeFile(join(b.app.paths.files, ".agents", "author", "tools.yml"), 'tools:\n  cast_update: "held"\n  perceive: "held"\n', "utf8");
+    await writeFile(join(b.app.paths.files, ".agents", "author", "permissions.yml"), 'records:\n  cast: "yes"\n', "utf8");
 
     b.host.send(TURN_CHAT, "I knock at the back door.");
     const out = await b.host.generate({ chat: TURN_CHAT, connection: CONNECTION, preset: PRESET });
@@ -356,8 +357,9 @@ describe("a group whose key is a character's name", () => {
     ];
     const route: Answer = (request: RecordedRequest) => (request.tools.some((t) => t.name === "remember") ? { pieces: [{ thinking: "ENSEMBLE-THINKS about the net." }, { text: "Ada folds the net." }] } : (author.shift() ?? { pieces: [{ text: "Done." }] }));
     const b = (bed = await openTurnBed({ contextWindow: 200_000, off: ["rules/unsourced", "rules/turn-unrecorded", "rules/perceptions-owed", "rules/perceptions-missing", "rules/memory-owed", "rules/memory-late", "rules/memory-scene-end"], answers: Array.from({ length: 30 }, () => route) }));
-    await mkdir(join(b.app.paths.files, ".agents"), { recursive: true });
-    await writeFile(join(b.app.paths.files, ".agents", "ensemble.md"), ENSEMBLE_DEFINITION, "utf8");
+    await mkdir(join(b.app.paths.files, ".agents", "author"), { recursive: true });
+    await writeFile(join(b.app.paths.files, ".agents", "author", "tools.yml"), 'tools:\n  cast_update: "held"\n  perceive: "held"\n', "utf8");
+    await writeFile(join(b.app.paths.files, ".agents", "author", "permissions.yml"), 'records:\n  cast: "yes"\n', "utf8");
     b.host.send(TURN_CHAT, "I watch them mend the nets.");
     const out = await b.host.generate({ chat: TURN_CHAT, connection: CONNECTION, preset: PRESET });
     expect(out.error).toBeNull();

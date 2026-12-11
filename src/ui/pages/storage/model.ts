@@ -4,7 +4,7 @@
 // the backups and copies of the database; and pruning on request, told first: a dry run says what would go and
 // gives a plan standing for exactly that, and the prune takes exactly that.
 
-import type { BackupMadeReply, BackupPlan, BackupsReply, ChatKeepingReply, NotesReply, StorageKindsReply, StoragePruneAsk, StoragePruneReply, StorageReply } from "../../../shared/api";
+import type { BackupMadeReply, BackupPlan, BackupsReply, ChatKeepingReply, CompactReply, NotesReply, StorageKindsReply, StoragePruneAsk, StoragePruneReply, StorageReply } from "../../../shared/api";
 import type { RpeClient } from "../../client";
 import { errorWords } from "../../words";
 
@@ -13,6 +13,7 @@ export interface StorageCalls {
   chats(after: string | undefined, limit: number): Promise<StorageReply>;
   notes(chat: string): Promise<NotesReply>;
   keeping(chat: string): Promise<ChatKeepingReply>;
+  compact?(chat: string): Promise<CompactReply>;
   backups(): Promise<BackupsReply>;
   prune(ask: StoragePruneAsk): Promise<StoragePruneReply>;
   backupPlan(): Promise<BackupPlan>;
@@ -25,6 +26,7 @@ export function storageCalls(client: Pick<RpeClient, "call">): StorageCalls {
     chats: (after, limit) => client.call("GET /api/v1/storage", {}, { query: { limit, ...(after === undefined ? {} : { after }) } }),
     notes: (chat) => client.call("GET /api/v1/storage/notes", {}, { query: { chat } }),
     keeping: (chat) => client.call("GET /api/v1/storage/chat", {}, { query: { chat } }),
+    compact: (chat) => client.call("POST /api/v1/storage/compact", {}, { body: { chat } }),
     backups: () => client.call("GET /api/v1/backups", {}),
     prune: (ask) => client.call("POST /api/v1/storage-prune", {}, { body: ask }),
     backupPlan: () => client.call("GET /api/v1/backups/next", {}),
@@ -52,6 +54,13 @@ export interface MakingBackup {
   problem: string | null;
 }
 
+export interface CompactShown {
+  chat: string;
+  busy: boolean;
+  result: CompactReply | null;
+  problem: string | null;
+}
+
 export interface StorageShown {
   kinds: StorageKindsReply | null;
   kindsProblem: string | null;
@@ -69,12 +78,13 @@ export interface StorageShown {
   kept: string | null;
   keeping: ChatKeepingReply | null;
   keepingProblem: string | null;
+  compacting: CompactShown | null;
   prune: PruneShown | null;
   /** A backup the page asked to make now. */
   making: MakingBackup | null;
 }
 
-export const NO_STORAGE: StorageShown = { kinds: null, kindsProblem: null, chats: null, more: false, loading: true, problem: null, backups: null, chat: null, notes: null, notesProblem: null, kept: null, keeping: null, keepingProblem: null, prune: null, making: null };
+export const NO_STORAGE: StorageShown = { kinds: null, kindsProblem: null, chats: null, more: false, loading: true, problem: null, backups: null, chat: null, notes: null, notesProblem: null, kept: null, keeping: null, keepingProblem: null, compacting: null, prune: null, making: null };
 
 export interface StorageControl {
   /** Reads the next page of chats. */
@@ -83,6 +93,8 @@ export interface StorageControl {
   notes(chat: string | null): void;
   /** Shows what a chat keeps beyond its turns (null: none). */
   keeping(chat: string | null): void;
+  /** Compacts the chat's database (`VACUUM`). */
+  compact(chat: string): void;
   /** Asks what a prune would take; nothing goes until `confirm`. */
   ask(ask: StoragePruneAsk, title: string): void;
   /** Takes exactly what the plan named. */
@@ -125,7 +137,7 @@ export function storageControl(calls: StorageCalls, limit: () => number, onChang
     );
   };
   const keeping = (chat: string | null): void => {
-    show({ kept: chat, keeping: null, keepingProblem: null });
+    show({ kept: chat, keeping: null, keepingProblem: null, compacting: chat === null || shown.compacting?.chat !== chat ? null : shown.compacting });
     if (chat === null) return;
     calls.keeping(chat).then(
       (got) => {
@@ -133,6 +145,21 @@ export function storageControl(calls: StorageCalls, limit: () => number, onChang
       },
       (error: unknown) => {
         if (shown.kept === chat) show({ keepingProblem: errorWords(error) });
+      },
+    );
+  };
+  const compact = (chat: string): void => {
+    if (calls.compact === undefined) return;
+    const asking: CompactShown = { chat, busy: true, result: null, problem: null };
+    show({ compacting: asking });
+    calls.compact(chat).then(
+      (result) => {
+        if (shown.compacting !== asking) return;
+        show({ compacting: { ...asking, busy: false, result } });
+        if ("bytes" in result) refresh();
+      },
+      (error: unknown) => {
+        if (shown.compacting === asking) show({ compacting: { ...asking, busy: false, problem: errorWords(error) } });
       },
     );
   };
@@ -155,6 +182,7 @@ export function storageControl(calls: StorageCalls, limit: () => number, onChang
       if (next != null && !shown.loading) chats(next);
     },
     keeping,
+    compact,
     notes(chat) {
       show({ chat, notes: null, notesProblem: null });
       if (chat === null) return;

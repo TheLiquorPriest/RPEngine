@@ -1,0 +1,18 @@
+# Core world-record tools shared by the engine lane (`gm`, `co-gm`, `clerk`, `4.01.md`, section 2.5).
+
+tools:
+  # Reading, searching and writing the world's record, trials, Promises, cast reads and continuity looks.
+  world_query: "held"
+  world_search: "held"
+  world_apply: "held"
+  trial: "held"
+  promises: "held"
+  cast_query: "held"
+  gap_check: "held"
+  # Prompt mapping belongs to the mapper alone.
+  prompt_map_write: "off"
+
+families:
+  # Reply tools belong to the Author; character-own cast tools belong to the cast (`cast_query` stays held above).
+  reply: "out"
+  cast: "out"

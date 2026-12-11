@@ -1,0 +1,9 @@
+# Runtime settings for the Director (inheriting `connection` and `toolsAs` from `_all/config.yml`).
+
+# High effort for seating tables, refereeing play and directing off-stage life.
+effort: "high"
+
+for:
+  # Optional profile for off-screen tables (`4.01-definitions.md`, section 8.1); none as shipped.
+  offscreen:
+    profile: ~

@@ -19,7 +19,7 @@ afterEach(async () => {
 const OWED = "The player pressed these from a panel for this turn, and no `act` of theirs has reached the world yet: Walk here.";
 
 async function bed(answers: Answer[]): Promise<TurnBed> {
-  const b = await openTurnBed({ answers });
+  const b = await openTurnBed({ legacyAuthor: true,  answers });
   beds.push(b);
   await playsWorld(b, STARTER_WORLDS.fantasy_town("w-harbour", "Harbour"));
   return b;

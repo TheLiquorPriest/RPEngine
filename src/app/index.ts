@@ -24,13 +24,14 @@ export {
   type Env,
 } from "./config";
 export { connectionRoutes, connectionsService, MODELS_KEY, modelsPort, type ConnectionShown, type ConnectionsApi, type ConnectionsService, type ConnectionsShown, type ConnectionTested, type SaveConnection, type TagCheckStarted, type TagChecks } from "./connections";
+export { EXTERNAL_PATH, EXTERNAL_SERVER_SIGNIN_CANCEL_PATH, EXTERNAL_SERVER_SIGNIN_FINISH_PATH, EXTERNAL_SERVER_SIGNIN_PATH, EXTERNAL_SIGNIN_CALLBACK_PATH, externalRoutes, type ExternalRoutesDeps, type ExternalShown } from "./external-routes";
 export { type SettingsReply, type SettingsService, type SettingsWrite, type SettingView } from "./settings-routes";
 export { openDatabase, WriteQueue, WritesClosed, WriteWaited } from "./database";
 export { IndexFile, INDEXES, type ColumnKind, type ColumnValue, type IndexDoc, type IndexHit, type IndexName, type TableDef, type TableRow } from "./index-file/index-file";
 export { TaskFailed, TaskTimedOut, Workers } from "./workers/pool";
 export { type GrepAsk, type GrepLines, grepLines } from "./workers/grep";
 export type { TaskInput, TaskName, TaskOutput } from "./workers/tasks";
-export { agentOperation, agentRef, callCache, effort, Following, hookEvent, jobRefusal, jobRow, jobView, layerLevel, limitHit, LIVE_ADDRESS_PREFIX, LIVE_JOBS, LIVE_KINDS, LIVE_PATH, LIVE_PROTOCOL, LIVE_TOKEN_ENDED, LIVE_USER, LiveHub, liveKind, presetRef, promptNotice, replyError, requestPart, requestPartKind, ruleFiring, runScope, scope, sentItem, TOKEN_PROTOCOL_PREFIX, traceRecord, usage, type AddressHolder, type AreaLiveKind, type LiveBatch, type LiveData, type LiveEvent, type LiveKind, type LiveKindDeclaration, type LivePublish, type LiveReader, type LiveSocketDeclaration } from "./live";
+export { agentOperation, agentRef, callCache, carryProgressFields, effort, Following, hookEvent, jobRefusal, jobRow, jobView, layerLevel, limitHit, LIVE_ADDRESS_PREFIX, LIVE_JOBS, LIVE_KINDS, LIVE_PATH, LIVE_PROTOCOL, LIVE_TOKEN_ENDED, LIVE_USER, LiveHub, liveKind, liveWatchSummaryShape, partSpend, presetRef, promptNotice, replyError, requestPart, requestPartKind, ruleFiring, runScope, runViewShape, runWaitShape, scope, seatUnkept, sentItem, sessionAtWorkShape, taskGraphNodeShape, TOKEN_PROTOCOL_PREFIX, traceRecord, usage, usageCost, waitOnShape, waitViewShape, type AddressHolder, type AreaLiveKind, type LiveBatch, type LiveData, type LiveEvent, type LiveKind, type LiveKindDeclaration, type LivePublish, type LiveReader, type LiveSocketDeclaration } from "./live";
 export { ANSWER_STATUS, ANSWERS_PATH } from "./answers";
 export { migrate, MIGRATION_AREAS, MigrationError, Migrations, type Migration, type MigrationArea, type MigrationOutcome } from "./migrations";
 export {

@@ -14,8 +14,9 @@ A call made outside a turn (a job of yours, or a question put to you) writes as 
 - `operations`: The operations, recorded in order, in one write.
 - `op`: Required in every operation, one that changes an item by its id too: the part it writes, one of premise, chapter, scene, beat, thread, arc, player, future, canon, retcon, record or overlay.
 - `id`: The item to change, by the id the record gave it, with the op of its part. Leave it out to add a new beat, thread, player note, future, canon or retcon. A chapter or scene named by no id is the current one, while it is open; once it is closed, name it by its id.
-- `source`: Where it comes from: its kind alone (prose, lore, author, gm, character, player, default or invented), or an object with the kind in from. lore, message and roll cite an entry, message or roll by id; an invention cites its gap_check and consent.
+- `source`: Where it comes from: its kind alone (prose, lore, author, gm, character, player, default or improvised), or an object with the kind in from. lore, message and roll cite an entry, message or roll by id.
 - `precision`: How exact what you write is: exact, approximate, vague or unknown.
+- `near`: true, on an operation that adds something to the story's record (canon, thread, future, arc): it writes nothing, and answers what the record, the lore and the chat already hold near it. Without it the write is made, and the answer carries the same list.
 - `standing`: future: how sure it is: established, proposed or assumed. Any other operation: how sure what you write is, as a standing.
 - `who`: Names (what they name, by part, below).
 - `drop`: true to strike the item from the record; say why.
@@ -106,9 +107,16 @@ A call of several operations:
 - `payoff`: the payoff you intend.
 - `hot`: true to hold it hot, in front of you every turn; false to let it go cold.
 - `close`: true when it is paid off; say how in state.
+- `by`: for something a person took on for later (a promise, a plan made with someone, a debt, an errand, a talk put off): who took it on, by name. It is then kept as theirs, and the keeper is given what became of it to tell them.
+- `end`: with `by`, what became of it: `stands` (the story carries it), `put_back` (it was put back to the person, to say now what they have to say) or `let_go` (the story does not mean it). Leave it out while it is being weighed. `put_back` and `let_go` close the thread.
+- `told`: with `end`: true where the person was already told at their table. Left out, the keeper tells them after the reply.
 
 ```json
 {"op": "thread", "id": "th-4", "state": "Wren has the letter; the seal is unbroken.", "hot": true}
+```
+
+```json
+{"op": "thread", "kind": "promise", "by": "Wren", "text": "Wren told Halse she would bring the letter to the mill before the thaw.", "stakes": "Halse waits on it, and the seal is still unbroken.", "end": "stands"}
 ```
 
 ### arc
@@ -136,7 +144,7 @@ A call of several operations:
 - `text`: what is to happen.
 - `who`: who is involved.
 - `place`: where. A place of the world, by its name or id, is tied to it; other words are kept as written.
-- `tier`: how it is played when it comes: 1 the characters live it, 2 you play every part, 3 you and the GM decide it and brief the characters, 4 you just write it.
+- `tier`: how it is filled when it comes: 1 played at a table by the people in it, 2 the people in it asked alone, 3 ruled by the GM and told, 4 told.
 - `due`: when it falls due, in story time: a date and time (YYYY-MM-DD HH:MM), a clock time or a part of the world's day by its name, as the next time the clock shows it (22:00, noon), or a span from now (two days).
 - `standing`: how sure it is: established, proposed or assumed.
 - `close`: true when it has come to pass.
@@ -167,14 +175,13 @@ A call of several operations:
 
 ### record
 
-A record operation writes at least one of intent, decided, why, rulings, consents and next; its source, precision and standing go with them.
+A record operation writes at least one of intent, decided, why, rulings and next; its source, precision and standing go with them.
 
 - `id`: a turn's record by the id story_query prints for it (rec: and the turn's id), the same as naming its turn.
 - `intent`: what you read as the player's intent.
 - `decided`: what you decided.
 - `why`: why you decided it.
 - `rulings`: any ruling.
-- `consents`: any consent.
 - `next`: what you mean to do next.
 - `turn`: the turn it is the record of, by its id or by its record's id (rec: and the turn's id); left out, this turn. A call outside any turn names the turn it writes the record of.
 

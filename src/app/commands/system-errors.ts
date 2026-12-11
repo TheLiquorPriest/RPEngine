@@ -57,6 +57,10 @@ const GIVE_ACCESS = "Give the account you run RPE as access to it (with chmod or
  */
 export function plainError(error: unknown, paths?: DataPaths): string {
   const own = error instanceof Error ? error.message : String(error);
+  if (error instanceof Error && fieldOf(error, "code") === "bun_too_old") {
+    const have = Reflect.get(error, "have");
+    return `RPE needs Bun 1.4.4 or later to keep its databases, and this is running on Bun ${typeof have === "string" ? have : Bun.version}. Run "bun upgrade" and try again.`;
+  }
   if (cannotOpenDatabase(error)) return `RPE could not open its database${paths === undefined ? "" : ` ${paths.database}`}: your account may not read it, or may not write in the folder it is in. ${GIVE_ACCESS}`;
   const raised = raisedBy(error);
   if (raised === null || raised.path === null) return own;

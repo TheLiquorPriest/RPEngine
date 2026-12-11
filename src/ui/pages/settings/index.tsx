@@ -7,7 +7,7 @@
 
 import { useEffect, useRef, useState } from "preact/hooks";
 import { Badge, Banner, Button, Disclosure, PageHeader, SearchField } from "../../../frontend/components";
-import type { LayerLevel, LoreBooks, SettingsReply, SettingView, SwitchEntry } from "../../../shared/api";
+import type { ExternalEntry, LayerLevel, LoreBooks, SettingsReply, SettingView, SwitchEntry } from "../../../shared/api";
 import type { JsonValue } from "../../../shared/json";
 import { useApp } from "../../app";
 import { useRead } from "../../reading";
@@ -19,6 +19,7 @@ import { LevelBar } from "./levelbar";
 import { type ChangeLevel, isChanged, type SectionShown, sectionsOf, settingMatches } from "./model";
 import { type RowActions, SettingRow } from "./row";
 import { SettingsTable } from "./table";
+import { type McpSignInActions, useMcpSignIn } from "./mcp-signin";
 import { WaitingSection } from "./waiting";
 import { chooseShowIds, showIdsChosen } from "../../kept/app";
 
@@ -28,6 +29,8 @@ export interface SettingsCalls {
   read(): Promise<SettingsReply>;
   /** Writes `key` at `level`: `value` null takes it away there, and `none` sets `~`. */
   write(level: LayerLevel, key: string, value: JsonValue, none: boolean): Promise<SettingsReply>;
+  /** Carries unread per-agent keys from config files into agent folders and profile folders. */
+  carry?(level?: LayerLevel, key?: string): Promise<SettingsReply>;
 }
 
 /** The calls for `chat` (null: the levels every chat shares). */
@@ -35,6 +38,7 @@ export function settingsCalls(client: Pick<RpeClient, "call">, chat: string | nu
   return {
     read: () => client.call("GET /api/v1/settings", {}, { query: chat === null ? {} : { chat } }),
     write: (level, key, value, none) => client.call("PUT /api/v1/settings", {}, { body: { level, chat, key, value, none } }),
+    carry: (level, key) => client.call("POST /api/v1/settings/carry", {}, { body: { chat, ...(level !== undefined ? { level } : {}), ...(key !== undefined ? { key } : {}) } }),
   };
 }
 
@@ -76,9 +80,22 @@ export function settingsControl(calls: SettingsCalls, onChange: (shown: Settings
       (error: unknown) => show({ ...shown, busy: null, refusal: { key, words: errorWords(error) } }),
     );
   };
+  const carry = (level?: LayerLevel, key?: string): void => {
+    if (calls.carry === undefined) return;
+    const tag = key ?? "__carry__";
+    show({ ...shown, busy: tag, refusal: null });
+    calls.carry(level, key).then(
+      (reply) => {
+        show({ ...shown, reply, busy: null });
+        written();
+      },
+      (error: unknown) => show({ ...shown, busy: null, refusal: { key: tag, words: errorWords(error) } }),
+    );
+  };
   return {
     onWrite: write,
     onTakeAway: (key, level) => write(key, level, null, false),
+    onCarry: carry,
     stop() {
       alive = false;
     },
@@ -107,16 +124,20 @@ export function useSettings(chat: string | null, written: () => void = () => und
     setControl(made);
     return () => made.stop();
   }, [chat, again]);
-  return { shown, actions: { onWrite: (key, level, value, none) => control?.onWrite(key, level, value, none), onTakeAway: (key, level) => control?.onTakeAway(key, level) } };
+  return { shown, actions: { onWrite: (key, level, value, none) => control?.onWrite(key, level, value, none), onTakeAway: (key, level) => control?.onTakeAway(key, level), onCarry: (level, key) => control?.onCarry?.(level, key) } };
 }
 
 // ---------------------------------------------------------------- the view
 
 /** The settings that name a connection or a definition, by key: each is chosen among them rather than typed. */
-const NAMES: Readonly<Record<string, "connections" | "definitions">> = { "turn.passConnection": "connections", "embedding.connection": "connections", "rules.judge": "connections", "calls.refusalFallback": "connections", "turn.lead": "definitions" };
+const NAMES: Readonly<Record<string, "connections" | "definitions">> = { "turn.passConnection": "connections", "embedding.connection": "connections", "pictures.connection": "connections", "rules.judge": "connections", "calls.refusalFallback": "connections", "turn.lead": "definitions" };
 
 /** The section the facts of the install and what waits for the server are shown under. */
 const SERVER_SECTION = "Server and service";
+
+/** Note shown beside the stream / whole-reply hold settings (`4.01-tasks.md` §5.1 line 602). */
+const STREAM_HOLD_NOTE = "With streaming off, a reply that takes longer than the hold arrives by Go on, on the turn's page.";
+const STREAM_HOLD_KEYS: ReadonlySet<string> = new Set(["reply.wholeHoldSeconds", "reply.releaseParts", "lumiverse.reply.holdSeconds"]);
 
 export interface SettingsViewProps extends RowActions {
   chat: string | null;
@@ -139,6 +160,9 @@ export interface SettingsViewProps extends RowActions {
   books: LoreBooks | null;
   switches: readonly SwitchEntry[] | null;
   switchesProblem: string | null;
+  external?: readonly ExternalEntry[] | null;
+  externalProblem?: string | null;
+  mcpSignIn?: McpSignInActions | null;
   onGo(page: "connections" | "agents" | "cast"): void;
 }
 
@@ -153,6 +177,7 @@ function SectionBody(props: SettingsViewProps & { shownSection: SectionShown }) 
     return from === undefined ? null : from === "connections" ? props.connections : props.definitions;
   };
   const refusalOf = (key: string): string | null => (props.shown.refusal !== null && props.shown.refusal.key === key ? props.shown.refusal.words : null);
+  const unread = props.shown.reply?.unread ?? [];
   return (
     <section class="rpe-set-section" data-section={section.title}>
       <div class="rpe-set-sectionhead">
@@ -175,11 +200,11 @@ function SectionBody(props: SettingsViewProps & { shownSection: SectionShown }) 
         <div key={group.title} class="rpe-set-group" data-group={group.title}>
           <h4 class="rpe-set-grouptitle">{group.title}</h4>
           {group.table !== null ? (
-            <SettingsTable settings={group.settings} kind={group.table} level={props.level} busy={props.shown.busy} refusal={props.shown.refusal} choices={choices} books={props.books} openKey={props.openKey} onWrite={props.onWrite} onTakeAway={props.onTakeAway} {...(group.table === "standing" && props.chat !== null ? { onCast: () => props.onGo("cast") } : {})} />
+            <SettingsTable settings={group.settings} kind={group.table} level={props.level} busy={props.shown.busy} refusal={props.shown.refusal} choices={choices} books={props.books} openKey={props.openKey} unread={unread} onWrite={props.onWrite} onTakeAway={props.onTakeAway} {...(props.onCarry !== undefined ? { onCarry: props.onCarry } : {})} {...(group.table === "standing" && props.chat !== null ? { onCast: () => props.onGo("cast") } : {})} />
           ) : (
             <ul class="rpe-plain rpe-set-rows">
               {group.settings.map((s) => (
-                <SettingRow key={s.key} setting={s} level={props.level} busy={props.shown.busy} refusal={refusalOf(s.key)} choices={choices(s)} books={props.books} opened={props.openKey === s.key} onWrite={props.onWrite} onTakeAway={props.onTakeAway} />
+                <SettingRow key={s.key} setting={s} level={props.level} busy={props.shown.busy} refusal={refusalOf(s.key)} choices={choices(s)} books={props.books} opened={props.openKey === s.key} {...(STREAM_HOLD_KEYS.has(s.key) ? { aside: STREAM_HOLD_NOTE } : {})} unread={unread.filter((u) => u.key === s.key)} onWrite={props.onWrite} onTakeAway={props.onTakeAway} {...(props.onCarry !== undefined ? { onCarry: props.onCarry } : {})} />
               ))}
             </ul>
           )}
@@ -195,7 +220,7 @@ function ServerExtras(props: SettingsViewProps) {
   const facts = props.shown.reply?.facts ?? [];
   return (
     <>
-      <WaitingSection switches={props.switches} problem={props.switchesProblem} />
+      <WaitingSection switches={props.switches} problem={props.switchesProblem} external={props.external} externalProblem={props.externalProblem} mcpSignIn={props.mcpSignIn} />
       {facts.length === 0 ? null : (
         <Disclosure summary={`The install (${facts.length})`}>
           <p class="rpe-meta">Set by the command line (rpe up, rpe lumiverse), never on this page.</p>
@@ -285,6 +310,35 @@ export function SettingsView(props: SettingsViewProps) {
                   </Banner>,
                 ],
           )}
+          {reply.unread.length === 0 ? null : (
+            <Banner
+              tone="warn"
+              icon="alert"
+              title="Set here, where it is no longer read."
+              {...(reply.unread.some((u) => u.carriable) && props.onCarry !== undefined
+                ? {
+                    actions: (
+                      <Button size="sm" busy={shown.busy === "__carry__"} onClick={() => props.onCarry?.()}>
+                        Carry all
+                      </Button>
+                    ),
+                  }
+                : {})}
+            >
+              <ul class="rpe-plain lre-stack" data-unread-settings>
+                {reply.unread.map((u) => (
+                  <li key={`${u.level}:${u.key}`} class="rpe-line" data-unread-key={u.key}>
+                    <span>{u.message}</span>{" "}
+                    {u.carriable && props.onCarry !== undefined ? (
+                      <Button size="sm" variant="ghost" busy={shown.busy === u.key} onClick={() => props.onCarry?.(u.level, u.key)}>
+                        Carry it
+                      </Button>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            </Banner>
+          )}
           {filtering ? (
             <div class="lre-stack rpe-set-body">
               <p class="rpe-meta">{shownSettings.length === 0 ? (props.changedOnly && !searching ? "Nothing differs from what was shipped." : "No setting matches that.") : `${shownSettings.length} ${shownSettings.length === 1 ? "setting" : "settings"}${props.changedOnly ? " changed" : ""}${searching ? " found" : ""}.`}</p>
@@ -323,7 +377,10 @@ export function SettingsPage(props: { chat: string | null; at?: readonly string[
   const [changedOnly, setChangedOnly] = useState(false);
   const [section, setSection] = useState<string | null>(null);
   const openKey = props.at?.[0] ?? null;
-  const switches = useRead(() => app.client.call("GET /api/v1/switches", {}).then((got) => got.switches), []);
+  const [reloadExternal, setReloadExternal] = useState(0);
+  const switches = useRead(() => app.client.call("GET /api/v1/switches", {}).then((got) => got.switches), [reloadExternal]);
+  const external = useRead(() => app.client.call("GET /api/v1/external", {}, { query: chat === null ? {} : { chat } }).then((got) => got.entries), [chat, reloadExternal]);
+  const mcpSignIn = useMcpSignIn(external.value, () => setReloadExternal((n) => n + 1));
   const connections = useRead(() => app.client.call("GET /api/v1/connections", {}).then((got) => got.connections.map((c) => c.name)), []);
   const definitions = useRead(() => app.client.call("GET /api/v1/agents", {}, { query: chat === null ? {} : { chat } }).then((got) => got.agents.map((a) => a.name)), [chat]);
   // His books are the choice `lore.books` is made from; with no chat open there are none to choose among.
@@ -352,6 +409,9 @@ export function SettingsPage(props: { chat: string | null; at?: readonly string[
       books={books.value}
       switches={switches.value}
       switchesProblem={switches.problem}
+      external={external.value}
+      externalProblem={external.problem}
+      mcpSignIn={mcpSignIn}
       onGo={(page) => app.go({ page, chat })}
       {...actions}
     />

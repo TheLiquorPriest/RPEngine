@@ -11,7 +11,7 @@ arguments:
   about: "The places, things and topics it is about."
   growth: "How it changes you, if it does, in one line. Whether it stands is decided outside you, by what the story shows."
   top: "true to keep it at the top of your mind."
-  source: "Where it comes from: its kind alone (prose, lore, author, gm, character, player, default or invented), or an object with the kind in from. What you come to see yourself is character."
+  source: "Where it comes from: its kind alone (prose, lore, author, gm, character, player, default or improvised), or an object with the kind in from. What you come to see yourself is character."
   precision: "How exact it is: exact, approximate, vague or unknown."
   standing: "How sure it is: established, proposed or assumed."
 ---

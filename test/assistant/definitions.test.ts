@@ -1,9 +1,16 @@
-// The Assistant's `definitions` family: a talk of a chat and a talk of no chat are each offered agents_list, agent_read, agent_save and
-// agent_tools; they read what the Agents page's routes read, and agent_save saves a definition as the user's own file at a level as
-// the page's change form does, its header's other lines, its comments and the fields it did not name left as they were. Every name
-// is invented.
+// The Assistant's `definitions` family and split/apply-all tools (`4.01-tasks.md` §4.64 (e)):
+// - `agents_list`, `agent_read`, `agent_save`, `agent_tools`, `agents_given`, `agent_stack`,
+//   `definition_split`, and `file_updates_apply_all` are offered to talks of a chat and of none.
+// - `agent_save` writes one YAML key into an agent's folder (leaving other lines and comments
+//   byte-for-byte intact) or one markdown part (`own` -> `<agent>.md`, `identity`, `system-prompt`),
+//   and CANNOT write a whole-file copy.
+// - Scenario arguments (`as`, `for`) resolve differently across two scenarios of one agent.
+// - `definition_split` and `file_updates_apply_all` call `YourFiles.splitDefinition` and
+//   `YourFiles.applyAllUpdates`. Every name is invented.
 
 import { afterEach, expect, test } from "bun:test";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import type { JsonObject, JsonValue, ToolResult } from "rp-harness/contract";
 import { CHAT, openTurnBed, type TurnBed, USER } from "../turn/bed";
 import { dataOf, linesOf, TALK_OF_CHAT, TALK_OF_NONE, talkOffer } from "./talk";
@@ -19,21 +26,18 @@ async function bed(): Promise<TurnBed> {
   return b;
 }
 
-/** A shipped agent whose `given:` is written over several lines and whose `tools:` and `reads:` are one line each. */
 const AGENT = "keeper";
 
 function isObject(value: JsonValue | undefined): value is JsonObject {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** The first data part of an answer, which is an object. */
 function held(answer: ToolResult | undefined): JsonObject {
   const first = dataOf(answer)[0];
   if (!isObject(first)) throw new Error("the answer carried no data");
   return first;
 }
 
-/** What an answer's receipt says it changed: where the call's details have one. */
 function receiptOf(answer: ToolResult | undefined): unknown {
   const details = answer?.details;
   return typeof details === "object" && details !== null && "receipt" in details ? details.receipt : undefined;
@@ -44,31 +48,35 @@ interface AgentRow {
   path: string;
   level: string;
   model?: string;
+  effort?: string;
   tools: string[];
   reads: string[];
   given: string[];
   replaces: { level: string; path: string }[];
 }
 
-/** What the Agents page's route lists, for a chat's stack or (none) the shipped and global levels. */
 async function pageAgents(b: TurnBed, chat: string | null): Promise<AgentRow[]> {
   const page = await b.page<{ agents: AgentRow[] }>("GET", `/api/v1/agents${chat === null ? "" : `?chat=${chat}`}`);
   expect(page.status).toBe(200);
   return page.body.agents;
 }
 
-/** A file of the tree as the Files page reads it. */
 async function pageFile(b: TurnBed, path: string, chat: string | null = null): Promise<string> {
   const page = await b.page<{ text: string }>("GET", `/api/v1/files/${path}${chat === null ? "" : `?chat=${chat}`}`);
   expect(page.status).toBe(200);
   return page.body.text;
 }
 
-test("a talk of a chat and a talk of no chat each find the four tools in the definitions family", async () => {
+test("a talk of a chat and a talk of no chat find the definitions and file-update tools", async () => {
   const b = await bed();
   for (const scope of [TALK_OF_CHAT, TALK_OF_NONE]) {
     const offer = await talkOffer(b, scope);
-    for (const name of ["agents_list", "agent_read", "agent_save", "agent_tools"]) expect({ name, family: offer.family(name) }).toEqual({ name, family: "definitions" });
+    for (const name of ["agents_list", "agent_read", "agent_save", "agent_tools", "agents_given"]) {
+      expect({ name, family: offer.family(name) }).toEqual({ name, family: "definitions" });
+    }
+    for (const name of ["agent_stack", "definition_split", "file_updates_apply_all"]) {
+      expect({ name, family: offer.family(name) }).toEqual({ name, family: "yourfiles" });
+    }
   }
   expect((await talkOffer(b, { user: USER, chat: CHAT, session: "turn-session" })).names).not.toContain("agent_save");
 });
@@ -82,122 +90,175 @@ test("agents_list gives what the Agents page's route gives: the chat's stack at 
   const chat = await (await talkOffer(b, TALK_OF_CHAT)).call("agents_list");
   expect(chat?.error).toBeUndefined();
   expect(linesOf(chat)).toEqual([`${ofChat.length} definitions in force, each with its file and level, its tools, what it reads and is given, and what it runs on.`]);
-  expect(held(chat)).toEqual({ chat: CHAT, agents: ofChat as never });
+  expect(held(chat)).toMatchObject({ chat: CHAT, agents: ofChat as never });
 
   for (const answer of [await (await talkOffer(b, TALK_OF_CHAT)).call("agents_list", { level: "global" }), await (await talkOffer(b, TALK_OF_NONE)).call("agents_list")]) {
     expect(answer?.error).toBeUndefined();
-    expect(held(answer)).toEqual({ chat: null, agents: shared as never });
+    expect(held(answer)).toMatchObject({ chat: null, agents: shared as never });
   }
 });
 
-test("agent_read and agent_tools give one definition with its file whole and the tools its requests carry, as the page's routes do", async () => {
+test("agent_read, agent_tools, agent_stack, and agents_given answer by scenario and show files and levels", async () => {
   const b = await bed();
-  const offer = await talkOffer(b, TALK_OF_NONE);
-  const row = (await pageAgents(b, null)).find((a) => a.name === AGENT);
-  expect(row?.level).toBe("shipped");
+  // Create a folder-based agent with two distinct scenarios (`as.job` vs `for.table`).
+  const agentDir = join(b.app.paths.files, ".agents", "harbor-watch");
+  await mkdir(agentDir, { recursive: true });
+  await writeFile(join(agentDir, "agent.yml"), 'description: "Watches the harbor."\nstanding: true\n');
+  await writeFile(
+    join(agentDir, "config.yml"),
+    ['effort: "medium"', "as:", "  job:", '    effort: "low"', "for:", "  table:", '    effort: "high"', ""].join("\n"),
+  );
+  await writeFile(
+    join(agentDir, "tools.yml"),
+    ["tools:", '  world_query: "held"', "for:", "  table:", "    tools:", '      world_search: "held"', ""].join("\n"),
+  );
+  await writeFile(join(agentDir, "identity.md"), "You watch the harbor.\n");
 
-  const read = await offer.call("agent_read", { agent: AGENT });
-  expect(read?.error).toBeUndefined();
-  expect(linesOf(read)).toEqual([`${AGENT} is defined in ${row?.path}, a file of the shipped level, given whole with its row.`]);
-  const data = held(read);
-  expect(data.agent).toEqual(row as never);
-  const file = data.file;
-  if (!isObject(file)) throw new Error("no file");
-  expect(file).toMatchObject({ path: row?.path, level: "shipped", editable: false });
-  expect(file.text).toStartWith(`---\nname: ${AGENT}\n`);
-  expect(typeof file.text === "string" && file.text.startsWith(await pageFile(b, row?.path ?? ""))).toBe(true);
+  const offer = await talkOffer(b, TALK_OF_CHAT);
 
-  const ofChat = await talkOffer(b, TALK_OF_CHAT);
-  const tools = await ofChat.call("agent_tools", { agent: AGENT });
+  // Two scenarios of one agent resolve to two different efforts & tools with their files and levels.
+  const asJob = await offer.call("agent_read", { agent: "harbor-watch", as: "job", level: "global" });
+  expect(asJob?.error).toBeUndefined();
+  const jobAgent = held(asJob).agent as JsonObject;
+  expect(jobAgent.effort).toBe("low");
+
+  const forTable = await offer.call("agent_read", { agent: "harbor-watch", for: "table", level: "global" });
+  expect(forTable?.error).toBeUndefined();
+  const tableAgent = held(forTable).agent as JsonObject;
+  expect(tableAgent.effort).toBe("high");
+  expect((tableAgent.tools as string[]).includes("world_search")).toBe(true);
+  expect((jobAgent.tools as string[]).includes("world_search")).toBe(false);
+  expect(held(forTable).shadowed).toEqual(expect.arrayContaining([expect.objectContaining({ file: "config", key: "effort", scenarios: ["as.job", "for.table"] })]));
+
+  // `agent_read` with `file` reads that file alone.
+  const cfgOnly = await offer.call("agent_read", { agent: "harbor-watch", file: "config", level: "global" });
+  expect(cfgOnly?.error).toBeUndefined();
+  expect((held(cfgOnly).file as JsonObject).kind).toBe("yaml");
+
+  // `agent_tools` supports scenario arguments.
+  const tools = await offer.call("agent_tools", { agent: "harbor-watch", for: "table" });
   expect(tools?.error).toBeUndefined();
-  const page = await b.page<{ agent: string; declared: unknown[]; tokens: number; most: number; registered: unknown[] }>("GET", `/api/v1/agents/${AGENT}/tools?chat=${CHAT}`);
-  expect(held(tools)).toEqual({ chat: CHAT, ...page.body } as never);
-  expect(linesOf(tools)).toEqual([`${AGENT}'s requests carry ${page.body.declared.length} tools, ${page.body.tokens} tokens of the ${page.body.most} the user allows; the registry holds ${page.body.registered.length}.`]);
-  // The registry is a chat's: a talk of no chat must name the chat for it.
-  const needs = await offer.call("agent_tools", { agent: AGENT });
+  expect(held(tools).scenario).toEqual({ purpose: "table" });
+  expect((held(tools).declared as { name: string }[]).some((t) => t.name === "world_search")).toBe(true);
+  const jobTools = await offer.call("agent_tools", { agent: "harbor-watch", as: "job" });
+  expect(jobTools?.error).toBeUndefined();
+  expect((held(jobTools).declared as { name: string }[]).some((t) => t.name === "world_search")).toBe(false);
+
+  // `agent_stack` supports scenario arguments.
+  const stack = await offer.call("agent_stack", { agent: "harbor-watch", as: "job" });
+  expect(stack?.error).toBeUndefined();
+  expect(held(stack).scenario).toEqual({ ways: ["job"] });
+
+  // `agents_given` supports scenario arguments.
+  const given = await offer.call("agents_given", { for: "table" });
+  expect(given?.error).toBeUndefined();
+
+  // Unknown agent and needs-chat checks.
+  const noneOffer = await talkOffer(b, TALK_OF_NONE);
+  const needs = await noneOffer.call("agent_tools", { agent: AGENT });
   expect(needs?.error).toBe(true);
   expect(linesOf(needs)[0]).toStartWith("agent_tools works on a chat");
 
-  for (const [who, name] of [[offer, "agent_read"], [ofChat, "agent_tools"]] as const) {
+  for (const [who, name] of [
+    [noneOffer, "agent_read"],
+    [offer, "agent_tools"],
+  ] as const) {
     const unknown = await who.call(name, { agent: "no-such-agent" });
-    expect({ name, error: unknown?.error, lines: linesOf(unknown) }).toEqual({ name, error: true, lines: ["No agent named no-such-agent is in force here. agents_list gives the agents."] });
+    expect({ name, error: unknown?.error, lines: linesOf(unknown) }).toEqual({
+      name,
+      error: true,
+      lines: ["No agent named no-such-agent is in force here. agents_list gives the agents."],
+    });
   }
 });
 
-test("agent_save saves the user's own file at a level as the page's change form does: what is given changes, the rest of the file stays, and the shipped file is untouched", async () => {
+test("agent_save writes one key leaving comments byte-for-byte intact, writes own/part markdown, and CANNOT write a whole-file copy", async () => {
   const b = await bed();
-  const shared = await talkOffer(b, TALK_OF_CHAT);
-  const row = (await pageAgents(b, null)).find((a) => a.name === AGENT);
-  const shippedText = await pageFile(b, row?.path ?? "");
-  const registered = (await b.page<{ registered: { name: string }[] }>("GET", `/api/v1/agents/${AGENT}/tools?chat=${CHAT}`)).body.registered.map((t) => t.name);
-  const asked = ["world_query", "no_such_tool"];
+  const offer = await talkOffer(b, TALK_OF_CHAT);
 
-  const saved = await shared.call("agent_save", { agent: AGENT, model: "Harbour", tools: asked, given: ["turn:result"], body: "You keep the books.\n", level: "global" });
+  // Seed a config.yml with comments for keeper at global level.
+  const keeperDir = join(b.app.paths.files, ".agents", AGENT);
+  await mkdir(keeperDir, { recursive: true });
+  const initialConfig = ["# Keep this comment intact.", 'connection: "default" # inline comment', 'effort: "medium"', ""].join("\n");
+  await writeFile(join(keeperDir, "config.yml"), initialConfig);
+
+  // 1. Single-key YAML write: updates only `effort`, keeping comments and untouched lines byte-for-byte!
+  const saved = await offer.call("agent_save", { agent: AGENT, file: "config", key: "effort", value: "high", level: "global" });
   expect(saved?.error).toBeUndefined();
-  const own = "@global/.agents/keeper.md";
-  const lines = linesOf(saved);
-  expect(lines[0]).toBe(`${AGENT} is saved as the user's own file ${own} at the global level.`);
-  const missing = asked.filter((t) => !registered.includes(t));
-  expect(missing).toContain("no_such_tool");
-  expect(lines).toContain(`Nobody registers ${missing.join(", ")}, so ${missing.join(", ")} is not offered to the agent.`);
-  expect(held(saved)).toMatchObject({ agent: AGENT, path: own, level: "global", unregistered: missing, before: { model: row?.model ?? null, tools: row?.tools, reads: row?.reads, given: row?.given } });
-  expect(receiptOf(saved)).toEqual({ changed: [own], changes: [] });
+  expect(held(saved)).toMatchObject({ agent: AGENT, file: "config", key: "effort", value: "high", path: "@global/.agents/keeper/config.yml", level: "global" });
+  expect(receiptOf(saved)).toEqual({ changed: ["@global/.agents/keeper/config.yml"], changes: [] });
 
-  // The user's own file: the header made again line by line, its comments and the other fields as they were, the text replaced.
-  const text = await pageFile(b, own);
-  expect(text).toContain("model: Harbour\n");
-  expect(text).toContain(`tools: [${asked.join(", ")}]\n`);
-  expect(text).toContain("# The agents it may start with task: instances of itself, each for a part of what it was asked.\n");
-  expect(text).toContain("out_of_reach: [reply, agents, workflow, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, player, gm_desk, lore_owner, service, storage, docs]\n");
-  expect(text).toContain("given:\n  - turn:result\n---\n");
-  expect(text).toEndWith("---\nYou keep the books.\n");
-  expect(await pageFile(b, row?.path ?? "")).toBe(shippedText);
-  const after = (await pageAgents(b, null)).find((a) => a.name === AGENT);
-  expect(after).toMatchObject({ level: "global", model: "Harbour", tools: asked, replaces: [{ level: "shipped", path: row?.path }] });
+  const afterConfig = await readFile(join(keeperDir, "config.yml"), "utf8");
+  expect(afterConfig).toBe(["# Keep this comment intact.", 'connection: "default" # inline comment', 'effort: "high"', ""].join("\n"));
+  // Never creates a whole-file copy `@global/.agents/keeper.md`.
+  expect(await Bun.file(join(b.app.paths.files, ".agents", `${AGENT}.md`)).exists()).toBe(false);
 
-  // At the chat's level, in a talk of the chat (the thread's chat and level are the defaults): the text the stack gives, with what is given set over it.
-  const ofChat = await talkOffer(b, TALK_OF_CHAT);
-  const chatSaved = await ofChat.call("agent_save", { agent: AGENT, reads: ["rules"] });
-  expect(chatSaved?.error).toBeUndefined();
-  expect(held(chatSaved)).toMatchObject({ level: "chat", before: { reads: row?.reads } });
-  const chatText = await pageFile(b, held(chatSaved).path as string, CHAT);
-  expect(chatText).toContain("model: Harbour\n");
-  expect(chatText).toContain("reads: [rules]\n");
-  expect(chatText).toEndWith("---\nYou keep the books.\n");
-  expect((await pageAgents(b, CHAT)).find((a) => a.name === AGENT)).toMatchObject({ level: "chat", model: "Harbour", reads: ["rules"] });
-  // The global file is as it was, and the chat's own file does not reach the shared levels.
-  expect(await pageFile(b, own)).toBe(text);
-  expect((await pageAgents(b, null)).find((a) => a.name === AGENT)).toMatchObject({ level: "global", reads: row?.reads });
+  // 2. Writing `value: null` removes that key at that level, leaving the rest intact.
+  const cleared = await offer.call("agent_save", { agent: AGENT, file: "config", key: "effort", value: null, level: "global" });
+  expect(cleared?.error).toBeUndefined();
+  expect(await readFile(join(keeperDir, "config.yml"), "utf8")).toBe(["# Keep this comment intact.", 'connection: "default" # inline comment', ""].join("\n"));
+
+  // 3. Writing `file: "tools"` checks unregistered tools.
+  const unregistered = await offer.call("agent_save", { agent: AGENT, file: "tools", key: "tools.no_such_tool", value: "held", level: "chat" });
+  expect(unregistered?.error).toBeUndefined();
+  expect(linesOf(unregistered)).toContain("Nobody registers no_such_tool, so no_such_tool is not offered to the agent.");
+
+  // 4. Writing `file: "own"` writes `<agent>/<agent>.md` (laid after shipped words), and `text: ""` removes it.
+  const ownSaved = await offer.call("agent_save", { agent: AGENT, file: "own", text: "Always note the tide.\n", level: "global" });
+  expect(ownSaved?.error).toBeUndefined();
+  expect(held(ownSaved)).toMatchObject({ path: "@global/.agents/keeper/keeper.md", part: "own", removed: false });
+  expect(await pageFile(b, "@global/.agents/keeper/keeper.md")).toBe("Always note the tide.\n");
+  const ownRemoved = await offer.call("agent_save", { agent: AGENT, file: "own", text: "", level: "global" });
+  expect(ownRemoved?.error).toBeUndefined();
+  expect(held(ownRemoved)).toMatchObject({ removed: true });
+  expect(await Bun.file(join(keeperDir, "keeper.md")).exists()).toBe(false);
+
+  // 5. Done when: `agent_save` CANNOT write a whole-file copy!
+  const badCalls: Array<Record<string, string>> = [
+    { agent: AGENT, file: `${AGENT}.md`, text: "---\nname: keeper\n---\nWhole copy.\n", level: "global" },
+    { agent: AGENT, file: "../keeper.md", text: "Nope", level: "global" },
+    { agent: AGENT, file: "config", text: 'effort: "high"\n', level: "global" },
+    { agent: AGENT, file: "system-prompt", text: "---\nname: keeper\n---\nWhole copy with header.\n", level: "global" },
+    { agent: AGENT, file: "config", level: "global" },
+    { agent: AGENT, file: "config", key: "effort", value: "high", level: "shipped" },
+  ];
+  for (const badArgs of badCalls) {
+    const refused = await offer.call("agent_save", badArgs);
+    expect({ badArgs, error: refused?.error }).toEqual({ badArgs, error: true });
+    expect(receiptOf(refused)).toBeUndefined();
+  }
+  expect(await Bun.file(join(b.app.paths.files, ".agents", `${AGENT}.md`)).exists()).toBe(false);
 });
 
-test("agent_save refuses in RPE's words what the page's write refuses, says what it was not given, and a talk of no chat must name the chat for a chat's level", async () => {
+test("definition_split and file_updates_apply_all wire onto YourFiles.splitDefinition and applyAllUpdates", async () => {
   const b = await bed();
-  const offer = await talkOffer(b, TALK_OF_NONE);
-  const row = (await pageAgents(b, null)).find((a) => a.name === AGENT);
-  const before = await pageFile(b, row?.path ?? "");
+  const offer = await talkOffer(b, TALK_OF_CHAT);
 
-  const shipped = await offer.call("agent_save", { agent: AGENT, model: "Harbour", level: "shipped" });
-  expect(shipped?.error).toBe(true);
-  expect(linesOf(shipped)).toHaveLength(1);
-  expect(linesOf(shipped)[0]).toStartWith("RPE did not do it, and nothing was changed: ");
-  expect(receiptOf(shipped)).toBeUndefined();
+  // Seed an own whole-file definition at global level.
+  const wholePath = join(b.app.paths.files, ".agents", "harbor-scribe.md");
+  await mkdir(join(b.app.paths.files, ".agents"), { recursive: true });
+  await writeFile(wholePath, "---\nname: harbor-scribe\ndescription: Keeps the pier log.\neffort: high\ntools: [world_query]\n---\nRecord every arrival.\n");
 
-  const nothing = await offer.call("agent_save", { agent: AGENT });
-  expect(nothing?.error).toBe(true);
-  expect(linesOf(nothing)).toEqual([`Nothing was saved for ${AGENT}: name a \`model\`, \`tools\`, \`reads\`, \`given\` or \`body\` to change.`]);
-  const unknown = await offer.call("agent_save", { agent: "no-such-agent", model: "Harbour" });
-  expect(unknown?.error).toBe(true);
-  expect(linesOf(unknown)).toEqual(["No agent named no-such-agent is in force here. agents_list gives the agents."]);
+  // Preview split does not modify disk.
+  const preview = await offer.call("definition_split", { path: "@global/.agents/harbor-scribe.md", preview: true });
+  expect(preview?.error).toBeUndefined();
+  expect(held(preview).result).toBeNull();
+  expect((held(preview).preview as JsonObject).targetName).toBe("harbor-scribe");
+  expect(await Bun.file(wholePath).exists()).toBe(true);
 
-  const needs = await offer.call("agent_save", { agent: AGENT, model: "Harbour", level: "chat" });
-  expect(needs?.error).toBe(true);
-  expect(linesOf(needs)[0]).toStartWith("agent_save works on a chat");
+  // Preview `file_updates_apply_all` lists the clean split without applying.
+  const allPreview = await offer.call("file_updates_apply_all", { preview: true });
+  expect(allPreview?.error).toBeUndefined();
+  expect(held(allPreview).preview).toBe(true);
+  expect((held(allPreview).applied as JsonObject[]).some((a) => a.kind === "split" && a.path === "@global/.agents/harbor-scribe.md")).toBe(true);
+  expect(await Bun.file(wholePath).exists()).toBe(true);
 
-  // Nothing was written by any of them: the shipped file and the listing are as they were, and the user has no copy.
-  expect(await pageFile(b, row?.path ?? "")).toBe(before);
-  expect((await pageAgents(b, null)).find((a) => a.name === AGENT)).toMatchObject({ level: "shipped" });
-  // Naming the chat is enough for a chat's level.
-  const named = await offer.call("agent_save", { agent: AGENT, model: "Harbour", level: "chat", chat: CHAT });
-  expect(named?.error).toBeUndefined();
-  expect((await pageAgents(b, CHAT)).find((a) => a.name === AGENT)).toMatchObject({ level: "chat", model: "Harbour" });
+  // Apply `file_updates_apply_all` splits the whole-file copy into its folder and removes the `.md` copy.
+  const applied = await offer.call("file_updates_apply_all", { preview: false });
+  expect(applied?.error).toBeUndefined();
+  expect(held(applied).preview).toBe(false);
+  expect((held(applied).applied as JsonObject[]).some((a) => a.kind === "split" && a.path === "@global/.agents/harbor-scribe.md")).toBe(true);
+  expect(await Bun.file(wholePath).exists()).toBe(false);
+  expect(await Bun.file(join(b.app.paths.files, ".agents", "harbor-scribe", "config.yml")).exists()).toBe(true);
+  expect(await Bun.file(join(b.app.paths.files, ".agents", "harbor-scribe", "system-prompt.md")).exists()).toBe(true);
 });

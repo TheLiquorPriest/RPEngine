@@ -4,7 +4,7 @@ description: Taking on a chat that has a past with the user. Where its records s
 ---
 # Taking on a chat with a past
 
-A chat that comes to RPE with a long past has no story record for it, and its characters remember nothing of it. The past is still in Lumiverse, and the Author can read it whenever a turn needs it, but the briefing only covers what the record holds. A bootstrap is a job, led by the Author with its own skill `bootstrap`, that goes over the past and records it: the lore index, the story record, the cast, the horizon, and each principal's base and memories, nearest stretch first. Nothing starts one but the user. You start it on their word.
+A chat that comes to RPE with a long past has no story record for it, and its characters remember nothing of it. The past is still in Lumiverse, and the Author can read it whenever a turn needs it, but what a turn starts from only covers what the record holds. A bootstrap is a job, led by the Author with its own skill `bootstrap`, that goes over the past and records it: the lore index, the story record, the cast, the horizon, and each principal's base and memories, nearest stretch first. Nothing starts one but the user. You start it on their word.
 
 The tools below are found with `tool_search`. What the Story and Jobs pages say about a bootstrap is in the user guide: look it up with `docs_search` before you explain it.
 

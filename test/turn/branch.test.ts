@@ -13,7 +13,7 @@ import type { TurnRow } from "../../src/store";
 import { sceneSession } from "../../src/story";
 import type { TurnsReply } from "../../src/shared/api";
 import { CONTINUE_NUDGE } from "../standin/assembly";
-import { CHAT, CONNECTION, openTurnBed, PRESET, replying, settledTurn, type TurnBed, USER } from "./bed";
+import { acceptWholeFiles, CHAT, CONNECTION, openTurnBed, PRESET, replying, settledTurn, type TurnBed, USER } from "./bed";
 
 const beds: TurnBed[] = [];
 afterEach(async () => {
@@ -21,10 +21,11 @@ afterEach(async () => {
 });
 
 /** Lumiverse's fork of the bed's chat at its last message (`branchChat`, `chats.service.ts:3506-3635`), made as the player makes it through the stand-in: the new chat's id, and the id its copy of that message has in it (from the map the fork tells). */
-function branchAtLastReply(b: TurnBed): { chat: string; last: string } {
+async function branchAtLastReply(b: TurnBed): Promise<{ chat: string; last: string }> {
   const at = String(b.db.rows("SELECT id FROM messages WHERE chat_id = ? ORDER BY index_in_chat DESC LIMIT 1", CHAT)[0]!.id);
   const chat = b.host.branch(CHAT, at, "The lighthouse, again")!;
   const forked = b.host.events.findLast((e) => e.event === "CHAT_FORKED")!.payload as { messageIdMap: Record<string, string> };
+  await acceptWholeFiles(b, chat);
   return { chat, last: forked.messageIdMap[at]! };
 }
 
@@ -40,7 +41,7 @@ async function settledInBranch(b: TurnBed, chat: string, generation: string): Pr
 const passing = (intent: string, minutes: number) => ({ pieces: [{ text: `<intent>${intent}</intent>` }, { call: "world_apply", args: { operations: [{ op: "pass_time", minutes, source: { from: "prose" } }] } }] });
 
 test("a branch's first turn plays in a session of the branch's own, forked from the one its branch point played in, and the Author has what it did there", async () => {
-  const b = await openTurnBed({ answers: [replying("The lamp turns.", "INTENT-ONE Light the lamp."), replying("Wren nods.", "INTENT-TWO Keep the watch."), replying("Wren looks out to sea.")] });
+  const b = await openTurnBed({ legacyAuthor: true,  answers: [replying("The lamp turns.", "INTENT-ONE Light the lamp."), replying("Wren nods.", "INTENT-TWO Keep the watch."), replying("Wren looks out to sea.")] });
   beds.push(b);
   for (const said of ["I climb the stairs.", "I wait."]) {
     b.host.send(CHAT, said);
@@ -48,7 +49,7 @@ test("a branch's first turn plays in a session of the branch's own, forked from 
   }
   const point = b.requests[1]!.scope;
 
-  const branch = branchAtLastReply(b);
+  const branch = await branchAtLastReply(b);
   b.host.send(branch.chat, "I look out to sea.");
   const generation = (await b.host.generate({ chat: branch.chat, connection: CONNECTION, preset: PRESET })).generationId!;
   await b.until("the branch's turn to be tied", () => b.turns.store.user(USER).turn(b.turns.runs.byGeneration(USER, generation)?.turn ?? "")?.status === "done");
@@ -63,7 +64,7 @@ test("a branch's first turn plays in a session of the branch's own, forked from 
 });
 
 test("a continue in a branch of the reply it shares with the chat it was made from goes on in a turn of the branch's own, after the shared one: the source keeps its turn as it was, and each chat plays on from its own", async () => {
-  const b = await openTurnBed({
+  const b = await openTurnBed({ legacyAuthor: true, 
     answers: [
       passing("INTENT-ONE Light the lamp.", 30),
       { pieces: [{ text: "<reply>The lamp turns.</reply>" }] },
@@ -82,7 +83,7 @@ test("a continue in a branch of the reply it shares with the chat it was made fr
   expect(recorded).toHaveLength(1);
   const sourcePath = store.path(CHAT);
 
-  const branch = branchAtLastReply(b);
+  const branch = await branchAtLastReply(b);
   const continuing = await b.host.generate({ chat: branch.chat, connection: CONNECTION, preset: PRESET, type: "continue" });
   // The branch's reply is sent last, out of its history, with no postfix, as the preset sets none, and the nudge after it
   // (`prompt-assembly.service.ts:742-775`, `generate.service.ts:1969-1978`). The copy carries the `extra` of the reply it was copied from
@@ -125,7 +126,7 @@ test("a continue in a branch of the reply it shares with the chat it was made fr
 });
 
 test("after a continue in a branch of the reply it shares, the branch still holds the shared turn's story and cast: its scene stays open, its session is not closed, and the branch's next turn has both; the source is untouched", async () => {
-  const b = await openTurnBed({
+  const b = await openTurnBed({ legacyAuthor: true, 
     off: ["rules/unsourced"],
     answers: [
       // The source's turn opens the watch scene and casts Wren, then replies.
@@ -154,7 +155,7 @@ test("after a continue in a branch of the reply it shares, the branch still hold
   const sourcePath = store.path(CHAT);
   const sourceSessions = store.sessions(CHAT);
 
-  const branch = branchAtLastReply(b);
+  const branch = await branchAtLastReply(b);
   const continued = await settledInBranch(b, branch.chat, (await b.host.generate({ chat: branch.chat, connection: CONNECTION, preset: PRESET, type: "continue" })).generationId!);
   expect(continued).toMatchObject({ chat: branch.chat, parent: shared.id, kind: "continue" });
   // The scene the shared turn opened is still the branch's, and the session the continue played in is still open.
@@ -178,7 +179,7 @@ test("after a continue in a branch of the reply it shares, the branch still hold
 
 test.each(["swipe", "regenerate"] as const)("a %s in a branch of the reply it shares with the chat it was made from writes a turn of the branch's own beside the shared one: the shared turn, and its run still at work in the source, are left to the source", async (kind) => {
   const held = gate();
-  const b = await openTurnBed({
+  const b = await openTurnBed({ legacyAuthor: true, 
     answers: [
       // The source's turn: its reply goes out, and its run goes on at work after it, held until the branch's attempt is written.
       { pieces: [{ text: "<intent>Light the lamp.</intent>" }, { text: "<reply>The lamp turns.</reply>" }, { call: "file_read", args: { path: "scratch/none.md" } }] },
@@ -196,7 +197,7 @@ test.each(["swipe", "regenerate"] as const)("a %s in a branch of the reply it sh
   });
   await b.until("the source's run to be at work after its reply", () => b.model.requests.length === 2);
 
-  const branch = branchAtLastReply(b);
+  const branch = await branchAtLastReply(b);
   // The branch's path is compared once before, as any earlier request of the branch compares it (here a Settle now, refused): it
   // holds the shared turn at the branch's copy of the reply.
   expect((await b.page("POST", `/api/v1/chats/${branch.chat}/settle`)).status).toBe(409);
@@ -214,7 +215,7 @@ test.each(["swipe", "regenerate"] as const)("a %s in a branch of the reply it sh
 });
 
 test("Settle now in a branch whose newest turn is the one it shares with the chat it was made from is refused in the turn-errors part's words, and the shared turn is left as it was", async () => {
-  const b = await openTurnBed({ answers: [passing("Light the lamp.", 30), { pieces: [{ text: "<reply>The lamp turns.</reply>" }] }] });
+  const b = await openTurnBed({ legacyAuthor: true,  answers: [passing("Light the lamp.", 30), { pieces: [{ text: "<reply>The lamp turns.</reply>" }] }] });
   beds.push(b);
   const store = b.turns.store.user(USER);
   b.host.send(CHAT, "I climb the stairs.");
@@ -222,7 +223,7 @@ test("Settle now in a branch whose newest turn is the one it shares with the cha
   const recorded = store.changes(shared.id);
   expect(recorded).toHaveLength(1);
 
-  const branch = branchAtLastReply(b);
+  const branch = await branchAtLastReply(b);
   expect(await b.page("POST", `/api/v1/chats/${branch.chat}/settle`)).toEqual({
     status: 409,
     body: { error: "The newest turn on this chat's path is the one it shares with the chat it was branched from, so what Settle now records would go into that chat's history too. Play a turn in this chat first, then settle it." },

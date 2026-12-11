@@ -156,7 +156,7 @@ export function PlaceOpen(props: PlaceOpenProps) {
   return (
     <div class="lre-stack" data-place={r.place}>
       <p class="rpe-line">
-        <Badge>{r.kind}</Badge> {r.made ? <Badge tone="accent" title="Play made it; the world's document does not have it">made in play</Badge> : <Badge>the world's own</Badge>} {r.grid ? <Badge>has a grid</Badge> : null} <code class="lre-id">{r.ref}</code>
+        <Badge>{r.kind}</Badge> {r.made ? <Badge tone="accent" title="Play made it; the world's document does not have it">made in play</Badge> : <Badge>the world's own</Badge>} {r.grid ? <Badge>has a grid</Badge> : null} {r.promise != null ? <Badge tone="warn">promised</Badge> : null} <code class="lre-id">{r.ref}</code>
         {r.parent === null ? null : (
           <>
             {" in "}
@@ -166,6 +166,13 @@ export function PlaceOpen(props: PlaceOpenProps) {
           </>
         )}
       </p>
+      {r.promise == null ? null : (
+        <Banner tone="warn" icon="alert" title="Promised, not yet built">
+          <span data-place-promise>
+            {`Settled: ${r.promise.settled.length > 0 ? r.promise.settled.join("; ") : "nothing yet"}. Owed: ${r.promise.owed.join(", ")}.`}
+          </span>
+        </Banner>
+      )}
       <label class="lre-field">
         <span class="label">Read it as it stood</span>
         <select class="lre-input" value={turn ?? ""} onChange={(e) => props.onTurn((e.currentTarget as HTMLSelectElement).value === "" ? null : (e.currentTarget as HTMLSelectElement).value)}>

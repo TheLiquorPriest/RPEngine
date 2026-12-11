@@ -27,7 +27,7 @@ afterEach(async () => {
 });
 
 async function worldBed(options: TurnBedOptions): Promise<TurnBed> {
-  const b = await openTurnBed(options);
+  const b = await openTurnBed({ legacyAuthor: true, ...options });
   beds.push(b);
   await playsWorld(b, world());
   return b;
@@ -112,7 +112,7 @@ test("jobs the Author starts run on after the reply, and the next turn is told h
     if (next === undefined) throw new Error("the script has no answer left for this call");
     return typeof next === "function" ? next(request) : next;
   };
-  const b = await worldBed({ answers: Array.from({ length: 8 }, () => route) });
+  const b = await worldBed({ global: "jobs:\n  atOnce: 2\n", answers: Array.from({ length: 8 }, () => route) });
   const first = await play(b, "I sit at the bar.");
 
   // Two jobs run at once by default, so the third to begin waits for a place. The player cancels one, wherever it stands; the other two
@@ -133,13 +133,13 @@ test("jobs the Author starts run on after the reply, and the next turn is told h
   // Each change in words, by the names it is about, never its operation and value as kept; what the job was, never its brief, which the Author wrote.
   expect(told).toContain(`A job finished: ${id(briefs.done)}, a historian job. Its report: Bram's mood is recorded as sour. Took effect now: Bram's mood is now sour (about Bram).`);
   expect(told).toContain(`A job failed before it finished: ${id(briefs.failed)}, a historian job.`);
-  expect(told).toContain(`A job was cancelled before it finished: ${id(briefs.cancelled)}, a historian job.`);
+  expect(told).toContain(`A job was canceled before it finished: ${id(briefs.cancelled)}, a historian job.`);
   expect(told.match(/A job finished/g)).toHaveLength(1);
   // What the finished job recorded takes effect at the turn it is told to; the turn after is told nothing of any of them again.
   const store = b.turns.store.user(USER);
   expect([store.stateAt(first).state.world.entities.bram?.fields.mood, store.stateAt(second).state.world.entities.bram?.fields.mood]).toEqual(["steady", "sour"]);
   const after = JSON.stringify(b.model.requests.at(-1)?.messages);
-  for (const line of [`A job finished: ${id(briefs.done)}`, `A job failed before it finished: ${id(briefs.failed)}`, `A job was cancelled before it finished: ${id(briefs.cancelled)}`]) expect(after).not.toContain(line);
+  for (const line of [`A job finished: ${id(briefs.done)}`, `A job failed before it finished: ${id(briefs.failed)}`, `A job was canceled before it finished: ${id(briefs.cancelled)}`]) expect(after).not.toContain(line);
 });
 
 /** A job the user starts for the bed's chat, its agent's first call held by the script; given once it runs. */
@@ -150,7 +150,7 @@ async function heldJob(b: TurnBed, brief: string): Promise<JobView> {
 }
 
 test("another user's job is not found, and is not cancelled", async () => {
-  const b = await openTurnBed({ answers: [{ pieces: [{ hold: gate() }, { text: "The log holds three storm nights." }] }] });
+  const b = await openTurnBed({ legacyAuthor: true,  answers: [{ pieces: [{ hold: gate() }, { text: "The log holds three storm nights." }] }] });
   beds.push(b);
   const job = await heldJob(b, "Tally the keeper's log for the storm nights.");
   const other = "user-tamsin";
@@ -170,7 +170,7 @@ test("another user's job is not found, and is not cancelled", async () => {
 });
 
 test("with durable.resumeJobs off, a job cut off by a restart is listed as interrupted at RPE's start, before any call of its user", async () => {
-  const b = await openTurnBed({ global: "durable:\n  resumeJobs: false\n", answers: [{ pieces: [{ hold: gate() }, { text: "The log holds three storm nights." }] }] });
+  const b = await openTurnBed({ legacyAuthor: true,  global: "durable:\n  resumeJobs: false\n", answers: [{ pieces: [{ hold: gate() }, { text: "The log holds three storm nights." }] }] });
   beds.push(b);
   const job = await heldJob(b, "Tally the keeper's log for the storm nights.");
   await b.restart();
@@ -180,7 +180,7 @@ test("with durable.resumeJobs off, a job cut off by a restart is listed as inter
 });
 
 test("a job cut off by a restart is listed as running again once its session's database is opened again, goes on from its call cut off, and ends done", async () => {
-  const b = await openTurnBed({ answers: [{ pieces: [{ hold: gate() }, { text: "The log holds three storm nights." }] }, { pieces: [{ text: "Three storm nights, all in the spring." }] }] });
+  const b = await openTurnBed({ legacyAuthor: true,  answers: [{ pieces: [{ hold: gate() }, { text: "The log holds three storm nights." }] }, { pieces: [{ text: "Three storm nights, all in the spring." }] }] });
   beds.push(b);
   const job = await heldJob(b, "Tally the keeper's log for the storm nights.");
   await b.restart();

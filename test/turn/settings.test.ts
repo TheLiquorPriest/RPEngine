@@ -19,7 +19,7 @@ afterEach(async () => {
 
 async function bed(options: TurnBedOptions): Promise<TurnBed> {
   // The reminder of writes that name no source would ask for calls these tests do not script.
-  const b = await openTurnBed({ off: ["rules/unsourced"], ...options });
+  const b = await openTurnBed({ legacyAuthor: true,  off: ["rules/unsourced"], ...options });
   beds.push(b);
   return b;
 }
@@ -101,7 +101,7 @@ test("what a chat's own RPE.yml sets holds at its next turn: the world state is 
   const after = answers(b.model.requests[4]);
 
   expect(worldStateOf(b, 1).length).toBeLessThan(worldStateOf(b, 0).length);
-  expect(worldStateOf(b, 1)).toContain("left out to keep the world state within its budget");
+  expect(worldStateOf(b, 1)).toContain("left out to keep this within its budget");
   expect(worldStateOf(b, 0)).not.toContain("left out to keep the world state within its budget");
 
   expect((before.tool_use?.data.hits as JsonObject[]).map((h) => h.name)).toEqual(["Bram", "Tam"]);

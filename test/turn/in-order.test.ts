@@ -151,7 +151,7 @@ test("Put in order: her own agent takes in what waits, files both files, and set
         return { pieces: [{ text: "Took in 2 perceptions; filed core.md and now.md; made 22 memories; took 20 things off my mind, 20 are left." }] };
     }
   };
-  const b = await openTurnBed({ off: OFF, answers: routed([...VOICED], hers, { pieces: [{ text: "Done." }] }, 40) });
+  const b = await openTurnBed({ legacyAuthor: true, off: OFF, answers: routed([...VOICED], hers, { pieces: [{ text: "Done." }] }, 40) });
   beds.push(b);
   await play(b, "I ask whether the boat came.");
   mind = await carried(b);
@@ -195,7 +195,7 @@ test("Put in order: her own agent takes in what waits, files both files, and set
 });
 
 test("Put every record in order starts a job for each character a session plays with something waiting: a principal's own, and its group's for a supporting member, briefed with the member's name; an extra is left out, and named alone it is answered why", async () => {
-  const b = await openTurnBed({ off: OFF, answers: routed([...VOICED], { pieces: [{ text: "Done." }] }, { pieces: [{ text: "Done." }] }, 40) });
+  const b = await openTurnBed({ legacyAuthor: true, off: OFF, answers: routed([...VOICED], { pieces: [{ text: "Done." }] }, { pieces: [{ text: "Done." }] }, 40) });
   beds.push(b);
   await play(b, "I ask whether the boat came.");
   expect(await waitsOf(b, FEN)).toMatchObject({ perceptions: 1, played: false, inOrder: false });
@@ -230,7 +230,7 @@ test("with nothing waiting for any character a session plays, the Assistant's to
     { pieces: [{ text: "<reply>Fen mends a net.</reply>" }, { call: "perceive", args: { perceptions: [{ who: FEN, reach: "whole", content: "A bell rang out past the bar." }] } }] },
     { pieces: [{ text: "Nothing more." }] },
   ];
-  const b = await openTurnBed({ off: OFF, answers: routed(cast, { pieces: [{ text: "Done." }] }, { pieces: [{ text: "Done." }] }, 10) });
+  const b = await openTurnBed({ legacyAuthor: true, off: OFF, answers: routed(cast, { pieces: [{ text: "Done." }] }, { pieces: [{ text: "Done." }] }, 10) });
   beds.push(b);
   await play(b, "I watch the jetty.");
   const offer = await talkOffer(b, TALK_OF_CHAT);
@@ -280,7 +280,7 @@ test("two presses at once start one job of a session for a record and answer the
     await release.promise;
     return { pieces: [{ text: "Done." }] };
   };
-  const b = await openTurnBed({ off: OFF, answers: routed([...LAMP], held, held, 40) });
+  const b = await openTurnBed({ legacyAuthor: true, off: OFF, answers: routed([...LAMP], held, held, 40) });
   beds.push(b);
   await play(b, "I ask whether the boat came.");
 
@@ -314,7 +314,7 @@ test("two presses at once start one job of a session for a record and answer the
 });
 
 test("a large mind that is all live waits once: after its record was put in order it is counted again only where something on it was written since; named, it can always be put in order", async () => {
-  const b = await openTurnBed({ off: OFF, global: "cast:\n  mindTokens: 40\n", answers: routed([calling("cast_update", { operations: [{ op: "cast", who: MARA, as: "principal" }] }, "Cast."), { pieces: [{ text: "<reply>Mara trims the wick.</reply>" }] }, { pieces: [{ text: "Nothing more." }] }], { pieces: [{ text: "All of it is live." }] }, { pieces: [{ text: "Done." }] }, 20) });
+  const b = await openTurnBed({ legacyAuthor: true, off: OFF, global: "cast:\n  mindTokens: 40\n", answers: routed([calling("cast_update", { operations: [{ op: "cast", who: MARA, as: "principal" }] }, "Cast."), { pieces: [{ text: "<reply>Mara trims the wick.</reply>" }] }, { pieces: [{ text: "Nothing more." }] }], { pieces: [{ text: "All of it is live." }] }, { pieces: [{ text: "Done." }] }, 20) });
   beds.push(b);
   await play(b, "I wait.");
   const id = idOf(b, MARA);
@@ -341,7 +341,7 @@ test("a large mind that is all live waits once: after its record was put in orde
 });
 
 test("a chat the store does not hold answers each name as the cast's own words do", async () => {
-  const b = await openTurnBed({ off: OFF, answers: [] });
+  const b = await openTurnBed({ legacyAuthor: true, off: OFF, answers: [] });
   beds.push(b);
   const ops = jobOps({ turns: b.turns, shared: () => ({}) as never });
   const nowhere = { jobs: [], refused: [{ character: MARA, why: `There is no ${MARA} in the cast.` }] };
@@ -355,7 +355,7 @@ test("one job on a character's record at a time, whichever work: a press of eith
     await release.promise;
     return { pieces: [{ text: "Done." }] };
   };
-  const b = await openTurnBed({ off: OFF, answers: routed([...VOICED], held, held, 40) });
+  const b = await openTurnBed({ legacyAuthor: true, off: OFF, answers: routed([...VOICED], held, held, 40) });
   beds.push(b);
   await play(b, "I ask whether the boat came.");
   const takeIn = async (characters: string[]): Promise<Pressed> => (await b.page<Pressed>("POST", `/api/v1/chats/${CHAT}/jobs/take-in`, { characters })).body;
@@ -391,7 +391,7 @@ test("who plays whom, for the five castings: a principal and a supporting charac
     { pieces: [{ text: "<reply>The boat is late.</reply>" }, { call: "perceive", args: { perceptions: [MARA, ASH, WICK, FEN, QUILL].map((who) => ({ who, reach: "whole", content: `${who} hears the bell.` })) } }] },
     { pieces: [{ text: "Nothing more." }] },
   ];
-  const b = await openTurnBed({ off: OFF, answers: routed(cast, { pieces: [{ text: "Done." }] }, { pieces: [{ text: "Done." }] }, 40) });
+  const b = await openTurnBed({ legacyAuthor: true, off: OFF, answers: routed(cast, { pieces: [{ text: "Done." }] }, { pieces: [{ text: "Done." }] }, 40) });
   beds.push(b);
   await play(b, "I ask whether the boat came.");
   const flags = async (name: string) => {

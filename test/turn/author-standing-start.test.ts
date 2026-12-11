@@ -1,0 +1,381 @@
+// Standing Author and `turn:start` (patch 4.01 task 4.57; `4.01-workflows.md` section 1,
+// `4.01-context.md` section 2.1, `4.01-means.md` sections 5.2 and 5.11):
+//   - A standing folder `author` definition plays consecutive turns on its standing session, receiving
+//     `turn:start` and its own earlier pieces with no legacy briefing, full prompt, or carried text;
+//   - A swipe's `turn:start` names the situation `swipe` and the workflow `swipe`;
+//   - New/changed lore in play is laid whole while unchanged lore is a single line with its index gist
+//     and the Author's own note;
+//   - In a chat played on an earlier build, the first standing piece shows carried text as one line by
+//     name in `at_hand.carried` (`author/carried`, openable via `window`) and nothing of it whole;
+//   - `turn:start`'s tokens stay well under the door (6,000 tokens);
+//   - Legacy-only settings (`sessions.carry`, `story.soFar.tokens`, `lore.choiceStands`) carry their
+//     reworded `about` texts and apply only to whole-file definitions kept from an earlier build.
+// Every name is invented.
+
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { Answer } from "rp-harness/testing/rig";
+import type { TurnRow } from "../../src/store";
+import { STORY_SETTINGS } from "../../src/story";
+import { TURN_SETTINGS } from "../../src/turn";
+import { world } from "../iface/rig";
+import { acceptWholeFiles, AUTHOR_WINDOW, CHAT, CONNECTION, openTurnBed, playsWorld, PRESET, replying, settledTurn, type TurnBed, type TurnBedOptions, USER } from "./bed";
+
+const beds: TurnBed[] = [];
+afterEach(async () => {
+  for (const b of beds.splice(0)) await b.close();
+});
+
+async function bed(options: TurnBedOptions): Promise<TurnBed> {
+  const b = await openTurnBed(options);
+  beds.push(b);
+  return b;
+}
+
+const STANDING_LEAD = "storyteller";
+
+/** Writes a standing folder lead definition of its own into the global `.agents/<name>/` directory. */
+async function installStandingLead(b: TurnBed, name = STANDING_LEAD, extraTools: readonly string[] = []): Promise<void> {
+  const dir = join(b.app.paths.files, ".agents", name);
+  await mkdir(dir, { recursive: true });
+  await writeFile(
+    join(dir, "agent.yml"),
+    [
+      'description: "Standing Author for 4.57 rig tests."',
+      'tier: "top"',
+      'lane: "none"',
+      "standing: true",
+      "hearsAtWork: true",
+      "enabled: true",
+    ].join("\n") + "\n",
+    "utf8",
+  );
+  await writeFile(
+    join(dir, "context.yml"),
+    [
+      "reads:",
+      '  "*": "off"',
+      "given:",
+      '  "*": "off"',
+      '  "turn:start": "on"',
+      "as:",
+      "  session:",
+      "    prompt:",
+      '      system-prompt: "on"',
+    ].join("\n") + "\n",
+    "utf8",
+  );
+  const tools = ["window", "story_record", "lore_read", ...extraTools];
+  await writeFile(
+    join(dir, "tools.yml"),
+    ["tools:", ...tools.map((t) => `  ${t}: "held"`)].join("\n") + "\n",
+    "utf8",
+  );
+  await writeFile(
+    join(dir, "permissions.yml"),
+    [
+      "windows:",
+      '  "*": "write"',
+      "records:",
+      '  story: "yes"',
+      '  world: "yes"',
+      '  cast: "yes"',
+    ].join("\n") + "\n",
+    "utf8",
+  );
+  await writeFile(
+    join(dir, "system-prompt.md"),
+    "You are the standing Author. Reply inside <reply>...</reply> tags.\n",
+    "utf8",
+  );
+}
+
+async function play(b: TurnBed, type: "normal" | "swipe", said?: string): Promise<TurnRow> {
+  if (said !== undefined) b.host.send(CHAT, said);
+  const out = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET, type });
+  expect(out.error).toBeNull();
+  return await settledTurn(b, out.generationId!);
+}
+
+/** Flattens a recorded model request into readable text with real newlines for assertions. */
+const reqText = (request: unknown): string => JSON.stringify(request).replaceAll("\\n", "\n");
+
+/** Extracts the `turn:start` text block from a model request's messages. */
+function extractTurnStart(request: { messages?: readonly { content?: unknown }[] }): string {
+  for (const msg of request.messages ?? []) {
+    const text =
+      typeof msg.content === "string"
+        ? msg.content
+        : Array.isArray(msg.content)
+          ? msg.content.map((p: { text?: string }) => p.text ?? "").join("\n")
+          : "";
+    const idx = text.indexOf("# This turn");
+    if (idx !== -1) return text.slice(idx);
+  }
+  return "";
+}
+
+const LANTERN_TEXT = "The brass lantern atop the headland tower burns seal oil and rotates every twelve seconds.";
+const LANTERN_CHANGED = "The brass lantern atop the headland tower now holds a crimson Fresnel lens bolted after the gale.";
+const HARBOR_TEXT = "Gannet Harbor closes its outer chain at dusk whenever a northwest squall rolls in.";
+
+function attachHarborBook(b: TurnBed): void {
+  b.db.run("INSERT INTO world_books (id, name, user_id) VALUES (?, ?, ?)", "wb-harbor", "Harbor Almanac", USER);
+  b.db.run(
+    "INSERT INTO world_book_entries (id, world_book_id, uid, key, content, comment) VALUES (?, ?, ?, ?, ?, ?)",
+    "wbe-lantern",
+    "wb-harbor",
+    "1",
+    JSON.stringify(["lantern"]),
+    LANTERN_TEXT,
+    "Headland lantern",
+  );
+  b.db.run(
+    "INSERT INTO world_book_entries (id, world_book_id, uid, key, content, comment) VALUES (?, ?, ?, ?, ?, ?)",
+    "wbe-harbor",
+    "wb-harbor",
+    "2",
+    JSON.stringify(["harbor"]),
+    HARBOR_TEXT,
+    "Gannet Harbor chain",
+  );
+  b.db.run("UPDATE chats SET metadata = ? WHERE id = ?", JSON.stringify({ chat_world_book_ids: ["wb-harbor"] }), CHAT);
+}
+
+describe("standing Author and turn:start (4.57)", () => {
+  test("three consecutive turns on a standing folder lead hold turn:start and earlier pieces, with no briefing, prompt, or carry, and stay under the door", async () => {
+    const b = await bed({
+      contextWindow: AUTHOR_WINDOW,
+      global: `turn: { lead: ${STANDING_LEAD} }\nsessions: { carry: continuing }\nlore: { choiceStands: true }\n`,
+      answers: [
+        replying("Wren steadies the compass on the rail.", "First standing turn."),
+        replying("Fog rolls past the breakwater.", "Second standing turn."),
+        replying("A bell rings twice out on the bar.", "Third standing turn."),
+      ],
+    });
+    await playsWorld(b, world());
+    await installStandingLead(b);
+
+    await play(b, "normal", "I check the compass at the rail.");
+    await play(b, "normal", "I watch the fog roll past the breakwater.");
+    await play(b, "normal", "I listen for the channel bell.");
+
+    // Every TurnRequest for a standing folder lead skips legacy briefing, carry, and choiceStands.
+    expect(b.requests.length).toBe(3);
+    for (const req of b.requests) {
+      expect(req.briefing).toEqual([]);
+      expect(req.carry).toBe("nothing");
+      expect(req.letGo).toBeUndefined();
+    }
+
+    // Three turns -> three model calls (one per turn).
+    expect(b.model.requests.length).toBe(3);
+
+    for (let i = 0; i < 3; i++) {
+      const start = extractTurnStart(b.model.requests[i] as { messages?: { content?: unknown }[] });
+      expect(start).toContain("# This turn");
+      expect(start).toContain("## The player's message");
+      expect(start).toContain("## A call away");
+      // Measure turn:start's tokens and hold it well under the 6,000-token door.
+      const tokens = Math.ceil(start.length / 3.2);
+      expect(tokens).toBeGreaterThan(20);
+      expect(tokens).toBeLessThan(6_000);
+    }
+
+    // Turn 2's first request holds turn:start AND Turn 1's own earlier piece, with NO briefing, full prompt, or carry.
+    const req2 = reqText(b.model.requests[1]);
+    expect(req2).toContain("I watch the fog roll past the breakwater.");
+    expect(req2).toContain("Wren steadies the compass on the rail.");
+    expect(req2).not.toContain("## World state");
+    expect(req2).not.toContain("The lamp turns above you; the sea is loud tonight."); // greeting from full prompt is NOT laid!
+    expect(req2).not.toContain("## The last reply, as it went out"); // standing session already holds Turn 1's reply
+
+    // Turn 3's first request holds turn:start AND Turn 1 & Turn 2's earlier pieces, with NO briefing, full prompt, or carry.
+    const req3 = reqText(b.model.requests[2]);
+    expect(req3).toContain("I listen for the channel bell.");
+    expect(req3).toContain("Wren steadies the compass on the rail.");
+    expect(req3).toContain("Fog rolls past the breakwater.");
+    expect(req3).not.toContain("## World state");
+    expect(req3).not.toContain("The lamp turns above you; the sea is loud tonight.");
+    expect(req3).not.toContain("## The last reply, as it went out");
+  });
+
+  test("the start of a swipe names the situation swipe and the workflow swipe", async () => {
+    const b = await bed({
+      contextWindow: AUTHOR_WINDOW,
+      global: `turn: { lead: ${STANDING_LEAD} }\n`,
+      answers: [
+        replying("Wren trims the wick.", "Turn one."),
+        replying("The lantern flickers.", "Turn two attempt one."),
+        replying("The lantern burns steady and bright.", "Turn two swipe."),
+      ],
+    });
+    await playsWorld(b, world());
+    await installStandingLead(b);
+
+    await play(b, "normal", "I step onto the gallery.");
+    await play(b, "normal", "I shield the flame from the wind.");
+    await play(b, "swipe");
+
+    expect(b.model.requests.length).toBe(3);
+    const swipeStart = extractTurnStart(b.model.requests[2] as { messages?: { content?: unknown }[] });
+    expect(swipeStart).toContain("- This turn: swipe");
+    expect(swipeStart).toContain("This turn is not an ordinary one:");
+    expect(swipeStart).toContain("`swipe`: the workflow `swipe` says how such a turn is taken");
+  });
+
+  test("new or changed lore is laid whole in turn:start while unchanged lore is a single line with its index gist and the Author's note", async () => {
+    let lanternId = "";
+    const writeNoteAndReply: Answer = (request) => {
+      const text = reqText(request);
+      const match = /#### \[(e-\d+)\] Headland lantern/.exec(text);
+      expect(match?.[1]).toBeDefined();
+      lanternId = match![1]!;
+      return {
+        pieces: [
+          { text: "<intent>Record overlay note on the lantern.</intent>" },
+          {
+            call: "story_record",
+            args: {
+              operations: [
+                {
+                  op: "overlay",
+                  entry: lanternId,
+                  text: "The lantern glass cracked in the gale.",
+                  source: { from: "prose" },
+                },
+              ],
+            },
+          },
+        ],
+      };
+    };
+
+    const b = await bed({
+      contextWindow: AUTHOR_WINDOW,
+      global: `turn: { lead: ${STANDING_LEAD} }\n`,
+      answers: [
+        writeNoteAndReply,
+        { pieces: [{ text: "<reply>The lantern glass fractures with a sharp ping.</reply>" }] },
+        replying("Wren peers down toward the harbor chain."),
+        replying("The crimson lens casts a red beam over the swell."),
+      ],
+    });
+    await playsWorld(b, world());
+    attachHarborBook(b);
+    await installStandingLead(b);
+
+    // Pre-index the Headland lantern entry so `loreIndex` holds a real gist line for it.
+    const catalog = await b.turns.loreIndex.entries({ user: USER, chat: CHAT });
+    const lanternEntry = catalog.find((e) => e.title === "Headland lantern");
+    expect(lanternEntry).toBeDefined();
+    await b.turns.loreIndex.write(
+      { user: USER, chat: CHAT },
+      [{ id: lanternEntry!.id, revision: lanternEntry!.revision, kind: "place", line: "Headland beacon tower with a twelve-second seal-oil lamp.", defines: [], related: [] }],
+      "indexer",
+    );
+
+    // Turn 1: Headland lantern activates for the first time -> laid WHOLE under New or changed.
+    await play(b, "normal", "I inspect the lantern on the headland.");
+    const start1 = extractTurnStart(b.model.requests[0] as { messages?: { content?: unknown }[] });
+    expect(start1).toContain("## Lore in play");
+    expect(start1).toContain("### New or changed this turn, whole");
+    expect(start1).toContain(`#### [${lanternId}] Headland lantern`);
+    expect(start1).toContain(LANTERN_TEXT);
+    expect(start1).not.toContain("### Every other entry in play, a line each");
+
+    // Turn 2: Headland lantern unchanged + Gannet Harbor chain NEW.
+    // Harbor is laid WHOLE; lantern is a SINGLE LINE carrying its index gist and Author's note!
+    await play(b, "normal", "I look from the lantern down toward the harbor.");
+    const start2 = extractTurnStart(b.model.requests[2] as { messages?: { content?: unknown }[] });
+    expect(start2).toContain("### New or changed this turn, whole");
+    expect(start2).toContain("Gannet Harbor chain");
+    expect(start2).toContain(HARBOR_TEXT);
+    expect(start2).toContain("### Every other entry in play, a line each");
+    expect(start2).not.toContain(LANTERN_TEXT); // NOT laid whole!
+    expect(start2).toContain(`- [${lanternId}] Headland lantern`);
+    expect(start2).toContain("Headland beacon tower with a twelve-second seal-oil lamp.");
+    expect(start2).toContain("Your note on turn 1: The lantern glass cracked in the gale.");
+
+    // Turn 3: Headland lantern text changes -> laid WHOLE again marked (changed)!
+    b.db.run("UPDATE world_book_entries SET content = ?, revision = revision + 1 WHERE id = ?", LANTERN_CHANGED, "wbe-lantern");
+    await play(b, "normal", "I climb back up to the lantern.");
+    const start3 = extractTurnStart(b.model.requests[3] as { messages?: { content?: unknown }[] });
+    expect(start3).toContain(`#### [${lanternId}] Headland lantern (changed)`);
+    expect(start3).toContain(LANTERN_CHANGED);
+  });
+
+  test("in a chat played on an earlier build, the first standing piece names carried text in at_hand.carried (openable via window) and lays nothing of it whole", async () => {
+    const EARLY_INTENT = "EARLY_BUILD_CARRY_MARKER_991: Wren counted six storm barrels.";
+    const b = await bed({
+      contextWindow: AUTHOR_WINDOW,
+      global: "turn: { lead: legacy-lead }\nsessions: { carry: continuing }\n",
+      answers: [
+        // Turn 1 runs on a legacy whole-file `.agents/legacy-lead.md` (earlier build behavior).
+        replying("Wren checks the storm barrels below.", EARLY_INTENT),
+        // Turn 2 runs on the newly installed standing folder `storyteller/` (first standing piece) and opens `storyteller/carried` via `window`.
+        {
+          pieces: [
+            { text: "<intent>Check carried window.</intent>" },
+            { call: "window", args: { open: [`${STANDING_LEAD}/carried`] } },
+          ],
+        },
+        { pieces: [{ text: "<reply>Wren recalls the count from earlier.</reply>" }] },
+        // Turn 3 runs on the standing folder `storyteller/` (second standing piece) — `carried` is no longer listed.
+        replying("The squall breaks toward morning."),
+      ],
+    });
+    await playsWorld(b, world());
+    await mkdir(join(b.app.paths.files, ".agents"), { recursive: true });
+    await writeFile(join(b.app.paths.files, ".agents", "legacy-lead.md"), "---\nname: legacy-lead\ndescription: Earlier build whole-file lead.\ntools: [window, story_query, world_query]\n---\nYou lead the story as on an earlier build.\n", "utf8");
+    await acceptWholeFiles(b);
+
+    // Turn 1: played on whole-file `legacy-lead.md` (legacy build).
+    const t1 = await play(b, "normal", "I count the storm barrels in the cellar.");
+    expect(b.requests[0]!.carry).toBe("continuing");
+    expect(b.requests[0]!.briefing.length).toBeGreaterThan(0);
+
+    // Upgrade to standing folder `storyteller/` before Turn 2.
+    await installStandingLead(b);
+    await writeFile(b.app.paths.globalConfig, `turn: { lead: ${STANDING_LEAD} }\nsessions: { carry: continuing }\n`, "utf8");
+    const t2 = await play(b, "normal", "Did we check all the barrels?");
+
+    // Turn 2's first request (index 1) has `at_hand.carried` naming `storyteller/carried`, and NOTHING of the carried text whole!
+    const req2First = b.model.requests[1] as { messages?: { content?: unknown }[] };
+    const start2 = extractTurnStart(req2First);
+    expect(start2).toContain("## A call away");
+    expect(start2).toMatch(new RegExp(`What your session carried on an earlier build, \\d+ tokens: \`window\` brings it back by the name ${STANDING_LEAD}/carried\\.`));
+    expect(reqText(req2First)).not.toContain("EARLY_BUILD_CARRY_MARKER_991");
+
+    // And the Author's `window({ open: ["storyteller/carried"] })` call succeeded, and `harness.windows.read` holds it whole!
+    const session = b.turns.runs.record(USER, t2.id)?.session ?? b.turns.runs.record(USER, t1.id)?.session ?? "";
+    const carriedWin = await b.turns.harness.windows.read({ user: USER, chat: CHAT, session, turn: t2.id }, `${STANDING_LEAD}/carried`);
+    expect(carriedWin).toBeDefined();
+    const carriedPart = carriedWin!.parts.find((p) => p.name === "carried");
+    expect(carriedPart?.versions.at(-1)?.text).toContain("EARLY_BUILD_CARRY_MARKER_991");
+    // Turn 2's second model call (after `window` open) received the opened carried text!
+    expect(reqText(b.model.requests[2])).toContain("EARLY_BUILD_CARRY_MARKER_991");
+
+    // Turn 3 (second standing piece): `at_hand.carried` is NOT shown again.
+    await play(b, "normal", "Wait out the squall until dawn.");
+    const start3 = extractTurnStart(b.model.requests[3] as { messages?: { content?: unknown }[] });
+    expect(start3).not.toContain("What your session carried on an earlier build");
+  });
+
+  test("legacy-only settings carry exact 4.01 §4.2 reworded about texts", () => {
+    const carry = TURN_SETTINGS.find((s) => s.key === "sessions.carry");
+    const choiceStands = TURN_SETTINGS.find((s) => s.key === "lore.choiceStands");
+    const soFar = STORY_SETTINGS.find((s) => s.key === "story.soFar.tokens");
+
+    expect(carry?.about).toBe(
+      "What an agent's session carries between turns: continuing, records or nothing. It is read only for an agent whose definition you keep whole from an earlier build. Every other agent that stands goes on from its own earlier work.",
+    );
+    expect(soFar?.about).toBe(
+      "The most tokens the briefing's story so far may fill, on every model. What does not fit is counted in the block, and the Author opens it with story_query. The briefing is laid only before an agent whose definition you keep whole from an earlier build.",
+    );
+    expect(choiceStands?.about).toBe(
+      "Read only where the Author's definition is kept whole from an earlier build. On: an entry it let go last turn, whose text has not changed since, starts the next turn let go, so it is not sent whole again. Off: every turn starts with every activated entry whole. An Author of this build is always laid the lore in play so: an entry new or changed this turn whole, and every other entry as a line with its own note.",
+    );
+  });
+});

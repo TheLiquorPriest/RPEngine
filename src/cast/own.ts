@@ -13,19 +13,22 @@
 
 import type { JsonObject } from "rp-harness/contract";
 import type { ReadContext } from "../engine/registry";
-import type { Reply } from "../iface/kit";
+import { NUMBER, oneOf, type Reply, TEXT, TEXTS, YES_NO } from "../iface/kit";
+import { classifyCastOp, improviseBoxFlags } from "../iface/improvise";
+import { PROVENANCE_PROPERTIES } from "../iface/source";
 import { isRecord } from "../shared/json";
-import { type CastCall, type CastReading, type CastToolSpec, itemView, nearOf, readingOr } from "./kit";
+import { sessionDisplayName } from "../shared/session-name";
+import { type CastCall, type CastReading, type CastToolSpec, findCastOverwrites, itemView, nearOf, readingOr, reportCastOverwrites } from "./kit";
 import { type CastRow, type CastWrite, type CastWriter, MIND_KINDS, RELATIONSHIP_DIMENSIONS, relationshipItemId, writeCast } from "./record";
 import { PROVENANCE_READS, readOwnSource, sourceLines, sourceShown, stampOn } from "./source";
 import { towardOf } from "./refs";
 import { worldAt } from "./secrets";
-import { listOf, nearOwn, notAnItem, ownIds, readFields, selfOr, topLeft, unchecked } from "./self";
+import { listOf, nearOwn, notAnItem, ownIds, readFields, rejectPerceiveRight, selfOr, topLeft } from "./self";
 import { CAST_LANE, ignoredOf, type ItemRead, type Kind, leftOut, needed, outsideDimensions, type Reads, refused } from "./update";
 import { mindSized } from "./zoom";
 
 /** What one entry of the mind reads, each as its kind. */
-const ENTRY: Readonly<Record<string, Kind>> = { id: "name", kind: MIND_KINDS, text: "text", about: "texts", from: "texts", drop: "flag", why: "text" };
+const ENTRY: Readonly<Record<string, Kind>> = { id: "name", kind: MIND_KINDS, text: "text", about: "texts", from: "texts", because: "text", drop: "flag", why: "text" };
 const ENTRY_READS: Reads = { reads: [...Object.keys(ENTRY), ...PROVENANCE_READS], needs: [], newNeeds: ["kind", "text"] };
 
 /** Where a feeling, a plan or a stand toward someone can come from: the character's own perceptions and memories, a realization among them. */
@@ -43,9 +46,57 @@ const RELATIONSHIP_READS: Reads = { reads: [...Object.keys(RELATIONSHIP), ...PRO
  */
 async function writeOwn(call: CastCall, reply: Reply, writer: CastWriter, items: readonly ItemRead[], writes: readonly CastWrite[], reads: Reads, key: string, then?: (after: CastReading) => void): Promise<Reply> {
   if (items.some((it) => it.fatal.length > 0)) return refused(reply, items, () => reads);
+  const castOverwrites = findCastOverwrites(
+    call.deps.store,
+    writer.user,
+    call.scope.chat,
+    writer.turn,
+    writes.map((w, i) => ({
+      ...(items[i]?.n !== undefined ? { n: items[i]!.n } : { n: i + 1 }),
+      ...(items[i]?.op !== undefined ? { op: items[i]!.op } : { op: call.tool }),
+      character: w.character,
+      part: w.part,
+      item: w.item,
+      value: w.value,
+    })),
+  );
   const rows: CastRow[] = await call.deps.writes.run(() => writeCast(call.deps.store, writer, writes), call.tool);
   for (const it of items) leftOut(reply, it, reads.reads);
-  sourceLines(reply, items);
+  const kindOf = (it: ItemRead) => {
+    const idx = items.indexOf(it);
+    const w = idx >= 0 ? writes[idx] : undefined;
+    return classifyCastOp(it.op ?? "", w?.value ?? {});
+  };
+  sourceLines(reply, items, call.agent.definition, { boxes: call.deps.improvise?.boxes, kindOf });
+  if (call.deps.improvise !== undefined) {
+    const byKey = call.agent.plays !== undefined ? `character:${call.agent.plays}` : call.agent.definition;
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      const row = rows[i];
+      const w = writes[i];
+      if (it?.prov?.source?.from !== "improvised" || row?.change === undefined || w === undefined) continue;
+      const impKind = classifyCastOp(it.op ?? "", w.value);
+      const flags = improviseBoxFlags(call.deps.improvise.boxes, impKind);
+      const what = typeof w.value.text === "string" && w.value.text.trim() !== "" ? w.value.text.trim() : row.item;
+      await call.deps.improvise.record({
+        user: call.scope.user,
+        chat: call.scope.chat,
+        turn: call.scope.turn ?? "",
+        id: row.change,
+        changeIds: [row.change],
+        op: it.op ?? w.part,
+        lane: CAST_LANE,
+        kind: impKind,
+        box: flags.box,
+        what,
+        who: sessionDisplayName({ key: byKey, definition: call.agent.definition, plays: call.agent.plays ?? null }),
+        byKey,
+        near: null,
+        target: { kind: "cast", character: w.character, part: w.part, item: row.item },
+      });
+    }
+  }
+  await reportCastOverwrites(call, reply, castOverwrites);
   const after = readingOr(call, reply);
   if (after === null) return reply;
   const sources = new Map(rows.map((r, i) => [r.item, sourceShown(writes[i])]));
@@ -62,6 +113,8 @@ async function writeOwn(call: CastCall, reply: Reply, writer: CastWriter, items:
 
 async function mindSet(args: JsonObject, call: CastCall): Promise<Reply> {
   const reply = call.reply();
+  const denied = rejectPerceiveRight(call, reply);
+  if (denied !== null) return denied;
   const list = listOf(args.entries);
   if (list.length === 0) return reply.line("no_entries_sent", {}).fail();
   const self = selfOr(call, reply, args.who);
@@ -116,13 +169,38 @@ async function mindSet(args: JsonObject, call: CastCall): Promise<Reply> {
   return done;
 }
 
+const TEXT_OR_TEXTS: JsonObject = { anyOf: [TEXTS, TEXT] };
+
+const ENTRY_PROPERTIES: Record<string, JsonObject> = {
+  id: TEXT,
+  kind: oneOf(MIND_KINDS),
+  text: TEXT,
+  about: TEXT_OR_TEXTS,
+  from: TEXT_OR_TEXTS,
+  because: TEXT,
+  drop: YES_NO,
+  why: TEXT,
+  ...PROVENANCE_PROPERTIES,
+};
+
+const RELATIONSHIP_PROPERTIES: Record<string, JsonObject> = {
+  with: TEXT,
+  text: TEXT,
+  ...Object.fromEntries(RELATIONSHIP_DIMENSIONS.map((d) => [d, NUMBER])),
+  from: TEXT_OR_TEXTS,
+  drop: YES_NO,
+  why: TEXT,
+  ...PROVENANCE_PROPERTIES,
+};
+
 export const MIND_SET: CastToolSpec = {
   name: "mind_set",
   family: "cast",
   tier: "write",
   lane: CAST_LANE,
-  properties: { who: {}, entries: { type: "array", items: { type: "object", properties: unchecked(ENTRY_READS.reads) } } },
-  required: [],
+  right: "records.cast",
+  properties: { who: TEXT, entries: { type: "array", minItems: 1, items: { type: "object", properties: ENTRY_PROPERTIES } } },
+  required: ["entries"],
   example: {
     entries: [
       { kind: "feeling", text: "Cornered, and angry at being cornered.", about: ["the reeve"] },
@@ -136,6 +214,8 @@ export const MIND_SET: CastToolSpec = {
 
 async function relate(args: JsonObject, call: CastCall): Promise<Reply> {
   const reply = call.reply();
+  const denied = rejectPerceiveRight(call, reply);
+  if (denied !== null) return denied;
   const list = listOf(args.relationships);
   if (list.length === 0) return reply.line("no_relationships_sent", {}).fail();
   const self = selfOr(call, reply, args.who);
@@ -183,8 +263,9 @@ export const RELATE: CastToolSpec = {
   family: "cast",
   tier: "write",
   lane: CAST_LANE,
-  properties: { who: {}, relationships: { type: "array", items: { type: "object", properties: unchecked(RELATIONSHIP_READS.reads) } } },
-  required: [],
+  right: "records.cast",
+  properties: { who: TEXT, relationships: { type: "array", minItems: 1, items: { type: "object", properties: RELATIONSHIP_PROPERTIES, required: ["with"] } } },
+  required: ["relationships"],
   example: { relationships: [{ with: "Wren", text: "She lied to me about the causeway, and I still want her safe.", trust: -10, warmth: 30 }] },
   run: relate,
 };

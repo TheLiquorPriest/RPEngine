@@ -77,8 +77,8 @@ interface Plan {
   places: MapPlaceDef[];
 }
 
-/** The maps that compile, in id order. A map whose scope doesn't exist, or is one of its own places, compiles nothing. */
-function plan(maps: Readonly<Record<string, unknown>>, authored: Readonly<Record<PlaceId, PlaceDef>>): Plan[] {
+/** The maps that compile, in id order. A map whose scope doesn't exist, or is one of its own places, compiles nothing. `extraScopes` names non-place scopes (such as vehicles whose interior has a grid). */
+function plan(maps: Readonly<Record<string, unknown>>, authored: Readonly<Record<PlaceId, PlaceDef>>, extraScopes?: ReadonlySet<string>): Plan[] {
   const taken = new Set(Object.keys(authored));
   const candidates: Plan[] = [];
   for (const key of Object.keys(maps).sort()) {
@@ -95,7 +95,7 @@ function plan(maps: Readonly<Record<string, unknown>>, authored: Readonly<Record
   // Dropping a map's places can leave a map scoped to one of them without its scope: settle.
   let live = candidates;
   for (let guard = 0; guard <= candidates.length; guard++) {
-    const ids = new Set([...Object.keys(authored), ...live.flatMap((c) => c.places.map((p) => p.id))]);
+    const ids = new Set([...Object.keys(authored), ...(extraScopes ?? []), ...live.flatMap((c) => c.places.map((p) => p.id))]);
     const next = live.filter((c) => ids.has(c.map.scope) && !c.places.some((p) => p.id === c.map.scope));
     if (next.length === live.length) break;
     live = next;
@@ -193,9 +193,10 @@ export function travelTuningOf(world: { readonly mapSettings?: unknown }): Trave
  * of the cells beside it belong to. A scope that already has a grid, or a grid id already taken,
  * gets nothing (lint says which).
  */
-function compileGrid(key: MapId, map: MapDoc, mine: readonly MapPlaceDef[], places: Record<PlaceId, PlaceDef>, grids: Record<string, GridDef>): void {
+function compileGrid(key: MapId, map: MapDoc, mine: readonly MapPlaceDef[], places: Record<PlaceId, PlaceDef>, grids: Record<string, GridDef>, extraScopes?: ReadonlySet<string>): void {
   const scope = places[map.scope];
-  if (!scope || scope.grid !== undefined || hasOwn(grids, key)) return;
+  const isExtra = !scope && extraScopes?.has(map.scope) === true;
+  if ((!scope && !isExtra) || scope?.grid !== undefined || hasOwn(grids, key)) return;
   const { rows, width, height } = layoutOf(map);
   const ids = new Set(mine.map((p) => p.id));
   const terrain: string[] = [];
@@ -251,7 +252,7 @@ function compileGrid(key: MapId, map: MapDoc, mine: readonly MapPlaceDef[], plac
     if (room !== undefined) zones.set(room, [...(zones.get(room) ?? []), t.index].sort((a, b) => a - b));
   }
   grids[key] = { id: key, width, height, ...(map.cellMeters !== undefined ? { cellMeters: map.cellMeters } : {}), terrain, blocked, zones: Object.fromEntries(zones), ...(things.length > 0 ? { items } : {}), map: key };
-  places[map.scope] = { ...scope, grid: key };
+  if (scope) places[map.scope] = { ...scope, grid: key };
   for (const p of mine) {
     const def = places[p.id];
     if (!def) continue;
@@ -317,7 +318,7 @@ function compileLinks(key: MapId, map: MapDoc, places: Readonly<Record<PlaceId, 
  * a place's link to a grid a map made), then each map makes the places inside its scope, its grid
  * and its routes again. The same document whenever it has no maps and nothing made by one.
  */
-export function compileMaps(doc: WorldDoc): WorldDoc {
+export function compileMaps(doc: WorldDoc, extraScopes?: ReadonlySet<string>): WorldDoc {
   const maps: Readonly<Record<string, unknown>> = isRecord(doc.maps) ? doc.maps : {};
   if (Object.keys(maps).length === 0 && ![doc.places, doc.routes, doc.grids].some((items) => Object.values(items).some(owned))) return doc;
   const madeGrids = new Set(Object.keys(doc.grids).filter((id) => owned(doc.grids[id])));
@@ -332,11 +333,11 @@ export function compileMaps(doc: WorldDoc): WorldDoc {
   }
   const routes: Record<string, RouteDef> = Object.fromEntries(Object.entries(doc.routes).filter(([, r]) => !owned(r)));
   const grids: Record<string, GridDef> = Object.fromEntries(Object.entries(doc.grids).filter(([, g]) => !owned(g)));
-  const plans = plan(maps, places);
+  const plans = plan(maps, places, extraScopes);
   for (const { key, map, places: mine } of plans) for (const p of mine) places[p.id] = { id: p.id, name: p.name ?? nameOfId(p.id), parent: map.scope, fields: {}, map: key };
   const movement = mapSettingsOf(doc).grid.movement;
   for (const { key, map, places: mine } of plans) {
-    if (map.layout) compileGrid(key, map, mine, places, grids);
+    if (map.layout) compileGrid(key, map, mine, places, grids, extraScopes);
     else {
       for (const p of mine) {
         const def = places[p.id];

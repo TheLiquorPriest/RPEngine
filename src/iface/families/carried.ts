@@ -4,8 +4,8 @@
 // `engine.carriedChars`, the rest from where the answer stops (`from`). A turn joined to another is told, never followed.
 
 import type { JsonObject } from "rp-harness/contract";
-import { TEXT, type ToolSpec, WHOLE } from "../kit";
-import { numberArg, textArg } from "../ops";
+import { TEXT, type ToolSpec } from "../kit";
+import { textArg } from "../ops";
 import { nearestOf, saysUnreadable } from "../reading";
 import { textOf } from "../texts";
 
@@ -17,7 +17,8 @@ const TURN_CARRIED: ToolSpec = {
   name: "turn_carried",
   family: "carried",
   tier: "read",
-  properties: { turn: TEXT, part: TEXT, from: WHOLE },
+  replay: "safe",
+  properties: { turn: TEXT, part: TEXT, from: { type: "integer", minimum: 0 } },
   required: [],
   example: { turn: "t-12", part: "session" },
   async run(args, call) {
@@ -59,8 +60,7 @@ const TURN_CARRIED: ToolSpec = {
       if (gone) return reply.line("carried_removed", { part, turn: turn.id });
       return reply.line("carried_unknown", { part, turn: turn.id, near: textOf(nearestOf(part, names, call.settings).slice(0, call.settings.nearMatches)), parts: textOf(names) }).fail();
     }
-    const asked = args.from === undefined || args.from === null ? 0 : numberArg(args, "from");
-    if (asked === undefined || !Number.isInteger(asked) || asked < 0) return reply.line("unreadable", { field: "from", value: JSON.stringify(args.from), wants: call.lines.line("wants_qty") ?? "" }).fail();
+    const asked = typeof args.from === "number" ? args.from : 0;
     const to = Math.min(words.length, asked + call.settings.carriedChars);
     reply.data({ turn: record.turn, part, from: asked, to, of: words.length, text: words.slice(asked, to) } as JsonObject);
     if (to < words.length) reply.line("carried_cut", { part, to, of: words.length });

@@ -80,6 +80,20 @@ export class CharacterReads {
     return loreReadable(this.#at.registry, this.#doc, this.#at.state, this.view(key, entry), AS_CHARACTER, false, this.#open, this.#who);
   }
 
+  /** Whether the character may read the base (non-mark) part of a book entry. */
+  readableOwn(row: LoreBookEntry): boolean {
+    const id = bookLoreId(row.book, row.id);
+    const def = hasOwn(this.#doc.lore, id) ? this.#doc.lore[id] : undefined;
+    return def !== undefined && this.readable(id, def);
+  }
+
+  /** Whether the character may read inline secret mark `n` of a book entry. */
+  readableMark(row: LoreBookEntry, n: number): boolean {
+    const markId = bookMarkLoreId(row.book, row.id, n);
+    const mine = hasOwn(this.#doc.lore, markId) ? this.#doc.lore[markId] : undefined;
+    return mine !== undefined && this.readable(markId, mine);
+  }
+
   /**
    * What the character may read of a book entry's text, null where it may read none: a public entry as written, each mark of it in place
    * where the character holds it and left out where it does not; an entry that is one secret, as the secret, to its holders alone; an entry

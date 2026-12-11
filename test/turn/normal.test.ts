@@ -42,10 +42,10 @@ describe("one normal turn, end to end", () => {
     ]);
     const message = String(rows[2]!.id);
 
-    // The Author was asked once, holding the prompt Lumiverse assembled: the preset, the greeting and the player's message.
+    // The Author was asked once, holding the chat's greeting and the player's message via turn:start.
     expect(b.model.requests).toHaveLength(1);
     const asked = JSON.stringify(b.model.requests[0]!.messages);
-    for (const text of ["You narrate a lighthouse on Gannet Rock", GREETING, SENT]) expect(asked).toContain(text);
+    for (const text of [GREETING, SENT]) expect(asked).toContain(text);
 
     // The generation's end, heard on the event socket, tied the turn to the saved message by the hash of what was stored;
     // once the run is over, the turn holds what it spent.

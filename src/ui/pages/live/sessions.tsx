@@ -9,11 +9,13 @@ import { useState } from "preact/hooks";
 import { useApp } from "../../app";
 import { Badge, Banner, Button, Disclosure, drawnOnChange, Pre, Section, type Tone } from "../../../frontend/components";
 import type { LiveTold, StandingShown } from "../../../shared/api";
+import { sessionDisplayName } from "../../../shared/session-name";
 import { replyOf } from "../../client";
 import { type RunNode, type SessionSeen, sessionsSeen, stretchState, type ToldRun, type WindowChange, windowsSeen } from "../../live-model";
 import type { NoticeLines } from "../../notice-words";
 import { useRead } from "../../reading";
 import { AgentStateBadge, NoteView, stretchLineWords, windowChangedWords } from "../../trace-view";
+import { runWaitWords } from "../../wait-view";
 import { counted, errorWords } from "../../words";
 
 const STATE_WORDS: Readonly<Record<StandingShown["state"], { words: string; tone?: Tone }>> = {
@@ -169,10 +171,23 @@ function SessionCard(props: { chat: string; view: StandingShown; seen: SessionSe
         },
       );
   };
+  const label = sessionDisplayName({
+    displayName: view.displayName,
+    key: view.key,
+    definition: view.definition,
+    plays: view.plays,
+    isUnderstudy: view.isUnderstudy,
+  });
   return (
     <div class="rpe-standing lre-stack" data-standing={view.key}>
       <div class="lre-inline rpe-wrap">
-        <strong class="rpe-agent-name">{view.key}</strong>
+        {view.characterId !== undefined ? (
+          <Button size="sm" variant="ghost" onClick={() => app.go({ page: "cast", chat: props.chat, at: [view.characterId!] })} data-sheet-link={view.characterId}>
+            {label}
+          </Button>
+        ) : (
+          <strong class="rpe-agent-name">{label}</strong>
+        )}
         <Badge tone={state.tone}>{state.words}</Badge>
         {lane === null ? null : <Badge title="Its lane">{lane}</Badge>}
         {tier === null ? null : (
@@ -186,7 +201,8 @@ function SessionCard(props: { chat: string; view: StandingShown; seen: SessionSe
       </p>
       {at === undefined ? null : (
         <p class="rpe-line" data-at-work>
-          At work: stretch {at.stretch}, its agent {at.agent} in run {at.run}.
+          At work: stretch {at.stretch}, its agent {at.agent} in run {at.run}
+          {at.waiting === undefined ? "." : ` · ${runWaitWords(at.waiting)}.`}
         </p>
       )}
       {waiting === 0 ? null : (

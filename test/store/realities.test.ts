@@ -79,15 +79,16 @@ describe("a chat of one reality", () => {
 
   test("the migration adds the column and changes no row, and the chat folds from its stored snapshot and from nothing to the state it held", () => {
     const { ts, swiped } = oneReality();
-    // The database as the earlier build left it: no column for a change's reality, at the version before.
+    // The database as the earlier build left it: no column for a change's reality, no trial table, at the version before.
     const db = ts.store.db;
     db.run("ALTER TABLE change DROP COLUMN reality");
+    db.run("DROP TABLE IF EXISTS trial");
     db.run("PRAGMA user_version = 17");
     const tables = ["chat", "turn", "path_node", "change", "snapshot", "snapshot_part", "job", "session"];
     const dump = (): Record<string, unknown[]> => Object.fromEntries(tables.map((t) => [t, db.query(`SELECT * FROM ${t} ORDER BY rowid`).all()]));
     const before = dump();
     expect((before.snapshot ?? []).length).toBeGreaterThan(0);
-    expect(migrateStore(db)).toBe(18);
+    expect(migrateStore(db)).toBe(19);
     const after = dump();
     for (const t of tables) expect(after[t]?.length).toBe(before[t]?.length);
     expect(after.change).toEqual((before.change ?? []).map((row) => ({ ...(row as object), reality: null })));

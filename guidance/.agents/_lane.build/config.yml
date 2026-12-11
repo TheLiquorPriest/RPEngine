@@ -1,0 +1,3 @@
+# Shared defaults for Build's five model jobs (lane: "build").
+# Inherits connection ("default") and toolsAs ("auto") from _all/config.yml.
+effort: "medium"      # Default effort for Build's model jobs; build-index-text overrides this to low.

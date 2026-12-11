@@ -41,6 +41,7 @@ export interface PageRequest {
   path: string;
   headers?: Record<string, string>;
   body?: string;
+  binary?: boolean;
 }
 
 export interface PageRoad {
@@ -129,7 +130,7 @@ export function pageRoad(channel: PageChannel, options: { timers?: Timers; setti
         if (w === undefined) return;
         waiting.delete(message.id);
         timers.clearTimeout(w.timer);
-        w.resolve({ status: message.status, headers: message.headers, body: message.body });
+        w.resolve({ status: message.status, headers: message.headers, body: message.body, ...(message.encoding === "base64" ? { encoding: "base64" } : {}) });
         return;
       }
       case "unreached": {
@@ -194,7 +195,15 @@ export function pageRoad(channel: PageChannel, options: { timers?: Timers; setti
         reject(new Error(`RPE gave no answer through Lumiverse within ${Math.round(settings.requestMs / 1000)} s.`));
       }, settings.requestMs);
       waiting.set(id, { resolve, reject, timer });
-      channel.sendToBackend({ rpe: "request", id, method: request.method, path: request.path, headers: request.headers ?? {}, ...(request.body !== undefined ? { body: request.body } : {}) });
+      channel.sendToBackend({
+        rpe: "request",
+        id,
+        method: request.method,
+        path: request.path,
+        headers: request.headers ?? {},
+        ...(request.body !== undefined ? { body: request.body } : {}),
+        ...(request.binary === true ? { binary: true } : {}),
+      });
       return promise;
     },
     async follow(chat) {

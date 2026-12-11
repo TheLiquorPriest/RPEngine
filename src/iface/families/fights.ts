@@ -179,6 +179,7 @@ const end: WriteDef = {
 const read = readTool({
   name: "fight_read",
   family: FAMILY,
+  replay: "safe",
   properties: { fight: TEXT },
   required: [],
   example: {},

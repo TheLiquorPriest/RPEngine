@@ -1,0 +1,5 @@
+# Baseline skill standing shared by every shipped agent (`4.01-definitions.md`, section 2.1).
+# Every skill is off unless a tier, lane, or agent folder lists or loads it explicitly.
+
+skills:
+  "*": "off"

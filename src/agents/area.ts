@@ -13,7 +13,20 @@ export function agentsArea(takes: () => AgentsRoutesDeps): Area {
   };
   return {
     name: "agents",
-    fills: { assistant: { agents: { list: (user, chat) => held().list(user, chat), tools: (user, chat, agent) => held().tools(user, chat, agent) } } },
+    fills: {
+      assistant: {
+        agents: {
+          list: (user, chat, run) => held().list(user, chat, run),
+          tools: (user, chat, agent, run) => held().tools(user, chat, agent, run),
+          detail: (user, chat, agent, run) => held().detail(user, chat, agent, run),
+          writeKey: (user, ask) => held().writeKey(user, ask),
+          writePart: (user, ask) => held().writePart(user, ask),
+          generalRuns: (user, chat) => held().generalRuns(user, chat),
+          laySkill: (user, ask) => held().laySkill(user, ask),
+          copyAgent: (user, ask) => held().copyAgent(user, ask),
+        },
+      },
+    },
     mounted: (at) => {
       const deps = takes();
       reads = agentsReads(deps);

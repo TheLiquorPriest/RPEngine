@@ -1,0 +1,7 @@
+# Baseline runtime settings shared by every shipped agent (`4.01-definitions.md`, sections 2.1 and 3.1).
+# Each agent's own `config.yml`, its lane or tier folder, or a user's file at any level stands over these.
+
+# Use the user's default connection unless a profile or agent file names another.
+connection: "default"
+# Offer tools natively until a model's connection refuses them, then fall back to text.
+toolsAs: "auto"

@@ -15,8 +15,7 @@ import { QUEST_STORE_AREA } from "../../src/quests";
 import { STORY_STORE_AREA } from "../../src/story/fold";
 import { BLANK_REVISION } from "../../src/store/blank";
 import { migrateStore } from "../../src/store/schema";
-import { openStore } from "../../src/store/store";
-import type { UserStore } from "../../src/store/store";
+import { openStore, type Store, type UserStore } from "../../src/store/store";
 import type { TurnRow } from "../../src/store/types";
 import { BESTIARY_SCHEMA, BESTIARY_TABLE, type DueList, type EngineDeps, engineTools, gridMoves, Lines, mapView, NO_WORDING, SHIPPED_GUIDANCE, shippedTexts, stateScan } from "../../src/iface/index";
 import { inventedWorld } from "../store/fixtures";
@@ -62,12 +61,13 @@ export const DUE: DueList = {
 export const PORTS = { due: DUE, grid: gridMoves(), map: mapView(NO_WORDING) };
 
 export interface Rig {
+  store: Store;
   s: UserStore;
   writes: WriteQueue;
   turn: TurnRow;
   tools: Map<string, HostTool>;
   deps: EngineDeps;
-  call(name: string, args: JsonObject, agent?: { id: string; definition: string; parent?: string }): Promise<ToolResult>;
+  call(name: string, args: JsonObject, agent?: { id: string; definition: string; parent?: string }, permissions?: ToolCtx["permissions"]): Promise<ToolResult>;
 }
 
 /** The tools on a chat of `doc`, or of the blank world a chat that names none plays (`"blank"`). */
@@ -82,13 +82,13 @@ export async function rig(more: Partial<EngineDeps> = {}, doc: WorldDoc | "blank
   const turn = await writes.run(() => s.beginTurn({ chat: CHAT, kind: "new" }));
   const deps: EngineDeps = { store: s, env: store.env, writes, files: shippedTexts(), search: stateScan, ...PORTS, ...more };
   const tools = new Map((await engineTools(deps)).map((t) => [t.name, t]));
-  const call = async (name: string, args: JsonObject, agent = { id: "gm-1", definition: "gm", parent: "author-1" }): Promise<ToolResult> => {
+  const call = async (name: string, args: JsonObject, agent = { id: "gm-1", definition: "gm", parent: "author-1" }, permissions?: ToolCtx["permissions"]): Promise<ToolResult> => {
     const tool = tools.get(name);
     if (!tool) throw new Error(`no tool ${name}`);
-    const ctx: ToolCtx = { scope: { user: USER, chat: CHAT, session: "s-1", turn: turn.id }, agent, run: "run-1", callId: `call-${Math.random()}`, signal: new AbortController().signal, onUpdate: () => undefined };
+    const ctx: ToolCtx = { scope: { user: USER, chat: CHAT, session: "s-1", turn: turn.id }, agent, run: "run-1", callId: `call-${Math.random()}`, signal: new AbortController().signal, onUpdate: () => undefined, ...(permissions === undefined ? {} : { permissions }) };
     return tool.run(args, ctx);
   };
-  return { s, writes, turn, tools, deps, call };
+  return { store, s, writes, turn, tools, deps, call };
 }
 
 /** The data part of an answer: its first part that is JSON. */

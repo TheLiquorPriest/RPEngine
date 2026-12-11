@@ -8,27 +8,38 @@
 // run the same way, as a call of one operation (`readOperation`, `runOperations`); it names its
 // lane, so RPH's gate asks the user's setting for it before it runs, and it is not asked again here.
 
-import type { ApprovalAsk, JsonObject, JsonValue } from "rp-harness/contract";
+import type { CallLane, JsonObject, JsonValue } from "rp-harness/contract";
+import { placeOfEntity } from "../engine/scope";
+import { PLACE_EVENT } from "../engine/places-in-play";
 import type { Rejection } from "../engine/registry";
+import { DRAFT_EVENT } from "../engine/world-draft";
 import { isRecord } from "../shared/json";
+import { normalizePositionalArg } from "../shared/moves";
+import { sessionDisplayName } from "../shared/session-name";
 import { prepareBases } from "../places/prepare";
-import { type Lane, PRECISIONS, STANDINGS, type StoreState } from "../store/types";
-import { type Call, NUMBER, OBJECT, oneOf, Reply, TEXT, TEXTS, type ToolSpec, WHOLE, YES_NO } from "./kit";
-import { type OpContext, type OpDef, tellUnread, type Unread } from "./ops";
+import { type ChangeRow, type Lane, PRECISIONS, STANDINGS, STORE_OPS, type StoreState } from "../store/types";
+import { classifyWorldOp, improviseBoxFlags, type ImprovisedTarget, summarizeNear } from "./improvise";
+import { type Call, NUMBER, OBJECT, oneOf, Reply, TEXT, TEXTS, type ToolSpec, TRIAL_WRITE_ARG, WHOLE, YES_NO } from "./kit";
+import { isWorldMakingOp, isWorldNearLook, localNearSearch, type NearAsk, type NearResult, renderNear } from "./near";
+import { type OpContext, type OpDef, tellUnread, type Unread, WRITE_OPS_BY_NAME } from "./ops";
 import { ACT_OPS } from "./ops-act";
+import { DELIVER_OP, prepareDeliveries, PROMISE_OP } from "./ops-promise";
+import { prepareStage, STAGE_OP } from "./ops-stage";
 import { THING_OPS } from "./ops-things";
 import { TIME_OPS } from "./ops-time";
 import { VALUE_OPS } from "./ops-values";
 import { readingOr, unreadable } from "./fixed";
 import { nearestOf, type Reading } from "./reading";
-import { MARKS, PROVENANCE_PROPERTIES, type Provenance, provenanceOf, SOURCE_KINDS } from "./source";
+import { emitImprovisedLine, PROVENANCE_PROPERTIES, type Provenance, provenanceOf } from "./source";
 import { type Fields, textOf } from "./texts";
+import { isOffstageCall, recordedHourText, runInTrial } from "./trials";
+import { findWorldOverwrites, laterPathContext, type OverwriteHit, reportOverwrites } from "./replaced-later";
 import { answerDraft, commit, Draft } from "./writing";
 
-/** The everyday operations, in the order the plan names them, and `act`, which carries out one of the world's own actions (plan §6.5). */
-export const OPERATION_NAMES = ["move", "place", "give", "wear", "store", "pay", "pass_time", "set", "fact", "quest", "relate", "spawn", "horizon", "act"] as const;
+/** The everyday operations, in the order the plan names them, plus `stage` (4.68), `promise` & `deliver` (4.69), and `act`, which carries out one of the world's own actions (plan §6.5). */
+export const OPERATION_NAMES = ["move", "place", "give", "wear", "store", "pay", "pass_time", "set", "fact", "quest", "relate", "spawn", "stage", "promise", "deliver", "horizon", "act"] as const;
 
-const BY_NAME: ReadonlyMap<string, OpDef> = new Map([...THING_OPS, ...TIME_OPS, ...VALUE_OPS, ...ACT_OPS].map((d) => [d.name, d]));
+const BY_NAME: ReadonlyMap<string, OpDef> = new Map([...THING_OPS, ...TIME_OPS, ...VALUE_OPS, ...ACT_OPS, STAGE_OP, PROMISE_OP, DELIVER_OP].map((d) => [d.name, d]));
 
 /** Every operation, in the plan's order. */
 export const OPERATIONS: readonly OpDef[] = OPERATION_NAMES.map((name) => {
@@ -37,9 +48,12 @@ export const OPERATIONS: readonly OpDef[] = OPERATION_NAMES.map((name) => {
   return def;
 });
 
+/** Searchable write operations that engine answers (`paid_from`, `order_kept`) also point `world_apply` at. */
+const EXTRA_APPLY_OPS = ["money_move", "order"] as const;
+
 /** The arguments an operation may carry, each once, whichever operations read it: the file says what each is. The operation's name, the lane, and a fact's precision, standing and source are choices. */
 export const OPERATION_PROPERTIES: Record<string, JsonObject> = {
-  op: oneOf(OPERATION_NAMES),
+  op: oneOf([...OPERATION_NAMES, ...EXTRA_APPLY_OPS]),
   who: TEXT,
   what: TEXT,
   to: TEXT,
@@ -61,6 +75,10 @@ export const OPERATION_PROPERTIES: Record<string, JsonObject> = {
   qty: WHOLE,
   reason: TEXT,
   method: TEXT,
+  posting: TEXT,
+  due: TEXT,
+  paid: YES_NO,
+  receive: TEXT,
   minutes: NUMBER,
   seconds: NUMBER,
   rounds: WHOLE,
@@ -71,8 +89,74 @@ export const OPERATION_PROPERTIES: Record<string, JsonObject> = {
   replaces: TEXT,
   part: TEXT,
   beat: TEXT,
+  table: TEXT,
+  way: TEXT,
+  along: { anyOf: [NUMBER, TEXT] },
+  vehicle: TEXT,
+  size: { anyOf: [TEXT, { type: "array", items: { type: "integer", minimum: 1 }, minItems: 2, maxItems: 2 }] },
+  ways: { type: "array", items: { type: "object", properties: { to: TEXT, minutes: NUMBER, km: NUMBER, mode: TEXT, one_way: YES_NO } } },
+  features: {
+    type: "array",
+    items: {
+      anyOf: [
+        TEXT,
+        {
+          type: "object",
+          properties: {
+            name: TEXT,
+            square: { type: "array", items: { type: "integer", minimum: 1 } },
+            zone: TEXT,
+            size: { anyOf: [WHOLE, { type: "array", items: { type: "integer", minimum: 1 } }] },
+            blocks: YES_NO,
+          },
+        },
+      ],
+    },
+  },
+  present: {
+    type: "array",
+    items: {
+      anyOf: [
+        TEXT,
+        {
+          type: "object",
+          properties: {
+            who: TEXT,
+            what: TEXT,
+            square: { type: "array", items: { type: "integer", minimum: 1 } },
+            beside: TEXT,
+            near: TEXT,
+            zone: TEXT,
+            on: TEXT,
+          },
+        },
+      ],
+    },
+  },
   base: TEXT,
   sources: { type: "array", items: { anyOf: [TEXT, { type: "object", properties: { entry: TEXT, aspect: TEXT } }] } },
+  things: {
+    type: "array",
+    items: {
+      type: "object",
+      properties: {
+        name: TEXT,
+        kind: TEXT,
+        in: TEXT,
+        at: TEXT,
+        way: TEXT,
+        along: { anyOf: [NUMBER, TEXT] },
+        settled: { anyOf: [TEXT, TEXTS] },
+        for: TEXT,
+        sources: { type: "array", items: { anyOf: [TEXT, { type: "object", properties: { entry: TEXT, aspect: TEXT } }] } },
+      },
+    },
+  },
+  settled: { anyOf: [TEXT, TEXTS] },
+  organization: TEXT,
+  group: TEXT,
+  business: TEXT,
+  hour: TEXT,
   add: NUMBER,
   quest: TEXT,
   stage: TEXT,
@@ -92,7 +176,8 @@ export const OPERATION_PROPERTIES: Record<string, JsonObject> = {
   owner: TEXT,
   description: TEXT,
   square: { type: "array", items: { type: "integer" } },
-  near: TEXT,
+  beside: TEXT,
+  near: { anyOf: [YES_NO, TEXT] },
   zone: TEXT,
   why: TEXT,
   action: TEXT,
@@ -103,16 +188,24 @@ export const OPERATION_PROPERTIES: Record<string, JsonObject> = {
   step: oneOf(["books", "world"]),
   lane: oneOf([...new Set(OPERATIONS.flatMap((d) => d.lanes ?? []))]),
   ...PROVENANCE_PROPERTIES,
-  source: { anyOf: [...SOURCE_KINDS.map((from) => ({ const: from })), { type: "object", required: ["from"], properties: { from: oneOf(SOURCE_KINDS), lore: TEXT, message: TEXT, roll: TEXT, gap_check: TEXT, consent: TEXT } }] },
   precision: oneOf(PRECISIONS),
   standing: oneOf(STANDINGS),
 };
 
-/** What each kind of operation needs, as schema branches: kinds that need the same arguments share one (`place` and `store` both need `what`). */
+/** What each kind of operation needs, as schema branches: kinds that need the same arguments share one (`place` and `store` both need `what`). `fact` with `near: true` needs only `about` and `key`. */
 function needed(): JsonObject[] {
   const by = new Map<string, string[]>();
   for (const d of OPERATIONS) if (d.needs.length > 0) by.set(d.needs.join(","), [...(by.get(d.needs.join(",")) ?? []), d.name]);
-  return [...by].map(([needs, ops]): JsonObject => ({ if: { properties: { op: ops.length === 1 ? { const: ops[0] ?? "" } : { enum: ops } } }, then: { required: needs.split(",") } }));
+  return [...by].map(([needs, ops]): JsonObject => {
+    const req = needs.split(",");
+    if (ops.length === 1 && ops[0] === "fact") {
+      return {
+        if: { properties: { op: { const: "fact" } } },
+        then: { anyOf: [{ required: req }, { required: ["about", "key", "near"], properties: { about: OPERATION_PROPERTIES.about!, key: OPERATION_PROPERTIES.key!, near: { const: true } } }] },
+      };
+    }
+    return { if: { properties: { op: ops.length === 1 ? { const: ops[0] ?? "" } : { enum: ops } } }, then: { required: req } };
+  });
 }
 
 /**
@@ -156,7 +249,7 @@ interface After {
 }
 
 /** One attempt at the call's operations on a copy of the state: the draft, or what one of them could not read. */
-interface Attempt {
+export interface Attempt {
   reply: Reply;
   draft: Draft;
   afters: Map<number, After>;
@@ -186,9 +279,9 @@ function unreadAs(call: Call, draft: Draft, unread: Unread): Unread {
 }
 
 /** Works the operations out in order on a fresh copy of the state, those in `skip` left out. */
-function attempt(call: Call, base: Reading, asked: readonly Asked[], skip: ReadonlySet<number>): Attempt {
+export function attempt(call: Call, base: Reading, asked: readonly Asked[], skip: ReadonlySet<number>, trialSeed?: { seed: string; callIndex: number }): Attempt {
   const reply = call.reply();
-  const draft = new Draft(base, call);
+  const draft = new Draft(base, call, trialSeed);
   draft.reply = reply;
   const afters = new Map<number, After>();
   for (const a of asked) {
@@ -205,23 +298,16 @@ function attempt(call: Call, base: Reading, asked: readonly Asked[], skip: Reado
 /** Why the player's setting or answer held an operation back: its lane is Never, or they said no (with their reason, when they gave one). */
 type Held = "never" | { declined: string | undefined };
 
-/** Asks the user's setting for each lane the operations write, and the user where a lane is Confirm, showing them what `askArgs` gives: which operations may not go ahead, and why. */
-async function approved(call: Call, asked: readonly Asked[], askArgs: (mine: readonly Asked[]) => JsonObject): Promise<Map<number, Held>> {
+/** Which operations the harness's gate held back for this call (`ToolCtx.permissions`), and why. */
+function heldOf(call: Call, asked: readonly Asked[]): Map<number, Held> {
   const out = new Map<number, Held>();
-  const approvals = call.deps.approvals;
-  if (approvals === undefined) return out;
-  const lanes = [...new Set(asked.map((a) => a.lane))];
-  for (const lane of lanes) {
-    const mine = asked.filter((a) => a.lane === lane);
-    const permission = await approvals.permission(call.scope, lane);
-    if (permission === "auto") continue;
-    if (permission === "never") {
-      for (const a of mine) out.set(a.n, "never");
-      continue;
-    }
-    const ask: ApprovalAsk = { agent: call.agent, callId: call.callId, tool: call.tool, lane, args: askArgs(mine), at: (call.deps.now ?? Date.now)() };
-    const said = await approvals.ask(call.scope, ask, call.signal);
-    if (!said.go) for (const a of mine) out.set(a.n, { declined: said.reason });
+  const permissions = call.permissions;
+  if (permissions === undefined) return out;
+  for (const a of asked) {
+    const got = permissions[a.lane];
+    if (got === undefined) continue;
+    if (got.setting === "never") out.set(a.n, "never");
+    else if (got.setting === "confirm" && got.answer !== undefined && !got.answer.go) out.set(a.n, { declined: got.answer.reason });
   }
   return out;
 }
@@ -238,12 +324,15 @@ function laneOf(n: number, def: OpDef, args: JsonObject): Lane | Unread {
 }
 
 /** An operation read for its shape: what it needs is there and its provenance reads; or what is wrong with it. */
-export function readOperation(n: number, def: OpDef, args: JsonObject, call: Call): Asked | Unread {
-  const missing = def.needs.filter((f) => args[f] === undefined || args[f] === null || args[f] === "");
+export function readOperation(n: number, def: OpDef, rawArgs: JsonObject, call: Call): Asked | Unread {
+  const args = normalizePositionalArg("world_apply", def.name, rawArgs);
+  const nearLook = isWorldNearLook(def.name, args);
+  const requiredFields = nearLook && def.name === "fact" ? ["about", "key"] : def.needs;
+  const missing = requiredFields.filter((f) => args[f] === undefined || args[f] === null || args[f] === "");
   if (missing.length > 0) return { line: "needs", fields: { n, op: def.name, fields: missing } };
   const lane = laneOf(n, def, args);
   if (typeof lane !== "string") return lane;
-  const prov = def.provenance === false ? NO_PROVENANCE : provenanceOf(args, call.agent);
+  const prov = def.provenance === false || nearLook ? NO_PROVENANCE : provenanceOf(args, call.agent);
   if ("field" in prov) return { line: "unreadable_op", fields: { n, op: def.name, field: prov.field, value: JSON.stringify(prov.value), choices: textOf(prov.choices) } };
   return { n, def, lane, args, prov };
 }
@@ -255,7 +344,7 @@ function takesLine(reply: Reply, def: OpDef, args: JsonObject): void {
 }
 
 /** The call's operations read for their shape: each a known operation with what it needs and readable provenance; or what is wrong with each that is not, with what that kind of operation takes. */
-function readCall(args: JsonObject, call: Call, reply: Reply): Asked[] | null {
+export function readCall(args: JsonObject, call: Call, reply: Reply): Asked[] | null {
   const list = args.operations;
   if (!Array.isArray(list) || list.length === 0) {
     reply.line("no_operations", { ...(list !== undefined ? { value: JSON.stringify(list) } : {}), ops: textOf(OPERATION_NAMES) }).fail();
@@ -266,7 +355,7 @@ function readCall(args: JsonObject, call: Call, reply: Reply): Asked[] | null {
   for (const [i, raw] of list.entries()) {
     const n = i + 1;
     const op = isRecord(raw) ? raw.op : undefined;
-    const def = typeof op === "string" ? BY_NAME.get(op) : undefined;
+    const def = typeof op === "string" ? (BY_NAME.get(op) ?? ((EXTRA_APPLY_OPS as readonly string[]).includes(op) ? WRITE_OPS_BY_NAME.get(op) : undefined)) : undefined;
     if (!isRecord(raw) || def === undefined) {
       reply.line("unreadable_op", { n, field: "op", value: JSON.stringify(op ?? null), choices: textOf(OPERATION_NAMES) });
       bad = true;
@@ -288,13 +377,67 @@ function readCall(args: JsonObject, call: Call, reply: Reply): Asked[] | null {
   return asked;
 }
 
-/** The marks and lines an operation's provenance carries into the answer. */
-function provenanceLines(reply: Reply, a: Asked): void {
-  for (const mark of a.prov.marks) reply.mark(mark);
-  const fields = { n: a.n, op: a.def.name };
-  if (a.prov.marks.includes(MARKS.unsourced)) reply.line("unsourced", fields);
-  if (a.prov.marks.includes(MARKS.noGapCheck)) reply.line("invented_unchecked", fields);
-  if (a.prov.marks.includes(MARKS.noConsent)) reply.line("invented_unconsented", fields);
+/** The lines an operation's provenance carries into the answer: emits `improvised` (with `raised`/`asked` flags from the chat's box) when recorded as improvised. */
+function provenanceLines(reply: Reply, call: Call, a: Asked, by?: string): { kind: ReturnType<typeof classifyWorldOp>; box: ReturnType<typeof improviseBoxFlags>["box"] } {
+  const kind = classifyWorldOp(a.def.name, a.args);
+  const flags = improviseBoxFlags(call.deps.improvise?.boxes, kind);
+  emitImprovisedLine(reply, a.n, a.def.name, a.prov, by, { raised: flags.raised, asked: flags.asked });
+  return { kind, box: flags.box };
+}
+
+/** Derives target descriptor and display label for a recorded world improvised operation. */
+function worldImprovisedTarget(a: Asked, made: string | undefined, rows: readonly ChangeRow[]): { what: string; target: ImprovisedTarget } {
+  const str = (key: string): string | undefined => (typeof a.args[key] === "string" && a.args[key].trim() !== "" ? a.args[key].trim() : undefined);
+  for (const r of rows) {
+    const val = isRecord(r.value) ? (r.value as JsonObject) : null;
+    if (r.op === PLACE_EVENT && val !== null) {
+      const data = isRecord(val.data) ? (val.data as JsonObject) : val;
+      const pid = typeof data.place === "string" ? data.place : "";
+      const def = isRecord(data.def) ? (data.def as JsonObject) : null;
+      if (pid !== "") return { what: str("name") ?? (typeof def?.name === "string" ? def.name : pid), target: { kind: "place", place: pid } };
+    }
+    if (r.op === DRAFT_EVENT && val !== null) {
+      const data = isRecord(val.data) ? (val.data as JsonObject) : val;
+      const col = typeof data.collection === "string" ? data.collection : "";
+      const id = typeof data.id === "string" ? data.id : "";
+      const v = isRecord(data.value) ? (data.value as JsonObject) : null;
+      if (col === "places" && id !== "") return { what: str("name") ?? (typeof v?.name === "string" ? v.name : id), target: { kind: "place", place: id } };
+      if (col === "routes" && id !== "") {
+        const label = str("from") && str("to") ? `way from ${str("from")} to ${str("to")}` : id;
+        return { what: label, target: { kind: "route", route: id } };
+      }
+    }
+    if (r.op === "spawn" && val !== null) {
+      const ent = isRecord(val.entity) ? (val.entity as JsonObject) : val;
+      const eid = typeof ent.id === "string" ? ent.id : "";
+      if (eid !== "") return { what: str("name") ?? (typeof ent.name === "string" ? ent.name : eid), target: { kind: "entity", entity: eid } };
+    }
+    if (r.op === STORE_OPS.fact && val !== null) {
+      const factId = typeof val.id === "string" ? val.id : "";
+      const about = typeof val.about === "string" ? val.about : "";
+      const key = typeof val.key === "string" ? val.key : "";
+      const value = typeof val.value === "string" ? val.value : "";
+      if (factId !== "" && about !== "" && key !== "") {
+        return { what: `${key}: ${value}`, target: { kind: "fact", factId, about, key, value } };
+      }
+    }
+    if (r.op === "quest.open" && val !== null) {
+      const quest = typeof val.quest === "string" ? val.quest : "";
+      if (quest !== "") return { what: str("title") ?? (typeof val.name === "string" ? val.name : quest), target: { kind: "quest", quest } };
+    }
+  }
+  if (made !== undefined) {
+    if (a.def.name === "place" || a.def.name === "stage") {
+      return { what: str("name") ?? made, target: { kind: "place", place: made } };
+    }
+    return { what: str("name") ?? made, target: { kind: "entity", entity: made } };
+  }
+  if (a.def.name === "set_price") {
+    const asset = str("asset") ?? "price";
+    const price = typeof a.args.price === "number" ? a.args.price : undefined;
+    return { what: price !== undefined ? `${asset} (${price})` : asset, target: { kind: "price", asset, ...(price !== undefined ? { price } : {}) } };
+  }
+  return { what: str("name") ?? str("quest") ?? str("key") ?? a.def.name, target: { kind: "generic" } };
 }
 
 /**
@@ -303,7 +446,7 @@ function provenanceLines(reply: Reply, a: Asked): void {
  * given whole beside its words. A handler of the engine's that threw is a fault, said so and kept in the call's details, never the
  * agent's call refused.
  */
-function refusal(call: Call, run: Attempt, explain?: (reply: Reply, unread: Unread, reading: Reading) => void): Reply {
+export function refusal(call: Call, run: Attempt, explain?: (reply: Reply, unread: Unread, reading: Reading) => void): Reply {
   const unread = run.unread as Unread;
   const refused = tellUnread(call.reply(), unread);
   if (unread.line === "engine_fault" && run.draft.fault !== null) {
@@ -345,52 +488,271 @@ function heldRefusal(call: Call, unread: Unread, asked: readonly Asked[], held: 
  * reports. Its receipt is each operation with the ids it wrote under and what the engine made of it,
  * and every thing that changed, without the texts the call itself sent (`answerDraft`).
  */
-export async function runOperations(call: Call, asked: readonly Asked[], askArgs?: (mine: readonly Asked[]) => JsonObject, explain?: (reply: Reply, unread: Unread, reading: Reading) => void): Promise<Reply> {
-  const first = call.reply();
-  const base = readingOr(call, first);
+/** Builds a four-source `NearAsk` for a world-making operation (`spawn`, `place`, `stage`, `promise`, `fact`, `quest`). */
+function worldNearAsk(call: Call, reading: Reading, a: Asked): NearAsk {
+  const firstThing = a.def.name === "promise" && Array.isArray(a.args.things) && isRecord(a.args.things[0]) ? (a.args.things[0] as JsonObject) : null;
+  const srcObj = firstThing ?? a.args;
+  const str = (key: string): string | undefined => {
+    const v = srcObj[key] ?? a.args[key];
+    return typeof v === "string" && v.trim() !== "" ? v.trim() : undefined;
+  };
+  const strList = (key: string): string[] => {
+    const v = srcObj[key] ?? a.args[key];
+    if (typeof v === "string" && v.trim() !== "") return [v.trim()];
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.trim() !== "").map((x) => x.trim()) : [];
+  };
+  const name = str("name") ?? str("quest") ?? str("key") ?? str("vehicle") ?? str("way") ?? str("about") ?? a.def.name;
+  const kind = str("kind") ?? str("open") ?? (a.def.name === "spawn" ? "item" : a.def.name === "stage" || a.def.name === "promise" ? "place" : a.def.name);
+  const placeCandidate = str("at") ?? str("in") ?? str("where") ?? str("way") ?? str("vehicle") ?? (a.def.name === "fact" ? str("about") : undefined);
+  let placeId: string | undefined;
+  let placeName: string | undefined;
+  if (placeCandidate !== undefined) {
+    const found = reading.find(placeCandidate, "point");
+    if ("id" in found) {
+      if (found.ref.startsWith("place:")) {
+        placeId = found.id;
+        placeName = found.name;
+      } else if (found.ref.startsWith("entity:")) {
+        const pid = placeOfEntity(reading.state.world, found.id);
+        if (pid !== null) {
+          placeId = pid;
+          placeName = reading.nameOf(pid);
+        }
+      }
+    } else {
+      placeName = placeCandidate;
+    }
+  }
+  const presentPeople = Array.isArray(a.args.present)
+    ? a.args.present.flatMap((p) => (typeof p === "string" && p.trim() !== "" ? [p.trim()] : isRecord(p) ? [typeof p.who === "string" ? p.who.trim() : typeof p.what === "string" ? p.what.trim() : ""].filter(Boolean) : []))
+    : [];
+  const people = [
+    ...strList("who"),
+    ...strList("owner"),
+    ...strList("beside"),
+    ...presentPeople,
+    ...(a.def.name === "fact" && str("about") !== undefined ? [str("about")!] : []),
+  ];
+  const words = [str("description"), str("base"), str("settled"), str("value"), str("objective"), str("stakes")].filter((s): s is string => s !== undefined).join(" ");
+  return {
+    scope: call.scope,
+    agent: call.agent,
+    name,
+    kind,
+    ...(placeId !== undefined ? { placeId } : {}),
+    ...(placeName !== undefined ? { placeName } : {}),
+    ...(words !== "" ? { words } : {}),
+    ...(people.length > 0 ? { people } : {}),
+    state: reading.state,
+    readTool: "world_search",
+  };
+}
+
+/** Runs the four-source look via `deps.nearLook` when wired, else falls back to local world/story search. */
+async function runWorldNear(call: Call, reading: Reading, a: Asked): Promise<NearResult> {
+  const ask = worldNearAsk(call, reading, a);
+  if (call.deps.nearLook !== undefined) return await call.deps.nearLook(ask);
+  return localNearSearch(reading.state, call.deps.env, ask, { nearDistance: call.settings.nearDistance });
+}
+
+export async function runOperations(call: Call, asked: readonly Asked[], explain?: (reply: Reply, unread: Unread, reading: Reading) => void): Promise<Reply> {
+  const nearOps = asked.filter((a) => isWorldNearLook(a.def.name, a.args));
+  const writeOps = asked.filter((a) => !isWorldNearLook(a.def.name, a.args));
+
+  // Pure look-before-making call (`near: true`): writes nothing, declares no lanes, searches all four sources (`4.01-means.md` §4.2, task 4.66 (a)).
+  if (nearOps.length > 0 && writeOps.length === 0) {
+    const reply = call.reply();
+    const base = readingOr(call, reply);
+    if (base === null) return reply;
+    const operations: JsonObject[] = [];
+    for (const a of nearOps) {
+      const res = await runWorldNear(call, base, a);
+      const near = renderNear(reply, call.lines, res, { n: a.n, op: a.def.name, nearOnly: true });
+      operations.push({ n: a.n, op: a.def.name, near });
+    }
+    return reply.data({ operations });
+  }
+
+  // Off-stage tables (`purpose === "offscreen"` / `"offstage"`) never pass the clock (`4.01-means.md` §4.8, task 4.65 (g)).
+  if (writeOps.some((a) => a.def.name === "pass_time" || (a.def.name === "act" && a.args.action === "timelapse")) && (await isOffstageCall(call))) {
+    return call.reply().line("not_applicable", { n: 1, op: "pass_time", code: "offstage", reason: "An off-stage table opens no trial and never passes the clock." }).line("nothing_recorded", {}).fail();
+  }
+  // Dry-run (`trial: true`) or named trial (`trial: "<name>"`): never stages onto the turn's changes (`4.01-means.md` §4.1).
+  if (call.trial === true || typeof call.trial === "string") {
+    return runInTrial(call, writeOps, call.tool, call.rawArgs ?? {}, explain);
+  }
+  // Non-trial writes always target the turn's staged state (never implicitly a table's trial via `wakingWindow`).
+  let stagedCall = call.wakingWindow !== undefined ? { ...call, wakingWindow: undefined } : call;
+  const first = stagedCall.reply();
+  const base = readingOr(stagedCall, first);
   if (base === null) return first;
   // (S17Story, places) The entries bound to a place a call writes a base of, as Lumiverse holds them now: what the base is drawn against.
-  await prepareBases(call, asked);
+  await prepareBases(stagedCall, writeOps);
+  const beatHours = await prepareStage(stagedCall, writeOps);
+  if (beatHours !== undefined) stagedCall = { ...stagedCall, beatHours };
+  const begunDeliveries = await prepareDeliveries(stagedCall, writeOps);
+  if (begunDeliveries !== undefined) stagedCall = { ...stagedCall, begunDeliveries };
+  // Enforce build-further add-only and `placeCap` exemption for Clerk `for: "build-further"` jobs (task 4.70 (b)).
+  const isBuildFurther =
+    stagedCall.buildFurther === true ||
+    (stagedCall.deps.isBuildFurther !== undefined &&
+      (await stagedCall.deps.isBuildFurther({
+        user: stagedCall.scope.user,
+        chat: stagedCall.scope.chat,
+        ...(stagedCall.scope.turn !== undefined ? { turn: stagedCall.scope.turn } : {}),
+        ...(stagedCall.agent.job !== undefined ? { job: stagedCall.agent.job } : {}),
+        agent: stagedCall.agent,
+      })));
+  if (isBuildFurther) {
+    let preJobEntities = stagedCall.preJobEntities;
+    if (preJobEntities === undefined) {
+      try {
+        const preState = stagedCall.deps.store.headFor(stagedCall.scope.chat, null).state;
+        preJobEntities = new Set(Object.keys(preState.world.entities));
+      } catch {
+        preJobEntities = new Set(Object.keys(base.state.world.entities));
+      }
+    }
+    stagedCall = { ...stagedCall, buildFurther: true, preJobEntities };
+  }
   // Read first on the state as it stands, so the player is asked nothing about a call that cannot be read.
-  const tried = attempt(call, base, asked, new Set());
-  if (tried.unread) return refusal(call, tried, explain);
-  const held = askArgs === undefined ? new Map<number, Held>() : await approved(call, asked, askArgs);
+  const tried = attempt(stagedCall, base, writeOps, new Set());
+  if (tried.unread) return refusal(stagedCall, tried, explain);
+  const held = heldOf(stagedCall, writeOps);
   const skip = new Set(held.keys());
+  // Check if this write is tagged to an earlier turn than the chat's active path head (`4.01-means.md` §5.6, task 4.72 (d)).
+  const laterCtx = laterPathContext(stagedCall.deps.store, stagedCall.scope.chat, stagedCall.scope.turn ?? null);
+  let worldOverwrites: OverwriteHit[] = [];
   // Another call of the turn may be recorded while the player is asked, or at the same moment: the call is worked out again on what it left.
-  const worked = await commit<{ run: Attempt; needsHeld: boolean } | Reply>(call, () => {
-    const missing = call.reply();
-    const now = readingOr(call, missing);
+  const worked = await commit<{ run: Attempt; needsHeld: boolean } | Reply>(stagedCall, () => {
+    const missing = stagedCall.reply();
+    const now = readingOr(stagedCall, missing);
     if (now === null) return { out: missing, draft: null };
-    const run = attempt(call, now, asked, skip);
+    const run = attempt(stagedCall, now, writeOps, skip);
     // If the whole call reads on this same state, what could not be read is what the player held back.
-    const needsHeld = run.unread !== undefined && skip.size > 0 && attempt(call, now, asked, new Set()).unread === undefined;
+    const needsHeld = run.unread !== undefined && skip.size > 0 && attempt(stagedCall, now, writeOps, new Set()).unread === undefined;
+    if (run.unread === undefined && laterCtx !== null) {
+      const headWhole = stagedCall.deps.store.headState(stagedCall.scope.chat).state;
+      worldOverwrites = findWorldOverwrites(stagedCall.deps.env, headWhole, run.draft, laterCtx);
+    }
     return { out: { run, needsHeld }, draft: run.unread ? null : run.draft };
   });
-  if (worked.gone) return unreadable(call, worked.gone);
+  if (worked.gone) return unreadable(stagedCall, worked.gone);
   if (worked.out instanceof Reply) return worked.out;
   const { run, needsHeld } = worked.out;
-  if (run.unread) return needsHeld ? heldRefusal(call, run.unread, asked, held) : refusal(call, run, explain);
+  if (run.unread) return needsHeld ? heldRefusal(stagedCall, run.unread, writeOps, held) : refusal(stagedCall, run, explain);
   const done = worked.done;
   if (done === null) throw new Error("a call worked out in full is recorded");
-  const reply = run.reply;
-  const left: JsonObject[] = [];
-  for (const a of asked) {
-    const why = held.get(a.n);
-    if (why === undefined) provenanceLines(reply, a);
-    else left.push(heldBack(reply, a, why));
+  // Record each beat's hour on the turn ledger when `pass_time` names `beat` (`4.01-means.md` §4.8, task 4.65 (e)).
+  if (run.draft.beats.length > 0 && run.draft.base.turn !== null && stagedCall.deps.recordBeatHour !== undefined) {
+    for (const b of run.draft.beats) {
+      await stagedCall.deps.recordBeatHour(stagedCall.scope.user, run.draft.base.turn.id, b.beat, recordedHourText(run.draft.base, b.clock, done.state));
+    }
   }
+  // Record each staged beat/table spot on the turn ledger (`4.01-means.md` §4.9, task 4.68 (b)).
+  if (run.draft.stagedSpots.length > 0 && run.draft.base.turn !== null && stagedCall.deps.recordSpot !== undefined) {
+    for (const s of run.draft.stagedSpots) {
+      await stagedCall.deps.recordSpot(stagedCall.scope.user, run.draft.base.turn.id, s.kind, s.key, s.spot, s.beat ?? null);
+    }
+  }
+  // Clear `begun` delivery markers on the turn ledger once `deliver` completes them (task 4.69 (g)).
+  if (run.draft.finishedDeliveries.length > 0 && stagedCall.deps.finishBegunDelivery !== undefined) {
+    for (const ref of new Set(run.draft.finishedDeliveries)) {
+      await stagedCall.deps.finishBegunDelivery(stagedCall.scope.user, stagedCall.scope.chat, ref);
+    }
+  }
+  const reply = run.reply;
+  if (laterCtx !== null && worldOverwrites.length > 0) {
+    await reportOverwrites(reply, worldOverwrites, {
+      user: stagedCall.scope.user,
+      writerTurn: laterCtx.writerTurn,
+      who: stagedCall.agent.key ?? stagedCall.agent.definition,
+      record: stagedCall.deps.recordOverwrittenLater,
+    });
+  }
+  const left: JsonObject[] = [];
   const added = new Map<number, JsonObject>();
   const short = new Map<number, JsonObject>();
   for (const [n, after] of run.afters) {
     added.set(n, after.add(done.state));
     if (after.receipt !== undefined) short.set(n, after.receipt(done.state));
   }
-  return answerDraft(run.draft, done, reply, { operations: left, added, short, sent: asked.map((a) => a.args) });
+  for (const a of asked) {
+    if (isWorldNearLook(a.def.name, a.args)) {
+      const res = await runWorldNear(stagedCall, run.draft.base, a);
+      const near = renderNear(reply, stagedCall.lines, res, { n: a.n, op: a.def.name, nearOnly: true });
+      left.push({ n: a.n, op: a.def.name, applied: false, near });
+      continue;
+    }
+    const why = held.get(a.n);
+    if (why === undefined) {
+      const { kind: impKind, box: impBox } = provenanceLines(reply, stagedCall, a, stagedCall.agent.definition);
+      let nearRes: NearResult | undefined;
+      if (isWorldMakingOp(a.def.name, a.args)) {
+        nearRes = await runWorldNear(stagedCall, run.draft.base, a);
+        const near = renderNear(reply, stagedCall.lines, nearRes, { n: a.n, op: a.def.name, nearOnly: false });
+        if (nearRes.stands.length > 0 || nearRes.bears.length > 0 || nearRes.loreUnindexed === true) {
+          added.set(a.n, { ...(added.get(a.n) ?? {}), near });
+        }
+      }
+      if (a.prov.source?.from === "improvised" && stagedCall.deps.improvise !== undefined) {
+        const rec = run.draft.recorded.find((r) => r.n === a.n);
+        const rows = rec === undefined ? [] : rec.inputs.map((i) => done.rows[i]).filter((r): r is ChangeRow => r !== undefined && r.applied);
+        const primary = rows[0];
+        if (primary !== undefined) {
+          const { what, target } = worldImprovisedTarget(a, rec?.made, rows);
+          const byKey = stagedCall.agent.plays !== undefined ? `character:${stagedCall.agent.plays}` : stagedCall.agent.definition;
+          await stagedCall.deps.improvise.record({
+            user: stagedCall.scope.user,
+            chat: stagedCall.scope.chat,
+            turn: stagedCall.scope.turn ?? "",
+            id: primary.id,
+            changeIds: rows.map((r) => r.id),
+            op: a.def.name,
+            lane: a.lane,
+            kind: impKind,
+            box: impBox,
+            what,
+            who: sessionDisplayName({ key: byKey, definition: stagedCall.agent.definition, plays: stagedCall.agent.plays ?? null }),
+            byKey,
+            near: summarizeNear(nearRes),
+            target,
+          });
+        }
+      }
+    } else {
+      left.push(heldBack(reply, a, why));
+    }
+  }
+  return answerDraft(run.draft, done, reply, { operations: left, added, short, sent: writeOps.map((a) => a.args) });
+}
+
+async function applyLanes(args: JsonObject, call: Call): Promise<readonly CallLane[]> {
+  if (args.trial === true || (typeof args.trial === "string" && args.trial.trim() !== "")) return [];
+  let stagedCall = call.wakingWindow !== undefined ? { ...call, wakingWindow: undefined } : call;
+  const first = stagedCall.reply();
+  const asked = readCall(args, stagedCall, first);
+  if (asked === null) return [];
+  const writing = asked.filter((a) => !isWorldNearLook(a.def.name, a.args));
+  if (writing.length === 0) return [];
+  const base = readingOr(stagedCall, first);
+  if (base === null) return [];
+  await prepareBases(stagedCall, writing);
+  const beatHours = await prepareStage(stagedCall, writing);
+  if (beatHours !== undefined) stagedCall = { ...stagedCall, beatHours };
+  const begunDeliveries = await prepareDeliveries(stagedCall, writing);
+  if (begunDeliveries !== undefined) stagedCall = { ...stagedCall, begunDeliveries };
+  const tried = attempt(stagedCall, base, writing, new Set());
+  if (tried.unread) return [];
+  const lanes = [...new Set(writing.map((a) => a.lane))];
+  return lanes.map((lane) => ({ lane, args: { operations: writing.filter((a) => a.lane === lane).map((a) => a.args) as JsonValue[] } }));
 }
 
 async function applyOperations(args: JsonObject, call: Call): Promise<Reply> {
+  const { trial: rawTrial, ...rest } = args;
+  const trial = rawTrial === true || (typeof rawTrial === "string" && rawTrial.trim() !== "") ? (typeof rawTrial === "string" ? rawTrial.trim() : true) : undefined;
   const first = call.reply();
-  const asked = readCall(args, call, first);
+  const asked = readCall(rest, call, first);
   if (asked === null) return first;
   // A name not there may be made by an operation earlier in this same call; the operation that could not read it takes what it takes,
   // and says what more its own `explain` gives.
@@ -401,16 +763,18 @@ async function applyOperations(args: JsonObject, call: Call): Promise<Reply> {
     takesLine(reply, a.def, a.args);
     a.def.explain?.(reply, a.n, a.args, reading);
   };
-  return runOperations(call, asked, (mine) => ({ operations: mine.map((a) => a.args) as JsonValue[] }), explain);
+  return runOperations({ ...call, ...(trial !== undefined ? { trial } : {}), rawArgs: rest }, asked, explain);
 }
 
 export const WORLD_APPLY: ToolSpec = {
   name: "world_apply",
   family: "state",
   tier: "write",
+  right: "records.world",
   // The schema holds what the check before the tool can fail on: the list, each operation's name and what its kind needs, and the choices of precision, standing and source. An argument an operation does not read is said in the answer, never refused.
-  properties: { operations: { type: "array", minItems: 1, items: OPERATION_ITEM } },
+  properties: { operations: { type: "array", minItems: 1, items: OPERATION_ITEM }, trial: TRIAL_WRITE_ARG },
   required: ["operations"],
   example: { operations: [OPERATIONS[2]?.example ?? {}, OPERATIONS[5]?.example ?? {}] },
+  lanes: applyLanes,
   run: applyOperations,
 };

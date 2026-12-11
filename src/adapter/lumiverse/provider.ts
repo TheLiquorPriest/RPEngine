@@ -87,8 +87,8 @@ export interface ProviderDeps {
   models: OwnerPass;
   /** The connection a request with no tag is passed on to; null for RPH's default. */
   passConnection(): string | null;
-  /** A passed request's failure in the shipped file's words (`guidance/.prompts/reply-errors.md`, key `pass-<code>`, `{{detail}}`), read at each failure; the key alone where the file has no line for it. */
-  passWords(key: string, fields: { detail?: string }): Promise<string>;
+  /** A passed request's failure in the shipped file's words (`guidance/.prompts/reply-errors.md`, key `pass-<code>`, `{{detail}}`, `is.<kind>`), read at each failure; the key alone where the file has no line for it. */
+  passWords(key: string, fields: { detail?: string; is?: Record<string, true> }): Promise<string>;
   /** For a reply asked for whole: milliseconds after its arrival at which its turn is stopped with what it has, below Lumiverse's ten minutes (the door's settings). */
   holdMs(): number;
   /** RPE's check of the lore in a prompt, where the extension applied its own verdict (`lore-check.ts`). */
@@ -124,7 +124,8 @@ const usageOf = (u: PassUsage): Usage => ({ prompt_tokens: u.input, completion_t
 
 /** Why a passed request has no answer, in the shipped file's words: `pass-no-connection`, `pass-not-carried`, `pass-stopped`, `pass-provider`. */
 function passWords(deps: ProviderDeps, e: PassError): Promise<string> {
-  return deps.passWords(`pass-${e.code}`, e.detail ? { detail: e.detail } : {});
+  const is: Record<string, true> | undefined = e.failure === undefined ? undefined : { [e.failure === "too-long" ? "tooLong" : e.failure]: true };
+  return deps.passWords(`pass-${e.code}`, { ...(e.detail ? { detail: e.detail } : {}), ...(is !== undefined ? { is } : {}) });
 }
 
 /** What the server gives the endpoint of a request: its body as parsed (on a worker when large), and the lift of its idle bound for an answer that sends nothing until it is done. */

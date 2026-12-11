@@ -1,0 +1,42 @@
+# What is laid before the Assistant. Sizes are inherited from _all/context.yml.
+# ALL-AGENTS.md speaks to the agents of a turn: what of it the Assistant needs is in its own system prompt.
+reads:
+  ALL-AGENTS: "off"
+  rules: "on"
+  AGENTS: "on"
+  WORLD: "on"
+  SIMULATION: "on"
+
+as:
+  # A thread on the Assistant page: talk:gate tells thread from job, world:spot gives the spot the scene stands in
+  # (in place of the scene in full), and story:brief gives the story overview.
+  talk:
+    given:
+      "talk:gate": "on"
+      "world:spot": "on"
+      "story:brief": "on"
+  # A job the user started from the Jobs page or from a thread: same start as a talk, with talk:gate saying it is a job.
+  job:
+    given:
+      "talk:gate": "on"
+      "world:spot": "on"
+      "story:brief": "on"
+  # A helper piece started by the Assistant with task in a thread: works from its brief and attachments alone.
+  helper:
+    given:
+      "*": "off"
+  # A helper piece started by the Assistant with task inside a job: works from its brief and attachments alone.
+  job-helper:
+    given:
+      "*": "off"
+  # A fork of the Assistant: inherits the caller's request as it stands, then its brief.
+  fork:
+    given:
+      "*": "off"
+
+for:
+  # Trying a stopped turn first (assistant.tryFirst): talk:gate says it is a job; turn:halted(<turn>) is attached by name with the start.
+  mend-turn:
+    given:
+      "*": "off"
+      "talk:gate": "on"

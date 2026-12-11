@@ -27,9 +27,9 @@
 //     the lane offers a talk of a chat and a talk of no chat, and calls a tool there by its name as RPH would; read its answer, its
 //     receipt (`details.receipt`) and what it changed (`test/assistant/chats.test.ts`).
 
-import type { AgentRef, HostTool, JsonObject, JsonValue, LayerLevel, RunScope, ToolResult, ToolTier } from "rp-harness/contract";
+import type { AgentRef, HostTool, JsonObject, JsonSchema, JsonValue, LayerLevel, RunScope, ToolResult, ToolTier } from "rp-harness/contract";
 import type { App, AssistantServices } from "../app";
-import { described, oneOf, Reply, TEXT } from "../iface/kit";
+import { described, OBJECT, oneOf, Reply, TEXT } from "../iface/kit";
 import { type GuidanceFiles, Lines, toolText, type ToolText } from "../iface/texts";
 import type { Turns } from "../turn/lane";
 import type { AssistantSettings } from "./settings";
@@ -77,6 +77,10 @@ export interface AssistantCall {
   callId: string;
   signal: AbortSignal;
   tool: string;
+  /** For a tool that declares `right`: the caller's resolved state of that right in `permissions.yml` (`ToolCtx.right`). */
+  right?: string;
+  /** True when called by a company agent (a turn or company job) rather than the user's Assistant desk. */
+  company: boolean;
   /** The family's answers' lines. */
   lines: Lines;
   /** An answer in the family's lines. */
@@ -88,11 +92,21 @@ export interface AssistantCall {
 /** An Assistant tool as code holds it: everything but its words. */
 export interface AssistantSpec {
   name: string;
+  /** Tool-search family override where the tool sits in a different family than its file's answers part (e.g. `turn-reads`). */
+  family?: string;
   tier: ToolTier;
   /** Where it acts: `chat` (it takes and needs a chat), `level` (it takes a level and a chat; a character's or a chat's level needs the chat); absent, neither. */
   at?: "chat" | "level";
   /** A tool that destroys or stops: on the Assistant's lane (`ASSISTANT_LANE`), so in a job of his its call waits for his word. */
   asks?: true;
+  /** The right in `permissions.yml` that gates this tool (`HostTool.right`). */
+  right?: string;
+  /** Its answer is something it read (`HostTool.reading`). Defaults to true for read-tier tools. */
+  reading?: boolean;
+  /** The schema of the structured `data` every non-error answer carries (`HostTool.dataSchema`); defaults to `{ type: "object" }`. */
+  dataSchema?: JsonSchema;
+  /** Set explicitly on tools that only read, so a call interrupted by a restart replays automatically (`HostTool.replay`). */
+  replay?: "safe";
   /** Its own arguments' schemas, with no description: each argument's words are in the tool's file. `chat` and `level` are the kit's. */
   properties: Record<string, JsonObject>;
   required: readonly string[];
@@ -139,6 +153,7 @@ interface Making {
   lines: Lines;
   deps: AssistantDeps;
   settings: AssistantSettings;
+  company: boolean;
 }
 
 function isObject(value: JsonValue): value is JsonObject {
@@ -151,11 +166,15 @@ function assistantTool(spec: AssistantSpec, text: ToolText, made: Making): HostT
   const kitWords = Object.fromEntries((["chat", "level"] as const).flatMap((arg) => (Object.hasOwn(properties, arg) ? [[arg, made.kit.line(`arg_${arg}`) ?? ""]] : [])));
   return {
     name: spec.name,
-    family: made.family,
+    family: spec.family ?? made.family,
     tier: spec.tier,
+    ...(spec.reading ?? spec.tier === "read" ? { reading: true as const } : {}),
     ...(spec.asks === true ? { lane: ASSISTANT_LANE } : {}),
+    ...(spec.right !== undefined ? { right: spec.right } : {}),
     description: text.description,
     parameters: described(properties, spec.required, { ...text, arguments: { ...kitWords, ...text.arguments } }),
+    dataSchema: spec.dataSchema ?? OBJECT,
+    ...(spec.replay !== undefined ? { replay: spec.replay } : {}),
     async run(args: JsonValue, ctx): Promise<ToolResult> {
       const given = isObject(args) ? args : {};
       const { chat: named, level: asked, ...own } = given;
@@ -163,7 +182,7 @@ function assistantTool(spec: AssistantSpec, text: ToolText, made: Making): HostT
       const level: LayerLevel | null = spec.at !== "level" ? null : (LEVELS as readonly JsonValue[]).includes(asked ?? null) ? (asked as LayerLevel) : chat !== null ? "chat" : "global";
       // A tool that needs a chat, in a thread of no chat that named none: said in the kit's words, nothing read or written.
       if (chat === null && (spec.at === "chat" || level === "character" || level === "chat")) return new Reply(made.kit).line("needs_chat", { tool: spec.name }).fail().result();
-      const call: AssistantCall = { scope: ctx.scope, chat, level, agent: ctx.agent, callId: ctx.callId, signal: ctx.signal, tool: spec.name, lines: made.lines, reply: () => new Reply(made.lines), deps: made.deps, settings: made.settings };
+      const call: AssistantCall = { scope: ctx.scope, chat, level, agent: ctx.agent, callId: ctx.callId, signal: ctx.signal, tool: spec.name, ...(ctx.right !== undefined ? { right: ctx.right } : {}), company: made.company, lines: made.lines, reply: () => new Reply(made.lines), deps: made.deps, settings: made.settings };
       try {
         return (await spec.run(spec.at === undefined ? given : own, call)).result();
       } catch (error) {
@@ -178,14 +197,24 @@ function assistantTool(spec: AssistantSpec, text: ToolText, made: Making): HostT
 }
 
 /** Every family's tools, each with its words from its file in force at the thread's levels; one whose file is switched off is not offered. */
-export async function familyTools(families: readonly AssistantFamily[], deps: AssistantDeps, files: GuidanceFiles, settings: AssistantSettings): Promise<HostTool[]> {
+export async function familyTools(
+  families: readonly AssistantFamily[],
+  deps: AssistantDeps,
+  files: GuidanceFiles,
+  settings: AssistantSettings,
+  options?: { company?: boolean; onlyFamily?: string },
+): Promise<HostTool[]> {
   const kit = linesOf(await files.read("prompts", KIT_PART), KIT_PART);
+  const company = options?.company === true;
+  const onlyFamily = options?.onlyFamily;
   const out: HostTool[] = [];
   for (const family of families) {
     const lines = linesOf(await files.read("prompts", answersPart(family.name)), answersPart(family.name));
     for (const spec of family.tools) {
+      const effectiveFamily = spec.family ?? family.name;
+      if (onlyFamily !== undefined && effectiveFamily !== onlyFamily) continue;
       const file = await files.read("tools", spec.name);
-      if (file !== undefined) out.push(assistantTool(spec, toolText(file, `.tools/${spec.name}.md`), { family: family.name, kit, lines, deps, settings }));
+      if (file !== undefined) out.push(assistantTool(spec, toolText(file, `.tools/${spec.name}.md`), { family: family.name, kit, lines, deps, settings, company }));
     }
   }
   return out;

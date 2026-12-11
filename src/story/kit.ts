@@ -11,6 +11,8 @@ import { placeOfEntity } from "../engine/scope";
 import { writtenTime } from "../engine/time";
 import { type AreaCall, type AreaSpec, type AreaWords, type LastUseKeeper, Reply, type Writes } from "../iface/kit";
 import type { ReceiptKeeper } from "../iface/receipt";
+import type { NearLookPort } from "../iface/near";
+import type { ImprovisePort } from "../iface/improvise";
 import { nearestOf } from "../iface/reading";
 import { type Fields, type GuidanceFiles, Lines, textOf } from "../iface/texts";
 import { clockRecorded, JoinedTurnError, type Store, StoreInputError, type StoreState, type TreeView } from "../store";
@@ -71,6 +73,12 @@ export interface StoryDeps {
   tokens?: (text: string) => number;
   /** Milliseconds since 1970, for a row's time; `Date.now` when absent. */
   now?: () => number;
+  /** Four-source look before making (`near: true` and post-make near list across world, caller-visible lore, story, and chat; task 4.66 (a)). */
+  nearLook?: NearLookPort;
+  /** The chat's improvising boxes and non-blocking improvised item recorder (`4.01-tasks.md` §4.67). */
+  improvise?: ImprovisePort;
+  /** Records a write that overwrote a value set by a later turn (`TurnLedgerStore.recordOverwrittenLater`, task 4.72 (d)). */
+  recordOverwrittenLater?: (user: string, turn: string, entry: { who: string; turn: string; what: string; was?: string }) => Promise<void> | void;
 }
 
 /** One call of a story tool. */
@@ -218,11 +226,14 @@ export function allSpans(record: StoryRecord): Map<string, Span> {
   return new Map([...record.spans("chapter"), ...record.spans("scene")]);
 }
 
-/** The names an item involves: its `who`, a list or one name. */
+/** The names an item involves: its `who` (a list or one name) and its `by` (who took on a commitment thread). */
 export function namesOf(item: StoryItem): string[] {
+  const out: string[] = [];
   const who = item.fields.who;
-  if (typeof who === "string") return [who];
-  return Array.isArray(who) ? who.filter((w): w is string => typeof w === "string") : [];
+  if (typeof who === "string") out.push(who);
+  else if (Array.isArray(who)) for (const w of who) if (typeof w === "string") out.push(w);
+  if (typeof item.fields.by === "string" && item.fields.by.trim() !== "" && !out.includes(item.fields.by)) out.push(item.fields.by);
+  return out;
 }
 
 /** The tree a call reads: at its turn (a job's own, with its own writes on top), or at the chat's head when it has none. */

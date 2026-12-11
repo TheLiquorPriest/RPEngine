@@ -8,13 +8,13 @@
 // pruning, told first exactly what will go and what stays, then taken on his yes. What RPE refuses is shown in its words.
 
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { BackupShown, ChatKeepingReply, ChatStorageRow, SettingView, StandingKept, StorageKindRow, StoragePruneAsk, TidyRun, WindowKept } from "../../../shared/api";
+import type { BackupShown, ChatKeepingReply, ChatStorageRow, EarlierStoreKept, SettingView, StandingKept, StorageKindRow, StoragePruneAsk, TidyRun, WindowKept } from "../../../shared/api";
 import { useApp } from "../../app";
 import { Badge, Banner, Button, Disclosure, PageHeader, Row, Section } from "../../../frontend/components";
 import type { PageEntry } from "../../page-entry";
 import { useUiSetting } from "../../ui-settings";
 import { bytesWords, counted, when } from "../../words";
-import { type MakingBackup, NO_STORAGE, type PruneShown, type StorageControl, storageCalls, storageControl, type StorageShown } from "./model";
+import { type CompactShown, type MakingBackup, NO_STORAGE, type PruneShown, type StorageControl, storageCalls, storageControl, type StorageShown } from "./model";
 import { valueWords } from "../settings/model";
 import { useSettingMap } from "../settings/names";
 import { skippedWords } from "../../../shared/backup-words";
@@ -162,7 +162,7 @@ function StandingLine(props: { session: StandingKept }) {
   const waiting = w === null ? null : waits.length === 0 ? "nothing waits for it" : waits.join("; ");
   return (
     <li class="rpe-entry" data-standing={s.session}>
-      <Row k={s.key ?? s.session} v={bytesWords(s.bytes)} sub={`${bytesWords(s.database)} of it its database · ${counted(s.stretches ?? 0, "stretch", "stretches")}`} />
+      <Row k={s.key ?? s.session} v={bytesWords(s.bytes)} sub={`${s.database > 0 ? `${bytesWords(s.database)} of it its database` : "stored in the chat's database"} · ${counted(s.stretches ?? 0, "stretch", "stretches")}`} />
       <p class="rpe-meta">
         {last}
         {waiting === null ? "" : ` · ${waiting}`}
@@ -191,9 +191,66 @@ function WindowLine(props: { window: WindowKept; folder: string; onPrune(ask: St
   );
 }
 
-/** What a chat keeps beyond its turns: its standing sessions, said plainly to live as long as it, and its windows, each with its own press. */
-function KeepingSection(props: { chat: string; folder: string; keeping: ChatKeepingReply | null; problem: string | null; onPrune(ask: StoragePruneAsk, title: string): void }) {
+/** An earlier per-session database (`sessions/<id>/rph.sqlite`): what became of carrying it into the chat's database. */
+function EarlierStoreLine(props: { store: EarlierStoreKept }) {
+  const { store } = props;
+  const { state } = store;
+  const inside = [...(store.sessions.length > 0 ? [`sessions: ${store.sessions.join(", ")}`] : []), ...(store.keys.length > 0 ? [`standing: ${store.keys.join(", ")}`] : [])].join(" · ");
+  let badge: ReturnType<typeof Badge>;
+  let detail: string;
+  if ("carried" in state) {
+    badge = <Badge tone={state.inPart ? "warn" : "pos"}>{state.inPart ? "Carried in part" : "Carried"}</Badge>;
+    const extras = [
+      `carried ${when(state.carried)}`,
+      ...(state.namedChat ? [`named chat ${state.namedChat}`] : []),
+      ...(state.inPart ? [state.inPart.cause ? `${state.inPart.code}: ${state.inPart.cause}` : state.inPart.code] : []),
+    ];
+    detail = extras.join(" · ");
+  } else if ("uncarried" in state) {
+    badge = <Badge tone="warn">Uncarried</Badge>;
+    detail = state.uncarried.cause ? `${state.uncarried.code}: ${state.uncarried.cause}` : state.uncarried.code;
+  } else if ("forgotten" in state) {
+    badge = <Badge>Forgotten</Badge>;
+    detail = `forgotten ${when(state.forgotten)}`;
+  } else {
+    badge = <Badge>Duplicate</Badge>;
+    detail = `duplicate of ${state.duplicate.of} · written ${when(state.duplicate.written)}`;
+  }
+  return (
+    <li class="rpe-entry" data-earlier-store={store.session}>
+      <Row k={store.session} v={bytesWords(store.bytes)} sub={inside === "" ? store.path : `${store.path} · ${inside}`} />
+      <p class="rpe-meta">{detail}</p>
+      <div class="lre-inline rpe-wrap">{badge}</div>
+    </li>
+  );
+}
+
+/** Compacting a chat's database (`VACUUM`) result or error banner. */
+function CompactStatus(props: { compacting: CompactShown | null }) {
+  const { compacting } = props;
+  if (compacting === null) return null;
+  if (compacting.problem !== null) return <p class="rpe-meta" data-compact-problem>{compacting.problem}</p>;
+  const res = compacting.result;
+  if (res === null) return compacting.busy ? <p class="rpe-meta">Compacting chat database…</p> : null;
+  if ("bytes" in res) {
+    const freed = Math.max(0, res.bytes.before - res.bytes.after);
+    return (
+      <p class="rpe-meta" data-compact-done>
+        Compacted: {bytesWords(res.bytes.before)} to {bytesWords(res.bytes.after)} ({freed === 0 ? "already compact" : `freed ${bytesWords(freed)}`}).
+      </p>
+    );
+  }
+  if (res.refused === "working") {
+    const who = [...res.sessions, ...res.jobs].join(", ");
+    return <p class="rpe-meta" data-compact-refused>Could not compact while work is under way{who === "" ? "" : ` (${who})`}.</p>;
+  }
+  return <p class="rpe-meta" data-compact-refused>This chat has no database yet.</p>;
+}
+
+/** What a chat keeps beyond its turns: its database, earlier per-session stores, standing sessions, and windows. */
+function KeepingSection(props: { chat: string; folder: string; keeping: ChatKeepingReply | null; problem: string | null; compacting: CompactShown | null; onPrune(ask: StoragePruneAsk, title: string): void; onCompact?(chat: string): void }) {
   const { keeping } = props;
+  const carriedEarlier = keeping?.earlierStores.filter((e) => !("uncarried" in e.state)) ?? [];
   return (
     <Section title={`What ${props.folder} keeps beyond its turns`} id="keeping">
       {props.problem === null ? null : (
@@ -207,9 +264,48 @@ function KeepingSection(props: { chat: string; folder: string; keeping: ChatKeep
         ) : null
       ) : (
         <div class="lre-stack" data-keeping={props.chat}>
+          <h3 class="lre-section-title">Chat database</h3>
+          {keeping.database === null ? (
+            <p class="lre-muted rpe-line">This chat has no database file yet.</p>
+          ) : (
+            <div class="lre-stack" data-chat-db>
+              <Row
+                k={keeping.database.path}
+                v={bytesWords(keeping.database.bytes)}
+                sub={keeping.database.wal > 0 ? `includes ${bytesWords(keeping.database.wal)} write-ahead log` : undefined}
+              />
+              {props.onCompact === undefined ? null : (
+                <div class="lre-inline">
+                  <Button size="sm" variant="ghost" busy={props.compacting?.busy === true && props.compacting.chat === props.chat} onClick={() => props.onCompact?.(props.chat)}>
+                    Compact database
+                  </Button>
+                </div>
+              )}
+              <CompactStatus compacting={props.compacting?.chat === props.chat ? props.compacting : null} />
+            </div>
+          )}
+          <h3 class="lre-section-title">Earlier per-session databases</h3>
+          {keeping.earlierStores.length === 0 ? (
+            <p class="lre-muted rpe-line">This chat keeps no earlier per-session databases.</p>
+          ) : (
+            <>
+              <ul class="rpe-plain lre-stack">
+                {keeping.earlierStores.map((e) => (
+                  <EarlierStoreLine key={e.session} store={e} />
+                ))}
+              </ul>
+              {carriedEarlier.length === 0 ? null : (
+                <div class="lre-inline">
+                  <Button size="sm" variant="danger" onClick={() => props.onPrune({ what: "earlier-stores", chat: props.chat }, `Carried earlier databases of ${props.folder}`)}>
+                    Prune carried earlier databases
+                  </Button>
+                </div>
+              )}
+            </>
+          )}
           <h3 class="lre-section-title">Standing sessions</h3>
           <p class="rpe-meta" data-standing-note>
-            A standing session lives as long as its chat. Its record, the words waiting for it and the windows it kept are in its database. No prune and no setting takes it, and it cannot be removed on its own yet: it goes only when you prune what is left of the chat once Lumiverse has deleted it.
+            A standing session lives as long as its chat. Its record, the words waiting for it and the windows it kept live in the chat's database. No prune and no setting takes it, and it cannot be removed on its own yet: it goes only when you prune what is left of the chat once Lumiverse has deleted it.
           </p>
           {keeping.standing.length === 0 ? <p class="lre-muted rpe-line">This chat has no standing session.</p> : null}
           <ul class="rpe-plain lre-stack">
@@ -240,6 +336,7 @@ function KeepingSection(props: { chat: string; folder: string; keeping: ChatKeep
 const ITEM_WORDS: Readonly<Record<string, { unit: string; label: string | null }>> = {
   suggestions: { unit: "decided suggestion", label: "Decided suggestions past the number kept" },
   "note-versions": { unit: "note version", label: "Note versions past how far back they are kept" },
+  "earlier-store": { unit: "earlier database", label: null },
   "chat-rows": { unit: "database row", label: null },
   "derived-rows": { unit: "database row", label: null },
   "empty-folder": { unit: "empty folder", label: null },
@@ -249,6 +346,7 @@ const ITEM_WORDS: Readonly<Record<string, { unit: string; label: string | null }
 const EMPTY: Readonly<Record<StoragePruneAsk["what"], string>> = {
   turns: "Nothing would go: nothing is old enough, or every turn and open session is still in use.",
   sessions: "Nothing would go: every session of the chat is open or in use.",
+  "earlier-stores": "Nothing would go: no carried earlier database stays on disk (uncarried stores are always kept untouched).",
   chat: "Nothing would go: nothing of the deleted chat is left.",
   window: "Nothing would go: the window holds no file.",
   backup: "Nothing would go.",
@@ -287,7 +385,7 @@ function SessionsKept(props: { kept: number | null }) {
 }
 
 /** What a place of a plan is, said before its path where its path does not say it. */
-const ITEM_WHAT: Readonly<Record<string, string>> = { session: "A session's files", "standing-session": "A standing session, its record whole", window: "A shared window", chat: "The rest of the chat's folder" };
+const ITEM_WHAT: Readonly<Record<string, string>> = { session: "A session's files", "earlier-store": "An earlier session's database", "standing-session": "A standing session, its record whole", window: "A shared window", chat: "The rest of the chat's folder" };
 
 /** What the prune asked for leaves, or takes for good, said plainly beside what it would take. */
 function PruneWords(props: { what: StoragePruneAsk["what"]; items: readonly { kind: string }[] }) {
@@ -306,6 +404,11 @@ function PruneQuestion(props: { prune: PruneShown; onConfirm(): void; onDismiss(
       <div class="lre-stack" data-prune>
         {prune.problem === null ? null : <span data-prune-problem>{prune.problem}</span>}
         {plan === null ? null : <SessionsKept kept={plan.sessionsKept} />}
+        {plan?.spared && plan.spared.length > 0 ? (
+          <p class="rpe-meta" data-prune-spared>
+            Spared: {plan.spared.map((s) => `${s.session} (${s.why === "working" ? `work under way${s.sessions.length > 0 ? `: ${s.sessions.join(", ")}` : ""}` : s.why})`).join("; ")}.
+          </p>
+        ) : null}
         {plan === null || prune.done !== null ? null : <PruneWords what={prune.ask.what} items={plan.items} />}
         {plan === null ? (
           prune.busy ? (
@@ -416,6 +519,7 @@ export interface StorageViewProps {
   onNotes(chat: string | null): void;
   /** Shows what a chat keeps beyond its turns (null: none). */
   onKeeping(chat: string | null): void;
+  onCompact?(chat: string): void;
   onOpenFile(chat: string, path: string): void;
   onPrune(ask: StoragePruneAsk, title: string): void;
   onConfirm(): void;
@@ -466,7 +570,7 @@ export function StorageView(props: StorageViewProps) {
           </Button>
         ) : null}
       </Section>
-      {shown.kept === null ? null : <KeepingSection chat={shown.kept} folder={totals?.chats.find((c) => c.chat === shown.kept)?.folder ?? shown.kept} keeping={shown.keeping} problem={shown.keepingProblem} onPrune={props.onPrune} />}
+      {shown.kept === null ? null : <KeepingSection chat={shown.kept} folder={totals?.chats.find((c) => c.chat === shown.kept)?.folder ?? shown.kept} keeping={shown.keeping} problem={shown.keepingProblem} compacting={shown.compacting} onPrune={props.onPrune} onCompact={props.onCompact} />}
       {shown.chat === null ? null : (
         <Section title="The notes agents lean on" id="notes">
           {shown.notesProblem === null ? null : (
@@ -527,6 +631,7 @@ export function StoragePage() {
       onSetting={(key) => app.go({ page: "settings", chat: app.route.get().chat ?? null, at: [key] })}
       onMore={() => control?.more()}
       onKeeping={(chat) => control?.keeping(chat)}
+      onCompact={(chat) => control?.compact(chat)}
       onNotes={(chat) => control?.notes(chat)}
       onOpenFile={(chat, path) => app.go({ page: "files", chat, at: [path] })}
       onPrune={(ask, title) => control?.ask(ask, title)}

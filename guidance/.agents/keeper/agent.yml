@@ -1,0 +1,8 @@
+# The Keeper: head of the Keeper lane (`4.01.md`, section 3).
+description: "The head of the Keeper lane: keeps the story's record true to what the replies established, tells each person what they are owed of what they lived, and runs the cast's upkeep."
+tier: "head"
+lane: "record"
+# One standing session of the chat, keyed `keeper`, keeping story continuity and cast upkeep across turns.
+standing: true
+hearsAtWork: true
+enabled: true

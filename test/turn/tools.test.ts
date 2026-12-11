@@ -20,7 +20,7 @@ afterEach(async () => {
 /** A bed whose chat plays `doc`, kept by the store, from before its first turn. */
 async function worldBed(doc: WorldDoc, options: TurnBedOptions): Promise<TurnBed> {
   // The reminder of writes that name no source would ask for calls these tests do not script.
-  const b = await openTurnBed({ off: ["rules/unsourced"], ...options });
+  const b = await openTurnBed({ legacyAuthor: true,  off: ["rules/unsourced"], ...options });
   beds.push(b);
   await playsWorld(b, doc);
   return b;

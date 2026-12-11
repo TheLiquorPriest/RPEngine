@@ -24,6 +24,7 @@ import { Working } from "../engine/working";
 import { followOf } from "../packs/castlife/core/routines";
 import { fighterOf, fightsOf } from "../packs/combat/core/model";
 import { statusOf } from "../packs/economy/core/model";
+import { promiseOf as readPromiseOf, type PromiseMark } from "../places/fold";
 import { clockRecorded } from "../store/blank";
 import { type ChangeInput, type ChangeRow, JoinedTurnError, type Lane, StoreInputError, type StoreState } from "../store/types";
 import type { FoldEnv } from "../store/fold";
@@ -89,10 +90,21 @@ export class Draft {
   reply: Reply | null = null;
   /** The last handler of the engine's that threw while this draft was worked out: a fault, which the answer says is one. */
   fault: { op: string; error: unknown } | null = null;
+  /** Beats named by `pass_time` operations in this draft, paired with the exact clock reached by each. */
+  readonly beats: { beat: string; clock: number }[] = [];
+  /** Spots staged by `stage` operations in this draft, to record on the turn ledger after commit. */
+  readonly stagedSpots: { kind: "beat" | "table"; key: string; spot: string; beat?: string }[] = [];
+  /** Promise refs whose `begun` delivery marker was completed in this draft, to clear on the ledger after commit. */
+  readonly finishedDeliveries: string[] = [];
+  /** Pending Promise marks written or cleared during this draft, so later ops in the same call see them. */
+  private readonly pendingPromises = new Map<string, PromiseMark | null>();
+  /** Chance draws/checks rolled during this draft (e.g., `act` checks not emitted as separate `engine.check` events). */
+  readonly draws: { op: string; what: string; result: string; at?: string }[] = [];
 
   constructor(
     readonly base: Reading,
     readonly call: Call,
+    readonly trialSeed?: { seed: string; callIndex: number },
   ) {
     this.w = new Working(base.registry, base.doc, base.state.world);
     this.storeState = { horizon: horizonOf(call.deps.env, base.state).map((h) => h.at) };
@@ -103,6 +115,17 @@ export class Draft {
     return this.base.over({ ...this.base.state, world: this.w.state }, this.w.ctx);
   }
 
+  /** The Promise mark currently standing on `ref` in this draft (reflecting earlier ops in the same call). */
+  promiseOf(ref: string): PromiseMark | null {
+    if (this.pendingPromises.has(ref)) return this.pendingPromises.get(ref) ?? null;
+    return readPromiseOf(this.base.state, ref);
+  }
+
+  /** Records a Promise mark change in this draft's in-memory overlay so subsequent ops in the same call see it. */
+  setPromiseMark(ref: string, mark: PromiseMark | null): void {
+    this.pendingPromises.set(ref, mark);
+  }
+
   /**
    * Moves the clock to `to` on the working copy and runs over the span what the world's own records arrange (`standingRun`): pay,
    * bills, standing payments and the rest that a record of the world carries out. A handler that throws is met as in `applyAll`: the copy
@@ -111,7 +134,7 @@ export class Draft {
   runStanding(n: number, to: number, first?: (move: ClockEvent) => LedgerEvent): StandingResult | Rejection {
     const mark = this.w.lightMark();
     try {
-      return standingRun(this.base.registry, this.w, to, { runSeed: this.seed(n), cause: "advance", ...(first !== undefined ? { first } : {}) });
+      return standingRun(this.base.registry, this.w, to, { runSeed: this.spanSeed(), cause: "advance", ...(first !== undefined ? { first } : {}) });
     } catch (error) {
       this.w.restore(mark);
       this.broke("standing", error);
@@ -128,7 +151,7 @@ export class Draft {
   runStep(n: number, to: number, opts: { povRoutine: boolean; interrupts: Partial<Record<InterruptClass, InterruptPolicy>> }): AdvanceResult | Rejection {
     const mark = this.w.lightMark();
     try {
-      return timedProcesses(() => performance.now(), () => advance(this.base.registry, this.w, to, { runSeed: this.seed(n), mode: "timelapse", cause: "advance", includePov: true, ...opts }));
+      return timedProcesses(() => performance.now(), () => advance(this.base.registry, this.w, to, { runSeed: this.spanSeed(), mode: "timelapse", cause: "advance", includePov: true, ...opts }));
     } catch (error) {
       this.w.restore(mark);
       this.broke("step", error);
@@ -295,8 +318,15 @@ export class Draft {
     this.inputs.push({ lane, op: change.op, value: change.value, by: this.call.agent.definition, handle: this.call.agent.id, standing: prov.standing, precision: prov.precision, source: prov.source?.from ?? null, cite: citeOf(prov), job: this.call.agent.job ?? null, ...(reality !== undefined ? { reality } : {}) });
   }
 
-  /** A seed for what an operation draws (a made thing's id, a level-up's dice): the turn (a call of no turn: its job, else its session), the call and the operation. */
+  /** A seed for a span's draws (`runStanding`, `runStep`), without the call id so time passed in pieces matches time passed whole; in a trial, uses the trial's own seed. */
+  spanSeed(): string {
+    if (this.trialSeed !== undefined) return this.trialSeed.seed;
+    return hashParts("rpe.iface.span", this.base.turn?.id ?? this.call.agent.job ?? this.call.scope.session);
+  }
+
+  /** A seed for what an operation draws (a made thing's id, a level-up's dice): in a trial, from the trial's seed and call index; else the turn (a call of no turn: its job, else its session), the call and the operation. */
   seed(n: number): string {
+    if (this.trialSeed !== undefined) return hashParts("rpe.trial", this.trialSeed.seed, String(this.trialSeed.callIndex), String(n));
     return hashParts("rpe.iface", this.base.turn?.id ?? this.call.agent.job ?? this.call.scope.session, this.call.callId, String(n));
   }
 }
@@ -509,14 +539,14 @@ function unsaid(changed: readonly JsonObject[], sent: readonly JsonValue[]): Jso
  * that), then every thing that changed, without the texts the call itself sent (`extra.sent`, its operations' arguments). How each
  * thing now stands, and the lane and provenance the call sent, are the whole answer's.
  */
-export function answerDraft(draft: Draft, done: Committed, reply: Reply, extra: { operations?: JsonObject[]; added?: ReadonlyMap<number, JsonObject>; short?: ReadonlyMap<number, JsonObject>; sent?: readonly JsonValue[] } = {}): Reply {
+export function answerDraft(draft: Draft, done: Committed, reply: Reply, extra: { operations?: JsonObject[]; added?: ReadonlyMap<number, JsonObject>; short?: ReadonlyMap<number, JsonObject>; sent?: readonly JsonValue[]; useViewIn?: boolean } = {}): Reply {
   const store = draft.call.deps.store;
   let view: TreeView | null = null;
   try {
     const turn = draft.base.turn;
     const job = draft.call.agent.job ?? null;
-    // A call in a reality the scene is not in reads how things now stand there.
-    if (done.state !== done.whole) view = store.viewIn(done.state);
+    // A call in a trial or a reality the scene is not in reads how things now stand in its own state.
+    if (extra.useViewIn === true || done.state !== done.whole) view = store.viewIn(done.state);
     else view = turn === null ? store.viewHeadFor(draft.call.scope.chat, job) : store.viewFor(turn.id, job);
   } catch (error) {
     if (!(error instanceof JoinedTurnError)) throw error;

@@ -1,0 +1,7 @@
+# What kind of agent the reader is: company staff of no one lane, answering one question from a handed source.
+description: "Answers one question from the texts it is handed. A reading tool asked with a question starts it with what the tool read, or with its outline when the source is past the door; whoever asked is given its answer and none of the text."
+tier: "staff"         # Company staff, which a profile's tier row selects it by.
+lane: "none"          # Of no one lane: serves whichever agent calls a reading tool with a question.
+standing: false       # One-off run for a single question.
+hearsAtWork: false    # Answers its caller alone; nobody wakes it mid-work.
+enabled: true

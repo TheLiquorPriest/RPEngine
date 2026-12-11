@@ -120,6 +120,10 @@ function jobRecords(db: Database, writes: Writes): JobRecords {
         "removing old job records",
       );
     },
+    async delete(scope, id) {
+      const user = userOf(scope);
+      await writes.run((into) => into.run("DELETE FROM job WHERE user = ? AND id = ?", [user, id]), "removing a forgotten job's record");
+    },
   };
 }
 

@@ -41,8 +41,8 @@ async function play(b: TurnBed, said: string): Promise<string> {
 }
 
 /** The Author's call that lets `minutes` pass in the world, with its intent record first. */
-function passing(minutes: number, intent: string): Answer {
-  return { pieces: [{ text: `<intent>${intent}</intent>` }, { call: "world_apply", args: { operations: [{ op: "pass_time", minutes, source: { from: "prose" } }] } }] };
+function passing(_minutes: number, intent: string): Answer {
+  return { pieces: [{ text: `<intent>${intent}</intent>` }, { call: "story_record", args: { operations: [{ op: "beat", text: intent, source: { from: "prose" } }] } }] };
 }
 
 /** The revision as the route reads it, once its run and its landing are over. */
@@ -257,15 +257,18 @@ test("a discard that lands while the run's end is being worked adds no swipe, an
   // The run's end reads the run's records first: the discard lands there, after the run is over and before the reply lands.
   const kept = b.turns.trace.kept.bind(b.turns.trace);
   let discarded: unknown = null;
+  let discarding: Promise<unknown> | null = null;
   b.turns.trace.kept = async (scope) => {
     const row = scope.turn === undefined ? null : b.turns.store.user(USER).turn(scope.turn);
-    if (discarded === null && row?.kind === "revise" && b.turns.runs.running(USER, row.id) === undefined) {
-      discarded = await b.turns.lane.reviseDiscard(USER, CHAT, revisionFor(b.app.db, USER, row.id)?.id ?? "");
+    if (discarding === null && row?.kind === "revise" && b.turns.runs.record(USER, row.id)?.ended !== null) {
+      discarding = b.turns.lane.reviseDiscard(USER, CHAT, revisionFor(b.app.db, USER, row.id)?.id ?? "");
+      discarded = await discarding;
     }
     return await kept(scope);
   };
   const id = await revising(b, turn.id, "Let the lamp gutter.");
   const done = await ended(b, id);
+  await discarding;
   expect(discarded).toMatchObject({ status: "discarded" });
   expect(done).toMatchObject({ status: "discarded", swipe: null });
   expect(swipesOf(b, turn.message!).swipes).toEqual(["The lamp turns."]);

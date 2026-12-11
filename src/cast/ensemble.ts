@@ -9,7 +9,8 @@ import { ENSEMBLE_DEFINITION, ENSEMBLE_PREFIX, groupKey } from "../shared/cast-g
 import type { Store } from "../store";
 import { nearIds, type NearSettings } from "./kit";
 import { castAt } from "./path";
-import { CastRecord, type Character, castingInForce, castOn, charactersOf, chatLine, findCharacter, type Member, nameKey } from "./record";
+import { bindingsOf, CastRecord, type Character, castingInForce, castOn, charactersOf, chatLine, findCharacter, type Member, nameKey } from "./record";
+import { personOfCharacter, worldAt } from "./secrets";
 
 export { ENSEMBLE_DEFINITION, ENSEMBLE_PREFIX };
 
@@ -68,12 +69,35 @@ function unprefixed(words: string): string {
 }
 
 /**
+ * Whether `character` is the user's own character in `chat` (bound to a `persona` source, or matching the world's `pov` person).
+ * Single source of truth for `NamesPort.played` (`user: true`), `ChatSessionNamer` (`"Your character's understudy"`),
+ * `reply:part` (`played_for`), and the Cast page's **Prepare the understudy** press (`4.01-tasks.md` §4.73).
+ */
+export function isUserCharacter(
+  store: Store,
+  user: string,
+  chat: string,
+  character: Pick<Character, "id" | "name" | "person">,
+  turn: string | null = null,
+): boolean {
+  if (bindingsOf(store.db, user, character.id).some((b) => b.kind === "persona")) return true;
+  const u = store.user(user);
+  if (u.chat(chat) === null) return false;
+  const atTurn = turn !== null && u.turn(turn) !== null ? turn : null;
+  const ctx = worldAt(store, user, atTurn, null, chat);
+  if (ctx === null) return false;
+  if (character.person === ctx.world.pov || character.id === ctx.world.pov) return true;
+  const person = personOfCharacter(ctx, character);
+  return person !== null && "id" in person && person.id === ctx.world.pov;
+}
+
+/**
  * What `plays` names (`NamesPort.played`) at a scope's reading, as the session a definition plays is keyed by: a character by its id, or a
  * group by its key, each with its name. Told the definition: `ensemble` plays a group and nothing else; any other, a character and
  * nothing else. Told none: words written `ensemble:<name or key>` name a group alone; other words a character by its id or name where
  * one answers, else a group by its key or name (plan 3.2.2 part 7, point 25). None where nothing answers.
  */
-export function playedAt(store: Store, scope: { user: string; chat?: string; turn?: string }, plays: string, definition?: string): { id: string; name: string } | undefined {
+export function playedAt(store: Store, scope: { user: string; chat?: string; turn?: string }, plays: string, definition?: string): { id: string; name: string; user?: true } | undefined {
   if (scope.chat === undefined || plays.trim() === "") return undefined;
   const { chat } = scope;
   // The castings are read only where a group is looked for: a character is found by the cast's own lookup, as it always was.
@@ -81,9 +105,12 @@ export function playedAt(store: Store, scope: { user: string; chat?: string; tur
     const found = groupAt(store, scope.user, chat, scope.turn ?? null, words);
     return found === null ? undefined : { id: found.key, name: found.name };
   };
-  const character = (words: string): { id: string; name: string } | undefined => {
-    const found = findCharacter(store.db, scope.user, chatLine(store.user(scope.user), chat), words);
-    return found === null ? undefined : { id: found.id, name: found.name };
+  const character = (words: string): { id: string; name: string; user?: true } | undefined => {
+    const u = store.user(scope.user);
+    const found = findCharacter(store.db, scope.user, chatLine(u, chat), words);
+    if (found === null) return undefined;
+    const isUser = isUserCharacter(store, scope.user, chat, found, scope.turn ?? null);
+    return { id: found.id, name: found.name, ...(isUser ? { user: true as const } : {}) };
   };
   if (definition === ENSEMBLE_DEFINITION) return group(plays);
   if (definition !== undefined) return character(plays);
@@ -131,7 +158,7 @@ export function playerOf(record: CastRecord, characters: readonly Character[], c
  * definition, the names of the chat line's characters, as `cast_query` offers them for a `who` it does not know. Nothing for a job of
  * no chat, and nothing where the cast holds none.
  */
-export function nearAt(store: Store, scope: { user: string; chat?: string; turn?: string }, definition: string, said: string, near: NearSettings): string[] {
+export function nearAt(store: Store, scope: { user: string; chat?: string; turn?: string }, definition: string, said: string, near: NearSettings, excludeUser = false): string[] {
   if (scope.chat === undefined || said.trim() === "") return [];
   const { chat } = scope;
   if (definition === ENSEMBLE_DEFINITION) {
@@ -139,7 +166,10 @@ export function nearAt(store: Store, scope: { user: string; chat?: string; turn?
     const names = here === null ? [] : [...groupsOn(here.record, here.characters).values()].flatMap((g) => [g.name, g.key]);
     return nearIds(unprefixed(said), [...new Set(names)], near);
   }
-  return nearIds(said, [...new Set(charactersOf(store.db, scope.user, chatLine(store.user(scope.user), chat)).map((c) => c.name))], near);
+  const chars = charactersOf(store.db, scope.user, chatLine(store.user(scope.user), chat)).filter(
+    (c) => !excludeUser || !isUserCharacter(store, scope.user, chat, c, scope.turn ?? null),
+  );
+  return nearIds(said, [...new Set(chars.map((c) => c.name))], near);
 }
 
 /** A text's words, lower case, each between spaces, so a name is found as whole words. */

@@ -13,7 +13,7 @@ afterEach(async () => {
 
 test("a provider that fails before the reply: the notice carries the provider's words, the thinking Lumiverse keeps the same line without them", async () => {
   // No retries, so the one failure scripted is the turn's own.
-  const b = await openTurnBed({ answers: [{ pieces: [], end: { error: "UPSTREAM-WORDS The gateway at relay-7 answered 502." } }], global: "calls:\n  retries: 0\n" });
+  const b = await openTurnBed({ legacyAuthor: true,  answers: [{ pieces: [], end: { error: "UPSTREAM-WORDS The gateway at relay-7 answered 502." } }], global: "calls:\n  retries: 0\n" });
   beds.push(b);
   b.host.send(CHAT, "I climb the stairs.");
   const out = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
@@ -46,7 +46,7 @@ test("a provider that fails before the reply: the notice carries the provider's 
 const UNMARKED = [{ pieces: [{ text: "The keeper waits by the lamp." }] }, { pieces: [{ text: "The keeper still waits; the tide is in." }] }];
 
 test("the last plain text, when set: it goes to Lumiverse in place of the error line, and the run says the setting sent it", async () => {
-  const b = await openTurnBed({ answers: UNMARKED, global: "reply:\n  lastText: true\n" });
+  const b = await openTurnBed({ legacyAuthor: true,  answers: UNMARKED, global: "reply:\n  lastText: true\n" });
   beds.push(b);
   b.host.send(CHAT, "I climb the stairs.");
   const out = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
@@ -60,7 +60,7 @@ test("the last plain text, when set: it goes to Lumiverse in place of the error 
 });
 
 test("the error line by default: a run with no reply after the reminder ends with reply-errors.md's line, and its last text stays RPE's", async () => {
-  const b = await openTurnBed({ answers: UNMARKED });
+  const b = await openTurnBed({ legacyAuthor: true,  answers: UNMARKED });
   beds.push(b);
   b.host.send(CHAT, "I climb the stairs.");
   const out = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
@@ -73,7 +73,7 @@ test("the error line by default: a run with no reply after the reminder ends wit
 });
 
 test("a run stopped at its call limit ends with what it has: no reply written, the limit's line, and the run says which limit ended it", async () => {
-  const b = await openTurnBed({ answers: [{ pieces: [{ text: "<intent>Look first.</intent>" }, { call: "world_query", args: { at: "world" } }] }], global: "limits:\n  turn:\n    calls: 1\n" });
+  const b = await openTurnBed({ legacyAuthor: true,  answers: [{ pieces: [{ text: "<intent>Look first.</intent>" }, { call: "world_query", args: { at: "world" } }] }], global: "limits:\n  turn:\n    calls: 1\n" });
   beds.push(b);
   b.host.send(CHAT, "I climb the stairs.");
   const out = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
@@ -88,7 +88,7 @@ test("a run stopped at its call limit ends with what it has: no reply written, t
 
 test("a run stopped at its call limit with no reply, the last plain text set: the Author's text outside its tags goes out as the reply", async () => {
   const answers = [{ pieces: [{ text: "<intent>Look first.</intent>\nThe keeper turns to the stairs." }, { call: "world_query", args: { at: "world" } }] }];
-  const b = await openTurnBed({ answers, global: "limits:\n  turn:\n    calls: 1\nreply:\n  lastText: true\n" });
+  const b = await openTurnBed({ legacyAuthor: true,  answers, global: "limits:\n  turn:\n    calls: 1\nreply:\n  lastText: true\n" });
   beds.push(b);
   b.host.send(CHAT, "I climb the stairs.");
   const out = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });

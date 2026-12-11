@@ -451,7 +451,7 @@ export function SettingControl(props: ControlProps) {
         <SwitchControl {...props} />
       );
     case "oneOf":
-      return <ChoiceControl {...props} values={t.values.map((v) => ({ value: v, label: v }))} />;
+      return <ChoiceControl {...props} values={t.values.map((v) => ({ value: v, label: props.setting.values?.[v] ?? v }))} />;
     case "whole":
     case "number":
       return <NumberControl {...props} />;

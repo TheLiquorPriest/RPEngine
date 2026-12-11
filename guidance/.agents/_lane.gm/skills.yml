@@ -1,0 +1,16 @@
+# Engine-lane skills shared by `gm`, `co-gm`, and `clerk` (inheriting `"*": "off"` from `_all`).
+
+skills:
+  # Ruleset and place/map conventions stand in brief on every call and load whole when needed.
+  ruleset-and-sheets: "brief"
+  places-and-maps: "brief"
+  # Domain skills of the world engine, loaded when a ruling, spot, or delivery calls for them.
+  casting: "listed"
+  combat: "listed"
+  economy: "listed"
+  groups: "listed"
+  items-and-wardrobe: "listed"
+  quests: "listed"
+  time: "listed"
+  vehicles: "listed"
+  weather: "listed"

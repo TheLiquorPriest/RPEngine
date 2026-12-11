@@ -4,7 +4,7 @@
 // default), with the agents' suggestions and an agent's stack. The page shows what RPE answers, in its
 // words: what RPH does with a file is RPH's own list, never worked out here from names.
 
-import type { LayerLevel, ApplyNowReply, DiffRow, FilePinAsk, FileSwitchAsk, FilePins, FileUpdate, FileUpdateApplied, FileUpdateHow, FileUpdatesReply, FileVersionRow, FileVersionsReply, FileWrittenReply, MovedSettings, MoveProblem, SettledFile, StackReply, SuggestionAcceptedReply, SuggestionDismissedReply, SuggestionsReply, SuggestionShown, TreeDiffReply, TreeFileReply, TreeFileRow, TreeListed, TreeListedReply, VersionedFilesReply } from "../../../shared/api";
+import type { LayerLevel, ApplyNowReply, DiffRow, FilePinAsk, FileSplitReply, FileSplitsReply, FileSwitchAsk, FilePins, FileUpdate, FileUpdateApplied, FileUpdateHow, FileUpdatesApplyAllReply, FileUpdatesReply, FileVersionRow, FileVersionsReply, FileWrittenReply, MovedSettings, MoveProblem, SettledFile, StackReply, SuggestionAcceptedReply, SuggestionDismissedReply, SuggestionsReply, SuggestionShown, TreeDiffReply, TreeFileReply, TreeFileRow, TreeListed, TreeListedReply, VersionedFilesReply, WholeFileSplitPreview, WholeFileSplitResult } from "../../../shared/api";
 import { RpeError, type RpeClient } from "../../client";
 import { filesUpdatesOf, inViewOf, updateKey } from "../../updates";
 import { bytesWords, errorWords, when } from "../../words";
@@ -80,6 +80,12 @@ export interface FilesCalls {
   applyUpdate(file: UpdateAt, how: FileUpdateHow, expect?: string, text?: string): Promise<FileUpdateApplied>;
   /** Puts one of them back as the earlier version kept at `at` holds it, and settles the update for it: the way back from an update applied or a shipped file taken. */
   putBack(file: UpdateAt, at: number): Promise<void>;
+  /** Lists whole-file definitions from an earlier build at a user's level with split previews. */
+  splits?(): Promise<FileSplitsReply>;
+  /** Splits one whole-file definition into its own folder. */
+  splitDefinition?(ask: { chat: string | null; path: string; level: WriteLevel; expect?: string; carry?: readonly string[] }): Promise<FileSplitReply>;
+  /** "Bring all up to date": applies every clean waiting update and every clean whole-file split. */
+  applyAll?(preview?: boolean): Promise<FileUpdatesApplyAllReply>;
 }
 
 /** The calls for `chat` (null: the shipped level and yours alone). */
@@ -126,6 +132,18 @@ export function filesCalls(client: Pick<RpeClient, "call"> & Partial<Pick<RpeCli
       // Back as it was, on his own word: the update is settled for it, and stays offered among those settled. A file that came back up to date has nothing to settle.
       await client.call("POST /api/v1/files-updates/apply", {}, { body: { ...of, path: file.path, level: file.level, how: "keep" } }).catch(() => undefined);
     },
+    splits: () => client.call("GET /api/v1/files-splits", {}, { query }),
+    splitDefinition: (ask) =>
+      client.call("POST /api/v1/files-split", {}, {
+        body: {
+          ...(ask.chat === null ? {} : { chat: ask.chat }),
+          path: ask.path,
+          level: ask.level,
+          ...(ask.expect === undefined ? {} : { expect: ask.expect }),
+          ...(ask.carry === undefined || ask.carry.length === 0 ? {} : { carry: [...ask.carry] }),
+        },
+      }),
+    applyAll: (preview) => client.call("POST /api/v1/files-updates/apply-all", {}, { body: { ...body, ...(preview === true ? { preview: true } : {}) } }),
   };
 }
 
@@ -223,6 +241,12 @@ export interface UpdatesShown {
   refused: Readonly<Record<string, string>>;
   /** A carry that stopped after it wrote something, by file: what it wrote and what it left, each by path, as RPE said. */
   partway: Readonly<Record<string, Partway>>;
+  /** Whole-file definitions from an earlier build waiting to be split. */
+  splits?: readonly WholeFileSplitPreview[];
+  /** Whole-file definitions split since the page opened, by `updateKey`. */
+  splitsDone?: Readonly<Record<string, WholeFileSplitResult>>;
+  /** Result of "Bring all up to date". */
+  applyAll?: { busy: boolean; result: FileUpdatesApplyAllReply | null; problem: string | null };
 }
 
 /** What he can press for an update that waits: the update merged into his copy, the shipped file taken in its place, his kept, or a moved file's copy carried to its new name. */
@@ -375,7 +399,7 @@ export interface FilesShown {
 
 export const NO_BROWSE: BrowseShown = { folder: "", search: "", items: [], next: null, loading: true, problem: null, levels: [], stopped: null };
 export const NO_APPLY: ApplyShown = { busy: false, note: null, problem: null };
-export const NO_UPDATES: UpdatesShown = { viewing: false, files: null, loading: false, problem: null, open: null, done: {}, settledSince: [], moveProblems: [], settings: [], settingsDone: {}, busy: [], refused: {}, partway: {} };
+export const NO_UPDATES: UpdatesShown = { viewing: false, files: null, loading: false, problem: null, open: null, done: {}, settledSince: [], moveProblems: [], settings: [], settingsDone: {}, busy: [], refused: {}, partway: {}, splits: [], splitsDone: {}, applyAll: { busy: false, result: null, problem: null } };
 export const NO_FILES: FilesShown = { browse: NO_BROWSE, tabs: [], active: null, open: null, closing: null, tree: {}, acting: null, pins: null, versioned: null, uploadLimit: null, suggestions: { list: null, problem: null, editing: null, levels: {} }, agents: null, stack: null, apply: NO_APPLY, busy: false, refusal: null, deleting: null, pinning: { agents: [], typed: "", level: null }, updates: NO_UPDATES };
 
 /** The entry the listing holds for a path, among those read. */
@@ -480,6 +504,10 @@ export interface FilesControl {
   applyClean(): void;
   /** Puts one of them back as it was before what was done with its update. */
   putBack(key: string): void;
+  /** Splits a whole-file definition from an earlier build into its own folder. */
+  splitDefinition(path: string, level: WriteLevel, chat: string | null, expect: string, carry?: readonly string[]): void;
+  /** "Bring all up to date": applies every clean waiting update and every clean whole-file split. */
+  bringAllUpToDate(): void;
   /** Leaves a merge being settled in the open file: the editor holds his file's own text again, and nothing was written. */
   leaveSettling(): void;
   /** Reads the folder and the suggestions again. */
@@ -602,6 +630,10 @@ export function filesControl(
     calls.updates().then(
       (got) => updates({ files: got.files, settledSince: got.done, moveProblems: got.moveProblems, settings: got.settings, loading: false, problem: null }),
       (error: unknown) => updates({ loading: false, problem: errorWords(error) }),
+    );
+    calls.splits?.().then(
+      (got) => updates({ splits: got.splits }),
+      () => undefined,
     );
   };
   const refresh = (): void => {
@@ -1161,6 +1193,39 @@ export function filesControl(
           refresh();
         },
         (error: unknown) => refuse(key, error),
+      );
+    },
+    splitDefinition(path, level, chat, expect, carry) {
+      const key = updateKey({ chat, path });
+      if (calls.splitDefinition === undefined || shown.updates.busy.includes(key)) return;
+      updates({ busy: [...shown.updates.busy, key], refused: Object.fromEntries(Object.entries(shown.updates.refused).filter(([k]) => k !== key)) });
+      calls.splitDefinition({ chat, path, level, expect, carry }).then(
+        (got) => {
+          const nextBusy = shown.updates.busy.filter((k) => k !== key);
+          if (got.result !== null) {
+            updates({
+              busy: nextBusy,
+              splits: (shown.updates.splits ?? []).filter((s) => updateKey(s) !== key),
+              splitsDone: { ...(shown.updates.splitsDone ?? {}), [key]: got.result },
+            });
+            drop(path);
+            refresh();
+          } else {
+            updates({ busy: nextBusy });
+          }
+        },
+        (error: unknown) => refuse(key, error),
+      );
+    },
+    bringAllUpToDate() {
+      if (calls.applyAll === undefined || shown.updates.applyAll?.busy) return;
+      updates({ applyAll: { busy: true, result: null, problem: null } });
+      calls.applyAll(false).then(
+        (result) => {
+          updates({ applyAll: { busy: false, result, problem: null } });
+          refresh();
+        },
+        (error: unknown) => updates({ applyAll: { busy: false, result: null, problem: errorWords(error) } }),
       );
     },
     leaveSettling() {

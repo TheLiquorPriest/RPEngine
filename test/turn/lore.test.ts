@@ -50,7 +50,7 @@ async function play(b: TurnBed, said: string): Promise<string> {
 
 test("an indexing run is given the next batch by name and answered with the batch after; the next briefing holds the lore map in full", async () => {
   const ids: Record<string, string> = {};
-  const b = (bed = await openTurnBed({
+  const b = (bed = await openTurnBed({ legacyAuthor: true, 
     off: ["rules/unsourced"],
     answers: [
       { pieces: [{ text: "<intent>Have the keeper's book indexed first.</intent>" }, { call: "delegate", args: { agent: "indexer", brief: "Index the batch you are given.", for: "batch", attach: ["index:batch"] } }] },
@@ -105,7 +105,7 @@ test("an indexing run is given the next batch by name and answered with the batc
 });
 
 test("a character's agent started with the cast's id for its character reads the lore that character may know, and no one else's", async () => {
-  const b = (bed = await openTurnBed({ answers: [] }));
+  const b = (bed = await openTurnBed({ legacyAuthor: true,  answers: [] }));
   // The coast's crown is a secret Orrin holds; the cast knows him by his full name, under an id of its own.
   await playsWorld(b, coastWorld());
   const [orrin, tobin] = await b.app.writes.run((db) => [addCharacter(db, USER, CHAT, "Orrin Pell", 1).id, addCharacter(db, USER, CHAT, "Tobin Reed", 2).id]);

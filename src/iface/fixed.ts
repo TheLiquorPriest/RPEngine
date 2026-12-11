@@ -5,6 +5,7 @@
 // the answers' file.
 
 import type { JsonObject, JsonValue } from "rp-harness/contract";
+import { readList } from "rp-harness/helpers";
 import { hashParts } from "../shared/hash";
 import { isRecord } from "../shared/json";
 import type { CheckDef } from "../shared/world";
@@ -13,17 +14,23 @@ import { DiceError, parseDice, rollDice } from "../engine/dice";
 import { ENGINE_EVENTS } from "../engine/engine-pack";
 import { offeredActions } from "../engine/offered";
 import { createRng } from "../engine/rng";
-import { kindIs } from "../engine/scope";
+import { formatMoney } from "../shared/world";
+import { own, rowOf, strOf } from "../engine/pack-kit";
+import { kindIs, placeOfEntity } from "../engine/scope";
+import { contentsOf } from "../engine/things";
+import { accountsOf, balance, classOf, holdersOf, statusOf } from "../packs/economy/core/model";
+import { driverOf } from "../packs/vehicles/core";
 import { isOn, rulesOf } from "../packs/d20/core/model";
 import { rollOfName } from "../packs/d20/core/procedures";
 import { WORLD_STATE_DEFAULTS } from "../store/world-state";
+import { worldSpot, type SpotTarget } from "../store/spot";
 import type { ViewLine } from "../store/words";
 import { rulesetData } from "./bestiary";
 import { type Call, type EngineDeps, oneOf, QUESTION, Reply, SEARCH_KINDS, type SearchKind, type StateHit, TEXT, type ToolSpec, WHOLE, YES_NO } from "./kit";
-import { baseOf, isPlaceFactPart, PLACE_FACT_PARTS, PLACES_DEFAULTS, placeAtState, placeSliceOf, sourcesNow, sourcesOf, withPlaceLines } from "../places";
+import { baseOf, deliverCallFor, isPlaceFactPart, livePromiseOf, PLACE_FACT_PARTS, PLACES_DEFAULTS, placeAtState, placeSliceOf, sourcesNow, sourcesOf, withPlaceLines } from "../places";
 import { queryQuests, searchedQuests } from "../quests/query";
 import { clockText, listDue, timeFrom } from "./ops-time";
-import { missed, missedData, numberArg, severalText, unknownFields } from "./ops";
+import { missed, missedData, severalText, unknownFields } from "./ops";
 import { type Found, isFound, nearestOf, Reading, type ReadingCall, saysUnreadable, type Unreadable } from "./reading";
 import { textOf } from "./texts";
 import { commit, Draft } from "./writing";
@@ -61,35 +68,217 @@ export const RULESET_POINT = "ruleset";
 /** How `world_query` gives a point where no depth is said (plan 3.2 §7.1): by its gist, the point with one line on what is beneath it, or whole, everything beneath it. */
 const WORLD_HOWS = ["gist", "whole"] as const;
 
+/** Detail tiers for querying a vehicle (`world_query` `tier`, 4.74). */
+const VEHICLE_TIERS = ["details", "full"] as const;
+
+/** Formats a vehicle's summary or details tier cleanly for `world_query` (4.74). */
+function queryVehicle(reading: Reading, reply: Reply, at: Found, tier: "summary" | "details" | "full", fullPrinted: string | null): void {
+  const ctx = reading.ctx;
+  const e = own(ctx.state.entities, at.id);
+  if (!e) return;
+  const f = e.fields;
+  const clsId = strOf(f.class);
+  const cls = clsId !== "" ? rowOf(ctx, "vehicles.classes", clsId) : undefined;
+  const clsName = strOf(cls?.name) || clsId || e.kind;
+  const place = placeOfEntity(ctx.state, at.id);
+  const placeName = place ? (own(ctx.world.places, place)?.name ?? place) : null;
+  const ownerId = strOf(f.owner);
+  const ownerName = ownerId !== "" ? reading.nameOf(ownerId) : null;
+  const driverId = driverOf(ctx, at.id);
+  const driverName = driverId !== null ? reading.nameOf(driverId) : null;
+  const status = strOf(f.status) || "runs fine";
+  const runs = status.toLowerCase() !== "broken" && status.toLowerCase() !== "disabled";
+  const fuelPct = typeof f.fuel_pct === "number" ? Math.round(f.fuel_pct) : undefined;
+  const color = strOf(f.color) || strOf(f.colour) || undefined;
+  const tires = f.tires !== undefined && f.tires !== null && f.tires !== "" ? f.tires : undefined;
+  const fluids = f.fluids !== undefined && f.fluids !== null && f.fluids !== "" ? f.fluids : undefined;
+  const service = Array.isArray(f.service) ? f.service : undefined;
+  const cargo = contentsOf(ctx.state, at.id).map((cid) => reading.nameOf(cid));
+
+  const lines: string[] = [
+    `${e.name} [${at.id}] (${clsName})`,
+    ...(placeName ? [`  where: ${placeName}`] : []),
+    ...(ownerName ? [`  owner: ${ownerName}`] : []),
+    ...(driverName ? [`  driver: ${driverName}`] : []),
+    `  status: ${status} (${runs ? "runs" : "does not run"})${fuelPct !== undefined ? `, fuel ${fuelPct}%` : ""}`,
+  ];
+
+  const data: JsonObject = {
+    id: at.id,
+    ref: at.ref,
+    name: e.name,
+    kind: e.kind,
+    class: clsName,
+    tier,
+    ...(place ? { place, placeName } : {}),
+    ...(ownerId !== "" ? { owner: ownerId, ownerName } : {}),
+    ...(driverId !== null ? { driver: driverId, driverName } : {}),
+    status,
+    runs,
+    ...(fuelPct !== undefined ? { fuel_pct: fuelPct } : {}),
+  };
+
+  if (tier === "details" || tier === "full") {
+    const make = strOf(f.make) || undefined;
+    const model = strOf(f.model) || undefined;
+    const year = typeof f.year === "number" ? f.year : undefined;
+    const plate = strOf(f.plate) || undefined;
+    const odometer = typeof f.odometer_mi === "number" ? f.odometer_mi : undefined;
+    const engineHours = typeof f.engine_hours === "number" ? f.engine_hours : undefined;
+    const condition = typeof f.condition === "number" ? f.condition : undefined;
+    const home = strOf(f.home) || undefined;
+    const homeName = home ? (own(ctx.world.places, home)?.name ?? home) : undefined;
+    if (year || make || model) lines.push(`  model: ${[year, make, model].filter(Boolean).join(" ")}`);
+    if (color) lines.push(`  color: ${color}`);
+    if (plate) lines.push(`  plate: ${plate}`);
+    if (odometer !== undefined) lines.push(`  odometer: ${odometer} mi`);
+    if (engineHours !== undefined) lines.push(`  engine hours: ${engineHours} h`);
+    if (condition !== undefined) lines.push(`  condition: ${condition}%`);
+    if (homeName) lines.push(`  home: ${homeName}`);
+    if (tires !== undefined) lines.push(`  tires: ${typeof tires === "string" ? tires : JSON.stringify(tires)}`);
+    if (fluids !== undefined) lines.push(`  fluids: ${typeof fluids === "string" ? fluids : JSON.stringify(fluids)}`);
+    if (cargo.length > 0) lines.push(`  cargo: ${cargo.join(", ")}`);
+    Object.assign(data, {
+      ...(year !== undefined ? { year } : {}),
+      ...(make !== undefined ? { make } : {}),
+      ...(model !== undefined ? { model } : {}),
+      ...(color !== undefined ? { color } : {}),
+      ...(plate !== undefined ? { plate } : {}),
+      ...(odometer !== undefined ? { odometer_mi: odometer } : {}),
+      ...(engineHours !== undefined ? { engine_hours: engineHours } : {}),
+      ...(condition !== undefined ? { condition } : {}),
+      ...(home !== undefined ? { home, homeName } : {}),
+      ...(tires !== undefined ? { tires } : {}),
+      ...(fluids !== undefined ? { fluids } : {}),
+      ...(cargo.length > 0 ? { cargo } : {}),
+    });
+  }
+
+  if (tier === "full") {
+    if (f.specs !== undefined) {
+      lines.push(`  specs: ${JSON.stringify(f.specs)}`);
+      data.specs = f.specs;
+    }
+    if (service !== undefined) {
+      lines.push(`  service history: ${service.map((s) => (typeof s === "string" ? s : JSON.stringify(s))).join("; ")}`);
+      data.service = service;
+    }
+    reply.tree(fullPrinted ?? lines.join("\n"));
+    reply.data({ vehicle: data });
+    return;
+  }
+
+  reply.tree(lines.join("\n"));
+  reply.line("vehicle_tier_more", tier === "summary" ? { details: true, full: true, ref: at.id } : { full: true, ref: at.id });
+  reply.data({ vehicle: data });
+}
+
 export const WORLD_QUERY: ToolSpec = {
   name: "world_query",
   family: "state",
   tier: "read",
-  properties: { at: TEXT, depth: { anyOf: [WHOLE, oneOf(["full"])] }, due: TEXT, map: YES_NO, part: oneOf(PLACE_FACT_PARTS), how: oneOf(WORLD_HOWS), ...QUESTION },
-  required: ["at"],
+  replay: "safe",
+  properties: { at: TEXT, spot: { anyOf: [TEXT, { type: "array", items: TEXT }] }, depth: { anyOf: [{ type: "integer", minimum: 0 }, oneOf(["full"])] }, due: TEXT, map: YES_NO, part: oneOf(PLACE_FACT_PARTS), how: oneOf(WORLD_HOWS), tier: oneOf(VEHICLE_TIERS), trial: TEXT, ...QUESTION },
+  required: [],
   example: { at: "thornbury", depth: 2, due: "six hours" },
   async run(args, call) {
     const reply = call.reply();
-    const reading = readingOr(call, reply);
+    const trial = typeof args.trial === "string" && args.trial.trim() !== "" ? args.trial.trim() : undefined;
+    const reading = readingOr(trial !== undefined ? { ...call, trial } : call, reply);
     if (reading === null) return reply;
+    // (4.68 (a)) `spot`: render the spot view for one or more beats, tables, places, or vehicles.
+    if (args.spot !== undefined && args.spot !== null && args.spot !== "") {
+      const parsedSpots = readList(args.spot);
+      const rawSpots: string[] = parsedSpots !== undefined
+        ? parsedSpots.filter((s): s is string => typeof s === "string").map((s) => s.trim()).filter((s) => s !== "")
+        : typeof args.spot === "string"
+          ? args.spot.split(",").map((s) => s.trim()).filter((s) => s !== "")
+          : [];
+      if (rawSpots.length === 0) return reply.line("needs_field", { field: "spot" }).fail();
+      let dueMinutes: number | undefined;
+      if (typeof args.due === "string" && args.due.trim() !== "") {
+        const to = timeFrom(reading, reading.state.world, args.due);
+        if (to === null) return reply.line("unreadable", { field: "due", value: JSON.stringify(args.due), wants: reading.lines.line("wants_time") ?? "" }).fail();
+        dueMinutes = Math.max(0, to - reading.state.world.clock);
+      }
+      const turnId = reading.turn?.id ?? null;
+      const targets: SpotTarget[] = await Promise.all(
+        rawSpots.map(async (key) => {
+          let ref = turnId !== null && call.deps.spotOf !== undefined ? await call.deps.spotOf(call.scope.user, turnId, key) : null;
+          if (ref === null) {
+            const found = reading.find(key, "point");
+            if (isFound(found)) {
+              if (found.ref.startsWith("place:")) ref = found.ref;
+              else if (found.ref.startsWith("entity:")) {
+                const e = own(reading.state.world.entities, found.id);
+                if (e !== undefined && kindIs(reading.registry, reading.ctx.world, e.kind, "vehicle")) ref = found.ref;
+              }
+            }
+          }
+          return { ref, for: key };
+        }),
+      );
+      const placeLines = (ref: string, lines: readonly ViewLine[]): ViewLine[] =>
+        withPlaceLines(lines, {
+          at: placeAtState(call.deps.store, call.deps.env, call.scope.chat, reading.turn?.id ?? null, reading.state, reading.ctx),
+          place: ref.slice("place:".length),
+          settings: { ...PLACES_DEFAULTS, ...(call.deps.places ?? {}) },
+          ...(call.deps.mapSettings !== undefined ? { config: call.deps.mapSettings } : {}),
+        });
+      const block = worldSpot(reading.view(), {
+        targets,
+        layout: call.tree,
+        map: call.deps.map,
+        due: call.deps.due,
+        ...(dueMinutes !== undefined ? { dueMinutes } : {}),
+        settings: { ...WORLD_STATE_DEFAULTS, ...(call.deps.worldState ?? {}), ...(call.deps.dueAhead !== undefined ? { dueAhead: call.deps.dueAhead } : {}) },
+        charsPerToken: 4,
+        placeLines,
+      });
+      reply.tree(block.text);
+      return reply.data({ spots: block.spots, ...(block.unstaged.length > 0 ? { unstaged: block.unstaged } : {}) });
+    }
+    if (args.at === undefined || args.at === null || args.at === "") {
+      return reply.line("needs_one_field", { fields: ["at", "spot"] }).fail();
+    }
     // Every action the world plays, the packs' (the tabletop rules' only while they are on in this chat) and its own, by id: what `act` carries out and `checks_odds` reads.
     if (args.at === RULESET_POINT) return reply.data({ ruleset: rulesetData(reading.doc, [...offeredActions(reading.registry, reading.ctx).keys()].sort()) });
+    // (4.74) `accounts:<party>` opens a party's accounts when requested via `person_accounts`.
+    if (typeof args.at === "string" && args.at.startsWith("accounts:")) {
+      const target = args.at.slice("accounts:".length).trim();
+      const party = foundOr(reading, reply, "at", target, "party");
+      if (party === null) return reply;
+      const accIds = accountsOf(reading.ctx, party.id, "sees");
+      const accounts = accIds.map((id) => {
+        const cls = classOf(reading.ctx, id);
+        const bal = balance(reading.state.world, id);
+        return {
+          id,
+          ref: `entity:${id}`,
+          name: reading.nameOf(id),
+          class: cls ?? "account",
+          status: statusOf(reading.state.world, id),
+          cents: bal,
+          balance: formatMoney(bal, reading.doc.currency),
+          holders: holdersOf(reading.state.world, id).map((h) => ({ id: h, name: reading.nameOf(h) })),
+        };
+      });
+      const lines = accounts.length === 0
+        ? [`${party.name} [${party.id}] holds no accounts.`]
+        : [`${party.name} [${party.id}] — accounts (${accounts.length}):`, ...accounts.map((a) => `  - ${a.name} [${a.id}] (${a.class}, ${a.status}): ${a.balance}`)];
+      reply.tree(lines.join("\n"));
+      return reply.data({ party: party.id, name: party.name, count: accounts.length, accounts });
+    }
     // (S17Story, quests) The quests' level, or a quest by name, id or ref: its record whole.
     const quest = queryQuests(call, reading, reply, args.at);
     if (quest !== null) return quest;
     const at = foundOr(reading, reply, "at", args.at, "point");
     if (at === null) return reply;
-    // A depth that reads as none is refused naming the field, never replaced by the setting's.
-    const saidDepth = args.depth === undefined || args.depth === null ? undefined : args.depth === "full" ? "full" : numberArg(args, "depth");
-    if (args.depth !== undefined && args.depth !== null && (saidDepth === undefined || (saidDepth !== "full" && !(Number.isInteger(saidDepth) && saidDepth >= 0)))) {
-      return reply.line("unreadable", { field: "depth", value: JSON.stringify(args.depth), wants: reading.lines.line("wants_depth") ?? "" }).fail();
-    }
-    if (args.how !== undefined && args.how !== null && !(WORLD_HOWS as readonly JsonValue[]).includes(args.how)) return reply.line("unreadable", { field: "how", value: JSON.stringify(args.how), choices: textOf(WORLD_HOWS) }).fail();
+    const saidDepth = args.depth === "full" ? "full" : typeof args.depth === "number" ? args.depth : undefined;
     // A depth said holds; with none, `how` names one end of it, and with neither the setting's depth is shown.
     const depth = saidDepth ?? (args.how === "gist" ? 0 : args.how === "whole" ? "full" : call.settings.queryDepth);
     // (S17Story, places) A place's record: what the story changed there, its features and its access and state, as lines of their own, or one part whole.
     const part = typeof args.part === "string" && isPlaceFactPart(args.part) ? args.part : undefined;
-    if (args.part !== undefined && args.part !== null && part === undefined) return reply.line("unreadable", { field: "part", value: JSON.stringify(args.part), choices: textOf(PLACE_FACT_PARTS) }).fail();
     if (part !== undefined && !at.ref.startsWith("place:")) return reply.line("part_needs_place", { at: `${at.name} [${at.id}]`, choices: textOf(PLACE_FACT_PARTS) }).fail();
     // Its sources are read live, as Lumiverse holds the entries now, and set against its base.
     const sources = call.deps.placeSources !== undefined && at.ref.startsWith("place:") && part === undefined ? await sourcesNow(call.deps.placeSources, { user: call.scope.user, chat: call.scope.chat }, at.id, baseOf(placeSliceOf(reading.state), at.id), sourcesOf(placeSliceOf(reading.state), at.id)) : undefined;
@@ -107,13 +296,53 @@ export const WORLD_QUERY: ToolSpec = {
       : undefined;
     const view = reading.view();
     const horizon = { due: call.deps.due, ahead: call.deps.dueAhead ?? WORLD_STATE_DEFAULTS.dueAhead };
-    const printed = view.print(at.ref, depth, call.tree, horizon, placeRecord);
-    if (printed !== null) reply.tree(printed);
-    // An answer that is not the whole says how much it shows of how much, and the call that reads the rest (plan 3.2 §7.1).
-    const { tokens } = call.deps;
-    if (printed !== null && depth !== "full" && tokens !== undefined) {
-      const whole = view.print(at.ref, "full", call.tree, horizon, placeRecord);
-      if (whole !== null && whole.length > printed.length) reply.line("shown_of", { at: `${at.name} [${at.id}]`, id: at.id, shown: tokens(printed), whole: tokens(whole) });
+    const entity = at.ref.startsWith("entity:") ? own(reading.state.world.entities, at.id) : undefined;
+    const isVehicle = entity !== undefined && kindIs(reading.registry, reading.ctx.world, entity.kind, "vehicle");
+    if (isVehicle) {
+      const tier: "summary" | "details" | "full" = args.tier === "details" ? "details" : args.tier === "full" ? "full" : "summary";
+      const fullPrinted = tier === "full" ? view.print(at.ref, "full", call.tree, horizon, placeRecord) : null;
+      queryVehicle(reading, reply, at, tier, fullPrinted);
+    } else {
+      const printed = view.print(at.ref, depth, call.tree, horizon, placeRecord);
+      if (printed !== null) reply.tree(printed);
+      // (4.74) On a person read, name how many accounts they hold and the ref that opens them.
+      if (entity !== undefined && reading.isPerson(at.id)) {
+        const accCount = accountsOf(reading.ctx, at.id, "sees").length;
+        if (accCount > 0) reply.line("person_accounts", { count: accCount, ref: `accounts:${at.id}` });
+      }
+      // An answer that is not the whole says how much it shows of how much, and the call that reads the rest (plan 3.2 §7.1).
+      const { tokens } = call.deps;
+      if (printed !== null && depth !== "full" && tokens !== undefined) {
+        const whole = view.print(at.ref, "full", call.tree, horizon, placeRecord);
+        if (whole !== null && whole.length > printed.length) reply.line("shown_of", { at: `${at.name} [${at.id}]`, id: at.id, shown: tokens(printed), whole: tokens(whole) });
+      }
+    }
+    const promiseMark = livePromiseOf(reading.state, reading.ctx, at.ref);
+    if (promiseMark !== null) {
+      const deliverCall = deliverCallFor(promiseMark);
+      const settledText = promiseMark.settled.join("; ");
+      reply.line("promised_line", {
+        name: promiseMark.name,
+        id: promiseMark.id,
+        what: promiseMark.what,
+        ...(promiseMark.for !== undefined ? { for: promiseMark.for } : {}),
+        ...(settledText !== "" ? { settled: settledText } : {}),
+        owed: textOf(promiseMark.owed),
+        call: deliverCall,
+      });
+      reply.data({
+        promise: {
+          ref: promiseMark.ref,
+          id: promiseMark.id,
+          name: promiseMark.name,
+          what: promiseMark.what,
+          ...(promiseMark.for !== undefined ? { for: promiseMark.for } : {}),
+          settled: promiseMark.settled,
+          owed: promiseMark.owed,
+          turn: promiseMark.n,
+          call: deliverCall,
+        },
+      });
     }
     if (typeof args.due === "string") {
       const to = timeFrom(reading, reading.state.world, args.due);
@@ -123,10 +352,22 @@ export const WORLD_QUERY: ToolSpec = {
       reply.data({ span, due: listDue({ reading, reply, call }, call.deps.due.due(reading.state, { from: Math.min(from, to), to: Math.max(from, to) }, at.ref, call.settings.dueItems)) });
     }
     if (args.map === true) {
-      const place = at.ref.startsWith("place:") ? at.id : null;
+      const place = at.ref.startsWith("place:") || isVehicle ? at.id : null;
       const printed = place === null ? null : call.deps.map.text({ state: reading.state, env: call.deps.env, place });
-      if (printed === null) reply.line("no_map", { at: `${at.name} [${at.id}]` });
-      else reply.tree(printed.text);
+      if (printed === null) {
+        if (promiseMark !== null) {
+          reply.line("needs_delivered", {
+            tool: "world_query",
+            name: promiseMark.name,
+            owed: textOf(promiseMark.owed),
+            call: deliverCallFor(promiseMark),
+          });
+        } else {
+          reply.line("no_map", { at: `${at.name} [${at.id}]` });
+        }
+      } else {
+        reply.tree(printed.text);
+      }
     }
     return reply;
   },
@@ -136,7 +377,8 @@ export const WORLD_SEARCH: ToolSpec = {
   name: "world_search",
   family: "state",
   tier: "read",
-  properties: { words: TEXT, kind: oneOf(SEARCH_KINDS), limit: WHOLE },
+  replay: "safe",
+  properties: { words: { type: "string", minLength: 1 }, kind: oneOf(SEARCH_KINDS), limit: { type: "integer", minimum: 1 } },
   required: ["words"],
   example: { words: "cider cask", kind: "thing" },
   async run(args, call) {
@@ -145,15 +387,35 @@ export const WORLD_SEARCH: ToolSpec = {
     if (reading === null) return reply;
     const words = typeof args.words === "string" ? args.words.trim() : "";
     if (words === "") return reply.line("needs_field", { field: "words" }).fail();
-    if (args.kind !== undefined && !(SEARCH_KINDS as readonly JsonValue[]).includes(args.kind)) return reply.line("unreadable", { field: "kind", value: JSON.stringify(args.kind), choices: textOf(SEARCH_KINDS) }).fail();
-    const asked = args.limit === undefined || args.limit === null ? call.settings.searchHits : numberArg(args, "limit");
-    if (asked === undefined || !Number.isInteger(asked) || asked < 1) return reply.line("unreadable", { field: "limit", value: JSON.stringify(args.limit), wants: reading.lines.line("wants_qty") ?? "" }).fail();
+    const asked = typeof args.limit === "number" ? args.limit : call.settings.searchHits;
     // At most what the setting allows, with how many more were found beyond what is listed.
     const found = await worldSearchFound(call, reading, words, args.kind as SearchKind | undefined);
     if (found.length === 0) return reply.line("none_found", { words });
     const shown = Math.min(asked, call.settings.searchHits);
     if (found.length > shown) reply.line("more_found", { words, shown, more: found.length - shown });
-    return reply.data({ hits: found.slice(0, shown).map((h) => ({ ...h }) as JsonObject) });
+    const hits = found.slice(0, shown).map((h): JsonObject => {
+      const mark = livePromiseOf(reading.state, reading.ctx, h.ref);
+      if (mark === null) return { ...h } as JsonObject;
+      const deliverCall = deliverCallFor(mark);
+      const settledText = mark.settled.join("; ");
+      reply.line("promised_line", {
+        name: mark.name,
+        id: mark.id,
+        what: mark.what,
+        ...(mark.for !== undefined ? { for: mark.for } : {}),
+        ...(settledText !== "" ? { settled: settledText } : {}),
+        owed: textOf(mark.owed),
+        call: deliverCall,
+      });
+      return {
+        ...h,
+        promised: true,
+        settled: mark.settled,
+        owed: mark.owed,
+        deliver: deliverCall,
+      } as JsonObject;
+    });
+    return reply.data({ hits });
   },
 };
 
@@ -307,6 +569,7 @@ export const ROLL: ToolSpec = {
   family: "state",
   tier: "write",
   lane: "engine",
+  right: "records.world",
   properties: { who: TEXT, for: TEXT, dice: TEXT, check: TEXT, against: WHOLE, target: TEXT, sum: TEXT },
   required: [],
   example: { who: "wren", for: "whether she slips past the gate guard unseen", check: "stealth", against: 13 },
@@ -327,10 +590,7 @@ export const ROLL: ToolSpec = {
     const dice = typeof args.dice === "string" && args.dice.trim() !== "" ? args.dice.trim() : undefined;
     const checkId = typeof args.check === "string" && args.check.trim() !== "" ? args.check.trim() : undefined;
     if ((dice === undefined) === (checkId === undefined)) return reply.line("needs_one_field", { fields: ["dice", "check"] }).fail();
-    // A difficulty that reads as none is refused naming the field, never ignored.
-    const said = args.against === undefined || args.against === null ? null : numberArg(args, "against");
-    if (said === undefined) return reply.line("unreadable", { field: "against", value: JSON.stringify(args.against), wants: call.lines.line("wants_number") ?? "" }).fail();
-    const against = said === null ? null : Math.round(said);
+    const against = typeof args.against === "number" ? Math.round(args.against) : null;
     const def = checkId === undefined ? null : checkOf(reading.doc, checkId);
     // One of the tabletop rules' skills, abilities or saves, where they are on: rolled by their own procedure, as `act check` rolls it.
     const layered = def === null && checkId !== undefined ? rollOfName(reading.ctx, who.id, checkId) : null;

@@ -1,6 +1,6 @@
 ---
 name: realities
-description: When the story wants another reality, and how to work one, for the gm. Opening one from a stored world or from a reality as it stood at a turn, linking one to another world or revision, moving people between them as one act, and keeping a reality where no principal stands. Load it when the story goes somewhere the chat's world is not, or comes back.
+description: When the story wants another reality, and how to work one, for the GM. Opening one from a stored world or from a reality as it stood at a turn, linking one to another world or revision, moving people between them as one act, and keeping a reality where no principal stands. Load it when the story goes somewhere the chat's world is not, or comes back.
 ---
 # Realities
 
@@ -32,15 +32,15 @@ A thing whose kind the linked world does not define stays there as it was, liste
 `travel` is one act, whole or not at all: who goes, where they arrive, and what they carry (left out, all they wear and hold).
 
 - Where they leave, they stay known, marked away, owning what they owned. What they left there holds, still theirs, and no routine moves them there until they come back.
-- Where the world they go to does not define the kind of a traveller or of a thing carried, nothing travels and the answer names the kinds: leave the thing behind, or go elsewhere.
+- Where the world they go to does not define the kind of a traveler or of a thing carried, nothing travels and the answer names the kinds: leave the thing behind, or go elsewhere.
 - Someone who comes back comes back as they are now: what their kind there defines is taken from them as they arrive; the rest stays on the self they left.
 - `scene: true` moves the scene with them.
 
-To bring someone back, travel them back: they are the same person there, by the same id, and nobody is made twice; where the scene only moved into a reality and nobody travelled, moving the scene back brings nobody home changed.
+To bring someone back, travel them back: they are the same person there, by the same id, and nobody is made twice; where the scene only moved into a reality and nobody traveled, moving the scene back brings nobody home changed.
 
 ## A reality where no principal stands
 
-A reality where no principal stands rests by default: its clock waits for a call that names it. With `offscreen.realities` set to `engine`, it runs: in your settle, pass its time with `world_apply` naming it, `{"operations": [{"op": "pass_time", "for": "…", "step": "world"}], "reality": "…"}`, so its people keep their days while the story is elsewhere.
+A reality where no principal stands rests by default: its clock waits for a call that names it. With `offscreen.realities` set to `engine`, it runs: when you move the clock, pass its time too, with `world_apply` naming it, `{"operations": [{"op": "pass_time", "for": "…", "step": "world"}], "reality": "…"}`, so its people keep their days while the story is elsewhere.
 
 ## What stays with the chat's own world
 

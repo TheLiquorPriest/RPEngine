@@ -9,36 +9,37 @@
 // turn it revises, with what he asked and what came of it (`revision.tsx`).
 
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { CarriedTurnsReply, RevisionShown, SettleReply, StageTurn, TurnLoreRow, TurnReply, TurnRow, TurnUseReply, Usage } from "../../../shared/api";
+import type { CarriedTurnsReply, ImprovisedActionAsk, RevisionShown, SettleReply, StageTurn, TurnLiveState, TurnLoreRow, TurnReply, TurnRow, TurnUseReply, Usage } from "../../../shared/api";
 import type { RealitiesHeld } from "../../../shared/state-view";
 import { useApp, useNow } from "../../app";
 import { replyOf, type RpeClient, RpeError } from "../../client";
 import { Badge, Banner, Button, Empty, PageHeader, Section } from "../../../frontend/components";
-import { type RunNode, runsOf } from "../../live-model";
-import { NOTHING_WATCHED, onChatChange, watchTurn, type WatchLimits, type Watched } from "../../live-watch";
+import { type RunNode } from "../../live-model";
+import { onChatChange } from "../../live-watch";
 import { type NoticeLines, useNoticeLines } from "../../notice-words";
 import { answeringRun, statusWords, TURN_KIND_WORDS, whyEnded } from "../../trace-view";
+import { WaitStatusList } from "../../wait-view";
 import { GONE_ON_WORDS } from "./parts";
-import { latestOf, liveTurn } from "../../turn-model";
 import { useUiSetting } from "../../ui-settings";
-import { counted, duration, errorWords, num, tokenWords, when } from "../../words";
+import { addUsage } from "../../live-model";
+import { counted, duration, errorWords, num, tokenWords, usageCostWords, when } from "../../words";
 import type { PageEntry } from "../../page-entry";
 import { type JobsReader, type JobsShown, JobsView, NO_JOBS, readJobs } from "../jobs";
-import { callsOf } from "../run-usage";
 import { useRead } from "../../reading";
 import { HaltedOffer, type HaltedOfferProps } from "../../halted";
 import { readFolder } from "./folder";
-import { turnFolderWords } from "../files/kinds";
 import { laterWords, LaterRuns } from "./later";
-import { type ReviewShown, useReview } from "./review";
+import { LEDGER_HEADINGS, LedgerTurnView, type LedgerTurnViewProps, pieceMetricsWords, pieceStateWords, type PieceTraceState, waitingOnSummary } from "./ledger-view";
+import { type ReviewShown } from "./review";
 import { readRevisions, RevisionBadge, RevisionReport, revisionTitle } from "./revision";
 import { CarriedRecord, ENGINE_WORDS } from "./sections/carried";
 import { MARK_BADGES, markWords } from "./sections/marks";
 import { TURN_SECTIONS } from "./sections/list";
 import { type FolderShown, NO_FOLDER, type RequestShown, type TurnParts, type TurnSection } from "./types";
 
-export { NO_FOLDER, readFolder, TURN_SECTIONS };
+export { LEDGER_HEADINGS, LedgerTurnView, NO_FOLDER, pieceMetricsWords, pieceStateWords, readFolder, TURN_SECTIONS, waitingOnSummary };
 export type { FolderShown, OpenShown, RequestShown, TurnParts, TurnSection } from "./types";
+export type { LedgerTurnViewProps, PieceTraceState };
 
 /** A turn the migration carried, as the carried route lists it. */
 export type CarriedRow = CarriedTurnsReply["turns"][number];
@@ -75,18 +76,13 @@ export function weighsWords(turn: Pick<TurnRow, "weighted">, ofAll = true): stri
 export function jobsWords(turn: Pick<TurnRow, "jobs" | "weighted">): string | null {
   const { jobs, weighted } = turn;
   if (jobs.length === 0) return null;
-  const all: Usage = { calls: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
-  for (const job of jobs) {
-    all.calls += job.usage.calls;
-    all.input += job.usage.input;
-    all.cacheRead += job.usage.cacheRead;
-    all.cacheWrite += job.usage.cacheWrite;
-    all.output += job.usage.output;
-  }
+  let all: Usage = { calls: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
+  for (const job of jobs) all = addUsage(all, job.usage);
   const going = jobs.filter((job) => job.ended === undefined).length;
   const weighed = weighted === null ? [] : jobs.flatMap((job) => weighted.jobs[job.id] ?? []);
   const weighs = weighed.length === 0 ? "" : ` · ${jobs.length === 1 ? "weighs" : "weigh"} ${num(weighed.reduce((sum, each) => sum + each, 0))}`;
-  return `${jobs.length === 1 ? "The job" : `The ${num(jobs.length)} jobs`} it started${going === 0 ? "" : `, ${going === jobs.length ? "not ended yet" : `${num(going)} not ended yet`}`}: ${counted(all.calls, "call")} · ${tokenWords(all)}${weighs}`;
+  const money = all.calls > 0 || all.cost !== undefined ? ` · ${usageCostWords(all)}` : "";
+  return `${jobs.length === 1 ? "The job" : `The ${num(jobs.length)} jobs`} it started${going === 0 ? "" : `, ${going === jobs.length ? "not ended yet" : `${num(going)} not ended yet`}`}: ${counted(all.calls, "call")} · ${tokenWords(all)}${weighs}${money}`;
 }
 
 function TurnLine(props: { turn: TurnRow; carried?: CarriedRow | undefined; revision?: RevisionShown | undefined; onOpen: () => void }) {
@@ -112,6 +108,7 @@ function TurnLine(props: { turn: TurnRow; carried?: CarriedRow | undefined; revi
               {end === null ? "" : `${duration(end - turn.timings.received)} · `}
               {counted(own.calls, "call")} · {tokenWords(own)}
               {later.length === 0 ? weighsWords(turn, turn.runs.length <= 1) : ""}
+              {own.calls > 0 || own.cost !== undefined ? ` · ${usageCostWords(own, { preBuild: head?.preBuildUsage ?? turn.preBuildUsage })}` : ""}
             </span>
             {later.map((run) => (
               <span key={run.nth} class="lre-listrow-sub lre-num" data-later-run={run.nth}>
@@ -120,7 +117,7 @@ function TurnLine(props: { turn: TurnRow; carried?: CarriedRow | undefined; revi
             ))}
             {later.length === 0 ? null : (
               <span class="lre-listrow-sub lre-num" data-turn-total>
-                {`In all, every run: ${counted(turn.usage.calls, "call")} · ${tokenWords(turn.usage)}${weighsWords(turn)}`}
+                {`In all, every run: ${counted(turn.usage.calls, "call")} · ${tokenWords(turn.usage)}${weighsWords(turn)}${turn.usage.calls > 0 || turn.usage.cost !== undefined ? ` · ${usageCostWords(turn.usage, { preBuild: turn.preBuildUsage })}` : ""}`}
               </span>
             )}
             {jobs === null ? null : (
@@ -208,11 +205,11 @@ export async function newestOnPath(client: Pick<RpeClient, "call">, chat: string
   }
 }
 
-/** Settle now: the button, disabled while a run of the chat goes on, and what came of the last press. */
+/** Record now: the button, disabled while a run of the chat goes on, and what came of the last press (4.01-tasks §5.2). */
 export function SettleControl(props: { shown: SettleShown; running: boolean; onSettle(): void }) {
   return (
-    <Button size="sm" busy={props.shown.busy} disabled={props.running} title={props.running ? "A run of this chat is going on." : "The Author settles the newest turn's edit now; nothing is written to the chat."} onClick={props.onSettle}>
-      Settle now
+    <Button size="sm" busy={props.shown.busy} disabled={props.running} title={props.running ? "A run of this chat is going on." : "Begins what this turn still owes."} onClick={props.onSettle}>
+      Record now
     </Button>
   );
 }
@@ -496,6 +493,8 @@ export interface TurnViewProps {
   settle?: { shown: SettleShown; running: boolean; onSettle(): void };
   /** Where the turn stopped before it finished and its work is kept: the offer to go on with it (`HaltedOffer`). */
   halted?: Omit<HaltedOfferProps, "onOpenTurn">;
+  /** Live wait, watchLive retry/tool, and task-graph state from `GET /api/v1/chats/:chat/turns/:turn/live`. */
+  liveStatus?: TurnLiveState | null;
 }
 
 export function TurnView(props: TurnViewProps) {
@@ -545,11 +544,31 @@ export function TurnView(props: TurnViewProps) {
         }
       />
       {settle === undefined ? null : <SettleNotice shown={settle.shown} />}
+      {turn.wholeFiles === undefined || turn.wholeFiles.length === 0 ? null : (
+        <Banner tone="warn" icon="alert" title="Files from an earlier build">
+          <span data-turn-whole-files>{`This build's shape is not in force in this chat: ${turn.wholeFiles.join(", ")} run on files from an earlier build. Nothing this build is held to can be read from this turn.`}</span>
+        </Banner>
+      )}
+      {turn.enginePermission === "never" ? (
+        <Banner tone="warn" icon="alert" title="The engine's side is switched off">
+          <span data-turn-engine-off>The engine's side is switched off by your own setting: nothing is staged, promised or delivered.</span>
+        </Banner>
+      ) : null}
       <LaterRuns runs={later} />
       {props.problem === null ? null : (
         <Banner tone="neg" icon="alert" title="Part of this turn could not be read">
           <span>{props.problem}</span>
         </Banner>
+      )}
+      {props.liveStatus == null ? null : (
+        <WaitStatusList
+          waiting={props.liveStatus.waiting ?? null}
+          waits={props.liveStatus.waits}
+          live={props.liveStatus.live == null ? undefined : [props.liveStatus.live]}
+          tasks={props.liveStatus.tasks}
+          parked={props.liveStatus.parked}
+          resumable={props.liveStatus.resumable}
+        />
       )}
       {failure === null ? null : (
         <Banner tone="neg" icon="alert" title={replied ? "Why its run ended after the reply" : "Why it ended"}>
@@ -578,127 +597,233 @@ export function TurnView(props: TurnViewProps) {
   );
 }
 
-/** One turn, kept up to date while it runs, and while a continue runs it again, with its folder. */
+/** One turn, backed by its structured ledger (`GET .../ledger`) and loading no trace records until a piece row is opened (`GET .../pieces/:piece/trace`). */
 export function TurnPage(props: { chat: string; turn: string }) {
   const app = useApp();
   const { chat, turn } = props;
-  const [watched, setWatched] = useState<Watched>(NOTHING_WATCHED);
   const [reads, setReads] = useState(0);
-  const [folder, setFolder] = useState<FolderShown>(NO_FOLDER);
-  const reader = useRef<{ open(name: string): void; openRequest(name: string, held: string | null): void; close(): void } | null>(null);
   const [newest, setNewest] = useState<Pick<TurnRow, "id" | "status"> | null>(null);
   const [settle, setSettle] = useState<SettleShown>(NO_SETTLE);
+  const [openPieces, setOpenPieces] = useState<ReadonlySet<string>>(new Set());
+  const [pieceTraces, setPieceTraces] = useState<ReadonlyMap<string, PieceTraceState>>(new Map());
+  const [stopping, setStopping] = useState(false);
+  const [pausing, setPausing] = useState(false);
+  const [stoppingOwed, setStoppingOwed] = useState(false);
+  const [actingImprovised, setActingImprovised] = useState<number | null>(null);
+  const [mendingImprovised, setMendingImprovised] = useState<{ id: number; text: string } | null>(null);
+  const [controlMessage, setControlMessage] = useState<string | null>(null);
   const notices = useNoticeLines(chat);
-  // What the watch is held to is read when it is used, so a setting changed meanwhile holds at once.
-  const limits = useRef<WatchLimits>({ renderMs: 0, keepRuns: 0, keepFailures: 0 });
-  limits.current = { renderMs: useUiSetting("redrawMs"), keepRuns: useUiSetting("keepRuns"), keepFailures: useUiSetting("keepFailures") };
+
+  // Refresh ledger & live status when the chat's runs or state change — never fetching full trace records by default.
   useEffect(() => {
-    setWatched(NOTHING_WATCHED);
-    return watchTurn(app.client, chat, turn, app.timers, setWatched, () => limits.current);
-  }, [chat, turn, reads]);
-  useEffect(() => {
+    setOpenPieces(new Set());
+    setPieceTraces(new Map());
     setSettle(NO_SETTLE);
+    setControlMessage(null);
+    return onChatChange(app.client, chat, () => setReads((n) => n + 1));
+  }, [chat, turn]);
+
+  const ledgerRead = useRead(
+    async () => replyOf(await app.client.call("GET /api/v1/chats/:chat/turns/:turn/ledger", { chat, turn })),
+    [chat, turn, reads],
+  );
+  const liveStatus = useRead(
+    () => app.client.call("GET /api/v1/chats/:chat/turns/:turn/live", { chat, turn }).then(replyOf),
+    [chat, turn, reads],
+  );
+  const halted = useRead(
+    async () => replyOf(await app.client.call("GET /api/v1/chats/:chat/turns/:turn/halted", { chat, turn })).halted[0] ?? null,
+    [chat, turn, reads],
+  );
+
+  useEffect(() => {
     setNewest(null);
-    // Which turn is the newest on the chat's path, and whether a run of it goes on: Settle now is offered on that turn alone. Read again when a run begins or ends.
     let alive = true;
-    const read = (): void => {
-      newestOnPath(app.client, chat).then(
-        (found) => {
-          if (alive) setNewest(found);
-        },
-        () => undefined,
-      );
-    };
-    read();
-    const off = onChatChange(app.client, chat, read);
+    newestOnPath(app.client, chat).then(
+      (found) => {
+        if (alive) setNewest(found);
+      },
+      () => undefined,
+    );
     return () => {
       alive = false;
-      off();
-    };
-  }, [chat, turn]);
-  useEffect(() => {
-    setFolder(NO_FOLDER);
-    const reading = readFolder(app.client, chat, turn, setFolder);
-    reader.current = reading;
-    return () => {
-      reading.stop();
-      reader.current = null;
     };
   }, [chat, turn, reads]);
-  // What the prompt's slices are made of: the lead's first request as it was sent, and the entries Lumiverse activated.
-  const firstRun = watched.detail?.runs[0];
-  const leadFile = firstRun?.requests[0]?.file ?? null;
-  const leadHeld = firstRun?.held ?? turn;
-  const lead = useRead(
-    leadFile !== null
-      ? async () => {
-          const { same, messages, tools } = replyOf(await app.client.call("GET /api/v1/chats/:chat/turns/:turn/requests/*", { chat, turn: leadHeld, "*": leadFile as string }));
-          return { same, messages, tools };
-        }
-      : null,
-    [chat, turn, leadHeld, leadFile],
-  );
-  const loreRead = useRead(async () => replyOf(await app.client.call("GET /api/v1/chats/:chat/turns/:turn/lore", { chat, turn })).entries, [chat, turn, reads]);
-  const stageRead = useRead(async () => replyOf(await app.client.call("GET /api/v1/chats/:chat/perceptions", { chat }, { query: { turn, count: 1 } })).turns.at(-1) ?? null, [chat, turn, reads]);
-  const review = useReview(chat, turn, watched.detail?.carried != null, reads, () => setReads((n) => n + 1));
-  // Where the turn stopped before it finished and its work is kept: read with the turn, and again as a turn of the chat stops or is let go.
-  const [haltedAt, setHaltedAt] = useState(0);
-  useEffect(() => onChatChange(app.client, chat, () => setHaltedAt((n) => n + 1)), [chat]);
-  const halted = useRead(async () => replyOf(await app.client.call("GET /api/v1/chats/:chat/turns/:turn/halted", { chat, turn })).halted[0] ?? null, [chat, turn, reads, haltedAt]);
-  const runs = runsOf(watched.model, turn);
-  const latest = watched.detail === null ? runs.at(-1) : latestOf(watched.detail, runs);
-  const detail = watched.detail === null ? null : liveTurn(watched.detail, latest);
-  // Where its tokens went, from the rows kept of its calls: read with the turn, and again as its runs make another call and as it ends (a call's row is kept as the call ends).
-  const calls = runs.reduce((sum, run) => sum + callsOf(run), 0);
-  const used = useRead(async () => replyOf(await app.client.call("GET /api/v1/chats/:chat/turns/:turn/use", { chat, turn })), [chat, turn, reads, calls, detail?.status]);
-  const now = useNow(detail?.status === "running");
+
+  const ledger = ledgerRead.value;
+  const active = liveStatus.value?.running === true || ledger?.state === "open" || (ledger?.pieces.some((p) => p.state === "working" || p.state === "waiting") ?? false);
+  const now = useNow(active);
+
+  const togglePiece = (pieceId: string): void => {
+    setOpenPieces((prev) => {
+      const next = new Set(prev);
+      if (next.has(pieceId)) {
+        next.delete(pieceId);
+        return next;
+      }
+      next.add(pieceId);
+      // Fetch trace on demand only when a piece row is opened for the first time (or after a failed load).
+      const existing = pieceTraces.get(pieceId);
+      if (existing === undefined || (existing.problem !== null && !existing.loading)) {
+        setPieceTraces((map) => new Map(map).set(pieceId, { loading: true, data: null, problem: null }));
+        app.client
+          .call("GET /api/v1/chats/:chat/turns/:turn/pieces/:piece/trace", { chat, turn, piece: pieceId })
+          .then(replyOf)
+          .then(
+            (data) => setPieceTraces((map) => new Map(map).set(pieceId, { loading: false, data, problem: null })),
+            (error: unknown) => setPieceTraces((map) => new Map(map).set(pieceId, { loading: false, data: null, problem: errorWords(error) })),
+          );
+      }
+      return next;
+    });
+  };
+
+  const stopTurn = (): void => {
+    if (stopping) return;
+    setStopping(true);
+    setControlMessage(null);
+    app.client
+      .call("POST /api/v1/chats/:chat/turns/:turn/stop", { chat, turn })
+      .then(replyOf)
+      .then(
+        (ans) => {
+          setStopping(false);
+          setControlMessage(ans.stopped ? "Stopped." : "Nothing of this turn was running.");
+          setReads((n) => n + 1);
+        },
+        (error: unknown) => {
+          setStopping(false);
+          setControlMessage(errorWords(error));
+        },
+      );
+  };
+
+  const stopOwed = (): void => {
+    if (stoppingOwed) return;
+    setStoppingOwed(true);
+    setControlMessage(null);
+    app.client
+      .call("POST /api/v1/chats/:chat/turns/:turn/stop", { chat, turn }, { query: { only: "owed" } })
+      .then(replyOf)
+      .then(
+        (ans) => {
+          setStoppingOwed(false);
+          setControlMessage(ans.stopped ? "Stopped what this turn still owed." : "No owed work of this turn was running.");
+          setReads((n) => n + 1);
+        },
+        (error: unknown) => {
+          setStoppingOwed(false);
+          setControlMessage(errorWords(error));
+        },
+      );
+  };
+
+  const pauseOrResume = (resume: boolean): void => {
+    if (pausing) return;
+    setPausing(true);
+    setControlMessage(null);
+    const routeKey = resume ? "POST /api/v1/chats/:chat/turns/:turn/resume" : "POST /api/v1/chats/:chat/turns/:turn/pause";
+    app.client
+      .call(routeKey, { chat, turn })
+      .then(replyOf)
+      .then(
+        (ans) => {
+          setPausing(false);
+          setControlMessage(ans.done ? (resume ? "Resumed." : "Paused.") : resume ? "This turn was not paused." : "Nothing of this turn was running.");
+          setReads((n) => n + 1);
+        },
+        (error: unknown) => {
+          setPausing(false);
+          setControlMessage(errorWords(error));
+        },
+      );
+  };
+
+  const actImprovised = (id: number, body: ImprovisedActionAsk): void => {
+    if (actingImprovised !== null) return;
+    setActingImprovised(id);
+    setControlMessage(null);
+    app.client
+      .call("POST /api/v1/chats/:chat/turns/:turn/improvised/:id", { chat, turn, id: String(id) }, { body })
+      .then(replyOf)
+      .then(
+        () => {
+          setActingImprovised(null);
+          setReads((n) => n + 1);
+        },
+        (error: unknown) => {
+          setActingImprovised(null);
+          setControlMessage(errorWords(error));
+        },
+      );
+  };
+
+  const strikeFault = (faultId: string): void => {
+    setControlMessage(null);
+    app.client
+      .call("POST /api/v1/chats/:chat/turns/:turn/faults/:fault/strike", { chat, turn, fault: faultId })
+      .then(replyOf)
+      .then(
+        () => setReads((n) => n + 1),
+        (error: unknown) => setControlMessage(errorWords(error)),
+      );
+  };
+
   const back = (): void => app.go({ page: "turns", chat });
-  if (detail === null) {
+  if (ledger === null) {
     return (
       <div class="lre-stack rpe-page" data-page="turn">
         <PageHeader title="Turn" onBack={back} backLabel="the turns" />
-        {watched.problem === null ? (
+        {ledgerRead.problem === null ? (
           <p class="lre-muted rpe-line">Reading the turn…</p>
         ) : (
           <Banner tone="neg" icon="alert" title="The turn could not be read" actions={<Button onClick={() => setReads((n) => n + 1)}>Try again</Button>}>
-            <span>{watched.problem}</span>
+            <span>{ledgerRead.problem}</span>
           </Banner>
         )}
       </div>
     );
   }
+
+  const canRecordNow = newest?.id === turn || ledger.owed.some((o) => o.status === "open");
   return (
-    <TurnView
-      turn={detail}
-      runs={runs}
-      now={Math.max(now, latest?.lastAt ?? 0)}
-      problem={watched.problem}
-      folder={folder}
+    <LedgerTurnView
+      ledger={ledger}
+      now={now}
+      liveStatus={liveStatus.value}
       notices={notices}
-      lead={lead.value}
-      loreRows={loreRead.value}
-      stage={stageRead.value}
-      review={review}
-      use={used.value}
-      onOpenQuest={(id) => app.go({ page: "quests", chat, at: [id] })}
-      onOpenSetting={(key) => app.go({ page: "settings", chat: null, at: [key] })}
+      problem={ledgerRead.problem}
+      pieceTraces={pieceTraces}
+      openPieces={openPieces}
+      onTogglePiece={togglePiece}
+      onOpenCharacter={(id) => app.go({ page: "cast", chat, at: [id] })}
       onBack={back}
       onLive={() => app.go({ page: "live", chat })}
       onRead={() => setReads((n) => n + 1)}
-      onOpenFile={(name) => reader.current?.open(name)}
-      onOpenFolder={() => app.go({ page: "files", chat, at: [`?${turnFolderWords(turn)}`] })}
-      onOpenRequest={(name, held) => reader.current?.openRequest(name, held)}
-      onCloseFile={() => reader.current?.close()}
+      onStop={stopTurn}
+      onPause={() => pauseOrResume(false)}
+      onResume={() => pauseOrResume(true)}
+      onStopOwed={stopOwed}
+      onImprovised={actImprovised}
+      actingImprovised={actingImprovised}
+      mendingImprovised={mendingImprovised}
+      onStartMend={(id, initial) => setMendingImprovised({ id, text: initial })}
+      onChangeMend={(text) => setMendingImprovised((prev) => (prev === null ? null : { ...prev, text }))}
+      onCancelMend={() => setMendingImprovised(null)}
+      onStrikeFault={strikeFault}
+      stopping={stopping}
+      pausing={pausing}
+      stoppingOwed={stoppingOwed}
+      controlMessage={controlMessage}
       settle={
-        newest?.id !== turn
+        !canRecordNow
           ? undefined
           : {
               shown: settle,
-              running: newest.status === "running",
+              running: newest?.status === "running",
               onSettle: () =>
                 settleNow(app.client, chat, (shown) => {
                   setSettle(shown);
-                  // The settle run is the turn's latest run: the page reads the turn again to follow it.
                   if (shown.started !== null) setReads((n) => n + 1);
                 }),
             }

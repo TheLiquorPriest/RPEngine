@@ -42,7 +42,7 @@ import { playArea } from "../play/area";
 import { storeArea } from "../store/area";
 import { storyArea } from "../story/area";
 import { treeArea } from "../tree/area";
-import { harnessReads, levelFiles, MOUNTS, NO_CHAT, OwnFiles, RPE_GUIDANCE, storeOwner, treeReader } from "../tree";
+import { carryMovedNames, carryReportOf, carryScope, FileVersions, folderSettingsStore, harnessReads, levelFiles, markCarryReportSeen, MOUNTS, NO_CHAT, OwnFiles, readMovedNames, RPE_GUIDANCE, runInstallCarry, storeOwner, treeReader, unreadSettingsFor } from "../tree";
 import { GLOBAL_FOLDERS } from "../tree/layout";
 import { MACHINE_CLOCK, NO_SESSION, tokenCount, turnSettings, type Turns, type TurnsOptions } from "../turn";
 import { turnArea } from "../turn/area";
@@ -68,6 +68,8 @@ export interface ComposeOptions {
   harness?: Pick<CreateHarnessOptions, "models" | "ids">;
   /** Tests only: RPE as a build before RPH's seat ran, with no database for RPH's root sessions, so each session is kept in its file. */
   seat?: false;
+  /** Tests only: skip resuming jobs on the internal harness at startup. */
+  resumeOnStart?: false;
   /** Tests only: RPH's resume as the lane reaches it, in place of the seam over the pinned harness. */
   resumes?: TurnsOptions["resumes"];
 }
@@ -123,6 +125,7 @@ export function compose(options: ComposeOptions = {}): Composition {
     ...(options.clock !== undefined ? { clock: options.clock } : {}),
     ...(options.harness !== undefined ? { harness: options.harness } : {}),
     ...(options.seat === false ? { seat: false as const } : {}),
+    ...(options.resumeOnStart === false ? { resumeOnStart: false as const } : {}),
     ...(options.resumes !== undefined ? { resumes: options.resumes } : {}),
   });
   const made = (): Turns => {
@@ -168,7 +171,7 @@ export function compose(options: ComposeOptions = {}): Composition {
     store: made().store,
     worlds: worlds.service(),
     // RPH's jobs and files, for Build's model jobs run as jobs of no chat (C-23).
-    rph: { jobs: made().harness.jobs, files: made().files },
+    rph: { jobs: made().harness.jobs, files: made().files, onJob: made().onJob },
     // Which runs the Assistant's families reach (a thread, a job he started himself), as the turn lane decides it.
     reaches: (scope) => made().reaches(scope),
     // His books for Build's lore: read as the lore reads them, an entry's fields written through the lore's one recorded writer, and a chat's messages as Lumiverse holds them.
@@ -243,7 +246,16 @@ export function compose(options: ComposeOptions = {}): Composition {
     return [...found.values()];
   };
   // Every session of a chat, and every job of no chat, page by page, as the prunes read them.
-  const harness = harnessReads({ sessions: { list: (user, chat, page) => made().harness.sessions.list(user, chat, page), standing: (user, chat) => made().harness.sessions.standing(user, chat) }, jobs: { list: (filter) => made().harness.jobs.list(filter) } });
+  const harness = harnessReads({
+    sessions: {
+      list: (user, chat, page) => made().harness.sessions.list(user, chat, page),
+      standing: (user, chat) => made().harness.sessions.standing(user, chat),
+      earlier: (user, chat) => made().harness.sessions.earlier(user, chat),
+      forget: (scope, how) => made().harness.sessions.forget(scope, how),
+      compactStore: (user, chat) => made().harness.sessions.compactStore(user, chat),
+    },
+    jobs: { list: (filter) => made().harness.jobs.list(filter) },
+  });
   const sessionsOf = harness.sessions;
   // The root session a store of the tree is the database of, for the install's user.
   const storeOf = (path: string) => {
@@ -258,6 +270,25 @@ export function compose(options: ComposeOptions = {}): Composition {
     await made().harness.definitions.apply({ user, chat, session: open.id });
     return { session: open.id };
   };
+
+  // The user's own files writer with versioning, used by the per-agent settings carry at install and on Settings page requests.
+  const carryOwn = () =>
+    new OwnFiles({
+      files: app().paths.files,
+      chats: made().chats,
+      writes: app().writes,
+      now: app().now,
+      place,
+      versions: new FileVersions({ db: app().db, writes: app().writes, now: app().now }),
+    });
+  const carryDeps = () => ({
+    files: app().paths.files,
+    db: app().db,
+    writes: app().writes,
+    now: app().now,
+    own: carryOwn(),
+    harness: made().harness,
+  });
 
   const areas: Area[] = [
     // The engine's lines of words, first of all: the shipped ones as the area mounts, before any other runs the engine, and the user's own in force once the turn lane can read the files.
@@ -276,6 +307,14 @@ export function compose(options: ComposeOptions = {}): Composition {
           connections: async () => (await made().harness.models.list(owner)).connections.map((c) => ({ id: c.id, name: c.name })),
           // The definitions in force for a chat (none: as a new chat takes them), whose names the settings set per agent are listed under.
           definitions: async (user: string, chat: string | null) => (await made().harness.definitions.list(scope(user, chat ?? NO_CHAT))).map((d) => d.name),
+          unread: (user: string, chat: string | null) => unreadSettingsFor(made().harness, chat === null ? { user } : scope(user, chat)),
+          carry: async (user: string, chat: string | null, only) => {
+            const own = carryOwn();
+            const loc = own.locationOf(user, chat);
+            const atScope = chat === null ? { user } : scope(user, chat);
+            return await carryScope({ ...carryDeps(), own }, user, atScope, loc, only);
+          },
+          folderSettings: folderSettingsStore({ files: app().paths.files, own: carryOwn }),
         };
       },
       // The web app's sign-in with a Lumiverse account asks Lumiverse through the door.
@@ -339,7 +378,7 @@ export function compose(options: ComposeOptions = {}): Composition {
       suggestions: made().suggestions,
       turning,
       // With no chat named, the stack the shipped and global levels give: a chat that is never placed has no levels of its own.
-      stack: (user, chat, agent) => made().harness.definitions.stack(scope(user, chat ?? NO_CHAT), agent),
+      stack: (user, chat, agent, run) => made().harness.definitions.stack(scope(user, chat ?? NO_CHAT), agent, run === undefined ? undefined : { run }),
       // A part as RPH renders it for the chat, with the values of its last use there, for the Files page's preview.
       preview: async (user, chat, kind, name, text) => {
         const at = scope(user, chat ?? NO_CHAT);
@@ -379,6 +418,24 @@ export function compose(options: ComposeOptions = {}): Composition {
       },
     })),
     turn.area,
+    // Carry renamed definition names and per-agent settings from config files into agent folders and profile folders once at install, and record the comparison report.
+    {
+      name: "carry",
+      mounted: async (at) => {
+        const user = at.config.lumiverse.user;
+        if (user === null) return;
+        try {
+          await carryMovedNames({ files: app().paths.files, own: carryOwn(), chats: made().chats, log: at.log }, user);
+        } catch (error) {
+          at.log.warn("Renamed definition names could not be carried at start.", { error: error instanceof Error ? error.message : String(error) });
+        }
+        try {
+          await runInstallCarry({ ...carryDeps(), chats: made().chats, log: at.log }, user);
+        } catch (error) {
+          at.log.warn("Per-agent settings could not be carried at start.", { error: error instanceof Error ? error.message : String(error) });
+        }
+      },
+    },
     // The Agents page: his definitions with what each runs on, the tools an agent's requests declare, how each skill stands before each, the workflows in force
     // and what each agent is handed, as the harness gives them; each skill's whole text counted in tokens as the chat counts them, which is what `always` adds
     // to every call, and its brief's, which is what `brief` adds.
@@ -388,7 +445,21 @@ export function compose(options: ComposeOptions = {}): Composition {
       skillSizes: async (user, chat, names) => {
         const guidance = loadGuidance(made().files, scope(user, chat ?? NO_CHAT));
         const count = tokenCount((await settings(user, chat ?? NO_CHAT)).charsPerToken);
-        const found = await Promise.all(names.map(async (name) => [name, await guidance.skill(name)] as const));
+        const movedNames = await readMovedNames(app().paths.files);
+        const oldSkillsFor = (canonical: string): string[] =>
+          Object.entries(movedNames.skills ?? {}).flatMap(([from, to]) => (to === canonical ? [from] : []));
+        const found = await Promise.all(
+          names.map(async (name) => {
+            let skill = await guidance.skill(name);
+            if (skill === undefined) {
+              for (const oldName of oldSkillsFor(name)) {
+                skill = await guidance.skill(oldName);
+                if (skill !== undefined) break;
+              }
+            }
+            return [name, skill] as const;
+          }),
+        );
         return new Map(
           found.flatMap(([name, skill]) => {
             if (skill === undefined) return [];
@@ -397,6 +468,32 @@ export function compose(options: ComposeOptions = {}): Composition {
             return [[name, { description: skill.description, level: skill.source.level, tokens: count(skill.body), ...(brief !== "" ? { briefTokens: count(brief) } : {}) }] as const];
           }),
         );
+      },
+      carryReport: (user, chat) => carryReportOf(app().db, user, chat),
+      markCarryReportSeen: (user, chat) => markCarryReportSeen(app().writes, user, chat),
+      filesRoot: app().paths.files,
+      own: carryOwn,
+      toolRights: async (user, chat) => {
+        const at = scope(user, chat ?? NO_CHAT);
+        const tools = await made().env.tools.all(at);
+        const map = new Map<string, string>();
+        for (const t of tools) if (t.right !== undefined) map.set(t.name, t.right);
+        return map;
+      },
+      beforeFirstTurnAfterUpdate: (user, chat) => {
+        const updateAt =
+          app()
+            .db.query<{ at: number | null }, [string]>("SELECT MAX(at) AS at FROM tree_default WHERE user = ?")
+            .get(user)?.at ?? 0;
+        if (updateAt <= 0) return false;
+        const runs = made().runs;
+        if (chat !== null) {
+          const latest = runs.ofChatKept(user, chat, 1)[0];
+          return latest === undefined || latest.received < updateAt;
+        }
+        const chats = runs.chats(user);
+        const latestGlobal = chats.reduce((max, c) => Math.max(max, c.last), 0);
+        return latestGlobal < updateAt;
       },
     })),
     bootstrapArea({
@@ -467,6 +564,7 @@ export function compose(options: ComposeOptions = {}): Composition {
       lumiverse: () => lumiverse().writes,
       // A chat's own setting written to its RPE.yml as the Settings page writes one (the panels' tidy switch).
       writeChatSetting: (chat, key, value) => writeSetting({ settings: app().settings, levels: settingLevels }, { level: "chat", chat, key, value }),
+      nextMessagePending: (user, chat) => made().nextMessage.pending(user, chat),
     })),
     door.area,
   ];

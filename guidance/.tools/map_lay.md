@@ -2,7 +2,7 @@
 description: map_lay as the model is told it - what the tool does, and what each of its arguments is.
 doing: laying out a map
 arguments:
-  place: "The place to lay a map for. With over and square, the name of a new place made on that square when none is drawn there; a place the square does not hold is not laid for, the one it holds is."
+  place: "The place to lay a map for, or a vehicle, for its inside. With over and square, the name of a new place made on that square when none is drawn there; a place the square does not hold is not laid for, the one it holds is."
   rows: "The map's rows, top first, one symbol to a square: # wall, . floor, + door, a space nothing, and the legend's own symbols; a symbol no legend names reads as floor and is reported. At most 64 rows of 64 squares."
   width: "Without rows: a walled room this many squares wide, floor inside."
   height: "Without rows: how many squares high the room is."
@@ -13,7 +13,8 @@ arguments:
   over: "The place whose coarser map this one lies over one square of: a building on a town's map. Where that map draws the place, its square opens onto this map."
   square: "With over: that square of the coarser map, [column, row]."
   remove: "true to take the map of place out of this chat's world again, as when one was laid in error; whoever stood on its squares stands on none. Only the map laid in play is meant: the world's own map is changed square by square (map_edit)."
-  source: "Where it comes from: from is prose, lore, author, gm, character, player, default or invented; lore, message and roll cite an entry, a message or a roll by id; an invention cites its gap_check and consent."
+  source: "Where it comes from: from is prose, lore, author, gm, character, player, default or improvised; lore, message and roll cite an entry, a message or a roll by id."
+  trial: "true tries the call: the answer says what it would do, and nothing is kept. A name makes the call in your trial of that name, where it stands on the calls made in it before, and nothing of it is staged until the trial is kept."
   precision: "How exact: exact, approximate, vague or unknown."
   standing: "How it stands: established, proposed or assumed."
 ---

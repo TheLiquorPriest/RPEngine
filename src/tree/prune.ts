@@ -24,9 +24,9 @@
 
 import { createHash } from "node:crypto";
 import type { Database } from "bun:sqlite";
-import { lstat, readdir, rm, rmdir } from "node:fs/promises";
-import { join } from "node:path";
-import type { JobView, SessionView, StandingView } from "rp-harness/contract";
+import { lstat, readdir, rm, rmdir, stat } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import type { CompactView, EarlierStore, ForgetView, JobView, SessionView, StandingView } from "rp-harness/contract";
 import { RouteError } from "../app";
 import { listBackups } from "../app/backups-route";
 import type { TreeChats, TreeWrites } from "./chats";
@@ -34,6 +34,7 @@ import { chatWindows } from "./keeping";
 import { CHATS_FOLDER, isStandingSession, JOBS_FOLDER, SESSIONS_FOLDER, WINDOWS_FOLDER, WORKSPACE_FOLDER } from "./layout";
 import { TreeNotes } from "./notes";
 import { below, emptyFolders, folderNames, measure, type Planned, planTurnPrune, retentionOf, takePlanned } from "./retention";
+import { SESSION_DATABASE } from "./session-database";
 import { isOsDropping } from "./view";
 import { keepSettingsOf, versionsKeptOf } from "./settings";
 import { chatRows, removeChatRows } from "./rows";
@@ -41,7 +42,7 @@ import type { DerivedMeans } from "./route-kit";
 import type { TreeSuggestions } from "./suggestions";
 import type { ChatLocation } from "./view";
 
-export type PruneWhat = "turns" | "sessions" | "chat" | "window" | "backup" | "suggestions" | "versions" | "rows" | "derived" | "closed-sessions" | "workspace" | "job-sessions" | "empty-folders" | "tidy";
+export type PruneWhat = "turns" | "sessions" | "earlier-stores" | "chat" | "window" | "backup" | "suggestions" | "versions" | "rows" | "derived" | "closed-sessions" | "workspace" | "job-sessions" | "empty-folders" | "tidy";
 
 /** What is pruned by a setting, of the chat named or, with none, of every chat (and, for empty folders, of the jobs of no chat too). */
 const BY_SETTING: readonly PruneWhat[] = ["turns", "versions", "suggestions", "closed-sessions", "workspace", "empty-folders"];
@@ -68,6 +69,12 @@ export interface PruneDeps {
   sessions(user: string, chat: string): Promise<SessionView[]>;
   /** The chat's standing sessions as RPH says of them (`SessionsApi.standing`): which is at work. None given: the chat's standing sessions are known by their folders alone, and none is taken as at work. */
   standing?(user: string, chat: string): Promise<StandingView[]>;
+  /** Earlier per-session databases (`SessionsApi.earlier`): whether each was carried, uncarried, forgotten, or duplicate. */
+  earlier?(user: string, chat: string): Promise<EarlierStore[]>;
+  /** Forgets a session through RPH (`SessionsApi.forget`): plans byte/entry footprint or executes the forget before removing disk files. */
+  forget?(user: string, chat: string, session: string, how?: { plan: true }): Promise<ForgetView>;
+  /** Compacts a chat's database (`SessionsApi.compactStore`), reclaiming free space (`VACUUM`). */
+  compactStore?(user: string, chat: string): Promise<CompactView>;
   /** Every job of the user's of no chat, as RPH holds it: its session, where it stands, when it ended. */
   jobsOfNoChat(user: string): Promise<JobView[]>;
   /** Every job of the chat, as RPH holds it: a window is not removed while one is under way. None given: none is known. */
@@ -95,6 +102,14 @@ export interface PruneItem {
   bytes: number;
 }
 
+/** A session that was spared during prune planning (for example because work is under way in its chat or an earlier store is uncarried). */
+export interface PruneSpared {
+  session: string;
+  why: "working" | "held" | "uncarried" | "unwritten";
+  sessions: string[];
+  jobs: string[];
+}
+
 export interface PrunePlan {
   items: PruneItem[];
   files: number;
@@ -105,6 +120,8 @@ export interface PrunePlan {
   chats: string[];
   /** Where the plan goes by `retention.closedSessions` (of a chat whose setting keeps a number): how many closed sessions that setting keeps, which stay; null where it goes by none. Sessions spared whatever the setting (open, at work, the newest scene's, a sub-agent's) are not counted. */
   sessionsKept: number | null;
+  /** Sessions spared during planning (for example because work is under way or an earlier database is uncarried). */
+  spared: PruneSpared[];
   /** Takes them: on his press (kept as when he last pruned), or by the tidy that runs by itself, which keeps its own record. */
   take(by?: "you" | "tidy"): Promise<void>;
 }
@@ -198,6 +215,64 @@ async function plannedEmpty(deps: PruneDeps, root: string, skip: readonly string
 /** What the settings a plan goes by kept, counted as it is made: the closed sessions `retention.closedSessions` keeps, null until a chat's setting keeps a number. */
 interface Tally {
   sessionsKept: number | null;
+  spared: PruneSpared[];
+}
+
+/** Plans forgetting a closed session through RPH (and deleting its non-window folder files after), sparing any session whose chat is at work or whose earlier store is uncarried. */
+async function planSessionPrune(deps: PruneDeps, user: string, chat: string, sessions: string, id: string, earlier: readonly EarlierStore[], tally: Tally): Promise<Planned | null> {
+  const uncarriedStore = earlier.find((e) => "uncarried" in e.state && (e.session === id || e.sessions.includes(id)));
+  if (uncarriedStore !== undefined && (await stat(uncarriedStore.path).then((s) => s.isFile(), () => false))) {
+    tally.spared.push({ session: id, why: "uncarried", sessions: [], jobs: [] });
+    return null;
+  }
+  const folder = join(sessions, id);
+  if (deps.forget === undefined) return await sessionTaken(deps, folder);
+  const fv = await deps.forget(user, chat, id, { plan: true });
+  if ("refused" in fv) {
+    if (fv.refused === "working") {
+      tally.spared.push({ session: id, why: "working", sessions: [...fv.sessions], jobs: [...fv.jobs] });
+      return null;
+    }
+    if (fv.refused === "held" || (fv.refused === "unwritten" && !fv.kept)) {
+      tally.spared.push({ session: id, why: fv.refused === "held" ? "held" : "unwritten", sessions: [], jobs: [] });
+      return null;
+    }
+    if (fv.refused === "unsupported") return null;
+    if ("uncarried" in fv && fv.uncarried !== undefined) {
+      tally.spared.push({ session: id, why: "uncarried", sessions: [], jobs: [] });
+      return null;
+    }
+    return await sessionTaken(deps, folder);
+  }
+  if (fv.uncarried !== undefined) {
+    tally.spared.push({ session: id, why: "uncarried", sessions: [], jobs: [] });
+    return null;
+  }
+  const disk = await sessionTaken(deps, folder);
+  const files = (disk?.files ?? 0) + (disk === null && (fv.conversations > 0 || fv.entries > 0) ? Math.max(1, fv.conversations) : 0);
+  const bytes = (disk?.bytes ?? 0) + fv.bytes;
+  if (files === 0 && bytes === 0 && disk === null) return null;
+  // Pass `disks: []` so `takePlanned` does not remove files before `deps.forget()` finishes; `run` forgets first, then cleans remaining non-window files.
+  return {
+    kind: "session",
+    path: below(deps.files, folder),
+    files: Math.max(files, 1),
+    bytes,
+    disks: [],
+    run: async () => {
+      const res = await deps.forget!(user, chat, id);
+      if ("refused" in res) {
+        if (res.refused === "working") {
+          throw new RouteError(409, `Session ${id} could not be forgotten while work is under way (${res.sessions.join(", ") || "chat"}). Try again once it is over.`);
+        }
+        if (res.refused === "held" || (res.refused === "unwritten" && !res.kept)) {
+          throw new RouteError(409, `Session ${id} could not be forgotten right now (${res.refused}).`);
+        }
+      }
+      for (const d of disk?.disks ?? []) await rm(d, { recursive: true, force: true });
+      await removeIfEmpty(folder);
+    },
+  };
 }
 
 /** What `what` takes of one chat, by its setting or (for his presses of one chat) as asked; `taken`: folders already in the plan, which empty folders are not looked for inside; `name`: the window he named. */
@@ -210,12 +285,13 @@ async function planChat(deps: PruneDeps, user: string, chat: string, what: Prune
     case "sessions": {
       // Every session not open nor at work; never a standing session, and never the windows of a scene.
       const on = await folderNames(sessions);
-      const listed = await deps.sessions(user, chat);
+      const [listed, earlier] = await Promise.all([deps.sessions(user, chat), deps.earlier?.(user, chat) ?? Promise.resolve([])]);
       const held = new Set([...listed.filter((s) => s.state === "open" || s.live === true || s.kind === "standing").map((s) => s.id), ...on.filter((id) => isStandingSession(id))]);
+      const candidates = [...new Set([...on, ...listed.filter((s) => s.kind !== "standing" && s.kind !== "agent").map((s) => s.id)])];
       const out: Planned[] = [];
-      for (const id of on) {
+      for (const id of candidates) {
         if (held.has(id)) continue;
-        const goes = await sessionTaken(deps, join(sessions, id));
+        const goes = await planSessionPrune(deps, user, chat, sessions, id, earlier, tally);
         if (goes !== null) out.push(goes);
       }
       return out;
@@ -223,16 +299,49 @@ async function planChat(deps: PruneDeps, user: string, chat: string, what: Prune
     case "closed-sessions": {
       const kept = (await keepSettingsOf(loc)).closedSessions;
       if (kept === null) return [];
-      const listed = await deps.sessions(user, chat);
+      const [listed, earlier] = await Promise.all([deps.sessions(user, chat), deps.earlier?.(user, chat) ?? Promise.resolve([])]);
       const on = new Set(await folderNames(sessions));
       const skip = spared(listed, [...on]);
       // Root sessions closed, newest closed first: a sub-agent's session keeps its lines in its root's database. A standing session is never closed, and never counted here.
-      const closed = listed.filter((s) => s.state === "closed" && s.kind !== "agent" && !skip.has(s.id) && on.has(s.id)).sort((a, b) => (b.closedAt ?? b.opened) - (a.closedAt ?? a.opened));
+      const closed = listed.filter((s) => s.state === "closed" && s.kind !== "agent" && !skip.has(s.id) && (deps.forget !== undefined || on.has(s.id))).sort((a, b) => (b.closedAt ?? b.opened) - (a.closedAt ?? a.opened));
       const out: Planned[] = [];
       tally.sessionsKept = (tally.sessionsKept ?? 0) + Math.min(kept, closed.length);
       for (const s of closed.slice(kept)) {
-        const goes = await sessionTaken(deps, join(sessions, s.id));
+        const goes = await planSessionPrune(deps, user, chat, sessions, s.id, earlier, tally);
         if (goes !== null) out.push(goes);
+      }
+      return out;
+    }
+    case "earlier-stores": {
+      const earlier = await (deps.earlier?.(user, chat) ?? Promise.resolve([]));
+      const out: Planned[] = [];
+      for (const e of earlier) {
+        if (name !== undefined && name !== null && name !== "" && e.session !== name && below(deps.files, e.path) !== name) continue;
+        if ("uncarried" in e.state) {
+          tally.spared.push({ session: e.session, why: "uncarried", sessions: [], jobs: [] });
+          continue;
+        }
+        const candidates = [e.path, `${e.path}-wal`, `${e.path}-shm`];
+        const disks: string[] = [];
+        let bytes = 0;
+        for (const p of candidates) {
+          const info = await stat(p).catch(() => null);
+          if (info?.isFile() === true) {
+            disks.push(p);
+            bytes += info.size;
+          }
+        }
+        if (disks.length === 0) continue;
+        const folder = dirname(e.path);
+        const filesCount = disks.some((d) => d.endsWith(`/${SESSION_DATABASE}`)) ? 1 : disks.length;
+        out.push({
+          kind: "earlier-store",
+          path: below(deps.files, e.path),
+          files: filesCount,
+          bytes,
+          disks,
+          run: () => removeIfEmpty(folder),
+        });
       }
       return out;
     }
@@ -371,7 +480,7 @@ async function planEvery(deps: PruneDeps, user: string, kinds: readonly PruneWha
   for (const chat of everyChat(deps, user)) {
     const before = planned.length;
     for (const what of kinds) {
-      const taken = planned.flatMap((p) => p.disks);
+      const taken = planned.flatMap((p) => (p.disks.length > 0 ? p.disks : p.kind === "session" ? [join(deps.files, p.path)] : []));
       const inside = (disk: string): boolean => taken.some((t) => disk === t || disk.startsWith(`${t}/`));
       for (const p of await planChat(deps, user, chat, what, tally, taken)) if (p.disks.length === 0 || !p.disks.every(inside)) planned.push(p);
     }
@@ -387,7 +496,7 @@ export async function planPrune(deps: PruneDeps, user: string, ask: PruneAsk): P
   let planned: Planned[] = [];
   let chats: string[] = [];
   let backup: { name: string; bytes: number } | null = null;
-  const tally: Tally = { sessionsKept: null };
+  const tally: Tally = { sessionsKept: null, spared: [] };
   if (ask.what === "backup") {
     const name = ask.name;
     const found = (await listBackups(deps.backups)).find((b) => b.name === name);
@@ -397,7 +506,7 @@ export async function planPrune(deps: PruneDeps, user: string, ask: PruneAsk): P
     planned = await planJobSessions(deps, user);
   } else if (ask.what === "tidy") {
     ({ planned, chats } = await planEvery(deps, user, TIDIED, "all", tally));
-  } else if (BY_SETTING.includes(ask.what) && (ask.chat === undefined || ask.chat === null)) {
+  } else if ((BY_SETTING.includes(ask.what) || ask.what === "earlier-stores") && (ask.chat === undefined || ask.chat === null)) {
     ({ planned, chats } = await planEvery(deps, user, [ask.what], ask.what === "empty-folders" ? "empty" : "none", tally));
   } else {
     const chat = chatNamed(ask);
@@ -414,6 +523,7 @@ export async function planPrune(deps: PruneDeps, user: string, ask: PruneAsk): P
     plan,
     chats,
     sessionsKept: tally.sessionsKept,
+    spared: tally.spared,
     take: async (by = "you") => {
       if (backup !== null) await rm(join(deps.backups, backup.name), { force: true });
       else await takePlanned(planned);
@@ -424,9 +534,15 @@ export async function planPrune(deps: PruneDeps, user: string, ask: PruneAsk): P
 
 /** What a prune reads of RPH: every session of a chat, the chat's standing sessions, every job of no chat and every job of a chat, each a page at a time. */
 export function harnessReads(harness: {
-  sessions: { list(user: string, chat: string, page?: { after?: string }): Promise<{ sessions: SessionView[]; next?: string }>; standing(user: string, chat: string): Promise<StandingView[]> };
+  sessions: {
+    list(user: string, chat: string, page?: { after?: string }): Promise<{ sessions: SessionView[]; next?: string }>;
+    standing(user: string, chat: string): Promise<StandingView[]>;
+    earlier?(user: string, chat: string): Promise<EarlierStore[]>;
+    forget?(scope: { user: string; chat: string; session: string }, how?: { plan: true }): Promise<ForgetView>;
+    compactStore?(user: string, chat: string): Promise<CompactView>;
+  };
   jobs: { list(filter: { user: string; chat?: string; cursor?: string }): Promise<{ jobs: JobView[]; next?: string }> };
-}): Required<Pick<PruneDeps, "sessions" | "standing" | "jobsOfNoChat" | "jobsOfChat">> {
+}): Required<Pick<PruneDeps, "sessions" | "standing" | "jobsOfNoChat" | "jobsOfChat">> & Pick<PruneDeps, "earlier" | "forget" | "compactStore"> {
   const jobs = async (user: string, chat?: string): Promise<JobView[]> => {
     const all: JobView[] = [];
     let cursor: string | undefined;
@@ -449,6 +565,9 @@ export function harnessReads(harness: {
       return all;
     },
     standing: (user, chat) => harness.sessions.standing(user, chat),
+    ...(harness.sessions.earlier !== undefined ? { earlier: (user: string, chat: string) => harness.sessions.earlier!(user, chat) } : {}),
+    ...(harness.sessions.forget !== undefined ? { forget: (user: string, chat: string, session: string, how?: { plan: true }) => harness.sessions.forget!({ user, chat, session }, how) } : {}),
+    ...(harness.sessions.compactStore !== undefined ? { compactStore: (user: string, chat: string) => harness.sessions.compactStore!(user, chat) } : {}),
     jobsOfNoChat: async (user) => (await jobs(user)).filter((j) => !("chat" in j.scope) || j.scope.chat === undefined),
     jobsOfChat: async (user, chat) => (await jobs(user, chat)).filter((j) => "chat" in j.scope && j.scope.chat === chat),
   };

@@ -31,7 +31,8 @@ import type { WorldDoc } from "../shared/world";
 import type { Registry } from "../engine/registry-impl";
 import { setWalkLimits, WALK_DEFAULTS, WALK_SETTINGS, walkLimits } from "../engine/scope";
 import type { WorldState } from "../engine/state";
-import { aboutOf, applyChecked, applyOwner, applyUnchecked, foldSteps, initialStoreState, inventedUnchecked, laterWrite, type FoldEnv, type FoldStep, type Item, type JobChange, type Outcome, type OwnerChange, type StoredChange } from "./fold";
+import { aboutOf, applyChecked, applyOwner, applyUnchecked, foldSteps, initialStoreState, laterWrite, type FoldEnv, type FoldStep, type Item, type JobChange, type Outcome, type OwnerChange, type StoredChange } from "./fold";
+import { normalizeSourceKind } from "../shared/moves";
 import { baseOf, draft } from "./working";
 import { Areas, type Away, type StoreArea } from "./areas";
 import { readSnapshot, snapshotRows, type SnapshotDoc, type SnapshotRows } from "./snapshot";
@@ -44,6 +45,7 @@ import { UserWorlds, type WorldChange, type WorldRevisionRow } from "./worlds";
 import { KEPT_BY_NODE, migrateStore, missingStoreTables } from "./schema";
 import { askersOf, AwayAsked, barOn, barred, FoldAway, inPlace, type AwayFold, type AwayHeld, type FoldJob, type StoreAway, type StoreBrief } from "./away";
 import { TreeView } from "./view";
+import { TrialStore } from "./trials";
 import { letGo, STRETCH_MS } from "./prepare";
 import {
   bySomeone,
@@ -399,6 +401,10 @@ function toldOf(c: ChangeInput): string | null {
   return c.reports === undefined || c.reports.length === 0 ? null : JSON.stringify(c.reports.map((r) => (r.values === undefined ? { code: r.code } : { code: r.code, values: r.values })));
 }
 
+function normSource(s: string | null | undefined): Source | null {
+  return typeof s === "string" ? (normalizeSourceKind(s) as Source) : null;
+}
+
 function changeOf(r: ChangeDb): ChangeRow {
   return {
     id: r.id,
@@ -412,7 +418,7 @@ function changeOf(r: ChangeDb): ChangeRow {
     handle: r.handle,
     standing: r.standing as Standing | null,
     precision: r.precision as Precision | null,
-    source: r.source as Source | null,
+    source: normSource(r.source),
     cite: r.cite === null ? null : (JSON.parse(r.cite) as JsonValue),
     job: r.job,
     applied: r.applied === 1,
@@ -1236,6 +1242,17 @@ export class UserStore {
     return this.store.db;
   }
 
+  /** Named trials stored beside what this user's turns staged (`trial` table). */
+  get trials(): TrialStore {
+    return new TrialStore(this.db, this.id);
+  }
+
+  /** Checks whether a job is marked for off-stage play (`for: "offscreen"` or `"offstage"`). */
+  jobPurpose(jobId: string): string | null {
+    const row = this.db.query<{ purpose: string | null }, [string, string]>("SELECT json_extract(value, '$.for') AS purpose FROM job WHERE user = ? AND id = ?").get(this.id, jobId);
+    return typeof row?.purpose === "string" ? row.purpose : null;
+  }
+
   /**
    * Every write the store makes runs here, as one transaction (a savepoint inside the caller's).
    * Snapshots earlier reads found are stored first, while the marks they were folded under hold. A
@@ -1640,7 +1657,7 @@ export class UserStore {
         const cite = k.cite === null ? null : JSON.stringify(k.cite);
         const reports = k.reports.length === 0 ? null : JSON.stringify(k.reports);
         const told = k.told.length === 0 ? null : JSON.stringify(k.told);
-        const made = Number(insert.run(this.id, k.chat, ord, k.lane, k.op, JSON.stringify(k.value), k.by, k.handle, k.standing, k.precision, k.source, cite, k.job, k.applied ? 1 : 0, reports, told, k.created, turn, pending ? null : now, realityColumn(k)).lastInsertRowid);
+        const made = Number(insert.run(this.id, k.chat, ord, k.lane, k.op, JSON.stringify(k.value), k.by, k.handle, k.standing, k.precision, normSource(k.source), cite, k.job, k.applied ? 1 : 0, reports, told, k.created, turn, pending ? null : now, realityColumn(k)).lastInsertRowid);
         // The reality it opened from another goes with it, under its new id.
         if (k.opened !== undefined) this.store.storeReality(this.id, made, k.opened);
         if (k.job !== null && k.ended !== null) this.db.run("INSERT INTO job (user, id, ended) VALUES (?, ?, ?) ON CONFLICT (user, id) DO UPDATE SET ended = COALESCE(job.ended, excluded.ended)", [this.id, k.job, k.ended]);
@@ -2270,7 +2287,7 @@ export class UserStore {
     const stand = inputs.flatMap((_, i) => (refused?.has(i) === true ? [] : [i]));
     const items: Item[] = stand.map((i) => {
       const c = inputs[i] as ChangeInput;
-      return { op: c.op, value: structuredClone(c.value), turn: turnId, n: turn.depth + 1, by: c.by ?? null, cite: c.cite ?? null, precision: c.precision ?? null, standing: c.standing ?? null, source: c.source ?? null, reality: c.reality ?? null, ...(slices.has(i) ? { slice: slices.get(i) ?? null } : {}) };
+      return { op: c.op, value: structuredClone(c.value), turn: turnId, n: turn.depth + 1, by: c.by ?? null, cite: c.cite ?? null, precision: c.precision ?? null, standing: c.standing ?? null, source: normSource(c.source), reality: c.reality ?? null, ...(slices.has(i) ? { slice: slices.get(i) ?? null } : {}) };
     });
     const done = applyChecked(this.store.envOf(this.id), state, items, fell);
     const landed = new Map(stand.map((i, k) => [i, done[k]] as const));
@@ -2283,7 +2300,7 @@ export class UserStore {
       const made = inputs.map((c, i) => {
         const o = outcomes[i] ?? { applied: false, reports: [] };
         const cite = c.cite === undefined || c.cite === null ? null : JSON.stringify(c.cite);
-        return Number(put.run(this.id, turnId, ord++, c.lane, c.op, JSON.stringify(c.value), c.by ?? null, c.handle ?? null, c.standing ?? null, c.precision ?? null, c.source ?? null, cite, c.job ?? null, o.applied ? 1 : 0, o.reports.length > 0 ? JSON.stringify(o.reports) : null, toldOf(c), now, realityColumn(c)).lastInsertRowid);
+        return Number(put.run(this.id, turnId, ord++, c.lane, c.op, JSON.stringify(c.value), c.by ?? null, c.handle ?? null, c.standing ?? null, c.precision ?? null, normSource(c.source), cite, c.job ?? null, o.applied ? 1 : 0, o.reports.length > 0 ? JSON.stringify(o.reports) : null, toldOf(c), now, realityColumn(c)).lastInsertRowid);
       });
       this.keepRealities(slices, outcomes, made);
       this.dropSnapshotsThrough(turnId);
@@ -2387,7 +2404,7 @@ export class UserStore {
       applyChecked(env, state, mine.map((c): Item => ({ op: c.op, value: c.value, turn: "", n, by: c.by, cite: c.cite, change: c.id, precision: c.precision, standing: c.standing, source: c.source, reality: c.reality })), new Set());
     }
     const { inputs, slices } = this.inRealities(given, state, row.head);
-    const items: Item[] = inputs.map((c, i) => ({ op: c.op, value: structuredClone(c.value), turn: "", n, by: c.by ?? null, cite: c.cite ?? null, precision: c.precision ?? null, standing: c.standing ?? null, source: c.source ?? null, reality: c.reality ?? null, ...(slices.has(i) ? { slice: slices.get(i) ?? null } : {}) }));
+    const items: Item[] = inputs.map((c, i) => ({ op: c.op, value: structuredClone(c.value), turn: "", n, by: c.by ?? null, cite: c.cite ?? null, precision: c.precision ?? null, standing: c.standing ?? null, source: normSource(c.source), reality: c.reality ?? null, ...(slices.has(i) ? { slice: slices.get(i) ?? null } : {}) }));
     const outcomes = applyChecked(env, state, items, new Set());
     const now = this.store.now();
     // His change stands before the first turn on a path begun after it, and in a branch made after it (`placeOwner`): made now, with
@@ -2401,7 +2418,7 @@ export class UserStore {
       const made = inputs.map((c, i) => {
         const o = outcomes[i] ?? { applied: false, reports: [] };
         const cite = c.cite === undefined || c.cite === null ? null : JSON.stringify(c.cite);
-        return Number(put.run(this.id, chat, ord++, c.lane, c.op, JSON.stringify(c.value), c.by ?? null, c.handle ?? null, c.standing ?? null, c.precision ?? null, c.source ?? null, cite, job, o.applied ? 1 : 0, o.reports.length > 0 ? JSON.stringify(o.reports) : null, toldOf(c), now, realityColumn(c)).lastInsertRowid);
+        return Number(put.run(this.id, chat, ord++, c.lane, c.op, JSON.stringify(c.value), c.by ?? null, c.handle ?? null, c.standing ?? null, c.precision ?? null, normSource(c.source), cite, job, o.applied ? 1 : 0, o.reports.length > 0 ? JSON.stringify(o.reports) : null, toldOf(c), now, realityColumn(c)).lastInsertRowid);
       });
       this.keepRealities(slices, outcomes, made);
       // Placed before a turn begun at its moment or after (a clock set back, the same moment), it changes that turn's fold and every one after.
@@ -2527,6 +2544,58 @@ export class UserStore {
   }
 
   /**
+   * Re-stages pre-reply changes (`job IS NULL` and `ord <= maxOrd`) from an earlier attempt
+   * (`fromTurnId`) onto an open replacement attempt (`toTurnId`) under `toTurnId`'s tag while
+   * leaving `fromTurnId` intact (RPE 4.75 `play_carry`). Rewrites cast perception `of` references
+   * pointing at `fromTurnId` to `toTurnId` so carried perceptions belong to the new attempt's path.
+   * Returns the newly staged change rows.
+   */
+  carryPlayChanges(fromTurnId: string, toTurnId: string, maxOrd: number): ChangeRow[] {
+    this.turnOrThrow(fromTurnId);
+    const to = this.turnToWrite(toTurnId);
+    if (to.status !== "open") throw new StoreInputError(`turn ${toTurnId} is ${to.status}, not open`);
+    const existing = this.changes(toTurnId);
+    const source = this.changes(fromTurnId).filter((c) => c.job === null && c.ord <= maxOrd);
+    if (source.length === 0) return [];
+    const rewrite = (c: ChangeRow): ChangeRow => {
+      if (c.op === "cast.write" && isRecord(c.value) && c.value.part === "perception" && isRecord(c.value.value) && c.value.value.of === fromTurnId) {
+        return { ...c, value: { ...c.value, value: { ...c.value.value, of: toTurnId } } };
+      }
+      return c;
+    };
+    const copied = source.map(rewrite);
+    const outcomes = this.landing(to, existing, copied);
+    const baseOrd = (existing.at(-1)?.ord ?? -1) + 1;
+    const madeIds = this.write(
+      this.foldsThrough(to),
+      () => {
+        const now = this.store.now();
+        const put = this.db.query<unknown, [string, number, string, number, string | null, number, string, number]>(
+          `INSERT INTO change (user, turn, chat, ord, lane, op, value, by, handle, standing, precision, source, cite, job, applied, reports, told, created, reality)
+           SELECT user, ?1, chat, ?2, lane, op, ?3, by, handle, standing, precision, source, cite, NULL, ?4, ?5, told, ?6, reality FROM change WHERE user = ?7 AND id = ?8`,
+        );
+        const keep = this.db.query<unknown, [string, number, number, string, string]>(
+          "INSERT INTO snapshot (user, node, kind, fingerprint, upto, state, created) SELECT user, ?1, kind, fingerprint, ?2, state, ?3 FROM snapshot WHERE user = ?4 AND node = ?5 AND kind = 'reality'",
+        );
+        const ids: number[] = [];
+        copied.forEach((c, i) => {
+          const o = outcomes[i] ?? { applied: false, reports: [] };
+          const made = Number(
+            put.run(to.id, baseOrd + i, JSON.stringify(c.value), o.applied ? 1 : 0, o.reports.length > 0 ? JSON.stringify(o.reports) : null, now, this.id, c.id).lastInsertRowid,
+          );
+          if (c.op === STORE_OPS.realityOpen) keep.run(`change:${made}`, made, now, this.id, `change:${c.id}`);
+          ids.push(made);
+        });
+        this.dropSnapshotsThrough(to.id);
+        return ids;
+      },
+      this.nodesThrough(to.id),
+    );
+    const idSet = new Set(madeIds);
+    return this.changes(to.id).filter((c) => idSet.has(c.id));
+  }
+
+  /**
    * Takes copied changes out of an open revision's attempt (`reviseTurn`): what no longer happened. Each copy left is checked again where
    * it lands without them (`reland`), its outcome rewritten; its folds are renewed as `dropStaged` renews them, and a reality kept for a
    * change taken out goes with it. Refused: a turn that is not an open revision's attempt, and a change that is not one of its own,
@@ -2583,6 +2652,43 @@ export class UserStore {
   }
 
   /**
+   * Updates the `source` column of stored changes (e.g. clearing an `improvised` mark to `player` on
+   * Accept/Mend/Strike, task 4.67) and drops cached snapshots from every affected turn forward so
+   * folded marks and facts reflect the new source immediately without changing `FOLD_VERSION`.
+   */
+  setChangesSource(chat: string, ids: readonly number[], source: Source): number {
+    if (ids.length === 0) return 0;
+    const list = JSON.stringify(ids);
+    const turns = this.db
+      .query<{ turn: string }, [string, string]>("SELECT DISTINCT turn FROM change WHERE user = ?1 AND id IN (SELECT value FROM json_each(?2))")
+      .all(this.id, list)
+      .map((r) => r.turn);
+    const chats = new Set<string>([chat]);
+    const nodes = new Set<string>();
+    for (const turnId of turns) {
+      if (turnId === "") continue;
+      const t = this.turn(turnId);
+      if (t !== null) {
+        for (const c of this.foldsThrough(t)) chats.add(c);
+        for (const n of this.nodesThrough(turnId)) nodes.add(n);
+      }
+    }
+    return this.write(
+      [...chats],
+      () => {
+        const r = this.db.run("UPDATE change SET source = ?1 WHERE user = ?2 AND id IN (SELECT value FROM json_each(?3))", [source, this.id, list]);
+        if (r.changes > 0) {
+          for (const turnId of turns) {
+            if (turnId !== "") this.dropSnapshotsThrough(turnId);
+          }
+        }
+        return r.changes;
+      },
+      nodes.size > 0 ? nodes : undefined,
+    );
+  }
+
+  /**
    * A continue's held turn joins the turn it extended (plan §10.10, "Continue: the same turn, extended"; R-192 (e), (f), R-203): when
    * the generation's end names a message `into` is tied to, what the continue's run held on its own open turn lands on `into` as if
    * it had been made there, in that order. Its own changes come after `into`'s own, in the order they were made, and a job's keep their
@@ -2615,6 +2721,7 @@ export class UserStore {
       });
       this.db.run("UPDATE session SET opened_by = ? WHERE user = ? AND opened_by = ?", [into, this.id, held]);
       this.db.run("UPDATE session SET closed_by = ? WHERE user = ? AND closed_by = ?", [into, this.id, held]);
+      this.db.run("UPDATE trial SET turn = ? WHERE user = ? AND turn = ?", [into, this.id, held]);
       this.dropKept(this.db.query<{ key: string }, [string, string]>("SELECT key FROM path_node WHERE user = ? AND turn = ?").all(this.id, held).map((r) => r.key), "every");
       this.db.run("UPDATE turn SET status = 'joined', joined = ? WHERE user = ? AND id = ?", [into, this.id, held]);
       this.dropSnapshotsThrough(into);
@@ -2964,7 +3071,7 @@ export class UserStore {
          ORDER BY at, c.id`,
       )
       .all(this.id, JSON.stringify(chats))
-      .map((c) => ({ id: c.id, chat: c.chat, at: c.at, placed: c.placed, op: c.op, lane: c.lane as Lane, value: JSON.parse(c.value) as JsonValue, by: c.by, cite: c.cite === null ? null : (JSON.parse(c.cite) as JsonValue), applied: true, precision: c.precision as Precision | null, standing: c.standing as Standing | null, source: c.source as Source | null, reality: c.reality }));
+      .map((c) => ({ id: c.id, chat: c.chat, at: c.at, placed: c.placed, op: c.op, lane: c.lane as Lane, value: JSON.parse(c.value) as JsonValue, by: c.by, cite: c.cite === null ? null : (JSON.parse(c.cite) as JsonValue), applied: true, precision: c.precision as Precision | null, standing: c.standing as Standing | null, source: normSource(c.source), reality: c.reality }));
   }
 
   /**
@@ -3679,8 +3786,6 @@ export class UserStore {
       const why: UnsettledWhy[] = [];
       if (change.reports.length > 0 || reports.length > 0) why.push("reported");
       if (!applied) why.push("not_applied");
-      if (change.source === null) why.push("unsourced");
-      if (inventedUnchecked(change.source, change.cite)) why.push("unchecked");
       if (why.length === 0) return;
       out.push({ change: reports.length === 0 ? change : { ...change, reports: [...change.reports, ...reports] }, turn, about: aboutOf(env, change.op, change.value), why });
     };

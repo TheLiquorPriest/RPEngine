@@ -53,6 +53,7 @@ export const family: AssistantFamily = {
     {
       name: "journal_read",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: { turn: TEXT, at: TEXT, offset: WHOLE },
       required: [],
@@ -68,6 +69,7 @@ export const family: AssistantFamily = {
     {
       name: "quests_list",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: { after: TEXT, limit: WHOLE },
       required: [],
@@ -84,6 +86,7 @@ export const family: AssistantFamily = {
     {
       name: "quest_read",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: { quest: TEXT, at: TEXT, offset: WHOLE },
       required: ["quest"],

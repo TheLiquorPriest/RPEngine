@@ -1,0 +1,19 @@
+# Skill standing for the Co-writer (`co-writer/system-prompt.md`; `_all` sets `"*": "off"`).
+
+skills:
+  # Story shape, weather, character voice and lore craft, loaded whole when a piece calls for them.
+  story-arcs: "listed"
+  theme: "listed"
+  genre: "listed"
+  player-agency: "listed"
+  scene-craft: "listed"
+  scene-end: "listed"
+  chapter-pass: "listed"
+  weather: "listed"
+  voice: "listed"
+  prose-craft: "listed"
+  verse: "listed"
+  research: "listed"
+  worldbuilding: "listed"
+  continuity: "listed"
+  lore-proposals: "listed"

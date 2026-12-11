@@ -1,12 +1,16 @@
 ---
 description: agent_save as the model is told it - what the tool does, and what each of its arguments is.
-doing: saving an agent's definition
+doing: changing one thing of an agent
 arguments:
   agent: "The agent's name, as agents_list gives it."
-  model: "The connection its header names, by the connection's name (connections_list gives them); `default` for the user's default connection."
-  tools: "The tools its requests carry, by name: the whole list, replacing the header's `tools:`."
-  reads: "The instruction files it reads, by name: the whole list, replacing the header's `reads:`."
-  given: "What it is handed whole at the start of each run, by name (`turn:result`, `world:scene(full)`): the whole list, replacing the header's `given:`."
-  body: "The definition's text, the part below the header, whole, replacing the text there is."
+  file: "Which file of its folder: agent, config, tools, skills, permissions or context, with a key; or a part of its words, with text: own for the user's own words, or identity, system-prompt or a part by its name to replace a shipped part."
+  key: "The key to write, as agent_read gives it: effort, connection, tools.say, skills.voice, given.world:since, sizes.tellTokens, speak.@gm."
+  value: "The value to write, in the shape the key takes: a word, a number, true or false. null takes the key away at that level, so that the farther value holds again."
+  section: "A section of the file, for one way the agent is run: as.session, as.helper, as.job, for.table, for.take-in, playing.user, or session.<key>. Left out, the file's general keys."
+  text: "For a part of its words: the text, whole. An empty text takes the user's part away at that level."
 ---
-Saves a definition as the user's own file at a level, as the Agents page's change form does: `level` global for every chat, character for every chat of this chat's character, chat for this chat alone. Only what is given changes. The header's other lines, its comments and the fields you did not name stay as they are, and a list keeps the form it is written in. A shipped definition is never written; the user's copy takes its place at the level, and removing that copy brings the shipped one back. Where a chat is known, a tool the definition lists that nobody registers is named in the answer, for it is not offered. A change to its tools or to what it is given holds from the agent's next session. An agent's effort and limits are settings, set with settings_set, not here. Show the user the change first, in the lines of the header and the text that change, and save it only on their word.
+Changes one thing of an agent at a level, as the Agents page does: `level` global for every chat, character for every chat of this chat's character, chat for this chat alone. It writes one key into the right file of the agent's folder, making the file where there is none, or one part of its words. The file it writes holds only what that level changes, so every other key goes on following the shipped one, through every update. It never copies a definition, and a shipped file is never written.
+
+To add to what an agent does, write the user's own words (`file` own): they are laid after the shipped words and replace nothing. Replacing a shipped part (identity, system-prompt, a part by name) makes the user's text stand in its place from then on, and that part no longer follows the shipped one: say so before you do it, and prefer adding.
+
+Show the user the change first, the key and its value as they stand and as they would be, or the text, and save it only on their word. Every write keeps the text before as an earlier version, which the Files page brings back. A key is read at the start of each of the agent's runs; a changed part reaches a running session at its next piece of work, or at once with files_apply. Where a general key the user sets does not reach a way the agent is run, because a section sets that key, the answer names those ways.

@@ -16,11 +16,11 @@ import type { PartKind, Reply } from "./kit";
 import type { Lines } from "./texts";
 
 /**
- * The folder inside a turn's (a session's, for a run with no turn) that holds the whole of each answer given as a receipt, a file to
- * a call. It is RPE's own, beside `cache/results/`, which is RPH's for the whole of an answer RPH itself clipped: a receipt the gate
- * then clips is kept there, and never written over the answer it stands for.
+ * The folder inside a turn's (a session's, for a run with no turn) that holds the whole of each kept answer, a file to a call:
+ * the harness's own `cache/results/` (4.100). A receipt sets `kept` on its answer so RPH keeps no second copy there; files an
+ * earlier build wrote in `cache/answers/` remain readable through `KEPT_ANSWER_FOLDERS` in `src/tree/layout.ts`.
  */
-const KEPT_ANSWERS = "cache/answers/";
+const KEPT_RESULTS = "cache/results/";
 
 /** The answers' line that names the file a receipt's whole answer is in: a receipt's last line. */
 export const RECEIPT_KEPT = "receipt_kept";
@@ -42,7 +42,7 @@ function reached(places: Places, path: string): boolean {
 }
 
 /**
- * A keeper over the host's files: each whole answer written as the harness, in the `cache/answers/` of its turn. One that cannot be
+ * A keeper over the host's files: each whole answer written as the harness, in the `cache/results/` of its turn. One that cannot be
  * kept is logged, and its answer is given whole; so is one whose caller's file tools do not reach its file (a character's own agent
  * reads only its own folder and its own calls' answers, item 10), so no receipt names a file its caller cannot open.
  */
@@ -53,7 +53,7 @@ export function receiptKeeper(files: Pick<FilesPort, "places" | "write">, chars:
     async keep(scope, callId, text, agent) {
       try {
         const places = await files.places(scope);
-        const path = `${places.turn ?? places.session}${KEPT_ANSWERS}${callId.replace(/[^A-Za-z0-9._-]/g, "_")}.md`;
+        const path = `${places.turn ?? places.session}${KEPT_RESULTS}${callId.replace(/[^A-Za-z0-9._-]/g, "_")}.md`;
         if (!reached(await files.places(scope, agent), path)) return undefined;
         const written = await files.write(scope, path, { op: "write", text }, "harness");
         if (written.status === "written") return written.path;
@@ -108,11 +108,7 @@ function shortened(reply: Reply, room: number, cuts: boolean): Short | null {
     return { content, kinds, left: 0, of: 0 };
   };
   const wrote = reply.wrote;
-  if (wrote === null) {
-    // A tool that names no receipt says nothing its caller sent: its answer is its own receipt while it fits, and past the size its data is the file's.
-    if (data.length === 0 || fixed + dataSize <= room) return null;
-    return inPlace(null);
-  }
+  if (wrote === null) return null;
   const names = Object.keys(wrote.lists);
   const all = names.flatMap((name) => (wrote.lists[name] ?? []).map((entry) => [name, entry] as const));
   const dataOf = (kept: number): string => {

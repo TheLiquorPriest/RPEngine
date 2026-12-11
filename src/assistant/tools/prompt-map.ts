@@ -101,6 +101,7 @@ export const family: AssistantFamily = {
     {
       name: "prompt_map_history",
       tier: "read",
+      replay: "safe",
       at: "chat",
       properties: { limit: WHOLE, after: TEXT },
       required: [],

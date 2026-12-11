@@ -105,7 +105,7 @@ test("GET /api/v1/settings offers every setting of RPH's exported list with its 
   expect(HARNESS_SETTINGS.length).toBeGreaterThan(0);
   for (const def of HARNESS_SETTINGS) {
     const kind = setFor(def);
-    const shown = setting(body, keyFor(def, kind === "definition" ? body.settings.find((s) => s.pattern === def.key)?.setFor?.key : kind === "profile" ? ["quick", "*"] : kind === "standing" ? "gm" : made.body.id));
+    const shown = setting(body, keyFor(def, kind === "definition" || kind === "tool" ? body.settings.find((s) => s.pattern === def.key)?.setFor?.key : kind === "profile" ? ["quick", "*"] : kind === "standing" ? "gm" : made.body.id));
     // Its default is RPH's, but where RPE ships its own (`HARNESS_DEFAULTS`).
     expect({ key: def.key, default: shown.default, takes: shown.takes, none: shown.none, orNone: shown.orNone }).toEqual({ key: def.key, default: HARNESS_DEFAULTS[def.key] ?? def.default, takes: def.takes, none: def.none ?? null, orNone: def.orNone === true });
   }
@@ -150,7 +150,7 @@ test("a write keeps the user's comments and every other line of the file, and a 
   for (const line of ["# My own settings.", "  off: [rules/turn-unrecorded]", "  # The prompt keeps the latest thirty.", "  window: 30", "# Limits, mine.", "    depth: 1"]) expect(text.split("\n")).toContain(line);
   expect(Bun.YAML.parse(text)).toEqual({ stack: { off: ["rules/turn-unrecorded"] }, history: { window: 30, hold: { on: true, maxMessages: 3 } }, limits: { turn: { depth: 1, calls: 12 } } });
   const turn = await turnSettings(b.turns.files, { user: USER, chat: CHAT, session: NO_SESSION }, b.turns.env.log);
-  expect(turn.window).toEqual({ size: 30, step: null, hold: { on: true, cap: 3 } });
+  expect(turn.window).toEqual({ size: 30, step: null, hold: { on: true, cap: 3 }, tokens: null });
 });
 
 test("a value of the wrong kind, a key RPE does not read, ~ where it is not taken and a level a setting is not read from are refused, in RPE's words, and nothing is written", async () => {
@@ -242,7 +242,7 @@ test("a list of records a test area declares is shown as a table and written bac
   const text = await readFile(b.app.paths.globalConfig, "utf8");
   for (const line of ["# The keeper's marks.", "# The end."]) expect(text.split("\n")).toContain(line);
   // The bed's own `stack.off` line stays as it was.
-  expect(Bun.YAML.parse(text)).toEqual({ stack: { off: [] }, keeper: { marks: written } });
+  expect(Bun.YAML.parse(text)).toEqual({ stack: { off: ["rules/owed"] }, keeper: { marks: written } });
 
   // A record short of a field is refused, and nothing is written.
   const refused = await settings<{ error: string }>(b, "PUT", "", { level: "global", key: "keeper.marks", value: [{ file: "persistent-workspace/tides.md" }] });
@@ -311,7 +311,7 @@ test("a setting written while the Files page switches a file off: both changes a
   const b = await openTurnBed({ answers: [] });
   beds.push(b);
   await writeFile(b.app.paths.globalConfig, "# Mine.\nhistory:\n  window: 30\n");
-  for (const [round, file] of ["consent", "perceptions-owed", "unsourced"].entries()) {
+  for (const [round, file] of ["owed", "perceptions-owed", "raised"].entries()) {
     const [setting, switched] = await Promise.all([settings(b, "PUT", "", { level: "global", key: "history.window", value: 20 + round }), switchOff(b, `@shipped/.rules/${file}.md`, { level: "global", off: true })]);
     expect({ round, setting: setting.status, switched }).toEqual({ round, setting: 200, switched: 200 });
     const text = await readFile(b.app.paths.globalConfig, "utf8");
@@ -331,7 +331,7 @@ test("a file whose layout the splice cannot follow is left as it was, and the an
   expect(refused.body.error).toContain("without losing your comments");
   expect(await readFile(b.app.paths.globalConfig, "utf8")).toBe(mine);
   // The Files page's switch writes the same file under the same rule.
-  expect(await switchOff(b, "@shipped/.rules/consent.md", { level: "global", off: true })).toBe(200);
+  expect(await switchOff(b, "@shipped/.rules/owed.md", { level: "global", off: true })).toBe(200);
   expect((await readFile(b.app.paths.globalConfig, "utf8")).startsWith(mine.trimEnd())).toBe(true);
 });
 
@@ -385,20 +385,28 @@ test("PUT /api/v1/settings/many writes the connection, model and effort of three
   const put = await settings(b, "PUT", "/many", { level: "chat", chat: CHAT, writes });
   expect(put.status).toBe(200);
   expect(setting(put.body, `agents.${three[0]}.effort`)).toMatchObject({ value: "low", from: "chat" });
-  const written = Bun.YAML.parse(await readFile(chatFile(b), "utf8")) as { agents: Record<string, unknown> };
-  expect(Object.keys(written.agents).sort()).toEqual([...three].sort());
-  expect(Object.values(written.agents).every((a) => JSON.stringify(a) === JSON.stringify({ connection: "Floor model", model: "model-x", effort: "low" }))).toBe(true);
+  // Per-agent keys are written to each agent's folder (`agents/<name>/config.yml`), never legacy `RPE.yml` `agents:`.
+  const chatCfgText = await readFile(chatFile(b), "utf8").catch(() => "");
+  expect(chatCfgText).not.toContain("agents:");
+  const folders = b.turns.chats.folders(USER, CHAT)!;
+  const chatAgentsDir = join(b.app.paths.files, CHATS_FOLDER, folders.character, folders.chat, "agents");
+  for (const name of three) {
+    const written = Bun.YAML.parse(await readFile(join(chatAgentsDir, name, "config.yml"), "utf8")) as Record<string, unknown>;
+    expect(written).toEqual({ connection: "Floor model", model: "model-x", effort: "low" });
+  }
   for (const a of (await agentsOf(b)).filter((d) => three.includes(d.name))) {
     expect(runOf(a)).toEqual(["Floor model", "model-x", "low"]);
-    expect(a.runsOn.from).toEqual({ connection: { by: "setting" }, model: { by: "setting" }, effort: { by: "setting" } });
+    expect(a.runsOn.from.connection).toMatchObject({ by: "key", ours: false });
+    expect(a.runsOn.from.model).toMatchObject({ by: "key", ours: false });
+    expect(a.runsOn.from.effort).toMatchObject({ by: "key", ours: false });
   }
 
   // One value it does not take: nothing of the batch is written, and the answer names that key.
-  const before = await readFile(chatFile(b), "utf8");
+  const before = await readFile(join(chatAgentsDir, three[0]!, "config.yml"), "utf8");
   const refused = await settings<{ error: string }>(b, "PUT", "/many", { level: "chat", chat: CHAT, writes: [{ key: `agents.${three[0]}.effort`, value: "high" }, { key: `agents.${three[1]}.effort`, value: "loud" }] });
   expect(refused.status).toBe(400);
   expect(refused.body.error).toContain(`agents.${three[1]}.effort`);
-  expect(await readFile(chatFile(b), "utf8")).toBe(before);
+  expect(await readFile(join(chatAgentsDir, three[0]!, "config.yml"), "utf8")).toBe(before);
 });
 
 test("a profile saved from the table runs every agent as the table did once it is in force and their own settings are gone; renamed, every level that named it names the new one, a chat not open among them", async () => {
@@ -409,12 +417,14 @@ test("a profile saved from the table runs every agent as the table did once it i
   expect((await settings(b, "PUT", "/many", { level: "chat", chat: CHAT, writes: chosenWrites(three, { connection: { do: "set", value: "Floor model" }, model: { do: "set", value: "model-x" }, effort: { do: "set", value: "high" } }) })).status).toBe(200);
   const table = await agentsOf(b);
 
-  // Saved as a profile, then their own settings taken away and the profile put in force for the chat, in one write of each file.
+  // Saved as a profile folder (`.profiles/quick/`), then their own settings taken away and the profile put in force for the chat.
   expect((await settings(b, "PUT", "/many", { level: "global", chat: CHAT, writes: savedWrites("quick", table) })).status).toBe(200);
+  expect(await readFile(join(b.app.paths.files, GLOBAL_CONFIG), "utf8")).not.toContain("profiles:");
+  expect(await Bun.file(join(b.app.paths.files, ".profiles", "quick", "profile.yml")).exists()).toBe(true);
   expect((await settings(b, "PUT", "/many", { level: "chat", chat: CHAT, writes: [...backWrites(three), { key: "profile", value: "quick" }] })).status).toBe(200);
   const profiled = await agentsOf(b);
   expect(profiled.map(runOf)).toEqual(table.map(runOf));
-  for (const a of profiled.filter((d) => three.includes(d.name))) expect(a.runsOn.from.connection).toEqual({ by: "profile", profile: "quick", selector: a.name });
+  for (const a of profiled.filter((d) => three.includes(d.name))) expect(a.runsOn.from.connection).toMatchObject({ by: "profile", profile: "quick", selector: a.name });
   expect(profiled.every((a) => a.runsOn.profile === "quick")).toBe(true);
 
   // Another chat, not open in any request below, names the profile in its own file too.

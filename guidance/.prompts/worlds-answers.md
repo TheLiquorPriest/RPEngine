@@ -50,7 +50,7 @@ job_proposes_nothing: The job {{job}} ({{kind}}) proposes nothing to apply; buil
 proposal_unknown: The job {{job}} has no proposal {{unknown}}; its proposals are in the data. Nothing was applied.
 proposals_none_left: {{#problems}}Every proposal of the job {{job}} has problems; name the ones the user accepts anyway with proposals.{{/problems}}{{^problems}}The job {{job}} has no proposals left to apply.{{/problems}} Nothing was applied.
 job_applied: {{n}} {{#one}}proposal{{/one}}{{^one}}proposals{{/one}} of the job {{job}} {{#one}}is{{/one}}{{^one}}are{{/one}} in the draft of {{world}}. It is not the head until it is committed. Its checks are in the data.
-job_cancelled: The job {{job}} is cancelled; what it proposed by then stays with it.
+job_cancelled: The job {{job}} is canceled; what it proposed by then stays with it.
 job_dismissed: The job {{job}} is forgotten, with its result.
 profile_needed: Nothing was changed: give profile, the ruleset profile's id.
 profile_applied: The profile {{profile}} is brought into the draft of {{world}}, which now stands at version {{version}}. The data gives where the draft stands and its checks.

@@ -12,7 +12,7 @@ import type { Live, Serialize } from "./live";
 import { attachTool, chatsTool, commitTool, createTool, deleteTool, diffTool, discardTool, draftTool, editTool, exportTool, historyTool, importTool, restoreTool, searchTool, upgradeTool, worldsTool, worldTool } from "./live";
 import { checkTool, docsTool, guideTool, loadWorld, runWorld, schemaTool, templatesTool, templateTool, worldInput } from "./offline";
 import type { Loaded, RunKind } from "./offline";
-import { ANSWER_LIMIT, clip } from "./read";
+import { ANSWER_LIMIT, bodyLimitFor, clip } from "./read";
 import type { ToolResult } from "./report";
 import { json, lintSummary } from "./report";
 import { DOCS } from "./texts";
@@ -60,6 +60,8 @@ export interface ToolContext {
    * where a sandbox lasts one command and a cursor would have nothing to go on with.
    */
   sandboxBudgetMs?: number | null;
+  /** Maximum characters per tool answer (`mcpServer.answerChars` or `--answer-limit`); null for no cap, undefined for default. */
+  answerChars?: number | null;
 }
 
 /** Runs work by key one after another, keys side by side. */
@@ -335,21 +337,22 @@ async function runTool(kind: RunKind, args: Args, ctx: ToolContext): Promise<Too
     from = source.label;
   } else throw new ToolError("Give the world: path (a file), world (inline), or worldId (a world on your Lumiverse).");
   if (!loaded.result.ok) throw new ToolError(`${from} doesn't load as a world, so it can't run:\n${json(lintSummary(loaded.result.issues, 30))}`);
-  return runWorld(kind, loaded.result.world, from, loaded.writtenBy, { turns, days });
+  return runWorld(kind, loaded.result.world, from, loaded.writtenBy, { turns, days }, bodyLimitFor(ctx.answerChars));
 }
 
 async function dispatch(def: ToolDef, args: Args, ctx: ToolContext): Promise<ToolResult> {
+  const bodyLimit = bodyLimitFor(ctx.answerChars);
   switch (def.name) {
     case "lre_guide":
-      return guideTool(args);
+      return guideTool(args, ctx.answerChars);
     case "lre_docs":
-      return docsTool(args);
+      return docsTool(args, bodyLimit);
     case "lre_schema":
-      return schemaTool(args);
+      return schemaTool(args, bodyLimit);
     case "lre_templates":
       return templatesTool();
     case "lre_template":
-      return templateTool(args);
+      return templateTool(args, bodyLimit);
     case "lre_check":
       return checkTool(args, ctx);
     case "lre_playtest":
@@ -361,7 +364,7 @@ async function dispatch(def: ToolDef, args: Args, ctx: ToolContext): Promise<Too
     case "lre_worlds":
       return worldsTool(ctx.live());
     case "lre_world":
-      return worldTool(ctx.live(), args);
+      return worldTool(ctx.live(), args, bodyLimit);
     case "lre_search":
       return searchTool(ctx.live(), args);
     case "lre_world_create":
@@ -379,13 +382,13 @@ async function dispatch(def: ToolDef, args: Args, ctx: ToolContext): Promise<Too
     case "lre_history":
       return historyTool(ctx.live(), args);
     case "lre_diff":
-      return diffTool(ctx.live(), args);
+      return diffTool(ctx.live(), args, bodyLimit);
     case "lre_restore":
       return restoreTool(ctx.live(), args, ctx.serialize);
     case "lre_world_delete":
       return deleteTool(ctx.live(), args, ctx.serialize);
     case "lre_world_export":
-      return exportTool(ctx.live(), args);
+      return exportTool(ctx.live(), args, bodyLimit);
     case "lre_chats":
       return chatsTool(ctx.live(), args);
     case "lre_attach":
@@ -422,7 +425,13 @@ export async function callTool(name: string, rawArgs: unknown, ctx: ToolContext)
     onlyArgs(args, def.inputSchema);
     const result = await dispatch(def, args, ctx);
     // A tool keeps itself within the limit; this is the backstop, so no answer is cut by the client unannounced.
-    return result.text.length > ANSWER_LIMIT ? { ...result, text: `${clip(result.text, ANSWER_LIMIT - 200)}\n(Cut to fit one answer: narrow the request with pointer, offset or limit.)` } : result;
+    const answerLimit = ctx.answerChars === undefined ? ANSWER_LIMIT : ctx.answerChars;
+    if (answerLimit !== null && result.text.length > answerLimit) {
+      const note = "\n(Cut to fit one answer: narrow the request with pointer, offset or limit.)";
+      const keep = Math.max(0, answerLimit - 200);
+      return { ...result, text: `${clip(result.text, keep)}${note}` };
+    }
+    return result;
   } catch (error) {
     return failure(error);
   }

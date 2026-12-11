@@ -1,16 +1,35 @@
 // The MCP server: JSON-RPC 2.0 over stdio, one message per line (MCP's stdio transport). Calls run
 // side by side and each is answered when it is done, one whole line at a time; one world's writes
 // still go one by one (KitContext.serialize). The tools come from whichever agent kit the host has
-// loaded now (DESIGN §23): when it swaps one in, the client is told the tool list changed. Pure: the
-// tool host and the line writer are passed in, so the tests run the whole server in process.
+// loaded now (DESIGN §23): when it swaps one in, the client is told the tool list changed. Protocol
+// types, versions, error codes and JSON-RPC message parsing come from `pi-mcp` via `rp-harness/pi`;
+// this file keeps the stdio framing and server dispatch.
 
-import type { JsonObject, JsonValue } from "../shared/json";
-import { hasOwn, isRecord } from "../shared/json";
+import {
+  isJsonRpcRequest,
+  JSON_RPC_ERROR_CODES,
+  McpError,
+  parseJsonRpcMessage,
+  SUPPORTED_PROTOCOL_VERSIONS,
+  type CallToolResult,
+  type InitializeParams,
+  type InitializeResult,
+  type JsonRpcErrorResponse,
+  type JsonRpcId,
+  type JsonRpcMessage,
+  type JsonRpcNotification,
+  type JsonRpcSuccessResponse,
+  type ListToolsResult,
+  type Tool,
+  type ToolAnnotations,
+} from "rp-harness/pi";
+import type { JsonObject } from "../shared/json";
+import { isRecord } from "../shared/json";
 import type { AgentKit, KitContext } from "./kit-api";
 import { CLI_NAME, CLI_VERSION } from "./version";
 
 /** The protocol versions this server speaks, newest first; a client asking for another gets the newest. */
-export const PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"] as const;
+export const PROTOCOL_VERSIONS = SUPPORTED_PROTOCOL_VERSIONS;
 
 // Short and stable: the core sends it once, and it never follows the extension's updates, so the
 // guidance itself is lre_guide's, which does.
@@ -33,16 +52,16 @@ export interface ToolHost {
   readonly context: KitContext;
 }
 
-type Id = string | number | null;
+/** A JSON-RPC response sent by the server (`id: null` when a parse or invalid-request error had no valid id). */
+export type RpcReply = JsonRpcSuccessResponse | (Omit<JsonRpcErrorResponse, "id"> & { id: JsonRpcId | null });
 
-export interface RpcReply {
-  jsonrpc: "2.0";
-  id: Id;
-  result?: JsonValue;
-  error?: { code: number; message: string };
+const fail = (id: JsonRpcId | null, code: number, message: string): RpcReply => ({ jsonrpc: "2.0", id, error: { code, message } });
+
+function errorIdOf(message: unknown): JsonRpcId | null {
+  if (!isRecord(message)) return null;
+  const raw = message.id;
+  return typeof raw === "string" || (typeof raw === "number" && Number.isFinite(raw)) ? raw : null;
 }
-
-const fail = (id: Id, code: number, message: string): RpcReply => ({ jsonrpc: "2.0", id, error: { code, message } });
 
 export class McpServer {
   constructor(private readonly host: ToolHost) {}
@@ -50,54 +69,69 @@ export class McpServer {
   /** One message (or a batch) in, its reply out; null when nothing answers it (a notification, a client's reply). */
   async handle(message: unknown): Promise<RpcReply | RpcReply[] | null> {
     if (!Array.isArray(message)) return this.one(message);
-    if (message.length === 0) return fail(null, -32600, "Invalid Request: an empty batch");
+    if (message.length === 0) return fail(null, JSON_RPC_ERROR_CODES.invalidRequest, "Invalid Request: an empty batch");
     const replies = (await Promise.all(message.map((m) => this.one(m)))).filter((r): r is RpcReply => r !== null);
     return replies.length > 0 ? replies : null;
   }
 
   private async one(message: unknown): Promise<RpcReply | null> {
-    if (!isRecord(message)) return fail(null, -32600, "Invalid Request: not a JSON-RPC message");
-    const hasId = hasOwn(message, "id");
-    const raw = message.id;
-    const id: Id = typeof raw === "string" || typeof raw === "number" ? raw : null;
-    if (hasId && raw !== null && id === null) return fail(null, -32600, "Invalid Request: id must be a string or a number");
-    // A reply to a request of ours: this server sends none, so there is nothing to match it to.
-    if (typeof message.method !== "string") return hasId && (hasOwn(message, "result") || hasOwn(message, "error")) ? null : fail(id, -32600, "Invalid Request: no method");
-    if (message.jsonrpc !== "2.0") return hasId ? fail(id, -32600, 'Invalid Request: jsonrpc must be "2.0"') : null;
-    // Notifications (notifications/initialized, notifications/cancelled…) get no answer, whatever they are.
-    if (!hasId) return null;
-    // MCP, unlike plain JSON-RPC, never allows a null request id.
-    if (raw === null) return fail(null, -32600, "Invalid Request: an MCP request's id is a string or a number, never null");
-    const params = isRecord(message.params) ? message.params : {};
-    const reply = (result: JsonValue): RpcReply => ({ jsonrpc: "2.0", id, result });
+    let parsed: JsonRpcMessage;
     try {
-      switch (message.method) {
+      parsed = parseJsonRpcMessage(message);
+    } catch (error) {
+      const code = error instanceof McpError ? error.code : JSON_RPC_ERROR_CODES.invalidRequest;
+      return fail(errorIdOf(message), code, error instanceof Error ? error.message : String(error));
+    }
+    // Notifications (notifications/initialized, notifications/cancelled…) and responses to requests we never send get no reply.
+    if (!isJsonRpcRequest(parsed)) return null;
+    const { id, method } = parsed;
+    const params = isRecord(parsed.params) ? parsed.params : {};
+    const reply = (result: InitializeResult | ListToolsResult | CallToolResult | JsonObject): RpcReply => ({ jsonrpc: "2.0", id, result });
+    try {
+      switch (method) {
         case "initialize": {
-          const protocolVersion = PROTOCOL_VERSIONS.find((v) => v === params.protocolVersion) ?? PROTOCOL_VERSIONS[0];
-          this.host.initialized?.(isRecord(params.clientInfo) && typeof params.clientInfo.name === "string" ? params.clientInfo.name : null);
-          return reply({ protocolVersion, capabilities: { tools: { listChanged: true } }, serverInfo: { name: CLI_NAME, version: CLI_VERSION }, instructions: instructions(this.host.readOnly) });
+          const init = params as Partial<InitializeParams>;
+          const protocolVersion = PROTOCOL_VERSIONS.find((v) => v === init.protocolVersion) ?? PROTOCOL_VERSIONS[0];
+          this.host.initialized?.(isRecord(init.clientInfo) && typeof init.clientInfo.name === "string" ? init.clientInfo.name : null);
+          const result: InitializeResult = {
+            protocolVersion,
+            capabilities: { tools: { listChanged: true } },
+            serverInfo: { name: CLI_NAME, version: CLI_VERSION },
+            instructions: instructions(this.host.readOnly),
+          };
+          return reply(result);
         }
         case "ping":
           return reply({});
         case "tools/list": {
           const kit = this.host.kit();
-          const tools = kit.tools(this.host.readOnly).map((t): JsonObject => ({ name: t.name, description: t.description, inputSchema: t.inputSchema, annotations: t.annotations }));
+          const tools: Tool[] = kit.tools(this.host.readOnly).map((t) => ({
+            name: t.name,
+            description: t.description,
+            inputSchema: t.inputSchema,
+            annotations: t.annotations as ToolAnnotations,
+          }));
           this.host.listed?.(kit.build);
-          return reply({ tools });
+          const result: ListToolsResult = { tools };
+          return reply(result);
         }
         case "tools/call": {
-          if (typeof params.name !== "string") return fail(id, -32602, "Invalid params: tools/call needs the tool's name");
+          if (typeof params.name !== "string") return fail(id, JSON_RPC_ERROR_CODES.invalidParams, "Invalid params: tools/call needs the tool's name");
           await this.host.ready();
           const kit = this.host.kit();
           // An unknown tool is a protocol error (MCP's "Unknown tools"); a known one that refuses answers isError.
-          if (!kit.has(params.name)) return fail(id, -32602, `Unknown tool: ${params.name}`);
-          const result = await kit.call(params.name, params.arguments, this.host.context);
-          return reply({ content: [{ type: "text", text: result.text }], ...(result.isError ? { isError: true } : {}) });
+          if (!kit.has(params.name)) return fail(id, JSON_RPC_ERROR_CODES.invalidParams, `Unknown tool: ${params.name}`);
+          const callResult = await kit.call(params.name, params.arguments, this.host.context);
+          const result: CallToolResult = {
+            content: [{ type: "text", text: callResult.text }],
+            ...(callResult.isError ? { isError: true } : {}),
+          };
+          return reply(result);
         }
       }
-      return fail(id, -32601, `Method not found: ${message.method}`);
+      return fail(id, JSON_RPC_ERROR_CODES.methodNotFound, `Method not found: ${method}`);
     } catch (error) {
-      return fail(id, -32603, `Internal error: ${error instanceof Error ? error.message : String(error)}`);
+      return fail(id, JSON_RPC_ERROR_CODES.internalError, `Internal error: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 }
@@ -120,7 +154,7 @@ export function lineServer(server: McpServer, write: (line: string) => Promise<v
   let output: Promise<void> = Promise.resolve();
   let initialized = false;
   const working = new Set<Promise<void>>();
-  const send = (message: RpcReply | RpcReply[] | JsonObject): Promise<void> => {
+  const send = (message: RpcReply | RpcReply[] | JsonRpcNotification): Promise<void> => {
     // A client that went away can't be answered; the replies after it still try.
     output = output.then(() => write(JSON.stringify(message))).catch(() => undefined);
     return output;
@@ -130,14 +164,14 @@ export function lineServer(server: McpServer, write: (line: string) => Promise<v
     try {
       message = JSON.parse(line);
     } catch {
-      void send(fail(null, -32700, "Parse error"));
+      void send(fail(null, JSON_RPC_ERROR_CODES.parseError, "Parse error"));
       return;
     }
     const job: Promise<void> = server.handle(message).then((reply) => {
       if (reply === null) return;
       const sent = send(reply);
       // Queued behind the initialize answer, a notification never reaches the client before it.
-      if (isRecord(message) && message.method === "initialize") initialized = true;
+      if (isJsonRpcRequest(message) && message.method === "initialize") initialized = true;
       return sent;
     });
     working.add(job);

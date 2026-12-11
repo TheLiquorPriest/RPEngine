@@ -1,0 +1,12 @@
+# Skill standing for the Narrator (`narrator/system-prompt.md`; `_all` sets `"*": "off"`).
+
+skills:
+  # Every reply is prose and gives people words; player agency stands in brief and loads whole when needed.
+  prose-craft: "always"
+  voice: "always"
+  player-agency: "brief"
+  # Storytelling skills loaded when the brief calls for them.
+  verse: "listed"
+  scene-craft: "listed"
+  genre: "listed"
+  theme: "listed"

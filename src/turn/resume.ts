@@ -126,6 +126,7 @@ export function haltedShownOf(row: HaltedRow, r: ResumableTurn): HaltedShown {
     lead: r.lead,
     points: r.points,
     whole: r.whole,
+    parked: r.parked,
     tried: row.tried,
   };
 }

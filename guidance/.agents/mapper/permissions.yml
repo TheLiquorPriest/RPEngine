@@ -1,0 +1,22 @@
+# What the mapper may do. Every right is set explicitly (4.54, 4.107).
+speak:
+  "*": "yes"          # Open as shipped (D93); holds no say tool and answers its caller alone.
+start:
+  "*": "yes"          # Open as shipped (D93); starts forks of itself with task for stretches of a large preset.
+windows:
+  outline: "read"     # Never writes a turn's outline.
+  reply: "read"       # Never writes a turn's reply.
+  "*": "write"        # Writes its own working windows freely.
+reply:
+  mend: "no"          # Never mends the story's reply.
+  release: "no"       # Never releases the story's reply.
+sessions:
+  read: "no"          # Never inspects other sessions.
+  pause: "no"         # Never pauses other sessions.
+  stop: "no"          # Never stops other sessions.
+  tidy: "no"          # Never tidies other sessions.
+records:
+  world: "no"         # Writes only the prompt map; writes no world record.
+  story: "no"         # Writes no story record.
+  cast: "no"          # Writes no cast record.
+draw: "no"            # Drawing pictures is closed as shipped (4.107).

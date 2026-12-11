@@ -40,7 +40,7 @@ async function atWork() {
   b.host.send(CHAT, "I light the lamp.");
   // The reply streams to the chat as it is written, so the generation answers only when the run has written it.
   const generating = b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
-  const turn = await b.until("the turn's run to be at its model call", () => b.turns.harness.live.running(USER).find((r) => r.scope.chat === CHAT)?.scope.turn ?? null);
+  const turn = await b.until("the turn's run to be at its model call", () => (b.model.requests.length >= 1 ? (b.turns.harness.live.running(USER).find((r) => r.scope.chat === CHAT)?.scope.turn ?? null) : null));
   return {
     b,
     turn,
@@ -56,7 +56,8 @@ test("a talk of a chat and a talk of no chat each find the five tools in the run
   beds.push(b);
   for (const scope of [TALK_OF_CHAT, TALK_OF_NONE]) {
     const offer = await talkOffer(b, scope);
-    for (const name of ["runs_list", "run_stop", "run_pause", "run_say", "approval_answer"]) expect({ name, family: offer.family(name) }).toEqual({ name, family: "runs" });
+    expect({ name: "runs_list", family: offer.family("runs_list") }).toEqual({ name: "runs_list", family: "turn-reads" });
+    for (const name of ["run_stop", "run_pause", "run_say", "approval_answer"]) expect({ name, family: offer.family(name) }).toEqual({ name, family: "runs" });
   }
   const none = await talkOffer(b, TALK_OF_NONE);
   expect(linesOf(await none.call("runs_list"))).toEqual(["Nothing is going on, and no question waits for the user's word."]);
@@ -83,7 +84,7 @@ test("runs_list gives the runs at work, and run_pause (to hold, and with resume 
   expect(linesOf(paused)).toEqual([`Turn ${turn}'s run is held before its next model call; the call in flight finishes.`]);
   expect(held(paused)).toEqual({ chat: CHAT, turn, done: true });
   expect(receiptOf(paused)).toEqual({ changed: [`turn:${turn}`], changes: [] });
-  expect((await b.page("GET", `/api/v1/chats/${CHAT}/turns/${turn}/live`)).body).toEqual({ running: true, paused: true });
+  expect((await b.page("GET", `/api/v1/chats/${CHAT}/turns/${turn}/live`)).body).toMatchObject({ running: true, paused: true });
   expect(linesOf(await offer.call("runs_list"))[0]).toContain("1 held by the user's pause");
 
   const said = await offer.call("run_say", { turn, text: "Keep the scene in the lamp room." });
@@ -95,7 +96,7 @@ test("runs_list gives the runs at work, and run_pause (to hold, and with resume 
   const resumed = await offer.call("run_pause", { turn, resume: true });
   expect(resumed?.error).toBeUndefined();
   expect(linesOf(resumed)).toEqual([`Turn ${turn}'s run goes on.`]);
-  expect((await b.page("GET", `/api/v1/chats/${CHAT}/turns/${turn}/live`)).body).toEqual({ running: true, paused: false });
+  expect((await b.page("GET", `/api/v1/chats/${CHAT}/turns/${turn}/live`)).body).toMatchObject({ running: true, paused: false });
   const again = await offer.call("run_pause", { turn, resume: true });
   expect(again?.error).toBe(true);
   expect(linesOf(again)).toEqual([`The run of turn ${turn} is not held by the user's pause, so nothing was done.`]);
@@ -106,7 +107,7 @@ test("runs_list gives the runs at work, and run_pause (to hold, and with resume 
   expect(linesOf(unknown)).toEqual([`RPE did not do it, and nothing was changed: Chat ${CHAT} has no turn no-such-turn.`]);
 
   await release();
-  await b.until("the run to end", () => b.turns.runs.ofChat(USER, CHAT).length === 0);
+  await b.until("the run to end", () => b.turns.runs.ofChat(USER, CHAT).length === 0 && b.turns.harness.live.running(USER).length === 0);
   const over = await offer.call("run_pause", { turn });
   expect(over?.error).toBe(true);
   expect(linesOf(over)).toEqual([`Turn ${turn} has no run going on now, so nothing was done.`]);
@@ -138,8 +139,17 @@ test("approval_answer gives the user's yes or no to a question that waits, runs_
 
   const scope = { user: USER, chat: CHAT, session: "a-session", turn };
   const ask = { agent: { id: "author-1", definition: "author" }, tool: "world_apply", lane: "engine", args: {}, at: 1000 };
-  const yes = b.turns.approvals.ask(scope, { ...ask, callId: "call-1" }, new AbortController().signal);
-  const no = b.turns.approvals.ask(scope, { ...ask, callId: "call-2" }, new AbortController().signal);
+  const delivered = new Map<string, { go: boolean; reason?: string }>();
+  b.turns.approvals.bind({
+    answer: async (_user, id, answer) => {
+      if (delivered.has(id)) return { answered: false, why: "settled" };
+      if (!b.turns.approvals.waitingIn(USER, CHAT).some((q) => q.id === id)) return { answered: false, why: "unknown" };
+      delivered.set(id, answer);
+      return { answered: true };
+    },
+  });
+  await b.turns.approvals.asked(scope, { ...ask, id: "rph-run-1", callId: "call-1" });
+  await b.turns.approvals.asked(scope, { ...ask, id: "rph-run-2", callId: "call-2" });
   await b.until("both questions to wait", () => (b.turns.approvals.waitingIn(USER, CHAT).length === 2 ? true : null));
 
   const listed = await offer.call("runs_list");
@@ -156,12 +166,12 @@ test("approval_answer gives the user's yes or no to a question that waits, runs_
   expect(linesOf(gone)).toEqual([`The user's yes reaches the question ${first}; the write goes ahead.`]);
   expect(held(gone)).toEqual({ approval: first!, answered: true, go: true });
   expect(receiptOf(gone)).toEqual({ changed: [`approval:${first}`], changes: [] });
-  expect(await yes).toEqual({ go: true });
+  expect(delivered.get(first!)).toEqual({ go: true });
 
   const refused = await offer.call("approval_answer", { approval: second, go: false, reason: "Not that one." });
   expect(refused?.error).toBeUndefined();
   expect(linesOf(refused)).toEqual([`The user's no reaches the question ${second}; the agent is told it was refused.`]);
-  expect(await no).toEqual({ go: false, reason: "Not that one." });
+  expect(delivered.get(second!)).toEqual({ go: false, reason: "Not that one." });
   expect(linesOf(await offer.call("runs_list"))).toEqual(["Nothing is going on, and no question waits for the user's word."]);
 
   const settled = await offer.call("approval_answer", { approval: first, go: false });

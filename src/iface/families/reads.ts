@@ -25,7 +25,6 @@ import { formatMoney } from "../../shared/world";
 import { oneOf, TEXT } from "../kit";
 import { isUnread, textArg } from "../ops";
 import type { Reading } from "../reading";
-import { textOf } from "../texts";
 import { foundIn, readTool } from "./run";
 import { powerWords } from "../../engine/word-tables";
 
@@ -48,6 +47,7 @@ function thingBrief(r: Reading, t: ThingRow): JsonObject {
 const access = readTool({
   name: "items_access",
   family: FAMILY,
+  replay: "safe",
   properties: { who: TEXT, item: TEXT },
   required: ["who", "item"],
   example: { who: "Odile", item: "Old van" },
@@ -73,6 +73,7 @@ const access = readTool({
 const itemsOf = readTool({
   name: "items_of",
   family: FAMILY,
+  replay: "safe",
   properties: { person: TEXT },
   required: ["person"],
   example: { person: "Odile" },
@@ -100,6 +101,7 @@ const itemsOf = readTool({
 const orgsList = readTool({
   name: "orgs_list",
   family: FAMILY,
+  replay: "safe",
   properties: { who: TEXT },
   required: [],
   example: { who: "Odile" },
@@ -129,18 +131,18 @@ const orgsList = readTool({
 const orgsRead = readTool({
   name: "orgs_read",
   family: FAMILY,
+  replay: "safe",
   properties: { org: TEXT, part: oneOf(ORG_PARTS) },
   required: ["org"],
   example: { org: "The Lamplighters", part: "people" },
   read(r, args, reply) {
     const org = foundIn(r, "org", args.org, "organization");
     if (isUnread(org)) return org;
-    const part = textArg(args, "part");
-    if (part !== undefined && !ORG_PARTS.some((p) => p === part)) return { line: "unreadable", fields: { field: "part", value: JSON.stringify(part), choices: textOf(ORG_PARTS) } };
+    const part = textArg(args, "part") as OrgPart | undefined;
     const page = buildOrgView(r.ctx, org.id, null);
     if (page === null) return { line: "unreadable", fields: { field: "org", value: JSON.stringify(args.org), choices: "an organization" } };
     // The game master's own place in it: who answers up through, in each power.
-    reply.data({ organization: label(r, org.id), ...(part !== undefined ? { part, [part]: orgPart(page, part as OrgPart) as unknown as JsonValue } : { page: page as unknown as JsonValue }), controlled_through: controlThrough(r.ctx, r.ctx.world.pov, org.id).map((id) => label(r, id)) });
+    reply.data({ organization: label(r, org.id), ...(part !== undefined ? { part, [part]: orgPart(page, part) as unknown as JsonValue } : { page: page as unknown as JsonValue }), controlled_through: controlThrough(r.ctx, r.ctx.world.pov, org.id).map((id) => label(r, id)) });
     return undefined;
   },
 });
@@ -148,6 +150,7 @@ const orgsRead = readTool({
 const regard = readTool({
   name: "people_regard",
   family: FAMILY,
+  replay: "safe",
   properties: { person: TEXT, toward: TEXT },
   required: ["person"],
   example: { person: "Odile", toward: "Bram" },
@@ -175,6 +178,7 @@ const regard = readTool({
 const route = readTool({
   name: "places_route",
   family: FAMILY,
+  replay: "safe",
   properties: { to: TEXT, from: TEXT, mode: oneOf(TRAVEL_MODES) },
   required: ["to"],
   example: { to: "The Far Road", from: "Market Square", mode: "road" },
@@ -190,7 +194,6 @@ const route = readTool({
     }
     if (from === null) return { line: "needs_field", fields: { field: "from" } };
     const mode = textArg(args, "mode");
-    if (mode !== undefined && !TRAVEL_MODES.some((m) => m === mode)) return { line: "unreadable", fields: { field: "mode", value: JSON.stringify(mode), choices: textOf(TRAVEL_MODES) } };
     const routes: JsonObject[] = [];
     const none: string[] = [];
     for (const m of mode !== undefined ? TRAVEL_MODES.filter((x) => x === mode) : TRAVEL_MODES) {
@@ -209,6 +212,7 @@ const route = readTool({
 const balances = readTool({
   name: "money_balances",
   family: FAMILY,
+  replay: "safe",
   properties: { who: TEXT },
   required: ["who"],
   example: { who: "Odile" },

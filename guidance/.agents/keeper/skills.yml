@@ -1,0 +1,18 @@
+# Skill standing for the Keeper (`keeper/system-prompt.md`, `scene-end.md`, `chapter.md`; `_all` sets `"*": "off"`).
+
+skills:
+  # Continuity stands in brief on every call; scene-end, chapter-pass and casting load when needed.
+  continuity: "brief"
+  scene-end: "listed"
+  chapter-pass: "listed"
+  casting: "listed"
+
+for:
+  # Scene-end cast upkeep helper loads `scene-end` whole (`keeper/scene-end.md`).
+  scene-end:
+    skills:
+      scene-end: "always"
+  # Chapter-pass job loads `chapter-pass` whole (`keeper/chapter.md`).
+  chapter:
+    skills:
+      chapter-pass: "always"

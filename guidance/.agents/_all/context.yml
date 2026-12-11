@@ -1,0 +1,13 @@
+# Baseline context sizing shared by every shipped agent (`4.01-context.md`, sections 5.6 and 5.9).
+# Heads and the Author add compaction nets; cast sessions keep thinking across pieces and review at scene end.
+
+sizes:
+  # Thinking stays in its piece unless explicitly brought back by name.
+  thinkingCrosses: false
+  # Tell an agent its size once it passes 60,000 tokens.
+  tellTokens: 60000
+  # Scene-end size prompts are for sessions that play people.
+  tellAtSceneEnd: false
+  # No automatic compaction net by default; the Author and heads set 80,000 / 200,000.
+  compactAtCloseTokens: ~
+  compactAtWorkTokens: ~

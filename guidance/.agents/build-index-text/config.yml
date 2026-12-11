@@ -1,0 +1,3 @@
+# Indexing a text suits a small model and low effort: it reads a long text and writes short entries from it.
+# Overrides _lane.build/config.yml's effort ("medium"); inherits connection ("default") and toolsAs ("auto") from _all/config.yml.
+effort: "low"

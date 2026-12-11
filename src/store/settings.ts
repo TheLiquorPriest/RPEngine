@@ -7,7 +7,7 @@
 // level from the next turn.
 
 import { STORE_DEFAULTS } from "./store";
-import { WORLD_STATE_DEFAULTS } from "./world-state";
+import { BUILD_FURTHER_MODES, WORLD_STATE_DEFAULTS } from "./world-state";
 import { STATE_SEARCH_DEFAULTS } from "./search";
 import { WORLD_DOCS_DEFAULTS } from "./worlds";
 
@@ -30,11 +30,25 @@ export const STORE_SETTING_DEFS = {
   workerFoldAt: { key: "store.workerFoldAt", default: STORE_DEFAULTS.workerFoldAt, takes: { type: "whole", least: 1 }, levels: GLOBAL, perConnection: false, name: "Changes a fold runs over before it goes to a worker", about: "A fold over more changes than this does not run on RPE's own thread where what asked for it can wait for it (a page's read, a write, a walk over many turns, the preparing pass): it runs on a worker thread, so a long chat's fold (after an update, an edit of an early message, a swipe flipped far back) never stalls another chat's turn, the extension's question or a page. Anywhere else it runs where it is asked, and RPE's log says so. A few reads also hand over a fold that starts from a stored snapshot. Near this many changes, folding in place and taking a worker's state back hold RPE about alike.", effect: "start" },
 } as const satisfies Record<Exclude<keyof typeof STORE_DEFAULTS, "ownOnly">, object>;
 
-/** The world state's (`worldState`), worked out for each turn's briefing: read at every level. */
+/** The world state's (`worldState`), worked out for each turn's briefing and spot views: read at every level. */
 export const WORLD_STATE_SETTING_DEFS = {
   budget: { key: "worldState.tokens", default: WORLD_STATE_DEFAULTS.budget, takes: { type: "whole", least: 0 }, perConnection: false, name: "World state: everything else", about: "Tokens of the briefing's world state that everything but the horizon shares.", effect: "turn", row: "World state: everything else" },
   dueAhead: { key: "worldState.dueAheadMinutes", default: WORLD_STATE_DEFAULTS.dueAhead, takes: { type: "whole", least: 0 }, perConnection: false, name: "Time ahead listed as due", about: "Minutes of story time ahead that the world state's due section lists.", effect: "turn" },
   foldTokens: { key: "worldState.foldTokens", default: WORLD_STATE_DEFAULTS.foldTokens, takes: { type: "whole", least: 0 }, perConnection: false, name: "World state: what one thing holds", about: "Tokens the things inside one thing may take in the world state's horizon. A thing that holds more is given closed: its own line and values, what it holds by name, how large that is, and the query that opens it. People, places and what they hold directly are never closed.", effect: "turn" },
+  spotLines: { key: "worldState.spotLines", default: WORLD_STATE_DEFAULTS.spotLines, takes: { type: "whole", least: 1 }, perConnection: false, name: "A crowded spot: lines before grouping", about: "The people and things of one spot that are shown a line each. Past it they are grouped by where they stand, with counts, and each group opens by a call.", effect: "turn" },
+  besideLines: { key: "worldState.besideLines", default: WORLD_STATE_DEFAULTS.besideLines, takes: { type: "whole", least: 1 }, perConnection: false, name: "Beside a spot: lines", about: "The places inside or beside a spot that are shown a line each, the nearest first. Past it the rest are a count, with the call that lists them.", effect: "turn" },
+  spotSmall: { key: "worldState.spotSmall", default: WORLD_STATE_DEFAULTS.spotSmall, takes: { type: "text" }, perConnection: false, name: "A small spot's grid", about: "The squares, wide by deep, of the grid that is laid for a place asked for as small and given no size of its own.", effect: "turn" },
+  spotMedium: { key: "worldState.spotMedium", default: WORLD_STATE_DEFAULTS.spotMedium, takes: { type: "text" }, perConnection: false, name: "A medium spot's grid", about: "The squares, wide by deep, of the grid that is laid for a place asked for as medium and given no size of its own.", effect: "turn" },
+  spotLarge: { key: "worldState.spotLarge", default: WORLD_STATE_DEFAULTS.spotLarge, takes: { type: "text" }, perConnection: false, name: "A large spot's grid", about: "The squares, wide by deep, of the grid that is laid for a place asked for as large and given no size of its own.", effect: "turn" },
+  buildFurther: {
+    key: "worldState.buildFurther",
+    default: WORLD_STATE_DEFAULTS.buildFurther,
+    takes: { type: "oneOf", values: BUILD_FURTHER_MODES },
+    perConnection: false,
+    name: "Building places further",
+    about: "Which places are built past what a moment needed, in the background and outside any turn: the rooms beyond the one played in, what is kept there and who keeps it, what lies around it. weighed: the Clerk weighs each place against where the story is going. all: every place the story has played in. asked: none until you press Build further on the World page. Building further only adds: it never moves anyone or anything a turn placed.",
+    effect: "turn",
+  },
 } as const satisfies Record<keyof typeof WORLD_STATE_DEFAULTS, object>;
 
 /** The world documents' (`storedWorlds`), read once for every chat: the revisions held in memory. */

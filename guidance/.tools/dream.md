@@ -13,7 +13,7 @@ arguments:
   connect.tone: "How it feels."
   connect.who: "The people it is about, by name."
   connect.about: "The places, things and topics it is about."
-  source: "Where what the dream keeps, dims and joins comes from: its kind alone (prose, lore, author, gm, character, player, default or invented), or an object with the kind in from."
+  source: "Where what the dream keeps, dims and joins comes from: its kind alone (prose, lore, author, gm, character, player, default or improvised), or an object with the kind in from."
   precision: "How exact it is: exact, approximate, vague or unknown."
   standing: "How sure it is: established, proposed or assumed."
   connect.source: "Where the connection comes from: as source."

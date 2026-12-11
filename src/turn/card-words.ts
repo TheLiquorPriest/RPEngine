@@ -29,7 +29,11 @@ export async function engineAnswers(guidance: string): Promise<Lines> {
  */
 export function changeSaid(part: Part, registry: Registry, world: WorldDoc | undefined, state: WorldState | undefined, change: { op: string; value: JsonValue }): string | undefined {
   const way = wayOf(change);
-  const said = (world === undefined || state === undefined ? undefined : changeLine(registry, world, state, change.op, change.value)) ?? (way === undefined ? undefined : own(part.keys, `${change.op}.${way}`)) ?? own(part.keys, change.op);
+  const said =
+    (world === undefined || state === undefined ? undefined : changeLine(registry, world, state, change.op, change.value)) ??
+    (way === undefined ? undefined : own(part.keys, `${change.op}.${way}`)) ??
+    own(part.keys, change.op) ??
+    (change.op === "place.promise" ? "a place promise" : undefined);
   return said === undefined || said.trim() === "" ? undefined : said.charAt(0).toUpperCase() + said.slice(1);
 }
 

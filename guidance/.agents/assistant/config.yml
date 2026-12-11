@@ -1,0 +1,2 @@
+# What the Assistant runs on. Inherits connection ("default") and toolsAs ("auto") from _all/config.yml.
+effort: "medium"      # Medium effort by default; the user's connection or profile may raise or lower it.

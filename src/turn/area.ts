@@ -8,11 +8,13 @@
 // through the app's hook (`App.hooks.views`), not from one area's alone.
 
 import type { Clock, CreateHarnessOptions } from "rp-harness";
-import type { RunScope } from "rp-harness/contract";
+import type { PromptMessage, RunScope } from "rp-harness/contract";
+import type { WindowStep } from "../adapter/lumiverse/answer";
 import { type Fields, loadGuidance } from "../app/guidance";
 import { loreBooks } from "../adapter/lumiverse/books";
 import type { ChatChange } from "../adapter/lumiverse/events";
-import { connectionRoutes, type App, type Area } from "../app";
+import { connectionRoutes, externalRoutes, type App, type Area } from "../app";
+import { NO_CHAT } from "../tree";
 import type { CarriedPort, EngineDeps } from "../iface/kit";
 import { mapRoutes } from "../iface/map/routes";
 import { harnessSettings } from "../app/setting-list";
@@ -20,7 +22,7 @@ import type { LoreBooks, LoreProposals, ProjectionBooks } from "../lore";
 import { MEANING_TABLE } from "../search/meaning";
 import { Preparer, type Store } from "../store";
 import { storyCoverage } from "../story";
-import { firstHeld, historyWindow } from "../story/window";
+import { firstHeld, historyWindowWithTokens, type WindowCut, type WindowSettings } from "../story/window";
 import { buildTurns, MACHINE_CLOCK, openAppStore, type Turns, type TurnsOptions } from "./lane";
 import { promptOf } from "./request";
 import { FOLDER_KIND } from "./live-routes";
@@ -36,6 +38,7 @@ import { globalConfig, passConnection, TURN_SETTINGS, turnSettings, usageWeights
 import { namedStretches } from "./stage";
 import { HARNESS_MIGRATIONS, PROMPT_MIGRATIONS } from "./tables";
 import { EMPTY_REPLY_KIND, leadConnection, NO_SESSION, type MigratedSource, TURN_HALTED_KIND, turnErrorWords } from "./turns";
+import { WHOLE_FILES_KIND } from "./whole-files";
 import { type UsageOps, usageOps, usageRoutes } from "./usage-routes";
 import { CONNECTIONS_ANSWERS, WEB_SETTING_DEFS, webRoutes } from "./web";
 
@@ -58,6 +61,8 @@ export interface TurnTakes {
   harness?: Pick<CreateHarnessOptions, "models" | "ids">;
   /** Tests only: RPE as a build before RPH's seat ran, with no database for RPH's root sessions. */
   seat?: false;
+  /** Tests only: skip resuming jobs on the internal harness at startup. */
+  resumeOnStart?: false;
   /** Tests only: RPH's resume as the lane reaches it, in place of the seam over the pinned harness. */
   resumes?: TurnsOptions["resumes"];
 }
@@ -113,6 +118,38 @@ export function turnArea(takes: TurnTakes): TurnArea {
   };
   /** A chat's settings as its levels' config files set them, read outside any session. */
   const chatSettings = (chat: string) => turnSettings(made().files, { user: owner(), chat, session: NO_SESSION }, made().env.log);
+  /** Cuts the history window on `path`, enforcing `window.tokens` via `harness.models.count` against the lead's connection when set. */
+  const cutWindow = (chat: string, path: readonly WindowStep[], window: WindowSettings, lead: string | null, held: ReadonlySet<string>): Promise<WindowCut> =>
+    historyWindowWithTokens(path, window, held, async (counted, baseFirst) => {
+      const parts = takes.lumiverse();
+      if (parts === null) return null;
+      const loaded = await parts.reads.messagesById(chat, counted.slice(baseFirst).map((m) => m.id));
+      const byId = new Map(loaded.map((m) => [m.id, m] as const));
+      const prompt: PromptMessage[] = counted.slice(baseFirst).map((m) => {
+        const msg = byId.get(m.id);
+        return { role: msg?.role ?? (m.user ? "user" : "assistant"), content: msg?.text ?? "" };
+      });
+      const scope = { user: owner(), chat, session: NO_SESSION };
+      const { models, definitions } = made().harness;
+      const cache = new Map<number, number>();
+      let connection: string | null = null;
+      const countFrom = async (from: number): Promise<number> => {
+        const hit = cache.get(from);
+        if (hit !== undefined) return hit;
+        const count = await models.count(scope, connection, prompt.slice(from - baseFirst));
+        cache.set(from, count);
+        return count;
+      };
+      try {
+        connection = await leadConnection(definitions, scope, lead);
+        await countFrom(baseFirst);
+      } catch (error) {
+        app?.log.warn("The history window's token count could not be read from the lead's model; keeping the message window alone.", { chat, error: error instanceof Error ? error.message : String(error) });
+        return null;
+      }
+      return countFrom;
+    });
+
   /**
    * The messages the story record covers, for the window's hold: read along `turn`'s own line (the turn the coming one follows, so a
    * swipe's hold is the state its parent left and never the replaced attempt's records), or at the chat's head with `turn` undefined;
@@ -153,7 +190,7 @@ export function turnArea(takes: TurnTakes): TurnArea {
       { area: "harness", migrations: HARNESS_MIGRATIONS },
     ],
     settings: [...harnessSettings(), ...TURN_SETTINGS, ...Object.values(WEB_SETTING_DEFS)],
-    liveKinds: [REQUESTS_KIND, FOLDER_KIND, JOB_KIND, EMPTY_REPLY_KIND, TURN_HALTED_KIND, TALK_KIND],
+    liveKinds: [REQUESTS_KIND, FOLDER_KIND, JOB_KIND, EMPTY_REPLY_KIND, TURN_HALTED_KIND, TALK_KIND, WHOLE_FILES_KIND],
     fills: {
       // What a revision's run reads by name (`turn:revised`, `turn:lived`): null for any other name, and before the lane is mounted.
       views: async (scope, agent, ref) => (turns === null ? null : await revisionViews(turns.lane.revisionViewDeps())(scope, agent, ref)),
@@ -207,21 +244,22 @@ export function turnArea(takes: TurnTakes): TurnArea {
           },
         },
         changes: { changed, reopened: () => made().lane.reopened() },
-        // The history window on the chat's settings: the first history message the prompt keeps; with the window off the chat's path is
-        // never read, nor where the prompt's history spans no more than the window (on receipt), which it keeps whole. Its hold reads the
-        // record the coming turn starts from: the turn it follows.
+        // The history window on the chat's settings: the first history message the prompt keeps; with both bounds off the chat's path is
+        // never read, nor where the token bound is off and the prompt's history spans no more than the message window (on receipt), which
+        // it keeps whole. Its hold reads the record the coming turn starts from: the turn it follows.
         window: async (ask) => {
-          const { window } = await chatSettings(ask.chat);
-          if (window.size === null || (ask.span !== undefined && ask.span() <= window.size)) return null;
-          return historyWindow(await ask.path(), window, covered(ask.chat, (await ask.follows())?.turn ?? null)).first;
+          const { lead, window } = await chatSettings(ask.chat);
+          if (window.size === null && window.tokens === null) return null;
+          if (window.tokens === null && ask.span !== undefined && ask.span() <= window.size!) return null;
+          return (await cutWindow(ask.chat, await ask.path(), window, lead, covered(ask.chat, (await ask.follows())?.turn ?? null))).first;
         },
         // The window as a page shows it, read at the chat's head: whether it is on, the first message the prompt holds past its cut (`firstHeld`:
         // where agents may read hidden messages, past the hidden ones after it), and what the story has covered.
         windowView: async (chat, path) => {
-          const { window, hiddenReadable } = await chatSettings(chat);
+          const { lead, window, hiddenReadable } = await chatSettings(chat);
           const held = covered(chat);
-          if (window.size === null) return { on: false, first: null, covered: held };
-          const cut = historyWindow(path, window, held).first;
+          if (window.size === null && window.tokens === null) return { on: false, first: null, covered: held };
+          const cut = (await cutWindow(chat, path, window, lead, held)).first;
           const kept = cut === null ? 0 : path.findIndex((m) => m.id === cut.id);
           const at = kept < 0 ? kept : firstHeld(path, kept, hiddenReadable);
           const first = at === kept ? cut : (path[at] ?? null);
@@ -313,11 +351,13 @@ export function turnArea(takes: TurnTakes): TurnArea {
         projectionBooks: takes.projectionBooks,
         ...(takes.harness !== undefined ? { harness: takes.harness } : {}),
         ...(takes.seat === false ? { seat: false as const } : {}),
+        ...(takes.resumeOnStart === false ? { resumeOnStart: false as const } : {}),
         ...(takes.resumes !== undefined ? { resumes: takes.resumes } : {}),
         ...(takes.carried !== undefined ? { carried: takes.carried(at) } : {}),
         ...(takes.worlds !== undefined ? { worlds: takes.worlds(at) } : {}),
       });
       at.routes.add("connections", connectionRoutes(turns.harness.models, turns.harness.jobs, owner, at.log));
+      at.routes.add("external", externalRoutes({ external: turns.harness.external, owner, scope: (user, chat) => ({ user, chat: chat ?? NO_CHAT, session: NO_SESSION }), log: at.log }));
       const { harness, lane, runs } = turns;
       // A restart onto a new app file waits for the turns and the jobs that run, and for a request whose turn is still being taken in.
       at.builds.counts(async () => runs.chatsGoing().length + lane.intakesGoing() + (await harness.jobs.list({ user: owner(), states: ["running", "queued"] })).jobs.length);
@@ -334,7 +374,7 @@ export function turnArea(takes: TurnTakes): TurnArea {
       };
       const turnDeps = { turns, chatName: async (chat: string) => (await takes.lumiverse()?.reads.chat(chat))?.name ?? null, shared, weights };
       // What the models were used for, from the rows kept of each call: one turn's use, a span of his calls, and the reading in of what was played before the rows were kept.
-      const usageDeps = { calls: turns.calls, runs, db: at.db, turn: (user: string, turn: string) => made().store.user(user).turn(turn), kept: (scope: RunScope) => made().trace.kept(scope), shared, weights, log: at.log };
+      const usageDeps = { calls: turns.calls, runs, db: at.db, turn: (user: string, turn: string) => made().store.user(user).turn(turn), kept: (scope: RunScope, run?: string) => made().trace.kept(scope, run), shared, weights, embeddings: (user: string) => harness.usage.day(user, "embeddings"), log: at.log };
       reads = { turns: turnOps(turnDeps), usage: usageOps(usageDeps) };
       at.routes.add("turn", turnRoutes(turnDeps));
       at.routes.add("jobs", jobRoutes({ turns, shared }));
@@ -363,6 +403,7 @@ export function turnArea(takes: TurnTakes): TurnArea {
       await preparer?.stop();
       // RPE's own stop: the runs RPH stops say so, and their wrap-up lands before the app closes its writes and its database.
       turns?.lane.stopping();
+      await turns?.trace.close();
       await turns?.harness.close();
       await turns?.lane.wound();
     },

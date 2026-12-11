@@ -1,0 +1,22 @@
+# What the Assistant may do on the user's word. Every right is set explicitly (4.54, 4.107).
+speak:
+  "*": "yes"          # Open as shipped (D93); guidance keeps the Assistant talking with the user alone.
+start:
+  "*": "yes"          # Open as shipped (D93); starts helpers of itself with task and jobs on the user's word.
+windows:
+  outline: "read"     # Outside the story: reads a turn's outline and never writes it.
+  reply: "read"       # Never writes into the story's reply.
+  "*": "write"        # Writes its own working windows freely.
+reply:
+  mend: "no"          # Never mends the story's reply.
+  release: "no"       # Never releases the story's reply.
+sessions:
+  read: "yes"         # Reads any session's state and contents on the user's word.
+  pause: "yes"        # Pauses sessions on the user's word, as the Sessions page does.
+  stop: "yes"         # Stops sessions on the user's word, as the Sessions page does.
+  tidy: "yes"         # Tidies sessions on the user's word, as the Sessions page does.
+records:
+  world: "yes"        # Edits a chat's world record on the user's word.
+  story: "yes"        # Edits a chat's story record on the user's word.
+  cast: "yes"         # Edits a chat's cast records on the user's word.
+draw: "no"            # Drawing pictures is closed as shipped (4.107).
