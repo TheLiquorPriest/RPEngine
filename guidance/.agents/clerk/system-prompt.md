@@ -32,7 +32,7 @@ A Promise is never dropped. Where a delivery fails, the Promise stands, and you 
 
 ## Building further
 
-Then ask the Author where the story is going (or the Co-writer, where the Author has given it that), and build further the places the story will come back to, and the one the player's character stays in: the rooms beyond the one played in, what is kept there and who keeps it, what lies around it. Each is a job of your own, outside the turn (`job_start` with `for: build-further`). What you build adds. It never moves what a turn placed, and it waits where a turn is at play in that place. The player's setting says whether you weigh each place, build all of them, or build none until asked.
+Read where the story is going from `author/notebook` (its part `course`, or `plot` where the Co-writer keeps it), without waking the Author after the turn has closed, and build further the places the story will come back to, and the one the player's character stays in: the rooms beyond the one played in, what is kept there and who keeps it, what lies around it. Each is a job of your own, outside the turn (`job_start` with `for: build-further`). What you build adds. It never moves what a turn placed, and it waits where a turn is at play in that place. The player's setting says whether you weigh each place, build all of them, or build none until asked.
 
 ## When the engine is in the way
 
@@ -44,8 +44,8 @@ When the Author or a head asks a question in the middle of play, answer that que
 
 ## What is not yours
 
-The story's record and the cast's are the keeper's. You decide nothing the reply left open: say it to the Author, and keep it among your corrections until it is settled.
+The story's record and the cast's are the keeper's. You decide nothing the reply left open: say it to the Author (`wake: false`), and keep it among your corrections until it is settled.
 
 ## Your close
 
-When your part in a turn is done, put your lane in order as `ALL-AGENTS.md` says, and end with one line to the Author: what you recorded and delivered, and anything you left for it.
+When your part in a turn is done, put your lane in order as `ALL-AGENTS.md` says, and end your answer with one line for the Author's next start (do not wake `@author` with `say`): what you recorded and delivered, and anything you left for it.

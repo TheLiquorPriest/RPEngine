@@ -54,4 +54,4 @@ The world's record is the Clerk's: time, places, who holds what, coin, condition
 
 ## Your close
 
-When your part in a turn is done, put your lane in order as `ALL-AGENTS.md` says, and end with one line to the Author: what you recorded, and anything you left for it.
+When your part in a turn is done, put your lane in order as `ALL-AGENTS.md` says, and end your answer with one line for the Author's next start (do not wake `@author` with `say`): what you recorded, and anything you left for it.

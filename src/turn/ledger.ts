@@ -2753,8 +2753,13 @@ export class TurnLedgerStore {
       const people = this.#takeInKeysOfPiece(user, chat, pieceTurn, piece);
       if (people.length === 0) return;
       const items = people.map((p) => `take-in:${p}`);
+      const directTurns = new Set<string>(targetTurns);
+      const { turns: pathTurns, onPath } = chat !== "" ? this.#activeTurnsOnPath(user, chat, pieceTurn) : { turns: [] as string[], onPath: new Set<string>() };
+      const cut = pathTurns.indexOf(pieceTurn);
+      const upToPiece = cut >= 0 ? pathTurns.slice(0, cut + 1) : pathTurns;
+      const candidateTurns = [...new Set<string>([...targetTurns, ...upToPiece])];
       await this.#queue((db) => {
-        for (const targetTurn of targetTurns) {
+        for (const targetTurn of candidateTurns) {
           const header = db.query<{ released_at: number | null }, [string, string]>("SELECT released_at FROM turn_ledger WHERE user = ? AND turn = ?").get(user, targetTurn);
           if (header === null || header.released_at === null) continue;
           const owedRows = db
@@ -2763,7 +2768,16 @@ export class TurnLedgerStore {
             )
             .all(user, targetTurn, JSON.stringify(items));
           for (const row of owedRows) {
-            // Preserve any earlier call-based closer on this closing_turn; close 0-write clean `take-in` completions.
+            if (!directTurns.has(targetTurn)) {
+              const existingCloses = db
+                .query<{ closing_turn: string }, [string, string, string]>(
+                  "SELECT closing_turn FROM turn_ledger_owed_close WHERE user = ? AND turn = ? AND item = ?",
+                )
+                .all(user, targetTurn, row.item);
+              if (existingCloses.some((c) => this.#closingTurnStands(user, chat, targetTurn, c.closing_turn, onPath))) continue;
+            }
+            // Preserve any earlier call-based closer on this closing_turn; close 0-write clean `take-in` completions
+            // as well as any earlier unclosed on-path `take-in` items carried forward up through `pieceTurn`.
             db.run(
               `INSERT OR IGNORE INTO turn_ledger_owed_close (user, turn, item, closing_turn, closing_piece, closing_run, closing_agent, at)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,

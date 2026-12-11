@@ -132,6 +132,8 @@ export interface TurnStartSnapshot {
   filesChanged?: string;
   rulesDue?: string;
   hooks?: string;
+  /** Whether `# This turn` has already been delivered to the lead for this turn run. */
+  delivered?: boolean;
 }
 
 /** In-memory holder of `TurnStartSnapshot`s, keyed by `${user}\0${turn}`. */
@@ -143,7 +145,7 @@ export class TurnStartStore {
   }
 
   set(user: string, turn: string, snapshot: TurnStartSnapshot): void {
-    this.#byTurn.set(this.#key(user, turn), snapshot);
+    this.#byTurn.set(this.#key(user, turn), { ...snapshot, delivered: false });
   }
 
   get(user: string, turn: string): TurnStartSnapshot | undefined {
@@ -342,7 +344,9 @@ async function collectWindowLoreNotes(
 
 /**
  * Renders the host view `turn:start` using `guidance/.prompts/start.md`.
- * Returns `null` only if the `start` prompt part is absent or switched off.
+ * Returns `null` if the `start` prompt part is absent/off, or on a non-preview post-start wake of a
+ * standing lead whose turn start has already been delivered or whose turn has already released/settled
+ * (`4.01-context.md` §2.10: woken by words with no purpose named receives the words and nothing else new).
  */
 export async function renderTurnStart(
   deps: TurnStartDeps,
@@ -351,13 +355,27 @@ export async function renderTurnStart(
   moment: AttachMoment,
   guidanceInput?: Guidance,
 ): Promise<string | null> {
+  const isPreview = moment.preview === true || agent.id === "preview";
+  const snap = scope.turn !== undefined ? deps.starts.get(scope.user, scope.turn) : undefined;
+  if (!isPreview) {
+    if (snap !== undefined) {
+      if (snap.delivered === true) return null;
+      if (snap.settle !== true && scope.turn !== undefined) {
+        const releasedAt = deps.ledger !== undefined ? await deps.ledger.turnReleasedAt(scope.user, scope.turn) : null;
+        const turnRow = deps.store.user(scope.user).turn(scope.turn);
+        if (releasedAt !== null || (turnRow !== null && turnRow.message !== null)) return null;
+      }
+    } else if (moment.stretch !== undefined) {
+      return null;
+    }
+  }
+
   const guidance = (guidanceInput ?? loadGuidance(deps.files, scope)).as(agent.definition);
   const startPart = await guidance.part(TURN_START_PART);
   if (startPart?.format !== "template") return null;
 
   const settings: TurnSettings = await turnSettings(deps.files, scope, deps.log);
   const count = (text: string): number => Math.ceil(text.length / settings.charsPerToken);
-  const snap = scope.turn !== undefined ? deps.starts.get(scope.user, scope.turn) : undefined;
   const harness = deps.harness();
 
   // Turn identity & situations.
@@ -738,5 +756,7 @@ export async function renderTurnStart(
   };
 
   const rendered = startPart.render(fields).text.trim();
-  return rendered === "" ? null : rendered;
+  if (rendered === "") return null;
+  if (!isPreview && snap !== undefined) snap.delivered = true;
+  return rendered;
 }

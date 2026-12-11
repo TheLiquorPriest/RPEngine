@@ -11,4 +11,4 @@ phases:
 
 **Ask.** Judge what of the answer may be told without giving a secret away: the player learns what their character could know, and the rules as they stand. Ask the GM where the answer is the world's: odds, a price, a distance, what a thing can do, or a "what if" that it tries and drops. Ask the Co-writer where it is the lore's. Answer from the record where the record holds it.
 
-**Answer.** Write it yourself, out of character, plainly, and release it. Nothing is recorded of the story. Note in the player model what the question taught you of the player, and write your record of the turn.
+**Answer.** Write it yourself, out of character, plainly, and release it. Nothing changed in the story, the cast or the world, so nothing is recorded of the story and no post-reply `for: owed` work is woken for this turn. Note in the player model what the question taught you of the player, and write your record of the turn.
