@@ -6,7 +6,8 @@
 // at once from the table; the form writes the connection its definition names, which they stand over.
 
 import type { ListedDefinition } from "rp-harness/contract";
-import type { ConnectionShown, GivenName, SettingView } from "../../../shared/api";
+import { useState } from "preact/hooks";
+import type { AgentDetailReply, AgentWay, ConnectionShown, GivenName, SettingView } from "../../../shared/api";
 import { useApp } from "../../app";
 import { Badge, Button, Section } from "../../../frontend/components";
 import { useRead } from "../../reading";
@@ -17,6 +18,7 @@ import type { RowActions } from "../settings/row";
 import { windowOfModel } from "../run-usage";
 import { AgentForm } from "./form";
 import { HandedSection } from "./handed";
+import { AgentInspectorView, type AgentKeyWrite } from "./inspector";
 import { type Field, ownLevel, sentWords, sourceWords } from "./profiles";
 import { AgentSettings } from "./settings";
 
@@ -181,24 +183,78 @@ function DrawRightSection(props: { agent: ListedDefinition }) {
   );
 }
 
+/** Converts a scenario section id (`""`, `"as.job"`, `"for.table"`, `"playing.user"`, `"session.gm"`) to query parameters. */
+function scenarioQuery(chat: string | null, scenarioId: string): { chat?: string; as?: AgentWay; for?: string; playingUser?: boolean; session?: string } {
+  const base: { chat?: string; as?: AgentWay; for?: string; playingUser?: boolean; session?: string } = chat === null ? {} : { chat };
+  if (scenarioId.startsWith("as.")) base.as = scenarioId.slice("as.".length) as AgentWay;
+  else if (scenarioId.startsWith("for.")) base.for = scenarioId.slice("for.".length);
+  else if (scenarioId === "playing.user") base.playingUser = true;
+  else if (scenarioId.startsWith("session.")) base.session = scenarioId.slice("session.".length);
+  return base;
+}
+
+/** Validates that a detail reply came from the real route (guards against minimal mocks returning `{}`). */
+function isAgentDetail(value: unknown): value is AgentDetailReply {
+  return typeof value === "object" && value !== null && "agent" in value && "scenarios" in value && Array.isArray((value as AgentDetailReply).scenarios);
+}
+
 export function AgentOpen(props: AgentOpenProps) {
-  const { agent } = props;
-  const draw = drawRightOf(agent);
+  const app = useApp();
+  const { agent, chat } = props;
+  const [scenarioId, setScenarioId] = useState("");
+  const detailRead = useRead(
+    () => app.client.call("GET /api/v1/agents/:agent/detail", { agent: agent.name }, { query: scenarioQuery(chat, scenarioId) }).catch(() => null),
+    [agent.name, chat, scenarioId, props.changed],
+  );
+  const detail = isAgentDetail(detailRead.value) ? detailRead.value : null;
+  const shownAgent = detail?.agent ?? agent;
+  const draw = drawRightOf(shownAgent);
+
+  const onWriteKey = async (write: AgentKeyWrite): Promise<void> => {
+    await app.client.call(
+      "PUT /api/v1/agents/:agent/key",
+      { agent: agent.name },
+      {
+        body: {
+          chat,
+          level: write.level,
+          file: write.file,
+          key: write.key,
+          ...(write.section !== undefined ? { section: write.section } : {}),
+          ...(write.remove === true ? { remove: true } : { value: write.value }),
+        },
+      },
+    );
+    detailRead.again();
+    props.onChanged();
+  };
+
   return (
     <div class="lre-stack" data-agent={agent.name}>
       <p class="rpe-line">
-        <Badge>{LEVEL_WORDS[agent.level]}</Badge> {agent.off ? <Badge tone="warn">switched off</Badge> : <Badge tone="pos">in force</Badge>}
-        {agent.tier === undefined ? null : <Badge>{`tier ${agent.tier}`}</Badge>} {agent.lane === undefined ? null : <Badge>{`the agent's lane: ${agent.lane}`}</Badge>}
+        <Badge>{LEVEL_WORDS[shownAgent.level]}</Badge> {shownAgent.off ? <Badge tone="warn">switched off</Badge> : <Badge tone="pos">in force</Badge>}
+        {shownAgent.standing === true ? <Badge data-standing>standing</Badge> : null}
+        {shownAgent.tier === undefined ? null : <Badge>{`tier ${shownAgent.tier}`}</Badge>} {shownAgent.lane === undefined ? null : <Badge>{`the agent's lane: ${shownAgent.lane}`}</Badge>}
         <Badge tone={draw.value === "no" ? undefined : "pos"} data-draw-right={draw.value}>{`draw: ${draw.value}`}</Badge>
-        {agent.replaces.length === 0 ? "" : ` replaces ${agent.replaces.map((r) => LEVEL_WORDS[r.level].toLowerCase()).join(", ")}`}
+        {shownAgent.replaces.length === 0 ? "" : ` replaces ${shownAgent.replaces.map((r) => LEVEL_WORDS[r.level].toLowerCase()).join(", ")}`}
       </p>
-      <p class="rpe-line">{agent.description}</p>
-      <ModelSection agent={agent} settings={props.settings.reply?.settings ?? []} connections={props.connections} onConnection={props.onConnection} />
-      <DrawRightSection agent={agent} />
-      <AgentSettings chat={props.chat} agent={agent} shown={props.settings} connections={props.connections.map((c) => c.name)} onWrite={props.onWrite} onTakeAway={props.onTakeAway} />
-      <HandedSection chat={props.chat} agent={agent} changed={props.changed} onChanged={props.onChanged} />
-      <GivenSection chat={props.chat} agent={agent} />
-      <AgentForm key={`${agent.level}:${agent.path}`} chat={props.chat} agent={agent} agents={props.agents} connections={props.connections} onChanged={props.onChanged} onFile={props.onFile} />
+      <p class="rpe-line">{shownAgent.description}</p>
+      <ModelSection agent={shownAgent} settings={props.settings.reply?.settings ?? []} connections={props.connections} onConnection={props.onConnection} />
+      <DrawRightSection agent={shownAgent} />
+      {detail === null ? null : (
+        <AgentInspectorView
+          chat={chat}
+          detail={detail}
+          scenarioId={scenarioId}
+          onScenario={setScenarioId}
+          onWriteKey={onWriteKey}
+          onFile={props.onFile}
+        />
+      )}
+      <AgentSettings chat={props.chat} agent={shownAgent} shown={props.settings} connections={props.connections.map((c) => c.name)} onWrite={props.onWrite} onTakeAway={props.onTakeAway} />
+      <HandedSection chat={props.chat} agent={shownAgent} changed={props.changed} onChanged={props.onChanged} />
+      <GivenSection chat={props.chat} agent={shownAgent} />
+      <AgentForm key={`${agent.level}:${agent.path}`} chat={props.chat} agent={shownAgent} detail={detail} agents={props.agents} connections={props.connections} onChanged={props.onChanged} onFile={props.onFile} />
     </div>
   );
 }

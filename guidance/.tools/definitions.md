@@ -1,7 +1,14 @@
 ---
-description: How the Assistant's definitions tools are called - agents_list, agent_read, agent_save, agent_tools and agents_given. It says how to call them, not when. Delete this file and an agent that finds them by search is given no such guide.
+description: How the Assistant's definitions tools are called - agents_list, agent_read, agent_save, agent_stack, agent_tools and agents_given. It says how to call them, not when. Delete this file and an agent that finds them by search is given no such guide.
 ---
-The definitions family is the Agents page: the agents' definitions in force and what each runs on. agents_list gives them all, with the connection, model and effort each will really run with. agent_read gives one with its file whole, and agent_tools the tools its requests carry. agent_save saves the user's own copy of a definition at a level: its connection, tools, instruction files, what it is given, or its text. An agent's effort and limits are settings, set with settings_set. A new agent, a copy of one, or removing the user's copy is a file of the user's, which the files tools make. Show a change before you save it, and say where it lands. agents_given says what each is given by name and which names nothing provides.
+The definitions family is the Agents page: the agents in force, what each runs on, and what each is. An agent is a folder of small files, read key by key through the levels: `agent.yml` (what kind of agent it is), `config.yml` (what it runs on), `tools.yml`, `skills.yml`, `permissions.yml`, `context.yml` (what is laid before it for each way it is run), its shipped words (`identity.md`, `system-prompt.md`, a part for a kind of its work), and the user's own words for it. A level's file holds only what that level changes.
+
+agents_list gives them all, with what each will really run on. agent_read gives one as it resolves, each key and each part with the file and the level it comes from; `as` and `for` read it for one way it is run. agent_stack gives what is laid before it, in order; agent_tools its tools; agents_given what it is handed by name, and which names nothing provides.
+
+agent_save changes one thing: a `key` of a `file`, with its `value`, at a `level`; or a part of its words, with `text`. It never copies a definition. To have an agent do something more or differently, write the user's own words (`file` own): they are laid after the shipped ones and replace nothing. Show a change before you save it, and say where it lands.
 
     tool_use {"name": "agents_list", "args": {}}
-    tool_use {"name": "agent_save", "args": {"agent": "keeper", "model": "default", "level": "global"}}
+    tool_use {"name": "agent_read", "args": {"agent": "keeper", "for": "table"}}
+    tool_use {"name": "agent_save", "args": {"agent": "keeper", "file": "config", "key": "effort", "value": "high", "level": "chat"}}
+    tool_use {"name": "agent_save", "args": {"agent": "narrator", "file": "skills", "key": "verse", "value": "always", "level": "global"}}
+    tool_use {"name": "agent_save", "args": {"agent": "narrator", "file": "own", "text": "Keep every reply under four paragraphs unless a scene opens.", "level": "chat"}}

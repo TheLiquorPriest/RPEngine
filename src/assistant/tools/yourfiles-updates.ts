@@ -6,7 +6,7 @@
 // and an update is applied only on his word, which the tool's own text asks for first. Words: `.tools/<tool>.md`, `.tools/yourfiles.md`,
 // `.prompts/yourfiles-answers.md`.
 
-import { oneOf, TEXT, YES_NO } from "../../iface/kit";
+import { oneOf, TEXT, TEXTS, YES_NO } from "../../iface/kit";
 import { MERGE_MARKS, type MergeMarks } from "../../tree/merge";
 import { UPDATE_HOWS, type FileUpdate, type MovedSettings } from "../../tree/updates";
 import { type AssistantCall, type AssistantSpec, receipt } from "../kit";
@@ -112,5 +112,53 @@ const fileUpdateApply: AssistantSpec = {
   },
 };
 
+const definitionSplit: AssistantSpec = {
+  name: "definition_split",
+  asks: true,
+  tier: "write",
+  at: "level",
+  properties: { path: TEXT, preview: YES_NO, carry: TEXTS, hash: TEXT },
+  required: ["path"],
+  example: { path: "@global/.agents/gm.md", preview: true },
+  async run(args, call) {
+    return await acting(call, async (files) => {
+      const path = textOf(args, "path") ?? "";
+      const preview = flagOf(args, "preview");
+      const hash = textOf(args, "hash");
+      const rawCarry = args.carry;
+      const carry = Array.isArray(rawCarry) ? rawCarry.filter((x): x is string => typeof x === "string" && x.trim() !== "") : undefined;
+      const done = await files.splitDefinition(call.scope.user, {
+        chat: call.chat,
+        path,
+        ...(hash !== undefined ? { expect: hash } : {}),
+        ...(carry !== undefined && carry.length > 0 ? { carry } : {}),
+        preview,
+      });
+      const reply = call.reply().data(jsonOf(done));
+      if (preview || done.result === null) return reply;
+      return receipt(reply, { changed: [...done.result.written, done.result.removed], changes: [] });
+    });
+  },
+};
+
+const fileUpdatesApplyAll: AssistantSpec = {
+  name: "file_updates_apply_all",
+  asks: true,
+  tier: "write",
+  at: "level",
+  properties: { preview: YES_NO },
+  required: [],
+  example: { preview: true },
+  async run(args, call) {
+    return await acting(call, async (files) => {
+      const preview = flagOf(args, "preview");
+      const done = await files.applyAllUpdates(call.scope.user, { chat: call.chat, preview });
+      const reply = call.reply().data(jsonOf(done));
+      if (preview) return reply;
+      return receipt(reply, { changed: done.applied.map((a) => a.path), changes: [] });
+    });
+  },
+};
+
 /** The tools of the family that work on what an update left waiting: `yourfiles.ts` lists them with its own. */
-export const updateTools: readonly AssistantSpec[] = [fileUpdatesList, fileUpdateApply];
+export const updateTools: readonly AssistantSpec[] = [fileUpdatesList, fileUpdateApply, definitionSplit, fileUpdatesApplyAll];

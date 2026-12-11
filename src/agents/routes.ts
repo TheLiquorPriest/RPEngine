@@ -1,21 +1,41 @@
-// The Agents page's routes (plan §4.4 "agents", §14 Agents): every definition in force for a chat, or for none (the shipped and global levels as a
-// new chat takes them), as RPH's own list gives it, with what each runs on among the user's connections (its connection, its model, its effort), its
-// tools, what it reads and what it is given; and for one agent the fixed list its requests carry, as declared, beside every tool the registry holds,
-// so a tool nobody registers is plain; every workflow in force; and what each agent is handed before it does anything, counted as RPH counts a call.
-// Its stack is the Files page's `files-stack`; its edits are the tree's own file routes. Every route is a page's: it answers only for the user this
-// RPE belongs to.
+// The Agents page's routes (plan §4.4 "agents", §14 Agents; `4.01-definitions.md` §6, §9;
+// `4.01-tasks.md` §4.64 (a), (b), (e), (f), §5.5):
+// - Every definition in force for a chat (or none), resolved for an optional scenario (`RunAs`:
+//   `as`, `for`, `playingUser`, `session`), with what each runs on and whether this is before the
+//   first turn after an update.
+// - Per-agent scenario-aware six-part detail inspector: files (`"from {level}"`), declared
+//   scenarios, shadowed general keys (`"Does not reach: {scenarios}."`), tool/right disagreements
+//   (`"Held, and its right is closed"` / `"Its right is open, and it is off"`), runs that fell to
+//   general keys (`DefinitionsApi.generalRuns`), user own words (`<agent>.md`), and shipped/replaced
+//   markdown parts.
+// - Single-key YAML write (`PUT /api/v1/agents/:agent/key`) via `OwnFiles.writeYamlKeys` (leaves
+//   untouched lines and comments byte-for-byte intact and keeps versions; never saves a whole-file
+//   copy).
+// - Single-part markdown write (`PUT /api/v1/agents/:agent/part`) for `<agent>.md` (`own`) or
+//   shipped part replacements (`identity`, `system-prompt`, named part).
+// - Copy as a new agent folder (`POST /api/v1/agents/:agent/copy`).
+// - Skills view one-press lay-before-cast (`POST /api/v1/agents/skills/lay`): writes `always` into
+//   `_tier.cast`, `director`, `co-writer`, `narrator`, and `editor`, and `listed` into `_all`, and
+//   nothing else.
 
-import type { DeclaredTools, DefinitionRun, DefinitionSkill, Handed, JsonValue, LayerLevel, ListedDefinition, RegisteredTool, RunSource, Scope, WorkflowView } from "rp-harness/contract";
-import { type Exactly, type Holds, type Infer, route, shape } from "../app";
+import type { AgentWay, DeclaredTools, DefinitionRun, DefinitionSkill, GeneralRunView, Handed, JsonValue, LayerLevel, ListedDefinition, RegisteredTool, RunAs, RunSource, Scope, UserScope, WorkflowView } from "rp-harness/contract";
+import { parseDefinition } from "rp-harness/helpers";
+import { type Exactly, type Holds, type Infer, route, RouteError, shape } from "../app";
+import { readText } from "../app/disk";
 import { effort, layerLevel } from "../app/live";
-import { stackPartKind } from "../tree/shapes";
+import { splitFile, type YamlValue } from "../shared/definition-file";
 import { toolMark } from "../shared/tool-mark";
+import type { OwnFiles } from "../tree/own-files";
+import { stackPartKind } from "../tree/shapes";
+import { locate, treeLayers, viewPath } from "../tree/view";
+import { AGENT_WAYS, AGENT_YAML_FILES, findToolRightDisagreements, inspectAgentFolder, laySkillBeforeCast, normalizeYamlFile, parseAgentKeyPath, resolveAgentPartFile } from "./inspect";
 
 const T = shape.text();
 const N = shape.number();
 const opt = shape.optional;
 const nullable = shape.nullable;
 
+const agentWay = shape.named("AgentWay", "How an agent is run: session, helper, fork, job, job-helper, reader, or talk.", shape.oneOf(...AGENT_WAYS));
 const toolsAs = shape.named("ToolsAs", "How a definition's tools are offered to its model: as the connection does best (`auto`), as native tool calls, or as text.", shape.oneOf("auto", "native", "text"));
 
 const definitionLimits = shape.named(
@@ -111,7 +131,11 @@ const agentShown = shape.named(
 );
 type AgentMirrored = Holds<Exactly<Infer<typeof agentShown>, ListedDefinition>>;
 
-const agentsReply = shape.named("AgentsReply", "Every definition in force for a chat, or for none: the shipped and global levels as a new chat takes them.", shape.object({ chat: nullable(T), agents: shape.list(agentShown) }));
+const agentsReply = shape.named(
+  "AgentsReply",
+  "Every definition in force for a chat, or for none: the shipped and global levels as a new chat takes them, and whether this is before the first turn after an update.",
+  shape.object({ chat: nullable(T), agents: shape.list(agentShown), beforeFirstTurnAfterUpdate: opt(shape.yesNo()) }),
+);
 
 const registeredTool = shape.named(
   "RegisteredTool",
@@ -243,6 +267,121 @@ const carryReportSeenBody = shape.named(
   shape.object({ chat: opt(nullable(T)) }),
 );
 
+const generalRunView = shape.named(
+  "GeneralRunShown",
+  "A run of an agent in a way or for a purpose its files have no section for: it ran on its general keys.",
+  shape.object({
+    agent: T,
+    ways: shape.list(agentWay),
+    purpose: opt(T),
+    missingWays: shape.list(agentWay),
+    missingPurpose: opt(T),
+    at: N,
+  }),
+);
+
+const generalRunsReply = shape.named(
+  "AgentGeneralRunsReply",
+  "Every run that fell back to general keys in this chat or globally.",
+  shape.object({ chat: nullable(T), runs: shape.list(generalRunView) }),
+);
+
+const agentDetailReply = shape.named(
+  "AgentDetailReply",
+  "Scenario-aware six-part inspector for one agent: its resolved definition, all files in its chain, declared scenarios, general keys shadowed by a scenario section, tool/right disagreements, runs that fell to general keys, user own words, and shipped/replaced markdown parts.",
+  shape.object({
+    chat: nullable(T),
+    agent: agentShown,
+    scenario: shape.object({ as: opt(agentWay), for: opt(T), playingUser: opt(shape.yesNo()), session: opt(T) }),
+    scenarios: shape.list(shape.object({ id: T, label: T, as: opt(agentWay), for: opt(T), playingUser: opt(shape.yesNo()), session: opt(T) })),
+    files: shape.list(shape.object({ name: T, folder: T, path: T, level: layerLevel, kind: shape.oneOf("yaml", "markdown", "whole"), shared: shape.yesNo() })),
+    shadowed: shape.list(shape.object({ file: shape.oneOf(...AGENT_YAML_FILES), key: T, scenarios: shape.list(T) })),
+    disagreements: shape.list(shape.object({ tool: T, right: T, kind: shape.oneOf("held-closed", "open-off"), message: T })),
+    generalRuns: shape.list(generalRunView),
+    ownWords: shape.list(shape.object({ path: T, level: layerLevel, text: T })),
+    shippedParts: shape.list(shape.object({ name: T, path: T, level: layerLevel, replaced: shape.yesNo() })),
+  }),
+);
+export type AgentDetail = Infer<typeof agentDetailReply>;
+
+const agentKeyWriteBody = shape.named(
+  "AgentKeyWriteBody",
+  "Writes or removes one key in one YAML file of an agent's folder at a user level, leaving every other line and comment byte-for-byte intact.",
+  shape.object({
+    chat: opt(nullable(shape.text({ blank: false }))),
+    level: shape.oneOf("global", "character", "chat"),
+    file: shape.oneOf(...AGENT_YAML_FILES),
+    key: shape.text({ blank: false }),
+    section: opt(shape.text({ blank: false })),
+    value: opt(shape.json()),
+    remove: opt(shape.yesNo()),
+    none: opt(shape.yesNo()),
+  }),
+);
+
+const agentKeyWrittenReply = shape.named(
+  "AgentKeyWrittenReply",
+  "Result of writing or removing one YAML key in an agent's folder, with any scenario sections that shadow a general key.",
+  shape.object({
+    agent: T,
+    file: shape.oneOf(...AGENT_YAML_FILES),
+    key: T,
+    section: nullable(T),
+    path: T,
+    level: layerLevel,
+    changed: shape.yesNo(),
+    shadowedBy: shape.list(T),
+  }),
+);
+
+const agentPartWriteBody = shape.named(
+  "AgentPartWriteBody",
+  "Writes or removes one markdown part of an agent's folder (`own` for `<agent>.md`, or `identity`, `system-prompt`, or a named part). Empty text removes the user's part at that level.",
+  shape.object({
+    chat: opt(nullable(shape.text({ blank: false }))),
+    level: shape.oneOf("global", "character", "chat"),
+    part: shape.text({ blank: false }),
+    text: T,
+  }),
+);
+
+const agentPartWrittenReply = shape.named(
+  "AgentPartWrittenReply",
+  "Result of writing or removing one markdown part of an agent's folder.",
+  shape.object({ agent: T, part: T, path: T, level: layerLevel, removed: shape.yesNo() }),
+);
+
+const agentCopyBody = shape.named(
+  "AgentCopyBody",
+  "Copies an agent as a new agent folder at the global level (`@global/.agents/<name>/`), never as a whole-file `.md` copy.",
+  shape.object({
+    chat: opt(nullable(shape.text({ blank: false }))),
+    name: shape.text({ blank: false }),
+  }),
+);
+
+const agentCopiedReply = shape.named(
+  "AgentCopiedReply",
+  "Result of copying an agent as a new folder at the global level.",
+  shape.object({ agent: T, name: T, folder: T, files: shape.list(T) }),
+);
+
+const skillLayBody = shape.named(
+  "SkillLayBody",
+  "Lays a skill before everyone who plays, leads, settles, tells or reads people (`always` in `_tier.cast`, `director`, `co-writer`, `narrator`, `editor`, and `listed` in `_all`, at `level`).",
+  shape.object({
+    chat: opt(nullable(shape.text({ blank: false }))),
+    level: shape.oneOf("global", "character", "chat"),
+    skill: shape.text({ blank: false }),
+  }),
+);
+
+const skillLayReply = shape.named(
+  "SkillLayReply",
+  "Files written by laying a skill before the cast.",
+  shape.object({ skill: T, level: layerLevel, files: shape.list(T) }),
+);
+
 export type Mirrors = [SourceMirrored, RunMirrored, AgentMirrored, RegisteredMirrored, SkillMirrored, WorkflowMirrored, HandedMirrored];
 
 /** A skill's file as it stands at a scope: its description, the level that holds it, its whole text's size in tokens, and its brief's where it has one. */
@@ -256,12 +395,13 @@ export interface SkillSize {
 /** What the routes take from the harness and the application: RPH's definitions, and the scope it asks a chat's in (a chat of none being the user's shipped and global levels). */
 export interface AgentsRoutesDeps {
   definitions: {
-    list(scope: Scope): Promise<ListedDefinition[]>;
-    declared(scope: Scope, agent: string): Promise<DeclaredTools>;
+    list(scope: Scope, run?: RunAs): Promise<ListedDefinition[]>;
+    declared(scope: Scope, agent: string, run?: RunAs): Promise<DeclaredTools>;
     tools(scope: Scope): Promise<RegisteredTool[]>;
     skills(scope: Scope): Promise<DefinitionSkill[]>;
     workflows(scope: Scope): Promise<WorkflowView[]>;
-    handed(scope: Scope, agent: string): Promise<Handed>;
+    handed(scope: Scope, agent: string, run?: RunAs): Promise<Handed>;
+    generalRuns?(scope: Scope | UserScope): Promise<GeneralRunView[]>;
   };
   scope(user: string, chat: string | null): Scope;
   /** Each named skill's file as it stands for a chat (or for none), by name; one that no level holds is left out. */
@@ -270,31 +410,320 @@ export interface AgentsRoutesDeps {
   carryReport?(user: string, chat: string | null): { id: number; chat: string | null; at: number; agent: string; scenario: string; key: string; before: JsonValue; now: JsonValue; seen: boolean }[];
   /** Marks carry comparison differences as seen for the chat (or global). */
   markCarryReportSeen?(user: string, chat: string | null): Promise<void>;
+  /** Tree root folder (`app.paths.files`) and `OwnFiles` writer for inspecting and editing agent folders. */
+  filesRoot?: string;
+  own?(): OwnFiles;
+  /** Host tools' declared rights (`toolName -> rightKey`) for disagreement detection. */
+  toolRights?(user: string, chat: string | null): Promise<ReadonlyMap<string, string>>;
+  /** Whether the chat (or globally when null) is before its first turn after an update (`4.01-tasks.md` §4.64 (f)). */
+  beforeFirstTurnAfterUpdate?(user: string, chat: string | null): boolean;
 }
 
 /** The tools a definition loads skills with: `skill_load`, or `tool_use`, which reaches every family. */
 const LOADS = ["skill_load", "tool_use"];
 
 const chatQuery = opt(shape.text({ blank: false }), "The chat whose stack of definitions is read; left out, the shipped level and the user's own.");
+const runQuery = {
+  as: opt(agentWay, "A way the agent is run: session, helper, fork, job, job-helper, reader, or talk."),
+  for: opt(shape.text({ blank: false }), "A purpose the agent is run for (table, take-in, referee, ...)."),
+  playingUser: opt(shape.yesNo(), "Whether the agent plays the user's own character."),
+  session: opt(shape.text({ blank: false }), "The session key."),
+};
+
+function runAsFrom(q: { as?: AgentWay; for?: string; playingUser?: boolean; session?: string }): RunAs | undefined {
+  if (q.as === undefined && q.for === undefined && q.playingUser !== true && q.session === undefined) return undefined;
+  return {
+    ...(q.as !== undefined ? { ways: [q.as] } : {}),
+    ...(q.for !== undefined ? { purpose: q.for } : {}),
+    ...(q.playingUser === true ? { playsUser: true as const } : {}),
+    ...(q.session !== undefined ? { session: q.session } : {}),
+  };
+}
+
+function generalRunShown(r: GeneralRunView): Infer<typeof generalRunView> {
+  return {
+    agent: r.agent,
+    ways: [...(r.run.ways ?? [])],
+    ...(r.run.purpose !== undefined ? { purpose: r.run.purpose } : {}),
+    missingWays: [...(r.missing.ways ?? [])],
+    ...(r.missing.purpose !== undefined ? { missingPurpose: r.missing.purpose } : {}),
+    at: r.at,
+  };
+}
 
 /** What an agent's requests carry as its fixed list for a chat, and every tool the registry holds there. */
 export type AgentTools = Infer<typeof toolsReply>;
+export type AgentKeyWritten = Infer<typeof agentKeyWrittenReply>;
+export type AgentPartWritten = Infer<typeof agentPartWrittenReply>;
+export type AgentCopied = Infer<typeof agentCopiedReply>;
+export type SkillLaid = Infer<typeof skillLayReply>;
 
-/** What the routes read, as functions: for the parts of RPE that read the definitions as the Agents page does (the Assistant's tools). A chat of none is the shipped and global levels a new chat takes. */
+/** What the routes read and write, as functions: for the parts of RPE that act on definitions as the Agents page does (the Assistant's tools). */
 export interface AgentsReads {
-  /** Every definition in force for a chat, as RPH lists it, with what each runs on. */
-  list(user: string, chat: string | null): Promise<ListedDefinition[]>;
-  /** The fixed list of tools an agent's requests carry in a chat, as declared and counted in tokens, and every tool the registry holds there. */
-  tools(user: string, chat: string | null, agent: string): Promise<AgentTools>;
+  /** Every definition in force for a chat, as RPH lists it, with what each runs on, optionally resolved for a scenario `run`. */
+  list(user: string, chat: string | null, run?: RunAs): Promise<ListedDefinition[]>;
+  /** The fixed list of tools an agent's requests carry in a chat (for an optional scenario `run`), as declared and counted in tokens, and every tool the registry holds there. */
+  tools(user: string, chat: string | null, agent: string, run?: RunAs): Promise<AgentTools>;
+  /** Scenario-aware six-part detail inspector for one agent. */
+  detail(user: string, chat: string | null, agent: string, run?: RunAs): Promise<AgentDetail>;
+  /** Writes or removes one YAML key in one file of an agent's folder via `OwnFiles.writeYamlKeys`. */
+  writeKey(user: string, ask: { chat: string | null; agent: string; level: LayerLevel; file: string; key: string; section?: string; value?: JsonValue; remove?: boolean; none?: boolean }): Promise<AgentKeyWritten>;
+  /** Writes or removes one markdown part of an agent's folder (`own` -> `<agent>.md`, or `identity`, `system-prompt`, named part). */
+  writePart(user: string, ask: { chat: string | null; agent: string; level: LayerLevel; part: string; text: string }): Promise<AgentPartWritten>;
+  /** Runs that fell back to general keys for a chat or globally. */
+  generalRuns(user: string, chat: string | null): Promise<Infer<typeof generalRunView>[]>;
+  /** One-press lay-before-cast for a skill at a level. */
+  laySkill(user: string, ask: { chat: string | null; level: LayerLevel; skill: string }): Promise<SkillLaid>;
+  /** Copies an agent as a new folder at the global level. */
+  copyAgent(user: string, ask: { chat: string | null; agent: string; name: string }): Promise<AgentCopied>;
 }
 
 export function agentsReads(deps: AgentsRoutesDeps): AgentsReads {
+  const requireOwn = (): { own: OwnFiles; filesRoot: string } => {
+    if (deps.own === undefined || deps.filesRoot === undefined) {
+      throw new RouteError(501, "Writing agent folders is not wired here.");
+    }
+    return { own: deps.own(), filesRoot: deps.filesRoot };
+  };
+
   return {
-    list: (user, chat) => deps.definitions.list(deps.scope(user, chat)),
-    async tools(user, chat, agent) {
+    list: (user, chat, run) => deps.definitions.list(deps.scope(user, chat), run),
+
+    async tools(user, chat, agent, run) {
       const at = deps.scope(user, chat);
-      const [declared, registered] = await Promise.all([deps.definitions.declared(at, agent), deps.definitions.tools(at)]);
+      const [declared, registered] = await Promise.all([deps.definitions.declared(at, agent, run), deps.definitions.tools(at)]);
       return { agent, declared: declared.tools.map((t) => ({ name: t.name, description: t.description })), tokens: declared.tokens, most: declared.most, registered };
+    },
+
+    async generalRuns(user, chat) {
+      if (deps.definitions.generalRuns === undefined) return [];
+      const scope = chat === null ? { user } : deps.scope(user, chat);
+      return (await deps.definitions.generalRuns(scope)).map(generalRunShown);
+    },
+
+    async detail(user, chat, agentName, run) {
+      const at = deps.scope(user, chat);
+      const listed = await deps.definitions.list(at, run);
+      const agent = listed.find((a) => a.name === agentName);
+      if (agent === undefined) throw new RouteError(404, `No agent named ${agentName} is in force here.`);
+
+      const [inspected, toolRights, runs] = await Promise.all([
+        deps.own !== undefined && deps.filesRoot !== undefined
+          ? inspectAgentFolder(deps.filesRoot, deps.own().locationOf(user, chat), agent)
+          : Promise.resolve({ files: [], scenarios: [{ id: "", label: "General" }], shadowed: [], ownWords: [], shippedParts: [] }),
+        deps.toolRights !== undefined ? deps.toolRights(user, chat) : Promise.resolve(new Map<string, string>()),
+        this.generalRuns(user, chat),
+      ]);
+
+      const disagreements = findToolRightDisagreements(agent, toolRights);
+      return {
+        chat,
+        agent,
+        scenario: {
+          ...(run?.ways?.[0] !== undefined ? { as: run.ways[0] } : {}),
+          ...(run?.purpose !== undefined ? { for: run.purpose } : {}),
+          ...(run?.playsUser === true ? { playingUser: true } : {}),
+          ...(run?.session !== undefined ? { session: run.session } : {}),
+        },
+        scenarios: inspected.scenarios,
+        files: inspected.files,
+        shadowed: inspected.shadowed,
+        disagreements,
+        generalRuns: runs.filter((r) => r.agent === agentName),
+        ownWords: inspected.ownWords,
+        shippedParts: inspected.shippedParts,
+      };
+    },
+
+    async writeKey(user, ask) {
+      if (ask.level === "shipped") {
+        throw new RouteError(400, "The shipped level is read-only: choose global, character, or chat.");
+      }
+      const yamlFile = normalizeYamlFile(ask.file);
+      if (yamlFile === null) {
+        throw new RouteError(400, `"${ask.file}" is not one of the six agent YAML files (${AGENT_YAML_FILES.join(", ")}).`);
+      }
+      const needsChat = ask.level === "chat" || ask.level === "character";
+      if (needsChat && ask.chat === null) {
+        throw new RouteError(400, `Name a chat to write at the ${ask.level} level.`);
+      }
+      const { own, filesRoot } = requireOwn();
+      const keyPath = parseAgentKeyPath(yamlFile, ask.key, ask.section);
+      const loc = await own.locationFor(user, needsChat ? ask.chat : null);
+      const layer = treeLayers().find((l) => l.level === ask.level);
+      const agentsFolder = layer?.folders.agents;
+      if (agentsFolder === undefined) throw new RouteError(400, `The ${ask.level} level has no agents folder.`);
+
+      const targetPath = viewPath(ask.level, [agentsFolder, ask.agent, `${yamlFile}.yml`]);
+      const yamlValue: YamlValue | undefined =
+        ask.remove === true
+          ? undefined
+          : ask.none === true
+            ? null
+            : ask.value === undefined || ask.value === null
+              ? undefined
+              : (ask.value as YamlValue);
+
+      const res = await own.writeYamlKeys(user, loc, targetPath, ask.level, [{ path: keyPath, value: yamlValue }]);
+
+      // If writing a general key (no section), report any scenarios that shadow this key.
+      let shadowedBy: string[] = [];
+      if (ask.section === undefined && !/^(?:as|for|playing|session)\./.test(ask.key.trim())) {
+        const listed = await deps.definitions.list(deps.scope(user, ask.chat));
+        const def = listed.find((a) => a.name === ask.agent);
+        if (def !== undefined) {
+          const inspected = await inspectAgentFolder(filesRoot, loc, def);
+          const cleanKey = ask.key.trim();
+          const hit = inspected.shadowed.find((s) => s.file === yamlFile && (s.key === cleanKey || s.key.replaceAll('"', "") === cleanKey.replaceAll('"', "")));
+          if (hit !== undefined) shadowedBy = hit.scenarios;
+        }
+      }
+
+      return {
+        agent: ask.agent,
+        file: yamlFile,
+        key: ask.key,
+        section: ask.section ?? null,
+        path: res.path,
+        level: ask.level,
+        changed: res.changed,
+        shadowedBy,
+      };
+    },
+
+    async writePart(user, ask) {
+      if (ask.level === "shipped") {
+        throw new RouteError(400, "The shipped level is read-only: choose global, character, or chat.");
+      }
+      const needsChat = ask.level === "chat" || ask.level === "character";
+      if (needsChat && ask.chat === null) {
+        throw new RouteError(400, `Name a chat to write at the ${ask.level} level.`);
+      }
+      if (/^---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/.test(ask.text)) {
+        throw new RouteError(400, "A markdown part holds prose alone, never a whole-file definition header.");
+      }
+      const { own } = requireOwn();
+      const { part, filename } = resolveAgentPartFile(ask.agent, ask.part);
+      const loc = await own.locationFor(user, needsChat ? ask.chat : null);
+      const layer = treeLayers().find((l) => l.level === ask.level);
+      const agentsFolder = layer?.folders.agents;
+      if (agentsFolder === undefined) throw new RouteError(400, `The ${ask.level} level has no agents folder.`);
+
+      const targetPath = viewPath(ask.level, [agentsFolder, ask.agent, filename]);
+      if (ask.text === "") {
+        const lookup = await locate(loc, targetPath);
+        if (lookup.ok && lookup.at.is === "file" && lookup.at.disk !== null) {
+          await own.remove(user, loc, { ...lookup.at, disk: lookup.at.disk }, false);
+        }
+        return { agent: ask.agent, part, path: targetPath, level: ask.level, removed: true };
+      }
+
+      const writtenPath = await own.writeAsUser(user, loc, targetPath, ask.level, ask.text);
+      return { agent: ask.agent, part, path: writtenPath, level: ask.level, removed: false };
+    },
+
+    async laySkill(user, ask) {
+      const { own } = requireOwn();
+      const files = await laySkillBeforeCast(own, user, ask.chat, ask.level, ask.skill);
+      return { skill: ask.skill.trim(), level: ask.level, files };
+    },
+
+    async copyAgent(user, ask) {
+      const newName = ask.name.trim();
+      if (!/^[a-z0-9][a-z0-9_-]*$/.test(newName)) {
+        throw new RouteError(400, `Agent name "${newName}" must be lower-case letters, digits, hyphens, or underscores.`);
+      }
+      const at = deps.scope(user, ask.chat);
+      const listed = await deps.definitions.list(at);
+      if (listed.some((a) => a.name === newName)) {
+        throw new RouteError(409, `An agent named ${newName} is in force already: choose another name.`);
+      }
+      const source = listed.find((a) => a.name === ask.agent);
+      if (source === undefined) throw new RouteError(404, `No agent named ${ask.agent} is in force here.`);
+
+      const { own, filesRoot } = requireOwn();
+      const loc = own.locationOf(user, ask.chat);
+      const inspected = await inspectAgentFolder(filesRoot, loc, source);
+      const globalAgents = treeLayers().find((l) => l.level === "global")?.folders.agents ?? ".agents";
+      const folderPath = viewPath("global", [globalAgents, newName]);
+      const written: string[] = [];
+
+      // Collect nearest non-shared folder files for this agent.
+      const nearestFolderFiles = new Map<string, string>();
+      for (const f of inspected.files) {
+        if (!f.shared && f.kind !== "whole") nearestFolderFiles.set(f.name, f.path);
+      }
+
+      if (nearestFolderFiles.size > 0) {
+        for (const [fileName, srcPath] of nearestFolderFiles) {
+          const lookup = await locate(loc, srcPath);
+          if (!lookup.ok || lookup.at.disk === null) continue;
+          const text = await readText(lookup.at.disk);
+          if (text === null) continue;
+          const targetFileName = fileName === `${source.name}.md` ? `${newName}.md` : fileName;
+          const dest = viewPath("global", [globalAgents, newName, targetFileName]);
+          await own.writeAsUser(user, loc, dest, "global", text);
+          written.push(dest);
+        }
+      } else {
+        // Source is a whole-file definition: copy it into a new folder (YAML files + system-prompt.md), never a whole-file `.md`.
+        const lookup = await locate(loc, source.path);
+        if (!lookup.ok || lookup.at.disk === null) throw new RouteError(404, `Source file ${source.path} could not be read.`);
+        const raw = (await readText(lookup.at.disk)) ?? "";
+        const parsed = parseDefinition(
+          { status: "read", path: source.path, level: source.level, kind: "yours", text: raw, start: 1, end: raw.split("\n").length, lines: raw.split("\n").length, bytes: Buffer.byteLength(raw, "utf8"), hash: "", modified: 0 },
+          source.name,
+          [],
+          { has: () => true },
+        ).definition;
+        const agentEdits: { path: string[]; value: YamlValue }[] = [];
+        if (parsed?.description) agentEdits.push({ path: ["description"], value: parsed.description });
+        if (parsed?.tier) agentEdits.push({ path: ["tier"], value: parsed.tier });
+        if (parsed?.lane) agentEdits.push({ path: ["lane"], value: parsed.lane });
+        if (parsed?.standing) agentEdits.push({ path: ["standing"], value: true });
+        if (parsed?.writer) agentEdits.push({ path: ["writer"], value: parsed.writer });
+        if (agentEdits.length > 0) {
+          const p = viewPath("global", [globalAgents, newName, "agent.yml"]);
+          await own.writeYamlKeys(user, loc, p, "global", agentEdits);
+          written.push(p);
+        }
+        const configEdits: { path: string[]; value: YamlValue }[] = [];
+        if (parsed?.model) configEdits.push({ path: ["connection"], value: parsed.model });
+        if (parsed?.effort) configEdits.push({ path: ["effort"], value: parsed.effort });
+        if (parsed?.toolsAs) configEdits.push({ path: ["toolsAs"], value: parsed.toolsAs });
+        if (configEdits.length > 0) {
+          const p = viewPath("global", [globalAgents, newName, "config.yml"]);
+          await own.writeYamlKeys(user, loc, p, "global", configEdits);
+          written.push(p);
+        }
+        const toolEdits: { path: string[]; value: YamlValue }[] = [
+          ...(parsed?.tools ?? []).map((t) => ({ path: ["tools", t], value: "held" as YamlValue })),
+          ...(parsed?.outOfReach ?? []).map((f) => ({ path: ["families", f], value: "out" as YamlValue })),
+        ];
+        if (toolEdits.length > 0) {
+          const p = viewPath("global", [globalAgents, newName, "tools.yml"]);
+          await own.writeYamlKeys(user, loc, p, "global", toolEdits);
+          written.push(p);
+        }
+        const ctxEdits: { path: string[]; value: YamlValue }[] = [
+          ...(parsed?.reads ?? []).map((r) => ({ path: ["reads", r], value: "on" as YamlValue })),
+          ...(parsed?.opening ?? []).map((o) => ({ path: ["opening", o], value: "on" as YamlValue })),
+          ...(parsed?.given ?? []).map((g) => ({ path: ["given", g], value: "on" as YamlValue })),
+        ];
+        if (ctxEdits.length > 0) {
+          const p = viewPath("global", [globalAgents, newName, "context.yml"]);
+          await own.writeYamlKeys(user, loc, p, "global", ctxEdits);
+          written.push(p);
+        }
+        const body = splitFile(raw).body;
+        if (body.trim() !== "") {
+          const p = viewPath("global", [globalAgents, newName, "system-prompt.md"]);
+          await own.writeAsUser(user, loc, p, "global", body);
+          written.push(p);
+        }
+      }
+
+      return { agent: ask.agent, name: newName, folder: folderPath, files: written };
     },
   };
 }
@@ -307,20 +736,86 @@ export function agentsRoutes(deps: AgentsRoutesDeps) {
       path: "/api/v1/agents",
       access: "page",
       group: "agents",
-      does: "Every definition in force for a chat, or for none: its file, level, what it replaces, whether it is off, its effort and limits as its header says them, its tools, what it reads and is given, and what it runs on (its connection, its model, its effort and its limits, the settings for it standing over its header) as RPH resolves them.",
-      query: { chat: chatQuery },
+      does: "Every definition in force for a chat, or for none, resolved for an optional scenario (`as`, `for`, `playingUser`, `session`): its file, level, what it replaces, whether it is off, its effort and limits, its tools, what it reads and is given, what it runs on, and whether this is before the first turn after an update.",
+      query: { chat: chatQuery, ...runQuery },
       reply: agentsReply,
-      handle: async ({ user, query }) => ({ chat: query.chat ?? null, agents: await reads.list(user, query.chat ?? null) }),
+      handle: async ({ user, query }) => {
+        const chat = query.chat ?? null;
+        const before = deps.beforeFirstTurnAfterUpdate?.(user, chat);
+        return {
+          chat,
+          agents: await reads.list(user, chat, runAsFrom(query)),
+          ...(before !== undefined ? { beforeFirstTurnAfterUpdate: before } : {}),
+        };
+      },
+    }),
+    route({
+      method: "GET",
+      path: "/api/v1/agents/:agent/detail",
+      access: "page",
+      group: "agents",
+      does: "Scenario-aware six-part inspector for one agent: its files by name, resolved keys with file and level, declared scenarios, general keys shadowed by a scenario section, tool/right disagreements, runs that fell to general keys, user own words, and shipped/replaced parts.",
+      query: { chat: chatQuery, ...runQuery },
+      reply: agentDetailReply,
+      handle: ({ user, params, query }) => reads.detail(user, query.chat ?? null, params.agent, runAsFrom(query)),
+    }),
+    route({
+      method: "PUT",
+      path: "/api/v1/agents/:agent/key",
+      access: "page",
+      group: "agents",
+      does: "Writes or removes one key in one YAML file (`agent`, `config`, `tools`, `skills`, `permissions`, `context`) of an agent's folder at a user level, leaving every other line and comment byte-for-byte intact and keeping earlier versions.",
+      body: agentKeyWriteBody,
+      reply: agentKeyWrittenReply,
+      handle: ({ user, params, body }) =>
+        reads.writeKey(user, {
+          chat: body.chat ?? null,
+          agent: params.agent,
+          level: body.level,
+          file: body.file,
+          key: body.key,
+          section: body.section,
+          value: body.value,
+          remove: body.remove,
+          none: body.none,
+        }),
+    }),
+    route({
+      method: "PUT",
+      path: "/api/v1/agents/:agent/part",
+      access: "page",
+      group: "agents",
+      does: "Writes or removes one markdown part of an agent's folder (`own` for `<agent>.md`, or `identity`, `system-prompt`, or a named part). Empty text removes the user's part at that level.",
+      body: agentPartWriteBody,
+      reply: agentPartWrittenReply,
+      handle: ({ user, params, body }) =>
+        reads.writePart(user, {
+          chat: body.chat ?? null,
+          agent: params.agent,
+          level: body.level,
+          part: body.part,
+          text: body.text,
+        }),
+    }),
+    route({
+      method: "POST",
+      path: "/api/v1/agents/:agent/copy",
+      access: "page",
+      group: "agents",
+      does: "Copies an agent into a new agent folder at the global level (`@global/.agents/<name>/`), never as a whole-file `.md` copy.",
+      body: agentCopyBody,
+      reply: agentCopiedReply,
+      handle: ({ user, params, body }) => reads.copyAgent(user, { chat: body.chat ?? null, agent: params.agent, name: body.name }),
     }),
     route({
       method: "GET",
       path: "/api/v1/agents/:agent/tools",
       access: "page",
       group: "agents",
-      does: "The fixed list of tools an agent's requests carry in a chat, as declared and counted in tokens, and every tool the registry holds there, so one a definition lists and nobody registers can be told.",
-      query: { chat: chatQuery },
+      does: "The fixed list of tools an agent's requests carry in a chat (for an optional scenario), as declared and counted in tokens, and every tool the registry holds there, so one a definition lists and nobody registers can be told.",
+      query: { chat: chatQuery, ...runQuery },
       reply: toolsReply,
-      handle: ({ user, params, query }) => reads.tools(user, query.chat ?? null, params.agent),
+      handle: ({ user, params, query }) => reads.tools(user, query.chat ?? null, params.agent, runAsFrom(query)),
     }),
     route({
       method: "GET",
@@ -346,6 +841,26 @@ export function agentsRoutes(deps: AgentsRoutesDeps) {
           cells,
         };
       },
+    }),
+    route({
+      method: "POST",
+      path: "/api/v1/agents/skills/lay",
+      access: "page",
+      group: "agents",
+      does: "Lays a skill before everyone who plays, leads, settles, tells or reads people: writes `always` into `_tier.cast/skills.yml` and the `skills.yml` of `director`, `co-writer`, `narrator`, and `editor`, and `listed` into `_all/skills.yml`, at the chosen level, and nothing else.",
+      body: skillLayBody,
+      reply: skillLayReply,
+      handle: ({ user, body }) => reads.laySkill(user, { chat: body.chat ?? null, level: body.level, skill: body.skill }),
+    }),
+    route({
+      method: "GET",
+      path: "/api/v1/agents/general-runs",
+      access: "page",
+      group: "agents",
+      does: "Every run whose agent's files had no section for its way or purpose and fell back to its general keys.",
+      query: { chat: chatQuery },
+      reply: generalRunsReply,
+      handle: async ({ user, query }) => ({ chat: query.chat ?? null, runs: await reads.generalRuns(user, query.chat ?? null) }),
     }),
     route({
       method: "GET",
@@ -381,10 +896,10 @@ export function agentsRoutes(deps: AgentsRoutesDeps) {
       path: "/api/v1/agents/:agent/handed",
       access: "page",
       group: "agents",
-      does: "What an agent is handed before it does anything in a chat, part by part: each part of its opening with its characters and tokens (those the briefing is handed for a situation listed with their situations, not counted), the block whole, each tool of its fixed list and the list whole against the most the user allows, their sum, and a lead's kept block and list where its session is open.",
-      query: { chat: chatQuery },
+      does: "What an agent is handed before it does anything in a chat (for an optional scenario), part by part: each part of its opening with its characters and tokens (those the briefing is handed for a situation listed with their situations, not counted), the block whole, each tool of its fixed list and the list whole against the most the user allows, their sum, and a lead's kept block and list where its session is open.",
+      query: { chat: chatQuery, ...runQuery },
       reply: handed,
-      handle: ({ user, params, query }) => deps.definitions.handed(deps.scope(user, query.chat ?? null), params.agent),
+      handle: ({ user, params, query }) => deps.definitions.handed(deps.scope(user, query.chat ?? null), params.agent, runAsFrom(query)),
     }),
     route({
       method: "GET",

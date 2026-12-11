@@ -42,7 +42,7 @@ import { playArea } from "../play/area";
 import { storeArea } from "../store/area";
 import { storyArea } from "../story/area";
 import { treeArea } from "../tree/area";
-import { carryMovedNames, carryReportOf, carryScope, FileVersions, harnessReads, levelFiles, markCarryReportSeen, MOUNTS, NO_CHAT, OwnFiles, RPE_GUIDANCE, runInstallCarry, storeOwner, treeReader, unreadSettingsFor } from "../tree";
+import { carryMovedNames, carryReportOf, carryScope, FileVersions, folderSettingsStore, harnessReads, levelFiles, markCarryReportSeen, MOUNTS, NO_CHAT, OwnFiles, readMovedNames, RPE_GUIDANCE, runInstallCarry, storeOwner, treeReader, unreadSettingsFor } from "../tree";
 import { GLOBAL_FOLDERS } from "../tree/layout";
 import { MACHINE_CLOCK, NO_SESSION, tokenCount, turnSettings, type Turns, type TurnsOptions } from "../turn";
 import { turnArea } from "../turn/area";
@@ -314,6 +314,7 @@ export function compose(options: ComposeOptions = {}): Composition {
             const atScope = chat === null ? { user } : scope(user, chat);
             return await carryScope({ ...carryDeps(), own }, user, atScope, loc, only);
           },
+          folderSettings: folderSettingsStore({ files: app().paths.files, own: carryOwn }),
         };
       },
       // The web app's sign-in with a Lumiverse account asks Lumiverse through the door.
@@ -377,7 +378,7 @@ export function compose(options: ComposeOptions = {}): Composition {
       suggestions: made().suggestions,
       turning,
       // With no chat named, the stack the shipped and global levels give: a chat that is never placed has no levels of its own.
-      stack: (user, chat, agent) => made().harness.definitions.stack(scope(user, chat ?? NO_CHAT), agent),
+      stack: (user, chat, agent, run) => made().harness.definitions.stack(scope(user, chat ?? NO_CHAT), agent, run === undefined ? undefined : { run }),
       // A part as RPH renders it for the chat, with the values of its last use there, for the Files page's preview.
       preview: async (user, chat, kind, name, text) => {
         const at = scope(user, chat ?? NO_CHAT);
@@ -444,7 +445,21 @@ export function compose(options: ComposeOptions = {}): Composition {
       skillSizes: async (user, chat, names) => {
         const guidance = loadGuidance(made().files, scope(user, chat ?? NO_CHAT));
         const count = tokenCount((await settings(user, chat ?? NO_CHAT)).charsPerToken);
-        const found = await Promise.all(names.map(async (name) => [name, await guidance.skill(name)] as const));
+        const movedNames = await readMovedNames(app().paths.files);
+        const oldSkillsFor = (canonical: string): string[] =>
+          Object.entries(movedNames.skills ?? {}).flatMap(([from, to]) => (to === canonical ? [from] : []));
+        const found = await Promise.all(
+          names.map(async (name) => {
+            let skill = await guidance.skill(name);
+            if (skill === undefined) {
+              for (const oldName of oldSkillsFor(name)) {
+                skill = await guidance.skill(oldName);
+                if (skill !== undefined) break;
+              }
+            }
+            return [name, skill] as const;
+          }),
+        );
         return new Map(
           found.flatMap(([name, skill]) => {
             if (skill === undefined) return [];
@@ -456,6 +471,30 @@ export function compose(options: ComposeOptions = {}): Composition {
       },
       carryReport: (user, chat) => carryReportOf(app().db, user, chat),
       markCarryReportSeen: (user, chat) => markCarryReportSeen(app().writes, user, chat),
+      filesRoot: app().paths.files,
+      own: carryOwn,
+      toolRights: async (user, chat) => {
+        const at = scope(user, chat ?? NO_CHAT);
+        const tools = await made().env.tools.all(at);
+        const map = new Map<string, string>();
+        for (const t of tools) if (t.right !== undefined) map.set(t.name, t.right);
+        return map;
+      },
+      beforeFirstTurnAfterUpdate: (user, chat) => {
+        const updateAt =
+          app()
+            .db.query<{ at: number | null }, [string]>("SELECT MAX(at) AS at FROM tree_default WHERE user = ?")
+            .get(user)?.at ?? 0;
+        if (updateAt <= 0) return false;
+        const runs = made().runs;
+        if (chat !== null) {
+          const latest = runs.ofChatKept(user, chat, 1)[0];
+          return latest === undefined || latest.received < updateAt;
+        }
+        const chats = runs.chats(user);
+        const latestGlobal = chats.reduce((max, c) => Math.max(max, c.last), 0);
+        return latestGlobal < updateAt;
+      },
     })),
     bootstrapArea({
       turns: made,

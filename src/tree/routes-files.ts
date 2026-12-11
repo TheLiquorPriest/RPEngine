@@ -16,6 +16,7 @@
 // The page's shape asked for switching off at `/api/v1/files/*/off`; the route table takes a `*` only as
 // a path's last part, so it is `/api/v1/files-off/*`, and the difference is `/api/v1/files-diff/*`.
 
+import type { AgentWay, RunAs } from "rp-harness/contract";
 import { route, RouteError, rawRoute, shape } from "../app";
 import { namesInForce } from "./catalog";
 import { chatOf, type RouteKit, viewPathOf } from "./route-kit";
@@ -50,9 +51,27 @@ export function fileRoutes(kit: RouteKit, files: YourFiles) {
       access: "page",
       group: "files",
       does: "The exact stack an agent gets in a chat, part by part, each with the file it comes from and its text, and the briefing's parts with the situations that add them; then what the agent is handed whole at the start of each run, in the order it is handed (what its definition lists in `given:`, then each file pinned for it), each with why it is there. With no chat, the stack the shipped and global levels give.",
-      query: { chat: shape.optional(shape.text({ blank: false }), "The chat the agent runs in; left out, the shipped and global levels alone."), agent: shape.field(shape.text({ blank: false }), "The agent's definition.") },
+      query: {
+        chat: shape.optional(shape.text({ blank: false }), "The chat the agent runs in; left out, the shipped and global levels alone."),
+        agent: shape.field(shape.text({ blank: false }), "The agent's definition."),
+        as: shape.optional(shape.oneOf("session", "helper", "fork", "job", "job-helper", "reader", "talk"), "The way the agent is run."),
+        for: shape.optional(shape.text({ blank: false }), "The purpose the agent is run for."),
+        playingUser: shape.optional(shape.yesNo(), "Whether the agent plays the user's own character."),
+        session: shape.optional(shape.text({ blank: false }), "The session key."),
+      },
       reply: stackReply,
-      handle: async ({ user, query }) => await files.stack(user, { chat: chatOf(query.chat), agent: query.agent }),
+      handle: async ({ user, query }) => {
+        const run: RunAs | undefined =
+          query.as !== undefined || query.for !== undefined || query.playingUser === true || query.session !== undefined
+            ? {
+                ...(query.as !== undefined ? { ways: [query.as as AgentWay] } : {}),
+                ...(query.for !== undefined ? { purpose: query.for } : {}),
+                ...(query.playingUser === true ? { playsUser: true as const } : {}),
+                ...(query.session !== undefined ? { session: query.session } : {}),
+              }
+            : undefined;
+        return await files.stack(user, { chat: chatOf(query.chat), agent: query.agent, ...(run === undefined ? {} : { run }) });
+      },
     }),
     route({
       method: "POST",

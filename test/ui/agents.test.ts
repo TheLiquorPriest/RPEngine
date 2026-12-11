@@ -1,16 +1,19 @@
-// The Agents page: what a definition runs on and where each comes from in words, the writes of the table and of a profile, a tool nobody
-// registers marked; the table grouped by tier and by the agent's lane; the whole form's header written through the one writer, the
-// fields he left alone keeping their lines; and what an agent is handed, part by part, with his own text offered for a prompt part and a
-// tool's description. Every definition, tool and name is invented.
+// The Agents page (`4.01-tasks.md` §4.64, §5.5): what a definition runs on and where each comes
+// from in words, the writes of the table and of a profile, a tool nobody registers marked; the table
+// grouped by tier and by the agent's lane; the scenario-aware six-part inspector with exact state
+// words, twelve right names, shadowed keys, tool/right disagreements, and runs that fell to general
+// keys; words editor ordering ("Add your own words" before "Replace ours"); before-first-turn summary;
+// and what an agent is handed, part by part. Every definition, tool and name is invented.
 
 import { describe, expect, test } from "bun:test";
-import { h } from "preact";
+import { h, render } from "preact";
+import { openPage } from "./kept/dom";
 import type { ListedDefinition, RegisteredTool } from "rp-harness/contract";
-import type { Handed } from "../../src/shared/api";
-import { readHeader, rewrite } from "../../src/shared/definition-file";
-import { sortedAgents, toolStanding } from "../../src/ui/pages/agents";
-import { copyOf, draftOf, headerChanges, limitProblem } from "../../src/ui/pages/agents/form";
+import type { AgentDetailReply, Handed } from "../../src/shared/api";
+import { beforeFirstTurnRows, BeforeFirstTurnSummary, sortedAgents, toolStanding } from "../../src/ui/pages/agents";
+import { ADD_OWN_WORDS_HINT, ADD_OWN_WORDS_TITLE, AgentWordsView, parseSingleKeyValue, REPLACE_OURS_HINT, REPLACE_OURS_TITLE } from "../../src/ui/pages/agents/form";
 import { HandedView, type HandedViewProps, levelOfPath, reachedFamilies, toolPlaces } from "../../src/ui/pages/agents/handed";
+import { AgentInspectorView, FAMILY_STATE_WORDS, generalRunWords, LAID_STATE_WORDS, RIGHT_LABELS, RIGHT_STATE_WORDS, SKILL_STATE_WORDS, TOOL_STATE_WORDS } from "../../src/ui/pages/agents/inspector";
 import { chosenWrites, fieldWords, levelsWords, profileNameProblem, sourceWords } from "../../src/ui/pages/agents/profiles";
 import { agentGroups } from "../../src/ui/pages/agents/table";
 import { SettingName } from "../../src/ui/pages/settings/names";
@@ -25,6 +28,7 @@ describe("what a definition runs on", () => {
     expect(fieldWords(agent({ runsOn: { connection: null, model: null, effort: null, sent: null, from: { connection: { by: "default" }, model: { by: "connection" }, effort: { by: "provider" } }, profile: null } }), "connection")).toBe("none resolves");
     expect(sourceWords({ by: "setting" }, "chat")).toBe("its own setting, for this chat");
     expect(sourceWords({ by: "profile", profile: "quick", selector: "*" }, null)).toBe("the profile quick, every agent's row");
+    expect(sourceWords({ by: "key", ours: false, source: { key: "effort", path: "@global/.agents/gm/config.yml", level: "global" } }, null)).toBe("from @global/.agents/gm/config.yml, global");
     expect(sortedAgents([agent({ name: "b", off: true }), agent({ name: "c" }), agent({ name: "a" })]).map((a) => a.name)).toEqual(["a", "c", "b"]);
   });
 
@@ -54,7 +58,7 @@ describe("what a definition runs on", () => {
   });
 });
 
-const listed = (name: string, over: Partial<ListedDefinition> = {}): ListedDefinition => ({ name, description: "", path: `@shipped/.agents/${name}.md`, level: "shipped", replaces: [], off: false, tools: [], reads: [], given: [], outOfReach: [], runsOn: { connection: null, model: null, effort: null, sent: null, from: { connection: { by: "default" }, model: { by: "connection" }, effort: { by: "provider" } }, profile: null }, ...over });
+const listed = (name: string, over: Partial<ListedDefinition> = {}): ListedDefinition => ({ name, description: "", path: `@shipped/.agents/${name}/agent.yml`, level: "shipped", replaces: [], off: false, tools: [], reads: [], given: [], outOfReach: [], runsOn: { connection: null, model: null, effort: null, sent: null, from: { connection: { by: "default" }, model: { by: "connection" }, effort: { by: "provider" } }, profile: null }, ...over });
 
 describe("the table by tier and lane", () => {
   test("tiers in the design's order with their headings, an unnamed one last; within a tier, lanes in their order; agents keep theirs", () => {
@@ -81,48 +85,203 @@ describe("the table by tier and lane", () => {
   });
 });
 
-const FILE = [
-  "---",
-  "name: arbiter",
-  "description: Rules on what is attempted.",
-  "tools: [world_query, roll]",
-  "# What it is handed at a run's start.",
-  "given:",
-  "  - chat:history[scene-window]",
-  "  - world:scene(full, map)",
-  "limits: { calls: 12 }",
-  "skills:",
-  '  "*": listed',
-  "  verse: off",
-  "---",
-  "Rule fairly.",
-  "",
-].join("\n");
-
-describe("the whole form", () => {
-  test("each field he changes is written, a block list stays a block with its comment, and every field he left keeps its lines", () => {
-    const header = readHeader(FILE);
-    const draft = draftOf(header, listed("arbiter"));
-    expect(draft.given).toBe("chat:history[scene-window]\nworld:scene(full, map)");
-    expect(draft.startsAny).toBe(true);
-    const changed = { ...draft, given: `${draft.given}\nruleset:index`, limits: { ...draft.limits, calls: "", toolRounds: "40" }, skills: { ...draft.skills, verse: "brief" }, tier: "head", lane: "gm", startsAny: false, starts: "arbiter" };
-    const set = headerChanges(header, changed, new Set(["given", "limits", "skills", "tier", "lane", "starts", "description"]));
-    // The description was touched and left as it was: it is not written.
-    expect(Object.keys(set)).toEqual(["given", "limits", "skills", "tier", "lane", "starts"]);
-    const written = rewrite(FILE, set);
-    expect(written).toContain("# What it is handed at a run's start.\ngiven:\n  - chat:history[scene-window]\n  - world:scene(full, map)\n  - ruleset:index\n");
-    expect(written).toContain("tools: [world_query, roll]\n");
-    expect(readHeader(written).fields).toMatchObject({ limits: { toolRounds: 40 }, skills: { "*": "listed", verse: "brief" }, tier: "head", lane: "gm", starts: ["arbiter"] });
-    // A field he empties goes from the header.
-    expect(headerChanges(header, { ...draft, skills: {} }, new Set(["skills"]))).toEqual({ skills: null });
-    expect(limitProblem("calls", "1.5")).toContain("whole number above 0");
-    expect(limitProblem("calls", "100000")).toBeNull();
+describe("the scenario-aware six-part inspector, words editor, and before-first-turn summary", () => {
+  const makeDetail = (scenario: "general" | "table"): AgentDetailReply => ({
+    chat: "chat-quay",
+    agent: listed("arbiter", {
+      standing: true,
+      effort: scenario === "table" ? "high" : "medium",
+      sources: [
+        { key: "description", path: "@shipped/.agents/arbiter/agent.yml", level: "shipped", value: "Rules on what is attempted." },
+        { key: "standing", path: "@shipped/.agents/arbiter/agent.yml", level: "shipped", value: true },
+        scenario === "table"
+          ? { key: "for.table.effort", path: "@global/.agents/arbiter/config.yml", level: "global", value: "high" }
+          : { key: "effort", path: "@shipped/.agents/arbiter/config.yml", level: "shipped", value: "medium" },
+        scenario === "table"
+          ? { key: "for.table.tools.say", path: "@global/.agents/arbiter/tools.yml", level: "global", value: "held" }
+          : { key: "tools.world_apply", path: "@shipped/.agents/arbiter/tools.yml", level: "shipped", value: "held" },
+        { key: "tools.story_record", path: "@global/.agents/arbiter/tools.yml", level: "global", value: "off" },
+        { key: "families.definitions", path: "@shipped/.agents/_all/tools.yml", level: "shipped", value: "out" },
+        { key: "skills.tides", path: "@chat/agents/arbiter/skills.yml", level: "chat", value: "always" },
+        { key: "skills.verse", path: "@shipped/.agents/arbiter/skills.yml", level: "shipped", value: "when" },
+        { key: "speak.@gm", path: "@shipped/.agents/arbiter/permissions.yml", level: "shipped", value: "yes" },
+        { key: "records.world", path: "@shipped/.agents/arbiter/permissions.yml", level: "shipped", value: "no" },
+        { key: "records.story", path: "@global/.agents/arbiter/permissions.yml", level: "global", value: "yes" },
+        { key: "records.cast", path: "@shipped/.agents/arbiter/permissions.yml", level: "shipped", value: "own" },
+        { key: "sessions.read", path: "@shipped/.agents/arbiter/permissions.yml", level: "shipped", value: "own-table" },
+        { key: "reply.mend", path: "@shipped/.agents/arbiter/permissions.yml", level: "shipped", value: "lent" },
+        { key: 'given."story:brief"', path: "@shipped/.agents/arbiter/context.yml", level: "shipped", value: "first-at-hand" },
+      ],
+    }),
+    scenario: scenario === "table" ? { for: "table" } : {},
+    scenarios: [
+      { id: "", label: "General" },
+      { id: "for.table", label: "For table", for: "table" },
+    ],
+    files: [
+      { name: "agent.yml", folder: "arbiter", path: "@shipped/.agents/arbiter/agent.yml", level: "shipped", kind: "yaml", shared: false },
+      { name: "config.yml", folder: "arbiter", path: "@global/.agents/arbiter/config.yml", level: "global", kind: "yaml", shared: false },
+    ],
+    shadowed: [{ file: "config", key: "effort", scenarios: ["for.table"] }],
+    disagreements: [
+      { tool: "world_apply", right: "records.world", kind: "held-closed", message: "Held, and its right is closed" },
+      { tool: "story_record", right: "records.story", kind: "open-off", message: "Its right is open, and it is off" },
+    ],
+    generalRuns: [{ agent: "arbiter", ways: ["job"], purpose: "offscreen", missingWays: ["job"], missingPurpose: "offscreen", at: 1000 }],
+    ownWords: [],
+    shippedParts: [
+      { name: "identity", path: "@shipped/.agents/arbiter/identity.md", level: "shipped", replaced: false },
+      { name: "system-prompt", path: "@shipped/.agents/arbiter/system-prompt.md", level: "shipped", replaced: false },
+    ],
   });
 
-  test("Make a copy writes the new agent at his level with its new name in its header, every other line as it was", () => {
-    const made = copyOf(FILE, "arbiter-quick");
-    expect(made.path).toBe("@global/.agents/arbiter-quick.md");
-    expect(made.text).toBe(FILE.replace("name: arbiter\n", "name: arbiter-quick\n"));
+  test("shows all six parts, exact state words, twelve right names, shadowed keys, disagreements, general runs, and two different resolved lists for two scenarios", () => {
+    expect(TOOL_STATE_WORDS).toEqual({ held: "held", reach: "within reach", off: "off" });
+    expect(FAMILY_STATE_WORDS).toEqual({ reach: "within reach", out: "out of reach" });
+    expect(SKILL_STATE_WORDS).toEqual({ off: "off", listed: "listed", brief: "in brief", always: "whole", when: "loaded when asked for" });
+    expect(LAID_STATE_WORDS).toEqual({ on: "on", off: "off", first: "at its first piece", "at-hand": "at hand", "first-at-hand": "at hand at its first piece" });
+    expect(RIGHT_STATE_WORDS.own).toBe("its own person's");
+    expect(RIGHT_STATE_WORDS.perceive).toBe("what reached a person");
+    expect(RIGHT_STATE_WORDS["own-table"]).toBe("its own table");
+    expect(RIGHT_LABELS.map((r) => r.label)).toEqual([
+      "Whom it may speak to",
+      "Whom it may start",
+      "Shared windows",
+      "Mending the reply",
+      "Releasing the reply",
+      "Reading another session's work",
+      "Pausing another session",
+      "Stopping another session",
+      "Tidying another session",
+      "Writing the world's record",
+      "Writing the story's record",
+      "Writing a person's record",
+    ]);
+    expect(generalRunWords({ ways: ["job"], purpose: "offscreen" })).toBe("job, for offscreen");
+
+    const page = openPage();
+    try {
+      const container = page.document.createElement("div");
+      render(
+        h(AgentInspectorView, {
+          chat: "chat-quay",
+          detail: makeDetail("general"),
+          scenarioId: "",
+          onScenario: () => undefined,
+          onWriteKey: async () => undefined,
+          onFile: () => undefined,
+        }),
+        container as unknown as Element,
+      );
+      const generalText = container.textContent ?? "";
+      for (const heading of ["What it is", "What it runs on", "Tools", "Skills", "Rights", "What is laid before it", "Runs that fell to general keys"]) {
+        expect(generalText).toContain(heading);
+      }
+      expect(generalText).toContain("from shipped");
+      expect(generalText).toContain("from @shipped/.agents/arbiter/config.yml, shipped");
+      expect(generalText).toContain("Does not reach: for.table.");
+      expect(generalText).toContain("Held, and its right is closed");
+      expect(generalText).toContain("Its right is open, and it is off");
+      expect(generalText).toContain("job, for offscreen");
+      expect(generalText).toContain("whole");
+      expect(generalText).toContain("loaded when asked for");
+      expect(generalText).toContain("its own person's");
+      expect(generalText).toContain("its own table");
+      expect(generalText).toContain("at hand at its first piece");
+      expect(generalText).toContain("out of reach");
+      expect(generalText).toContain("tools.world_apply");
+
+      // Second scenario (`for.table`) shows a different resolved list with the file and level each line comes from.
+      render(
+        h(AgentInspectorView, {
+          chat: "chat-quay",
+          detail: makeDetail("table"),
+          scenarioId: "for.table",
+          onScenario: () => undefined,
+          onWriteKey: async () => undefined,
+          onFile: () => undefined,
+        }),
+        container as unknown as Element,
+      );
+      const tableText = container.textContent ?? "";
+      expect(tableText).toContain("effort: high");
+      expect(tableText).toContain("from @global/.agents/arbiter/config.yml, global");
+      expect(tableText).toContain("tools.say: held");
+      expect(tableText).toContain("from @global/.agents/arbiter/tools.yml, global");
+      expect(tableText).not.toContain("tools.world_apply");
+    } finally {
+      page.close();
+    }
+  });
+
+  test("for an agent's words, offers Add your own words BEFORE Replace ours with exact §5.5 hints", () => {
+    const tree = expand(
+      h(AgentWordsView, {
+        chat: "chat-quay",
+        agent: listed("arbiter"),
+        detail: makeDetail("general"),
+        ownText: "",
+        onOwnText: () => undefined,
+        ownLevel: "chat",
+        onOwnLevel: () => undefined,
+        onSaveOwn: () => undefined,
+        replacePart: "identity",
+        onReplacePart: () => undefined,
+        replaceText: "",
+        onReplaceText: () => undefined,
+        replaceLevel: "chat",
+        onReplaceLevel: () => undefined,
+        onLoadReplacePart: () => undefined,
+        onSaveReplace: () => undefined,
+        busy: null,
+      }),
+    );
+    const text = textOf(tree);
+    const ownIdx = text.indexOf(ADD_OWN_WORDS_TITLE);
+    const replaceIdx = text.indexOf(REPLACE_OURS_TITLE);
+    expect(ownIdx).toBeGreaterThanOrEqual(0);
+    expect(replaceIdx).toBeGreaterThan(ownIdx);
+    expect(text).toContain(ADD_OWN_WORDS_HINT);
+    expect(text).toContain(REPLACE_OURS_HINT);
+    expect(parseSingleKeyValue("true")).toBe(true);
+    expect(parseSingleKeyValue("42")).toBe(42);
+    expect(parseSingleKeyValue("~")).toBeNull();
+    expect(parseSingleKeyValue("high")).toBe("high");
+  });
+
+  test("before the first turn after an update shows every company agent with its connection, model, effort, and where it comes from", () => {
+    const rows = beforeFirstTurnRows([
+      listed("author", {
+        tier: "top",
+        runsOn: {
+          connection: { id: "c1", name: "Harbor" },
+          model: "claude-sonnet",
+          effort: "high",
+          sent: "high",
+          from: { connection: { by: "default" }, model: { by: "connection" }, effort: { by: "key", ours: true, source: { key: "effort", path: "@shipped/.agents/author/config.yml", level: "shipped" } } },
+          profile: null,
+        },
+      }),
+      listed("keeper", {
+        tier: "head",
+        runsOn: {
+          connection: { id: "c2", name: "Flash" },
+          model: "deepseek-chat",
+          effort: "medium",
+          sent: "medium",
+          from: { connection: { by: "key", ours: false, source: { key: "connection", path: "@global/.agents/keeper/config.yml", level: "global" } }, model: { by: "connection" }, effort: { by: "key", ours: true, source: { key: "effort", path: "@shipped/.agents/keeper/config.yml", level: "shipped" } } },
+          profile: null,
+        },
+      }),
+      listed("assistant", { tier: "none" }),
+    ]);
+    expect(rows).toEqual([
+      { agent: "author", line: "author: Harbor, claude-sonnet, effort high; from your default connection" },
+      { agent: "keeper", line: "keeper: Flash, deepseek-chat, effort medium; from @global/.agents/keeper/config.yml, global" },
+    ]);
+    const tree = expand(h(BeforeFirstTurnSummary, { agents: [listed("author", { tier: "top" })] }));
+    expect(textOf(tree)).toContain("What each agent will run on");
+    expect(textOf(tree)).toContain("your default connection");
   });
 });
 

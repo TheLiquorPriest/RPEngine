@@ -7,6 +7,7 @@ export { type TreeFileEntry, treeListing } from "./catalog";
 export { type ChatFolders, type ChatNames, type ChatNamesRead, chatPlacer, TREE_MIGRATIONS, TREE_TABLES, TreeChats, type TreeWrites } from "./chats";
 export { type DefaultStanding, type DefaultUpdate, type DefaultsDeps, defaultStanding, type DiffLine, type FileWritten, layDefaults, lineDiff, recordWritten } from "./defaults";
 export { cut, type TreeFiles, type TreeFilesDeps, treeFiles } from "./files";
+export { agentSettingTarget, folderSettingsStore, folderToSelector, readFolderSettings, selectorToFolder } from "./folder-settings";
 export type { ExecutionEnv, HostDisk } from "rp-harness/helpers";
 export { GeneratedFiles, type GeneratedDeps, type GeneratedWrite, type PromptMapFields, promptMapFields } from "./generated";
 export { cacheFileName, type CacheKept, type CacheKind, SessionCache, type SessionCacheDeps } from "./session-cache";
