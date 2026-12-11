@@ -109,6 +109,9 @@ function servedFiles(owner: () => string | null, make: (user: string) => TreeFil
     return made.files;
   };
   return {
+    get disk() {
+      return now().disk;
+    },
     layers: async (scope) => now().layers(scope),
     places: async (scope, agent) => now().places(scope, agent),
     moved: async (scope) => (await now().moved?.(scope)) ?? {},
@@ -116,6 +119,7 @@ function servedFiles(owner: () => string | null, make: (user: string) => TreeFil
     read: async (scope, path, range) => now().read(scope, path, range),
     readBytes: async (scope, path, span) => now().readBytes(scope, path, span),
     find: async (scope, query) => now().find(scope, query),
+    watch: async (scope, targets, onChange) => now().watch(scope, targets, onChange),
     write: async (scope, path, op, by) => {
       const out = await now().write(scope, path, op, by);
       if (out.status === "written") written(scope, out.path);

@@ -12,11 +12,11 @@
 // where it may be written follow from what it is, and two spellings of one file are one file to its
 // writers' queue (`fileKey`).
 
-import { lstat, readdir } from "node:fs/promises";
-import type { BigIntStats } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import type { AgentRef, FileKind, Layer, LayerLevel, OwnerWrite, Places, RefusalReason, RunScope, TraceRecord, Writer } from "rp-harness/contract";
+import { FileError, type FileInfo, type HostDisk, type Looked, sameFile } from "rp-harness/helpers";
 import { AGENTS_WORKSPACE, CAST_WORKSPACE, CHARACTER_CONFIG, CHARACTER_FOLDERS, CHAT_CONFIG, CHAT_FOLDERS, CHATS_FOLDER, ENSEMBLES_WORKSPACE, GENERATED_FILES, GLOBAL_CONFIG, GLOBAL_FOLDERS, JOBS_FOLDER, KEPT_ANSWER_FOLDERS, keptAnswerFile, MOUNTS, NOTES_FOLDER, SESSION_WRITABLE, SESSIONS_FOLDER, SHARED_WORKSPACE, SHIPPED_FOLDER, SHIPPED_FOLDERS, TURN_WRITABLE, TURNS_FOLDER, WINDOWS_FOLDER, WORKSPACE_FOLDER } from "./layout";
+import { defaultDisk, BG_CONTEXT } from "./ranged";
 
 /** The levels, farthest first, as every chat has them. */
 export function treeLayers(): Layer[] {
@@ -152,6 +152,11 @@ export interface Located {
   disk: string | null;
   kind: FileKind;
   is: "file" | "folder" | "none";
+  /** A file's size and when it last changed, as it was found. */
+  size?: number;
+  modified?: number;
+  /** What the file found is on its disk (Pi's `FileInfo`), to know that what is read is that file (`sameFile`). */
+  info?: FileInfo;
 }
 
 export type Lookup = { ok: true; at: Located } | { ok: false; path: string; reason: RefusalReason };
@@ -185,22 +190,17 @@ export function levelBase(loc: ChatLocation, level: LayerLevel): string[] | null
   return loc.chat === null ? null : [CHATS_FOLDER, loc.character, loc.chat];
 }
 
-function codeOf(error: unknown): string | undefined {
-  return typeof error === "object" && error !== null && "code" in error ? String(error.code) : undefined;
-}
-
-async function stat(path: string): Promise<BigIntStats | null> {
+async function infoOf(d: HostDisk, path: string): Promise<FileInfo | undefined> {
   try {
-    return await lstat(path, { bigint: true });
+    return await d.info(path);
   } catch (error) {
-    const code = codeOf(error);
-    if (code === "ENOENT" || code === "ENOTDIR") return null;
+    if (error instanceof FileError && error.code === "invalid") return undefined;
     throw error;
   }
 }
 
-function same(a: BigIntStats, b: BigIntStats): boolean {
-  return a.dev === b.dev && a.ino === b.ino;
+function sameIdentity(a: FileInfo, b: FileInfo): boolean {
+  return a.dev !== undefined && a.ino !== undefined && b.dev !== undefined && b.ino !== undefined && a.dev === b.dev && a.ino === b.ino;
 }
 
 /** A name as a disk that folds case and Unicode compares it. */
@@ -209,24 +209,32 @@ function fold(name: string): string {
 }
 
 /** Whether the disk of each tree folder folds case, once it is known: the folder found again under its name in another case is itself. */
-const FOLDS = new Map<string, boolean>();
+const FOLDS = new Map<string, { folds: boolean; canonicalizes: boolean }>();
 
-async function foldsCase(files: string): Promise<boolean> {
-  const known = FOLDS.get(files);
+async function foldsCase(files: string, d: HostDisk): Promise<{ folds: boolean; canonicalizes: boolean }> {
+  const key = `${d.env.id}\0${files}`;
+  const known = FOLDS.get(key);
   if (known !== undefined) return known;
   const name = basename(files);
   const other = name.toUpperCase() === name ? name.toLowerCase() : name.toUpperCase();
-  const [own, again] = await Promise.all([stat(files), other === name ? null : stat(join(dirname(files), other))]);
+  const otherPath = join(dirname(files), other);
+  const [own, again] = await Promise.all([d.folderIdentity(files), other === name ? undefined : d.folderIdentity(otherPath)]);
   // Not known until the folder is there: a tree not made yet is asked again.
-  if (own === null) return false;
-  const folds = again !== null && same(own, again);
-  FOLDS.set(files, folds);
-  return folds;
+  if (own === undefined) return { folds: false, canonicalizes: false };
+  const folds = again !== undefined && own === again;
+  let canonicalizes = false;
+  if (folds && other !== name) {
+    const [c1, c2] = await Promise.all([d.env.canonicalPath(files, BG_CONTEXT), d.env.canonicalPath(otherPath, BG_CONTEXT)]);
+    canonicalizes = c1.ok && c2.ok && c1.value === c2.value;
+  }
+  const result = { folds, canonicalizes };
+  FOLDS.set(key, result);
+  return result;
 }
 
 /** What the queue of a file's writers is keyed by: its place on disk, as the disk tells names apart. */
-export async function fileKey(files: string, disk: string): Promise<string> {
-  return (await foldsCase(files)) ? fold(disk) : disk;
+export async function fileKey(files: string, disk: string, d: HostDisk = defaultDisk()): Promise<string> {
+  return (await foldsCase(files, d)).folds ? fold(disk) : disk;
 }
 
 /** The names a chat's folder holds at its top that RPE gives: one not there yet is that name however it is spelt, on a disk that folds. */
@@ -235,31 +243,43 @@ const CHAT_TOP: readonly string[] = [NOTES_FOLDER, WORKSPACE_FOLDER, SESSIONS_FO
 const GLOBAL_TOP: readonly string[] = [NOTES_FOLDER, GLOBAL_CONFIG, ...Object.values(GLOBAL_FOLDERS)];
 
 /** The name of the entry of `parent` that `found` is: its own spelling where the disk folds case or Unicode. */
-async function nameOf(parent: string, name: string, found: BigIntStats): Promise<string> {
-  const names = await readdir(parent);
-  if (names.includes(name)) return name;
-  for (const other of names) {
-    const entry = await stat(join(parent, other));
-    if (entry !== null && same(entry, found)) return other;
+async function nameOf(d: HostDisk, parent: string, name: string, found: FileInfo, canonicalizes: boolean): Promise<string> {
+  if (canonicalizes && found.kind !== "symlink") {
+    const canon = await d.env.canonicalPath(join(parent, name), BG_CONTEXT);
+    if (canon.ok) {
+      const own = basename(canon.value);
+      if (fold(own) === fold(name)) return own;
+    }
+  }
+  const entries = await d.list(parent);
+  if (entries === undefined) return name;
+  if (entries.some((e) => e.name === name)) return name;
+  for (const entry of entries) {
+    if (entry.dev !== undefined && entry.ino !== undefined && found.dev !== undefined && found.ino !== undefined) {
+      if (sameIdentity(entry, found)) return entry.name;
+    } else {
+      const info = await infoOf(d, join(parent, entry.name));
+      if (info !== undefined && sameFile(info, found)) return entry.name;
+    }
   }
   return name;
 }
 
 /** A level's segments as the disk names what is there, on a disk that folds: each that exists by its own entry's name, the first that does not by RPE's name for it, when it is one. */
-async function asOnDisk(levelDisk: string, level: LayerLevel, rest: readonly string[]): Promise<string[]> {
+async function asOnDisk(d: HostDisk, levelDisk: string, level: LayerLevel, rest: readonly string[], canonicalizes: boolean): Promise<string[]> {
   const out: string[] = [];
   let parent = levelDisk;
   for (const [i, name] of rest.entries()) {
-    const found = await stat(join(parent, name));
-    if (found === null) {
+    const found = await infoOf(d, join(parent, name));
+    if (found === undefined) {
       const top = i === 0 ? (level === "chat" ? CHAT_TOP : level === "global" ? GLOBAL_TOP : []) : [];
       out.push(top.find((known) => fold(known) === fold(name)) ?? name, ...rest.slice(i + 1));
       return out;
     }
-    const own = await nameOf(parent, name, found);
+    const own = await nameOf(d, parent, name, found, canonicalizes);
     out.push(own);
     // Links are not followed: what is below one is refused as it is found.
-    if (!found.isDirectory()) {
+    if (found.kind !== "directory") {
       out.push(...rest.slice(i + 1));
       return out;
     }
@@ -273,17 +293,35 @@ async function asOnDisk(levelDisk: string, level: LayerLevel, rest: readonly str
  * disk: the global level hides the folder of the chats and the shipped level's; a character level shows
  * its files and its three guidance folders, never its chats. Null: everything there is in the view.
  */
-export async function topRule(loc: ChatLocation, level: LayerLevel): Promise<((entry: BigIntStats) => boolean) | null> {
+export async function topRule(loc: ChatLocation, level: LayerLevel, d: HostDisk = defaultDisk()): Promise<((entry: FileInfo) => Promise<boolean>) | null> {
+  const identityOf = async (entry: FileInfo): Promise<string | undefined> =>
+    entry.dev !== undefined && entry.ino !== undefined ? `${entry.dev}:${entry.ino}` : await d.folderIdentity(entry.path);
   if (level === "global") {
-    const hidden = (await Promise.all([stat(join(loc.files, CHATS_FOLDER)), stat(join(loc.files, SHIPPED_FOLDER)), stat(join(loc.files, JOBS_FOLDER))])).filter((s): s is BigIntStats => s !== null);
-    return (entry) => !hidden.some((h) => same(h, entry));
+    const hidden = new Set<string>();
+    for (const name of [CHATS_FOLDER, SHIPPED_FOLDER, JOBS_FOLDER]) {
+      const id = await d.folderIdentity(join(loc.files, name));
+      if (id !== undefined) hidden.add(id);
+    }
+    return async (entry) => {
+      if (entry.kind !== "directory") return true;
+      const id = await identityOf(entry);
+      return id === undefined || !hidden.has(id);
+    };
   }
   if (level === "character") {
     const base = levelBase(loc, level);
-    if (base === null) return () => false;
+    if (base === null) return async () => false;
     const folder = join(loc.files, ...base);
-    const shown = (await Promise.all(Object.values(CHARACTER_FOLDERS).map((name) => stat(join(folder, name))))).filter((s): s is BigIntStats => s !== null && s.isDirectory());
-    return (entry) => !entry.isDirectory() || shown.some((s) => same(s, entry));
+    const shown = new Set<string>();
+    for (const name of Object.values(CHARACTER_FOLDERS)) {
+      const id = await d.folderIdentity(join(folder, name));
+      if (id !== undefined) shown.add(id);
+    }
+    return async (entry) => {
+      if (entry.kind !== "directory") return true;
+      const id = await identityOf(entry);
+      return id !== undefined && shown.has(id);
+    };
   }
   return null;
 }
@@ -293,7 +331,7 @@ export async function topRule(loc: ChatLocation, level: LayerLevel): Promise<((e
  * what a mounted level leaves out), `link` (any part of it on disk, from the tree's folder down, is a
  * link).
  */
-export async function locate(loc: ChatLocation, path: string): Promise<Lookup> {
+export async function locate(loc: ChatLocation, path: string, d: HostDisk = defaultDisk()): Promise<Lookup> {
   if (path.includes("\0") || path.includes("\\")) return { ok: false, path, reason: "invalid" };
   const segments: string[] = [];
   for (const part of path.split("/")) {
@@ -306,12 +344,12 @@ export async function locate(loc: ChatLocation, path: string): Promise<Lookup> {
   }
   const first = segments[0];
   // A mount is a name of the view, not a folder: on a disk that folds, it is named in any case.
-  const folds = await foldsCase(loc.files);
+  const { folds, canonicalizes } = await foldsCase(loc.files, d);
   const mount = first === undefined ? undefined : folds ? first.toLowerCase() : first;
   const level: LayerLevel = mount === "@global" ? "global" : mount === "@character" ? "character" : mount === "@shipped" ? "shipped" : "chat";
   const spelt = level === "chat" ? segments : segments.slice(1);
   const base = levelBase(loc, level);
-  const rest = folds && base !== null ? await asOnDisk(join(loc.files, ...base), level, spelt) : spelt;
+  const rest = folds && base !== null ? await asOnDisk(d, join(loc.files, ...base), level, spelt, canonicalizes) : spelt;
   const normalized = viewPath(level, rest);
   // A job of no chat sees, at the root, its notes and `sessions/` and nothing else of a character's or a chat's level.
   if (loc.jobs === true && (level === "character" || (level === "chat" && rest[0] !== NOTES_FOLDER && rest[0] !== SESSIONS_FOLDER))) return { ok: false, path: normalized, reason: "outside" };
@@ -321,22 +359,31 @@ export async function locate(loc: ChatLocation, path: string): Promise<Lookup> {
 
   // Links are not followed (§5.1): every part that exists, from the tree's folder down, is looked at itself.
   let is: Located["is"] = "folder";
-  const top = rest.length > 0 ? await topRule(loc, level) : null;
+  let fileInfo: FileInfo | undefined;
+  const top = rest.length > 0 ? await topRule(loc, level, d) : null;
   const parts = [...base, ...rest];
   for (let i = 1; i <= parts.length; i++) {
-    const found = await stat(join(loc.files, ...parts.slice(0, i)));
-    if (found === null) {
+    const found = await infoOf(d, join(loc.files, ...parts.slice(0, i)));
+    if (found === undefined) {
       is = "none";
       break;
     }
-    if (found.isSymbolicLink()) return { ok: false, path: normalized, reason: "link" };
-    if (i === base.length + 1 && top !== null && !top(found)) return { ok: false, path: normalized, reason: "outside" };
-    if (!found.isDirectory()) {
-      is = i === parts.length && found.isFile() ? "file" : "none";
+    if (found.kind === "symlink") return { ok: false, path: normalized, reason: "link" };
+    if (i === base.length + 1 && top !== null && !(await top(found))) return { ok: false, path: normalized, reason: "outside" };
+    if (found.kind !== "directory") {
+      is = i === parts.length && found.kind === "file" ? "file" : "none";
+      if (is === "file") fileInfo = found;
       break;
     }
   }
-  return { ok: true, at: { path: normalized, level, rest, disk, kind, is } };
+  return { ok: true, at: { path: normalized, level, rest, disk, kind, is, ...(fileInfo !== undefined ? { size: fileInfo.size, modified: fileInfo.mtimeMs, info: fileInfo } : {}) } };
+}
+
+/** What a path below a level's folder is now, each part looked at itself (`HostDisk.look`): for a file read from a walk, the look after its read. */
+export function lookAgain(d: HostDisk, loc: ChatLocation, level: LayerLevel, rest: readonly string[]): Promise<Looked> {
+  const base = levelBase(loc, level);
+  if (base === null) return Promise.resolve({ is: "none" });
+  return d.look(loc.files, [...base, ...rest]);
 }
 
 /** What an operating system leaves in a folder of its own accord, compared without case: Finder's `.DS_Store`, Windows' `Thumbs.db` and `desktop.ini`. */
@@ -353,22 +400,15 @@ export function isOsDropping(name: string): boolean {
 }
 
 /** The entries of a folder in the view, by name, links, anything but files and folders, and an operating system's droppings (`isOsDropping`) left out; at a mounted level's top, only what is part of the view. */
-export async function entriesOf(loc: ChatLocation, level: LayerLevel, rest: readonly string[], disk: string): Promise<{ name: string; folder: boolean }[]> {
-  let found;
-  try {
-    found = await readdir(disk, { withFileTypes: true });
-  } catch (error) {
-    const code = codeOf(error);
-    if (code === "ENOENT" || code === "ENOTDIR") return [];
-    throw error;
-  }
-  const plain = found.filter((d) => !d.isSymbolicLink() && (d.isDirectory() || d.isFile()) && !isOsDropping(d.name));
-  const top = rest.length === 0 ? await topRule(loc, level) : null;
-  if (top === null) return plain.map((d) => ({ name: d.name, folder: d.isDirectory() }));
-  const kept: { name: string; folder: boolean }[] = [];
-  for (const d of plain) {
-    const entry = await stat(join(disk, d.name));
-    if (entry !== null && !entry.isSymbolicLink() && top(entry)) kept.push({ name: d.name, folder: d.isDirectory() });
+export async function entriesOf(loc: ChatLocation, level: LayerLevel, rest: readonly string[], disk: string, d: HostDisk = defaultDisk()): Promise<{ name: string; folder: boolean; bytes: number }[]> {
+  const found = await d.list(disk);
+  if (found === undefined) return [];
+  const plain = found.filter((e) => e.kind !== "symlink" && (e.kind === "directory" || e.kind === "file") && !isOsDropping(e.name));
+  const top = rest.length === 0 ? await topRule(loc, level, d) : null;
+  if (top === null) return plain.map((e) => ({ name: e.name, folder: e.kind === "directory", bytes: e.size }));
+  const kept: { name: string; folder: boolean; bytes: number }[] = [];
+  for (const e of plain) {
+    if (await top(e)) kept.push({ name: e.name, folder: e.kind === "directory", bytes: e.size });
   }
   return kept;
 }

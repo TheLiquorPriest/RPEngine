@@ -5,22 +5,21 @@
 // that names only the user sees the shipped and global levels alone, and writes nowhere. A find that
 // stopped before it had looked everywhere says why: its limit, a file too large, a line cut, its time.
 
-import { appendFile, mkdir, readFile, rm, stat } from "node:fs/promises";
 import { createHash } from "node:crypto";
-import { dirname, join } from "node:path";
-import type { AgentRef, ByteSpan, CarriedKey, FileBytesRead, FileHit, FileOp, FileQuery, FileRead, FilesPort, FindStopped, Found, LayerLevel, OwnerWrite, Places, Range, Refused, RunScope, Scope, Unapplied, UserScope, Writer, Written } from "rp-harness/contract";
-import { movesOf as readMoved } from "rp-harness/helpers";
+import { dirname, join, relative, sep } from "node:path";
+import type { AgentRef, ByteSpan, CarriedKey, FileBytesRead, FileChange, FileHit, FileOp, FileQuery, FileRead, FilesPort, FileWatcher, FindStopped, Found, LayerLevel, Moved, OwnerWrite, Places, Range, Refused, RunScope, Scope, Unapplied, UserScope, WatchTarget, Writer, Written } from "rp-harness/contract";
+import { type ExecutionEnv, FileError, type FileInfo, hostDisk, type HostDisk, machineEnv, movesOf as readMoved, sameFile } from "rp-harness/helpers";
 import { type GrepLines, grepLines, TaskTimedOut, type Workers } from "../app";
-import { isMissing, oneFileAtATime, writeWhole } from "../app/disk";
+import { type LevelText, readConfig } from "../app/config-read";
+import { OWNER_ONLY_FILE } from "../app/disk";
 import type { TreeChats, TreeWrites } from "./chats";
-import { windowFolders } from "./keeping";
-import { AGENTS_WORKSPACE, areaOf, CHARACTER_DEFINITION, CHATS_FOLDER, id8, MOUNTS, NO_CHAT, windowsFolderOf, WORKSPACE_FOLDER } from "./layout";
-import { readMovedNames } from "./moves";
+import { AGENTS_WORKSPACE, areaOf, CHARACTER_DEFINITION, CHATS_FOLDER, id8, MOUNTS, NO_CHAT, SESSIONS_FOLDER, SHIPPED_FOLDER, TURNS_FOLDER, WINDOWS_FOLDER, windowsFolderOf, WORKSPACE_FOLDER } from "./layout";
+import { MOVES_FOLDER, movedNamesOf } from "./moves";
 import { ENSEMBLE_DEFINITION, groupKey } from "../shared/cast-group";
-import { TREE_DEFAULTS, treeSettingsOf } from "./settings";
-import { scan } from "./ranged";
+import { TREE_DEFAULTS, TREE_SETTING_DEFS, TREE_SETTINGS, type TreeSettings } from "./settings";
+import { defaultDisk, scan } from "./ranged";
 import { linesOf, RunningFiles } from "./running";
-import { type CharacterCalls, type ChatLocation, entriesOf, fileKey, kindOf, type Located, locate, type Lookup, ownerRefusalFor, placesOf, refusalFor, safeId, treeLayers, viewPath, writableFor } from "./view";
+import { type CharacterCalls, type ChatLocation, entriesOf, fileKey, isOsDropping, kindOf, type Located, locate, lookAgain, type Lookup, ownerRefusalFor, placesOf, refusalFor, safeId, topRule, treeLayers, viewPath, writableFor } from "./view";
 
 /** Where RPH keeps in an agent's own folder what its lines point at (wholes of clipped answers): not recorded against a turn (`FilesPort.write`). */
 const OWN_CACHE = "cache/";
@@ -77,10 +76,20 @@ export interface TreeFilesDeps {
   hashStatesKept?: number;
   /** The per-agent config keys carried for `loc`'s levels (`FilesPort.carried`); absent: none carried. */
   carried?(user: string, loc: ChatLocation): Promise<CarriedKey[]> | CarriedKey[];
+  /** Where the port does its work on the disk: Pi's environment (`HostDisk`). Absent: `hostDisk(env ?? machineEnv({ cwd: files }), { flushFolders })`. */
+  disk?: HostDisk;
+  /** Pi's environment when `disk` is absent (`machineEnv({ cwd: files })` by default). */
+  env?: ExecutionEnv;
+  /** Flush a folder after a file is replaced in it (when `disk` is absent); `false` by default. */
+  flushFolders?: boolean;
 }
 
 /** RPE's file port, and where a chat's turn folder is on disk for the parts of RPE that write it. */
 export interface TreeFiles extends FilesPort {
+  /** Where the port does its work on the disk: Pi's environment (`disk.env`) and what is done there through it. */
+  readonly disk: HostDisk;
+  /** Watches files of the view through Pi's environment. */
+  watch(scope: Scope | UserScope, targets: readonly WatchTarget[], onChange: (change: FileChange) => void): Promise<FileWatcher | Refused>;
   /** The folder of the scope's turn on disk; null when the chat is not placed or the scope names no turn RPE knows. */
   turnDisk(scope: Scope): Promise<string | null>;
   /** The scope's session folder on disk (a job of no chat's under `jobs/`, at the user's level); null when the chat is not placed. */
@@ -123,25 +132,26 @@ export interface Walked {
   rest: string[];
   folder: boolean;
   disk: string;
+  bytes?: number;
 }
 
 /** Everything below a folder, `depth` folders deep, in the order of their paths: no links, nothing but files and folders, and at a mounted level's top only what is in the view. */
-export async function* walk(loc: ChatLocation, level: LayerLevel, rest: readonly string[], disk: string, depth: number): AsyncGenerator<Walked> {
-  const entries = (await entriesOf(loc, level, rest, disk)).sort(byPath);
+export async function* walk(loc: ChatLocation, level: LayerLevel, rest: readonly string[], disk: string, depth: number, d: HostDisk = defaultDisk()): AsyncGenerator<Walked> {
+  const entries = (await entriesOf(loc, level, rest, disk, d)).sort(byPath);
   for (const e of entries) {
     const below = [...rest, e.name];
     const at = join(disk, e.name);
-    yield { rest: below, folder: e.folder, disk: at };
-    if (e.folder && depth > 1) yield* walk(loc, level, below, at, depth - 1);
+    yield { rest: below, folder: e.folder, disk: at, bytes: e.bytes };
+    if (e.folder && depth > 1) yield* walk(loc, level, below, at, depth - 1, d);
   }
 }
 
-async function* filesAt(loc: ChatLocation, at: Located & { disk: string }): AsyncGenerator<Walked> {
+async function* filesAt(loc: ChatLocation, at: Located & { disk: string }, d: HostDisk): AsyncGenerator<Walked> {
   if (at.is === "file") {
-    yield { rest: at.rest, folder: false, disk: at.disk };
+    yield { rest: at.rest, folder: false, disk: at.disk, ...(at.size !== undefined ? { bytes: at.size } : {}) };
     return;
   }
-  for await (const e of walk(loc, at.level, at.rest, at.disk, Number.POSITIVE_INFINITY)) if (!e.folder) yield e;
+  for await (const e of walk(loc, at.level, at.rest, at.disk, Number.POSITIVE_INFINITY, d)) if (!e.folder) yield e;
 }
 
 /** A file's path below the folder a find looked under; a file found itself is its own name. */
@@ -149,22 +159,23 @@ function below(at: Located, rest: readonly string[]): string {
   return at.is === "file" ? (rest.at(-1) ?? "") : rest.slice(at.rest.length).join("/");
 }
 
-/** A file as a hit, with its size now; null for a file that is gone since its folder was listed, as the temporary file of an atomic write is when it is renamed to its name. */
-async function fileHit(level: LayerLevel, rest: string[], disk: string): Promise<FileHit | null> {
-  try {
-    return { path: viewPath(level, rest), type: "file", level, kind: kindOf(level, rest), bytes: (await stat(disk)).size };
-  } catch (error) {
-    if (isMissing(error)) return null;
-    throw error;
-  }
+function fileHit(level: LayerLevel, rest: string[], bytes: number): FileHit {
+  return { path: viewPath(level, rest), type: "file", level, kind: kindOf(level, rest), bytes };
 }
 
-/** A file's size now; 0 for none. */
-async function sizeOfFile(disk: string): Promise<number> {
-  return await stat(disk).then(
-    (s) => s.size,
-    () => 0,
-  );
+/**
+ * A file's bytes, read only where they are of the file the look at its path found: the file opened is compared with
+ * it by its identity on the disk, so that a link swapped in after the look (at the file, or at a folder of its path)
+ * is not read through. `other` where it is not that file.
+ */
+async function bytesOf(d: HostDisk, at: Located & { disk: string }): Promise<Uint8Array | "other" | undefined> {
+  const read = await d.opened(at.disk);
+  if (read === undefined || read === "other") return read;
+  return at.info === undefined || sameFile(at.info, read.info) ? read.data : "other";
+}
+
+function textOf(bytes: Uint8Array): string {
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("utf8");
 }
 
 function occurrences(text: string, old: string): number {
@@ -174,24 +185,22 @@ function occurrences(text: string, old: string): number {
 }
 
 /** Applies a change to a file the writer may write, and gives the result with the file's bytes before and after it (null: none) when `keepOld` is true. */
-async function apply(at: Located & { disk: string }, op: FileOp, running: RunningFiles, keepOld: boolean): Promise<{ result: Written | Unapplied; oldBytes: Uint8Array | null; afterBytes: Uint8Array | null }> {
+async function apply(d: HostDisk, at: Located & { disk: string }, op: FileOp, running: RunningFiles, keepOld: boolean): Promise<{ result: Written | Unapplied; oldBytes: Uint8Array | null; afterBytes: Uint8Array | null }> {
   if (at.is === "folder") return { result: { status: "unapplied", path: at.path, reason: "folder" }, oldBytes: null, afterBytes: null };
   // An append to a file whose texts nobody records costs the append alone: its hashes come from what is known of the file.
   if (op.op === "append" && !keepOld) {
-    const info = at.is === "file" ? await stat(at.disk) : null;
-    const was = info === null ? null : (running.valid(at.disk, info) ?? (await running.seed(at.disk)));
-    await mkdir(dirname(at.disk), { recursive: true });
-    await appendFile(at.disk, op.text, "utf8");
+    const info = at.is === "file" ? (at.info ?? (await d.info(at.disk))) : undefined;
+    const was = info === undefined ? null : (running.valid(at.disk, info) ?? (await running.seed(at.disk)));
+    await d.append(at.disk, op.text);
     const now = await running.appended(at.disk, was, op.text);
     return { result: { status: "written", path: at.path, kind: at.kind, op: "append", bytes: now.bytes, hash: now.after, before: now.before }, oldBytes: null, afterBytes: null };
   }
-  const oldBytes = at.is === "file" ? await readFile(at.disk) : null;
+  const oldBytes = at.is === "file" ? ((await d.bytes(at.disk)) ?? null) : null;
   const beforeHash = oldBytes === null ? null : sha256(oldBytes);
-  const old = oldBytes === null ? null : oldBytes.toString("utf8");
+  const old = oldBytes === null ? null : textOf(oldBytes);
   const unapplied = (result: Unapplied) => ({ result, oldBytes, afterBytes: oldBytes });
   if (op.op === "bytes") {
-    await mkdir(dirname(at.disk), { recursive: true });
-    await writeWhole(at.disk, op.data);
+    await d.replace(at.disk, op.data, OWNER_ONLY_FILE);
     const result: Written = {
       status: "written",
       path: at.path,
@@ -224,12 +233,9 @@ async function apply(at: Located & { disk: string }, op: FileOp, running: Runnin
       after = null;
       break;
   }
-  if (after === null) await rm(at.disk);
-  else {
-    await mkdir(dirname(at.disk), { recursive: true });
-    if (op.op === "append" && old !== null) await appendFile(at.disk, op.text, "utf8");
-    else await writeWhole(at.disk, after);
-  }
+  if (after === null) await d.remove(at.disk);
+  else if (op.op === "append" && old !== null) await d.append(at.disk, op.text);
+  else await d.replace(at.disk, after, OWNER_ONLY_FILE);
   const afterBytes = after === null ? null : Buffer.from(after, "utf8");
   const result: Written = {
     status: "written",
@@ -243,9 +249,57 @@ async function apply(at: Located & { disk: string }, op: FileOp, running: Runnin
   return { result, oldBytes, afterBytes };
 }
 
+/** Shared window folders a chat's folder keeps now, listed through `HostDisk`. */
+async function windowFoldersOnDisk(d: HostDisk, chatDisk: string): Promise<string[]> {
+  const out: string[] = [];
+  const folderNames = async (dir: string): Promise<string[]> => ((await d.list(dir)) ?? []).filter((e) => e.kind === "directory").map((e) => e.name);
+  const isDir = async (dir: string): Promise<boolean> => (await d.info(dir))?.kind === "directory";
+  const sessions = join(chatDisk, SESSIONS_FOLDER);
+  for (const id of await folderNames(sessions)) {
+    if (await isDir(join(sessions, id, WINDOWS_FOLDER))) out.push(`${SESSIONS_FOLDER}/${id}/${WINDOWS_FOLDER}/`);
+    for (const turn of await folderNames(join(sessions, id, TURNS_FOLDER))) {
+      if (await isDir(join(sessions, id, TURNS_FOLDER, turn, WINDOWS_FOLDER))) out.push(`${SESSIONS_FOLDER}/${id}/${TURNS_FOLDER}/${turn}/${WINDOWS_FOLDER}/`);
+    }
+  }
+  return out;
+}
+
+/** The moved-names table and added tools/families from `@shipped/moves/*.yml`, read through `HostDisk`. */
+async function readMovedTable(d: HostDisk, files: string): Promise<Moved> {
+  const folder = join(files, SHIPPED_FOLDER, MOVES_FOLDER);
+  const entries = await d.list(folder);
+  if (entries === undefined) return {};
+  const names = entries
+    .filter((e) => e.kind === "file" && e.name.endsWith(".yml"))
+    .map((e) => e.name)
+    .sort();
+  const lists = await Promise.all(
+    names.map(async (name) => ({
+      list: `${MOVES_FOLDER}/${name}`,
+      text: (await d.text(join(folder, name))) ?? "",
+    })),
+  );
+  return movedNamesOf(lists);
+}
+
+/** The tree's limits for a location, read through `HostDisk`. */
+async function readTreeSettings(d: HostDisk, loc: ChatLocation): Promise<TreeSettings> {
+  const texts: LevelText[] = [];
+  for (const layer of treeLayers()) {
+    if (layer.config === undefined) continue;
+    const view = viewPath(layer.level, [layer.config]);
+    const lookup = await locate(loc, view, d);
+    if (lookup.ok && lookup.at.disk === null) continue;
+    const text = lookup.ok && lookup.at.is === "file" && lookup.at.disk !== null ? ((await d.text(lookup.at.disk)) ?? null) : null;
+    texts.push({ level: layer.level, file: view, text });
+  }
+  return readConfig(texts, null, TREE_SETTINGS).numbers(TREE_SETTING_DEFS);
+}
+
 export function treeFiles(deps: TreeFilesDeps): TreeFiles {
+  const d = deps.disk ?? hostDisk(deps.env ?? machineEnv({ cwd: deps.files }), { flushFolders: deps.flushFolders ?? false });
   /** What RPE knows of the files it has appended to or read a range of: their hash, size and lines. */
-  const running = new RunningFiles(deps.hashStatesKept ?? TREE_DEFAULTS.hashStates);
+  const running = new RunningFiles(deps.hashStatesKept ?? TREE_DEFAULTS.hashStates, d);
   /** The folders of shared windows each chat keeps, by its folder on disk: found by one look through its sessions the first time an agent's places are asked there, and grown by each file written in one since. */
   const windowsKept = new Map<string, Promise<Set<string>>>();
   const chatDiskOf = (loc: ChatLocation): string | null => (loc.character === null || loc.chat === null || loc.jobs === true ? null : join(deps.files, CHATS_FOLDER, loc.character, loc.chat));
@@ -253,7 +307,7 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
     const disk = chatDiskOf(loc);
     if (disk === null) return [];
     let kept = windowsKept.get(disk);
-    if (kept === undefined) windowsKept.set(disk, (kept = windowFolders(disk).then((found) => new Set(found))));
+    if (kept === undefined) windowsKept.set(disk, (kept = windowFoldersOnDisk(d, disk).then((found) => new Set(found))));
     return [...(await kept)];
   }
   /** A file written at a chat's level: where it is in a folder of shared windows the chat's look has found already, that folder is kept with them. */
@@ -281,7 +335,7 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
 
   /** Finds a path of the scope's view: with no chat in view, a path at a character's or a chat's level, the root among them, is outside it, save a job's own notes and sessions (`locate` keeps it to them). */
   async function lookupIn(scope: RunScope | UserScope, loc: ChatLocation, path: string): Promise<Lookup> {
-    const found = await locate(loc, path);
+    const found = await locate(loc, path, d);
     if (found.ok && !namesChat(scope) && !SHARED.includes(found.at.level) && !(loc.jobs === true && found.at.level === "chat")) return { ok: false, path: found.at.path, reason: "outside" };
     return found;
   }
@@ -308,7 +362,7 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
    * group's own folder, by the group's key, and none where it plays no group.
    */
   async function places(scope: RunScope, agent?: AgentRef): Promise<Places> {
-    const { idChars } = await treeSettingsOf(location(scope));
+    const { idChars } = await readTreeSettings(d, location(scope));
     for (const [what, id] of [["session", scope.session], ["turn", scope.turn]] as const) {
       if (id !== undefined && id.length > idChars) throw new Error(`A ${what} id names a folder, so it is at most ${idChars} characters (the setting files.maxIdChars), and this one is ${id.length}.`);
     }
@@ -316,16 +370,16 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
     if (agent === undefined || !namesChat(scope)) return placesOf(scope, turnFolder);
     const loc = location(scope);
     const windows = await windowsOf(loc);
-    const moves = readMoved(await readMovedNames(deps.files));
+    const moves = readMoved(await readMovedTable(d, deps.files));
     const defName = moves.definition(agent.definition);
     // An agent whose definition's name moved keeps the working folder kept under its old name where none stands under the new (4.42).
     const ownDefinition = async (): Promise<string> => {
       const disk = chatDiskOf(loc);
       if (disk === null) return defName;
       const folderOf = (def: string) => join(disk, WORKSPACE_FOLDER, AGENTS_WORKSPACE, def.replace(/[^A-Za-z0-9_-]/g, "-"));
-      if (await stat(folderOf(defName)).then((s) => s.isDirectory(), () => false)) return defName;
+      if ((await d.info(folderOf(defName)))?.kind === "directory") return defName;
       for (const old of moves.formerly(defName)) {
-        if (await stat(folderOf(old)).then((s) => s.isDirectory(), () => false)) return old;
+        if ((await d.info(folderOf(old)))?.kind === "directory") return old;
       }
       return defName;
     };
@@ -350,7 +404,7 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
   }
 
   async function disk(scope: RunScope, view: string): Promise<string | null> {
-    const lookup = await locate(location(scope), view);
+    const lookup = await locate(location(scope), view, d);
     return lookup.ok ? lookup.at.disk : null;
   }
 
@@ -360,7 +414,7 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
     if (!lookup.ok) return await refusal(scope, lookup.path, lookup.reason, undefined);
     const at = lookup.at;
     // A find that names no limit gives at most the user's setting; one that names a limit gets that many, `Infinity` every hit. The port can't tell an agent's find from RPE's or RPH's own, which list a turn's folder or a chat's sessions whole, and RPH holds a limit an agent names to the user's `tools.perCall` before it asks.
-    const settings = await treeSettingsOf(loc);
+    const settings = await readTreeSettings(d, loc);
     const limit = query.limit ?? settings.findLimit;
     const hits: FileHit[] = [];
     if (limit <= 0) return { status: "found", hits };
@@ -379,18 +433,18 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
 
     if (query.by === "list") {
       if (at.is === "file" && at.disk !== null) {
-        const hit = await fileHit(at.level, at.rest, at.disk);
-        return found(hit === null ? [] : [hit]);
+        const size = at.size ?? (await d.info(at.disk))?.size;
+        return found(size === undefined ? [] : [fileHit(at.level, at.rest, size)]);
       }
       if (at.is === "folder" && at.disk !== null) {
-        for await (const e of walk(loc, at.level, at.rest, at.disk, query.depth ?? 1)) {
+        for await (const e of walk(loc, at.level, at.rest, at.disk, query.depth ?? 1, d)) {
           if (hits.length >= room) break;
           if (e.folder) {
             hits.push({ path: viewPath(at.level, e.rest), type: "folder", level: at.level, kind: kindOf(at.level, e.rest) });
             continue;
           }
-          const hit = await fileHit(at.level, e.rest, e.disk);
-          if (hit !== null) hits.push(hit);
+          const size = e.bytes ?? (await d.info(e.disk))?.size;
+          if (size !== undefined) hits.push(fileHit(at.level, e.rest, size));
         }
       }
       // The root shows where the other levels are mounted.
@@ -405,11 +459,11 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
 
     if (query.by === "glob") {
       const glob = new Bun.Glob(query.pattern);
-      for await (const f of filesAt(loc, within)) {
+      for await (const f of filesAt(loc, within, d)) {
         if (hits.length >= room) break;
         if (!glob.match(below(at, f.rest))) continue;
-        const hit = await fileHit(at.level, f.rest, f.disk);
-        if (hit !== null) hits.push(hit);
+        const size = f.bytes ?? (await d.info(f.disk))?.size;
+        if (size !== undefined) hits.push(fileHit(at.level, f.rest, size));
       }
       return found(hits);
     }
@@ -424,26 +478,28 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
     let large = 0;
     const cutLines = new Set<FileHit>();
     let late = false;
-    files: for await (const f of filesAt(loc, within)) {
+    files: for await (const f of filesAt(loc, within, d)) {
       if (hits.length >= room) break;
       if (performance.now() >= stopAt) {
         late = true;
         break;
       }
       if (only !== undefined && !only.match(below(at, f.rest))) continue;
-      // A file renamed away since the listing, as a temporary file of an atomic write is, is passed over.
-      let bytes: number;
-      let data: Buffer;
-      try {
-        bytes = (await stat(f.disk)).size;
-        if (bytes > grepBytes) {
-          large += 1;
-          continue;
-        }
-        data = await readFile(f.disk);
-      } catch (error) {
-        if (isMissing(error)) continue;
-        throw error;
+      const knownBytes = f.bytes ?? (await d.info(f.disk))?.size;
+      if (knownBytes === undefined) continue;
+      if (knownBytes > grepBytes) {
+        large += 1;
+        continue;
+      }
+      // Read, then looked at again from the tree's folder with no link followed: a file reached through a folder swapped for a link since the walk listed it is another file than the one that path names, and is passed over.
+      const read = await d.opened(f.disk);
+      if (read === undefined || read === "other") continue;
+      const now = await lookAgain(d, loc, at.level, f.rest);
+      if (now.is !== "file" || !sameFile(now.info, read.info)) continue;
+      const data = read.data;
+      if (data.byteLength > grepBytes) {
+        large += 1;
+        continue;
       }
       if (data.includes(0)) continue;
       const left = stopAt - performance.now();
@@ -451,8 +507,9 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
         late = true;
         break;
       }
+      const bytes = data.byteLength;
       // The pattern runs on a thread the pool ends when the time is out, even inside one line; without a pool, where it is, between lines.
-      const ask = { text: data.toString("utf8"), source: pattern.source, flags: pattern.flags, lineChars: grepLineChars, most: room - hits.length };
+      const ask = { text: textOf(data), source: pattern.source, flags: pattern.flags, lineChars: grepLineChars, most: room - hits.length };
       let tested: GrepLines;
       try {
         tested = deps.workers === undefined ? grepLines({ ...ask, until: stopAt }) : await deps.workers.run("grepLines", ask, [], { timeoutMs: Math.ceil(left) });
@@ -479,7 +536,85 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
     });
   }
 
+  /**
+   * Pi's watch over targets of the view, each target found as a read finds it (refused where a read
+   * is), and its reports told back as view paths: a path below a target by its target's path and the
+   * names below it; at a level's top, only a name the view holds there (`topRule`), or held there
+   * when it was last seen and now gone. Reports are told in the order they came.
+   */
+  async function watch(scope: Scope | UserScope, targets: readonly WatchTarget[], onChange: (change: FileChange) => void): Promise<FileWatcher | Refused> {
+    const loc = location(scope);
+    const mapped: {
+      level: LayerLevel;
+      rest: string[];
+      disk: string;
+      recursive: boolean;
+      exclude?: WatchTarget["exclude"];
+      top?: { allow: (entry: FileInfo) => Promise<boolean>; seen: Set<string> };
+    }[] = [];
+    for (const target of targets) {
+      const lookup = await lookupIn(scope, loc, target.path);
+      if (!lookup.ok) return refusal(scope, lookup.path, lookup.reason, undefined);
+      const at = lookup.at;
+      if (at.disk === null) continue;
+      const allow = at.rest.length === 0 ? await topRule(loc, at.level, d) : null;
+      const seen = new Set<string>();
+      if (allow !== null) {
+        for (const entry of (await d.list(at.disk)) ?? []) {
+          if (entry.kind !== "symlink" && !isOsDropping(entry.name) && (await allow(entry))) seen.add(entry.name);
+        }
+      }
+      mapped.push({
+        level: at.level,
+        rest: at.rest,
+        disk: at.disk,
+        recursive: target.recursive === true,
+        ...(target.exclude !== undefined ? { exclude: target.exclude } : {}),
+        ...(allow !== null ? { top: { allow, seen } } : {}),
+      });
+    }
+    /** A reported path of the disk as the view's path; none where the view does not hold it. */
+    const viewOf = async (path: string): Promise<string | undefined> => {
+      const target = mapped.filter((m) => path === m.disk || path.startsWith(`${m.disk}${sep}`)).sort((a, b) => b.disk.length - a.disk.length)[0];
+      if (target === undefined) return undefined;
+      const below = path === target.disk ? [] : relative(target.disk, path).split(sep);
+      if (below.some((seg) => isOsDropping(seg))) return undefined;
+      const name = below[0];
+      if (target.top !== undefined && name !== undefined) {
+        let now: FileInfo | undefined;
+        try {
+          now = await d.info(join(target.disk, name));
+        } catch (error) {
+          if (error instanceof FileError && error.code === "invalid") return undefined;
+          throw error;
+        }
+        if (now === undefined) {
+          if (!target.top.seen.delete(name)) return undefined;
+        } else if (now.kind !== "symlink" && (await target.top.allow(now))) target.top.seen.add(name);
+        else return undefined;
+      } else if (below.length > 0 && (await d.look(target.disk, below)).is === "link") {
+        return undefined;
+      }
+      return viewPath(target.level, [...target.rest, ...below]);
+    };
+    let told = Promise.resolve();
+    return d.watch(
+      mapped.map((m) => ({ path: m.disk, recursive: m.recursive, ...(m.exclude !== undefined ? { exclude: m.exclude } : {}) })),
+      (change) => {
+        told = told
+          .then(async () => {
+            if (change.kind !== "paths") return onChange(change);
+            const paths = [...new Set((await Promise.all(change.paths.map(viewOf))).filter((p): p is string => p !== undefined))].sort();
+            if (paths.length > 0) onChange({ kind: "paths", paths });
+          })
+          .catch(() => onChange({ kind: "overflow" }));
+      },
+    );
+  }
+
   return {
+    disk: d,
+
     async layers(scope) {
       check(scope);
       // With no chat in view, the two levels every chat shares, under the same mounts.
@@ -490,7 +625,7 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
 
     async moved(scope) {
       check(scope);
-      return await readMovedNames(deps.files);
+      return await readMovedTable(d, deps.files);
     },
 
     ...(deps.carried === undefined
@@ -508,20 +643,23 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
       const at = lookup.at;
       if (at.is === "none" || at.disk === null) return { status: "missing", path: at.path };
       if (at.is === "folder") return { status: "missing", path: at.path, folder: true };
-      const info = await stat(at.disk);
       if (range === undefined) {
-        const data = await readFile(at.disk);
-        const part = cut(data.toString("utf8"), range);
-        return { status: "read", path: at.path, level: at.level, kind: at.kind, text: part.text, start: part.start, end: part.end, lines: part.lines, bytes: data.byteLength, hash: sha256(data), modified: info.mtimeMs };
+        const data = await bytesOf(d, { ...at, disk: at.disk });
+        if (data === undefined) return { status: "missing", path: at.path };
+        if (data === "other") return await refusal(scope, at.path, "link", undefined);
+        const part = cut(textOf(data), range);
+        return { status: "read", path: at.path, level: at.level, kind: at.kind, text: part.text, start: part.start, end: part.end, lines: part.lines, bytes: data.byteLength, hash: sha256(data), modified: at.modified ?? 0 };
       }
       // A range is read as a stream: the file's size, lines and hash come from what RPE kept of it, or from one pass over it that keeps them, never from holding it whole.
       const start = range.start ?? 1;
       if (!Number.isInteger(start) || start < 1) throw new RangeError(`A range starts at line 1 or later, not ${start}.`);
       if (range.end !== undefined && !Number.isInteger(range.end)) throw new RangeError(`A range ends at a whole line, not ${range.end}.`);
+      const info = at.info ?? (await d.info(at.disk));
+      if (info === undefined || info.kind !== "file") return { status: "missing", path: at.path };
       const state = running.valid(at.disk, info) ?? (await running.seed(at.disk));
       const lines = linesOf(state);
       const end = Math.min(range.end ?? lines, lines);
-      const part = end < start ? { text: "" } : await scan(at.disk, start, end - start + 1, { early: true });
+      const part = end < start ? { text: "" } : await scan(at.disk, start, end - start + 1, { early: true, host: d });
       return { status: "read", path: at.path, level: at.level, kind: at.kind, text: part.text, start, end: end < start ? start - 1 : end, lines, bytes: state.bytes, hash: state.hash.copy().digest("hex"), modified: state.mtimeMs };
     },
 
@@ -531,9 +669,9 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
       const at = lookup.at;
       if (at.is === "none" || at.disk === null) return { status: "missing", path: at.path };
       if (at.is === "folder") return { status: "missing", path: at.path, folder: true };
-      const info = await stat(at.disk);
-      const raw = await readFile(at.disk);
-      const all = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+      const all = await bytesOf(d, { ...at, disk: at.disk });
+      if (all === undefined) return { status: "missing", path: at.path };
+      if (all === "other") return await refusal(scope, at.path, "link", undefined);
       const data =
         span === undefined
           ? all
@@ -541,55 +679,61 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
               Math.max(0, Math.min(span.offset, all.byteLength)),
               Math.max(0, Math.min(span.offset + Math.max(0, span.length), all.byteLength)),
             );
-      return { status: "bytes", path: at.path, level: at.level, kind: at.kind, data, size: all.byteLength, hash: sha256(all), modified: info.mtimeMs };
+      return { status: "bytes", path: at.path, level: at.level, kind: at.kind, data: new Uint8Array(data), size: all.byteLength, hash: sha256(all), modified: at.modified ?? 0 };
     },
 
     find,
 
-    async write(scope, path, op, by) {
-      const { loc, lookup } = await lookupToWrite(scope, path);
-      if (!lookup.ok) return await refusal(scope, lookup.path, lookup.reason, by);
-      const run = runOf(scope);
-      let writerPlaces: Places | undefined;
-      if (by === "owner") {
-        // The owner's own press writes the chat's config file or the global one; with no chat in view, the global one alone. Never journaled.
-        const reason = lookup.at.disk === null ? "outside" : !namesChat(scope) && lookup.at.level !== "global" ? "mounted" : ownerRefusalFor(lookup.at);
-        if (reason !== undefined || lookup.at.disk === null) return await refusal(scope, lookup.at.path, reason ?? "outside", by);
-      } else {
-        // With no chat in view, what is found is a level every chat shares: no one's to write through the port; save a job's own notes and session folder.
-        if (run === undefined || (!namesChat(run) && lookup.at.level !== "chat")) return await refusal(scope, lookup.at.path, "mounted", by);
-        writerPlaces = await places(run, typeof by === "object" ? by : undefined);
-        const reason = lookup.at.disk === null ? "outside" : refusalFor(lookup.at, writableFor(writerPlaces, by));
-        if (reason !== undefined || lookup.at.disk === null) return await refusal(scope, lookup.at.path, reason ?? "outside", by);
-      }
-      // One queue for each file on disk, however its path is spelt: a disk that folds case or Unicode holds `a.md` and `A.md` as one.
-      return oneFileAtATime(await fileKey(deps.files, lookup.at.disk), async () => {
-        // Found again in this file's turn, so a write that waited sees what the one before it left.
-        const again = await locate(loc, path);
-        if (!again.ok) return await refusal(scope, again.path, again.reason, by);
-        if (again.at.disk === null) return await refusal(scope, again.at.path, "outside", by);
-        const before = await sizeOfFile(again.at.disk);
-        // Every write of an agent in a turn is recorded against `run.turn`, save what RPH keeps under the agent's own `cache/` (4.50).
-        const inOwnCache = writerPlaces?.own !== undefined && again.at.path.startsWith(`${writerPlaces.own}${OWN_CACHE}`);
-        const recorded = by !== "harness" && by !== "owner" && run !== undefined && namesChat(run) && run.turn !== undefined && !inOwnCache;
-        const { result, oldBytes, afterBytes } = await apply({ ...again.at, disk: again.at.disk }, op, running, recorded);
-        if (result.status === "written" && again.at.level === "chat" && run !== undefined && namesChat(run)) {
-          await deps.chats.grew(run.user, run.chat, areaOf(again.at.rest), result.bytes - before);
-          await wroteAt(loc, again.at.rest);
+    watch,
+
+    write(scope, path, op, by) {
+      // The write takes its place as it is asked, before its file is found, so the writes of one file run in the order asked.
+      return d.inOrder(async (place) => {
+        const { loc, lookup } = await lookupToWrite(scope, path);
+        if (!lookup.ok) return await refusal(scope, lookup.path, lookup.reason, by);
+        const run = runOf(scope);
+        let writerPlaces: Places | undefined;
+        if (by === "owner") {
+          // The owner's own press writes the chat's config file or the global one; with no chat in view, the global one alone. Never journaled.
+          const reason = lookup.at.disk === null ? "outside" : !namesChat(scope) && lookup.at.level !== "global" ? "mounted" : ownerRefusalFor(lookup.at);
+          if (reason !== undefined || lookup.at.disk === null) return await refusal(scope, lookup.at.path, reason ?? "outside", by);
+        } else {
+          // With no chat in view, what is found is a level every chat shares: no one's to write through the port; save a job's own notes and session folder.
+          if (run === undefined || (!namesChat(run) && lookup.at.level !== "chat")) return await refusal(scope, lookup.at.path, "mounted", by);
+          writerPlaces = await places(run, typeof by === "object" ? by : undefined);
+          const reason = lookup.at.disk === null ? "outside" : refusalFor(lookup.at, writableFor(writerPlaces, by));
+          if (reason !== undefined || lookup.at.disk === null) return await refusal(scope, lookup.at.path, reason ?? "outside", by);
         }
-        if (result.status === "written" && recorded && run !== undefined && namesChat(run) && run.turn !== undefined) {
-          const { user, chat, turn } = run;
-          const oldEnc = encodeBytes(oldBytes);
-          const afterEnc = encodeBytes(afterBytes);
-          await deps.writes.run((db) => {
-            const row = db.run(
-              "INSERT INTO note_version (user, chat, turn, agent, path, before, after, text, at, before_b64, text_b64) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-              [user, chat, turn, JSON.stringify(by), result.path, oldEnc.text, result.hash, afterEnc.text, deps.now(), oldEnc.b64, afterEnc.b64],
-            );
-            db.run("INSERT INTO tree_applied (user, chat, write_id) VALUES (?, ?, ?)", [user, chat, Number(row.lastInsertRowid)]);
-          }, "recording an agent's write");
-        }
-        return result;
+        // One queue for each file on disk, however its path is spelt: a disk that folds case or Unicode holds `a.md` and `A.md` as one even before creation.
+        const queueKey = lookup.at.is === "none" ? await fileKey(deps.files, lookup.at.disk, d) : lookup.at.disk;
+        return place.one(queueKey, async () => {
+          // Found again in this file's turn, so a write that waited sees what the one before it left.
+          const again = await locate(loc, path, d);
+          if (!again.ok) return await refusal(scope, again.path, again.reason, by);
+          if (again.at.disk === null) return await refusal(scope, again.at.path, "outside", by);
+          const before = again.at.size ?? 0;
+          // Every write of an agent in a turn is recorded against `run.turn`, save what RPH keeps under the agent's own `cache/` (4.50).
+          const inOwnCache = writerPlaces?.own !== undefined && again.at.path.startsWith(`${writerPlaces.own}${OWN_CACHE}`);
+          const recorded = by !== "harness" && by !== "owner" && run !== undefined && namesChat(run) && run.turn !== undefined && !inOwnCache;
+          const { result, oldBytes, afterBytes } = await apply(d, { ...again.at, disk: again.at.disk }, op, running, recorded);
+          if (result.status === "written" && again.at.level === "chat" && run !== undefined && namesChat(run)) {
+            await deps.chats.grew(run.user, run.chat, areaOf(again.at.rest), result.bytes - before);
+            await wroteAt(loc, again.at.rest);
+          }
+          if (result.status === "written" && recorded && run !== undefined && namesChat(run) && run.turn !== undefined) {
+            const { user, chat, turn } = run;
+            const oldEnc = encodeBytes(oldBytes);
+            const afterEnc = encodeBytes(afterBytes);
+            await deps.writes.run((db) => {
+              const row = db.run(
+                "INSERT INTO note_version (user, chat, turn, agent, path, before, after, text, at, before_b64, text_b64) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [user, chat, turn, JSON.stringify(by), result.path, oldEnc.text, result.hash, afterEnc.text, deps.now(), oldEnc.b64, afterEnc.b64],
+              );
+              db.run("INSERT INTO tree_applied (user, chat, write_id) VALUES (?, ?, ?)", [user, chat, Number(row.lastInsertRowid)]);
+            }, "recording an agent's write");
+          }
+          return result;
+        });
       });
     },
 
@@ -602,22 +746,25 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
       return await disk(scope, (await places(scope)).session);
     },
 
-    async update(scope, path, change) {
-      const { loc, lookup } = await lookupToWrite(scope, path);
-      if (!lookup.ok) return await refusal(scope, lookup.path, lookup.reason, "harness");
-      const reason = lookup.at.disk === null ? "outside" : refusalFor(lookup.at, writableFor(await places(scope), "harness"));
-      if (reason !== undefined || lookup.at.disk === null) return await refusal(scope, lookup.at.path, reason ?? "outside", "harness");
-      return oneFileAtATime(await fileKey(deps.files, lookup.at.disk), async () => {
-        const again = await locate(loc, path);
-        if (!again.ok) return await refusal(scope, again.path, again.reason, "harness");
-        if (again.at.disk === null) return await refusal(scope, again.at.path, "outside", "harness");
-        const old = again.at.is === "file" ? await readFile(again.at.disk, "utf8") : null;
-        const before = await sizeOfFile(again.at.disk);
-        const { result } = await apply({ ...again.at, disk: again.at.disk }, { op: "write", text: change(old) }, running, false);
-        if (result.status !== "written") throw new Error(`${again.at.path} could not be changed (${result.reason}).`);
-        await deps.chats.grew(scope.user, scope.chat, areaOf(again.at.rest), result.bytes - before);
-        await wroteAt(loc, again.at.rest);
-        return result;
+    update(scope, path, change) {
+      return d.inOrder(async (place) => {
+        const { loc, lookup } = await lookupToWrite(scope, path);
+        if (!lookup.ok) return await refusal(scope, lookup.path, lookup.reason, "harness");
+        const reason = lookup.at.disk === null ? "outside" : refusalFor(lookup.at, writableFor(await places(scope), "harness"));
+        if (reason !== undefined || lookup.at.disk === null) return await refusal(scope, lookup.at.path, reason ?? "outside", "harness");
+        const queueKey = lookup.at.is === "none" ? await fileKey(deps.files, lookup.at.disk, d) : lookup.at.disk;
+        return place.one(queueKey, async () => {
+          const again = await locate(loc, path, d);
+          if (!again.ok) return await refusal(scope, again.path, again.reason, "harness");
+          if (again.at.disk === null) return await refusal(scope, again.at.path, "outside", "harness");
+          const old = again.at.is === "file" ? ((await d.text(again.at.disk)) ?? null) : null;
+          const before = again.at.size ?? 0;
+          const { result } = await apply(d, { ...again.at, disk: again.at.disk }, { op: "write", text: change(old) }, running, false);
+          if (result.status !== "written") throw new Error(`${again.at.path} could not be changed (${result.reason}).`);
+          await deps.chats.grew(scope.user, scope.chat, areaOf(again.at.rest), result.bytes - before);
+          await wroteAt(loc, again.at.rest);
+          return result;
+        });
       });
     },
   };

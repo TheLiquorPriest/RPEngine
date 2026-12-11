@@ -7,6 +7,7 @@ import type { Database } from "bun:sqlite";
 import { mkdir, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { LayerLevel, Scope } from "rp-harness/contract";
+import type { ExecutionEnv, HostDisk } from "rp-harness/helpers";
 import type { KitFile, KitSeed } from "rp-harness/testing/kit";
 import { openDatabase, WriteQueue } from "../../src/app/database";
 import { migrate, Migrations } from "../../src/app/migrations";
@@ -46,7 +47,7 @@ async function put(folder: string, path: string, text: string): Promise<void> {
  * `rpe`. Opening the same place again keeps what is there (the chat's folders, every file, the
  * shipped folders as a test left them) and lays the shipped level out again.
  */
-export async function layTree(seed: KitSeed, place: string, options: { rpe?: readonly KitFile[]; sources?: { rph: string; rpe: string } } = {}): Promise<LaidTree> {
+export async function layTree(seed: KitSeed, place: string, options: { rpe?: readonly KitFile[]; sources?: { rph: string; rpe: string }; disk?: HostDisk; env?: ExecutionEnv } = {}): Promise<LaidTree> {
   const files = join(place, "files");
   const scratch = join(place, "scratch");
   const own = { rph: join(place, "shipped-rph"), rpe: join(place, "shipped-rpe") };
@@ -85,6 +86,8 @@ export async function layTree(seed: KitSeed, place: string, options: { rpe?: rea
     turnFolder: async (scope: Scope) => (scope.turn === undefined ? null : turnFolderName(1, scope.turn)),
     writes,
     now: () => ++clock,
+    ...(options.disk !== undefined ? { disk: options.disk } : {}),
+    ...(options.env !== undefined ? { env: options.env } : {}),
   });
   return {
     files,
