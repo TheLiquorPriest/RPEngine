@@ -415,6 +415,24 @@ export interface BootstrapStartShown {
   caps: ({ key: string; value: number | null })[];
 }
 
+/** The chat's places that could be built further and its active `worldState.buildFurther` setting. */
+export interface BuildFurtherListReply {
+  mode: "weighed" | "all" | "asked";
+  places: BuildFurtherPlaceShown[];
+}
+
+/** One place that could be built further on the World page ('Could be built further'), with its parent and whether a build-further job is ready, held for an active turn, or running. */
+export interface BuildFurtherPlaceShown {
+  ref: string;
+  id: string;
+  name: string;
+  parent: string | null;
+  parentName: string | null;
+  status: "ready" | "held" | "running";
+  heldForTurn: string | null;
+  job: string | null;
+}
+
 /** A job Build ran or runs: its id, its kind, its world, where it stands, how far it is, the words it ended with, its result so far or at the end, the input it was given and when it last changed. */
 export interface BuildJob {
   /** The job's id. */
@@ -1217,6 +1235,12 @@ export interface DefinitionSkill {
   from: { by: "setting"; entry: string; level: LayerLevel; path: string; line?: number } | { by: "header"; entry: string; level: LayerLevel; path: string; line?: number } | { by: "default" };
   rules: ({ name: string; path: string; level: LayerLevel; trigger: "always" | "pattern" | "question" | "moment" | "command" | "interval" })[];
   phases: { workflow: string; phase: string; path: string; level: LayerLevel }[];
+}
+
+/** The Clerk `for: "deliver"` job(s) started for one or all outstanding Promises on the World page. */
+export interface DeliverPromisesReply {
+  jobs: JobRow[];
+  promises: { ref: string; id: string; name: string }[];
 }
 
 /** One line of a difference between two texts: in both, only in the second, or only in the first. */
@@ -2285,6 +2309,12 @@ export interface LaneShown {
 /** A level of the agents' tree: what ships, the user's own, a character's, a chat's. */
 export type LayerLevel = "shipped" | "global" | "character" | "chat";
 
+/** Result of pressing Leave it on a place in 'Could be built further': the place is dismissed from the list. */
+export interface LeaveBuildFurtherReply {
+  left: boolean;
+  place: { ref: string; id: string; name: string };
+}
+
 /** One beat (or `end`) of a turn's outline, read from the window `turn.outlineWindow` names: its part name, first line as written, beat mark, weighty flag, people keys only, lock/version, hour and spot. */
 export interface LedgerBeat {
   part: string;
@@ -2299,12 +2329,15 @@ export interface LedgerBeat {
   spot: string | null;
 }
 
-/** One engine fault line recorded via `friction` (seam for 4.70). */
+/** One engine fault line recorded via `friction` (`4.01-means.md` §4.11, task 4.70 (c)). */
 export interface LedgerFault {
+  id?: string;
   surface: string;
   needed: string;
+  instead?: string;
   doneInPlace: string;
   by: string;
+  at?: number;
 }
 
 /** A beat's hour read from `turn.hoursWindow` or recorded on the ledger. */
@@ -5081,6 +5114,14 @@ export interface StandingShown {
   atWork?: { run: string; key: string; agent: string; agentLane?: string; tier?: string; state: "working" | "waiting" | "listening" | "paused"; stretch: string; since: number; waiting?: RunWait };
 }
 
+/** Result of pressing Build further on the World page: either the Clerk `for: "build-further"` job started, or `held: true` while a turn is currently at play in that place. */
+export interface StartBuildFurtherReply {
+  held: boolean;
+  heldForTurn: string | null;
+  job: JobRow | null;
+  place: { ref: string; id: string; name: string };
+}
+
 /** That RPE answers here, its build, and the address of the Lumiverse it belongs to (null where it is set to none): nothing more, so a client sends a saved sign-in only to its own RPE. */
 export interface Status {
   name: "rpe";
@@ -5328,6 +5369,12 @@ export type StretchCause = { run: string; turn?: string; job?: string } | { owne
 
 /** How a stretch of a standing session ended, or that it is still at work. */
 export type StretchStatus = "working" | "done" | "asked" | "limit" | "stopped" | "failed" | "cut";
+
+/** Result of striking one engine fault line from a turn's ledger. */
+export interface StrikeFaultReply {
+  struck: boolean;
+  fault: string;
+}
 
 /** The text as accepted, when it was edited, and the level it is written at (absent: the file's own). */
 export interface SuggestionAcceptAsk {
@@ -6605,6 +6652,28 @@ export interface WorldOverviewReply {
   tokens: number;
   budget: number;
   missing: "no_turn" | "no_layout" | null;
+}
+
+/** One outstanding Promise on the World page ('Promised, and not yet built'): what it is, what is settled and owed, which turn made it, when it was promised, who stands in or on it now, and any begun/confirm/failure status. */
+export interface WorldPromiseShown {
+  ref: string;
+  id: string;
+  name: string;
+  what: string;
+  settled: string[];
+  owed: string[];
+  turn: string;
+  n: number;
+  at: number;
+  stands: string[];
+  begun: boolean;
+  waitingConfirm: boolean;
+  error?: string;
+}
+
+/** The chat's outstanding Promises, oldest first, for the World page's 'Promised, and not yet built' list. */
+export interface WorldPromisesReply {
+  promises: WorldPromiseShown[];
 }
 
 /** A world at a revision: its document, which revision that is, how each revision became head, and what the packs give the editors (the kinds and relations they bring and the formula functions). */
@@ -8392,6 +8461,16 @@ export interface ApiRoutes {
     long: false;
     joined: true;
   };
+  /** Strikes one engine fault line recorded via `friction` from a turn's ledger on the user's word. */
+  "POST /api/v1/chats/:chat/turns/:turn/faults/:fault/strike": {
+    params: { chat: string; turn: string; fault: string };
+    query: Record<string, never>;
+    body: undefined;
+    reply: StrikeFaultReply;
+    paged: false;
+    long: false;
+    joined: true;
+  };
   /** The whole of a turn's folder, every level down, each entry with its size; none for a turn that has no folder. */
   "GET /api/v1/chats/:chat/turns/:turn/files": {
     params: { chat: string; turn: string };
@@ -8442,7 +8521,7 @@ export interface ApiRoutes {
     long: false;
     joined: true;
   };
-  /** One turn's structured ledger alone, with no trace embedded: message, outline from `turn.outlineWindow`, pieces tagged with the turn, deduplicated usage, inter-session speech, reply parts, beat hours and spots, owed items resolved against the chat's path, and promises read from the store. */
+  /** One turn's structured ledger alone, with no trace embedded: message, outline from `turn.outlineWindow`, pieces tagged with the turn, deduplicated usage, inter-session speech, reply parts, beat hours and spots, owed items resolved against the chat's path, promises read from the store, and engine fault lines. */
   "GET /api/v1/chats/:chat/turns/:turn/ledger": {
     params: { chat: string; turn: string };
     query: Record<string, never>;
@@ -8642,6 +8721,36 @@ export interface ApiRoutes {
     long: false;
     joined: true;
   };
+  /** Lists places that could be built further for the World page's 'Could be built further' section, along with the chat's `worldState.buildFurther` setting. */
+  "GET /api/v1/chats/:chat/world/build-further": {
+    params: { chat: string };
+    query: Record<string, never>;
+    body: undefined;
+    reply: BuildFurtherListReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Starts a Clerk `for: "build-further"` job for one place (tied to no turn), or holds it until an active turn playing in that place releases its reply. */
+  "POST /api/v1/chats/:chat/world/build-further": {
+    params: { chat: string };
+    query: Record<string, never>;
+    body: { place: string };
+    reply: StartBuildFurtherReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Marks a place dismissed ('Leave it') so it leaves the World page's 'Could be built further' list. */
+  "POST /api/v1/chats/:chat/world/build-further/leave": {
+    params: { chat: string };
+    query: Record<string, never>;
+    body: { place: string };
+    reply: LeaveBuildFurtherReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
   /** Starts the Clerk job for the World page's Check the books (`for: "books"`, as his own job tied to no turn): goes over each party's postings against what the story told and proposes each correction without posting anything. */
   "POST /api/v1/chats/:chat/world/check-books": {
     params: { chat: string };
@@ -8661,6 +8770,26 @@ export interface ApiRoutes {
     paged: true;
     long: false;
     joined: true;
+  };
+  /** Lists the chat's outstanding Promises, oldest first, for the World page's 'Promised, and not yet built' section. */
+  "GET /api/v1/chats/:chat/world/promises": {
+    params: { chat: string };
+    query: Record<string, never>;
+    body: undefined;
+    reply: WorldPromisesReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Starts Clerk `for: "deliver"` job(s) (tied to no turn, user's own) for one named Promise or all outstanding Promises oldest first, as the World page's Deliver now press does. */
+  "POST /api/v1/chats/:chat/world/promises/deliver": {
+    params: { chat: string };
+    query: Record<string, never>;
+    body: { name?: string; all?: boolean };
+    reply: DeliverPromisesReply;
+    paged: false;
+    long: false;
+    joined: false;
   };
   /** Find things in the chat's world by words, for the World page's Browse: the same search `world_search` runs (people, things, places and groups by their names, other names, kind, description, facts and the agents' lines on them, from the chat's state index; quests by their names, objectives and stages), best first, at the chat's head or at a turn. It holds everything, secrets included. */
   "GET /api/v1/chats/:chat/world/search": {

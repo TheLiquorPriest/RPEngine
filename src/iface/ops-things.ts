@@ -30,7 +30,7 @@ import { isThing, possessorOf, restOf, spotOf, supportOf } from "../engine/thing
 import { thingTypes } from "../engine/thing-view";
 import { chatDraftOf, draftEvent } from "../engine/world-draft";
 import { bestiaryOf, bestiaryRow } from "./bestiary";
-import { find, findOptional, isUnread, itemOptions, named, notAs, notOneOf, type OpContext, type OpDef, refusedAs, textArg, type Unread, unknownFields } from "./ops";
+import { find, findOptional, isUnread, itemOptions, named, notAs, notOneOf, type OpContext, type OpDef, protectedByBuildFurther, refusedAs, textArg, type Unread, unknownFields } from "./ops";
 import { hasWhere, whereEvent } from "./map/record";
 import { nearestOf, type Found, type Want } from "./reading";
 import { PROVENANCE_PROPERTIES } from "./source";
@@ -259,6 +259,8 @@ const move: OpDef = {
       company.push({ found: r, where: entry ?? {} });
     }
     for (const [i, one] of [{ found: who, where: o.args }, ...company].entries()) {
+      const guarded = protectedByBuildFurther(o, one.found.id);
+      if (guarded) return guarded;
       const failed = isThing(o.draft.w.ctx, one.found.id) ? putThing(o, one.found.id, { place: to.id }, textArg(o.args, "why") ?? "") : movePerson(o, one.found.id, to.id, i > 0);
       if (failed) return failed;
     }
@@ -304,6 +306,8 @@ const place: OpDef = {
     const asked: Spot | Support | null = on ? { on: on.id } : by ? { in: by.id } : at ? { place: at.id } : null;
     const what = find(o, "what", "entity");
     if (isUnread(what)) return what;
+    const guarded = protectedByBuildFurther(o, what.id);
+    if (guarded) return guarded;
     const here = placeOfEntity(w.state, what.id);
     if (!isThing(w.ctx, what.id) && on) {
       // Someone on something: where it is, as it goes.
@@ -352,6 +356,8 @@ const give: OpDef = {
     const from = w.events.length;
     const what = find(o, "what", "thing");
     if (isUnread(what)) return what;
+    const guarded = protectedByBuildFurther(o, what.id);
+    if (guarded) return guarded;
     const to = find(o, "to", "person");
     // Something that is no person is not given to: the answer names the operation that puts a thing in a holder.
     if (isUnread(to)) return to.line === "unknown" && to.fields.other !== "" ? { ...to, line: "use_store" } : to;
@@ -393,6 +399,8 @@ const wear: OpDef = {
     const from = w.events.length;
     const what = find(o, "what", "thing");
     if (isUnread(what)) return what;
+    const guarded = protectedByBuildFurther(o, what.id);
+    if (guarded) return guarded;
     const who = find(o, "who", "person");
     if (isUnread(who)) return who;
     const slot = slotOf(textArg(o.args, "slot"));
@@ -449,6 +457,8 @@ const store: OpDef = {
     const target: Spot | null = into === undefined ? null : isPlace ? { place: into.id } : { in: into.id };
     const what = find(o, "what", "entity");
     if (isUnread(what)) return what;
+    const guarded = protectedByBuildFurther(o, what.id);
+    if (guarded) return guarded;
     const why = textArg(o.args, "why") ?? "";
     if (away) {
       const to = putAwaySpot(w.ctx, what.id);

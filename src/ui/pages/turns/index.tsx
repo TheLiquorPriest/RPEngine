@@ -758,6 +758,17 @@ export function TurnPage(props: { chat: string; turn: string }) {
       );
   };
 
+  const strikeFault = (faultId: string): void => {
+    setControlMessage(null);
+    app.client
+      .call("POST /api/v1/chats/:chat/turns/:turn/faults/:fault/strike", { chat, turn, fault: faultId })
+      .then(replyOf)
+      .then(
+        () => setReads((n) => n + 1),
+        (error: unknown) => setControlMessage(errorWords(error)),
+      );
+  };
+
   const back = (): void => app.go({ page: "turns", chat });
   if (ledger === null) {
     return (
@@ -799,6 +810,7 @@ export function TurnPage(props: { chat: string; turn: string }) {
       onStartMend={(id, initial) => setMendingImprovised({ id, text: initial })}
       onChangeMend={(text) => setMendingImprovised((prev) => (prev === null ? null : { ...prev, text }))}
       onCancelMend={() => setMendingImprovised(null)}
+      onStrikeFault={strikeFault}
       stopping={stopping}
       pausing={pausing}
       stoppingOwed={stoppingOwed}

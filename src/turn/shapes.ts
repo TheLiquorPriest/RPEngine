@@ -710,8 +710,14 @@ const ledgerOverwrittenLater = shape.named(
 
 const ledgerFault = shape.named(
   "LedgerFault",
-  "One engine fault line recorded via `friction` (seam for 4.70).",
-  shape.object({ surface: T, needed: T, doneInPlace: T, by: T }),
+  "One engine fault line recorded via `friction` (`4.01-means.md` §4.11, task 4.70 (c)).",
+  shape.object({ id: opt(T), surface: T, needed: T, instead: opt(T), doneInPlace: T, by: T, at: opt(N) }),
+);
+
+export const strikeFaultReply = shape.named(
+  "StrikeFaultReply",
+  "Result of striking one engine fault line from a turn's ledger.",
+  shape.object({ struck: shape.yesNo(), fault: T }),
 );
 
 const ledgerNameEntry = shape.named(

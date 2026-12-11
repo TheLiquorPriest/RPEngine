@@ -255,12 +255,15 @@ export interface LedgerOverwrittenLater {
   what: string;
 }
 
-/** One engine fault line recorded via `friction` (seam for 4.70). */
+/** One engine fault line recorded via `friction` (`4.01-means.md` §4.11, task 4.70 (c)). */
 export interface LedgerFault {
+  id?: string;
   surface: string;
   needed: string;
+  instead?: string;
   doneInPlace: string;
   by: string;
+  at?: number;
 }
 
 /** Pre-resolved display name for any session/agent key appearing on the ledger. */
@@ -1224,6 +1227,48 @@ export class TurnLedgerStore {
       )
       .all(user, user, chat);
     return new Map(rows.map((r) => [r.key, r.value]));
+  }
+
+  /** Records one `friction` fault line on `turn`'s ledger (`4.01-means.md` §4.11, task 4.70 (c)); mutates no world/story/cast state. */
+  async recordFriction(
+    user: string,
+    turn: string,
+    entry: { surface: string; needed: string; instead: string; by: string; at?: number },
+  ): Promise<string> {
+    const at = entry.at ?? this.d.now();
+    const id = `${at}-${crypto.randomUUID().slice(0, 8)}`;
+    const payload = JSON.stringify({
+      surface: entry.surface,
+      needed: entry.needed,
+      instead: entry.instead,
+      doneInPlace: entry.instead,
+      by: entry.by,
+      at,
+    });
+    await this.#queue((db) => {
+      db.run("INSERT OR REPLACE INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, 'friction', ?, ?, ?)", [
+        user,
+        turn,
+        id,
+        payload,
+        entry.by,
+      ]);
+    }, "recording engine friction fault on ledger");
+    return id;
+  }
+
+  /** Strikes (removes) one `friction` fault line from `turn`'s ledger on the user's word (§4.11). */
+  async strikeFriction(user: string, turn: string, faultId: string): Promise<boolean> {
+    let removed = false;
+    await this.#queue((db) => {
+      const res = db.run("DELETE FROM turn_ledger_meta WHERE user = ? AND turn = ? AND kind = 'friction' AND key = ?", [
+        user,
+        turn,
+        faultId,
+      ]);
+      removed = res.changes > 0;
+    }, "striking engine friction fault on ledger");
+    return removed;
   }
 
   /** Records immediately that a head lane's owed piece has begun for `turn` (for `turn.owed.untold`). */
@@ -2592,10 +2637,26 @@ export class TurnLedgerStore {
         const parsed = parseJson<Record<string, unknown> | null>(m.value, null);
         const surface = typeof parsed?.surface === "string" ? parsed.surface : m.key;
         const needed = typeof parsed?.needed === "string" ? parsed.needed : m.value;
-        const doneInPlace = typeof parsed?.doneInPlace === "string" ? parsed.doneInPlace : (typeof parsed?.inPlace === "string" ? parsed.inPlace : "");
+        const instead =
+          typeof parsed?.instead === "string"
+            ? parsed.instead
+            : typeof parsed?.doneInPlace === "string"
+              ? parsed.doneInPlace
+              : typeof parsed?.inPlace === "string"
+                ? parsed.inPlace
+                : "";
         const byRaw = typeof parsed?.by === "string" ? parsed.by : (m.extra ?? "");
         const byEntry = byRaw === "" ? null : recordName(byRaw);
-        faults.push({ surface, needed, doneInPlace, by: byEntry?.displayName || byRaw });
+        const atVal = typeof parsed?.at === "number" ? parsed.at : undefined;
+        faults.push({
+          id: m.key,
+          surface,
+          needed,
+          instead,
+          doneInPlace: instead,
+          by: byEntry?.displayName || byRaw,
+          ...(atVal !== undefined ? { at: atVal } : {}),
+        });
       }
     }
 

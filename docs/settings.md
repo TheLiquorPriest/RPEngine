@@ -728,6 +728,12 @@ How the lore is searched, indexed and given, and who knows what.
 
 The world store, the engine's tools, maps, panels and things.
 
+### Building further
+
+| Setting | Default | Where | In force | Appendix D.1 | What it does |
+|---|---|---|---|---|---|
+| `worldState.buildFurther` | `weighed` | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | Building places further: Which places are built past what a moment needed, in the background and outside any turn: the rooms beyond the one played in, what is kept there and who keeps it, what lies around it. weighed: the Clerk weighs each place against where the story is going. all: every place the story has played in. asked: none until you press Build further on the World page. Building further only adds: it never moves anyone or anything a turn placed. |
+
 ### The world store
 
 | Setting | Default | Where | In force | Appendix D.1 | What it does |

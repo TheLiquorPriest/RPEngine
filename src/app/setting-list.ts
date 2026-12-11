@@ -312,6 +312,7 @@ const GROUPS: Readonly<Record<string, readonly [group: string, section: string]>
   places: ["Places", "Story and characters"],
   quests: ["Quests", "Story and characters"],
   worldState: ["The world state in the briefing", "Story and characters"],
+  "worldState.buildFurther": ["Building further", "The world and play"],
   lore: ["Lore", "Lore and secrets"],
   secrets: ["Secrets", "Lore and secrets"],
   store: ["The world store", "The world and play"],

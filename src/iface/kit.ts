@@ -257,6 +257,19 @@ export interface EngineDeps {
   improvise?: ImprovisePort;
   /** Records a write that overwrote a value set by a later turn (`TurnLedgerStore.recordOverwrittenLater`, task 4.72 (d)). */
   recordOverwrittenLater?: (user: string, turn: string, entry: { who: string; turn: string; what: string; was?: string }) => Promise<void> | void;
+  /** Records an engine fault line from `friction` onto a turn's ledger without touching world/story/cast state (task 4.70 (c)). */
+  recordFriction?: (entry: {
+    user: string;
+    chat: string;
+    turn: string;
+    surface: string;
+    needed: string;
+    instead: string;
+    by: string;
+    at: number;
+  }) => Promise<string | void> | string | void;
+  /** Whether the calling run/job is a Clerk `for: "build-further"` job, which only adds and never raises `placeCap` (task 4.70 (b)). */
+  isBuildFurther?: (info: { user: string; chat: string; turn?: string; job?: string; agent: AgentRef }) => Promise<boolean> | boolean;
 }
 
 // ---------------------------------------------------------------- answers
@@ -444,6 +457,10 @@ export interface Call extends AreaCall {
   beatHours?: ReadonlyMap<string, string | null>;
   /** Pre-resolved refs/names of Promise deliveries marked `begun` after an earlier stop (task 4.69 (g)). */
   begunDeliveries?: ReadonlySet<string>;
+  /** True when the calling run/job is a `for: "build-further"` job: only adds, never moves pre-existing entities, never raises `placeCap` (task 4.70 (b)). */
+  buildFurther?: boolean;
+  /** Entity ids that already existed in the chat's world before this `build-further` job started (protected from being moved/removed). */
+  preJobEntities?: ReadonlySet<string>;
 }
 
 /** The words every answer is given in, read once for the list of tools: the answers' lines and the tree's part. */

@@ -247,5 +247,52 @@ export const family: AssistantFamily = {
         });
       },
     },
+    {
+      name: "promise_deliver",
+      tier: "write",
+      at: "chat",
+      properties: { name: TEXT, all: YES_NO },
+      required: [],
+      example: { name: "Kessel Tollhouse" },
+      async run(args, call) {
+        return await reading(call, async (user, chat) => {
+          const name = text(args.name);
+          const all = args.all === true ? true : undefined;
+          const started = await worldOps(call.deps.turns()).deliverPromises(user, chat, {
+            ...(name !== "" ? { name } : {}),
+            ...(all !== undefined ? { all } : {}),
+          });
+          return receipt(
+            call.reply().data({ chat, jobs: plain(started.jobs), promises: plain(started.promises) }),
+            { changed: started.jobs.map((j) => `job:${j.id}`), changes: [] },
+          );
+        });
+      },
+    },
+    {
+      name: "place_build_further",
+      tier: "write",
+      at: "chat",
+      properties: { place: TEXT },
+      required: ["place"],
+      example: { place: "The Common Room" },
+      async run(args, call) {
+        return await reading(call, async (user, chat) => {
+          const place = text(args.place);
+          if (place === "") return call.reply().line("refused", { why: "Name a place with `place`." }).fail();
+          const started = await worldOps(call.deps.turns()).startBuildFurther(user, chat, { place });
+          return receipt(
+            call.reply().data({
+              chat,
+              held: started.held,
+              heldForTurn: started.heldForTurn,
+              job: started.job === null ? null : plain(started.job),
+              place: plain(started.place),
+            }),
+            { changed: started.job !== null ? [`job:${started.job.id}`] : [`build-further:${started.place.ref}`], changes: [] },
+          );
+        });
+      },
+    },
   ],
 };

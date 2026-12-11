@@ -9,13 +9,13 @@
 
 import { type ComponentChildren, Fragment } from "preact";
 import { useState } from "preact/hooks";
-import type { CheckBooksReply, FactSource, JsonValue, TurnId, WorldOverviewReply, WorldStateLine, WorldStateSections } from "../../../shared/api";
+import type { BuildFurtherPlaceShown, CheckBooksReply, FactSource, JsonValue, TurnId, WorldOverviewReply, WorldPromiseShown, WorldStateLine, WorldStateSections } from "../../../shared/api";
 import { Badge, Banner, Button, Disclosure, Pre } from "../../../frontend/components";
-import { useApp } from "../../app";
+import { useApp, useNow } from "../../app";
 import { SOURCE_WORDS } from "../../marks";
 import { useRead } from "../../reading";
-import { counted, errorWords, num } from "../../words";
-import { readOverview, startCheckBooks } from "./read";
+import { counted, duration, errorWords, num } from "../../words";
+import { leavePlaceBuildFurther, readBuildFurther, readOverview, readWorldPromises, startCheckBooks, startDeliverPromises, startPlaceBuildFurther } from "./read";
 
 type Fields = WorldStateLine["fields"];
 type Plain = { [key: string]: JsonValue };
@@ -712,6 +712,193 @@ export function CheckBooksSection(props: { chat: string }) {
   return <CheckBooksControl busy={busy} started={started} problem={problem} onStart={onStart} />;
 }
 
+/** Exact §5.4 row text for one outstanding Promise on the World page. */
+export function worldPromiseLine(p: WorldPromiseShown, now: number): string {
+  const settled = p.settled.length > 0 ? p.settled.join("; ") : "none";
+  const owed = p.owed.length > 0 ? p.owed.join(", ") : "none";
+  const turn = p.n > 0 ? String(p.n) : p.turn || "?";
+  const elapsed = duration(Math.max(0, now - p.at));
+  return `${p.name}: settled, ${settled}; owed, ${owed}; made on turn ${turn}, outstanding for ${elapsed}`;
+}
+
+/** The World page's "Promised, and not yet built" list (`4.01-tasks.md` §5.4). */
+export function WorldPromisesControl(props: {
+  promises: readonly WorldPromiseShown[];
+  now: number;
+  busyRef: string | null;
+  notice: string | null;
+  problem: string | null;
+  onDeliver(ref: string): void;
+}) {
+  if (props.promises.length === 0 && props.notice === null && props.problem === null) return null;
+  return (
+    <section class="lre-section" data-section="world-promises">
+      <div class="lre-section-head">
+        <h3 class="lre-section-title">Promised, and not yet built</h3>
+      </div>
+      <div class="lre-section-body lre-stack">
+        {props.problem === null ? null : (
+          <Banner tone="neg" icon="alert" title="The Promise could not be delivered">
+            <span>{props.problem}</span>
+          </Banner>
+        )}
+        {props.notice === null ? null : <p class="rpe-meta">{props.notice}</p>}
+        {props.promises.length === 0 ? null : (
+          <ul class="rpe-plain lre-stack" data-world-promises>
+            {props.promises.map((p) => (
+              <li key={p.ref} class="rpe-entry" data-world-promise={p.ref}>
+                <div class="lre-spread">
+                  <p class="rpe-line">{worldPromiseLine(p, props.now)}</p>
+                  <Button size="sm" variant="secondary" disabled={props.busyRef !== null} onClick={() => props.onDeliver(p.ref)}>
+                    {props.busyRef === p.ref ? "Starting…" : "Deliver now"}
+                  </Button>
+                </div>
+                {p.begun || p.waitingConfirm || p.error !== undefined ? (
+                  <p class="rpe-meta">
+                    {p.begun ? <Badge tone="warn">delivery begun</Badge> : null}
+                    {p.waitingConfirm ? <> <Badge tone="warn">waiting on your word</Badge></> : null}
+                    {p.error !== undefined ? <> <Badge tone="neg">{`failed: ${p.error}`}</Badge></> : null}
+                  </p>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </section>
+  );
+}
+
+/** Wired "Promised, and not yet built" section for a chat's World page Overview. */
+export function WorldPromisesSection(props: { chat: string }) {
+  const app = useApp();
+  const [reads, setReads] = useState(0);
+  const [busyRef, setBusyRef] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const read = useRead(() => readWorldPromises(app.client, props.chat), [props.chat, reads]);
+  const promises = read.value?.promises ?? [];
+  const now = useNow(promises.length > 0);
+  const onDeliver = (ref: string): void => {
+    setBusyRef(ref);
+    setProblem(null);
+    setNotice(null);
+    startDeliverPromises(app.client, props.chat, { name: ref }).then(
+      (res) => {
+        const job = res.jobs[0];
+        setNotice(job === undefined ? "No Promise was started." : `Clerk job ${job.id} started (${job.state}).`);
+        setBusyRef(null);
+        setReads((n) => n + 1);
+      },
+      (err: unknown) => {
+        setProblem(errorWords(err));
+        setBusyRef(null);
+      },
+    );
+  };
+  return <WorldPromisesControl promises={promises} now={now} busyRef={busyRef} notice={notice} problem={problem ?? read.problem} onDeliver={onDeliver} />;
+}
+
+/** The World page's "Could be built further" list (`4.01-tasks.md` §5.4). */
+export function BuildFurtherControl(props: {
+  places: readonly BuildFurtherPlaceShown[];
+  busyRef: string | null;
+  notice: string | null;
+  problem: string | null;
+  onBuild(ref: string): void;
+  onLeave(ref: string): void;
+}) {
+  if (props.places.length === 0 && props.notice === null && props.problem === null) return null;
+  return (
+    <section class="lre-section" data-section="build-further">
+      <div class="lre-section-head">
+        <h3 class="lre-section-title">Could be built further</h3>
+      </div>
+      <div class="lre-section-body lre-stack">
+        {props.problem === null ? null : (
+          <Banner tone="neg" icon="alert" title="The place could not be built further">
+            <span>{props.problem}</span>
+          </Banner>
+        )}
+        {props.notice === null ? null : <p class="rpe-meta">{props.notice}</p>}
+        {props.places.length === 0 ? null : (
+          <ul class="rpe-plain lre-stack" data-build-further>
+            {props.places.map((p) => (
+              <li key={p.ref} class="rpe-entry" data-build-further-place={p.ref}>
+                <div class="lre-spread">
+                  <p class="rpe-line">
+                    <strong>{p.name}</strong>
+                    {p.parentName !== null ? ` · in ${p.parentName}` : ""}
+                    {p.status === "held" ? <> <Badge tone="warn">held for turn in play</Badge></> : null}
+                    {p.status === "running" ? <> <Badge tone="gm">building</Badge></> : null}
+                  </p>
+                  <span class="lre-inline">
+                    <Button size="sm" variant="secondary" disabled={props.busyRef !== null || p.status === "running"} onClick={() => props.onBuild(p.ref)}>
+                      {props.busyRef === p.ref ? "Starting…" : "Build further"}
+                    </Button>
+                    <Button size="sm" variant="ghost" disabled={props.busyRef !== null} onClick={() => props.onLeave(p.ref)}>
+                      Leave it
+                    </Button>
+                  </span>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </section>
+  );
+}
+
+/** Wired "Could be built further" section for a chat's World page Overview. */
+export function BuildFurtherSection(props: { chat: string }) {
+  const app = useApp();
+  const [reads, setReads] = useState(0);
+  const [busyRef, setBusyRef] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const read = useRead(() => readBuildFurther(app.client, props.chat), [props.chat, reads]);
+  const places = read.value?.places ?? [];
+  const onBuild = (ref: string): void => {
+    setBusyRef(ref);
+    setProblem(null);
+    setNotice(null);
+    startPlaceBuildFurther(app.client, props.chat, ref).then(
+      (res) => {
+        setNotice(
+          res.held
+            ? `Held until the turn playing in ${res.place.name} releases its reply.`
+            : res.job !== null
+              ? `Clerk job ${res.job.id} started (${res.job.state}).`
+              : "Started.",
+        );
+        setBusyRef(null);
+        setReads((n) => n + 1);
+      },
+      (err: unknown) => {
+        setProblem(errorWords(err));
+        setBusyRef(null);
+      },
+    );
+  };
+  const onLeave = (ref: string): void => {
+    setBusyRef(ref);
+    setProblem(null);
+    setNotice(null);
+    leavePlaceBuildFurther(app.client, props.chat, ref).then(
+      () => {
+        setBusyRef(null);
+        setReads((n) => n + 1);
+      },
+      (err: unknown) => {
+        setProblem(errorWords(err));
+        setBusyRef(null);
+      },
+    );
+  };
+  return <BuildFurtherControl places={places} busyRef={busyRef} notice={notice} problem={problem ?? read.problem} onBuild={onBuild} onLeave={onLeave} />;
+}
+
 /** The Overview of a chat: its world state read at the chosen turn (the chat's head when none), again whenever either changes. */
 export function OverviewPane(props: { chat: string; turn: TurnId | null; onLevel(ref: string): void; onDetails(ref: string): void; onQuest(id: string): void }) {
   const app = useApp();
@@ -719,6 +906,8 @@ export function OverviewPane(props: { chat: string; turn: TurnId | null; onLevel
   return (
     <>
       <OverviewView read={read.value} loading={read.loading} problem={read.problem} onLevel={props.onLevel} onDetails={props.onDetails} onQuest={props.onQuest} />
+      <WorldPromisesSection chat={props.chat} />
+      <BuildFurtherSection chat={props.chat} />
       <CheckBooksSection chat={props.chat} />
     </>
   );
