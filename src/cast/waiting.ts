@@ -87,7 +87,7 @@ export function playedByIn(db: Database, user: string, chats: readonly string[])
 export function inHandOf(jobs: readonly JobRead[], at: CastAt, began: number, playedBy: (plays: string) => string | null): (character: Character) => InHand[] {
   return (character) =>
     jobs.flatMap((j) =>
-      isFor(j, character, playedBy) && (isGoing(j) || (j.state === "done" && j.ended !== null && j.ended >= began)) && (j.turn === null || at.order.has(j.turn)) ? [{ started: j.started, turn: j.turn }] : [],
+      j.for !== "weigh" && j.for !== "prepare" && isFor(j, character, playedBy) && (isGoing(j) || (j.state === "done" && j.ended !== null && j.ended >= began)) && (j.turn === null || at.order.has(j.turn)) ? [{ started: j.started, turn: j.turn }] : [],
     );
 }
 

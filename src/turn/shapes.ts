@@ -692,8 +692,33 @@ const ledgerSaidToPerson = shape.named(
 
 const ledgerObjection = shape.named(
   "LedgerObjection",
-  "A person's objection to what was settled for them (seam for 4.73).",
-  shape.object({ who: T, characterId: opt(T), words: T }),
+  "A person's objection to what was settled for them (`cast.objections`, task 4.73 (d)).",
+  shape.object({
+    id: opt(T),
+    who: T,
+    characterId: opt(T),
+    words: T,
+    status: opt(shape.oneOf("open", "kept", "revised")),
+    mode: opt(shape.oneOf("kept", "ask", "revise")),
+  }),
+);
+
+export const objectionActionAsk = shape.named(
+  "ObjectionActionAsk",
+  "The player's decision on a person's objection when `cast.objections` is `ask`: keep it as theirs (`keep`) or have that part written again (`revise`).",
+  shape.object({ action: shape.oneOf("keep", "revise") }),
+);
+
+export const objectionActionReply = shape.named(
+  "ObjectionActionReply",
+  "The settled state of a person's objection after the player's decision.",
+  shape.object({ id: T, who: T, words: T, status: shape.oneOf("open", "kept", "revised") }),
+);
+
+export const understudySeenReply = shape.named(
+  "UnderstudySeenReply",
+  "Confirms the chat's first-turn understudy notice has been dismissed.",
+  shape.object({ seen: shape.yesNo() }),
 );
 
 const ledgerLandedOtherwise = shape.named(

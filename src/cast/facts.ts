@@ -139,7 +139,7 @@ export const CAST_FACT_DEFS: readonly FactDef[] = [
     by: [...UNPERCEIVED_GROUPS],
     fields: ["proposed", "proposed.who", "proposed.casting", "proposed.id", "proposed.text", "proposed.cause", "proposed.since", "proposed.turns"],
   },
-  { name: "cast.playerMind", counts: "1 when the owner has switched on a mind of his own for his character (the setting cast.playerMind), so his persona is cast with an agent and memory work as any principal is; 0 when it has none." },
+  { name: "cast.playerMind", counts: "1 when the user's character's understudy keeps their mind (cast.understudy at mind, spirit or free, carrying an explicit cast.playerMind); 0 when cast.understudy is off." },
   { name: "scene.opened.carried", counts: "1 for a played person's session (character or ensemble) at the first piece of a scene in which someone present is one they carry something toward (wants, plans, or regard bearing on them); 0 otherwise. names: the present people carried toward." },
 ];
 

@@ -365,5 +365,73 @@ export const family: AssistantFamily = {
         });
       },
     },
+    {
+      name: "cast_weigh",
+      tier: "write",
+      at: "chat",
+      properties: { characters: TEXTS, all: YES_NO },
+      required: [],
+      example: { all: true },
+      async run(args, call) {
+        return await refusing(call, async () => {
+          const { ops } = jobsOf(call);
+          const chat = chatOf(call);
+          const named = names(args.characters) ?? [];
+          const all = args.all === true || named.length === 0;
+          const done = await ops.weigh(call.scope.user, chat, named, all);
+          const reply = call.reply().data({ chat, started: plain(done.jobs), refused: plain(done.refused) });
+          return done.jobs.length === 0 ? reply : receipt(reply, { changed: done.jobs.map((j) => `job:${j.job.id}`), changes: [] });
+        });
+      },
+    },
+    {
+      name: "cast_known",
+      tier: "write",
+      at: "chat",
+      properties: { characters: TEXTS, all: YES_NO },
+      required: [],
+      example: { all: true },
+      async run(args, call) {
+        return await refusing(call, async () => {
+          const { ops } = jobsOf(call);
+          const chat = chatOf(call);
+          const named = names(args.characters) ?? [];
+          const all = args.all === true || named.length === 0;
+          const done = await ops.known(call.scope.user, chat, named, all);
+          const reply = call
+            .reply()
+            .line("job_started", { job: done.job.id, agent: done.job.agent, chat, ofChat: true })
+            .data({ chat, job: plain(done.job), characters: done.characters, refused: plain(done.refused) });
+          return receipt(reply, { changed: [`job:${done.job.id}`], changes: [] });
+        });
+      },
+    },
+    {
+      name: "cast_prepare",
+      tier: "write",
+      at: "chat",
+      properties: {},
+      required: [],
+      example: {},
+      async run(_args, call) {
+        return await refusing(call, async () => {
+          const { ops } = jobsOf(call);
+          const chat = chatOf(call);
+          const done = await ops.prepare(call.scope.user, chat);
+          if (!done.started || done.job === null) {
+            return call
+              .reply()
+              .line("refused", { why: done.why ?? "Nothing was started." })
+              .data({ chat, started: false, character: plain(done.character), why: done.why })
+              .fail();
+          }
+          const reply = call
+            .reply()
+            .line("job_started", { job: done.job.id, agent: done.job.agent, chat, ofChat: true })
+            .data({ chat, started: true, job: plain(done.job), character: plain(done.character) });
+          return receipt(reply, { changed: [`job:${done.job.id}`], changes: [] });
+        });
+      },
+    },
   ],
 };

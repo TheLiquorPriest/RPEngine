@@ -15,7 +15,7 @@
 
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { CastMemberRow, CastReply, BaseDocument, CarriedKnowledgeRow, CharacterListName, CharacterReply, DefinitionRun, EntryRow, EntryCounts, EntryItems, CastStrikeReply, CastRole, JobView, KnowledgeItems, MemoryBand, PerceptionRecordReply } from "../../shared/api";
+import type { CastMemberRow, CastPressesReply, CastReply, BaseDocument, CarriedKnowledgeRow, CharacterListName, CharacterReply, DefinitionRun, EntryRow, EntryCounts, EntryItems, CastStrikeReply, CastRole, JobView, KnowledgeItems, MemoryBand, PerceptionRecordReply } from "../../shared/api";
 import { groupKey } from "../../shared/cast-group";
 import { isRecord } from "../../shared/json";
 import { useApp } from "../app";
@@ -71,6 +71,20 @@ export interface CastShown {
   takeIn: TakeInShown | null;
   /** The press that starts the jobs in which the agents that play characters put their records in order: the open character's, or from the list everyone's with something waiting; null while it is not pressed. */
   inOrder: InOrderShown | null;
+  /** Previews for the three Cast page presses (Weigh what is carried, Go over what is known, Prepare the understudy) and their listed jobs. */
+  presses: CastPressesReply | null;
+  /** Where an active Cast page press stands (confirm, out, started, refused). */
+  pressState: CastPressShown | null;
+}
+
+/** One of the three Cast page presses (`4.01-tasks.md` §5.4). */
+export type CastPressKind = "weigh" | "known" | "prepare";
+
+export interface CastPressShown {
+  press: CastPressKind;
+  stage: "asked" | "out" | "started" | "refused";
+  summary: string | null;
+  problem: string | null;
 }
 
 /** A step of that press: asked (the confirm shown), go (started), cancel (not now). */
@@ -98,7 +112,7 @@ export interface InOrderShown {
   problem: string | null;
 }
 
-export const NO_CAST: CastShown = { list: null, ensembles: {}, find: "", open: null, character: null, loading: true, problem: null, striking: null, struck: null, strikeProblem: null, at: null, joined: null, skips: {}, stage: null, editing: null, edited: null, editProblem: null, drafts: {}, takeIn: null, inOrder: null };
+export const NO_CAST: CastShown = { list: null, ensembles: {}, find: "", open: null, character: null, loading: true, problem: null, striking: null, struck: null, strikeProblem: null, at: null, joined: null, skips: {}, stage: null, editing: null, edited: null, editProblem: null, drafts: {}, takeIn: null, inOrder: null, presses: null, pressState: null };
 
 export interface CastReader {
   /** Opens a character, as it stands at the chat's newest turn or, with `at`, at that turn. */
@@ -117,6 +131,10 @@ export interface CastReader {
   takeIn(step: TakeInStep, who?: readonly string[]): void;
   /** A step of the press that starts the jobs in which the agents that play characters put their records in order: asked for `who` by id, or for the open character where none is given. */
   inOrder(step: TakeInStep, who?: readonly string[]): void;
+  /** A step of one of the three Cast page presses: Weigh what is carried, Go over what is known, or Prepare the understudy. */
+  castPress(press: CastPressKind, step: TakeInStep): void;
+  /** Reads the previews for the three Cast page presses and their listed jobs. */
+  readPresses(): void;
   /** Narrows the list to the characters whose name, line or group holds these words. */
   find(words: string): void;
   /** Reads the cast again, and the character open. */
@@ -146,6 +164,17 @@ export function readCast(client: Pick<RpeClient, "call">, chat: string, onChange
         () => show({ ensembles: { ...shown.ensembles, [key]: null } }),
       );
     }
+  };
+  const readPresses = (): void => {
+    client
+      .call("GET /api/v1/chats/:chat/jobs/cast-presses", { chat })
+      .then(replyOf)
+      .then(
+        (presses) => show({ presses }),
+        () => {
+          // Non-fatal where a lightweight mock client omits the presses route.
+        },
+      );
   };
   const readList = (): void => {
     client.call("GET /api/v1/chats/:chat/cast", { chat }).then(replyOf).then(
@@ -323,6 +352,78 @@ export function readCast(client: Pick<RpeClient, "call">, chat: string, onChange
         (error: unknown) => show({ inOrder: { ...asked, stage: "refused", problem: errorWords(error) } }),
       );
     },
+    castPress(press, step) {
+      if (step === "cancel") {
+        show({ pressState: null });
+        return;
+      }
+      if (step === "ask") {
+        show({ pressState: { press, stage: "asked", summary: null, problem: null } });
+        return;
+      }
+      const asked = shown.pressState;
+      if (asked?.stage !== "asked" || asked.press !== press) return;
+      show({ pressState: { ...asked, stage: "out" } });
+      if (press === "weigh") {
+        client
+          .call("POST /api/v1/chats/:chat/jobs/weigh", { chat }, { body: { all: true } })
+          .then(replyOf)
+          .then(
+            (answer) => {
+              const started = answer.jobs.length;
+              show({
+                pressState: {
+                  press,
+                  stage: started > 0 ? "started" : "refused",
+                  summary: started > 0 ? `${counted(started, "job")} started to weigh what is carried.` : null,
+                  problem: started === 0 ? answer.refused.map((r) => `${r.character}: ${r.why}`).join(" ") || "No job was started." : null,
+                },
+              });
+              readPresses();
+            },
+            (error: unknown) => show({ pressState: { press, stage: "refused", summary: null, problem: errorWords(error) } }),
+          );
+        return;
+      }
+      if (press === "known") {
+        client
+          .call("POST /api/v1/chats/:chat/jobs/known", { chat }, { body: { all: true } })
+          .then(replyOf)
+          .then(
+            (answer) => {
+              show({
+                pressState: {
+                  press,
+                  stage: "started",
+                  summary: `Job ${answer.job.id} started for the keeper to go over what is known.`,
+                  problem: null,
+                },
+              });
+              readPresses();
+            },
+            (error: unknown) => show({ pressState: { press, stage: "refused", summary: null, problem: errorWords(error) } }),
+          );
+        return;
+      }
+      client
+        .call("POST /api/v1/chats/:chat/jobs/prepare", { chat })
+        .then(replyOf)
+        .then(
+          (answer) => {
+            show({
+              pressState: {
+                press,
+                stage: answer.started && answer.job !== null ? "started" : "refused",
+                summary: answer.started && answer.job !== null ? `Job ${answer.job.id} started to prepare your character's understudy.` : null,
+                problem: answer.started ? null : (answer.why ?? "No job was started."),
+              },
+            });
+            readPresses();
+          },
+          (error: unknown) => show({ pressState: { press, stage: "refused", summary: null, problem: errorWords(error) } }),
+        );
+    },
+    readPresses,
     find(words) {
       show({ find: words });
     },
@@ -722,6 +823,8 @@ export interface CastViewProps {
   onTakeIn(step: TakeInStep, who?: readonly string[]): void;
   /** A step of the press that starts the jobs in which the agents that play characters put their records in order: for the open character, or from the list for the characters given by id. */
   onInOrder(step: TakeInStep, who?: readonly string[]): void;
+  /** A step of one of the three Cast page presses: Weigh what is carried, Go over what is known, or Prepare the understudy. */
+  onCastPress?(press: CastPressKind, step: TakeInStep): void;
   /** The money of the world's person a character is (Cast → Money), drawn by the kept chunk; absent, the record shows no Money section. */
   money?(party: string): ComponentChildren;
   /** The session panel of the character open ("Their session"), mounted by the page; absent, the sheet shows no session section. */
@@ -1254,6 +1357,77 @@ function ensembleWords(state: SessionState | null | undefined): string {
   return state === null ? "its ensemble: its state could not be read" : `its ensemble: ${ENSEMBLE_WORDS[state]}`;
 }
 
+/**
+ * The three presses of the Cast page (`4.01-tasks.md` §5.4): Weigh what is carried, Go over what is known, and
+ * (shown only when the understudy is not off and has lived nothing yet) Prepare the understudy, together with the
+ * chat's Cast press jobs listed with the work owed.
+ */
+export function CastPressesSection(props: { presses: CastPressesReply; pressState: CastPressShown | null; onCastPress?(press: CastPressKind, step: TakeInStep): void }) {
+  const { presses, pressState } = props;
+  const trigger = props.onCastPress ?? (() => {});
+  const items: { kind: CastPressKind; label: string; preview: string; disabled: boolean }[] = [
+    { kind: "weigh", label: "Weigh what is carried", preview: presses.weigh.preview, disabled: presses.weigh.jobs === 0 },
+    { kind: "known", label: "Go over what is known", preview: presses.known.preview, disabled: presses.known.characters.length === 0 },
+    ...(presses.prepare.shown ? [{ kind: "prepare" as const, label: "Prepare the understudy", preview: presses.prepare.preview, disabled: false }] : []),
+  ];
+  return (
+    <Section id="cast-presses" title="Cast upkeep">
+      {pressState?.stage === "started" && pressState.summary !== null ? (
+        <Banner tone="info" icon="check" title="Started">
+          <span>{pressState.summary}</span>
+        </Banner>
+      ) : null}
+      {pressState?.stage === "refused" && pressState.problem !== null ? (
+        <Banner tone="neg" icon="alert" title="No job was started">
+          <span data-problem>{pressState.problem}</span>
+        </Banner>
+      ) : null}
+      <div class="lre-stack" data-cast-presses>
+        {items.map((item) => {
+          const confirming = pressState?.press === item.kind && (pressState.stage === "asked" || pressState.stage === "out");
+          return (
+            <div key={item.kind} class="lre-stack" data-cast-press={item.kind}>
+              <p class="rpe-meta" data-cast-press-preview={item.kind}>
+                {item.preview}
+              </p>
+              {confirming ? (
+                <div class="lre-inline rpe-wrap" data-confirm="true">
+                  <Button size="sm" busy={pressState.stage === "out"} disabled={pressState.stage === "out"} onClick={() => trigger(item.kind, "go")}>
+                    {item.kind === "weigh" && presses.weigh.jobs > 1 ? "Start them" : "Start it"}
+                  </Button>
+                  <Button size="sm" variant="ghost" disabled={pressState.stage === "out"} onClick={() => trigger(item.kind, "cancel")}>
+                    Not now
+                  </Button>
+                </div>
+              ) : (
+                <div class="lre-inline rpe-wrap">
+                  <Button size="sm" disabled={item.disabled} onClick={() => trigger(item.kind, "ask")}>
+                    {item.label}
+                  </Button>
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      {presses.jobs.length === 0 ? null : (
+        <div class="lre-stack" data-cast-press-jobs>
+          <span class="rpe-caption">Work owed and recent Cast jobs ({presses.jobs.length})</span>
+          <ul class="lre-stack rpe-plain">
+            {presses.jobs.map((job) => (
+              <li key={job.id} class="lre-inline rpe-wrap" data-cast-job={job.id}>
+                <Badge>{job.state}</Badge>
+                <span class="rpe-line">{job.brief}</span>
+                <span class="rpe-meta">{job.agent} · {job.id}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </Section>
+  );
+}
+
 export function CastView(props: CastViewProps) {
   const { shown } = props;
   const opened = shown.open === null ? null : (shown.list?.characters.find((m) => m.id === shown.open) ?? shown.character?.character ?? null);
@@ -1313,6 +1487,7 @@ export function CastView(props: CastViewProps) {
       {problem}
       {shown.list === null ? null : <RecordsToPutInOrder members={characters} inOrder={shown.inOrder} onInOrder={props.onInOrder} />}
       {shown.list === null ? null : <WaitsForAll members={characters} takeIn={shown.takeIn} onTakeIn={props.onTakeIn} />}
+      {shown.presses === null ? null : <CastPressesSection presses={shown.presses} pressState={shown.pressState} onCastPress={props.onCastPress} />}
       {shown.list === null ? (
         shown.loading ? (
           <p class="lre-muted rpe-line">Reading the cast…</p>
@@ -1357,8 +1532,12 @@ export function CastPage(props: { chat: string }) {
   useEffect(() => {
     setShown(NO_CAST);
     const reading = readCast(app.client, chat, setShown);
+    reading.readPresses();
     reader.current = reading;
-    const off = onChatChange(app.client, chat, () => reading.refresh());
+    const off = onChatChange(app.client, chat, () => {
+      reading.refresh();
+      reading.readPresses();
+    });
     return () => {
       off();
       reading.stop();
@@ -1377,6 +1556,7 @@ export function CastPage(props: { chat: string }) {
       onDraft={(name, value) => reader.current?.draft(name, value)}
       onTakeIn={(step, who) => reader.current?.takeIn(step, who)}
       onInOrder={(step, who) => reader.current?.inOrder(step, who)}
+      onCastPress={(press, step) => reader.current?.castPress(press, step)}
       onFind={(words) => reader.current?.find(words)}
       money={(party) => <KeptMoney chat={chat} party={party} />}
       session={(character, casting, pinned) => <SessionPanel chat={chat} character={character} casting={casting} pinned={pinned} />}

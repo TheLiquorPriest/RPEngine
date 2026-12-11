@@ -8,7 +8,7 @@
 import type { Database } from "bun:sqlite";
 import { calendarOf, formatClock, placeOffset } from "../engine/calendar";
 import { isRecord } from "../shared/json";
-import { CARRY_REPORT_CHIP, type CallMeterView, type Chip, IMPROVISED_CHIP, NEXT_MESSAGE_CHIP, type PendingMark, WHOLE_FILES_CHIP, wholeFilesKvKey } from "../shared/state-view";
+import { CARRY_REPORT_CHIP, type CallMeterView, type Chip, IMPROVISED_CHIP, NEXT_MESSAGE_CHIP, OBJECTION_CHIP, type PendingMark, PLAYED_FOR_CHIP, UNDERSTUDY_CHIP, UNDERSTUDY_VALUE_WORDS, understudyFirstKvKey, WHOLE_FILES_CHIP, wholeFilesKvKey } from "../shared/state-view";
 import { sortWholeFileNames } from "../shared/moves";
 import type { WorldDoc } from "../shared/world";
 import type { UserStore } from "../store";
@@ -229,6 +229,87 @@ export function chipsOf(db: Database, s: UserStore, user: string, chat: string, 
         });
       } catch {
         // Malformed improvised metadata ignored.
+      }
+    }
+    // Objections where `cast.objections` is `ask` (`4.01-tasks.md` §4.73 (d), §5.1 line 600).
+    const objRows = db
+      .query<{ turn: string; key: string; value: string }, [string, string]>(
+        "SELECT turn, key, value FROM turn_ledger_meta WHERE user = ?1 AND kind = 'objection' AND extra = ?2 ORDER BY rowid",
+      )
+      .all(user, chat);
+    for (const row of objRows) {
+      if (row.turn !== "" && !allowedTurns.has(row.turn)) continue;
+      try {
+        const parsed: unknown = JSON.parse(row.value);
+        if (!isRecord(parsed)) continue;
+        if (parsed.status !== "open" || parsed.mode !== "ask") continue;
+        const id = typeof parsed.id === "string" && parsed.id !== "" ? parsed.id : row.key;
+        const who = typeof parsed.who === "string" ? parsed.who : "";
+        const words = typeof parsed.words === "string" ? parsed.words : "";
+        if (id === "" || who === "" || words === "") continue;
+        const turnId = typeof parsed.turn === "string" ? parsed.turn : row.turn;
+        const message = (turnId !== "" ? s.turn(turnId)?.message : null) ?? last;
+        out.push({
+          id: `${OBJECTION_CHIP}${turnId}:${id}`,
+          kind: "objection_ask",
+          messageId: message,
+          label: `${who} says that what was told of them is not what they would have done: ${words.replace(/\.+$/, "")}.`,
+          actions: [
+            { id: "keep", label: "Keep it as theirs", style: "primary" },
+            { id: "revise", label: "Have that part written again" },
+          ],
+          expires: "never",
+          ...(turnId !== "" ? { turns: [turnId] } : {}),
+        });
+      } catch {
+        // Malformed objection metadata ignored.
+      }
+    }
+    // Quiet reply mark for what the understudy played for the user's character (`4.01-tasks.md` §4.73 (c)).
+    const playedForRows = db
+      .query<{ turn: string; key: string; value: string }, [string, string]>(
+        "SELECT m.turn, m.key, m.value FROM turn_ledger_meta m JOIN turn_ledger l ON l.user = m.user AND l.turn = m.turn WHERE m.user = ?1 AND l.chat = ?2 AND m.kind = 'played_for_user' ORDER BY m.rowid",
+      )
+      .all(user, chat);
+    for (const row of playedForRows) {
+      if (!onPath.has(row.turn) || row.value.trim() === "") continue;
+      const message = s.turn(row.turn)?.message ?? last;
+      out.push({
+        id: `${PLAYED_FOR_CHIP}${row.turn}:${row.key}`,
+        kind: "played_for_user",
+        messageId: message,
+        label: `Played for your character: ${row.value.trim()}`,
+        actions: [],
+        expires: "never",
+        turns: [row.turn],
+      });
+    }
+  }
+  // First-turn understudy notice chip (`4.01-tasks.md` §4.73 (a), §5.1 line 601).
+  if (hasKv) {
+    const usRow = db.query<{ value: string }, [string, string]>("SELECT value FROM kv WHERE user = ?1 AND key = ?2").get(user, understudyFirstKvKey(chat));
+    if (usRow !== null) {
+      try {
+        const parsed: unknown = JSON.parse(usRow.value);
+        if (isRecord(parsed) && parsed.seen !== true) {
+          const val = parsed.value;
+          if (val === "off" || val === "mind" || val === "spirit" || val === "free") {
+            const turnId = typeof parsed.turn === "string" ? parsed.turn : "";
+            const message = (turnId !== "" ? s.turn(turnId)?.message : null) ?? last;
+            out.push({
+              id: `${UNDERSTUDY_CHIP}${chat}`,
+              kind: "understudy_notice",
+              messageId: message,
+              label: `Your character has an understudy, set to ${val}.`,
+              detail: `${UNDERSTUDY_VALUE_WORDS[val]} Change it in Settings, under Story and characters.`,
+              actions: [{ id: "dismiss", label: "Got it" }],
+              expires: "next_send",
+              ...(turnId !== "" ? { turns: [turnId] } : {}),
+            });
+          }
+        }
+      } catch {
+        // Malformed understudy notice ignored.
       }
     }
   }

@@ -68,6 +68,9 @@ const CHIP_ICON: Record<ChipKind, IconName> = {
   review: "list",
   next_message: "hourglass",
   improvised_ask: "sparkle",
+  understudy_notice: "info",
+  objection_ask: "alert",
+  played_for_user: "info",
   untracked: "info",
 };
 
@@ -78,7 +81,7 @@ const ACTION_ICON: Partial<Record<string, IconName>> = { undo: "undo", regenerat
  * The receipt's order: what went wrong first, so it never hides behind "n more";
  * then time, money, the roll, the changes, how the message was read, and what the engine didn't track.
  */
-const RECEIPT_ORDER: readonly ChipKind[] = ["decline", "degraded", "pending", "turn", "elapsed", "price", "undo", "roll", "change", "not_action", "fix", "world_made", "mode_change", "untracked"];
+const RECEIPT_ORDER: readonly ChipKind[] = ["decline", "degraded", "pending", "played_for_user", "turn", "elapsed", "price", "undo", "roll", "change", "not_action", "fix", "world_made", "mode_change", "untracked"];
 
 /** Segments the receipt line shows before "n more". */
 const RECEIPT_SEGMENTS = 3;

@@ -8,11 +8,38 @@
 export { CAST_MIGRATIONS } from "./schema";
 export { CAST_STORE_AREA, CAST_WRITE } from "./fold";
 export { castTools, CAST_TOOLS } from "./tools";
-export { CAST_ANSWERS, CAST_DEFAULTS, CAST_LINE, CAST_PLAYER_MIND, CAST_SETTING_DEFS, CAST_SETTINGS, CAST_START_DEFAULTS, CAST_VIEW_DEFAULTS, type CastDeps, type CastSettings, castSettingsOf, type CastStart, castStartOf, type CastViewSettings, playerMindOf } from "./kit";
+export {
+  CAST_ANSWERS,
+  CAST_DEFAULTS,
+  CAST_LINE,
+  CAST_OBJECTIONS,
+  CAST_PLAYER_MIND,
+  CAST_SETTING_DEFS,
+  CAST_SETTINGS,
+  CAST_SETTINGS_RETIRED,
+  CAST_START_DEFAULTS,
+  CAST_UNDERSTUDY,
+  CAST_VIEW_DEFAULTS,
+  OBJECTION_MODES,
+  UNDERSTUDY_MODES,
+  UNDERSTUDY_VALUE_SENTENCE,
+  type CastDeps,
+  type CastSettings,
+  castSettingsOf,
+  type CastStart,
+  castStartOf,
+  type CastViewSettings,
+  type ObjectionMode,
+  objectionsOf,
+  playerMindOf,
+  type UnderstudyMode,
+  understudyOf,
+} from "./kit";
 export { CAST_LANE, UPDATE_OPERATIONS } from "./update";
 export { QUERY_PARTS } from "./query";
 export { REACHES } from "./perceive";
 export { CAST_FACT_DEFS, castFacts, type CastFacts, type OnStage, UNPERCEIVED_GROUPS } from "./facts";
+export { isUserCharacter } from "./ensemble";
 export { isGoing, type JobRead, type JobsOf, playedByIn } from "./waiting";
 export { CAST_VIEWS, castPresentViews, castViews, type CastPresentView, type CastView, type CastViewInput, type CastViewName } from "./views";
 export { arguedView, perceptionTokens, TAKE_IN_PART, TAKE_IN_VIEW, takeInBatches, takeInViews, viewNames } from "./take-in";

@@ -241,6 +241,26 @@ async function settingsNow(deps: SettingsDeps, user: string, chat: string | null
     deps.unread ? deps.unread(user, chat) : Promise.resolve([]),
     deps.folderSettings ? deps.folderSettings.read(user, chat) : Promise.resolve(null),
   ]);
+  const extraUnread: UnreadSetting[] = [];
+  let carriedUnderstudy: { value: "spirit" | "off"; level: LayerLevel; file: string } | null = null;
+  for (const l of read.levels) {
+    if (l.level === "shipped") continue;
+    const pm = valueAt(l.config, ["cast", "playerMind"]);
+    if (pm === undefined) continue;
+    if (typeof pm === "boolean") carriedUnderstudy = { value: pm ? "spirit" : "off", level: l.level, file: l.file };
+    if (!unread.some((u) => u.level === l.level && u.key === "cast.playerMind")) {
+      extraUnread.push({
+        level: l.level,
+        file: l.file,
+        key: "cast.playerMind",
+        parts: ["cast", "playerMind"],
+        value: pm,
+        message: "Your character's mind is kept by their understudy now: set cast.understudy.",
+        carriable: false,
+      });
+    }
+  }
+  const allUnread = extraUnread.length === 0 ? unread : [...unread, ...extraUnread];
   const settings: SettingView[] = [];
   // Every row of every profile a folder (or config fallback) sets any field of, by profile then selector.
   const profileRows = new Map<string, string[]>();
@@ -311,6 +331,11 @@ async function settingsNow(deps: SettingsDeps, user: string, chat: string | null
         file = deciding?.file ?? null;
         set = read.setAt(def, name).map((s) => ({ level: s.level, file: s.file, value: s.value }));
         passed = r.passed;
+        if (def.key === "cast.understudy" && carriedUnderstudy !== null && !set.some((s) => s.level !== "shipped")) {
+          value = carriedUnderstudy.value;
+          from = carriedUnderstudy.level;
+          file = carriedUnderstudy.file;
+        }
       }
       return {
         key,
@@ -382,7 +407,7 @@ async function settingsNow(deps: SettingsDeps, user: string, chat: string | null
       for (const names of rows) settings.push(view({ kind, key: names.join("."), name: names.join(" · "), known: known.has(names[1] ?? ""), names }));
     }
   }
-  return { chat, sections: SECTIONS.map((s) => ({ ...s })), files: read.levels.map((l) => ({ level: l.level, file: l.file, problem: l.problem })), settings, unread, facts: deps.facts() };
+  return { chat, sections: SECTIONS.map((s) => ({ ...s })), files: read.levels.map((l) => ({ level: l.level, file: l.file, problem: l.problem })), settings, unread: allUnread, facts: deps.facts() };
 }
 
 /** A key checked for a level: its setting, the names its key writes, and what is written there; undefined takes the key away. */
