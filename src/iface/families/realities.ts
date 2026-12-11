@@ -5,6 +5,7 @@
 // reach is `reachable`'s: an agent that plays a character is told only of the realities that character stands in.
 
 import type { JsonObject, JsonValue } from "rp-harness/contract";
+import { readList } from "rp-harness/helpers";
 import type { EntityId } from "../../shared/ids";
 import { isRecord } from "../../shared/json";
 import { tierBand } from "../../shared/tiers";
@@ -237,10 +238,12 @@ const realityLink: ToolSpec = {
 
 // ---------------------------------------------------------------- travel
 
-/** The names `who` gives: one, or a list. */
+/** The names `who` gives: one, or a list (including a JSON list passed as text). */
 function namesOf(said: JsonValue | undefined): string[] {
+  const parsed = readList(said);
+  if (parsed !== undefined) return parsed.filter((s): s is string => typeof s === "string" && s.trim() !== "");
   if (typeof said === "string") return said.trim() === "" ? [] : [said];
-  return Array.isArray(said) ? said.filter((s): s is string => typeof s === "string" && s.trim() !== "") : [];
+  return [];
 }
 
 /** The engine's refusal of an act of travel, as the answer says it: the line named `store_<code>`, the store's own for the same refusal. */

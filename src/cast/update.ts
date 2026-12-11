@@ -322,7 +322,16 @@ export function readArg(lines: Lines, n: number, op: string, field: string, kind
       return name === "" ? undefined : name;
     }
     case "texts": {
-      const list = readList(said) ?? [said];
+      const parsed = readList(said);
+      const list =
+        parsed !== undefined
+          ? parsed
+          : typeof said === "string" && /[\r\n]/.test(said)
+            ? said
+                .split(/\r?\n/)
+                .map((line) => line.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, "").trim())
+                .filter((line) => line !== "")
+            : [said];
       if (!list.every((x) => typeof x === "string" || typeof x === "number")) return unreadable([], "texts");
       const texts = list.map((x) => String(x).trim()).filter((x) => x !== "");
       return texts.length === 0 ? undefined : texts;

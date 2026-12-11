@@ -2463,13 +2463,16 @@ export class TurnLane implements TurnPlayer, ChatChanges {
     this.#heldWholeRest.delete(`${user}\0${turn}`);
     const run = this.#d.runs.running(user, turn);
     if (run !== undefined) run.stop.abort(new Error(await turnErrorWords(this.#d.files, { user, chat }, "left_path")));
-    // Stop every piece tagged with the displaced turn — including post-reply owed work (`4.59 (d)`).
+    // RPH is told in the session the turn played in before `live.stopTurn`, so jobs tagged with the
+    // displaced turn (including off-stage tables) end as `off-path` (`by: "engine", reason: "off-path"`)
+    // rather than user-cancelled; `live.stopTurn` then stops any remaining standing/owed stretches tagged
+    // with the displaced turn (`4.59 (d)`, `4.75 (c)`). A turn a migration carried played in no session,
+    // and RPH has nothing of it.
+    const session = run?.session ?? this.#d.runs.record(user, turn)?.session;
+    if (session !== undefined && session !== CARRIED_SESSION) await this.#d.harness().turnLeft({ user, chat, session, turn });
     await this.#d.harness().live.stopTurn(user, chat, turn).catch((error: unknown) =>
       this.#d.log.warn("RPH could not stop every piece of a turn that left the path.", { turn, chat, error: words(error) }),
     );
-    // RPH is told in the session the turn played in; a turn a migration carried played in none, and RPH has nothing of it.
-    const session = run?.session ?? this.#d.runs.record(user, turn)?.session;
-    if (session !== undefined && session !== CARRIED_SESSION) await this.#d.harness().turnLeft({ user, chat, session, turn });
     this.#d.ledger?.turnLeft(user, chat, turn);
     await run?.over;
     await this.#unhalt(user, chat, turn);

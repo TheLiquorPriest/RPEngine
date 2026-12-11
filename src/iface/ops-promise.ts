@@ -12,6 +12,7 @@
 //   who stands in or on each now, whether a delivery was begun, and the `deliver` call JSON.
 
 import type { JsonObject, JsonValue } from "rp-harness/contract";
+import { readList } from "rp-harness/helpers";
 import { hasOwn, isRecord } from "../shared/json";
 import type { LedgerEvent } from "../shared/ledger";
 import { MAP_DEFAULTS } from "../shared/map-config";
@@ -64,17 +65,18 @@ export async function prepareDeliveries(
   return await call.deps.begunDeliveries(call.scope.user, call.scope.chat);
 }
 
-/** Normalizes `settled` argument (string or array of strings) into clean non-empty entries. */
+/** Normalizes `settled` argument (string, JSON list string, or array of strings) into clean non-empty entries. */
 function parseSettled(raw: JsonValue | undefined): string[] {
-  if (typeof raw === "string") {
-    const trimmed = raw.trim();
-    return trimmed === "" ? [] : [trimmed];
-  }
-  if (Array.isArray(raw)) {
-    return raw
+  const parsed = readList(raw);
+  if (parsed !== undefined) {
+    return parsed
       .filter((x): x is string => typeof x === "string")
       .map((s) => s.trim())
       .filter((s) => s !== "");
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    return trimmed === "" ? [] : [trimmed];
   }
   return [];
 }

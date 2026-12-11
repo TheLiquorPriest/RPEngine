@@ -11,6 +11,7 @@ import { makePlace, PLACE_MAKE_KINDS } from "../places/make";
 import { PLACE_OPS, type PromiseValue } from "../places/fold";
 import { evaluateStandard } from "../places/promises";
 import type { JsonObject, JsonValue } from "rp-harness/contract";
+import { readList } from "rp-harness/helpers";
 import { ownersIn } from "../shared/finance";
 import type { EntityId } from "../shared/ids";
 import { isRecord } from "../shared/json";
@@ -249,7 +250,8 @@ const move: OpDef = {
     if (isUnread(to)) return to;
     const company: { found: Found; where: JsonObject }[] = [];
     const given = o.args.with;
-    for (const said of Array.isArray(given) ? given : typeof given === "string" || (typeof given === "object" && given !== null) ? [given] : []) {
+    const companions = readList(given) ?? (typeof given === "string" || (typeof given === "object" && given !== null) ? [given] : []);
+    for (const said of companions) {
       // A companion is a name, or an entry with its name as `who` and, as `who` has, a square, a zone or someone to be beside. An entry that is neither is not skipped: it is refused naming `with` and what it takes.
       const entry = typeof said === "object" && said !== null && !Array.isArray(said) ? normalizePositionalArg("world_apply", "move", said as JsonObject) : null;
       const name = entry !== null ? entry.who : said;

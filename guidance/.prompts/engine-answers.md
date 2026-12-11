@@ -406,3 +406,8 @@ promises_none: No Promise is outstanding{{#where}} at {{where}}{{/where}}.
 spot_grouped: {{n}} {{#people}}people{{/people}}{{^people}}things{{/people}} {{where}}{{#opens}} [opened by world_query at {{ref}}]{{/opens}}
 spot_none: Nothing is staged for {{for}} yet: no spot is kept for it.
 replaced_later: {{#n}}Operation {{n}} ({{op}}): {{/n}}this wrote over what turn {{turn}} had set ({{what}}: {{was}}). If the later turn should stand, put it back.
+play_carried: What the attempt this one replaces played is carried onto this attempt: {{staged}} staged {{#one_write}}write{{/one_write}}{{^one_write}}writes{{/one_write}} with the rolls they drew, the outline, {{tables}} {{#one_table}}table{{/one_table}}{{^one_table}}tables{{/one_table}} with what reached each person, and the work of {{people}}. Each is read by its name, as this turn's own.{{#owed_again}} Delivered from the earlier telling, and owed again: {{owed_again}}.{{/owed_again}}
+play_carried_none: Nothing was carried: the attempt this one replaces played nothing before its reply.
+play_carried_already: Nothing more was carried: the earlier attempt's play is already on this attempt.
+play_carry_no_attempt: Nothing was carried: {{#from}}{{from}} is no attempt that this turn replaces{{/from}}{{^from}}this turn replaces no earlier attempt{{/from}}.
+play_carry_played: Nothing was carried: this attempt has already staged {{n}} {{#one}}write{{/one}}{{^one}}writes{{/one}} of its own, and the earlier play cannot be laid under them. The earlier attempt's outline and tables are in previous-attempts/.

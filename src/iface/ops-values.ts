@@ -5,6 +5,7 @@
 // quest's paths) is applied and reported.
 
 import type { JsonObject, JsonValue } from "rp-harness/contract";
+import { readList } from "rp-harness/helpers";
 import { isRecord, safeKey } from "../shared/json";
 import type { LedgerEvent } from "../shared/ledger";
 import { formatMoney, type StageDef } from "../shared/world";
@@ -578,8 +579,9 @@ function writeQuest(o: OpContext, op: QuestOp, value: JsonObject): void {
 function refsOf(o: OpContext, field: string, want: Want): string[] | Unread | undefined {
   const given = o.args[field];
   if (given === undefined || given === null) return undefined;
+  const list = readList(given) ?? [given];
   const refs: string[] = [];
-  for (const name of Array.isArray(given) ? given : [given]) {
+  for (const name of list) {
     const r = find(o, field, want, false, name);
     if (isUnread(r)) return r;
     refs.push(r.ref);
@@ -601,9 +603,10 @@ function threadArg(o: OpContext): string | Unread | undefined {
 function stageList(o: OpContext): { stage: string; label?: string; condition?: string; after?: string | null; drop?: true }[] | Unread | undefined {
   const given = o.args.stages;
   if (given === undefined || given === null) return undefined;
-  if (!Array.isArray(given)) return notAs(o, "stages", given, "list");
+  const list = readList(given);
+  if (list === undefined) return notAs(o, "stages", given, "list");
   const out: { stage: string; label?: string; condition?: string; after?: string | null; drop?: true }[] = [];
-  for (const s of given) {
+  for (const s of list) {
     const id = isRecord(s) ? (typeof s.stage === "string" ? s.stage : typeof s.id === "string" ? s.id : "") : "";
     if (!isRecord(s) || id.trim() === "") return notAs(o, "stages", s ?? null, "stage");
     out.push({
@@ -623,7 +626,8 @@ function shownArg(o: OpContext): "all" | "none" | string[] | null | Unread | und
   if (given === undefined) return o.args.reveal === true ? "all" : undefined;
   if (given === "all" || given === "none") return given;
   if (given === "default" || given === null) return null;
-  if (Array.isArray(given) && given.every((s) => typeof s === "string" && s.trim() !== "")) return given.map((s) => String(s).trim());
+  const list = readList(given);
+  if (list !== undefined && list.every((s) => typeof s === "string" && s.trim() !== "")) return list.map((s) => String(s).trim());
   return notAs(o, "show", given, "stage_list");
 }
 
@@ -813,8 +817,8 @@ const horizon: OpDef = {
   provenance: false,
   example: { op: "horizon", list: ["common_room", { at: "market_square", depth: 1 }, "odile"] },
   run(o) {
-    const given = o.args.list;
-    if (!Array.isArray(given)) return notAs(o, "list", given ?? null, "list");
+    const given = readList(o.args.list);
+    if (given === undefined) return notAs(o, "list", o.args.list ?? null, "list");
     const entries: { at: string; depth: number | "full" }[] = [];
     for (const item of given) {
       // An entry is a name or words, or { at, depth }: how deep the world state shows it (a whole number from 0, or "full"; none given is "full").
