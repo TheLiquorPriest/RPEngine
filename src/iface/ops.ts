@@ -201,3 +201,6 @@ export function minorUnits(reading: Reading, amount: number): number {
 export function named(reading: Reading, id: string): string {
   return `${reading.nameOf(id)} [${id}]`;
 }
+
+/** Registry of every searchable `writeTool` `OpDef` by tool name, so `trial` `keep` with `until` can re-run recorded calls. */
+export const WRITE_OPS_BY_NAME = new Map<string, OpDef>();

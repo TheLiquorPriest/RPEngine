@@ -44,6 +44,7 @@ import { UserWorlds, type WorldChange, type WorldRevisionRow } from "./worlds";
 import { KEPT_BY_NODE, migrateStore, missingStoreTables } from "./schema";
 import { askersOf, AwayAsked, barOn, barred, FoldAway, inPlace, type AwayFold, type AwayHeld, type FoldJob, type StoreAway, type StoreBrief } from "./away";
 import { TreeView } from "./view";
+import { TrialStore } from "./trials";
 import { letGo, STRETCH_MS } from "./prepare";
 import {
   bySomeone,
@@ -1234,6 +1235,17 @@ export class UserStore {
 
   private get db(): Database {
     return this.store.db;
+  }
+
+  /** Named trials stored beside what this user's turns staged (`trial` table). */
+  get trials(): TrialStore {
+    return new TrialStore(this.db, this.id);
+  }
+
+  /** Checks whether a job is marked for off-stage play (`for: "offscreen"` or `"offstage"`). */
+  jobPurpose(jobId: string): string | null {
+    const row = this.db.query<{ purpose: string | null }, [string, string]>("SELECT json_extract(value, '$.for') AS purpose FROM job WHERE user = ? AND id = ?").get(this.id, jobId);
+    return typeof row?.purpose === "string" ? row.purpose : null;
   }
 
   /**
@@ -2615,6 +2627,7 @@ export class UserStore {
       });
       this.db.run("UPDATE session SET opened_by = ? WHERE user = ? AND opened_by = ?", [into, this.id, held]);
       this.db.run("UPDATE session SET closed_by = ? WHERE user = ? AND closed_by = ?", [into, this.id, held]);
+      this.db.run("UPDATE trial SET turn = ? WHERE user = ? AND turn = ?", [into, this.id, held]);
       this.dropKept(this.db.query<{ key: string }, [string, string]>("SELECT key FROM path_node WHERE user = ? AND turn = ?").all(this.id, held).map((r) => r.key), "every");
       this.db.run("UPDATE turn SET status = 'joined', joined = ? WHERE user = ? AND id = ?", [into, this.id, held]);
       this.dropSnapshotsThrough(into);

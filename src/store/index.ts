@@ -33,4 +33,5 @@ export {
 export { matchTurn, nodeKey, swipeIndex } from "./path";
 export { firstMeta, inReality, realitiesOf, sceneOf, type RealityListed } from "./realities";
 export { migrateStore, STORE_MIGRATIONS } from "./schema";
+export { TrialStore, type OpenTrialInput, type TrialAgentRef, type TrialCallRecord, type TrialDraw, type TrialRow, type TrialStatus } from "./trials";
 export * from "./types";

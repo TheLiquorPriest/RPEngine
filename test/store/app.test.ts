@@ -169,7 +169,7 @@ describe("the store on RPE's database", () => {
     const bare = new Database(":memory:");
     try {
       expect(() => openStore({ db: bare, registry: registry(), worlds })).toThrow(StoreSchemaError);
-      expect(() => openStore({ db: bare, registry: registry(), worlds })).toThrow("chat, message_link, session, turn, path_node, change, snapshot, fold_mark, world_part, job, snapshot_part, reply_reason, turn_read missing");
+      expect(() => openStore({ db: bare, registry: registry(), worlds })).toThrow("chat, message_link, session, turn, path_node, change, snapshot, fold_mark, world_part, job, snapshot_part, reply_reason, turn_read, trial missing");
       expect(migrateStore(bare)).toBe(STORE_MIGRATIONS.length);
       expect(migrateStore(bare)).toBe(STORE_MIGRATIONS.length);
       expect(() => openStore({ db: bare, registry: registry(), worlds })).not.toThrow();

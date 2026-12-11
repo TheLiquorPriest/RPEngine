@@ -7,6 +7,7 @@ export { stateScan } from "./search";
 export { HISTORY_PARTS, type HistoryTexts, historyLines, historyTexts, installHistoryLines, installHistoryTexts, isHistoryFile, linesOf, withHistoryLines } from "./history-lines";
 export { bestiaryOf, bestiaryRow, rulesetData, rulesetEntry, rulesetParts, rulesetPlayed, BESTIARY_TABLE, BESTIARY_COLUMNS, BESTIARY_SCHEMA, type BestiaryRow, type RulesetPart } from "./bestiary";
 export { OPERATIONS, OPERATION_NAMES } from "./apply";
+export { TRIAL } from "./trials";
 export { shippedTexts, SHIPPED_GUIDANCE, Lines, Template, toolText, type GuidanceFiles, type TextKind, type ToolText } from "./texts";
 export {
   IFACE_DEFAULTS,

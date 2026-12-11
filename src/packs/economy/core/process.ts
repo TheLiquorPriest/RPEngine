@@ -41,7 +41,7 @@ function parties(ctx: ReadContext): EntityId[] {
  * first); none when it holds none with an opening amount. It draws no randomness, so a view's
  * materialization and the money processes record the same events.
  */
-export function openingBalances(entity: EntityId, ctx: ReadContext, claimed?: Set<EntityId>): LedgerEvent[] {
+export function openingBalances(entity: EntityId, ctx: ReadContext, claimed?: Set<EntityId>, at?: number): LedgerEvent[] {
   const s = ctx.state;
   const closed = accountsOf(ctx, entity).filter((id) => !claimed?.has(id) && !isOpened(s, id, openerOf(s, id) === entity ? null : openerOf(s, id)));
   for (const id of closed) claimed?.add(id);
@@ -50,7 +50,7 @@ export function openingBalances(entity: EntityId, ctx: ReadContext, claimed?: Se
   if (lines.length > 0) {
     const total = lines.reduce((a, l) => a + l.amount, 0);
     const all = total === 0 ? lines : [...lines, { account: external(entity), amount: -total }];
-    if (all.length >= 2) out.push({ type: "post", lines: all, memo: say("memo_opening_balances") }, { type: FINANCE_EVENTS.txn, data: { memo: say("memo_opening_balance"), kind: "opening", category: "opening", lines: lines.map((l) => ({ account: l.account, amount: l.amount })) } });
+    if (all.length >= 2) out.push({ type: "post", lines: all, memo: say("memo_opening_balances") }, { type: FINANCE_EVENTS.txn, data: { memo: say("memo_opening_balance"), kind: "opening", category: "opening", lines: lines.map((l) => ({ account: l.account, amount: l.amount })), ...(at !== undefined ? { at } : {}) } });
   }
   if (closed.length > 0) out.push({ type: FINANCE_EVENTS.open, data: { accounts: closed } });
   return out;
@@ -67,17 +67,18 @@ export function openingBalances(entity: EntityId, ctx: ReadContext, claimed?: Se
  * accounts are open costs one walk a slot, whatever its size, with the events a walk over every
  * party gave.
  */
-export function openAccounts(ctx: ReadContext): LedgerEvent[] {
+export function openAccounts(ctx: ReadContext, slot?: SlotInfo): LedgerEvent[] {
   return readPass(() => {
     const s = ctx.state;
     const out: LedgerEvent[] = [];
     // Every party here opens from the same state, so an account two of them hold goes with the first only.
     const claimed = new Set<EntityId>();
+    const at = slot?.start;
     for (const who of [...ledgerHolders(ctx)].sort()) {
       if (isMaterialized(s, who, "money") || !isParty(ctx, who) || isGone(s, who)) continue;
       if (!accountsOf(ctx, who).some((id) => !claimed.has(id) && !isOpened(s, id, openerOf(s, id) === who ? null : openerOf(s, id)))) continue;
       if (moneyLevel(ctx, who) < 3) continue;
-      const opening = openingEvent(ctx, who, claimed);
+      const opening = openingEvent(ctx, who, claimed, at);
       if (opening) out.push(opening);
     }
     return out;
@@ -85,16 +86,16 @@ export function openAccounts(ctx: ReadContext): LedgerEvent[] {
 }
 
 /** A party's opening balances as the `materialize` event a view records when it first shows them; null when nothing is left to open. */
-export function openingEvent(ctx: ReadContext, who: EntityId, claimed?: Set<EntityId>): LedgerEvent | null {
+export function openingEvent(ctx: ReadContext, who: EntityId, claimed?: Set<EntityId>, at?: number): LedgerEvent | null {
   const version = pinnedVersion(ctx.world, ctx.registry, "money");
   if (typeof version !== "number") return null;
-  const events = openingBalances(who, ctx, claimed);
+  const events = openingBalances(who, ctx, claimed, at);
   return events.length > 0 ? { type: "materialize", entity: who, domain: "money", generatorVersion: version, tablesRevision: tablesRevision(ctx.world), events } : null;
 }
 
 /** The money engine's step: every money instant in the slot, in time order, each seeing the last. */
 export function moneyStep(hooks: FinanceHooks, slot: SlotInfo, ctx: ReadContext, rng: (entity: EntityId) => Rng): LedgerEvent[] {
-  const tasks: CycleTask[] = [...cycleTasks(ctx, slot.start, slot.end), ...planTasks(hooks, slot, ctx, rng)];
+  const tasks: CycleTask[] = [...cycleTasks(ctx, slot.start, slot.end), ...(hooks.tasks ?? []).flatMap((t) => t(slot, ctx)), ...planTasks(hooks, slot, ctx, rng)];
   for (const flow of allFlows(hooks, ctx)) {
     // A mind's plan is a one-off its own task carries out, not a standing payment.
     if (flow.status !== "active" || flow.source === "minds") continue;
@@ -136,7 +137,7 @@ function runTasks(ctx: ReadContext, tasks: CycleTask[]): LedgerEvent[] {
 function planTasks(hooks: FinanceHooks, slot: SlotInfo, ctx: ReadContext, rng: (entity: EntityId) => Rng): CycleTask[] {
   return planPayments(ctx).flatMap(({ entity, plan, flow, at: due }): CycleTask[] => {
     if (due > slot.end) return [];
-    const at = Math.max(due, slot.start + 1);
+    const at = due;
     return [
       {
         at,

@@ -265,6 +265,13 @@ const act: OpDef = {
     const told = toldSince(from);
     o.draft.record(o.n, o.op, o.lane, o.prov, from);
     const check = res.check;
+    if (check !== null && check !== undefined) {
+      o.draft.draws.push({
+        op: "check",
+        what: `${res.actor}: ${action.check ?? action.id}`,
+        result: `${check.total} (${check.outcome})`,
+      });
+    }
     o.after((state): JsonObject => ({
       action: `${action.label} [${action.id}]`,
       who: named(o.reading, res.actor),

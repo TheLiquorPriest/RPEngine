@@ -427,7 +427,7 @@ function methodSource(ctx: ReadContext, payer: EntityId, words: string): { sourc
 }
 
 function emptyHooks(): FinanceHooks {
-  return { fields: {}, flows: [], amounts: {}, worth: [], sales: [], views: [], summaries: [] };
+  return { fields: {}, flows: [], amounts: {}, worth: [], sales: [], views: [], summaries: [], tasks: [] };
 }
 
 function partyKindOf(ctx: ReadContext, id: EntityId): PartyKind | null {
@@ -458,7 +458,7 @@ function makeApi(hooks: FinanceHooks): FinanceApi {
     mayUse: (ctx, party, account, side) => mayUse(ctx, party, account, side),
     pay: (ctx, p) => payWith(hooks, ctx, p),
     post: (ctx, lines, meta) => postWith(ctx, lines, meta),
-    note: (ctx, who, cls, line, fields) => notice(cls, line, fields, who, ctx.state.clock),
+    note: (ctx, who, cls, line, fields, at = ctx.state.clock) => notice(cls, line, fields, who, at),
     money: (ctx, cents) => formatMoney(cents, ctx.world.currency),
     split: (cents, splits, rest) => splitAmount(cents, splits, rest),
     occurrences: (ctx, schedule, from, to, start, most) => occurrences(chatWorld(ctx), schedule, from, to, start, undefined, most).map((o) => o.at),
@@ -731,7 +731,7 @@ function registerRest(r: CoreRegistry, hooks: FinanceHooks): void {
   registerActions(r);
 
   // Openings first, so the money engine sees every authored balance.
-  r.process({ id: "economy.accounts", domain: "money", minLevel: 3, standing: true, step: (_slot, ctx) => openAccounts(ctx) });
+  r.process({ id: "economy.accounts", domain: "money", minLevel: 3, standing: true, step: (slot, ctx) => openAccounts(ctx, slot) });
   r.process({ id: "economy.money", domain: "money", minLevel: MONEY_STEP_LEVEL, standing: true, step: (slot, ctx, rng) => moneyStep(hooks, slot, ctx, rng) });
   // Below the money step, a character's plan to pay or lend is still carried out and settled.
   r.process({ id: "economy.plans", domain: "money", minLevel: 0, standing: true, step: (slot, ctx, rng) => planStep(hooks, slot, ctx, rng) });
@@ -1245,6 +1245,7 @@ export const economyPack: PackDef = {
       sale: (hook) => void hooks.sales.push(hook),
       view: (section) => void hooks.views.push(section),
       summary: (source) => void hooks.summaries.push(source),
+      tasks: (source) => void (hooks.tasks ??= []).push(source),
     };
     // Living costs: a week of everyday spending for the payer's wealth band, as it stands that day.
     registry.amount("economy.living", (ctx, flow) => {

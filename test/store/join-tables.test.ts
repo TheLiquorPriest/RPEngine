@@ -60,6 +60,8 @@ const FATES: Readonly<Record<string, Readonly<Record<string, Fate>>>> = {
   reply_reason: { user: "none", chat: "none", message: "none", why: "none" },
   // A node's stored reads (the Journal's notes, a reply's line) go in the write that makes its state another, as its snapshots do.
   turn_read: { user: "none", node: nodeIs("dropped"), kind: "none", fingerprint: "none", key: "none", value: "none" },
+  // Named trials opened on the held turn move with it onto the extended turn.
+  trial: { id: "none", user: "none", turn: turnIs("moved"), chat: "none", name: "none", owner: "none", who: "none", status: "none", seed: "none", base_upto: "none", open_state: "none", base_state: "none", at_clock: "none", at_label: "none", beat: "none", purpose: "none", is_table: "none", calls: "none", changes: "none", draws: "none", kept_until: "none", created: "none", updated: "none" },
 };
 
 type Row = Record<string, unknown> & { _row: number };
@@ -80,6 +82,9 @@ test("every store column that names a turn is one the join handles", () => {
   s.setBase(held.id, s.stateAt(held.id).state.world);
   // A read kept of the held turn's node, as a reader stores one (`turn_read`), after the writes above, each of which lets it go.
   db.run("INSERT INTO turn_read (user, node, kind, fingerprint, key, value) VALUES (?, ?, 'notes', ?, 'k', '[]')", [USER, held.node, store.fingerprint]);
+  // A trial opened on the held turn moves to the extended turn on join.
+  const heldState = s.stateAt(held.id).state;
+  s.trials.open({ turn: held.id, chat: "c", name: "span", owner: "gm", who: "gm", seed: "seed-1", baseUpto: 0, openState: heldState, baseState: heldState, atClock: null, atLabel: null, beat: null, purpose: "span", isTable: false, now: 1 });
 
   // The store's tables, as the database holds them, are the ones this test knows, column for column.
   const tables = db

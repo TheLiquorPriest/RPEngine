@@ -16,14 +16,15 @@ import { Reading, saysUnreadable, ScopeError } from "./reading";
 import { reachable, realityNamed, realityText } from "./reality";
 import { SEARCHABLE_TOOLS } from "./searchable";
 import { Lines, textOf, toolText } from "./texts";
+import { TRIAL } from "./trials";
 
 export { ANSWERS_PART };
 
 /** The prompt part that words the world's tree wherever it is shown: the world state, and `world_query`. */
 export const TREE_PART = "world-state";
 
-/** The four tools an agent's definition lists to hold them fixed: the state family. */
-export const FIXED_TOOLS: readonly ToolSpec[] = [WORLD_QUERY, WORLD_SEARCH, WORLD_APPLY, ROLL];
+/** The five tools an agent's definition lists to hold them fixed: the state family. */
+export const FIXED_TOOLS: readonly ToolSpec[] = [WORLD_QUERY, WORLD_SEARCH, WORLD_APPLY, ROLL, TRIAL];
 
 /** Every tool the engine registers, fixed first. */
 export const ENGINE_TOOLS: readonly ToolSpec[] = [...FIXED_TOOLS, ...SEARCHABLE_TOOLS, ...MAP_TOOLS];
@@ -82,6 +83,20 @@ function withReality(spec: ToolSpec): ToolSpec {
   };
 }
 
+/** Wraps an engine read tool that does not declare `trial` in its own properties so callers may still pass `trial: "<name>"` to read an open trial. */
+function withTrialRead(spec: ToolSpec): ToolSpec {
+  if (spec.tier !== "read" || Object.hasOwn(spec.properties, "trial")) return spec;
+  return {
+    ...spec,
+    properties: { ...spec.properties, trial: TEXT },
+    async run(args, call) {
+      const { trial: rawTrial, ...rest } = args;
+      const trial = typeof rawTrial === "string" && rawTrial.trim() !== "" ? rawTrial.trim() : undefined;
+      return spec.run(rest, trial !== undefined ? { ...call, trial } : call);
+    },
+  };
+}
+
 /** The answers' lines in force for the chat; none when the part is switched off, so every answer is given with no words. */
 export async function answerLines(deps: Pick<EngineDeps, "files">): Promise<Lines> {
   const text = await deps.files.read("prompts", ANSWERS_PART);
@@ -130,7 +145,7 @@ export async function engineTools(deps: EngineDeps): Promise<HostTool[]> {
       continue;
     }
     const worded = reality === undefined || Object.hasOwn(text.arguments, REALITY_ARG) ? text : { ...text, arguments: { ...text.arguments, [REALITY_ARG]: reality } };
-    out.push(hostTool(withReality(spec), worded, area));
+    out.push(hostTool(withReality(withTrialRead(spec)), worded, area));
   }
   return out;
 }

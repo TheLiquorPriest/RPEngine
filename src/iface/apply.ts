@@ -13,7 +13,7 @@ import type { Rejection } from "../engine/registry";
 import { isRecord } from "../shared/json";
 import { prepareBases } from "../places/prepare";
 import { type Lane, PRECISIONS, STANDINGS, type StoreState } from "../store/types";
-import { type Call, NUMBER, OBJECT, oneOf, Reply, TEXT, TEXTS, type ToolSpec, WHOLE, YES_NO } from "./kit";
+import { type Call, NUMBER, OBJECT, oneOf, Reply, TEXT, TEXTS, type ToolSpec, TRIAL_WRITE_ARG, WHOLE, YES_NO } from "./kit";
 import { type OpContext, type OpDef, tellUnread, type Unread } from "./ops";
 import { ACT_OPS } from "./ops-act";
 import { THING_OPS } from "./ops-things";
@@ -23,6 +23,7 @@ import { readingOr, unreadable } from "./fixed";
 import { nearestOf, type Reading } from "./reading";
 import { MARKS, PROVENANCE_PROPERTIES, type Provenance, provenanceOf, SOURCE_KINDS } from "./source";
 import { type Fields, textOf } from "./texts";
+import { isOffstageCall, recordedHourText, runInTrial } from "./trials";
 import { answerDraft, commit, Draft } from "./writing";
 
 /** The everyday operations, in the order the plan names them, and `act`, which carries out one of the world's own actions (plan §6.5). */
@@ -156,7 +157,7 @@ interface After {
 }
 
 /** One attempt at the call's operations on a copy of the state: the draft, or what one of them could not read. */
-interface Attempt {
+export interface Attempt {
   reply: Reply;
   draft: Draft;
   afters: Map<number, After>;
@@ -186,9 +187,9 @@ function unreadAs(call: Call, draft: Draft, unread: Unread): Unread {
 }
 
 /** Works the operations out in order on a fresh copy of the state, those in `skip` left out. */
-function attempt(call: Call, base: Reading, asked: readonly Asked[], skip: ReadonlySet<number>): Attempt {
+export function attempt(call: Call, base: Reading, asked: readonly Asked[], skip: ReadonlySet<number>, trialSeed?: { seed: string; callIndex: number }): Attempt {
   const reply = call.reply();
-  const draft = new Draft(base, call);
+  const draft = new Draft(base, call, trialSeed);
   draft.reply = reply;
   const afters = new Map<number, After>();
   for (const a of asked) {
@@ -248,7 +249,7 @@ function takesLine(reply: Reply, def: OpDef, args: JsonObject): void {
 }
 
 /** The call's operations read for their shape: each a known operation with what it needs and readable provenance; or what is wrong with each that is not, with what that kind of operation takes. */
-function readCall(args: JsonObject, call: Call, reply: Reply): Asked[] | null {
+export function readCall(args: JsonObject, call: Call, reply: Reply): Asked[] | null {
   const list = args.operations;
   if (!Array.isArray(list) || list.length === 0) {
     reply.line("no_operations", { ...(list !== undefined ? { value: JSON.stringify(list) } : {}), ops: textOf(OPERATION_NAMES) }).fail();
@@ -296,7 +297,7 @@ function provenanceLines(reply: Reply, a: Asked): void {
  * given whole beside its words. A handler of the engine's that threw is a fault, said so and kept in the call's details, never the
  * agent's call refused.
  */
-function refusal(call: Call, run: Attempt, explain?: (reply: Reply, unread: Unread, reading: Reading) => void): Reply {
+export function refusal(call: Call, run: Attempt, explain?: (reply: Reply, unread: Unread, reading: Reading) => void): Reply {
   const unread = run.unread as Unread;
   const refused = tellUnread(call.reply(), unread);
   if (unread.line === "engine_fault" && run.draft.fault !== null) {
@@ -339,32 +340,48 @@ function heldRefusal(call: Call, unread: Unread, asked: readonly Asked[], held: 
  * and every thing that changed, without the texts the call itself sent (`answerDraft`).
  */
 export async function runOperations(call: Call, asked: readonly Asked[], explain?: (reply: Reply, unread: Unread, reading: Reading) => void): Promise<Reply> {
-  const first = call.reply();
-  const base = readingOr(call, first);
+  // Off-stage tables (`purpose === "offscreen"` / `"offstage"`) never pass the clock (`4.01-means.md` §4.8, task 4.65 (g)).
+  if (asked.some((a) => a.def.name === "pass_time" || (a.def.name === "act" && a.args.action === "timelapse")) && (await isOffstageCall(call))) {
+    return call.reply().line("not_applicable", { n: 1, op: "pass_time", code: "offstage", reason: "An off-stage table opens no trial and never passes the clock." }).line("nothing_recorded", {}).fail();
+  }
+  // Dry-run (`trial: true`) or named trial (`trial: "<name>"`): never stages onto the turn's changes (`4.01-means.md` §4.1).
+  if (call.trial === true || typeof call.trial === "string") {
+    return runInTrial(call, asked, call.tool, call.rawArgs ?? {}, explain);
+  }
+  // Non-trial writes always target the turn's staged state (never implicitly a table's trial via `wakingWindow`).
+  const stagedCall = call.wakingWindow !== undefined ? { ...call, wakingWindow: undefined } : call;
+  const first = stagedCall.reply();
+  const base = readingOr(stagedCall, first);
   if (base === null) return first;
   // (S17Story, places) The entries bound to a place a call writes a base of, as Lumiverse holds them now: what the base is drawn against.
-  await prepareBases(call, asked);
+  await prepareBases(stagedCall, asked);
   // Read first on the state as it stands, so the player is asked nothing about a call that cannot be read.
-  const tried = attempt(call, base, asked, new Set());
-  if (tried.unread) return refusal(call, tried, explain);
-  const held = heldOf(call, asked);
+  const tried = attempt(stagedCall, base, asked, new Set());
+  if (tried.unread) return refusal(stagedCall, tried, explain);
+  const held = heldOf(stagedCall, asked);
   const skip = new Set(held.keys());
   // Another call of the turn may be recorded while the player is asked, or at the same moment: the call is worked out again on what it left.
-  const worked = await commit<{ run: Attempt; needsHeld: boolean } | Reply>(call, () => {
-    const missing = call.reply();
-    const now = readingOr(call, missing);
+  const worked = await commit<{ run: Attempt; needsHeld: boolean } | Reply>(stagedCall, () => {
+    const missing = stagedCall.reply();
+    const now = readingOr(stagedCall, missing);
     if (now === null) return { out: missing, draft: null };
-    const run = attempt(call, now, asked, skip);
+    const run = attempt(stagedCall, now, asked, skip);
     // If the whole call reads on this same state, what could not be read is what the player held back.
-    const needsHeld = run.unread !== undefined && skip.size > 0 && attempt(call, now, asked, new Set()).unread === undefined;
+    const needsHeld = run.unread !== undefined && skip.size > 0 && attempt(stagedCall, now, asked, new Set()).unread === undefined;
     return { out: { run, needsHeld }, draft: run.unread ? null : run.draft };
   });
-  if (worked.gone) return unreadable(call, worked.gone);
+  if (worked.gone) return unreadable(stagedCall, worked.gone);
   if (worked.out instanceof Reply) return worked.out;
   const { run, needsHeld } = worked.out;
-  if (run.unread) return needsHeld ? heldRefusal(call, run.unread, asked, held) : refusal(call, run, explain);
+  if (run.unread) return needsHeld ? heldRefusal(stagedCall, run.unread, asked, held) : refusal(stagedCall, run, explain);
   const done = worked.done;
   if (done === null) throw new Error("a call worked out in full is recorded");
+  // Record each beat's hour on the turn ledger when `pass_time` names `beat` (`4.01-means.md` §4.8, task 4.65 (e)).
+  if (run.draft.beats.length > 0 && run.draft.base.turn !== null && stagedCall.deps.recordBeatHour !== undefined) {
+    for (const b of run.draft.beats) {
+      await stagedCall.deps.recordBeatHour(stagedCall.scope.user, run.draft.base.turn.id, b.beat, recordedHourText(run.draft.base, b.clock, done.state));
+    }
+  }
   const reply = run.reply;
   const left: JsonObject[] = [];
   for (const a of asked) {
@@ -382,21 +399,25 @@ export async function runOperations(call: Call, asked: readonly Asked[], explain
 }
 
 async function applyLanes(args: JsonObject, call: Call): Promise<readonly CallLane[]> {
-  const first = call.reply();
-  const asked = readCall(args, call, first);
+  if (args.trial === true || (typeof args.trial === "string" && args.trial.trim() !== "")) return [];
+  const stagedCall = call.wakingWindow !== undefined ? { ...call, wakingWindow: undefined } : call;
+  const first = stagedCall.reply();
+  const asked = readCall(args, stagedCall, first);
   if (asked === null) return [];
-  const base = readingOr(call, first);
+  const base = readingOr(stagedCall, first);
   if (base === null) return [];
-  await prepareBases(call, asked);
-  const tried = attempt(call, base, asked, new Set());
+  await prepareBases(stagedCall, asked);
+  const tried = attempt(stagedCall, base, asked, new Set());
   if (tried.unread) return [];
   const lanes = [...new Set(asked.map((a) => a.lane))];
   return lanes.map((lane) => ({ lane, args: { operations: asked.filter((a) => a.lane === lane).map((a) => a.args) as JsonValue[] } }));
 }
 
 async function applyOperations(args: JsonObject, call: Call): Promise<Reply> {
+  const { trial: rawTrial, ...rest } = args;
+  const trial = rawTrial === true || (typeof rawTrial === "string" && rawTrial.trim() !== "") ? (typeof rawTrial === "string" ? rawTrial.trim() : true) : undefined;
   const first = call.reply();
-  const asked = readCall(args, call, first);
+  const asked = readCall(rest, call, first);
   if (asked === null) return first;
   // A name not there may be made by an operation earlier in this same call; the operation that could not read it takes what it takes,
   // and says what more its own `explain` gives.
@@ -407,7 +428,7 @@ async function applyOperations(args: JsonObject, call: Call): Promise<Reply> {
     takesLine(reply, a.def, a.args);
     a.def.explain?.(reply, a.n, a.args, reading);
   };
-  return runOperations(call, asked, explain);
+  return runOperations({ ...call, ...(trial !== undefined ? { trial } : {}), rawArgs: rest }, asked, explain);
 }
 
 export const WORLD_APPLY: ToolSpec = {
@@ -416,7 +437,7 @@ export const WORLD_APPLY: ToolSpec = {
   tier: "write",
   right: "records.world",
   // The schema holds what the check before the tool can fail on: the list, each operation's name and what its kind needs, and the choices of precision, standing and source. An argument an operation does not read is said in the answer, never refused.
-  properties: { operations: { type: "array", minItems: 1, items: OPERATION_ITEM } },
+  properties: { operations: { type: "array", minItems: 1, items: OPERATION_ITEM }, trial: TRIAL_WRITE_ARG },
   required: ["operations"],
   example: { operations: [OPERATIONS[2]?.example ?? {}, OPERATIONS[5]?.example ?? {}] },
   lanes: applyLanes,
