@@ -25,6 +25,7 @@ import { SEARCH_KINDS } from "../iface/kit";
 import { type QuestListed, Reading } from "../iface/reading";
 import { indexedSearch } from "../iface/search";
 import { textOf } from "../iface/texts";
+import { livePromiseOf, promiseOf } from "../places";
 import { type ChangeRow, JoinedTurnError, scenePlaceOf, STORE_OPS, type Store, timeDue, type TreeView, type UserStore } from "../store";
 import { aboutOf, eventOf } from "../store/fold";
 import { readingOf, thingOf } from "../store/search";
@@ -109,7 +110,20 @@ const searchReply = shape.named(
   "What the words found in the chat's world, best first, as `world_search` finds it: each thing's ref, what sort it is (person, thing, place, group or quest), its name, its kind's label, where it is (its ref and name; null where it is nowhere), and what the words matched; then how many more were found than are given.",
   shape.object({
     words: T,
-    hits: shape.list(shape.object({ ref: T, kind: shape.oneOf(...SEARCH_KINDS), name: T, what: T, where: nullable(T), whereName: nullable(T), matched: T })),
+    hits: shape.list(
+      shape.object({
+        ref: T,
+        kind: shape.oneOf(...SEARCH_KINDS),
+        name: T,
+        what: T,
+        where: nullable(T),
+        whereName: nullable(T),
+        matched: T,
+        promised: opt(shape.yesNo()),
+        settled: opt(shape.list(T)),
+        owed: opt(shape.list(T)),
+      }),
+    ),
     more: N,
   }),
 );
@@ -135,6 +149,9 @@ const kindRow = shape.named(
     away: opt(T, "Where it is gone to another reality the chat holds: that reality's name. Left out where it is not away."),
     open: nullable(shape.yesNo()),
     stage: nullable(T),
+    promised: opt(shape.yesNo()),
+    settled: opt(shape.list(T)),
+    owed: opt(shape.list(T)),
   }),
 );
 
@@ -458,7 +475,19 @@ export function worldRoutes(turns: Turns) {
         const most = query.limit ?? settings.searchHits;
         const things = readingOf(reading.state, env);
         const view = reading.view();
-        const hits = found.slice(0, most).map((h) => ({ ref: h.ref, kind: (things === null ? null : thingOf(things, h.ref)?.kind) ?? ("quest" as const), name: h.name, what: h.what, where: h.where ?? null, whereName: h.where === undefined ? null : view.nameOf(h.where), matched: h.matched }));
+        const hits = found.slice(0, most).map((h) => {
+          const mark = livePromiseOf(reading.state, reading.ctx, h.ref);
+          return {
+            ref: h.ref,
+            kind: (things === null ? null : thingOf(things, h.ref)?.kind) ?? ("quest" as const),
+            name: h.name,
+            what: h.what,
+            where: h.where ?? null,
+            whereName: h.where === undefined ? null : view.nameOf(h.where),
+            matched: h.matched,
+            ...(mark !== null ? { promised: true, settled: mark.settled, owed: mark.owed } : {}),
+          };
+        });
         return { words, hits, more: Math.max(0, found.length - most) };
       },
     }),
@@ -531,7 +560,23 @@ export function worldRoutes(turns: Turns) {
               const place = above(l.ref).find((r) => r.startsWith("place:")) ?? null;
               const entity = l.ref.startsWith("entity:") ? world.entities[l.id] : undefined;
               const away = awayTo(entity);
-              return { ref: l.ref, id: l.id, name: l.name ?? l.id, what: l.what, where: l.parent, whereName: l.parent === null ? null : view.nameOf(l.parent), place, placeName: place === null ? null : view.nameOf(place), tier: entity?.tier ?? null, gone: l.gone, ...(away === null ? {} : { away: realities.get(away) ?? away }), open: null, stage: null };
+              const mark = promiseOf(looked, l.ref);
+              return {
+                ref: l.ref,
+                id: l.id,
+                name: l.name ?? l.id,
+                what: l.what,
+                where: l.parent,
+                whereName: l.parent === null ? null : view.nameOf(l.parent),
+                place,
+                placeName: place === null ? null : view.nameOf(place),
+                tier: entity?.tier ?? null,
+                gone: l.gone,
+                ...(away === null ? {} : { away: realities.get(away) ?? away }),
+                open: null,
+                stage: null,
+                ...(mark !== null && !l.gone ? { promised: true, settled: mark.settled, owed: mark.owed } : {}),
+              };
             });
         }
         // A page starts after the row its cursor sealed (`after`, a ref), wherever that row stands now.

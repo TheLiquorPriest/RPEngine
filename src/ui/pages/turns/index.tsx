@@ -550,6 +550,11 @@ export function TurnView(props: TurnViewProps) {
           <span data-turn-whole-files>{`This build's shape is not in force in this chat: ${turn.wholeFiles.join(", ")} run on files from an earlier build. Nothing this build is held to can be read from this turn.`}</span>
         </Banner>
       )}
+      {turn.enginePermission === "never" ? (
+        <Banner tone="warn" icon="alert" title="The engine's side is switched off">
+          <span data-turn-engine-off>The engine's side is switched off by your own setting: nothing is staged, promised or delivered.</span>
+        </Banner>
+      ) : null}
       <LaterRuns runs={later} />
       {props.problem === null ? null : (
         <Banner tone="neg" icon="alert" title="Part of this turn could not be read">

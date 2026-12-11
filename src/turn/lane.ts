@@ -845,6 +845,11 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
           recordTableBeat: (user, turn, table, beat) => ledger.setTableBeat(user, turn, table, beat),
           spotOf: (user, turn, key) => ledger.spotOf(user, turn, key),
           recordSpot: (user, turn, kind, key, spot, beat) => ledger.setSpot(user, turn, kind, key, spot, beat ?? null),
+          begunDeliveries: (user, chat) => ledger.begunDeliveriesOfChat(user, chat),
+          finishBegunDelivery: async (user, chat, ref) => {
+            await ledger.clearDeliveryBegun(user, chat, ref);
+            await ledger.clearDeliveryFailure(user, chat, ref);
+          },
           isOffstage: async ({ user, turn, job, agent }) => {
             if (ledger.isOffstagePiece(user, turn, agent)) return true;
             if (job !== undefined) {
@@ -1036,6 +1041,10 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
         guidance,
       ),
     spotOf: (user, turn, key) => ledger.spotOf(user, turn, key),
+    onDeliveryFailed: async (user, turn, job) => {
+      const target = job.key ?? job.agent;
+      await ledger.recordDeliveryFailure(user, turn, target, job.report?.trim() || "delivery failed");
+    },
     log: app.log,
   };
   const events = turnEvents(eventsDeps);

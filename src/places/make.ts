@@ -15,7 +15,8 @@ import { chatDraftOf, draftEvent } from "../engine/world-draft";
 import { find, findOptional, isUnread, notAs, type OpContext, refusedAs, textArg, type Unread, unknownFields } from "../iface/ops";
 import { PROVENANCE_PROPERTIES } from "../iface/source";
 import { textOf } from "../iface/texts";
-import { PLACE_OPS } from "./fold";
+import { PLACE_OPS, type PromiseValue } from "./fold";
+import { evaluateStandard } from "./promises";
 import { namedEntries } from "./prepare";
 import { parseAlong, resolveWay, splitWayRouteEvents, wayPlacement } from "./way-spot";
 
@@ -156,6 +157,37 @@ export function makePlace(o: OpContext, nameArg: string | undefined, kind: strin
       if (revision !== undefined && revision !== null) drawn[s.entry] = revision;
     }
     o.draft.recordStoreOp(o.n, o.op, "engine", o.prov, { op: PLACE_OPS.base, value: { place: made, text: words, drawn } });
+  }
+  // (4.69 (b)) Mark whatever of the engine's standard was not given as promised.
+  if (o.call.deps.env.areas?.of(PLACE_OPS.promise) !== undefined) {
+    const ref = `place:${made}`;
+    const parentName = parentId !== null ? (own(w.ctx.world.places, parentId)?.name ?? parentId) : undefined;
+    const settled = [
+      `${name} (${kind})`,
+      ...(parentName !== undefined ? [`in ${parentName}`] : []),
+      ...(words !== undefined ? [words] : []),
+      ...(sources !== undefined && sources.length > 0 ? [`sources: ${sources.map((s) => s.entry).join(", ")}`] : []),
+    ];
+    const owed = evaluateStandard({ ...o.reading.state, world: w.state }, w.ctx, ref, {
+      ...(o.call.deps.mapSettings !== undefined ? { config: o.call.deps.mapSettings } : {}),
+      settled,
+    });
+    if (owed.length > 0) {
+      const val: PromiseValue = { ref, id: made, name, what: kind, settled, owed, at: w.state.clock, merge: true };
+      o.draft.recordStoreOp(o.n, o.op, "engine", o.prov, { op: PLACE_OPS.promise, value: val as unknown as JsonValue });
+      o.draft.setPromiseMark(ref, {
+        ref,
+        id: made,
+        name,
+        what: kind,
+        settled,
+        owed,
+        turn: o.draft.base.turn?.id ?? "",
+        n: o.draft.base.turn !== null ? o.draft.base.turn.depth + 1 : 0,
+        by: o.call.agent.definition,
+        at: w.state.clock,
+      });
+    }
   }
   return undefined;
 }

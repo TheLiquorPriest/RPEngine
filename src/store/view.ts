@@ -139,6 +139,15 @@ export type Reflection = {
   note: string | null;
 };
 
+/** Promise mark summary attached to a promised tree level (`4.01-means.md` §4.10, task 4.69 (e)). */
+export interface NodePromise {
+  for: string | null;
+  settled: string[];
+  owed: string[];
+  turn: string;
+  n: number;
+}
+
 /** A level of the tree as data: what a query shows of it. */
 export interface NodeView {
   ref: string;
@@ -153,6 +162,8 @@ export interface NodeView {
   facts: Fact[];
   children: string[];
   parent: string | null;
+  /** Active Promise mark on this level when promised and not yet built; omitted when whole. */
+  promise?: NodePromise;
 }
 
 /** A level as a list of one sort of them gives it (`TreeView.levelsOf`). */
@@ -1130,11 +1141,31 @@ export class TreeView {
     return out;
   }
 
+  /** Reads an active Promise mark on `ref` through the place store area without cross-zone imports. */
+  private promiseOn(ref: string): NodePromise | undefined {
+    const area = this.env.areas?.get("place");
+    const read = area?.reads && Object.hasOwn(area.reads, "promise") ? area.reads.promise : undefined;
+    const raw = read?.(this.state.areas?.place ?? area?.initial?.() ?? {}, { ref });
+    if (raw === null || raw === undefined || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+    const rec = raw as Record<string, unknown>;
+    const owed = Array.isArray(rec.owed) ? rec.owed.filter((x): x is string => typeof x === "string") : [];
+    if (owed.length === 0) return undefined;
+    const settled = Array.isArray(rec.settled) ? rec.settled.filter((x): x is string => typeof x === "string") : [];
+    return {
+      for: typeof rec.for === "string" && rec.for !== "" ? rec.for : null,
+      settled,
+      owed,
+      turn: typeof rec.turn === "string" ? rec.turn : "",
+      n: typeof rec.n === "number" ? rec.n : 0,
+    };
+  }
+
   /** A level as data, or null when nothing in the tree is called `at`. */
   node(at: string): NodeView | null {
     const ref = this.resolve(at);
     const node = ref === null ? undefined : this.nodes.get(ref);
     if (!node) return null;
+    const promise = this.promiseOn(node.ref);
     return {
       ref: node.ref,
       kind: node.kind,
@@ -1145,6 +1176,7 @@ export class TreeView {
       facts: standing(this.state, node.ref),
       children: [...node.children],
       parent: node.parent,
+      ...(promise !== undefined ? { promise } : {}),
     };
   }
 

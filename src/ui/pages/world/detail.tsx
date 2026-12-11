@@ -158,12 +158,20 @@ export function DetailView(props: DetailViewProps) {
           <span class="lre-inline">
             {what === null ? null : <Badge>{what}</Badge>}
             {row?.tier == null ? null : <Badge>{row.tier}</Badge>}
+            {node?.promise != null || row?.promised === true ? <Badge tone="warn">promised</Badge> : null}
             {node?.away !== undefined ? <Badge tone="warn">{`away in ${node.away}`}</Badge> : row?.gone === true ? <Badge tone="warn">gone</Badge> : null}
             {row?.open == null ? null : <Badge tone={row.open ? "accent" : "neutral"}>{row.open ? "open" : "closed"}</Badge>}
           </span>
         </div>
         <div class="lre-section-body lre-stack">
           <code class="lre-id rpe-meta">{target.ref}</code>
+          {node?.promise == null ? null : (
+            <Banner tone="warn" icon="alert" title="Promised, not yet built">
+              <span data-node-promise>
+                {`Settled: ${node.promise.settled.length > 0 ? node.promise.settled.join("; ") : "nothing yet"}. Owed: ${node.promise.owed.join(", ")}.`}
+              </span>
+            </Banner>
+          )}
           {row?.stage == null ? null : <p class="rpe-line">{`Stands at ${row.stage}.`}</p>}
           {node === null ? null : <ReflectionLine node={node} />}
           <Ways target={target} kind={kind} actions={actions} />

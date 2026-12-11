@@ -136,6 +136,8 @@ export const PARTS = {
   turnFacts: "turn-facts",
   loreMap: "lore-map",
   worldState: "world-state",
+  /** Outstanding Promises laid out by `guidance/.prompts/world-promises.md` (`world:promises`, task 4.69 (f)). */
+  worldPromises: "world-promises",
   storySoFar: "story-so-far",
   storyBrief: "story-brief",
   briefing: "briefing",

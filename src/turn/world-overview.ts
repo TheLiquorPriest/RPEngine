@@ -12,6 +12,7 @@ import { foldInputsOnto, mapView, mapWording } from "../iface";
 import { type DueSource, type HeadRead, type Part, readPart, type SpotTarget, type Store, worldSpot, type WorldSpotBlock, worldState, type WorldStateBlock, worldStateFolds } from "../store";
 import { own } from "../engine/pack-kit";
 import { kindIs } from "../engine/scope";
+import { deliverCallFor, livePromises, standsInOrOn } from "../places";
 import { turnSettings } from "./settings";
 import { guidanceTexts } from "./texts";
 import { PARTS, worldStateBeside } from "./turns";
@@ -174,4 +175,90 @@ export async function compiledSpot(
     charsPerToken: settings.charsPerToken,
     ...(briefing.placeLines !== undefined ? { placeLines: briefing.placeLines } : {}),
   });
+}
+
+/**
+ * Compiles `world:promises` or `world:promises(<where>)` (`4.01-means.md` §4.10, task 4.69 (f)),
+ * laid out by `guidance/.prompts/world-promises.md`. Returns null only when the chat has no turn
+ * or the `world-promises` prompt part is switched off.
+ */
+export async function compiledPromises(
+  deps: WorldCompileDeps,
+  scope: Scope,
+  guidance: Guidance,
+  rawWhere: readonly string[] = [],
+  options: Pick<CompileSpotOptions, "spotOf"> = {},
+): Promise<string | null> {
+  const layout = await guidance.part(PARTS.worldPromises);
+  if (layout?.format !== "template") return null;
+  const store = deps.store.user(scope.user);
+  const turn = scope.turn ?? (store.path(scope.chat).findLast((e) => e.turn !== null)?.turn ?? null);
+  if (turn === null) return layout.render({ none: true }).text.trim();
+  await deps.store.afar(() => {
+    worldStateFolds(store, turn);
+  });
+  const env = deps.store.envOf(scope.user);
+  const state = store.stateFor(turn, null).state;
+  const doc = env.worlds(state.world.revision);
+  if (doc === undefined) return layout.render({ none: true }).text.trim();
+  const ctx = env.registry.context(doc, state.world);
+  const view = store.viewFor(turn, null);
+  const all = livePromises(state, ctx);
+
+  let shown = all;
+  const cleaned = rawWhere.map((s) => s.trim()).filter((s) => s !== "");
+  if (cleaned.length > 0) {
+    const scopeRefs = new Set<string>();
+    const forLabels = new Set<string>();
+    for (const key of cleaned) {
+      forLabels.add(key.toLowerCase());
+      const spot = options.spotOf !== undefined ? await options.spotOf(scope.user, turn, key) : null;
+      if (spot !== null) {
+        const res = view.resolve(spot);
+        if (res !== null) scopeRefs.add(res);
+      }
+      const direct = resolveDirectSpot(view, key);
+      if (direct !== null) scopeRefs.add(direct);
+    }
+    const matchesScope = (ref: string, forVal?: string): boolean => {
+      if (forVal !== undefined && forLabels.has(forVal.toLowerCase())) return true;
+      if (scopeRefs.has(ref)) return true;
+      for (let up = view.parentOf(ref); up !== null; up = view.parentOf(up)) {
+        if (scopeRefs.has(up)) return true;
+      }
+      return false;
+    };
+    shown = all.filter((m) => matchesScope(m.ref, m.for));
+  }
+
+  const more = Math.max(0, all.length - shown.length);
+  if (shown.length === 0 && more === 0) {
+    return layout.render({ none: true }).text.trim();
+  }
+
+  const items = shown.map((m) => {
+    const parentRef = view.parentOf(m.ref);
+    const where = parentRef !== null && parentRef !== "world" ? (view.nameOf(parentRef) ?? undefined) : undefined;
+    const settled = m.settled.join("; ");
+    const stands = standsInOrOn(state, ctx, m.ref).slice(0, 10).join(", ");
+    return {
+      name: m.name,
+      id: m.id,
+      what: m.what,
+      ...(where !== undefined ? { where } : {}),
+      ...(m.for !== undefined ? { for: m.for } : {}),
+      ...(m.n > 0 ? { turn: m.n } : {}),
+      ...(settled !== "" ? { settled } : {}),
+      owed: m.owed.join(", "),
+      ...(stands !== "" ? { stands } : {}),
+      call: deliverCallFor(m),
+    };
+  });
+
+  return layout
+    .render({
+      ...(items.length === 0 ? { none: true } : { promises: items }),
+      ...(more > 0 ? { more } : {}),
+    })
+    .text.trim();
 }

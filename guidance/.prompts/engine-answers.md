@@ -389,5 +389,19 @@ staged: Operation {{n}} (stage): {{name}} [{{id}}] {{#made}}was made{{/made}}{{^
 staged_owes: Operation {{n}} (stage): of a whole place, {{name}} still lacks {{owed}}. That is promised, not built: deliver builds it, and the Clerk delivers every Promise after the reply.
 staged_not_placed: Operation {{n}} (stage): {{who}} was not put on the grid: {{#elsewhere}}they are at {{where}}, and a person is in one place{{/elsewhere}}{{#later}}this is for a later hour than the clock stands at, and its people are put on the grid at that hour, by whoever leads its table{{/later}}{{#unknown}}nothing in the world goes by that name{{#near}}; the nearest are {{near}}{{/near}}{{/unknown}}.
 staged_no_room: Operation {{n}} (stage): {{who}} was given {{where}}, which is {{#outside}}outside the grid{{/outside}}{{#blocked}}inside {{what}}{{/blocked}}; they stand at {{at}}, the nearest free square.
+promised: Operation {{n}} (promise): {{name}} [{{id}}] ({{what}}) is promised{{#for}}, for {{for}}{{/for}}.{{#made}} Its bare record was made{{#where}} at {{where}}{{/where}}, so that every read finds it by name.{{/made}} Settled: {{#settled}}{{settled}}{{/settled}}{{^settled}}nothing yet{{/settled}}. Owed: {{owed}}.
+promise_added: Operation {{n}} (promise): what is settled of {{name}} [{{id}}] now also holds: {{added}}.
+promise_whole: Operation {{n}} (promise): {{name}} [{{id}}] stands whole already: nothing of it is owed, so nothing was promised.
+delivered: Operation {{n}} (deliver): {{name}} [{{id}}] is built: {{built}}. It is no longer promised.
+delivered_partly: Operation {{n}} (deliver): {{name}} [{{id}}] is built as far as this: {{built}}. Still owed: {{owed}}. It stays promised for that.
+deliver_unkept: Operation {{n}} (deliver): of what was settled for {{name}}, this could not be kept: {{unkept}}. The Promise holds it still.
+deliver_not_promised: Operation {{n}} (deliver): {{name}} is not promised{{#whole}}: it stands whole{{/whole}}{{#unknown}}: nothing in the world goes by that name{{#near}}; the nearest are {{near}}{{/near}}{{/unknown}}. Nothing was built.
+deliver_stood_then: Operation {{n}} (deliver): {{who}} {{#one}}has{{/one}}{{^one}}have{{/one}} moved on from {{name}} since, and nobody was moved. Where each stood in that moment is recorded on the place, at {{hour}}.
+deliver_finished: Operation {{n}} (deliver): a delivery of {{name}} was begun before and not finished. This call finished it; nothing was built twice.
+promised_line: {{name}} [{{id}}] ({{what}}) is promised, not yet built{{#for}}; it was made for {{for}}{{/for}}. Settled: {{#settled}}{{settled}}{{/settled}}{{^settled}}nothing yet{{/settled}}. Owed: {{owed}}. world_apply with {{call}} delivers it.
+needs_delivered: {{tool}} needs {{name}} itself, and {{name}} is promised, not yet built: {{owed}} is owed. Nothing was made up in its place. world_apply with {{call}} delivers it; then call again.
+promises_head: {{count}} {{#one}}Promise is{{/one}}{{^one}}Promises are{{/one}} outstanding{{#where}} at {{where}}{{/where}}, the oldest first:
+promises_item: - {{name}} [{{id}}] ({{what}}){{#for}}, for {{for}}{{/for}}, made on turn {{turn}}{{#turns}}, {{turns}} {{#one}}turn{{/one}}{{^one}}turns{{/one}} ago{{/turns}}. Settled: {{#settled}}{{settled}}{{/settled}}{{^settled}}nothing yet{{/settled}}. Owed: {{owed}}.{{#stands}} In or on it now: {{stands}}.{{/stands}}{{#begun}} A delivery was begun and not finished.{{/begun}} world_apply with {{call}} delivers it.
+promises_none: No Promise is outstanding{{#where}} at {{where}}{{/where}}.
 spot_grouped: {{n}} {{#people}}people{{/people}}{{^people}}things{{/people}} {{where}}{{#opens}} [opened by world_query at {{ref}}]{{/opens}}
 spot_none: Nothing is staged for {{for}} yet: no spot is kept for it.

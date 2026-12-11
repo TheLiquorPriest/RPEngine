@@ -16,6 +16,7 @@ import { section as marksSection } from "./marks";
 import { section as openSection } from "./open";
 import { section as perceptionsSection } from "./perceptions";
 import { section as picturesSection } from "./pictures";
+import { section as promisesSection } from "./promises";
 import { section as questsSection } from "./quests";
 import { section as recordSection } from "./record";
 import { section as replySection } from "./reply";
@@ -31,4 +32,4 @@ import { section as unsettledSection } from "./unsettled";
 import { section as whereTokensSection } from "./where-tokens";
 import { section as wholeSection } from "./whole";
 
-export const TURN_SECTIONS: readonly TurnSection[] = [agentTokensSection, askedSection, carriedSection, continuedSection, foundSection, frontSection, givenSection, intentSection, lanesSection, lanesSummarySection, marksSection, openSection, perceptionsSection, picturesSection, questsSection, recordSection, replySection, replyPartsSection, reviewSection, runsSection, threadsSection, timingsSection, tokensSection, toldSection, traceSection, unsettledSection, whereTokensSection, wholeSection].sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
+export const TURN_SECTIONS: readonly TurnSection[] = [agentTokensSection, askedSection, carriedSection, continuedSection, foundSection, frontSection, givenSection, intentSection, lanesSection, lanesSummarySection, marksSection, openSection, perceptionsSection, picturesSection, promisesSection, questsSection, recordSection, replySection, replyPartsSection, reviewSection, runsSection, threadsSection, timingsSection, tokensSection, toldSection, traceSection, unsettledSection, whereTokensSection, wholeSection].sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));

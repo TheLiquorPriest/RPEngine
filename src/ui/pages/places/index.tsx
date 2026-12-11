@@ -34,6 +34,7 @@ function PlaceLine(props: { place: PlaceRow; open: boolean; onOpen(): void }) {
             <Badge>{place.kind}</Badge>
             {place.grid ? <Badge>grid</Badge> : null}
             {place.made ? <Badge tone="accent" title="Play made it; the world's document does not have it">made in play</Badge> : null}
+            {place.promised === true ? <Badge tone="warn" title="Promised and not yet built in full">promised</Badge> : null}
           </span>
         </span>
       </button>

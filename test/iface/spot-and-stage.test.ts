@@ -218,12 +218,12 @@ describe("4.68 (b), (c), (f): stage operation of world_apply", () => {
     });
     expect(overCap.reports?.some((rep) => rep.includes("places in play already"))).toBe(true);
 
-    // Promise mark is recorded in the fold-backed place slice
+    // Promise marks are recorded in the fold-backed place slice (stage and making calls like `place` mark what they were not given, 4.69 (b))
     const state = r.s.stateFor(r.turn.id, null).state;
     const promises = Object.values(promisesOf(placeSliceOf(state)));
-    expect(promises.length).toBe(1);
-    expect(promises[0]?.name).toBe("Back Room");
-    expect(promises[0]?.owed).toContain("a way to it");
+    const backRoomPromise = promises.find((p) => p.name === "Back Room");
+    expect(backRoomPromise).toBeDefined();
+    expect(backRoomPromise?.owed).toContain("a way to it");
 
     // `world_query { spot: "Back Room" }` renders the `promised` section with deliver call
     const spotRes = await r.call("world_query", { spot: "Back Room" });
