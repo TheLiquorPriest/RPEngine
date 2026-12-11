@@ -2449,7 +2449,7 @@ export interface LiveBatch {
 }
 
 /** One event as the live socket sends it: of a chat (or of ~jobs, ~user, or an address), numbered from 1 for each, of one of the kinds the socket carries, with that kind's data; an event of a kind declared with a key carries it. */
-export type LiveEvent = { chat: string; seq: number; kind: "trace"; at: number; data: TraceRecord } | { chat: string; seq: number; kind: "delta"; at: number; data: TraceDelta } | { chat: string; seq: number; kind: "reply"; at: number; data: ReplyPiece } | { chat: string; seq: number; kind: "released"; at: number; data: ReplyReleased } | { chat: string; seq: number; kind: "state"; key: "state"; at: number; data: Record<string, never> } | { chat: string; seq: number; kind: "handler_failed"; at: number; data: { op: string; error: string; turn: string; change: number | null } } | { chat: string; seq: number; kind: "requests"; at: number; data: { waiting: number } } | { chat: string; seq: number; kind: "folder"; at: number; data: { turn: string; path: string } } | { chat: string; seq: number; kind: "job"; at: number; data: { job: JobRow } } | { chat: string; seq: number; kind: "empty_reply"; at: number; data: { turn: string; message: string; off: boolean } } | { chat: string; seq: number; kind: "turn_halted"; at: number; data: { turn: string; message: string | null; cause: "failed" | "stopped" | "limit" | "restart" } | { turn: string; gone: true } } | { chat: string; seq: number; kind: "talk"; at: number; data: { talk: string; say: "progress" | "thinking" | "content" | "finish" | "error"; text?: string; agent?: string; error?: JsonValue } } | { chat: string; seq: number; kind: "history_hide"; at: number; data: { state: "done" | "failed"; words?: string; hidden?: number; shown?: number } } | { chat: string; seq: number; kind: "world"; at: number; data: WorldChanged } | { chat: string; seq: number; kind: "build_job"; at: number; data: BuildJobChanged } | { chat: string; seq: number; kind: "extension"; at: number; data: ExtensionStatusReply };
+export type LiveEvent = { chat: string; seq: number; kind: "trace"; at: number; data: TraceRecord } | { chat: string; seq: number; kind: "delta"; at: number; data: TraceDelta } | { chat: string; seq: number; kind: "reply"; at: number; data: ReplyPiece } | { chat: string; seq: number; kind: "released"; at: number; data: ReplyReleased } | { chat: string; seq: number; kind: "state"; key: "state"; at: number; data: Record<string, never> } | { chat: string; seq: number; kind: "handler_failed"; at: number; data: { op: string; error: string; turn: string; change: number | null } } | { chat: string; seq: number; kind: "requests"; at: number; data: { waiting: number } } | { chat: string; seq: number; kind: "folder"; at: number; data: { turn: string; path: string } } | { chat: string; seq: number; kind: "job"; at: number; data: { job: JobRow } } | { chat: string; seq: number; kind: "empty_reply"; at: number; data: { turn: string; message: string; off: boolean } } | { chat: string; seq: number; kind: "turn_halted"; at: number; data: { turn: string; message: string | null; cause: "failed" | "stopped" | "limit" | "restart" } | { turn: string; gone: true } } | { chat: string; seq: number; kind: "talk"; at: number; data: { talk: string; say: "progress" | "thinking" | "content" | "finish" | "error"; text?: string; agent?: string; error?: JsonValue } } | { chat: string; seq: number; kind: "whole_files"; at: number; data: { waiting: boolean } } | { chat: string; seq: number; kind: "history_hide"; at: number; data: { state: "done" | "failed"; words?: string; hidden?: number; shown?: number } } | { chat: string; seq: number; kind: "world"; at: number; data: WorldChanged } | { chat: string; seq: number; kind: "build_job"; at: number; data: BuildJobChanged } | { chat: string; seq: number; kind: "extension"; at: number; data: ExtensionStatusReply };
 
 /** What the live socket sends a page: that following a chat (or a name) began, with the number of its last event then; its events in order, with the numbers of those the hub dropped before them for a page that fell behind; or why it did not take what the page sent. */
 export type LiveMessage = { type: "following"; chat: string; seq: number } | { type: "events"; chat: string; events: LiveEvent[]; missed?: LiveMissed } | { type: "refused"; message: string };
@@ -8121,10 +8121,10 @@ export interface ApiRoutes {
     long: false;
     joined: true;
   };
-  /** Stops a turn going on now; says whether it was running. */
+  /** Stops a turn going on now (or, with only=owed, only its post-reply owed work); says whether anything was stopped. */
   "POST /api/v1/chats/:chat/turns/:turn/stop": {
     params: { chat: string; turn: string };
-    query: Record<string, never>;
+    query: { only?: "owed"; atNextRequest?: boolean };
     body: undefined;
     reply: StopReply;
     paged: false;
@@ -10105,6 +10105,8 @@ export interface LiveKinds {
   turn_halted: { turn: string; message: string | null; cause: "failed" | "stopped" | "limit" | "restart" } | { turn: string; gone: true };
   /** What the agent of one of his Assistant's threads writes, as it writes it: a progress line, a piece of its thinking (with whose it is) or of its words, the end of its answer, or how it failed. The thread's run's trace comes beside it. */
   talk: { talk: string; say: "progress" | "thinking" | "content" | "finish" | "error"; text?: string; agent?: string; error?: JsonValue };
+  /** Whether a chat's turn is waiting on the user's choice about whole-file definitions from an earlier build changed. */
+  whole_files: { waiting: boolean };
   /** RPE's hide of old messages in Lumiverse for the chat ended: `done` with how many it hid (`hidden`) or showed again (`shown`), or `failed` with the words of why (the next turn tries again). The chat's activity line shows a failure. */
   history_hide: { state: "done" | "failed"; words?: string; hidden?: number; shown?: number };
   /** A world of his changed: the page reads what it shows of that world again. */

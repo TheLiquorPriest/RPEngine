@@ -215,6 +215,10 @@ export interface TurnSettings {
   replyPartsAtOnce: number;
   /** Whether a reply may be released part by part, in order (`reply.releaseParts`, RPH setting). */
   replyReleaseParts: boolean;
+  /** Seconds a non-streaming reply waits before ending the generation with `reply_held` while the turn goes on (`reply.wholeHoldSeconds`, patch 4.01 §4.2). */
+  wholeHoldSeconds: number;
+  /** Whether `reply.wholeHoldSeconds` was explicitly set in a config file (over the shipped default). */
+  wholeHoldSet: boolean;
   /** How replies are marked on the default connection (`reply.form`, RPH setting), and any per-connection overrides. */
   replyForm: "tags" | "two-step";
   replyForms: Readonly<Record<string, "tags" | "two-step">>;
@@ -308,6 +312,8 @@ export const TURN_DEFAULTS: Readonly<TurnSettings> = Object.freeze({
   onNextMessage: "ask",
   replyPartsAtOnce: 1,
   replyReleaseParts: false,
+  wholeHoldSeconds: 540,
+  wholeHoldSet: false,
   replyForm: "tags",
   replyForms: {},
 });
@@ -729,6 +735,17 @@ const DEFS = {
     about: "What happens to a message you send while the last turn's record is still being written. ask: you are asked each time, under the last reply, with what is still owed. wait: the message is held until nothing is owed. go on: the work still owed stops where it stands, what it recorded is kept, your message is played at once, and the rest is recorded after the new reply. Nothing owed is dropped either way.",
     effect: "turn",
   },
+  wholeHoldSeconds: {
+    key: "reply.wholeHoldSeconds",
+    default: TURN_DEFAULTS.wholeHoldSeconds,
+    takes: { type: "number", least: 1 },
+    advice: [{ above: 590, says: "Lumiverse ends a generation that has shown nothing for ten minutes. At this value its own limit comes first, and the reply is lost to it." }],
+    perConnection: false,
+    name: "A reply asked for whole: how long the chat is held",
+    about:
+      "For a chat set to receive its reply whole and not as a stream: the seconds after which RPE ends the generation with one line saying the turn is still at work. The turn goes on, and Go on, on the turn's page, brings the reply. Lumiverse ends a generation that has shown nothing for ten minutes, so a value past 600 means nothing.",
+    effect: "turn",
+  },
   permissionStory: {
     key: "permissions.story",
     default: TURN_DEFAULTS.permissions.story,
@@ -911,6 +928,8 @@ export async function turnSettings(files: FilesPort, scope: Scope, log: Log): Pr
     onNextMessage: read.value(DEFS.onNextMessage) as OnNextMessage,
     replyPartsAtOnce: REPLY_PARTS_AT_ONCE === undefined ? TURN_DEFAULTS.replyPartsAtOnce : (read.value(REPLY_PARTS_AT_ONCE) as number),
     replyReleaseParts: REPLY_RELEASE_PARTS === undefined ? TURN_DEFAULTS.replyReleaseParts : read.value(REPLY_RELEASE_PARTS) === true,
+    wholeHoldSeconds: read.value(DEFS.wholeHoldSeconds) as number,
+    wholeHoldSet: read.deciding(DEFS.wholeHoldSeconds) !== null && read.deciding(DEFS.wholeHoldSeconds)?.level !== "shipped",
     replyForm: REPLY_FORM === undefined ? TURN_DEFAULTS.replyForm : (read.value(REPLY_FORM) as "tags" | "two-step"),
     replyForms,
     permissions: {

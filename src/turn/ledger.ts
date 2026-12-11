@@ -692,6 +692,10 @@ export class TurnLedgerStore {
   readonly #pendingStretch = new Map<string, { wokenBy: string | null; key: string; turn: string }>();
   readonly #jobMeta = new Map<string, { owed: boolean; purpose: string | null; wokenBy: string | null; brief: string; turn: string | undefined; chat: string | undefined }>();
   readonly #partBeats = new Map<string, string[]>();
+  /** Ordered reply part names per `(user, turn)` as `reply:part(...)` / `write_reply` hands beats to them. */
+  readonly #partOrder = new Map<string, string[]>();
+  /** Agents/pieces actively writing the telling (reply prose) for a turn, for §5.7 narrator secret enforcement. */
+  readonly #tellingWriters = new Set<string>();
   /** Per-turn serial queue so `onReleased` always creates owed rows before a trailing `agent_ended` closes `close`. */
   readonly #turnChain = new Map<string, Promise<unknown>>();
   /** Turns explicitly marked left in this process (supplements `store.path(chat)`). */
@@ -758,15 +762,125 @@ export class TurnLedgerStore {
     db.run("UPDATE turn_ledger SET message = ? WHERE user = ? AND turn = ?", [JSON.stringify(next), user, turn]);
   }
 
-  /** Notes beats associated with a reply part (from `write_reply` or `TurnEvents.attachments`). */
+  /** Notes beats associated with a reply part (from `write_reply`, `TurnEvents.attachments`, or `reply:part`). */
   notePartBeats(user: string, turn: string, part: string, beats: readonly string[] | undefined): void {
     if (beats === undefined || beats.length === 0) return;
     const clean = [...new Set(beats.map((b) => b.trim()).filter((b) => b !== ""))];
     if (clean.length === 0) return;
+    const turnKey = `${user}\0${turn}`;
+    let orderList = this.#partOrder.get(turnKey);
+    if (orderList === undefined) {
+      orderList = [];
+      this.#partOrder.set(turnKey, orderList);
+    }
+    if (!orderList.includes(part)) orderList.push(part);
+    const ord = orderList.indexOf(part) + 1;
     this.#partBeats.set(`${user}\0${turn}\0${part}`, clean);
     void this.#queue((db) => {
       db.run("UPDATE turn_ledger_part SET beats = ? WHERE user = ? AND turn = ? AND part = ?", [JSON.stringify(clean), user, turn, part]);
+      db.run("INSERT OR REPLACE INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, 'part_beats', ?, ?, ?)", [
+        user,
+        turn,
+        part,
+        JSON.stringify(clean),
+        String(ord),
+      ]);
     }, "updating reply part beats");
+  }
+
+  /** Explicit beats already recorded for `part` on `turn`, or null when none were named yet. */
+  beatsForPart(user: string, turn: string, part: string): string[] | null {
+    const live = this.#partBeats.get(`${user}\0${turn}\0${part}`);
+    if (live !== undefined && live.length > 0) return [...live];
+    const meta = this.d.db
+      .query<{ value: string }, [string, string, string]>("SELECT value FROM turn_ledger_meta WHERE user = ? AND turn = ? AND kind = 'part_beats' AND key = ?")
+      .get(user, turn, part);
+    if (meta !== null) {
+      const parsed = parseJson<string[]>(meta.value, []);
+      if (parsed.length > 0) return parsed;
+    }
+    const row = this.d.db
+      .query<{ beats: string }, [string, string, string]>("SELECT beats FROM turn_ledger_part WHERE user = ? AND turn = ? AND part = ?")
+      .get(user, turn, part);
+    if (row !== null) {
+      const parsed = parseJson<string[]>(row.beats, []);
+      if (parsed.length > 0) return parsed;
+    }
+    return null;
+  }
+
+  /** Every beat id already handed to earlier reply parts of `turn` (excluding `part` itself). */
+  beatsGivenBefore(user: string, turn: string, part: string): Set<string> {
+    const out = new Set<string>();
+    const turnKey = `${user}\0${turn}`;
+    const orderList = this.#partOrder.get(turnKey);
+    const targetIdx = orderList === undefined ? -1 : orderList.indexOf(part);
+    // 1. In-memory parts recorded before `part` (or all recorded parts other than `part` when `part` is new).
+    if (orderList !== undefined) {
+      for (let i = 0; i < orderList.length; i++) {
+        if (targetIdx >= 0 && i >= targetIdx) break;
+        const other = orderList[i]!;
+        if (other === part) continue;
+        for (const b of this.#partBeats.get(`${turnKey}\0${other}`) ?? []) out.add(b);
+      }
+    }
+    // 2. Persisted `turn_ledger_meta` (`part_beats`) entries recorded before `part`.
+    const metaRows = this.d.db
+      .query<{ key: string; value: string; extra: string | null }, [string, string]>(
+        "SELECT key, value, extra FROM turn_ledger_meta WHERE user = ? AND turn = ? AND kind = 'part_beats' ORDER BY CAST(COALESCE(extra, '999999') AS INTEGER), rowid",
+      )
+      .all(user, turn);
+    const targetMeta = metaRows.find((r) => r.key === part);
+    const targetOrd = targetMeta !== undefined && targetMeta.extra !== null ? Number(targetMeta.extra) : Number.POSITIVE_INFINITY;
+    for (const r of metaRows) {
+      if (r.key === part) continue;
+      const ord = r.extra !== null ? Number(r.extra) : 0;
+      if (ord < targetOrd) {
+        for (const b of parseJson<string[]>(r.value, [])) out.add(b);
+      }
+    }
+    // 3. Persisted `turn_ledger_part` rows with earlier order.
+    const partRows = this.d.db
+      .query<{ part: string; ord: number; beats: string }, [string, string]>(
+        "SELECT part, ord, beats FROM turn_ledger_part WHERE user = ? AND turn = ? ORDER BY ord, rowid",
+      )
+      .all(user, turn);
+    const targetPartRow = partRows.find((r) => r.part === part);
+    const targetPartOrd = targetPartRow !== undefined ? targetPartRow.ord : Number.POSITIVE_INFINITY;
+    for (const r of partRows) {
+      if (r.part === part) continue;
+      if (r.ord < targetPartOrd) {
+        for (const b of parseJson<string[]>(r.beats, [])) out.add(b);
+      }
+    }
+    return out;
+  }
+
+  /** Records that `agent` is writing the telling (reply prose) for `turn`, for §5.7 narrator secret enforcement. */
+  noteTellingWriter(user: string, turn: string, agent: Pick<AgentRef, "id" | "definition" | "key" | "plays">): void {
+    this.#tellingWriters.add(`${user}\0${turn}\0id:${agent.id}`);
+    if (agent.key !== undefined && agent.key !== "") this.#tellingWriters.add(`${user}\0${turn}\0key:${agent.key}`);
+    if (agent.plays !== undefined && agent.plays !== "") this.#tellingWriters.add(`${user}\0${turn}\0plays:${agent.plays}`);
+    if (this.#tellingWriters.size > 1024) {
+      const oldest = this.#tellingWriters.keys().next().value;
+      if (oldest !== undefined) this.#tellingWriters.delete(oldest);
+    }
+  }
+
+  /** Whether `agent` is known to be writing the telling (reply prose) for `turn`. */
+  isTellingWriter(user: string, turn: string | undefined, agent: Pick<AgentRef, "id" | "definition" | "key" | "plays">): boolean {
+    if (agent.definition === "narrator" || agent.key === "narrator") return true;
+    if (turn === undefined) return false;
+    if (this.#tellingWriters.has(`${user}\0${turn}\0id:${agent.id}`)) return true;
+    if (agent.key !== undefined && this.#tellingWriters.has(`${user}\0${turn}\0key:${agent.key}`)) return true;
+    if (agent.plays !== undefined && this.#tellingWriters.has(`${user}\0${turn}\0plays:${agent.plays}`)) return true;
+    const row = this.d.db
+      .query<{ operation: string | null; purpose: string | null }, [string, string, string]>(
+        "SELECT operation, purpose FROM turn_ledger_piece WHERE user = ? AND turn = ? AND agent = ? ORDER BY started DESC LIMIT 1",
+      )
+      .get(user, turn, agent.id);
+    if (row !== null && (row.operation === "writer" || row.purpose === "part" || row.purpose === "reply")) return true;
+    return false;
   }
 
   /** Records a turn leaving the chat's path (swipe, delete, drop). */
@@ -839,7 +953,20 @@ export class TurnLedgerStore {
   async setUserCharacterPlay(user: string, turn: string, part: string, what: string): Promise<void> {
     await this.#queue((db) => {
       db.run("UPDATE turn_ledger_part SET played_for_user = ? WHERE user = ? AND turn = ? AND part = ?", [what, user, turn, part]);
+      db.run("INSERT OR REPLACE INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, 'played_for_user', ?, ?, NULL)", [user, turn, part, what]);
     }, "recording user-character play on ledger");
+  }
+
+  /** Reads what the understudy played for the user's character in a reply part (`4.73` / `reply:part`), or null. */
+  playedForUser(user: string, turn: string, part: string): string | null {
+    const meta = this.d.db
+      .query<{ value: string }, [string, string, string]>("SELECT value FROM turn_ledger_meta WHERE user = ? AND turn = ? AND kind = 'played_for_user' AND key = ?")
+      .get(user, turn, part);
+    if (meta !== null && meta.value.trim() !== "") return meta.value.trim();
+    const row = this.d.db
+      .query<{ played_for_user: string | null }, [string, string, string]>("SELECT played_for_user FROM turn_ledger_part WHERE user = ? AND turn = ? AND part = ?")
+      .get(user, turn, part);
+    return row !== null && row.played_for_user !== null && row.played_for_user.trim() !== "" ? row.played_for_user.trim() : null;
   }
 
   /** Seam for 4.58: registers the list of turns an owed piece's start listed so its clean end closes them all. */
@@ -1090,6 +1217,9 @@ export class TurnLedgerStore {
         const key = agent.key ?? pending?.key ?? null;
         const purpose = event.for ?? jobMeta?.purpose ?? null;
         const owed = purpose === "owed" || jobMeta?.owed === true;
+        if (event.operation === "writer" || purpose === "part" || purpose === "reply" || event.definition === "narrator") {
+          this.noteTellingWriter(user, turn, { id: agent.id, definition: event.definition, ...(key !== null ? { key } : {}), ...(agent.plays !== undefined ? { plays: agent.plays } : {}) });
+        }
         const id = pieceIdOf(record.run, agent.id);
         const state: LiveAgentState = {
           user,

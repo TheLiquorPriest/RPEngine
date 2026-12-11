@@ -31,7 +31,9 @@ import { groupOf } from "../../src/app/setting-list";
 import type { ApiRoutes } from "../../src/shared/api";
 import { StoryRecord } from "../../src/story/record";
 import { storyAt } from "../../src/story/path";
-import { ON_NEXT_MESSAGE, TURN_DEFAULTS, TURN_SETTINGS } from "../../src/turn";
+import { NO_SESSION, ON_NEXT_MESSAGE, TURN_DEFAULTS, TURN_SETTINGS } from "../../src/turn";
+import { detectWholeFiles, wholeFileSignature } from "../../src/turn/whole-files";
+import { wholeFilesKvKey } from "../../src/shared/state-view";
 import { chipsOf } from "../../src/play/panel-reads";
 import { world } from "../iface/rig";
 import { AUTHOR_WINDOW, CHAT, CONNECTION, openTurnBed, playsWorld, PRESET, replying, settledTurn, type TurnBed, type TurnBedOptions, USER } from "./bed";
@@ -66,10 +68,10 @@ const STANDING_LEAD = "storyteller";
 /**
  * Installs a standing folder lead (`storyteller`) plus standing head definitions (`keeper`, `clerk`,
  * `director`) into the test global `.agents/` directory. Because shipped whole-file `.agents/keeper.md`
- * and `.agents/director.md` still exist on `3.2.2/p4-int` (until 4.59 replaces them with folder
- * definitions) and hold their own `given:` lists, we write global whole-file overrides for `keeper` and
- * `director` and a folder definition for `clerk` (and `storyteller`) so `turn:start`, `turn:owed(...)`,
- * and `turn:staged` are delivered cleanly.
+ * and `.agents/director.md` still exist on `3.2.2/p4-int` and hold their own `given:` lists, we write
+ * global whole-file overrides for `keeper` and `director` (and folder definitions for `clerk` and
+ * `storyteller`), then mark `wholeFilesKvKey("accepted", CHAT)` so `4.62`'s first-message whole-file
+ * gate does not hold up the 4.58 next-message tests.
  */
 async function installStandingCompany(b: TurnBed): Promise<void> {
   const writeFolderAgent = async (
@@ -157,6 +159,19 @@ async function installStandingCompany(b: TurnBed): Promise<void> {
     ].join("\n") + "\n",
     "utf8",
   );
+
+  // Pre-accept the global whole-file overrides for this chat so 4.62's first-message gate stays silent here.
+  const defs = await b.turns.harness.definitions.list({ user: USER, chat: CHAT, session: NO_SESSION });
+  const items = detectWholeFiles(defs);
+  if (items.length > 0) {
+    await b.app.writes.run((db) => {
+      db.run("INSERT OR REPLACE INTO kv (user, key, value) VALUES (?, ?, ?)", [
+        USER,
+        wholeFilesKvKey("accepted", CHAT),
+        JSON.stringify({ signature: wholeFileSignature(items), choice: "play_as_is", at: Date.now() }),
+      ]);
+    }, "accepting test whole-file overrides for 4.58");
+  }
 }
 
 describe("turn.onNextMessage setting and grouping (4.58 (d))", () => {

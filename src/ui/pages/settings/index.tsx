@@ -135,6 +135,10 @@ const NAMES: Readonly<Record<string, "connections" | "definitions">> = { "turn.p
 /** The section the facts of the install and what waits for the server are shown under. */
 const SERVER_SECTION = "Server and service";
 
+/** Note shown beside the stream / whole-reply hold settings (`4.01-tasks.md` §5.1 line 602). */
+const STREAM_HOLD_NOTE = "With streaming off, a reply that takes longer than the hold arrives by Go on, on the turn's page.";
+const STREAM_HOLD_KEYS: ReadonlySet<string> = new Set(["reply.wholeHoldSeconds", "reply.releaseParts", "lumiverse.reply.holdSeconds"]);
+
 export interface SettingsViewProps extends RowActions {
   chat: string | null;
   shown: SettingsShown;
@@ -200,7 +204,7 @@ function SectionBody(props: SettingsViewProps & { shownSection: SectionShown }) 
           ) : (
             <ul class="rpe-plain rpe-set-rows">
               {group.settings.map((s) => (
-                <SettingRow key={s.key} setting={s} level={props.level} busy={props.shown.busy} refusal={refusalOf(s.key)} choices={choices(s)} books={props.books} opened={props.openKey === s.key} unread={unread.filter((u) => u.key === s.key)} onWrite={props.onWrite} onTakeAway={props.onTakeAway} {...(props.onCarry !== undefined ? { onCarry: props.onCarry } : {})} />
+                <SettingRow key={s.key} setting={s} level={props.level} busy={props.shown.busy} refusal={refusalOf(s.key)} choices={choices(s)} books={props.books} opened={props.openKey === s.key} {...(STREAM_HOLD_KEYS.has(s.key) ? { aside: STREAM_HOLD_NOTE } : {})} unread={unread.filter((u) => u.key === s.key)} onWrite={props.onWrite} onTakeAway={props.onTakeAway} {...(props.onCarry !== undefined ? { onCarry: props.onCarry } : {})} />
               ))}
             </ul>
           )}

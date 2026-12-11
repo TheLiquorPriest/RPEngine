@@ -10,22 +10,44 @@
 // path the read is at, each with the turn it was written on), as the lore map and a character's known lore do.
 
 import type { AgentRef, LoreEntry, LoreHit, LorePort, Scope } from "rp-harness/contract";
+import { leavesOutSecrets } from "../engine/feed";
+import type { NarratorView } from "../shared/narrator-view";
 import type { LoreIndex } from "./indexing";
 import type { Lore } from "./lore";
 
 /** The members of the group a reader plays, by the cast's id and name, in the cast's order (none where no casting names it); null for a reader that plays no group. */
 export type GroupMembers = (scope: Scope, reader: AgentRef) => readonly { id: string; name: string }[] | null;
 
-export function lorePort(lore: Lore, index?: Pick<LoreIndex, "read" | "readAs">, members?: GroupMembers): LorePort {
+/** The chat's narrator secret view (`secrets.narrator.knowledge`, `secrets.narrator.secrets`) when `reader` is writing the telling; null otherwise. */
+export type NarratorViewFor = (scope: Scope, reader: AgentRef) => Promise<NarratorView | null>;
+
+export function lorePort(
+  lore: Lore,
+  index?: Pick<LoreIndex, "read" | "readAs"> & Partial<Pick<LoreIndex, "readAsNarrator">>,
+  members?: GroupMembers,
+  narratorView?: NarratorViewFor,
+): LorePort {
   const reader = index ?? lore;
+  const readNarrator = (scope: Scope, ids: readonly string[], view: NarratorView, plays?: string): Promise<LoreEntry[]> =>
+    reader.readAsNarrator !== undefined ? reader.readAsNarrator(scope, ids, view, plays) : lore.readAsNarrator(scope, ids, view, plays);
   return {
     async read(scope, ids, who) {
+      const view = narratorView === undefined ? null : await narratorView(scope, who);
       const group = members?.(scope, who) ?? null;
+      if (view !== null && leavesOutSecrets(view)) {
+        if (group !== null) return readByAny(group, ids, await Promise.all(group.map((m) => readNarrator(scope, ids, view, m.id))));
+        return readNarrator(scope, ids, view, who.plays);
+      }
       if (group !== null) return readByAny(group, ids, await Promise.all(group.map((m) => reader.readAs(scope, m.id, ids))));
       return who.plays === undefined ? reader.read(scope, ids) : reader.readAs(scope, who.plays, ids);
     },
     async search(scope, query, who) {
+      const view = narratorView === undefined ? null : await narratorView(scope, who);
       const group = members?.(scope, who) ?? null;
+      if (view !== null && leavesOutSecrets(view)) {
+        if (group !== null) return foundByAny(await Promise.all(group.map((m) => lore.searchAsNarrator(scope, query, view, m.id))), query.limit);
+        return lore.searchAsNarrator(scope, query, view, who.plays);
+      }
       if (group !== null) return foundByAny(await Promise.all(group.map((m) => lore.searchAs(scope, m.id, query))), query.limit);
       return who.plays === undefined ? lore.search(scope, query) : lore.searchAs(scope, who.plays, query);
     },
