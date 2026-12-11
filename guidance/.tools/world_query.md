@@ -4,6 +4,7 @@ doing: looking up the world's record
 arguments:
   at: "The point of the tree: a place, someone or something (by name or id), world, groups or elsewhere; or ruleset for the world's ruleset and its bestiary; or quests for one line of data on each quest, or a quest by its name, its id or quest:<id> for its record whole."
   depth: "How many levels below the point to show, or full for everything beneath it."
+  tier: "For a vehicle: details for its details, full for its specifications and its service history. Left out, what it is, where it is, who drives it and whether it runs."
   question: "A question about what this call reads. A reader answers it: you are given its answer and none of the tree."
   trial: "A trial of yours, by name: the world is read as that trial holds it."
 ---

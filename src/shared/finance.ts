@@ -743,9 +743,27 @@ export interface JournalEntry {
   flow?: string;
   /** Who made it for the organization that holds the account, when someone acted for it (ORG-SPEC §3.6): "Paid by Jordan Ellis for Alder Automotive". */
   by?: EntityId;
+  /** Who initiated a charge drawn on this account (when recorded on a payment). */
+  payer?: EntityId;
   status: TxnStatus;
   /** When a pending entry posts. */
   settles?: number;
+}
+
+/** An order placed for goods to arrive later (`order` tool, 4.74): kept until received and listed when it falls due. */
+export interface MoneyOrder {
+  id: string;
+  who: EntityId;
+  what: string;
+  qty: number;
+  from: string;
+  due: number;
+  cents: number;
+  paid: boolean;
+  placedAt: number;
+  receivedAt?: number;
+  at?: string;
+  thing?: EntityId;
 }
 
 /** The category a correction posts under (a ✎ cash fix, a GM money edit, cash the player said they had), against the outside correction account. */
@@ -1254,6 +1272,7 @@ export const FINANCE_EVENTS = {
   status: "economy.status",
   accrue: "economy.accrue",
   depreciate: "economy.depreciate",
+  order: "economy.order",
 } as const;
 
 /** `economy.open`: accounts whose opening balances have posted (a joint account opens once, with whichever holder's money opens first). */

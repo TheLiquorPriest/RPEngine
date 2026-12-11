@@ -397,7 +397,10 @@ function quote(ctx: EffectContext, args: JsonObject, payer: EntityId, qty: numbe
 function vehicleDetails(v: JsonValue | undefined): VehicleDetails {
   const o = objOf(v);
   const out: VehicleDetails = {};
-  for (const k of ["make", "model", "colour", "plate"] as const) if (typeof o[k] === "string" && o[k].trim() !== "") out[k] = o[k].trim();
+  for (const k of ["make", "model", "color", "plate", "tires", "fluids"] as const) {
+    const raw = k === "color" ? (o.color ?? o.colour) : o[k];
+    if (typeof raw === "string" && raw.trim() !== "") out[k] = raw.trim();
+  }
   for (const k of ["year", "odometer_mi", "engine_hours", "condition", "fuel_pct", "value"] as const) if (typeof o[k] === "number" && Number.isFinite(o[k])) out[k] = o[k];
   return out;
 }

@@ -9,7 +9,7 @@
 import type { JsonValue } from "rp-harness/contract";
 import { systemsAt } from "../../iface/systems";
 import type { Reply } from "../../iface/kit";
-import { TEXT, WHOLE, YES_NO } from "../../iface/kit";
+import { TEXT, TEXTS, WHOLE, YES_NO } from "../../iface/kit";
 import type { GmThingsOps } from "../../play/gm-read";
 import { thingsOps } from "../../play/things";
 import { stateOps } from "../../turn/state-routes";
@@ -225,6 +225,25 @@ export const family: AssistantFamily = {
           const left = args.left !== false;
           const run = await things.leave(user, chat, { key, left });
           return receipt(call.reply().line(left ? "tidy_left" : "tidy_brought_back", { key }).data({ chat, key, left, tidy: plain(run) }), { changed: [`chat:${chat}:things.tidyLeft`], changes: [] });
+        });
+      },
+    },
+    {
+      name: "books_check",
+      tier: "write",
+      at: "chat",
+      properties: { who: TEXTS, all: YES_NO },
+      required: [],
+      example: { all: true },
+      async run(args, call) {
+        return await reading(call, async (user, chat) => {
+          const who = Array.isArray(args.who) ? args.who.filter((w): w is string => typeof w === "string" && w.trim() !== "").map((w) => w.trim()) : undefined;
+          const all = args.all === true ? true : undefined;
+          const started = await worldOps(call.deps.turns()).checkBooks(user, chat, { ...(who !== undefined ? { who } : {}), ...(all !== undefined ? { all } : {}) });
+          return receipt(
+            call.reply().data({ chat, job: plain(started.job), parties: started.parties, findings: plain(started.findings) }),
+            { changed: [`job:${started.job.id}`], changes: [] },
+          );
         });
       },
     },

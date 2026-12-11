@@ -8,13 +8,14 @@
 // is kept closed. It reads everything, secrets included.
 
 import { type ComponentChildren, Fragment } from "preact";
-import type { FactSource, JsonValue, TurnId, WorldOverviewReply, WorldStateLine, WorldStateSections } from "../../../shared/api";
+import { useState } from "preact/hooks";
+import type { CheckBooksReply, FactSource, JsonValue, TurnId, WorldOverviewReply, WorldStateLine, WorldStateSections } from "../../../shared/api";
 import { Badge, Banner, Button, Disclosure, Pre } from "../../../frontend/components";
 import { useApp } from "../../app";
 import { SOURCE_WORDS } from "../../marks";
 import { useRead } from "../../reading";
-import { counted, num } from "../../words";
-import { readOverview } from "./read";
+import { counted, errorWords, num } from "../../words";
+import { readOverview, startCheckBooks } from "./read";
 
 type Fields = WorldStateLine["fields"];
 type Plain = { [key: string]: JsonValue };
@@ -662,9 +663,67 @@ export function OverviewView(props: OverviewViewProps) {
   );
 }
 
+/** What the World page's Check the books press says it does (`4.01-tasks.md` §5.4). */
+export const CHECK_BOOKS_ABOUT = "The Clerk goes over each party's postings against the story and proposes each correction. Nothing is posted without your yes.";
+
+/** The World page's Check the books press: starts the Clerk job (`for: "books"`, tied to no turn) and shows its status. */
+export function CheckBooksControl(props: { busy: boolean; started: CheckBooksReply | null; problem: string | null; onStart(): void }) {
+  return (
+    <section class="lre-section" data-section="check-books">
+      <div class="lre-section-head">
+        <h3 class="lre-section-title">Books</h3>
+        <Button size="sm" variant="secondary" disabled={props.busy} onClick={props.onStart}>
+          {props.busy ? "Starting…" : "Check the books"}
+        </Button>
+      </div>
+      <div class="lre-section-body lre-stack">
+        <p class="rpe-meta">{CHECK_BOOKS_ABOUT}</p>
+        {props.problem === null ? null : (
+          <Banner tone="neg" icon="alert" title="The books could not be checked">
+            <span>{props.problem}</span>
+          </Banner>
+        )}
+        {props.started === null ? null : (
+          <p class="rpe-line" data-check-books-job={props.started.job.id}>
+            Clerk job {props.started.job.id} started ({props.started.job.state}).
+          </p>
+        )}
+      </div>
+    </section>
+  );
+}
+
+/** Wired Check the books section for a chat's World page Overview. */
+export function CheckBooksSection(props: { chat: string }) {
+  const app = useApp();
+  const [busy, setBusy] = useState(false);
+  const [started, setStarted] = useState<CheckBooksReply | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const onStart = (): void => {
+    setBusy(true);
+    setProblem(null);
+    startCheckBooks(app.client, props.chat, { all: true }).then(
+      (res) => {
+        setStarted(res);
+        setBusy(false);
+      },
+      (err: unknown) => {
+        setProblem(errorWords(err));
+        setBusy(false);
+      },
+    );
+  };
+  return <CheckBooksControl busy={busy} started={started} problem={problem} onStart={onStart} />;
+}
+
 /** The Overview of a chat: its world state read at the chosen turn (the chat's head when none), again whenever either changes. */
 export function OverviewPane(props: { chat: string; turn: TurnId | null; onLevel(ref: string): void; onDetails(ref: string): void; onQuest(id: string): void }) {
   const app = useApp();
   const read = useRead(() => readOverview(app.client, props.chat, props.turn), [props.chat, props.turn]);
-  return <OverviewView read={read.value} loading={read.loading} problem={read.problem} onLevel={props.onLevel} onDetails={props.onDetails} onQuest={props.onQuest} />;
+  return (
+    <>
+      <OverviewView read={read.value} loading={read.loading} problem={read.problem} onLevel={props.onLevel} onDetails={props.onDetails} onQuest={props.onQuest} />
+      <CheckBooksSection chat={props.chat} />
+    </>
+  );
 }

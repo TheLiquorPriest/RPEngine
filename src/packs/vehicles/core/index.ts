@@ -105,8 +105,11 @@ export const VEHICLE: KindDef = {
     make: { type: "text", label: "Make" },
     model: { type: "text", label: "Model" },
     year: { type: "number", label: "Year" },
-    colour: { type: "text", label: "Colour" },
+    color: { type: "text", label: "Color" },
     plate: { type: "text", label: "Plate" },
+    tires: { type: "text", label: "Tires" },
+    fluids: { type: "text", label: "Fluids" },
+    service: { type: "list", label: "Service history" },
     // Named for the vehicle, so Build doesn't read it as one of the world's own classifications.
     class: { type: "text", label: "Vehicle class" },
     // Who drives it, as the story or a `store` with driving says: no default puts anyone at the wheel.
@@ -513,14 +516,22 @@ function spawnVehicle(ctx: ReadContext, spec: VehicleSpawn): { entity: EntityId;
   for (let n = 2; own(ctx.state.entities, id); n++) id = `vehicle:${hashParts("vehicle", spec.class, name, spec.owner ?? "", spec.salt ?? "", String(n)).slice(0, 12)}`;
   const fields: JsonObject = { class: spec.class };
   if (spec.owner) fields.owner = spec.owner;
-  for (const key of ["make", "model", "colour", "plate"] as const) if (typeof d[key] === "string" && d[key].trim() !== "") fields[key] = d[key].trim();
+  for (const key of ["make", "model", "color", "plate", "tires", "fluids"] as const) {
+    const raw = key === "color" ? (d.color ?? d.colour) : d[key];
+    if (typeof raw === "string" && raw.trim() !== "") fields[key] = raw.trim();
+  }
   for (const key of ["year", "odometer_mi", "engine_hours", "condition", "fuel_pct"] as const) if (typeof d[key] === "number" && Number.isFinite(d[key])) fields[key] = key === "year" ? Math.round(d[key]) : d[key];
   if (typeof d.value === "number" && d.value > 0) fields.value = Math.round(d.value);
+  if (Array.isArray(d.service) && d.service.length > 0) fields.service = d.service.filter((s) => typeof s === "string" && s.trim() !== "");
   const specs = vehicleSpecsOf(d.specs) ?? [];
   if (specs.length > 0) fields.specs = specs.map((s) => ({ label: s.label, value: s.value }));
   if (spec.home) fields.home = spec.home;
   if (place) fields.place = place;
-  Object.assign(fields, spec.fields ?? {});
+  if (spec.fields) {
+    const { colour, ...rest } = spec.fields;
+    Object.assign(fields, rest);
+    if (typeof colour === "string" && colour.trim() !== "" && fields.color === undefined) fields.color = colour.trim();
+  }
   return { entity: id, events: [{ type: "spawn", entity: { id, kind: "vehicle", name, tier: "background", fields, relations: holder ? [{ type: "in", to: holder }] : [] } }] };
 }
 
@@ -778,7 +789,7 @@ export const vehiclesPack: PackDef = {
         const out: LedgerEvent[] = [];
         for (const v of Object.keys(ctx.state.entities).sort()) {
           const e = own(ctx.state.entities, v);
-          if (!e || !kindIs(ctx.registry, ctx.world, e.kind, "vehicle") || ownerLevel(ctx, v) < 4) continue;
+          if (!e || !kindIs(ctx.registry, ctx.world, e.kind, "vehicle") || isGone(ctx.state, v) || ownerLevel(ctx, v) < 4) continue;
           const interval = serviceInterval(ctx, v);
           if (interval !== null && e.fields.status === "ok" && usage(ctx, v) - numOf(e.fields.last_service) > interval) {
             out.push({ type: "set", entity: v, field: "status", value: "needs_service" });
@@ -797,7 +808,7 @@ export const vehiclesPack: PackDef = {
         const e = own(ctx.state.entities, v);
         // Its first owner pays: an `owner`, or the first of an `owners` list.
         const owner = e ? (ownersIn(e.fields)[0]?.party ?? null) : null;
-        if (!e || !owner || !own(ctx.state.entities, owner) || !kindIs(ctx.registry, ctx.world, e.kind, "vehicle") || ownerLevel(ctx, v) < 4) continue;
+        if (!e || !owner || !own(ctx.state.entities, owner) || !kindIs(ctx.registry, ctx.world, e.kind, "vehicle") || isGone(ctx.state, v) || ownerLevel(ctx, v) < 4) continue;
         const premium = Math.round(numOf(classRow(ctx, v)?.insurance_full_cents_per_month));
         if (premium > 0) out.push({ vehicle: v, owner, cents: premium, label: say("flow_label_insurance", { name: e.name }) });
       }
@@ -828,7 +839,7 @@ export const vehiclesPack: PackDef = {
         const out: { vehicle: EntityId; cents: number }[] = [];
         for (const v of Object.keys(ctx.state.entities).sort()) {
           const e = own(ctx.state.entities, v);
-          if (!e || !kindIs(ctx.registry, ctx.world, e.kind, "vehicle")) continue;
+          if (!e || !kindIs(ctx.registry, ctx.world, e.kind, "vehicle") || isGone(ctx.state, v)) continue;
           const cents = Math.round(typeof e.fields.value === "number" && Number.isFinite(e.fields.value) ? e.fields.value : numOf(objOf(classRow(ctx, v)?.price_used_cents).typical));
           if (cents > 0) out.push({ vehicle: v, cents });
         }

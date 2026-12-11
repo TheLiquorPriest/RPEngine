@@ -825,7 +825,7 @@ Each is carried out by an agent with `world_apply`'s `act` operation: `action` i
 
 ### Events
 
-Its own: `economy.accrue`, `economy.acquire`, `economy.anchor`, `economy.card_paid`, `economy.closes`, `economy.commission`, `economy.config`, `economy.consent_dividend`, `economy.credit`, `economy.decline`, `economy.delinquency`, `economy.depreciate`, `economy.dispose`, `economy.dividend_received`, `economy.donation`, `economy.estimated_tax`, `economy.exercise`, `economy.flow_renamed`, `economy.flow_run`, `economy.foundation_mark`, `economy.foundation_tax`, `economy.hold`, `economy.income`, `economy.invoice_paid`, `economy.lots`, `economy.mint`, `economy.modifier`, `economy.note`, `economy.open`, `economy.payout`, `economy.payslip`, `economy.penalty_tax`, `economy.price`, `economy.project_back`, `economy.project_begin`, `economy.project_drop`, `economy.project_note`, `economy.project_pause`, `economy.project_resume`, `economy.project_step`, `economy.quote`, `economy.remit`, `economy.revenue`, `economy.revenue_adjusted`, `economy.sale`, `economy.score`, `economy.settle`, `economy.spend`, `economy.stake_route`, `economy.statement`, `economy.status`, `economy.timesheet`, `economy.trust_distribution`, `economy.txn`, `economy.unbook`, `economy.unemployment_accrued`, `economy.unemployment_paid`, `economy.year_close`.
+Its own: `economy.accrue`, `economy.acquire`, `economy.anchor`, `economy.card_paid`, `economy.closes`, `economy.commission`, `economy.config`, `economy.consent_dividend`, `economy.credit`, `economy.decline`, `economy.delinquency`, `economy.depreciate`, `economy.dispose`, `economy.dividend_received`, `economy.donation`, `economy.estimated_tax`, `economy.exercise`, `economy.flow_renamed`, `economy.flow_run`, `economy.foundation_mark`, `economy.foundation_tax`, `economy.hold`, `economy.income`, `economy.invoice_paid`, `economy.lots`, `economy.mint`, `economy.modifier`, `economy.note`, `economy.open`, `economy.order`, `economy.payout`, `economy.payslip`, `economy.penalty_tax`, `economy.price`, `economy.project_back`, `economy.project_begin`, `economy.project_drop`, `economy.project_note`, `economy.project_pause`, `economy.project_resume`, `economy.project_step`, `economy.quote`, `economy.remit`, `economy.revenue`, `economy.revenue_adjusted`, `economy.sale`, `economy.score`, `economy.settle`, `economy.spend`, `economy.stake_route`, `economy.statement`, `economy.status`, `economy.timesheet`, `economy.trust_distribution`, `economy.txn`, `economy.unbook`, `economy.unemployment_accrued`, `economy.unemployment_paid`, `economy.year_close`.
 
 Checks it adds to: `post`.
 
@@ -847,15 +847,12 @@ Panels: `economy.money`. Slots it writes: `money`, `property`, `quest`.
 | Process | Domain | From level | Steps |
 |---|---|---|---|
 | `economy.accounts` | `money` | 3 | the world |
-| `economy.invoices` | `money` | 3 | the world |
 | `economy.markets` | `money` | 3 | the world |
 | `economy.money` | `money` | 2 | the world |
 | `economy.plans` | `money` | 0 | the world |
 | `economy.projects` | `money` | 3 | the world |
 | `economy.property_values` | `money` | 3 | the world |
 | `economy.settlements` | `money` | 3 | the world |
-| `economy.timesheet` | `money` | 3 | the world |
-| `economy.year_close` | `money` | 3 | the world |
 
 Detail on demand: `money` (version 2).
 
@@ -1508,9 +1505,10 @@ Extends `container`.
 | Field | Label | Type | Bounds | Default | Derived | Visibility | Notes |
 |---|---|---|---|---|---|---|---|
 | `class` | Vehicle class | text |  |  |  |  |  |
-| `colour` | Colour | text |  |  |  |  |  |
+| `color` | Color | text |  |  |  |  |  |
 | `driver` | Driver | ref |  |  |  |  |  |
 | `engine_hours` | Engine hours | number | ≥ 0 |  |  |  | live from vehicles 3; locked |
+| `fluids` | Fluids | text |  |  |  |  |  |
 | `fuel_pct` | Fuel % | number | 0 … 100 |  |  |  | live from vehicles 2; bound auto |
 | `home` | Home base | ref |  |  |  |  | live from vehicles 3 |
 | `last_service` | Last service (mi or h) | number | ≥ 0 |  |  |  | live from vehicles 4 |
@@ -1518,8 +1516,10 @@ Extends `container`.
 | `model` | Model | text |  |  |  |  |  |
 | `odometer_mi` | Odometer (mi) | number | ≥ 0 |  |  |  | live from vehicles 3; locked |
 | `plate` | Plate | text |  |  |  |  |  |
+| `service` | Service history | list |  |  |  |  |  |
 | `specs` | Specs ({label, value}) | list |  |  |  |  |  |
 | `status` | Status | enum: ok, needs_service, broken |  | `"ok"` |  |  | live from vehicles 1; bound confirm |
+| `tires` | Tires | text |  |  |  |  |  |
 | `value` | Value | money | ≥ 0 |  |  |  | live from money 3 |
 | `year` | Year | number |  |  |  |  |  |
 
@@ -1595,7 +1595,7 @@ Version 1 · realism domain `weather` · requires `space`.
 | Effect | Arguments |
 |---|---|
 | `weather.clear` | `region`, `state?` |
-| `weather.set` | `region`, `state`, `minutes?`, `until?` |
+| `weather.set` | `region`, `state?`, `temp?`, `minutes?`, `until?`, `untilClock?`, `stages?`, `by?`, `turn?` |
 
 ### Formula functions
 

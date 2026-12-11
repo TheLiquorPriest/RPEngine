@@ -987,6 +987,13 @@ export interface ChatWindowReply {
   hiddenByRpe: number;
 }
 
+/** The Clerk job started from the World page's Check the books (`for: "books"`, tied to no turn), the parties checked, and the current book findings (charges drawn on another party's account and parties who paid with no accounts). */
+export interface CheckBooksReply {
+  job: JobRow;
+  parties: string[];
+  findings: { wrongAccountCharges: ({ id: string; account: string; accountName: string; owner: string | null; ownerName: string | null; payer: string; payerName: string; at: number; amount: string; memo: string })[]; outsidePayers: { party: string; partyName: string; at: number; amount: string; memo: string }[] };
+}
+
 /** A generation RPE's extension stopped because it could not tell whose chat it was: neither RPE's registration nor the connection's own record could be read. */
 export interface CheckStoppedShown {
   /** When, epoch milliseconds by the extension's clock. */
@@ -8220,6 +8227,16 @@ export interface ApiRoutes {
     paged: false;
     long: false;
     joined: true;
+  };
+  /** Starts the Clerk job for the World page's Check the books (`for: "books"`, as his own job tied to no turn): goes over each party's postings against what the story told and proposes each correction without posting anything. */
+  "POST /api/v1/chats/:chat/world/check-books": {
+    params: { chat: string };
+    query: Record<string, never>;
+    body: { who?: string[]; all?: boolean };
+    reply: CheckBooksReply;
+    paged: false;
+    long: false;
+    joined: false;
   };
   /** A page of one sort of the chat's world, for the World page's Browse: its people, places, things, groups, records (whatever is none of those) or quests, from the tree at the chat's head or at a turn, in the scene's reality or one the page looks into, in the tree's order, each with where it sits, the place above it, its tier and whether it is gone (and to which reality, for one away). Filtered to what is within a level (`at`), held straight by someone or something (`held`), at the scene's place (`here`), of a tier (`tier`), and by whether it is gone. It holds everything, secrets included. */
   "GET /api/v1/chats/:chat/world/kinds/:kind": {

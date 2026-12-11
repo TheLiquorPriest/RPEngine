@@ -8,21 +8,29 @@
 // World page alone, behind its gate, as the tree does.
 
 import type { Scope } from "rp-harness/contract";
-import { type Infer, route, RouteError, shape } from "../app";
+import { type Infer, jobRow, route, RouteError, shape } from "../app";
 import { portTexts, readConfig } from "../app/config-read";
 import { loadGuidance } from "../app/guidance";
 import { PAGE_SETTINGS } from "../app/page-settings";
 import { isRecord } from "../shared/json";
 import { PAGE_SETTING_DEFS } from "../shared/page-settings";
+import { formatMoney } from "../shared/world";
+import { own } from "../engine/pack-kit";
+import { bookFindingsOf } from "../packs/economy/core/journal";
+import { ledgerHolders } from "../packs/economy/core/model";
+import { isParty } from "../packs/economy/core/pay";
 import { Lines } from "../iface";
 import { worldSearchFound } from "../iface/fixed";
 import { SEARCH_KINDS } from "../iface/kit";
 import { type QuestListed, Reading } from "../iface/reading";
 import { indexedSearch } from "../iface/search";
+import { textOf } from "../iface/texts";
 import { type ChangeRow, JoinedTurnError, scenePlaceOf, STORE_OPS, type Store, timeDue, type TreeView, type UserStore } from "../store";
 import { aboutOf, eventOf } from "../store/fold";
 import { readingOf, thingOf } from "../store/search";
+import { jobRowOf } from "./jobs";
 import type { Turns } from "./lane";
+import type { Expected } from "./own-jobs";
 import { turnSettings } from "./settings";
 import { NO_SESSION } from "./turns";
 import { compiledWorld } from "./world-overview";
@@ -137,6 +145,48 @@ const kindsReply = shape.named(
   { ...shape.object({ kind: shape.oneOf(...(Object.keys(KINDS) as KindTab[])), items: shape.list(kindRow), total: N, next: nullable(T) }), page: true as const },
 );
 
+const bookFindingCharge = shape.object({
+  id: T,
+  account: T,
+  accountName: T,
+  owner: nullable(T),
+  ownerName: nullable(T),
+  payer: T,
+  payerName: T,
+  at: N,
+  amount: T,
+  memo: T,
+});
+
+const bookFindingOutside = shape.object({
+  party: T,
+  partyName: T,
+  at: N,
+  amount: T,
+  memo: T,
+});
+
+const checkBooksAsk = shape.object({
+  who: opt(shape.list(shape.text({ blank: false })), "Parties to check, by name or id. Leave out with `all: true` to check every party with accounts."),
+  all: opt(shape.yesNo(), "`true`: check every party with accounts."),
+});
+
+const checkBooksReply = shape.named(
+  "CheckBooksReply",
+  "The Clerk job started from the World page's Check the books (`for: \"books\"`, tied to no turn), the parties checked, and the current book findings (charges drawn on another party's account and parties who paid with no accounts).",
+  shape.object({
+    job: jobRow,
+    parties: shape.list(T),
+    findings: shape.object({
+      wrongAccountCharges: shape.list(bookFindingCharge),
+      outsidePayers: shape.list(bookFindingOutside),
+    }),
+  }),
+);
+
+const COMPANY_JOBS_PART = "company-jobs";
+const BOOKS_PURPOSE = "books";
+
 /** Who the page's search reads the world as: no agent, no job, so the head (or the turn) as it stands. */
 const PAGE_READER = { id: "world-page", definition: "world-page" } as const;
 
@@ -222,6 +272,109 @@ export function worldOps(turns: Turns) {
         from: { turn: path[lo] as string, n: numberOf(s, path[lo] as string) },
         to: { turn: endTurn, n: endTurn === null ? 0 : numberOf(s, endTurn), head: head !== null },
         rows: [...rows.values()],
+      };
+    },
+    /**
+     * Starts a Clerk job (`for: "books"`, tied to no turn, user's own) for the World page's Check the books and Assistant `books_check` (4.74).
+     * Proposes corrections without posting anything.
+     */
+    async checkBooks(user: string, chat: string, ask: Infer<typeof checkBooksAsk> = {}): Promise<Infer<typeof checkBooksReply>> {
+      const s = turns.store.user(user);
+      if (s.chat(chat) === null) throw new RouteError(404, `Chat ${chat} is not on RPE.`);
+      const scope: Scope = { user, chat, session: NO_SESSION };
+      const folded = s.headState(chat);
+      const doc = turns.store.env.worlds(folded.state.world.revision);
+      const ctx = doc ? turns.store.env.registry.context(doc, folded.state.world) : null;
+
+      const requested = (ask.who ?? []).map((w) => w.trim()).filter((w) => w !== "");
+      const partyIds: string[] = [];
+      const specificNames: string[] = [];
+      if (ctx !== null) {
+        if (requested.length > 0 && ask.all !== true) {
+          for (const raw of requested) {
+            const lower = raw.toLowerCase();
+            const byId = own(ctx.state.entities, raw);
+            const matched = byId && isParty(ctx, raw)
+              ? ([raw, byId] as const)
+              : Object.entries(ctx.state.entities).find(([id, e]) => isParty(ctx, id) && e.name.trim().toLowerCase() === lower);
+            if (!matched) throw new RouteError(400, `No party named ${raw} is in chat ${chat}.`);
+            if (!partyIds.includes(matched[0])) {
+              partyIds.push(matched[0]);
+              specificNames.push(matched[1].name);
+            }
+          }
+        } else {
+          const allHolders = new Set<string>(ledgerHolders(ctx));
+          const current = bookFindingsOf(ctx);
+          for (const o of current.outsidePayers) allHolders.add(o.party);
+          for (const id of [...allHolders].sort()) partyIds.push(id);
+        }
+      }
+
+      const guidance = loadGuidance(turns.files, scope);
+      const part = await guidance.part(COMPANY_JOBS_PART);
+      const brief = part?.format === "lines" ? part.line(BOOKS_PURPOSE, specificNames.length > 0 ? { names: textOf(specificNames) } : {}) : undefined;
+      if (brief === undefined || brief.trim() === "") {
+        throw new RouteError(409, `No job was started: the part ${COMPANY_JOBS_PART} is switched off or has no line ${BOOKS_PURPOSE}, which briefs the job.`);
+      }
+
+      const defs = await turns.harness.definitions.list(scope);
+      const activeNames = new Set(defs.filter((d) => !d.off).map((d) => d.name));
+      const definition = activeNames.has("clerk") ? "clerk" : activeNames.has("gm-assistant") ? "gm-assistant" : activeNames.has("gm") ? "gm" : "clerk";
+
+      let expected: Expected | undefined;
+      let started;
+      try {
+        started = await turns.harness.jobs.start(
+          scope,
+          { agent: definition, brief, for: BOOKS_PURPOSE },
+          () => {
+            expected = turns.ownJobs.expect({ user, chat, agent: definition });
+          },
+        );
+      } finally {
+        if (expected !== undefined) turns.ownJobs.forget(expected);
+      }
+      if ("refused" in started) {
+        const why = started.refused === "off" ? `The definition ${definition} is switched off.` : started.refused === "agent" ? `There is no definition ${definition}.` : `The job was refused (${started.refused}).`;
+        throw new RouteError(409, `No job was started: ${why}`);
+      }
+
+      const nameOf = (id: string): string => (ctx ? (own(ctx.state.entities, id)?.name ?? id) : id);
+      const money = (cents: number): string => (doc ? formatMoney(Math.abs(cents), doc.currency) : String(Math.abs(cents)));
+      const rawFindings = ctx ? bookFindingsOf(ctx) : { wrongAccountCharges: [], outsidePayers: [] };
+      const partySet = new Set(partyIds);
+      const filterParty = requested.length > 0 && ask.all !== true;
+
+      const wrongAccountCharges = rawFindings.wrongAccountCharges
+        .filter((c) => !filterParty || partySet.has(c.payer) || (c.owner !== null && partySet.has(c.owner)))
+        .map((c) => ({
+          id: c.id,
+          account: c.account,
+          accountName: nameOf(c.account),
+          owner: c.owner,
+          ownerName: c.owner === null ? null : nameOf(c.owner),
+          payer: c.payer,
+          payerName: nameOf(c.payer),
+          at: c.at,
+          amount: money(c.cents),
+          memo: c.memo,
+        }));
+      const outsidePayers = rawFindings.outsidePayers
+        .filter((o) => !filterParty || partySet.has(o.party))
+        .map((o) => ({
+          party: o.party,
+          partyName: nameOf(o.party),
+          at: o.at,
+          amount: money(o.cents),
+          memo: o.memo,
+        }));
+
+      const shared = readConfig(await portTexts(turns.files, scope), turns.env.log, PAGE_SETTINGS);
+      return {
+        job: jobRowOf(started, shared),
+        parties: partyIds,
+        findings: { wrongAccountCharges, outsidePayers },
       };
     },
   };
@@ -387,6 +540,16 @@ export function worldRoutes(turns: Turns) {
         const last = from + items.length;
         return { kind: tab as KindTab, items, total: rows.length, next: last < rows.length ? (items[items.length - 1]?.ref ?? null) : null };
       },
+    }),
+    route({
+      method: "POST",
+      path: "/api/v1/chats/:chat/world/check-books",
+      access: "page",
+      group: "state",
+      does: "Starts the Clerk job for the World page's Check the books (`for: \"books\"`, as his own job tied to no turn): goes over each party's postings against what the story told and proposes each correction without posting anything.",
+      body: checkBooksAsk,
+      reply: checkBooksReply,
+      handle: async ({ user, params, body }) => await ops.checkBooks(user, params.chat, body),
     }),
   ] as const;
 }

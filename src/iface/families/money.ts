@@ -6,25 +6,32 @@
 // is applied all the same and reported.
 
 import type { JsonObject, JsonValue } from "rp-harness/contract";
-import { CLASS_TRAITS, FINANCE_EVENTS, isAccountClass, isCredit } from "../../shared/finance";
-import type { LedgerEvent } from "../../shared/ledger";
+import { CLASS_TRAITS, FINANCE_EVENTS, isAccountClass, isCredit, ROLE_RIGHTS } from "../../shared/finance";
+import { isRecord } from "../../shared/json";
+import type { LedgerEvent, PostingLine } from "../../shared/ledger";
 import { formatMoney } from "../../shared/world";
-import { labelOf, numOf, own, rowOf, strOf } from "../../engine/pack-kit";
-import { calendarOf, dateAt } from "../../engine/calendar";
+import { labelOf, numOf, objOf, optionalService, own, rowOf, sliceOf, strOf } from "../../engine/pack-kit";
+import { calendarOf, dateAt, MINUTES_PER_DAY } from "../../engine/calendar";
 import type { ReadContext } from "../../engine/registry";
-import { placeOfEntity } from "../../engine/scope";
+import { isGone, placeOfEntity } from "../../engine/scope";
+import { applyItemOp } from "../../engine/thing-ops";
+import { isThing, possessorOf } from "../../engine/things";
+import { EXTERNAL_ACCOUNT_PREFIX } from "../../engine/events";
 import { creditApplication } from "../../packs/economy/core/actions";
 import { currentScore } from "../../packs/economy/core/credit";
 import { DONATION, donateFindings, exemptStatuses, exemptStatusOf, foundationTerms, taxFindings } from "../../packs/economy/core/exempt";
 import { matchCatalog, placeTrade } from "../../packs/economy/core/index";
-import { isOpened } from "../../packs/economy/core/journal";
-import { balance, dayPriceOf, openerOf, priceOf, statusOf, worldProducts } from "../../packs/economy/core/model";
-import { cardsOn, featureFor, NO_WAY_TO_PAY } from "../../packs/economy/core/pay";
-import { NUMBER, TEXT, WHOLE } from "../kit";
-import { find, isUnread, minorUnits, missed, named, notAs, numberArg, outsideList, textArg, type OpContext, type Unread } from "../ops";
+import { allPostings, findPosting, isOpened, journalOf, orderOf } from "../../packs/economy/core/journal";
+import { accountsOf, balance, dayPriceOf, holdersOf, openerOf, outsideName, ownersOf, priceOf, statusOf, worldProducts } from "../../packs/economy/core/model";
+import { asUnit, cardsOn, featureFor, isParty, NO_WAY_TO_PAY } from "../../packs/economy/core/pay";
+import { bracketTax, CORPORATE_PCT, federalTables, filingStatusOf, salesTaxOn, salesTaxPct, stateTaxPct, taxExempt, taxRegionOf } from "../../packs/economy/core/taxes";
+import { NUMBER, TEXT, WHOLE, YES_NO } from "../kit";
+import { find, isUnread, itemOptions, minorUnits, missed, named, notAs, numberArg, outsideList, refusedAs, textArg, type OpContext, type OpDef, type Unread } from "../ops";
+import { clockText, timeFrom } from "../ops-time";
 import { openAuthored, paidLines, payPastCover } from "../ops-values";
-import type { Reading } from "../reading";
+import { nearestOf, type Reading } from "../reading";
 import { textOf } from "../texts";
+import { shownClock } from "../../engine/time";
 import { editChange, effectTool, notApplicable, optionalId, readTool, type WriteDef, writeTool } from "./run";
 
 const FAMILY = "money";
@@ -327,5 +334,650 @@ const prices = readTool({
   },
 });
 
+/** Parses a story time for `money_journal`: now, yesterday, "N days/hours/minutes ago", shownClock, or `timeFrom`. */
+function parseJournalTime(r: Reading, raw: string, base: number): number | null {
+  const s = raw.trim();
+  const lower = s.toLowerCase();
+  if (lower === "now" || lower === "today") return base;
+  if (lower === "yesterday") return Math.max(0, base - MINUTES_PER_DAY);
+  const ago = /^(\d+(?:\.\d+)?)\s*(minute|minutes|min|mins|hour|hours|hr|hrs|day|days|week|weeks)\s+ago$/.exec(lower);
+  if (ago) {
+    const n = Number(ago[1]);
+    const u = ago[2] ?? "day";
+    const mult = u.startsWith("min") ? 1 : u.startsWith("h") ? 60 : u.startsWith("w") ? 7 * MINUTES_PER_DAY : MINUTES_PER_DAY;
+    return Math.max(0, Math.round(base - n * mult));
+  }
+  const shown = shownClock(calendarOf(r.doc), s);
+  if (shown !== null) return shown;
+  return timeFrom(r, r.state.world, s);
+}
+
+/** Human-readable name for a journal line's counterparty (entity in the world or outside payee). */
+function counterpartyLabel(r: Reading, side: string | undefined): string {
+  if (!side || side === "") return "outside";
+  if (own(r.state.world.entities, side)) return r.nameOf(side);
+  return outsideName(r.ctx, side, null);
+}
+
+/** Reads postings on a party's accounts or one named account over a story-time span (`money_journal`, 4.74). */
+const moneyJournal = readTool({
+  name: "money_journal",
+  family: FAMILY,
+  replay: "safe",
+  properties: { who: TEXT, account: TEXT, from: TEXT, to: TEXT },
+  required: [],
+  example: { who: "wren", from: "yesterday" },
+  read(r, args, reply) {
+    const whoText = textArg(args, "who");
+    const accText = textArg(args, "account");
+    if (whoText === undefined && accText === undefined) return { line: "needs_field", fields: { field: "who" } };
+    const now = r.state.world.clock;
+    const toRaw = textArg(args, "to");
+    const toClock = toRaw === undefined ? now : parseJournalTime(r, toRaw, now);
+    if (toClock === null) return { line: "unreadable", fields: { field: "to", value: JSON.stringify(args.to), wants: r.lines.line("wants_time") ?? "" } };
+    const fromRaw = textArg(args, "from");
+    const fromClock = fromRaw === undefined ? Math.max(0, toClock - MINUTES_PER_DAY) : parseJournalTime(r, fromRaw, toClock);
+    if (fromClock === null) return { line: "unreadable", fields: { field: "from", value: JSON.stringify(args.from), wants: r.lines.line("wants_time") ?? "" } };
+    const lo = Math.min(fromClock, toClock);
+    const hi = Math.max(fromClock, toClock);
+
+    let accounts: string[] = [];
+    let whose = "";
+    let accountLabel: string | undefined;
+    let accountId: string | undefined;
+    let partyId: string | undefined;
+
+    if (accText !== undefined) {
+      const found = r.find(accText, "entity");
+      if (!("id" in found)) return { line: "unknown", fields: missed(r.lines, "account", found, "entity") };
+      if (own(r.state.world.entities, found.id)?.kind !== "account") {
+        return { line: "unreadable", fields: { field: "account", value: JSON.stringify(accText), wants: "an account" } };
+      }
+      accountId = found.id;
+      accounts = [found.id];
+      const owner = ownersOf(r.state.world, found.id).find((x) => ROLE_RIGHTS[x.role].worth)?.party ?? openerOf(r.state.world, found.id);
+      whose = owner ? named(r, owner) : named(r, found.id);
+      accountLabel = named(r, found.id);
+    } else {
+      const found = r.find(whoText ?? "", "party");
+      if (!("id" in found)) return { line: "unknown", fields: missed(r.lines, "who", found, "party") };
+      partyId = found.id;
+      whose = named(r, found.id);
+      accounts = accountsOf(r.ctx, found.id, "sees");
+    }
+
+    const entries = accounts
+      .flatMap((acc) => journalOf(r.state.world, acc).map((entry) => ({ acc, entry })))
+      .filter(({ entry }) => entry.at >= lo && entry.at <= hi)
+      .sort((a, b) => a.entry.at - b.entry.at || a.entry.id.localeCompare(b.entry.id));
+
+    const fromText = clockText({ reading: r }, lo);
+    const toText = clockText({ reading: r }, hi);
+    if (entries.length === 0) {
+      reply.line("journal_none", { whose, ...(accountLabel !== undefined ? { account: accountLabel } : {}), from: fromText, to: toText });
+    } else {
+      reply.line("journal_head", { whose, ...(accountLabel !== undefined ? { account: accountLabel } : {}), from: fromText, to: toText, count: entries.length, one: entries.length === 1 });
+      for (const { acc, entry } of entries) {
+        const accName = named(r, acc);
+        const other = counterpartyLabel(r, entry.counterparty);
+        const fromSide = entry.cents < 0 ? accName : other;
+        const toSide = entry.cents < 0 ? other : accName;
+        reply.line("journal_item", {
+          when: clockText({ reading: r }, entry.at),
+          what: entry.memo || entry.kind || "posting",
+          amount: formatMoney(Math.abs(entry.cents), r.doc.currency),
+          from: fromSide,
+          to: toSide,
+          id: entry.id,
+        });
+      }
+    }
+
+    reply.data({
+      ...(partyId !== undefined ? { who: partyId } : {}),
+      ...(accountId !== undefined ? { account: accountId } : {}),
+      from: fromText,
+      to: toText,
+      count: entries.length,
+      postings: entries.map(({ acc, entry }) => ({
+        id: entry.id,
+        at: entry.at,
+        when: clockText({ reading: r }, entry.at),
+        account: acc,
+        accountName: r.nameOf(acc),
+        cents: entry.cents,
+        amount: formatMoney(Math.abs(entry.cents), r.doc.currency),
+        what: entry.memo || entry.kind || "posting",
+        ...(entry.kind ? { kind: entry.kind } : {}),
+        ...(entry.counterparty ? { counterparty: entry.counterparty } : {}),
+        ...(entry.payer ? { payer: entry.payer } : {}),
+        from: entry.cents < 0 ? r.nameOf(acc) : counterpartyLabel(r, entry.counterparty),
+        to: entry.cents < 0 ? counterpartyLabel(r, entry.counterparty) : r.nameOf(acc),
+      })),
+    });
+    return undefined;
+  },
+});
+
+/** Core runner for `money_move`, shared by the searchable tool and `world_apply` `{ op: "money_move" }`. */
+function runMoneyMove(o: OpContext): Unread | undefined {
+  const postingId = textArg(o.args, "posting");
+  if (postingId === undefined) return { line: "needs", fields: { n: o.n, op: o.op, fields: ["posting"] } };
+  const w = o.draft.w;
+  const hit = findPosting(w.state, postingId);
+  if (hit === null) {
+    const allIds = allPostings(w.state).map((p) => p.entry.id);
+    const near = nearestOf(postingId, allIds, o.call.settings).slice(0, o.call.settings.nearMatches);
+    return { line: "money_move_none", fields: { id: postingId, ...(near.length > 0 ? { near: textOf(near) } : {}) }, data: { id: postingId, near } };
+  }
+  const toFound = find(o, "to", "entity");
+  if (isUnread(toFound)) return toFound;
+  let toAcc = toFound.id;
+  if (own(w.state.entities, toAcc)?.kind !== "account") {
+    if (isParty(w.ctx, toAcc)) {
+      const first = accountsOf(w.ctx, toAcc, "spend")[0] ?? accountsOf(w.ctx, toAcc, "sees")[0];
+      if (first === undefined) return notAs(o, "to", o.args.to ?? null, "account");
+      toAcc = first;
+    } else {
+      return notAs(o, "to", o.args.to ?? null, "account");
+    }
+  }
+  const why = textArg(o.args, "why") ?? "";
+  if (toAcc === hit.account) {
+    o.reply.line("already_so", { n: o.n, op: o.op, what: `${hit.entry.id} on ${named(o.reading, toAcc)}` });
+    return undefined;
+  }
+  const from = w.events.length;
+  const fromOpener = openerOf(w.state, hit.account);
+  const toOpener = openerOf(w.state, toAcc);
+  const openers = [fromOpener, toOpener].filter((x): x is string => x !== null);
+  const unopened = openAuthored(o, openers);
+  if (unopened) return unopened;
+
+  const lines: PostingLine[] = [
+    { account: hit.account, amount: -hit.entry.cents },
+    { account: toAcc, amount: hit.entry.cents },
+  ];
+  const moveEvent: LedgerEvent = {
+    type: FINANCE_EVENTS.txn,
+    data: {
+      memo: hit.entry.memo,
+      move: { id: hit.entry.id, from: hit.account, to: toAcc, ...(why !== "" ? { why } : {}) },
+    },
+  };
+  const bad = o.draft.applyAll(asUnit([{ type: "post", lines, memo: why || hit.entry.memo || `Move ${hit.entry.id}` }, moveEvent]));
+  if (bad) return notApplicable(o, bad.code);
+
+  const what = hit.entry.memo || hit.entry.kind || "posting";
+  const amountStr = formatMoney(Math.abs(hit.entry.cents), o.reading.doc.currency);
+  o.reply.line("money_moved", {
+    id: hit.entry.id,
+    what,
+    amount: amountStr,
+    from: named(o.reading, hit.account),
+    to: named(o.reading, toAcc),
+  });
+  o.draft.record(o.n, o.op, "engine", o.prov, from);
+  o.after(() => ({
+    posting: hit.entry.id,
+    from: hit.account,
+    to: toAcc,
+    cents: hit.entry.cents,
+    amount: amountStr,
+    at: hit.entry.at,
+    what,
+    ...(why !== "" ? { why } : {}),
+  }));
+  return undefined;
+}
+
+/** `money_move` as a `world_apply` operation (`paid_from` hints `world_apply` with it). */
+export const moneyMoveOp: OpDef = {
+  name: "money_move",
+  lane: "engine",
+  needs: ["posting", "to"],
+  takes: ["posting", "to", "why"],
+  example: { op: "money_move", posting: "j1", to: "acct_wren", why: "personal supper paid from the shop till", source: { from: "prose", message: "m-0205" } },
+  run: runMoneyMove,
+};
+
+const moneyMove: WriteDef = {
+  name: "money_move",
+  family: FAMILY,
+  lane: "engine",
+  properties: { posting: TEXT, to: TEXT, why: TEXT },
+  required: ["posting", "to"],
+  example: { posting: "j1", to: "acct_wren", why: "personal supper paid from the shop till", source: { from: "prose", message: "m-0205" } },
+  run: runMoneyMove,
+};
+
+/** Exact matching recorded things by id or full name, for `order` receive. */
+function orderThingNamed(o: OpContext, said: string): string[] {
+  const w = o.draft.w;
+  const key = said.trim().replace(/\s+/g, " ").toLowerCase();
+  if (key === "") return [];
+  return Object.entries(w.state.entities)
+    .filter(([id, e]) => isThing(w.ctx, id) && !isGone(w.state, id) && (id === said.trim() || e.name.trim().replace(/\s+/g, " ").toLowerCase() === key))
+    .map(([id]) => id);
+}
+
+/** Core runner for `order`, shared by the searchable tool and `world_apply` `{ op: "order" }`. */
+function runOrder(o: OpContext): Unread | undefined {
+  const w = o.draft.w;
+  const receiveId = textArg(o.args, "receive");
+
+  // Receive mode: make or move the goods, settle what was owed, and mark the order received.
+  if (receiveId !== undefined) {
+    const existing = orderOf(w.state, receiveId);
+    if (existing === null) {
+      const ids = Object.keys(objOf(sliceOf(w.state, "economy").orders));
+      const near = nearestOf(receiveId, ids, o.call.settings).slice(0, o.call.settings.nearMatches);
+      return { line: "unknown", fields: { n: o.n, op: o.op, field: "receive", name: receiveId, want: "an order", near: textOf(near) }, data: { field: "receive", near } };
+    }
+    if (existing.receivedAt !== undefined) {
+      o.reply.line("already_so", { n: o.n, op: o.op, what: `order ${existing.id}` });
+      return undefined;
+    }
+
+    let destPlace: string | undefined;
+    let destEntity: string | undefined;
+    let whereWords = named(o.reading, existing.who);
+    let whereRef = `entity:${existing.who}`;
+    const atRaw = textArg(o.args, "at");
+    if (atRaw !== undefined) {
+      const atFound = find(o, "at", "point");
+      if (isUnread(atFound)) return atFound;
+      whereWords = named(o.reading, atFound.id);
+      whereRef = atFound.ref;
+      if (atFound.ref.startsWith("place:")) destPlace = atFound.id;
+      else destEntity = atFound.id;
+    } else {
+      destEntity = existing.who;
+    }
+
+    const from = w.events.length;
+    const fromParty = existing.from !== "" && own(w.state.entities, existing.from) && isParty(w.ctx, existing.from) ? existing.from : undefined;
+
+    // Settle payment if not yet paid.
+    if (!existing.paid && existing.cents > 0) {
+      const unopened = openAuthored(o, [existing.who, ...(fromParty ? [fromParty] : [])]);
+      if (unopened) return unopened;
+      const charge = optionalService(w.ctx, "economy.charge");
+      if (charge !== null) {
+        const beforePay = w.events.length;
+        const events = charge(w.ctx, existing.who, existing.cents, existing.what, {
+          given: true,
+          kind: "purchase",
+          ...(fromParty !== undefined ? { payee: fromParty } : { counterparty: existing.from || `${EXTERNAL_ACCOUNT_PREFIX}world` }),
+        });
+        if (!Array.isArray(events)) return refusedAs(o, events, "who", "party");
+        const bad = o.draft.applyAll(events);
+        if (bad) return notApplicable(o, bad.code);
+        paidLines(o, existing.who, existing.cents, beforePay);
+      }
+    }
+
+    // Move existing recorded thing if it exists, else spawn a new thing.
+    const found = orderThingNamed(o, existing.what);
+    const heldBySeller = fromParty ? found.filter((id) => possessorOf(w.ctx, id) === fromParty) : [];
+    const matched = found.length === 1 ? found[0] : heldBySeller.length === 1 ? heldBySeller[0] : undefined;
+    let made = false;
+    let thingId: string | undefined;
+
+    if (matched !== undefined) {
+      thingId = matched;
+      const itemOp = destPlace !== undefined
+        ? { do: "move" as const, item: matched, to: { place: destPlace }, why: "" }
+        : destEntity !== undefined && o.reading.isPerson(destEntity)
+          ? { do: "hand" as const, item: matched, to: destEntity, basis: "sale" as const, why: "" }
+          : { do: "move" as const, item: matched, to: { in: destEntity ?? existing.who }, why: "" };
+      const out = applyItemOp(w, itemOp, { ...itemOptions(o), advise: true });
+      if ("code" in out && out.code !== "no_change") return refusedAs(o, out, "at", "point");
+      if (!("code" in out) && out.filled !== undefined) o.draft.markFilled(out.filled);
+      if (own(w.state.entities, matched)?.fields.owner !== existing.who) {
+        const owned = applyItemOp(w, { do: "own", item: matched, owner: existing.who, why: "" }, { ...itemOptions(o), advise: true });
+        if ("code" in owned && owned.code !== "no_change") return refusedAs(o, owned, "who", "party");
+      }
+    } else {
+      made = true;
+      const place = destPlace ?? placeOfEntity(w.state, destEntity ?? existing.who);
+      const catalog = rowOf(w.ctx, "economy.catalog", existing.what) !== undefined ? existing.what : matchCatalog(w.ctx, existing.what, place);
+      const makeOp = {
+        do: "make" as const,
+        name: existing.what,
+        ...(catalog !== null ? { type: catalog } : {}),
+        ...(existing.qty > 1 ? { qty: existing.qty } : {}),
+        owner: existing.who,
+        at: destPlace !== undefined ? { place: destPlace } : { in: destEntity ?? existing.who },
+        why: "",
+      };
+      const out = applyItemOp(w, makeOp, { ...itemOptions(o), advise: true });
+      if ("code" in out) return refusedAs(o, out, "what", "thing");
+      thingId = out.made;
+      if (out.filled !== undefined) o.draft.markFilled(out.filled);
+      for (const advice of out.advice ?? []) o.draft.adviseOp(o.n, advice);
+    }
+
+    const recEvent: LedgerEvent = {
+      type: FINANCE_EVENTS.order,
+      data: {
+        action: "receive",
+        id: existing.id,
+        what: existing.what,
+        receivedAt: w.state.clock,
+        ...(atRaw !== undefined ? { at: whereRef } : {}),
+        ...(thingId !== undefined ? { thing: thingId } : {}),
+      },
+    };
+    const bad = o.draft.applyAll([recEvent]);
+    if (bad) return notApplicable(o, bad.code);
+
+    const whatWords = existing.qty > 1 ? `${existing.qty} × ${existing.what}` : existing.what;
+    o.reply.line("order_received", {
+      id: existing.id,
+      what: whatWords,
+      made,
+      where: destPlace !== undefined ? `at ${whereWords}` : `with ${whereWords}`,
+    });
+    o.draft.record(o.n, o.op, "engine", o.prov, from);
+    o.after(() => ({
+      order: existing.id,
+      received: true,
+      made,
+      ...(thingId !== undefined ? { thing: thingId } : {}),
+      where: whereRef,
+      paid: true,
+    }));
+    return undefined;
+  }
+
+  // Place mode: keep an order with due time, charging now if `paid: true`.
+  const who = find(o, "who", "party");
+  if (isUnread(who)) return who;
+  const what = textArg(o.args, "what");
+  if (what === undefined) return { line: "needs", fields: { n: o.n, op: o.op, fields: ["what"] } };
+  const fromRaw = textArg(o.args, "from");
+  if (fromRaw === undefined) return { line: "needs", fields: { n: o.n, op: o.op, fields: ["from"] } };
+  const dueRaw = textArg(o.args, "due");
+  if (dueRaw === undefined) return { line: "needs", fields: { n: o.n, op: o.op, fields: ["due"] } };
+  const dueClock = timeFrom(o.reading, w.state, dueRaw);
+  if (dueClock === null) return notAs(o, "due", o.args.due ?? null, "time");
+  const amt = numberArg(o.args, "amount");
+  if (amt === undefined || amt < 0) return notAs(o, "amount", o.args.amount ?? null, "amount");
+  if (o.args.qty !== undefined && !(typeof o.args.qty === "number" && Number.isInteger(o.args.qty) && o.args.qty >= 1)) return notAs(o, "qty", o.args.qty, "qty");
+  const qty = typeof o.args.qty === "number" ? o.args.qty : 1;
+  const cents = minorUnits(o.reading, amt);
+  const paid = o.args.paid === true;
+
+  // `from` may name an entity in the world or an outside supplier in words.
+  const fromLookup = o.reading.find(fromRaw, "party");
+  const fromParty = "id" in fromLookup ? fromLookup : undefined;
+  const fromStored = fromParty?.id ?? fromRaw;
+  const fromShown = fromParty !== undefined ? named(o.reading, fromParty.id) : fromRaw;
+
+  const existingOrders = objOf(sliceOf(w.state, "economy").orders);
+  let idx = Object.keys(existingOrders).length + 1;
+  while (own(existingOrders, `ord-${idx}`) !== undefined) idx += 1;
+  const orderId = `ord-${idx}`;
+
+  const fromIdx = w.events.length;
+  if (paid && cents > 0) {
+    const unopened = openAuthored(o, [who.id, ...(fromParty ? [fromParty.id] : [])]);
+    if (unopened) return unopened;
+    const charge = optionalService(w.ctx, "economy.charge");
+    if (charge !== null) {
+      const beforePay = w.events.length;
+      const events = charge(w.ctx, who.id, cents, what, {
+        given: true,
+        kind: "purchase",
+        ...(fromParty !== undefined ? { payee: fromParty.id } : { counterparty: fromRaw }),
+      });
+      if (!Array.isArray(events)) return refusedAs(o, events, "who", "party");
+      const bad = o.draft.applyAll(events);
+      if (bad) return notApplicable(o, bad.code);
+      paidLines(o, who.id, cents, beforePay);
+    }
+  }
+
+  const placeEvent: LedgerEvent = {
+    type: FINANCE_EVENTS.order,
+    data: {
+      action: "place",
+      id: orderId,
+      who: who.id,
+      what,
+      qty,
+      from: fromStored,
+      due: dueClock,
+      cents,
+      paid,
+      placedAt: w.state.clock,
+    },
+  };
+  const bad = o.draft.applyAll([placeEvent]);
+  if (bad) return notApplicable(o, bad.code);
+
+  const receiveCall: JsonObject = { op: "order", receive: orderId };
+  const whatWords = qty > 1 ? `${qty} × ${what}` : what;
+  o.reply.line("order_kept", {
+    id: orderId,
+    who: named(o.reading, who.id),
+    what: whatWords,
+    from: fromShown,
+    due: clockText({ reading: o.reading }, dueClock),
+    paid,
+    receive: JSON.stringify(receiveCall),
+  });
+  o.draft.record(o.n, o.op, "engine", o.prov, fromIdx);
+  o.after(() => ({
+    order: orderId,
+    who: who.id,
+    what,
+    qty,
+    from: fromStored,
+    due: dueClock,
+    dueText: clockText({ reading: o.reading }, dueClock),
+    cents,
+    amount: formatMoney(cents, o.reading.doc.currency),
+    paid,
+    receive: receiveCall,
+  }));
+  return undefined;
+}
+
+/** `order` as a `world_apply` operation (`order_kept` hints `world_apply` with it). */
+export const orderOp: OpDef = {
+  name: "order",
+  lane: "engine",
+  needs: [],
+  takes: ["who", "what", "qty", "from", "due", "amount", "paid", "receive", "at"],
+  example: { op: "order", who: "wren", what: "Barrel of nails", qty: 1, from: "Bram", due: "tomorrow at 10:00", amount: 12, paid: false, source: { from: "prose", message: "m-0206" } },
+  run: runOrder,
+};
+
+const orderTool: WriteDef = {
+  name: "order",
+  family: FAMILY,
+  lane: "engine",
+  properties: { who: TEXT, what: TEXT, qty: WHOLE, from: TEXT, due: TEXT, amount: NUMBER, paid: YES_NO, receive: TEXT, at: TEXT },
+  required: [],
+  example: { who: "wren", what: "Barrel of nails", qty: 1, from: "Bram", due: "tomorrow at 10:00", amount: 12, paid: false, source: { from: "prose", message: "m-0206" } },
+  run: runOrder,
+};
+
+/** Pure figure calculator (`calc`, 4.74): sums, shares with world currency rounding, percentages, and world tax tables. */
+const calc = readTool({
+  name: "calc",
+  family: FAMILY,
+  replay: "safe",
+  properties: {
+    work: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          name: TEXT,
+          sum: { type: "array", items: NUMBER },
+          amounts: { type: "array", items: NUMBER },
+          share: NUMBER,
+          amount: NUMBER,
+          among: WHOLE,
+          percent: NUMBER,
+          pct: NUMBER,
+          of: NUMBER,
+          tax: { anyOf: [TEXT, YES_NO] },
+          who: TEXT,
+          place: TEXT,
+          kind: TEXT,
+          category: TEXT,
+        },
+      },
+    },
+  },
+  required: ["work"],
+  example: { work: [{ name: "round of drinks", sum: [4.5, 4.5, 3.25] }, { name: "split", share: 12.25, among: 3 }] },
+  read(r, args, reply) {
+    if (!Array.isArray(args.work) || args.work.length === 0) return { line: "needs_field", fields: { field: "work" } };
+    const money = (cents: number): string => formatMoney(cents, r.doc.currency);
+    const results: JsonObject[] = [];
+
+    for (let i = 0; i < args.work.length; i++) {
+      const raw = args.work[i];
+      if (!isRecord(raw)) {
+        const what = `line ${i + 1}`;
+        reply.line("calc_cannot", { what, why: "each line must be an object with a name and a calculation" });
+        results.push({ name: what, ok: false, why: "not an object" });
+        continue;
+      }
+      const what = typeof raw.name === "string" && raw.name.trim() !== "" ? raw.name.trim() : `line ${i + 1}`;
+
+      // 1. Sum of amounts
+      const list = Array.isArray(raw.sum) ? raw.sum : Array.isArray(raw.amounts) ? raw.amounts : undefined;
+      if (list !== undefined) {
+        const nums = list.filter((x): x is number => typeof x === "number" && Number.isFinite(x));
+        if (nums.length !== list.length || nums.length === 0) {
+          reply.line("calc_cannot", { what, why: "sum needs a list of finite numbers" });
+          results.push({ name: what, ok: false, why: "bad sum" });
+          continue;
+        }
+        const totalCents = nums.reduce((acc, n) => acc + minorUnits(r, n), 0);
+        const figure = money(totalCents);
+        reply.line("calc_line", { what, figure });
+        results.push({ name: what, ok: true, kind: "sum", cents: totalCents, figure });
+        continue;
+      }
+
+      // 2. Share of a sum among N people (with world currency rounding & remainder)
+      const shareBase = typeof raw.share === "number" && Number.isFinite(raw.share) ? raw.share : typeof raw.amount === "number" && Number.isFinite(raw.amount) && typeof raw.among === "number" ? raw.amount : undefined;
+      if (shareBase !== undefined && raw.among !== undefined) {
+        const among = typeof raw.among === "number" && Number.isInteger(raw.among) && raw.among >= 1 ? raw.among : null;
+        if (among === null) {
+          reply.line("calc_cannot", { what, why: "among must be a positive whole number" });
+          results.push({ name: what, ok: false, why: "bad among" });
+          continue;
+        }
+        const totalCents = minorUnits(r, shareBase);
+        const sign = totalCents < 0 ? -1 : 1;
+        const abs = Math.abs(totalCents);
+        const base = Math.floor(abs / among);
+        const rem = abs - base * among;
+        const shares = Array.from({ length: among }, (_, k) => sign * (base + (k < rem ? 1 : 0)));
+        const figure = rem === 0
+          ? `${money(sign * base)} each (${among} shares, total ${money(totalCents)})`
+          : `${money(sign * base)} each, ${money(sign * (base + 1))} for ${rem} (total ${money(totalCents)})`;
+        reply.line("calc_line", { what, figure });
+        results.push({ name: what, ok: true, kind: "share", totalCents, among, shares, sharesFormatted: shares.map(money), figure });
+        continue;
+      }
+
+      // 3. Percentage of a sum
+      const pct = typeof raw.percent === "number" && Number.isFinite(raw.percent) ? raw.percent : typeof raw.pct === "number" && Number.isFinite(raw.pct) ? raw.pct : undefined;
+      const pctBase = typeof raw.of === "number" && Number.isFinite(raw.of) ? raw.of : typeof raw.amount === "number" && Number.isFinite(raw.amount) ? raw.amount : undefined;
+      if (pct !== undefined && pctBase !== undefined) {
+        const baseCents = minorUnits(r, pctBase);
+        const partCents = Math.round((baseCents * pct) / 100);
+        const figure = `${money(partCents)} (${pct}% of ${money(baseCents)}; total ${money(baseCents + partCents)})`;
+        reply.line("calc_line", { what, figure });
+        results.push({ name: what, ok: true, kind: "percent", pct, baseCents, cents: partCents, totalCents: baseCents + partCents, figure });
+        continue;
+      }
+
+      // 4. Tax from the world's tax tables
+      if (raw.tax !== undefined && raw.tax !== false) {
+        const baseNum = typeof raw.amount === "number" && Number.isFinite(raw.amount) ? raw.amount : typeof raw.of === "number" && Number.isFinite(raw.of) ? raw.of : undefined;
+        if (baseNum === undefined || baseNum < 0) {
+          reply.line("calc_cannot", { what, why: "tax needs a non-negative amount" });
+          results.push({ name: what, ok: false, why: "bad amount" });
+          continue;
+        }
+        const baseCents = minorUnits(r, baseNum);
+        const taxKind = (typeof raw.tax === "string" && raw.tax.trim() !== "" ? raw.tax.trim() : typeof raw.kind === "string" && raw.kind.trim() !== "" ? raw.kind.trim() : "sales").toLowerCase();
+
+        let whoId: string | undefined;
+        if (typeof raw.who === "string" && raw.who.trim() !== "") {
+          const found = r.find(raw.who, "party");
+          if (!("id" in found)) {
+            reply.line("calc_cannot", { what, why: `no party named ${raw.who}` });
+            results.push({ name: what, ok: false, why: "unknown party" });
+            continue;
+          }
+          whoId = found.id;
+        }
+        let placeId: string | null = whoId !== undefined ? placeOfEntity(r.state.world, whoId) : placeOfEntity(r.state.world, r.doc.pov);
+        if (typeof raw.place === "string" && raw.place.trim() !== "") {
+          const found = r.find(raw.place, "place");
+          if (!("id" in found)) {
+            reply.line("calc_cannot", { what, why: `no place named ${raw.place}` });
+            results.push({ name: what, ok: false, why: "unknown place" });
+            continue;
+          }
+          placeId = found.id;
+        }
+
+        if (taxKind === "corporate") {
+          const configured = objOf(objOf(r.doc.packs.economy?.config).taxes).corporatePct;
+          const rate = typeof configured === "number" && Number.isFinite(configured) && configured >= 0 ? configured : CORPORATE_PCT;
+          const taxCents = Math.round((baseCents * rate) / 100);
+          const figure = `${money(taxCents)} (${rate}% corporate tax on ${money(baseCents)}; net ${money(baseCents - taxCents)})`;
+          reply.line("calc_line", { what, figure });
+          results.push({ name: what, ok: true, kind: "tax", taxKind, ratePct: rate, baseCents, taxCents, totalCents: baseCents + taxCents, netCents: baseCents - taxCents, figure });
+          continue;
+        }
+
+        if (taxKind === "income" || taxKind === "federal" || taxKind === "state") {
+          const fed = federalTables(r.ctx);
+          const status = whoId !== undefined ? filingStatusOf(r.ctx, whoId) : "single";
+          const taxable = Math.max(0, baseCents - fed.standardDeduction[status]);
+          const fedTax = taxKind === "state" ? 0 : bracketTax(fed.brackets[status], taxable);
+          const st = whoId !== undefined ? stateTaxPct(r.ctx, whoId) : { state: 0, local: 0 };
+          const stateTax = taxKind === "federal" ? 0 : Math.round((baseCents * (st.state + st.local)) / 100);
+          const taxCents = fedTax + stateTax;
+          const figure = `${money(taxCents)} (${taxKind} income tax on ${money(baseCents)}; net ${money(baseCents - taxCents)})`;
+          reply.line("calc_line", { what, figure });
+          results.push({ name: what, ok: true, kind: "tax", taxKind, baseCents, fedTaxCents: fedTax, stateTaxCents: stateTax, taxCents, netCents: baseCents - taxCents, figure });
+          continue;
+        }
+
+        // Default: sales tax at place / region
+        const category = typeof raw.category === "string" ? raw.category.trim() : "";
+        const exempt = category !== "" && taxExempt(r.ctx, placeId, category);
+        const region = taxRegionOf(r.ctx, placeId);
+        const rate = exempt ? 0 : salesTaxPct(r.ctx, placeId);
+        const taxCents = salesTaxOn(baseCents, rate);
+        const figure = `${money(taxCents)} (${rate}% sales tax${exempt ? ", exempt" : ""} on ${money(baseCents)}; total ${money(baseCents + taxCents)})`;
+        reply.line("calc_line", { what, figure });
+        results.push({ name: what, ok: true, kind: "tax", taxKind: "sales", region, exempt, ratePct: rate, baseCents, taxCents, totalCents: baseCents + taxCents, figure });
+        continue;
+      }
+
+      reply.line("calc_cannot", { what, why: "give sum, share + among, percent + of, or tax + amount" });
+      results.push({ name: what, ok: false, why: "unrecognized calculation" });
+    }
+
+    reply.data({ results });
+    return undefined;
+  },
+});
+
 /** The family's tools, as RPH's search finds them. */
-export const MONEY_TOOLS = [writeTool(adjust), openAccount, closeAccount, writeTool(applyCredit), taxStatus, donate, prices];
+export const MONEY_TOOLS = [writeTool(adjust), openAccount, closeAccount, writeTool(applyCredit), taxStatus, donate, prices, moneyJournal, writeTool(moneyMove), writeTool(orderTool), calc];

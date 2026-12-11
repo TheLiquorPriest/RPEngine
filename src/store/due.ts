@@ -22,6 +22,8 @@ import { optionalQuery, own } from "../engine/pack-kit";
 import type { ReadContext } from "../engine/registry";
 import { appliedInPlay, chatSchedulesIn, scheduleOwners, slotStarts } from "../engine/schedules";
 import { needDueWords, needValue } from "../packs/castlife/core";
+import { openOrdersOf } from "../packs/economy/core/journal";
+import { formatMoney } from "../shared/world";
 import type { TreeView } from "./view";
 import type { Store } from "./store";
 import type { ChangeRow, StoreState } from "./types";
@@ -153,6 +155,14 @@ function otherDue(store: Store, ctx: ReadContext, state: StoreState, view: TreeV
   // Regard a world's half-life halves, where it sets one: listed with the pair; nothing is applied.
   for (const f of optionalQuery(ctx, "relationships.fading")?.(ctx, { from, to }) ?? []) {
     out.push({ entry: { at: f.at, kind: "fading", who: [f.from, f.to], what: { axis: f.axis, value: f.value, halved: f.halved } }, refs: [`entity:${f.from}`, `entity:${f.to}`] });
+  }
+  // Open orders whose due time falls in the span (4.74): listed so the Author/Clerk knows they have arrived.
+  for (const o of openOrdersOf(state.world)) {
+    if (!(o.due > from && o.due <= to)) continue;
+    const fromRef = o.from !== "" ? refOf(o.from) : null;
+    const who = [o.who, ...(fromRef !== null && fromRef.startsWith("entity:") ? [fromRef.slice("entity:".length)] : [])];
+    const what: JsonValue = { id: o.id, what: o.what, qty: o.qty, from: o.from, amount: formatMoney(o.cents, world.currency), paid: o.paid };
+    out.push({ entry: { at: o.due, kind: "order", who, what, words: `Order ${o.id}: ${o.qty > 1 ? `${o.qty} × ` : ""}${o.what} from ${o.from} (${o.paid ? "paid" : `${formatMoney(o.cents, world.currency)} owed`})` }, refs: [`entity:${o.who}`, fromRef] });
   }
   return out;
 }

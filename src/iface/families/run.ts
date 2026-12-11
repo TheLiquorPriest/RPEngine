@@ -56,7 +56,7 @@ export interface ReadDef {
   required: readonly string[];
   example: JsonObject;
   /** Answers on `reply`; what it could not read, when it could not. */
-  read(r: Reading, args: JsonObject, reply: Reply, call: Call): Unread | undefined;
+  read(r: Reading, args: JsonObject, reply: Reply, call: Call): Unread | undefined | Promise<Unread | undefined>;
 }
 
 /** A write as RPH holds it: its arguments with the three of provenance and `trial`, run as a call of one operation. */
@@ -97,7 +97,7 @@ export function readTool(def: ReadDef): ToolSpec {
       const reply = call.reply();
       const r = readingOr(call, reply);
       if (r === null) return reply;
-      const unread = def.read(r, args, reply, call);
+      const unread = await def.read(r, args, reply, call);
       return unread ? tellUnread(reply, unread).fail() : reply;
     },
   };

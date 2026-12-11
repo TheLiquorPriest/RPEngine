@@ -63,6 +63,10 @@ export function decodeGarageView(value: unknown): GarageView | null {
             cargo: strings(v.cargo),
             mine: v.mine === true,
             canLend: v.canLend === true,
+            color: optStr(v.color),
+            tires: optStr(v.tires),
+            fluids: optStr(v.fluids),
+            serviceHistory: strings(v.serviceHistory),
             specs: vehicleSpecsOf(v.specs) ?? [],
           }
         : null;
@@ -114,8 +118,12 @@ export function VehicleCard(props: { vehicle: GarageVehicle; onSheet?(kind: "whe
         {v.place ? <ListRow icon="pin" title="Location" subtitle={v.home && v.home !== v.place ? `home: ${v.home}` : undefined} value={v.place} /> : null}
         {v.driver ? <ListRow icon="user" title="Driver" value={v.driver.name} /> : null}
         {v.odometerLabel ? <ListRow icon="route" title={v.odometerLabel.endsWith(" h") ? "Engine hours" : "Odometer"} value={v.odometerLabel} /> : null}
+        {v.color ? <ListRow icon="edit" title="Color" value={v.color} /> : null}
+        {v.tires ? <ListRow icon="wrench" title="Tires" value={v.tires} /> : null}
+        {v.fluids ? <ListRow icon="wrench" title="Fluids" value={v.fluids} /> : null}
         {v.cargo && v.cargo.length > 0 ? <ListRow icon="box" title="Cargo" subtitle={v.cargo.join(", ")} /> : null}
         {v.specs && v.specs.length > 0 ? <ListRow icon="list" title="Specs" subtitle={v.specs.map(specWords).join(" · ")} /> : null}
+        {v.serviceHistory && v.serviceHistory.length > 0 ? <ListRow icon="wrench" title="Service history" subtitle={v.serviceHistory.join(" · ")} /> : null}
         {v.assignedTo ? (
           <ListRow
             icon="key"
