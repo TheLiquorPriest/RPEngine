@@ -3464,14 +3464,33 @@ export class TurnLane implements TurnPlayer, ChatChanges {
         }
         try {
           await this.#d.runs.save(run, "keeping a turn's run");
+          // When RPE itself is shutting down before the reply released, persist `turn_halted` right away if
+          // RPH confirms the turn's work is resumable (caught quietly if seats have already closed; startup
+          // `recordDurableInterrupted` also discovers it from durable state on the next boot).
+          const stoppingHalt =
+            this.#stopping && run.released === null && HALTABLE[run.kind] === true && run.held === null && run.session !== CARRIED_SESSION && this.#d.halted.of(run.user, run.turn) === null
+              ? await this.#d.resumes.resumable({ user: run.user, chat: run.chat, session: run.session }).catch(() => undefined)
+              : undefined;
           // The turn's tokens are what all its runs spent: a continue adds to the runs before it (plan §10.10 "Continue"). Its timings
           // go on its own turn's row; a continue's run that joined the turn it extended keeps its own on the run, never over that turn's.
           // Read in the write, so a join made before it or after it counts this run once.
           const timings = { received: run.received, started: run.started, firstWord: run.firstWord, released: run.released, ended: run.ended };
-          await this.#d.writes.run(() => {
+          await this.#d.writes.run((db) => {
             const spent = this.#d.runs.ofTurn(run.user, run.turn).flatMap((r) => (r.usage === null ? [] : [r.usage]));
             const tokens = spent.length === 0 ? {} : { tokensIn: spent.reduce((n, u) => n + u.input, 0), tokensOut: spent.reduce((n, u) => n + u.output, 0) };
             this.#d.store.user(run.user).updateTurn(run.turn, { ...(run.held === null || run.held === run.turn ? { timings } : {}), ...tokens });
+            if (stoppingHalt !== undefined && stoppingHalt.scope.turn === run.turn && this.#d.halted.of(run.user, run.turn) === null) {
+              this.#d.halted.put(db, {
+                user: run.user,
+                turn: run.turn,
+                chat: run.chat,
+                run: run.id,
+                session: run.session,
+                message: run.target,
+                cause: stoppingHalt.cause,
+                at: stoppingHalt.at,
+              });
+            }
           }, "keeping a turn's timings");
           await this.#keepRecord(run);
           await this.#recordRun(run);

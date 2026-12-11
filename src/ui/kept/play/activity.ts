@@ -46,10 +46,13 @@ export function toldOfTurn(chat: string, turn: TurnReply, halted: readonly Halte
   return events;
 }
 
-/** A turn's read folded as if heard, with the chat's halted list: a run its trace leaves going on that the turn no longer runs (its end was never told) shows nothing. */
+/** A turn's read folded as if heard, with the chat's halted list: a run its trace leaves going on that the turn no longer runs (its end was never told) clears before halted turns are folded in so Resume still shows after a restart. */
 export function runOfTurn(chat: string, turn: TurnReply, halted: readonly HaltedTurn[] = []): RunLine {
-  const line = foldRun(chat, NO_RUN, toldOfTurn(chat, turn, halted));
-  return line.activity?.state === "running" && turn.status !== "running" && turn.status !== "released" ? NO_RUN : line;
+  const base = foldRun(chat, NO_RUN, toldOfTurn(chat, turn));
+  const settled = base.activity?.state === "running" && turn.status !== "running" && turn.status !== "released" ? NO_RUN : base;
+  if (halted.length === 0) return settled;
+  const events: LiveEvent[] = [...halted].reverse().map((h) => ({ chat, seq: 0, kind: "turn_halted", at: h.at, data: { turn: h.turn, message: h.message, cause: h.cause } }));
+  return foldRun(chat, settled, events);
 }
 
 /**

@@ -880,6 +880,8 @@ export class TurnLedgerStore {
   readonly #releaseWatermark = new Map<string, { ord: number; at: number }>();
   /** Earlier attempt id carried onto a swipe/regenerate via `play_carry` (mirrored in `turn_ledger_meta`). */
   readonly #carriedFrom = new Map<string, string>();
+  /** In-flight `workflow` tool calls keyed by `run\0callId` -> workflow name, committed on clean `tool_ended`. */
+  readonly #workflowCalls = new Map<string, string>();
 
   constructor(private readonly d: TurnLedgerDeps) {}
 
@@ -2113,7 +2115,27 @@ export class TurnLedgerStore {
         return;
       }
 
+      case "workflow": {
+        const wf = typeof event.workflow === "string" ? event.workflow.trim() : "";
+        if (wf !== "") {
+          void this.#queue((db) => {
+            db.run("INSERT OR REPLACE INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, 'workflow', 'chosen', ?, ?)", [
+              user,
+              turn,
+              wf,
+              String(record.at),
+            ]);
+          }, "recording chosen workflow on ledger");
+        }
+        return;
+      }
+
       case "tool_started": {
+        if (event.tool === "workflow" && isRecord(event.args)) {
+          const raw = typeof event.args.name === "string" ? event.args.name : typeof event.args.workflow === "string" ? event.args.workflow : null;
+          const wf = raw?.trim() ?? "";
+          if (wf !== "") this.#workflowCalls.set(`${record.run}\0${event.callId}`, wf);
+        }
         if (agent === undefined) return;
         const live = this.#agents.get(this.#agentKey(record.run, agent.id));
         if (live === undefined) return;
@@ -2135,6 +2157,19 @@ export class TurnLedgerStore {
       }
 
       case "tool_ended": {
+        const wfKey = `${record.run}\0${event.callId}`;
+        const chosenWf = this.#workflowCalls.get(wfKey);
+        this.#workflowCalls.delete(wfKey);
+        if (event.clean && chosenWf !== undefined) {
+          void this.#queue((db) => {
+            db.run("INSERT OR REPLACE INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, 'workflow', 'chosen', ?, ?)", [
+              user,
+              turn,
+              chosenWf,
+              String(record.at),
+            ]);
+          }, "recording workflow tool choice on ledger");
+        }
         if (agent === undefined) return;
         const live = this.#agents.get(this.#agentKey(record.run, agent.id));
         if (live !== undefined) {
@@ -2498,8 +2533,16 @@ export class TurnLedgerStore {
       // Barrier on the write queue so pieces, speech, and parts emitted right before release are committed first.
       await this.#queue(() => undefined, "flushing ledger before release");
       const { user, chat, turn } = scope;
-      const already = this.d.db.query<{ released_at: number | null }, [string, string]>("SELECT released_at FROM turn_ledger WHERE user = ? AND turn = ?").get(user, turn);
-      if (already !== null && already.released_at !== null) return;
+      const headerRow = this.d.db
+        .query<{ message: string; released_at: number | null }, [string, string]>("SELECT message, released_at FROM turn_ledger WHERE user = ? AND turn = ?")
+        .get(user, turn);
+      if (headerRow !== null && headerRow.released_at !== null) return;
+      const messageWorkflow = headerRow === null ? null : (parseJson<Partial<LedgerMessage>>(headerRow.message, {}).workflow ?? null);
+      const chosenWorkflow =
+        this.d.db
+          .query<{ value: string }, [string, string]>("SELECT value FROM turn_ledger_meta WHERE user = ? AND turn = ? AND kind = 'workflow' AND key = 'chosen'")
+          .get(user, turn)?.value ?? null;
+      const workflow = (chosenWorkflow ?? messageWorkflow)?.trim().toLowerCase() ?? null;
       const settings = await turnSettings(this.d.files, scope, this.d.log).catch(() => null);
       const outlineName = settings?.outlineWindow ?? "outline";
       const toldName = settings?.toldWindow ?? "told";
@@ -2595,16 +2638,28 @@ export class TurnLedgerStore {
       }
       const owesOffstage = clockMoved && offscreenOn;
 
-      // Build the owed list per 4.56 (b).
-      const owed: { item: string; lane: string; person: string | null }[] = [
-        { item: "story", lane: "keeper", person: null },
-        { item: "cast", lane: "keeper", person: null },
-      ];
-      for (const person of [...landedPeople].sort()) owed.push({ item: `landed:${person}`, lane: "keeper", person });
-      for (const person of [...livedPeople].sort()) owed.push({ item: `take-in:${person}`, lane: person, person });
-      if (owesEngine) owed.push({ item: "engine", lane: "clerk", person: null });
-      if (owesOffstage) owed.push({ item: "offstage", lane: "director", person: null });
-      owed.push({ item: "close", lane: "author", person: null });
+      // Build the owed list per 4.56 (b); a pure `ruling` turn that changed nothing in the story,
+      // cast, or world owes no post-reply work (`workflows/ruling.md`).
+      const pureRuling =
+        workflow === "ruling" &&
+        changes.length === 0 &&
+        !stagedAnything &&
+        !promisedAnything &&
+        !clockMoved &&
+        landedPeople.size === 0 &&
+        livedPeople.size === 0;
+      const owed: { item: string; lane: string; person: string | null }[] = [];
+      if (!pureRuling) {
+        owed.push(
+          { item: "story", lane: "keeper", person: null },
+          { item: "cast", lane: "keeper", person: null },
+        );
+        for (const person of [...landedPeople].sort()) owed.push({ item: `landed:${person}`, lane: "keeper", person });
+        for (const person of [...livedPeople].sort()) owed.push({ item: `take-in:${person}`, lane: person, person });
+        if (owesEngine) owed.push({ item: "engine", lane: "clerk", person: null });
+        if (owesOffstage) owed.push({ item: "offstage", lane: "director", person: null });
+        owed.push({ item: "close", lane: "author", person: null });
+      }
 
       const allBeatNames = outline.beats.filter((b) => b.part !== "end").map((b) => b.part);
       const turnUnderstudyPlay = this.understudyPlayForTurn(user, turn)?.what ?? null;
