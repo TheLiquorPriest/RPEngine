@@ -4519,6 +4519,95 @@ The extension's record of a generation it stopped because it could not tell whos
 | Params | none |
 | Answers | JSON: `{ kept: true }`, or 400 for a record the extension does not send |
 
+### `GET /api/v1/external`
+
+Lists everything the user's files name that runs a command or calls out, including MCP server sign-in states and per-origin switches.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | none |
+| Query | `chat` (may be left out): `string`, Optional chat id; when absent, reads the user's shared levels |
+| Body | none |
+| Reply | [`ExternalShown`](#externalshown) |
+
+### `GET /api/v1/external/servers/:name/signin`
+
+Where an MCP server's sign-in stands: whether needed, signed in, until when, open flow, last failure, and called origins.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `name` |
+| Query | none |
+| Body | none |
+| Reply | [`ServerSignInState`](#serversigninstate) |
+
+### `POST /api/v1/external/servers/:name/signin`
+
+Starts or renews an MCP server's sign-in (never opening a harness localhost listener): returns signedIn, waiting origins, or an authorization flow URL.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `name` |
+| Query | none |
+| Body | `{ redirect?: string }` |
+| Reply | [`ServerSignInStart`](#serversigninstart) |
+
+### `DELETE /api/v1/external/servers/:name/signin`
+
+Signs out of an MCP server, forgetting its stored tokens and registered client.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `name` |
+| Query | none |
+| Body | none |
+| Reply | nothing (204) |
+
+### `POST /api/v1/external/servers/:name/signin/cancel`
+
+Cancels an open MCP server sign-in flow.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `name` |
+| Query | none |
+| Body | `{ flow: string }` |
+| Reply | nothing (204) |
+
+### `POST /api/v1/external/servers/:name/signin/finish`
+
+Finishes an open MCP server sign-in flow with the final browser redirect URL (or code and state), storing tokens only in the secrets file.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `name` |
+| Query | none |
+| Body | `{ flow: string; url: string } | { flow: string; code: string; state: string; iss?: string }` |
+| Reply | [`ServerSignInState`](#serversigninstate) |
+
+### `GET /api/v1/external/signin/callback`
+
+Receives an MCP server OAuth 2.1 browser redirect, completes the sign-in with the authorization code and state, and returns a completion page.
+
+| | |
+|---|---|
+| Access | public: anyone who reaches RPE |
+| Body limit | takes no body |
+| Params | none |
+| Answers | an HTML completion page stating whether signing in to the MCP server succeeded or why it did not, with no tokens or codes |
+
 ### `GET /api/v1/service`
 
 How RPE runs: under its service or by hand, since when, where it listens, its build, whether its service put the known-good copy back, and the memory it holds now against its service's limit.
@@ -6523,6 +6612,34 @@ export interface ExtensionStatusReply {
   missing: MissingPermissionShown[] | null;
   /** The generations it stopped because it could not tell whose chat they were: the latest, and how many since RPE started; null when none. */
   stopped: { last: CheckStoppedShown; count: number } | null;
+}
+```
+
+### `ExternalEntry`
+
+One thing a scope's files name that runs a command or calls out: a rule's command, a command or HTTP tool, an MCP server, a sign-in origin it calls, a hook, or code mode.
+
+```ts
+export interface ExternalEntry {
+  kind: "hook" | "rule-command" | "command-tool" | "mcp-server" | "http-tool" | "mcp-sign-in" | "code-mode";
+  name: string;
+  runs: string;
+  path: string;
+  level: LayerLevel;
+  state: "on" | "waiting" | "off";
+  problem?: string;
+  signIn?: ServerSignInState;
+}
+```
+
+### `ExternalShown`
+
+Everything the user's files name that runs a command or calls out, with where each MCP server's sign-in stands.
+
+```ts
+export interface ExternalShown {
+  /** Each external entry listed by RPH for the scope. */
+  entries: ExternalEntry[];
 }
 ```
 
@@ -10389,6 +10506,29 @@ export interface SentItem {
   name: string;
   tokens: number;
   from: "definition" | "caller" | "pin" | "opening" | "again";
+}
+```
+
+### `ServerSignInStart`
+
+What starting an MCP server sign-in came to: renewed at once, waiting on origins whose mcp-sign-in switch is not on, or an open flow with the authorization address to open and the redirect URI.
+
+```ts
+export type ServerSignInStart = { signedIn: true } | { waits: string[] } | { flow: string; url: string; redirect: string };
+```
+
+### `ServerSignInState`
+
+Where signing in to an MCP server stands: whether a sign-in is needed, whether signed in, until when tokens hold, any open flow, why the last flow ended without signing in, and each origin its sign-in calls with that origin's switch state.
+
+```ts
+export interface ServerSignInState {
+  needed: boolean;
+  signedIn: boolean;
+  until: number | null;
+  flow: string | null;
+  ended: string | null;
+  calls: ({ origin: string; state: "on" | "waiting" | "off" })[];
 }
 ```
 

@@ -7,7 +7,7 @@
 
 import { useEffect, useRef, useState } from "preact/hooks";
 import { Badge, Banner, Button, Disclosure, PageHeader, SearchField } from "../../../frontend/components";
-import type { LayerLevel, LoreBooks, SettingsReply, SettingView, SwitchEntry } from "../../../shared/api";
+import type { ExternalEntry, LayerLevel, LoreBooks, SettingsReply, SettingView, SwitchEntry } from "../../../shared/api";
 import type { JsonValue } from "../../../shared/json";
 import { useApp } from "../../app";
 import { useRead } from "../../reading";
@@ -19,6 +19,7 @@ import { LevelBar } from "./levelbar";
 import { type ChangeLevel, isChanged, type SectionShown, sectionsOf, settingMatches } from "./model";
 import { type RowActions, SettingRow } from "./row";
 import { SettingsTable } from "./table";
+import { type McpSignInActions, useMcpSignIn } from "./mcp-signin";
 import { WaitingSection } from "./waiting";
 import { chooseShowIds, showIdsChosen } from "../../kept/app";
 
@@ -139,6 +140,9 @@ export interface SettingsViewProps extends RowActions {
   books: LoreBooks | null;
   switches: readonly SwitchEntry[] | null;
   switchesProblem: string | null;
+  external?: readonly ExternalEntry[] | null;
+  externalProblem?: string | null;
+  mcpSignIn?: McpSignInActions | null;
   onGo(page: "connections" | "agents" | "cast"): void;
 }
 
@@ -195,7 +199,7 @@ function ServerExtras(props: SettingsViewProps) {
   const facts = props.shown.reply?.facts ?? [];
   return (
     <>
-      <WaitingSection switches={props.switches} problem={props.switchesProblem} />
+      <WaitingSection switches={props.switches} problem={props.switchesProblem} external={props.external} externalProblem={props.externalProblem} mcpSignIn={props.mcpSignIn} />
       {facts.length === 0 ? null : (
         <Disclosure summary={`The install (${facts.length})`}>
           <p class="rpe-meta">Set by the command line (rpe up, rpe lumiverse), never on this page.</p>
@@ -323,7 +327,10 @@ export function SettingsPage(props: { chat: string | null; at?: readonly string[
   const [changedOnly, setChangedOnly] = useState(false);
   const [section, setSection] = useState<string | null>(null);
   const openKey = props.at?.[0] ?? null;
-  const switches = useRead(() => app.client.call("GET /api/v1/switches", {}).then((got) => got.switches), []);
+  const [reloadExternal, setReloadExternal] = useState(0);
+  const switches = useRead(() => app.client.call("GET /api/v1/switches", {}).then((got) => got.switches), [reloadExternal]);
+  const external = useRead(() => app.client.call("GET /api/v1/external", {}, { query: chat === null ? {} : { chat } }).then((got) => got.entries), [chat, reloadExternal]);
+  const mcpSignIn = useMcpSignIn(external.value, () => setReloadExternal((n) => n + 1));
   const connections = useRead(() => app.client.call("GET /api/v1/connections", {}).then((got) => got.connections.map((c) => c.name)), []);
   const definitions = useRead(() => app.client.call("GET /api/v1/agents", {}, { query: chat === null ? {} : { chat } }).then((got) => got.agents.map((a) => a.name)), [chat]);
   // His books are the choice `lore.books` is made from; with no chat open there are none to choose among.
@@ -352,6 +359,9 @@ export function SettingsPage(props: { chat: string | null; at?: readonly string[
       books={books.value}
       switches={switches.value}
       switchesProblem={switches.problem}
+      external={external.value}
+      externalProblem={external.problem}
+      mcpSignIn={mcpSignIn}
       onGo={(page) => app.go({ page, chat })}
       {...actions}
     />

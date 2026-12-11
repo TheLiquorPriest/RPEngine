@@ -1189,6 +1189,24 @@ export interface ExtensionStatusReply {
   stopped: { last: CheckStoppedShown; count: number } | null;
 }
 
+/** One thing a scope's files name that runs a command or calls out: a rule's command, a command or HTTP tool, an MCP server, a sign-in origin it calls, a hook, or code mode. */
+export interface ExternalEntry {
+  kind: "hook" | "rule-command" | "command-tool" | "mcp-server" | "http-tool" | "mcp-sign-in" | "code-mode";
+  name: string;
+  runs: string;
+  path: string;
+  level: LayerLevel;
+  state: "on" | "waiting" | "off";
+  problem?: string;
+  signIn?: ServerSignInState;
+}
+
+/** Everything the user's files name that runs a command or calls out, with where each MCP server's sign-in stands. */
+export interface ExternalShown {
+  /** Each external entry listed by RPH for the scope. */
+  entries: ExternalEntry[];
+}
+
 /** A fact of "done enough" that could not be read, and why, as a code: `unreadable`, its records could not be read (RPE's log has what failed). */
 export interface FactNotKnown {
   known: false;
@@ -3718,6 +3736,19 @@ export interface SentItem {
   name: string;
   tokens: number;
   from: "definition" | "caller" | "pin" | "opening" | "again";
+}
+
+/** What starting an MCP server sign-in came to: renewed at once, waiting on origins whose mcp-sign-in switch is not on, or an open flow with the authorization address to open and the redirect URI. */
+export type ServerSignInStart = { signedIn: true } | { waits: string[] } | { flow: string; url: string; redirect: string };
+
+/** Where signing in to an MCP server stands: whether a sign-in is needed, whether signed in, until when tokens hold, any open flow, why the last flow ended without signing in, and each origin its sign-in calls with that origin's switch state. */
+export interface ServerSignInState {
+  needed: boolean;
+  signedIn: boolean;
+  until: number | null;
+  flow: string | null;
+  ended: string | null;
+  calls: ({ origin: string; state: "on" | "waiting" | "off" })[];
 }
 
 /** How RPE runs now: under its service (the unit's name) or started by hand, since when, the addresses it listens on, the build it runs, whether its service put the known-good copy back, where a restart stands, the memory it holds, and the room an update needs. */
@@ -7505,6 +7536,66 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
+  /** Lists everything the user's files name that runs a command or calls out, including MCP server sign-in states and per-origin switches. */
+  "GET /api/v1/external": {
+    params: Record<string, never>;
+    query: { chat?: string };
+    body: undefined;
+    reply: ExternalShown;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Where an MCP server's sign-in stands: whether needed, signed in, until when, open flow, last failure, and called origins. */
+  "GET /api/v1/external/servers/:name/signin": {
+    params: { name: string };
+    query: Record<string, never>;
+    body: undefined;
+    reply: ServerSignInState;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Starts or renews an MCP server's sign-in (never opening a harness localhost listener): returns signedIn, waiting origins, or an authorization flow URL. */
+  "POST /api/v1/external/servers/:name/signin": {
+    params: { name: string };
+    query: Record<string, never>;
+    body: { redirect?: string };
+    reply: ServerSignInStart;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Signs out of an MCP server, forgetting its stored tokens and registered client. */
+  "DELETE /api/v1/external/servers/:name/signin": {
+    params: { name: string };
+    query: Record<string, never>;
+    body: undefined;
+    reply: void;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Cancels an open MCP server sign-in flow. */
+  "POST /api/v1/external/servers/:name/signin/cancel": {
+    params: { name: string };
+    query: Record<string, never>;
+    body: { flow: string };
+    reply: void;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Finishes an open MCP server sign-in flow with the final browser redirect URL (or code and state), storing tokens only in the secrets file. */
+  "POST /api/v1/external/servers/:name/signin/finish": {
+    params: { name: string };
+    query: Record<string, never>;
+    body: { flow: string; url: string } | { flow: string; code: string; state: string; iss?: string };
+    reply: ServerSignInState;
+    paged: false;
+    long: false;
+    joined: false;
+  };
   /** Every file of the chat's view of the tree; with no chat, of the shipped level and the user's own. */
   "GET /api/v1/files": {
     params: Record<string, never>;
@@ -8997,6 +9088,12 @@ export interface RawRoutes {
   "POST /api/v1/ext/stopped": {
     params: Record<string, never>;
     answers: "JSON: `{ kept: true }`, or 400 for a record the extension does not send";
+    joined: false;
+  };
+  /** Receives an MCP server OAuth 2.1 browser redirect, completes the sign-in with the authorization code and state, and returns a completion page. */
+  "GET /api/v1/external/signin/callback": {
+    params: Record<string, never>;
+    answers: "an HTML completion page stating whether signing in to the MCP server succeeded or why it did not, with no tokens or codes";
     joined: false;
   };
   /** One file of the tree whole, as it is on disk, for a download: its bytes with its name. `chat` (a query) names the chat whose view the path is of; with none, the shipped level and the user's own. */
