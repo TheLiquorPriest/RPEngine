@@ -8,7 +8,8 @@
 import type { Database } from "bun:sqlite";
 import { calendarOf, formatClock, placeOffset } from "../engine/calendar";
 import { isRecord } from "../shared/json";
-import type { CallMeterView, Chip, PendingMark } from "../shared/state-view";
+import { CARRY_REPORT_CHIP, type CallMeterView, type Chip, type PendingMark, WHOLE_FILES_CHIP, wholeFilesKvKey } from "../shared/state-view";
+import { sortWholeFileNames } from "../shared/moves";
 import type { WorldDoc } from "../shared/world";
 import type { UserStore } from "../store";
 
@@ -86,6 +87,67 @@ export function chipsOf(db: Database, s: UserStore, user: string, chat: string):
       expires: "next_send",
       ...(q.turn === null ? {} : { turns: [q.turn] }),
     });
+  }
+  // First-message whole-file definition question (`4.01-tasks.md` §5.1 line 597, `4.01-crossing.md` §2.6):
+  // names people's definitions (`character`, `ensemble`) first.
+  const hasKv = db.query<{ n: number }, []>("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'kv'").get()?.n === 1;
+  if (hasKv) {
+    const wfRow = db.query<{ value: string }, [string, string]>("SELECT value FROM kv WHERE user = ?1 AND key = ?2").get(user, wholeFilesKvKey("waiting", chat));
+    if (wfRow !== null) {
+      try {
+        const parsed: unknown = JSON.parse(wfRow.value);
+        if (isRecord(parsed) && Array.isArray(parsed.names) && parsed.names.length > 0) {
+          const names = sortWholeFileNames(parsed.names.filter((n): n is string => typeof n === "string"));
+          out.push({
+            id: `${WHOLE_FILES_CHIP}${chat}`,
+            kind: "confirm",
+            messageId: last,
+            label: `Some agents still run on files from an earlier build: ${names.join(", ")}.`,
+            detail: "Played as they are, this turn is not this build's. Those agents work as they did, and the lanes that are new do not stand in this chat.",
+            actions: [
+              { id: "bring_up_to_date", label: "Bring the files up to date", style: "primary" },
+              { id: "play_as_is", label: "Play as they are" },
+            ],
+            expires: "never",
+          });
+        }
+      } catch {
+        // Malformed waiting entry ignored.
+      }
+    }
+  }
+  // Carry report chip (`4.01-tasks.md` §5.1 line 598) when install carry left unseen diffs for this chat or globally.
+  const hasCarry = db.query<{ n: number }, []>("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'tree_carry_report'").get()?.n === 1;
+  if (hasCarry) {
+    const reports = db
+      .query<{ agent: string; scenario: string; key: string; before_json: string; now_json: string }, [string, string]>(
+        "SELECT agent, scenario, key, before_json, now_json FROM tree_carry_report WHERE user = ?1 AND seen = 0 AND (chat IS NULL OR chat = ?2) ORDER BY id",
+      )
+      .all(user, chat);
+    const diffLines: string[] = [];
+    for (const r of reports) {
+      const formatVal = (raw: string): string => {
+        try {
+          const parsed: unknown = JSON.parse(raw);
+          if (parsed === null || parsed === undefined) return "none";
+          return typeof parsed === "string" ? parsed : JSON.stringify(parsed);
+        } catch {
+          return raw;
+        }
+      };
+      diffLines.push(`${r.agent}, ${r.scenario}: ${r.key} was ${formatVal(r.before_json)} and is now ${formatVal(r.now_json)}.`);
+    }
+    if (diffLines.length > 0) {
+      out.push({
+        id: `${CARRY_REPORT_CHIP}${chat}`,
+        kind: "confirm",
+        messageId: last,
+        label: `The update moved your settings for each agent into that agent's own files. ${diffLines.length} did not come out the same.`,
+        detail: diffLines.join("\n"),
+        actions: [{ id: "open_agents", label: "Open the Agents page", style: "primary" }],
+        expires: "never",
+      });
+    }
   }
   return out;
 }

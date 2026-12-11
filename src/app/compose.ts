@@ -42,7 +42,7 @@ import { playArea } from "../play/area";
 import { storeArea } from "../store/area";
 import { storyArea } from "../story/area";
 import { treeArea } from "../tree/area";
-import { carryReportOf, carryScope, FileVersions, harnessReads, levelFiles, markCarryReportSeen, MOUNTS, NO_CHAT, OwnFiles, RPE_GUIDANCE, runInstallCarry, storeOwner, treeReader, unreadSettingsFor } from "../tree";
+import { carryMovedNames, carryReportOf, carryScope, FileVersions, harnessReads, levelFiles, markCarryReportSeen, MOUNTS, NO_CHAT, OwnFiles, RPE_GUIDANCE, runInstallCarry, storeOwner, treeReader, unreadSettingsFor } from "../tree";
 import { GLOBAL_FOLDERS } from "../tree/layout";
 import { MACHINE_CLOCK, NO_SESSION, tokenCount, turnSettings, type Turns, type TurnsOptions } from "../turn";
 import { turnArea } from "../turn/area";
@@ -417,12 +417,17 @@ export function compose(options: ComposeOptions = {}): Composition {
       },
     })),
     turn.area,
-    // Carry per-agent settings from config files into agent folders and profile folders once at install, and record the comparison report.
+    // Carry renamed definition names and per-agent settings from config files into agent folders and profile folders once at install, and record the comparison report.
     {
       name: "carry",
       mounted: async (at) => {
         const user = at.config.lumiverse.user;
         if (user === null) return;
+        try {
+          await carryMovedNames({ files: app().paths.files, own: carryOwn(), chats: made().chats, log: at.log }, user);
+        } catch (error) {
+          at.log.warn("Renamed definition names could not be carried at start.", { error: error instanceof Error ? error.message : String(error) });
+        }
         try {
           await runInstallCarry({ ...carryDeps(), chats: made().chats, log: at.log }, user);
         } catch (error) {

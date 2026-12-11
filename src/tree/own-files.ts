@@ -146,6 +146,34 @@ export class OwnFiles {
   }
 
   /**
+   * Removes a file of the user's and ALWAYS keeps its text as an earlier version regardless of
+   * `files.versionsKept` (`4.01-definitions.md` §8.2: splitting a whole-file definition keeps the
+   * removed copy as a version whatever `files.versionsKept` says). Returns the kept version's timestamp.
+   */
+  async removeKeepingVersion(user: string, loc: ChatLocation, at: FoundFile, expect?: string): Promise<number | null> {
+    if (at.is !== "file") throw new RouteError(404, `The tree has no file ${at.path}.`);
+    if (!userMayWrite(at.level, at.rest, at.kind)) throw new RouteError(403, at.level === "shipped" ? "A shipped file is not removed: switch it off instead." : `${at.path} is not a file you remove: RPE makes it again.`);
+    const key = writtenKey(this.#d.files, at.disk);
+    let keptHash: string | null = null;
+    await oneFileAtATime(at.disk, async () => {
+      if (expect !== undefined) {
+        const now = await hashOf(at.disk);
+        if (now !== expect) throw new RouteError(409, `${at.path} ${now === null ? "is gone" : "has changed"} since it was read: nothing was removed.`, { hash: now });
+      }
+      if (at.kind === "yours" && this.#d.versions !== undefined) {
+        const before = await this.#held(at.disk);
+        if (before !== null) {
+          await this.#d.versions.keep(user, key, before, null);
+          keptHash = before.hash;
+        }
+      }
+      await rm(at.disk, { force: true });
+    });
+    if (keptHash === null || this.#d.versions === undefined) return null;
+    return this.#d.versions.list(user, key).find((v) => v.hash === keptHash)?.at ?? null;
+  }
+
+  /**
    * Edits one or more keys of a YAML part at `path` (placed at `level`), leaving every other line and comment byte-for-byte intact,
    * creating the file where there is none, keeping the text before as an earlier version, and removing the file if the last key is removed.
    */

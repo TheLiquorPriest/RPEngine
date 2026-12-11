@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { YAML } from "bun";
 import type { GuidanceKind, LayerLevel, Moved } from "rp-harness/contract";
 import { isMissing } from "../app/disk";
+import type { MovedExtras } from "../shared/moves";
 import { kindAt } from "./catalog";
 import { diffOf, type DiffLine, linesOf } from "./defaults";
 import { GLOBAL_FOLDERS, SHIPPED_FOLDER } from "./layout";
@@ -232,6 +233,51 @@ export async function readMovedNames(files: string): Promise<Moved> {
   }
   const lists = await Promise.all(names.sort().map(async (name) => ({ list: `${MOVES_FOLDER}/${name}`, text: await Bun.file(join(shipped, MOVES_FOLDER, name)).text() })));
   return movedNamesOf(lists);
+}
+
+/**
+ * Reads the RPE-side extra name mappings (`names.sources`, `names.arguments`, `names.tool-families`)
+ * from the shipped moves lists (`4.01-definitions.md` §7, `4.01-tasks.md` §4.62 (d)).
+ */
+export function movedExtrasOf(lists: readonly { list: string; text: string }[]): MovedExtras {
+  const sources: Record<string, string> = {};
+  const args: Record<string, string> = {};
+  const toolFamilies: Record<string, string> = {};
+  for (const { text } of lists) {
+    let doc: unknown;
+    try {
+      doc = YAML.parse(text);
+    } catch {
+      continue;
+    }
+    if (typeof doc !== "object" || doc === null || Array.isArray(doc)) continue;
+    const record = doc as Record<string, unknown>;
+    if (typeof record.names === "object" && record.names !== null && !Array.isArray(record.names)) {
+      const names = record.names as Record<string, unknown>;
+      Object.assign(sources, stringMap(names.sources));
+      Object.assign(args, stringMap(names.arguments));
+      Object.assign(toolFamilies, stringMap(names["tool-families"]));
+    }
+  }
+  return {
+    ...(Object.keys(sources).length > 0 ? { sources } : {}),
+    ...(Object.keys(args).length > 0 ? { arguments: args } : {}),
+    ...(Object.keys(toolFamilies).length > 0 ? { toolFamilies } : {}),
+  };
+}
+
+/** Reads the extra RPE name mappings (`sources`, `arguments`, `tool-families`) from `@shipped/moves/*.yml`. */
+export async function readMovedExtras(files: string): Promise<MovedExtras> {
+  const shipped = join(files, SHIPPED_FOLDER);
+  let names: string[];
+  try {
+    names = (await readdir(join(shipped, MOVES_FOLDER), { withFileTypes: true })).filter((e) => e.isFile() && e.name.endsWith(".yml")).map((e) => e.name);
+  } catch (error) {
+    if (isMissing(error)) return {};
+    throw error;
+  }
+  const lists = await Promise.all(names.sort().map(async (name) => ({ list: `${MOVES_FOLDER}/${name}`, text: await Bun.file(join(shipped, MOVES_FOLDER, name)).text() })));
+  return movedExtrasOf(lists);
 }
 
 /** What carrying a copy to its new name comes to: what the updates changed from the shipped text it was made from to the shipped file at the new name, and the three-way merge of the two with the copy (null where the copy is not known to be made from a shipped text). */

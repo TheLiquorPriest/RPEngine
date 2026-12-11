@@ -126,6 +126,16 @@ export interface AgentWorkflowsReply {
   workflows: WorkflowView[];
 }
 
+/** One waiting update, moved-settings carry, or whole-file split handled or left by "Bring all up to date". */
+export interface ApplyAllItem {
+  kind: "update" | "settings" | "split";
+  path: string;
+  level: "global" | "character" | "chat";
+  chat: string | null;
+  did?: string;
+  reason?: string;
+}
+
 /** The chat whose open session starts its opening block afresh. */
 export interface ApplyNowAsk {
   chat: string;
@@ -1370,6 +1380,28 @@ export interface FileReply {
   text: string;
 }
 
+/** Splits a whole-file agent definition from an earlier build into its own folder at its level, or previews it without writing. */
+export interface FileSplitAsk {
+  chat?: string | null;
+  path: string;
+  level?: "global" | "character" | "chat";
+  expect?: string;
+  carry?: string[];
+  carryOverridden?: boolean;
+  preview?: boolean;
+}
+
+/** The split preview and, when applied (not preview), what was written and removed. */
+export interface FileSplitReply {
+  preview: WholeFileSplitPreview;
+  result: WholeFileSplitResult | null;
+}
+
+/** Every whole-file definition from an earlier build at a user's level, with what splitting each would carry and leave. */
+export interface FileSplitsReply {
+  splits: WholeFileSplitPreview[];
+}
+
 /** A file's name switched off or on again in the `stack.off` list of a level's config: the global level's, or a chat's, which names the chat. */
 export interface FileSwitchAsk {
   level: "global" | "chat";
@@ -1471,6 +1503,19 @@ export interface FileUpdateApplyAsk {
 
 /** What is done with an update that waits for a file of the user's: `merge` brings its changes into his file, `shipped` takes his file away so the shipped one is taken, `keep` leaves his as it is, `text` writes a text he settled by hand, `carry` takes a moved file's copy to its new name with the update's changes merged in. */
 export type FileUpdateHow = "merge" | "shipped" | "keep" | "text" | "carry";
+
+/** Applies every clean waiting file update and every clean whole-file split (or previews them without writing). */
+export interface FileUpdatesApplyAllAsk {
+  chat?: string | null;
+  preview?: boolean;
+}
+
+/** What "Bring all up to date" applied (or would apply) cleanly, and what was left for manual choice. */
+export interface FileUpdatesApplyAllReply {
+  preview: boolean;
+  applied: ApplyAllItem[];
+  remaining: ApplyAllItem[];
+}
 
 /** The user's own files that stand behind the shipped files of their names, those he settled among them, how many wait, what he settled since the last update, and what of the shippers' moves lists is offered nothing. */
 export interface FileUpdatesReply {
@@ -4392,6 +4437,16 @@ export interface Span {
   to: number | null;
 }
 
+/** One header line of a whole-file definition overridden by a profile or a connection's effort setting in some chat: carried only on the user's explicit choice, warning that as a key it stands over both. */
+export interface SplitOverrideChoice {
+  key: "connection" | "effort";
+  field: "model" | "effort";
+  value: string;
+  chats: string[];
+  by: "profile" | "connection-effort" | "both";
+  warning: string;
+}
+
 /** One thing an agent is handed whole at the start of each of its runs, after its stack: a name its definition lists in `given:`, or a file pinned for it; for a pin, the file as the view holds it now, or why nothing is handed. */
 export interface StackHandedRow {
   /** Why it is handed: its definition names it in `given:`, or a file is pinned for the agent in a level's config. */
@@ -5433,6 +5488,8 @@ export interface TurnReply {
   threads: ({ id: string; text: string | null; state: string | null; stakes: string | null })[];
   /** Every picture drawn in the turn: those kept (with which went with the reply) and any paid-for draw or kept file that was lost. */
   pictures: TurnPictures;
+  /** Definitions from an earlier build kept whole (or keeping a custom system-prompt.md) that ran this turn, people's definitions first. */
+  wholeFiles?: string[];
 }
 
 /** A turn as a chat's list shows it: what it is (the kind of the run that made it, which a continue that joined its reply does not change), its reply's status, its reply's times, what all its runs spent, and each of its runs in its own words. */
@@ -5695,6 +5752,78 @@ export interface WebProviderSet {
 export interface WebProviderShown {
   address: string | null;
   key: boolean;
+}
+
+/** One definition from an earlier build still in force for a chat. */
+export interface WholeFileInForce {
+  name: string;
+  path: string;
+  level: "global" | "character" | "chat";
+  kind: "whole-file" | "kept-body";
+  holdsBack: string | null;
+}
+
+/** The user's answer to the first-message whole-file definition question. */
+export interface WholeFilesAnswerAsk {
+  choice: "bring_up_to_date" | "play_as_is";
+}
+
+/** Result of answering the first-message whole-file definition question. */
+export interface WholeFilesAnswerReply {
+  answered: boolean;
+  choice: "bring_up_to_date" | "play_as_is";
+  applied: string[];
+  remaining: WholeFileInForce[];
+  openFiles: boolean;
+}
+
+/** One whole-file agent definition from an earlier build at a user's level, with what "Split into its own files" would carry and what it would leave. */
+export interface WholeFileSplitPreview {
+  chat: string | null;
+  chats: string[];
+  path: string;
+  level: "global" | "character" | "chat";
+  character: string | null;
+  folder: string | null;
+  name: string;
+  targetName: string;
+  hash: string;
+  known: boolean;
+  shippedExists: boolean;
+  clean: boolean;
+  carry: string[];
+  leave: string[];
+  overridden: SplitOverrideChoice[];
+  orderChanges: string[];
+  bodyDiffers: boolean;
+  shippedParts: string[];
+  summary: string;
+  speaks?: string[];
+  starts?: string[];
+}
+
+/** What splitting a whole-file definition into its own folder wrote, what it removed, and the version keeping the removed file. */
+export interface WholeFileSplitResult {
+  path: string;
+  level: "global" | "character" | "chat";
+  chat: string | null;
+  name: string;
+  targetName: string;
+  written: string[];
+  removed: string;
+  version: number | null;
+  bodyKept: boolean;
+  shippedParts: string[];
+  carried: string[];
+  left: string[];
+  overridden: SplitOverrideChoice[];
+}
+
+/** Whether a chat's turn is waiting on the user's choice about whole-file definitions from an earlier build. */
+export interface WholeFilesWaitingReply {
+  waiting: boolean;
+  names: string[];
+  items: WholeFileInForce[];
 }
 
 /** What an agent did to its own window once (plan 3.2 §7.2), as the trace its folder keeps tells it: when; whether it let things go, put a note of its own in their place, brought them back whole, or went on in a fresh window with what it kept; each thing by its name in the window with its size; and what the change spares on each later call and takes once, in tokens by RPH's own estimate. */
@@ -7739,6 +7868,26 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
+  /** Whether a chat's turn is currently waiting on the user's choice about whole-file definitions from an earlier build. */
+  "GET /api/v1/chats/:chat/whole-files": {
+    params: { chat: string };
+    query: Record<string, never>;
+    body: undefined;
+    reply: WholeFilesWaitingReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Answers the first-message whole-file definition question for a chat: bring clean files up to date, or play as they are. */
+  "POST /api/v1/chats/:chat/whole-files/answer": {
+    params: { chat: string };
+    query: Record<string, never>;
+    body: WholeFilesAnswerAsk;
+    reply: WholeFilesAnswerReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
   /** What the chat's history window is now, for its marker: whether it is on, the first history message it keeps on the chat's current path (with the step and the hold as the chat's settings set them), the message just above it, how many messages lie above, and how many of those the story does not cover yet; only the signed-in user's own chats. */
   "GET /api/v1/chats/:chat/window": {
     params: { chat: string };
@@ -8149,6 +8298,26 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
+  /** Splits a user's whole-file agent definition from an earlier build into its own folder at its level (carrying only in-force differences from shipped text, or splitting an own agent whole), removing the `.md` copy and keeping it as an earlier version regardless of `files.versionsKept`; with `preview: true`, previews without writing. */
+  "POST /api/v1/files-split": {
+    params: Record<string, never>;
+    query: Record<string, never>;
+    body: FileSplitAsk;
+    reply: FileSplitReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Lists every whole-file agent definition from an earlier build at a user's level (global, character, chat), with what "Split into its own files" would carry and leave, and any header lines overridden by a profile or connection's effort in some chat. */
+  "GET /api/v1/files-splits": {
+    params: Record<string, never>;
+    query: { chat?: string; path?: string; level?: "global" | "character" | "chat" };
+    body: undefined;
+    reply: FileSplitsReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
   /** The exact stack an agent gets in a chat, part by part, each with the file it comes from and its text, and the briefing's parts with the situations that add them; then what the agent is handed whole at the start of each run, in the order it is handed (what its definition lists in `given:`, then each file pinned for it), each with why it is there. With no chat, the stack the shipped and global levels give. */
   "GET /api/v1/files-stack": {
     params: Record<string, never>;
@@ -8175,6 +8344,16 @@ export interface ApiRoutes {
     query: Record<string, never>;
     body: FileUpdateApplyAsk;
     reply: FileUpdateApplied;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** "Bring all up to date": applies every clean waiting file update, moved-settings carry, and clean whole-file split (or previews them without writing when `preview: true`), and lists the rest with why each was left. */
+  "POST /api/v1/files-updates/apply-all": {
+    params: Record<string, never>;
+    query: Record<string, never>;
+    body: FileUpdatesApplyAllAsk;
+    reply: FileUpdatesApplyAllReply;
     paged: false;
     long: false;
     joined: false;

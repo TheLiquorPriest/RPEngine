@@ -1,0 +1,305 @@
+// The first message after an update where any definition the turn would run is a whole-file definition
+// from an earlier build (or a split copy still keeping a custom `system-prompt.md` with
+// `prompt.identity: "off"`): `4.01-crossing.md` §2.6, `4.01-tasks.md` §4.62 (e), §5.1 lines 597-598,
+// §5.2 line 609.
+//
+// Isolated in its own file to keep edits in `turns.ts` / `lane.ts` surgical alongside parallel work.
+
+import type { Database } from "bun:sqlite";
+import type { ListedDefinition } from "rp-harness/contract";
+import { liveKind, shape } from "../app";
+import { isRecord } from "../shared/json";
+import { isWholeFileDefinitionPath, sortWholeFileNames } from "../shared/moves";
+import { wholeFilesKvKey } from "../shared/state-view";
+import type { Writes } from "./kv";
+
+/** Live event emitted when a chat's whole-file definition question appears or clears. */
+export const WHOLE_FILES_KIND = liveKind("whole_files", {
+  data: shape.object({ waiting: shape.yesNo() }),
+  does: "Whether a chat's turn is waiting on the user's choice about whole-file definitions from an earlier build changed.",
+});
+
+/** One whole-file definition (or split copy still keeping its old whole body) in force for a chat. */
+export interface WholeFileInForce {
+  name: string;
+  path: string;
+  level: "global" | "character" | "chat";
+  kind: "whole-file" | "kept-body";
+  /** What this file holds back in this build, for Author's `start.md` `whole_files` block. */
+  holdsBack: string | null;
+}
+
+/** Waiting whole-file gate state persisted in `kv` so Play panels can render the chat chip. */
+export interface WholeFileWaiting {
+  chat: string;
+  signature: string;
+  names: string[];
+  items: WholeFileInForce[];
+  at: number;
+}
+
+export type WholeFileGateChoice = "bring_up_to_date" | "play_as_is";
+
+export interface WholeFileAnswerResult {
+  answered: boolean;
+  choice: WholeFileGateChoice;
+  applied: string[];
+  remaining: WholeFileInForce[];
+  openFiles: boolean;
+}
+
+export interface WholeFileGateDeps {
+  db: Database;
+  writes: Writes;
+  now: () => number;
+  /** Runs clean whole-file splits for `chat` (called on "Bring the files up to date"), returning split paths. */
+  splitClean: (user: string, chat: string) => Promise<string[]>;
+  /** Re-reads definitions in force for `chat` after clean splits run. */
+  definitionsOf: (user: string, chat: string) => Promise<readonly ListedDefinition[]>;
+  /** Notifies live subscribers when the waiting chip appears or clears. */
+  notify?: (chat: string, waiting: boolean) => void;
+}
+
+/** Human-readable description of what keeping a definition whole holds back in this build. */
+function holdsBackFor(name: string, kind: "whole-file" | "kept-body"): string {
+  if (kind === "kept-body") {
+    return "keeps a custom system-prompt.md with prompt.identity off; this build's words are not in force";
+  }
+  if (name === "character") {
+    return "runs on build 4's character text with no look; its new lanes do not stand";
+  }
+  if (name === "ensemble") {
+    return "runs on build 4's ensemble text with no look; its new lanes do not stand";
+  }
+  return "runs on a file from an earlier build; the lanes that are new do not stand in this chat";
+}
+
+/**
+ * Detects every enabled definition in force for a chat that is still a whole-file definition at a user
+ * level, or a split copy still keeping a custom `system-prompt.md` (`prompt.identity: "off"`).
+ * Always ordered with people's definitions (`character`, `ensemble`) first (`4.01-crossing.md` §2.6).
+ */
+export function detectWholeFiles(definitions: readonly ListedDefinition[]): WholeFileInForce[] {
+  const found: WholeFileInForce[] = [];
+  for (const def of definitions) {
+    if (def.off) continue;
+    if (def.level !== "shipped" && isWholeFileDefinitionPath(def.path, def.level)) {
+      found.push({
+        name: def.name,
+        path: def.path,
+        level: def.level,
+        kind: "whole-file",
+        holdsBack: holdsBackFor(def.name, "whole-file"),
+      });
+      continue;
+    }
+    // Split copy still keeping custom `system-prompt.md` with `prompt.identity: "off"` at a user level.
+    const identityOff = def.sources?.some((s) => s.key === "prompt.identity" && s.level !== "shipped" && s.value === "off") ?? false;
+    const customBody = def.parts?.find((p) => p.level !== "shipped" && p.path.endsWith("/system-prompt.md"));
+    if (identityOff && customBody !== undefined && customBody.level !== "shipped") {
+      found.push({
+        name: def.name,
+        path: customBody.path,
+        level: customBody.level,
+        kind: "kept-body",
+        holdsBack: holdsBackFor(def.name, "kept-body"),
+      });
+    }
+  }
+  if (found.length <= 1) return found;
+  const order = sortWholeFileNames(found.map((f) => f.name));
+  const rank = new Map(order.map((name, i) => [name, i]));
+  return found.sort((a, b) => (rank.get(a.name) ?? 999) - (rank.get(b.name) ?? 999));
+}
+
+/** Deterministic signature for the set of whole-file definitions in force in a chat. */
+export function wholeFileSignature(items: readonly WholeFileInForce[]): string {
+  return items.map((i) => `${i.name}:${i.level}:${i.path}:${i.kind}`).join("|");
+}
+
+/**
+ * Formats the `whole_files` data block expected by Author's `start.md` (`guidance/.prompts/start.md`):
+ * `{ lines: [{ name, holds_back? }] }`, or null when no whole-file definitions ran this turn.
+ */
+export function wholeFilesStartData(items: readonly WholeFileInForce[]): { lines: { name: string; holds_back?: string }[] } | null {
+  if (items.length === 0) return null;
+  return {
+    lines: items.map((item) => ({
+      name: item.name,
+      ...(item.holdsBack !== null ? { holds_back: item.holdsBack } : {}),
+    })),
+  };
+}
+
+/** Persists the whole-file definitions that ran a turn in `turn_ledger_meta` (`kind = 'whole_files'`). */
+export async function recordTurnWholeFiles(writes: Writes, user: string, turn: string, items: readonly WholeFileInForce[]): Promise<void> {
+  if (items.length === 0) return;
+  await writes.run((db) => {
+    for (const item of items) {
+      db.run(
+        "INSERT OR REPLACE INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, 'whole_files', ?, ?, ?)",
+        [user, turn, item.name, item.holdsBack ?? "", item.path],
+      );
+    }
+  }, "recording whole-file definitions on turn ledger");
+}
+
+/** Reads the whole-file definitions that ran a turn (ordered with `character`, `ensemble` first). */
+export function turnWholeFiles(db: Database, user: string, turn: string): string[] {
+  const hasTable = db.query<{ n: number }, []>("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'turn_ledger_meta'").get()?.n === 1;
+  if (!hasTable) return [];
+  const rows = db
+    .query<{ key: string }, [string, string]>("SELECT key FROM turn_ledger_meta WHERE user = ?1 AND turn = ?2 AND kind = 'whole_files'")
+    .all(user, turn);
+  return sortWholeFileNames(rows.map((r) => r.key));
+}
+
+function readKvJson(db: Database, user: string, key: string): unknown {
+  const row = db.query<{ value: string }, [string, string]>("SELECT value FROM kv WHERE user = ?1 AND key = ?2").get(user, key);
+  if (row === null) return null;
+  try {
+    return JSON.parse(row.value);
+  } catch {
+    return null;
+  }
+}
+
+async function writeKvJson(writes: Writes, user: string, key: string, value: unknown): Promise<void> {
+  const encoded = JSON.stringify(value);
+  await writes.run(
+    (db) => db.run("INSERT INTO kv (user, key, value) VALUES (?1, ?2, ?3) ON CONFLICT (user, key) DO UPDATE SET value = excluded.value", [user, key, encoded]),
+    "updating whole-file gate state",
+  );
+}
+
+async function deleteKv(writes: Writes, user: string, key: string): Promise<void> {
+  await writes.run((db) => db.run("DELETE FROM kv WHERE user = ?1 AND key = ?2", [user, key]), "clearing whole-file gate state");
+}
+
+interface PendingWait {
+  resolve: (outcome: { action: "proceed" | "open_files"; items: WholeFileInForce[] }) => void;
+  signature: string;
+}
+
+/**
+ * Coordinates the first-message whole-file definition question per chat (`4.01-crossing.md` §2.6).
+ * Persists waiting state and accepted "Play as they are" choices in `kv` so Play panels display the
+ * chip immediately and survive page reloads.
+ */
+export class WholeFileGate {
+  readonly #d: WholeFileGateDeps;
+  readonly #pending = new Map<string, PendingWait>();
+
+  constructor(deps: WholeFileGateDeps) {
+    this.#d = deps;
+  }
+
+  #key(user: string, chat: string): string {
+    return `${user}\u0000${chat}`;
+  }
+
+  /** Returns the currently waiting whole-file gate for `chat`, or null if none is waiting. */
+  waiting(user: string, chat: string): WholeFileWaiting | null {
+    const raw = readKvJson(this.#d.db, user, wholeFilesKvKey("waiting", chat));
+    if (!isRecord(raw) || typeof raw.signature !== "string" || !Array.isArray(raw.names) || !Array.isArray(raw.items)) return null;
+    return {
+      chat,
+      signature: raw.signature,
+      names: raw.names.filter((n): n is string => typeof n === "string"),
+      items: raw.items as WholeFileInForce[],
+      at: typeof raw.at === "number" ? raw.at : 0,
+    };
+  }
+
+  /** Whether the user already chose "Play as they are" for `signature` in `chat`. */
+  #accepted(user: string, chat: string, signature: string): boolean {
+    const raw = readKvJson(this.#d.db, user, wholeFilesKvKey("accepted", chat));
+    return isRecord(raw) && raw.signature === signature && raw.choice === "play_as_is";
+  }
+
+  /**
+   * Checks whether the chat has whole-file definitions that need the user's choice before running the turn.
+   * If none exist, or if the user already accepted this exact set for the chat, returns immediately.
+   * Otherwise persists the waiting state (showing the chip) and waits until answered or `signal` aborts.
+   */
+  async check(
+    user: string,
+    chat: string,
+    definitions: readonly ListedDefinition[],
+    signal: AbortSignal,
+  ): Promise<{ action: "proceed" | "open_files" | "aborted"; items: WholeFileInForce[] }> {
+    const items = detectWholeFiles(definitions);
+    const waitKey = wholeFilesKvKey("waiting", chat);
+    if (items.length === 0) {
+      if (this.waiting(user, chat) !== null) {
+        await deleteKv(this.#d.writes, user, waitKey);
+        this.#d.notify?.(chat, false);
+      }
+      return { action: "proceed", items: [] };
+    }
+    const signature = wholeFileSignature(items);
+    if (this.#accepted(user, chat, signature)) {
+      return { action: "proceed", items };
+    }
+    if (signal.aborted) return { action: "aborted", items };
+
+    const record: WholeFileWaiting = {
+      chat,
+      signature,
+      names: items.map((i) => i.name),
+      items,
+      at: this.#d.now(),
+    };
+    await writeKvJson(this.#d.writes, user, waitKey, record);
+    this.#d.notify?.(chat, true);
+
+    const k = this.#key(user, chat);
+    return await new Promise<{ action: "proceed" | "open_files" | "aborted"; items: WholeFileInForce[] }>((resolve) => {
+      const onAbort = (): void => {
+        if (this.#pending.get(k)?.signature === signature) this.#pending.delete(k);
+        void deleteKv(this.#d.writes, user, waitKey).finally(() => this.#d.notify?.(chat, false));
+        resolve({ action: "aborted", items });
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      this.#pending.set(k, {
+        signature,
+        resolve: (outcome) => {
+          signal.removeEventListener("abort", onAbort);
+          this.#pending.delete(k);
+          resolve(outcome);
+        },
+      });
+    });
+  }
+
+  /** Answers a waiting whole-file question for `chat`. */
+  async answer(user: string, chat: string, choice: WholeFileGateChoice): Promise<WholeFileAnswerResult> {
+    const waitKey = wholeFilesKvKey("waiting", chat);
+    const acceptedKey = wholeFilesKvKey("accepted", chat);
+    const waiting = this.waiting(user, chat);
+    const k = this.#key(user, chat);
+    const pending = this.#pending.get(k);
+
+    if (choice === "play_as_is") {
+      const items = waiting?.items ?? detectWholeFiles(await this.#d.definitionsOf(user, chat));
+      const signature = waiting?.signature ?? wholeFileSignature(items);
+      await writeKvJson(this.#d.writes, user, acceptedKey, { chat, signature, choice: "play_as_is", at: this.#d.now() });
+      await deleteKv(this.#d.writes, user, waitKey);
+      this.#d.notify?.(chat, false);
+      pending?.resolve({ action: "proceed", items });
+      return { answered: true, choice, applied: [], remaining: items, openFiles: false };
+    }
+
+    // "bring_up_to_date": run clean splits for this chat, then re-check what remains.
+    const applied = await this.#d.splitClean(user, chat);
+    const remaining = detectWholeFiles(await this.#d.definitionsOf(user, chat));
+    await deleteKv(this.#d.writes, user, waitKey);
+    this.#d.notify?.(chat, false);
+    if (remaining.length === 0) {
+      pending?.resolve({ action: "proceed", items: [] });
+      return { answered: true, choice, applied, remaining: [], openFiles: false };
+    }
+    pending?.resolve({ action: "open_files", items: remaining });
+    return { answered: true, choice, applied, remaining, openFiles: true };
+  }
+}

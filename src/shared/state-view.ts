@@ -242,6 +242,19 @@ export interface Chip {
 /** The id a press on a stopped turn's Resume goes by as a chip's (`lre.chip`, choice `resume`): this, then the turn's id. RPE asks Lumiverse for the reply itself. */
 export const HALTED_CHIP = "halted:";
 
+/** The id a press on the first-message whole-file definitions question goes by as a chip (`4.01-tasks.md` §5.1 line 597): this, then the chat id. */
+export const WHOLE_FILES_CHIP = "whole-files:";
+
+/** The id a press on the per-agent carry report chip goes by (`4.01-tasks.md` §5.1 line 598): this, then the chat id. */
+export const CARRY_REPORT_CHIP = "carry-report:";
+
+/** Safe `kv` key for per-chat whole-file gate state (`waiting` or `accepted`), matching `kv.ts`'s segment grammar. */
+export function wholeFilesKvKey(kind: "waiting" | "accepted", chat: string): string {
+  let hex = "";
+  for (let i = 0; i < chat.length; i++) hex += chat.charCodeAt(i).toString(16).padStart(4, "0");
+  return `whole-files/${kind}/${hex || "0"}`;
+}
+
 /**
  * How a chip's choice is finished by a reply Lumiverse starts, which only a page can start; null
  * when it waits for none. `regenerate` and `continue` are nothing but that command; the others set

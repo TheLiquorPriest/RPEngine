@@ -13,11 +13,15 @@ export { cacheFileName, type CacheKept, type CacheKind, SessionCache, type Sessi
 export { type SessionDatabaseDeps, sessionDatabases, storeOwner } from "./session-database";
 export { CHARACTER_CONFIG, CHAT_CONFIG, CHATS_FOLDER, FILE_KEYS, folderFor, GLOBAL_CONFIG, id8, MOUNTS, NO_CHAT, NOTE_FOLDERS, NOTES_FOLDER, SESSIONS_FOLDER, SHIPPED_FOLDER, slug, TURN_TRACE, TURN_TRANSCRIPTS, turnFolderName, TURNS_FOLDER, WORKSPACE_FOLDER, WORKSPACE_FOLDERS } from "./layout";
 export { type NotesAt, type NotesDeps, type NotesMoved, TreeNotes } from "./notes";
+export { movedExtrasOf, readMovedExtras, readMovedNames } from "./moves";
+export { carryMovedNames, type NameCarryDeps, type NameCarryResult } from "./name-carry";
 export { harnessReads, type PruneDeps } from "./prune";
 export { Tidy } from "./tidy";
 export { KEPT_IN_OLD_TURNS, type Pruned, pruneChat, pruneTurnFolders, type RetentionSettings, retentionOf } from "./retention";
 export { OwnFiles, type OwnFilesDeps } from "./own-files";
 export { treeRoutes, type TreeRoutesDeps } from "./routes";
+export { type ApplyAllItem, type ApplyAllResult } from "./service";
+export { listWholeFileSplits, type OwnLevel, previewWholeFileSplit, type SplitDeps, type SplitKeyEdit, type SplitOverrideChoice, splitWholeFile, type WholeFileSplitPreview, type WholeFileSplitResult } from "./split";
 export { type TreeFileDiff, type TreeFileText, type TreeSuggestionView } from "./shapes";
 export { FILE_SETTINGS, levelFiles, levelTexts, sharedLevels, TREE_DEFAULTS, TREE_SETTING_DEFS, TREE_SETTINGS, type TreeReaderDeps, treeReader, type TreeSettings, treeSettingsOf } from "./settings";
 export { CHAT_DEFAULTS, layShipped, layShippedChanges, RPE_GUIDANCE, type ShippedChange } from "./shipped";

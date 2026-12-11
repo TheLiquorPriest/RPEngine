@@ -46,7 +46,8 @@ import { replyRoutes } from "./replies";
 import { stateRoutes } from "./state-routes";
 import { talkRoutes } from "./talk-routes";
 import { worldRoutes } from "./world-routes";
-import { type ChangeView, chatsReply, fileReply, folderReply, goOnAsk, goOnReply, haltedReply, letGoReply, pieceTraceReply, requestReply, type RunView, settleReply, stopReply, type TurnFileEntry, turnLedgerReply, turnReply, turnsReply, valuesShown, worldReply } from "./shapes";
+import { type ChangeView, chatsReply, fileReply, folderReply, goOnAsk, goOnReply, haltedReply, letGoReply, pieceTraceReply, requestReply, type RunView, settleReply, stopReply, type TurnFileEntry, turnLedgerReply, turnReply, turnsReply, valuesShown, wholeFilesAnswerBody, wholeFilesAnswerReply, wholeFilesWaitingReply, worldReply } from "./shapes";
+import { turnWholeFiles } from "./whole-files";
 import { haltedShownOf } from "./resume";
 import { realitiesHeld, realitiesShown, stateIn } from "../play/realities";
 import { awayTo } from "../engine/scope";
@@ -456,6 +457,7 @@ export function turnOps(deps: TurnRoutesDeps) {
         })),
         lost: inventory.lost,
       },
+      wholeFiles: turnWholeFiles(turns.store.db, user, r.turn),
     };
   };
 
@@ -843,6 +845,28 @@ export function turnRoutes(deps: TurnRoutesDeps) {
         walk(ref, 0);
         return { at: ref, nodes };
       },
+    }),
+    route({
+      method: "GET",
+      path: "/api/v1/chats/:chat/whole-files",
+      access: "page",
+      group: "turns",
+      does: "Whether a chat's turn is currently waiting on the user's choice about whole-file definitions from an earlier build.",
+      reply: wholeFilesWaitingReply,
+      handle: ({ user, params }) => {
+        const w = turns.wholeFiles.waiting(user, params.chat);
+        return w === null ? { waiting: false, names: [], items: [] } : { waiting: true, names: w.names, items: w.items };
+      },
+    }),
+    route({
+      method: "POST",
+      path: "/api/v1/chats/:chat/whole-files/answer",
+      access: "page",
+      group: "turns",
+      does: "Answers the first-message whole-file definition question for a chat: bring clean files up to date, or play as they are.",
+      body: wholeFilesAnswerBody,
+      reply: wholeFilesAnswerReply,
+      handle: async ({ user, params, body }) => await turns.wholeFiles.answer(user, params.chat, body.choice),
     }),
     ...requestRoutes(turns),
     ...promptRoutes(turns),

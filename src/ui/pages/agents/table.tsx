@@ -12,7 +12,7 @@ import type { ListedDefinition } from "rp-harness/contract";
 import { Fragment } from "preact";
 import { useState } from "preact/hooks";
 import { Badge, Banner, Button, SearchField, Section } from "../../../frontend/components";
-import type { AgentsHandedReply, ConnectionShown, SettingView } from "../../../shared/api";
+import type { AgentsHandedReply, ConnectionShown, SettingView, WholeFileSplitPreview } from "../../../shared/api";
 import { overMark } from "../../../shared/tool-mark";
 import { EFFORTS } from "../../halted";
 import { counted, errorWords, LEVEL_WORDS, num } from "../../words";
@@ -117,6 +117,22 @@ function GroupHead(props: { group: AgentGroup; depth: "tier" | "lane"; chosen: R
   );
 }
 
+/** Formats the restriction notice beside a whole-file definition carrying `speaks:` or `starts:` (`4.01-tasks.md` §5.5 line 643). */
+export function wholeFileRestrictionWords(split: Pick<WholeFileSplitPreview, "speaks" | "starts">): string | null {
+  const speaks = split.speaks ?? [];
+  const starts = split.starts ?? [];
+  if (speaks.length > 0 && starts.length > 0) {
+    return `This file keeps this agent from speaking to ${speaks.join(", ")} and from starting ${starts.join(", ")} until it is split.`;
+  }
+  if (speaks.length > 0) {
+    return `This file keeps this agent from speaking to ${speaks.join(", ")} until it is split.`;
+  }
+  if (starts.length > 0) {
+    return `This file keeps this agent from starting ${starts.join(", ")} until it is split.`;
+  }
+  return null;
+}
+
 export interface AgentsTableProps {
   chat: string | null;
   agents: readonly ListedDefinition[];
@@ -126,6 +142,8 @@ export interface AgentsTableProps {
   open: string | null;
   /** Where an update waits for an agent's file, in words; null where none does. */
   waits(path: string): string | null;
+  /** Whole-file split preview by path, where an agent's definition is a whole file from an earlier build. */
+  splitsByPath?: ReadonlyMap<string, WholeFileSplitPreview>;
   onOpen(name: string): void;
   /** What each agent is handed, in tokens; null while it is read. */
   handed: HandedRows | null;
@@ -235,6 +253,8 @@ export function AgentsTable(props: AgentsTableProps) {
                   {lane.agents.map((a) => {
                     const waits = props.waits(a.path);
                     const draw = drawRightOf(a);
+                    const wholeSplit = props.splitsByPath?.get(a.path);
+                    const restriction = wholeSplit === undefined ? null : wholeFileRestrictionWords(wholeSplit);
                     return (
                       <tr key={`${a.level}:${a.path}`} data-agent-row={a.name} data-draw-right={draw.value} aria-current={props.open === a.name ? "true" : undefined}>
                         <th scope="row">
@@ -250,8 +270,14 @@ export function AgentsTable(props: AgentsTableProps) {
                             {draw.value === "no" ? null : (
                               <Badge tone="pos" title={DRAW_RIGHT_WORDS[draw.value].about}>{`draw: ${draw.value}`}</Badge>
                             )}
+                            {wholeSplit === undefined ? null : <Badge tone="warn">A definition from an earlier build</Badge>}
                             {waits === null ? null : <Badge tone="warn">{waits}</Badge>}
                           </span>
+                          {restriction === null ? null : (
+                            <span class="rpe-meta" data-whole-file-restriction={a.name}>
+                              {restriction}
+                            </span>
+                          )}
                         </th>
                         <HandedCell handed={props.handed} agent={a.name} />
                         {FIELDS.map((f) => (

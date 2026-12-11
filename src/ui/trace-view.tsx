@@ -8,6 +8,7 @@ import type { ReleaseForm, RunStatus } from "rp-harness/contract";
 import { Icon, type IconName } from "./icons";
 import { Markdown, Written } from "./markdown";
 import type { LimitHit, PromptNotice, RunOutcome, ToolResult, TraceRecord, TurnRunKind } from "../shared/api";
+import { displayDefinitionName } from "../shared/moves";
 import { Badge, Disclosure, drawnOnChange, Pre, type Tone } from "../frontend/components";
 import { type AgentNode, type AgentState, agentState, agentUsage, byOf, type CallStep, type EventOf, lanesOf, type NoteStep, type RunNode, runTotals, type SessionNode, type Step, stretchState, type ToolStep } from "./live-model";
 import { type NoticeLines, NO_NOTICES, noticeLine } from "./notice-words";
@@ -379,7 +380,8 @@ const SessionBox = drawnOnChange(
   (props: { run: RunNode; session: SessionNode; now: number; notices: NoticeLines }) => {
     const { run, session } = props;
     const lead = run.started !== null && run.started.lead === session.key;
-    const what = session.definition === null ? null : session.plays === null ? session.definition : `${session.definition}, playing ${session.plays}`;
+    const defName = session.definition === null ? null : displayDefinitionName(session.definition);
+    const what = defName === null ? null : session.plays === null ? defName : `${defName}, playing ${session.plays}`;
     return (
       <details class="rpe-session" open data-session={session.key}>
         <summary class="rpe-session-head">
@@ -424,7 +426,8 @@ const SessionBox = drawnOnChange(
 );
 
 function agentName(agent: AgentNode): string {
-  return agent.ref.plays === undefined ? agent.ref.definition : `${agent.ref.definition}, playing ${agent.ref.plays}`;
+  const def = displayDefinitionName(agent.ref.definition);
+  return agent.ref.plays === undefined ? def : `${def}, playing ${agent.ref.plays}`;
 }
 
 /** An agent another started, under it: drawn whole where it works for the same session, else named, since it is drawn under its own session. */
@@ -902,7 +905,7 @@ export function NoteView(props: { step: NoteStep; notices: NoticeLines }) {
     case "turn_settled":
       return <NoteHead icon="check" title={`Every piece of work for turn ${event.turn} has ended`} />;
     case "tool_unheld":
-      return <NoteHead icon="alert" title={`Tool ${event.tool} of ${event.definition}: ${UNHELD_WORDS[event.reason]}`} />;
+      return <NoteHead icon="alert" title={`Tool ${event.tool} of ${displayDefinitionName(event.definition)}: ${UNHELD_WORDS[event.reason]}`} />;
     case "rule_failed":
       return <NoteHead icon="alert" title={event.why === "time" ? `Rule ${event.rule} (${event.path}) ran out of time on a text of ${counted(event.length, "character")}: counted as no match` : `Rule ${event.rule} (${event.path}) could not run its command: ${event.detail}`} />;
     case "rule_waiting":
