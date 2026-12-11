@@ -14,6 +14,7 @@
 //     outlineWindow: outline     the shared window that holds a turn's outline
 //     hoursWindow: sandbox       the shared window that holds each beat's hour
 //     toldWindow: told           the shared window that holds what was settled for those who are told
+//     onNextMessage: ask         what happens to a message sent while the last turn is still being recorded (ask, wait, go on)
 //   sessions:
 //     carry: continuing          what a session carries between turns: continuing, records or nothing
 //   limits:
@@ -208,6 +209,8 @@ export interface TurnSettings {
   hoursWindow: string;
   /** The name of the shared window that holds what was settled for those who are told (`turn.toldWindow`, patch 4.01 §4.2). */
   toldWindow: string;
+  /** What happens to a message sent while the last turn's record is still being written (`turn.onNextMessage`, patch 4.01 §4.2). */
+  onNextMessage: OnNextMessage;
   /** How many parts of one reply may be written at once (`reply.partsAtOnce`, RPH setting). */
   replyPartsAtOnce: number;
   /** Whether a reply may be released part by part, in order (`reply.releaseParts`, RPH setting). */
@@ -228,6 +231,9 @@ export const LANE_PERMISSIONS: readonly LanePermission[] = ["auto", "confirm", "
 /** Where a revision's reply goes: a new swipe of the reply it revises, added through Lumiverse's route, or text kept for him to paste. */
 export type ReviseReply = "swipe" | "paste";
 export const REVISE_REPLY: readonly ReviseReply[] = ["swipe", "paste"];
+/** What happens to a message sent while the last turn's record is still being written (`turn.onNextMessage`, patch 4.01 §4.2). */
+export type OnNextMessage = "ask" | "wait" | "go on";
+export const ON_NEXT_MESSAGE: readonly OnNextMessage[] = ["ask", "wait", "go on"];
 
 /** The defaults, where no level sets a value. */
 export const TURN_DEFAULTS: Readonly<TurnSettings> = Object.freeze({
@@ -299,6 +305,7 @@ export const TURN_DEFAULTS: Readonly<TurnSettings> = Object.freeze({
   outlineWindow: "outline",
   hoursWindow: "sandbox",
   toldWindow: "told",
+  onNextMessage: "ask",
   replyPartsAtOnce: 1,
   replyReleaseParts: false,
   replyForm: "tags",
@@ -713,6 +720,15 @@ const DEFS = {
     about: "The name of the shared window in which the Co-writer's helpers write what each person of a told beat does, in a part named for the beat. The narrator and the keeper are laid it from there. Change it only together with the texts that name the window.",
     effect: "turn",
   },
+  onNextMessage: {
+    key: "turn.onNextMessage",
+    default: TURN_DEFAULTS.onNextMessage,
+    takes: { type: "oneOf", values: ON_NEXT_MESSAGE },
+    perConnection: false,
+    name: "When you write before the last turn is recorded",
+    about: "What happens to a message you send while the last turn's record is still being written. ask: you are asked each time, under the last reply, with what is still owed. wait: the message is held until nothing is owed. go on: the work still owed stops where it stands, what it recorded is kept, your message is played at once, and the rest is recorded after the new reply. Nothing owed is dropped either way.",
+    effect: "turn",
+  },
   permissionStory: {
     key: "permissions.story",
     default: TURN_DEFAULTS.permissions.story,
@@ -892,6 +908,7 @@ export async function turnSettings(files: FilesPort, scope: Scope, log: Log): Pr
     outlineWindow: ((read.value(DEFS.outlineWindow) as string).trim() || TURN_DEFAULTS.outlineWindow),
     hoursWindow: ((read.value(DEFS.hoursWindow) as string).trim() || TURN_DEFAULTS.hoursWindow),
     toldWindow: ((read.value(DEFS.toldWindow) as string).trim() || TURN_DEFAULTS.toldWindow),
+    onNextMessage: read.value(DEFS.onNextMessage) as OnNextMessage,
     replyPartsAtOnce: REPLY_PARTS_AT_ONCE === undefined ? TURN_DEFAULTS.replyPartsAtOnce : (read.value(REPLY_PARTS_AT_ONCE) as number),
     replyReleaseParts: REPLY_RELEASE_PARTS === undefined ? TURN_DEFAULTS.replyReleaseParts : read.value(REPLY_RELEASE_PARTS) === true,
     replyForm: REPLY_FORM === undefined ? TURN_DEFAULTS.replyForm : (read.value(REPLY_FORM) as "tags" | "two-step"),

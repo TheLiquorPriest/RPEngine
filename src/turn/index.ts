@@ -21,6 +21,7 @@ export {
   type LedgerSpot,
   type LedgerTurnState,
   mergeCallsUsage,
+  normalizeOwedLane,
   normalizePersonKey,
   parseBeatFirstLine,
   parseHoursWindow,
@@ -39,7 +40,9 @@ export { type CarriedRequest, carryRequest, dropLeftoverRequests } from "./reque
 export { turnRoutes, type TurnRoutesDeps, WORLD_VIEW } from "./routes";
 export { type RunView, type TurnFileEntry } from "./shapes";
 export { type CarriedRun, keepCarriedRun, type Run, type RunRecord, Runs, type RunState } from "./runs";
-export { passConnection, TURN_DEFAULTS, TURN_SETTINGS, type TurnSettings, turnSettings } from "./settings";
+export { ON_NEXT_MESSAGE, type OnNextMessage, passConnection, TURN_DEFAULTS, TURN_SETTINGS, type TurnSettings, turnSettings } from "./settings";
+export { type ActiveOwed, type NextMessageChoice, NextMessageGate, type NextMessageOutcome, type NextMessagePending } from "./next-message";
+export { type OwedViewDeps, parseTurnOwedView, parseTurnStagedView, renderTurnOwed, renderTurnStaged, TURN_STAGED_VIEW } from "./owed-views";
 export { namedStretches, type Stage, stageAt, stagesAt } from "./stage";
 export { type GenerationAt, type GenerationStart, generationStart } from "./start";
 export { HARNESS_MIGRATIONS, PROMPT_MIGRATIONS } from "./tables";

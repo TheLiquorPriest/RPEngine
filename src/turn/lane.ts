@@ -33,6 +33,7 @@ import type { IndexFeed } from "../adapter/lumiverse/index-feed";
 import type { LumiverseReads } from "../adapter/lumiverse/reads";
 import type { Stores } from "../adapter/lumiverse/stores";
 import { type App, LIVE_JOBS, RouteError, WritesClosed } from "../app";
+import { writeSetting } from "../app/settings-routes";
 import type { JobTools } from "../app/hooks";
 import { portTexts, readConfig } from "../app/config-read";
 import { type BookReader, CAST_PLAYER_MIND, CAST_TOOLS, castFacts, CastRecord, castTools, chatLine, findCharacter, type JobRead, type JobsOf, MemorySearch, playerMindOf, type SourceReader } from "../cast";
@@ -60,7 +61,7 @@ import { STORY_FACT_SETTING_DEFS, STORY_TOOLS, storyCoverage, storyFacts, storyT
 import { storyAt } from "../story/path";
 import { StoryRecord } from "../story/record";
 import { HistoryHide } from "../story/hide";
-import { carriedKeysFor, CharacterCalls, type ChatFolders, chatPlacer, CHATS_FOLDER, FileVersions, GeneratedFiles, harnessReads, listWholeFileSplits, NO_CHAT, OwnFiles, promptMapFields, pruneChat, retentionOf, sessionDatabases, splitWholeFile, Tidy, TREE_SETTING_DEFS, TreeChats, type TreeFiles, treeFiles, TreeNotes, TreeSuggestions, turnFolderName } from "../tree";
+import { carriedKeysFor, CharacterCalls, type ChatFolders, chatPlacer, CHATS_FOLDER, FileVersions, GeneratedFiles, harnessReads, levelFiles, listWholeFileSplits, NO_CHAT, OwnFiles, promptMapFields, pruneChat, retentionOf, sessionDatabases, splitWholeFile, Tidy, TREE_SETTING_DEFS, TreeChats, type TreeFiles, treeFiles, TreeNotes, TreeSuggestions, turnFolderName } from "../tree";
 import { Approvals } from "./approvals";
 import { type EventsDeps, givenViews, ownTo, toldRows, turnEvents } from "./events";
 import { FactsRegistry, turnFacts } from "./facts";
@@ -89,6 +90,8 @@ import { OwnJobs } from "./own-jobs";
 import { Talks } from "./talk";
 import { type TurnTrace, turnTrace } from "./trace";
 import { renderTurnStart, TurnStartStore } from "./turn-start";
+import { renderTurnOwed, renderTurnStaged } from "./owed-views";
+import { NextMessageGate } from "./next-message";
 import { agentNaming, characterName, type MigratedSource, NO_SESSION, tokenCount, turnErrorWords, TURN_HALTED_KIND, TurnLane } from "./turns";
 import { REVISE_TOOLS, reviseTools } from "./revise";
 import { HaltedTurns, harnessResumes, type ResumeSeam } from "./resume";
@@ -399,6 +402,8 @@ export interface Turns {
   calls: CallRows;
   /** Each turn's structured ledger, without any embedded trace (`ledger.ts`, 4.56). */
   ledger: TurnLedgerStore;
+  /** The next-message gate (`next-message.ts`, 4.58 (d)): asks, waits, or stops owed work when a message arrives while work is owed. */
+  nextMessage: NextMessageGate;
   lore: Lore;
   /** A chat's secrecy settings, as the turn's start records them and the lore's secrecy lane reads them. */
   secretSettings: SecretSettingsFor;
@@ -502,6 +507,27 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
   const calls = new CallRows(app.db, app.writes, app.log);
   // Each turn's structured ledger (4.56): message, outline, pieces, speech, reply parts, hours/spots, owed items, promises.
   const ledger = new TurnLedgerStore({ db: app.db, writes: app.writes, store, runs, files, windows: () => harness.windows, live: () => harness.live, now: () => clock.now(), log: app.log });
+  // The next-message gate (4.58 (d)): asks, waits, or stops active owed work at next request when a message arrives while work is owed.
+  const nextMessage = new NextMessageGate({
+    ledger,
+    store,
+    writes: app.writes,
+    clock,
+    log: app.log,
+    jobs: () => harness.jobs,
+    live: () => harness.live,
+    changed: (chat) => app.live.publish(chat, { kind: "state", data: {} }),
+    saveSetting: async (user, chat, value) => {
+      const folders = await place(user, chat);
+      await writeSetting(
+        {
+          settings: app.settings,
+          levels: async () => levelFiles({ files: app.paths.files, character: folders.character, chat: folders.chat }),
+        },
+        { level: "chat", chat, key: "turn.onNextMessage", value },
+      );
+    },
+  });
   const requests = new Requests(app.db, app.writes, (chat, waiting) => REQUESTS_KIND.publish(app.live, chat, { waiting }));
   const marks = new TurnMarks(app.db, app.writes);
   const since = new SinceKept(app.db);
@@ -654,6 +680,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
         const acted = runs.running(user, turn)?.acted;
         return requests.unanswered(user, turn).flatMap((r) => ("what" in r.asked && r.asked.action !== null && acted?.has(r.asked.action.toLowerCase()) !== true ? [{ what: r.asked.what, on: r.asked.on, action: r.asked.action }] : []));
       },
+      untoldOwed: (user, chat, turn) => ledger.untoldOwedLanes(user, chat, turn),
     }),
   );
   facts.add(loreIndex.facts());
@@ -917,6 +944,36 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
         moment,
         guidance,
       ),
+    turnOwed: (scope, agent, owedLane, moment, guidance) =>
+      renderTurnOwed(
+        {
+          store,
+          runs,
+          files,
+          ledger,
+          windows: () => harness.windows,
+          log: app.log,
+        },
+        scope,
+        agent,
+        owedLane,
+        moment,
+        guidance,
+      ),
+    turnStaged: (scope, turn, guidance) =>
+      renderTurnStaged(
+        {
+          store,
+          runs,
+          files,
+          ledger,
+          windows: () => harness.windows,
+          log: app.log,
+        },
+        scope,
+        turn,
+        guidance,
+      ),
     log: app.log,
   };
   const events = turnEvents(eventsDeps);
@@ -1095,6 +1152,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
         const at = joined(scope);
         if (at.turn !== undefined) {
           await lane.settledTurn(at.user, at.chat, at.turn);
+          nextMessage.notify(at.user, at.chat);
           for (const closed of scenesClosedIn(store, at.user, at.chat, at.turn)) {
             await harness.sessions.sceneClosed(at, closed.id).catch((error: unknown) => app.log.warn("Telling sessions a scene closed failed.", { chat: at.chat, scene: closed.id, error: error instanceof Error ? error.message : String(error) }));
           }
@@ -1107,6 +1165,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
         ledger.onJob(at, job);
         await events.job?.(at, job);
         for (const listener of jobListeners) listener(job);
+        if (at.chat !== undefined) nextMessage.notify(at.user, at.chat);
         if (job.ended !== undefined && at.chat !== undefined && at.turn !== undefined) {
           for (const closed of scenesClosedIn(store, at.user, at.chat, at.turn)) {
             await harness.sessions.sceneClosed({ user: at.user, chat: at.chat, session: at.session, turn: at.turn }, closed.id).catch((error: unknown) => app.log.warn("Telling sessions a scene closed failed.", { chat: at.chat, scene: closed.id, error: error instanceof Error ? error.message : String(error) }));
@@ -1188,6 +1247,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     requests,
     marks,
     ledger,
+    nextMessage,
     starts,
     since,
     approvals,
@@ -1288,6 +1348,6 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       return new Map(here.map((e) => [e.id, { tokens: e.hash === null ? null : Math.ceil(e.chars / settings.charsPerToken), status: e.status === "gone" ? null : e.status, lead: did?.get(e.id) ?? null }] as const));
     },
   };
-  built = { lane, store, harness, env, facts, files, chats, take, place, prompts, loreTurns, runs, requests, approvals, onJob: (listener) => { jobListeners.add(listener); return () => jobListeners.delete(listener); }, writes: app.writes, marks, trace, calls, ledger, lore, secretSettings, secretMarks, loreIndex, notes, suggestions, projection, meaning, stateIndex, given, sources, placeSources, castKnowledge, castJobs, hide, talks, ownJobs, reaches, halted, wholeFiles, resumes };
+  built = { lane, store, harness, env, facts, files, chats, take, place, prompts, loreTurns, runs, requests, approvals, onJob: (listener) => { jobListeners.add(listener); return () => jobListeners.delete(listener); }, writes: app.writes, marks, trace, calls, ledger, nextMessage, lore, secretSettings, secretMarks, loreIndex, notes, suggestions, projection, meaning, stateIndex, given, sources, placeSources, castKnowledge, castJobs, hide, talks, ownJobs, reaches, halted, wholeFiles, resumes };
   return built;
 }

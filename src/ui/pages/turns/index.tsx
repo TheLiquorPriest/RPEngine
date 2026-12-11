@@ -206,11 +206,11 @@ export async function newestOnPath(client: Pick<RpeClient, "call">, chat: string
   }
 }
 
-/** Settle now: the button, disabled while a run of the chat goes on, and what came of the last press. */
+/** Record now: the button, disabled while a run of the chat goes on, and what came of the last press (4.01-tasks §5.2). */
 export function SettleControl(props: { shown: SettleShown; running: boolean; onSettle(): void }) {
   return (
-    <Button size="sm" busy={props.shown.busy} disabled={props.running} title={props.running ? "A run of this chat is going on." : "The Author settles the newest turn's edit now; nothing is written to the chat."} onClick={props.onSettle}>
-      Settle now
+    <Button size="sm" busy={props.shown.busy} disabled={props.running} title={props.running ? "A run of this chat is going on." : "Begins what this turn still owes."} onClick={props.onSettle}>
+      Record now
     </Button>
   );
 }

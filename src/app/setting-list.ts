@@ -260,6 +260,7 @@ const GROUPS: Readonly<Record<string, readonly [group: string, section: string]>
   talk: ["The Assistant", "Agents"],
   docs: ["The docs the Assistant reads", "Agents"],
   turn: ["The turn", "Turns and replies"],
+  "turn.onNextMessage": ["The next message", "Turns and replies"],
   "turn.outlineWindow": ["Names RPE reads", "Turns and replies"],
   "turn.hoursWindow": ["Names RPE reads", "Turns and replies"],
   "turn.toldWindow": ["Names RPE reads", "Turns and replies"],

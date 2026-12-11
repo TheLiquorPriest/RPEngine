@@ -18,7 +18,7 @@ import type { WorldService } from "../worlds/service";
  * folder holding their words, the guidance files in force for a chat (its history lines), the chat's settings they read, the turn
  * lane's requests, Lumiverse's own routes as him, and a writer of one setting at a chat's level (the old route's tidy-up switch).
  */
-export type PlayTakes = Pick<PlayDeps, "store" | "turning" | "guidance" | "texts" | "settings" | "requests" | "lumiverse" | "writeChatSetting"> & {
+export type PlayTakes = Pick<PlayDeps, "store" | "turning" | "guidance" | "texts" | "settings" | "requests" | "lumiverse" | "writeChatSetting" | "nextMessagePending"> & {
   /** His worlds' service, which putting a rule set on a chat's world goes through. */
   worlds: WorldService;
 };

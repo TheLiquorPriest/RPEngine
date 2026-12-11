@@ -20,7 +20,7 @@ import type { ResultBodies } from "../../../shared/protocol";
 import type { CallContext, CallFile, ServedBody } from "../client";
 import { realityOf, Refusal } from "../client";
 import { replyOf } from "../../client";
-import { CARRY_REPORT_CHIP, HALTED_CHIP, WHOLE_FILES_CHIP } from "../../../shared/state-view";
+import { CARRY_REPORT_CHIP, HALTED_CHIP, NEXT_MESSAGE_CHIP, WHOLE_FILES_CHIP } from "../../../shared/state-view";
 import { goOnWords } from "../../halted";
 
 type Of<T extends RequestBody["type"]> = Extract<RequestBody, { type: T }>;
@@ -84,7 +84,7 @@ export const calls: CallFile = {
     request.type === "lre.edit" ||
     (request.type === "lre.chat.knowledge" && request.engine === undefined) ||
     (request.type === "lre.marker" && request.kind === "time" && request.preview !== true) ||
-    (request.type === "lre.chip" && (request.choice === "undo" || request.chip.startsWith(APPROVAL_CHIP) || request.chip.startsWith(HALTED_CHIP) || request.chip.startsWith(WHOLE_FILES_CHIP) || request.chip.startsWith(CARRY_REPORT_CHIP))),
+    (request.type === "lre.chip" && (request.choice === "undo" || request.chip.startsWith(APPROVAL_CHIP) || request.chip.startsWith(HALTED_CHIP) || request.chip.startsWith(NEXT_MESSAGE_CHIP) || request.chip.startsWith(WHOLE_FILES_CHIP) || request.chip.startsWith(CARRY_REPORT_CHIP))),
   async serve(request, ctx): Promise<ServedBody> {
     switch (request.type) {
       case "lre.action": {
@@ -110,6 +110,12 @@ export const calls: CallFile = {
           // Resume as it stood: RPE asks Lumiverse for the reply, which goes on with the turn's work.
           const answer = replyOf(await ctx.client.call("POST /api/v1/chats/:chat/turns/:turn/go-on", { chat, turn: request.chip.slice(HALTED_CHIP.length) }, { body: {} }));
           return { applied: "started" in answer, pending: false, said: goOnWords(answer) };
+        }
+        if (request.chip.startsWith(NEXT_MESSAGE_CHIP)) {
+          const choice = request.choice === "wait" ? "wait" : "go on";
+          const remember = request.payload?.remember === true;
+          const answer = await ctx.client.call("POST /api/v1/chats/:chat/next-message/answer", { chat }, { body: { choice, ...(remember ? { remember: true } : {}) } });
+          return { applied: answer.answered, pending: false };
         }
         if (request.chip.startsWith(APPROVAL_CHIP)) {
           const approval = request.chip.slice(APPROVAL_CHIP.length);

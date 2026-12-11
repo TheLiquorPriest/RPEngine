@@ -56,10 +56,10 @@ function settledTurn(): TurnReply {
 describe("Settle now", () => {
   test("on the Turns page it is offered, presses through, and is disabled while a run of the chat goes on", () => {
     const idle = turns({});
-    press(idle.tree, "Settle now");
+    press(idle.tree, "Record now");
     expect(idle.pressed).toEqual(["settle"]);
     const running = turns({ turns: [{ ...(EARLIER[0] as TurnsViewProps["turns"][number]), status: "running" }, ...EARLIER.slice(1)] });
-    expect(button(running.tree, "Settle now")?.props.disabled).toBe(true);
+    expect(button(running.tree, "Record now")?.props.disabled).toBe(true);
   });
 
   test("what came of a press: RPE's refusal in its own words, or the run it began with the way to watch it", () => {
@@ -90,10 +90,11 @@ describe("Settle now", () => {
   });
 
   test("on the Turn page it is there only for the newest turn, disabled while a run of the chat goes on", () => {
-    expect(button(turnPage(turnAt()).tree, "Settle now")).toBeUndefined();
+    expect(button(turnPage(turnAt()).tree, "Record now")).toBeUndefined();
     const newest = turnPage(turnAt(), { settle: { shown: NO_SETTLE, running: false, onSettle: () => undefined } });
-    expect(button(newest.tree, "Settle now")?.props.disabled).toBe(false);
-    expect(button(turnPage(turnAt(), { settle: { shown: NO_SETTLE, running: true, onSettle: () => undefined } }).tree, "Settle now")?.props.disabled).toBe(true);
+    expect(button(newest.tree, "Record now")?.props.disabled).toBe(false);
+    expect(button(newest.tree, "Record now")?.props.title).toBe("Begins what this turn still owes.");
+    expect(button(turnPage(turnAt(), { settle: { shown: NO_SETTLE, running: true, onSettle: () => undefined } }).tree, "Record now")?.props.disabled).toBe(true);
   });
 
   test("a settle run is named as one, and its ending with no reply is shown as normal, not as a failure", () => {
@@ -124,10 +125,10 @@ describe("Settle now", () => {
     const carried = turns({ turns: [], carried: 5 });
     expect(carried.text).toContain("No turn played on RPE yet");
     expect(carried.text).toContain("The migration carried 5 turns of it from the previous build");
-    expect(button(carried.tree, "Settle now")).toBeDefined();
+    expect(button(carried.tree, "Record now")).toBeDefined();
     const none = turns({ turns: [], carried: null });
     expect(none.text).not.toContain("migration carried");
-    expect(button(none.tree, "Settle now")).toBeUndefined();
+    expect(button(none.tree, "Record now")).toBeUndefined();
   });
 
   test("the Turn page's Settle now goes with the newest turn on the chat's path, read at once, however far back it was swiped; a chat with none has none", async () => {

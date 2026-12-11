@@ -193,7 +193,9 @@ export type ChipKind =
   /** The outline gate (DESIGN §5.1 preview gates): the turn's outline waits, no reply written, on Play, Edit (its lines) or Cancel; Play and Edit resume the turn with that outline. */
   | "outline_gate"
   /** An agent turn's review card (INC2-SPEC C13): its changes that ask first, with Apply all and No (a pick through `lre.review`); at a gate the turn waits on it. */
-  | "review";
+  | "review"
+  /** Next-message gate while an earlier turn's owed work is still being recorded (`turn.onNextMessage`, patch 4.01 §5.1): asks Wait or Go on with "Do this every time", or shows waiting state with Go on. */
+  | "next_message";
 
 /**
  * A value a chip action asks for before it's sent, in its `lre.chip` payload: an amount in the
@@ -254,6 +256,9 @@ export function wholeFilesKvKey(kind: "waiting" | "accepted", chat: string): str
   for (let i = 0; i < chat.length; i++) hex += chat.charCodeAt(i).toString(16).padStart(4, "0");
   return `whole-files/${kind}/${hex || "0"}`;
 }
+
+/** The id a press on the next-message chip goes by (`lre.chip`, choice `wait` or `go on`): this, then the gate's id. */
+export const NEXT_MESSAGE_CHIP = "next-message:";
 
 /**
  * How a chip's choice is finished by a reply Lumiverse starts, which only a page can start; null

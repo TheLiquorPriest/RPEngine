@@ -289,6 +289,34 @@ The newest turn on the chat's path in one read, as the turn's own route gives it
 | Reply | [`TurnReply`](#turnreply) |
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
 
+### `GET /api/v1/chats/:chat/next-message`
+
+The chat's current next-message gate when a message arrived while an earlier turn's owed work was still being recorded, or null when none is waiting.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `chat` |
+| Query | none |
+| Body | none |
+| Reply | [`NextMessageReply`](#nextmessagereply) |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+
+### `POST /api/v1/chats/:chat/next-message/answer`
+
+Delivers the player's answer (wait or go on, optionally saving turn.onNextMessage) to a waiting next-message chip.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `chat` |
+| Query | none |
+| Body | [`NextMessageAnswerAsk`](#nextmessageanswerask) |
+| Reply | [`NextMessageAnswerReply`](#nextmessageanswerreply) |
+| The chat | taken on first, as the route keeps or changes something of it: RPE's record of the chat and its folders are made, by what Lumiverse says of it; a chat Lumiverse does not have is refused with 404 |
+
 ### `GET /api/v1/chats/:chat/prompt`
 
 The prompt map of the chat's preset as found in a turn's prompt: each slice's marker, kind, line, behaviour, text, where and how it was found and what the breakdown said; the text no slice claims; the turn's notices and front; Lumiverse's clipping; and the old engines' blocks still in the preset.
@@ -377,7 +405,7 @@ One revision of a past turn: what he asked, where it stands, the text its run wr
 
 ### `POST /api/v1/chats/:chat/settle`
 
-Settle now: a run on the chat's newest turn that writes nothing into the chat; answers the turn and the run begun, or a refusal in the turn-errors part's words.
+Record now: begins whatever the chat's newest turn still owes (or on legacy whole-file definitions, runs a settle run on the newest turn that writes nothing into the chat); answers the turn and the run begun, or a refusal in the turn-errors part's words.
 
 | | |
 |---|---|
@@ -9904,6 +9932,61 @@ export interface MoveProblem {
   kind: "unread" | "malformed" | "twice" | "loop" | "missing";
   /** For `unread`, the parser's words; for `missing`, the file the move ends at; for `malformed` of the list's `moves` or `splits`, that key; null otherwise. */
   detail: string | null;
+}
+```
+
+### `NextMessageAnswerAsk`
+
+The player's answer to the next-message chip: wait for owed work to finish, or go on now (stopping active owed pieces at their next request), optionally saving the choice as turn.onNextMessage.
+
+```ts
+export interface NextMessageAnswerAsk {
+  /** Whether to wait until owed work finishes or go on now. */
+  choice: "wait" | "go on";
+  /** When true, writes turn.onNextMessage at the chat level so this choice runs every time. */
+  remember?: boolean;
+}
+```
+
+### `NextMessageAnswerReply`
+
+Whether the answer reached a waiting next-message gate.
+
+```ts
+export interface NextMessageAnswerReply {
+  answered: boolean;
+  state: "answered" | "none";
+}
+```
+
+### `NextMessagePendingShown`
+
+A chat's pending next-message gate while an earlier turn's owed work is still being recorded.
+
+```ts
+export interface NextMessagePendingShown {
+  /** The gate's identifier. */
+  id: string;
+  /** Whether the gate is asking the player or holding the message until owed work finishes. */
+  state: "asking" | "waiting";
+  /** What is still owed, by lane. */
+  owed: string[];
+  /** How many unrecorded replies the record is behind. */
+  behind: number;
+  /** Turns with active owed work. */
+  turns: TurnId[];
+  /** When the gate opened, in milliseconds since 1970. */
+  askedAt: number;
+}
+```
+
+### `NextMessageReply`
+
+The chat's current next-message gate, or null when no message is waiting on owed work.
+
+```ts
+export interface NextMessageReply {
+  pending: NextMessagePendingShown | null;
 }
 ```
 
