@@ -33,8 +33,10 @@ async function refine(play: (propose: (agent: AgentRef, args: Record<string, unk
   const worlds = new WorldService({ store: bed.store, writes: bed.writes, log: bed.log });
   const made = await worlds.create(USER, "Fernwick", "fantasy_town");
   let state: JobView["state"] = "running";
+  let current: JobView | undefined = { id: "rph-1", state } as unknown as JobView;
   const started: { scope: Scope | UserScope; start: JobStart }[] = [];
   const given: { request?: string }[] = [];
+  const jobListeners = new Set<(job: JobView) => void>();
   let models: ModelJobs | null = null;
   const jobs = {
     async start(scope: Scope | UserScope, start: JobStart) {
@@ -46,13 +48,29 @@ async function refine(play: (propose: (agent: AgentRef, args: Record<string, unk
         const tool = (await models?.tools({ user: USER, session: "s1" }))?.find((t) => t.name === WORLD_PROPOSE);
         await play(async (agent, args) => tool?.run(args as never, { scope: { user: USER, session: "s1" }, agent, run: "r1", callId: "c1", signal: new AbortController().signal, onUpdate: () => undefined } as never));
         state = "done";
+        current = { id: "rph-1", state } as unknown as JobView;
+        for (const listener of jobListeners) listener(current);
       })();
       return { id: "rph-1", agent: start.agent, brief: start.brief, state: "running", scope: { user: USER, session: "s1" }, startedBy: "user", started: 0, usage: { calls: 0, input: 0, output: 0 } } as unknown as JobView;
     },
-    get: async () => ({ id: "rph-1", state }) as unknown as JobView,
+    get: async () => current,
     cancel: async () => undefined,
   } as unknown as JobsApi;
-  models = new ModelJobs({ rph: { jobs, files }, worlds, books: { entries: async () => [], entry: async () => null }, log: bed.log, limits: async () => JOB_LIMIT_DEFAULTS, pollMs: 5, reaches: async () => false });
+  models = new ModelJobs({
+    rph: {
+      jobs,
+      files,
+      onJob: (listener) => {
+        jobListeners.add(listener);
+        return () => jobListeners.delete(listener);
+      },
+    },
+    worlds,
+    books: { entries: async () => [], entry: async () => null },
+    log: bed.log,
+    limits: async () => JOB_LIMIT_DEFAULTS,
+    reaches: async () => false,
+  });
   const home = new JobHome({ db: bed.db, writes: bed.writes, log: bed.log, limits: async () => JOB_LIMIT_DEFAULTS, runners: models.runners(), told: () => undefined });
   await home.start(USER, "refine", made.world.id, { instructions: "Add the old mill by the river." });
   await home.idle();

@@ -81,6 +81,7 @@ import { stageAt, stageCues } from "./stage";
 import { generationStart, seenOf } from "./start";
 import { guidanceTexts } from "./texts";
 import { type EndedWork, isWholeFileDefinition, leftOutMessages, prepareCarriedWindow, promptChars, promptMessageText, type TurnStartSnapshot, TurnStartStore } from "./turn-start";
+import { previousRunWait, recordDurableInterrupted, stopTurnThroughHarness } from "./waits";
 
 /**
  * A turn ended before a word of its reply went out, and the empty reply Lumiverse kept for it (for the progress lines in its thinking)
@@ -671,12 +672,39 @@ export class TurnLane implements TurnPlayer, ChatChanges {
    */
   async preload(): Promise<void> {
     const left = this.#d.runs.leftGoing();
+    const leftTurns = new Set<string>();
     if (left.length > 0) {
       const ended = await Promise.all(left.map(async (r): Promise<RunRecord> => ({ ...r, status: "failed", ended: r.ended ?? this.#d.clock.now(), error: { code: "failed", detail: await turnErrorWords(this.#d.files, r, "stopped_mid_run") } })));
-      const kept = new Set<string>();
-      for (const r of ended) if ((await this.#resumableOf(r)) !== undefined) kept.add(r.id);
-      await this.#d.writes.run((db) => ended.forEach((r) => this.#interrupt(db, r, kept.has(r.id))), "ending the runs RPE stopped during");
+      const halts = new Map<string, ResumableTurn>();
+      for (const r of ended) {
+        leftTurns.add(`${r.user}\0${r.turn}`);
+        const halt = await this.#resumableOf(r);
+        if (halt !== undefined) halts.set(r.id, halt);
+      }
+      await this.#d.writes.run((db) => {
+        for (const r of ended) {
+          const halt = halts.get(r.id);
+          this.#interrupt(db, r, halt !== undefined);
+          if (halt !== undefined && HALTABLE[r.kind] === true && r.held === null && this.#d.halted.of(r.user, r.turn) === null) {
+            this.#d.halted.put(db, { user: r.user, turn: r.turn, chat: r.chat, run: r.id, session: r.session, message: r.target, cause: halt.cause, at: halt.at });
+          }
+        }
+      }, "ending the runs RPE stopped during");
     }
+    await recordDurableInterrupted({
+      db: this.#d.store.db,
+      writes: this.#d.writes,
+      store: this.#d.store,
+      runs: this.#d.runs,
+      marks: this.#d.marks,
+      halted: this.#d.halted,
+      resumes: this.#d.resumes,
+      harness: this.#d.harness(),
+      owner: this.#d.owner(),
+      skipTurns: leftTurns,
+      haltable: HALTABLE,
+      now: this.#d.clock.now(),
+    });
     // A revision whose run RPE stopped during ends failed, its cause in the turn-errors part's words; its attempt stays open with its copies,
     // what its run had recorded taken back as any stopped run's is (`#interrupt`), and the row can be tried again or discarded. A swipe it
     // holds, and a try of one, stay on it: once RPE listens, one whose swipe was added is finished (`finishRevisions`).
@@ -806,7 +834,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
 
       // The previous turn's run: waited for up to its limit, then stopped where it stands; Lumiverse stopping this request first ends the
       // wait, and the request, there, the previous run going on. The last turn's run as kept, before this one's joins it.
-      const stopped = await waited(this.#previous(user, chat, settings, lines(progress), out, signal), this.#d.runs.ofChat(user, chat).length > 0);
+      const stopped = await waited(this.#previous(user, chat, settings, lines(progress), out, signal, resuming?.turn ?? null), this.#d.runs.ofChat(user, chat).length > 0);
       if (stopped === null || signal.aborted) return;
       const last = this.#d.runs.ofChatKept(user, chat, 1)[0] ?? null;
       lap("previous");
@@ -1410,14 +1438,11 @@ export class TurnLane implements TurnPlayer, ChatChanges {
    * the run stops with the request Lumiverse drops. The run is stopped here in any case.
    */
   async stop(user: string, turn: string): Promise<boolean> {
-    const run = this.#d.runs.running(user, turn);
-    if (run === undefined) return false;
-    if (run.finished === null && run.generation !== null) {
-      const generation = run.generation;
-      await this.#d.stopGeneration(generation).catch((error: unknown) => this.#d.log.warn("Lumiverse could not be told to stop this turn's generation; the turn is stopped on RPE's side.", { turn, generation, error: words(error) }));
-    }
-    run.stop.abort(new Error(await turnErrorWords(this.#d.files, run, "player_stopped")));
-    return true;
+    return stopTurnThroughHarness(
+      { runs: this.#d.runs, harness: this.#d.harness(), files: this.#d.files, log: this.#d.log, stopGeneration: this.#d.stopGeneration },
+      user,
+      turn,
+    );
   }
 
   /**
@@ -2374,25 +2399,20 @@ export class TurnLane implements TurnPlayer, ChatChanges {
    * progress line, then stops it where it stands. Gives the runs that were still going at the limit, so the Author can be told; null
    * when Lumiverse stopped this request during the wait, which then leaves the previous run going.
    */
-  async #previous(user: string, chat: string, settings: TurnSettings, progress: LinesPart | undefined, out: ReplyStream, signal: AbortSignal): Promise<RunRecord[] | null> {
-    const before = this.#d.runs.ofChat(user, chat);
-    if (before.length === 0) return [];
-    const line = progress?.line("waiting_previous");
-    if (line !== undefined) out.progress(line);
-    const going = new Set<Run>(before);
-    for (const r of before) void r.over.then(() => going.delete(r));
-    const late = Promise.withResolvers<void>();
-    const timer = settings.previousRunMs === null ? undefined : this.#d.clock.setTimeout(late.resolve, settings.previousRunMs);
-    try {
-      if (!(await unlessAborted(Promise.race([Promise.all(before.map((r) => r.over)), late.promise]), signal))) return null;
-    } finally {
-      if (timer !== undefined) this.#d.clock.clearTimeout(timer);
-    }
-    const stopped = [...going];
-    const limit = new Error(await turnErrorWords(this.#d.files, { user, chat }, "previous_run_limit"));
-    for (const r of before) r.stop.abort(limit);
-    await Promise.all(before.map((r) => r.over));
-    return stopped;
+  async #previous(user: string, chat: string, settings: TurnSettings, progress: LinesPart | undefined, out: ReplyStream, signal: AbortSignal, excludeTurn: string | null = null): Promise<RunRecord[] | null> {
+    return previousRunWait({
+      user,
+      chat,
+      excludeTurn,
+      before: this.#d.runs.ofChat(user, chat).filter((r) => r.turn !== excludeTurn),
+      live: this.#d.harness().live,
+      clock: this.#d.clock,
+      previousRunMs: settings.previousRunMs,
+      progressLine: progress?.line("waiting_previous"),
+      out,
+      signal,
+      limitError: async () => new Error(await turnErrorWords(this.#d.files, { user, chat }, "previous_run_limit")),
+    });
   }
 
   /**

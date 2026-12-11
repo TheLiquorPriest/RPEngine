@@ -30,7 +30,7 @@ import { EFFORTS, POINT_NOTE, pointWords } from "../../halted";
  * again, Carry on or Resume here: each would run its agent with nothing to keep what it proposes.
  */
 export function controlsOf(job: JobView): { cancel: boolean; restart: boolean; carryOn: boolean; hold: boolean; release: boolean; pause: boolean; resume: boolean; word: boolean; answer: boolean } {
-  const takenUpHere = job.afterRestart === undefined;
+  const takenUpHere = job.afterRestart === undefined && !(job.attach?.some((a) => a.startsWith("build:job:")) ?? false);
   return {
     cancel: cancellable(job),
     restart: takenUpHere && (job.state === "failed" || job.state === "cancelled" || job.state === "interrupted"),

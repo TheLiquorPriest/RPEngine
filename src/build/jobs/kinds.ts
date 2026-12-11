@@ -49,11 +49,15 @@ export interface KindStart {
   limits: JobLimits;
   worlds: WorldService;
   books: BuildBooks;
+  /** The result stored on `build_job` before a restart, when this job is taken up again. */
+  partial?: JobResult | null;
 }
 
 export interface ModelKindDef {
   /** The agent definition the job runs as (`guidance/.agents/<agent>.md`). */
   agent: string;
+  /** Whether a restart keeps this job running and waits on RPH's recovered job rather than marking it interrupted. */
+  resumeOnRestart: boolean;
   bound(input: JsonObject, limits: JobLimits): JsonObject;
   start(from: KindStart): Promise<KindRun>;
 }
@@ -100,11 +104,12 @@ function makers() {
  * Import and Refine: proposals of people, places, routes and every pack's kinds, each call's checked with all the job made so far (a
  * later proposal of the same id stands over the earlier), answered with how many stand and what was dropped and why.
  */
-function proposing(from: KindStart, mode: ProposalMode, review: (draft: WorldDoc, raw: readonly JobProposal[], drops: DropCounts) => JobProposal[], given: JsonObject, fields: Record<string, string | number>): KindRun {
-  const raw: JobProposal[] = [];
+function proposing(from: KindStart, mode: ProposalMode, review: (draft: WorldDoc, raw: readonly JobProposal[], drops: DropCounts) => JobProposal[], given: JsonObject, fields: Record<string, string | number>, initialDoc: WorldDoc): KindRun {
+  const prior = from.partial !== undefined && from.partial !== null && "proposals" in from.partial ? from.partial.proposals : [];
+  const raw: JobProposal[] = [...prior];
   const made = makers();
-  let calls = 0;
-  let last: WorldDoc | null = null;
+  let calls = prior.length;
+  let last: WorldDoc | null = prior.length > 0 ? initialDoc : null;
   const draft = async (): Promise<WorldDoc> => (last = await from.worlds.worlds.working(from.world, from.user));
   return {
     given,
@@ -134,6 +139,8 @@ function proposing(from: KindStart, mode: ProposalMode, review: (draft: WorldDoc
 
 const importLore: ModelKindDef = {
   agent: "build-import-lore",
+  // World Info books live in Lumiverse, which may be offline or edited across a restart.
+  resumeOnRestart: false,
   bound(input, limits) {
     const bookIds = stringsOf(input.bookIds).map((id) => idOf(id, limits));
     if (bookIds.length > limits.books) throw new JobError("bad_request", `pick at most ${limits.books} lore books (Settings: build.import.maxBooks)`);
@@ -175,24 +182,26 @@ const importLore: ModelKindDef = {
         });
         return named.length > 0 ? { ...p, sourceNames: Object.fromEntries(named) } : p;
       });
-    return proposing(from, "import", review, { ...kindsGiven(draft, from.worlds.registry), entries }, { entries: entries.length, books: bookIds.length });
+    return proposing(from, "import", review, { ...kindsGiven(draft, from.worlds.registry), entries }, { entries: entries.length, books: bookIds.length }, draft);
   },
 };
 
 const refine: ModelKindDef = {
   agent: "build-refine",
+  resumeOnRestart: true,
   bound: (input, limits) => ({ instructions: textOf(input.instructions, limits.refineChars) }),
   async start(from) {
     const request = textOf(from.input.instructions, from.limits.refineChars);
     if (request === "") throw new Error("say what to build or change");
     const draft = await from.worlds.worlds.working(from.world, from.user);
     const review = (doc: WorldDoc, raw: readonly JobProposal[], drops: DropCounts): JobProposal[] => checkProposals(doc, from.worlds.registry, raw, "refine", from.limits.proposals, undefined, drops);
-    return proposing(from, "refine", review, { ...kindsGiven(draft, from.worlds.registry), request }, {});
+    return proposing(from, "refine", review, { ...kindsGiven(draft, from.worlds.registry), request }, {}, draft);
   },
 };
 
 const indexText: ModelKindDef = {
   agent: "build-index-text",
+  resumeOnRestart: true,
   bound(input, limits) {
     const kept = keptText(typeof input.text === "string" ? input.text : "", limits.indexChars);
     return { text: kept.text, ...(kept.cut > 0 ? { cut: kept.cut } : {}) };
@@ -203,9 +212,10 @@ const indexText: ModelKindDef = {
     const cut = typeof from.input.cut === "number" ? from.input.cut : 0;
     // Indexing reads the draft, so entries already there (applied from an earlier run) are not proposed again.
     const draft = await from.worlds.worlds.working(from.world, from.user);
-    const raw: JobProposal[] = [];
+    const prior = from.partial !== undefined && from.partial !== null && "proposals" in from.partial ? from.partial.proposals : [];
+    const raw: JobProposal[] = [...prior];
     const made = makers();
-    let calls = 0;
+    let calls = prior.length;
     let last = draft;
     return {
       given: {
@@ -242,6 +252,7 @@ const indexText: ModelKindDef = {
 
 const describeMap: ModelKindDef = {
   agent: "build-describe-map",
+  resumeOnRestart: true,
   bound(input, limits) {
     const mapId = idOf(input.mapId, limits);
     return { scope: idOf(input.scope, limits), prose: textOf(input.prose, limits.proseChars), ...(mapId !== "" ? { mapId } : {}) };
@@ -251,6 +262,11 @@ const describeMap: ModelKindDef = {
     const draft = await from.worlds.worlds.working(from.world, from.user);
     const request = readMapRequest(draft, from.input);
     let best: (MapAnswer & { map: NonNullable<MapAnswer["map"]> }) | null = null;
+    const prior = from.partial !== undefined && from.partial !== null && "proposals" in from.partial ? from.partial.proposals.find((p) => p.collection === "maps") : undefined;
+    if (prior !== undefined && isRecord(prior.value)) {
+      const restored = readMapAnswer(draft, request, prior.value);
+      if (restored.map !== null) best = { ...restored, map: restored.map };
+    }
     const made = makers();
     return {
       given: mapGiven(draft, request),
@@ -290,6 +306,8 @@ async function withBookLore(draft: WorldDoc, from: KindStart): Promise<WorldDoc>
 
 const proposeRoutines: ModelKindDef = {
   agent: "build-propose-routines",
+  // Reads World Info books in Lumiverse and keeps pass candidates in memory; each pass finishes quickly or continues with `after`.
+  resumeOnRestart: false,
   bound(input, limits) {
     const owners = Array.isArray(input.owners) ? [...new Set(stringsOf(input.owners).map((id) => idOf(id, limits)))].filter((o) => o !== "") : null;
     if (owners && owners.length > limits.owners) throw new JobError("bad_request", `name at most ${limits.owners} people and groups (Settings: build.routines.maxOwners)`);

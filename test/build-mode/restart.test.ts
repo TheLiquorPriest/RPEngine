@@ -16,13 +16,14 @@ afterEach(async () => {
   for (const b of beds.splice(0)) await b.close();
 });
 
-test("a Build model job cut off by a restart is read as interrupted, and its RPH job makes no model call after the restart", async () => {
-  const b = await openTurnBed({ answers: [{ pieces: [{ hold: gate() }, { text: "An old mill by the river." }] }, { pieces: [{ text: "A ferry at the ford." }] }] });
+test("a Build model job whose kind does not resume across restarts is read as interrupted, and its RPH job makes no model call after the restart", async () => {
+  const b = await openTurnBed({ answers: [{ pieces: [{ hold: gate() }, { text: "An entry." }] }, { pieces: [{ text: "Another entry." }] }] });
   beds.push(b);
+  b.host.library.addBook({ id: "book-1", user: USER, name: "Port Alder", entries: [{ id: "e-1", book: "book-1", keys: ["mill"], content: "An old mill sits by the river." }] });
   const made = await b.page<{ world: { id: string } }>("POST", WORLDS_PATH, { name: "Fernwick", template: null });
   expect(made.status).toBe(200);
   const world = made.body.world.id;
-  const started = await b.page<{ job: string }>("POST", JOBS_PATH, { world, kind: "refine", input: { instructions: "Add an old mill by the river." } });
+  const started = await b.page<{ job: string }>("POST", JOBS_PATH, { world, kind: "import_lore", input: { bookIds: ["book-1"] } });
   expect(started.status).toBe(200);
   const attach = `build:job:${started.body.job}`;
   const rph = await b.until("its RPH job to be at its first call", async () => (b.model.requests.length === 1 ? (await b.turns.harness.jobs.list({ user: USER })).jobs.find((j) => j.attach?.includes(attach) === true) : undefined));
