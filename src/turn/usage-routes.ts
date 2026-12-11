@@ -195,8 +195,8 @@ export interface UsageRoutesDeps {
   db: Database;
   /** A turn as the store holds it: its chat and the turn it was joined to; null where the store holds none by the id. */
   turn(user: string, turn: string): { chat: string; joined: string | null } | null;
-  /** The records a scope's folder keeps, without what the transcripts hold (`TurnTrace.kept`). */
-  kept(scope: RunScope): Promise<TraceRecord[]>;
+  /** The records kept for a scope (or named `run`), without traffic payloads (`TurnTrace.kept`). */
+  kept(scope: RunScope, run?: string): Promise<TraceRecord[]>;
   /** The levels every chat shares, read now: how much of a job's brief its row shows, and how long the rows are kept. */
   shared(): ConfigRead;
   /** The weights of the weighted figure as the settings hold them now, for the user's connections. */
@@ -335,7 +335,7 @@ export function usageOps(deps: UsageRoutesDeps) {
             const of = rows.filter((c) => c.job === id);
             const record = records.get(id);
             // A job's own trace is under its own session: its run's records are those that name it.
-            const jobChanges = record === undefined ? new Map<string, WindowChange[]>() : await traced({ job: id }, async () => (await deps.kept(record.scope)).filter((r) => r.run === id));
+            const jobChanges = record === undefined ? new Map<string, WindowChange[]>() : await traced({ job: id }, async () => (await deps.kept(record.scope, id)).filter((r) => r.run === id));
             return {
               id,
               job: record === undefined ? null : jobRowOf(record, shared),
@@ -394,7 +394,7 @@ export function usageOps(deps: UsageRoutesDeps) {
         await take("turns", { chat: folder.chat, turn: folder.turn }, () => deps.kept({ user, chat: folder.chat, session: folder.session, turn: folder.turn }));
       }
       // The jobs, each under its own session: its run's records are those that name it.
-      for (const job of jobsShortOfCalls(deps.db, user)) await take("jobs", { job: job.id }, async () => (await deps.kept(job.scope)).filter((record) => record.run === job.id));
+      for (const job of jobsShortOfCalls(deps.db, user)) await take("jobs", { job: job.id }, async () => (await deps.kept(job.scope, job.id)).filter((record) => record.run === job.id));
       return read;
     },
   };

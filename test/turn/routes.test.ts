@@ -266,10 +266,11 @@ describe("a turn's runs, its folder, and the world", () => {
   });
 
   test("a trace line torn by a crash costs that line, not the turn's page: the page still shows every whole record", async () => {
-    const b = await openTurnBed({ answers: [replying("The lamp turns.")] });
+    const b = await openTurnBed({ earlierBuild: true, answers: [replying("The lamp turns.")] });
     beds.push(b);
     const turn = await played(b, "I climb the stairs.");
     await b.until("no run of the chat to go on", () => b.turns.runs.ofChat(USER, CHAT).length === 0);
+    await b.restart();
     const whole = (await b.page<Detail>("GET", `/api/v1/chats/${CHAT}/turns/${turn}`)).body.trace;
     expect(whole.length).toBeGreaterThan(0);
 

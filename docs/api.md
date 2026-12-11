@@ -715,6 +715,19 @@ Answers the first-message whole-file definition question for a chat: bring clean
 | Reply | [`WholeFilesAnswerReply`](#wholefilesanswerreply) |
 | The chat | taken on first, as the route keeps or changes something of it: RPE's record of the chat and its folders are made, by what Lumiverse says of it; a chat Lumiverse does not have is refused with 404 |
 
+### `GET /api/v1/live/runs`
+
+The runs currently live (with carry/held waiting states), active waits (including post-restart `taken-up`, approval, and tool waits), and `watchLive` / `watchTaskGraph` summaries.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | none |
+| Query | `chat` (may be left out): `string` |
+| Body | none |
+| Reply | [`LiveRunsReply`](#liverunsreply) |
+
 ### `GET /api/v1/usage`
 
 What a span of his model calls spent, in tokens and as the weighted figure, in all and by definition, by operation, by part, by chat and by day: the calls of his newest turns (`turns`), their jobs' among them, or the calls that began in a stretch of time (`from`, `to`), of one chat or of every chat and of none; with the weights in force, and how long the rows are kept where that is not for good.
@@ -7882,7 +7895,7 @@ export interface JobRow {
 
 ### `JobShownReply`
 
-One job: its record, its run's trace as the live view shows a turn's, what its run spent by agent (null before it spent anything or after the record was let go), and how full each of its agents' windows is while it runs.
+One job: its record, its run's trace as the live view shows a turn's, what its run spent by agent (null before it spent anything or after the record was let go), how full each of its agents' windows is while it runs, and live wait/retry/task state from the harness's watches.
 
 ```ts
 export interface JobShownReply {
@@ -7890,6 +7903,10 @@ export interface JobShownReply {
   trace: TraceRecord[];
   usage: RunUsage | null;
   windows: { agent: AgentRef; gauge: WindowGauge }[];
+  waiting?: RunWait;
+  waits?: WaitView[];
+  live?: LiveWatchSummary;
+  tasks?: TaskGraphNodeSummary[];
 }
 ```
 
@@ -8563,6 +8580,19 @@ export interface LiveMissed {
 }
 ```
 
+### `LiveRunsReply`
+
+Runs currently live or waiting (including `RunView.waiting` on carry/held), recorded waits across restarts, and current `watchLive` / `watchTaskGraph` summaries.
+
+```ts
+export interface LiveRunsReply {
+  runs: RunView[];
+  waits: WaitView[];
+  live: LiveWatchSummary[];
+  tasks: TaskGraphNodeSummary[];
+}
+```
+
 ### `LiveSessions`
 
 The chat's standing sessions, in the order the harness lists them.
@@ -8593,6 +8623,19 @@ What became of his words: at-work, heard at the session's next request; inbox, t
 ```ts
 export interface LiveTold {
   became: "at-work" | "inbox" | "woken" | "window" | null;
+}
+```
+
+### `LiveWatchSummary`
+
+Compact snapshot of a conversation's `pi.live` document from `harness.watches.watchLive`, including retry backoff, waiting/active tool slots, and newest run failure.
+
+```ts
+export interface LiveWatchSummary {
+  run: string;
+  retry?: { attempt: number; at: number; error: string };
+  tools: ({ callId: string; name: string; status: "pending" | "running" | "sleeping" | "waiting" | "done" })[];
+  failure?: { taskId: number; reason: string; detail?: string };
 }
 ```
 
@@ -11119,6 +11162,31 @@ export interface RunUsage {
 }
 ```
 
+### `RunView`
+
+A run currently live in RPH: its scope, kind, agents, start time, hold state, working standing sessions, and what it waits on while carry or database access settles.
+
+```ts
+export interface RunView {
+  run: string;
+  scope: RunScope;
+  what: "turn" | "job" | "talk" | "stretch";
+  agents: AgentRef[];
+  started: number;
+  held: boolean;
+  sessions: SessionAtWork[];
+  waiting?: RunWait;
+}
+```
+
+### `RunWait`
+
+What a run waits on now: the carry of its chat's earlier databases (`carry`), or another process reading its chat's database (`held`), and since when it waits.
+
+```ts
+export type RunWait = { on: "carry"; since: number; root: string; of: number; done: number; bytes: number } | { on: "held"; since: number };
+```
+
 ### `Sampling`
 
 Sampling by its usual names, as a preset sets it; each one absent is the connection's own.
@@ -11302,6 +11370,22 @@ export interface Session {
   user: string;
   /** Lumiverse's own session, made by a sign-in by password, handed back; a page need not keep it, since its sign-out ends it. */
   lumiverse?: { token: string; username: string };
+}
+```
+
+### `SessionAtWork`
+
+A standing session working in a run now: its key, agent handle, lane, tier, current state, stretch id, and when its stretch began.
+
+```ts
+export interface SessionAtWork {
+  key: string;
+  agent: string;
+  agentLane?: string;
+  tier?: string;
+  state: "working" | "waiting" | "listening" | "paused";
+  stretch: string;
+  since: number;
 }
 ```
 
@@ -11949,8 +12033,8 @@ export interface StandingShown {
   live?: true;
   /** The last open of its database that failed, as the code and its data. */
   unkept?: SeatUnkept;
-  /** Where it works now: the run its stretch counts to, its agent there, and whether it works, waits, listens or is held. */
-  atWork?: { run: string; key: string; agent: string; agentLane?: string; tier?: string; state: "working" | "waiting" | "listening" | "paused"; stretch: string; since: number };
+  /** Where it works now: the run its stretch counts to, its agent there, whether it works, waits, listens or is held, and whether that run waits on carry or another reader. */
+  atWork?: { run: string; key: string; agent: string; agentLane?: string; tier?: string; state: "working" | "waiting" | "listening" | "paused"; stretch: string; since: number; waiting?: RunWait };
 }
 ```
 
@@ -12633,10 +12717,10 @@ export interface TalkChangeWords {
 
 ### `TalkEntryShown`
 
-One entry of a thread, oldest first: his message (`steer` or `followUp` where it joined the agent's work; `unanswered` where no run took it, stopped before its run took it or with the run failed or cut off first, so the thread's next run takes it first), the agent's answer with its thinking (`error` where it failed or was stopped), or one of its tool calls with its arguments, its answer (empty while it runs), `error` where it failed, the ids of the store's changes it made, which Undo takes, those of them taken back already (an Undo of it, or of another change of the edit or the unit it was made in, which goes with it), and each in its own words.
+One entry of a thread, oldest first: his message (`steer` or `followUp` where it joined the agent's work; `unanswered` where no run took it, stopped before its run took it or with the run failed or cut off first, so the thread's next run takes it first; `tooLarge` where its size exceeded the window's remaining room), the agent's answer with its thinking (`error` where it failed or was stopped), or one of its tool calls with its arguments, its answer (empty while it runs), `error` where it failed, the ids of the store's changes it made, which Undo takes, those of them taken back already (an Undo of it, or of another change of the edit or the unit it was made in, which goes with it), and each in its own words.
 
 ```ts
-export type TalkEntryShown = { kind: "user"; id: string; at: number; text: string; steer?: true; followUp?: true; unanswered?: true } | { kind: "agent"; id: string; at: number; agent: AgentRef; text: string; thinking?: string; error?: true } | { kind: "tool"; id: string; at: number; agent: AgentRef; call: string; tool: string; arguments: JsonValue; answer: string; error?: true; changes: number[]; undone: number[]; worded: TalkChangeWords[] };
+export type TalkEntryShown = { kind: "user"; id: string; at: number; text: string; steer?: true; followUp?: true; unanswered?: true; tooLarge?: { size: number; room: number } } | { kind: "agent"; id: string; at: number; agent: AgentRef; text: string; thinking?: string; error?: true } | { kind: "tool"; id: string; at: number; agent: AgentRef; call: string; tool: string; arguments: JsonValue; answer: string; error?: true; changes: number[]; undone: number[]; worded: TalkChangeWords[] };
 ```
 
 ### `TalkMessage`
@@ -12738,6 +12822,21 @@ export interface TapReply {
   words: string;
   /** Held for his next message or played now; left out for a tap that manages, an Undo and a time control. */
   asked?: TapAsked;
+}
+```
+
+### `TaskGraphNodeSummary`
+
+One task node from `harness.watches.watchTaskGraph`, showing helper/sub-task execution state after a restart or late join.
+
+```ts
+export interface TaskGraphNodeSummary {
+  id: number;
+  kind: string;
+  status: "pending" | "running" | "waiting" | "sleeping" | "completing";
+  phase?: string;
+  owner?: number;
+  blocked?: "missing_task" | "task_too_old" | "migration_failed";
 }
 ```
 
@@ -13101,12 +13200,18 @@ export interface TurnLedgerReply {
 
 ### `TurnLiveState`
 
-Whether a turn runs now, and whether his pause holds its run.
+Whether a turn runs now, whether his pause holds its run, any carry/held wait on the run, recorded wait reasons (including post-restart `taken-up`, approval, and tool waits), active `watchLive` state (retry/tool slots), task graph nodes, and whether a post-restart run is parked or has resumable work.
 
 ```ts
 export interface TurnLiveState {
   running: boolean;
   paused: boolean;
+  waiting?: RunWait | null;
+  waits?: WaitView[];
+  live?: LiveWatchSummary | null;
+  tasks?: TaskGraphNodeSummary[];
+  parked?: boolean;
+  resumable?: boolean;
 }
 ```
 
@@ -13685,6 +13790,29 @@ One thing waiting on the user, by what it is, each with its press and whether it
 
 ```ts
 export type WaitingOnUser = { kind: "guidance"; path: string; done: boolean } | { kind: "agent"; id: string; path: string; done: boolean; pins: string[]; deadTools: string[] } | { kind: "skill"; id: string; path: string; done: boolean } | { kind: "connection"; where: string; connection: string; agent: string | null; path: string | null; done: boolean } | { kind: "paused"; chat: string; questions: number; answered: "keep" | "discard" | null; done: boolean } | { kind: "staged"; chat: string; staged: number; done: boolean } | { kind: "chat"; chat: string; chips: number; reviewCards: number; rollback: boolean; done: boolean } | { kind: "filing"; chat: string; characters: number; notes: boolean; done: boolean } | { kind: "row"; path: string; done: boolean } | { kind: "pin"; file: string; role: string; done: boolean } | { kind: "text"; id: string; reason: string; missing: string[]; path: string; done: boolean };
+```
+
+### `WaitOn`
+
+What a run or call waits on before its next step: restart recovery (`taken-up`), pause/job hold (`hold`), chat concurrency slot (`place`), tool or helper answer (`answer`), or user approval (`approval`).
+
+```ts
+export type WaitOn = { on: "taken-up" } | { on: "hold"; reason: "paused" | "all" | "asking" } | { on: "place" } | { on: "answer"; call: string; tool: string; from: string[] } | { on: "approval"; call: string; id: string };
+```
+
+### `WaitView`
+
+A run or call currently waiting as recorded by RPH, including across restarts.
+
+```ts
+export interface WaitView {
+  run: string;
+  scope: RunScope;
+  what: "turn" | "job" | "talk" | "stretch";
+  agent: AgentRef;
+  wait: WaitOn;
+  since: number;
+}
 ```
 
 ### `WebProviderSet`

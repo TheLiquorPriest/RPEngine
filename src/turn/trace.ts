@@ -1,36 +1,21 @@
-// RPE's trace port (`TracePort` in `rp-harness/contract`): everything RPH does goes to the live hub, on
-// the chat the run is played in (a job of no chat's on `LIVE_JOBS`, the name the pages that follow his
-// jobs follow), and is kept at the top of the turn's folder (or of the session's, for a job of no turn:
-// a job of no chat's session sits at the user's level, under `jobs/`) in a file of RPE's own,
-// `trace.jsonl`, for the Turn page, the Jobs page and a live view that joins late. Each agent's traffic
-// (its messages, its tool calls and their results) has one writer, RPH, in that agent's transcript (plan
-// §5.3 `transcripts/`, §13.4): this port writes nothing in `transcripts/`, keeps a record of a message, a
-// call or a result without what the transcript holds, and reads that back from the transcript when the
-// trace is read. Streaming text goes to the live hub only; the call's `call_ended` holds it whole. A
-// piece of streaming text names only its run, by RPH's own id for it: where it goes is where its run's
-// records go, each run's first record coming before any piece of it. Every record is given, as it comes,
-// to the turn's runs (`spans.ts`) and to the rows of the model calls (`usage.ts`), neither of which it
-// waits for.
+// RPE's trace port (`TracePort` in `rp-harness/contract`): every record RPH emits goes synchronously to RPE's stores
+// (`spans.ts`, `usage.ts`, `ledger.ts`, `characters`), while live trace and delta delivery to `LiveHub` (on the chat
+// the run plays in, or `LIVE_JOBS` for a no-chat job) and reading stored trace records and agent traffic come from
+// `harness.watches` (`WatchesApi`). Durable runs (`durable !== false`) no longer write `trace.jsonl`; an earlier build's
+// `trace.jsonl` on disk is still read when `watches` has no records for a run, and non-durable runs (`seat: false`) keep
+// `trace.jsonl` so pre-restart runs stay readable across a harness restart.
 
 import { appendFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import type { AgentRef, JsonValue, Log, RunScope, ToolContent, TraceDelta, TracePort, TraceRecord } from "rp-harness/contract";
+import type { AgentRef, JsonValue, Log, RunScope, TraceDelta, TracePort, TraceRecord, WatchesApi, WatchSubscription } from "rp-harness/contract";
 import { LIVE_JOBS, type LiveHub } from "../app";
 import { isRecord } from "../shared/json";
-import { type CharacterCalls, type TreeFiles, TURN_TRACE, TURN_TRANSCRIPTS } from "../tree";
+import { type CharacterCalls, type TreeFiles, TURN_TRACE } from "../tree";
 import type { RunTimes } from "./spans";
 import type { TurnLedgerStore } from "./ledger";
 import type { CallRows } from "./usage";
 
-/** A transcript's line as RPH writes it (`{"at":…,"type":"message"|"call"|"result",…}`), found by its time, its type and its call: a message by the call's number, a tool call and its result by the model's id for the call. */
-type Lines = ReadonlyMap<string, Record<string, unknown>>;
-const lineKey = (at: number, type: "message" | "call" | "result", call: number | string): string => `${at} ${type} ${call}`;
-const NO_LINES: Lines = new Map();
-
-/** An agent's transcript in `transcripts/`, as RPH names it: `<definition>-<handle>.jsonl`, any character but a letter, a digit, `_` or `-` made a `-`. */
-const transcriptName = (agent: AgentRef): string => `${`${agent.definition}-${agent.id}`.replace(/[^A-Za-z0-9_-]/g, "-")}.jsonl`;
-
-/** A record of an agent's traffic, whose words its transcript holds. */
+/** A record of an agent's traffic, whose payload live/durable storage holds. */
 const isTraffic = (record: TraceRecord): record is TraceRecord & { agent: AgentRef } =>
   record.agent !== undefined && (record.event.kind === "call_ended" || record.event.kind === "tool_started" || record.event.kind === "tool_ended");
 
@@ -53,79 +38,68 @@ async function readLines(folder: string, name: string, takes: (row: Record<strin
       unreadable++;
     }
   }
-  if (unreadable > 0) log.warn("Lines of a turn's trace or of an agent's transcript could not be read and were left out of the turn's trace.", { file: name, lines: unreadable });
+  if (unreadable > 0) log.warn("Lines of a turn's trace could not be read and were left out of the turn's trace.", { file: name, lines: unreadable });
   return rows;
 }
 
-/** An agent's transcript, each line by its time, its type and its call. */
-async function transcriptLines(folder: string, name: string, log: Log): Promise<Lines> {
-  const lines = new Map<string, Record<string, unknown>>();
-  const rows = await readLines(folder, `${TURN_TRANSCRIPTS}/${name}`, (row) => typeof row.at === "number" && typeof row.type === "string", log);
-  for (const row of rows) {
-    const at = row.at as number;
-    if (row.type === "message" && typeof row.call === "number") lines.set(lineKey(at, "message", row.call), row);
-    else if ((row.type === "call" || row.type === "result") && typeof row.callId === "string") lines.set(lineKey(at, row.type, row.callId), row);
-  }
-  return lines;
-}
-
-/** A record as RPE keeps it: a message, a tool call or a result without what its agent's transcript holds (the text, the thinking, the arguments, what the model was shown); any other whole. */
-function withoutTraffic(record: TraceRecord): unknown {
+/** A record with its traffic stripped to empty placeholders (`kept` / earlier-build `trace.jsonl` without transcripts). */
+function withoutTraffic(record: TraceRecord): TraceRecord {
   if (!isTraffic(record)) return record;
   const { event } = record;
   switch (event.kind) {
     case "call_ended": {
-      const { text: _text, thinking: _thinking, toolCalls, ...rest } = event;
-      return { ...record, event: { ...rest, toolCalls: toolCalls.map(({ args: _args, ...call }) => call) } };
+      const { thinking: _thinking, ...rest } = event;
+      return {
+        ...record,
+        event: {
+          ...rest,
+          text: "",
+          toolCalls: event.toolCalls.map((call) => ({ ...call, args: null as JsonValue })),
+        },
+      };
     }
-    case "tool_started": {
-      const { args: _args, ...rest } = event;
-      return { ...record, event: rest };
-    }
+    case "tool_started":
+      return { ...record, event: { ...event, args: null as JsonValue } };
     case "tool_ended": {
       const { content: _content, reports: _reports, error: _error, ...result } = event.result;
-      return { ...record, event: { ...event, result } };
+      return { ...record, event: { ...event, result: { ...result, content: [] } } };
     }
     default:
       return record;
   }
 }
 
-/** A kept record of an agent's traffic with what its transcript's line holds read back in; what no line holds (its write failed, or has not landed) is left empty. */
-function withTraffic(record: TraceRecord, lines: Lines): TraceRecord {
+/**
+ * Normalizes an earlier build's `trace.jsonl` record (whose `withoutTraffic` omitted `text`, `args`, `content`)
+ * so its shape matches `TraceRecord` without reading RPH's transcript files.
+ */
+function normalizeLegacyTraffic(record: TraceRecord): TraceRecord {
+  if (!isTraffic(record)) return record;
   const { event } = record;
   switch (event.kind) {
-    case "call_ended": {
-      const line = lines.get(lineKey(record.at, "message", event.call));
-      const args = new Map<unknown, unknown>((Array.isArray(line?.toolCalls) ? line.toolCalls : []).filter(isRecord).map((call) => [call.id, call.args]));
+    case "call_ended":
       return {
         ...record,
         event: {
           ...event,
-          text: typeof line?.text === "string" ? line.text : "",
-          ...(typeof line?.thinking === "string" ? { thinking: line.thinking } : {}),
-          toolCalls: event.toolCalls.map((call) => ({ ...call, args: (args.get(call.id) ?? null) as JsonValue })),
+          text: typeof event.text === "string" ? event.text : "",
+          ...(typeof event.thinking === "string" ? { thinking: event.thinking } : {}),
+          toolCalls: event.toolCalls.map((call) => ({ ...call, args: (call.args !== undefined ? call.args : null) as JsonValue })),
         },
       };
-    }
     case "tool_started":
-      return { ...record, event: { ...event, args: (lines.get(lineKey(record.at, "call", event.callId))?.args ?? null) as JsonValue } };
-    case "tool_ended": {
-      const result = lines.get(lineKey(record.at, "result", event.callId))?.result;
-      const shown = isRecord(result) ? result : {};
+      return { ...record, event: { ...event, args: (event.args !== undefined ? event.args : null) as JsonValue } };
+    case "tool_ended":
       return {
         ...record,
         event: {
           ...event,
           result: {
             ...event.result,
-            content: Array.isArray(shown.content) ? (shown.content as ToolContent[]) : [],
-            ...(Array.isArray(shown.reports) ? { reports: shown.reports as string[] } : {}),
-            ...(shown.error === true ? { error: true as const } : {}),
+            content: Array.isArray(event.result.content) ? event.result.content : [],
           },
         },
       };
-    }
     default:
       return record;
   }
@@ -142,17 +116,20 @@ export interface TraceDeps {
   calls: Pick<CallRows, "record">;
   /** The turn ledger, given every record as it comes (`ledger.ts`). Absent in unit tests of the trace alone. */
   ledger?: Pick<TurnLedgerStore, "record">;
+  /** Whether runs are backed by durable seats (`true` by default). When `false`, writes `trace.jsonl` so pre-restart runs stay readable. */
+  durable?: boolean;
   log: Log;
 }
 
 export interface TurnTrace extends TracePort {
-  /** Every record kept for a scope's turn so far (for a scope of no turn, its session's: a job's), in the order RPH gave them. */
-  records(scope: RunScope): Promise<TraceRecord[]>;
-  /**
-   * The same records without what the transcripts hold: a call's text and thinking, a tool call's arguments and what a result showed
-   * are left empty, and no transcript is read. For a count of what ran, which needs none of them.
-   */
-  kept(scope: RunScope): Promise<TraceRecord[]>;
+  /** Attaches the harness's `WatchesApi` so live trace/delta events flow through `watchTrace` and reads query durable seat storage. */
+  attachWatches(watches: WatchesApi, owner?: string | null, findRuns?: (scope: RunScope) => Promise<string[]>): void;
+  /** Stops all active `watchTrace` subscriptions. */
+  close(): Promise<void>;
+  /** Every record kept for a scope's turn so far (for a scope of no turn, its session's: a job's, or the named `run`), in order. */
+  records(scope: RunScope, run?: string): Promise<TraceRecord[]>;
+  /** The same records without agent traffic payloads, for usage/window accounting. */
+  kept(scope: RunScope, run?: string): Promise<TraceRecord[]>;
   /** What the trace holds now: the turn folders it writes to, the runs it follows, and its writes not yet landed. */
   held(): { folders: number; runs: number; writes: number };
 }
@@ -202,13 +179,20 @@ export function resumedLogWords(event: Resumed, resumes: RunResumes | undefined)
 export function turnTrace(deps: TraceDeps): TurnTrace {
   /**
    * Each folder records are being written to, by its scope: kept while a run's records go there or an append to it is not settled, then
-   * let go, so nothing is held for a turn whose run has ended. A past turn's folder is looked up again when it is read.
+   * let go, so nothing is held for a turn whose run has ended. Only used when `durable === false` or no `WatchesApi` is attached.
    */
   const open = new Map<string, Open>();
   const going = new Map<string, { to: string; key: string }>();
   /** What each run going on that resumes a stopped one said of it in its `run_started`, by RPH's id for it, until its `resumed` is told. */
   const resuming = new Map<string, RunResumes>();
   const pending = new Set<Promise<unknown>>();
+
+  let activeWatches: WatchesApi | null = null;
+  let resolveRuns: ((scope: RunScope) => Promise<string[]>) | null = null;
+  let closed = false;
+  const userWatches = new Map<string, { sub: WatchSubscription | null; seenSeq: Map<string, number>; active: boolean }>();
+  const attaching = new Set<Promise<unknown>>();
+  const startedWhileAttaching = new Set<string>();
 
   const keyOf = (scope: RunScope): string => JSON.stringify([scope.user, scope.chat ?? null, scope.session, scope.turn ?? null]);
   const lookup = (scope: RunScope): Promise<string | null> => (scope.turn === undefined ? deps.files.sessionDisk(scope) : deps.files.turnDisk(scope));
@@ -222,18 +206,18 @@ export function turnTrace(deps: TraceDeps): TurnTrace {
    * record about no agent is no run's (the host's word: a session's change, a session-close hook), never started or ended: nothing
    * is held for it.
    */
-  const follow = (record: TraceRecord, to: string, key: string, at: Open): void => {
+  const follow = (record: TraceRecord, to: string, key: string, at?: Open): void => {
     if (record.agent === undefined) return;
     const { event } = record;
     const ended = event.kind === "run_ended" ? record.run : event.kind === "job" && event.job.ended !== undefined ? event.job.id : null;
     if (ended === null) {
       going.set(record.run, { to, key });
-      at.runs.add(record.run);
+      at?.runs.add(record.run);
       return;
     }
     const was = going.get(ended);
     going.delete(ended);
-    at.runs.delete(ended);
+    at?.runs.delete(ended);
     if (was !== undefined && was.key !== key) {
       open.get(was.key)?.runs.delete(ended);
       release(was.key);
@@ -259,16 +243,173 @@ export function turnTrace(deps: TraceDeps): TurnTrace {
     void done.finally(() => pending.delete(done));
   };
 
-  /** The records kept for a scope so far as its folder's file holds them, without their traffic, once every append has landed; null where the scope has no folder yet. */
-  const keptIn = async (scope: RunScope): Promise<{ folder: string; kept: TraceRecord[] } | null> => {
+  const publishRecord = (record: TraceRecord, seenSeq: Map<string, number>): void => {
+    const floor = seenSeq.get(record.run) ?? 0;
+    if (record.seq <= floor) return;
+    seenSeq.set(record.run, record.seq);
+    deps.live.publish(record.scope.chat ?? LIVE_JOBS, { kind: "trace", data: record });
+  };
+
+  const subscribeUser = (user: string, after?: Readonly<Record<string, number>>): void => {
+    const watches = activeWatches;
+    if (watches === null || closed) return;
+    let entry = userWatches.get(user);
+    if (entry === undefined) {
+      entry = { sub: null, seenSeq: new Map(), active: true };
+      userWatches.set(user, entry);
+    } else if (!entry.active) {
+      return;
+    }
+    if (after !== undefined) {
+      for (const [run, seq] of Object.entries(after)) {
+        entry.seenSeq.set(run, Math.max(entry.seenSeq.get(run) ?? 0, seq));
+      }
+    }
+
+    let attached = false;
+    const replayed: TraceRecord[] = [];
+    const current = entry;
+
+    const task = watches
+      .watchTrace(
+        { user, ...(after !== undefined ? { after } : {}) },
+        (item) => {
+          if (closed || !current.active) return;
+          if (item.type === "cut") {
+            current.sub = null;
+            deps.log.warn("RPE's watch on RPH live trace was cut off after falling behind; re-attaching from last seen sequences.", { user, behind: item.behind });
+            subscribeUser(user, Object.fromEntries(current.seenSeq));
+            return;
+          }
+          if (item.type === "delta") {
+            deps.live.publish(item.scope.chat ?? LIVE_JOBS, { kind: "delta", data: item.delta });
+            return;
+          }
+          if (!attached) {
+            replayed.push(item.record);
+            return;
+          }
+          publishRecord(item.record, current.seenSeq);
+        },
+      )
+      .then((sub) => {
+        if (closed || !current.active) {
+          void sub.stop();
+          return;
+        }
+        current.sub = sub;
+        attached = true;
+        // Skip historical already-ended runs during initial replay unless their run started while attaching lazily.
+        const endedRuns = new Set<string>();
+        for (const r of replayed) {
+          if (r.event.kind === "run_ended" || (r.event.kind === "job" && r.event.job.ended !== undefined)) {
+            endedRuns.add(r.run);
+          }
+        }
+        for (const r of replayed) {
+          if (after === undefined && endedRuns.has(r.run) && !startedWhileAttaching.has(r.run)) {
+            current.seenSeq.set(r.run, Math.max(current.seenSeq.get(r.run) ?? 0, r.seq));
+            continue;
+          }
+          publishRecord(r, current.seenSeq);
+        }
+        startedWhileAttaching.clear();
+      })
+      .catch((error: unknown) => {
+        if (!closed && current.active) {
+          deps.log.warn("Could not subscribe to RPH trace watch.", { user, error: error instanceof Error ? error.message : String(error) });
+        }
+      });
+    attaching.add(task);
+    void task.finally(() => attaching.delete(task));
+  };
+
+  /** The records kept for a scope so far as its folder's `trace.jsonl` holds them, once every append has landed; null where the scope has no folder yet. */
+  const keptIn = async (scope: RunScope): Promise<TraceRecord[] | null> => {
     while (pending.size > 0) await Promise.allSettled([...pending]);
     const folder = await (open.get(keyOf(scope))?.folder ?? lookup(scope));
-    // No folder, or no record kept yet: the run has not begun.
     if (folder === null) return null;
-    return { folder, kept: (await readLines(folder, TURN_TRACE, (row) => typeof row.seq === "number" && isRecord(row.event), deps.log)) as unknown as TraceRecord[] };
+    return (await readLines(folder, TURN_TRACE, (row) => typeof row.seq === "number" && isRecord(row.event), deps.log)) as unknown as TraceRecord[];
+  };
+
+  const readTrace = async (scope: RunScope, traffic: boolean, run?: string): Promise<TraceRecord[]> => {
+    const watches = activeWatches;
+    let fromWatches: TraceRecord[] = [];
+    if (watches !== null) {
+      if (run !== undefined) {
+        fromWatches = await watches.runRecords(
+          scope.user,
+          { ...(scope.chat !== undefined ? { chat: scope.chat } : {}), ...(scope.session !== undefined ? { session: scope.session } : {}), run },
+          { traffic },
+        );
+      } else if (scope.turn !== undefined && scope.chat !== undefined) {
+        fromWatches = await watches.turnRecords(
+          { user: scope.user, chat: scope.chat, ...(scope.session !== undefined ? { session: scope.session } : {}), turn: scope.turn },
+          { traffic },
+        );
+      } else {
+        const discovered = resolveRuns === null ? [] : await resolveRuns(scope).catch(() => []);
+        if (discovered.length > 0) {
+          const all = await Promise.all(
+            discovered.map((id) =>
+              watches.runRecords(
+                scope.user,
+                { ...(scope.chat !== undefined ? { chat: scope.chat } : {}), ...(scope.session !== undefined ? { session: scope.session } : {}), run: id },
+                { traffic },
+              ),
+            ),
+          );
+          fromWatches = all.flat().sort((a, b) => a.at - b.at || a.seq - b.seq);
+        } else {
+          const snap: TraceRecord[] = [];
+          const sub = await watches.watchTrace(
+            {
+              user: scope.user,
+              ...(scope.chat !== undefined ? { chat: scope.chat } : {}),
+              ...(scope.session !== undefined ? { session: scope.session } : {}),
+            },
+            (item) => {
+              if (item.type === "event") snap.push(traffic ? item.record : withoutTraffic(item.record));
+            },
+          );
+          await sub.stop();
+          fromWatches = snap;
+        }
+      }
+    }
+
+    const coveredRuns = new Set(fromWatches.map((r) => r.run));
+    const disk = await keptIn(scope);
+    const fromDisk =
+      disk === null
+        ? []
+        : disk
+            .filter((r) => (run === undefined || r.run === run) && !coveredRuns.has(r.run))
+            .map((r) => (traffic ? normalizeLegacyTraffic(r) : withoutTraffic(r)));
+
+    if (fromDisk.length === 0) return fromWatches;
+    if (fromWatches.length === 0) return fromDisk;
+    return [...fromWatches, ...fromDisk].sort((a, b) => a.at - b.at || a.seq - b.seq);
   };
 
   return {
+    attachWatches(watches, owner, findRuns) {
+      activeWatches = watches;
+      resolveRuns = findRuns ?? null;
+      if (typeof owner === "string" && owner.length > 0 && !userWatches.has(owner)) {
+        subscribeUser(owner);
+      }
+    },
+    async close() {
+      closed = true;
+      for (const entry of userWatches.values()) {
+        entry.active = false;
+        const sub = entry.sub;
+        entry.sub = null;
+        if (sub !== null) await sub.stop().catch(() => undefined);
+      }
+      userWatches.clear();
+    },
     event(record) {
       deps.runs.record(record);
       deps.calls.record(record);
@@ -283,42 +424,55 @@ export function turnTrace(deps: TraceDeps): TurnTrace {
         resuming.delete(record.run);
       }
       if (event.kind === "run_ended") resuming.delete(record.run);
+
+      if (activeWatches !== null && !closed && !userWatches.has(scope.user)) {
+        startedWhileAttaching.add(record.run);
+        subscribeUser(scope.user);
+      } else if (attaching.size > 0) {
+        startedWhileAttaching.add(record.run);
+      }
+
       const to = scope.chat ?? LIVE_JOBS;
       const key = keyOf(scope);
-      let at = open.get(key);
-      if (at === undefined) {
-        at = { folder: lookup(scope), tail: Promise.resolve(), runs: new Set(), writes: 0 };
-        open.set(key, at);
+      const writeToDisk = activeWatches === null || deps.durable === false;
+      let at: Open | undefined;
+      if (writeToDisk) {
+        at = open.get(key);
+        if (at === undefined) {
+          at = { folder: lookup(scope), tail: Promise.resolve(), runs: new Set(), writes: 0 };
+          open.set(key, at);
+        }
       }
       follow(record, to, key, at);
-      deps.live.publish(to, { kind: "trace", data: record });
-      keep(record, key, at);
+      if (activeWatches === null) {
+        deps.live.publish(to, { kind: "trace", data: record });
+      }
+      if (writeToDisk && at !== undefined) {
+        keep(record, key, at);
+      }
     },
     delta(delta: TraceDelta) {
       deps.runs.delta(delta);
-      const to = going.get(delta.run)?.to;
-      if (to !== undefined) deps.live.publish(to, { kind: "delta", data: delta });
+      if (activeWatches === null) {
+        const to = going.get(delta.run)?.to;
+        if (to !== undefined) deps.live.publish(to, { kind: "delta", data: delta });
+      }
     },
     async flush() {
-      while (pending.size > 0) await Promise.allSettled([...pending]);
+      while (pending.size > 0 || attaching.size > 0) await Promise.allSettled([...pending, ...attaching]);
+      if (activeWatches !== null && userWatches.size > 0) {
+        // Yield one turn so any microtask-queued `LiveHub` deliveries from `watchTrace` reach `deps.live`.
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      }
     },
     held() {
       return { folders: open.size, runs: going.size, writes: pending.size };
     },
-    async records(scope) {
-      const at = await keptIn(scope);
-      if (at === null) return [];
-      const { folder, kept } = at;
-      // Each agent's transcript the trace's traffic is in, read once.
-      const names = [...new Set(kept.flatMap((record) => (isTraffic(record) ? [transcriptName(record.agent)] : [])))];
-      const transcripts = new Map(await Promise.all(names.map(async (name) => [name, await transcriptLines(folder, name, deps.log)] as const)));
-      return kept
-        .map((record) => (isTraffic(record) ? withTraffic(record, transcripts.get(transcriptName(record.agent)) ?? NO_LINES) : record))
-        .sort((a, b) => a.at - b.at || a.seq - b.seq);
+    async records(scope, run) {
+      return await readTrace(scope, true, run);
     },
-    async kept(scope) {
-      const at = await keptIn(scope);
-      return at === null ? [] : at.kept.map((record) => (isTraffic(record) ? withTraffic(record, NO_LINES) : record)).sort((a, b) => a.at - b.at || a.seq - b.seq);
+    async kept(scope, run) {
+      return await readTrace(scope, false, run);
     },
   };
 }

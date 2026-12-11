@@ -1890,12 +1890,16 @@ export interface JobRow {
   limits?: JobLimits;
 }
 
-/** One job: its record, its run's trace as the live view shows a turn's, what its run spent by agent (null before it spent anything or after the record was let go), and how full each of its agents' windows is while it runs. */
+/** One job: its record, its run's trace as the live view shows a turn's, what its run spent by agent (null before it spent anything or after the record was let go), how full each of its agents' windows is while it runs, and live wait/retry/task state from the harness's watches. */
 export interface JobShownReply {
   job: JobView;
   trace: TraceRecord[];
   usage: RunUsage | null;
   windows: { agent: AgentRef; gauge: WindowGauge }[];
+  waiting?: RunWait;
+  waits?: WaitView[];
+  live?: LiveWatchSummary;
+  tasks?: TaskGraphNodeSummary[];
 }
 
 /** A job he starts: the agent definition it runs as, what it is to do, what it is given by name, and limits of its own. */
@@ -2348,6 +2352,14 @@ export interface LiveMissed {
   to: number;
 }
 
+/** Runs currently live or waiting (including `RunView.waiting` on carry/held), recorded waits across restarts, and current `watchLive` / `watchTaskGraph` summaries. */
+export interface LiveRunsReply {
+  runs: RunView[];
+  waits: WaitView[];
+  live: LiveWatchSummary[];
+  tasks: TaskGraphNodeSummary[];
+}
+
 /** The chat's standing sessions, in the order the harness lists them. */
 export interface LiveSessions {
   sessions: StandingShown[];
@@ -2364,6 +2376,14 @@ export interface LiveTell {
 /** What became of his words: at-work, heard at the session's next request; inbox, taken at its next stretch; woken, a stretch began for them; window, said into the window; null where to names no standing session and no window. */
 export interface LiveTold {
   became: "at-work" | "inbox" | "woken" | "window" | null;
+}
+
+/** Compact snapshot of a conversation's `pi.live` document from `harness.watches.watchLive`, including retry backoff, waiting/active tool slots, and newest run failure. */
+export interface LiveWatchSummary {
+  run: string;
+  retry?: { attempt: number; at: number; error: string };
+  tools: ({ callId: string; name: string; status: "pending" | "running" | "sleeping" | "waiting" | "done" })[];
+  failure?: { taskId: number; reason: string; detail?: string };
 }
 
 /** Where RPH found each slice of the preset's map in a turn's prompt: each slice's marker, kind, places and length; the text that belongs to no slice; the notices of what changed since the turn before; and how much of the prompt's front stayed the same. */
@@ -4014,6 +4034,21 @@ export interface RunUsage {
   operations?: { operation: AgentOperation; usage: Usage }[];
 }
 
+/** A run currently live in RPH: its scope, kind, agents, start time, hold state, working standing sessions, and what it waits on while carry or database access settles. */
+export interface RunView {
+  run: string;
+  scope: RunScope;
+  what: "turn" | "job" | "talk" | "stretch";
+  agents: AgentRef[];
+  started: number;
+  held: boolean;
+  sessions: SessionAtWork[];
+  waiting?: RunWait;
+}
+
+/** What a run waits on now: the carry of its chat's earlier databases (`carry`), or another process reading its chat's database (`held`), and since when it waits. */
+export type RunWait = { on: "carry"; since: number; root: string; of: number; done: number; bytes: number } | { on: "held"; since: number };
+
 /** Sampling by its usual names, as a preset sets it; each one absent is the connection's own. */
 export interface Sampling {
   temperature?: number;
@@ -4138,6 +4173,17 @@ export interface Session {
   user: string;
   /** Lumiverse's own session, made by a sign-in by password, handed back; a page need not keep it, since its sign-out ends it. */
   lumiverse?: { token: string; username: string };
+}
+
+/** A standing session working in a run now: its key, agent handle, lane, tier, current state, stretch id, and when its stretch began. */
+export interface SessionAtWork {
+  key: string;
+  agent: string;
+  agentLane?: string;
+  tier?: string;
+  state: "working" | "waiting" | "listening" | "paused";
+  stretch: string;
+  since: number;
 }
 
 /** A session he closed: the session as it now stands, the scene of the story record closed with it, and the id of his change that closed the scene, which his Undo takes (both null where the record held no scene open). */
@@ -4570,8 +4616,8 @@ export interface StandingShown {
   live?: true;
   /** The last open of its database that failed, as the code and its data. */
   unkept?: SeatUnkept;
-  /** Where it works now: the run its stretch counts to, its agent there, and whether it works, waits, listens or is held. */
-  atWork?: { run: string; key: string; agent: string; agentLane?: string; tier?: string; state: "working" | "waiting" | "listening" | "paused"; stretch: string; since: number };
+  /** Where it works now: the run its stretch counts to, its agent there, whether it works, waits, listens or is held, and whether that run waits on carry or another reader. */
+  atWork?: { run: string; key: string; agent: string; agentLane?: string; tier?: string; state: "working" | "waiting" | "listening" | "paused"; stretch: string; since: number; waiting?: RunWait };
 }
 
 /** That RPE answers here, its build, and the address of the Lumiverse it belongs to (null where it is set to none): nothing more, so a client sends a saved sign-in only to its own RPE. */
@@ -5011,8 +5057,8 @@ export interface TalkChangeWords {
   with: number[];
 }
 
-/** One entry of a thread, oldest first: his message (`steer` or `followUp` where it joined the agent's work; `unanswered` where no run took it, stopped before its run took it or with the run failed or cut off first, so the thread's next run takes it first), the agent's answer with its thinking (`error` where it failed or was stopped), or one of its tool calls with its arguments, its answer (empty while it runs), `error` where it failed, the ids of the store's changes it made, which Undo takes, those of them taken back already (an Undo of it, or of another change of the edit or the unit it was made in, which goes with it), and each in its own words. */
-export type TalkEntryShown = { kind: "user"; id: string; at: number; text: string; steer?: true; followUp?: true; unanswered?: true } | { kind: "agent"; id: string; at: number; agent: AgentRef; text: string; thinking?: string; error?: true } | { kind: "tool"; id: string; at: number; agent: AgentRef; call: string; tool: string; arguments: JsonValue; answer: string; error?: true; changes: number[]; undone: number[]; worded: TalkChangeWords[] };
+/** One entry of a thread, oldest first: his message (`steer` or `followUp` where it joined the agent's work; `unanswered` where no run took it, stopped before its run took it or with the run failed or cut off first, so the thread's next run takes it first; `tooLarge` where its size exceeded the window's remaining room), the agent's answer with its thinking (`error` where it failed or was stopped), or one of its tool calls with its arguments, its answer (empty while it runs), `error` where it failed, the ids of the store's changes it made, which Undo takes, those of them taken back already (an Undo of it, or of another change of the edit or the unit it was made in, which goes with it), and each in its own words. */
+export type TalkEntryShown = { kind: "user"; id: string; at: number; text: string; steer?: true; followUp?: true; unanswered?: true; tooLarge?: { size: number; room: number } } | { kind: "agent"; id: string; at: number; agent: AgentRef; text: string; thinking?: string; error?: true } | { kind: "tool"; id: string; at: number; agent: AgentRef; call: string; tool: string; arguments: JsonValue; answer: string; error?: true; changes: number[]; undone: number[]; worded: TalkChangeWords[] };
 
 /** A message to a thread. */
 export interface TalkMessage {
@@ -5069,6 +5115,16 @@ export interface TapReply {
   words: string;
   /** Held for his next message or played now; left out for a tap that manages, an Undo and a time control. */
   asked?: TapAsked;
+}
+
+/** One task node from `harness.watches.watchTaskGraph`, showing helper/sub-task execution state after a restart or late join. */
+export interface TaskGraphNodeSummary {
+  id: number;
+  kind: string;
+  status: "pending" | "running" | "waiting" | "sleeping" | "completing";
+  phase?: string;
+  owner?: number;
+  blocked?: "missing_task" | "task_too_old" | "migration_failed";
 }
 
 /** The tidy's last run by itself: when, how many files and bytes it took, and what it took by kind of place (none, where nothing was due). */
@@ -5319,10 +5375,16 @@ export interface TurnLedgerReply {
   promises: LedgerPromise[];
 }
 
-/** Whether a turn runs now, and whether his pause holds its run. */
+/** Whether a turn runs now, whether his pause holds its run, any carry/held wait on the run, recorded wait reasons (including post-restart `taken-up`, approval, and tool waits), active `watchLive` state (retry/tool slots), task graph nodes, and whether a post-restart run is parked or has resumable work. */
 export interface TurnLiveState {
   running: boolean;
   paused: boolean;
+  waiting?: RunWait | null;
+  waits?: WaitView[];
+  live?: LiveWatchSummary | null;
+  tasks?: TaskGraphNodeSummary[];
+  parked?: boolean;
+  resumable?: boolean;
 }
 
 /** The lore Lumiverse activated for a turn's prompt, in the order the turn's tag lists it; none for a turn RPE holds no tag for. */
@@ -5741,6 +5803,19 @@ export interface VersionedFilesReply {
 
 /** One thing waiting on the user, by what it is, each with its press and whether it is done: his GUIDANCE.md, his own agents (with the pins carried for each and the tools it names that no longer exist) and skills, a model choice with no match, a paused chat's question, a staged change, a chat's chips and rollback, the filing, a file no row names, a pin carried for the Author, a text set apart. */
 export type WaitingOnUser = { kind: "guidance"; path: string; done: boolean } | { kind: "agent"; id: string; path: string; done: boolean; pins: string[]; deadTools: string[] } | { kind: "skill"; id: string; path: string; done: boolean } | { kind: "connection"; where: string; connection: string; agent: string | null; path: string | null; done: boolean } | { kind: "paused"; chat: string; questions: number; answered: "keep" | "discard" | null; done: boolean } | { kind: "staged"; chat: string; staged: number; done: boolean } | { kind: "chat"; chat: string; chips: number; reviewCards: number; rollback: boolean; done: boolean } | { kind: "filing"; chat: string; characters: number; notes: boolean; done: boolean } | { kind: "row"; path: string; done: boolean } | { kind: "pin"; file: string; role: string; done: boolean } | { kind: "text"; id: string; reason: string; missing: string[]; path: string; done: boolean };
+
+/** What a run or call waits on before its next step: restart recovery (`taken-up`), pause/job hold (`hold`), chat concurrency slot (`place`), tool or helper answer (`answer`), or user approval (`approval`). */
+export type WaitOn = { on: "taken-up" } | { on: "hold"; reason: "paused" | "all" | "asking" } | { on: "place" } | { on: "answer"; call: string; tool: string; from: string[] } | { on: "approval"; call: string; id: string };
+
+/** A run or call currently waiting as recorded by RPH, including across restarts. */
+export interface WaitView {
+  run: string;
+  scope: RunScope;
+  what: "turn" | "job" | "talk" | "stretch";
+  agent: AgentRef;
+  wait: WaitOn;
+  since: number;
+}
 
 /** The web search provider he sets: its address (null takes it away and web_search is off), and a key for it (left out: the kept key stays only if the address is the same; null: no key). */
 export interface WebProviderSet {
@@ -8624,6 +8699,16 @@ export interface ApiRoutes {
     query: Record<string, never>;
     body: { off?: boolean; held?: boolean };
     reply: JobSwitchesReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** The runs currently live (with carry/held waiting states), active waits (including post-restart `taken-up`, approval, and tool waits), and `watchLive` / `watchTaskGraph` summaries. */
+  "GET /api/v1/live/runs": {
+    params: Record<string, never>;
+    query: { chat?: string };
+    body: undefined;
+    reply: LiveRunsReply;
     paged: false;
     long: false;
     joined: false;

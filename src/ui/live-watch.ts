@@ -265,7 +265,7 @@ function watch(client: RpeClient, chat: string | null, only: string | null, time
       // RPE lists jobs of every chat or of one: the jobs of no chat are picked from among every chat's. Those going on (running, or held
       // for his word) in one read, and the newest in another; the newest of no chat is looked for among as many as the page keeps runs.
       const lists = await Promise.all([
-        walk(client, "GET /api/v1/jobs", {}, { query: { ...of, state: "running,asking" } }),
+        walk(client, "GET /api/v1/jobs", {}, { query: { ...of, state: "queued,held,running,asking,interrupted" } }),
         client.call("GET /api/v1/jobs", {}, { query: { ...of, limit: chat === null ? limits().keepRuns : 1 } }).then((page) => page.items),
       ]);
       const [going = [], newest = []] = lists.map((jobs) => (chat === null ? jobs.filter((job) => job.scope.chat === undefined) : jobs));
