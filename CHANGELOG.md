@@ -2,6 +2,15 @@
 
 What each published build of RPE added, changed and mended, newest first, in the terms of someone who plays with it. A build's number is `A.B.C.D.aa`: series, release, build and patch. Each entry names the build of the harness (RPH) it carries, and what to know before you press Update.
 
+## 3.2.2.4.02 (patch of "Drogo", alpha), 11 Dec 2026
+
+Carries RPH 1.2.2.4.11, a patch of "Michel Delving". Supersedes `3.2.2.4.01` with its source tag aligned across both repositories (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below).
+
+**Mended**
+
+- **Organization links on promised entities** now check `acts_for` (the organization pack's representation relation) alongside `member_of`, `employed_by`, `leads` and `owns` when judging whether a promised person's organization ties are already recorded.
+- **Publishing a cut** pushes the source repository before the install repository so a refused source check leaves both repositories unpushed.
+
 ## 3.2.2.4.01 (patch of "Drogo", alpha), 11 Dec 2026
 
 Carries RPH 1.2.2.4.11, a patch of "Michel Delving".
