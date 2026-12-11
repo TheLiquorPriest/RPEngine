@@ -7,7 +7,7 @@
 // level from the next turn.
 
 import { STORE_DEFAULTS } from "./store";
-import { WORLD_STATE_DEFAULTS } from "./world-state";
+import { BUILD_FURTHER_MODES, WORLD_STATE_DEFAULTS } from "./world-state";
 import { STATE_SEARCH_DEFAULTS } from "./search";
 import { WORLD_DOCS_DEFAULTS } from "./worlds";
 
@@ -40,6 +40,15 @@ export const WORLD_STATE_SETTING_DEFS = {
   spotSmall: { key: "worldState.spotSmall", default: WORLD_STATE_DEFAULTS.spotSmall, takes: { type: "text" }, perConnection: false, name: "A small spot's grid", about: "The squares, wide by deep, of the grid that is laid for a place asked for as small and given no size of its own.", effect: "turn" },
   spotMedium: { key: "worldState.spotMedium", default: WORLD_STATE_DEFAULTS.spotMedium, takes: { type: "text" }, perConnection: false, name: "A medium spot's grid", about: "The squares, wide by deep, of the grid that is laid for a place asked for as medium and given no size of its own.", effect: "turn" },
   spotLarge: { key: "worldState.spotLarge", default: WORLD_STATE_DEFAULTS.spotLarge, takes: { type: "text" }, perConnection: false, name: "A large spot's grid", about: "The squares, wide by deep, of the grid that is laid for a place asked for as large and given no size of its own.", effect: "turn" },
+  buildFurther: {
+    key: "worldState.buildFurther",
+    default: WORLD_STATE_DEFAULTS.buildFurther,
+    takes: { type: "oneOf", values: BUILD_FURTHER_MODES },
+    perConnection: false,
+    name: "Building places further",
+    about: "Which places are built past what a moment needed, in the background and outside any turn: the rooms beyond the one played in, what is kept there and who keeps it, what lies around it. weighed: the Clerk weighs each place against where the story is going. all: every place the story has played in. asked: none until you press Build further on the World page. Building further only adds: it never moves anyone or anything a turn placed.",
+    effect: "turn",
+  },
 } as const satisfies Record<keyof typeof WORLD_STATE_DEFAULTS, object>;
 
 /** The world documents' (`storedWorlds`), read once for every chat: the revisions held in memory. */

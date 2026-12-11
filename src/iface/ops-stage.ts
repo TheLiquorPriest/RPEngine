@@ -35,7 +35,7 @@ import { layForPlace, plainRows } from "./map/lay";
 import { beside, inZone } from "./map/moves";
 import { positionEvent, whereEvent } from "./map/record";
 import { layersAt, squareGiven } from "./map/words";
-import { find, isUnread, notAs, notOneOf, type OpContext, type OpDef, refusedAs, textArg, type Unread, unknownFields } from "./ops";
+import { find, isUnread, notAs, notOneOf, type OpContext, type OpDef, protectedByBuildFurther, refusedAs, textArg, type Unread, unknownFields } from "./ops";
 import { moveTo, putOnSupport, putPerson, putThing } from "./ops-things";
 import { timeFrom } from "./ops-time";
 import { isFound, type Reading } from "./reading";
@@ -592,6 +592,8 @@ export const STAGE_OP: OpDef = {
           }
           const eid = found.id;
           const ename = own(w.state.entities, eid)?.name ?? found.name;
+          const guarded = protectedByBuildFurther(o, eid);
+          if (guarded) return guarded;
 
           // Move into vehicle or place as needed.
           if (isVehicle) {

@@ -47,7 +47,7 @@ import { replyRoutes } from "./replies";
 import { stateRoutes } from "./state-routes";
 import { talkRoutes } from "./talk-routes";
 import { worldRoutes } from "./world-routes";
-import { type ChangeView, chatsReply, fileReply, folderReply, goOnAsk, goOnReply, haltedReply, letGoReply, nextMessageAnswerAsk, nextMessageAnswerReply, nextMessageReply, pieceTraceReply, requestReply, type RunView, settleReply, stopReply, type TurnFileEntry, turnLedgerReply, turnReply, turnsReply, valuesShown, wholeFilesAnswerBody, wholeFilesAnswerReply, wholeFilesWaitingReply, worldReply } from "./shapes";
+import { type ChangeView, chatsReply, fileReply, folderReply, goOnAsk, goOnReply, haltedReply, letGoReply, nextMessageAnswerAsk, nextMessageAnswerReply, nextMessageReply, pieceTraceReply, requestReply, type RunView, settleReply, stopReply, strikeFaultReply, type TurnFileEntry, turnLedgerReply, turnReply, turnsReply, valuesShown, wholeFilesAnswerBody, wholeFilesAnswerReply, wholeFilesWaitingReply, worldReply } from "./shapes";
 import { turnWholeFiles } from "./whole-files";
 import { haltedShownOf } from "./resume";
 import { realitiesHeld, realitiesShown, stateIn } from "../play/realities";
@@ -576,6 +576,13 @@ export function turnOps(deps: TurnRoutesDeps) {
       turnOf(user, chat, turn);
       return await turns.ledger.read(user, chat, turn);
     },
+    /** Strikes one `friction` fault line from `turn`'s ledger on the user's word (§4.11, task 4.70 (c)). */
+    async strikeFault(user: string, chat: string, turn: string, faultId: string) {
+      turnOf(user, chat, turn);
+      const struck = await turns.ledger.strikeFriction(user, turn, faultId);
+      if (!struck) throw new RouteError(404, `Turn ${turn} has no engine fault ${faultId}.`);
+      return { struck, fault: faultId };
+    },
     /** One piece's trace records alone, read on demand by piece id (4.56 (e)). */
     async pieceTrace(user: string, chat: string, turn: string, pieceId: string) {
       const r = turnOf(user, chat, turn);
@@ -671,10 +678,20 @@ export function turnRoutes(deps: TurnRoutesDeps) {
       path: "/api/v1/chats/:chat/turns/:turn/ledger",
       access: "page",
       group: "turns",
-      does: "One turn's structured ledger alone, with no trace embedded: message, outline from `turn.outlineWindow`, pieces tagged with the turn, deduplicated usage, inter-session speech, reply parts, beat hours and spots, owed items resolved against the chat's path, and promises read from the store.",
+      does: "One turn's structured ledger alone, with no trace embedded: message, outline from `turn.outlineWindow`, pieces tagged with the turn, deduplicated usage, inter-session speech, reply parts, beat hours and spots, owed items resolved against the chat's path, promises read from the store, and engine fault lines.",
       reply: turnLedgerReply,
       joined: true,
       handle: ({ user, params }) => ops.ledger(user, params.chat, params.turn),
+    }),
+    route({
+      method: "POST",
+      path: "/api/v1/chats/:chat/turns/:turn/faults/:fault/strike",
+      access: "page",
+      group: "turns",
+      does: "Strikes one engine fault line recorded via `friction` from a turn's ledger on the user's word.",
+      reply: strikeFaultReply,
+      joined: true,
+      handle: ({ user, params }) => ops.strikeFault(user, params.chat, params.turn, params.fault),
     }),
     route({
       method: "GET",

@@ -26,7 +26,7 @@ import { type QuestListed, Reading } from "../iface/reading";
 import { indexedSearch } from "../iface/search";
 import { textOf } from "../iface/texts";
 import { livePromiseOf, promiseOf } from "../places";
-import { type ChangeRow, JoinedTurnError, scenePlaceOf, STORE_OPS, type Store, timeDue, type TreeView, type UserStore } from "../store";
+import { BUILD_FURTHER_MODES, type ChangeRow, JoinedTurnError, scenePlaceOf, STORE_OPS, type Store, timeDue, type TreeView, type UserStore } from "../store";
 import { aboutOf, eventOf } from "../store/fold";
 import { readingOf, thingOf } from "../store/search";
 import { jobRowOf } from "./jobs";
@@ -198,6 +198,94 @@ const checkBooksReply = shape.named(
       wrongAccountCharges: shape.list(bookFindingCharge),
       outsidePayers: shape.list(bookFindingOutside),
     }),
+  }),
+);
+
+const worldPromiseItem = shape.named(
+  "WorldPromiseShown",
+  "One outstanding Promise on the World page ('Promised, and not yet built'): what it is, what is settled and owed, which turn made it, when it was promised, who stands in or on it now, and any begun/confirm/failure status.",
+  shape.object({
+    ref: T,
+    id: T,
+    name: T,
+    what: T,
+    settled: shape.list(T),
+    owed: shape.list(T),
+    turn: T,
+    n: N,
+    at: N,
+    stands: shape.list(T),
+    begun: shape.yesNo(),
+    waitingConfirm: shape.yesNo(),
+    error: opt(T),
+  }),
+);
+
+const worldPromisesReply = shape.named(
+  "WorldPromisesReply",
+  "The chat's outstanding Promises, oldest first, for the World page's 'Promised, and not yet built' list.",
+  shape.object({ promises: shape.list(worldPromiseItem) }),
+);
+
+const deliverPromisesAsk = shape.object({
+  name: opt(shape.text({ blank: false }), "The promised thing, by name, id, or tree ref. Leave out with `all: true`."),
+  all: opt(shape.yesNo(), "`true`: deliver every outstanding Promise, oldest first."),
+});
+
+const deliverPromisesReply = shape.named(
+  "DeliverPromisesReply",
+  "The Clerk `for: \"deliver\"` job(s) started for one or all outstanding Promises on the World page.",
+  shape.object({
+    jobs: shape.list(jobRow),
+    promises: shape.list(shape.object({ ref: T, id: T, name: T })),
+  }),
+);
+
+const buildFurtherPlace = shape.named(
+  "BuildFurtherPlaceShown",
+  "One place that could be built further on the World page ('Could be built further'), with its parent and whether a build-further job is ready, held for an active turn, or running.",
+  shape.object({
+    ref: T,
+    id: T,
+    name: T,
+    parent: nullable(T),
+    parentName: nullable(T),
+    status: shape.oneOf("ready", "held", "running"),
+    heldForTurn: nullable(T),
+    job: nullable(T),
+  }),
+);
+
+const buildFurtherListReply = shape.named(
+  "BuildFurtherListReply",
+  "The chat's places that could be built further and its active `worldState.buildFurther` setting.",
+  shape.object({
+    mode: shape.oneOf(...BUILD_FURTHER_MODES),
+    places: shape.list(buildFurtherPlace),
+  }),
+);
+
+const buildFurtherAsk = shape.object({
+  place: shape.field(shape.text({ blank: false }), "The place to build further, by name, id, or tree ref."),
+});
+
+const startBuildFurtherReply = shape.named(
+  "StartBuildFurtherReply",
+  "Result of pressing Build further on the World page: either the Clerk `for: \"build-further\"` job started, or `held: true` while a turn is currently at play in that place.",
+  shape.object({
+    held: shape.yesNo(),
+    heldForTurn: nullable(T),
+    job: nullable(jobRow),
+    place: shape.object({ ref: T, id: T, name: T }),
+  }),
+);
+
+const leaveBuildFurtherReply = shape.named(
+  "LeaveBuildFurtherReply",
+  "Result of pressing Leave it on a place in 'Could be built further': the place is dismissed from the list.",
+  shape.object({
+    left: shape.yesNo(),
+    place: shape.object({ ref: T, id: T, name: T }),
   }),
 );
 
@@ -393,6 +481,44 @@ export function worldOps(turns: Turns) {
         parties: partyIds,
         findings: { wrongAccountCharges, outsidePayers },
       };
+    },
+    /** Lists the chat's outstanding Promises, oldest first, for the World page's "Promised, and not yet built" (4.70). */
+    listPromises(user: string, chat: string): Infer<typeof worldPromisesReply> {
+      return { promises: turns.buildFurther.listPromises(user, chat) };
+    },
+    /** Starts Clerk `for: "deliver"` job(s) for one named Promise or all outstanding Promises oldest first (4.70). */
+    async deliverPromises(user: string, chat: string, ask: Infer<typeof deliverPromisesAsk>): Promise<Infer<typeof deliverPromisesReply>> {
+      const scope: Scope = { user, chat, session: NO_SESSION };
+      const started = await turns.buildFurther.deliverPromises(user, chat, {
+        ...(ask.name !== undefined ? { name: ask.name } : {}),
+        ...(ask.all !== undefined ? { all: ask.all } : {}),
+        pressed: true,
+      });
+      const shared = readConfig(await portTexts(turns.files, scope), turns.env.log, PAGE_SETTINGS);
+      return {
+        jobs: started.jobs.map((j) => jobRowOf(j, shared)),
+        promises: started.promises,
+      };
+    },
+    /** Lists places that "Could be built further" and the chat's active `worldState.buildFurther` mode (4.70). */
+    async buildFurtherCandidates(user: string, chat: string): Promise<Infer<typeof buildFurtherListReply>> {
+      return await turns.buildFurther.candidates(user, chat);
+    },
+    /** Starts a Clerk `for: "build-further"` job for `place`, or holds it while an active turn plays in that place (4.70). */
+    async startBuildFurther(user: string, chat: string, ask: Infer<typeof buildFurtherAsk>): Promise<Infer<typeof startBuildFurtherReply>> {
+      const scope: Scope = { user, chat, session: NO_SESSION };
+      const res = await turns.buildFurther.startBuildFurther(user, chat, { place: ask.place, pressed: true });
+      const shared = res.job === null ? null : readConfig(await portTexts(turns.files, scope), turns.env.log, PAGE_SETTINGS);
+      return {
+        held: res.held,
+        heldForTurn: res.heldForTurn,
+        job: res.job === null || shared === null ? null : jobRowOf(res.job, shared),
+        place: res.place,
+      };
+    },
+    /** Marks a place as dismissed ("Leave it") so it leaves "Could be built further" (4.70). */
+    async leaveBuildFurther(user: string, chat: string, ask: Infer<typeof buildFurtherAsk>): Promise<Infer<typeof leaveBuildFurtherReply>> {
+      return await turns.buildFurther.leavePlace(user, chat, ask.place);
     },
   };
 }
@@ -595,6 +721,54 @@ export function worldRoutes(turns: Turns) {
       body: checkBooksAsk,
       reply: checkBooksReply,
       handle: async ({ user, params, body }) => await ops.checkBooks(user, params.chat, body),
+    }),
+    route({
+      method: "GET",
+      path: "/api/v1/chats/:chat/world/promises",
+      access: "page",
+      group: "state",
+      does: "Lists the chat's outstanding Promises, oldest first, for the World page's 'Promised, and not yet built' section.",
+      reply: worldPromisesReply,
+      handle: ({ user, params }) => ops.listPromises(user, params.chat),
+    }),
+    route({
+      method: "POST",
+      path: "/api/v1/chats/:chat/world/promises/deliver",
+      access: "page",
+      group: "state",
+      does: "Starts Clerk `for: \"deliver\"` job(s) (tied to no turn, user's own) for one named Promise or all outstanding Promises oldest first, as the World page's Deliver now press does.",
+      body: deliverPromisesAsk,
+      reply: deliverPromisesReply,
+      handle: async ({ user, params, body }) => await ops.deliverPromises(user, params.chat, body),
+    }),
+    route({
+      method: "GET",
+      path: "/api/v1/chats/:chat/world/build-further",
+      access: "page",
+      group: "state",
+      does: "Lists places that could be built further for the World page's 'Could be built further' section, along with the chat's `worldState.buildFurther` setting.",
+      reply: buildFurtherListReply,
+      handle: async ({ user, params }) => await ops.buildFurtherCandidates(user, params.chat),
+    }),
+    route({
+      method: "POST",
+      path: "/api/v1/chats/:chat/world/build-further",
+      access: "page",
+      group: "state",
+      does: "Starts a Clerk `for: \"build-further\"` job for one place (tied to no turn), or holds it until an active turn playing in that place releases its reply.",
+      body: buildFurtherAsk,
+      reply: startBuildFurtherReply,
+      handle: async ({ user, params, body }) => await ops.startBuildFurther(user, params.chat, body),
+    }),
+    route({
+      method: "POST",
+      path: "/api/v1/chats/:chat/world/build-further/leave",
+      access: "page",
+      group: "state",
+      does: "Marks a place dismissed ('Leave it') so it leaves the World page's 'Could be built further' list.",
+      body: buildFurtherAsk,
+      reply: leaveBuildFurtherReply,
+      handle: async ({ user, params, body }) => await ops.leaveBuildFurther(user, params.chat, body),
     }),
   ] as const;
 }

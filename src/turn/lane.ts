@@ -64,6 +64,7 @@ import { StoryRecord } from "../story/record";
 import { HistoryHide } from "../story/hide";
 import { carriedKeysFor, CharacterCalls, type ChatFolders, chatPlacer, CHATS_FOLDER, FileVersions, GeneratedFiles, harnessReads, levelFiles, listWholeFileSplits, NO_CHAT, OwnFiles, promptMapFields, pruneChat, retentionOf, sessionDatabases, splitWholeFile, Tidy, TREE_SETTING_DEFS, TreeChats, type TreeFiles, treeFiles, TreeNotes, TreeSuggestions, turnFolderName } from "../tree";
 import { Approvals } from "./approvals";
+import { BuildFurtherService } from "./build-further";
 import { type EventsDeps, givenViews, ownTo, toldRows, turnEvents } from "./events";
 import { FactsRegistry, turnFacts } from "./facts";
 import { JOB_KIND, jobRowOf } from "./jobs";
@@ -407,6 +408,8 @@ export interface Turns {
   ledger: TurnLedgerStore;
   /** The next-message gate (`next-message.ts`, 4.58 (d)): asks, waits, or stops owed work when a message arrives while work is owed. */
   nextMessage: NextMessageGate;
+  /** Building places further & Promise deliveries with active-turn place hold (`build-further.ts`, 4.70). */
+  buildFurther: BuildFurtherService;
   lore: Lore;
   /** A chat's secrecy settings, as the turn's start records them and the lore's secrecy lane reads them. */
   secretSettings: SecretSettingsFor;
@@ -813,6 +816,21 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     chatSearch: async (s, q) => (await chatNow(s)).search(s, q),
     personPlayed: (at, plays) => lore.personPlayed(at, plays),
   });
+  // Promise delivery and building-further service with active-turn place hold (task 4.70).
+  const buildFurther = new BuildFurtherService({
+    db: app.db,
+    writes: app.writes,
+    store,
+    runs,
+    ledger,
+    files,
+    harness: () => harness,
+    ownJobs,
+    due,
+    nearLook,
+    now: () => clock.now(),
+    log: app.log,
+  });
   // The chat's own tool areas, each with the specs it registers: `hostTools` makes their tools for a chat, `known` names them all.
   type ChatToolsAt = { scope: Scope; texts: ReturnType<typeof guidanceTexts>; wording: Awaited<ReturnType<typeof mapWording>>; settings: Awaited<ReturnType<typeof turnSettings>>; tokens: ReturnType<typeof tokenCount>; receipts: { receipts?: ReturnType<typeof receiptKeeper> }; asked: { approvals?: NonNullable<Environment["approvals"]> } };
   const chatAreas: readonly { specs: readonly { name: string }[]; make: (at: ChatToolsAt) => Promise<HostTool[]> }[] = [
@@ -851,6 +869,9 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
             await ledger.clearDeliveryBegun(user, chat, ref);
             await ledger.clearDeliveryFailure(user, chat, ref);
           },
+          recordFriction: ({ user, turn, surface, needed, instead, by, at }) =>
+            ledger.recordFriction(user, turn, { surface, needed, instead, by, at }),
+          isBuildFurther: ({ user, job }) => buildFurther.isBuildFurtherJob(user, job),
           isOffstage: async ({ user, turn, job, agent }) => {
             if (ledger.isOffstagePiece(user, turn, agent)) return true;
             if (job !== undefined) {
@@ -1046,6 +1067,8 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       const target = job.key ?? job.agent;
       await ledger.recordDeliveryFailure(user, turn, target, job.report?.trim() || "delivery failed");
     },
+    promiseContext: (scope, ref) => buildFurther.renderPromiseContext(scope, ref),
+    buildFurtherContext: (scope, ref) => buildFurther.renderBuildFurtherContext(scope, ref),
     log: app.log,
   };
   const events = turnEvents(eventsDeps);
@@ -1205,6 +1228,11 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
         const at = joined(scope);
         await events.released(at, release);
         if (at.turn !== undefined) await ledger.onReleased({ user: at.user, chat: at.chat, session: at.session, turn: at.turn }, release, clock.now());
+        if (at.chat !== undefined) {
+          await buildFurther.releaseHeld(at.user, at.chat, at.turn).catch((error: unknown) =>
+            app.log.warn("Releasing held build-further jobs after reply failed.", { chat: at.chat, error: error instanceof Error ? error.message : String(error) }),
+          );
+        }
       },
       partReleased: (scope, part) => {
         const at = joined(scope);
@@ -1217,6 +1245,20 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       ended: async (scope, outcome) => {
         const at = joined(scope);
         await events.ended(at, outcome);
+        if (at.chat !== undefined) {
+          await buildFurther.releaseHeld(at.user, at.chat, at.turn).catch((error: unknown) =>
+            app.log.warn("Releasing held build-further jobs after turn end failed.", { chat: at.chat, error: error instanceof Error ? error.message : String(error) }),
+          );
+          if (at.turn !== undefined && outcome.released) {
+            const turnJobs = await harness.jobs.list({ user: at.user, chat: at.chat }).catch(() => ({ jobs: [] }));
+            const hasActiveTurnJob = turnJobs.jobs.some((j) => j.scope.turn === at.turn && j.ended === undefined);
+            if (!hasActiveTurnJob) {
+              await buildFurther.maybeAutoBuildFurther(at.user, at.chat, at.turn).catch((error: unknown) =>
+                app.log.warn("Auto build-further after turn end failed.", { chat: at.chat, turn: at.turn ?? null, error: error instanceof Error ? error.message : String(error) }),
+              );
+            }
+          }
+        }
         if (at.turn !== undefined) {
           for (const closed of scenesClosedIn(store, at.user, at.chat, at.turn)) {
             await harness.sessions.sceneClosed(at, closed.id).catch((error: unknown) => app.log.warn("Telling sessions a scene closed failed.", { chat: at.chat, scene: closed.id, error: error instanceof Error ? error.message : String(error) }));
@@ -1228,6 +1270,12 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
         if (at.turn !== undefined) {
           await lane.settledTurn(at.user, at.chat, at.turn);
           nextMessage.notify(at.user, at.chat);
+          await buildFurther.releaseHeld(at.user, at.chat, at.turn).catch((error: unknown) =>
+            app.log.warn("Releasing held build-further jobs after settle failed.", { chat: at.chat, error: error instanceof Error ? error.message : String(error) }),
+          );
+          await buildFurther.maybeAutoBuildFurther(at.user, at.chat, at.turn).catch((error: unknown) =>
+            app.log.warn("Auto build-further after settle failed.", { chat: at.chat, turn: at.turn ?? null, error: error instanceof Error ? error.message : String(error) }),
+          );
           for (const closed of scenesClosedIn(store, at.user, at.chat, at.turn)) {
             await harness.sessions.sceneClosed(at, closed.id).catch((error: unknown) => app.log.warn("Telling sessions a scene closed failed.", { chat: at.chat, scene: closed.id, error: error instanceof Error ? error.message : String(error) }));
           }
@@ -1238,6 +1286,9 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
         ownJobs.told(job);
         const at = joined(scope);
         ledger.onJob(at, job);
+        await buildFurther.onJob(job).catch((error: unknown) =>
+          app.log.warn("Updating build-further job state failed.", { job: job.id, error: error instanceof Error ? error.message : String(error) }),
+        );
         await events.job?.(at, job);
         for (const listener of jobListeners) listener(job);
         if (at.chat !== undefined) nextMessage.notify(at.user, at.chat);
@@ -1423,6 +1474,6 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       return new Map(here.map((e) => [e.id, { tokens: e.hash === null ? null : Math.ceil(e.chars / settings.charsPerToken), status: e.status === "gone" ? null : e.status, lead: did?.get(e.id) ?? null }] as const));
     },
   };
-  built = { lane, store, harness, env, facts, files, chats, take, place, prompts, loreTurns, runs, requests, approvals, onJob: (listener) => { jobListeners.add(listener); return () => jobListeners.delete(listener); }, writes: app.writes, marks, trace, calls, ledger, nextMessage, lore, secretSettings, secretMarks, loreIndex, notes, suggestions, projection, meaning, stateIndex, given, sources, placeSources, castKnowledge, castJobs, hide, talks, ownJobs, reaches, halted, wholeFiles, resumes };
+  built = { lane, store, harness, env, facts, files, chats, take, place, prompts, loreTurns, runs, requests, approvals, onJob: (listener) => { jobListeners.add(listener); return () => jobListeners.delete(listener); }, writes: app.writes, marks, trace, calls, ledger, nextMessage, buildFurther, lore, secretSettings, secretMarks, loreIndex, notes, suggestions, projection, meaning, stateIndex, given, sources, placeSources, castKnowledge, castJobs, hide, talks, ownJobs, reaches, halted, wholeFiles, resumes };
   return built;
 }

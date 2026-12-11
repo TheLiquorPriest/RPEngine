@@ -76,7 +76,7 @@ import type { Setting } from "../app/setting-list";
 import { CAST_START_DEFAULTS, CAST_VIEW_DEFAULTS, castSettingsOf, type CastStart, castStartOf, type CastViewSettings } from "../cast";
 import { IFACE_DEFAULTS, IFACE_SETTING_DEFS, type IfaceSettings } from "../iface";
 import { MAP_DEFAULTS, MAP_SETTINGS, type MapConfig, mapConfigRead } from "../iface/map";
-import { WORLD_STATE_DEFAULTS, WORLD_STATE_SETTING_DEFS, type WorldStateSettings } from "../store";
+import { type BuildFurtherMode, WORLD_STATE_DEFAULTS, WORLD_STATE_SETTING_DEFS, type WorldStateSettings } from "../store";
 import { TAP_DEFAULTS, TAP_SETTINGS, type TapSettings, tapSettingsRead } from "../play/settings";
 import { PLACES_DEFAULTS, PLACES_SETTING_DEFS, type PlacesSettings } from "../places";
 import { QUESTS_DEFAULTS, QUESTS_SETTING_DEFS, type QuestsSettings } from "../quests/settings";
@@ -929,6 +929,7 @@ export async function turnSettings(files: FilesPort, scope: Scope, log: Log): Pr
       spotSmall: read.value(WORLD_STATE_SETTING_DEFS.spotSmall) as string,
       spotMedium: read.value(WORLD_STATE_SETTING_DEFS.spotMedium) as string,
       spotLarge: read.value(WORLD_STATE_SETTING_DEFS.spotLarge) as string,
+      buildFurther: read.value(WORLD_STATE_SETTING_DEFS.buildFurther) as BuildFurtherMode,
     },
     engine: read.numbers(IFACE_SETTING_DEFS),
     map: mapConfigRead(read),

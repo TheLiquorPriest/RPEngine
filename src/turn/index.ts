@@ -1,6 +1,14 @@
 // The turn lane: RPE as RPH's host, and a turn from a tagged request to a saved message.
 
 export { type EventsDeps, type Told, toldOf, turnEvents } from "./events";
+export {
+  type BuildFurtherDeps,
+  type BuildFurtherPlace,
+  BuildFurtherService,
+  type BuildFurtherStartResult,
+  type DeliverPromisesResult,
+  type WorldPromiseItem,
+} from "./build-further";
 export { FactsRegistry, type FactSource, turnFacts } from "./facts";
 export { kvStore, type Writes } from "./kv";
 export {

@@ -21,6 +21,8 @@ export {
   type TimeAt,
   WORLD_STATE_DEFAULTS,
   WORLD_STATE_SECTIONS,
+  BUILD_FURTHER_MODES,
+  type BuildFurtherMode,
   parseSpotGridSize,
   type DueEntry,
   type DueSource,

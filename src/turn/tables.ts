@@ -922,4 +922,27 @@ ALTER TABLE usage ADD COLUMN estimated TEXT;
 ALTER TABLE usage ADD COLUMN cost_known INTEGER NOT NULL DEFAULT 0;
 `,
   },
+  {
+    version: 33,
+    name: "places built further, left, or held for an active turn",
+    // `world_build_further` (`build-further.ts`, patch 4.01 §8.2, task 4.70 (b), (d)): tracks each place's
+    // build-further state per chat (`held` waiting for an active turn's reply, `running`, `built`, or `left`).
+    sql: `
+CREATE TABLE world_build_further (
+  user TEXT NOT NULL,
+  chat TEXT NOT NULL,
+  place_ref TEXT NOT NULL,
+  place_id TEXT NOT NULL,
+  place_name TEXT NOT NULL,
+  status TEXT NOT NULL,
+  job TEXT,
+  held_for_turn TEXT,
+  pressed INTEGER NOT NULL DEFAULT 0,
+  why TEXT,
+  updated INTEGER NOT NULL,
+  PRIMARY KEY (user, chat, place_ref)
+);
+CREATE INDEX world_build_further_chat ON world_build_further (user, chat, status);
+`,
+  },
 ];

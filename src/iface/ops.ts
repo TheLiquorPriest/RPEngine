@@ -204,3 +204,21 @@ export function named(reading: Reading, id: string): string {
 
 /** Registry of every searchable `writeTool` `OpDef` by tool name, so `trial` `keep` with `until` can re-run recorded calls. */
 export const WRITE_OPS_BY_NAME = new Map<string, OpDef>();
+
+/**
+ * Guards pre-existing entities and places during a Clerk `for: "build-further"` job (`4.01-means.md` §4.10, task 4.70 (b)):
+ * building further only adds and never moves or removes anyone or anything a turn placed.
+ */
+export function protectedByBuildFurther(o: OpContext, entityId?: string): Unread | undefined {
+  if (o.call.buildFurther !== true) return undefined;
+  if (entityId !== undefined && o.call.preJobEntities !== undefined && !o.call.preJobEntities.has(entityId)) return undefined;
+  return {
+    line: "not_applicable",
+    fields: {
+      n: o.n,
+      op: o.op,
+      code: "build_further_adds_only",
+      reason: "Building further only adds: it never moves or removes anyone or anything a turn placed.",
+    },
+  };
+}

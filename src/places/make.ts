@@ -114,7 +114,17 @@ export function makePlace(o: OpContext, nameArg: string | undefined, kind: strin
     }
   } else {
     if (parentId === null) return { line: "needs", fields: { n: o.n, op: o.op, fields: ["at"] } };
-    const out = placeOp(w.ctx, { do: "make", name, parent: parentId, as: kind as PlaceKind, why: textArg(o.args, "why") ?? "" }, { by: o.call.agent.definition, salt: o.draft.seed(o.n), advise: true, cap: o.call.settings.placeCap });
+    const out = placeOp(
+      w.ctx,
+      { do: "make", name, parent: parentId, as: kind as PlaceKind, why: textArg(o.args, "why") ?? "" },
+      {
+        by: o.call.agent.definition,
+        salt: o.draft.seed(o.n),
+        advise: true,
+        cap: o.call.settings.placeCap,
+        ...(o.call.buildFurther === true ? { uncounted: true } : {}),
+      },
+    );
     if ("code" in out) return refusedAs(o, out, field ?? "at", "place");
     // The call's fields go on the place with what today's place op writes (its aliases, entry), which stands where both name one.
     const events = out.events.map((e): LedgerEvent => ("data" in e && isRecord(e.data.def) ? { ...e, data: { ...e.data, def: { ...e.data.def, fields: { ...fields, ...(isRecord(e.data.def.fields) ? e.data.def.fields : {}) } } } } : e));

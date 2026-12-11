@@ -2,7 +2,7 @@
 // what a turn's time brought due, what no longer applies on another swipe, the world state as the Author is
 // given it, what the world's search finds, what the chat plays by on its own, and the owner's own edit.
 
-import type { ApiRoutes, ChatUpgradeUndone, CheckBooksReply, DueReply, EditOpAsk, FileReply, NotAppliedReply, OwnAnswer, OwnAsk, OwnValues, RulesAnswer, RulesAsk, SystemsReply, TapReply, TurnId, ValueChangeShown, WorldBetweenReply, WorldKindsReply, WorldOverviewReply, WorldReply, WorldSearchReply } from "../../../shared/api";
+import type { ApiRoutes, BuildFurtherListReply, ChatUpgradeUndone, CheckBooksReply, DeliverPromisesReply, DueReply, EditOpAsk, FileReply, LeaveBuildFurtherReply, NotAppliedReply, OwnAnswer, OwnAsk, OwnValues, RulesAnswer, RulesAsk, StartBuildFurtherReply, SystemsReply, TapReply, TurnId, ValueChangeShown, WorldBetweenReply, WorldKindsReply, WorldOverviewReply, WorldPromisesReply, WorldReply, WorldSearchReply } from "../../../shared/api";
 import type { RealityOffered } from "../../../frontend/realities";
 import { replyOf, type RpeClient } from "../../client";
 import type { PageOf } from "../../reading";
@@ -159,4 +159,29 @@ export function sendUpgradeUndo(client: Pick<RpeClient, "call">, chat: string, e
 /** Starts the Clerk job for the World page's Check the books (`for: "books"`, tied to no turn, 4.74). */
 export function startCheckBooks(client: Pick<RpeClient, "call">, chat: string, ask: { who?: string[]; all?: boolean } = { all: true }): Promise<CheckBooksReply> {
   return client.call("POST /api/v1/chats/:chat/world/check-books", { chat }, { body: ask }).then(replyOf);
+}
+
+/** Reads the chat's outstanding Promises for the World page's "Promised, and not yet built" section (4.70). */
+export function readWorldPromises(client: Pick<RpeClient, "call">, chat: string): Promise<WorldPromisesReply> {
+  return client.call("GET /api/v1/chats/:chat/world/promises", { chat }).then(replyOf);
+}
+
+/** Starts Clerk `for: "deliver"` job(s) for one named Promise or all outstanding Promises oldest first (4.70). */
+export function startDeliverPromises(client: Pick<RpeClient, "call">, chat: string, ask: { name?: string; all?: boolean }): Promise<DeliverPromisesReply> {
+  return client.call("POST /api/v1/chats/:chat/world/promises/deliver", { chat }, { body: ask }).then(replyOf);
+}
+
+/** Reads places that "Could be built further" and the chat's `worldState.buildFurther` mode (4.70). */
+export function readBuildFurther(client: Pick<RpeClient, "call">, chat: string): Promise<BuildFurtherListReply> {
+  return client.call("GET /api/v1/chats/:chat/world/build-further", { chat }).then(replyOf);
+}
+
+/** Starts (or holds during an active turn) a Clerk `for: "build-further"` job for a place (4.70). */
+export function startPlaceBuildFurther(client: Pick<RpeClient, "call">, chat: string, place: string): Promise<StartBuildFurtherReply> {
+  return client.call("POST /api/v1/chats/:chat/world/build-further", { chat }, { body: { place } }).then(replyOf);
+}
+
+/** Dismisses a place from "Could be built further" ("Leave it", 4.70). */
+export function leavePlaceBuildFurther(client: Pick<RpeClient, "call">, chat: string, place: string): Promise<LeaveBuildFurtherReply> {
+  return client.call("POST /api/v1/chats/:chat/world/build-further/leave", { chat }, { body: { place } }).then(replyOf);
 }

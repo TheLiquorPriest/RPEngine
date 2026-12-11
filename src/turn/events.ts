@@ -124,6 +124,10 @@ export interface EventsDeps {
   spotOf?(user: string, turn: string, key: string): Promise<string | null> | string | null;
   /** Called when a background Promise delivery job (`for: "deliver"`) fails, so the ledger records it while the Promise stands (task 4.69 (g)). */
   onDeliveryFailed?(user: string, turn: string, job: JobView): Promise<void> | void;
+  /** Compiles `world:promise(<ref>)` for Clerk `for: "deliver"` jobs (`4.70 (a)`). */
+  promiseContext?(scope: Scope, ref: string): Promise<string | null>;
+  /** Compiles `world:build-further(<ref>)` for Clerk `for: "build-further"` jobs (`4.70 (b)`). */
+  buildFurtherContext?(scope: Scope, ref: string): Promise<string | null>;
   log: Log;
 }
 
@@ -149,6 +153,12 @@ const WORLD_SPOT = /^world:spot\(([^)]+)\)$/;
 
 /** The promises view (`world:promises` or `world:promises(<where>)`, task 4.69 (f)). */
 const WORLD_PROMISES = /^world:promises(?:\(([^)]*)\))?$/;
+
+/** Single Promise delivery context (`world:promise(<ref>)`, task 4.70 (a)). */
+const WORLD_PROMISE_ONE = /^world:promise\(([^)]+)\)$/;
+
+/** Place build-further context (`world:build-further(<ref>)`, task 4.70 (b)). */
+const WORLD_BUILD_FURTHER = /^world:build-further\(([^)]+)\)$/;
 
 /** Minimal setting readers for the two off-screen dials shown on the GM's `world:due` view (task 4.68 (g)), avoiding a cross-zone import of `src/company/`. */
 const STEP_WORLD_SETTING: Setting = {
@@ -426,6 +436,14 @@ async function turnView(r: Reading, ref: string, agent: AgentRef, moment: Attach
     return await compiledPromises(r.deps, r.scope, r.guidance(), where, {
       ...(r.deps.spotOf !== undefined ? { spotOf: r.deps.spotOf } : {}),
     });
+  }
+  const promiseOneMatch = WORLD_PROMISE_ONE.exec(ref);
+  if (promiseOneMatch?.[1] !== undefined) {
+    return (await r.deps.promiseContext?.(r.scope, promiseOneMatch[1].trim())) ?? null;
+  }
+  const buildFurtherMatch = WORLD_BUILD_FURTHER.exec(ref);
+  if (buildFurtherMatch?.[1] !== undefined) {
+    return (await r.deps.buildFurtherContext?.(r.scope, buildFurtherMatch[1].trim())) ?? null;
   }
   const scene = sceneOf(ref);
   return scene === null ? undefined : sectionOf(await r.world(scene.maps), "horizon");

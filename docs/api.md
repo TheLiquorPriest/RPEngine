@@ -477,6 +477,21 @@ Undoes one change of a turn as his own (source player): records the changes that
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
 | Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
 
+### `POST /api/v1/chats/:chat/turns/:turn/faults/:fault/strike`
+
+Strikes one engine fault line recorded via `friction` from a turn's ledger on the user's word.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `chat`, `turn`, `fault` |
+| Query | none |
+| Body | none |
+| Reply | [`StrikeFaultReply`](#strikefaultreply) |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+| Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
+
 ### `GET /api/v1/chats/:chat/turns/:turn/files`
 
 The whole of a turn's folder, every level down, each entry with its size; none for a turn that has no folder.
@@ -539,7 +554,7 @@ One turn of the chat that stopped before it finished, as the chat's list gives i
 
 ### `GET /api/v1/chats/:chat/turns/:turn/ledger`
 
-One turn's structured ledger alone, with no trace embedded: message, outline from `turn.outlineWindow`, pieces tagged with the turn, deduplicated usage, inter-session speech, reply parts, beat hours and spots, owed items resolved against the chat's path, and promises read from the store.
+One turn's structured ledger alone, with no trace embedded: message, outline from `turn.outlineWindow`, pieces tagged with the turn, deduplicated usage, inter-session speech, reply parts, beat hours and spots, owed items resolved against the chat's path, promises read from the store, and engine fault lines.
 
 | | |
 |---|---|
@@ -1339,6 +1354,48 @@ The world's tree for a chat: the level asked for, then each level below it to th
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
 | Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
 
+### `GET /api/v1/chats/:chat/world/build-further`
+
+Lists places that could be built further for the World page's 'Could be built further' section, along with the chat's `worldState.buildFurther` setting.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `chat` |
+| Query | none |
+| Body | none |
+| Reply | [`BuildFurtherListReply`](#buildfurtherlistreply) |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+
+### `POST /api/v1/chats/:chat/world/build-further`
+
+Starts a Clerk `for: "build-further"` job for one place (tied to no turn), or holds it until an active turn playing in that place releases its reply.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `chat` |
+| Query | none |
+| Body | `{ place: string }` |
+| Reply | [`StartBuildFurtherReply`](#startbuildfurtherreply) |
+| The chat | taken on first, as the route keeps or changes something of it: RPE's record of the chat and its folders are made, by what Lumiverse says of it; a chat Lumiverse does not have is refused with 404 |
+
+### `POST /api/v1/chats/:chat/world/build-further/leave`
+
+Marks a place dismissed ('Leave it') so it leaves the World page's 'Could be built further' list.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `chat` |
+| Query | none |
+| Body | `{ place: string }` |
+| Reply | [`LeaveBuildFurtherReply`](#leavebuildfurtherreply) |
+| The chat | taken on first, as the route keeps or changes something of it: RPE's record of the chat and its folders are made, by what Lumiverse says of it; a chat Lumiverse does not have is refused with 404 |
+
 ### `POST /api/v1/chats/:chat/world/check-books`
 
 Starts the Clerk job for the World page's Check the books (`for: "books"`, as his own job tied to no turn): goes over each party's postings against what the story told and proposes each correction without posting anything.
@@ -1367,6 +1424,34 @@ A page of one sort of the chat's world, for the World page's Browse: its people,
 | Reply | [`WorldKindsReply`](#worldkindsreply), a page at a time |
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
 | Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
+
+### `GET /api/v1/chats/:chat/world/promises`
+
+Lists the chat's outstanding Promises, oldest first, for the World page's 'Promised, and not yet built' section.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `chat` |
+| Query | none |
+| Body | none |
+| Reply | [`WorldPromisesReply`](#worldpromisesreply) |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+
+### `POST /api/v1/chats/:chat/world/promises/deliver`
+
+Starts Clerk `for: "deliver"` job(s) (tied to no turn, user's own) for one named Promise or all outstanding Promises oldest first, as the World page's Deliver now press does.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `chat` |
+| Query | none |
+| Body | `{ name?: string; all?: boolean }` |
+| Reply | [`DeliverPromisesReply`](#deliverpromisesreply) |
+| The chat | taken on first, as the route keeps or changes something of it: RPE's record of the chat and its folders are made, by what Lumiverse says of it; a chat Lumiverse does not have is refused with 404 |
 
 ### `GET /api/v1/chats/:chat/world/search`
 
@@ -5955,6 +6040,34 @@ export interface BootstrapStartShown {
 }
 ```
 
+### `BuildFurtherListReply`
+
+The chat's places that could be built further and its active `worldState.buildFurther` setting.
+
+```ts
+export interface BuildFurtherListReply {
+  mode: "weighed" | "all" | "asked";
+  places: BuildFurtherPlaceShown[];
+}
+```
+
+### `BuildFurtherPlaceShown`
+
+One place that could be built further on the World page ('Could be built further'), with its parent and whether a build-further job is ready, held for an active turn, or running.
+
+```ts
+export interface BuildFurtherPlaceShown {
+  ref: string;
+  id: string;
+  name: string;
+  parent: string | null;
+  parentName: string | null;
+  status: "ready" | "held" | "running";
+  heldForTurn: string | null;
+  job: string | null;
+}
+```
+
 ### `BuildJob`
 
 A job Build ran or runs: its id, its kind, its world, where it stands, how far it is, the words it ended with, its result so far or at the end, the input it was given and when it last changed.
@@ -7111,6 +7224,17 @@ export interface DefinitionSkill {
   from: { by: "setting"; entry: string; level: LayerLevel; path: string; line?: number } | { by: "header"; entry: string; level: LayerLevel; path: string; line?: number } | { by: "default" };
   rules: ({ name: string; path: string; level: LayerLevel; trigger: "always" | "pattern" | "question" | "moment" | "command" | "interval" })[];
   phases: { workflow: string; phase: string; path: string; level: LayerLevel }[];
+}
+```
+
+### `DeliverPromisesReply`
+
+The Clerk `for: "deliver"` job(s) started for one or all outstanding Promises on the World page.
+
+```ts
+export interface DeliverPromisesReply {
+  jobs: JobRow[];
+  promises: { ref: string; id: string; name: string }[];
 }
 ```
 
@@ -8691,6 +8815,17 @@ A level of the agents' tree: what ships, the user's own, a character's, a chat's
 export type LayerLevel = "shipped" | "global" | "character" | "chat";
 ```
 
+### `LeaveBuildFurtherReply`
+
+Result of pressing Leave it on a place in 'Could be built further': the place is dismissed from the list.
+
+```ts
+export interface LeaveBuildFurtherReply {
+  left: boolean;
+  place: { ref: string; id: string; name: string };
+}
+```
+
 ### `LedgerBeat`
 
 One beat (or `end`) of a turn's outline, read from the window `turn.outlineWindow` names: its part name, first line as written, beat mark, weighty flag, people keys only, lock/version, hour and spot.
@@ -8712,14 +8847,17 @@ export interface LedgerBeat {
 
 ### `LedgerFault`
 
-One engine fault line recorded via `friction` (seam for 4.70).
+One engine fault line recorded via `friction` (`4.01-means.md` §4.11, task 4.70 (c)).
 
 ```ts
 export interface LedgerFault {
+  id?: string;
   surface: string;
   needed: string;
+  instead?: string;
   doneInPlace: string;
   by: string;
+  at?: number;
 }
 ```
 
@@ -12940,6 +13078,19 @@ export interface StandingShown {
 }
 ```
 
+### `StartBuildFurtherReply`
+
+Result of pressing Build further on the World page: either the Clerk `for: "build-further"` job started, or `held: true` while a turn is currently at play in that place.
+
+```ts
+export interface StartBuildFurtherReply {
+  held: boolean;
+  heldForTurn: string | null;
+  job: JobRow | null;
+  place: { ref: string; id: string; name: string };
+}
+```
+
 ### `Status`
 
 That RPE answers here, its build, and the address of the Lumiverse it belongs to (null where it is set to none): nothing more, so a client sends a saved sign-in only to its own RPE.
@@ -13311,6 +13462,17 @@ How a standing session's stretch ended, or that it is at work; cut: a restart cu
 
 ```ts
 export type StretchStatus = "working" | "done" | "asked" | "limit" | "stopped" | "failed" | "cut";
+```
+
+### `StrikeFaultReply`
+
+Result of striking one engine fault line from a turn's ledger.
+
+```ts
+export interface StrikeFaultReply {
+  struck: boolean;
+  fault: string;
+}
 ```
 
 ### `SuggestionAcceptAsk`
@@ -15178,6 +15340,38 @@ export interface WorldOverviewReply {
   tokens: number;
   budget: number;
   missing: "no_turn" | "no_layout" | null;
+}
+```
+
+### `WorldPromiseShown`
+
+One outstanding Promise on the World page ('Promised, and not yet built'): what it is, what is settled and owed, which turn made it, when it was promised, who stands in or on it now, and any begun/confirm/failure status.
+
+```ts
+export interface WorldPromiseShown {
+  ref: string;
+  id: string;
+  name: string;
+  what: string;
+  settled: string[];
+  owed: string[];
+  turn: string;
+  n: number;
+  at: number;
+  stands: string[];
+  begun: boolean;
+  waitingConfirm: boolean;
+  error?: string;
+}
+```
+
+### `WorldPromisesReply`
+
+The chat's outstanding Promises, oldest first, for the World page's 'Promised, and not yet built' list.
+
+```ts
+export interface WorldPromisesReply {
+  promises: WorldPromiseShown[];
 }
 ```
 

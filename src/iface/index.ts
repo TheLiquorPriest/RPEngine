@@ -8,6 +8,7 @@ export { HISTORY_PARTS, type HistoryTexts, historyLines, historyTexts, installHi
 export { bestiaryOf, bestiaryRow, rulesetData, rulesetEntry, rulesetParts, rulesetPlayed, BESTIARY_TABLE, BESTIARY_COLUMNS, BESTIARY_SCHEMA, type BestiaryRow, type RulesetPart } from "./bestiary";
 export { OPERATIONS, OPERATION_NAMES } from "./apply";
 export { DELIVER_OP, PROMISE_OP, PROMISES } from "./ops-promise";
+export { FRICTION } from "./friction";
 export { allPromises, deliverCallFor, isPromised, promiseOf, promisesOf, type PromiseMark } from "../places/fold";
 export { evaluateStandard, isPromiseLive, livePromiseOf, livePromises, standsInOrOn } from "../places/promises";
 export { TRIAL } from "./trials";

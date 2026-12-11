@@ -53,6 +53,7 @@ export interface LedgerTurnViewProps {
   settle?: { shown: SettleShown; running: boolean; onSettle(): void };
   halted?: Omit<HaltedOfferProps, "onOpenTurn">;
   onGoOn?(): void;
+  onStrikeFault?(faultId: string): void;
 }
 
 /** Looks up a display name and optional Cast sheet character id from the ledger's pre-resolved name table. */
@@ -663,15 +664,25 @@ export function LedgerTurnView(props: LedgerTurnViewProps) {
       {ledger.faults.length === 0 ? null : (
         <Section id="the-engines-faults" title="The engine's faults">
           <ul class="rpe-plain lre-stack" data-engine-faults>
-            {ledger.faults.map((f, idx) => (
-              <li key={idx} class="rpe-entry">
-                <p class="rpe-line">
-                  <strong>{f.surface}</strong>
-                  {f.by !== "" ? ` (${f.by})` : ""}: needed {f.needed}
-                  {f.doneInPlace !== "" ? `; done in place: ${f.doneInPlace}` : ""}
-                </p>
-              </li>
-            ))}
+            {ledger.faults.map((f, idx) => {
+              const instead = f.instead ?? f.doneInPlace;
+              return (
+                <li key={f.id ?? idx} class="rpe-entry" data-engine-fault={f.id ?? String(idx)}>
+                  <div class="lre-spread">
+                    <p class="rpe-line">
+                      <strong>{f.surface}</strong>
+                      {f.by !== "" ? ` (${f.by})` : ""}: needed {f.needed}
+                      {instead !== "" ? `; done in place: ${instead}` : ""}
+                    </p>
+                    {props.onStrikeFault !== undefined && f.id !== undefined ? (
+                      <Button size="sm" variant="ghost" onClick={() => props.onStrikeFault!(f.id!)}>
+                        Strike
+                      </Button>
+                    ) : null}
+                  </div>
+                </li>
+              );
+            })}
           </ul>
         </Section>
       )}

@@ -403,5 +403,7 @@ needs_delivered: {{tool}} needs {{name}} itself, and {{name}} is promised, not y
 promises_head: {{count}} {{#one}}Promise is{{/one}}{{^one}}Promises are{{/one}} outstanding{{#where}} at {{where}}{{/where}}, the oldest first:
 promises_item: - {{name}} [{{id}}] ({{what}}){{#for}}, for {{for}}{{/for}}, made on turn {{turn}}{{#turns}}, {{turns}} {{#one}}turn{{/one}}{{^one}}turns{{/one}} ago{{/turns}}. Settled: {{#settled}}{{settled}}{{/settled}}{{^settled}}nothing yet{{/settled}}. Owed: {{owed}}.{{#stands}} In or on it now: {{stands}}.{{/stands}}{{#begun}} A delivery was begun and not finished.{{/begun}} world_apply with {{call}} delivers it.
 promises_none: No Promise is outstanding{{#where}} at {{where}}{{/where}}.
+friction_kept: Kept on this turn's ledger as a fault of the engine: {{surface}}. It is listed on the turn's page under "The engine's faults". Nothing else changed.
+friction_needs: friction takes the surface (a tool, a view or a record), what the story needed of it, and what had to be done in its place.
 spot_grouped: {{n}} {{#people}}people{{/people}}{{^people}}things{{/people}} {{where}}{{#opens}} [opened by world_query at {{ref}}]{{/opens}}
 spot_none: Nothing is staged for {{for}} yet: no spot is kept for it.

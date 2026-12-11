@@ -91,6 +91,10 @@ export function timeOf(view: TreeView, place: string | null = scenePlaceOf(view)
   return { clock, time, from: from ?? (time === null ? null : { ref: "world", name: doc.name }), paused: clockPaused(doc, view.state.world) };
 }
 
+/** How places are built past what a moment needed (`worldState.buildFurther`, 4.01 §8.2, task 4.70). */
+export const BUILD_FURTHER_MODES = ["weighed", "all", "asked"] as const;
+export type BuildFurtherMode = (typeof BUILD_FURTHER_MODES)[number];
+
 /** Every fixed value of the world state, each a setting with this default (Appendix D.1; 4.01 §4.2). */
 export const WORLD_STATE_DEFAULTS = Object.freeze({
   /** Tokens everything but the horizon shares. */
@@ -109,6 +113,8 @@ export const WORLD_STATE_DEFAULTS = Object.freeze({
   spotMedium: "12x8",
   /** Squares wide by deep for a spot asked for as large. */
   spotLarge: "20x14",
+  /** Which places are built further in the background outside any turn (`weighed`, `all`, `asked`). */
+  buildFurther: "weighed" as BuildFurtherMode,
 });
 
 export interface WorldStateSettings {
@@ -120,6 +126,7 @@ export interface WorldStateSettings {
   spotSmall: string;
   spotMedium: string;
   spotLarge: string;
+  buildFurther: BuildFurtherMode;
 }
 
 /** Parses a spot grid size string such as `"12x8"` into `[width, height]`, falling back when unreadable. */

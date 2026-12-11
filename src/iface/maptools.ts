@@ -48,7 +48,7 @@ import { beside, inZone, softPositions, stackedOn } from "./map/moves";
 import { doorEvent, draftChange, positionEvent, shapeEvent } from "./map/record";
 import { distanceData, farText, layersAt, mapsNear, mapWording, mapWords, reportFields, type MapWording, type Say, spotText, squareGiven, stepFields, timeText, whereWords, whoIs, type Layers } from "./map/words";
 import { NO_LAYOUT } from "./map/layout";
-import { find, isUnread, notOneOf, numberArg, textArg, type OpContext, type Unread } from "./ops";
+import { find, isUnread, notOneOf, numberArg, protectedByBuildFurther, textArg, type OpContext, type Unread } from "./ops";
 import { keepWhere, makeThing, moveTo, noSoft, putOnSupport, putPerson, putThing } from "./ops-things";
 import { type Found, isFound, type Reading } from "./reading";
 import { PROVENANCE_PROPERTIES, type Provenance, provenanceData, provenanceOf } from "./source";
@@ -746,6 +746,8 @@ const placeDef: WriteDef = {
     const out: JsonObject[] = [];
     const why = textArg(o.args, "why") ?? "";
     for (const p of asked) {
+      const guarded = protectedByBuildFurther(o, p.who.id);
+      if (guarded) return guarded;
       const failed = placePiece(o, at, p, why, out);
       if (failed) return failed;
     }

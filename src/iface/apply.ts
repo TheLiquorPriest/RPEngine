@@ -529,6 +529,29 @@ export async function runOperations(call: Call, asked: readonly Asked[], explain
   if (beatHours !== undefined) stagedCall = { ...stagedCall, beatHours };
   const begunDeliveries = await prepareDeliveries(stagedCall, writeOps);
   if (begunDeliveries !== undefined) stagedCall = { ...stagedCall, begunDeliveries };
+  // Enforce build-further add-only and `placeCap` exemption for Clerk `for: "build-further"` jobs (task 4.70 (b)).
+  const isBuildFurther =
+    stagedCall.buildFurther === true ||
+    (stagedCall.deps.isBuildFurther !== undefined &&
+      (await stagedCall.deps.isBuildFurther({
+        user: stagedCall.scope.user,
+        chat: stagedCall.scope.chat,
+        ...(stagedCall.scope.turn !== undefined ? { turn: stagedCall.scope.turn } : {}),
+        ...(stagedCall.agent.job !== undefined ? { job: stagedCall.agent.job } : {}),
+        agent: stagedCall.agent,
+      })));
+  if (isBuildFurther) {
+    let preJobEntities = stagedCall.preJobEntities;
+    if (preJobEntities === undefined) {
+      try {
+        const preState = stagedCall.deps.store.headFor(stagedCall.scope.chat, null).state;
+        preJobEntities = new Set(Object.keys(preState.world.entities));
+      } catch {
+        preJobEntities = new Set(Object.keys(base.state.world.entities));
+      }
+    }
+    stagedCall = { ...stagedCall, buildFurther: true, preJobEntities };
+  }
   // Read first on the state as it stands, so the player is asked nothing about a call that cannot be read.
   const tried = attempt(stagedCall, base, writeOps, new Set());
   if (tried.unread) return refusal(stagedCall, tried, explain);
