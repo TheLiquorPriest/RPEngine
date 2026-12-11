@@ -4,7 +4,7 @@ What each published build of RPE added, changed and mended, newest first, in the
 
 ## 3.2.2.4.01 (patch of "Drogo", alpha), 11 Dec 2026
 
-Carries RPH 1.2.2.4.09, a patch of "Michel Delving".
+Carries RPH 1.2.2.4.10, a patch of "Michel Delving".
 
 **Added**
 
@@ -33,11 +33,11 @@ Carries RPH 1.2.2.4.09, a patch of "Michel Delving".
 
 **Mended**
 
-- **Interrupted turns, post-reply owed work, jobs and owner approvals survive restarts** in the chat's `rph.sqlite` database: open turns wait for **Go on** / **Resume** without replaying finished work, post-reply owed work and resumable jobs continue automatically, stopping or ending a resumed standing job after a restart aborts it cleanly, and approvals can be answered after a restart from the drawer, web app or CLI.
+- **Interrupted turns, post-reply owed work, jobs and owner approvals survive restarts** in the chat's `rph.sqlite` database: open turns wait for **Go on** / **Resume** without replaying finished work, post-reply owed work and resumable jobs continue automatically (deferring job startup until recovery completes so views calling `jobs.list()` never block recovery, and cleaning up pre-aborted job tasks), stopping or ending a resumed standing job after a restart aborts it cleanly, standing context windows reconcile across parallel tool-call restarts and multi-entry window edits without message mismatches, and approvals can be answered after a restart from the drawer, web app or CLI.
 - **Live and Turn pages read directly from durable harness watches**, so opening a page after a restart shows active runs, parked waits and traces without writing duplicate `trace.jsonl` files.
 - **Displaced off-stage jobs on a swipe or delete** are stopped as off-path rather than marked cancelled by you.
 - **Standing window reads and `Housekeeping now` by hand** work immediately after an update or restart on carried earlier-build standing sessions before any new turn runs, and starting the next turn preserves the handoff instead of re-expanding pre-update views.
-- **Standing failure notices, batched inbox turns, stop controls, whole-range `file_read` slices, and off-thread spot folds:** a standing stretch that fails while handling a failure notice never wakes the notifying session back in a loop (and account-wide `402`/`401` errors record the notice passively without waking resting sessions), older unplaced inbox items batched with a new turn's words never cause the live turn or waited `say` calls to be dropped as off-path, **Turn → Stop** and **Sessions → Stop** halt turn-spawned jobs and disarm queued inbox waves cleanly without follow-up stretches, `take-in` items close cleanly when a character has nothing new to write, promised rooms count built-in drawn fixtures, `file_read` with `how: "whole"` honors `start` and `end` line ranges, and `world:spot`, `offscreen:due` and `world_query` fold long historical fact chains off RPE's main thread without cache thrashing.
+- **Standing failure notices, batched inbox turns, stop controls, single-delivery `turn:start`, whole-range `file_read` slices, and off-thread spot folds:** a standing stretch that fails while handling a failure notice never wakes the notifying session back in a loop (and account-wide `402`/`401` errors or stopped helpers and stretches record their notice passively without waking resting sessions), post-reply closing lines to the resting Author wait passively for your next message while `turn:start` is delivered at most once per turn run, older unplaced inbox items batched with a new turn's words never cause the live turn or waited `say` calls to be dropped as off-path, **Turn → Stop** and **Sessions → Stop** halt turn-spawned jobs and disarm queued inbox waves cleanly without follow-up stretches, `take-in` items (carried-forward ones on the path included) close cleanly when a character has nothing new to write, promised rooms count built-in drawn fixtures, `file_read` with `how: "whole"` honors `start` and `end` line ranges, and `world:spot`, `offscreen:due` and `world_query` fold long historical fact chains off RPE's main thread without cache thrashing.
 
 **To know before you update**
 

@@ -434,7 +434,12 @@ describe("standing Author and turn:start (4.57)", () => {
     await writeFile(join(clerkDir, "system-prompt.md"), "You are the standing Clerk.\n", "utf8");
 
     const t1 = await play(b, "normal", "I check the barometer glass.");
-    // Wait until storyteller receives its post-release wake stretch (3rd storyteller call).
+    // Wait until @clerk finishes its stretch; under RPH 1.2.2.4.10 its post-release `say(wait: false)` lands passively in @storyteller's inbox with 0 ghost stretches.
+    await b.until("clerk finished post-release ping", () => (clerkCalls >= 2 ? true : undefined));
+    expect(storytellerRequests.length).toBe(2);
+
+    // Waking @storyteller under the same turn (`t1.id`) delivers the passive @clerk note + owner words and MUST NOT lay `# This turn` a second time.
+    expect(await b.turns.harness.live.tell(USER, CHAT, `@${STANDING_LEAD}`, "OWNER_PING_SAME_TURN", { turn: t1.id })).toBe("woken");
     await b.until("storyteller post-release wake ran", () => (storytellerRequests.length >= 3 ? true : undefined));
 
     // Request 0: standing Author opening stretch MUST contain `# This turn` exactly once.
