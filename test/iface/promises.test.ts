@@ -35,7 +35,9 @@ import {
   SHIPPED_GUIDANCE,
   shippedTexts,
 } from "../../src/iface/index";
-import { PLACE_STORE_AREA, placeAt, PLACES_DEFAULTS, placeSliceOf, readPlace } from "../../src/places";
+import { compileMaps } from "../../src/shared/maps";
+import { evaluateStandard, fixturesOf, PLACE_STORE_AREA, placeAt, PLACES_DEFAULTS, placeSliceOf, readPlace } from "../../src/places";
+import { drawnOf } from "../../src/packs/space/core/grid-model";
 import { QUEST_STORE_AREA } from "../../src/quests";
 import { openStore, standing, timeDue } from "../../src/store";
 import { migrateStore } from "../../src/store/schema";
@@ -800,5 +802,54 @@ describe("4.69 (g), (h): begun delivery resume idempotency, failure handling, Co
     const snapConfirm = await confirmLedger.read(USER, CHAT, turn.id);
     expect(snapConfirm.enginePermission).toBe("confirm");
     expect(snapConfirm.promises.find((p) => p.ref === "place:cellar")?.waitingConfirm).toBe(true);
+  });
+
+  test("evaluateStandard counts built-in drawn fixtures on promised rooms (and still flags void-only rooms as owing fixtures)", async () => {
+    const rawDoc = world();
+    // Room A: grid authored directly with built-in fixture terrain ("table") and no custom map legend overrides.
+    rawDoc.places.fixture_room = { id: "fixture_room", name: "Fixture Room", parent: "thornbury", grid: "fixture_room", fields: {} };
+    rawDoc.routes.to_fixture_room = { id: "to_fixture_room", from: "thornbury", to: "fixture_room", bidirectional: true, modes: { walk: { minutes: 1 } } };
+    rawDoc.grids.fixture_room = {
+      id: "fixture_room",
+      width: 4,
+      height: 4,
+      terrain: [
+        "wall", "wall", "wall", "wall",
+        "wall", "table", "floor", "wall",
+        "wall", "floor", "floor", "wall",
+        "wall", "door", "wall", "wall",
+      ],
+      blocked: [0, 1, 2, 3, 4, 5, 7, 8, 11, 12, 14, 15],
+      zones: {},
+    };
+    // Room B: irregular room with only walls, floor, door, and void padding (" ") — no real fixtures!
+    rawDoc.places.bare_room = { id: "bare_room", name: "Bare Room", parent: "thornbury", fields: {} };
+    rawDoc.routes.to_bare_room = { id: "to_bare_room", from: "thornbury", to: "bare_room", bidirectional: true, modes: { walk: { minutes: 1 } } };
+    rawDoc.maps.bare_room_map = {
+      id: "bare_room_map",
+      scope: "bare_room",
+      size: [5, 4],
+      layout: [
+        "#### ",
+        "#..##",
+        "#...#",
+        "##+##",
+      ],
+      legend: {},
+    };
+    const doc = compileMaps(rawDoc);
+
+    const r = await rig({}, doc);
+    const state = r.s.stateFor(r.turn.id, null).state;
+    const ctx = r.store.env.registry.context(doc, state.world);
+
+    const drawnFixture = drawnOf(ctx.world, "fixture_room", undefined, ctx.state);
+    expect(drawnFixture).not.toBeNull();
+    expect(fixturesOf(drawnFixture!).length).toBeGreaterThan(0);
+    expect(evaluateStandard(state, ctx, "place:fixture_room")).not.toContain("its fixtures");
+
+    // Empty room with only walls, floor, door, and void spaces still owes `"its fixtures"`.
+    expect(drawnOf(ctx.world, "bare_room", undefined, ctx.state)).not.toBeNull();
+    expect(evaluateStandard(state, ctx, "place:bare_room")).toContain("its fixtures");
   });
 });

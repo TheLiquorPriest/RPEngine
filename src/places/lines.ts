@@ -127,14 +127,15 @@ export function withPlaceLines(lines: readonly ViewLine[], input: Omit<PlaceLine
  * `chat` stands (or as `given` stands, a state read after it: the chat's head), the plain facts that carry a part given up for them. A ref
  * that is not a place, or a state whose world cannot be found, leaves the lines as they are.
  */
-export function placeLinesAt(u: UserStore, env: Store["env"], chat: string, turn: string, settings: PlaceLinesInput["settings"], config?: MapConfig, given?: StoreState): (ref: string, lines: readonly ViewLine[]) => ViewLine[] {
+export function placeLinesAt(u: UserStore, env: Store["env"], chat: string, turn: string, settings: PlaceLinesInput["settings"], config?: MapConfig, given?: StoreState, times?: Map<string, string | null>): (ref: string, lines: readonly ViewLine[]) => ViewLine[] {
+  const memo = times ?? new Map<string, string | null>();
   let at: PlaceAt | null | undefined;
   return (ref, lines) => {
     if (!ref.startsWith("place:")) return [...lines];
     if (at === undefined) {
       const state = given ?? u.stateAt(turn).state;
       const doc = env.worlds(state.world.revision);
-      at = doc === undefined ? null : placeAtState(u, env, chat, turn, state, env.registry.context(doc, state.world));
+      at = doc === undefined ? null : placeAtState(u, env, chat, turn, state, env.registry.context(doc, state.world), memo);
     }
     return at === null ? [...lines] : withPlaceLines(lines, { at, place: ref.slice("place:".length), settings, ...(config !== undefined ? { config } : {}) });
   };

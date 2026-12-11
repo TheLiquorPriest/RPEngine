@@ -71,7 +71,8 @@ export async function compiledWorld(deps: WorldCompileDeps, scope: Scope, guidan
     if (head !== null) store.startOf(turn);
   });
   const given = head?.state.state;
-  const briefing = options.asBriefing === true ? worldStateBeside(deps.store, scope.user, scope.chat, turn, settings, given) : {};
+  const times = new Map<string, string | null>();
+  const briefing = options.asBriefing === true ? worldStateBeside(deps.store, scope.user, scope.chat, turn, settings, given, times) : {};
   const tokens = options.tokens ?? settings.worldState.budget;
   const worldSettings = options.tokens === undefined ? settings.worldState : { ...settings.worldState, budget: options.tokens };
   const state = await deps.store.offThread(() => worldState(store, { chat: scope.chat, turn, layout: part, ...(map !== undefined ? { map } : {}), ...briefing, ...(head !== null ? { head } : {}), due: deps.due, settings: worldSettings, charsPerToken: settings.charsPerToken }));
@@ -178,8 +179,9 @@ export async function compiledSpot(
           }),
         );
 
+  const times = new Map<string, string | null>();
   return await deps.store.offThread(() => {
-    const briefing = turn !== null ? worldStateBeside(deps.store, scope.user, scope.chat, turn, settings, state) : undefined;
+    const briefing = turn !== null ? worldStateBeside(deps.store, scope.user, scope.chat, turn, settings, state, times) : undefined;
     return worldSpot(view, {
       targets,
       layout: part,

@@ -26,6 +26,7 @@ import type { Database } from "bun:sqlite";
 import type { AgentOperation, AgentRef, FilesPort, JobView, LiveApi, Log, Release, ReleasedPart, RunView, Scope, SharedWindowView, TraceRecord, Usage, UsageCost, WaitView, WindowsApi } from "rp-harness/contract";
 import { portTexts, readConfig } from "../app/config-read";
 import type { Setting } from "../app/setting-list";
+import { groupAt } from "../cast/ensemble";
 import { CAST_OBJECTIONS, CAST_PLAYER_MIND, CAST_UNDERSTUDY, type ObjectionMode, objectionsOf, type UnderstudyMode } from "../cast/kit";
 import { CastRecord, charactersOf, chatLine, findCharacter } from "../cast/record";
 import { castAt } from "../cast/path";
@@ -1954,7 +1955,7 @@ export class TurnLedgerStore {
         const listedFromBrief =
           pendingListed !== undefined
             ? [...new Set([...pendingListed, turn])]
-            : owed && jobMeta?.brief !== undefined
+            : (owed || purpose === "take-in") && jobMeta?.brief !== undefined
               ? this.#turnsMentioned(user, scope.chat, jobMeta.brief, turn)
               : owed
                 ? [turn]
@@ -2324,7 +2325,7 @@ export class TurnLedgerStore {
       this.#jobMeta.delete(job.id);
       return;
     }
-    if (owed && turn !== undefined && chat !== undefined) {
+    if ((owed || job.for === "take-in") && turn !== undefined && chat !== undefined) {
       void this.#onTurn(scope.user, turn, async () => {
         const rows = this.d.db.query<{ run: string; agent: string }, [string, string]>("SELECT run, agent FROM turn_ledger_piece WHERE user = ? AND job = ?").all(scope.user, job.id);
         for (const r of rows) await this.#closeOnCleanEnd(scope.user, chat, turn, r.run, r.agent, endedAt);
@@ -2711,20 +2712,75 @@ export class TurnLedgerStore {
     }, `closing ${prefix} items by call`);
   }
 
-  /** Closes a lane's owed items when a piece of that lane ends cleanly (`status === "done"`, task 4.56 (c)). */
-  async #closeOnCleanEnd(user: string, _chat: string, pieceTurn: string, run: string, agent: string, at: number): Promise<void> {
+  /** Resolves the session and member person keys (`character:<id>`, `ensemble:<group>`, and ensemble members) owned by a `take-in` piece. */
+  #takeInKeysOfPiece(user: string, chat: string, pieceTurn: string, piece: Pick<PieceRow, "definition" | "key" | "plays" | "job">): string[] {
+    const keys = new Set<string>();
+    const add = (raw: string | null): void => {
+      if (raw === null) return;
+      const key = normalizePersonKey(raw, piece.definition);
+      if (key !== null) keys.add(key);
+    };
+    add(piece.key);
+    add(piece.plays);
+    if (chat !== "") {
+      for (const key of [...keys]) {
+        if (!key.startsWith("ensemble:")) continue;
+        try {
+          const u = this.d.store.user(user);
+          const atTurn = u.turn(pieceTurn)?.chat === chat ? pieceTurn : null;
+          const group = groupAt(this.d.store, user, chat, atTurn, key, piece.job);
+          if (group !== null) {
+            for (const member of group.members) keys.add(`character:${member.character.id}`);
+          }
+        } catch {
+          // Best-effort ensemble member resolution; keep the ensemble key itself.
+        }
+      }
+    }
+    return [...keys];
+  }
+
+  /** Closes a lane's owed items (or a played person's `take-in` items) when a piece ends cleanly (`status === "done"`, task 4.56 (c)). */
+  async #closeOnCleanEnd(user: string, chat: string, pieceTurn: string, run: string, agent: string, at: number): Promise<void> {
     const piece = this.d.db.query<PieceRow, [string, string, string]>("SELECT * FROM turn_ledger_piece WHERE user = ? AND run = ? AND agent = ?").get(user, run, agent);
     if (piece === null || piece.state !== "done") return;
+
+    const listed = parseJson<string[]>(piece.listed_turns, []);
+    const targetTurns = listed.length > 0 ? listed : [pieceTurn];
+    const closer: LedgerOwedClosure = { piece: piece.id, run, agent, turn: pieceTurn, at };
+
+    if (piece.purpose === "take-in") {
+      const people = this.#takeInKeysOfPiece(user, chat, pieceTurn, piece);
+      if (people.length === 0) return;
+      const items = people.map((p) => `take-in:${p}`);
+      await this.#queue((db) => {
+        for (const targetTurn of targetTurns) {
+          const header = db.query<{ released_at: number | null }, [string, string]>("SELECT released_at FROM turn_ledger WHERE user = ? AND turn = ?").get(user, targetTurn);
+          if (header === null || header.released_at === null) continue;
+          const owedRows = db
+            .query<{ item: string }, [string, string, string]>(
+              "SELECT item FROM turn_ledger_owed WHERE user = ? AND turn = ? AND item IN (SELECT value FROM json_each(?))",
+            )
+            .all(user, targetTurn, JSON.stringify(items));
+          for (const row of owedRows) {
+            // Preserve any earlier call-based closer on this closing_turn; close 0-write clean `take-in` completions.
+            db.run(
+              `INSERT OR IGNORE INTO turn_ledger_owed_close (user, turn, item, closing_turn, closing_piece, closing_run, closing_agent, at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+              [user, targetTurn, row.item, closer.turn, closer.piece, closer.run, closer.agent, closer.at],
+            );
+          }
+        }
+      }, "closing take-in owed items on clean piece end");
+      return;
+    }
+
     const lane = laneOfPiece(piece);
     if (lane === null) return;
     const isOwedPiece = piece.owed === 1 || piece.purpose === "owed";
     // For keeper, clerk, and director: only a piece begun for `owed` closes the lane's items.
     // For author: its own piece continuing past release (or begun for `owed`) closes `close`.
     if (lane !== "author" && !isOwedPiece) return;
-
-    const listed = parseJson<string[]>(piece.listed_turns, []);
-    const targetTurns = listed.length > 0 ? listed : [pieceTurn];
-    const closer: LedgerOwedClosure = { piece: piece.id, run, agent, turn: pieceTurn, at };
 
     await this.#queue((db) => {
       for (const targetTurn of targetTurns) {

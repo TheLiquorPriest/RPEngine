@@ -4,6 +4,7 @@
 // struck/despawned), and lists who stands in or on a promised record right now.
 
 import { MAP_DEFAULTS, type MapConfig } from "../shared/map-config";
+import { VOID_TERRAIN } from "../shared/maps";
 import { ownersIn } from "../shared/finance";
 import { gridOf as worldGridOf } from "../shared/grid";
 import { isMaterialized } from "../engine/materialize";
@@ -17,6 +18,7 @@ import { drawnOf, movingOf } from "../packs/space/core/grid-model";
 import { whereOf } from "../packs/space/core/grid-play";
 import { standing, type StoreState } from "../store";
 import { allPromises, promiseOf, type PromiseMark } from "./fold";
+import { fixturesOf } from "./record";
 
 /** Whether a Promise mark's target record still exists in the world and has not been struck/removed. */
 export function isPromiseLive(state: StoreState, ctx: ReadContext, mark: PromiseMark): boolean {
@@ -154,6 +156,7 @@ export function evaluateStandard(
         const hasFeatures =
           Object.keys(drawn.zones).length > 0 ||
           Object.keys(drawn.legend).some((sym) => sym !== "#" && sym !== "." && sym !== "+" && sym !== " ") ||
+          fixturesOf(drawn).some((f) => f.name !== VOID_TERRAIN) ||
           standing(state, ref).some((f) => f.part === "feature");
         if (!hasFeatures) owed.push("its fixtures");
       }
@@ -254,7 +257,8 @@ export function evaluateStandard(
       } else {
         const hasFeatures =
           Object.keys(drawn.zones).length > 0 ||
-          Object.keys(drawn.legend).some((sym) => sym !== "#" && sym !== "." && sym !== "+" && sym !== " ");
+          Object.keys(drawn.legend).some((sym) => sym !== "#" && sym !== "." && sym !== "+" && sym !== " ") ||
+          fixturesOf(drawn).some((f) => f.name !== VOID_TERRAIN);
         if (!hasFeatures) owed.push("its fixtures");
         const moving = movingOf(ctx.registry, ctx.world, ctx.state, drawn).moving;
         if (Object.keys(moving.pieces).length === 0) owed.push("where each person and thing in it stands");

@@ -595,4 +595,73 @@ describe("ledger route size bound for a 50-piece turn (4.56 (e))", () => {
     expect(res.body.hours).toEqual([{ beat: "b01", hour: "06:00 — dawn fog", window: "clock-sheet" }]);
     expect(res.body.owed.some((o) => o.item === "landed:character:c-bram")).toBe(true);
   });
+
+  test("a character piece with purpose 'take-in' ending cleanly with 0 write calls closes take-in:character:<id> on the ledger", async () => {
+    const b = await openTurnBed({
+      contextWindow: AUTHOR_WINDOW,
+      answers: [
+        call("window", { make: { name: "outline", life: "turn", parts: [{ name: "b01", text: "asked\n@character:c-20 checks the ledger." }] } }, "w-outline"),
+        replying("Character c-20 checks the ledger."),
+      ],
+    });
+    beds.push(b);
+
+    b.host.send(CHAT, "Ask c-20 to check the ledger.");
+    const gen = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+    const turn = await settledTurn(b, gen.generationId!);
+
+    const before = await b.turns.ledger.read(USER, CHAT, turn.id);
+    const takeInBefore = before.owed.find((o) => o.item === "take-in:character:c-20");
+    expect(takeInBefore?.status).toBe("open");
+
+    const session = b.turns.runs.ofTurn(USER, turn.id)[0]!.session;
+    const scope = { user: USER, chat: CHAT, session, turn: turn.id };
+    const charAgent = { id: "char-c20-1", definition: "character", key: "character:c-20", plays: "c-20" };
+
+    // A stopped or failed `take-in` piece must NOT close the owed item.
+    b.turns.ledger.record({
+      seq: 1,
+      run: "run-takein-stopped",
+      scope,
+      at: 20_000,
+      agent: charAgent,
+      event: { kind: "agent_started", definition: "character", connection: "c", model: "m", session: "s-c20", for: "take-in", given: [] },
+    });
+    b.turns.ledger.record({
+      seq: 2,
+      run: "run-takein-stopped",
+      scope,
+      at: 20_100,
+      agent: charAgent,
+      event: { kind: "agent_ended", status: "stopped", usage: { input: 100, output: 20, cacheRead: 0, cacheWrite: 0, calls: 1 } },
+    });
+    await b.turns.ledger.settled();
+    const afterStop = await b.turns.ledger.read(USER, CHAT, turn.id);
+    expect(afterStop.owed.find((o) => o.item === "take-in:character:c-20")?.status).toBe("open");
+
+    // A clean `take-in` piece (`status: "done"`) with 0 write calls closes `take-in:character:c-20`.
+    b.turns.ledger.record({
+      seq: 1,
+      run: "run-takein-clean",
+      scope,
+      at: 21_000,
+      agent: charAgent,
+      event: { kind: "agent_started", definition: "character", connection: "c", model: "m", session: "s-c20", for: "take-in", given: [] },
+    });
+    b.turns.ledger.record({
+      seq: 2,
+      run: "run-takein-clean",
+      scope,
+      at: 21_200,
+      agent: charAgent,
+      event: { kind: "agent_ended", status: "done", usage: { input: 200, output: 40, cacheRead: 0, cacheWrite: 0, calls: 2 } },
+    });
+    await b.turns.ledger.settled();
+
+    const afterClean = await b.turns.ledger.read(USER, CHAT, turn.id);
+    const takeInAfter = afterClean.owed.find((o) => o.item === "take-in:character:c-20");
+    expect(takeInAfter?.status).toBe("closed");
+    expect(takeInAfter?.closedBy?.agent).toBe("char-c20-1");
+    expect(afterClean.owed.filter((o) => o.item === "take-in:character:c-20" && o.status === "open")).toEqual([]);
+  });
 });
