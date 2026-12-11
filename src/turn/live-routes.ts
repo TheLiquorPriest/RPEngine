@@ -8,10 +8,11 @@
 // read from the runs going on (`RunView.sessions`). His words to one session or into a shared window, and his pause, let go and stop of
 // one session, are RPH's owner-only calls (`LiveApi.tell`, `pauseSession`, `letGoSession`, `stopSession`), each answered with what it did.
 
-import type { RunView, SessionAtWork, StandingView } from "rp-harness/contract";
-import { type Exactly, type Holds, type Infer, liveKind, route, RouteError, seatUnkept, shape, usage } from "../app";
+import type { RunView, SessionAtWork, StandingView, WaitView } from "rp-harness/contract";
+import { type Exactly, type Holds, type Infer, liveKind, liveWatchSummaryShape, route, RouteError, runViewShape, runWaitShape, seatUnkept, shape, taskGraphNodeShape, usage, waitViewShape } from "../app";
 import { JoinedTurnError } from "../store";
 import type { Turns } from "./lane";
+import { readLiveDoc, readTaskGraph, summarizeLiveDoc, summarizeTaskGraph } from "./watches";
 
 const T = shape.text();
 const N = shape.number();
@@ -24,7 +25,30 @@ export const FOLDER_KIND = liveKind("folder", {
   does: "A turn's folder gained or changed a file: the turn and the file's path; a page reads the folder again.",
 });
 
-const liveState = shape.named("TurnLiveState", "Whether a turn runs now, and whether his pause holds its run.", shape.object({ running: shape.yesNo(), paused: shape.yesNo() }));
+const liveState = shape.named(
+  "TurnLiveState",
+  "Whether a turn runs now, whether his pause holds its run, any carry/held wait on the run, recorded wait reasons (including post-restart `taken-up`, approval, and tool waits), active `watchLive` state (retry/tool slots), task graph nodes, and whether a post-restart run is parked or has resumable work.",
+  shape.object({
+    running: shape.yesNo(),
+    paused: shape.yesNo(),
+    waiting: opt(shape.nullable(runWaitShape)),
+    waits: opt(shape.list(waitViewShape)),
+    live: opt(shape.nullable(liveWatchSummaryShape)),
+    tasks: opt(shape.list(taskGraphNodeShape)),
+    parked: opt(shape.yesNo()),
+    resumable: opt(shape.yesNo()),
+  }),
+);
+const liveRunsReply = shape.named(
+  "LiveRunsReply",
+  "Runs currently live or waiting (including `RunView.waiting` on carry/held), recorded waits across restarts, and current `watchLive` / `watchTaskGraph` summaries.",
+  shape.object({
+    runs: shape.list(runViewShape),
+    waits: shape.list(waitViewShape),
+    live: shape.list(liveWatchSummaryShape),
+    tasks: shape.list(taskGraphNodeShape),
+  }),
+);
 const controlled = shape.named("TurnControlled", "Whether the control took: false when the turn's run is not going on (or, for resume, was not held by his pause; for say, the words were empty).", shape.object({ done: shape.yesNo() }));
 const said = shape.named("TurnSay", "What he says to the Author while the turn runs: it reaches the lead at its next model call, as his words.", shape.object({ text: T }));
 
@@ -58,7 +82,7 @@ type StandingMirrored = Holds<Exactly<Infer<typeof standingBase>, StandingView>>
 const standingShown = shape.named(
   "StandingShown",
   "A standing session of the chat as Live shows it: as its records say it stands (its definition, what it plays, how many stretches, its last that ended, the words that wait for its next), and, while a stretch of it works in a run going on, that run and where the stretch stands.",
-  shape.object({ ...standingFields, atWork: opt(shape.object({ run: T, ...atWorkFields }), "Where it works now: the run its stretch counts to, its agent there, and whether it works, waits, listens or is held.") }),
+  shape.object({ ...standingFields, atWork: opt(shape.object({ run: T, ...atWorkFields, waiting: opt(runWaitShape) }), "Where it works now: the run its stretch counts to, its agent there, whether it works, waits, listens or is held, and whether that run waits on carry or another reader.") }),
 );
 const liveSessions = shape.named("LiveSessions", "The chat's standing sessions, in the order the harness lists them.", shape.object({ sessions: shape.list(standingShown) }));
 const tellBody = shape.named(
@@ -78,7 +102,7 @@ type StandingShown = Infer<typeof standingShown>;
 /** The chat's standing sessions as Live shows them: each as `standing` gives it, with the run its stretch works in now where one does (`RunView.sessions`). */
 export function sessionsShown(standing: readonly StandingView[], running: readonly RunView[]): StandingShown[] {
   const working = new Map<string, NonNullable<StandingShown["atWork"]>>();
-  for (const run of running) for (const at of run.sessions) working.set(at.key, { run: run.run, ...at });
+  for (const run of running) for (const at of run.sessions) working.set(at.key, { run: run.run, ...at, ...(run.waiting === undefined ? {} : { waiting: run.waiting }) });
   return standing.map((view) => {
     const at = working.get(view.key);
     return at === undefined ? view : { ...view, atWork: at };
@@ -98,17 +122,82 @@ export function liveOps(turns: Turns) {
     return turns.runs.running(user, turn)?.traceRun ?? null;
   };
   return {
-    /** The runs going on now (a turn's, a job's, a talk's), of one chat or of every chat: each with the agents at work in it, when it started and whether it is held. */
+    /** The runs going on now (a turn's, a job's, a talk's), of one chat or of every chat: each with the agents at work in it, when it started, whether it is held, and what it waits on. */
     running(user: string, chat?: string): RunView[] {
       return turns.harness.live.running(user).filter((r) => chat === undefined || r.scope.chat === chat);
     },
-    /** Whether a turn runs now and whether his pause holds its run (or any piece tagged with the turn). */
-    state(user: string, chat: string, turn: string) {
-      const run = runOf(user, chat, turn);
-      const live = turns.harness.live.running(user);
-      const own = run === null ? undefined : live.find((r) => r.run === run);
-      const tagged = own !== undefined ? [own] : live.filter((r) => r.scope.chat === chat && r.scope.turn === turn && r.what === "stretch");
-      return { running: tagged.length > 0, paused: tagged.length > 0 && tagged.every((r) => r.held === true) };
+    /** Live runs, waits, `watchLive`, and `watchTaskGraph` state across active and post-restart runs (for Live and Jobs pages). */
+    async liveOverview(user: string, chat?: string) {
+      const runs = turns.harness.live.running(user).filter((r) => chat === undefined || r.scope.chat === chat);
+      const waits: WaitView[] = await turns.harness.live.waiting(user, chat);
+      const runTargets = new Map<string, { chat?: string; session?: string }>();
+      for (const r of runs) {
+        if (!runTargets.has(r.run)) runTargets.set(r.run, r.scope.chat !== undefined ? { chat: r.scope.chat } : { session: r.scope.session });
+      }
+      for (const w of waits) {
+        if (!runTargets.has(w.run)) runTargets.set(w.run, w.scope.chat !== undefined ? { chat: w.scope.chat } : { session: w.scope.session });
+      }
+      const liveDocs = await Promise.all(
+        [...runTargets.entries()].map(async ([run, target]) => summarizeLiveDoc(run, await readLiveDoc(turns.harness.watches, { user, ...target, run }))),
+      );
+      const seatKeys = new Map<string, { user: string; chat: string } | { user: string; session: string }>();
+      if (chat !== undefined) {
+        seatKeys.set(`chat:${chat}`, { user, chat });
+      } else {
+        for (const r of runs) {
+          if (r.scope.chat !== undefined) seatKeys.set(`chat:${r.scope.chat}`, { user, chat: r.scope.chat });
+          else seatKeys.set(`session:${r.scope.session}`, { user, session: r.scope.session });
+        }
+        for (const w of waits) {
+          if (w.scope.chat !== undefined) seatKeys.set(`chat:${w.scope.chat}`, { user, chat: w.scope.chat });
+          else seatKeys.set(`session:${w.scope.session}`, { user, session: w.scope.session });
+        }
+      }
+      const graphs = await Promise.all([...seatKeys.values()].map((target) => readTaskGraph(turns.harness.watches, target)));
+      const tasks = graphs.flatMap((g) => summarizeTaskGraph(g));
+      return {
+        runs,
+        waits,
+        live: liveDocs.filter((doc): doc is NonNullable<typeof doc> => doc !== null),
+        tasks,
+      };
+    },
+    /** Whether a turn runs now, whether his pause holds its run, and its post-restart/watch wait, retry, tool, and task state. */
+    async state(user: string, chat: string, turn: string) {
+      const row = turns.store.user(user).turn(turn);
+      if (row === null || row.chat !== chat) throw new RouteError(404, `Chat ${chat} has no turn ${turn}.`);
+      if (row.joined !== null) throw new JoinedTurnError(turn, row.joined);
+      const run = turns.runs.running(user, turn)?.traceRun ?? null;
+      const allLive = turns.harness.live.running(user);
+      const own = run === null ? undefined : allLive.find((r) => r.run === run);
+      const tagged = own !== undefined ? [own] : allLive.filter((r) => r.scope.chat === chat && r.scope.turn === turn && r.what === "stretch");
+      const waiting = tagged.find((r) => r.waiting !== undefined)?.waiting ?? null;
+      const turnRuns = turns.runs.ofTurn(user, turn).filter((r) => r.chat === chat);
+      const latestRecord = run ?? turnRuns.at(-1)?.traceRun ?? null;
+      const latestSession = turnRuns.at(-1)?.session;
+      const [allWaits, graph, liveDoc, halted, resumableView] = await Promise.all([
+        turns.harness.live.waiting(user, chat),
+        readTaskGraph(turns.harness.watches, { user, chat }),
+        latestRecord === null ? Promise.resolve(null) : readLiveDoc(turns.harness.watches, { user, chat, run: latestRecord }),
+        turns.lane.halted(user, chat, turn),
+        latestSession === undefined ? Promise.resolve(undefined) : turns.harness.resumable({ user, chat, session: latestSession }).catch(() => undefined),
+      ]);
+      const runIds = new Set([...tagged.map((r) => r.run), ...(latestRecord === null ? [] : [latestRecord])]);
+      const waits = allWaits.filter((w) => w.scope.turn === turn || runIds.has(w.run));
+      const live = latestRecord === null ? null : summarizeLiveDoc(latestRecord, liveDoc);
+      const tasks = summarizeTaskGraph(graph);
+      const hasResumable = halted.length > 0 || (resumableView !== undefined && resumableView.scope.turn === turn);
+      const parked = waits.some((w) => w.wait.on === "taken-up") || halted.length > 0 || (resumableView !== undefined && resumableView.scope.turn === turn && resumableView.parked === true);
+      return {
+        running: tagged.length > 0,
+        paused: tagged.length > 0 && tagged.every((r) => r.held === true),
+        waiting,
+        waits,
+        live,
+        tasks,
+        parked,
+        resumable: hasResumable,
+      };
     },
     /** Holds a turn's run before its next model call (the call in flight finishes; Stop still stops it). */
     async pause(user: string, chat: string, turn: string) {
@@ -151,6 +240,16 @@ export function liveOps(turns: Turns) {
 export function liveRoutes(turns: Turns) {
   const ops = liveOps(turns);
   return [
+    route({
+      method: "GET",
+      path: "/api/v1/live/runs",
+      access: "page",
+      group: "turns",
+      does: "The runs currently live (with carry/held waiting states), active waits (including post-restart `taken-up`, approval, and tool waits), and `watchLive` / `watchTaskGraph` summaries.",
+      query: { chat: opt(T) },
+      reply: liveRunsReply,
+      handle: ({ user, query }) => ops.liveOverview(user, query.chat),
+    }),
     route({
       method: "GET",
       path: "/api/v1/chats/:chat/turns/:turn/live",

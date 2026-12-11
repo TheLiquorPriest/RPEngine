@@ -13,6 +13,7 @@ import { useNoticeLines } from "../../notice-words";
 import { useRead } from "../../reading";
 import { Written } from "../../markdown";
 import { AgentTree, resumedWords } from "../../trace-view";
+import { WaitStatusList } from "../../wait-view";
 import { counted, errorWords, limitCount, limitName, num, tokenWords, usageCostWords, when } from "../../words";
 import { type AgentWindow, CallsLine, WindowGauge } from "../run-usage";
 import { BootstrapAsk } from "./bootstrap";
@@ -172,6 +173,14 @@ function JobShown(props: Omit<JobOpenProps, "id"> & { job: JobView }) {
         <p class="rpe-line" data-stopped-by>
           {stopped}
         </p>
+      )}
+      {run.value == null ? null : (
+        <WaitStatusList
+          waiting={run.value.waiting ?? null}
+          waits={run.value.waits}
+          live={run.value.live == null ? undefined : [run.value.live]}
+          tasks={run.value.tasks}
+        />
       )}
       {resumed.map((r) => (
         <p key={r.at} class="rpe-line" data-resumed>

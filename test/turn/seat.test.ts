@@ -73,15 +73,24 @@ describe("RPE on RPH's seat", () => {
     const second = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
     expect(second.error).toBeNull();
     expect(second.reply?.content).toBe("Gulls wheel over the lamp room.");
-    expect(await settledTurn(b, second.generationId!)).toMatchObject({ status: "done" });
+    const secondTurn = await settledTurn(b, second.generationId!);
+    expect(secondTurn).toMatchObject({ status: "done" });
 
-    // The chat's database sits at chat root, while the earlier per-session database stays byte-for-byte untouched.
+    // The chat's database sits at chat root, no trace.jsonl is written for durable turns, while the earlier per-session database stays byte-for-byte untouched.
     expect(await filesUnder(chatDisk)).toContain("rph.sqlite");
     const held = await filesUnder(join(sessions, session!));
     const secondFolder = held.filter((f) => /^turns\/turn-2-[^/]+\//.test(f));
-    expect(secondFolder.some((f) => f.endsWith("/trace.jsonl"))).toBe(true);
-    expect(secondFolder.some((f) => /\/transcripts\/author-[^/]+\.jsonl$/.test(f))).toBe(true);
+    expect(secondFolder.some((f) => f.endsWith("/trace.jsonl"))).toBe(false);
     expect(Buffer.compare(await readFile(earlierFile), before)).toBe(0);
+
+    // Full trace and agent traffic for the durable turn come back through both `trace.records` and the turn's API route.
+    const scope = { user: USER, chat: CHAT, session: session!, turn: secondTurn.id };
+    const records = await b.turns.trace.records(scope);
+    expect(records.some((r) => r.event.kind === "call_ended" && r.event.text.includes("Gulls wheel over the lamp room."))).toBe(true);
+    const page = await b.page<{ trace: { event: { kind: string; text?: string } }[] }>("GET", `/api/v1/chats/${CHAT}/turns/${secondTurn.id}`);
+    expect(page.status).toBe(200);
+    expect(page.body.trace.some((r) => r.event.kind === "call_ended" && r.event.text?.includes("Gulls wheel over the lamp room."))).toBe(true);
+
     const listed = await b.turns.harness.sessions.list(USER, CHAT);
     expect(listed.sessions.map((s) => ({ id: s.id, state: s.state, turns: s.turns }))).toEqual([{ id: session!, state: "open", turns: 2 }]);
   });

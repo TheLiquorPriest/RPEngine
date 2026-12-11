@@ -9,7 +9,7 @@
 // turn it revises, with what he asked and what came of it (`revision.tsx`).
 
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { CarriedTurnsReply, RevisionShown, SettleReply, StageTurn, TurnLoreRow, TurnReply, TurnRow, TurnUseReply, Usage } from "../../../shared/api";
+import type { CarriedTurnsReply, RevisionShown, SettleReply, StageTurn, TurnLiveState, TurnLoreRow, TurnReply, TurnRow, TurnUseReply, Usage } from "../../../shared/api";
 import type { RealitiesHeld } from "../../../shared/state-view";
 import { useApp, useNow } from "../../app";
 import { replyOf, type RpeClient, RpeError } from "../../client";
@@ -18,6 +18,7 @@ import { type RunNode, runsOf } from "../../live-model";
 import { NOTHING_WATCHED, onChatChange, watchTurn, type WatchLimits, type Watched } from "../../live-watch";
 import { type NoticeLines, useNoticeLines } from "../../notice-words";
 import { answeringRun, statusWords, TURN_KIND_WORDS, whyEnded } from "../../trace-view";
+import { WaitStatusList } from "../../wait-view";
 import { GONE_ON_WORDS } from "./parts";
 import { latestOf, liveTurn } from "../../turn-model";
 import { useUiSetting } from "../../ui-settings";
@@ -493,6 +494,8 @@ export interface TurnViewProps {
   settle?: { shown: SettleShown; running: boolean; onSettle(): void };
   /** Where the turn stopped before it finished and its work is kept: the offer to go on with it (`HaltedOffer`). */
   halted?: Omit<HaltedOfferProps, "onOpenTurn">;
+  /** Live wait, watchLive retry/tool, and task-graph state from `GET /api/v1/chats/:chat/turns/:turn/live`. */
+  liveStatus?: TurnLiveState | null;
 }
 
 export function TurnView(props: TurnViewProps) {
@@ -547,6 +550,16 @@ export function TurnView(props: TurnViewProps) {
         <Banner tone="neg" icon="alert" title="Part of this turn could not be read">
           <span>{props.problem}</span>
         </Banner>
+      )}
+      {props.liveStatus == null ? null : (
+        <WaitStatusList
+          waiting={props.liveStatus.waiting ?? null}
+          waits={props.liveStatus.waits}
+          live={props.liveStatus.live == null ? undefined : [props.liveStatus.live]}
+          tasks={props.liveStatus.tasks}
+          parked={props.liveStatus.parked}
+          resumable={props.liveStatus.resumable}
+        />
       )}
       {failure === null ? null : (
         <Banner tone="neg" icon="alert" title={replied ? "Why its run ended after the reply" : "Why it ended"}>
@@ -645,6 +658,7 @@ export function TurnPage(props: { chat: string; turn: string }) {
   const runs = runsOf(watched.model, turn);
   const latest = watched.detail === null ? runs.at(-1) : latestOf(watched.detail, runs);
   const detail = watched.detail === null ? null : liveTurn(watched.detail, latest);
+  const liveStatus = useRead(() => app.client.call("GET /api/v1/chats/:chat/turns/:turn/live", { chat, turn }).then(replyOf), [chat, turn, reads, detail?.status, haltedAt]);
   // Where its tokens went, from the rows kept of its calls: read with the turn, and again as its runs make another call and as it ends (a call's row is kept as the call ends).
   const calls = runs.reduce((sum, run) => sum + callsOf(run), 0);
   const used = useRead(async () => replyOf(await app.client.call("GET /api/v1/chats/:chat/turns/:turn/use", { chat, turn })), [chat, turn, reads, calls, detail?.status]);
@@ -677,6 +691,7 @@ export function TurnPage(props: { chat: string; turn: string }) {
       stage={stageRead.value}
       review={review}
       use={used.value}
+      liveStatus={liveStatus.value}
       onOpenQuest={(id) => app.go({ page: "quests", chat, at: [id] })}
       onOpenSetting={(key) => app.go({ page: "settings", chat: null, at: [key] })}
       onBack={back}

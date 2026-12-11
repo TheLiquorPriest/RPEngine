@@ -14,6 +14,7 @@ import { type RunNode, type SessionSeen, sessionsSeen, stretchState, type ToldRu
 import type { NoticeLines } from "../../notice-words";
 import { useRead } from "../../reading";
 import { AgentStateBadge, NoteView, stretchLineWords, windowChangedWords } from "../../trace-view";
+import { runWaitWords } from "../../wait-view";
 import { counted, errorWords } from "../../words";
 
 const STATE_WORDS: Readonly<Record<StandingShown["state"], { words: string; tone?: Tone }>> = {
@@ -186,7 +187,8 @@ function SessionCard(props: { chat: string; view: StandingShown; seen: SessionSe
       </p>
       {at === undefined ? null : (
         <p class="rpe-line" data-at-work>
-          At work: stretch {at.stretch}, its agent {at.agent} in run {at.run}.
+          At work: stretch {at.stretch}, its agent {at.agent} in run {at.run}
+          {at.waiting === undefined ? "." : ` · ${runWaitWords(at.waiting)}.`}
         </p>
       )}
       {waiting === 0 ? null : (

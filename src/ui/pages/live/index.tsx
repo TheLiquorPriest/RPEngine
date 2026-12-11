@@ -13,8 +13,11 @@
 
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { ComponentChildren, RefObject } from "preact";
+import type { LiveRunsReply, LiveWatchSummary, RunWait, TaskGraphNodeSummary, WaitView } from "../../../shared/api";
 import { useApp, useNow } from "../../app";
 import { replyOf } from "../../client";
+import { useRead } from "../../reading";
+import { WaitStatusList } from "../../wait-view";
 import { JOB_STATE_WORDS } from "../jobs/words";
 import { Banner, Button, Empty, PageHeader, Section } from "../../../frontend/components";
 import { type Follow, useFollowNewest } from "../../live-follow";
@@ -67,10 +70,12 @@ export interface LiveViewProps {
   outside?: readonly ToldRun[];
   /** What stands under the runs' heads: the chat's standing sessions with his presses on them, and the shared windows. The page's own; a plain draw has none. */
   panels?: ComponentChildren;
+  /** Live run waiting, waits, active `watchLive`, and `watchTaskGraph` state read from `GET /api/v1/live/runs`. */
+  liveRuns?: LiveRunsReply | null;
 }
 
 /** One run: its head and Stop, and what it sent to the chat. */
-function RunBlock(props: { chat: string | null; run: RunNode; now: number; stops: readonly StopPress[]; onStop(run: RunNode): void; onOpenTurn(turn: string): void; extras?: (run: RunNode) => ComponentChildren }) {
+function RunBlock(props: { chat: string | null; run: RunNode; now: number; stops: readonly StopPress[]; onStop(run: RunNode): void; onOpenTurn(turn: string): void; extras?: (run: RunNode) => ComponentChildren; waiting?: RunWait; waits?: readonly WaitView[]; live?: LiveWatchSummary | null }) {
   const { run } = props;
   const running = run.outcome === null;
   const pressed = props.stops.find((s) => s.chat === props.chat && s.run === run.run);
@@ -103,6 +108,7 @@ function RunBlock(props: { chat: string | null; run: RunNode; now: number; stops
           </Banner>
         )}
         <RunHead run={run} now={props.now} />
+        <WaitStatusList waiting={props.waiting ?? null} waits={props.waits} live={props.live == null ? undefined : [props.live]} />
         {props.extras?.(run)}
       </Section>
       <Section id={`reply-${run.run}`} title="What went to the chat">
@@ -169,19 +175,45 @@ export function LiveView(props: LiveViewProps) {
         <>
           {props.loading ? (
             <p class="lre-muted rpe-line">{ofChat ? "Reading this chat's turns and jobs…" : "Reading your jobs of no chat…"}</p>
-          ) : props.problem === null ? (
+          ) : (props.liveRuns?.runs.length ?? 0) === 0 && (props.liveRuns?.waits.length ?? 0) === 0 && (props.liveRuns?.tasks.length ?? 0) === 0 && props.problem === null ? (
             <Empty icon="pulse" title={ofChat ? "No turn has run on RPE in this chat yet" : "None of your jobs of no chat runs now"}>
               <span>When one starts, it shows here as it runs.</span>
             </Empty>
           ) : null}
+          {props.liveRuns == null ? null : (
+            <WaitStatusList
+              waiting={props.liveRuns.runs.find((r) => r.waiting !== undefined)?.waiting ?? null}
+              waits={props.liveRuns.waits}
+              live={props.liveRuns.live}
+              tasks={props.liveRuns.tasks}
+            />
+          )}
           {props.panels}
           <OutsideRuns outside={props.outside ?? []} notices={props.notices ?? NO_NOTICES} />
         </>
       ) : (
         <>
-          {runs.map((run) => (
-            <RunBlock key={run.run} chat={props.chat} run={run} now={props.now} stops={props.stops} onStop={props.onStop} onOpenTurn={props.onOpenTurn} extras={props.extras} />
-          ))}
+          {runs.map((run) => {
+            const view = props.liveRuns?.runs.find((r) => r.run === run.run);
+            const runWaits = props.liveRuns?.waits.filter((w) => w.run === run.run);
+            const runLive = props.liveRuns?.live.find((l) => l.run === run.run) ?? null;
+            return (
+              <RunBlock
+                key={run.run}
+                chat={props.chat}
+                run={run}
+                now={props.now}
+                stops={props.stops}
+                onStop={props.onStop}
+                onOpenTurn={props.onOpenTurn}
+                extras={props.extras}
+                waiting={view?.waiting}
+                waits={runWaits}
+                live={runLive}
+              />
+            );
+          })}
+          {(props.liveRuns?.tasks.length ?? 0) === 0 ? null : <WaitStatusList tasks={props.liveRuns?.tasks} />}
           {props.letGo.length === 0 ? null : <LetGoList letGo={props.letGo} onOpenTurn={props.onOpenTurn} />}
           {props.panels}
           <OutsideRuns outside={props.outside ?? []} notices={props.notices ?? NO_NOTICES} />
@@ -236,6 +268,7 @@ export function LivePage(props: { chat: string | null }) {
     setDismissed(new Set());
     return watchChat(app.client, chat, app.timers, setWatched, () => limits.current);
   }, [chat]);
+  const liveRuns = useRead(() => app.client.call("GET /api/v1/live/runs", {}, chat === null ? {} : { query: { chat } }), [chat, watched.model.touched, watched.loading]);
   const runs = shownRuns(watched.model);
   const now = useNow(runs.some((run) => run.outcome === null));
   const follow = useFollowNewest(root, watched);
@@ -270,6 +303,7 @@ export function LivePage(props: { chat: string | null }) {
       stops={stops}
       notices={notices}
       outside={watched.model.outside}
+      liveRuns={liveRuns.value}
       panels={
         <>
           {chat === null ? null : <StandingSessions chat={chat} runs={runs} touched={watched.model.touched} />}

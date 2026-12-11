@@ -654,7 +654,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
   // The story's counts work out the history window as the prompt's is cut, on the chat's own settings, hidden messages read as they let agents read them.
   facts.add(storyFacts({ store, history: async (scope) => ({ ...(await turnSettings(files, scope, app.log)), rpeHidden: hide.rpeHidden(scope.user, scope.chat) }), settings: global.numbers(STORY_FACT_SETTING_DEFS) }));
   // A press of an action the turn was told is answered the moment an `act` of that action ends in it.
-  const trace = turnTrace({ live: app.live, files, characters: characterCalls, runs: new RunTimes(runs, (user, turn, actions) => void app.writes.run((db) => requests.answer(db, user, turn, actions), "keeping the presses a turn acted on").catch((error: unknown) => app.log.error("The presses a turn acted on could not be kept.", { turn, error: error instanceof Error ? error.message : String(error) }))), calls, ledger, log: app.log });
+  const trace = turnTrace({ live: app.live, files, characters: characterCalls, runs: new RunTimes(runs, (user, turn, actions) => void app.writes.run((db) => requests.answer(db, user, turn, actions), "keeping the presses a turn acted on").catch((error: unknown) => app.log.error("The presses a turn acted on could not be kept.", { turn, error: error instanceof Error ? error.message : String(error) }))), calls, ledger, ...(options.seat === false ? { durable: false } : {}), log: app.log });
   app.kept.add("Turn runs going on", () => ({ count: runs.going }));
   app.kept.add("Turn folders the trace is writing to", () => ({ count: trace.held().folders }));
   app.kept.add("Trace records not yet written", () => ({ count: trace.held().writes }));
@@ -1072,6 +1072,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     place,
   );
   approvals.bind(harness.approvals);
+  trace.attachWatches(harness.watches, owner(), async (scope) => (await harness.jobs.list({ user: scope.user })).jobs.filter((j) => j.scope.session === scope.session && (scope.chat === undefined || j.scope.chat === scope.chat)).map((j) => j.id));
   const resumes = (options.resumes ?? harnessResumes)(() => harness);
   const halted = new HaltedTurns(app.db, app.writes);
   const haltedDeps = { files, runs, kept: (scope: RunScope & { turn: string }) => trace.kept(scope), harness: () => harness, log: app.log };

@@ -27,7 +27,7 @@
 // `liveSocket.maxChatIdChars` is refused.
 
 import type { ServerWebSocket, WebSocketHandler } from "bun";
-import type { JobRefusal, TraceDelta, TraceRecord } from "rp-harness/contract";
+import type { JobRefusal, RunView, RunWait, SessionAtWork, TraceDelta, TraceRecord, WaitOn, WaitView } from "rp-harness/contract";
 import type { JsonValue } from "../shared/json";
 import { type AnyShape, type CallAuth, type Exactly, type Holds, type Infer, type Mutually, problemsOf, rawRoute, shape } from "./routes";
 
@@ -199,7 +199,99 @@ export const seatUnkept = shape.named(
     lines: opt(shape.record(N)),
   }),
 );
-const carryProgressFields = { root: T, of: N, done: N, bytes: N } as const;
+export const carryProgressFields = { root: T, of: N, done: N, bytes: N } as const;
+export const runWaitShape = shape.named(
+  "RunWait",
+  "What a run waits on now: the carry of its chat's earlier databases (`carry`), or another process reading its chat's database (`held`), and since when it waits.",
+  shape.union(shape.object({ on: shape.literal("carry"), since: N, ...carryProgressFields }), shape.object({ on: shape.literal("held"), since: N })),
+);
+type RunWaitMirrored = Holds<Mutually<Infer<typeof runWaitShape>, RunWait>>;
+
+export const sessionAtWorkShape = shape.named(
+  "SessionAtWork",
+  "A standing session working in a run now: its key, agent handle, lane, tier, current state, stretch id, and when its stretch began.",
+  shape.object({
+    key: T,
+    agent: T,
+    agentLane: opt(T),
+    tier: opt(T),
+    state: shape.oneOf("working", "waiting", "listening", "paused"),
+    stretch: T,
+    since: N,
+  }),
+);
+type SessionAtWorkMirrored = Holds<Exactly<Infer<typeof sessionAtWorkShape>, SessionAtWork>>;
+
+export const runViewShape = shape.named(
+  "RunView",
+  "A run currently live in RPH: its scope, kind, agents, start time, hold state, working standing sessions, and what it waits on while carry or database access settles.",
+  shape.object({
+    run: T,
+    scope: runScope,
+    what: shape.oneOf("turn", "job", "talk", "stretch"),
+    agents: shape.list(agentRef),
+    started: N,
+    held: shape.yesNo(),
+    sessions: shape.list(sessionAtWorkShape),
+    waiting: opt(runWaitShape),
+  }),
+);
+type RunViewMirrored = Holds<Mutually<Infer<typeof runViewShape>, RunView>>;
+
+export const waitOnShape = shape.named(
+  "WaitOn",
+  "What a run or call waits on before its next step: restart recovery (`taken-up`), pause/job hold (`hold`), chat concurrency slot (`place`), tool or helper answer (`answer`), or user approval (`approval`).",
+  shape.union(
+    shape.object({ on: shape.literal("taken-up") }),
+    shape.object({ on: shape.literal("hold"), reason: shape.oneOf("paused", "all", "asking") }),
+    shape.object({ on: shape.literal("place") }),
+    shape.object({ on: shape.literal("answer"), call: T, tool: T, from: shape.list(T) }),
+    shape.object({ on: shape.literal("approval"), call: T, id: T }),
+  ),
+);
+type WaitOnMirrored = Holds<Exactly<Infer<typeof waitOnShape>, WaitOn>>;
+
+export const waitViewShape = shape.named(
+  "WaitView",
+  "A run or call currently waiting as recorded by RPH, including across restarts.",
+  shape.object({
+    run: T,
+    scope: runScope,
+    what: shape.oneOf("turn", "job", "talk", "stretch"),
+    agent: agentRef,
+    wait: waitOnShape,
+    since: N,
+  }),
+);
+type WaitViewMirrored = Holds<Exactly<Infer<typeof waitViewShape>, WaitView>>;
+
+export const liveWatchToolShape = shape.object({
+  callId: T,
+  name: T,
+  status: shape.oneOf("pending", "running", "sleeping", "waiting", "done"),
+});
+export const liveWatchSummaryShape = shape.named(
+  "LiveWatchSummary",
+  "Compact snapshot of a conversation's `pi.live` document from `harness.watches.watchLive`, including retry backoff, waiting/active tool slots, and newest run failure.",
+  shape.object({
+    run: T,
+    retry: opt(shape.object({ attempt: N, at: N, error: T })),
+    tools: shape.list(liveWatchToolShape),
+    failure: opt(shape.object({ taskId: N, reason: T, detail: opt(T) })),
+  }),
+);
+export const taskGraphNodeShape = shape.named(
+  "TaskGraphNodeSummary",
+  "One task node from `harness.watches.watchTaskGraph`, showing helper/sub-task execution state after a restart or late join.",
+  shape.object({
+    id: N,
+    kind: T,
+    status: shape.oneOf("pending", "running", "waiting", "sleeping", "completing"),
+    phase: opt(T),
+    owner: opt(N),
+    blocked: opt(shape.oneOf("missing_task", "task_too_old", "migration_failed")),
+  }),
+);
 const jobLimits = shape.named(
   "JobLimits",
   "Limits of one job's own run, each holding only where it is tighter than the setting's: model calls, tokens sent, tokens written, tokens together as the day's job tokens are counted, seconds, and the tokens at which the job is held and the owner asked whether to go on.",

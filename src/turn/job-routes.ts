@@ -16,7 +16,7 @@
 
 import type { JobLimits, JobRefusal, JobResumeOptions, JobState, JobView, JsonObject, ResumePoint, RunScope, Scope, Usage, UserScope } from "rp-harness/contract";
 import { loadGuidance } from "../app/guidance";
-import { agentOperation, agentRef, effort, type Exactly, type Holds, type Infer, jobRow, jobView, route, RouteError, shape, traceRecord, usage } from "../app";
+import { agentOperation, agentRef, effort, type Exactly, type Holds, type Infer, jobRow, jobView, liveWatchSummaryShape, route, RouteError, runWaitShape, shape, taskGraphNodeShape, traceRecord, usage, waitViewShape } from "../app";
 import { CAST_ANSWERS, type Character, findCharacter, isGoing, type JobRead, playedByIn } from "../cast";
 import { castHere, type Group, playerOf } from "../cast/ensemble";
 import { castClock } from "../cast/kit";
@@ -30,6 +30,7 @@ import { harnessSettings } from "../app/setting-list";
 import { toldRows } from "./events";
 import { jobRowOf } from "./jobs";
 import type { Turns } from "./lane";
+import { readLiveDoc, readTaskGraph, summarizeLiveDoc, summarizeTaskGraph } from "./watches";
 import type { Expected } from "./own-jobs";
 import { ownerJobRoutes } from "./owner-jobs";
 import { jobsPage, turnSettings } from "./settings";
@@ -156,8 +157,17 @@ const windowGauge = shape.named("WindowGauge", "How full an agent's context is: 
 
 const jobShownReply = shape.named(
   "JobShownReply",
-  "One job: its record, its run's trace as the live view shows a turn's, what its run spent by agent (null before it spent anything or after the record was let go), and how full each of its agents' windows is while it runs.",
-  shape.object({ job: jobView, trace: shape.list(traceRecord), usage: shape.nullable(runUsage), windows: shape.list(shape.object({ agent: agentRef, gauge: windowGauge })) }),
+  "One job: its record, its run's trace as the live view shows a turn's, what its run spent by agent (null before it spent anything or after the record was let go), how full each of its agents' windows is while it runs, and live wait/retry/task state from the harness's watches.",
+  shape.object({
+    job: jobView,
+    trace: shape.list(traceRecord),
+    usage: shape.nullable(runUsage),
+    windows: shape.list(shape.object({ agent: agentRef, gauge: windowGauge })),
+    waiting: opt(runWaitShape),
+    waits: opt(shape.list(waitViewShape)),
+    live: opt(liveWatchSummaryShape),
+    tasks: opt(shape.list(taskGraphNodeShape)),
+  }),
 );
 
 const jobLimitShown = shape.named(
@@ -540,8 +550,13 @@ export function jobRoutes(deps: JobRoutesDeps) {
         const job = await jobOf(user, params.job);
         const { scope } = job;
         // A job's run is traced under its own id: in its turn's folder for a job a turn started, in its own session's for his own (a job of no chat's at the user's level).
-        const trace = (await turns.trace.records(scope)).filter((r) => r.run === job.id);
-        const spent = (await turns.harness.usage.run(user, job.id)) ?? null;
+        const [trace, spent, allWaits, liveDoc, graph] = await Promise.all([
+          turns.trace.records(scope, job.id).then((records) => records.filter((r) => r.run === job.id)),
+          turns.harness.usage.run(user, job.id).then((got) => got ?? null),
+          turns.harness.live.waiting(user, ofChat(scope) ? scope.chat : undefined),
+          readLiveDoc(turns.harness.watches, { user, ...(ofChat(scope) ? { chat: scope.chat } : { session: scope.session }), run: job.id }),
+          readTaskGraph(turns.harness.watches, ofChat(scope) ? { user, chat: scope.chat } : { user, session: scope.session }),
+        ]);
         const windows =
           ofChat(scope) && spent !== null
             ? (
@@ -553,7 +568,20 @@ export function jobRoutes(deps: JobRoutesDeps) {
                 )
               ).flat()
             : [];
-        return { job, trace, usage: spent, windows };
+        const running = turns.harness.live.running(user).find((r) => r.run === job.id);
+        const waits = allWaits.filter((w) => w.run === job.id);
+        const live = summarizeLiveDoc(job.id, liveDoc);
+        const tasks = summarizeTaskGraph(graph);
+        return {
+          job,
+          trace,
+          usage: spent,
+          windows,
+          ...(running?.waiting !== undefined ? { waiting: running.waiting } : {}),
+          ...(waits.length > 0 ? { waits } : {}),
+          ...(live !== null ? { live } : {}),
+          ...(tasks.length > 0 ? { tasks } : {}),
+        };
       },
     }),
     route({
