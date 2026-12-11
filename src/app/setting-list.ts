@@ -332,6 +332,7 @@ const GROUPS: Readonly<Record<string, readonly [group: string, section: string]>
   liveSocket: ["The live socket", "Server and service"],
   database: ["The database", "Server and service"],
   commandLine: ["The command line", "Server and service"],
+  mcpServer: ["MCP server for outside harnesses", "Server and service"],
   service: ["The service", "Server and service"],
   switches: ["Switches", "Server and service"],
   workers: ["Worker threads", "Server and service"],

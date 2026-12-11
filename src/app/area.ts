@@ -9,6 +9,7 @@ import { type BackupOps, backupOps, backupsRoutes } from "./backups-route";
 import type { StoreCopier } from "./backup";
 import { installFacts, SERVER_SETTINGS } from "./config";
 import { PAGE_SETTINGS } from "./page-settings";
+import { MCP_SERVER_SETTINGS } from "./mcp-settings";
 import { serviceOps, type ServiceOps, serviceRoutes, type TurnsTimed } from "./service-routes";
 import { signinDeps, signinRoutes } from "./signin-routes";
 import { type SettingsDeps, type SettingsService, type SettingsWrite, settingsRoutes, settingsService } from "./settings-routes";
@@ -53,7 +54,7 @@ export function appArea(takes?: AppTakes): Area {
   };
   return {
     name: "app",
-    settings: [...UPDATE_SETTINGS, ...SERVER_SETTINGS, ...PAGE_SETTINGS],
+    settings: [...UPDATE_SETTINGS, ...SERVER_SETTINGS, ...PAGE_SETTINGS, ...MCP_SERVER_SETTINGS],
     fills: {
       // The app asks every area to look at the files before it reads the list of switches (the command line's, the page's).
       ...(listing === undefined ? {} : { listFiles: () => listing.look() }),

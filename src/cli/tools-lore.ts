@@ -8,7 +8,7 @@ import type { JsonObject } from "../shared/json";
 import type { BookFieldsEdit } from "../shared/lore";
 import type { Args } from "./args";
 import { boolArg, intArg, neededText, textArg, ToolError } from "./args";
-import { readAt } from "./read";
+import { bodyLimitFor, readAt } from "./read";
 import type { ToolResult } from "./report";
 import { json } from "./report";
 import type { ToolModule } from "./tool-module";
@@ -18,8 +18,8 @@ import type { ToolContext } from "./tools";
 const OFFSET: JsonObject = { type: "integer", minimum: 0, description: "Read the answer's JSON text from this character instead of outlining it; each page says where the next begins." };
 
 /** A read that may be large, as one answer: whole, outlined, or a page from `offset`. */
-function answer(value: unknown, what: string, args: Args): ToolResult {
-  const read = readAt(value, { what, offset: intArg(args, "offset", 0, Number.MAX_SAFE_INTEGER) });
+function answer(value: unknown, what: string, args: Args, ctx: ToolContext): ToolResult {
+  const read = readAt(value, { what, offset: intArg(args, "offset", 0, Number.MAX_SAFE_INTEGER), bodyLimit: bodyLimitFor(ctx.answerChars) });
   return read.ok ? { text: read.text } : { text: read.text, isError: true };
 }
 
@@ -30,7 +30,7 @@ async function pinsRead(args: Args, ctx: ToolContext): Promise<ToolResult> {
   // A chat's pins are the GM view's: a pin's entry can be a secret one, or one about someone the player hasn't met.
   if (chatId !== undefined && !boolArg(args, "spoilers")) throw new ToolError("A chat's pins are GM-level (an entry can be secret, or about someone the player hasn't met): pass spoilers: true to read them. A world's pins (worldId) are its author's.");
   const body = await ctx.live().conn.request("lre.lore", worldId !== undefined ? { op: "pins", worldId } : { op: "pins", chatId: chatId ?? "" });
-  return answer(body.pins ?? { characters: {}, places: {}, steps: {} }, worldId !== undefined ? `the lore pins of the draft of ${worldId}` : `the lore pins of chat ${chatId ?? ""}`, args);
+  return answer(body.pins ?? { characters: {}, places: {}, steps: {} }, worldId !== undefined ? `the lore pins of the draft of ${worldId}` : `the lore pins of chat ${chatId ?? ""}`, args, ctx);
 }
 
 async function saveTool(args: Args, ctx: ToolContext): Promise<ToolResult> {
@@ -62,7 +62,7 @@ export const LORE_TOOLS: readonly ToolModule[] = [
     write: false,
     run: async (args, ctx) => {
       const bookId = neededText(args, "bookId", "the book's id (lre_lore_books lists them)");
-      return answer({ bookId, entries: (await ctx.live().conn.request("lre.lore", { op: "entries", bookId })).entries ?? [] }, `the entries of book ${bookId}`, args);
+      return answer({ bookId, entries: (await ctx.live().conn.request("lre.lore", { op: "entries", bookId })).entries ?? [] }, `the entries of book ${bookId}`, args, ctx);
     },
     cli: { command: "lore-entries", section: "Lore", usage: "lore-entries <bookId> [--offset <n>]", summary: "One book's entries, for a pin", positionals: ["bookId"], needs: 1, options: { "--offset": { arg: "offset", as: "int" } } },
   },

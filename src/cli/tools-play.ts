@@ -31,7 +31,7 @@ import type { Args } from "./args";
 import { boolArg, intArg, neededText, textArg, textsArg, ToolError } from "./args";
 import type { RequestFields, RequestType } from "./connection";
 import { LreError } from "./connection";
-import { BODY_LIMIT, itemKey, readAt } from "./read";
+import { BODY_LIMIT, bodyLimitFor, itemKey, readAt } from "./read";
 import type { ToolResult } from "./report";
 import { json } from "./report";
 import type { CliMirror, ToolModule } from "./tool-module";
@@ -104,8 +104,8 @@ async function ask<T extends RequestType>(ctx: ToolContext, chatId: string, type
 }
 
 /** A read tool's answer: the value at a pointer, outlined or paged as lre_world reads a world. */
-export function readOut(root: unknown, what: string, args: Args): ToolResult {
-  const read = readAt(root, { what, pointer: textArg(args, "pointer") ?? "", offset: intArg(args, "offset", 0, MAX_OFFSET), from: intArg(args, "from", 0, MAX_OFFSET), limit: intArg(args, "limit", 1, MAX_OFFSET) });
+export function readOut(root: unknown, what: string, args: Args, bodyLimit = BODY_LIMIT): ToolResult {
+  const read = readAt(root, { what, pointer: textArg(args, "pointer") ?? "", offset: intArg(args, "offset", 0, MAX_OFFSET), from: intArg(args, "from", 0, MAX_OFFSET), limit: intArg(args, "limit", 1, MAX_OFFSET), bodyLimit });
   return read.ok ? { text: read.text } : { text: read.text, isError: true };
 }
 
@@ -144,7 +144,7 @@ async function chatState(args: Args, ctx: ToolContext): Promise<ToolResult> {
   // The Journal's notes are no part of the view: read on their own where the pointer reads them.
   const pointer = textArg(args, "pointer") ?? "";
   const journal = pointer === "/journal" || pointer.startsWith("/journal/") ? { journal: (await ask(ctx, chatId, "lre.journal", { chatId })).notes } : {};
-  return readOut({ ...view, ...journal, activity }, `the state view of chat ${chatId} (world ${view.worldId ?? "none"}, revision ${view.revision ?? "none"}, ${view.status})`, args);
+  return readOut({ ...view, ...journal, activity }, `the state view of chat ${chatId} (world ${view.worldId ?? "none"}, revision ${view.revision ?? "none"}, ${view.status})`, args, bodyLimitFor(ctx.answerChars));
 }
 
 async function chips(args: Args, ctx: ToolContext): Promise<ToolResult> {
@@ -164,7 +164,7 @@ async function chips(args: Args, ctx: ToolContext): Promise<ToolResult> {
 async function inspector(args: Args, ctx: ToolContext): Promise<ToolResult> {
   const chatId = chatIdOf(args);
   const { view } = await stateOf(ctx, chatId);
-  return readOut(view.panels["core.context"] ?? null, `the context inspector of chat ${chatId} (the last engine runs, newest first, and its warnings)`, args);
+  return readOut(view.panels["core.context"] ?? null, `the context inspector of chat ${chatId} (the last engine runs, newest first, and its warnings)`, args, bodyLimitFor(ctx.answerChars));
 }
 
 /** A GM part's one item, by what names it: lre_gm's entity, party and org, as the GM view's keyed reads name them. */
@@ -223,7 +223,7 @@ function chatGm(ctx: ToolContext, chatId: string): GmSource {
 
 async function gmView(args: Args, ctx: ToolContext): Promise<ToolResult> {
   gate(args, "lre_gm", "shows everything in the chat, secrets, hidden people and places and characters' minds included");
-  return gmRead(args, chatGm(ctx, chatIdOf(args)));
+  return gmRead(args, chatGm(ctx, chatIdOf(args)), bodyLimitFor(ctx.answerChars));
 }
 
 /**
@@ -234,7 +234,7 @@ async function gmView(args: Args, ctx: ToolContext): Promise<ToolResult> {
  * (`/money/danny_okafor`) builds that one only, so a pointer reads the same however much of the view
  * it asks for; with no pointer either, the outline: how many each part holds, and how to read it.
  */
-export async function gmRead(args: Args, source: GmSource): Promise<ToolResult> {
+export async function gmRead(args: Args, source: GmSource, bodyLimit = BODY_LIMIT): Promise<ToolResult> {
   const asked = textArg(args, "part");
   const kind = textArg(args, "kind");
   const ids = textsArg(args, "ids");
@@ -260,16 +260,16 @@ export async function gmRead(args: Args, source: GmSource): Promise<ToolResult> 
     const [one] = value as JsonValue[];
     if (one === undefined) throw new ToolError(source.noneNamed(pick.part, pick.said));
     const root = pick.part === "entities" && compact ? compacted([one as unknown as GmEntity]) : pick.part === "money" && account !== undefined ? onlyAccount(one as JsonObject, account, `${pick.said}'s money`) : one;
-    return readOut(root, `${what}: ${pick.part === "money" ? `the money of ${id}${account !== undefined ? `, account ${account} alone` : ""}` : `${pick.part === "orgs" ? "organization" : "entity"} ${id}`}`, args);
+    return readOut(root, `${what}: ${pick.part === "money" ? `the money of ${id}${account !== undefined ? `, account ${account} alone` : ""}` : `${pick.part === "orgs" ? "organization" : "entity"} ${id}`}`, args, bodyLimit);
   }
-  if (part === GM_ALL) return readOut(await source.whole(), `${what}: everything as it stands, secrets included`, args);
+  if (part === GM_ALL) return readOut(await source.whole(), `${what}: everything as it stands, secrets included`, args, bodyLimit);
   if (part !== undefined || kind !== undefined || compact) {
     const read = part ?? "entities";
     const got = await source.part(read, { ...(ids ? { ids } : {}), ...(kind !== undefined ? { kind } : {}), ...(since !== undefined ? { since } : {}) });
     // Read at the key this read held: nothing changed, so nothing is sent again.
-    if (got.same) return readOut({ same: true, key: got.key ?? since ?? null }, `${what}: its ${read}, unchanged since key ${since}`, args);
+    if (got.same) return readOut({ same: true, key: got.key ?? since ?? null }, `${what}: its ${read}, unchanged since key ${since}`, args, bodyLimit);
     const root = read === "entities" && compact ? compacted(got.value as GmEntity[]) : got.value;
-    return readOut(root, `${what}: its ${read}${ids ? `, ${ids.length} by id` : ""}${kind !== undefined ? ` of kind ${kind}` : ""}${compact ? ", each field's definition once per kind under /fieldDefs" : ""}${got.key !== undefined ? ` (key ${got.key}: pass it as since to read this again only once it changed)` : ""}`, args);
+    return readOut(root, `${what}: its ${read}${ids ? `, ${ids.length} by id` : ""}${kind !== undefined ? ` of kind ${kind}` : ""}${compact ? ", each field's definition once per kind under /fieldDefs" : ""}${got.key !== undefined ? ` (key ${got.key}: pass it as since to read this again only once it changed)` : ""}`, args, bodyLimit);
   }
   // A pointer into one part reads that part alone; one keyed into a list of entities, money or organizations builds that one alone.
   let tokens: string[] = [];
@@ -285,13 +285,13 @@ export async function gmRead(args: Args, source: GmSource): Promise<ToolResult> 
     const id = keyed !== undefined && second !== undefined && !/^(0|[1-9]\d*)$/.test(second) ? second : undefined;
     const { value } = await source.part(first, id !== undefined ? { id } : {});
     if (keyed !== undefined && id !== undefined && Array.isArray(value) && value.length === 0) throw new ToolError(source.noneNamed(keyed, id));
-    return readOut({ [first]: value }, `${what}: everything as it stands, secrets included`, args);
+    return readOut({ [first]: value }, `${what}: everything as it stands, secrets included`, args, bodyLimit);
   }
   if (tokens.length > 0) throw new ToolError(`The GM view has no part ${JSON.stringify(tokens[0])}: its parts are ${source.parts.join(", ")}. Read one with part, or pointer "/<part>"; part ${GM_ALL} reads the whole view.`);
   // The outline: how many each part holds, and how to read them.
   const outline = await source.outline();
   const how = `Read a part with part, or pointer "/<part>", which goes deeper too ("/money/<party id or name>/accounts"). One entity, one party's money or one organization: entity, party or org, by id or name. The entities of a kind: kind; with each field's definition once per kind: compact. The whole view at once, every part above, which on a large world is many megabytes: part "${GM_ALL}".`;
-  return readOut({ parts: Object.fromEntries(outline.map((p) => [p.part, p.count])), read: how }, `${what}: its outline, how many each part holds`, args);
+  return readOut({ parts: Object.fromEntries(outline.map((p) => [p.part, p.count])), read: how }, `${what}: its outline, how many each part holds`, args, bodyLimit);
 }
 
 /** Why a GM read found no entity, party or organization by those words, in `where` ("chat c_1", "sandbox sb1"). */
@@ -343,7 +343,7 @@ function onlyAccount(money: JsonObject, account: string, whose: string): JsonObj
 async function sections(args: Args, ctx: ToolContext): Promise<ToolResult> {
   gate(args, "lre_sections", "shows what the narrator would be told, facts the player character doesn't know included where a section's scope adds them");
   const chatId = chatIdOf(args);
-  return readOut(await ask(ctx, chatId, "lre.sections", { chatId }), `the sections the narrator would get in chat ${chatId}'s next turn, in prompt order`, args);
+  return readOut(await ask(ctx, chatId, "lre.sections", { chatId }), `the sections the narrator would get in chat ${chatId}'s next turn, in prompt order`, args, bodyLimitFor(ctx.answerChars));
 }
 
 /** A part read that held no key (`since`): what was built, which such a read is always answered with. */
@@ -408,10 +408,11 @@ async function orgsRead(args: Args, ctx: ToolContext): Promise<ToolResult> {
   if (asked !== undefined && part === undefined) throw new ToolError(`part is one of ${ORG_PARTS.join(", ")}, not ${JSON.stringify(asked)}.`);
   if (part !== undefined && said === undefined) throw new ToolError("Give org with part: the organization whose part to read (lre_orgs without org lists them).");
   if (account !== undefined && (said === undefined || (part !== undefined && part !== "money"))) throw new ToolError("account cuts an organization's money to one account: give org with it (and part money, or no part).");
+  const bodyLimit = bodyLimitFor(ctx.answerChars);
   const answer = (root: JsonObject, what: string): ToolResult => {
     const paged = ["pointer", "offset", "from", "limit"].some((a) => args[a] !== undefined);
     const text = json(root);
-    return paged || text.length > BODY_LIMIT ? readOut(root, what, args) : { text };
+    return paged || text.length > bodyLimit ? readOut(root, what, args, bodyLimit) : { text };
   };
   const shown = (page: OrgView, more: JsonObject = {}): ToolResult => {
     const plain = JSON.parse(JSON.stringify(page)) as JsonObject;

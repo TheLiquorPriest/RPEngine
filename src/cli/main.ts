@@ -115,6 +115,7 @@ const io: CliIO = {
   credentials: new CredentialStore(files, credentialsPath(process.env, process.platform, homedir())),
   http,
   openSocket,
+  home: homedir(),
 };
 
 /** Following's side of the disk (DESIGN §23): symlinks resolved, and owners as the files themselves say. */
