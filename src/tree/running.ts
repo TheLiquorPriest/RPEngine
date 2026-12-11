@@ -5,8 +5,8 @@
 // its time of change as noted after RPE's last touch); a file changed by another hand is read whole once more.
 
 import { createHash, type Hash } from "node:crypto";
-import { open, stat } from "node:fs/promises";
-import { scan } from "./ranged";
+import { FileError, type HostDisk } from "rp-harness/helpers";
+import { BG_CONTEXT, defaultDisk, scan } from "./ranged";
 
 export interface Running {
   /** The hash of the file's bytes so far, not finished: a copy of it is. */
@@ -28,7 +28,10 @@ export class RunningFiles {
   readonly #kept = new Map<string, Running>();
 
   /** `most`: how many files' states are kept, the ones touched last (`files.hashStatesKept`). */
-  constructor(private readonly most: number) {}
+  constructor(
+    private readonly most: number,
+    private readonly host: HostDisk = defaultDisk(),
+  ) {}
 
   /** The state of the file if it is still as RPE left it. */
   valid(disk: string, info: { size: number; mtimeMs: number }): Running | undefined {
@@ -49,9 +52,10 @@ export class RunningFiles {
   /** Reads the file whole once, as a stream, for its hash and its lines; the state is kept. */
   async seed(disk: string): Promise<Running> {
     const hash = createHash("sha256");
-    const read = await scan(disk, 1, 0, { hash });
-    const info = await stat(disk);
-    const complete = info.size === 0 || (await endsWithBreak(disk, info.size));
+    const read = await scan(disk, 1, 0, { hash, host: this.host });
+    const info = await this.host.info(disk);
+    if (info === undefined) throw new FileError("not_found", `No such file: ${disk}`, disk);
+    const complete = info.size === 0 || (await endsWithBreak(this.host, disk, info.size));
     const state: Running = { hash, bytes: info.size, breaks: complete ? (read.lines ?? 0) : (read.lines ?? 1) - 1, complete, mtimeMs: info.mtimeMs };
     this.keep(disk, state);
     return state;
@@ -68,7 +72,8 @@ export class RunningFiles {
     state.hash.update(data);
     for (let at = data.indexOf(10); at !== -1; at = data.indexOf(10, at + 1)) state.breaks++;
     if (data.length > 0) state.complete = data.at(-1) === 10;
-    const info = await stat(disk);
+    const info = await this.host.info(disk);
+    if (info === undefined) throw new FileError("not_found", `No such file: ${disk}`, disk);
     state.bytes = info.size;
     state.mtimeMs = info.mtimeMs;
     this.keep(disk, state);
@@ -76,13 +81,15 @@ export class RunningFiles {
   }
 }
 
-async function endsWithBreak(disk: string, size: number): Promise<boolean> {
-  const handle = await open(disk, "r");
+async function endsWithBreak(host: HostDisk, disk: string, size: number): Promise<boolean> {
+  const opened = await host.env.openBinaryReader(disk, undefined, BG_CONTEXT);
+  if (!opened.ok) throw opened.error;
+  const reader = opened.value;
   try {
-    const one = Buffer.alloc(1);
-    await handle.read(one, 0, 1, size - 1);
-    return one[0] === 10;
+    const read = await reader.read(size - 1, 1, BG_CONTEXT);
+    if (!read.ok) throw read.error;
+    return read.value[0] === 10;
   } finally {
-    await handle.close();
+    await reader.close(BG_CONTEXT);
   }
 }
