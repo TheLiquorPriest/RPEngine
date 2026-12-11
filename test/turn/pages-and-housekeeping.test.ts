@@ -658,4 +658,94 @@ describe("4. End-to-end rig: ledger route without trace, piece trace on demand, 
     const runsRes = await companyOffer.call("runs_list", {});
     expect(runsRes?.error).toBeUndefined();
   }, 60_000);
+
+  test("after restart with zero active turns, standing listing, housekeeping preview, by-hand run, post-hand tokens, and second preview idempotency all succeed", async () => {
+    let step = 0;
+    const answerer: Answer = (req: RecordedRequest) => {
+      const sys = req.messages.find((m) => m.role === "system")?.content ?? "";
+      const sysText = typeof sys === "string" ? sys : "";
+      if (req.tools.some((t) => t.name === "self_read") || (sysText.includes("character") && !req.tools.some((t) => t.name === "story_record"))) {
+        return { pieces: [{ text: "I check the harbor beacon." }] };
+      }
+      if (!req.tools.some((t) => t.name === "write_reply") && !sysText.includes("You are the Author")) {
+        return { pieces: [{ text: "The harbor swell settles at slack water." }] };
+      }
+      if (step === 0) {
+        step += 1;
+        return {
+          pieces: [
+            { text: "<intent>Wake Wren and GM.</intent>" },
+            { call: "say", args: { to: "@character:Wren Hale", text: "Check the beacon.", wait: true } },
+            { call: "say", args: { to: "@gm", text: "Check the harbor swell.", wait: true } },
+          ],
+        };
+      }
+      return {
+        pieces: [
+          { text: "<intent>One exchange.</intent>" },
+          { text: "<reply>Wren checked the beacon as the swell settled.</reply>" },
+        ],
+      };
+    };
+
+    const b = await openTurnBed({
+      contextWindow: 200_000,
+      off: ["rules/unsourced", "rules/turn-unrecorded", "rules/perceptions-owed", "rules/perceptions-missing", "rules/memory-owed", "rules/memory-late", "rules/memory-scene-end"],
+      answers: Array.from({ length: 12 }, () => answerer),
+    });
+    beds.push(b);
+
+    await b.app.writes.run((db) => addCharacter(db, USER, CHAT, "Wren Hale", Date.now()), "seeding Wren");
+    b.host.send(CHAT, "How stands the harbor?");
+    const out = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+    expect(out.error).toBeNull();
+    await settledTurn(b, out.generationId!);
+
+    // Restart RPE on the saved data folder so the new process has zero active turns.
+    await b.restart();
+    expect(b.turns.runs.ofChat(USER, CHAT)).toEqual([]);
+
+    // 1. Standing listing and housekeeping preview succeed cleanly without an empty-session error.
+    const standingBefore = await b.page<{ sessions: StandingSessionSummary[] }>("GET", `/api/v1/chats/${CHAT}/sessions/standing`);
+    expect(standingBefore.status).toBe(200);
+    expect(standingBefore.body.sessions.length).toBeGreaterThanOrEqual(3);
+    const beforeTokensByKey = new Map(standingBefore.body.sessions.map((s) => [s.key, s.tokens] as const));
+    for (const s of standingBefore.body.sessions) {
+      expect(s.tokens).toBeGreaterThan(0);
+    }
+
+    const preview1 = await b.page<HousekeepingPreviewReply>("GET", `/api/v1/chats/${CHAT}/sessions/housekeeping`);
+    expect(preview1.status).toBe(200);
+    expect(preview1.body.totalSessions).toBe(standingBefore.body.sessions.length);
+    for (const s of preview1.body.sessions) {
+      expect(s.handMode === "handoff" || s.handMode === "let_go").toBe(true);
+      expect(s.handTokens).toBeGreaterThan(0);
+    }
+
+    // 2. By-hand housekeeping calls 0 models, reduces reported tokens, and makes a second preview idempotent.
+    const requestsBeforeHand = b.model.requests.length;
+    const handRes = await b.page<{ how: string; preview: boolean; results: { key: string; action: string }[] }>(
+      "POST",
+      `/api/v1/chats/${CHAT}/sessions/housekeeping`,
+      { how: "hand", preview: false },
+    );
+    expect(handRes.status).toBe(200);
+    expect(b.model.requests.length).toBe(requestsBeforeHand);
+    expect(handRes.body.results.every((r) => r.action === "handoff" || r.action === "let_go")).toBe(true);
+
+    const standingAfter = await b.page<{ sessions: StandingSessionSummary[] }>("GET", `/api/v1/chats/${CHAT}/sessions/standing`);
+    expect(standingAfter.status).toBe(200);
+    for (const s of standingAfter.body.sessions) {
+      const prev = beforeTokensByKey.get(s.key) ?? 0;
+      expect(s.tokens).toBeLessThan(prev);
+    }
+
+    const preview2 = await b.page<HousekeepingPreviewReply>("GET", `/api/v1/chats/${CHAT}/sessions/housekeeping`);
+    expect(preview2.status).toBe(200);
+    expect(preview2.body.totalTokens).toBeLessThan(preview1.body.totalTokens);
+    for (const s of preview2.body.sessions) {
+      expect(s.handMode).toBe("none");
+      expect(s.handTokens).toBe(0);
+    }
+  }, 60_000);
 });

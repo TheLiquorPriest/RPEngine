@@ -122,18 +122,22 @@ function servedFiles(owner: () => string | null, make: (user: string) => TreeFil
     if (made === null || made.user !== user) made = { user, files: make(user) };
     return made.files;
   };
+  const chatRead = <T extends Scope | UserScope>(scope: T): T =>
+    "chat" in scope && typeof scope.chat === "string" && scope.session === ""
+      ? ({ ...scope, session: NO_SESSION } as T)
+      : scope;
   return {
     get disk() {
       return now().disk;
     },
-    layers: async (scope) => now().layers(scope),
+    layers: async (scope) => now().layers(chatRead(scope)),
     places: async (scope, agent) => now().places(scope, agent),
-    moved: async (scope) => (await now().moved?.(scope)) ?? {},
-    carried: async (scope) => (await now().carried?.(scope)) ?? [],
-    read: async (scope, path, range) => now().read(scope, path, range),
-    readBytes: async (scope, path, span) => now().readBytes(scope, path, span),
-    find: async (scope, query) => now().find(scope, query),
-    watch: async (scope, targets, onChange) => now().watch(scope, targets, onChange),
+    moved: async (scope) => (await now().moved?.(chatRead(scope))) ?? {},
+    carried: async (scope) => (await now().carried?.(chatRead(scope))) ?? [],
+    read: async (scope, path, range) => now().read(chatRead(scope), path, range),
+    readBytes: async (scope, path, span) => now().readBytes(chatRead(scope), path, span),
+    find: async (scope, query) => now().find(chatRead(scope), query),
+    watch: async (scope, targets, onChange) => now().watch(chatRead(scope), targets, onChange),
     write: async (scope, path, op, by) => {
       const out = await now().write(scope, path, op, by);
       if (out.status === "written") written(scope, out.path);

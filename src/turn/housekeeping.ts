@@ -202,8 +202,25 @@ function isLetGoCandidate(item: HeldWindowItem, role: StandingRole, openSceneId:
   return item.kind === "call" || item.kind === "piece" || item.kind === "scene" || item.kind === "briefing" || item.kind === "lore" || item.kind === "given";
 }
 
-/** Collects earlier turn ids for a standing session from `turn_ledger_piece` (or `standing.last`). */
-function earlierPiecesOf(turns: Turns, user: string, chat: string, standing: StandingView, role: StandingRole, openSceneTurns: ReadonlySet<string>, preUpdateTurns: ReadonlySet<string>, afterUpdate: boolean): string[] {
+/** Computes the token count reported for a standing session, trusting `held.tokens` once a held window, items, or handoff exists. */
+function standingTokens(held: StandingWindowView | undefined, view: StandingView): number {
+  return held !== undefined && (held.tokens > 0 || held.items.length > 0 || held.lastHandAt !== undefined)
+    ? held.tokens
+    : (view.window?.tokens ?? 0);
+}
+
+/** Collects earlier turn ids for a standing session from `turn_ledger_piece` (or `standing.last`), skipping turns settled at or before `lastHandAt`. */
+function earlierPiecesOf(
+  turns: Turns,
+  user: string,
+  chat: string,
+  standing: StandingView,
+  role: StandingRole,
+  openSceneTurns: ReadonlySet<string>,
+  preUpdateTurns: ReadonlySet<string>,
+  afterUpdate: boolean,
+  lastHandAt?: number,
+): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
   const addTurn = (turnId: string): void => {
@@ -220,15 +237,22 @@ function earlierPiecesOf(turns: Turns, user: string, chat: string, standing: Sta
   };
   try {
     const rows = turns.store.db
-      .query<{ turn: string }, [string, string, string]>(
-        "SELECT DISTINCT p.turn FROM turn_ledger_piece p JOIN turn_ledger l ON l.user = p.user AND l.turn = p.turn WHERE p.user = ? AND l.chat = ? AND p.key = ? ORDER BY p.started",
+      .query<{ turn: string; started: number }, [string, string, string]>(
+        "SELECT p.turn, MAX(p.started) AS started FROM turn_ledger_piece p JOIN turn_ledger l ON l.user = p.user AND l.turn = p.turn WHERE p.user = ? AND l.chat = ? AND p.key = ? GROUP BY p.turn ORDER BY started",
       )
       .all(user, chat, standing.key);
-    for (const r of rows) addTurn(r.turn);
+    for (const r of rows) {
+      if (lastHandAt !== undefined && r.started <= lastHandAt) continue;
+      addTurn(r.turn);
+    }
   } catch {
     // Ledger table may not have rows yet.
   }
-  if (standing.last?.turn !== undefined) addTurn(standing.last.turn);
+  const last = standing.last;
+  if (last?.turn !== undefined) {
+    const handled = lastHandAt !== undefined && (last.ended !== undefined ? last.ended <= lastHandAt : last.began <= lastHandAt);
+    if (!handled) addTurn(last.turn);
+  }
   return out;
 }
 
@@ -292,7 +316,7 @@ export async function listStandingSessions(turns: Turns, user: string, chat: str
       const live = atWorkByKey.get(view.key);
       const atWork = held?.atWork === true || live !== undefined || view.state === "working" || view.state === "waiting" || view.state === "listening";
       const doing = held?.on ?? (live !== undefined ? `${live.state} (${live.stretch})` : view.state === "working" || view.state === "waiting" || view.state === "listening" ? view.state : null);
-      const tokens = held !== undefined && (held.tokens > 0 || held.items.length > 0) ? held.tokens : (view.window?.tokens ?? 0);
+      const tokens = standingTokens(held, view);
       const largest = (held?.items ?? [])
         .filter((it) => it.state === "carried")
         .slice(0, 5)
@@ -365,7 +389,7 @@ function planHandForSession(
       toLetGo.push({ name: item.name, tokens: item.tokens });
     }
   }
-  const earlierPieces = earlierPiecesOf(turns, user, chat, view, role, ctx.openSceneTurns, ctx.preUpdateTurns, afterUpdate);
+  const earlierPieces = earlierPiecesOf(turns, user, chat, view, role, ctx.openSceneTurns, ctx.preUpdateTurns, afterUpdate, held?.lastHandAt);
   const hasExplicitPieceItem = toLetGo.some((i) => i.name.startsWith("piece:") || i.name.startsWith("scene:"));
   const letGoTokens = toLetGo.reduce((sum, i) => sum + i.tokens, 0);
 
@@ -461,7 +485,7 @@ export async function previewHousekeeping(turns: Turns, user: string, chat: stri
     standing.map(async (view) => {
       const name = namer.resolve(view);
       const held = await turns.harness.sessions.holding(user, chat, view.key).catch(() => undefined);
-      const tokens = held !== undefined && (held.tokens > 0 || held.items.length > 0) ? held.tokens : (view.window?.tokens ?? 0);
+      const tokens = standingTokens(held, view);
       const plan = planHandForSession(turns, user, chat, view, name.role, held, ctx, afterUpdate);
       const largest = (held?.items ?? [])
         .filter((it) => it.state === "carried")
@@ -519,7 +543,7 @@ export async function runHousekeeping(turns: Turns, user: string, chat: string, 
     standing.map(async (view) => {
       const name = namer.resolve(view);
       const held = await turns.harness.sessions.holding(user, chat, view.key).catch(() => undefined);
-      const tokens = held !== undefined && (held.tokens > 0 || held.items.length > 0) ? held.tokens : (view.window?.tokens ?? 0);
+      const tokens = standingTokens(held, view);
       return { view, name, held, tokens };
     }),
   );
@@ -581,7 +605,7 @@ export async function tidyOneSession(
   const held = await turns.harness.sessions.holding(user, chat, view.key).catch(() => undefined);
   const ctx = currentSceneContext(turns, user, chat);
   const afterUpdate = ctx.preUpdateTurns.size > 0;
-  const tokens = held !== undefined && (held.tokens > 0 || held.items.length > 0) ? held.tokens : (view.window?.tokens ?? 0);
+  const tokens = standingTokens(held, view);
   const largest = (held?.items ?? [])
     .filter((it) => it.state === "carried")
     .slice(0, 5)
