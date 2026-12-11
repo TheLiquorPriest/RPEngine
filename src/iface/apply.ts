@@ -9,11 +9,14 @@
 // lane, so RPH's gate asks the user's setting for it before it runs, and it is not asked again here.
 
 import type { CallLane, JsonObject, JsonValue } from "rp-harness/contract";
+import { placeOfEntity } from "../engine/scope";
 import type { Rejection } from "../engine/registry";
 import { isRecord } from "../shared/json";
+import { normalizePositionalArg } from "../shared/moves";
 import { prepareBases } from "../places/prepare";
 import { type Lane, PRECISIONS, STANDINGS, type StoreState } from "../store/types";
 import { type Call, NUMBER, OBJECT, oneOf, Reply, TEXT, TEXTS, type ToolSpec, TRIAL_WRITE_ARG, WHOLE, YES_NO } from "./kit";
+import { isWorldMakingOp, isWorldNearLook, localNearSearch, type NearAsk, type NearResult, renderNear } from "./near";
 import { type OpContext, type OpDef, tellUnread, type Unread, WRITE_OPS_BY_NAME } from "./ops";
 import { ACT_OPS } from "./ops-act";
 import { THING_OPS } from "./ops-things";
@@ -21,7 +24,7 @@ import { TIME_OPS } from "./ops-time";
 import { VALUE_OPS } from "./ops-values";
 import { readingOr, unreadable } from "./fixed";
 import { nearestOf, type Reading } from "./reading";
-import { MARKS, PROVENANCE_PROPERTIES, type Provenance, provenanceOf, SOURCE_KINDS } from "./source";
+import { emitImprovisedLine, PROVENANCE_PROPERTIES, type Provenance, provenanceOf } from "./source";
 import { type Fields, textOf } from "./texts";
 import { isOffstageCall, recordedHourText, runInTrial } from "./trials";
 import { answerDraft, commit, Draft } from "./writing";
@@ -100,7 +103,8 @@ export const OPERATION_PROPERTIES: Record<string, JsonObject> = {
   owner: TEXT,
   description: TEXT,
   square: { type: "array", items: { type: "integer" } },
-  near: TEXT,
+  beside: TEXT,
+  near: { anyOf: [YES_NO, TEXT] },
   zone: TEXT,
   why: TEXT,
   action: TEXT,
@@ -111,16 +115,24 @@ export const OPERATION_PROPERTIES: Record<string, JsonObject> = {
   step: oneOf(["books", "world"]),
   lane: oneOf([...new Set(OPERATIONS.flatMap((d) => d.lanes ?? []))]),
   ...PROVENANCE_PROPERTIES,
-  source: { anyOf: [...SOURCE_KINDS.map((from) => ({ const: from })), { type: "object", required: ["from"], properties: { from: oneOf(SOURCE_KINDS), lore: TEXT, message: TEXT, roll: TEXT, gap_check: TEXT, consent: TEXT } }] },
   precision: oneOf(PRECISIONS),
   standing: oneOf(STANDINGS),
 };
 
-/** What each kind of operation needs, as schema branches: kinds that need the same arguments share one (`place` and `store` both need `what`). */
+/** What each kind of operation needs, as schema branches: kinds that need the same arguments share one (`place` and `store` both need `what`). `fact` with `near: true` needs only `about` and `key`. */
 function needed(): JsonObject[] {
   const by = new Map<string, string[]>();
   for (const d of OPERATIONS) if (d.needs.length > 0) by.set(d.needs.join(","), [...(by.get(d.needs.join(",")) ?? []), d.name]);
-  return [...by].map(([needs, ops]): JsonObject => ({ if: { properties: { op: ops.length === 1 ? { const: ops[0] ?? "" } : { enum: ops } } }, then: { required: needs.split(",") } }));
+  return [...by].map(([needs, ops]): JsonObject => {
+    const req = needs.split(",");
+    if (ops.length === 1 && ops[0] === "fact") {
+      return {
+        if: { properties: { op: { const: "fact" } } },
+        then: { anyOf: [{ required: req }, { required: ["about", "key", "near"], properties: { near: { const: true } } }] },
+      };
+    }
+    return { if: { properties: { op: ops.length === 1 ? { const: ops[0] ?? "" } : { enum: ops } } }, then: { required: req } };
+  });
 }
 
 /**
@@ -239,12 +251,15 @@ function laneOf(n: number, def: OpDef, args: JsonObject): Lane | Unread {
 }
 
 /** An operation read for its shape: what it needs is there and its provenance reads; or what is wrong with it. */
-export function readOperation(n: number, def: OpDef, args: JsonObject, call: Call): Asked | Unread {
-  const missing = def.needs.filter((f) => args[f] === undefined || args[f] === null || args[f] === "");
+export function readOperation(n: number, def: OpDef, rawArgs: JsonObject, call: Call): Asked | Unread {
+  const args = normalizePositionalArg("world_apply", def.name, rawArgs);
+  const nearLook = isWorldNearLook(def.name, args);
+  const requiredFields = nearLook && def.name === "fact" ? ["about", "key"] : def.needs;
+  const missing = requiredFields.filter((f) => args[f] === undefined || args[f] === null || args[f] === "");
   if (missing.length > 0) return { line: "needs", fields: { n, op: def.name, fields: missing } };
   const lane = laneOf(n, def, args);
   if (typeof lane !== "string") return lane;
-  const prov = def.provenance === false ? NO_PROVENANCE : provenanceOf(args, call.agent);
+  const prov = def.provenance === false || nearLook ? NO_PROVENANCE : provenanceOf(args, call.agent);
   if ("field" in prov) return { line: "unreadable_op", fields: { n, op: def.name, field: prov.field, value: JSON.stringify(prov.value), choices: textOf(prov.choices) } };
   return { n, def, lane, args, prov };
 }
@@ -289,13 +304,9 @@ export function readCall(args: JsonObject, call: Call, reply: Reply): Asked[] | 
   return asked;
 }
 
-/** The marks and lines an operation's provenance carries into the answer. */
-function provenanceLines(reply: Reply, a: Asked): void {
-  for (const mark of a.prov.marks) reply.mark(mark);
-  const fields = { n: a.n, op: a.def.name };
-  if (a.prov.marks.includes(MARKS.unsourced)) reply.line("unsourced", fields);
-  if (a.prov.marks.includes(MARKS.noGapCheck)) reply.line("invented_unchecked", fields);
-  if (a.prov.marks.includes(MARKS.noConsent)) reply.line("invented_unconsented", fields);
+/** The lines an operation's provenance carries into the answer: emits `improvised` when recorded as improvised. */
+function provenanceLines(reply: Reply, a: Asked, by?: string): void {
+  emitImprovisedLine(reply, a.n, a.def.name, a.prov, by);
 }
 
 /**
@@ -346,14 +357,92 @@ function heldRefusal(call: Call, unread: Unread, asked: readonly Asked[], held: 
  * reports. Its receipt is each operation with the ids it wrote under and what the engine made of it,
  * and every thing that changed, without the texts the call itself sent (`answerDraft`).
  */
+/** Builds a four-source `NearAsk` for a world-making operation (`spawn`, `place`, `stage`, `promise`, `fact`, `quest`). */
+function worldNearAsk(call: Call, reading: Reading, a: Asked): NearAsk {
+  const str = (key: string): string | undefined => {
+    const v = a.args[key];
+    return typeof v === "string" && v.trim() !== "" ? v.trim() : undefined;
+  };
+  const strList = (key: string): string[] => {
+    const v = a.args[key];
+    if (typeof v === "string" && v.trim() !== "") return [v.trim()];
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.trim() !== "").map((x) => x.trim()) : [];
+  };
+  const name = str("name") ?? str("quest") ?? str("key") ?? str("about") ?? a.def.name;
+  const kind = str("kind") ?? str("open") ?? (a.def.name === "spawn" ? "item" : a.def.name);
+  const placeCandidate = str("at") ?? str("in") ?? str("where") ?? (a.def.name === "fact" ? str("about") : undefined);
+  let placeId: string | undefined;
+  let placeName: string | undefined;
+  if (placeCandidate !== undefined) {
+    const found = reading.find(placeCandidate, "point");
+    if ("id" in found) {
+      if (found.ref.startsWith("place:")) {
+        placeId = found.id;
+        placeName = found.name;
+      } else if (found.ref.startsWith("entity:")) {
+        const pid = placeOfEntity(reading.state.world, found.id);
+        if (pid !== null) {
+          placeId = pid;
+          placeName = reading.nameOf(pid);
+        }
+      }
+    } else {
+      placeName = placeCandidate;
+    }
+  }
+  const people = [
+    ...strList("who"),
+    ...strList("owner"),
+    ...strList("beside"),
+    ...(a.def.name === "fact" && str("about") !== undefined ? [str("about")!] : []),
+  ];
+  const words = [str("description"), str("base"), str("value"), str("objective"), str("stakes")].filter((s): s is string => s !== undefined).join(" ");
+  return {
+    scope: call.scope,
+    agent: call.agent,
+    name,
+    kind,
+    ...(placeId !== undefined ? { placeId } : {}),
+    ...(placeName !== undefined ? { placeName } : {}),
+    ...(words !== "" ? { words } : {}),
+    ...(people.length > 0 ? { people } : {}),
+    state: reading.state,
+    readTool: "world_search",
+  };
+}
+
+/** Runs the four-source look via `deps.nearLook` when wired, else falls back to local world/story search. */
+async function runWorldNear(call: Call, reading: Reading, a: Asked): Promise<NearResult> {
+  const ask = worldNearAsk(call, reading, a);
+  if (call.deps.nearLook !== undefined) return await call.deps.nearLook(ask);
+  return localNearSearch(reading.state, call.deps.env, ask, { nearDistance: call.settings.nearDistance });
+}
+
 export async function runOperations(call: Call, asked: readonly Asked[], explain?: (reply: Reply, unread: Unread, reading: Reading) => void): Promise<Reply> {
+  const nearOps = asked.filter((a) => isWorldNearLook(a.def.name, a.args));
+  const writeOps = asked.filter((a) => !isWorldNearLook(a.def.name, a.args));
+
+  // Pure look-before-making call (`near: true`): writes nothing, declares no lanes, searches all four sources (`4.01-means.md` §4.2, task 4.66 (a)).
+  if (nearOps.length > 0 && writeOps.length === 0) {
+    const reply = call.reply();
+    const base = readingOr(call, reply);
+    if (base === null) return reply;
+    const operations: JsonObject[] = [];
+    for (const a of nearOps) {
+      const res = await runWorldNear(call, base, a);
+      const near = renderNear(reply, call.lines, res, { n: a.n, op: a.def.name, nearOnly: true });
+      operations.push({ n: a.n, op: a.def.name, near });
+    }
+    return reply.data({ operations });
+  }
+
   // Off-stage tables (`purpose === "offscreen"` / `"offstage"`) never pass the clock (`4.01-means.md` §4.8, task 4.65 (g)).
-  if (asked.some((a) => a.def.name === "pass_time" || (a.def.name === "act" && a.args.action === "timelapse")) && (await isOffstageCall(call))) {
+  if (writeOps.some((a) => a.def.name === "pass_time" || (a.def.name === "act" && a.args.action === "timelapse")) && (await isOffstageCall(call))) {
     return call.reply().line("not_applicable", { n: 1, op: "pass_time", code: "offstage", reason: "An off-stage table opens no trial and never passes the clock." }).line("nothing_recorded", {}).fail();
   }
   // Dry-run (`trial: true`) or named trial (`trial: "<name>"`): never stages onto the turn's changes (`4.01-means.md` §4.1).
   if (call.trial === true || typeof call.trial === "string") {
-    return runInTrial(call, asked, call.tool, call.rawArgs ?? {}, explain);
+    return runInTrial(call, writeOps, call.tool, call.rawArgs ?? {}, explain);
   }
   // Non-trial writes always target the turn's staged state (never implicitly a table's trial via `wakingWindow`).
   const stagedCall = call.wakingWindow !== undefined ? { ...call, wakingWindow: undefined } : call;
@@ -361,26 +450,26 @@ export async function runOperations(call: Call, asked: readonly Asked[], explain
   const base = readingOr(stagedCall, first);
   if (base === null) return first;
   // (S17Story, places) The entries bound to a place a call writes a base of, as Lumiverse holds them now: what the base is drawn against.
-  await prepareBases(stagedCall, asked);
+  await prepareBases(stagedCall, writeOps);
   // Read first on the state as it stands, so the player is asked nothing about a call that cannot be read.
-  const tried = attempt(stagedCall, base, asked, new Set());
+  const tried = attempt(stagedCall, base, writeOps, new Set());
   if (tried.unread) return refusal(stagedCall, tried, explain);
-  const held = heldOf(stagedCall, asked);
+  const held = heldOf(stagedCall, writeOps);
   const skip = new Set(held.keys());
   // Another call of the turn may be recorded while the player is asked, or at the same moment: the call is worked out again on what it left.
   const worked = await commit<{ run: Attempt; needsHeld: boolean } | Reply>(stagedCall, () => {
     const missing = stagedCall.reply();
     const now = readingOr(stagedCall, missing);
     if (now === null) return { out: missing, draft: null };
-    const run = attempt(stagedCall, now, asked, skip);
+    const run = attempt(stagedCall, now, writeOps, skip);
     // If the whole call reads on this same state, what could not be read is what the player held back.
-    const needsHeld = run.unread !== undefined && skip.size > 0 && attempt(stagedCall, now, asked, new Set()).unread === undefined;
+    const needsHeld = run.unread !== undefined && skip.size > 0 && attempt(stagedCall, now, writeOps, new Set()).unread === undefined;
     return { out: { run, needsHeld }, draft: run.unread ? null : run.draft };
   });
   if (worked.gone) return unreadable(stagedCall, worked.gone);
   if (worked.out instanceof Reply) return worked.out;
   const { run, needsHeld } = worked.out;
-  if (run.unread) return needsHeld ? heldRefusal(stagedCall, run.unread, asked, held) : refusal(stagedCall, run, explain);
+  if (run.unread) return needsHeld ? heldRefusal(stagedCall, run.unread, writeOps, held) : refusal(stagedCall, run, explain);
   const done = worked.done;
   if (done === null) throw new Error("a call worked out in full is recorded");
   // Record each beat's hour on the turn ledger when `pass_time` names `beat` (`4.01-means.md` §4.8, task 4.65 (e)).
@@ -391,18 +480,34 @@ export async function runOperations(call: Call, asked: readonly Asked[], explain
   }
   const reply = run.reply;
   const left: JsonObject[] = [];
-  for (const a of asked) {
-    const why = held.get(a.n);
-    if (why === undefined) provenanceLines(reply, a);
-    else left.push(heldBack(reply, a, why));
-  }
   const added = new Map<number, JsonObject>();
   const short = new Map<number, JsonObject>();
   for (const [n, after] of run.afters) {
     added.set(n, after.add(done.state));
     if (after.receipt !== undefined) short.set(n, after.receipt(done.state));
   }
-  return answerDraft(run.draft, done, reply, { operations: left, added, short, sent: asked.map((a) => a.args) });
+  for (const a of asked) {
+    if (isWorldNearLook(a.def.name, a.args)) {
+      const res = await runWorldNear(stagedCall, run.draft.base, a);
+      const near = renderNear(reply, stagedCall.lines, res, { n: a.n, op: a.def.name, nearOnly: true });
+      left.push({ n: a.n, op: a.def.name, applied: false, near });
+      continue;
+    }
+    const why = held.get(a.n);
+    if (why === undefined) {
+      provenanceLines(reply, a, stagedCall.agent.definition);
+      if (isWorldMakingOp(a.def.name, a.args)) {
+        const res = await runWorldNear(stagedCall, run.draft.base, a);
+        const near = renderNear(reply, stagedCall.lines, res, { n: a.n, op: a.def.name, nearOnly: false });
+        if (res.stands.length > 0 || res.bears.length > 0 || res.loreUnindexed === true) {
+          added.set(a.n, { ...(added.get(a.n) ?? {}), near });
+        }
+      }
+    } else {
+      left.push(heldBack(reply, a, why));
+    }
+  }
+  return answerDraft(run.draft, done, reply, { operations: left, added, short, sent: writeOps.map((a) => a.args) });
 }
 
 async function applyLanes(args: JsonObject, call: Call): Promise<readonly CallLane[]> {
@@ -411,13 +516,15 @@ async function applyLanes(args: JsonObject, call: Call): Promise<readonly CallLa
   const first = stagedCall.reply();
   const asked = readCall(args, stagedCall, first);
   if (asked === null) return [];
+  const writing = asked.filter((a) => !isWorldNearLook(a.def.name, a.args));
+  if (writing.length === 0) return [];
   const base = readingOr(stagedCall, first);
   if (base === null) return [];
-  await prepareBases(stagedCall, asked);
-  const tried = attempt(stagedCall, base, asked, new Set());
+  await prepareBases(stagedCall, writing);
+  const tried = attempt(stagedCall, base, writing, new Set());
   if (tried.unread) return [];
-  const lanes = [...new Set(asked.map((a) => a.lane))];
-  return lanes.map((lane) => ({ lane, args: { operations: asked.filter((a) => a.lane === lane).map((a) => a.args) as JsonValue[] } }));
+  const lanes = [...new Set(writing.map((a) => a.lane))];
+  return lanes.map((lane) => ({ lane, args: { operations: writing.filter((a) => a.lane === lane).map((a) => a.args) as JsonValue[] } }));
 }
 
 async function applyOperations(args: JsonObject, call: Call): Promise<Reply> {

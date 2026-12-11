@@ -213,8 +213,8 @@ export type SceneReality = {
 const SOFT_PRECISION = new Set<string>(["approximate", "vague", "unknown"]);
 const SOFT_STANDING = new Set<string>(["proposed", "assumed"]);
 
-const isSoft = (m: Pick<Mark, "precision" | "standing" | "source"> & { unchecked?: true }): boolean =>
-  (m.precision !== null && SOFT_PRECISION.has(m.precision)) || (m.standing !== null && SOFT_STANDING.has(m.standing)) || m.source === null || m.unchecked === true;
+const isSoft = (m: Pick<Mark, "precision" | "standing" | "source">): boolean =>
+  (m.precision !== null && SOFT_PRECISION.has(m.precision)) || (m.standing !== null && SOFT_STANDING.has(m.standing));
 
 /** A recorded value as one line of text. */
 function said(v: JsonValue): string {
@@ -513,8 +513,6 @@ function unsettledChange(u: UnsettledChange, n: number | null, nameOf: (ref: str
     fields.codes = c.reports.map((r) => r.code);
     fields.reports = { pieces: c.reports.map((r) => ({ kind: "unsettled_code", fields: { code: r.code, ...(r.values !== undefined && Object.keys(r.values).length > 0 ? { values: JSON.stringify(r.values) } : {}) } })) };
   }
-  if (u.why.includes("unsourced")) fields.unsourced = true;
-  if (u.why.includes("unchecked")) fields.unchecked = true;
   return { kind: "unsettled_change", depth: 0, fields };
 }
 

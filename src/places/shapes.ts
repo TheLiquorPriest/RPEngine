@@ -11,7 +11,7 @@ const nullable = shape.nullable;
 
 const standing = shape.oneOf("established", "proposed", "assumed");
 const precision = shape.oneOf("exact", "approximate", "vague", "unknown");
-const source = shape.oneOf("prose", "lore", "author", "gm", "character", "player", "import", "default", "invented");
+const source = shape.oneOf("prose", "lore", "author", "gm", "character", "player", "import", "default", "improvised");
 
 /** A place's kinds: one of the world's own, or a room, a spot or a venue made inside one. */
 export const placeKinds = shape.oneOf("place", "room", "spot", "venue");

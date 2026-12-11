@@ -1421,7 +1421,7 @@ export interface FactShown {
 }
 
 /** Where a value or a fact came from. */
-export type FactSource = "prose" | "lore" | "author" | "gm" | "character" | "player" | "import" | "default" | "invented";
+export type FactSource = "prose" | "lore" | "author" | "gm" | "character" | "player" | "import" | "default" | "improvised";
 
 /** The facts a trigger can name. */
 export interface FactsReply {
@@ -3515,7 +3515,7 @@ export interface PlaceFactRow {
   beat: PlaceBeatRef | null;
   precision: "exact" | "approximate" | "vague" | "unknown" | null;
   standing: "established" | "proposed" | "assumed" | null;
-  source: "prose" | "lore" | "author" | "gm" | "character" | "player" | "import" | "default" | "invented" | null;
+  source: "prose" | "lore" | "author" | "gm" | "character" | "player" | "import" | "default" | "improvised" | null;
   by: string | null;
 }
 
@@ -5702,8 +5702,8 @@ export interface TurnReply {
   todos: { agent: string; open: string[] }[];
   /** Its changes by lane, each lane's in order. */
   changes: { lane: string; changes: TurnChange[] }[];
-  /** The Unsettled list: each change of the turn, and each placed after it before the next turn, that carries a report, did not apply, has no source, or is an invention with no gap check or consent. */
-  unsettled: ({ change: TurnChange; lane: string; turn: string | null; about: string[]; why: ("reported" | "not_applied" | "unsourced" | "unchecked")[] })[];
+  /** The Unsettled list: each change of the turn, and each placed after it before the next turn, that carries a report or did not apply. */
+  unsettled: ({ change: TurnChange; lane: string; turn: string | null; about: string[]; why: ("reported" | "not_applied")[] })[];
   told: TurnTold;
   /** For a turn a migration carried: its message and swipe, and the old engine's record of it as kept; null for any other. */
   carried: { message: string; swipe: number; record: JsonValue } | null;
@@ -5946,7 +5946,7 @@ export interface ValueChangeShown {
   by: string | null;
   precision: "exact" | "approximate" | "vague" | "unknown" | null;
   standing: "established" | "proposed" | "assumed" | null;
-  source: "prose" | "lore" | "author" | "gm" | "character" | "player" | "import" | "default" | "invented" | null;
+  source: "prose" | "lore" | "author" | "gm" | "character" | "player" | "import" | "default" | "improvised" | null;
   reports: string[];
   value: string | null;
   kind: "value" | "fact";

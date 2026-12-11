@@ -25,9 +25,17 @@ nothing_stored: The story record holds no {{#part}}{{part}}{{/part}}{{^part}}ite
 no_current: Operation {{n}} ({{op}}): there is no {{part}} yet. Open one with new.
 current_closed: Operation {{n}} ({{op}}): the current {{part}}, {{id}}, is closed. Open a new one with new, or name {{id}} to write to it.
 nothing_recorded: Nothing was recorded. Send the call again with that put right.
-unsourced: Operation {{n}} ({{op}}) names no source, so it is marked unsourced.
-invented_unchecked: Operation {{n}} ({{op}}) is recorded as invented and names no gap check, so it is marked so.
-invented_unconsented: Operation {{n}} ({{op}}) is recorded as invented and names no consent, so it is marked so.
+improvised: Operation {{n}} ({{op}}) is recorded as improvised{{#by}}, by {{by}}{{/by}}.{{#raised}} The player has what is improvised of this kind raised: say it to the Co-writer in a line.{{/raised}}{{#asked}} The player is asked whether it stands; it stands meanwhile.{{/asked}}
+near_only: {{#n}}Operation {{n}} ({{op}}) {{/n}}{{^n}}{{op}} {{/n}}made nothing: it was asked what stands near {{name}}.
+near_stands: Near {{name}} there already {{#one}}stands{{/one}}{{^one}}stand{{/one}}: {{found}}.{{#same}} If one of these is what you mean, use it; do not make a second.{{/same}}
+near_found: {{name}} [{{id}}] ({{what}}{{#where}}, {{where}}{{/where}})
+near_bears: What bears on {{name}} without naming it:
+near_lore: - The lore, [{{id}}] {{title}}{{#why}} ({{why}}){{/why}}: {{line}}
+near_story: - The story's record, {{part}}{{#id}} [{{id}}]{{/id}}: {{line}}
+near_chat: - Message {{message}}: "{{words}}"
+near_world: - The world, {{name}} [{{id}}]{{#where}} ({{where}}){{/where}}: {{line}}
+near_none: Nothing stands near {{name}}, and nothing in the lore, the story's record, the chat or the world bears on it.
+near_more: {{more}} more bear on it and are not listed; {{read}} reads them.
 already_closed: Operation {{n}} ({{op}}): {{id}} was already closed.
 stands_already: Operation {{n}} ({{op}}): this turn already holds this item, word for word, as {{id}}. Nothing was written a second time, and {{id}} stands as it is.
 due_now: Operation {{n}} ({{op}}): it falls due at {{due}}, which is not after now ({{now}}), so it is due at once.

@@ -18,6 +18,7 @@ import type { ChangeInput, Lane, RealityId, StoreState } from "../store/types";
 import type { Part } from "../store/words";
 import type { WorldService } from "../worlds/service";
 import { type ReceiptKeeper, receiptOf } from "./receipt";
+import type { NearLookPort } from "./near";
 import type { BoundPerson } from "./reality";
 import { type Fields, type GuidanceFiles, type Lines, type ToolText, toolText } from "./texts";
 
@@ -238,6 +239,8 @@ export interface EngineDeps {
   recordTableBeat?: (user: string, turn: string, table: string, beat: string) => Promise<void> | void;
   /** Whether the calling run/job is off stage (`for: "offscreen"` / `"offstage"`), which opens no trial and never passes the clock. */
   isOffstage?: (info: { user: string; chat: string; turn?: string; job?: string; agent: AgentRef }) => Promise<boolean> | boolean;
+  /** Four-source look before making (`near: true` and post-make near list across world, caller-visible lore, story, and chat; task 4.66 (a)). */
+  nearLook?: NearLookPort;
 }
 
 // ---------------------------------------------------------------- answers

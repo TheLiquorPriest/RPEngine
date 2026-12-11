@@ -111,7 +111,7 @@ describe("story_record, as the Author met it live", () => {
     wordsFromFiles(r);
     expect(texts(r)).toEqual([
       'Operation 2 (thread): the story record on this path holds no thread "th-999". The story record holds no thread yet; story_query lists what it holds.',
-      "thread reads id, text, kind, state, stakes, who, payoff, hot, close, drop, why, and a new one needs text. It does not read mood.",
+      "thread reads id, near, text, kind, state, stakes, who, payoff, hot, close, by, end, told, drop, why, and a new one needs text. It does not read mood.",
       "Nothing was recorded. Send the call again with that put right.",
     ]);
     expect(b.t.record(turn).items.size).toBe(0);

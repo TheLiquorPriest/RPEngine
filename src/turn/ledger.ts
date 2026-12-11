@@ -26,9 +26,11 @@ import type { Database } from "bun:sqlite";
 import type { AgentOperation, AgentRef, FilesPort, JobView, LiveApi, Log, Release, ReleasedPart, Scope, SharedWindowView, TraceRecord, Usage, UsageCost, WaitView, WindowsApi } from "rp-harness/contract";
 import { portTexts, readConfig } from "../app/config-read";
 import type { Setting } from "../app/setting-list";
-import { CastRecord } from "../cast/record";
+import { CastRecord, chatLine, findCharacter } from "../cast/record";
 import { castAt } from "../cast/path";
 import { perceivedTurn } from "../cast/perceive";
+import { StoryRecord, untoldCommitments, type UntoldCommitment } from "../story/record";
+import { storyAt } from "../story/path";
 import { isRecord } from "../shared/json";
 import type { Store } from "../store";
 import type { Writes } from "./kv";
@@ -1494,9 +1496,16 @@ export class TurnLedgerStore {
               livedPeople.add(`character:${item.character}`);
             }
           }
+          // 6. From story record threads with `by` + `end` where `told !== true`: keeper owes telling each person what became of their commitment (`4.01-means.md` §3.8a, task 4.66 (d)).
+          const story = StoryRecord.read(this.d.store, user, storyAt(u, chat, turn));
+          const chats = chatLine(u, chat);
+          for (const c of untoldCommitments(story, turn)) {
+            const found = findCharacter(this.d.store.db, user, chats, c.by);
+            landedPeople.add(`character:${found?.id ?? c.by}`);
+          }
         }
       } catch {
-        // Cast record unreadable for a turn with no store row: keep what outline/pieces gave.
+        // Cast/story record unreadable for a turn with no store row: keep what outline/pieces gave.
       }
 
       // Check `engine` owed condition: staged or promised anything, OR a part of the reply was written by anyone other than a person speaking as themselves.
@@ -1674,6 +1683,18 @@ export class TurnLedgerStore {
     if (onPath.has(closingTurn)) return true;
     if (row !== null && row.status === "open" && this.d.runs.running(user, closingTurn) !== undefined) return true;
     return false;
+  }
+
+  /** Untold settled commitments (`story_record` `thread` with `by`, `end` in `stands`/`put_back`/`let_go`, and `told !== true`) at `turn` (or all open/settled untold on `chat` when `turn` is omitted). */
+  untoldCommitments(user: string, chat: string, turn?: string): UntoldCommitment[] {
+    try {
+      const u = this.d.store.user(user);
+      if (u.chat(chat) === null) return [];
+      const story = StoryRecord.read(this.d.store, user, storyAt(u, chat, turn ?? null));
+      return untoldCommitments(story, turn);
+    } catch {
+      return [];
+    }
   }
 
   /** Assembles the complete ledger for `turn` without embedding any trace records. */

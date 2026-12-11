@@ -46,7 +46,7 @@ async function writeOwn(call: CastCall, reply: Reply, writer: CastWriter, items:
   if (items.some((it) => it.fatal.length > 0)) return refused(reply, items, () => reads);
   const rows: CastRow[] = await call.deps.writes.run(() => writeCast(call.deps.store, writer, writes), call.tool);
   for (const it of items) leftOut(reply, it, reads.reads);
-  sourceLines(reply, items);
+  sourceLines(reply, items, call.agent.definition);
   const after = readingOr(call, reply);
   if (after === null) return reply;
   const sources = new Map(rows.map((r, i) => [r.item, sourceShown(writes[i])]));

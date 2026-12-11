@@ -13,7 +13,7 @@ arguments:
   over: "The place whose coarser map this one lies over one square of: a building on a town's map. Where that map draws the place, its square opens onto this map."
   square: "With over: that square of the coarser map, [column, row]."
   remove: "true to take the map of place out of this chat's world again, as when one was laid in error; whoever stood on its squares stands on none. Only the map laid in play is meant: the world's own map is changed square by square (map_edit)."
-  source: "Where it comes from: from is prose, lore, author, gm, character, player, default or invented; lore, message and roll cite an entry, a message or a roll by id; an invention cites its gap_check and consent."
+  source: "Where it comes from: from is prose, lore, author, gm, character, player, default or improvised; lore, message and roll cite an entry, a message or a roll by id."
   precision: "How exact: exact, approximate, vague or unknown."
   standing: "How it stands: established, proposed or assumed."
   trial: "true tries the call: the answer says what it would do, and nothing is kept. A name makes the call in your trial of that name, where it stands on the calls made in it before, and nothing of it is staged until the trial is kept."

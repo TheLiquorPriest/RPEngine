@@ -280,7 +280,7 @@ describe("4.74 (b) Money: pay clarity, money_journal, money_move, order, calc & 
     const doc = world();
     doc.realism.levels.money = 3;
     const t = await rig({}, doc);
-    const due = timeDue(t.s.store);
+    const due = timeDue(t.store);
 
     const placed = await t.call("order", {
       who: "wren",
@@ -512,7 +512,7 @@ describe("4.74 (c) Vehicles & §5.4 UI: tiered query, fields, colour->color, ite
     const valued = optionalQuery(ctx, "vehicles.values")!(ctx) as { vehicle: string }[];
     expect(valued.map((x) => x.vehicle)).toEqual(["live_car"]);
 
-    advance(reg, w, w.state.clock + 1440, { runSeed: "gone-vehicles-upkeep" });
+    advance(reg, w, w.state.clock + 1440, { runSeed: "gone-vehicles-upkeep", mode: "turn" });
     expect(w.events.some((e) => e.type === "set" && e.entity === "gone_car")).toBe(false);
     expect(w.state.entities.live_car?.fields.status).toBe("needs_service");
     expect(w.state.entities.gone_car?.fields.status).toBe("ok");

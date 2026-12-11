@@ -15,8 +15,7 @@ import { QUEST_STORE_AREA } from "../../src/quests";
 import { STORY_STORE_AREA } from "../../src/story/fold";
 import { BLANK_REVISION } from "../../src/store/blank";
 import { migrateStore } from "../../src/store/schema";
-import { openStore } from "../../src/store/store";
-import type { UserStore } from "../../src/store/store";
+import { openStore, type Store, type UserStore } from "../../src/store/store";
 import type { TurnRow } from "../../src/store/types";
 import { BESTIARY_SCHEMA, BESTIARY_TABLE, type DueList, type EngineDeps, engineTools, gridMoves, Lines, mapView, NO_WORDING, SHIPPED_GUIDANCE, shippedTexts, stateScan } from "../../src/iface/index";
 import { inventedWorld } from "../store/fixtures";
@@ -62,6 +61,7 @@ export const DUE: DueList = {
 export const PORTS = { due: DUE, grid: gridMoves(), map: mapView(NO_WORDING) };
 
 export interface Rig {
+  store: Store;
   s: UserStore;
   writes: WriteQueue;
   turn: TurnRow;
@@ -88,7 +88,7 @@ export async function rig(more: Partial<EngineDeps> = {}, doc: WorldDoc | "blank
     const ctx: ToolCtx = { scope: { user: USER, chat: CHAT, session: "s-1", turn: turn.id }, agent, run: "run-1", callId: `call-${Math.random()}`, signal: new AbortController().signal, onUpdate: () => undefined, ...(permissions === undefined ? {} : { permissions }) };
     return tool.run(args, ctx);
   };
-  return { s, writes, turn, tools, deps, call };
+  return { store, s, writes, turn, tools, deps, call };
 }
 
 /** The data part of an answer: its first part that is JSON. */

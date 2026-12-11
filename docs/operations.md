@@ -14,7 +14,7 @@ An operation whose entry says it takes its provenance takes these three argument
 
 | Argument | Shape | What it is |
 |---|---|---|
-| `source` | one of prose, lore, author, gm, character, player, default, invented, or object: from, lore, message, roll, gap_check, consent | Where it comes from (horizon takes none). lore, message and roll cite an entry, message or roll by id. |
+| `source` | one of prose, lore, author, gm, character, player, default, improvised, invented, or object: from, lore, message, roll | Where it comes from (horizon takes none). lore, message and roll cite an entry, message or roll by id. |
 | `precision` | one of exact, approximate, vague, unknown | How exact what you write is: exact, approximate, vague or unknown. |
 | `standing` | one of established, proposed, assumed | How sure what you write is: established, proposed or assumed. |
 
@@ -87,7 +87,7 @@ Lane: engine. Needs: `who`, `to`. Takes its provenance.
 | `to` | text | the place. |
 | `with` | list of text | others who go along. |
 | `square` | list of whole number | the square on the map, [column, row] from 1 at the top left as the map prints it. |
-| `near` | text | true, on an operation that makes something (spawn, place, stage, promise, fact, quest): it makes nothing, and answers what already stands near the name and kind given and what the lore and the story say that bears on it. |
+| `beside` | text | who or what to stand beside on the map. |
 | `zone` | text | a zone of the place's map. |
 | `why` | text | the reason, kept with the change. |
 
@@ -128,7 +128,7 @@ Lane: engine. Takes its provenance.
 | `on` | text | what it is set on, a table or shelf. |
 | `by` | text | who picks it up. |
 | `square` | list of whole number | the square on the map, [column, row] from 1 at the top left as the map prints it. |
-| `near` | text | true, on an operation that makes something (spawn, place, stage, promise, fact, quest): it makes nothing, and answers what already stands near the name and kind given and what the lore and the story say that bears on it. |
+| `beside` | text | who or what to stand beside on the map. |
 | `zone` | text | a zone of the place's map. |
 | `why` | text | the reason, kept with the change. |
 | `name` | text | the name of the place made. |
@@ -139,6 +139,7 @@ Lane: engine. Takes its provenance.
 | `base` | text | what the place is and looks like, its base, written in the same call it is made in and drawn against the entries in sources. Lore stays the authority for what it defines: a base older than an entry bound to the place is marked so. |
 | `fields` | object | its sheet values, or a place's own fields, as field: value. |
 | `owner` | text | who owns it. |
+| `near` | true or false, or text | true, on an operation that makes something (spawn, place, stage, promise, fact, quest): it makes nothing, and answers what already stands near the name and kind given and what the lore and the story say that bears on it. |
 
 Reports its code (`src/iface/ops-things.ts`) can give: `kept_nowhere`, `not_holding`, `not_to_hand`, `not_wearable`.
 
@@ -397,6 +398,7 @@ Lane: engine. Needs: `about`, `key`, `value`. Takes its provenance.
 | `replaces` | text | the id of a standing fact this one replaces. |
 | `part` | text | about a place: the part of its record the fact belongs to: since (what the story changed there), feature or access (who may enter and how it stands). Left out, a plain fact. |
 | `beat` | text | the id of the story's beat that caused it, kept with the fact. |
+| `near` | true or false, or text | true, on an operation that makes something (spawn, place, stage, promise, fact, quest): it makes nothing, and answers what already stands near the name and kind given and what the lore and the story say that bears on it. |
 
 Reports its code (`src/iface/ops-values.ts`) can give: `fact_lane_default`, `goods_words`, `goods_words_make`, `level_offers`, `money_untracked`, `not_applied`, `not_holding`, `off_path`, `off_the_sheet`, `paid_past_held`, `paid_past_owed`, `quest_world_part`, `terms_added`, `way_not_held`.
 
@@ -446,6 +448,7 @@ Lane: engine. Needs: `quest`. Takes its provenance.
 | `where` | any value | where it involves, by name. |
 | `things` | any value | the things it involves, by name. |
 | `unbind` | any value | true with who, where or things takes those off it. |
+| `near` | true or false, or text | true, on an operation that makes something (spawn, place, stage, promise, fact, quest): it makes nothing, and answers what already stands near the name and kind given and what the lore and the story say that bears on it. |
 
 Reports its code (`src/iface/ops-values.ts`) can give: `fact_lane_default`, `goods_words`, `goods_words_make`, `level_offers`, `money_untracked`, `not_applied`, `not_holding`, `off_path`, `off_the_sheet`, `paid_past_held`, `paid_past_owed`, `quest_world_part`, `terms_added`, `way_not_held`.
 
@@ -520,6 +523,7 @@ Lane: engine. Needs: `name`. Takes its provenance.
 | `at` | text | the place. |
 | `in` | text | the place or holder it is made in. |
 | `on` | text | what it is set on, a table or shelf. |
+| `beside` | text |  |
 | `tier` | text | a person's tier among the world's tiers; left out, the bestiary row's. |
 | `fields` | object | its sheet values, as field: value. |
 | `bestiary` | text | a bestiary row to take the sheet from. |
@@ -529,6 +533,7 @@ Lane: engine. Needs: `name`. Takes its provenance.
 | `owner` | text | who owns it. |
 | `description` | text | what it is and looks like; left out, the bestiary row's. |
 | `why` | text | the reason, kept with the change. |
+| `near` | true or false, or text | true, on an operation that makes something (spawn, place, stage, promise, fact, quest): it makes nothing, and answers what already stands near the name and kind given and what the lore and the story say that bears on it. |
 
 Reports its code (`src/iface/ops-things.ts`) can give: `kept_nowhere`, `not_holding`, `not_to_hand`, `not_wearable`.
 
@@ -3169,14 +3174,14 @@ Worked example:
 
 #### map_place
 
-Puts people and things on a place's map of squares, many in one call: each on a square, beside someone, in a zone, on a thing, or off the map, with one of square, near, zone, on or lift; and gives a thing its footprint and what it blocks. Someone at another place is brought to this one first. Each is recorded as a change of position, applied as given, with a report of what does not add up: a square in a wall, over something that blocks, no way there, a room with no free square. A square you did not give, beside someone or in a zone, is recorded as assumed. Where the place has no map, a zone or words stay as where someone is; only a square that does not exist is refused, and the answer says what does. The answer says where each now stands.
+Puts people and things on a place's map of squares, many in one call: each on a square, beside someone, in a zone, on a thing, or off the map, with one of square, beside, zone, on or lift; and gives a thing its footprint and what it blocks. Someone at another place is brought to this one first. Each is recorded as a change of position, applied as given, with a report of what does not add up: a square in a wall, over something that blocks, no way there, a room with no free square. A square you did not give, beside someone or in a zone, is recorded as assumed. Where the place has no map, a zone or words stay as where someone is; only a square that does not exist is refused, and the answer says what does. The answer says where each now stands.
 
 Writes the engine lane.
 
 | Argument | Shape | Needed | What it is |
 |---|---|---|---|
 | `at` | text | yes | The place whose map they go on. |
-| `pieces` | list of object: who, square, near, zone, on, lift, walk, size, blocks, source, precision, standing | yes | Each person or thing to put on the map, in order. |
+| `pieces` | list of object: who, square, beside, zone, on, lift, walk, size, blocks, source, precision, standing | yes | Each person or thing to put on the map, in order. |
 | `why` | text |  | Why a thing comes to someone by this, kept with it as how they came to have it. A square, a footprint or where someone stands keeps no reason. |
 | `trial` | true or false, or text |  | true tries the call: the answer says what it would do, and nothing is kept. A name makes the call in your trial of that name, where it stands on the calls made in it before, and nothing of it is staged until the trial is kept. |
 
@@ -3199,7 +3204,7 @@ Worked example:
     },
     {
       "who": "Bram",
-      "near": "Wren",
+      "beside": "Wren",
       "standing": "assumed"
     },
     {

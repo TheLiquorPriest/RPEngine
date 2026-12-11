@@ -12,6 +12,7 @@ import { calendarOf, formatClock, formatDay, placeOffset } from "../engine/calen
 import { placeOfEntity } from "../engine/scope";
 import { type AreaCall, type AreaSpec, type AreaWords, IFACE_DEFAULTS, type IfaceSettings, type LastUseKeeper, type Reply, type Writes } from "../iface/kit";
 import type { ReceiptKeeper } from "../iface/receipt";
+import type { NearLookPort } from "../iface/near";
 import { nearestOf } from "../iface/reading";
 import { type GuidanceFiles, Lines } from "../iface/texts";
 import { clockRecorded, JoinedTurnError, type Store, StoreInputError, type UserStore } from "../store";
@@ -253,6 +254,8 @@ export interface CastDeps {
   near?: NearSettings;
   /** Milliseconds since 1970, for a row's time; `Date.now` when absent. */
   now?: () => number;
+  /** Four-source look before making (`near: true` and post-make near list across world, caller-visible lore, story, and chat; task 4.66 (a)). */
+  nearLook?: NearLookPort;
 }
 
 /** How many near matches an answer lists, and how near a match must be. */

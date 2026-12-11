@@ -173,7 +173,7 @@ export type RunView = Infer<typeof runShown>;
 
 const precision = shape.named("FactPrecision", "How exact a value or a fact is.", shape.oneOf("exact", "approximate", "vague", "unknown"));
 const standing = shape.named("FactStanding", "How sure a value or a fact is.", shape.oneOf("established", "proposed", "assumed"));
-const source = shape.named("FactSource", "Where a value or a fact came from.", shape.oneOf("prose", "lore", "author", "gm", "character", "player", "import", "default", "invented"));
+const source = shape.named("FactSource", "Where a value or a fact came from.", shape.oneOf("prose", "lore", "author", "gm", "character", "player", "import", "default", "improvised"));
 
 const panelAsk = shape.object({
   action: field(nullable(T), "The panel action's id; null where the tap names none."),
@@ -426,10 +426,10 @@ export const turnReply = shape.named(
           lane: T,
           turn: field(nullable(T), "The turn it is of; null for one of his own, or a job's, placed after the turn before the next."),
           about: field(shape.list(T), "The things it is about, by tree ref."),
-          why: field(shape.list(shape.oneOf("reported", "not_applied", "unsourced", "unchecked")), "Why it is listed: it carries a report, did not apply, has no source, or is an invention with no gap check or consent."),
+          why: field(shape.list(shape.oneOf("reported", "not_applied")), "Why it is listed: it carries a report, or did not apply."),
         }),
       ),
-      "The Unsettled list: each change of the turn, and each placed after it before the next turn, that carries a report, did not apply, has no source, or is an invention with no gap check or consent.",
+      "The Unsettled list: each change of the turn, and each placed after it before the next turn, that carries a report or did not apply.",
     ),
     told: toldShown,
     carried: field(nullable(shape.object({ message: T, swipe: N, record: shape.json() })), "For a turn a migration carried: its message and swipe, and the old engine's record of it as kept; null for any other."),

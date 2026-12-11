@@ -168,7 +168,7 @@ export async function renderTurnStaged(
     const val = isRecord(c.value) ? c.value : null;
     const by = c.by ?? undefined;
 
-    if (c.source === "invented" || (c.source as string | null) === "improvised") {
+    if (c.source === "improvised") {
       const id = (val !== null ? (typeof val.id === "string" ? val.id : typeof val.entity === "string" ? val.entity : typeof val.about === "string" ? val.about : undefined) : undefined) ?? `change:${c.id}`;
       const name = (val !== null && typeof val.name === "string" ? val.name : undefined) ?? nameOf(id);
       improvised.push({ name, id, ...(by !== undefined ? { by } : {}) });

@@ -520,7 +520,7 @@ const fact: OpDef = {
   lane: "engine",
   lanes: ["engine", "story"],
   needs: ["about", "key", "value"],
-  takes: ["about", "key", "value", "replaces", "part", "beat"],
+  takes: ["about", "key", "value", "replaces", "part", "beat", "near"],
   example: { op: "fact", about: "wren", key: "coin", value: "spent most of what she had", precision: "vague", source: { from: "prose", message: "m-0019" } },
   run(o) {
     const about = find(o, "about", "point");
@@ -761,7 +761,7 @@ const quest: OpDef = {
   name: "quest",
   lane: "engine",
   needs: ["quest"],
-  takes: ["quest", "open", "stage", "outcome", "why", "reveal", "show", "close", "objective", "matters", "stakes", "rewards", "thread", "stages", "who", "where", "things", "unbind"],
+  takes: ["quest", "open", "stage", "outcome", "why", "reveal", "show", "close", "objective", "matters", "stakes", "rewards", "thread", "stages", "who", "where", "things", "unbind", "near"],
   example: { op: "quest", quest: "errand", stage: "done", outcome: "met", why: "The letter reached the warden's hand.", reveal: true, source: { from: "prose", message: "m-0020" } },
   run(o) {
     const said = textArg(o.args, "quest") ?? "";

@@ -31,7 +31,8 @@ import type { WorldDoc } from "../shared/world";
 import type { Registry } from "../engine/registry-impl";
 import { setWalkLimits, WALK_DEFAULTS, WALK_SETTINGS, walkLimits } from "../engine/scope";
 import type { WorldState } from "../engine/state";
-import { aboutOf, applyChecked, applyOwner, applyUnchecked, foldSteps, initialStoreState, inventedUnchecked, laterWrite, type FoldEnv, type FoldStep, type Item, type JobChange, type Outcome, type OwnerChange, type StoredChange } from "./fold";
+import { aboutOf, applyChecked, applyOwner, applyUnchecked, foldSteps, initialStoreState, laterWrite, type FoldEnv, type FoldStep, type Item, type JobChange, type Outcome, type OwnerChange, type StoredChange } from "./fold";
+import { normalizeSourceKind } from "../shared/moves";
 import { baseOf, draft } from "./working";
 import { Areas, type Away, type StoreArea } from "./areas";
 import { readSnapshot, snapshotRows, type SnapshotDoc, type SnapshotRows } from "./snapshot";
@@ -400,6 +401,10 @@ function toldOf(c: ChangeInput): string | null {
   return c.reports === undefined || c.reports.length === 0 ? null : JSON.stringify(c.reports.map((r) => (r.values === undefined ? { code: r.code } : { code: r.code, values: r.values })));
 }
 
+function normSource(s: string | null | undefined): Source | null {
+  return typeof s === "string" ? (normalizeSourceKind(s) as Source) : null;
+}
+
 function changeOf(r: ChangeDb): ChangeRow {
   return {
     id: r.id,
@@ -413,7 +418,7 @@ function changeOf(r: ChangeDb): ChangeRow {
     handle: r.handle,
     standing: r.standing as Standing | null,
     precision: r.precision as Precision | null,
-    source: r.source as Source | null,
+    source: normSource(r.source),
     cite: r.cite === null ? null : (JSON.parse(r.cite) as JsonValue),
     job: r.job,
     applied: r.applied === 1,
@@ -1652,7 +1657,7 @@ export class UserStore {
         const cite = k.cite === null ? null : JSON.stringify(k.cite);
         const reports = k.reports.length === 0 ? null : JSON.stringify(k.reports);
         const told = k.told.length === 0 ? null : JSON.stringify(k.told);
-        const made = Number(insert.run(this.id, k.chat, ord, k.lane, k.op, JSON.stringify(k.value), k.by, k.handle, k.standing, k.precision, k.source, cite, k.job, k.applied ? 1 : 0, reports, told, k.created, turn, pending ? null : now, realityColumn(k)).lastInsertRowid);
+        const made = Number(insert.run(this.id, k.chat, ord, k.lane, k.op, JSON.stringify(k.value), k.by, k.handle, k.standing, k.precision, normSource(k.source), cite, k.job, k.applied ? 1 : 0, reports, told, k.created, turn, pending ? null : now, realityColumn(k)).lastInsertRowid);
         // The reality it opened from another goes with it, under its new id.
         if (k.opened !== undefined) this.store.storeReality(this.id, made, k.opened);
         if (k.job !== null && k.ended !== null) this.db.run("INSERT INTO job (user, id, ended) VALUES (?, ?, ?) ON CONFLICT (user, id) DO UPDATE SET ended = COALESCE(job.ended, excluded.ended)", [this.id, k.job, k.ended]);
@@ -2282,7 +2287,7 @@ export class UserStore {
     const stand = inputs.flatMap((_, i) => (refused?.has(i) === true ? [] : [i]));
     const items: Item[] = stand.map((i) => {
       const c = inputs[i] as ChangeInput;
-      return { op: c.op, value: structuredClone(c.value), turn: turnId, n: turn.depth + 1, by: c.by ?? null, cite: c.cite ?? null, precision: c.precision ?? null, standing: c.standing ?? null, source: c.source ?? null, reality: c.reality ?? null, ...(slices.has(i) ? { slice: slices.get(i) ?? null } : {}) };
+      return { op: c.op, value: structuredClone(c.value), turn: turnId, n: turn.depth + 1, by: c.by ?? null, cite: c.cite ?? null, precision: c.precision ?? null, standing: c.standing ?? null, source: normSource(c.source), reality: c.reality ?? null, ...(slices.has(i) ? { slice: slices.get(i) ?? null } : {}) };
     });
     const done = applyChecked(this.store.envOf(this.id), state, items, fell);
     const landed = new Map(stand.map((i, k) => [i, done[k]] as const));
@@ -2295,7 +2300,7 @@ export class UserStore {
       const made = inputs.map((c, i) => {
         const o = outcomes[i] ?? { applied: false, reports: [] };
         const cite = c.cite === undefined || c.cite === null ? null : JSON.stringify(c.cite);
-        return Number(put.run(this.id, turnId, ord++, c.lane, c.op, JSON.stringify(c.value), c.by ?? null, c.handle ?? null, c.standing ?? null, c.precision ?? null, c.source ?? null, cite, c.job ?? null, o.applied ? 1 : 0, o.reports.length > 0 ? JSON.stringify(o.reports) : null, toldOf(c), now, realityColumn(c)).lastInsertRowid);
+        return Number(put.run(this.id, turnId, ord++, c.lane, c.op, JSON.stringify(c.value), c.by ?? null, c.handle ?? null, c.standing ?? null, c.precision ?? null, normSource(c.source), cite, c.job ?? null, o.applied ? 1 : 0, o.reports.length > 0 ? JSON.stringify(o.reports) : null, toldOf(c), now, realityColumn(c)).lastInsertRowid);
       });
       this.keepRealities(slices, outcomes, made);
       this.dropSnapshotsThrough(turnId);
@@ -2399,7 +2404,7 @@ export class UserStore {
       applyChecked(env, state, mine.map((c): Item => ({ op: c.op, value: c.value, turn: "", n, by: c.by, cite: c.cite, change: c.id, precision: c.precision, standing: c.standing, source: c.source, reality: c.reality })), new Set());
     }
     const { inputs, slices } = this.inRealities(given, state, row.head);
-    const items: Item[] = inputs.map((c, i) => ({ op: c.op, value: structuredClone(c.value), turn: "", n, by: c.by ?? null, cite: c.cite ?? null, precision: c.precision ?? null, standing: c.standing ?? null, source: c.source ?? null, reality: c.reality ?? null, ...(slices.has(i) ? { slice: slices.get(i) ?? null } : {}) }));
+    const items: Item[] = inputs.map((c, i) => ({ op: c.op, value: structuredClone(c.value), turn: "", n, by: c.by ?? null, cite: c.cite ?? null, precision: c.precision ?? null, standing: c.standing ?? null, source: normSource(c.source), reality: c.reality ?? null, ...(slices.has(i) ? { slice: slices.get(i) ?? null } : {}) }));
     const outcomes = applyChecked(env, state, items, new Set());
     const now = this.store.now();
     // His change stands before the first turn on a path begun after it, and in a branch made after it (`placeOwner`): made now, with
@@ -2413,7 +2418,7 @@ export class UserStore {
       const made = inputs.map((c, i) => {
         const o = outcomes[i] ?? { applied: false, reports: [] };
         const cite = c.cite === undefined || c.cite === null ? null : JSON.stringify(c.cite);
-        return Number(put.run(this.id, chat, ord++, c.lane, c.op, JSON.stringify(c.value), c.by ?? null, c.handle ?? null, c.standing ?? null, c.precision ?? null, c.source ?? null, cite, job, o.applied ? 1 : 0, o.reports.length > 0 ? JSON.stringify(o.reports) : null, toldOf(c), now, realityColumn(c)).lastInsertRowid);
+        return Number(put.run(this.id, chat, ord++, c.lane, c.op, JSON.stringify(c.value), c.by ?? null, c.handle ?? null, c.standing ?? null, c.precision ?? null, normSource(c.source), cite, job, o.applied ? 1 : 0, o.reports.length > 0 ? JSON.stringify(o.reports) : null, toldOf(c), now, realityColumn(c)).lastInsertRowid);
       });
       this.keepRealities(slices, outcomes, made);
       // Placed before a turn begun at its moment or after (a clock set back, the same moment), it changes that turn's fold and every one after.
@@ -2977,7 +2982,7 @@ export class UserStore {
          ORDER BY at, c.id`,
       )
       .all(this.id, JSON.stringify(chats))
-      .map((c) => ({ id: c.id, chat: c.chat, at: c.at, placed: c.placed, op: c.op, lane: c.lane as Lane, value: JSON.parse(c.value) as JsonValue, by: c.by, cite: c.cite === null ? null : (JSON.parse(c.cite) as JsonValue), applied: true, precision: c.precision as Precision | null, standing: c.standing as Standing | null, source: c.source as Source | null, reality: c.reality }));
+      .map((c) => ({ id: c.id, chat: c.chat, at: c.at, placed: c.placed, op: c.op, lane: c.lane as Lane, value: JSON.parse(c.value) as JsonValue, by: c.by, cite: c.cite === null ? null : (JSON.parse(c.cite) as JsonValue), applied: true, precision: c.precision as Precision | null, standing: c.standing as Standing | null, source: normSource(c.source), reality: c.reality }));
   }
 
   /**
@@ -3692,8 +3697,6 @@ export class UserStore {
       const why: UnsettledWhy[] = [];
       if (change.reports.length > 0 || reports.length > 0) why.push("reported");
       if (!applied) why.push("not_applied");
-      if (change.source === null) why.push("unsourced");
-      if (inventedUnchecked(change.source, change.cite)) why.push("unchecked");
       if (why.length === 0) return;
       out.push({ change: reports.length === 0 ? change : { ...change, reports: [...change.reports, ...reports] }, turn, about: aboutOf(env, change.op, change.value), why });
     };

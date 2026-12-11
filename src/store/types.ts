@@ -17,8 +17,8 @@ export type Standing = (typeof STANDINGS)[number];
 export const PRECISIONS = ["exact", "approximate", "vague", "unknown"] as const;
 export type Precision = (typeof PRECISIONS)[number];
 
-/** Where a value came from (§6.6). None given is `null`: the change is unsourced. */
-export const SOURCES = ["prose", "lore", "author", "gm", "character", "player", "import", "default", "invented"] as const;
+/** Where a value came from (§6.6). */
+export const SOURCES = ["prose", "lore", "author", "gm", "character", "player", "import", "default", "improvised"] as const;
 export type Source = (typeof SOURCES)[number];
 
 /**
@@ -297,8 +297,8 @@ export interface NotApplied {
   value: JsonValue;
 }
 
-/** Why a change is listed under "unsettled" (plan §6.7, §10.5). */
-export type UnsettledWhy = "reported" | "not_applied" | "unsourced" | "unchecked";
+/** Why a change is listed under "unsettled" (plan §6.7). */
+export type UnsettledWhy = "reported" | "not_applied";
 
 /**
  * A change "unsettled" lists (`unsettledOf`): the change, the turn it is of (null: one of his own, or a job's, placed between turns),
@@ -393,8 +393,6 @@ export type Mark = Touched & {
   precision: Precision | null;
   standing: Standing | null;
   source: Source | null;
-  /** An invention with no gap check or no consent (plan §10.5): its source `invented`, its cite naming neither. Absent: not one. */
-  unchecked?: true;
 };
 
 /** A plain statement about a thing (§6.6), as the fact store keeps it. History is kept: a replaced fact stays, marked. */

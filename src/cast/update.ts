@@ -21,10 +21,11 @@
 // held is left out, and said.
 
 import type { Database } from "bun:sqlite";
-import type { JsonObject, JsonValue } from "rp-harness/contract";
+import type { CallLane, JsonObject, JsonValue } from "rp-harness/contract";
 import { readList } from "rp-harness/helpers";
 import type { ReadContext } from "../engine/registry";
 import { NUMBER, oneOf, type Reply, TEXT, TEXTS, YES_NO } from "../iface/kit";
+import { clipLine, isCastMakingOp, isCastNearLook, localNearSearch, namesNear, NEAR_CAST_OPS, type NearAsk, type NearResult, nearTokens, renderNear } from "../iface/near";
 import { type Fields, type Lines, textOf } from "../iface/texts";
 import { isRecord } from "../shared/json";
 import type { LedgerEvent } from "../shared/ledger";
@@ -147,6 +148,7 @@ export const UPDATE_PROPERTIES: Record<string, JsonObject> = {
   accept: YES_NO,
   drop: YES_NO,
   why: TEXT,
+  near: YES_NO,
   ...PROVENANCE_PROPERTIES,
 };
 
@@ -371,7 +373,7 @@ function readsOf(op: string): Reads {
   const name = op as Op;
   return {
     // The source, precision and standing belong to the operations written as changes: a binding and a base are written beside them.
-    reads: ["who", ...Object.keys(ARGS[name]), ...(name === "bind" || name === "base" ? [] : PROVENANCE_READS)],
+    reads: ["who", ...(NEAR_CAST_OPS.has(name) ? ["near"] : []), ...Object.keys(ARGS[name]), ...(name === "bind" || name === "base" ? [] : PROVENANCE_READS)],
     needs: name === "relationship" ? ["who", "with"] : name === "filed" ? ["who", "files"] : ["who"],
     // Knowledge is words, a secret, or both: a new one needs one of them, which `readOp` says when it has neither. A casting needs `as` where none is in force.
     newNeeds: name === "growth" || name === "history" || name === "note" ? ["text"] : name === "cast" ? ["as"] : [],
@@ -672,6 +674,73 @@ function onceEach(read: SourceReader, scope: { user: string; chat: string }): (k
   };
 }
 
+function castPreState(call: CastCall): import("../store").StoreState | null {
+  const u = call.deps.store.user(call.scope.user);
+  if (u.chat(call.scope.chat) === null) return null;
+  const turn = call.scope.turn ?? null;
+  const job = call.agent.job ?? null;
+  return (turn === null ? u.headFor(call.scope.chat, job) : u.stateFor(turn, job)).state;
+}
+
+function castNearAsk(call: CastCall, op: string, given: JsonObject, state: import("../store").StoreState | null): NearAsk {
+  const str = (key: string): string | undefined => (typeof given[key] === "string" && given[key].trim() !== "" ? given[key].trim() : undefined);
+  const who = str("who") ?? op;
+  const words = [str("line"), str("seed"), str("soul"), str("background"), str("appearance"), str("text"), str("how")].filter((s): s is string => s !== undefined).join(" ");
+  const people: string[] = [who];
+  if (str("told_by") !== undefined) people.push(str("told_by")!);
+  const about: JsonValue | undefined = given.about;
+  if (Array.isArray(about)) {
+    for (const a of about) if (typeof a === "string" && a.trim() !== "") people.push(a.trim());
+  } else if (typeof about === "string" && about.trim() !== "") {
+    people.push(about.trim());
+  }
+  return {
+    scope: call.scope,
+    agent: call.agent,
+    name: who,
+    kind: op,
+    ...(words !== "" ? { words } : {}),
+    people,
+    ...(state !== null ? { state } : {}),
+    readTool: "cast_query",
+  };
+}
+
+async function runCastNear(call: CastCall, op: string, given: JsonObject, state: import("../store").StoreState | null, preChars: readonly Character[], cast: CastReading): Promise<NearResult> {
+  const ask = castNearAsk(call, op, given, state);
+  if (call.deps.nearLook !== undefined) return await call.deps.nearLook(ask);
+  const nearDist = nearOf(call).nearDistance;
+  const res = localNearSearch(state, call.deps.store.envOf(call.scope.user), ask, { nearDistance: nearDist });
+  const seen = new Set(res.stands.map((s) => `${s.in}:${s.id}`));
+  for (const c of preChars) {
+    if (namesNear(ask.name, c.name, nearDist) && !seen.has(`cast:${c.id}`)) {
+      seen.add(`cast:${c.id}`);
+      res.stands.push({ id: c.id, name: c.name, what: "cast", in: "cast", open: `cast_query ${JSON.stringify({ who: c.name })}` });
+    }
+    if (namesNear(ask.name, c.name, nearDist) && (op === "history" || op === "knowledge")) {
+      const toks = nearTokens([ask.name, ask.words ?? ""].join(" "));
+      for (const item of cast.record.of(c.id, op)) {
+        const text = typeof item.fields.text === "string" ? item.fields.text : "";
+        if (text === "") continue;
+        const itToks = nearTokens(text);
+        if ((toks.length === 0 || toks.some((t) => itToks.includes(t))) && !seen.has(`cast:${item.id}`)) {
+          seen.add(`cast:${item.id}`);
+          res.stands.push({ id: item.id, name: clipLine(text, 70), what: `cast ${op}`, where: c.name, in: "cast", open: `cast_query ${JSON.stringify({ who: c.name, part: op })}` });
+        }
+      }
+    }
+  }
+  return res;
+}
+
+async function castLanes(args: JsonObject): Promise<readonly CallLane[]> {
+  const list = args.operations;
+  if (!Array.isArray(list) || list.length === 0) return [];
+  const writing = list.filter((raw) => !(isRecord(raw) && typeof raw.op === "string" && isCastNearLook(raw.op.trim(), raw as JsonObject)));
+  if (writing.length === 0) return [];
+  return [{ lane: CAST_LANE, args: { operations: writing } }];
+}
+
 async function update(args: JsonObject, call: CastCall): Promise<Reply> {
   const reply = call.reply();
   const denied = rejectPerceiveRight(call, reply);
@@ -683,6 +752,30 @@ async function update(args: JsonObject, call: CastCall): Promise<Reply> {
   if (cast === null) return reply;
   const { store, writes } = call.deps;
   const scope = { user: call.scope.user, chat: call.scope.chat };
+  const preState = castPreState(call);
+  const preChars = charactersOf(store.db, scope.user, cast.chats);
+
+  const nearOnlyIdx = new Set<number>();
+  for (const [i, raw] of list.entries()) {
+    if (isRecord(raw) && typeof raw.op === "string" && isCastNearLook(raw.op.trim(), raw as JsonObject)) nearOnlyIdx.add(i);
+  }
+  if (nearOnlyIdx.size === list.length) {
+    const operations: JsonObject[] = [];
+    for (const [i, raw] of list.entries()) {
+      const given = raw as JsonObject;
+      const op = String(given.op).trim();
+      const res = await runCastNear(call, op, given, preState, preChars, cast);
+      const near = renderNear(reply, call.lines, res, { n: i + 1, op, nearOnly: true });
+      operations.push({ n: i + 1, op, near });
+    }
+    return reply.data({ operations });
+  }
+
+  const perm = call.permissions?.[CAST_LANE];
+  if (perm !== undefined && (perm.setting === "never" || (perm.setting === "confirm" && perm.answer !== undefined && !perm.answer.go))) {
+    return reply.line("nothing_recorded", {}).fail();
+  }
+
   const read = onceEach(call.deps.sources, scope);
 
   const fresh = new Map<string, string>();
@@ -692,7 +785,10 @@ async function update(args: JsonObject, call: CastCall): Promise<Reply> {
   let beatsOf: Beat[] | null | undefined;
   const reading: Reading = { call, cast, fresh, bound: new Map(), read, world, ctx: () => (ctxOf ??= worldAt(store, scope.user, at ?? null, call.agent.job ?? null, scope.chat)), names: namesIn(call), beats: () => (beatsOf === undefined ? (beatsOf = beatsAt(store, scope.user, cast.record.at, call.agent.job ?? null)) : beatsOf) };
   const ops: OpRead[] = [];
-  for (const [i, raw] of list.entries()) ops.push(await readOp(reading, i + 1, raw));
+  for (const [i, raw] of list.entries()) {
+    if (nearOnlyIdx.has(i)) ops.push({ n: i + 1, op: String((raw as JsonObject).op).trim(), fatal: [], unread: [], ignored: [] });
+    else ops.push(await readOp(reading, i + 1, raw));
+  }
   if (ops.some((o) => o.fatal.length > 0)) return refused(reply, ops, readsOf);
   // Where each operation that is written as a change comes from: a binding and a base are written beside the changes, and carry none.
   for (const [i, o] of ops.entries()) {
@@ -754,9 +850,17 @@ async function update(args: JsonObject, call: CastCall): Promise<Reply> {
   const operations: JsonObject[] = [];
   const receipt: JsonObject[] = [];
   const said = new Set<string>();
-  for (const o of ops) {
+  for (const [idx, o] of ops.entries()) {
+    if (nearOnlyIdx.has(idx)) {
+      const given = list[idx] as JsonObject;
+      const op = o.op as string;
+      const res = await runCastNear(call, op, given, preState, preChars, cast);
+      const near = renderNear(reply, call.lines, res, { n: o.n, op, nearOnly: true });
+      operations.push({ n: o.n, op, near });
+      continue;
+    }
     leftOut(reply, o, readsOf(o.op as Op).reads);
-    sourceLines(reply, [o]);
+    sourceLines(reply, [o], call.agent.definition);
     const p = o.planned;
     if (p === undefined) continue;
     const id = written.ids.get(p.character) ?? p.character;
@@ -797,6 +901,16 @@ async function update(args: JsonObject, call: CastCall): Promise<Reply> {
       const gone = p.forgets?.flatMap((f) => (f.events.length > 0 ? [f.fact] : [])) ?? [];
       if (gone.length > 0) done.lets_go = short.lets_go = gone;
     }
+    const rawGiven = isRecord(list[idx]) ? (list[idx] as JsonObject) : null;
+    if (rawGiven !== null && isCastMakingOp(p.op, rawGiven)) {
+      const rawRes = await runCastNear(call, p.op, rawGiven, preState, preChars, cast);
+      // Exclude the target character itself from `stands` when updating or adding a record to an already-existing cast member.
+      const res: NearResult = p.character.startsWith("new:")
+        ? rawRes
+        : { ...rawRes, stands: rawRes.stands.filter((s) => !(s.in === "cast" && s.id === id)) };
+      const rendered = renderNear(reply, call.lines, res, { n: p.n, op: p.op, nearOnly: false });
+      if (res.stands.length > 0 || res.bears.length > 0 || res.loreUnindexed === true) done.near = rendered;
+    }
     operations.push(done);
     receipt.push(short);
   }
@@ -808,6 +922,7 @@ export const CAST_UPDATE: CastToolSpec = {
   family: "cast",
   tier: "write",
   lane: CAST_LANE,
+  lanes: castLanes,
   right: "records.cast",
   properties: { operations: { type: "array", minItems: 1, items: { type: "object", properties: UPDATE_PROPERTIES, required: ["op", "who"] } } },
   required: ["operations"],

@@ -480,9 +480,8 @@ describe("story_record's receipt", () => {
     const [[callId, file] = ["", ""]] = [...kept];
     expect(texts(r).at(-1)).toBe(`This is story_record's receipt. Its whole answer, ${file.length} characters, is in cache/answers/${callId}.md.`);
     expect(file).toBe([...texts(whole), ...(whole.reports ?? [])].join("\n"));
-    // The lines the answer said stay where they were (each operation here names no source); the data is the receipt's, and its last line the file's.
-    expect(texts(r).slice(0, 4)).toEqual(texts(whole).slice(0, 4));
-    expect(r.details).toEqual({ parts: ["line", "line", "line", "line", "data", "line"], receipt: { path: `cache/answers/${callId}.md`, chars: file.length } });
+    // The data is the receipt's, and its last line names the file.
+    expect(r.details).toEqual({ parts: ["data", "line"], receipt: { path: `cache/answers/${callId}.md`, chars: file.length } });
   });
 });
 

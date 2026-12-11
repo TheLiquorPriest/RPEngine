@@ -35,7 +35,7 @@ function freshId(o: OpContext, base: string): string {
 export const PLACE_MAKE_KINDS: readonly string[] = ["place", ...PLACE_KINDS];
 
 /** What `place` reads when it makes a place: its name and kind, where it is, where it comes from, its words, its fields, its owner and why a place made in play was made. */
-const MAKE_READS: readonly string[] = ["op", "name", "kind", "at", "in", "sources", "description", "base", "fields", "owner", "why", ...Object.keys(PROVENANCE_PROPERTIES)];
+const MAKE_READS: readonly string[] = ["op", "name", "kind", "at", "in", "sources", "description", "base", "fields", "owner", "why", "near", ...Object.keys(PROVENANCE_PROPERTIES)];
 
 /** The entries a call names as where a place comes from, each with the aspect it defines: a list of entry ids, or of `{ entry, aspect }`. */
 export function sourcesArg(o: OpContext): { entry: string; aspect: string }[] | Unread | undefined {
@@ -81,7 +81,20 @@ export function makePlace(o: OpContext, name: string, kind: string): Unread | un
     const value: JsonObject = { id, name, ...(parent !== null ? { parent } : {}), fields };
     const bad = o.draft.applyAll([draftEvent(baseWorld(w.ctx.world), chatDraftOf(w.state), { collection: "places", id, value })]);
     if (bad) return refusedAs(o, bad, field ?? "at", "place");
-    if (twins.length > 0) o.draft.adviseOp(o.n, { code: "same_name", values: { name, same: twins.map((t) => `${t.name} [${t.id}]`).join(", ") } });
+    if (twins.length > 0) {
+      const where = within !== undefined ? `in ${within.name} [${within.id}]` : undefined;
+      const remove = JSON.stringify({ tool: "place_remove", place: id });
+      o.draft.adviseOp(o.n, {
+        code: "same_name",
+        values: {
+          name,
+          same: twins.map((t) => `${t.name} [${t.id}]`).join(", "),
+          ...(where !== undefined ? { where } : {}),
+          merge: remove,
+          remove,
+        },
+      });
+    }
   } else {
     if (within === undefined) return { line: "needs", fields: { n: o.n, op: o.op, fields: ["at"] } };
     const out = placeOp(w.ctx, { do: "make", name, parent: within.id, as: kind as PlaceKind, why: textArg(o.args, "why") ?? "" }, { by: o.call.agent.definition, salt: o.draft.seed(o.n), advise: true, cap: o.call.settings.placeCap });
@@ -91,7 +104,15 @@ export function makePlace(o: OpContext, name: string, kind: string): Unread | un
     const bad = o.draft.applyAll(events);
     if (bad) return refusedAs(o, bad, field ?? "at", "place");
     made = out.made;
-    for (const advice of out.advice ?? []) o.draft.adviseOp(o.n, advice);
+    for (const advice of out.advice ?? []) {
+      if (advice.code === "same_name" && made !== undefined) {
+        const where = `in ${within.name} [${within.id}]`;
+        const remove = JSON.stringify({ tool: "place_remove", place: made });
+        o.draft.adviseOp(o.n, { code: "same_name", values: { ...(advice.values ?? {}), where, merge: remove, remove } });
+      } else {
+        o.draft.adviseOp(o.n, advice);
+      }
+    }
   }
   const unread = Object.keys(o.args).filter((k) => !MAKE_READS.includes(k));
   if (unread.length > 0) o.draft.adviseOp(o.n, { code: "place_unread", values: { unread: textOf(unread) } });

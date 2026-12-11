@@ -43,7 +43,7 @@ The answer gives each perception's id, the ids of the knowledge it added, the se
 
 ### Where it comes from
 
-- `source`: Where the perception comes from, which is not who told it (told_by): its kind alone (prose, lore, author, gm, character, player, default or invented), or an object with the kind in from. lore, message and roll cite an entry, message or roll by id; an invention cites its gap_check and consent.
+- `source`: Where the perception comes from, which is not who told it (told_by): its kind alone (prose, lore, author, gm, character, player, default or improvised), or an object with the kind in from. lore, message and roll cite an entry, message or roll by id.
 - `precision`: How exact what you write is: exact, approximate, vague or unknown.
 - `standing`: How sure what you write is: established, proposed or assumed.
 

@@ -1,11 +1,13 @@
-// Where the cast's writes come from (plan §6.6, §10.5): every item the cast's tools write (an operation of `cast_update`, a
-// perception, a memory, an entry of the mind, a relationship) can carry a source, a precision and a standing, read as the engine's
-// operations read them (`iface/source.ts`). An item that names no source is written all the same, marked `unsourced`; an
-// invention names its gap check and its consent, or is marked so. What cannot be read of them is left out and said, never refused.
+// Where the cast's writes come from (plan §6.6, `4.01.md` §7, task 4.66): every item the cast's
+// tools write (an operation of `cast_update`, a perception, a memory, an entry of the mind, a
+// relationship) can carry a source, a precision and a standing, read as the engine's operations
+// read them (`iface/source.ts`). An improvised write emits the `improvised` answer line with who
+// made it; legacy `invented` reads as `improvised`. What cannot be read of them is left out and
+// said, never refused.
 
 import type { JsonObject } from "rp-harness/contract";
 import type { Reply } from "../iface/kit";
-import { MARKS, type Provenance, provenanceLeniently, type Stamp, stampOf } from "../iface/source";
+import { emitImprovisedLine, type Provenance, provenanceLeniently, type Stamp, stampOf } from "../iface/source";
 import { textOf } from "../iface/texts";
 import type { CastCall } from "./kit";
 import type { ItemRead } from "./update";
@@ -32,13 +34,13 @@ export function readSource(call: CastCall, it: ItemRead, given: JsonObject): voi
 /**
  * Reads the provenance of an item a character's own agent writes of its own mind (a memory, a realization, a dream, an entry of the
  * mind, a relationship, a perception taken in): it is the character's own by what it is, so one that names no source is recorded as
- * the character's, never marked unsourced. A source it names stands; an argument that cannot be read is left out and said on it.
+ * the character's. A source it names stands; an argument that cannot be read is left out and said on it.
  */
 export function readOwnSource(call: CastCall, it: ItemRead, given: JsonObject): void {
   readSource(call, it, given);
   const prov = it.prov;
   if (prov === undefined || prov.source !== null) return;
-  it.prov = { ...prov, source: { from: "character" }, marks: prov.marks.filter((m) => m !== MARKS.unsourced) };
+  it.prov = { ...prov, source: { from: "character" } };
 }
 
 /** The source an item's write was recorded with, as an answer shows it beside the item: its kind, or null for none. */
@@ -47,15 +49,10 @@ export const sourceShown = (write: { stamp?: Stamp } | undefined): string | null
 /** What a write carries to the store: its item's provenance as a change keeps it; none where the writer's own stands. */
 export const stampOn = (prov: Provenance | undefined): { stamp?: Stamp } => (prov === undefined ? {} : { stamp: stampOf(prov) });
 
-/** The marks and lines the provenance of each item written carries into the answer: the writes were made all the same. */
-export function sourceLines(reply: Reply, items: readonly ItemRead[]): void {
+/** The lines the provenance of each item written carries into the answer: emits `improvised` when recorded as improvised. */
+export function sourceLines(reply: Reply, items: readonly ItemRead[], by?: string): void {
   for (const it of items) {
-    const prov = it.prov;
-    if (prov === undefined || it.fatal.length > 0) continue;
-    for (const mark of prov.marks) reply.mark(mark);
-    const fields = { n: it.n, op: it.op ?? "" };
-    if (prov.marks.includes(MARKS.unsourced)) reply.line("unsourced", fields);
-    if (prov.marks.includes(MARKS.noGapCheck)) reply.line("invented_unchecked", fields);
-    if (prov.marks.includes(MARKS.noConsent)) reply.line("invented_unconsented", fields);
+    if (it.prov === undefined || it.fatal.length > 0) continue;
+    emitImprovisedLine(reply, it.n, it.op ?? "", it.prov, by);
   }
 }

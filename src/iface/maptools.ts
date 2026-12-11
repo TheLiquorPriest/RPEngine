@@ -20,6 +20,7 @@
 import type { JsonObject, JsonValue } from "rp-harness/contract";
 import type { EntityId, PlaceId } from "../shared/ids";
 import { hasOwn, isRecord } from "../shared/json";
+import { normalizePositionalArg } from "../shared/moves";
 import type { LedgerEvent } from "../shared/ledger";
 import { standingGrid } from "../shared/grid";
 import { readMap } from "../shared/maps";
@@ -380,7 +381,7 @@ const measure: ReadDef = {
 interface PieceAsk {
   who: Found;
   square?: Square;
-  near?: Found;
+  beside?: Found;
   zone?: string;
   on?: Found;
   lift: boolean;
@@ -390,7 +391,7 @@ interface PieceAsk {
   prov?: Provenance;
 }
 
-const WAYS = ["square", "near", "zone", "on", "lift"];
+const WAYS = ["square", "beside", "zone", "on", "lift"];
 
 /** What a piece names of its own source, precision and standing, over the call's own (what it leaves out is the call's); undefined when it names none, or what cannot be read. */
 function pieceProvenance(o: OpContext, raw: JsonObject): Provenance | Unread | undefined {
@@ -406,31 +407,32 @@ function pieceProvenance(o: OpContext, raw: JsonObject): Provenance | Unread | u
 
 function readPiece(o: OpContext, raw: JsonValue): PieceAsk | Unread {
   if (!isRecord(raw)) return { line: "unreadable_op", fields: { n: o.n, op: o.op, field: "pieces", value: JSON.stringify(raw) } };
-  const who = find(o, "who", "entity", false, raw.who);
+  const norm = normalizePositionalArg("map_place", "pieces", raw);
+  const who = find(o, "who", "entity", false, norm.who);
   if (isUnread(who)) return who;
-  const on = raw.on === undefined || raw.on === null ? undefined : find(o, "on", "thing", false, raw.on);
+  const on = norm.on === undefined || norm.on === null ? undefined : find(o, "on", "thing", false, norm.on);
   if (isUnread(on)) return on;
-  const near = raw.near === undefined || raw.near === null ? undefined : find(o, "near", "entity", false, raw.near);
-  if (isUnread(near)) return near;
-  const square = raw.square === undefined || raw.square === null ? undefined : squareGiven(raw.square);
-  if (square === null) return { line: "bad_square", fields: { n: o.n, op: o.op, field: "square", value: JSON.stringify(raw.square) } };
-  const size = raw.size === undefined || raw.size === null ? undefined : squareGiven(raw.size);
-  if (size === null || (size && (size[0] > MAP_SIDE_MAX || size[1] > MAP_SIDE_MAX))) return { line: "bad_size", fields: { n: o.n, op: o.op, value: JSON.stringify(raw.size), most: MAP_SIDE_MAX } };
-  const blocks = raw.blocks;
+  const beside = norm.beside === undefined || norm.beside === null ? undefined : find(o, "beside", "entity", false, norm.beside);
+  if (isUnread(beside)) return beside;
+  const square = norm.square === undefined || norm.square === null ? undefined : squareGiven(norm.square);
+  if (square === null) return { line: "bad_square", fields: { n: o.n, op: o.op, field: "square", value: JSON.stringify(norm.square) } };
+  const size = norm.size === undefined || norm.size === null ? undefined : squareGiven(norm.size);
+  if (size === null || (size && (size[0] > MAP_SIDE_MAX || size[1] > MAP_SIDE_MAX))) return { line: "bad_size", fields: { n: o.n, op: o.op, value: JSON.stringify(norm.size), most: MAP_SIDE_MAX } };
+  const blocks = norm.blocks;
   if (blocks !== undefined && blocks !== null && !(BLOCKS as readonly unknown[]).includes(blocks)) return notOneOf(o, "blocks", blocks, BLOCKS);
-  const prov = pieceProvenance(o, raw);
+  const prov = pieceProvenance(o, norm);
   if (prov !== undefined && isUnread(prov)) return prov;
-  const zone = typeof raw.zone === "string" && raw.zone.trim() !== "" ? raw.zone.trim() : undefined;
-  const ways = [square, near, zone, on, raw.lift === true ? true : undefined].filter((x) => x !== undefined).length;
+  const zone = typeof norm.zone === "string" && norm.zone.trim() !== "" ? norm.zone.trim() : undefined;
+  const ways = [square, beside, zone, on, norm.lift === true ? true : undefined].filter((x) => x !== undefined).length;
   if (ways > 1 || (ways === 0 && size === undefined && (blocks === undefined || blocks === null))) return { line: "needs_one", fields: { n: o.n, op: o.op, who: `${who.name} [${who.id}]`, fields: WAYS } };
   return {
     who,
     ...(square ? { square } : {}),
-    ...(near ? { near } : {}),
+    ...(beside ? { beside } : {}),
     ...(zone !== undefined ? { zone } : {}),
     ...(on ? { on } : {}),
-    lift: raw.lift === true,
-    walk: raw.walk === true,
+    lift: norm.lift === true,
+    walk: norm.walk === true,
     ...(size ? { size } : {}),
     ...(typeof blocks === "string" ? { blocks: blocks as Blocks } : {}),
     ...(prov ? { prov } : {}),
@@ -525,7 +527,7 @@ function placePiece(o: OpContext, at: Found, p: PieceAsk, why: string, out: Json
       o.reply.line("piece_lifted", { what: whoIs(say(), id), square: spotText(say(), was) });
     } else o.reply.line("already_so", { n: o.n, op: o.op, what: whoIs(say(), id) });
     entry.at = null;
-  } else if (p.square || p.near || p.zone !== undefined) {
+  } else if (p.square || p.beside || p.zone !== undefined) {
     let to: Square | null = p.square ?? null;
     // The square code chose (beside someone, in a zone) is an assumption, and in a crowded room one that someone stands on; with none to give, the words or the zone are the position.
     let chosen = false;
@@ -534,11 +536,11 @@ function placePiece(o: OpContext, at: Found, p: PieceAsk, why: string, out: Json
     if (layers === null) {
       if (p.square) return noSquare(o, o.reading, w.state, at, id, p.square);
       kept = "kept_no_map";
-    } else if (p.near) {
+    } else if (p.beside) {
       const others = lift(layers.moving, id);
-      if (standsAt(others, p.near.id) !== null) {
-        to = beside(layers.drawn, others, p.near.id);
-        if (to === null) [to, crowded] = [beside(layers.drawn, others, p.near.id, true), true];
+      if (standsAt(others, p.beside.id) !== null) {
+        to = beside(layers.drawn, others, p.beside.id);
+        if (to === null) [to, crowded] = [beside(layers.drawn, others, p.beside.id, true), true];
       }
       chosen = to !== null;
       if (to === null) kept = "kept_nowhere";
@@ -554,12 +556,12 @@ function placePiece(o: OpContext, at: Found, p: PieceAsk, why: string, out: Json
     if (kept !== null) {
       const failed = bring(room);
       if (failed) return failed;
-      const words = p.near ? [engineSay("eng_near_id", { id: o.reading.nameOf(p.near.id) })] : [];
+      const words = p.beside ? [engineSay("eng_near_id", { id: o.reading.nameOf(p.beside.id) })] : [];
       const stays = keepWhere(o, id, { ...noSoft(), words, ...(p.zone !== undefined ? { zone: p.zone } : {}) });
       if (stays) return stays;
       flush();
-      const shown = p.near ? (words[0] ?? "") : (p.zone ?? "");
-      reportAll(o, say(), [{ code: kept, values: { what: id, place: layers?.drawn.scope ?? room ?? at.id, ...(p.near ? { near: p.near.id } : {}), ...(p.zone !== undefined ? { zone: p.zone } : {}), kept: shown } }]);
+      const shown = p.beside ? (words[0] ?? "") : (p.zone ?? "");
+      reportAll(o, say(), [{ code: kept, values: { what: id, place: layers?.drawn.scope ?? room ?? at.id, ...(p.beside ? { near: p.beside.id } : {}), ...(p.zone !== undefined ? { zone: p.zone } : {}), kept: shown } }]);
       entry.at = null;
       entry.kept = shown;
     } else if (to !== null && layers !== null) {
@@ -608,11 +610,11 @@ const placeDef: WriteDef = {
   lane: "engine",
   properties: {
     at: TEXT,
-    pieces: { type: "array", minItems: 1, items: { type: "object", properties: { who: TEXT, square: SQUARE, near: TEXT, zone: TEXT, on: TEXT, lift: YES_NO, walk: YES_NO, size: SQUARE, blocks: oneOf(BLOCKS), ...PROVENANCE_PROPERTIES }, required: ["who"] } },
+    pieces: { type: "array", minItems: 1, items: { type: "object", properties: { who: TEXT, square: SQUARE, beside: TEXT, zone: TEXT, on: TEXT, lift: YES_NO, walk: YES_NO, size: SQUARE, blocks: oneOf(BLOCKS), ...PROVENANCE_PROPERTIES }, required: ["who"] } },
     why: TEXT,
   },
   required: ["at", "pieces"],
-  example: { at: "The Common Room", pieces: [{ who: "Wren", square: [6, 5], source: { from: "prose", message: "m-0040" } }, { who: "Bram", near: "Wren", standing: "assumed" }, { who: "lantern", on: "long table" }], source: { from: "prose", message: "m-0040" } },
+  example: { at: "The Common Room", pieces: [{ who: "Wren", square: [6, 5], source: { from: "prose", message: "m-0040" } }, { who: "Bram", beside: "Wren", standing: "assumed" }, { who: "lantern", on: "long table" }], source: { from: "prose", message: "m-0040" } },
   run(o) {
     const at = find(o, "at", "point");
     if (isUnread(at)) return at;

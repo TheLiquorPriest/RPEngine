@@ -306,7 +306,7 @@ async function remember(args: JsonObject, call: CastCall): Promise<Reply> {
   if (inside.length > 0) reply.report("filed_inside", left.length > 0 ? { files: textOf(left) } : {});
   for (const it of items) leftOut(reply, it, MEMORY_READS.reads);
   for (const name of noFile) reply.report("own_no_file", { name, files: textOf(waiting.map(fileName)) });
-  sourceLines(reply, items);
+  sourceLines(reply, items, call.agent.definition);
   saidLeft(reply, call.settings, leaving);
   if (filing.length > 0) {
     reply.line("own_filed", { who: self.character.name, files: textOf(filing.map(fileName)), count: filing.length, ...(filing.length === 1 ? { one: true } : {}), ...(left.length > 0 ? { left: textOf(left) } : {}) });
@@ -365,7 +365,7 @@ async function reflect(args: JsonObject, call: CastCall): Promise<Reply> {
   }, call.tool);
   saidLeft(reply, call.settings, leaving);
   leftOut(reply, it, REFLECT_READS.reads);
-  sourceLines(reply, [it]);
+  sourceLines(reply, [it], call.agent.definition);
   const shown = after(call, reply, self, new Map([[written.id, stampOn(it.prov)]]));
   if (shown === null) return reply;
   const proposed: JsonObject = written.growth !== null ? { proposed_growth: written.growth } : {};
@@ -449,7 +449,7 @@ async function dream(args: JsonObject, call: CastCall): Promise<Reply> {
   const rows = (await call.deps.writes.run(() => writeCast(call.deps.store, self.writer, [...writes, mark]), call.tool)).slice(0, writes.length);
   for (const x of items) leftOut(reply, x, readsOf(x.op ?? "").reads);
   // The dream names where it comes from only when it wrote something of its own: what it settled, dimmed or raised.
-  sourceLines(reply, dreamWrites > 0 ? items : items.filter((x) => x !== it));
+  sourceLines(reply, dreamWrites > 0 ? items : items.filter((x) => x !== it), call.agent.definition);
   const made = rows.filter((r) => !byId.has(r.item)).map((r) => r.item);
   const shown = after(call, reply, self, new Map([...rows.filter((r) => byId.has(r.item)), ...rows.filter((r) => !byId.has(r.item))].map((r) => [r.item, writes[rows.indexOf(r)]])));
   if (shown === null) return reply;

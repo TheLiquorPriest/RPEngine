@@ -20,6 +20,7 @@
 
 import type { JsonObject, JsonValue } from "../shared/json";
 import { isRecord } from "../shared/json";
+import { normalizeSourceKind } from "../shared/moves";
 import { tierBand, tierLabel } from "../shared/tiers";
 import { formatMoney, trackOwner, type WorldDoc } from "../shared/world";
 import { calendarOf, formatClock, placeOffset, placeZone } from "../engine/calendar";
@@ -225,15 +226,13 @@ export function horizonOf(env: Pick<FoldEnv, "areas">, state: StoreState): Horiz
   return (Array.isArray(list) ? list : []).flatMap((e) => (isRecord(e) && typeof e.at === "string" ? [{ at: e.at, depth: typeof e.depth === "number" ? e.depth : "full" }] : []));
 }
 
-/** A mark's fields on a line: the turn's number and, where recorded, how exact, how sure and from where, and an unchecked invention. */
+/** A mark's fields on a line: the turn's number and, where recorded, how exact, how sure and from where. */
 export function markFields(mark: Mark | undefined): JsonObject {
   if (!mark) return {};
   const out: JsonObject = { turn: mark.n };
   if (mark.precision !== null) out.precision = mark.precision;
   if (mark.standing !== null) out.standing = mark.standing;
-  if (mark.source !== null) out.source = mark.source;
-  else out.unsourced = true;
-  if (mark.unchecked === true) out.unchecked = true;
+  if (mark.source !== null) out.source = normalizeSourceKind(mark.source);
   return out;
 }
 
@@ -242,8 +241,7 @@ export function factFields(f: Fact): JsonObject {
   const out: JsonObject = { id: f.id, key: f.key, value: f.value, turn: f.n };
   if (f.precision !== null) out.precision = f.precision;
   if (f.standing !== null) out.standing = f.standing;
-  if (f.source !== null) out.source = f.source;
-  else out.unsourced = true;
+  if (f.source !== null) out.source = normalizeSourceKind(f.source);
   if (f.by !== null) out.by = f.by;
   if (f.part !== undefined) out.part = f.part;
   if (f.beat !== undefined) out.beat = f.beat;
