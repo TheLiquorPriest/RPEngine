@@ -29,7 +29,7 @@ import { CHARACTER_STAMP, PROVENANCE_READS, readOwnSource, sourceLines, sourceSh
 import { playsGroup } from "./ensemble";
 import { minds } from "./knowledge";
 import { storyTimeBefore } from "./refs";
-import { listOf, nearOwn, notAnItem, ownIds, readFields, type Self, selfOr, strangers, topLeft, unchecked } from "./self";
+import { listOf, nearOwn, notAnItem, ownIds, readFields, rejectPerceiveRight, type Self, selfOr, strangers, topLeft, unchecked } from "./self";
 import { CAST_LANE, ignoredOf, type ItemRead, type Kind, leftOut, needed, type Reads, refused } from "./update";
 
 /** A memory as the character's own answers show it: in full, or as its gist alone, marked faint, once it has faded. */
@@ -167,6 +167,8 @@ const REMEMBER_TOP = ["memories", "filed"];
 
 async function remember(args: JsonObject, call: CastCall): Promise<Reply> {
   const reply = call.reply();
+  const denied = rejectPerceiveRight(call, reply);
+  if (denied !== null) return denied;
   const list = args.memories === undefined || args.memories === null ? [] : args.memories;
   // The carried files the call names as filed, at its top: a text or a list of texts. A call may do nothing but that.
   const naming = listOf(args.filed).filter((said) => !(typeof said === "string" && said.trim() === ""));
@@ -294,6 +296,7 @@ export const REMEMBER: CastToolSpec = {
   family: "cast",
   tier: "write",
   lane: CAST_LANE,
+  right: "records.cast",
   properties: { who: {}, memories: { type: "array", items: { type: "object", properties: unchecked(MEMORY_READS.reads) } }, filed: {} },
   required: [],
   example: { memories: [{ text: "She went pale at the letter, and I poured her cider as if I had not seen.", gist: "Pretended not to see her go pale.", weight: 2, tone: "ashamed", who: ["Wren"], about: ["the letter"], from: ["p-4"] }] },
@@ -304,6 +307,8 @@ export const REMEMBER: CastToolSpec = {
 
 async function reflect(args: JsonObject, call: CastCall): Promise<Reply> {
   const reply = call.reply();
+  const denied = rejectPerceiveRight(call, reply);
+  if (denied !== null) return denied;
   const it: ItemRead = { n: 1, op: "reflect", fatal: [], unread: [], ignored: ignoredOf(args, REFLECT_READS.reads) };
   const value: JsonObject = {};
   // An ensemble's `who` is the member who comes to see it (`selfOr`), and the people it is about are in `about`; a character's `who` is those people.
@@ -344,6 +349,7 @@ export const REFLECT: CastToolSpec = {
   family: "cast",
   tier: "write",
   lane: CAST_LANE,
+  right: "records.cast",
   properties: unchecked(REFLECT_READS.reads),
   required: [],
   example: { from: ["mem-12", "mem-19"], text: "Every time the reeve's seal comes through my door, someone gets hurt.", gist: "The reeve's letters bring harm.", weight: 3, who: ["the reeve"], growth: "No longer carries letters without reading the seal." },
@@ -354,6 +360,8 @@ export const REFLECT: CastToolSpec = {
 
 async function dream(args: JsonObject, call: CastCall): Promise<Reply> {
   const reply = call.reply();
+  const denied = rejectPerceiveRight(call, reply);
+  if (denied !== null) return denied;
   const it: ItemRead = { n: 1, op: "dream", fatal: [], unread: [], ignored: ignoredOf(args, DREAM_READS.reads) };
   const value: JsonObject = {};
   readFields(call, it, args, { keep: "texts", fade: "texts" }, value);
@@ -427,6 +435,7 @@ export const DREAM: CastToolSpec = {
   family: "cast",
   tier: "write",
   lane: CAST_LANE,
+  right: "records.cast",
   properties: { ...unchecked(["keep", "fade", "who", ...PROVENANCE_READS]), connect: { type: "array", items: { type: "object", properties: unchecked(CONNECTION_READS.reads) } } },
   required: [],
   example: { keep: ["mem-12"], fade: ["mem-14"], connect: [{ memories: ["mem-3", "mem-12"], text: "The cellar again. It was the cellar when I was a boy, too.", gist: "The cellar keeps coming back." }] },

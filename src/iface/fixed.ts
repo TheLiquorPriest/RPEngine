@@ -307,6 +307,7 @@ export const ROLL: ToolSpec = {
   family: "state",
   tier: "write",
   lane: "engine",
+  right: "records.world",
   properties: { who: TEXT, for: TEXT, dice: TEXT, check: TEXT, against: WHOLE, target: TEXT, sum: TEXT },
   required: [],
   example: { who: "wren", for: "whether she slips past the gate guard unseen", check: "stealth", against: 13 },

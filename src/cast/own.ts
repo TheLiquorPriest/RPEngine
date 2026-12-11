@@ -20,7 +20,7 @@ import { type CastRow, type CastWrite, type CastWriter, MIND_KINDS, RELATIONSHIP
 import { PROVENANCE_READS, readOwnSource, sourceLines, sourceShown, stampOn } from "./source";
 import { towardOf } from "./refs";
 import { worldAt } from "./secrets";
-import { listOf, nearOwn, notAnItem, ownIds, readFields, selfOr, topLeft, unchecked } from "./self";
+import { listOf, nearOwn, notAnItem, ownIds, readFields, rejectPerceiveRight, selfOr, topLeft, unchecked } from "./self";
 import { CAST_LANE, ignoredOf, type ItemRead, type Kind, leftOut, needed, outsideDimensions, type Reads, refused } from "./update";
 import { mindSized } from "./zoom";
 
@@ -62,6 +62,8 @@ async function writeOwn(call: CastCall, reply: Reply, writer: CastWriter, items:
 
 async function mindSet(args: JsonObject, call: CastCall): Promise<Reply> {
   const reply = call.reply();
+  const denied = rejectPerceiveRight(call, reply);
+  if (denied !== null) return denied;
   const list = listOf(args.entries);
   if (list.length === 0) return reply.line("no_entries_sent", {}).fail();
   const self = selfOr(call, reply, args.who);
@@ -121,6 +123,7 @@ export const MIND_SET: CastToolSpec = {
   family: "cast",
   tier: "write",
   lane: CAST_LANE,
+  right: "records.cast",
   properties: { who: {}, entries: { type: "array", items: { type: "object", properties: unchecked(ENTRY_READS.reads) } } },
   required: [],
   example: {
@@ -136,6 +139,8 @@ export const MIND_SET: CastToolSpec = {
 
 async function relate(args: JsonObject, call: CastCall): Promise<Reply> {
   const reply = call.reply();
+  const denied = rejectPerceiveRight(call, reply);
+  if (denied !== null) return denied;
   const list = listOf(args.relationships);
   if (list.length === 0) return reply.line("no_relationships_sent", {}).fail();
   const self = selfOr(call, reply, args.who);
@@ -183,6 +188,7 @@ export const RELATE: CastToolSpec = {
   family: "cast",
   tier: "write",
   lane: CAST_LANE,
+  right: "records.cast",
   properties: { who: {}, relationships: { type: "array", items: { type: "object", properties: unchecked(RELATIONSHIP_READS.reads) } } },
   required: [],
   example: { relationships: [{ with: "Wren", text: "She lied to me about the causeway, and I still want her safe.", trust: -10, warmth: 30 }] },

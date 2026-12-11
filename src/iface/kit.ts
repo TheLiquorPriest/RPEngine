@@ -373,6 +373,8 @@ export interface AreaCall {
   lines: Lines;
   /** For a tool that declares `lanes`: each lane's permission as RPH's gate resolved it, his word included. */
   permissions?: Readonly<Record<string, CallPermission>>;
+  /** For a tool that declares `right`: the caller's resolved state of that right in `permissions.yml` (`ToolCtx.right`). */
+  right?: string;
   reply(): Reply;
 }
 
@@ -402,6 +404,8 @@ export interface AreaSpec<C extends AreaCall> {
   tier: ToolTier;
   /** For a tool all of whose writes go to one lane. `world_apply` names none: each operation says its own. */
   lane?: string;
+  /** The right in `permissions.yml` that gates this tool (`HostTool.right`). */
+  right?: string;
   /** Its answer is something it read: RPH adds `whole` and `into` (`HostTool.reading`). Defaults to true for read-tier tools. */
   reading?: boolean;
   /** For a tool whose one call writes to several lanes: dry-run read of each lane and what of the call he is shown for it. */
@@ -546,6 +550,7 @@ export function hostTool<C extends AreaCall>(spec: AreaSpec<C>, text: ToolText, 
     family: spec.family,
     tier: spec.tier,
     ...(spec.lane !== undefined ? { lane: spec.lane } : {}),
+    ...(spec.right !== undefined ? { right: spec.right } : {}),
     ...(spec.reading ?? spec.tier === "read" ? { reading: true as const } : {}),
     ...(spec.lanes !== undefined
       ? {
@@ -554,7 +559,7 @@ export function hostTool<C extends AreaCall>(spec: AreaSpec<C>, text: ToolText, 
             const { scope } = ctx;
             if (scope.chat === undefined) return [];
             const worded = area.linesAs === undefined ? area.lines : await area.linesAs(ctx.agent.definition);
-            const call = area.call({ scope, agent: ctx.agent, callId: ctx.callId, signal: ctx.signal, tool: spec.name, lines: worded, ...(ctx.permissions !== undefined ? { permissions: ctx.permissions } : {}), reply: () => new Reply(worded) });
+            const call = area.call({ scope, agent: ctx.agent, callId: ctx.callId, signal: ctx.signal, tool: spec.name, lines: worded, ...(ctx.permissions !== undefined ? { permissions: ctx.permissions } : {}), ...(ctx.right !== undefined ? { right: ctx.right } : {}), reply: () => new Reply(worded) });
             try {
               return await spec.lanes!(all, call);
             } catch (error) {
@@ -581,7 +586,7 @@ export function hostTool<C extends AreaCall>(spec: AreaSpec<C>, text: ToolText, 
       // Each line the call says is told to the chat's keeper as the answers part's last use there, once the call is over.
       const use = lastUse(worded, area.lastUse, scope, area.part);
       const lines = use.lines;
-      const call = area.call({ scope, agent: ctx.agent, callId: ctx.callId, signal: ctx.signal, tool: spec.name, lines, ...(ctx.permissions !== undefined ? { permissions: ctx.permissions } : {}), reply: () => new Reply(lines) });
+      const call = area.call({ scope, agent: ctx.agent, callId: ctx.callId, signal: ctx.signal, tool: spec.name, lines, ...(ctx.permissions !== undefined ? { permissions: ctx.permissions } : {}), ...(ctx.right !== undefined ? { right: ctx.right } : {}), reply: () => new Reply(lines) });
       try {
         let reply: Reply;
         try {

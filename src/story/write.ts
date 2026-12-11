@@ -544,6 +544,7 @@ export const STORY_RECORD: StoryToolSpec = {
   family: "story",
   tier: "write",
   lane: STORY_LANE,
+  right: "records.story",
   // Nothing the code reads is held back by the schema: a call it cannot read is answered in the answers' words, with what would work.
   properties: { operations: { type: "array", items: { type: "object", properties: RECORD_PROPERTIES } } },
   required: [],

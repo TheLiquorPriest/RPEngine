@@ -284,8 +284,8 @@ const made: ToolSpec = {
 // ---------------------------------------------------------------- the writes
 
 /** A write tool: it names its lane, the engine's, and records nothing of the store's: it changes the world's draft. */
-function writing(spec: Omit<ToolSpec, "family" | "tier" | "lane">): ToolSpec {
-  return { family: FAMILY, tier: "write", lane: "engine", ...spec };
+function writing(spec: Omit<ToolSpec, "family" | "tier" | "lane" | "right">): ToolSpec {
+  return { family: FAMILY, tier: "write", lane: "engine", right: "records.world", ...spec };
 }
 
 /** The `value` argument as the object an item or part is. */

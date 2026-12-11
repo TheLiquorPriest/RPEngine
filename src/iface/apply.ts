@@ -414,6 +414,7 @@ export const WORLD_APPLY: ToolSpec = {
   name: "world_apply",
   family: "state",
   tier: "write",
+  right: "records.world",
   // The schema holds what the check before the tool can fail on: the list, each operation's name and what its kind needs, and the choices of precision, standing and source. An argument an operation does not read is said in the answer, never refused.
   properties: { operations: { type: "array", minItems: 1, items: OPERATION_ITEM } },
   required: ["operations"],

@@ -77,6 +77,8 @@ export interface AssistantCall {
   callId: string;
   signal: AbortSignal;
   tool: string;
+  /** For a tool that declares `right`: the caller's resolved state of that right in `permissions.yml` (`ToolCtx.right`). */
+  right?: string;
   /** The family's answers' lines. */
   lines: Lines;
   /** An answer in the family's lines. */
@@ -93,6 +95,8 @@ export interface AssistantSpec {
   at?: "chat" | "level";
   /** A tool that destroys or stops: on the Assistant's lane (`ASSISTANT_LANE`), so in a job of his its call waits for his word. */
   asks?: true;
+  /** The right in `permissions.yml` that gates this tool (`HostTool.right`). */
+  right?: string;
   /** Its answer is something it read (`HostTool.reading`). Defaults to true for read-tier tools. */
   reading?: boolean;
   /** Its own arguments' schemas, with no description: each argument's words are in the tool's file. `chat` and `level` are the kit's. */
@@ -157,6 +161,7 @@ function assistantTool(spec: AssistantSpec, text: ToolText, made: Making): HostT
     tier: spec.tier,
     ...(spec.reading ?? spec.tier === "read" ? { reading: true as const } : {}),
     ...(spec.asks === true ? { lane: ASSISTANT_LANE } : {}),
+    ...(spec.right !== undefined ? { right: spec.right } : {}),
     description: text.description,
     parameters: described(properties, spec.required, { ...text, arguments: { ...kitWords, ...text.arguments } }),
     async run(args: JsonValue, ctx): Promise<ToolResult> {
@@ -166,7 +171,7 @@ function assistantTool(spec: AssistantSpec, text: ToolText, made: Making): HostT
       const level: LayerLevel | null = spec.at !== "level" ? null : (LEVELS as readonly JsonValue[]).includes(asked ?? null) ? (asked as LayerLevel) : chat !== null ? "chat" : "global";
       // A tool that needs a chat, in a thread of no chat that named none: said in the kit's words, nothing read or written.
       if (chat === null && (spec.at === "chat" || level === "character" || level === "chat")) return new Reply(made.kit).line("needs_chat", { tool: spec.name }).fail().result();
-      const call: AssistantCall = { scope: ctx.scope, chat, level, agent: ctx.agent, callId: ctx.callId, signal: ctx.signal, tool: spec.name, lines: made.lines, reply: () => new Reply(made.lines), deps: made.deps, settings: made.settings };
+      const call: AssistantCall = { scope: ctx.scope, chat, level, agent: ctx.agent, callId: ctx.callId, signal: ctx.signal, tool: spec.name, ...(ctx.right !== undefined ? { right: ctx.right } : {}), lines: made.lines, reply: () => new Reply(made.lines), deps: made.deps, settings: made.settings };
       try {
         return (await spec.run(spec.at === undefined ? given : own, call)).result();
       } catch (error) {
