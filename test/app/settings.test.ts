@@ -150,7 +150,7 @@ test("a write keeps the user's comments and every other line of the file, and a 
   for (const line of ["# My own settings.", "  off: [rules/turn-unrecorded]", "  # The prompt keeps the latest thirty.", "  window: 30", "# Limits, mine.", "    depth: 1"]) expect(text.split("\n")).toContain(line);
   expect(Bun.YAML.parse(text)).toEqual({ stack: { off: ["rules/turn-unrecorded"] }, history: { window: 30, hold: { on: true, maxMessages: 3 } }, limits: { turn: { depth: 1, calls: 12 } } });
   const turn = await turnSettings(b.turns.files, { user: USER, chat: CHAT, session: NO_SESSION }, b.turns.env.log);
-  expect(turn.window).toEqual({ size: 30, step: null, hold: { on: true, cap: 3 } });
+  expect(turn.window).toEqual({ size: 30, step: null, hold: { on: true, cap: 3 }, tokens: null });
 });
 
 test("a value of the wrong kind, a key RPE does not read, ~ where it is not taken and a level a setting is not read from are refused, in RPE's words, and nothing is written", async () => {

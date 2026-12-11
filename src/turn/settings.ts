@@ -18,6 +18,7 @@
 //   history:
 //     hiddenReadable: false      agents may read the messages the player hid from the prompt
 //     window: 40                 the latest this many of the chat's messages stay in the prompt; null keeps them all
+//     windowTokens: null         the most tokens the kept history messages may take; null is off
 //     step: null                 lets the window grow by this many before it is cut back to its size; null is off
 //     hold: false                keeps a message the story record does not cover in the prompt: true or false,
 //                                or { on: true, maxMessages: 40 }, maxMessages being the most it holds past the window
@@ -416,6 +417,18 @@ const DEFS = {
     effect: "turn",
     row: "History window",
   },
+  windowTokens: {
+    key: "history.windowTokens",
+    default: TURN_DEFAULTS.window.tokens,
+    takes: { type: "whole", least: 1 },
+    orNone: true,
+    none: "no token bound",
+    advice: [{ below: 1_000, says: "Under 1,000 tokens the window may keep only the newest covered exchange or two; messages the story record does not cover yet are still kept whole." }],
+    perConnection: false,
+    name: "History window in tokens",
+    about: "Keeps the prompt's history within this many tokens, counted by the harness against the lead's model, in addition to the message window; messages the story record does not cover yet are never cut, and with a window step set the cut keeps to the step. None, as shipped: no token bound.",
+    effect: "turn",
+  },
   step: {
     key: "history.step",
     default: TURN_DEFAULTS.window.step,
@@ -781,6 +794,7 @@ export async function turnSettings(files: FilesPort, scope: Scope, log: Log): Pr
       size: read.value(DEFS.window) as number | null,
       step: read.value(DEFS.step) as number | null,
       hold: { on: read.value(DEFS.holdOn) as boolean, cap: read.value(DEFS.holdCap) as number },
+      tokens: read.value(DEFS.windowTokens) as number | null,
     },
     hide: {
       by: read.value(DEFS.hideBy) as HideBy,
