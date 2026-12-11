@@ -58,6 +58,8 @@ export interface TurnTakes {
   harness?: Pick<CreateHarnessOptions, "models" | "ids">;
   /** Tests only: RPE as a build before RPH's seat ran, with no database for RPH's root sessions. */
   seat?: false;
+  /** Tests only: skip resuming jobs on the internal harness at startup. */
+  resumeOnStart?: false;
   /** Tests only: RPH's resume as the lane reaches it, in place of the seam over the pinned harness. */
   resumes?: TurnsOptions["resumes"];
 }
@@ -313,6 +315,7 @@ export function turnArea(takes: TurnTakes): TurnArea {
         projectionBooks: takes.projectionBooks,
         ...(takes.harness !== undefined ? { harness: takes.harness } : {}),
         ...(takes.seat === false ? { seat: false as const } : {}),
+        ...(takes.resumeOnStart === false ? { resumeOnStart: false as const } : {}),
         ...(takes.resumes !== undefined ? { resumes: takes.resumes } : {}),
         ...(takes.carried !== undefined ? { carried: takes.carried(at) } : {}),
         ...(takes.worlds !== undefined ? { worlds: takes.worlds(at) } : {}),

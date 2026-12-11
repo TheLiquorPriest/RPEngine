@@ -103,8 +103,8 @@ export const CHARACTER_DEFINITION = "character";
 /** Generated files at the top of a chat's folder (plan §5.1). */
 export const GENERATED_FILES: readonly string[] = ["LORE-INDEX.md", "PROMPT-MAP.md"];
 
-/** The guidance folders of the global level, each a dot folder (a workflow's `.workflows/`). */
-export const GLOBAL_FOLDERS = { agents: ".agents", skills: ".skills", rules: ".rules", hooks: ".hooks", prompts: ".prompts", tools: ".tools", workflows: ".workflows" } as const satisfies Record<GuidanceKind, string>;
+/** The guidance folders of the global level, each a dot folder (a workflow's `.workflows/`, a profile's `.profiles/`). */
+export const GLOBAL_FOLDERS = { agents: ".agents", skills: ".skills", rules: ".rules", hooks: ".hooks", prompts: ".prompts", tools: ".tools", workflows: ".workflows", profiles: ".profiles" } as const satisfies Record<GuidanceKind, string>;
 /** The guidance folders of the shipped level: the global level's, but for its workflows, which stay `workflows/`, where RPE's `chat-defaults/workflows/` lands and where a user's copies and the update history know them. */
 export const SHIPPED_FOLDERS = { ...GLOBAL_FOLDERS, workflows: "workflows" } as const satisfies Record<GuidanceKind, string>;
 /** The guidance folders of a character level (plan §5: `AGENTS.md, rules/, agents/, skills/`, and `workflows/`). Its other folders are its chats. */

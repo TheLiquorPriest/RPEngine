@@ -7,7 +7,7 @@
 // nothing is decided here: a lane set to Never is refused by RPH's gate in the file's words, a Confirm is only waited on.
 
 import type { Database } from "bun:sqlite";
-import type { ApprovalAnswer, ApprovalAsk, ApprovalsPort, FilesPort, JsonValue, LanePermission, Log, RunScope } from "rp-harness/contract";
+import type { ApprovalAnswer, ApprovalAsk, ApprovalDelivery, ApprovalSettled, ApprovalsApi, ApprovalsPort, FilesPort, JsonValue, LanePermission, Log, RunScope } from "rp-harness/contract";
 import { ASSISTANT_LANE } from "../assistant/kit";
 import type { Writes } from "../iface/kit";
 import { isRecord } from "../shared/json";
@@ -65,23 +65,29 @@ export interface ApprovalsDeps {
   ownJob?: (scope: RunScope) => Promise<boolean>;
   /** Told when a question of a job is asked, answered or taken down, so the job's page reads it again. */
   jobAsked?: (user: string, job: string) => void;
+  /** Delivers his word on a question to the harness (`harness.approvals.answer`), where it wakes the parked call. */
+  deliver?: (user: string, id: string, answer: ApprovalAnswer) => Promise<ApprovalDelivery>;
 }
 
 /** What an answer to a question came to. */
-export type Answered = { ok: true } | { ok: false; why: "unknown" | "settled" };
+export type Answered = { ok: true } | { ok: false; why: "unknown" | "settled" | "closed" };
 
 function rowOf(r: ApprovalDb): ApprovalRow {
   return { id: r.id, chat: r.chat, turn: r.turn, job: r.job, agent: JSON.parse(r.agent) as JsonValue, call: r.call, tool: r.tool, lane: r.lane, args: JSON.parse(r.args) as JsonValue, asked: r.asked, state: r.state as ApprovalState, answer: r.answer === null ? null : (JSON.parse(r.answer) as ApprovalAnswer), answered: r.answered };
 }
 
 export class Approvals implements ApprovalsPort {
-  /** The questions waiting for his word in this process, by user and id: what resolves each. */
-  private readonly waiting = new Map<string, { chat: string; turn: string | null; job: string | null; resolve: (answer: ApprovalAnswer) => void; reject: (reason: unknown) => void }>();
-  private next = 0;
+  private deliver?: (user: string, id: string, answer: ApprovalAnswer) => Promise<ApprovalDelivery>;
 
   constructor(private readonly deps: ApprovalsDeps) {
-    // A question still waiting when RPE went down is one nobody waits on: taken down.
-    void deps.writes.run((db) => db.run("UPDATE approval SET state = 'taken_down' WHERE state = 'waiting'"), "taking down the questions no run waits on").catch((error) => deps.log.warn("Taking down the approval questions of an earlier run failed.", { error }));
+    this.deliver = deps.deliver;
+    // Only questions an earlier build left waiting carry no RPH id (`ap-...`): RPH-backed questions keep waiting across restarts.
+    void deps.writes.run((db) => db.run("UPDATE approval SET state = 'taken_down' WHERE state = 'waiting' AND id LIKE 'ap-%'"), "taking down the questions an earlier build left waiting").catch((error) => deps.log.warn("Taking down the approval questions of an earlier build failed.", { error }));
+  }
+
+  /** Connects the harness's approvals API once the harness is built, so his answers reach the parked calls. */
+  bind(api: Pick<ApprovalsApi, "answer">): void {
+    this.deliver = (user, id, answer) => api.answer(user, id, answer);
   }
 
   /**
@@ -96,56 +102,71 @@ export class Approvals implements ApprovalsPort {
     return lane === "story" || lane === "engine" || lane === "external" ? settings.permissions[lane] : "auto";
   }
 
-  async ask(scope: RunScope, ask: ApprovalAsk, signal: AbortSignal): Promise<ApprovalAnswer> {
-    if (signal.aborted) throw signal.reason;
+  async asked(scope: RunScope, ask: ApprovalAsk): Promise<ApprovalAnswer | undefined> {
     // Work of no chat is asked nothing, but a job of his own of no chat is asked on the Assistant's lane, its question kept with no chat.
     if (scope.chat === undefined && ask.lane !== ASSISTANT_LANE) return { go: true };
     // A call that would only answer that it does nothing here puts no question to him.
     if (await this.deps.idle?.(scope, ask.tool)) return { go: true };
     const chat = scope.chat ?? "";
     const turn = scope.turn ?? null;
-    const id = `ap-${this.deps.now().toString(36)}-${(this.next++).toString(36)}`;
-    const key = `${scope.user}\u0000${id}`;
-    const { promise: answered, resolve, reject } = Promise.withResolvers<ApprovalAnswer>();
     const job = ask.agent.job ?? null;
-    this.waiting.set(key, { chat, turn, job, resolve, reject });
-    await this.deps.writes.run(
-      (db) => db.run("INSERT INTO approval (user, id, chat, turn, job, agent, call, tool, lane, args, asked, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting')", [scope.user, id, chat, turn, job, JSON.stringify(ask.agent), ask.callId, ask.tool, ask.lane, JSON.stringify(ask.args), ask.at]),
+    const inserted = await this.deps.writes.run(
+      (db) =>
+        db.run(
+          "INSERT OR IGNORE INTO approval (user, id, chat, turn, job, agent, call, tool, lane, args, asked, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting')",
+          [scope.user, ask.id, chat, turn, job, JSON.stringify(ask.agent), ask.callId, ask.tool, ask.lane, JSON.stringify(ask.args), ask.at],
+        ).changes > 0,
       "keeping a question for your word",
     );
-    this.#told(scope.user, chat, turn, job);
-    const takeDown = (): void => {
-      const held = this.waiting.get(key);
-      if (held === undefined) return;
-      this.waiting.delete(key);
-      void this.deps.writes
-        .run((db) => db.run("UPDATE approval SET state = 'taken_down' WHERE user = ? AND id = ? AND state = 'waiting'", [scope.user, id]), "taking a question down")
-        .then(() => this.#told(scope.user, chat, turn, job))
-        .catch((error) => this.deps.log.warn("Taking an approval question down failed.", { error }));
-      held.reject(signal.reason);
-    };
-    if (signal.aborted) takeDown();
-    else signal.addEventListener("abort", takeDown, { once: true });
-    try {
-      return await answered;
-    } finally {
-      signal.removeEventListener("abort", takeDown);
-    }
+    if (inserted) this.#told(scope.user, chat, turn, job);
+    return undefined;
   }
 
-  /** His word on a question: it resolves the wait, and is kept as he gave it. */
+  async settled(scope: RunScope, id: string, how: ApprovalSettled): Promise<void> {
+    const row = this.deps.db
+      .query<{ chat: string; turn: string | null; job: string | null; state: string }, [string, string]>(
+        "SELECT chat, turn, job, state FROM approval WHERE user = ? AND id = ?",
+      )
+      .get(scope.user, id);
+    if (row === null || row.state !== "waiting") return;
+    const changed = await this.deps.writes.run(
+      (db) => {
+        if ("answered" in how) {
+          return db.run("UPDATE approval SET state = 'answered', answer = ?, answered = ? WHERE user = ? AND id = ? AND state = 'waiting'", [JSON.stringify(how.answered), this.deps.now(), scope.user, id]).changes > 0;
+        }
+        return db.run("UPDATE approval SET state = 'taken_down' WHERE user = ? AND id = ? AND state = 'waiting'", [scope.user, id]).changes > 0;
+      },
+      "answered" in how ? "keeping your word on a question" : "taking a question down",
+    );
+    if (changed) this.#told(scope.user, row.chat, row.turn, row.job);
+  }
+
+  /** His word on a question: handed to the harness by the question's id, and kept once it lands. */
   async answer(user: string, id: string, answer: ApprovalAnswer): Promise<Answered> {
-    const key = `${user}\u0000${id}`;
-    const held = this.waiting.get(key);
-    if (held === undefined) {
+    if (this.deliver !== undefined) {
+      const done = await this.deliver(user, id, answer);
+      if (done.answered) {
+        const row = this.deps.db
+          .query<{ chat: string; turn: string | null; job: string | null; state: string }, [string, string]>(
+            "SELECT chat, turn, job, state FROM approval WHERE user = ? AND id = ?",
+          )
+          .get(user, id);
+        if (row !== null && row.state === "waiting") {
+          const changed = await this.deps.writes.run(
+            (db) => db.run("UPDATE approval SET state = 'answered', answer = ?, answered = ? WHERE user = ? AND id = ? AND state = 'waiting'", [JSON.stringify(answer), this.deps.now(), user, id]).changes > 0,
+            "keeping your word on a question",
+          );
+          if (changed) this.#told(user, row.chat, row.turn, row.job);
+        }
+        return { ok: true };
+      }
+      if (done.why === "closed") return { ok: false, why: "closed" };
+      if (done.why === "settled") return { ok: false, why: "settled" };
       const row = this.deps.db.query<{ state: string }, [string, string]>("SELECT state FROM approval WHERE user = ? AND id = ?").get(user, id);
-      return { ok: false, why: row === null ? "unknown" : "settled" };
+      return { ok: false, why: row !== null && row.state !== "waiting" ? "settled" : "unknown" };
     }
-    this.waiting.delete(key);
-    await this.deps.writes.run((db) => db.run("UPDATE approval SET state = 'answered', answer = ?, answered = ? WHERE user = ? AND id = ? AND state = 'waiting'", [JSON.stringify(answer), this.deps.now(), user, id]), "keeping your word on a question");
-    held.resolve(answer);
-    this.#told(user, held.chat, held.turn, held.job);
-    return { ok: true };
+    const row = this.deps.db.query<{ state: string }, [string, string]>("SELECT state FROM approval WHERE user = ? AND id = ?").get(user, id);
+    return { ok: false, why: row === null ? "unknown" : "settled" };
   }
 
   /** A question asked, answered or taken down, told to whoever follows it: the chat's turn, and the job it was asked in. */

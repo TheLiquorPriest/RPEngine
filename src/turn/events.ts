@@ -336,7 +336,7 @@ function groupOf(deps: EventsDeps, scope: Scope, agent: AgentRef): Group | null 
  * character and a group alike hold only what both would hold. Those on stage (`cast:stage(…)`, the cast area's) are never a character's
  * own, whatever a character is named.
  */
-function ownTo(deps: EventsDeps, scope: Scope, holder: { plays: string; definition?: string; job?: string }, ref: string): boolean {
+export function ownTo(deps: EventsDeps, scope: Scope, holder: { plays: string; definition?: string; job?: string }, ref: string): boolean {
   if (ref === LORE_KNOWN) return true;
   const named = CAST_NAMED.exec(ref)?.[1]?.trim();
   if (named === undefined || named === "stage") return false;

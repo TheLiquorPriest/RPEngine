@@ -47,8 +47,8 @@ function rig(listed: JobView[]): Rig {
       letGo: async (_user, id) => (r.calls.push(`letGo ${id}`), state(id, "held", "queued")),
     },
     runs: {
-      pause: (_user, run) => (r.calls.push(`pause ${run}`), true),
-      letGo: (_user, run) => (r.calls.push(`resume ${run}`), true),
+      pause: async (_user, run) => (r.calls.push(`pause ${run}`), true),
+      letGo: async (_user, run) => (r.calls.push(`resume ${run}`), true),
     },
     whileAway: async () => r.whileAway,
     log: { debug: () => undefined, info: (message) => void r.said.push(message), warn: () => undefined, error: () => undefined },

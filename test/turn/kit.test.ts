@@ -5,18 +5,23 @@
 
 import { join } from "node:path";
 import { runKitPart } from "rp-harness/testing/kit";
+import { dataPaths, prepareDataFolder } from "../../src/app/config";
+import { modelsPort } from "../../src/app/connections";
 import { openDatabase, WriteQueue } from "../../src/app/database";
 import { LiveHub } from "../../src/app/live";
 import { migrate, Migrations } from "../../src/app/migrations";
+import { SecretsFile } from "../../src/app/secrets";
 import { rawLayout } from "../../src/adapter/lumiverse/layout";
 import type { LaidMessage } from "../../src/adapter/lumiverse/overlay";
 import { type Tag, type TagMessage, textHash } from "../../src/adapter/lumiverse/wire";
 import { createRegistry } from "../../src/engine/registry-impl";
 import { ALL_PACKS } from "../../src/packs/index";
 import { openStore, STORE_MIGRATIONS } from "../../src/store";
+import { sessionDatabases } from "../../src/tree";
 import { FactsRegistry, HARNESS_MIGRATIONS, kvStore, PROMPT_MIGRATIONS, turnFacts, turnPrompts, turnTrace } from "../../src/turn";
 import { textOf } from "../../src/turn/request";
 import { layTree } from "../tree/fixtures";
+import { rpeKitFactory } from "./kit-host";
 
 /** RPE's database under `place`, with the turn lane's tables and the store's, and its write queue. */
 function database(place: string, user: string) {
@@ -96,5 +101,31 @@ runKitPart("RPE's trace", "trace", async (seed, place) => {
       await trace.flush();
       await tree.close();
     },
+  };
+});
+
+runKitPart("RPE's session databases", "durable", async (seed, place) => {
+  const tree = await layTree(seed, place);
+  return {
+    durable: sessionDatabases({ files: tree.files, folders: (user, chat) => tree.chats.folders(user, chat) }),
+    close: () => tree.close(),
+  };
+});
+
+runKitPart("RPE's models port", "models", async (seed, place) => {
+  const paths = dataPaths(join(place, "rpe"));
+  await prepareDataFolder(paths);
+  const secrets = new SecretsFile(paths.secrets);
+  return {
+    models: modelsPort(paths, secrets, () => seed.scope.user),
+    close: async () => undefined,
+  };
+});
+
+runKitPart("RPE's host tools", "tools", async (seed, place) => {
+  const host = await rpeKitFactory(seed, place);
+  return {
+    tools: host.env.tools,
+    close: () => host.close(),
   };
 });

@@ -83,7 +83,7 @@ const windowChange = shape.named(
   "What an agent did to its own window once (plan 3.2 §7.2), as the trace its folder keeps tells it: when; whether it let things go, put a note of its own in their place, brought them back whole, or went on in a fresh window with what it kept; each thing by its name in the window with its size; and what the change spares on each later call and takes once, in tokens by RPH's own estimate.",
   shape.object({
     at: field(N, "When, in milliseconds since 1970."),
-    action: shape.oneOf("let_go", "note", "restore", "handoff", "replaced"),
+    action: shape.oneOf("let_go", "note", "restore", "handoff", "replaced", "rescued"),
     items: field(shape.list(shape.object({ id: T, tokens: N })), "Each thing by its name in the window's ledger, with its size in tokens."),
     spared: field(N, "The tokens the change spares on each later call."),
     once: field(N, "The tokens it takes once, on the next call."),

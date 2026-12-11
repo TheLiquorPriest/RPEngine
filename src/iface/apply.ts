@@ -8,7 +8,7 @@
 // run the same way, as a call of one operation (`readOperation`, `runOperations`); it names its
 // lane, so RPH's gate asks the user's setting for it before it runs, and it is not asked again here.
 
-import type { ApprovalAsk, JsonObject, JsonValue } from "rp-harness/contract";
+import type { CallLane, JsonObject, JsonValue } from "rp-harness/contract";
 import type { Rejection } from "../engine/registry";
 import { isRecord } from "../shared/json";
 import { prepareBases } from "../places/prepare";
@@ -205,23 +205,16 @@ function attempt(call: Call, base: Reading, asked: readonly Asked[], skip: Reado
 /** Why the player's setting or answer held an operation back: its lane is Never, or they said no (with their reason, when they gave one). */
 type Held = "never" | { declined: string | undefined };
 
-/** Asks the user's setting for each lane the operations write, and the user where a lane is Confirm, showing them what `askArgs` gives: which operations may not go ahead, and why. */
-async function approved(call: Call, asked: readonly Asked[], askArgs: (mine: readonly Asked[]) => JsonObject): Promise<Map<number, Held>> {
+/** Which operations the harness's gate held back for this call (`ToolCtx.permissions`), and why. */
+function heldOf(call: Call, asked: readonly Asked[]): Map<number, Held> {
   const out = new Map<number, Held>();
-  const approvals = call.deps.approvals;
-  if (approvals === undefined) return out;
-  const lanes = [...new Set(asked.map((a) => a.lane))];
-  for (const lane of lanes) {
-    const mine = asked.filter((a) => a.lane === lane);
-    const permission = await approvals.permission(call.scope, lane);
-    if (permission === "auto") continue;
-    if (permission === "never") {
-      for (const a of mine) out.set(a.n, "never");
-      continue;
-    }
-    const ask: ApprovalAsk = { agent: call.agent, callId: call.callId, tool: call.tool, lane, args: askArgs(mine), at: (call.deps.now ?? Date.now)() };
-    const said = await approvals.ask(call.scope, ask, call.signal);
-    if (!said.go) for (const a of mine) out.set(a.n, { declined: said.reason });
+  const permissions = call.permissions;
+  if (permissions === undefined) return out;
+  for (const a of asked) {
+    const got = permissions[a.lane];
+    if (got === undefined) continue;
+    if (got.setting === "never") out.set(a.n, "never");
+    else if (got.setting === "confirm" && got.answer !== undefined && !got.answer.go) out.set(a.n, { declined: got.answer.reason });
   }
   return out;
 }
@@ -345,7 +338,7 @@ function heldRefusal(call: Call, unread: Unread, asked: readonly Asked[], held: 
  * reports. Its receipt is each operation with the ids it wrote under and what the engine made of it,
  * and every thing that changed, without the texts the call itself sent (`answerDraft`).
  */
-export async function runOperations(call: Call, asked: readonly Asked[], askArgs?: (mine: readonly Asked[]) => JsonObject, explain?: (reply: Reply, unread: Unread, reading: Reading) => void): Promise<Reply> {
+export async function runOperations(call: Call, asked: readonly Asked[], explain?: (reply: Reply, unread: Unread, reading: Reading) => void): Promise<Reply> {
   const first = call.reply();
   const base = readingOr(call, first);
   if (base === null) return first;
@@ -354,7 +347,7 @@ export async function runOperations(call: Call, asked: readonly Asked[], askArgs
   // Read first on the state as it stands, so the player is asked nothing about a call that cannot be read.
   const tried = attempt(call, base, asked, new Set());
   if (tried.unread) return refusal(call, tried, explain);
-  const held = askArgs === undefined ? new Map<number, Held>() : await approved(call, asked, askArgs);
+  const held = heldOf(call, asked);
   const skip = new Set(held.keys());
   // Another call of the turn may be recorded while the player is asked, or at the same moment: the call is worked out again on what it left.
   const worked = await commit<{ run: Attempt; needsHeld: boolean } | Reply>(call, () => {
@@ -388,6 +381,19 @@ export async function runOperations(call: Call, asked: readonly Asked[], askArgs
   return answerDraft(run.draft, done, reply, { operations: left, added, short, sent: asked.map((a) => a.args) });
 }
 
+async function applyLanes(args: JsonObject, call: Call): Promise<readonly CallLane[]> {
+  const first = call.reply();
+  const asked = readCall(args, call, first);
+  if (asked === null) return [];
+  const base = readingOr(call, first);
+  if (base === null) return [];
+  await prepareBases(call, asked);
+  const tried = attempt(call, base, asked, new Set());
+  if (tried.unread) return [];
+  const lanes = [...new Set(asked.map((a) => a.lane))];
+  return lanes.map((lane) => ({ lane, args: { operations: asked.filter((a) => a.lane === lane).map((a) => a.args) as JsonValue[] } }));
+}
+
 async function applyOperations(args: JsonObject, call: Call): Promise<Reply> {
   const first = call.reply();
   const asked = readCall(args, call, first);
@@ -401,7 +407,7 @@ async function applyOperations(args: JsonObject, call: Call): Promise<Reply> {
     takesLine(reply, a.def, a.args);
     a.def.explain?.(reply, a.n, a.args, reading);
   };
-  return runOperations(call, asked, (mine) => ({ operations: mine.map((a) => a.args) as JsonValue[] }), explain);
+  return runOperations(call, asked, explain);
 }
 
 export const WORLD_APPLY: ToolSpec = {
@@ -412,5 +418,6 @@ export const WORLD_APPLY: ToolSpec = {
   properties: { operations: { type: "array", minItems: 1, items: OPERATION_ITEM } },
   required: ["operations"],
   example: { operations: [OPERATIONS[2]?.example ?? {}, OPERATIONS[5]?.example ?? {}] },
+  lanes: applyLanes,
   run: applyOperations,
 };

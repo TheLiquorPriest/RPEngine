@@ -10,6 +10,7 @@ import type { Store } from "../store";
 import { nearIds, type NearSettings } from "./kit";
 import { castAt } from "./path";
 import { CastRecord, type Character, castingInForce, castOn, charactersOf, chatLine, findCharacter, type Member, nameKey } from "./record";
+import { personOfCharacter, worldAt } from "./secrets";
 
 export { ENSEMBLE_DEFINITION, ENSEMBLE_PREFIX };
 
@@ -73,7 +74,7 @@ function unprefixed(words: string): string {
  * nothing else. Told none: words written `ensemble:<name or key>` name a group alone; other words a character by its id or name where
  * one answers, else a group by its key or name (plan 3.2.2 part 7, point 25). None where nothing answers.
  */
-export function playedAt(store: Store, scope: { user: string; chat?: string; turn?: string }, plays: string, definition?: string): { id: string; name: string } | undefined {
+export function playedAt(store: Store, scope: { user: string; chat?: string; turn?: string }, plays: string, definition?: string): { id: string; name: string; user?: true } | undefined {
   if (scope.chat === undefined || plays.trim() === "") return undefined;
   const { chat } = scope;
   // The castings are read only where a group is looked for: a character is found by the cast's own lookup, as it always was.
@@ -81,9 +82,16 @@ export function playedAt(store: Store, scope: { user: string; chat?: string; tur
     const found = groupAt(store, scope.user, chat, scope.turn ?? null, words);
     return found === null ? undefined : { id: found.key, name: found.name };
   };
-  const character = (words: string): { id: string; name: string } | undefined => {
-    const found = findCharacter(store.db, scope.user, chatLine(store.user(scope.user), chat), words);
-    return found === null ? undefined : { id: found.id, name: found.name };
+  const character = (words: string): { id: string; name: string; user?: true } | undefined => {
+    const u = store.user(scope.user);
+    const found = findCharacter(store.db, scope.user, chatLine(u, chat), words);
+    if (found === null) return undefined;
+    if (u.chat(chat) === null) return { id: found.id, name: found.name };
+    const turn = scope.turn !== undefined && u.turn(scope.turn) !== null ? scope.turn : null;
+    const ctx = worldAt(store, scope.user, turn, null, chat);
+    const person = ctx === null ? null : personOfCharacter(ctx, found);
+    const isUser = ctx !== null && person !== null && "id" in person && person.id === ctx.world.pov;
+    return { id: found.id, name: found.name, ...(isUser ? { user: true as const } : {}) };
   };
   if (definition === ENSEMBLE_DEFINITION) return group(plays);
   if (definition !== undefined) return character(plays);

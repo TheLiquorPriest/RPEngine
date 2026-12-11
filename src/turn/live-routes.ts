@@ -9,7 +9,7 @@
 // one session, are RPH's owner-only calls (`LiveApi.tell`, `pauseSession`, `letGoSession`, `stopSession`), each answered with what it did.
 
 import type { RunView, SessionAtWork, StandingView } from "rp-harness/contract";
-import { type Exactly, type Holds, type Infer, liveKind, route, RouteError, shape, usage } from "../app";
+import { type Exactly, type Holds, type Infer, liveKind, route, RouteError, seatUnkept, shape, usage } from "../app";
 import { JoinedTurnError } from "../store";
 import type { Turns } from "./lane";
 
@@ -51,6 +51,7 @@ const standingFields = {
   window: opt(shape.object({ tokens: N, of: shape.nullable(N) }), "The tokens of its own work at that stretch's last request, and its model's window (null: not known)."),
   waiting: field(shape.object({ words: N, payloads: N }), "Words no stretch took that stand on the chat's line at its head."),
   live: opt(shape.literal(true)),
+  unkept: opt(seatUnkept, "The last open of its database that failed, as the code and its data."),
 };
 const standingBase = shape.object(standingFields);
 type StandingMirrored = Holds<Exactly<Infer<typeof standingBase>, StandingView>>;
@@ -101,21 +102,27 @@ export function liveOps(turns: Turns) {
     running(user: string, chat?: string): RunView[] {
       return turns.harness.live.running(user).filter((r) => chat === undefined || r.scope.chat === chat);
     },
-    /** Whether a turn runs now and whether his pause holds its run. */
+    /** Whether a turn runs now and whether his pause holds its run (or any piece tagged with the turn). */
     state(user: string, chat: string, turn: string) {
       const run = runOf(user, chat, turn);
-      const view = run === null ? undefined : turns.harness.live.running(user).find((r) => r.run === run);
-      return { running: view !== undefined, paused: view?.held === true };
+      const live = turns.harness.live.running(user);
+      const own = run === null ? undefined : live.find((r) => r.run === run);
+      const tagged = own !== undefined ? [own] : live.filter((r) => r.scope.chat === chat && r.scope.turn === turn && r.what === "stretch");
+      return { running: tagged.length > 0, paused: tagged.length > 0 && tagged.every((r) => r.held === true) };
     },
     /** Holds a turn's run before its next model call (the call in flight finishes; Stop still stops it). */
-    pause(user: string, chat: string, turn: string) {
+    async pause(user: string, chat: string, turn: string) {
       const run = runOf(user, chat, turn);
-      return { done: run !== null && turns.harness.live.pause(user, run) };
+      if (run !== null) return { done: await turns.harness.live.pause(user, run) };
+      const hasPieces = turns.harness.live.running(user).some((r) => r.scope.chat === chat && r.scope.turn === turn && r.what === "stretch");
+      return { done: hasPieces && (await turns.harness.live.pauseTurn(user, chat, turn)) };
     },
     /** Lets a turn's run go on where his pause held it. */
-    resume(user: string, chat: string, turn: string) {
+    async resume(user: string, chat: string, turn: string) {
       const run = runOf(user, chat, turn);
-      return { done: run !== null && turns.harness.live.letGo(user, run) };
+      if (run !== null) return { done: await turns.harness.live.letGo(user, run) };
+      const hasPieces = turns.harness.live.running(user).some((r) => r.scope.chat === chat && r.scope.turn === turn && r.what === "stretch");
+      return { done: hasPieces && (await turns.harness.live.letGoTurn(user, chat, turn)) };
     },
     /** Says something to the Author while the turn runs: the lead hears it at its next model call as his words. */
     say(user: string, chat: string, turn: string, text: string) {
@@ -133,11 +140,11 @@ export function liveOps(turns: Turns) {
       return { became: became === false ? null : became };
     },
     /** Holds one standing session before its agent's next request. */
-    pauseSession: (user: string, chat: string, key: string) => ({ done: turns.harness.live.pauseSession(user, chat, key) }),
+    pauseSession: async (user: string, chat: string, key: string) => ({ done: await turns.harness.live.pauseSession(user, chat, key) }),
     /** Lets his hold of one standing session go. */
-    letGoSession: (user: string, chat: string, key: string) => ({ done: turns.harness.live.letGoSession(user, chat, key) }),
+    letGoSession: async (user: string, chat: string, key: string) => ({ done: await turns.harness.live.letGoSession(user, chat, key) }),
     /** Stops the stretch of one standing session under way; its inbox and its work so far stay. */
-    stopSession: (user: string, chat: string, key: string) => ({ done: turns.harness.live.stopSession(user, chat, key) }),
+    stopSession: async (user: string, chat: string, key: string) => ({ done: await turns.harness.live.stopSession(user, chat, key) }),
   };
 }
 

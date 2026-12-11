@@ -9,7 +9,7 @@
 // turn takes the closing back. Nothing is closed while a turn of the chat runs, since that turn reads the record the close changes.
 
 import type { Carry, CompactionView, Log, SessionView } from "rp-harness/contract";
-import { type Exactly, type Holds, type Infer, route, RouteError, shape } from "../app";
+import { type Exactly, type Holds, type Infer, route, RouteError, seatUnkept, shape } from "../app";
 import type { WriteQueue } from "../app/database";
 import { portTexts, readConfig } from "../app/config-read";
 import { harnessSettings } from "../app/setting-list";
@@ -42,6 +42,7 @@ const sessionFields = {
   closedHow: opt(shape.oneOf("user", "turn", "host", "run", "job")),
   from: opt(shape.object({ chat: T, session: T, turn: T })),
   live: opt(shape.literal(true)),
+  unkept: opt(seatUnkept),
   turns: N,
   compactAsked: opt(shape.literal(true)),
   held: opt(shape.object({ hook: T, reason: T })),
@@ -66,7 +67,7 @@ const compactionShown = shape.named(
     at: N,
     of: shape.oneOf("turns", "run"),
     turns: shape.list(T),
-    reason: opt(shape.oneOf("would-not-fit", "refused", "asked", "fold")),
+    reason: opt(shape.oneOf("would-not-fit", "background", "refused", "asked", "fold")),
     before: opt(N),
     after: opt(N),
     stands: shape.yesNo(),

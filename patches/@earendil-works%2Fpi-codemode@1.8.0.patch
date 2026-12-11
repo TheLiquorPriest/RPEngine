@@ -1,0 +1,862 @@
+diff --git a/dist/index.d.ts b/dist/index.d.ts
+index acf03b944e86f2221e5d7dd14938e27d30bef3e1..6da9861a8c03f33ffea2eb90972b9351fed2424d 100644
+--- a/dist/index.d.ts
++++ b/dist/index.d.ts
+@@ -3,9 +3,9 @@ export { toCodemodeIdentifier } from "./identifier.ts";
+ export { CodemodeSandboxBase } from "./runtime/execution.ts";
+ export { CodemodeSandbox } from "./runtime/host.ts";
+ export { DEFAULT_INTERRUPT_BUDGET, InlineCodemodeSandbox, type InlineCodemodeSandboxOptions, } from "./runtime/inline.ts";
+-export { MAX_OUTPUT_CHARS, MAX_OUTPUT_ITEMS, MAX_STORE_TOTAL_CHARS, MAX_STORE_VALUE_CHARS, } from "./runtime/prelude-source.ts";
++export { DEFAULT_SCRIPT_WORDS, MAX_OUTPUT_CHARS, MAX_OUTPUT_ITEMS, MAX_STORE_TOTAL_CHARS, MAX_STORE_VALUE_CHARS, MAX_VALUE_DEPTH, } from "./runtime/prelude-source.ts";
+ export { type CodemodeRemote, type CodemodeRemoteExchange, type CodemodeRemoteMessage, type CodemodeRemoteReply, type CodemodeRemoteRequest, type CodemodeServeOptions, RemoteCodemodeSandbox, type RemoteCodemodeSandboxOptions, serveCodemodeRemote, } from "./runtime/remote.ts";
+-export { CODEMODE_OPTIONS_PREFIX, CODEMODE_SOURCE_GRAMMAR, CodemodeSourceError, type CodemodeSourceOptions, type ParsedCodemodeSource, parseCodemodeSource, } from "./source.ts";
+-export type { CodemodeCall, CodemodeCallStatus, CodemodeDeclaredGlobal, CodemodeDeclaredTool, CodemodeDuring, CodemodeError, CodemodeErrorKind, CodemodeExecuteOptions, CodemodeHostCall, CodemodeJsonSchema, CodemodeOutcome, CodemodeOutputItem, CodemodeResult, CodemodeRun, CodemodeRunOptions, CodemodeSandboxBaseOptions, CodemodeSandboxOptions, CodemodeStoreWrites, CodemodeTool, CodemodeToolContext, } from "./types.ts";
++export { CODEMODE_OPTIONS_PREFIX, CODEMODE_SOURCE_GRAMMAR, CodemodeSourceError, type CodemodeSourceErrorCode, type CodemodeSourceOptions, type CodemodeSourceWords, type ParsedCodemodeSource, parseCodemodeSource, } from "./source.ts";
++export type { CodemodeCall, CodemodeCallStatus, CodemodeDeclaredGlobal, CodemodeDeclaredTool, CodemodeDuring, CodemodeError, CodemodeErrorKind, CodemodeExecuteOptions, CodemodeHostCall, CodemodeHostWords, CodemodeJsonSchema, CodemodeLimits, CodemodeOutcome, CodemodeOutputItem, CodemodeResult, CodemodeRun, CodemodeRunOptions, CodemodeSandboxBaseOptions, CodemodeSandboxOptions, CodemodeScriptWord, CodemodeStoreWrites, CodemodeTool, CodemodeToolContext, CodemodeWords, } from "./types.ts";
+ export { type CodemodeWasmModule, loadQuickJSWasm } from "./wasm.ts";
+ //# sourceMappingURL=index.d.ts.map
+\ No newline at end of file
+diff --git a/dist/index.js b/dist/index.js
+index e2c3657b0bd084152e91007fd6c655d42bc0db6c..aac60f3286be090b143b02cdb812e8c56672869a 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -3,7 +3,7 @@ export { toCodemodeIdentifier } from "./identifier.js";
+ export { CodemodeSandboxBase } from "./runtime/execution.js";
+ export { CodemodeSandbox } from "./runtime/host.js";
+ export { DEFAULT_INTERRUPT_BUDGET, InlineCodemodeSandbox, } from "./runtime/inline.js";
+-export { MAX_OUTPUT_CHARS, MAX_OUTPUT_ITEMS, MAX_STORE_TOTAL_CHARS, MAX_STORE_VALUE_CHARS, } from "./runtime/prelude-source.js";
++export { DEFAULT_SCRIPT_WORDS, MAX_OUTPUT_CHARS, MAX_OUTPUT_ITEMS, MAX_STORE_TOTAL_CHARS, MAX_STORE_VALUE_CHARS, MAX_VALUE_DEPTH, } from "./runtime/prelude-source.js";
+ export { RemoteCodemodeSandbox, serveCodemodeRemote, } from "./runtime/remote.js";
+ export { CODEMODE_OPTIONS_PREFIX, CODEMODE_SOURCE_GRAMMAR, CodemodeSourceError, parseCodemodeSource, } from "./source.js";
+ export { loadQuickJSWasm } from "./wasm.js";
+diff --git a/dist/portable.d.ts b/dist/portable.d.ts
+index fddd38e5ce6a1de1b37defe8861a79bde9b43e4a..a800f2c2bea5799642fb0d193585ab333ebce61e 100644
+--- a/dist/portable.d.ts
++++ b/dist/portable.d.ts
+@@ -7,9 +7,9 @@
+ export { toCodemodeIdentifier } from "./identifier.ts";
+ export { CodemodeSandboxBase } from "./runtime/execution.ts";
+ export { DEFAULT_INTERRUPT_BUDGET, InlineCodemodeSandbox, type InlineCodemodeSandboxOptions, } from "./runtime/inline.ts";
+-export { MAX_OUTPUT_CHARS, MAX_OUTPUT_ITEMS, MAX_STORE_TOTAL_CHARS, MAX_STORE_VALUE_CHARS, } from "./runtime/prelude-source.ts";
++export { DEFAULT_SCRIPT_WORDS, MAX_OUTPUT_CHARS, MAX_OUTPUT_ITEMS, MAX_STORE_TOTAL_CHARS, MAX_STORE_VALUE_CHARS, } from "./runtime/prelude-source.ts";
+ export type { HostToWorkerMessage, VmStartData, WorkerToHostMessage } from "./runtime/protocol.ts";
+ export { type CodemodeRemote, type CodemodeRemoteExchange, type CodemodeRemoteMessage, type CodemodeRemoteReply, type CodemodeRemoteRequest, type CodemodeServeOptions, RemoteCodemodeSandbox, type RemoteCodemodeSandboxOptions, serveCodemodeRemote, } from "./runtime/remote.ts";
+-export type { CodemodeCall, CodemodeCallStatus, CodemodeDeclaredGlobal, CodemodeDeclaredTool, CodemodeDuring, CodemodeError, CodemodeErrorKind, CodemodeExecuteOptions, CodemodeHostCall, CodemodeJsonSchema, CodemodeOutcome, CodemodeOutputItem, CodemodeResult, CodemodeRun, CodemodeRunOptions, CodemodeSandboxBaseOptions, CodemodeStoreWrites, CodemodeTool, CodemodeToolContext, } from "./types.ts";
++export type { CodemodeCall, CodemodeCallStatus, CodemodeDeclaredGlobal, CodemodeDeclaredTool, CodemodeDuring, CodemodeError, CodemodeErrorKind, CodemodeExecuteOptions, CodemodeHostCall, CodemodeHostWords, CodemodeJsonSchema, CodemodeLimits, CodemodeOutcome, CodemodeOutputItem, CodemodeResult, CodemodeRun, CodemodeRunOptions, CodemodeSandboxBaseOptions, CodemodeScriptWord, CodemodeStoreWrites, CodemodeTool, CodemodeToolContext, CodemodeWords, } from "./types.ts";
+ export type { CodemodeWasmModule } from "./wasm.ts";
+ //# sourceMappingURL=portable.d.ts.map
+\ No newline at end of file
+diff --git a/dist/portable.js b/dist/portable.js
+index 74fe546273540bf4c57476314318d52d82040a6c..dfe3c6bbb59d482cbb0125b26fcefb3c8b1c27fe 100644
+--- a/dist/portable.js
++++ b/dist/portable.js
+@@ -7,6 +7,6 @@
+ export { toCodemodeIdentifier } from "./identifier.js";
+ export { CodemodeSandboxBase } from "./runtime/execution.js";
+ export { DEFAULT_INTERRUPT_BUDGET, InlineCodemodeSandbox, } from "./runtime/inline.js";
+-export { MAX_OUTPUT_CHARS, MAX_OUTPUT_ITEMS, MAX_STORE_TOTAL_CHARS, MAX_STORE_VALUE_CHARS, } from "./runtime/prelude-source.js";
++export { DEFAULT_SCRIPT_WORDS, MAX_OUTPUT_CHARS, MAX_OUTPUT_ITEMS, MAX_STORE_TOTAL_CHARS, MAX_STORE_VALUE_CHARS, } from "./runtime/prelude-source.js";
+ export { RemoteCodemodeSandbox, serveCodemodeRemote, } from "./runtime/remote.js";
+ //# sourceMappingURL=portable.js.map
+\ No newline at end of file
+diff --git a/dist/runtime/execution.d.ts b/dist/runtime/execution.d.ts
+index 283bcd150dd4f40f1b0f49446e10702d331b933e..25081d3d99703d4465aac5803bc9fc26e84afbae 100644
+--- a/dist/runtime/execution.d.ts
++++ b/dist/runtime/execution.d.ts
+@@ -1,4 +1,4 @@
+-import type { CodemodeError, CodemodeExecuteOptions, CodemodeResult, CodemodeRun, CodemodeRunOptions, CodemodeSandboxBaseOptions, CodemodeTool } from "../types.ts";
++import type { CodemodeError, CodemodeExecuteOptions, CodemodeHostWords, CodemodeResult, CodemodeRun, CodemodeRunOptions, CodemodeSandboxBaseOptions, CodemodeTool } from "../types.ts";
+ import { type HostToWorkerMessage, type VmStartData } from "./protocol.ts";
+ /** Callbacks a launcher uses to report what its VM does. */
+ export interface VmEvents {
+@@ -17,7 +17,8 @@ export interface VmChannel {
+  * Starts a VM for one execution. Rejections become `sandbox` errors with the rejection's message.
+  * The VM may start reporting messages before the returned promise settles.
+  */
+-export type VmLauncher = (data: VmStartData, events: VmEvents) => VmChannel | Promise<VmChannel>;
++/** `words`: the run's words for what the launcher itself reports (a module that does not load, a worker that exits). */
++export type VmLauncher = (data: VmStartData, events: VmEvents, words?: CodemodeHostWords) => VmChannel | Promise<VmChannel>;
+ export declare function errorMessage(error: unknown): string;
+ /**
+  * Tool table, defaults, and in-flight executions; the behavior every sandbox shares. Subclasses
+@@ -33,6 +34,8 @@ export declare class CodemodeSandboxBase {
+     private readonly globalsByName;
+     private readonly timeoutMs;
+     private readonly memoryLimitBytes;
++    private readonly limits;
++    private readonly words;
+     private readonly launch;
+     private readonly running;
+     private closed;
+diff --git a/dist/runtime/execution.js b/dist/runtime/execution.js
+index 2702b1475bebb89bb6e5ec7d7382dac516cbdef9..959548ea47a307ff3e542f2efb724e2b256d2dce 100644
+--- a/dist/runtime/execution.js
++++ b/dist/runtime/execution.js
+@@ -139,9 +139,10 @@ class Execution {
+         this.executors = options.executors;
+         this.control = options.control;
+         this.signal = options.signal;
++        this.hostWords = options.words?.host ?? {};
+         if (Number.isFinite(options.timeoutMs)) {
+             this.timer = setTimeout(() => {
+-                this.finish({ kind: "timeout", message: `Execution timed out after ${options.timeoutMs} ms` });
++                this.finish({ kind: "timeout", message: this.hostWords.timedOut?.({ ms: options.timeoutMs }) ?? `Execution timed out after ${options.timeoutMs} ms` });
+             }, options.timeoutMs);
+         }
+         if (options.signal) {
+@@ -163,6 +164,8 @@ class Execution {
+             })),
+             globals: options.globals.map((global) => ({ name: global.name, spread: global.spread === true })),
+             memoryLimitBytes: options.memoryLimitBytes,
++            ...(options.limits === undefined ? {} : { limits: options.limits }),
++            ...(options.words?.script === undefined ? {} : { words: options.words.script }),
+             store: options.store,
+             ...(options.deterministic ? { deterministic: options.deterministic } : {}),
+         };
+@@ -170,7 +173,7 @@ class Execution {
+             message: (message) => this.receive(message),
+             failure: (error) => this.finish(error),
+         };
+-        new Promise((resolve) => resolve(options.launch(data, events))).then((channel) => {
++        new Promise((resolve) => resolve(options.launch(data, events, this.hostWords))).then((channel) => {
+             if (this.finished) {
+                 void channel.stop().catch(() => undefined);
+                 return;
+@@ -229,7 +232,7 @@ class Execution {
+     }
+     onAbort = () => {
+         const reason = this.signal?.reason;
+-        this.finish({ kind: "aborted", message: reason instanceof Error ? reason.message : "Execution aborted" });
++        this.finish({ kind: "aborted", message: reason instanceof Error ? reason.message : (this.hostWords.aborted?.() ?? "Execution aborted") });
+     };
+     post(message) {
+         if (this.channel)
+@@ -246,8 +249,8 @@ class Execution {
+             this.finish({
+                 kind: "sandbox",
+                 message: error instanceof BridgeError
+-                    ? `Sandbox bridge broken: ${error.message}. The script may have modified built-ins such as a prototype's toJSON.`
+-                    : `Sandbox host failed: ${errorMessage(error)}`,
++                    ? (this.hostWords.bridgeBroken?.() ?? `Sandbox bridge broken: ${error.message}. The script may have modified built-ins such as a prototype's toJSON.`)
++                    : (this.hostWords.hostFailed?.({ error: errorMessage(error) }) ?? `Sandbox host failed: ${errorMessage(error)}`),
+             });
+         }
+     }
+@@ -383,12 +386,16 @@ export class CodemodeSandboxBase {
+     globalsByName = new Map();
+     timeoutMs;
+     memoryLimitBytes;
++    limits;
++    words;
+     launch;
+     running = new Set();
+     closed = false;
+     constructor(options, launch) {
+         this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+         this.memoryLimitBytes = options.memoryLimitBytes;
++        this.limits = options.limits;
++        this.words = options.words;
+         this.launch = launch;
+         for (const tool of options.tools ?? [])
+             this.registerTool(tool);
+@@ -428,6 +435,8 @@ export class CodemodeSandboxBase {
+             timeoutMs: options.timeoutMs ?? this.timeoutMs,
+             signal: options.signal,
+             memoryLimitBytes: this.memoryLimitBytes,
++            ...(this.limits === undefined ? {} : { limits: this.limits }),
++            ...(this.words === undefined ? {} : { words: this.words }),
+             store: serializeStore(options.store),
+             launch: this.launch,
+         });
+@@ -469,7 +478,10 @@ export class CodemodeSandboxBase {
+             executors: { tools: new Map(), globals: new Map() },
+             timeoutMs: options.timeoutMs ?? Number.POSITIVE_INFINITY,
+             signal: options.signal,
+-            memoryLimitBytes: this.memoryLimitBytes,
++            // The run's own heap, limits and words stand over the sandbox's: a replay passes those it began with.
++            memoryLimitBytes: options.memoryLimitBytes === undefined ? this.memoryLimitBytes : (options.memoryLimitBytes ?? undefined),
++            ...(options.limits === undefined && this.limits === undefined ? {} : { limits: { ...this.limits, ...options.limits } }),
++            ...(options.words === undefined && this.words === undefined ? {} : { words: { script: { ...this.words?.script, ...options.words?.script }, host: { ...this.words?.host, ...options.words?.host } } }),
+             store: serializeStore(options.store),
+             deterministic: { startedAt: options.startedAt, seed: options.seed },
+             control: { onStarted: options.onStarted, onCall: options.onCall, onIdle: options.onIdle },
+@@ -488,7 +500,7 @@ export class CodemodeSandboxBase {
+     /** Aborts in-flight executions (they resolve with `kind: "aborted"`) and rejects new ones. */
+     async close() {
+         this.closed = true;
+-        await Promise.all([...this.running].map((execution) => execution.abort("Sandbox closed")));
++        await Promise.all([...this.running].map((execution) => execution.abort(this.words?.host?.closed?.() ?? "Sandbox closed")));
+     }
+ }
+ //# sourceMappingURL=execution.js.map
+\ No newline at end of file
+diff --git a/dist/runtime/host.js b/dist/runtime/host.js
+index 1d9b018764576d469ee4b562afe45a709bd946a5..318cf90821cae8ebf383cd1d14f8660b9ecf4469 100644
+--- a/dist/runtime/host.js
++++ b/dist/runtime/host.js
+@@ -14,13 +14,13 @@ function defaultWorkerUrl() {
+  * not poll the flag, so on Bun a worker can outlive the script's result.
+  */
+ function workerLauncher(options) {
+-    return async (data, events) => {
++    return async (data, events, words = {}) => {
+         let module;
+         try {
+             module = await (options.wasm ?? loadQuickJSWasm());
+         }
+         catch (error) {
+-            throw new Error(`Failed to load QuickJS: ${errorMessage(error)}`);
++            throw new Error(words.quickjsFailed?.({ error: errorMessage(error) }) ?? `Failed to load QuickJS: ${errorMessage(error)}`);
+         }
+         const interrupt = new SharedArrayBuffer(4);
+         const workerData = { ...data, wasm: module, interrupt };
+@@ -31,7 +31,7 @@ function workerLauncher(options) {
+         }
+         catch (error) {
+             releaseWorker?.();
+-            throw new Error(`Failed to start worker: ${errorMessage(error)}`);
++            throw new Error(words.workerFailed?.({ error: errorMessage(error) }) ?? `Failed to start worker: ${errorMessage(error)}`);
+         }
+         if (releaseWorker)
+             worker.once("exit", releaseWorker);
+@@ -51,7 +51,7 @@ function workerLauncher(options) {
+             });
+         });
+         worker.on("exit", (code) => {
+-            events.failure({ kind: "sandbox", message: `Worker exited with code ${code} before the script settled` });
++            events.failure({ kind: "sandbox", message: words.workerExited?.({ code }) ?? `Worker exited with code ${code} before the script settled` });
+         });
+         const stop = async () => {
+             Atomics.store(new Int32Array(interrupt), 0, 1);
+diff --git a/dist/runtime/inline.js b/dist/runtime/inline.js
+index abc68348fd56063a8366276b772dd323b996c4ea..bc274d515539e23cbfe2a01d1dec0c4970dbbb20 100644
+--- a/dist/runtime/inline.js
++++ b/dist/runtime/inline.js
+@@ -4,13 +4,13 @@ export const DEFAULT_INTERRUPT_BUDGET = 100_000;
+ /** Allows recursion about 1,000 calls deep and trips well before a 1 MB host stack overflows. */
+ export const INLINE_MAX_STACK_SIZE = 256 * 1024;
+ export function inlineLauncher(wasm, interruptBudget = DEFAULT_INTERRUPT_BUDGET) {
+-    return async (data, events) => {
++    return async (data, events, words = {}) => {
+         let module;
+         try {
+             module = await wasm;
+         }
+         catch (error) {
+-            throw new Error(`Failed to load QuickJS: ${errorMessage(error)}`);
++            throw new Error(words.quickjsFailed?.({ error: errorMessage(error) }) ?? `Failed to load QuickJS: ${errorMessage(error)}`);
+         }
+         let stopped = false;
+         let settled = false;
+@@ -43,7 +43,7 @@ export function inlineLauncher(wasm, interruptBudget = DEFAULT_INTERRUPT_BUDGET)
+                     if (exhausted && (message.type === "done" || message.type === "crash")) {
+                         events.failure({
+                             kind: "timeout",
+-                            message: `Execution exceeded its interrupt budget of ${interruptBudget}`,
++                            message: words.budgetExceeded?.({ budget: interruptBudget }) ?? `Execution exceeded its interrupt budget of ${interruptBudget}`,
+                         });
+                         return;
+                     }
+diff --git a/dist/runtime/prelude-source.d.ts b/dist/runtime/prelude-source.d.ts
+index e28075b6b7a1882da5dea9a5c81776bd3e8a6065..ed6276e35746557d673bcf9f6dbe459393df0f66 100644
+--- a/dist/runtime/prelude-source.d.ts
++++ b/dist/runtime/prelude-source.d.ts
+@@ -1,3 +1,4 @@
++import type { CodemodeScriptWord } from "../types.ts";
+ /**
+  * JavaScript evaluated inside the QuickJS VM before the script runs.
+  *
+@@ -41,5 +42,9 @@ export declare const MAX_STORE_TOTAL_CHARS: number;
+  */
+ export declare const MAX_OUTPUT_CHARS: number;
+ export declare const MAX_OUTPUT_ITEMS = 100000;
++/** The most levels a value a script hands out may be nested: SQLite's JSON depth, less the levels of the record it is kept in. */
++export declare const MAX_VALUE_DEPTH = 790;
++/** The English of every message the prelude writes, by its key; `{name}` is a fill. */
++export declare const DEFAULT_SCRIPT_WORDS: Readonly<Record<CodemodeScriptWord, string>>;
+ export declare const PRELUDE_SOURCE: string;
+ //# sourceMappingURL=prelude-source.d.ts.map
+\ No newline at end of file
+diff --git a/dist/runtime/prelude-source.js b/dist/runtime/prelude-source.js
+index c8083d90b93ffc63746c926a0f2ba701f6a15e34..d977fc522943ab7f0ff19e67fd15a1822bcb9cb3 100644
+--- a/dist/runtime/prelude-source.js
++++ b/dist/runtime/prelude-source.js
+@@ -16,7 +16,9 @@
+  * JSON text passed in as `storeJson`, and the keys the script wrote are reported
+  * with a successful "done".
+  *
+- * Evaluates to a function `(bridge, toolsJson, globalsJson, storeJson) => { settle, run, stalled }`.
++ * Evaluates to a function `(bridge, toolsJson, globalsJson, storeJson, configJson) => { settle, run, stalled }`.
++ * `configJson` is `{ limits?, words? }`: the run's limits on output and store, and the templates of what the script
++ * is told, each in place of its default here (`DEFAULT_SCRIPT_WORDS`). Being data, they change no part of this source.
+  * `settle(id, ok, payload, propertiesJson)` settles call `id`; a rejection's `Error` gets the own properties of the
+  * `propertiesJson` object, except `name`, `message`, and `stack`.
+  * `toolsJson` lists `{ name, jsName, description }`: `tools[jsName]` and `tools[name]` call the
+@@ -41,8 +43,40 @@ export const MAX_STORE_TOTAL_CHARS = 1024 * 1024;
+  */
+ export const MAX_OUTPUT_CHARS = 16 * 1024 * 1024;
+ export const MAX_OUTPUT_ITEMS = 100_000;
+-const IMAGE_HELPER_EXPECTS = 'image expects a non-empty image URL string, an object with image_url, or an image block { type: "image", data, mimeType }';
+-export const PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJson) {
++/**
++ * The most levels a value a script hands out (a call's arguments, a stored value, what it prints or
++ * returns) may be nested. A host keeps what a script hands out as JSON, and SQLite's JSON functions
++ * take a document 800 levels deep at most (`json_valid` is false past it), the record a value is
++ * kept in included; this leaves the record its levels. A deeper value is refused in the script,
++ * where it is handed out, so the script may go on.
++ */
++export const MAX_VALUE_DEPTH = 790;
++/** The English of every message the prelude writes, by its key (`CodemodeScriptWord`); `{name}` is a fill. */
++export const DEFAULT_SCRIPT_WORDS = {
++    member_missing: "{label}.{property} does not exist.",
++    member_close: "Did you mean {names}?",
++    member_available: "Available: {names}.",
++    member_check: 'Check for a member with "{property}" in {label}.',
++    tools_hint: "ALL_TOOLS lists every tool; searchTools(query) finds tools by topic.",
++    store_key: "{name}() key must be a string",
++    store_not_json: "store({key}) value is not JSON-serializable",
++    store_not_json_error: "store({key}) value is not JSON-serializable: {error}",
++    store_value_too_large: "store({key}) value has {chars} characters of JSON, more than the limit of {most}. {hint}",
++    store_full: "store is full: stored values would exceed {most} characters of JSON. Delete keys with store(key, undefined). {hint}",
++    store_hint: "store() is for small state such as IDs or summaries. Show images with image(), keep large data in variables, or write it to a file with a tool.",
++    output_limit: "script output exceeded the limit of {chars} characters or {items} text(), image(), and console calls. Print a summary instead, or write large data to a file with a tool.",
++    value_too_deep: "A value nested deeper than {most} levels cannot be handed to a tool, kept or printed. Flatten it.",
++    image_expects: 'image expects a non-empty image URL string, an object with image_url, or an image block { type: "image", data, mimeType }',
++    image_not_block: 'image only accepts image blocks, got "{type}"',
++    image_no_data: "image expected image block data",
++    image_remote: "remote image URLs are not supported in tool outputs. Pass a base64 data URI instead",
++    image_not_data_uri: "invalid image output. Pass a base64 data URI instead",
++    image_bad_base64: "invalid image output. The image data is not valid base64 (truncated or corrupted?)",
++    image_unknown_type: "invalid image output. The image data is not a PNG, JPEG, GIF, or WebP image",
++    waits_on_nothing: "The script is waiting on a promise that can never settle: no tool call is pending, and timers do not exist here.",
++    undescribable_throw: "The script threw a value that cannot be described",
++};
++export const PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJson, configJson) {
+ 	"use strict";
+ 
+ 	// Freeze every object reachable from the built-in globals, plus the intrinsics that are only
+@@ -146,14 +180,49 @@ export const PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJ
+ 	// Thrown by exit() to unwind the script after it already reported success.
+ 	const EXIT = Object.freeze({});
+ 
++	// The run's limits and words, each in place of its default.
++	const config = configJson === undefined ? {} : parse(configJson);
++	const given = (value, fallback) => (typeof value === "number" && value >= 0 ? value : fallback);
++	const limits = config.limits ?? {};
++	const MAX_OUTPUT_CHARS = given(limits.maxOutputChars, ${MAX_OUTPUT_CHARS});
++	const MAX_OUTPUT_ITEMS = given(limits.maxOutputItems, ${MAX_OUTPUT_ITEMS});
++	const MAX_STORE_VALUE_CHARS = given(limits.maxStoreValueChars, ${MAX_STORE_VALUE_CHARS});
++	const MAX_STORE_TOTAL_CHARS = given(limits.maxStoreTotalChars, ${MAX_STORE_TOTAL_CHARS});
++	const DEFAULTS = ${JSON.stringify(DEFAULT_SCRIPT_WORDS)};
++	const words = config.words ?? {};
++	// A message by its key: the run's template, else the default, its "{name}" fills replaced; a fill it is not given stays.
++	function say(key, fills) {
++		const template = typeof words[key] === "string" ? words[key] : DEFAULTS[key];
++		return template.replace(/\\{(\\w+)\\}/g, (whole, name) => (fills !== undefined && Object.hasOwn(fills, name) ? String(fills[name]) : whole));
++	}
++
+ 	function done(ok, payload, writes) {
+ 		if (finished) return;
+ 		finished = true;
+ 		bridge("done", ok, payload, writes);
+ 	}
+ 
++	// JSON text no deeper than MAX_VALUE_DEPTH, else a RangeError in the script. A text shorter than
++	// twice the bound cannot pass it.
++	function shallow(json) {
++		if (json === undefined || json.length <= ${MAX_VALUE_DEPTH} * 2) return json;
++		let depth = 0;
++		let quoted = false;
++		for (let at = 0; at < json.length; at++) {
++			const code = json.charCodeAt(at);
++			if (quoted) {
++				if (code === 92) at++;
++				else if (code === 34) quoted = false;
++			} else if (code === 34) quoted = true;
++			else if (code === 123 || code === 91) {
++				if (++depth > ${MAX_VALUE_DEPTH}) throw new RangeErrorCtor(say("value_too_deep", { most: ${MAX_VALUE_DEPTH} }));
++			} else if (code === 125 || code === 93) depth--;
++		}
++		return json;
++	}
++
+ 	function serialize(value) {
+-		return value === undefined ? undefined : stringify(value);
++		return value === undefined ? undefined : shallow(stringify(value));
+ 	}
+ 
+ 	// QuickJS stacks list frames only. Prefix "Name: message" like V8 so the
+@@ -172,12 +241,13 @@ export const PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJ
+ 		if (value instanceof ErrorCtor) return errorText(value);
+ 		// JSON.stringify turns NaN and Infinity into "null".
+ 		if (typeof value === "number") return String(value);
++		let json;
+ 		try {
+-			const json = stringify(value);
+-			return json === undefined ? String(value) : json;
++			json = stringify(value);
+ 		} catch {
+ 			return String(value);
+ 		}
++		return json === undefined ? String(value) : shallow(json);
+ 	}
+ 
+ 	// The host requires string fields. A script can set an error's name or message to anything, so
+@@ -189,7 +259,7 @@ export const PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJ
+ 			}
+ 			return stringify({ message: String(format(error)) });
+ 		} catch {
+-			return stringify({ message: "The script threw a value that cannot be described" });
++			return stringify({ message: say("undescribable_throw") });
+ 		}
+ 	}
+ 
+@@ -235,11 +305,11 @@ export const PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJ
+ 				const wanted = comparable(property);
+ 				const exact = names.filter((name) => comparable(name) === wanted);
+ 				const close = exact.length > 0 ? exact : names.filter((name) => wanted && (comparable(name).includes(wanted) || wanted.includes(comparable(name))));
+-				let message = label + "." + property + " does not exist.";
+-				if (close.length > 0) message += " Did you mean " + close.slice(0, 5).map((name) => label + "." + name).join(", ") + "?";
+-				else if (names.length <= 20) message += " Available: " + names.join(", ") + ".";
++				let message = say("member_missing", { label, property });
++				if (close.length > 0) message += " " + say("member_close", { names: close.slice(0, 5).map((name) => label + "." + name).join(", ") });
++				else if (names.length <= 20) message += " " + say("member_available", { names: names.join(", ") });
+ 				if (hint) message += " " + hint;
+-				message += ' Check for a member with "' + property + '" in ' + label + ".";
++				message += " " + say("member_check", { label, property });
+ 				throw new TypeErrorCtor(message);
+ 			},
+ 		});
+@@ -248,7 +318,7 @@ export const PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJ
+ 		tools,
+ 		"tools",
+ 		allTools.map((tool) => tool.name),
+-		"ALL_TOOLS lists every tool; searchTools(query) finds tools by topic.",
++		say("tools_hint"),
+ 	);
+ 
+ 	const namespaces = new Map();
+@@ -275,11 +345,10 @@ export const PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJ
+ 	let storedChars = 0;
+ 	for (const [key, json] of stored) storedChars += key.length + json.length;
+ 
+-	const STORE_HINT =
+-		"store() is for small state such as IDs or summaries. Show images with image(), keep large data in variables, or write it to a file with a tool.";
++	const STORE_HINT = say("store_hint");
+ 
+ 	function checkKey(name, key) {
+-		if (typeof key !== "string") throw new TypeError(name + "() key must be a string");
++		if (typeof key !== "string") throw new TypeError(say("store_key", { name }));
+ 	}
+ 
+ 	function store(key, value) {
+@@ -295,23 +364,18 @@ export const PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJ
+ 		try {
+ 			json = stringify(value);
+ 		} catch (error) {
+-			throw new TypeError("store(" + stringify(key) + ") value is not JSON-serializable: " + format(error));
++			throw new TypeError(say("store_not_json_error", { key: stringify(key), error: format(error) }));
+ 		}
+ 		if (json === undefined) {
+-			throw new TypeError("store(" + stringify(key) + ") value is not JSON-serializable");
++			throw new TypeError(say("store_not_json", { key: stringify(key) }));
+ 		}
+-		if (json.length > ${MAX_STORE_VALUE_CHARS}) {
+-			throw new RangeError(
+-				"store(" + stringify(key) + ") value has " + json.length + " characters of JSON, more than the limit of ${MAX_STORE_VALUE_CHARS}. " +
+-					STORE_HINT,
+-			);
++		shallow(json);
++		if (json.length > MAX_STORE_VALUE_CHARS) {
++			throw new RangeError(say("store_value_too_large", { key: stringify(key), chars: json.length, most: MAX_STORE_VALUE_CHARS, hint: STORE_HINT }));
+ 		}
+ 		const next = storedChars - previous + key.length + json.length;
+-		if (next > ${MAX_STORE_TOTAL_CHARS}) {
+-			throw new RangeError(
+-				"store is full: stored values would exceed ${MAX_STORE_TOTAL_CHARS} characters of JSON. Delete keys with store(key, undefined). " +
+-					STORE_HINT,
+-			);
++		if (next > MAX_STORE_TOTAL_CHARS) {
++			throw new RangeError(say("store_full", { most: MAX_STORE_TOTAL_CHARS, hint: STORE_HINT }));
+ 		}
+ 		stored.set(key, json);
+ 		storedChars = next;
+@@ -342,11 +406,8 @@ export const PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJ
+ 		if (finished) return;
+ 		outputChars += data.length;
+ 		outputItems++;
+-		if (outputChars > ${MAX_OUTPUT_CHARS} || outputItems > ${MAX_OUTPUT_ITEMS}) {
+-			const error = new RangeErrorCtor(
+-				"script output exceeded the limit of ${MAX_OUTPUT_CHARS} characters or ${MAX_OUTPUT_ITEMS} text(), image(), and console calls. " +
+-					"Print a summary instead, or write large data to a file with a tool.",
+-			);
++		if (outputChars > MAX_OUTPUT_CHARS || outputItems > MAX_OUTPUT_ITEMS) {
++			const error = new RangeErrorCtor(say("output_limit", { chars: MAX_OUTPUT_CHARS, items: MAX_OUTPUT_ITEMS }));
+ 			done(false, describeError(error));
+ 			throw error;
+ 		}
+@@ -369,23 +430,24 @@ export const PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJ
+ 		} catch (error) {
+ 			throw new TypeErrorCtor(error instanceof ErrorCtor ? error.message : String(error));
+ 		}
++		if (rendered.length > ${MAX_VALUE_DEPTH} * 2 && typeof value === "object" && value !== null) shallow(rendered);
+ 		output("text", rendered);
+ 	}
+ 
+ 	function imageUrl(value) {
+ 		if (typeof value === "string") return value;
+ 		if (typeof value !== "object" || value === null || Array.isArray(value)) {
+-			throw new TypeErrorCtor(${JSON.stringify(IMAGE_HELPER_EXPECTS)});
++			throw new TypeErrorCtor(say("image_expects"));
+ 		}
+ 		if (value.image_url !== undefined) {
+-			if (typeof value.image_url !== "string") throw new TypeErrorCtor(${JSON.stringify(IMAGE_HELPER_EXPECTS)});
++			if (typeof value.image_url !== "string") throw new TypeErrorCtor(say("image_expects"));
+ 			return value.image_url;
+ 		}
+-		if (typeof value.type !== "string") throw new TypeErrorCtor(${JSON.stringify(IMAGE_HELPER_EXPECTS)});
++		if (typeof value.type !== "string") throw new TypeErrorCtor(say("image_expects"));
+ 		if (value.type !== "image") {
+-			throw new TypeErrorCtor('image only accepts image blocks, got "' + value.type + '"');
++			throw new TypeErrorCtor(say("image_not_block", { type: value.type }));
+ 		}
+-		if (typeof value.data !== "string" || value.data === "") throw new TypeErrorCtor("image expected image block data");
++		if (typeof value.data !== "string" || value.data === "") throw new TypeErrorCtor(say("image_no_data"));
+ 		if (value.data.toLowerCase().startsWith("data:")) return value.data;
+ 		return "data:;base64," + value.data;
+ 	}
+@@ -401,28 +463,28 @@ export const PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJ
+ 
+ 	function image(value) {
+ 		const url = imageUrl(value);
+-		if (url === "") throw new TypeErrorCtor(${JSON.stringify(IMAGE_HELPER_EXPECTS)});
++		if (url === "") throw new TypeErrorCtor(say("image_expects"));
+ 		const colon = url.indexOf(":");
+ 		const scheme = colon === -1 ? "" : url.slice(0, colon).toLowerCase();
+ 		if (scheme === "http" || scheme === "https") {
+-			throw new TypeErrorCtor("remote image URLs are not supported in tool outputs. Pass a base64 data URI instead");
++			throw new TypeErrorCtor(say("image_remote"));
+ 		}
+ 		const comma = url.indexOf(",");
+ 		const header = comma === -1 ? [] : url.slice(colon + 1, comma).split(";");
+ 		if (scheme !== "data" || comma === -1 || header.slice(1).every((part) => part.toLowerCase() !== "base64")) {
+-			throw new TypeErrorCtor("invalid image output. Pass a base64 data URI instead");
++			throw new TypeErrorCtor(say("image_not_data_uri"));
+ 		}
+ 		// Providers reject the whole request on a bad image, and a persisted image block would be
+ 		// resent on every later turn. Line breaks from wrapped base64 are dropped. The declared type
+ 		// is ignored in favor of the detected one, as providers also reject mismatches.
+ 		const data = url.slice(comma + 1).replace(/\\s+/g, "");
+ 		if (data.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) {
+-			throw new TypeErrorCtor("invalid image output. The image data is not valid base64 (truncated or corrupted?)");
++			throw new TypeErrorCtor(say("image_bad_base64"));
+ 		}
+ 		const head = data.slice(0, 16);
+ 		const signature = IMAGE_SIGNATURES.find(([, pattern]) => pattern.test(head));
+ 		if (!signature) {
+-			throw new TypeErrorCtor("invalid image output. The image data is not a PNG, JPEG, GIF, or WebP image");
++			throw new TypeErrorCtor(say("image_unknown_type"));
+ 		}
+ 		output("image", data, signature[0]);
+ 	}
+@@ -511,8 +573,7 @@ export const PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJ
+ 				false,
+ 				stringify({
+ 					name: "Error",
+-					message:
+-						"The script is waiting on a promise that can never settle: no tool call is pending, and timers do not exist here.",
++					message: say("waits_on_nothing"),
+ 				}),
+ 			);
+ 			return true;
+diff --git a/dist/runtime/protocol.d.ts b/dist/runtime/protocol.d.ts
+index beb194ea11ae9b51167dab05224df674b275e755..ffd45724818a96e5f4371076c504308d0cec0814 100644
+--- a/dist/runtime/protocol.d.ts
++++ b/dist/runtime/protocol.d.ts
+@@ -1,4 +1,4 @@
+-import type { CodemodeDuring, CodemodeOutputItem } from "../types.ts";
++import type { CodemodeDuring, CodemodeLimits, CodemodeOutputItem, CodemodeScriptWord } from "../types.ts";
+ import type { CodemodeWasmModule } from "../wasm.ts";
+ /**
+  * Messages between the host (main thread) and the worker. Tool arguments,
+@@ -22,6 +22,10 @@ export interface VmStartData {
+         spread: boolean;
+     }[];
+     memoryLimitBytes: number | undefined;
++    /** The run's limits on output and store, each defaulted by the prelude. */
++    limits?: CodemodeLimits;
++    /** The run's words of what the script reads, each defaulted by the prelude. */
++    words?: Partial<Record<CodemodeScriptWord, string>>;
+     /** Snapshot for `load()`: key to JSON text. */
+     store: Record<string, string>;
+     /**
+diff --git a/dist/runtime/vm.js b/dist/runtime/vm.js
+index 6d05c8bd46234ae66e1714425404f994790be52a..8fbcfdb4db03fc177568bc8a6353fb53bf50310c 100644
+--- a/dist/runtime/vm.js
++++ b/dist/runtime/vm.js
+@@ -255,7 +255,9 @@ export async function startVm(options) {
+             return vm.undefined;
+         });
+         // These handles live as long as the VM, which the caller disposes as a whole.
+-        api = vm.withScope((scope) => scope.escape(vm.callFunction(vm.evalCode(PRELUDE_SOURCE, "codemode-prelude.js"), vm.undefined, bridge, vm.newString(JSON.stringify(data.tools)), vm.newString(JSON.stringify(data.globals)), vm.newString(JSON.stringify(data.store)))));
++        // The run's limits and words go in as data, so the prelude's source, and with it the fingerprint, stays the same.
++        const config = JSON.stringify({ ...(data.limits === undefined ? {} : { limits: data.limits }), ...(data.words === undefined ? {} : { words: data.words }) });
++        api = vm.withScope((scope) => scope.escape(vm.callFunction(vm.evalCode(PRELUDE_SOURCE, "codemode-prelude.js"), vm.undefined, bridge, vm.newString(JSON.stringify(data.tools)), vm.newString(JSON.stringify(data.globals)), vm.newString(JSON.stringify(data.store)), vm.newString(config))));
+         settle = api.getProp("settle");
+         const run = api.getProp("run");
+         stalled = api.getProp("stalled");
+diff --git a/dist/source.d.ts b/dist/source.d.ts
+index 921fc92ba073989784fd7c5edd50a4eac41649eb..d788a566c4bc6cb913fcb42586fa8bc19f8d1629 100644
+--- a/dist/source.d.ts
++++ b/dist/source.d.ts
+@@ -24,13 +24,36 @@ export interface ParsedCodemodeSource {
+     code: string;
+     options: CodemodeSourceOptions;
+ }
++/** What is wrong with a script's input, by the key of the words that say it. */
++export type CodemodeSourceErrorCode = "empty" | "misplaced" | "withoutCode" | "notObject" | "badJson" | "unknownField" | "badTokens" | "badTimeout";
++/** The words of each source error, given the values it names; a missing one is the English default. */
++export interface CodemodeSourceWords {
++    empty?(fills: {}): string;
++    misplaced?(fills: {
++        line: number;
++    }): string;
++    withoutCode?(fills: {}): string;
++    notObject?(fills: {}): string;
++    badJson?(fills: {
++        error: string;
++    }): string;
++    unknownField?(fills: {
++        field: string;
++    }): string;
++    badTokens?(fills: {}): string;
++    badTimeout?(fills: {
++        most: number;
++    }): string;
++}
+ export declare class CodemodeSourceError extends Error {
+-    constructor(message: string);
++    /** What is wrong, as the key of `CodemodeSourceWords` that words it. */
++    readonly code?: CodemodeSourceErrorCode;
++    constructor(message: string, code?: CodemodeSourceErrorCode);
+ }
+ /**
+  * Split an optional first-line `// @options: {...}` from the script. Throws
+  * {@link CodemodeSourceError} for empty input, invalid options, and an options line that is not the
+- * first line, which would otherwise be ignored without notice.
++ * first line, which would otherwise be ignored without notice. `words` words each of them.
+  */
+-export declare function parseCodemodeSource(input: string): ParsedCodemodeSource;
++export declare function parseCodemodeSource(input: string, words?: CodemodeSourceWords): ParsedCodemodeSource;
+ //# sourceMappingURL=source.d.ts.map
+\ No newline at end of file
+diff --git a/dist/source.js b/dist/source.js
+index 0138f6bc3d1c08cfcd0b76195fdd25a763e782f9..215e7f7c47675249ad49fa546f4cef6cdb2e2ad7 100644
+--- a/dist/source.js
++++ b/dist/source.js
+@@ -26,45 +26,54 @@ NEWLINE: /\r?\n/
+ SOURCE: /[\s\S]+/
+ `;
+ export class CodemodeSourceError extends Error {
+-    constructor(message) {
++    /** What is wrong, as the key of `CodemodeSourceWords` that words it. */
++    code;
++    constructor(message, code) {
+         super(message);
+         this.name = "CodemodeSourceError";
++        if (code !== undefined)
++            this.code = code;
+     }
+ }
+ function isSafeInteger(value) {
+     return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+ }
+-function parseOptions(directive) {
++/** A source error by its key: the caller's words, else the English. */
++function sourceError(words, code, fills, english) {
++    return new CodemodeSourceError(words?.[code]?.(fills) ?? english, code);
++}
++function parseOptions(directive, words) {
+     if (directive === "") {
+-        throw new CodemodeSourceError(`@options must be a JSON object with supported fields ${SUPPORTED_FIELDS_TEXT}`);
++        throw sourceError(words, "notObject", {}, `@options must be a JSON object with supported fields ${SUPPORTED_FIELDS_TEXT}`);
+     }
+     let value;
+     try {
+         value = JSON.parse(directive);
+     }
+     catch (error) {
+-        throw new CodemodeSourceError(`@options must be valid JSON with supported fields ${SUPPORTED_FIELDS_TEXT}: ${error instanceof Error ? error.message : String(error)}`);
++        const message = error instanceof Error ? error.message : String(error);
++        throw sourceError(words, "badJson", { error: message }, `@options must be valid JSON with supported fields ${SUPPORTED_FIELDS_TEXT}: ${message}`);
+     }
+     if (typeof value !== "object" || value === null || Array.isArray(value)) {
+-        throw new CodemodeSourceError(`@options must be a JSON object with supported fields ${SUPPORTED_FIELDS_TEXT}`);
++        throw sourceError(words, "notObject", {}, `@options must be a JSON object with supported fields ${SUPPORTED_FIELDS_TEXT}`);
+     }
+     const fields = value;
+     for (const key of Object.keys(fields)) {
+         if (!SUPPORTED_FIELDS.includes(key)) {
+-            throw new CodemodeSourceError(`@options only supports ${SUPPORTED_FIELDS_TEXT}; got \`${key}\``);
++            throw sourceError(words, "unknownField", { field: key }, `@options only supports ${SUPPORTED_FIELDS_TEXT}; got \`${key}\``);
+         }
+     }
+     const options = {};
+     const { max_output_tokens, timeout_ms } = fields;
+     if (max_output_tokens !== undefined) {
+         if (!isSafeInteger(max_output_tokens)) {
+-            throw new CodemodeSourceError("@options field `max_output_tokens` must be a non-negative safe integer");
++            throw sourceError(words, "badTokens", {}, "@options field `max_output_tokens` must be a non-negative safe integer");
+         }
+         options.maxOutputTokens = max_output_tokens;
+     }
+     if (timeout_ms !== undefined) {
+         if (!isSafeInteger(timeout_ms) || timeout_ms === 0 || timeout_ms > MAX_TIMEOUT_MS) {
+-            throw new CodemodeSourceError(`@options field \`timeout_ms\` must be a positive integer up to ${MAX_TIMEOUT_MS}`);
++            throw sourceError(words, "badTimeout", { most: MAX_TIMEOUT_MS }, `@options field \`timeout_ms\` must be a positive integer up to ${MAX_TIMEOUT_MS}`);
+         }
+         options.timeoutMs = timeout_ms;
+     }
+@@ -75,14 +84,14 @@ function parseOptions(directive) {
+  * {@link CodemodeSourceError} for empty input, invalid options, and an options line that is not the
+  * first line, which would otherwise be ignored without notice.
+  */
+-export function parseCodemodeSource(input) {
++export function parseCodemodeSource(input, words) {
+     if (input.trim() === "") {
+-        throw new CodemodeSourceError('Expected JavaScript source text (non-empty). Provide JS only, optionally with a first line `// @options: {"max_output_tokens": 1000}`.');
++        throw sourceError(words, "empty", {}, 'Expected JavaScript source text (non-empty). Provide JS only, optionally with a first line `// @options: {"max_output_tokens": 1000}`.');
+     }
+     const lines = input.split("\n");
+     const misplaced = lines.findIndex((line, index) => index > 0 && line.trimStart().startsWith(CODEMODE_OPTIONS_PREFIX));
+     if (misplaced !== -1) {
+-        throw new CodemodeSourceError(`The ${CODEMODE_OPTIONS_PREFIX} line must be the first line of the input; found one on line ${misplaced + 1}`);
++        throw sourceError(words, "misplaced", { line: misplaced + 1 }, `The ${CODEMODE_OPTIONS_PREFIX} line must be the first line of the input; found one on line ${misplaced + 1}`);
+     }
+     const newline = input.indexOf("\n");
+     const firstLine = lines[0].replace(/\r$/, "");
+@@ -91,8 +100,8 @@ export function parseCodemodeSource(input) {
+         return { code: input, options: {} };
+     const code = newline === -1 ? "" : input.slice(newline);
+     if (code.trim() === "") {
+-        throw new CodemodeSourceError("The @options line must be followed by JavaScript source on subsequent lines");
++        throw sourceError(words, "withoutCode", {}, "The @options line must be followed by JavaScript source on subsequent lines");
+     }
+-    return { code, options: parseOptions(trimmed.slice(CODEMODE_OPTIONS_PREFIX.length).trim()) };
++    return { code, options: parseOptions(trimmed.slice(CODEMODE_OPTIONS_PREFIX.length).trim(), words) };
+ }
+ //# sourceMappingURL=source.js.map
+\ No newline at end of file
+diff --git a/dist/types.d.ts b/dist/types.d.ts
+index 76b5c5895fc63180193bcf7340b353a055554d82..f6e583a9e03562ba25f5a7d808c66c18d428c82c 100644
+--- a/dist/types.d.ts
++++ b/dist/types.d.ts
+@@ -124,6 +124,92 @@ export interface CodemodeSandboxBaseOptions {
+      * `InternalError: out of memory`. Default: no limit beyond wasm32's 4 GiB address space.
+      */
+     memoryLimitBytes?: number;
++    /** What one script may print and keep: the defaults of every execution; a `start()` run may give its own. */
++    limits?: CodemodeLimits;
++    /** The words of what a script and its host are told: the defaults of every execution; a `start()` run may give its own. */
++    words?: CodemodeWords;
++}
++/**
++ * What one script may print and keep. Each defaults to the exported constant of its name: `MAX_OUTPUT_CHARS`,
++ * `MAX_OUTPUT_ITEMS`, `MAX_STORE_VALUE_CHARS`, `MAX_STORE_TOTAL_CHARS`.
++ */
++export interface CodemodeLimits {
++    /** Characters of text and base64 image data one script may output. */
++    maxOutputChars?: number;
++    /** `text()`, `image()` and `console.*` calls one script may make. */
++    maxOutputItems?: number;
++    /** Characters of JSON of one stored value. */
++    maxStoreValueChars?: number;
++    /** Characters of JSON of all stored values together, keys included. */
++    maxStoreTotalChars?: number;
++}
++/**
++ * The messages a script's own code reads (inside the VM, where they can only be data): templates whose `{name}` fills
++ * the VM replaces with the values named for each. A missing one is the English default.
++ */
++export type CodemodeScriptWord =
++/** `{label}`, `{property}`: a member of `tools` or of a namespace that does not exist. */
++"member_missing"
++/** `{names}`: the close matches, each as `label.name`, joined with ", ". */
++ | "member_close"
++/** `{names}`: every member, joined with ", " (at most 20). */
++ | "member_available"
++/** `{label}`, `{property}`. */
++ | "member_check"
++/** How tools are found, after `member_missing` for `tools`. */
++ | "tools_hint"
++/** `{name}`: `store` or `load`. */
++ | "store_key"
++/** `{key}` (as JSON). */
++ | "store_not_json"
++/** `{key}` (as JSON), `{error}`. */
++ | "store_not_json_error"
++/** `{key}` (as JSON), `{chars}`, `{most}`, `{hint}`. */
++ | "store_value_too_large"
++/** `{most}`, `{hint}`. */
++ | "store_full"
++ | "store_hint"
++/** `{chars}`, `{items}`: the limits. */
++ | "output_limit"
++/** `{most}`: the most levels a value handed out of a script may be nested (`MAX_VALUE_DEPTH`). */
++ | "value_too_deep"
++ | "image_expects"
++/** `{type}`. */
++ | "image_not_block"
++ | "image_no_data"
++ | "image_remote"
++ | "image_not_data_uri"
++ | "image_bad_base64"
++ | "image_unknown_type"
++ | "waits_on_nothing"
++ | "undescribable_throw";
++/** The messages the host side of an execution writes; each is given the values it names. A missing one is the English default. */
++export interface CodemodeHostWords {
++    timedOut?(fills: {
++        ms: number;
++    }): string;
++    aborted?(): string;
++    closed?(): string;
++    bridgeBroken?(): string;
++    hostFailed?(fills: {
++        error: string;
++    }): string;
++    workerExited?(fills: {
++        code: number;
++    }): string;
++    quickjsFailed?(fills: {
++        error: string;
++    }): string;
++    workerFailed?(fills: {
++        error: string;
++    }): string;
++    budgetExceeded?(fills: {
++        budget: number;
++    }): string;
++}
++export interface CodemodeWords {
++    script?: Partial<Record<CodemodeScriptWord, string>>;
++    host?: CodemodeHostWords;
+ }
+ /** Options of `CodemodeSandbox`, which runs each VM in a Node or Bun worker thread. */
+ export interface CodemodeSandboxOptions extends CodemodeSandboxBaseOptions {
+@@ -207,6 +293,15 @@ export interface CodemodeRunOptions {
+     signal?: AbortSignal;
+     /** Deadline of this run in ms. Default: none (not the sandbox's default). */
+     timeoutMs?: number;
++    /**
++     * This run's heap, in place of the sandbox's `memoryLimitBytes`; `null`: none. A host that replays a run passes
++     * the one it started with: the heap is part of the fingerprint.
++     */
++    memoryLimitBytes?: number | null;
++    /** This run's limits, each in place of the sandbox's; a host that replays a run passes the ones it started with. */
++    limits?: CodemodeLimits;
++    /** This run's words, each in place of the sandbox's. */
++    words?: CodemodeWords;
+     /** The VM's fingerprint, before the script runs and before any of its calls. */
+     onStarted?(fingerprint: string): void;
+     /** The script made a call. Answer it with `CodemodeRun.deliver()`, now or later. */

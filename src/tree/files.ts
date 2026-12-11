@@ -8,12 +8,14 @@
 import { appendFile, mkdir, readFile, rm, stat } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
-import type { AgentRef, FileHit, FileOp, FileQuery, FileRead, FilesPort, FindStopped, Found, LayerLevel, OwnerWrite, Places, Range, Refused, RunScope, Scope, Unapplied, UserScope, Writer, Written } from "rp-harness/contract";
+import type { AgentRef, ByteSpan, FileBytesRead, FileHit, FileOp, FileQuery, FileRead, FilesPort, FindStopped, Found, LayerLevel, OwnerWrite, Places, Range, Refused, RunScope, Scope, Unapplied, UserScope, Writer, Written } from "rp-harness/contract";
+import { movesOf as readMoved } from "rp-harness/helpers";
 import { type GrepLines, grepLines, TaskTimedOut, type Workers } from "../app";
 import { isMissing, oneFileAtATime, writeWhole } from "../app/disk";
 import type { TreeChats, TreeWrites } from "./chats";
 import { windowFolders } from "./keeping";
-import { areaOf, CHARACTER_DEFINITION, CHATS_FOLDER, id8, MOUNTS, NO_CHAT, windowsFolderOf } from "./layout";
+import { AGENTS_WORKSPACE, areaOf, CHARACTER_DEFINITION, CHATS_FOLDER, id8, MOUNTS, NO_CHAT, windowsFolderOf, WORKSPACE_FOLDER } from "./layout";
+import { readMovedNames } from "./moves";
 import { ENSEMBLE_DEFINITION, groupKey } from "../shared/cast-group";
 import { TREE_DEFAULTS, treeSettingsOf } from "./settings";
 import { scan } from "./ranged";
@@ -166,8 +168,24 @@ async function apply(at: Located & { disk: string }, op: FileOp, running: Runnin
     const now = await running.appended(at.disk, was, op.text);
     return { result: { status: "written", path: at.path, kind: at.kind, op: "append", bytes: now.bytes, hash: now.after, before: now.before }, old: null, after: null };
   }
-  const old = at.is === "file" ? await readFile(at.disk, "utf8") : null;
+  const oldBytes = at.is === "file" ? await readFile(at.disk) : null;
+  const beforeHash = oldBytes === null ? null : sha256(oldBytes);
+  const old = oldBytes === null ? null : oldBytes.toString("utf8");
   const unapplied = (result: Unapplied) => ({ result, old, after: old });
+  if (op.op === "bytes") {
+    await mkdir(dirname(at.disk), { recursive: true });
+    await writeWhole(at.disk, op.data);
+    const result: Written = {
+      status: "written",
+      path: at.path,
+      kind: at.kind,
+      op: "bytes",
+      bytes: op.data.byteLength,
+      hash: sha256(op.data),
+      before: beforeHash,
+    };
+    return { result, old, after: null };
+  }
   let after: string | null;
   switch (op.op) {
     case "write":
@@ -202,7 +220,7 @@ async function apply(at: Located & { disk: string }, op: FileOp, running: Runnin
     op: op.op,
     bytes: after === null ? 0 : Buffer.byteLength(after, "utf8"),
     hash: after === null ? null : sha256(after),
-    before: old === null ? null : sha256(old),
+    before: beforeHash,
   };
   return { result, old, after };
 }
@@ -278,13 +296,27 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
     }
     const turnFolder = namesChat(scope) && scope.turn !== undefined ? await deps.turnFolder(scope) : null;
     if (agent === undefined || !namesChat(scope)) return placesOf(scope, turnFolder);
-    const windows = await windowsOf(location(scope));
-    if (deps.castCharacter === undefined) return placesOf(scope, turnFolder, { definition: agent.definition, windows });
+    const loc = location(scope);
+    const windows = await windowsOf(loc);
+    // An agent whose definition's name moved keeps the working folder kept under its old name where none stands under the new (4.42).
+    const ownDefinition = async (name: string): Promise<string> => {
+      const moves = readMoved(await readMovedNames(deps.files));
+      const now = moves.definition(name);
+      const disk = chatDiskOf(loc);
+      if (disk === null) return now;
+      const folderOf = (def: string) => join(disk, WORKSPACE_FOLDER, AGENTS_WORKSPACE, def.replace(/[^A-Za-z0-9_-]/g, "-"));
+      if (await stat(folderOf(now)).then((s) => s.isDirectory(), () => false)) return now;
+      for (const old of moves.formerly(now)) {
+        if (await stat(folderOf(old)).then((s) => s.isDirectory(), () => false)) return old;
+      }
+      return now;
+    };
+    if (deps.castCharacter === undefined) return placesOf(scope, turnFolder, { definition: await ownDefinition(agent.definition), windows });
     if (agent.definition === ENSEMBLE_DEFINITION) {
       const key = agent.plays === undefined ? "" : groupKey(agent.plays);
       return placesOf(scope, turnFolder, { definition: agent.definition, windows, ensemble: /[\p{L}\p{N}]/u.test(key) ? key : null, calls: deps.characterCalls?.of(scope, agent) });
     }
-    if (agent.plays === undefined) return placesOf(scope, turnFolder, { definition: agent.definition, windows, ...(agent.definition === CHARACTER_DEFINITION ? { character: null } : {}) });
+    if (agent.plays === undefined) return placesOf(scope, turnFolder, { definition: await ownDefinition(agent.definition), windows, ...(agent.definition === CHARACTER_DEFINITION ? { character: null } : {}) });
     const character = await deps.castCharacter(scope, agent.plays);
     return placesOf(scope, turnFolder, { definition: agent.definition, windows, character: character === null ? null : id8(character), calls: deps.characterCalls?.of(scope, agent) });
   }
@@ -436,6 +468,12 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
 
     places,
 
+    async moved(scope) {
+      check(scope);
+      return await readMovedNames(deps.files);
+    },
+    // `carried` is omitted until RPE carries per-agent keys into agent folders; RPH treats its absence as none carried.
+
     async read(scope, path, range): Promise<FileRead> {
       const lookup = await lookupIn(scope, location(scope), path);
       if (!lookup.ok) return await refusal(scope, lookup.path, lookup.reason, undefined);
@@ -457,6 +495,25 @@ export function treeFiles(deps: TreeFilesDeps): TreeFiles {
       const end = Math.min(range.end ?? lines, lines);
       const part = end < start ? { text: "" } : await scan(at.disk, start, end - start + 1, { early: true });
       return { status: "read", path: at.path, level: at.level, kind: at.kind, text: part.text, start, end: end < start ? start - 1 : end, lines, bytes: state.bytes, hash: state.hash.copy().digest("hex"), modified: state.mtimeMs };
+    },
+
+    async readBytes(scope, path, span?: ByteSpan): Promise<FileBytesRead> {
+      const lookup = await lookupIn(scope, location(scope), path);
+      if (!lookup.ok) return await refusal(scope, lookup.path, lookup.reason, undefined);
+      const at = lookup.at;
+      if (at.is === "none" || at.disk === null) return { status: "missing", path: at.path };
+      if (at.is === "folder") return { status: "missing", path: at.path, folder: true };
+      const info = await stat(at.disk);
+      const raw = await readFile(at.disk);
+      const all = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+      const data =
+        span === undefined
+          ? all
+          : all.subarray(
+              Math.max(0, Math.min(span.offset, all.byteLength)),
+              Math.max(0, Math.min(span.offset + Math.max(0, span.length), all.byteLength)),
+            );
+      return { status: "bytes", path: at.path, level: at.level, kind: at.kind, data, size: all.byteLength, hash: sha256(all), modified: info.mtimeMs };
     },
 
     find,

@@ -17,7 +17,7 @@ import { NO_SIGNIN, SignInPanel, type SignInShown, signInCalls, signInSteps } fr
 import { FORM_WORDS, formKey, NO_TAG_STATE, type ReplyForm, startedState, TagCheckShown, type TagCheckState } from "./tags";
 import { WebSearchSection } from "./web";
 
-const FROM_WORDS: Readonly<Record<ModelLimit["from"], string>> = { user: "yours", pi: "as pi lists it", connection: "as its server reported" };
+const FROM_WORDS: Readonly<Record<ModelLimit["from"], string>> = { user: "yours", pi: "as pi lists it", earlier: "as an earlier pi catalogue listed it", connection: "as its server reported" };
 
 /** What a model takes of a part a request may carry: audio, or video. */
 const MEDIA = ["audio", "video"] as const;

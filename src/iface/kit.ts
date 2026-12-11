@@ -8,7 +8,7 @@ import type { QuestHolder } from "../quests/holders";
 import type { QuestsSettings } from "../quests/settings";
 import type { PlaceSourcesReader } from "../places/sources";
 import type { Database } from "bun:sqlite";
-import type { AgentRef, ApprovalsPort, HostTool, JsonObject, JsonSchema, JsonValue, RunScope, Scope, ToolContent, ToolCtx, ToolResult, ToolTier } from "rp-harness/contract";
+import type { AgentRef, ApprovalsPort, CallLane, CallPermission, HostTool, JsonObject, JsonSchema, JsonValue, RunScope, Scope, ToolContent, ToolCtx, ToolResult, ToolTier } from "rp-harness/contract";
 import type { NumberSettings, Setting } from "../app/setting-list";
 import type { MapConfig } from "../shared/map-config";
 import type { GridMoves, MapView } from "./map/ports";
@@ -371,6 +371,8 @@ export interface AreaCall {
   tool: string;
   /** The answers' lines in force, as this call says them. */
   lines: Lines;
+  /** For a tool that declares `lanes`: each lane's permission as RPH's gate resolved it, his word included. */
+  permissions?: Readonly<Record<string, CallPermission>>;
   reply(): Reply;
 }
 
@@ -400,6 +402,10 @@ export interface AreaSpec<C extends AreaCall> {
   tier: ToolTier;
   /** For a tool all of whose writes go to one lane. `world_apply` names none: each operation says its own. */
   lane?: string;
+  /** Its answer is something it read: RPH adds `whole` and `into` (`HostTool.reading`). Defaults to true for read-tier tools. */
+  reading?: boolean;
+  /** For a tool whose one call writes to several lanes: dry-run read of each lane and what of the call he is shown for it. */
+  lanes?(args: JsonObject, call: C): Promise<readonly CallLane[]>;
   /**
    * Its arguments' schemas, with no description: each argument's text is in the tool's file. A tool that reads takes a question a
    * reader answers (`QUESTION`, plan 3.2 §7.4) by naming `question` among them: its own code is never given that argument.
@@ -540,6 +546,24 @@ export function hostTool<C extends AreaCall>(spec: AreaSpec<C>, text: ToolText, 
     family: spec.family,
     tier: spec.tier,
     ...(spec.lane !== undefined ? { lane: spec.lane } : {}),
+    ...(spec.reading ?? spec.tier === "read" ? { reading: true as const } : {}),
+    ...(spec.lanes !== undefined
+      ? {
+          async lanes(args: JsonValue, ctx: AreaCtx): Promise<readonly CallLane[]> {
+            const all = typeof args === "object" && args !== null && !Array.isArray(args) ? args : {};
+            const { scope } = ctx;
+            if (scope.chat === undefined) return [];
+            const worded = area.linesAs === undefined ? area.lines : await area.linesAs(ctx.agent.definition);
+            const call = area.call({ scope, agent: ctx.agent, callId: ctx.callId, signal: ctx.signal, tool: spec.name, lines: worded, ...(ctx.permissions !== undefined ? { permissions: ctx.permissions } : {}), reply: () => new Reply(worded) });
+            try {
+              return await spec.lanes!(all, call);
+            } catch (error) {
+              if (ctx.signal.aborted) throw error;
+              return [];
+            }
+          },
+        }
+      : {}),
     description: text.description,
     parameters: described(spec.properties, spec.required, text),
     async run(args: JsonValue, ctx: AreaCtx): Promise<ToolResult> {
@@ -557,7 +581,7 @@ export function hostTool<C extends AreaCall>(spec: AreaSpec<C>, text: ToolText, 
       // Each line the call says is told to the chat's keeper as the answers part's last use there, once the call is over.
       const use = lastUse(worded, area.lastUse, scope, area.part);
       const lines = use.lines;
-      const call = area.call({ scope, agent: ctx.agent, callId: ctx.callId, signal: ctx.signal, tool: spec.name, lines, reply: () => new Reply(lines) });
+      const call = area.call({ scope, agent: ctx.agent, callId: ctx.callId, signal: ctx.signal, tool: spec.name, lines, ...(ctx.permissions !== undefined ? { permissions: ctx.permissions } : {}), reply: () => new Reply(lines) });
       try {
         let reply: Reply;
         try {

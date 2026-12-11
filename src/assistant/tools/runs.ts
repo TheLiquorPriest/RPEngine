@@ -112,7 +112,7 @@ export const family: AssistantFamily = {
           const turn = text(args.turn);
           const resume = args.resume === true;
           const live = liveOps(call.deps.turns());
-          const done = resume ? live.resume(call.scope.user, chat, turn) : live.pause(call.scope.user, chat, turn);
+          const done = resume ? await live.resume(call.scope.user, chat, turn) : await live.pause(call.scope.user, chat, turn);
           if (!done.done) return call.reply().line(resume ? "run_not_held" : "run_not_going", { turn }).data({ chat, turn, done: false }).fail();
           return receipt(call.reply().line(resume ? "run_resumed" : "run_paused", { turn }).data({ chat, turn, done: true }), { changed: [`turn:${turn}`], changes: [] });
         });

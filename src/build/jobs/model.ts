@@ -125,6 +125,7 @@ export class ModelJobs {
         name: spec.name,
         family: spec.family,
         tier: spec.tier,
+        reading: true,
         description: text.description,
         parameters: described(spec.properties, spec.required, text),
         run: async (args: JsonValue, ctx: ToolCtx): Promise<ToolResult> => {

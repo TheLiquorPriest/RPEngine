@@ -355,9 +355,9 @@ export function jobOps(deps: JobRoutesDeps) {
   const control = async (answer: Promise<JobView | JobRefusal>): Promise<{ job: JobView }> => ({ job: viewOrThrow(await answer, "Nothing was done") });
 
   /** A control of the live view on a job's run (its run is the job's own id): the job as it stands after, or why nothing was done. */
-  const onRun = async (user: string, id: string, done: (run: string) => boolean, why: string): Promise<{ job: JobView }> => {
+  const onRun = async (user: string, id: string, done: (run: string) => boolean | Promise<boolean>, why: string): Promise<{ job: JobView }> => {
     const job = await jobOf(user, id);
-    if (!done(job.id)) throw new RouteError(409, `Nothing was done: job ${job.id} ${why}`);
+    if (!(await done(job.id))) throw new RouteError(409, `Nothing was done: job ${job.id} ${why}`);
     return { job: await jobOf(user, id) };
   };
 

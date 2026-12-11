@@ -11,7 +11,7 @@
 import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { YAML } from "bun";
-import type { GuidanceKind, LayerLevel } from "rp-harness/contract";
+import type { GuidanceKind, LayerLevel, Moved } from "rp-harness/contract";
 import { isMissing } from "../app/disk";
 import { kindAt } from "./catalog";
 import { diffOf, type DiffLine, linesOf } from "./defaults";
@@ -162,6 +162,76 @@ export function placeOfShipped(path: string, level: LayerLevel): string[] | null
   const kind = kindAt(shipped, first) ?? (Object.keys(GLOBAL_FOLDERS) as GuidanceKind[]).find((k) => k === first || GLOBAL_FOLDERS[k] === first);
   const folder = kind === undefined ? undefined : target.folders[kind];
   return folder === undefined ? null : [folder, ...below];
+}
+
+/** A string-to-string mapping read from a YAML object, ignoring non-string entries. */
+function stringMap(value: unknown): Record<string, string> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return {};
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) if (typeof v === "string") out[k] = v;
+  return out;
+}
+
+/** A list of strings read from a YAML value, ignoring non-string entries. */
+function stringList(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+}
+
+/**
+ * The table of names that moved (`names:`) and what was added (`added:`) across the shipped moves lists (`FilesPort.moved`, 4.55 (c)).
+ * Lists are merged in order; later entries stand over earlier ones for the same key, and added tools/families are unioned.
+ */
+export function movedNamesOf(lists: readonly { list: string; text: string }[]): Moved {
+  const definitions: Record<string, string> = {};
+  const skills: Record<string, string> = {};
+  const families: Record<string, string> = {};
+  const windows: Record<string, string> = {};
+  const addedTools = new Set<string>();
+  const addedFamilies = new Set<string>();
+  for (const { text } of lists) {
+    let doc: unknown;
+    try {
+      doc = YAML.parse(text);
+    } catch {
+      continue;
+    }
+    if (typeof doc !== "object" || doc === null || Array.isArray(doc)) continue;
+    const record = doc as Record<string, unknown>;
+    if (typeof record.names === "object" && record.names !== null && !Array.isArray(record.names)) {
+      const names = record.names as Record<string, unknown>;
+      Object.assign(definitions, stringMap(names.definitions));
+      Object.assign(skills, stringMap(names.skills));
+      Object.assign(families, stringMap(names.families));
+      Object.assign(windows, stringMap(names.windows));
+    }
+    if (typeof record.added === "object" && record.added !== null && !Array.isArray(record.added)) {
+      const added = record.added as Record<string, unknown>;
+      for (const tool of stringList(added.tools)) addedTools.add(tool);
+      for (const family of stringList(added.families)) addedFamilies.add(family);
+    }
+  }
+  const hasAdded = addedTools.size > 0 || addedFamilies.size > 0;
+  return {
+    ...(Object.keys(definitions).length > 0 ? { definitions } : {}),
+    ...(Object.keys(skills).length > 0 ? { skills } : {}),
+    ...(Object.keys(families).length > 0 ? { families } : {}),
+    ...(Object.keys(windows).length > 0 ? { windows } : {}),
+    ...(hasAdded ? { added: { ...(addedTools.size > 0 ? { tools: [...addedTools] } : {}), ...(addedFamilies.size > 0 ? { families: [...addedFamilies] } : {}) } } : {}),
+  };
+}
+
+/** Reads the moved-names table and added tools/families from every `.yml` list under `@shipped/moves/`. */
+export async function readMovedNames(files: string): Promise<Moved> {
+  const shipped = join(files, SHIPPED_FOLDER);
+  let names: string[];
+  try {
+    names = (await readdir(join(shipped, MOVES_FOLDER), { withFileTypes: true })).filter((e) => e.isFile() && e.name.endsWith(".yml")).map((e) => e.name);
+  } catch (error) {
+    if (isMissing(error)) return {};
+    throw error;
+  }
+  const lists = await Promise.all(names.sort().map(async (name) => ({ list: `${MOVES_FOLDER}/${name}`, text: await Bun.file(join(shipped, MOVES_FOLDER, name)).text() })));
+  return movedNamesOf(lists);
 }
 
 /** What carrying a copy to its new name comes to: what the updates changed from the shipped text it was made from to the shipped file at the new name, and the three-way merge of the two with the copy (null where the copy is not known to be made from a shipped text). */

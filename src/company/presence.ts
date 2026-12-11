@@ -82,7 +82,7 @@ export class Presence {
     const chat = view.scope.chat ?? "";
     let as: HeldAs | null = null;
     if (view.state === "queued") as = refused(await this.deps.jobs.hold(user, view.id)) ? null : "waiting";
-    else if (view.state === "running" || view.state === "asking") as = this.deps.runs.pause(user, view.id) ? "working" : null;
+    else if (view.state === "running" || view.state === "asking") as = (await this.deps.runs.pause(user, view.id)) ? "working" : null;
     if (as === null) return null;
     const mine = this.#held.get(chat) ?? new Map<string, { user: string; as: HeldAs }>();
     mine.set(view.id, { user, as });
@@ -110,7 +110,7 @@ export class Presence {
     this.#held.delete(chat);
     const gone: string[] = [];
     for (const [id, { user, as }] of mine) {
-      const done = as === "waiting" ? !refused(await this.deps.jobs.letGo(user, id)) : this.deps.runs.letGo(user, id);
+      const done = as === "waiting" ? !refused(await this.deps.jobs.letGo(user, id)) : await this.deps.runs.letGo(user, id);
       if (done) gone.push(id);
     }
     if (gone.length > 0) this.deps.log.info("A page follows the chat again: its off-screen scenes held while nobody followed it go on.", { chat, jobs: gone });

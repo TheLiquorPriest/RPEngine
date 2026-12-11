@@ -191,7 +191,7 @@ describe("who perceived the turn", () => {
 });
 
 describe("a turn that stopped and was gone on with", () => {
-  const halted: HaltedTurn = { turn: "turn-28", message: "msg-0408", cause: "stopped", at: T0, calls: 2, usage: { calls: 2, input: 11_920, cacheRead: 8_192, cacheWrite: 301, output: 64 }, ms: 7_760, shown: "", lead: { definition: "author", connection: "Main", model: "m1" }, points: [], whole: true, tried: null };
+  const halted: HaltedTurn = { turn: "turn-28", message: "msg-0408", cause: "stopped", at: T0, calls: 2, usage: { calls: 2, input: 11_920, cacheRead: 8_192, cacheWrite: 301, output: 64 }, ms: 7_760, shown: "", lead: { definition: "author", connection: "Main", model: "m1" }, points: [], whole: true, parked: false, tried: null };
 
   test("its heading names the message the halted record keeps where its run's record holds none", () => {
     const stopped = earlierTurn("turn-28");

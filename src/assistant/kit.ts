@@ -93,6 +93,8 @@ export interface AssistantSpec {
   at?: "chat" | "level";
   /** A tool that destroys or stops: on the Assistant's lane (`ASSISTANT_LANE`), so in a job of his its call waits for his word. */
   asks?: true;
+  /** Its answer is something it read (`HostTool.reading`). Defaults to true for read-tier tools. */
+  reading?: boolean;
   /** Its own arguments' schemas, with no description: each argument's words are in the tool's file. `chat` and `level` are the kit's. */
   properties: Record<string, JsonObject>;
   required: readonly string[];
@@ -153,6 +155,7 @@ function assistantTool(spec: AssistantSpec, text: ToolText, made: Making): HostT
     name: spec.name,
     family: made.family,
     tier: spec.tier,
+    ...(spec.reading ?? spec.tier === "read" ? { reading: true as const } : {}),
     ...(spec.asks === true ? { lane: ASSISTANT_LANE } : {}),
     description: text.description,
     parameters: described(properties, spec.required, { ...text, arguments: { ...kitWords, ...text.arguments } }),

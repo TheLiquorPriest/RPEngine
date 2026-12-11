@@ -18,9 +18,10 @@
 // registry (`src/app/switches.ts`): RPH asks it, for the run's user, before anything that runs a command or calls out, and before a
 // provider key goes to a connection whose place changed.
 
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { createHarness, type CreateHarnessOptions } from "rp-harness";
-import { SETTINGS as RPH_SETTINGS } from "rp-harness/helpers";
+import { marksOff, SETTINGS as RPH_SETTINGS } from "rp-harness/helpers";
 import { type LinesPart, loadGuidance } from "../app/guidance";
 import { type AssistantDeps, assistantToolNames, assistantTools, isTalk } from "../assistant";
 import type { AgentRef, AttachMoment, Clock, Environment, GapQuery, Harness, HostTool, JobRefusal, JobStart, JobState, JobView, JsonValue, RunScope, Scope, StoresPort, UserScope, UserSessionScope } from "rp-harness/contract";
@@ -56,10 +57,12 @@ import { type ChatRow, openStore, STATE_SEARCH_SETTING_DEFS, StateIndex, type St
 import type { StoreFailure } from "../store/store";
 import type { FoldJob, StoreBrief } from "../store/away";
 import { STORY_FACT_SETTING_DEFS, STORY_TOOLS, storyCoverage, storyFacts, storyTools } from "../story";
+import { storyAt } from "../story/path";
+import { StoryRecord } from "../story/record";
 import { HistoryHide } from "../story/hide";
 import { CharacterCalls, type ChatFolders, chatPlacer, CHATS_FOLDER, GeneratedFiles, harnessReads, NO_CHAT, promptMapFields, pruneChat, retentionOf, sessionDatabases, Tidy, TREE_SETTING_DEFS, TreeChats, type TreeFiles, treeFiles, TreeNotes, TreeSuggestions, turnFolderName } from "../tree";
 import { Approvals } from "./approvals";
-import { type EventsDeps, givenViews, toldRows, turnEvents } from "./events";
+import { type EventsDeps, givenViews, ownTo, toldRows, turnEvents } from "./events";
 import { FactsRegistry, turnFacts } from "./facts";
 import { JOB_KIND, jobRowOf } from "./jobs";
 import { kvStore, servedUser, storeUsers, type Writes } from "./kv";
@@ -107,7 +110,9 @@ function servedFiles(owner: () => string | null, make: (user: string) => TreeFil
   return {
     layers: async (scope) => now().layers(scope),
     places: async (scope, agent) => now().places(scope, agent),
+    moved: async (scope) => (await now().moved?.(scope)) ?? {},
     read: async (scope, path, range) => now().read(scope, path, range),
+    readBytes: async (scope, path, span) => now().readBytes(scope, path, span),
     find: async (scope, query) => now().find(scope, query),
     write: async (scope, path, op, by) => {
       const out = await now().write(scope, path, op, by);
@@ -151,6 +156,10 @@ export function placingJobs(harness: Harness, place: (user: string, chat: string
         // Nothing awaited between his start's registration and RPH's start.
         his?.();
         return await jobs.start(scope, start);
+      },
+      owe: async (scope, start) => {
+        if (scope.chat !== NO_CHAT) await place(scope.user, scope.chat);
+        return await jobs.owe(scope, start);
       },
       cancel: (user, id) => jobs.cancel(user, id),
       setSwitches: (user, change) => jobs.setSwitches(user, change),
@@ -338,6 +347,8 @@ export interface TurnsOptions {
   harness?: Pick<CreateHarnessOptions, "models" | "ids">;
   /** In tests: RPE as a build before RPH's seat ran, with no database for RPH's root sessions (`Environment.durable`). */
   seat?: false;
+  /** In tests: skip resuming jobs on the internal harness at startup (used when a test harness drives `turns.env` directly). */
+  resumeOnStart?: false;
   clock?: Clock;
   /** RPH's resume as the lane reaches it (`resume.ts`); the seam over the harness this build is pinned to where none is given (tests give their own). */
   resumes?: (harness: () => Harness) => ResumeSeam;
@@ -855,6 +866,18 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
         const from = store.user(scope.user).chat(scope.chat)?.sourceChat ?? null;
         return from === null ? undefined : { chat: from };
       },
+      // The scene a piece of work belongs to (4.51 / 4.55 (c)): the scene open at this turn or closed by it.
+      scene: async (scope) => {
+        const at = joined(scope);
+        const u = store.user(at.user);
+        if (u.chat(at.chat) === null) return undefined;
+        if (at.turn !== undefined) {
+          const found = scenesOf(store, at.user, at.chat, [at.turn]).get(at.turn);
+          if (found !== undefined && found !== null) return found.id;
+        }
+        const open = StoryRecord.read(store, at.user, storyAt(u, at.chat, at.turn ?? null)).current("scene");
+        return open !== null && open.closedBy === null ? open.id : undefined;
+      },
     },
     lore: { ...lorePorts, read: (scope, ids, reader) => lorePorts.read(joined(scope), ids, reader), search: (scope, query, reader) => lorePorts.search(joined(scope), query, reader) },
     prompt: prompts,
@@ -870,30 +893,58 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     // Assistant's families reach (a thread, or a job he started himself: `reaches`) is given them besides: one of a chat beside the chat's
     // tools, one of no chat beside what the no-chat hook gives. Each of its tool calls keeps what it changed by the run's session, for a
     // thread's Undo and a job's page.
-    tools: {
-      all: async (scope) => {
-        const reach = await reaches(scope);
-        const families = reach ? await assistantTools(assistant, scope, files) : [];
-        const tools: HostTool[] =
-          scope.chat === undefined
-            ? [...((await options.jobTools?.give(scope)) ?? []), ...families]
-            : [
-                ...(await hostTools(joined(scope))).map((tool): HostTool => ({
-                  ...tool,
-                  run: (args, ctx) => {
-                    const at: AreaCtx = { ...ctx, scope: joined(ctx.scope), folders: ctx.scope };
-                    return tool.run(args, at);
-                  },
-                })),
-                ...families,
-              ];
-        if (!reach) return tools;
-        return tools.map((tool): HostTool => ({ ...tool, run: async (args, ctx) => await talks.made(ctx.scope, tool.name, ctx.callId, await tool.run(args, ctx)) }));
-      },
-      // Every tool `all` can return for some scope (RPH warns only of a listed name none of them is): the chat's areas, the Assistant's
-      // families and the no-chat hook's, each named from the list it is made from, so a tool added to one is known with it.
-      known: async () => [...new Set([...chatAreas.flatMap((area) => area.specs.map((spec) => spec.name)), ...assistantToolNames(), ...(options.jobTools?.names ?? [])])],
-    },
+    tools: (() => {
+      // One stable `lanes` wrapper per (session, tool) so repeated `tools.all` reads within a session keep identical tool descriptors while always calling the freshest implementation.
+      const stableLanes = new Map<string, { current: NonNullable<HostTool["lanes"]>; fn: NonNullable<HostTool["lanes"]> }>();
+      const lanesOf = (scope: RunScope, name: string, impl: NonNullable<HostTool["lanes"]>): NonNullable<HostTool["lanes"]> => {
+        const key = `${scope.user}\0${scope.chat ?? ""}\0${scope.session}\0${name}`;
+        let entry = stableLanes.get(key);
+        if (entry === undefined) {
+          const box = { current: impl, fn: ((args, ctx) => box.current(args, ctx)) as NonNullable<HostTool["lanes"]> };
+          if (stableLanes.size >= 256) {
+            const oldest = stableLanes.keys().next().value;
+            if (oldest !== undefined) stableLanes.delete(oldest);
+          }
+          stableLanes.set(key, box);
+          entry = box;
+        } else {
+          entry.current = impl;
+        }
+        return entry.fn;
+      };
+      return {
+        all: async (scope: RunScope) => {
+          const reach = await reaches(scope);
+          const families = reach ? await assistantTools(assistant, scope, files) : [];
+          const tools: HostTool[] =
+            scope.chat === undefined
+              ? [...((await options.jobTools?.give(scope)) ?? []), ...families]
+              : [
+                  ...(await hostTools(joined(scope))).map((tool): HostTool => ({
+                    ...tool,
+                    ...(tool.lanes !== undefined
+                      ? {
+                          lanes: lanesOf(scope, tool.name, (args, ctx) => {
+                            const at: AreaCtx = { ...ctx, scope: joined(ctx.scope), folders: ctx.scope };
+                            return tool.lanes!(args, at);
+                          }),
+                        }
+                      : {}),
+                    run: (args, ctx) => {
+                      const at: AreaCtx = { ...ctx, scope: joined(ctx.scope), folders: ctx.scope };
+                      return tool.run(args, at);
+                    },
+                  })),
+                  ...families,
+                ];
+          if (!reach) return tools;
+          return tools.map((tool): HostTool => ({ ...tool, run: async (args, ctx) => await talks.made(ctx.scope, tool.name, ctx.callId, await tool.run(args, ctx)) }));
+        },
+        // Every tool `all` can return for some scope (RPH warns only of a listed name none of them is): the chat's areas, the Assistant's
+        // families and the no-chat hook's, each named from the list it is made from, so a tool added to one is known with it.
+        known: async () => [...new Set([...chatAreas.flatMap((area) => area.specs.map((spec) => spec.name)), ...assistantToolNames(), ...(options.jobTools?.names ?? [])])],
+      };
+    })(),
     // `gap_check`'s places beside the chat and the lore: the folded state and the story record, at the check's turn as it is joined.
     searchers: [stateSearcher, storySearcher].map((make) => {
       const searcher = make({ store, meaning, personPlayed: (at, plays) => lore.personPlayed(at, plays), snippet: async (scope) => (await turnSettings(files, scope, app.log)).gapSnippet });
@@ -904,7 +955,11 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     facts: { defs: () => facts.defs(), read: async (scope, names, agent) => (scope.chat === undefined ? {} : await facts.read(joined(scope), names, agent)) },
     models: app.models,
     // The one home of the decision whether a write goes ahead: each lane Auto, Confirm or Never as he set it for the chat. A continue's held turn is the turn it was joined to.
-    approvals: { permission: (scope, lane) => approvals.permission(joined(scope), lane), ask: (scope, ask, signal) => approvals.ask(joined(scope), ask, signal) },
+    approvals: {
+      permission: (scope, lane) => approvals.permission(joined(scope), lane),
+      asked: (scope, ask) => approvals.asked(joined(scope), ask),
+      settled: (scope, id, how) => approvals.settled(joined(scope), id, how),
+    },
     switches: app.switches,
     // An agent named in RPH's progress lines as the thinking block's headings name it: a character by the name the cast gives it in the chat,
     // an ensemble by its group's name. What an agent's `plays` names, told the definition that would play it (`playedAt`): a character by
@@ -916,6 +971,19 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       agent: (scope, agent) => agentNaming(agent, scope.chat === undefined ? () => null : playsGroup(agent) ? (plays) => groupAt(store, scope.user, scope.chat, scope.turn ?? null, plays)?.name ?? null : characterName(store, scope.user, scope.chat)),
       played: async (scope, plays, definition) => playedAt(store, scope, plays, definition),
       near: async (scope, definition, name) => nearAt(store, scope, definition, name, (await turnSettings(files, scope, app.log)).engine),
+      canRead: async (scope, played, rawRef) => {
+        const ref = marksOff(rawRef);
+        // Shared windows and files are judged by the harness's own rules (membership and Places.own).
+        if (ref.startsWith("window:") || ref.startsWith("file:") || (!ref.includes(":") && ref !== "ruleset")) return undefined;
+        const at = joined(scope);
+        if (ownTo(eventsDeps, at, { plays: played.id, definition: played.definition }, ref)) return true;
+        if (ref.startsWith("lore:")) {
+          const id = ref.slice("lore:".length);
+          const entries = await lorePorts.read(at, [id], { id: `${played.definition}:${played.id}`, definition: played.definition, plays: played.id });
+          return entries.length > 0;
+        }
+        return false;
+      },
     },
     store: durable,
     trace,
@@ -928,22 +996,58 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       ruleFired: (scope, firing) => events.ruleFired(joined(scope), firing),
       suggestion: (scope, agent, suggestion) => events.suggestion(joined(scope), agent, suggestion),
       released: (scope, release) => events.released(joined(scope), release),
-      ended: (scope, outcome) => events.ended(joined(scope), outcome),
+      ended: async (scope, outcome) => {
+        const at = joined(scope);
+        await events.ended(at, outcome);
+        if (at.turn !== undefined) {
+          for (const closed of scenesClosedIn(store, at.user, at.chat, at.turn)) {
+            await harness.sessions.sceneClosed(at, closed.id).catch((error: unknown) => app.log.warn("Telling sessions a scene closed failed.", { chat: at.chat, scene: closed.id, error: error instanceof Error ? error.message : String(error) }));
+          }
+        }
+      },
+      settled: async (scope) => {
+        const at = joined(scope);
+        if (at.turn !== undefined) {
+          for (const closed of scenesClosedIn(store, at.user, at.chat, at.turn)) {
+            await harness.sessions.sceneClosed(at, closed.id).catch((error: unknown) => app.log.warn("Telling sessions a scene closed failed.", { chat: at.chat, scene: closed.id, error: error instanceof Error ? error.message : String(error) }));
+          }
+        }
+      },
       // RPH's first word of a job comes as it is queued, before its run builds its tools: a job of his own is known from it (`OwnJobs.told`).
       job: async (scope, job) => {
         ownJobs.told(job);
-        return events.job?.(joined(scope), job);
+        const at = joined(scope);
+        await events.job?.(at, job);
+        if (job.ended !== undefined && at.chat !== undefined && at.turn !== undefined) {
+          for (const closed of scenesClosedIn(store, at.user, at.chat, at.turn)) {
+            await harness.sessions.sceneClosed({ user: at.user, chat: at.chat, session: at.session, turn: at.turn }, closed.id).catch((error: unknown) => app.log.warn("Telling sessions a scene closed failed.", { chat: at.chat, scene: closed.id, error: error instanceof Error ? error.message : String(error) }));
+          }
+        }
       },
     },
     clock,
-    // Each root session's database (RPH build 2, on pi durable) in that session's own folder: a scene's, a talk thread's, a job's.
+    // Each chat's database and each root session's of no chat (`DurablePort`, 4.113 (a)).
     ...(options.seat === false ? {} : { durable: sessionDatabases({ files: app.paths.files, folders: (user, chat) => chats.folders(user, chat) }) }),
     // RPE's own setting keys, as its list declares them: they share sections with RPH's (`turn.*`, `limits.*`, `tools.*`), and RPH
     // passes them over where it logs a key in its sections that none of its settings names.
     settingKeys: app.settings.filter((s) => !RPH_SETTINGS.some((rph) => rph.key === s.key)).map((s) => s.key),
     log: app.log,
   };
-  const harness = placingJobs(createHarness(env, { appName: "RPE", ...options.harness }), place);
+  const assetPath = (raw: string | undefined): string | undefined => (raw === undefined || raw === "" ? undefined : isAbsolute(raw) ? raw : fileURLToPath(new URL(raw, import.meta.url)));
+  const picturesModule = assetPath(process.env.RPH_IMAGES_WASM);
+  const picturesWorker = assetPath(process.env.RPH_IMAGES_WORKER);
+  const codemodeModule = assetPath(process.env.RPH_CODEMODE_WASM);
+  const codemodeWorker = assetPath(process.env.RPH_CODEMODE_WORKER);
+  const harness = placingJobs(
+    createHarness(env, {
+      appName: "RPE",
+      ...(picturesModule !== undefined || picturesWorker !== undefined ? { pictures: { ...(picturesModule !== undefined ? { module: picturesModule } : {}), ...(picturesWorker !== undefined ? { worker: picturesWorker } : {}) } } : {}),
+      ...(codemodeModule !== undefined || codemodeWorker !== undefined ? { codemode: { ...(codemodeModule !== undefined ? { module: codemodeModule } : {}), ...(codemodeWorker !== undefined ? { worker: codemodeWorker } : {}) } } : {}),
+      ...options.harness,
+    }),
+    place,
+  );
+  approvals.bind(harness.approvals);
   const resumes = (options.resumes ?? harnessResumes)(() => harness);
   const halted = new HaltedTurns(app.db, app.writes);
   const haltedDeps = { files, runs, kept: (scope: RunScope & { turn: string }) => trace.kept(scope), harness: () => harness, log: app.log };
@@ -1036,8 +1140,10 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
   // told (§13.5). Either is RPH's, on its user's first call of the jobs: each user the store holds is listed once now that the harness
   // and the lane its end is told to are made, so his jobs go on or are shown as interrupted at once, before he calls. A list that
   // fails is logged, and the start goes on.
-  for (const user of storeUsers(app.db)) {
-    harness.jobs.list({ user, limit: 1 }).catch((error: unknown) => app.log.error("the jobs a restart cut off could not be listed at RPE's start", { user, error: error instanceof Error ? error.message : String(error) }));
+  if (options.resumeOnStart !== false) {
+    for (const user of storeUsers(app.db)) {
+      harness.jobs.list({ user, limit: 1 }).catch((error: unknown) => app.log.error("the jobs a restart cut off could not be listed at RPE's start", { user, error: error instanceof Error ? error.message : String(error) }));
+    }
   }
   const secretMarks = (at: LoreScope): Promise<LinesPart | undefined> => secretMarkLines(loadGuidance(files, chatLevels(at)));
   const given = (scope: Scope, agent: AgentRef, refs: readonly string[], moment: AttachMoment) => givenViews(eventsDeps, joined(scope), agent, refs, moment);

@@ -215,6 +215,7 @@ const ruleBase = shape.object({
   inForce: shape.yesNo(),
   why: opt(shape.oneOf("off", "needs", "example", "broken", "judge")),
   judge: opt(shape.oneOf("part", "yes", "connection")),
+  classifier: opt(shape.oneOf("part", "connection", "classifies_none", "unknown_model")),
   replaces: shape.list(shape.object({ level: layerLevel, path: T })),
   skills: opt(shape.list(T), "The skills whose whole text follows the rule's own, by name; absent where it names none."),
 });
@@ -223,7 +224,7 @@ export const ruleView = shape.named("RuleView", "A rule as the Rules page lists 
 export const ruleSwitchBody = shape.named("RuleSwitch", "On or off, at which level, and the chat for the chat's level.", shape.object({ on: shape.yesNo(), level: shape.oneOf("chat", "global"), chat: opt(T) }));
 export const ruleSwitchedReply = shape.named("RuleSwitched", "The rule as it stands after the switch.", shape.object({ rule: ruleView }));
 
-const guidanceKind = shape.named("GuidanceKind", "A kind of guidance a folder of the tree holds: the agents' definitions, skills, rules, hooks, prompt parts, tools or workflows.", shape.oneOf("agents", "skills", "rules", "hooks", "prompts", "tools", "workflows"));
+const guidanceKind = shape.named("GuidanceKind", "A kind of guidance a folder of the tree holds: the agents' definitions, skills, rules, hooks, prompt parts, tools, workflows or profiles.", shape.oneOf("agents", "skills", "rules", "hooks", "prompts", "tools", "workflows", "profiles"));
 type GuidanceMirrored = Holds<Exactly<Infer<typeof guidanceKind>, GuidanceKind>>;
 export const folderBody = shape.named("FolderAsk", "A folder of the user's to make, by its path in the chat's view; a chat's level names the chat.", shape.object({ chat: opt(nullable(T)), path: T }));
 export const folderMadeReply = shape.object({ path: field(T, "The path of the folder, as the view names it.") });

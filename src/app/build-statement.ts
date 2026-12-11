@@ -16,7 +16,7 @@ export const STATEMENT_FILE = "rpe.files.json";
  * these four alone, so a build to be taken by them keeps everything else it ships inside them (its documents are in `ui/_docs/`). A
  * later build may name more: this build's copier and check take what the incoming statement names (`statedNames`).
  */
-export const COVERED = ["rpe.js", "guidance", "guidance-harness", "ui"] as const;
+export const COVERED = ["rpe.js", "guidance", "guidance-harness", "ui", "workers"] as const;
 
 export interface Statement {
   /** The build's id. */

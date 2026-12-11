@@ -11,6 +11,7 @@ import { NO_CHAT } from "../../tree";
 import { NO_SESSION } from "../../turn";
 import { webShownOf } from "../../turn/web";
 import { type AssistantCall, type AssistantFamily, receipt } from "../kit";
+import { plain } from "../plain";
 import { refusing } from "../refused";
 
 /** Where each of what an agent runs on comes from. */
@@ -49,14 +50,15 @@ export const family: AssistantFamily = {
       async run(_args, call) {
         const [list, agents] = await Promise.all([serviceOf(call).list(), agentsOf(call)]);
         const reply = call.reply();
-        if (list.connections.length === 0) return reply.line("connections_none").data({ default: list.default, agents });
+        if (list.connections.length === 0) return reply.line("connections_none").data({ default: list.default, agents: plain(agents) });
         const on = (id: string): string[] => agents.filter((a) => a.connection?.id === id).map((a) => a.agent);
-        return reply.line("connections_listed", { n: list.connections.length, one: list.connections.length === 1 }).data({ default: list.default, connections: list.connections.map((c) => told(c, on(c.id))), agents });
+        return reply.line("connections_listed", { n: list.connections.length, one: list.connections.length === 1 }).data({ default: list.default, connections: list.connections.map((c) => told(c, on(c.id))), agents: plain(agents) });
       },
     },
     {
       name: "connection_test",
       tier: "read",
+      reading: false,
       properties: { connection: TEXT },
       required: ["connection"],
       example: { connection: "Harbour" },

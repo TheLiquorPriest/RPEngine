@@ -53,7 +53,11 @@ function CallLine(props: { call: CallShown; released: number | null }) {
             {cold.mark}
           </Badge>
         )}
-        {call.error === null ? null : (
+        {call.stop === "resending" ? (
+          <Badge tone="warn" title={call.error ?? "The request was cut to fit and sent again smaller."}>
+            resent smaller
+          </Badge>
+        ) : call.error === null ? null : (
           <Badge tone="neg" title={call.error}>
             failed
           </Badge>
@@ -84,7 +88,7 @@ function CallLine(props: { call: CallShown; released: number | null }) {
 }
 
 /** What an agent did to its own window, in the words its line begins with. */
-const WINDOW_WORDS: Readonly<Record<AgentUse["window"][number]["action"], string>> = { let_go: "Let go of", note: "Put a note of its own in place of", restore: "Brought back", handoff: "Went on in a fresh window, keeping", replaced: "A newer copy took the place of" };
+const WINDOW_WORDS: Readonly<Record<AgentUse["window"][number]["action"], string>> = { let_go: "Let go of", note: "Put a note of its own in place of", restore: "Brought back", handoff: "Went on in a fresh window, keeping", replaced: "A newer copy took the place of", rescued: "Shortened to fit the window:" };
 
 function WindowLine(props: { change: AgentUse["window"][number] }) {
   const { change } = props;

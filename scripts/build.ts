@@ -98,8 +98,16 @@ const BESIDE_APP = {
   harnessDocs: { stamp: "process.env.RPH_DOCS_DIR", dir: `${DOCS_IN_UI}/rph` },
 } as const;
 
-/** What a server needs of dist/ to run RPE: the application and the folders it reads beside itself (the documents are inside the web app's). */
-export const SERVER: readonly string[] = [OUT.app, OUT.statement, ...new Set(Object.values(BESIDE_APP).map(({ dir }) => dir.split("/")[0] as string))];
+/** What a server needs of dist/ to run RPE: the application, its worker and WebAssembly assets, and the folders it reads beside itself (the documents are inside the web app's). */
+export const SERVER: readonly string[] = [OUT.app, OUT.statement, "workers", ...new Set(Object.values(BESIDE_APP).map(({ dir }) => dir.split("/")[0] as string))];
+
+/** The worker scripts and WebAssembly modules placed beside dist/rpe.js for Pi's picture processor and code mode (4.55). */
+const RUNTIME_ASSETS = {
+  picturesWasm: { stamp: "process.env.RPH_IMAGES_WASM", out: "workers/pi-images.wasm", source: "node_modules/@earendil-works/pi-images/pi-images.wasm" },
+  picturesWorker: { stamp: "process.env.RPH_IMAGES_WORKER", out: "workers/pi-images-worker.js", entry: "node_modules/@earendil-works/pi-durable/dist/images/pi-images/node-worker.js" },
+  codemodeWasm: { stamp: "process.env.RPH_CODEMODE_WASM", out: "workers/quickjs.wasm", source: "node_modules/quickjs-wasi/quickjs.wasm" },
+  codemodeWorker: { stamp: "process.env.RPH_CODEMODE_WORKER", out: "workers/codemode-worker.js", entry: "node_modules/@earendil-works/pi-codemode/dist/runtime/worker.js" },
+} as const;
 
 /**
  * Optional requires of packages nothing here installs, left in every bundle as a `require` of the
@@ -270,10 +278,21 @@ async function main(argv: readonly string[]): Promise<number> {
     // before any API was used once found its module's state missing (an agent's session that ended
     // threw). Ignored, every module the bundle imports is started as the bundle starts, as the sources
     // run unbundled, which is what every other test exercises.
-    const beside = Object.fromEntries(Object.values(BESIDE_APP).map(({ stamp: name, dir }) => [name, JSON.stringify(`./${dir}/`)]));
+    const beside = Object.fromEntries([
+      ...Object.values(BESIDE_APP).map(({ stamp: name, dir }) => [name, JSON.stringify(`./${dir}/`)]),
+      ...Object.values(RUNTIME_ASSETS).map(({ stamp: name, out }) => [name, JSON.stringify(`./${out}`)]),
+    ]);
     await oneFile("the application", join(ROOT, ENTRIES.app), OUT.app, "bun", { ...stamp, ...beside }, roots, { ignoreDCEAnnotations: true });
     const version = run([process.execPath, join(STAGE, OUT.app), "--version"]);
     if (version.code !== 0 || version.out !== `rpe ${id}`) fail(`${OUT.app} --version said "${version.out}" (exit ${version.code}${version.err === "" ? "" : `, ${version.err}`}), not "rpe ${id}"`);
+    mkdirSync(join(STAGE, "workers"), { recursive: true });
+    for (const [label, asset] of [["Pi's picture processor WASM", RUNTIME_ASSETS.picturesWasm], ["QuickJS WASM for code mode", RUNTIME_ASSETS.codemodeWasm]] as const) {
+      const src = join(ROOT, asset.source);
+      if (!existsSync(src)) fail(`${label} is not there at ${asset.source}`);
+      copyFileSync(src, join(STAGE, asset.out));
+    }
+    await oneFile("the picture processor worker", join(ROOT, RUNTIME_ASSETS.picturesWorker.entry), RUNTIME_ASSETS.picturesWorker.out, "bun", stamp, roots);
+    await oneFile("the code mode worker", join(ROOT, RUNTIME_ASSETS.codemodeWorker.entry), RUNTIME_ASSETS.codemodeWorker.out, "bun", stamp, roots);
     copyShipped(ROOT, "guidance", join(STAGE, BESIDE_APP.guidance.dir));
     copyShipped(harness, "guidance", join(STAGE, BESIDE_APP.harness.dir));
     copyShipped(ROOT, "docs", join(STAGE, BESIDE_APP.docs.dir));
@@ -326,6 +345,7 @@ async function main(argv: readonly string[]): Promise<number> {
     };
     add(OUT.app, "the application");
     add(OUT.statement, "the hash of every file a server runs or reads beside the application");
+    folder("workers", "worker scripts and WebAssembly modules for pictures and code mode");
     folder(BESIDE_APP.guidance.dir, "RPE's shipped guidance");
     folder(BESIDE_APP.harness.dir, "RPH's own shipped files");
     folder(BESIDE_APP.docs.dir, "RPE's documents");

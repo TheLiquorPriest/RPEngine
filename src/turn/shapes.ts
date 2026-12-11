@@ -465,6 +465,7 @@ export const haltedShown = shape.named(
     lead: shape.object({ definition: T, connection: T, model: T, effort: opt(effort) }),
     points: shape.list(resumePoint),
     whole: shape.yesNo(),
+    parked: shape.yesNo(),
     tried: nullable(T),
   }),
 );

@@ -72,16 +72,28 @@ function idsOf(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((id): id is string => typeof id === "string") : [];
 }
 
-/** What a turn's runs spent together. */
-function spent(runs: readonly RunRecord[]): Usage {
-  const sum = { ...NO_USAGE };
-  for (const { usage } of runs) {
+/** What a turn's runs and every standing piece's run tagged with the turn spent together (4.44). */
+function spent(runs: readonly RunRecord[], pieceCalls: readonly { run: string; input: number; cacheRead: number; cacheWrite: number; output: number; reasoning: number | null }[] = []): Usage {
+  const sum: Usage = { ...NO_USAGE };
+  const ownRuns = new Set<string>();
+  for (const { traceRun, usage } of runs) {
+    if (traceRun !== null) ownRuns.add(traceRun);
     if (usage === null) continue;
     sum.calls += usage.calls;
     sum.input += usage.input;
     sum.cacheRead += usage.cacheRead;
     sum.cacheWrite += usage.cacheWrite;
     sum.output += usage.output;
+    if (usage.reasoning !== undefined) sum.reasoning = (sum.reasoning ?? 0) + usage.reasoning;
+  }
+  for (const c of pieceCalls) {
+    if (ownRuns.has(c.run)) continue;
+    sum.calls += 1;
+    sum.input += c.input;
+    sum.cacheRead += c.cacheRead;
+    sum.cacheWrite += c.cacheWrite;
+    sum.output += c.output;
+    if (c.reasoning !== null) sum.reasoning = (sum.reasoning ?? 0) + c.reasoning;
   }
   return sum;
 }
@@ -245,7 +257,7 @@ export function turnOps(deps: TurnRoutesDeps) {
    * nothing to the chat, so how it ended is its own, said among the turn's runs, and never what became of the turn's reply. With it, the
    * jobs its runs started (`jobs`, by the turn each was started under) and what the kept rows of its calls weigh (`weighed`, the same).
    */
-  const summary = (user: string, chat: string, r: RunRecord, jobs: ReadonlyMap<string, Infer<typeof jobRow>[]>, weighed: Weighed) => {
+  const summary = (user: string, chat: string, r: RunRecord, jobs: ReadonlyMap<string, Infer<typeof jobRow>[]>, weighed: Weighed, pieceCalls: ReadonlyMap<string, readonly { run: string; input: number; cacheRead: number; cacheWrite: number; output: number; reasoning: number | null }[]> = new Map()) => {
     const store = turns.store.user(user);
     const row = store.turn(r.turn);
     const onPath = r.status === "running" || store.path(chat).some((e) => e.turn === r.turn);
@@ -253,6 +265,7 @@ export function turnOps(deps: TurnRoutesDeps) {
     const said = turns.runs.reply(user, r.turn) ?? r;
     const under = playedUnder(r.turn, all);
     const kept = under.flatMap((each) => weighed.get(each) ?? []);
+    const pieces = under.flatMap((each) => pieceCalls.get(each) ?? []);
     const byJob = new Map<string, number>();
     for (const each of kept) for (const [job, weighs] of each.jobs) byJob.set(job, (byJob.get(job) ?? 0) + weighs);
     return {
@@ -263,10 +276,22 @@ export function turnOps(deps: TurnRoutesDeps) {
       status: r.status === "running" ? r.status : said.status,
       marks: turns.marks.ofTurn(user, r.turn),
       timings: momentsOf(said),
-      usage: spent(all),
+      usage: spent(all, pieces),
       jobs: under.flatMap((each) => jobs.get(each) ?? []).sort((a, b) => a.started - b.started || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
       weighted: kept.length === 0 ? null : { runs: Math.round(kept.reduce((sum, each) => sum + each.runs, 0)), jobs: Object.fromEntries([...byJob].map(([job, weighs]) => [job, Math.round(weighs)])) },
     };
+  };
+
+  /** Calls recorded under these turns by non-job runs (the turn's own runs and standing pieces tagged with the turn), grouped by turn. */
+  const callsByTurn = (user: string, under: readonly string[]) => {
+    const by = new Map<string, { run: string; input: number; cacheRead: number; cacheWrite: number; output: number; reasoning: number | null }[]>();
+    for (const c of turns.calls.ofTurns(user, under)) {
+      if (c.job !== null || c.turn === null) continue;
+      const of = by.get(c.turn);
+      if (of === undefined) by.set(c.turn, [c]);
+      else of.push(c);
+    }
+    return by;
   };
 
   /**
@@ -367,8 +392,9 @@ export function turnOps(deps: TurnRoutesDeps) {
     const within = readFrom(r.turn, runs, run, turns.runs.ofTurn(user, r.turn).find((each) => each.traceRun !== null)?.traceRun ?? undefined, from);
     // What went to the chat is the reply's: a Settle now run writes nothing there.
     const said = turns.runs.reply(user, r.turn) ?? r;
+    const weighed = await weighedUnder(user, folders);
     return {
-      ...summary(user, chat, r, jobsUnder(user, folders), await weighedUnder(user, folders)),
+      ...summary(user, chat, r, jobsUnder(user, folders), weighed, callsByTurn(user, folders)),
       chat: r.chat,
       intent: turns.store.user(user).turn(r.turn)?.intent ?? null,
       reply: { text: said.reply, progress: [...said.progress] },
@@ -430,9 +456,10 @@ export function turnOps(deps: TurnRoutesDeps) {
       const under = listed.flatMap((r) => playedUnder(r.turn, turns.runs.ofTurn(user, r.turn)));
       const jobs = jobsUnder(user, under);
       const weighed = await weighedUnder(user, under);
+      const pieces = callsByTurn(user, under);
       // Each turn with its runs one by one: the list says what a turn is and what became of its reply from the run that answered, and what a later run did beside it.
       const rowOf = (r: RunRecord) => ({
-        ...summary(user, chat, r, jobs, weighed),
+        ...summary(user, chat, r, jobs, weighed, pieces),
         runs: turns.runs.ofTurn(user, r.turn).map((run, i) => ({ nth: i + 1, kind: run.kind, status: run.status, error: run.error, timings: momentsOf(run), usage: run.usage ?? NO_USAGE })),
       });
       const s = turns.store.user(user);

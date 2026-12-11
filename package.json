@@ -11,14 +11,14 @@
     "@codemirror/search": "6.7.3",
     "@codemirror/state": "6.7.6",
     "@codemirror/view": "6.44.2",
-    "@earendil-works/pi-ai": "1.7.0",
+    "@earendil-works/pi-ai": "1.8.0",
     "@lezer/common": "1.5.7",
     "@lezer/highlight": "1.2.5",
     "@lezer/markdown": "1.8.2",
     "bun-types": "^1.4.2",
     "lumiverse-spindle-types": "0.6.81",
     "preact": "11.0.1",
-    "rp-harness": "git+https://github.com/TheLiquorPriest/RPHarness.git#c7c1fd02fbf9912c00657ae9dca1960d0f2ecb00",
+    "rp-harness": "git+https://github.com/TheLiquorPriest/RPHarness.git#7da0bf1c1ad5c3cc63bab9e88259f87516ebe972",
     "typescript": "7.0.2"
   },
   "exports": {
@@ -30,8 +30,14 @@
     "rpe": "dist/rpe.js"
   },
   "engines": {
-    "bun": ">=1.4",
+    "bun": ">= 1.4.4",
     "node": ">=22"
+  },
+  "patchedDependencies": {
+    "@earendil-works/pi-durable@1.8.0": "patches/@earendil-works%2Fpi-durable@1.8.0.patch",
+    "@earendil-works/pi-mcp@1.8.0": "patches/@earendil-works%2Fpi-mcp@1.8.0.patch",
+    "@earendil-works/pi-ai@1.8.0": "patches/@earendil-works%2Fpi-ai@1.8.0.patch",
+    "@earendil-works/pi-codemode@1.8.0": "patches/@earendil-works%2Fpi-codemode@1.8.0.patch"
   },
   "private": true,
   "scripts": {

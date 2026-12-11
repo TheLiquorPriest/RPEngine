@@ -138,8 +138,17 @@ test("approval_answer gives the user's yes or no to a question that waits, runs_
 
   const scope = { user: USER, chat: CHAT, session: "a-session", turn };
   const ask = { agent: { id: "author-1", definition: "author" }, tool: "world_apply", lane: "engine", args: {}, at: 1000 };
-  const yes = b.turns.approvals.ask(scope, { ...ask, callId: "call-1" }, new AbortController().signal);
-  const no = b.turns.approvals.ask(scope, { ...ask, callId: "call-2" }, new AbortController().signal);
+  const delivered = new Map<string, { go: boolean; reason?: string }>();
+  b.turns.approvals.bind({
+    answer: async (_user, id, answer) => {
+      if (delivered.has(id)) return { answered: false, why: "settled" };
+      if (!b.turns.approvals.waitingIn(USER, CHAT).some((q) => q.id === id)) return { answered: false, why: "unknown" };
+      delivered.set(id, answer);
+      return { answered: true };
+    },
+  });
+  await b.turns.approvals.asked(scope, { ...ask, id: "rph-run-1", callId: "call-1" });
+  await b.turns.approvals.asked(scope, { ...ask, id: "rph-run-2", callId: "call-2" });
   await b.until("both questions to wait", () => (b.turns.approvals.waitingIn(USER, CHAT).length === 2 ? true : null));
 
   const listed = await offer.call("runs_list");
@@ -156,12 +165,12 @@ test("approval_answer gives the user's yes or no to a question that waits, runs_
   expect(linesOf(gone)).toEqual([`The user's yes reaches the question ${first}; the write goes ahead.`]);
   expect(held(gone)).toEqual({ approval: first!, answered: true, go: true });
   expect(receiptOf(gone)).toEqual({ changed: [`approval:${first}`], changes: [] });
-  expect(await yes).toEqual({ go: true });
+  expect(delivered.get(first!)).toEqual({ go: true });
 
   const refused = await offer.call("approval_answer", { approval: second, go: false, reason: "Not that one." });
   expect(refused?.error).toBeUndefined();
   expect(linesOf(refused)).toEqual([`The user's no reaches the question ${second}; the agent is told it was refused.`]);
-  expect(await no).toEqual({ go: false, reason: "Not that one." });
+  expect(delivered.get(second!)).toEqual({ go: false, reason: "Not that one." });
   expect(linesOf(await offer.call("runs_list"))).toEqual(["Nothing is going on, and no question waits for the user's word."]);
 
   const settled = await offer.call("approval_answer", { approval: first, go: false });

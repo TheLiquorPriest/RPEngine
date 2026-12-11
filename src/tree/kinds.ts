@@ -16,7 +16,7 @@ import { walk } from "./files";
 import { CHATS_FOLDER, IMPORTED_FOLDER, isStandingSession, JOBS_FOLDER, SESSIONS_FOLDER, SHIPPED_FOLDER, TURNS_FOLDER, WINDOWS_FOLDER, WORKSPACE_FOLDER } from "./layout";
 import { WINDOW_RECORD } from "./keeping";
 import { emptyFolders, folderNames, KEPT_IN_OLD_TURNS } from "./retention";
-import { isSessionDatabase, SESSION_DATABASE } from "./session-database";
+import { isSchema2Copy, isSessionDatabase, SESSION_DATABASE } from "./session-database";
 import { keepSettingsOf, RETENTION_SETTING_DEFS, TIDY_SETTING_DEFS, treeSettingsOf, versionsKeptOf } from "./settings";
 import { type ChatLocation, kindOf } from "./view";
 import type { PruneWhat } from "./prune";
@@ -34,6 +34,7 @@ export const KIND_NAMES = {
   "turn-folders": "Turn folders kept whole",
   "turn-folders-pruned": "Turn folders pruned to what stays",
   "session-stores": "Sessions' databases",
+  "session-store-copies": "Copies of session databases taken before an update",
   "session-files-earlier": "Session files of earlier builds",
   sessions: "Sessions' other files",
   "standing-sessions": "Standing sessions",
@@ -53,6 +54,7 @@ type KindId = keyof typeof KIND_NAMES;
 /** What the page says beside a kind whose keeping needs a word more than its setting. */
 const KIND_NOTES: Partial<Record<KindId, string>> = {
   "session-stores": "A session's database only grows while its session lasts: it shrinks only when its session's folder is removed, by Closed sessions kept or your prune.",
+  "session-store-copies": "Left beside a session's database as rph.schema-2.sqlite before Pi changed its schema; read as a backup and never written again.",
   "session-files-earlier": "Read as they are and never written again; each goes with its session's folder.",
   "standing-sessions": "A standing session lives as long as its chat: its record, the words waiting for it and the windows it kept are in its database. No setting and no prune of sessions takes it, and it cannot be removed alone yet; it goes only when you prune what is left of a deleted chat.",
   windows: "A scene's window stays when its session's files are pruned; a turn's goes with its turn and is counted there. Each is removed only by your press on that one window, under its chat, or with what is left of a deleted chat.",
@@ -125,6 +127,7 @@ interface Totals {
   notes: Tally;
   workspace: Tally;
   stores: Tally;
+  storeCopies: Tally;
   earlier: Tally;
   sessions: Tally;
   /** Standing sessions, counted by their databases; their turns' folders and their scenes' windows apart. */
@@ -152,6 +155,10 @@ async function tally(loc: ChatLocation, level: LayerLevel, totals: Totals, key: 
       add(totals.windows, info.size, info.mtimeMs, e.rest.at(-1) === WINDOW_RECORD ? 1 : 0);
     } else if (kindOf(level, e.rest) === "notes") {
       add(totals.notes, info.size, info.mtimeMs);
+    } else if (level === "chat" && e.rest.length === 1 && e.rest[0] !== undefined && isSessionDatabase(e.rest[0])) {
+      add(totals.stores, info.size, info.mtimeMs, e.rest[0] === SESSION_DATABASE ? 1 : 0);
+    } else if (level === "chat" && e.rest.length === 1 && e.rest[0] !== undefined && isSchema2Copy(e.rest[0])) {
+      add(totals.storeCopies, info.size, info.mtimeMs);
     } else if (level === "chat" && e.rest[0] === SESSIONS_FOLDER) {
       const name = e.rest[2];
       if (name === TURNS_FOLDER && e.rest[3] !== undefined) {
@@ -162,6 +169,7 @@ async function tally(loc: ChatLocation, level: LayerLevel, totals: Totals, key: 
         if (e.rest[4] !== undefined && !KEPT_IN_OLD_TURNS.includes(e.rest[4])) held.whole = true;
         totals.turns.set(turn, held);
       } else if (name === WINDOWS_FOLDER) add(totals.windows, info.size, info.mtimeMs, e.rest.at(-1) === WINDOW_RECORD ? 1 : 0);
+      else if (e.rest.length === 3 && name !== undefined && isSchema2Copy(name)) add(totals.storeCopies, info.size, info.mtimeMs);
       else if (isStandingSession(e.rest[1])) add(totals.standing, info.size, info.mtimeMs, e.rest.length === 3 && name === SESSION_DATABASE ? 1 : 0);
       else if (e.rest.length === 3 && name !== undefined && isSessionDatabase(name)) add(totals.stores, info.size, info.mtimeMs);
       else if (e.rest.length === 3 && name?.endsWith(".jsonl") === true) add(totals.earlier, info.size, info.mtimeMs);
@@ -210,7 +218,7 @@ export async function emptySessionFolders(files: string, chats: TreeChats, user:
 
 /** The kinds, as the tree and the database hold them for `user`. */
 export async function storageKinds(deps: KindsDeps, user: string): Promise<StorageKinds> {
-  const totals: Totals = { notes: empty(), workspace: empty(), stores: empty(), earlier: empty(), sessions: empty(), standing: empty(), windows: empty(), yours: empty(), imported: empty(), shipped: empty(), turns: new Map() };
+  const totals: Totals = { notes: empty(), workspace: empty(), stores: empty(), storeCopies: empty(), earlier: empty(), sessions: empty(), standing: empty(), windows: empty(), yours: empty(), imported: empty(), shipped: empty(), turns: new Map() };
   const none: ChatLocation = { files: deps.files, character: null, chat: null };
   await tally(none, "global", totals, "");
   await tally(none, "shipped", totals, "");
@@ -258,6 +266,7 @@ export async function storageKinds(deps: KindsDeps, user: string): Promise<Stora
       of("turn-folders", whole, { by: "setting", setting: "retention.turnFolders", value: global.turnFolders }),
       of("turn-folders-pruned", pruned, { by: "chat" }),
       of("session-stores", totals.stores, closedSessions),
+      of("session-store-copies", totals.storeCopies, { by: "chat" }),
       of("session-files-earlier", totals.earlier, closedSessions),
       of("sessions", totals.sessions, closedSessions),
       of("standing-sessions", totals.standing, { by: "chat-only" }),

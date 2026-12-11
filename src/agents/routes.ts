@@ -36,12 +36,25 @@ const definitionLimits = shape.named(
   }),
 );
 
+const definitionKeySource = shape.named(
+  "DefinitionKeySource",
+  "Where a key of an agent's definition is set: its key, file, level, line, value, and any whole file that holds it back.",
+  shape.object({ key: T, path: T, level: layerLevel, line: opt(N), value: opt(shape.json()), heldBy: opt(T) }),
+);
+const definitionPartView = shape.named(
+  "DefinitionPartView",
+  "One part of an agent's prompt as its stack holds it: its part name, file, level, SHA-256, and any whole file that holds it back.",
+  shape.object({ part: T, path: T, level: layerLevel, hash: T, heldBy: opt(T) }),
+);
+
 const runSource = shape.named(
   "RunSource",
-  "Where one of what an agent runs on comes from: its own setting (`agents.<definition>.connection`, `.model` or `.effort`, at the nearest level that sets it); the profile in force, by the row of its table that named it (`profiles.<profile>.<selector>`, the selector a definition's name, `lane:<lane>`, `tier:<tier>` or `*`); its connection's effort setting (`connections.<connection>.effort`, effort only); its definition's header; the user's default connection (connection only); the connection's own model or effort; or the provider's own (effort only).",
+  "Where one of what an agent runs on comes from: a connection given outright; a key of the agent's files; a profile; its connection's effort setting; its own setting or definition header; the user's default connection; the connection's own model or effort; or the provider's own.",
   shape.union(
+    shape.object({ by: shape.literal("given") }),
+    shape.object({ by: shape.literal("key"), source: definitionKeySource, ours: shape.yesNo() }),
     shape.object({ by: shape.literal("setting") }),
-    shape.object({ by: shape.literal("profile"), profile: T, selector: T }),
+    shape.object({ by: shape.literal("profile"), profile: T, selector: T, section: opt(T), path: opt(T), line: opt(N) }),
     shape.object({ by: shape.literal("connection-setting") }),
     shape.object({ by: shape.literal("definition") }),
     shape.object({ by: shape.literal("default") }),
@@ -76,6 +89,8 @@ const agentShown = shape.named(
     level: layerLevel,
     replaces: shape.list(shape.object({ level: layerLevel, path: T })),
     off: shape.yesNo(),
+    parts: opt(shape.list(definitionPartView)),
+    sources: opt(shape.list(definitionKeySource)),
     model: opt(T),
     effort: opt(effort),
     limits: opt(definitionLimits),
@@ -131,8 +146,8 @@ const skillCell = shape.named(
     skill: T,
     mode: skillMode,
     from: shape.union(
-      shape.object({ by: shape.literal("setting"), entry: T, level: layerLevel, path: T }),
-      shape.object({ by: shape.literal("header"), entry: T, level: layerLevel, path: T }),
+      shape.object({ by: shape.literal("setting"), entry: T, level: layerLevel, path: T, line: opt(N) }),
+      shape.object({ by: shape.literal("header"), entry: T, level: layerLevel, path: T, line: opt(N) }),
       shape.object({ by: shape.literal("default") }),
     ),
     rules: shape.list(shape.object({ name: T, path: T, level: layerLevel, trigger: shape.oneOf("always", "pattern", "question", "moment", "command", "interval") })),

@@ -181,8 +181,13 @@ describe("world_apply", () => {
   });
 
   test("a lane the player set to Never leaves its operations out and says so", async () => {
-    const t = await rig({ approvals: { permission: async (_s, lane) => (lane === "story" ? "never" : "auto"), ask: async () => ({ go: true }) } });
-    const r = await t.call("world_apply", { operations: [{ op: "relate", who: "bram", to: "wren", change: 5 }, { op: "set", at: "bram", key: "mood", value: "calm" }] });
+    const t = await rig();
+    const r = await t.call(
+      "world_apply",
+      { operations: [{ op: "relate", who: "bram", to: "wren", change: 5 }, { op: "set", at: "bram", key: "mood", value: "calm" }] },
+      undefined,
+      { story: { lane: "story", setting: "never" }, engine: { lane: "engine", setting: "auto" } },
+    );
     const done = ops(r);
     expect(done.find((o) => o.op === "relate")?.applied).toBe(false);
     expect(done.find((o) => o.op === "set")?.applied).toBe(true);

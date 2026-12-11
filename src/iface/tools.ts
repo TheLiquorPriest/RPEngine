@@ -51,6 +51,21 @@ function withReality(spec: ToolSpec): ToolSpec {
   return {
     ...spec,
     properties: { ...spec.properties, [REALITY_ARG]: TEXT },
+    ...(spec.lanes !== undefined
+      ? {
+          async lanes(args, call) {
+            const { [REALITY_ARG]: said, ...rest } = args;
+            if (said === undefined || said === null || said === "") return spec.lanes!(rest, call);
+            if (typeof said !== "string") return [];
+            const folded = Reading.folded(call);
+            if ("missing" in folded) return [];
+            const open = reachable(folded.state, call);
+            const found = realityNamed(open, said);
+            if (Array.isArray(found)) return [];
+            return spec.lanes!(rest, { ...call, reality: found.id });
+          },
+        }
+      : {}),
     async run(args, call) {
       const { [REALITY_ARG]: said, ...rest } = args;
       if (said === undefined || said === null || said === "") return spec.run(rest, call);

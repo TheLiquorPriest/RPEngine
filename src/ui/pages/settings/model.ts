@@ -39,7 +39,7 @@ export function valueWords(s: SettingView, value: JsonValue, set = true): string
   if (value === null) return noneWords(s, set);
   if (typeof value === "boolean") return value ? "On" : "Off";
   if (typeof value === "number") return numberWords(value, s.unit);
-  if (typeof value === "string") return value;
+  if (typeof value === "string") return s.values?.[value] ?? value;
   if (Array.isArray(value)) {
     if (value.length === 0) return "none listed";
     return value.map((item) => (typeof item === "string" ? item : isRecord(item) ? Object.values(item).map((v) => String(v)).join(" → ") : JSON.stringify(item))).join(", ");
@@ -118,8 +118,8 @@ export function settingMatches(s: SettingView, query: string): boolean {
 
 export interface GroupShown {
   title: string;
-  /** Set for one connection, one agent, one row of a profile or one standing session at a time: shown as a table. */
-  table: "connection" | "definition" | "profile" | "standing" | null;
+  /** Set for one connection, one agent, one row of a profile, one standing session or one tool at a time: shown as a table. */
+  table: "connection" | "definition" | "profile" | "standing" | "tool" | null;
   settings: SettingView[];
 }
 

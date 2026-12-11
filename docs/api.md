@@ -4854,6 +4854,8 @@ export interface AgentShown {
   level: LayerLevel;
   replaces: { level: LayerLevel; path: string }[];
   off: boolean;
+  parts?: DefinitionPartView[];
+  sources?: DefinitionKeySource[];
   model?: string;
   effort?: Effort;
   limits?: DefinitionLimitsView;
@@ -5376,7 +5378,7 @@ export type CallBreakPoint = "before" | "thinking" | "tool-call" | "text" | "sho
 
 ### `CallCache`
 
-What a model call asked of its provider's cache, and what came of it: the lifetime asked (none, the short one, the long one), where the request placed its marks, and, where the call read nothing from the cache though its agent had sent this front before (cold), why: more time had passed since its last request than the lifetime that request asked (lapsed), or something the provider keys its cache on changed (changed).
+What a model call asked of its provider's cache, and what came of it: the lifetime asked, where the request placed its marks, whether it ran cold and why, expected and missed cached tokens, miss cost, and the first differing part.
 
 ```ts
 export interface CallCache {
@@ -5384,15 +5386,19 @@ export interface CallCache {
   marks?: ({ at: "system" | "tools" | "messages"; index: number; lifetime: "short" | "long" })[];
   cold?: true;
   cause?: "lapsed" | "changed";
+  expected?: number;
+  missed?: number;
+  missCost?: number;
+  differs?: { part: RequestPartKind; name?: string };
 }
 ```
 
 ### `CallFailureKind`
 
-What broke a model call that failed. Made again as the settings say: connection (refused, reset, cut, or the stream ended early), timeout (timed out, or went silent too long), overloaded (the provider is busy or asks to slow down), server (a fault of the provider's server), other. Never made again: credit, key, invalid, too-long, unmade (never sent). refused (the provider refused the request under its own policy) is made again as its own settings say, then goes on on the connection named for refused calls, where one is.
+What broke a model call that failed. Made again as the settings say: connection (refused, reset, cut, or the stream ended early), timeout (timed out, or went silent too long), overloaded (the provider is busy or asks to slow down), server (a fault of the provider's server), other. Never made again: credit, key, invalid, too-long, unmade (never sent). refused (the provider refused the request under its own policy) is made again as its own settings say, then goes on on the connection named for refused calls, where one is. restarted: the host stopped while the call was in flight.
 
 ```ts
-export type CallFailureKind = "connection" | "timeout" | "overloaded" | "server" | "other" | "credit" | "key" | "invalid" | "too-long" | "unmade" | "refused";
+export type CallFailureKind = "connection" | "timeout" | "overloaded" | "server" | "other" | "credit" | "key" | "invalid" | "too-long" | "unmade" | "refused" | "restarted";
 ```
 
 ### `CallPermission`
@@ -5409,10 +5415,10 @@ export interface CallPermission {
 
 ### `CallRefusal`
 
-Why a tool call never ran: a limit spent before it started, past the most tool calls one answer of its agent may make, the thing it calls out to not switched on for the user, its lane set to Never, the user's no with his reason, a rule that held it, a permission or rule that could not be asked, or a hook of his that blocked it with its reason.
+Why a tool call never ran: a limit spent before it started, past the most tool calls one answer of its agent may make, the thing it calls out to not switched on for the user, its lane set to Never, the user's no with his reason, a rule that held it, a permission or rule that could not be asked, a hook of his that blocked it with its reason, or a right closed to the calling agent.
 
 ```ts
-export type CallRefusal = { by: "limit"; hit: LimitHit } | { by: "answer"; max: number } | { by: "switch"; thing: { kind: "hook" | "rule-command" | "command-tool" | "mcp-server" | "http-tool" | "connection"; name: string; target: string }; state: "on" | "waiting" | "off" } | { by: "never"; lane: string } | { by: "declined"; lane: string; reason?: string } | { by: "hold"; rule: string } | { by: "unasked"; error: string } | { by: "hook"; hook: string; reason: string };
+export type CallRefusal = { by: "limit"; hit: LimitHit } | { by: "answer"; max: number } | { by: "switch"; thing: { kind: "hook" | "rule-command" | "command-tool" | "mcp-server" | "http-tool" | "mcp-sign-in" | "connection" | "code-mode"; name: string; target: string }; state: "on" | "waiting" | "off" } | { by: "never"; lane: string } | { by: "declined"; lane: string; reason?: string } | { by: "hold"; rule: string } | { by: "unasked"; error: string } | { by: "hook"; hook: string; reason: string } | { by: "right"; right: string };
 ```
 
 ### `CallShown`
@@ -6030,6 +6036,14 @@ export interface CheckStoppedShown {
 }
 ```
 
+### `ClassifyFailure`
+
+Why a rule's question was not answered by the classifier named for rules' questions.
+
+```ts
+export type ClassifyFailure = { code: "part" } | { code: "classifies_none"; connection: string; provider: string } | { code: "unknown_model"; connection: string; model: string; apis: string[]; api?: string } | { code: "connection_gone" | "connection_waits" | "secrets_unread" | "no_key" | "no_signin" | "signin_unrenewed" | "signin_store" | "redirected" | "writes_none"; connection: string } | { code: "too_long"; connection: string; model: string; window: number; tokens: number } | { code: "too_big"; connection: string; max: number; value: number } | { code: "failed"; connection: string; model: string; kind: CallFailureKind; status?: number; said?: string; tries: number } | { code: "no_answer"; connection: string; model: string; tries: number; probability?: number } | { code: "stopped" };
+```
+
 ### `CommandStatus`
 
 How RPE stands as its own command line is told: the keys in force, the switches and the builds in words.
@@ -6057,7 +6071,7 @@ export interface CompactionShown {
   at: number;
   of: "turns" | "run";
   turns: string[];
-  reason?: "would-not-fit" | "refused" | "asked" | "fold";
+  reason?: "would-not-fit" | "background" | "refused" | "asked" | "fold";
   before?: number;
   after?: number;
   stands: boolean;
@@ -6085,6 +6099,7 @@ export interface ConnectionInput {
   auth: ConnectionAuth;
   baseUrl?: string | null;
   api?: string | null;
+  settings?: { [key: string]: string } | null;
   model?: string | null;
   effort?: Effort | null;
   /** Exactly these headers, a text setting a value and null keeping the stored one; null takes them all away. */
@@ -6133,6 +6148,8 @@ export interface ConnectionShown {
   baseUrl?: string;
   /** The API a compatible server speaks, where it may speak more than one. */
   api?: string;
+  /** Non-secret values its provider asks beside its key, by name. */
+  settings?: { [key: string]: string };
   /** Its model, for an agent whose definition names none. */
   model?: string;
   /** Its own effort, for an agent that names none. */
@@ -6198,6 +6215,21 @@ export interface ConsentGrant {
 }
 ```
 
+### `DefinitionKeySource`
+
+Where a key of an agent's definition is set: its key, file, level, line, value, and any whole file that holds it back.
+
+```ts
+export interface DefinitionKeySource {
+  key: string;
+  path: string;
+  level: LayerLevel;
+  line?: number;
+  value?: JsonValue;
+  heldBy?: string;
+}
+```
+
 ### `DefinitionLimitsView`
 
 An agent's limits as a definition's header and the settings write them: `time` and `callTime` in seconds. Each absent is no limit of its own.
@@ -6215,6 +6247,20 @@ export interface DefinitionLimitsView {
   toolsPerAnswer?: number;
   toolsAtOnce?: number;
   messages?: number;
+}
+```
+
+### `DefinitionPartView`
+
+One part of an agent's prompt as its stack holds it: its part name, file, level, SHA-256, and any whole file that holds it back.
+
+```ts
+export interface DefinitionPartView {
+  part: string;
+  path: string;
+  level: LayerLevel;
+  hash: string;
+  heldBy?: string;
 }
 ```
 
@@ -6243,7 +6289,7 @@ export interface DefinitionSkill {
   definition: string;
   skill: string;
   mode: SkillMode;
-  from: { by: "setting"; entry: string; level: LayerLevel; path: string } | { by: "header"; entry: string; level: LayerLevel; path: string } | { by: "default" };
+  from: { by: "setting"; entry: string; level: LayerLevel; path: string; line?: number } | { by: "header"; entry: string; level: LayerLevel; path: string; line?: number } | { by: "default" };
   rules: ({ name: string; path: string; level: LayerLevel; trigger: "always" | "pattern" | "question" | "moment" | "command" | "interval" })[];
   phases: { workflow: string; phase: string; path: string; level: LayerLevel }[];
 }
@@ -7009,10 +7055,10 @@ export interface GrowthOverBase {
 
 ### `GuidanceKind`
 
-A kind of guidance a folder of the tree holds: the agents' definitions, skills, rules, hooks, prompt parts, tools or workflows.
+A kind of guidance a folder of the tree holds: the agents' definitions, skills, rules, hooks, prompt parts, tools, workflows or profiles.
 
 ```ts
-export type GuidanceKind = "agents" | "skills" | "rules" | "hooks" | "prompts" | "tools" | "workflows";
+export type GuidanceKind = "agents" | "skills" | "rules" | "hooks" | "prompts" | "tools" | "workflows" | "profiles";
 ```
 
 ### `HaltCause`
@@ -7042,7 +7088,7 @@ export interface HaltedTurn {
   turn: string;
   message: string | null;
   cause: HaltCause;
-  error?: { code: "no-reply" | "limit" | "provider" | "stopped" | "failed" | "no-definition" | "no-tags" | "hook" | "resume"; resume?: ResumeRefusal; hook?: string; limit?: LimitHit; detail?: string; agent?: string; text?: string; broke?: { failure: CallFailureKind; tries: number; category?: string; connection?: string } };
+  error?: { code: "no-reply" | "limit" | "provider" | "stopped" | "failed" | "no-definition" | "no-tags" | "hook" | "resume" | "closed"; resume?: ResumeRefusal; hook?: string; limit?: LimitHit; detail?: string; agent?: string; text?: string; broke?: { failure: CallFailureKind; tries: number; category?: string; connection?: string } };
   limit?: LimitHit;
   at: number;
   calls: number;
@@ -7052,6 +7098,7 @@ export interface HaltedTurn {
   lead: { definition: string; connection: string; model: string; effort?: Effort };
   points: ResumePoint[];
   whole: boolean;
+  parked: boolean;
   tried: string | null;
 }
 ```
@@ -7402,9 +7449,13 @@ export interface JobView {
   state: JobState;
   scope: RunScope;
   startedBy: AgentRef | "user";
+  /** The session it was started in. */
+  startedIn?: string;
   started: number;
   ended?: number;
   usage: Usage;
+  /** What its limits had counted when it was last kept. */
+  counted?: Usage;
   report?: string;
   limit?: LimitHit;
   /** For a job ended before its agent was done (cancelled, at a limit, off the path, interrupted): who ended it. */
@@ -7417,6 +7468,10 @@ export interface JobView {
   leave?: string[];
   /** The character its agent plays, as its start named it. */
   plays?: string;
+  /** The standing session its agent ran as, where its definition stands: the job's run is that session's stretch. */
+  key?: string;
+  /** True where this job is work owed, tied to its turn. */
+  owed?: true;
   /** The limits of its own its start gave. */
   limits?: JobLimits;
   /** The names in attach nobody could find. */
@@ -7433,8 +7488,8 @@ export interface JobView {
   check?: { connection: string };
   /** What its start said becomes of it after a restart that cuts it off: never taken up again, listed as interrupted. */
   afterRestart?: "interrupted";
-  /** The standing session its agent ran as, where its definition stands: the job's run is that session's stretch. */
-  key?: string;
+  /** For a job a restart cut off that could not be gone on with because its session's database could not be opened: why. */
+  unkept?: SeatUnkept;
 }
 ```
 
@@ -8691,6 +8746,20 @@ export interface MissingPermissionShown {
 }
 ```
 
+### `ModelCost`
+
+A model's price in US dollars per million tokens, and where it came from.
+
+```ts
+export interface ModelCost {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  from: "user" | "pi" | "earlier" | "connection";
+}
+```
+
 ### `ModelFigure`
 
 A figure of a model the Connections page asks for where nobody has given it.
@@ -8706,13 +8775,13 @@ One limit of a model, in tokens, and where it came from.
 ```ts
 export interface ModelLimit {
   tokens: number;
-  from: "user" | "pi" | "connection";
+  from: "user" | "pi" | "earlier" | "connection";
 }
 ```
 
 ### `ModelLimits`
 
-A model's limits as RPH uses them, each found on its own: the user's entry, else pi's catalog, else what the connection's server reported; null where nobody knows it; whether it takes audio and video, the user's entry else the server's report, never asked for (a request passed through that carries one the model is said to take none of is refused); and the figures nobody has given, in the order the page asks for them.
+A model's limits as RPH uses them, each found on its own: the user's entry, else pi's catalog, else an earlier catalog, else what the connection's server reported; null where nobody knows it; whether it takes audio and video; its price; and the figures nobody has given, in the order the page asks for them.
 
 ```ts
 export interface ModelLimits {
@@ -8721,13 +8790,14 @@ export interface ModelLimits {
   pictures: ModelPictures | null;
   audio: ModelMedia | null;
   video: ModelMedia | null;
+  cost: ModelCost | null;
   asked: ModelFigure[];
 }
 ```
 
 ### `ModelLimitsEntry`
 
-A model's figures as entered or reported: its context window and its longest answer, in tokens, and whether it takes pictures, audio and video.
+A model's figures as entered or reported: its context window and its longest answer, in tokens, whether it takes pictures, audio and video, and its price.
 
 ```ts
 export interface ModelLimitsEntry {
@@ -8736,6 +8806,7 @@ export interface ModelLimitsEntry {
   pictures?: boolean;
   audio?: boolean;
   video?: boolean;
+  cost?: { input: number; output: number; cacheRead?: number; cacheWrite?: number };
 }
 ```
 
@@ -8757,7 +8828,7 @@ Whether a model takes pictures, and where that came from.
 ```ts
 export interface ModelPictures {
   takes: boolean;
-  from: "user" | "pi" | "connection";
+  from: "user" | "pi" | "earlier" | "connection";
 }
 ```
 
@@ -9018,6 +9089,21 @@ export interface PartPreviewReply {
   text?: string;
   missing: string[];
   problems: { line?: number; message: string }[];
+}
+```
+
+### `PartSpend`
+
+One part of a model call's request as its provider counted it: total sent, read from cache, written to cache, and its share of the call's cost.
+
+```ts
+export interface PartSpend {
+  part: RequestPartKind;
+  name?: string;
+  tokens: number;
+  cacheRead: number;
+  cacheWrite: number;
+  cost?: number;
 }
 ```
 
@@ -9509,7 +9595,7 @@ export interface PromptTurnShown {
 
 ### `ProviderOffer`
 
-A provider the Connections page offers, how its connections may sign their calls, the APIs it speaks, whether a connection of it must give its address, and whether it makes embeddings (for a connection that signs with a key or with nothing; one signed in makes none).
+A provider the Connections page offers, how its connections may sign their calls, the APIs it speaks, whether a connection of it must give its address, what it can do (embed, draw, classify, write), and any extra settings it asks beside a key.
 
 ```ts
 export interface ProviderOffer {
@@ -9519,6 +9605,22 @@ export interface ProviderOffer {
   apis: string[];
   needsBaseUrl: boolean;
   embeds: boolean;
+  draws: boolean;
+  classifies: boolean;
+  writes: boolean;
+  settings: ProviderSetting[];
+}
+```
+
+### `ProviderSetting`
+
+A non-secret value a provider asks beside a key.
+
+```ts
+export interface ProviderSetting {
+  name: string;
+  label: string;
+  about?: string;
 }
 ```
 
@@ -9737,7 +9839,7 @@ export type RehearsalShown = { state: "none" } | { state: "running"; since: numb
 
 ### `Release`
 
-The reply's release: whose text, in which form, the file for a file released, its length, and for the reply draft released its parts' names in the order they were sent.
+The reply's release: whose text, in which form, the file for a file released, its length, for the reply draft released its parts' names in the order they were sent, and any pictures drawn to go with the reply.
 
 ```ts
 export interface Release {
@@ -9746,6 +9848,7 @@ export interface Release {
   path?: string;
   length: number;
   parts?: string[];
+  pictures?: string[];
 }
 ```
 
@@ -10128,6 +10231,7 @@ export interface RuleView {
   inForce: boolean;
   why?: "off" | "needs" | "example" | "broken" | "judge";
   judge?: "part" | "yes" | "connection";
+  classifier?: "part" | "connection" | "classifies_none" | "unknown_model";
   replaces: { level: LayerLevel; path: string }[];
   /** The skills whose whole text follows the rule's own, by name; absent where it names none. */
   skills?: string[];
@@ -10143,7 +10247,7 @@ export interface RunOutcome {
   status: "released" | "no-reply" | "stopped" | "limit" | "failed";
   released: boolean;
   limit?: LimitHit;
-  error?: { code: "no-reply" | "limit" | "provider" | "stopped" | "failed" | "no-definition" | "no-tags" | "hook" | "resume"; resume?: ResumeRefusal; hook?: string; limit?: LimitHit; detail?: string; agent?: string; text?: string; broke?: { failure: CallFailureKind; tries: number; category?: string; connection?: string } };
+  error?: { code: "no-reply" | "limit" | "provider" | "stopped" | "failed" | "no-definition" | "no-tags" | "hook" | "resume" | "closed"; resume?: ResumeRefusal; hook?: string; limit?: LimitHit; detail?: string; agent?: string; text?: string; broke?: { failure: CallFailureKind; tries: number; category?: string; connection?: string } };
   usage: Usage;
 }
 ```
@@ -10183,7 +10287,7 @@ export interface RunShown {
   /** What Lumiverse saved for it where that is not what was released (beyond the prefill in front and a continue's join): the saved text whole, beside `reply`; null where it is the same, or nothing is saved yet. */
   saved: string | null;
   /** Why the reply failed, when it did. */
-  error: { code: "no-reply" | "limit" | "provider" | "stopped" | "failed" | "no-definition" | "no-tags" | "hook" | "resume"; resume?: ResumeRefusal; hook?: string; limit?: LimitHit; detail?: string; agent?: string; text?: string; broke?: { failure: CallFailureKind; tries: number; category?: string; connection?: string } } | null;
+  error: { code: "no-reply" | "limit" | "provider" | "stopped" | "failed" | "no-definition" | "no-tags" | "hook" | "resume" | "closed"; resume?: ResumeRefusal; hook?: string; limit?: LimitHit; detail?: string; agent?: string; text?: string; broke?: { failure: CallFailureKind; tries: number; category?: string; connection?: string } } | null;
   /** What stopped it where it stood; null for neither a limit nor the hold. */
   stoppedBy: StoppedBy | null;
   /** What went out as its reply is the Author's last plain text, sent by the setting `reply.lastText` in place of the error line. */
@@ -10199,10 +10303,10 @@ export interface RunShown {
 
 ### `RunSource`
 
-Where one of what an agent runs on comes from: its own setting (`agents.<definition>.connection`, `.model` or `.effort`, at the nearest level that sets it); the profile in force, by the row of its table that named it (`profiles.<profile>.<selector>`, the selector a definition's name, `lane:<lane>`, `tier:<tier>` or `*`); its connection's effort setting (`connections.<connection>.effort`, effort only); its definition's header; the user's default connection (connection only); the connection's own model or effort; or the provider's own (effort only).
+Where one of what an agent runs on comes from: a connection given outright; a key of the agent's files; a profile; its connection's effort setting; its own setting or definition header; the user's default connection; the connection's own model or effort; or the provider's own.
 
 ```ts
-export type RunSource = { by: "setting" } | { by: "profile"; profile: string; selector: string } | { by: "connection-setting" } | { by: "definition" } | { by: "default" } | { by: "connection" } | { by: "provider" };
+export type RunSource = { by: "given" } | { by: "key"; source: DefinitionKeySource; ours: boolean } | { by: "setting" } | { by: "profile"; profile: string; selector: string; section?: string; path?: string; line?: number } | { by: "connection-setting" } | { by: "definition" } | { by: "default" } | { by: "connection" } | { by: "provider" };
 ```
 
 ### `RunUsage`
@@ -10257,6 +10361,22 @@ export interface Scope {
   chat: string;
   session: string;
   turn?: string;
+}
+```
+
+### `SeatUnkept`
+
+Why a session's database could not be opened or carried, as a code and its data.
+
+```ts
+export interface SeatUnkept {
+  code: "seat_copy_failed" | "seat_behind" | "seat_migration_refused" | "seat_unopened" | "seat_uncarried" | "seat_changed_in_copy" | "seat_carry_pending" | "seat_held" | "seat_carried_in_part";
+  path?: string;
+  to?: string;
+  version?: number;
+  current?: number;
+  cause?: string;
+  lines?: { [key: string]: number };
 }
 ```
 
@@ -10480,6 +10600,7 @@ export interface SessionShown {
   closedHow?: "user" | "turn" | "host" | "run" | "job";
   from?: { chat: string; session: string; turn: string };
   live?: true;
+  unkept?: SeatUnkept;
   turns: number;
   compactAsked?: true;
   held?: { hook: string; reason: string };
@@ -10513,11 +10634,11 @@ export interface SessionUncompactAsk {
 
 ### `SetFor`
 
-What a setting set for one connection, one agent, one row of a profile or one standing session at a time is set for here: a connection, an agent definition, a profile's row or a session; the name, id or key its key writes (a profile's row: the profile and the selector, joined by a dot; a session: its key, `character:<id>` or `ensemble:<key>`); the name the page shows; whether one is in force now by that name (a profile's row: its selector is `*` or a definition in force; a session: always, since one is listed only where a file sets it); and, for a key with more than one name, each name in turn (the profile, then the selector).
+What a setting set for one connection, one agent, one row of a profile, one standing session or one tool at a time is set for here: a connection, an agent definition, a profile's row, a session or a tool; the name, id or key its key writes; the name the page shows; whether one is in force now by that name; and, for a key with more than one name, each name in turn.
 
 ```ts
 export interface SetFor {
-  kind: "connection" | "definition" | "profile" | "standing";
+  kind: "connection" | "definition" | "profile" | "standing" | "tool";
   key: string;
   name: string;
   known: boolean;
@@ -10624,6 +10745,8 @@ export interface SettingView {
   takes: Takes;
   /** What it takes, in words. */
   takesWords: string;
+  /** Plain-word labels for each choice of a oneOf setting, by value. */
+  values?: { [key: string]: string };
   /** What no value means, where the default is none or `~` may be set. */
   none: string | null;
   /** What holds where no level sets it, where that is not what `~` means: a definition's own value for one set per agent. */
@@ -10712,12 +10835,14 @@ export interface SheetSettingsEdited {
 
 ### `SignInStart`
 
-A sign-in started: its flow, to finish with what the user pastes back or to cancel; the address the user opens to sign in; and what to know first.
+A sign-in started: its flow, the address the user opens to sign in, what he pastes back (or null when the flow finishes by itself), any device code to enter, and what to know first.
 
 ```ts
 export interface SignInStart {
   flow: string;
   url: string;
+  paste: "code" | "address" | null;
+  code?: string;
   note: string;
 }
 ```
@@ -10728,7 +10853,7 @@ Where a provider's sign-in stands: signed in or not, until when its token holds 
 
 ```ts
 export interface SignInState {
-  provider: "anthropic" | "openai";
+  provider: string;
   signedIn: boolean;
   until: number | null;
   flow: string | null;
@@ -10974,6 +11099,8 @@ export interface StandingShown {
   /** Words no stretch took that stand on the chat's line at its head. */
   waiting: { words: number; payloads: number };
   live?: true;
+  /** The last open of its database that failed, as the code and its data. */
+  unkept?: SeatUnkept;
   /** Where it works now: the run its stretch counts to, its agent there, and whether it works, waits, listens or is held. */
   atWork?: { run: string; key: string; agent: string; agentLane?: string; tier?: string; state: "working" | "waiting" | "listening" | "paused"; stretch: string; since: number };
 }
@@ -11792,7 +11919,7 @@ export interface ToolCallView {
 
 ### `ToolResult`
 
-A tool's answer: what the model is shown, whether it failed, what it reports beyond it, its marks, data for the live view, and the path of the file that holds it whole where one does.
+A tool's answer: what the model is shown, whether it failed, what it reports beyond it, its marks, data for the live view, structured data for code mode, the path of the file that holds it whole where one does, and whether it was cut without being kept.
 
 ```ts
 export interface ToolResult {
@@ -11801,7 +11928,9 @@ export interface ToolResult {
   reports?: string[];
   marks?: string[];
   details?: JsonValue;
+  data?: JsonValue;
   kept?: string;
+  notKept?: true;
 }
 ```
 
@@ -11834,7 +11963,7 @@ export interface TraceDelta {
 What RPH did; each kind's fields are the facts of it.
 
 ```ts
-export type TraceEvent = { kind: "run_started"; run: "turn" | "job" | "talk" | "stretch"; turn?: TurnKind; lead: string; resumes?: { after: HaltCause; from?: number } } | { kind: "resumed"; run: "turn" | "job" | "talk"; agents: string[]; after: "restart" | "failed" | "stopped" | "limit" | "cancelled"; changed?: { connection?: string; model?: string; effort?: Effort }; back?: { call: number; writes: number }; whole?: false } | { kind: "agent_started"; definition: string; connection: string; model: string; effort?: Effort; set?: Effort; session: string; given: string[]; tools?: { tokens: number; most: number }; judges?: { rule: string; agent: string }; operation?: AgentOperation; for?: string; sent?: SentItem[]; api?: string; resumed?: true } | { kind: "tool_unheld"; tool: string; definition: string; reason: "unregistered" | "shadowed" | "withdrawn" } | { kind: "intent_began" } | { kind: "intent"; text: string } | { kind: "call_started"; call: number; connection: string; model: string; sampling?: Sampling; maxTokens?: number; messages: number; tools: number; request?: string; toolTokens?: number; openingTokens?: number; parts?: RequestPart[]; sinceLast?: number } | { kind: "call_ended"; call: number; model: string; text: string; thinking?: string; toolCalls: ToolCallView[]; stop: string; usage: Usage; ms: number; error?: string; cache?: CallCache } | { kind: "call_failed"; call: number; failure: CallFailureKind; words: string; at: CallBreakPoint; status?: number; tries: number; retries: number; retried: boolean; wait?: number; asked?: number; category?: string; kept?: string } | { kind: "call_fallback"; call: number; failure: CallFailureKind; from: { connection: string; model: string }; to?: { connection: string; model: string }; error?: string } | { kind: "connection_wait"; connection: string; for: "minute" | "place"; ms?: number } | { kind: "waiting"; for: "tool" | "agent"; callId: string; tool: string; ms?: number } | { kind: "connection_stand_in"; named: string; used: string } | { kind: "effort_lowered"; connection: string; model: string; asked: Effort; sent: Effort } | { kind: "warm_unmade"; why: "unreplayable" } | { kind: "tool_started"; callId: string; tool: string; args: JsonValue; via?: "tool_use" } | { kind: "tool_update"; callId: string; tool: string; partial: ToolResult } | { kind: "tool_ended"; callId: string; tool: string; result: ToolResult; clean: boolean; endedRun: boolean; ms: number; permission?: CallPermission; refused?: CallRefusal } | { kind: "rule_fired"; firing: RuleFiring } | { kind: "rule_failed"; rule: string; path: string; why: "time"; length: number } | { kind: "rule_failed"; rule: string; path: string; why: "command"; detail: string } | { kind: "rule_failed"; rule: string; path: string; why: "judge"; detail: string } | { kind: "rule_waiting"; rule: string; path: string; thing: { kind: "hook" | "rule-command" | "command-tool" | "mcp-server" | "http-tool" | "connection"; name: string; target: string }; state: "waiting" | "off" } | { kind: "hook"; hook: string; on: HookEvent; outcome: "ok" | "added" | "changed" | "blocked" | "failed" | "timed-out"; ms: number; callId?: string; text?: string } | { kind: "approval_asked"; callId: string; tool: string; lane: string } | { kind: "approval_answered"; callId: string; tool: string; lane: string; answer: { go: true } | { go: false; reason?: string } } | { kind: "prompt_notices"; notices: PromptNotice[]; pictures?: { message: number; count: number }[] } | { kind: "todo"; items: { text: string; done: boolean }[] } | { kind: "workflow"; workflow: string; by: "chosen" | "situation"; phase?: string; situations?: string[]; skills?: string[] } | { kind: "limit"; hit: LimitHit } | { kind: "paused"; call: number } | { kind: "resumed"; call: number; ms: number } | { kind: "said"; call: number; text: string } | { kind: "released"; release: Release } | { kind: "reply_part"; part: string; order: number; op: "written" | "rewritten" | "edited"; by: AgentRef; callId: string; length: number; file?: string } | { kind: "progress_missing"; time: number } | { kind: "compacted"; session: string; reason: "would-not-fit" | "refused" | "asked" | "fold"; of: "turns" | "run"; before: number; after: number; keptTurns?: number } | { kind: "window"; action: "let_go" | "note" | "restore" | "handoff" | "replaced"; items: { id: string; tokens: number }[]; sparedTokens: number; costTokens: number } | { kind: "session"; session: string; change: "opened" | "closed" | "forked" | "reopened" | "unreadable"; from?: string; turn?: string; by?: "user"; reason?: string; key?: string } | { kind: "job"; job: JobView } | { kind: "agent_ended"; status: "done" | "asked" | "limit" | "stopped" | "failed"; limit?: LimitHit; usage: Usage } | { kind: "stretch_began"; stretch: StretchBegan } | { kind: "spoke"; to: string; window?: true; text: string; attach?: string[]; wait: boolean; wake: boolean; urgent: boolean; callId?: string; from?: "owner" } | { kind: "heard"; item: string; from: string; text: string; wake: boolean; urgent: boolean; window?: string; taken: "start" | "request" | "listen" } | { kind: "window_changed"; window: string; life: WindowLife; op: "made" | "opened" | "closed" | "wrote" | "edited" | "locked" | "amended" | "said" | "members"; part?: string; version?: number; reason?: string; length?: number; file?: string; members?: { added?: ({ who: string; as: "owner" | "writer" | "reader" })[]; removed?: string[] }; by?: "owner"; callId?: string } | { kind: "run_ended"; outcome: RunOutcome };
+export type TraceEvent = { kind: "run_started"; run: "turn" | "job" | "talk" | "stretch"; turn?: TurnKind; lead: string; resumes?: { after: HaltCause; from?: number } } | { kind: "resumed"; run: "turn" | "job" | "talk"; agents: string[]; after: "restart" | "failed" | "stopped" | "limit" | "cancelled"; changed?: { connection?: string; model?: string; effort?: Effort }; back?: { call: number; writes: number }; whole?: false } | { kind: "agent_started"; definition: string; connection: string; model: string; effort?: Effort; set?: Effort; session: string; given: string[]; tools?: { tokens: number; most: number }; judges?: { rule: string; agent: string }; operation?: AgentOperation; for?: string; sent?: SentItem[]; api?: string; resumed?: true } | { kind: "tool_unheld"; tool: string; definition: string; reason: "unregistered" | "shadowed" | "withdrawn" } | { kind: "intent_began" } | { kind: "intent"; text: string } | { kind: "call_started"; call: number; connection: string; model: string; deferred?: true | "15m" | "1h" | "24h"; sampling?: Sampling; maxTokens?: number; messages: number; tools: number; request?: string; toolTokens?: number; openingTokens?: number; parts?: RequestPart[]; sinceLast?: number } | { kind: "call_deferred"; call: number; model: string; pollAt: number; expiresAt?: number } | { kind: "call_deferred_fallback"; call: number; waitedMs: number; reason: "wait" | "expired" } | { kind: "call_ended"; call: number; model: string; text: string; thinking?: string; toolCalls: ToolCallView[]; stop: string; usage: Usage; ms: number; error?: string; cache?: CallCache; parts?: PartSpend[]; answerCost?: number; pastWindow?: true; cutToFit?: true; cutShort?: true; deferred?: { waitedMs: number; billed?: true; fallback?: true } } | { kind: "call_failed"; call: number; failure: CallFailureKind; words: string; at: CallBreakPoint; status?: number; tries: number; retries: number; retried: boolean; wait?: number; asked?: number; category?: string; kept?: string; stop?: string } | { kind: "call_fallback"; call: number; failure: CallFailureKind; from: { connection: string; model: string }; to?: { connection: string; model: string }; error?: string } | { kind: "connection_wait"; connection: string; for: "minute" | "place"; ms?: number } | { kind: "picture_drawn"; callId: string; connection: string; model: string; pictures: number; usage: Usage; ms: number; said?: string; tries: number } | { kind: "picture_kept"; callId: string; kept: { path: string; mimeType: string; bytes: number; width?: number; height?: number; reply: boolean }[]; unkept?: { pictures: number; reason: string } } | { kind: "picture_failed"; callId: string; connection?: string; model?: string; failure: "connection" | "timeout" | "overloaded" | "server" | "other" | "credit" | "key" | "invalid" | "too-long" | "unmade" | "refused" | "restarted" | "draws_none" | "unknown_model" | "takes_no_pictures" | "connection_gone" | "connection_waits" | "secrets_unread" | "no_key" | "no_signin" | "signin_unrenewed" | "signin_store" | "redirected" | "writes_none" | "too_big" | "failed" | "no_picture" | "stopped"; status?: number; said?: string; tries: number; retries: number; retried: boolean; wait?: number; asked?: number; usage?: Usage } | { kind: "waiting"; for: "tool" | "agent"; callId: string; tool: string; ms?: number } | { kind: "connection_stand_in"; named: string; used: string } | { kind: "effort_lowered"; connection: string; model: string; asked: Effort; sent: Effort } | { kind: "warm_unmade"; why: "unreplayable" } | { kind: "warm_judged"; made: boolean; tokens: number; counted: "reported" | "estimated"; warmCost: number; missCost: number; savings: number; least: number } | { kind: "warm_unjudged"; why: "unpriced" } | { kind: "tool_started"; callId: string; tool: string; args: JsonValue; via?: "tool_use" | "codemode" } | { kind: "tool_update"; callId: string; tool: string; partial: ToolResult } | { kind: "tool_ended"; callId: string; tool: string; result: ToolResult; clean: boolean; endedRun: boolean; ms: number; permission?: CallPermission; permissions?: CallPermission[]; refused?: CallRefusal } | { kind: "rule_fired"; firing: RuleFiring } | { kind: "rule_failed"; rule: string; path: string; why: "time"; length: number } | { kind: "rule_failed"; rule: string; path: string; why: "command"; detail: string } | { kind: "rule_failed"; rule: string; path: string; why: "judge"; detail: string } | { kind: "rule_classified"; rule: string; path: string; probability: number; bar: number; fired: boolean } | { kind: "rule_unclassified"; rule: string; path: string; failure: ClassifyFailure } | { kind: "rule_waiting"; rule: string; path: string; thing: { kind: "hook" | "rule-command" | "command-tool" | "mcp-server" | "http-tool" | "mcp-sign-in" | "connection" | "code-mode"; name: string; target: string }; state: "waiting" | "off" } | { kind: "hook"; hook: string; on: HookEvent; outcome: "ok" | "added" | "changed" | "blocked" | "failed" | "timed-out"; ms: number; callId?: string; text?: string } | { kind: "approval_asked"; callId: string; tool: string; lane: string } | { kind: "approval_answered"; callId: string; tool: string; lane: string; answer: { go: true } | { go: false; reason?: string } } | { kind: "prompt_notices"; notices: PromptNotice[]; pictures?: { message: number; count: number }[] } | { kind: "todo"; items: { text: string; done: boolean }[] } | { kind: "workflow"; workflow: string; by: "chosen" | "situation"; phase?: string; situations?: string[]; skills?: string[] } | { kind: "limit"; hit: LimitHit } | { kind: "paused"; call: number } | { kind: "resumed"; call: number; ms: number } | { kind: "said"; call: number; text: string } | { kind: "released"; release: Release } | { kind: "part_released"; part: string; order: number; text: string; beats?: string[]; by?: AgentRef; final: boolean } | { kind: "reply_part"; part: string; order: number; op: "written" | "rewritten" | "edited"; by: AgentRef; callId: string; length: number; file?: string } | { kind: "progress_missing"; time: number } | { kind: "compacted"; session: string; reason: "would-not-fit" | "background" | "refused" | "asked" | "fold"; of: "turns" | "run"; before: number; after: number; keptTurns?: number } | { kind: "compaction_unplaced"; session: string; reason: "background"; of: "turns" | "run"; before: number } | { kind: "window"; action: "let_go" | "note" | "restore" | "handoff" | "replaced" | "rescued"; items: { id: string; tokens: number }[]; sparedTokens: number; costTokens: number } | { kind: "session"; session: string; change: "opened" | "closed" | "forked" | "reopened" | "unreadable"; from?: string; turn?: string; by?: "user"; reason?: string; key?: string } | { kind: "session"; session: string; change: "unkept"; turn?: string; key?: string; code: "seat_copy_failed" | "seat_behind" | "seat_migration_refused" | "seat_unopened" | "seat_uncarried" | "seat_changed_in_copy" | "seat_carry_pending" | "seat_held" | "seat_carried_in_part"; path?: string; to?: string; version?: number; current?: number; cause?: string; lines?: { [key: string]: number } } | { kind: "carry"; root: string; of: number; done: number; bytes: number } | { kind: "job"; job: JobView } | { kind: "agent_ended"; status: "done" | "asked" | "limit" | "stopped" | "failed"; limit?: LimitHit; usage: Usage } | { kind: "stretch_began"; stretch: StretchBegan } | { kind: "spoke"; to: string; window?: true; text: string; attach?: string[]; wait: boolean; wake: boolean; urgent: boolean; callId?: string; from?: "owner" } | { kind: "heard"; item: string; from: string; text: string; wake: boolean; urgent: boolean; window?: string; taken: "start" | "request" | "listen" } | { kind: "window_changed"; window: string; life: WindowLife; op: "made" | "opened" | "closed" | "wrote" | "edited" | "locked" | "amended" | "said" | "members"; part?: string; version?: number; reason?: string; length?: number; file?: string; members?: { added?: ({ who: string; as: "owner" | "writer" | "reader" })[]; removed?: string[] }; by?: "owner"; callId?: string } | { kind: "turn_settled"; turn: string } | { kind: "run_ended"; outcome: RunOutcome };
 ```
 
 ### `TraceRecord`
@@ -12231,7 +12360,7 @@ export interface TurnReply {
   /** The message of the empty reply this turn left in the chat, where it ended before a word of its reply went out and that reply still stands there empty (read from Lumiverse now); null for any other turn. It stays unless the setting lumiverse.reply.removeEmpty takes it away. */
   emptyReply: string | null;
   /** Why its reply failed, when it did: its reply's run's, never a Settle now run's (that one is among its runs). */
-  error: { code: "no-reply" | "limit" | "provider" | "stopped" | "failed" | "no-definition" | "no-tags" | "hook" | "resume"; resume?: ResumeRefusal; hook?: string; limit?: LimitHit; detail?: string; agent?: string; text?: string; broke?: { failure: CallFailureKind; tries: number; category?: string; connection?: string } } | null;
+  error: { code: "no-reply" | "limit" | "provider" | "stopped" | "failed" | "no-definition" | "no-tags" | "hook" | "resume" | "closed"; resume?: ResumeRefusal; hook?: string; limit?: LimitHit; detail?: string; agent?: string; text?: string; broke?: { failure: CallFailureKind; tries: number; category?: string; connection?: string } } | null;
   /** Its runs' events as far as the read reaches, in order: of the run asked for (the turn's first when none), those numbered `from` on; and every record of each run that began after it. */
   trace: TraceRecord[];
   /** The lore of the turn's prompt, by id, as its intake kept it: the entries Lumiverse activated for it (Lumiverse's ids), and the entries its lore map showed the Author (RPE's ids, as the map writes them). */
@@ -12311,7 +12440,7 @@ export interface TurnRunRow {
   kind: TurnRunKind;
   status: TurnState;
   /** Why the reply failed, when it did. */
-  error: { code: "no-reply" | "limit" | "provider" | "stopped" | "failed" | "no-definition" | "no-tags" | "hook" | "resume"; resume?: ResumeRefusal; hook?: string; limit?: LimitHit; detail?: string; agent?: string; text?: string; broke?: { failure: CallFailureKind; tries: number; category?: string; connection?: string } } | null;
+  error: { code: "no-reply" | "limit" | "provider" | "stopped" | "failed" | "no-definition" | "no-tags" | "hook" | "resume" | "closed"; resume?: ResumeRefusal; hook?: string; limit?: LimitHit; detail?: string; agent?: string; text?: string; broke?: { failure: CallFailureKind; tries: number; category?: string; connection?: string } } | null;
   timings: TurnMoments;
   /** What this run alone spent: model calls and tokens. */
   usage: Usage;
@@ -12435,7 +12564,7 @@ export interface UpdateStage {
 
 ### `Usage`
 
-Model calls and their tokens: sent (cached ones included), read from and written to the cache, written, and of those the reasoning.
+Model calls and their tokens: sent (cached ones included), read from and written to the cache, written, and of those the reasoning and picture tokens, their cost in US dollars where priced, and calls whose provider reported no usage.
 
 ```ts
 export interface Usage {
@@ -12445,6 +12574,26 @@ export interface Usage {
   cacheWrite: number;
   output: number;
   reasoning?: number;
+  imageOutput?: number;
+  cost?: UsageCost;
+  estimated?: { calls: number; input: number; output: number };
+}
+```
+
+### `UsageCost`
+
+What model calls cost, in US dollars: tokens sent fresh, written, read from and written to the cache, their total, whether every call was billed by its provider, how many were billed, and how many had no price.
+
+```ts
+export interface UsageCost {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  total: number;
+  totalFromProvider?: true;
+  billed?: number;
+  unpriced?: number;
 }
 ```
 
@@ -12614,7 +12763,7 @@ What an agent did to its own window once (plan 3.2 §7.2), as the trace its fold
 export interface WindowChange {
   /** When, in milliseconds since 1970. */
   at: number;
-  action: "let_go" | "note" | "restore" | "handoff" | "replaced";
+  action: "let_go" | "note" | "restore" | "handoff" | "replaced" | "rescued";
   /** Each thing by its name in the window's ledger, with its size in tokens. */
   items: { id: string; tokens: number }[];
   /** The tokens the change spares on each later call. */

@@ -19,6 +19,7 @@ import { CARRY_MODES, CARRY_WORDS } from "./carry";
 
 const REASON_WORDS: Readonly<Record<NonNullable<CompactionShown["reason"]>, string>> = {
   "would-not-fit": "the next call would not fit the window",
+  background: "a background summary ahead of the window's limit",
   refused: "the provider refused a call as too long",
   asked: "you asked for it",
   fold: "records past their share were folded",

@@ -50,6 +50,7 @@ async function resumingBed(options: Omit<TurnBedOptions, "resumes">): Promise<{ 
         lead: { definition: "author", connection: CONNECTION, model: "rpe" },
         points: [{ call: 1, at: Date.now(), tools: ["world_query"] }],
         whole: true,
+        parked: false,
       };
       return turn;
     },

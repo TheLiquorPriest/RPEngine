@@ -27,7 +27,7 @@ export function WaitingSection(props: { switches: readonly SwitchEntry[] | null;
           {[...switches]
             .sort((a, b) => Number(b.state === "waiting") - Number(a.state === "waiting") || a.name.localeCompare(b.name))
             .map((s) => (
-              <li key={`${s.user}:${s.name}`} class="lre-stack rpe-entry" data-switch={s.name}>
+              <li key={`${s.user}:${s.kind}:${s.name}:${s.what}`} class="lre-stack rpe-entry" data-switch={s.name}>
                 <p class="rpe-line">
                   <strong>{s.name}</strong> <Badge tone={s.state === "waiting" ? "warn" : s.state === "on" ? "pos" : undefined}>{STATE_WORDS[s.state]}</Badge>
                 </p>

@@ -164,18 +164,26 @@ const auth = shape.named("ConnectionAuth", "How a connection signs its calls: wi
 const effort = shape.named("Effort", "How hard a model reasons on a call.", shape.oneOf("off", "minimal", "low", "medium", "high", "xhigh", "max"));
 const limitsEntry = shape.named(
   "ModelLimitsEntry",
-  "A model's figures as entered or reported: its context window and its longest answer, in tokens, and whether it takes pictures, audio and video.",
-  shape.object({ contextWindow: opt(N), maxTokens: opt(N), pictures: opt(shape.yesNo()), audio: opt(shape.yesNo()), video: opt(shape.yesNo()) }),
+  "A model's figures as entered or reported: its context window and its longest answer, in tokens, whether it takes pictures, audio and video, and its price.",
+  shape.object({
+    contextWindow: opt(N),
+    maxTokens: opt(N),
+    pictures: opt(shape.yesNo()),
+    audio: opt(shape.yesNo()),
+    video: opt(shape.yesNo()),
+    cost: opt(shape.object({ input: N, output: N, cacheRead: opt(N), cacheWrite: opt(N) })),
+  }),
 );
-const figureFrom = shape.oneOf("user", "pi", "connection");
+const figureFrom = shape.oneOf("user", "pi", "earlier", "connection");
 const limit = shape.named("ModelLimit", "One limit of a model, in tokens, and where it came from.", shape.object({ tokens: N, from: figureFrom }));
 const pictures = shape.named("ModelPictures", "Whether a model takes pictures, and where that came from.", shape.object({ takes: shape.yesNo(), from: figureFrom }));
 const media = shape.named("ModelMedia", "Whether a model takes audio, or video, and where that came from: pi's catalogue says neither, so the user's entry or the connection's server.", shape.object({ takes: shape.yesNo(), from: shape.oneOf("user", "connection") }));
+const modelCost = shape.named("ModelCost", "A model's price in US dollars per million tokens, and where it came from.", shape.object({ input: N, output: N, cacheRead: N, cacheWrite: N, from: figureFrom }));
 const figure = shape.named("ModelFigure", "A figure of a model the Connections page asks for where nobody has given it.", shape.oneOf("contextWindow", "maxTokens", "pictures"));
 const limits = shape.named(
   "ModelLimits",
-  "A model's limits as RPH uses them, each found on its own: the user's entry, else pi's catalog, else what the connection's server reported; null where nobody knows it; whether it takes audio and video, the user's entry else the server's report, never asked for (a request passed through that carries one the model is said to take none of is refused); and the figures nobody has given, in the order the page asks for them.",
-  shape.object({ contextWindow: shape.nullable(limit), maxTokens: shape.nullable(limit), pictures: shape.nullable(pictures), audio: shape.nullable(media), video: shape.nullable(media), asked: shape.list(figure) }),
+  "A model's limits as RPH uses them, each found on its own: the user's entry, else pi's catalog, else an earlier catalog, else what the connection's server reported; null where nobody knows it; whether it takes audio and video; its price; and the figures nobody has given, in the order the page asks for them.",
+  shape.object({ contextWindow: shape.nullable(limit), maxTokens: shape.nullable(limit), pictures: shape.nullable(pictures), audio: shape.nullable(media), video: shape.nullable(media), cost: shape.nullable(modelCost), asked: shape.list(figure) }),
 );
 /** A connection as the layer shows it, but for its key. */
 const viewFields = {
@@ -185,6 +193,7 @@ const viewFields = {
   auth,
   baseUrl: opt(T, "Where its calls go instead of the provider's own address."),
   api: opt(T, "The API a compatible server speaks, where it may speak more than one."),
+  settings: opt(shape.record(T), "Non-secret values its provider asks beside its key, by name."),
   model: opt(T, "Its model, for an agent whose definition names none."),
   effort: opt(effort, "Its own effort, for an agent that names none."),
   serialTools: opt(shape.literal(true), "It takes one tool call per answer."),
@@ -196,7 +205,28 @@ const viewFields = {
   default: shape.yesNo(),
   signedIn: opt(shape.yesNo(), "For a connection that signs in: whether the sign-in holds."),
 } as const;
-const providers = { default: shape.nullable(T), providers: shape.list(shape.named("ProviderOffer", "A provider the Connections page offers, how its connections may sign their calls, the APIs it speaks, whether a connection of it must give its address, and whether it makes embeddings (for a connection that signs with a key or with nothing; one signed in makes none).", shape.object({ id: T, name: T, auth: shape.list(auth), apis: shape.list(T), needsBaseUrl: shape.yesNo(), embeds: shape.yesNo() }))) } as const;
+const providerSetting = shape.named("ProviderSetting", "A non-secret value a provider asks beside a key.", shape.object({ name: T, label: T, about: opt(T) }));
+const providers = {
+  default: shape.nullable(T),
+  providers: shape.list(
+    shape.named(
+      "ProviderOffer",
+      "A provider the Connections page offers, how its connections may sign their calls, the APIs it speaks, whether a connection of it must give its address, what it can do (embed, draw, classify, write), and any extra settings it asks beside a key.",
+      shape.object({
+        id: T,
+        name: T,
+        auth: shape.list(auth),
+        apis: shape.list(T),
+        needsBaseUrl: shape.yesNo(),
+        embeds: shape.yesNo(),
+        draws: shape.yesNo(),
+        classifies: shape.yesNo(),
+        writes: shape.yesNo(),
+        settings: shape.list(providerSetting),
+      }),
+    ),
+  ),
+} as const;
 const tested = { ok: { ok: shape.literal(true), ms: N, model: T }, failed: { ok: shape.literal(false), ms: N, error: T } } as const;
 const connectionView = shape.object({ ...viewFields, key: shape.nullable(shape.object({ set: shape.yesNo(), waiting: shape.yesNo() })) });
 const connectionInput = shape.named(
@@ -209,6 +239,7 @@ const connectionInput = shape.named(
     auth,
     baseUrl: opt(shape.nullable(T)),
     api: opt(shape.nullable(T)),
+    settings: opt(shape.nullable(shape.record(T))),
     model: opt(shape.nullable(T)),
     effort: opt(shape.nullable(effort)),
     headers: opt(shape.nullable(shape.record(shape.nullable(T))), "Exactly these headers, a text setting a value and null keeping the stored one; null takes them all away."),
@@ -304,23 +335,25 @@ async function layer<T>(call: () => Promise<T>): Promise<T> {
 // and how the sign-in stands.
 const signInStart = shape.named(
   "SignInStart",
-  "A sign-in started: its flow, to finish with what the user pastes back or to cancel; the address the user opens to sign in; and what to know first.",
-  shape.object({ flow: T, url: T, note: T }),
+  "A sign-in started: its flow, the address the user opens to sign in, what he pastes back (or null when the flow finishes by itself), any device code to enter, and what to know first.",
+  shape.object({ flow: T, url: T, paste: shape.nullable(shape.oneOf("code", "address")), code: opt(T), note: T }),
 );
 const signInState = shape.named(
   "SignInState",
   "Where a provider's sign-in stands: signed in or not, until when its token holds (RPH renews it when a call needs it), the flow open for it, and why its last flow ended without signing in.",
-  shape.object({ provider: shape.oneOf("anthropic", "openai"), signedIn: shape.yesNo(), until: shape.nullable(N), flow: shape.nullable(T), ended: shape.nullable(T) }),
+  shape.object({ provider: T, signedIn: shape.yesNo(), until: shape.nullable(N), flow: shape.nullable(T), ended: shape.nullable(T) }),
 );
 type StartMirrored = Holds<Exactly<Infer<typeof signInStart>, SignInStart>>;
 type StateMirrored = Holds<Exactly<Infer<typeof signInState>, SignInState>>;
 
 /** The provider a connection signs in to; refused for a connection that does not sign in, or whose provider has no sign-in. */
 async function signInProvider(api: ConnectionsApi, user: string, id: string): Promise<SignInProvider> {
-  const connection = (await api.list(user)).connections.find((c) => c.id === id);
+  const list = await api.list(user);
+  const connection = list.connections.find((c) => c.id === id);
   if (connection === undefined) throw new RouteError(404, `There is no connection ${id}.`);
   if (connection.auth !== "signin") throw new RouteError(400, `The connection ${connection.name} does not sign in to its provider: set it to sign in first.`);
-  if (connection.provider !== "anthropic" && connection.provider !== "openai") throw new RouteError(400, `${connection.name}'s provider, ${connection.provider}, has no sign-in; Anthropic and OpenAI have.`);
+  const offer = list.providers.find((p) => p.id === connection.provider);
+  if (offer === undefined || !offer.auth.includes("signin")) throw new RouteError(400, `${connection.name}'s provider, ${connection.provider}, has no sign-in.`);
   return connection.provider;
 }
 
@@ -337,6 +370,7 @@ function inputOf(view: ConnectionView, set: { name?: string; model?: string | nu
     auth: view.auth,
     ...(view.baseUrl === undefined ? {} : { baseUrl: view.baseUrl }),
     ...(view.api === undefined ? {} : { api: view.api }),
+    ...(view.settings === undefined ? {} : { settings: view.settings }),
     ...(model === undefined ? {} : { model }),
     ...(view.effort === undefined ? {} : { effort: view.effort }),
     ...(view.serialTools === undefined ? {} : { serialTools: view.serialTools }),

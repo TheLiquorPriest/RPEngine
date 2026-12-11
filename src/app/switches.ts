@@ -94,20 +94,25 @@ export function namedKey(kind: string, name: string): string {
  * by this RPE's files. Where the files were not looked at (`named` null), everything the registry holds is listed.
  */
 export function isNamed(row: Pick<SwitchEntry, "user" | "kind" | "name">, named: NamedNow | null): boolean {
-  return named === null || row.user !== named.user || row.kind === "connection" || named.names.has(namedKey(row.kind, row.name));
+  return named === null || row.user !== named.user || row.kind === "connection" || row.kind === "code-mode" || row.kind === "mcp-sign-in" || named.names.has(namedKey(row.kind, row.name));
+}
+
+/** How two listed rows are kept apart: a server's sign-in origins (`mcp-sign-in`) stand beside the server itself and beside each other. */
+function listedKey(row: Pick<SwitchEntry, "kind" | "name" | "what">): string {
+  return row.kind === "mcp-sign-in" ? `${row.kind}\n${row.name}\n${row.what}` : `${row.kind}\n${row.name}`;
 }
 
 /** Each name's newest definition listed for `user`, by name, those the files name now (every one where `named` is null). */
 export function listSwitches(db: Database, user: string, named: NamedNow | null = null): SwitchEntry[] {
   const newest = new Map<string, SwitchEntry>();
-  for (const row of db.query<SwitchEntry, [string]>("SELECT user, name, kind, what, state, listed, changed FROM switch WHERE user = ? ORDER BY name, listed, rowid").all(user)) newest.set(row.name, row);
+  for (const row of db.query<SwitchEntry, [string]>("SELECT user, name, kind, what, state, listed, changed FROM switch WHERE user = ? ORDER BY name, listed, rowid").all(user)) newest.set(listedKey(row), row);
   return [...newest.values()].filter((row) => isNamed(row, named));
 }
 
 /** Each user's own: every name's newest definition for each user the registry lists a thing for, by user and name, those the files name now (every one where `named` is null). */
 export function listAllSwitches(db: Database, named: NamedNow | null = null): SwitchEntry[] {
   const newest = new Map<string, SwitchEntry>();
-  for (const row of db.query<SwitchEntry, []>("SELECT user, name, kind, what, state, listed, changed FROM switch ORDER BY user, name, listed, rowid").all()) newest.set(JSON.stringify([row.user, row.name]), row);
+  for (const row of db.query<SwitchEntry, []>("SELECT user, name, kind, what, state, listed, changed FROM switch ORDER BY user, name, listed, rowid").all()) newest.set(JSON.stringify([row.user, listedKey(row)]), row);
   return [...newest.values()].filter((row) => isNamed(row, named));
 }
 

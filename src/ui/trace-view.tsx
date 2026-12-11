@@ -77,10 +77,10 @@ export function releasedPartsWords(release: { parts?: readonly string[] }): stri
   return release.parts === undefined || release.parts.length === 0 ? "" : `, as its parts in order: ${release.parts.map((part) => `“${part}”`).join(", ")}`;
 }
 
-const COMPACTED_WORDS: Readonly<Record<EventOf<"compacted">["reason"], string>> = { "would-not-fit": "it would not have fit", refused: "the model refused it", asked: "asked for", fold: "its records passed their size" };
+const COMPACTED_WORDS: Readonly<Record<EventOf<"compacted">["reason"], string>> = { "would-not-fit": "it would not have fit", background: "a background summary ahead of the limit", refused: "the model refused it", asked: "asked for", fold: "its records passed their size" };
 
 /** What an agent did to its own window, in words, before the things it touched. */
-const WINDOW_WORDS: Readonly<Record<EventOf<"window">["action"], string>> = { let_go: "Let go of", note: "Put its own note in place of", restore: "Brought back", handoff: "Went on in a fresh window with", replaced: "A newer copy took the place of" };
+const WINDOW_WORDS: Readonly<Record<EventOf<"window">["action"], string>> = { let_go: "Let go of", note: "Put its own note in place of", restore: "Brought back", handoff: "Went on in a fresh window with", replaced: "A newer copy took the place of", rescued: "Shortened to fit the window:" };
 
 const UNHELD_WORDS: Readonly<Record<EventOf<"tool_unheld">["reason"], string>> = { unregistered: "its definition lists it, and nobody registered it", shadowed: "a host's tool took a name of the harness's own and was left out", withdrawn: "the host withdrew it since the session opened, and it answers that it is gone" };
 
@@ -155,6 +155,7 @@ const REPLY_ERROR_WORDS: Readonly<Record<ReplyError["code"], string>> = {
   "no-tags": "The connection's replies are marked by tags, and no reply contract in force names them.",
   hook: "A hook of yours stopped the reply.",
   resume: "Going on with the turn was refused.",
+  closed: "RPE stopped in order while the run worked.",
 };
 
 /** Why going on with a turn was refused (`ResumeRefusal`), in words. */
@@ -186,6 +187,7 @@ const FAILURE_WORDS: Readonly<Record<EventOf<"call_failed">["failure"], string>>
   "too-long": "the prompt was too long for the model",
   unmade: "it was never sent",
   refused: "the provider refused the request under its own policy",
+  restarted: "RPE stopped while the call was in flight",
 };
 
 /** Where in a model call it broke, in words. */
@@ -549,6 +551,7 @@ function CallView(props: { step: CallStep; open: boolean; now: number }) {
         <Icon name="sparkle" size={16} />
         <span class="rpe-step-title">Model call {step.call}</span>
         <Badge>{answer?.model ?? step.sent.model}</Badge>
+        {answer?.stop === "resending" || answer?.cutToFit === true ? <Badge tone="warn">resent smaller</Badge> : null}
         <span class="rpe-meta lre-num">
           {counted(step.sent.messages, "message")} · {counted(step.sent.tools, "tool")}
           {answer === null
@@ -558,7 +561,11 @@ function CallView(props: { step: CallStep; open: boolean; now: number }) {
             : ` · ${duration(answer.ms)} · ${tokenWords(answer.usage)} · ${answer.stop}`}
         </span>
       </div>
-      {answer?.error === undefined ? null : <p class="lre-neg rpe-line">{answer.error}</p>}
+      {answer?.stop === "resending" || answer?.cutToFit === true ? (
+        <p class="rpe-meta">The provider cut the request to fit its window with nothing written: this try was made again smaller.</p>
+      ) : answer?.error === undefined ? null : (
+        <p class="lre-neg rpe-line">{answer.error}</p>
+      )}
       {/* Thinking shows as it arrives, and stays open on an agent's latest call. */}
       {thinking === "" ? null : (
         <Disclosure summary="Thinking" defaultOpen={answer === null || props.open}>
@@ -591,7 +598,7 @@ function ToolView(props: { step: ToolStep; run: RunNode; now: number; depth: num
       <div class="rpe-step-head">
         <Icon name="wrench" size={16} />
         <span class="rpe-step-title">{step.started.tool}</span>
-        {step.started.via === undefined ? null : <Badge>through {step.started.via}</Badge>}
+        {step.started.via === undefined ? null : <Badge>{step.started.via === "codemode" ? "from a script (code mode)" : `through ${step.started.via}`}</Badge>}
         {ended === null ? <Badge tone="accent">running</Badge> : result?.error === true ? <Badge tone="neg">failed</Badge> : ended.clean ? <Badge tone="pos">clean</Badge> : <Badge tone="warn">with reports</Badge>}
         {ended?.endedRun === true ? <Badge>ended the run</Badge> : null}
         <span class="rpe-meta lre-num">{ended === null ? `for ${duration(props.now - step.at)}` : duration(ended.ms)}</span>
@@ -815,7 +822,32 @@ export function NoteView(props: { step: NoteStep; notices: NoticeLines }) {
         />
       );
     case "session":
+      if (event.change === "unkept") {
+        const why =
+          event.code === "seat_copy_failed"
+            ? `its database copy could not be made${event.to === undefined ? "" : ` to ${event.to}`}${event.cause === undefined ? "" : `: ${event.cause}`}`
+            : event.code === "seat_behind"
+              ? `its database is at schema ${event.version ?? "?"} (current ${event.current ?? "?"}) and this process reads alone`
+              : event.code === "seat_migration_refused"
+                ? `its database migration was refused${event.cause === undefined ? "" : `: ${event.cause}`}`
+                : event.code === "seat_unopened"
+                  ? `its database could not be opened${event.cause === undefined ? "" : `: ${event.cause}`}`
+                  : event.code === "seat_uncarried"
+                    ? `an earlier build's database could not be carried into the chat's database${event.cause === undefined ? "" : `: ${event.cause}`}`
+                    : event.code === "seat_changed_in_copy"
+                      ? "an earlier build's database changed while it was being copied into the chat's database"
+                      : event.code === "seat_carried_in_part"
+                        ? "an earlier build's database was written again after carry; its new lines were carried in part"
+                        : event.code === "seat_carry_pending"
+                          ? "an earlier build's database waits for a writing host to carry it into the chat's database"
+                          : `another process holds the database${event.path === undefined ? "" : ` (${event.path})`}`;
+        return <NoteHead icon="alert" title={`Session ${event.session}${event.key === undefined ? "" : ` (${event.key})`} unkept: ${why}`} />;
+      }
       return <NoteHead icon="book" title={`Session ${event.session}${event.key === undefined ? "" : ` (${event.key})`} ${event.change}${event.from === undefined ? "" : ` from ${event.from}`}${event.turn === undefined ? "" : `, for turn ${event.turn}`}${event.by === undefined ? "" : ", by your press"}${event.reason === undefined ? "" : `: ${event.reason}`}`} />;
+    case "carry":
+      return <NoteHead icon="route" title={`Carried earlier database of session ${event.root} (${event.done} of ${event.of}, ${num(event.bytes)} bytes)`} />;
+    case "turn_settled":
+      return <NoteHead icon="check" title={`Every piece of work for turn ${event.turn} has ended`} />;
     case "tool_unheld":
       return <NoteHead icon="alert" title={`Tool ${event.tool} of ${event.definition}: ${UNHELD_WORDS[event.reason]}`} />;
     case "rule_failed":

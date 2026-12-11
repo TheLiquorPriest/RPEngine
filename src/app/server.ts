@@ -24,6 +24,7 @@ import type { BunRequest, Server } from "bun";
 import { createHmac, randomBytes } from "node:crypto";
 import { chmodSync, lstatSync, rmSync } from "node:fs";
 import type { Log } from "rp-harness/contract";
+import { HarnessClosed } from "rp-harness/helpers";
 import type { JsonValue } from "../shared/json";
 import { isRecord } from "../shared/json";
 import type { Auth } from "./auth";
@@ -373,6 +374,7 @@ export function startServer(parts: ServerParts): RunningServer {
   const failure = (error: unknown, path: string, at: string, area: string): Response => {
     if (error instanceof RouteError) return refusal(path, error.status, error.message, undefined, error.fields);
     if (error instanceof AuthRefused) return refusal(path, error.status, error.message);
+    if (error instanceof HarnessClosed) return refusal(path, 503, "RPE is stopping in order: try again once it has started again.");
     // A turn joined to another is a fact about the turn: the one answer for it, whichever route and whichever area's code threw it, logging no failure.
     const joined = joinedOf(error);
     if (joined !== null) return Response.json({ joined } satisfies JoinedAnswer, { status: JOINED_STATUS, headers: { "cache-control": "no-store" } });

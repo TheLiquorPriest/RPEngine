@@ -9,6 +9,16 @@ moves:
     to: workflows/swipe.md
   - from: DELETE.md
     to: workflows/delete.md
+  # The consent rule, withdrawn for the improvising rule, under the name each stands in place of.
+  - from: .rules/consent.md
+    to: .rules/improvising.md
+  - from: .rules/character/consent.md
+    to: .rules/character/improvising.md
+  - from: .rules/assistant/consent.md
+    to: .rules/assistant/improvising.md
+  # The campfire, which became the table: its full form, its short form and a large table.
+  - from: .skills/campfire/SKILL.md
+    to: .skills/table/SKILL.md
 
 # splits: files whose parts moved to other files. The update list says where each part went; a user's
 # own copy is never carried.
@@ -21,7 +31,57 @@ splits:
   - from: workflows/assisted.md
     into: [workflows/scene.md, workflows/ruling.md]
   - from: workflows/full.md
-    into: [workflows/production.md, workflows/skip.md, .skills/campfire/SKILL.md]
-  # Running a moment at the table, withdrawn for the campfire, where the characters' own sessions play it.
+    into: [workflows/production.md, workflows/skip.md, .skills/table/SKILL.md]
+  # Running a moment at the table, withdrawn for the table skill, where the people's own sessions play it.
   - from: .skills/sandbox/SKILL.md
-    into: [.skills/campfire/SKILL.md, .skills/outline/SKILL.md]
+    into: [.skills/table/SKILL.md, .skills/outline/SKILL.md]
+  # The reminder for writes that name no source, withdrawn with the consent rule.
+  - from: .rules/unsourced.md
+    into: [.rules/improvising.md]
+  # The three reminders of a window's size, withdrawn for the one that tells a session its size at the size its own files name.
+  - from: .rules/window-open.md
+    into: [.rules/window-size.md]
+  - from: .rules/window-heavy.md
+    into: [.rules/window-size.md]
+  - from: .rules/window-working.md
+    into: [.rules/window-size.md]
+
+# names: names of ours that changed and are not files. A name on the left, wherever a file of the
+# user's holds it (a key of an agent's files, a rule's `agents:`, a setting, a whole-file definition
+# kept from an earlier build), is read as the name on the right. Nothing of the user's is rewritten
+# before they say so.
+names:
+  definitions:
+    author-assistant: co-writer
+    gm-assistant: co-gm
+  skills:
+    campfire: table
+  # A shared window by its old name or pattern, and the pattern it is read as.
+  windows:
+    campfire: "play/*"
+    "campfire/*": "play/*"
+    "offscreen/*": "play/*"
+    scene: sandbox
+  # A tool that moved to another family of tools, and the family it is in now. No family was renamed.
+  tool-families:
+    turns_list: turn-reads
+    turn_read: turn-reads
+    turn_file_read: turn-reads
+    runs_list: turn-reads
+    sessions_list: turn-reads
+    session_read: turn-reads
+  # A source's kind, as a record holds it and as a call sends it.
+  sources:
+    invented: improvised
+  # An argument of a tool, read under its old name.
+  arguments:
+    "world_apply.move.near": beside
+    "world_apply.place.near": beside
+    "map_place.pieces.near": beside
+
+# added: the tools and the families of tools that this build adds. A definition a user keeps whole
+# from an earlier build was written before they existed, so none of them reaches it unless its own
+# `tools:` names it, or a `tools.yml` of the user's at that file's level or nearer does.
+added:
+  tools: [books_check, calc, cast_known, cast_prepare, cast_weigh, definition_split, file_updates_apply_all, friction, look, money_journal, money_move, order, place_build_further, play_carry, promise_deliver, promises, session_let_go, session_pause, session_say, session_stop, session_tidy, sessions_housekeeping, trial, weather_read]
+  families: [turn-reads]

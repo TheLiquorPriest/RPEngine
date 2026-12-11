@@ -12,7 +12,7 @@ import { type RowActions, SettingRow } from "./row";
 
 export interface SettingsTableProps extends RowActions {
   settings: readonly SettingView[];
-  kind: "connection" | "definition" | "profile" | "standing";
+  kind: "connection" | "definition" | "profile" | "standing" | "tool";
   /** Opens the Cast page, where a character's session is set on its sheet; absent, a session's row offers no way there. */
   onCast?(): void;
   level: ChangeLevel;
@@ -28,7 +28,7 @@ export function SettingsTable(props: SettingsTableProps) {
   const { columns, rows } = tableOf(props.settings);
   const [open, setOpen] = useState<string | null>(props.settings.some((s) => s.key === props.openKey) ? props.openKey : null);
   const opened = open === null ? undefined : props.settings.find((s) => s.key === open);
-  const rowWord = props.kind === "connection" ? "Connection" : props.kind === "definition" ? "Agent" : props.kind === "standing" ? "Session" : "Profile · row";
+  const rowWord = props.kind === "connection" ? "Connection" : props.kind === "definition" ? "Agent" : props.kind === "standing" ? "Session" : props.kind === "tool" ? "Tool" : "Profile · row";
   const { onCast } = props;
   return (
     <div class="lre-stack" data-table={props.kind}>

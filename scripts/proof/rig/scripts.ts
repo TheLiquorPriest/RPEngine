@@ -13,8 +13,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import type { StreamFn } from "@earendil-works/pi-agent-core";
-import { FakeClock, gate, type Answer, type Gate, type ModelSource, type Piece, type RecordedRequest, type Reply, scriptedModel, type ScriptedModel } from "rp-harness/testing/rig";
+import { FakeClock, gate, rigModels, scriptedModel, type AgentModel, type Answer, type Gate, type ModelSource, type Piece, type RecordedRequest, type Reply, type RigRoute, type ScriptedModel } from "rp-harness/testing/rig";
 
 /** A clock whose waits are real: a scripted reply's `wait` pieces take the time they say. */
 export class RealClock extends FakeClock {
@@ -136,10 +135,26 @@ export class RigModels {
   /** Every request in the order it came, with the agent it was. */
   readonly seen: { agent: string; request: RecordedRequest }[] = [];
 
+  /** Every agent's scripted model in one pi-ai `Models`, routed by each request's definition. */
+  private readonly routed: ReturnType<typeof rigModels>;
+
   constructor(options: RigModelsOptions) {
     this.definitions = options.definitions;
     this.limits = { contextWindow: options.contextWindow ?? 200_000, maxTokens: options.maxTokens ?? 4_000 };
     for (const agent of options.definitions.keys()) this.models.set(agent, this.make(agent, options.scripts?.[agent] ?? []));
+    const route: RigRoute = (context) => {
+      const who = identify(context.messages, this.definitions);
+      if ("fault" in who) return who.fault;
+      const model = this.models.get(who.agent);
+      if (model === undefined) return `agent ${who.agent} has no scripted model`;
+      const before = model.requests.length;
+      queueMicrotask(() => {
+        const request = model.requests[before];
+        if (request !== undefined) this.seen.push({ agent: who.agent, request });
+      });
+      return model;
+    };
+    this.routed = rigModels([...this.models.values()], route);
   }
 
   private make(agent: string, answers: readonly Answer[]): ScriptedModel {
@@ -163,26 +178,12 @@ export class RigModels {
     return this.models.get(agent)?.left ?? 0;
   }
 
-  /** The stream function: each request goes to the list of the agent it is. */
-  private readonly streamFn: StreamFn = (asked, context, options) => {
-    const who = identify(context.messages, this.definitions);
-    const model = "agent" in who ? this.models.get(who.agent) : undefined;
-    if (model === undefined) {
-      const fault = "fault" in who ? who.fault : `agent ${who.agent} has no scripted model`;
-      return scriptedModel([() => {
-        throw new Error(fault);
-      }]).streamFn(asked, context, options);
-    }
-    const before = model.requests.length;
-    const stream = model.streamFn(asked, context, options);
-    // The request is kept, as its model keeps it, once the stream function has run: its record is its model's.
-    const request = model.requests[before];
-    if (request !== undefined && "agent" in who) this.seen.push({ agent: who.agent, request });
-    return stream;
-  };
+  /** The stream function: each request goes through `rigModels` to the list of the agent it is. */
+  private readonly streamFn: AgentModel["streamFn"] = (asked, context, options) => this.routed.streamSimple(asked, context, options);
 
   /** The model layer's place: every agent runs on its own script, at the effort its definition names. */
   readonly source: ModelSource = {
+    models: () => this.routed,
     agentModel: async (choice) => {
       const any = this.models.values().next().value;
       if (any === undefined) throw new Error("the rig has no agents to script");

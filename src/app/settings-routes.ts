@@ -20,7 +20,7 @@ import type { InstallFact } from "./config";
 import { diskTexts, type LevelFile, readConfig } from "./config-read";
 import { oneFileAtATime, readText, writeWhole } from "./disk";
 import { type Exactly, type Holds, type Infer, type Mutually, route, RouteError, shape } from "./routes";
-import { type Effect, EFFECT_WORDS, groupOf, isMapping, keyFor, type Mapping, type Names, pathOf, SECTIONS, type Setting, type SettingAdvice, setFor, settingOfKey, type Takes, takenValue, takesWords, unitOf, valueAt } from "./setting-list";
+import { defaultFor, type Effect, EFFECT_WORDS, groupOf, isMapping, keyFor, type Mapping, type Names, pathOf, SECTIONS, type Setting, type SettingAdvice, setFor, settingOfKey, type Takes, takenValue, takesWords, unitOf, valueAt } from "./setting-list";
 import { LayoutRefused, withKeyAt, yamlMapping } from "./yaml";
 
 export const SETTINGS_PATH = "/api/v1/settings";
@@ -88,8 +88,8 @@ type AdviceMirrored = Holds<Mutually<Infer<typeof advice>, Written<SettingAdvice
 
 const setForView = shape.named(
   "SetFor",
-  "What a setting set for one connection, one agent, one row of a profile or one standing session at a time is set for here: a connection, an agent definition, a profile's row or a session; the name, id or key its key writes (a profile's row: the profile and the selector, joined by a dot; a session: its key, `character:<id>` or `ensemble:<key>`); the name the page shows; whether one is in force now by that name (a profile's row: its selector is `*` or a definition in force; a session: always, since one is listed only where a file sets it); and, for a key with more than one name, each name in turn (the profile, then the selector).",
-  shape.object({ kind: shape.oneOf("connection", "definition", "profile", "standing"), key: T, name: T, known: shape.yesNo(), names: shape.optional(shape.list(T)) }),
+  "What a setting set for one connection, one agent, one row of a profile, one standing session or one tool at a time is set for here: a connection, an agent definition, a profile's row, a session or a tool; the name, id or key its key writes; the name the page shows; whether one is in force now by that name; and, for a key with more than one name, each name in turn.",
+  shape.object({ kind: shape.oneOf("connection", "definition", "profile", "standing", "tool"), key: T, name: T, known: shape.yesNo(), names: shape.optional(shape.list(T)) }),
 );
 
 const settingView = shape.named(
@@ -114,6 +114,7 @@ const settingView = shape.named(
     joined: shape.field(shape.yesNo(), "Every level's value applies, not the nearest alone."),
     takes,
     takesWords: shape.field(T, "What it takes, in words."),
+    values: shape.optional(shape.record(T), "Plain-word labels for each choice of a oneOf setting, by value."),
     none: shape.field(shape.nullable(T), "What no value means, where the default is none or `~` may be set."),
     unset: shape.field(shape.nullable(T), "What holds where no level sets it, where that is not what `~` means: a definition's own value for one set per agent."),
     orNone: shape.field(shape.yesNo(), "`~` may be set (`none: true` in a write)."),
@@ -193,13 +194,14 @@ async function settingsNow(deps: SettingsDeps, user: string, chat: string | null
         effectWords: EFFECT_WORDS[def.effect],
         row: def.row ?? null,
         value,
-        default: def.default,
+        default: defaultFor(def, name),
         from: deciding?.level ?? null,
         file: deciding?.file ?? null,
         set: read.setAt(def, name).map((s) => ({ level: s.level, file: s.file, value: s.value })),
         joined: def.joined === true,
         takes: def.takes as Written<Takes>,
         takesWords: takesWords(def),
+        ...(def.values !== undefined ? { values: { ...def.values } } : {}),
         none: def.none ?? null,
         unset: def.unset ?? null,
         orNone: def.orNone === true,
@@ -226,6 +228,12 @@ async function settingsNow(deps: SettingsDeps, user: string, chat: string | null
     } else if (kind === "standing") {
       // Each standing session a file sets it for, by its key: a session has a row only where one is set.
       for (const key of [...named].sort()) settings.push(view({ kind, key, name: key, known: true }));
+    } else if (kind === "tool") {
+      // Each tool with a default of its own, then any other tool a file sets it for.
+      const defaults = Object.keys(def.defaults ?? {}).sort();
+      const known = new Set(defaults);
+      for (const key of defaults) settings.push(view({ kind, key, name: key, known: true }));
+      for (const key of [...named].filter((key) => !known.has(key)).sort()) settings.push(view({ kind, key, name: key, known: true }));
     } else if (kind === "definition") {
       // Each definition in force, by its name; then the names a file sets it for that no definition in force has.
       for (const d of definitions) settings.push(view({ kind, key: d, name: d, known: true }));

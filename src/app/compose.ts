@@ -68,6 +68,8 @@ export interface ComposeOptions {
   harness?: Pick<CreateHarnessOptions, "models" | "ids">;
   /** Tests only: RPE as a build before RPH's seat ran, with no database for RPH's root sessions, so each session is kept in its file. */
   seat?: false;
+  /** Tests only: skip resuming jobs on the internal harness at startup. */
+  resumeOnStart?: false;
   /** Tests only: RPH's resume as the lane reaches it, in place of the seam over the pinned harness. */
   resumes?: TurnsOptions["resumes"];
 }
@@ -123,6 +125,7 @@ export function compose(options: ComposeOptions = {}): Composition {
     ...(options.clock !== undefined ? { clock: options.clock } : {}),
     ...(options.harness !== undefined ? { harness: options.harness } : {}),
     ...(options.seat === false ? { seat: false as const } : {}),
+    ...(options.resumeOnStart === false ? { resumeOnStart: false as const } : {}),
     ...(options.resumes !== undefined ? { resumes: options.resumes } : {}),
   });
   const made = (): Turns => {

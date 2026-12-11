@@ -48,6 +48,7 @@ function keptJobs(): JobsApi & { all: JobView[] } {
       return all[at];
     },
     start: unreached,
+    owe: unreached,
     switches: unreached,
     dayCount: unreached,
     setSwitches: unreached,

@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CreateHarnessOptions } from "rp-harness";
 import type { JsonValue, Log, Scope, TurnRequest } from "rp-harness/contract";
-import { type Answer, scriptedModel, type ScriptedModel } from "rp-harness/testing/rig";
+import { type Answer, rigModels, scriptedModel, type ScriptedModel } from "rp-harness/testing/rig";
 import { dataPaths, openApp, SecretsFile, type App, type Area, type RunningServer } from "../../src/app";
 import { compose, type Composition } from "../../src/app/compose";
 import { configOf, prepareDataFolder } from "../../src/app/config";
@@ -182,7 +182,8 @@ export async function openTurnBed(options: TurnBedOptions): Promise<TurnBed> {
     /** An RPE on the bed's data folder: listening, registered with the extension, and the connection in Lumiverse pointing at it. */
     const startRpe = async (seat: boolean) => {
       // Each agent starts on the effort its definition names, as the model layer gives it: `auto` and `inherit` are the connection's own, which the one scripted model has none of.
-      const scripted: Pick<CreateHarnessOptions, "models"> = { models: { agentModel: async (choice) => model.agentModel(choice.effort === undefined || choice.effort === "inherit" || choice.effort === "auto" ? "off" : choice.effort) } };
+      const listed = rigModels([model]);
+      const scripted: Pick<CreateHarnessOptions, "models"> = { models: { models: () => listed, agentModel: async (choice) => model.agentModel(choice.effort === undefined || choice.effort === "inherit" || choice.effort === "auto" ? "off" : choice.effort) } };
       const composition = compose({ fetch: server.fetch, open: server.open, ...(options.models === "layer" ? {} : { harness: scripted }), ...(seat ? {} : { seat: false as const }), ...(options.resumes !== undefined ? { resumes: options.resumes } : {}) });
       const app = await openApp({ paths, config, version: "build-9", areas: [...composition.areas, ...(options.areas?.(composition) ?? [])], ui: null, log: recordingLog(logged) });
       cleanups.push(() => app.close());

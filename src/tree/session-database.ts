@@ -9,21 +9,31 @@
 // A turn and a job place their chat before RPH opens its database. The same layout read backwards
 // names the root session a store of the tree is the database of, for a backup that copies it through RPH.
 
+import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { DurablePort } from "rp-harness/contract";
+import { isMissing } from "../app/disk";
 import type { ChatFolders } from "./chats";
-import { CHATS_FOLDER, JOBS_FOLDER, SESSIONS_FOLDER } from "./layout";
+import { CHATS_FOLDER, id8, JOBS_FOLDER, SESSIONS_FOLDER } from "./layout";
 import { safeId } from "./view";
 
-/** A root session's database, by its name in the session's folder. */
+/** A chat's or root session's database, by its name in its folder. */
 export const SESSION_DATABASE = "rph.sqlite";
 
-/** Where the database of a session of a chat RPE has not taken on would be: no chat's folder, so nothing is ever there. */
+/** The backup copy Pi 1.8.0 leaves beside a session database before changing its schema (4.55). */
+export const SCHEMA_2_COPY = "rph.schema-2.sqlite";
+
+/** Where the database of a chat RPE has not taken on would be: no chat's folder, so nothing is ever there. */
 const NOT_PLACED = ".not-placed";
 
-/** Whether a file of a session's own folder is its database, or the log or shared memory SQLite keeps beside it. */
+/** Whether a file of a chat or session folder is its database, or the log or shared memory SQLite keeps beside it. */
 export function isSessionDatabase(name: string): boolean {
   return name === SESSION_DATABASE || name === `${SESSION_DATABASE}-wal` || name === `${SESSION_DATABASE}-shm`;
+}
+
+/** Whether a file is the schema-2 backup copy Pi leaves beside a session's database before migrating it. */
+export function isSchema2Copy(name: string): boolean {
+  return name === SCHEMA_2_COPY || name === `${SCHEMA_2_COPY}-wal` || name === `${SCHEMA_2_COPY}-shm`;
 }
 
 export interface SessionDatabaseDeps {
@@ -33,26 +43,64 @@ export interface SessionDatabaseDeps {
   folders(user: string, chat: string): ChatFolders | null;
 }
 
-/** The port RPH is given: each root session's database in that session's folder. */
+/** The port RPH is given (4.113 (a)): each chat's database beside `sessions/`, each root session of no chat under `jobs/sessions/`, and where earlier builds kept per-session databases. */
 export function sessionDatabases(deps: SessionDatabaseDeps): DurablePort {
   return {
     async file(owner) {
+      if ("chat" in owner) {
+        const folders = deps.folders(owner.user, owner.chat);
+        if (folders === null) return join(deps.files, CHATS_FOLDER, NOT_PLACED, id8(owner.chat), SESSION_DATABASE);
+        return join(deps.files, CHATS_FOLDER, folders.character, folders.chat, SESSION_DATABASE);
+      }
+      const session = safeId("session", owner.session);
+      return join(deps.files, JOBS_FOLDER, SESSIONS_FOLDER, session, SESSION_DATABASE);
+    },
+
+    async earlier(owner) {
       const session = safeId("session", owner.session);
       if (owner.chat === undefined) return join(deps.files, JOBS_FOLDER, SESSIONS_FOLDER, session, SESSION_DATABASE);
       const folders = deps.folders(owner.user, owner.chat);
       if (folders === null) return join(deps.files, CHATS_FOLDER, NOT_PLACED, SESSIONS_FOLDER, session, SESSION_DATABASE);
       return join(deps.files, CHATS_FOLDER, folders.character, folders.chat, SESSIONS_FOLDER, session, SESSION_DATABASE);
     },
+
+    async earlierSessions(owner) {
+      const folders = deps.folders(owner.user, owner.chat);
+      if (folders === null) return [];
+      const root = join(deps.files, CHATS_FOLDER, folders.character, folders.chat, SESSIONS_FOLDER);
+      let entries;
+      try {
+        entries = await readdir(root, { withFileTypes: true });
+      } catch (error) {
+        if (isMissing(error)) return [];
+        throw error;
+      }
+      const found: string[] = [];
+      for (const entry of entries) {
+        if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+        if (await stat(join(root, entry.name, SESSION_DATABASE)).then((s) => s.isFile(), () => false)) found.push(entry.name);
+      }
+      return found.sort();
+    },
   };
 }
 
-/** The root session a store of the tree is RPH's database of, by its path below the tree's folder; null for any other file, or a chat's folder RPE does not know. */
-export function storeOwner(path: string, user: string, placed: readonly { chat: string; character: string; folder: string }[]): { user: string; chat?: string; session: string } | null {
+/** The chat, root session of no chat, or earlier root session a store of the tree is RPH's database of, by its path below the tree's folder; null for any other file, or a chat's folder RPE does not know. */
+export function storeOwner(
+  path: string,
+  user: string,
+  placed: readonly { chat: string; character: string; folder: string }[],
+): { user: string; chat: string } | { user: string; session: string } | { user: string; chat?: string; session: string; earlier: true } | null {
   const parts = path.split("/");
-  if (parts.at(-1) !== SESSION_DATABASE || parts.at(-3) !== SESSIONS_FOLDER) return null;
-  const session = parts.at(-2) as string;
-  if (parts.length === 4 && parts[0] === JOBS_FOLDER) return { user, session };
-  if (parts.length !== 6 || parts[0] !== CHATS_FOLDER) return null;
-  const chat = placed.find((c) => c.character === parts[1] && c.folder === parts[2]);
-  return chat === undefined ? null : { user, chat: chat.chat, session };
+  if (parts.at(-1) !== SESSION_DATABASE) return null;
+  if (parts.length === 4 && parts[0] === JOBS_FOLDER && parts[1] === SESSIONS_FOLDER) return { user, session: parts[2] as string };
+  if (parts.length === 4 && parts[0] === CHATS_FOLDER) {
+    const chat = placed.find((c) => c.character === parts[1] && c.folder === parts[2]);
+    return chat === undefined ? null : { user, chat: chat.chat };
+  }
+  if (parts.length === 6 && parts[0] === CHATS_FOLDER && parts[3] === SESSIONS_FOLDER) {
+    const chat = placed.find((c) => c.character === parts[1] && c.folder === parts[2]);
+    return chat === undefined ? null : { user, chat: chat.chat, session: parts[4] as string, earlier: true };
+  }
+  return null;
 }
