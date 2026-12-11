@@ -77,6 +77,8 @@ export interface StoryDeps {
   nearLook?: NearLookPort;
   /** The chat's improvising boxes and non-blocking improvised item recorder (`4.01-tasks.md` §4.67). */
   improvise?: ImprovisePort;
+  /** Records a write that overwrote a value set by a later turn (`TurnLedgerStore.recordOverwrittenLater`, task 4.72 (d)). */
+  recordOverwrittenLater?: (user: string, turn: string, entry: { who: string; turn: string; what: string; was?: string }) => Promise<void> | void;
 }
 
 /** One call of a story tool. */

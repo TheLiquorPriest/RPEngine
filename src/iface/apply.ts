@@ -33,6 +33,7 @@ import { nearestOf, type Reading } from "./reading";
 import { emitImprovisedLine, PROVENANCE_PROPERTIES, type Provenance, provenanceOf } from "./source";
 import { type Fields, textOf } from "./texts";
 import { isOffstageCall, recordedHourText, runInTrial } from "./trials";
+import { findWorldOverwrites, laterPathContext, type OverwriteHit, reportOverwrites } from "./replaced-later";
 import { answerDraft, commit, Draft } from "./writing";
 
 /** The everyday operations, in the order the plan names them, plus `stage` (4.68), `promise` & `deliver` (4.69), and `act`, which carries out one of the world's own actions (plan §6.5). */
@@ -596,6 +597,9 @@ export async function runOperations(call: Call, asked: readonly Asked[], explain
   if (tried.unread) return refusal(stagedCall, tried, explain);
   const held = heldOf(stagedCall, writeOps);
   const skip = new Set(held.keys());
+  // Check if this write is tagged to an earlier turn than the chat's active path head (`4.01-means.md` §5.6, task 4.72 (d)).
+  const laterCtx = laterPathContext(stagedCall.deps.store, stagedCall.scope.chat, stagedCall.scope.turn ?? null);
+  let worldOverwrites: OverwriteHit[] = [];
   // Another call of the turn may be recorded while the player is asked, or at the same moment: the call is worked out again on what it left.
   const worked = await commit<{ run: Attempt; needsHeld: boolean } | Reply>(stagedCall, () => {
     const missing = stagedCall.reply();
@@ -604,6 +608,10 @@ export async function runOperations(call: Call, asked: readonly Asked[], explain
     const run = attempt(stagedCall, now, writeOps, skip);
     // If the whole call reads on this same state, what could not be read is what the player held back.
     const needsHeld = run.unread !== undefined && skip.size > 0 && attempt(stagedCall, now, writeOps, new Set()).unread === undefined;
+    if (run.unread === undefined && laterCtx !== null) {
+      const headWhole = stagedCall.deps.store.headState(stagedCall.scope.chat).state;
+      worldOverwrites = findWorldOverwrites(stagedCall.deps.env, headWhole, run.draft, laterCtx);
+    }
     return { out: { run, needsHeld }, draft: run.unread ? null : run.draft };
   });
   if (worked.gone) return unreadable(stagedCall, worked.gone);
@@ -631,6 +639,14 @@ export async function runOperations(call: Call, asked: readonly Asked[], explain
     }
   }
   const reply = run.reply;
+  if (laterCtx !== null && worldOverwrites.length > 0) {
+    await reportOverwrites(reply, worldOverwrites, {
+      user: stagedCall.scope.user,
+      writerTurn: laterCtx.writerTurn,
+      who: stagedCall.agent.key ?? stagedCall.agent.definition,
+      record: stagedCall.deps.recordOverwrittenLater,
+    });
+  }
   const left: JsonObject[] = [];
   const added = new Map<number, JsonObject>();
   const short = new Map<number, JsonObject>();

@@ -405,3 +405,4 @@ promises_item: - {{name}} [{{id}}] ({{what}}){{#for}}, for {{for}}{{/for}}, made
 promises_none: No Promise is outstanding{{#where}} at {{where}}{{/where}}.
 spot_grouped: {{n}} {{#people}}people{{/people}}{{^people}}things{{/people}} {{where}}{{#opens}} [opened by world_query at {{ref}}]{{/opens}}
 spot_none: Nothing is staged for {{for}} yet: no spot is kept for it.
+replaced_later: {{#n}}Operation {{n}} ({{op}}): {{/n}}this wrote over what turn {{turn}} had set ({{what}}: {{was}}). If the later turn should stand, put it back.

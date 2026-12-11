@@ -62,6 +62,7 @@ import { castLayouts, DRAWN_MAP, drawnLayer, PARTS, tokenCount } from "./turns";
 import { TURN_START_VIEW } from "./turn-start";
 import { parseTurnOwedView, parseTurnStagedView } from "./owed-views";
 import { parseReplyPartView } from "./part-view";
+import { parseCastBeatView } from "./beat-view";
 import { TURN_HALTED_ITEM } from "./try-first";
 import { type Compiled, compiledPromises, compiledSpot, compiledWorld } from "./world-overview";
 
@@ -120,6 +121,8 @@ export interface EventsDeps {
   turnStaged?(scope: Scope, turn: string | undefined, guidance: Guidance): Promise<string | null>;
   /** What the narrator/writer is laid with one part of a reply (`reply:part(<part>)`, patch 4.01 task 4.59 (a)), laid out by `guidance/.prompts/part-given.md`. */
   replyPart?(scope: Scope, agent: AgentRef, part: string | undefined, moment: AttachMoment, guidance: Guidance): Promise<string | null>;
+  /** What Story's helper is laid for one told beat (`cast:beat(<beat>)`, patch 4.01 task 4.72 (c)), laid out by `guidance/.prompts/cast-beat.md`. */
+  castBeat?(scope: Scope, agent: AgentRef, beat: string | undefined, moment: AttachMoment, guidance: Guidance): Promise<string | null>;
   /** Resolves a beat or table name to its staged spot tree ref (`world:spot(<table or beat>)`, task 4.68 (a)). */
   spotOf?(user: string, turn: string, key: string): Promise<string | null> | string | null;
   /** Called when a background Promise delivery job (`for: "deliver"`) fails, so the ledger records it while the Promise stands (task 4.69 (g)). */
@@ -400,6 +403,8 @@ async function turnView(r: Reading, ref: string, agent: AgentRef, moment: Attach
   if (staged !== null) return (await r.deps.turnStaged?.(r.scope, staged.turn ?? r.scope.turn, r.guidance())) ?? null;
   const replyPart = parseReplyPartView(ref);
   if (replyPart !== null) return (await r.deps.replyPart?.(r.scope, agent, replyPart.part, moment, r.guidance())) ?? null;
+  const castBeat = parseCastBeatView(ref);
+  if (castBeat !== null) return (await r.deps.castBeat?.(r.scope, agent, castBeat.beat, moment, r.guidance())) ?? null;
   const halted = TURN_HALTED_ITEM.exec(ref)?.[1];
   if (halted !== undefined) return (await r.deps.haltedItem?.(r.scope, halted)) ?? null;
   const spotMatch = WORLD_SPOT.exec(ref);
@@ -511,7 +516,7 @@ function groupOf(deps: EventsDeps, scope: Scope, agent: AgentRef): Group | null 
 export function ownTo(deps: EventsDeps, scope: Scope, holder: { plays: string; definition?: string; job?: string }, ref: string): boolean {
   if (ref === LORE_KNOWN) return true;
   const named = CAST_NAMED.exec(ref)?.[1]?.trim();
-  if (named === undefined || named === "stage") return false;
+  if (named === undefined || named === "stage" || named === "beat") return false;
   const asCharacter = (): boolean => named === SELF || sameCharacter(deps, scope, named, holder.plays);
   const group = holder.definition === undefined || playsGroup({ definition: holder.definition }) ? groupNamed(deps, scope, holder.plays, holder.job) : null;
   const asGroup = group !== null && (named === MEMBERS || memberNamed(group, named) !== null);
@@ -573,7 +578,7 @@ function blockOf(name: string, text: string): ContextBlock {
 async function castNamed(deps: EventsDeps, scope: Scope, agent: AgentRef, ref: string, moment: AttachMoment, apart: readonly string[] = []): Promise<string | null> {
   const said = CAST_NAMED.exec(ref);
   const named = said?.[1]?.trim();
-  if (said?.[2] === undefined || named === undefined || named === "") return null;
+  if (said?.[2] === undefined || named === undefined || named === "" || named === "beat") return null;
   const names = viewNames(said[2]);
   const ensemble = playsGroup(agent);
   if (ensemble && named === MEMBERS) return await membersView(deps, scope, agent, names, moment, apart);

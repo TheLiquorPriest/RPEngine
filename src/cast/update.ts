@@ -36,7 +36,7 @@ import type { Lane } from "../store";
 import { nearestOf } from "../iface/reading";
 import { PROVENANCE_PROPERTIES, type Provenance, provenanceData } from "../iface/source";
 import { type Beat, beatsAt, resolveBeats } from "./beats";
-import { baseView, type CastCall, type CastReading, type CastToolSpec, growthOver, itemView, nearIds, nearOf, type NearSettings, readingOr, sourceView, whoView } from "./kit";
+import { baseView, type CastCall, type CastReading, type CastToolSpec, findCastOverwrites, growthOver, itemView, nearIds, nearOf, type NearSettings, readingOr, reportCastOverwrites, sourceView, whoView } from "./kit";
 import { LORE_STAMP, PROVENANCE_READS, readSource, shownReads, sourceLines, stampOn } from "./source";
 import {
   addCharacter,
@@ -805,6 +805,18 @@ async function update(args: JsonObject, call: CastCall): Promise<Reply> {
   const turn = call.scope.turn ?? null;
   const by = call.agent.definition;
   const job = call.agent.job ?? null;
+  // Detect writes overwriting a value last set by a later turn on the active chat path (`4.01-means.md` §5.6, task 4.72 (d)).
+  const castOverwrites = findCastOverwrites(
+    store,
+    user,
+    scope.chat,
+    turn,
+    planned.flatMap((p) => {
+      if (p.part === undefined || p.character.startsWith("new:")) return [];
+      const item = p.part === "casting" ? castingItemId(p.character) : p.part === "relationship" ? relationshipItemId(p.character, p.toward ?? (p.value.with as string)) : p.part === "away" ? awayItemId(p.character) : (p.item ?? null);
+      return [{ n: p.n, op: p.op, name: p.name, character: p.character, part: p.part, item, value: p.value }];
+    }),
+  );
   // A call with no turn (a job of his own) is recorded as changes of no turn, kept where the store keeps a job's: the writer names the chat.
   const writer: CastWriter = { user, turn, chat: scope.chat, by, agent: call.agent.id, job, at: cast.clock?.now ?? null, now };
   const written = await writes.run((db) => {
@@ -853,6 +865,7 @@ async function update(args: JsonObject, call: CastCall): Promise<Reply> {
   // How each part now stands, read again as the turn sees it.
   const after = readingOr(call, reply);
   if (after === null) return reply;
+  await reportCastOverwrites(call, reply, castOverwrites);
   const operations: JsonObject[] = [];
   const receipt: JsonObject[] = [];
   const said = new Set<string>();

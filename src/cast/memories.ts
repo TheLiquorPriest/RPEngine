@@ -21,7 +21,7 @@ import { textOf } from "../iface/texts";
 import { PROVENANCE_PROPERTIES, type Provenance, type Stamp } from "../iface/source";
 import { isRecord } from "../shared/json";
 import { sessionDisplayName } from "../shared/session-name";
-import { type CastCall, type CastClock, type CastSettings, type CastToolSpec, datedAt, readingOr } from "./kit";
+import { type CastCall, type CastClock, type CastSettings, type CastToolSpec, datedAt, findCastOverwrites, readingOr, reportCastOverwrites } from "./kit";
 import { dimmedOf, memoriesNow, type MemoryNow, strongestFirst, touches, weightOf } from "./memory";
 import { type CastItem, type CastWrite, dreamItemId, writeCast } from "./record";
 import { MINDS_FILE } from "./carried";
@@ -294,11 +294,19 @@ async function remember(args: JsonObject, call: CastCall): Promise<Reply> {
   const leaving = leavingTop(self, call.settings, new Set(putting.flatMap((w) => (w.item === null ? [] : [w.item]))), putting.filter((w) => w.item === null).length);
   // Marking the older minds pack's notes filed carries the rest of that pack, in the same write: its holdings as rows, its open plans closed.
   const carry = filing.some((f) => f.fields.file === MINDS_FILE) ? mindsCarry(whenWorld(), self.reading.record, self.character) : null;
+  const memOverwrites = findCastOverwrites(
+    call.deps.store,
+    self.writer.user,
+    call.scope.chat,
+    self.writer.turn,
+    writes.map((w, i) => ({ n: i + 1, op: "memory", name: self.character.name, character: w.character, part: w.part, item: w.item, value: w.value })),
+  );
   const rows = await call.deps.writes.run(() => {
     const made = writeCast(call.deps.store, self.writer, [...writes, ...offTop(self, leaving, items.find((it) => it.prov !== undefined)?.prov), ...(carry?.writes ?? [])]);
     if (carry !== null) recordCarried(call.deps.store, self.writer, carry.events);
     return made;
   }, call.tool);
+  await reportCastOverwrites(call, reply, memOverwrites);
   // What still waits to be filed once this call's filing is written.
   const left = waiting.filter((f) => !filing.includes(f)).map(fileName);
   // `filed` inside a memory is not read there, and marks nothing: said plainly once for the call, with what still waits, and not named
@@ -475,7 +483,15 @@ async function dream(args: JsonObject, call: CastCall): Promise<Reply> {
   for (const c of connections) writes.push({ character: self.character.id, part: "memory", item: null, value: { ...c.fields, kind: "connection" }, ...stampOn(c.it.prov) });
   // The dream itself is kept as a row of the character's, at the story time of the turn, whatever it moved: when the character last dreamt is read from it.
   const mark: CastWrite = { character: self.character.id, part: "dream", item: dreamItemId(self.character.id), value: { moved: dreamWrites, connections: connections.length }, stamp: CHARACTER_STAMP };
+  const dreamOverwrites = findCastOverwrites(
+    call.deps.store,
+    self.writer.user,
+    call.scope.chat,
+    self.writer.turn,
+    writes.map((w, i) => ({ n: i + 1, op: "dream", name: self.character.name, character: w.character, part: w.part, item: w.item, value: w.value })),
+  );
   const rows = (await call.deps.writes.run(() => writeCast(call.deps.store, self.writer, [...writes, mark]), call.tool)).slice(0, writes.length);
+  await reportCastOverwrites(call, reply, dreamOverwrites);
   for (const x of items) leftOut(reply, x, readsOf(x.op ?? "").reads);
   // The dream names where it comes from only when it wrote something of its own: what it settled, dimmed or raised.
   sourceLines(reply, dreamWrites > 0 ? items : items.filter((x) => x !== it), call.agent.definition);

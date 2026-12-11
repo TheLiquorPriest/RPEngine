@@ -1,0 +1,825 @@
+// Task 4.72 (RPEngine#19):
+//   (a) `perceive` with `table` (and optional `played_to`): records a whole table in one call with
+//       code-bound window/aside/knot membership (third party outside an aside holds nothing of it),
+//       lore-marked secrets tagged only to members of the window that heard them, incremental
+//       cursor (`table_since`), beat retake replacement (`table_retaken`), and off-stage `played_to`;
+//   (b) `perceive` with `landed`: changed/dropped line resolves recipients strictly from that line's
+//       window (caller cannot override), added thing resolves strictly from the named window (table,
+//       knot, aside, or solo person asked alone), closes ledger `landed` items, and records
+//       "What landed otherwise" on the Turn ledger / Turn page;
+//   (c) `cast:beat(<beat>)` (and bare `cast:beat`): laid by `guidance/.prompts/cast-beat.md`,
+//       renders mind, relationships:present, carried, and perceived-since ONLY for the people named
+//       by key in that beat (scoped to each other), plus `uncast`, and never given to played persons;
+//   (d) `replaced_later`: writes tagged to an earlier turn (world, story, cast) that overwrite values
+//       last set by a later turn apply without refusing, emit `replaced_later` naming the later turn
+//       and replaced value, and record "Written over a later turn" on the Turn ledger / Turn page;
+//   (e) `for.table.weightyProfile`: waking a played-person session (`character` and `ensemble`) via
+//       a `weighty: true` shared table window runs that piece on `for.table.weightyProfile`.
+// Every name and word here is invented.
+
+import { afterEach, describe, expect, test } from "bun:test";
+import { copyFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { h } from "preact";
+import type { AgentRef, JsonObject, Scope, SharedWindowView, ToolResult } from "rp-harness/contract";
+import { createHarness } from "rp-harness";
+import { createFolderHost } from "rp-harness/hosts/folder";
+import { rigModels, scriptedModel, type Answer, type RecordedRequest } from "rp-harness/testing/rig";
+import { WriteQueue } from "../../src/app/database";
+import { loadGuidance } from "../../src/app/guidance";
+import { CAST_STORE_AREA, castTools, type CastDeps } from "../../src/cast";
+import { awayItemId, addCharacter, CastRecord, findCharacter, writeCast } from "../../src/cast/record";
+import { CAST_MIGRATIONS } from "../../src/cast/schema";
+import { engineTools, type EngineDeps } from "../../src/iface";
+import { SHIPPED_GUIDANCE, shippedTexts } from "../../src/iface/texts";
+import { LORE_MIGRATIONS } from "../../src/lore/schema";
+import { heldSecrets } from "../../src/shared/minds";
+import { hashJson } from "../../src/shared/hash";
+import type { WorldDoc } from "../../src/shared/world";
+import { migrateStore, openStore } from "../../src/store";
+import { STORY_STORE_AREA, storyTools, type StoryDeps } from "../../src/story";
+import { renderCastBeat } from "../../src/turn/beat-view";
+import { TurnLedgerStore } from "../../src/turn/ledger";
+import { Runs } from "../../src/turn/runs";
+import { HARNESS_MIGRATIONS } from "../../src/turn/tables";
+import { LedgerTurnView } from "../../src/ui/pages/turns";
+import { Database } from "bun:sqlite";
+import { PORTS } from "../iface/rig";
+import { inventedWorld, registry } from "../store/fixtures";
+import { expand, textOf as vnodeText } from "../ui/vnodes";
+import { CHAT, dataOf, openTable, texts, USER } from "./rig";
+
+const REFEREE: AgentRef = { id: "ref-1", definition: "referee" };
+const KEEPER: AgentRef = { id: "keeper-1", definition: "keeper", key: "keeper" };
+const CLERK: AgentRef = { id: "clerk-1", definition: "clerk", key: "clerk" };
+const COWRITER_HELPER: AgentRef = { id: "cw-told-1", definition: "co-writer" };
+
+const cleanups: (() => Promise<void> | void)[] = [];
+afterEach(async () => {
+  for (const fn of cleanups.splice(0).reverse()) await fn();
+});
+
+function worldWithPeople(): WorldDoc {
+  const base = inventedWorld();
+  return {
+    ...base,
+    kinds: {
+      ...base.kinds,
+      character: {
+        ...base.kinds.character!,
+        fields: {
+          ...(base.kinds.character?.fields ?? {}),
+          mood: { type: "text", label: "mood" },
+          description: { type: "text", label: "description" },
+        },
+      },
+    },
+    entities: {
+      ...base.entities,
+      bram: { ...base.entities.bram!, fields: { ...base.entities.bram!.fields, mood: "steady" } },
+      wren: { ...base.entities.wren!, fields: { ...base.entities.wren!.fields, mood: "watchful" } },
+      odile: { ...base.entities.odile!, fields: { ...base.entities.odile!.fields, mood: "calm" } },
+    },
+  };
+}
+
+function makeWindow(init: Partial<SharedWindowView> & { name: string }): SharedWindowView {
+  return {
+    name: init.name,
+    life: init.life ?? "turn",
+    members: init.members ?? { owner: "@referee", writers: [], readers: [] },
+    lock: init.lock ?? null,
+    parts: init.parts ?? [],
+    conversation: init.conversation ?? [],
+    inside: init.inside ?? [],
+    ...(init.weighty === true ? { weighty: true as const } : {}),
+  };
+}
+
+function createMemoryWindows(initial: SharedWindowView[] = []) {
+  const map = new Map<string, SharedWindowView>();
+  for (const w of initial) map.set(w.name, w);
+  return {
+    map,
+    put(w: SharedWindowView): void {
+      map.set(w.name, w);
+    },
+    api: {
+      read: async (_scope: Scope, name: string): Promise<SharedWindowView | undefined> => map.get(name),
+      playWindows: async (): Promise<string[]> => [...map.keys()].filter((k) => k.startsWith("play/")),
+    },
+  };
+}
+
+async function openLedgerOn(db: Database, writes: WriteQueue, store: ReturnType<typeof openStore>, windows: ReturnType<typeof createMemoryWindows>) {
+  await writes.run((d) => {
+    for (const m of HARNESS_MIGRATIONS) d.run(m.sql);
+  });
+  const runs = new Runs(db, writes);
+  const dir = mkdtempSync(join(tmpdir(), "rpe-472-files-"));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, "files", "defaults", ".prompts"), { recursive: true });
+  for (const name of ["cast-beat.md", "cast-mind.md", "cast-relationships.md", "cast-carried.md", "cast-perceived-since.md"]) {
+    copyFileSync(join(SHIPPED_GUIDANCE, ".prompts", name), join(dir, "files", "defaults", ".prompts", name));
+  }
+  mkdirSync(join(dir, "files", "chats", "hero", CHAT), { recursive: true });
+  mkdirSync(join(dir, "host", "chats", CHAT), { recursive: true });
+  writeFileSync(join(dir, "host", "chats", CHAT, "chat.json"), JSON.stringify({ character: "hero" }));
+  const host = await createFolderHost({ dir, user: USER });
+  cleanups.push(() => host.close());
+  const files = host.files;
+  const noopLog = { debug() {}, info() {}, warn() {}, error() {} };
+  const ledger = new TurnLedgerStore({
+    db,
+    writes,
+    store,
+    runs,
+    files,
+    windows: () => windows.api,
+    live: () => ({ waiting: async () => [], running: () => [] }),
+    now: () => Date.now(),
+    log: noopLog,
+  });
+  return { ledger, runs, files, dir, log: noopLog };
+}
+
+async function runTool(tools: readonly { name: string; run: (args: JsonObject, ctx: any) => Promise<ToolResult> }[], name: string, args: JsonObject, agent: AgentRef, turn: string, run = "run-1"): Promise<ToolResult> {
+  const tool = tools.find((t) => t.name === name);
+  if (tool === undefined) throw new Error(`missing tool ${name}`);
+  return await tool.run(args, {
+    scope: { user: USER, chat: CHAT, session: "s1", turn },
+    agent,
+    run,
+    callId: `c-${Math.random().toString(36).slice(2, 8)}`,
+    signal: new AbortController().signal,
+    onUpdate() {},
+  });
+}
+
+// ---------------------------------------------------------------- (a) perceive with table & played_to
+
+describe("4.72 (a) perceive with table, aside isolation, incremental cursor, retake, secrets, and played_to", () => {
+  test("records a three-person table with one aside in one call, isolates the third person, adds only new lines on second call, replaces on retake, and marks played_to", async () => {
+    const t = await openTable(worldWithPeople());
+    cleanups.push(() => t.db.close());
+    const t1 = await t.begin();
+    const bram = await t.writes.run((db) => addCharacter(db, USER, CHAT, "Bram", 1, "bram"));
+    const wren = await t.writes.run((db) => addCharacter(db, USER, CHAT, "Wren", 2, "wren"));
+    const odile = await t.writes.run((db) => addCharacter(db, USER, CHAT, "Odile", 3, "odile"));
+    await t.write(t1, [
+      { character: bram.id, part: "casting", item: `casting:${bram.id}`, value: { as: "principal" } },
+      { character: wren.id, part: "casting", item: `casting:${wren.id}`, value: { as: "principal" } },
+      { character: odile.id, part: "casting", item: `casting:${odile.id}`, value: { as: "principal" } },
+    ]);
+
+    const windows = createMemoryWindows([
+      makeWindow({
+        name: "play/b03",
+        members: {
+          owner: "@referee",
+          writers: [`@character:${bram.id}`, `@character:${wren.id}`, `@character:${odile.id}`],
+          readers: ["@author", "@narrator"],
+        },
+        parts: [{ name: "b03", order: 1, versions: [{ version: 1, by: "referee", at: 100, turn: t1.id, text: "The taproom is loud with rain." }] }],
+        conversation: [
+          { id: "l1", from: "@referee", text: "Rain lashes the leaded panes.", at: 101, turn: t1.id },
+          { id: "l2", from: `@character:${bram.id}`, text: "Keep your voices down.", at: 102, turn: t1.id },
+          { id: "l3", from: `@character:${odile.id}`, text: "The ferry leaves at midnight.", at: 103, turn: t1.id },
+        ],
+        inside: ["play/b03/whisper"],
+      }),
+      makeWindow({
+        name: "play/b03/whisper",
+        members: {
+          owner: "@referee",
+          writers: [`@character:${bram.id}`, `@character:${wren.id}`],
+          readers: [],
+        },
+        conversation: [
+          { id: "a1", from: `@character:${wren.id}`, text: "I hid the cipher key behind the chimney [wi:vale-book:e-7:0].", at: 104, turn: t1.id },
+          { id: "a2", from: `@character:${bram.id}`, text: "Do not tell Odile about the chimney.", at: 105, turn: t1.id },
+        ],
+      }),
+    ]);
+
+    const books = async (_scope: { user: string; chat: string }, book: string, entry: string): Promise<string | null> =>
+      book === "vale-book" && entry === "e-7" ? "Public note. {{// Secret: The cipher key is hidden behind the taproom chimney.}}" : null;
+
+    const deps: CastDeps = {
+      store: t.store,
+      writes: t.writes,
+      files: shippedTexts(),
+      sources: t.shelf.reader,
+      books,
+      windows: windows.api,
+    };
+    const tools = await castTools(deps);
+
+    // 1. First call records all three people in one call.
+    const r1 = await runTool(tools, "perceive", { table: "play/b03" }, REFEREE, t1.id);
+    expect(r1.error).toBeUndefined();
+    const out1 = texts(r1).join("\n");
+    expect(out1).toContain("What reached each person at play/b03 is recorded, for b03, and is staged with the turn:");
+    expect(out1).toContain("- Bram: 1 perception, with what was theirs alone in whisper");
+    expect(out1).toContain("- Wren: 1 perception, with what was theirs alone in whisper");
+    expect(out1).toContain("- Odile: 1 perception");
+    expect(out1).not.toMatch(/- Odile:.*whisper/);
+
+    const rec1 = t.record(t1);
+    const bramP1 = rec1.of(bram.id, "perception");
+    const wrenP1 = rec1.of(wren.id, "perception");
+    const odileP1 = rec1.of(odile.id, "perception");
+    expect(bramP1).toHaveLength(1);
+    expect(wrenP1).toHaveLength(1);
+    expect(odileP1).toHaveLength(1);
+
+    // Bram & Wren received both main table and aside + secret; Odile holds NOTHING of the aside or secret!
+    expect(String(bramP1[0]!.fields.content)).toContain("Keep your voices down.");
+    expect(String(bramP1[0]!.fields.content)).toContain("hid the cipher key behind the chimney");
+    expect(String(wrenP1[0]!.fields.content)).toContain("Do not tell Odile about the chimney.");
+    expect(String(odileP1[0]!.fields.content)).toContain("The ferry leaves at midnight.");
+    expect(String(odileP1[0]!.fields.content)).not.toContain("cipher key");
+    expect(String(odileP1[0]!.fields.content)).not.toContain("chimney");
+    expect(String(odileP1[0]!.fields.content)).not.toContain("whisper");
+
+    // Lore-marked secret held ONLY by Bram and Wren, NOT Odile.
+    const st1 = t.s.stateAt(t1.id).state.world;
+    expect(heldSecrets(st1.packs.minds, "bram").lore).toEqual(["book:vale-book/e-7#1"]);
+    expect(heldSecrets(st1.packs.minds, "wren").lore).toEqual(["book:vale-book/e-7#1"]);
+    expect(heldSecrets(st1.packs.minds, "odile").lore).toEqual([]);
+    expect(rec1.of(bram.id, "knowledge").some((k) => k.fields.secret === "wi:vale-book:e-7:0")).toBe(true);
+    expect(rec1.of(wren.id, "knowledge").some((k) => k.fields.secret === "wi:vale-book:e-7:0")).toBe(true);
+    expect(rec1.of(odile.id, "knowledge").some((k) => k.fields.secret === "wi:vale-book:e-7:0")).toBe(false);
+
+    // 2. Second call WITHOUT retake adds ONLY lines said since the last recorded line ID.
+    windows.map.get("play/b03")!.conversation.push({ id: "l4", from: `@character:${odile.id}`, text: "Then we leave now.", at: 106, turn: t1.id });
+    windows.map.get("play/b03/whisper")!.conversation.push({ id: "a3", from: `@character:${wren.id}`, text: "Grab the brass ring too.", at: 107, turn: t1.id });
+
+    const r2 = await runTool(tools, "perceive", { table: "play/b03" }, REFEREE, t1.id);
+    expect(r2.error).toBeUndefined();
+    const out2 = texts(r2).join("\n");
+    expect(out2).toContain("Only what was said at play/b03 since it was last recorded was added.");
+
+    const rec2 = t.record(t1);
+    expect(rec2.of(bram.id, "perception")).toHaveLength(2);
+    expect(rec2.of(odile.id, "perception")).toHaveLength(2);
+    // Second perception holds ONLY new lines, not old lines!
+    const bramNew = String(rec2.of(bram.id, "perception")[1]!.fields.content);
+    expect(bramNew).toContain("Then we leave now.");
+    expect(bramNew).toContain("Grab the brass ring too.");
+    expect(bramNew).not.toContain("Keep your voices down.");
+    const odileNew = String(rec2.of(odile.id, "perception")[1]!.fields.content);
+    expect(odileNew).toContain("Then we leave now.");
+    expect(odileNew).not.toContain("brass ring");
+    expect(odileNew).not.toContain("ferry leaves at midnight");
+
+    // 3. Second take (retake): beat part version advances and fresh lines replace take 1!
+    const mainWin = windows.map.get("play/b03")!;
+    mainWin.parts[0]!.versions.push({ version: 2, by: "referee", at: 200, turn: t1.id, text: "Second take: the taproom is dead silent." });
+    mainWin.conversation.push({ id: "l5", from: `@character:${bram.id}`, text: "No one leaves until dawn.", at: 201, turn: t1.id });
+    // Clear whisper aside for take 2 (no aside happened in take 2).
+    windows.map.get("play/b03/whisper")!.conversation = [];
+
+    const r3 = await runTool(tools, "perceive", { table: "play/b03" }, REFEREE, t1.id);
+    expect(r3.error).toBeUndefined();
+    const out3 = texts(r3).join("\n");
+    expect(out3).toContain("b03 was played again at play/b03: what was recorded of its earlier take is replaced.");
+
+    const rec3 = t.record(t1);
+    // Retake replaced the earlier take and dropped the extra incremental perception from take 1!
+    const bramAfterRetake = rec3.of(bram.id, "perception");
+    expect(bramAfterRetake).toHaveLength(1);
+    expect(String(bramAfterRetake[0]!.fields.content)).toContain("No one leaves until dawn.");
+    expect(String(bramAfterRetake[0]!.fields.content)).not.toContain("Keep your voices down.");
+    expect(String(bramAfterRetake[0]!.fields.content)).not.toContain("cipher key");
+    // Secret from take 1 is let go because take 2 did not include it!
+    expect(heldSecrets(t.s.stateAt(t1.id).state.world.packs.minds, "bram").lore).toEqual([]);
+
+    // 4. Off-stage table with `played_to` updates each recorded person's `away.played_to`.
+    windows.put(
+      makeWindow({
+        name: "play/offstage-camp",
+        members: { owner: "@referee", writers: [`@character:${bram.id}`, `@character:${wren.id}`], readers: [] },
+        conversation: [{ id: "o1", from: `@character:${bram.id}`, text: "We break camp at dusk.", at: 300, turn: t1.id }],
+      }),
+    );
+    const r4 = await runTool(tools, "perceive", { table: "play/offstage-camp", played_to: "18:30" }, REFEREE, t1.id);
+    expect(r4.error).toBeUndefined();
+    expect(texts(r4).join("\n")).toContain("The time of those at play/offstage-camp is marked as played to 18:30: Bram, Wren.");
+    const rec4 = t.record(t1);
+    expect(rec4.items.get(awayItemId(bram.id))?.fields.played_to).toBe("18:30");
+    expect(rec4.items.get(awayItemId(wren.id))?.fields.played_to).toBe("18:30");
+    expect(rec4.items.get(awayItemId(odile.id))?.fields.played_to).toBeUndefined();
+
+    // 5. Missing table emits `table_none` with near hint; empty-person table emits `table_no_person`.
+    const rMissing = await runTool(tools, "perceive", { table: "play/b04" }, REFEREE, t1.id);
+    expect(rMissing.error).toBe(true);
+    expect(texts(rMissing).join("\n")).toContain("There is no table named play/b04 in this turn's play");
+
+    windows.put(makeWindow({ name: "play/empty", members: { owner: "@referee", writers: ["@director"], readers: [] }, conversation: [] }));
+    const rEmpty = await runTool(tools, "perceive", { table: "play/empty" }, REFEREE, t1.id);
+    expect(texts(rEmpty).join("\n")).toContain("Nobody at play/empty plays a person, so there was nothing to record.");
+  });
+});
+
+// ---------------------------------------------------------------- (b) perceive with landed + ledger
+
+describe("4.72 (b) perceive with landed (code-bound recipients, ledger closing, and Turn page 'What landed otherwise')", () => {
+  test("delivers changed line strictly to that line's window members, delivers added aside item only to aside members, closes ledger items, and renders on Turn page", async () => {
+    const t = await openTable(worldWithPeople());
+    cleanups.push(() => t.db.close());
+    const t1 = await t.begin();
+    const bram = await t.writes.run((db) => addCharacter(db, USER, CHAT, "Bram", 1, "bram"));
+    const wren = await t.writes.run((db) => addCharacter(db, USER, CHAT, "Wren", 2, "wren"));
+    const odile = await t.writes.run((db) => addCharacter(db, USER, CHAT, "Odile", 3, "odile"));
+
+    const windows = createMemoryWindows([
+      makeWindow({
+        name: "outline",
+        parts: [
+          {
+            name: "b01",
+            order: 1,
+            versions: [{ version: 1, by: "author", at: 10, turn: t1.id, text: `campfire @character:${bram.id} @character:${wren.id} @character:${odile.id}\nThey argue in the taproom.` }],
+          },
+        ],
+      }),
+      makeWindow({
+        name: "play/b01",
+        members: { owner: "@referee", writers: [`@character:${bram.id}`, `@character:${wren.id}`, `@character:${odile.id}`], readers: [] },
+        conversation: [
+          { id: "l1", from: `@character:${odile.id}`, text: "The ferry leaves at midnight.", at: 20, turn: t1.id },
+        ],
+        inside: ["play/b01/aside"],
+      }),
+      makeWindow({
+        name: "play/b01/aside",
+        members: { owner: "@referee", writers: [`@character:${bram.id}`, `@character:${wren.id}`], readers: [] },
+        conversation: [
+          { id: "a1", from: `@character:${bram.id}`, text: "I never said I would stay.", at: 21, turn: t1.id },
+        ],
+      }),
+    ]);
+
+    const { ledger } = await openLedgerOn(t.db, t.writes, t.store, windows);
+    await t.writes.run((db) =>
+      ledger.beginTurn(db, {
+        user: USER,
+        turn: t1.id,
+        chat: CHAT,
+        session: "s1",
+        message: { text: "Continue.", id: "m0", kind: "new", whole: false, speaker: null, target: null, swipe: null, workflow: "production", feedback: null, received: 1000 },
+      }),
+    );
+    await ledger.onReleased({ user: USER, chat: CHAT, session: "s1", turn: t1.id }, { by: { id: "narrator-1", definition: "narrator" }, length: 120, form: "tags" }, 2000);
+    await t.tie(t1, "The reply went out.");
+
+    // All three people start with open `landed` owed items.
+    const beforeLedger = await ledger.read(USER, CHAT, t1.id);
+    expect(beforeLedger.owed.find((o) => o.item === `landed:character:${bram.id}`)?.status).toBe("open");
+    expect(beforeLedger.owed.find((o) => o.item === `landed:character:${wren.id}`)?.status).toBe("open");
+    expect(beforeLedger.owed.find((o) => o.item === `landed:character:${odile.id}`)?.status).toBe("open");
+
+    const tools = await castTools({
+      store: t.store,
+      writes: t.writes,
+      files: shippedTexts(),
+      sources: t.shelf.reader,
+      windows: windows.api,
+      ledger: {
+        recordLanded: (user, turn, entry) => ledger.recordLanded(user, turn, entry),
+        closeLanded: (user, chat, people, targetTurn, closer) => ledger.closeLanded(user, chat, people, targetTurn, closer),
+      },
+    });
+
+    // 1. Changed line from aside (`play/b01/aside`) — even if caller also sends `window: "play/b01"`, code binds recipients strictly from the line's own window (Bram & Wren ONLY!).
+    const rLand = await runTool(
+      tools,
+      "perceive",
+      {
+        landed: [
+          { line: "I never said I would stay.", window: "play/b01", text: 'What you said came out quieter: "I never said I\'d stay." She heard it.' },
+          { window: "play/b01/aside", text: "A loose board creaked beneath Bram's boot." },
+        ],
+      },
+      KEEPER,
+      t1.id,
+      "run-keeper-1",
+    );
+    expect(rLand.error).toBeUndefined();
+    const landOut = texts(rLand).join("\n");
+    expect(landOut).toContain("Operation 1 (landed): told to Bram, Wren, beside the line it replaces. Nobody else receives it.");
+    expect(landOut).toContain("Operation 2 (landed): told to Bram, Wren, as something of play/b01/aside. Nobody else receives it.");
+
+    // Bram & Wren each got both landed perceptions; Odile got ZERO!
+    const recAfter = t.record(t1);
+    expect(recAfter.of(bram.id, "perception")).toHaveLength(2);
+    expect(recAfter.of(wren.id, "perception")).toHaveLength(2);
+    expect(recAfter.of(odile.id, "perception")).toHaveLength(0);
+    expect(recAfter.of(bram.id, "perception")[0]!.fields.replaces_line).toBe("a1");
+
+    // Ledger closed `landed` for Bram & Wren, while Odile stays open until told (or confirmed).
+    const midLedger = await ledger.read(USER, CHAT, t1.id);
+    expect(midLedger.owed.find((o) => o.item === `landed:character:${bram.id}`)?.status).toBe("closed");
+    expect(midLedger.owed.find((o) => o.item === `landed:character:${wren.id}`)?.status).toBe("closed");
+    expect(midLedger.owed.find((o) => o.item === `landed:character:${odile.id}`)?.status).toBe("open");
+
+    // Solo person asked alone (`window: "Odile"`) reaches ONLY Odile and closes Odile's `landed` item.
+    const rSolo = await runTool(
+      tools,
+      "perceive",
+      { landed: [{ window: "Odile", text: "You noticed the ferry bell had already rung once." }] },
+      KEEPER,
+      t1.id,
+      "run-keeper-2",
+    );
+    expect(rSolo.error).toBeUndefined();
+    expect(texts(rSolo).join("\n")).toContain("Operation 1 (landed): told to Odile, as something of Odile. Nobody else receives it.");
+    expect(t.record(t1).of(odile.id, "perception")).toHaveLength(1);
+
+    const finalLedger = await ledger.read(USER, CHAT, t1.id);
+    expect(finalLedger.owed.find((o) => o.item === `landed:character:${odile.id}`)?.status).toBe("closed");
+    expect(finalLedger.landedOtherwise.some((x) => x.who === "Bram" && x.what.includes("came out quieter"))).toBe(true);
+    expect(finalLedger.landedOtherwise.some((x) => x.who === "Odile" && x.what.includes("ferry bell"))).toBe(true);
+
+    // Turn page renders "What landed otherwise" with exact §5.2 line `{who} was told: {what}`.
+    const rendered = vnodeText(expand(h(LedgerTurnView, { ledger: finalLedger, now: 3000, onBack() {} })));
+    expect(rendered).toContain("What landed otherwise");
+    expect(rendered).toContain('Bram was told: What you said came out quieter: "I never said I\'d stay." She heard it.');
+    expect(rendered).toContain("Odile was told: You noticed the ferry bell had already rung once.");
+
+    // Error lines for missing line & missing window.
+    const rBad = await runTool(tools, "perceive", { landed: [{ line: "No such line ever said.", text: "ignored" }] }, KEEPER, t1.id);
+    expect(rBad.error).toBe(true);
+    expect([...texts(rBad), ...(rBad.reports ?? [])].join("\n")).toContain("no line said in this turn's play reads so");
+
+    const rBadWin = await runTool(tools, "perceive", { landed: [{ window: "play/nonexistent", text: "ignored" }] }, KEEPER, t1.id);
+    expect(rBadWin.error).toBe(true);
+    expect([...texts(rBadWin), ...(rBadWin.reports ?? [])].join("\n")).toContain("there is no window play/nonexistent in this turn's play");
+  });
+});
+
+// ---------------------------------------------------------------- (c) cast:beat(<beat>)
+
+describe("4.72 (c) cast:beat(<beat>) view laid by cast-beat.md", () => {
+  test("renders mind, relationships, carried, and perceived-since ONLY for people named in beat b02 plus uncast names, and refuses played persons", async () => {
+    const t = await openTable(worldWithPeople());
+    cleanups.push(() => t.db.close());
+    const t1 = await t.begin();
+    const bram = await t.writes.run((db) => addCharacter(db, USER, CHAT, "Bram", 1, "bram"));
+    const wren = await t.writes.run((db) => addCharacter(db, USER, CHAT, "Wren", 2, "wren"));
+    const odile = await t.writes.run((db) => addCharacter(db, USER, CHAT, "Odile", 3, "odile"));
+
+    await t.write(t1, [
+      { character: bram.id, part: "casting", item: `casting:${bram.id}`, value: { as: "principal" } },
+      { character: wren.id, part: "casting", item: `casting:${wren.id}`, value: { as: "principal" } },
+      { character: odile.id, part: "casting", item: `casting:${odile.id}`, value: { as: "principal" } },
+      // Bram's mind (one entry about Wren, one about Odile).
+      { character: bram.id, part: "mind", item: null, value: { kind: "want", text: "Keep Wren away from the customs boat.", about: ["Wren"], because: "The dock watch is searching couriers." } },
+      { character: bram.id, part: "mind", item: null, value: { kind: "plan", text: "Pay Odile back for the salt.", about: ["Odile"], because: "A debt unpaid sours the pier." } },
+      // Bram's relationships toward Wren AND Odile (only Wren should show inside b02!).
+      { character: bram.id, part: "relationship", item: `rel:${bram.id}:wren`, value: { with: "Wren", text: "Wary ally from the old harbor.", trust: 40 } },
+      { character: bram.id, part: "relationship", item: `rel:${bram.id}:odile`, value: { with: "Odile", text: "Shrewd bargainer.", trust: 10 } },
+      // Bram's untaken perception.
+      { character: bram.id, part: "perception", item: null, value: { of: t1.id, moment: "pier", reach: "whole", content: "Bram spotted a lantern bobbing on the jetty." } },
+      // Wren's mind.
+      { character: wren.id, part: "mind", item: null, value: { kind: "feeling", text: "Cold and impatient to cross before tide turns." } },
+      // Odile's mind (Odile is NOT in b02 and must NEVER appear in cast:beat(b02)).
+      { character: odile.id, part: "mind", item: null, value: { kind: "hiding", text: "ODILE_PRIVATE_SECRET_THOUGHT" } },
+    ]);
+
+    const windows = createMemoryWindows([
+      makeWindow({
+        name: "outline",
+        parts: [
+          { name: "b01", order: 1, versions: [{ version: 1, by: "author", at: 1, turn: t1.id, text: `told @character:${odile.id}\nOdile waits on the pier.` }] },
+          { name: "b02", order: 2, versions: [{ version: 1, by: "author", at: 2, turn: t1.id, text: `told @character:${bram.id} @character:${wren.id} @character:Ferryman\nBram and Wren bargain with the Ferryman.` }] },
+          { name: "b03", order: 3, versions: [{ version: 1, by: "author", at: 3, turn: t1.id, text: "ruled\nThe tide rises." }] },
+        ],
+      }),
+    ]);
+
+    const { files, log } = await openLedgerOn(t.db, t.writes, t.store, windows);
+    const scope: Scope = { user: USER, chat: CHAT, session: "s1", turn: t1.id };
+    const guidance = loadGuidance(files, scope);
+
+    const rendered = await renderCastBeat(
+      { store: t.store, files, sources: t.shelf.reader, windows: () => windows.api, log },
+      scope,
+      COWRITER_HELPER,
+      "b02",
+      { task: "Settle b02" },
+      guidance,
+    );
+    expect(rendered).not.toBeNull();
+    // Includes Bram & Wren with mind, relationships (to Wren), carried (toward Wren), and perceived-since!
+    expect(rendered!).toContain("### The people of b02");
+    expect(rendered!).toContain("#### Bram (principal)");
+    expect(rendered!).toContain("#### Wren (principal)");
+    expect(rendered!).toContain("The dock watch is searching couriers.");
+    expect(rendered!).toContain("Wary ally from the old harbor.");
+    expect(rendered!).toContain("Bram spotted a lantern bobbing on the jetty.");
+    expect(rendered!).toContain("Cold and impatient to cross before tide turns.");
+    // Uncast person named by key is listed under uncast.
+    expect(rendered!).toContain("In the beat with no record of their own: Ferryman.");
+    // Odile is NOT in b02 — neither Odile's section nor Bram's Odile-only relationship/carried appears!
+    expect(rendered!).not.toContain("#### Odile");
+    expect(rendered!).not.toContain("ODILE_PRIVATE_SECRET_THOUGHT");
+    expect(rendered!).not.toContain("Shrewd bargainer.");
+    expect(rendered!).not.toContain("Toward Odile:");
+
+    // Bare `cast:beat` infers b02 from `moment.task`.
+    const inferred = await renderCastBeat(
+      { store: t.store, files, sources: t.shelf.reader, windows: () => windows.api, log },
+      scope,
+      COWRITER_HELPER,
+      undefined,
+      { task: "Settle beat b02 now" },
+      guidance,
+    );
+    expect(inferred).toContain("### The people of b02");
+    expect(inferred).toContain("#### Bram (principal)");
+
+    // Empty beat renders `none` line.
+    const emptyBeat = await renderCastBeat(
+      { store: t.store, files, sources: t.shelf.reader, windows: () => windows.api, log },
+      scope,
+      COWRITER_HELPER,
+      "b03",
+      { task: "Settle b03" },
+      guidance,
+    );
+    expect(emptyBeat).toContain("Nobody the cast holds is in this beat.");
+
+    // Played-person session NEVER receives `cast:beat`.
+    const refused = await renderCastBeat(
+      { store: t.store, files, sources: t.shelf.reader, windows: () => windows.api, log },
+      scope,
+      { id: "bram-1", definition: "character", plays: bram.id },
+      "b02",
+      { task: "b02" },
+      guidance,
+    );
+    expect(refused).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------- (d) replaced_later across world, story, cast + ledger
+
+describe("4.72 (d) writes overwriting a later turn emit replaced_later, apply without refusing, and record on ledger / Turn page", () => {
+  test("world_apply, story_record, cast_update, and mind_set tagged to turn 1 over values set by turn 2 emit replaced_later and appear on Turn page", async () => {
+    const t = await openTable(worldWithPeople());
+    cleanups.push(() => t.db.close());
+    const windows = createMemoryWindows();
+    const { ledger } = await openLedgerOn(t.db, t.writes, t.store, windows);
+
+    // Turn 1: create Bram & baseline records, then tie Turn 1.
+    const t1 = await t.begin();
+    const bram = await t.writes.run((db) => addCharacter(db, USER, CHAT, "Bram", 1, "bram"));
+    await t.writes.run((db) =>
+      ledger.beginTurn(db, {
+        user: USER,
+        turn: t1.id,
+        chat: CHAT,
+        session: "s1",
+        message: { text: "Turn 1", id: "m0", kind: "new", whole: false, speaker: null, target: null, swipe: null, workflow: "scene", feedback: null, received: 1000 },
+      }),
+    );
+
+    const engineDeps: EngineDeps = {
+      store: t.s,
+      env: t.store.envOf(USER),
+      writes: t.writes,
+      files: shippedTexts(),
+      search: { search: () => [] },
+      ...PORTS,
+      recordOverwrittenLater: (user, turn, entry) => ledger.recordOverwrittenLater(user, turn, entry),
+    };
+    const storyDeps: StoryDeps = {
+      store: t.store,
+      writes: t.writes,
+      files: shippedTexts(),
+      overlay: () => null,
+      recordOverwrittenLater: (user, turn, entry) => ledger.recordOverwrittenLater(user, turn, entry),
+    };
+    const castDeps: CastDeps = {
+      store: t.store,
+      writes: t.writes,
+      files: shippedTexts(),
+      sources: t.shelf.reader,
+      ledger: {
+        recordOverwrittenLater: (user, turn, entry) => ledger.recordOverwrittenLater(user, turn, entry),
+      },
+    };
+    const eTools = await engineTools(engineDeps);
+    const sTools = await storyTools(storyDeps);
+    const cTools = await castTools(castDeps);
+
+    // Seed baseline items in Turn 1 so Turn 1 and Turn 2 share the same ids.
+    await runTool(sTools, "story_record", { operations: [{ op: "premise", tone: "quiet" }] }, KEEPER, t1.id);
+    await runTool(cTools, "cast_update", { operations: [{ op: "away", who: "Bram", intention: "mend nets" }] }, KEEPER, t1.id);
+    const seedMind = await runTool(cTools, "mind_set", { entries: [{ kind: "plan", text: "Check the quay." }] }, { id: "bram-1", definition: "character", plays: bram.id }, t1.id);
+    expect(seedMind.error).toBeUndefined();
+    const mindId = t.record(t1).of(bram.id, "mind")[0]!.id;
+    await t.tie(t1, "Turn 1 reply.");
+
+    // Turn 2: updates world mood, story premise tone, cast away intention, and Bram's mind entry.
+    const t2 = await t.begin();
+    const w2 = await runTool(eTools, "world_apply", { operations: [{ op: "set", at: "Bram", key: "mood", value: "furious" }] }, CLERK, t2.id);
+    expect(w2.error).toBeUndefined();
+    const s2 = await runTool(sTools, "story_record", { operations: [{ op: "premise", tone: "grim" }] }, KEEPER, t2.id);
+    expect(s2.error).toBeUndefined();
+    const c2 = await runTool(cTools, "cast_update", { operations: [{ op: "away", who: "Bram", intention: "flee north" }] }, KEEPER, t2.id);
+    expect(c2.error).toBeUndefined();
+    const m2 = await runTool(cTools, "mind_set", { entries: [{ id: mindId, text: "Trust no one." }] }, { id: "bram-1", definition: "character", plays: bram.id }, t2.id);
+    expect(m2.error).toBeUndefined();
+    await t.tie(t2, "Turn 2 reply.");
+
+    // Late writes tagged to Turn 1 overwrite what Turn 2 set: NONE refused, ALL emit `replaced_later`, ALL recorded on Turn 1's ledger!
+    const wLate = await runTool(eTools, "world_apply", { operations: [{ op: "set", at: "Bram", key: "mood", value: "calm" }] }, CLERK, t1.id);
+    expect(wLate.error).toBeUndefined();
+    expect(texts(wLate).join("\n")).toContain(`this wrote over what turn ${t2.id} had set`);
+    expect(texts(wLate).join("\n")).toContain("furious");
+    expect(t.s.stateAt(t1.id).state.world.entities["bram"]?.fields.mood).toBe("calm");
+
+    const sLate = await runTool(sTools, "story_record", { operations: [{ op: "premise", tone: "hopeful" }] }, KEEPER, t1.id);
+    expect(sLate.error).toBeUndefined();
+    expect(texts(sLate).join("\n")).toContain(`this wrote over what turn ${t2.id} had set`);
+    expect(texts(sLate).join("\n")).toContain("grim");
+
+    const cLate = await runTool(cTools, "cast_update", { operations: [{ op: "away", who: "Bram", intention: "stay put" }] }, KEEPER, t1.id);
+    expect(cLate.error).toBeUndefined();
+    expect(texts(cLate).join("\n")).toContain(`this wrote over what turn ${t2.id} had set`);
+    expect(texts(cLate).join("\n")).toContain("flee north");
+
+    const mLate = await runTool(cTools, "mind_set", { entries: [{ id: mindId, text: "Wait and see." }] }, { id: "bram-1", definition: "character", plays: bram.id }, t1.id);
+    expect(mLate.error).toBeUndefined();
+    expect(texts(mLate).join("\n")).toContain(`this wrote over what turn ${t2.id} had set`);
+    expect(texts(mLate).join("\n")).toContain("Trust no one.");
+
+    // Ledger & Turn page show all four overwrites under "Written over a later turn"!
+    const t1Ledger = await ledger.read(USER, CHAT, t1.id);
+    expect(t1Ledger.overwrittenLater).toHaveLength(4);
+    expect(t1Ledger.overwrittenLater.every((o) => o.turn === t2.id)).toBe(true);
+
+    const rendered = vnodeText(expand(h(LedgerTurnView, { ledger: t1Ledger, now: 5000, onBack() {} })));
+    expect(rendered).toContain("Written over a later turn");
+    expect(rendered).toContain(`wrote over what turn ${t2.id} had set: Bram's mood (was: furious)`);
+    expect(rendered).toContain(`wrote over what turn ${t2.id} had set: premise premise (tone) (was: grim)`);
+    expect(rendered).toContain(`wrote over what turn ${t2.id} had set: Bram's away (intention) (was: flee north)`);
+    expect(rendered).toContain(`wrote over what turn ${t2.id} had set: Bram's mind (text) (was: Trust no one.)`);
+  });
+});
+
+// ---------------------------------------------------------------- (e) weighty table profile (`for.table.weightyProfile`)
+
+describe("4.72 (e) weighty table profile (for.table.weightyProfile)", () => {
+  test("waking a played-person session (character and ensemble) through a weighty: true table window runs on for.table.weightyProfile", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "rpe-472-weighty-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const write = (rel: string, content: string): void => {
+      const full = join(dir, "files", rel);
+      mkdirSync(join(full, ".."), { recursive: true });
+      writeFileSync(full, content, "utf8");
+    };
+    mkdirSync(join(dir, "files", "defaults", ".prompts"), { recursive: true });
+    copyFileSync(join(SHIPPED_GUIDANCE, ".prompts", "reply-contract.md"), join(dir, "files", "defaults", ".prompts", "reply-contract.md"));
+    mkdirSync(join(dir, "files", "chats", "hero", CHAT), { recursive: true });
+    mkdirSync(join(dir, "host", "chats", CHAT), { recursive: true });
+    writeFileSync(join(dir, "host", "chats", CHAT, "chat.json"), JSON.stringify({ character: "hero" }));
+
+    // Profiles: `quiet` (minimal effort, model quiet-model) vs `night` (xhigh effort, model night-model for weighty tables).
+    write(".profiles/quiet/profile.yml", "name: quiet\n");
+    write(".profiles/quiet/_all/config.yml", 'model: "quiet-model"\neffort: "minimal"\n');
+    write(".profiles/night/profile.yml", "name: night\n");
+    write(".profiles/night/_all/config.yml", 'model: "night-model"\neffort: "xhigh"\n');
+
+    // Definitions: referee lead + standing character & ensemble with `for.table.weightyProfile: "night"`.
+    write(
+      ".agents/referee.md",
+      "---\nname: referee\ndescription: Fixture referee.\nstanding: true\ntools:\n  - say\n  - window\n---\nFixture referee.\n",
+    );
+    write(".agents/character/agent.yml", "name: character\ndescription: Fixture character.\nstanding: true\n");
+    write(".agents/character/config.yml", 'for:\n  table:\n    profile: "quiet"\n    weightyProfile: "night"\n');
+    write(".agents/character/system-prompt.md", "Fixture character: you are {{plays}}.\n");
+    write(".agents/ensemble/agent.yml", "name: ensemble\ndescription: Fixture ensemble.\nstanding: true\n");
+    write(".agents/ensemble/config.yml", 'for:\n  table:\n    profile: "quiet"\n    weightyProfile: "night"\n');
+    write(".agents/ensemble/system-prompt.md", "Fixture ensemble: you play {{plays}}.\n");
+
+    const asked: Record<"referee" | "bram" | "watch", RecordedRequest[]> = { referee: [], bram: [], watch: [] };
+    const call = (name: string, args: JsonObject, id: string): Answer => ({
+      pieces: [{ call: name, args, id }],
+      end: "toolUse",
+    });
+    const words = (text: string): Answer => ({ pieces: [{ text }], end: "stop" });
+    const reply = (text: string): Answer => words(`<intent>Done.</intent><reply>${text}</reply>`);
+
+    const queues: Record<"referee" | "bram" | "watch", Answer[]> = {
+      referee: [
+        call("window", { make: { name: "play/plain", life: "turn", members: [{ who: "@character:Bram", as: "writer" }, { who: "@ensemble:the-watch", as: "writer" }] } }, "w1"),
+        call("window", { make: { name: "play/heavy", life: "turn", weighty: true, members: [{ who: "@character:Bram", as: "writer" }, { who: "@ensemble:the-watch", as: "writer" }] } }, "w2"),
+        call("say", { to: "play/plain", text: "Routine check at the pier.", for: "table", hear: ["@character:Bram"], wait: true }, "s1"),
+        call("say", { to: "play/heavy", text: "A reckoning at the pier.", for: "table", hear: ["@character:Bram"], wait: true }, "s2"),
+        call("say", { to: "play/plain", text: "Routine watch round.", for: "table", hear: ["@ensemble:the-watch"], wait: true }, "s3"),
+        call("say", { to: "play/heavy", text: "The watch draws steel.", for: "table", hear: ["@ensemble:the-watch"], wait: true }, "s4"),
+        reply("All four table wakes completed."),
+      ],
+      bram: [words("Bram nods calmly."), words("Bram holds his ground.")],
+      watch: [words("The watch checks the lanterns."), words("The watch bars the gate.")],
+    };
+
+    const msgText = (m: RecordedRequest["messages"][number]): string =>
+      typeof m.content === "string"
+        ? m.content
+        : Array.isArray(m.content)
+          ? m.content.map((p) => ("text" in p && typeof p.text === "string" ? p.text : "")).join("\n")
+          : "";
+    const dispatch: Answer = (req) => {
+      const allText = req.messages.map(msgText).join("\n");
+      const bucket: "referee" | "bram" | "watch" = allText.includes("Fixture character:")
+        ? "bram"
+        : allText.includes("Fixture ensemble:")
+          ? "watch"
+          : "referee";
+      asked[bucket].push(req);
+      const next = queues[bucket].shift();
+      return typeof next === "function" ? next(req) : (next ?? { pieces: [{ text: "Done." }], end: "stop" });
+    };
+    const model = scriptedModel(Array.from({ length: 20 }, () => dispatch));
+    const listed = rigModels([model]);
+    const choices: Array<{ model?: string | null; effort?: string }> = [];
+
+    const host = await createFolderHost({ dir, user: USER });
+    cleanups.push(() => host.close());
+    let settledResolve: (() => void) | null = null;
+    const settled = new Promise<void>((resolve) => {
+      settledResolve = resolve;
+    });
+    const harness = createHarness(
+      {
+        ...host,
+        names: {
+          agent: () => ({}),
+          played: async (_scope, _plays, def) => {
+            if (def === "ensemble") return { id: "the-watch", name: "The Watch" };
+            return { id: "c-bram", name: "Bram" };
+          },
+        },
+        trace: {
+          event: (r) => {
+            if (r.event.kind === "turn_settled" && r.event.turn === "t1") settledResolve?.();
+          },
+          delta() {},
+          flush: async () => {},
+        },
+        log: { debug() {}, info() {}, warn() {}, error() {} },
+      },
+      {
+        models: {
+          models: () => listed,
+          agentModel: async (choice) => {
+            choices.push({ model: choice.model, effort: choice.effort });
+            return model.agentModel(choice.effort === undefined || choice.effort === "inherit" || choice.effort === "auto" ? "off" : choice.effort);
+          },
+        },
+      },
+    );
+    cleanups.push(() => harness.close());
+
+    const outcome = await harness.answer(
+      {
+        scope: { user: USER, chat: CHAT, session: "s1", turn: "t1" },
+        kind: "new",
+        lead: "referee",
+        prompt: [{ role: "user", content: "Begin the weighty table check." }],
+        briefing: [],
+        carry: "continuing",
+        since: [],
+      },
+      {
+        progress() {},
+        content() {},
+        finish() {},
+        error() {},
+      },
+      new AbortController().signal,
+    );
+    expect(outcome).toMatchObject({ status: "released" });
+    await settled;
+
+    // Character session: plain table -> quiet (`minimal`); weighty table -> night (`xhigh`)!
+    expect(asked.bram).toHaveLength(2);
+    expect(asked.bram[0]!.options.reasoning).toBe("minimal");
+    expect(asked.bram[1]!.options.reasoning).toBe("xhigh");
+
+    // Ensemble session: plain table -> quiet (`minimal`); weighty table -> night (`xhigh`)!
+    expect(asked.watch).toHaveLength(2);
+    expect(asked.watch[0]!.options.reasoning).toBe("minimal");
+    expect(asked.watch[1]!.options.reasoning).toBe("xhigh");
+
+    // And the model choices asked of the model layer switched from quiet-model to night-model on weighty wakes!
+    expect(choices.filter((c) => c.model === "quiet-model" && c.effort === "minimal")).toHaveLength(2);
+    expect(choices.filter((c) => c.model === "night-model" && c.effort === "xhigh")).toHaveLength(2);
+  });
+});
