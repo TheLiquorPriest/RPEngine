@@ -43,7 +43,7 @@ import { replyRoutes } from "./replies";
 import { stateRoutes } from "./state-routes";
 import { talkRoutes } from "./talk-routes";
 import { worldRoutes } from "./world-routes";
-import { type ChangeView, chatsReply, fileReply, folderReply, goOnAsk, goOnReply, haltedReply, letGoReply, requestReply, type RunView, settleReply, stopReply, type TurnFileEntry, turnReply, turnsReply, valuesShown, worldReply } from "./shapes";
+import { type ChangeView, chatsReply, fileReply, folderReply, goOnAsk, goOnReply, haltedReply, letGoReply, pieceTraceReply, requestReply, type RunView, settleReply, stopReply, type TurnFileEntry, turnLedgerReply, turnReply, turnsReply, valuesShown, worldReply } from "./shapes";
 import { haltedShownOf } from "./resume";
 import { realitiesHeld, realitiesShown, stateIn } from "../play/realities";
 import { awayTo } from "../engine/scope";
@@ -521,6 +521,26 @@ export function turnOps(deps: TurnRoutesDeps) {
       if (rebuilt === undefined) throw new RouteError(404, `Turn ${turn}'s folder has no request ${name}.`);
       return rebuilt.same ? { name, same: true, messages: rebuilt.messages, tools: rebuilt.tools } : { name, same: false, messages: [], tools: [] };
     },
+    /** The structured ledger for one turn, with no trace embedded (4.56). */
+    async ledger(user: string, chat: string, turn: string) {
+      turnOf(user, chat, turn);
+      return await turns.ledger.read(user, chat, turn);
+    },
+    /** One piece's trace records alone, read on demand by piece id (4.56 (e)). */
+    async pieceTrace(user: string, chat: string, turn: string, pieceId: string) {
+      const r = turnOf(user, chat, turn);
+      const piece = turns.ledger.pieceOf(user, turn, pieceId);
+      if (piece === null) throw new RouteError(404, `Turn ${turn} has no piece ${pieceId}.`);
+      const folders = playedUnder(r.turn, turns.runs.ofTurn(user, r.turn));
+      const records =
+        r.session === CARRIED_SESSION
+          ? []
+          : (await Promise.all(folders.map((each) => turns.trace.records({ user, chat: r.chat, session: r.session, turn: each }))))
+              .flat()
+              .filter((rec) => rec.run === piece.run && rec.agent?.id === piece.agent)
+              .sort((a, b) => a.at - b.at || a.seq - b.seq);
+      return { piece: piece.id, run: piece.run, agent: piece.agent, trace: records };
+    },
   };
 }
 
@@ -572,6 +592,26 @@ export function turnRoutes(deps: TurnRoutesDeps) {
       reply: turnReply,
       joined: true,
       handle: ({ user, params, query }) => turnRead(user, params.chat, params.turn, query.run, query.from ?? 1),
+    }),
+    route({
+      method: "GET",
+      path: "/api/v1/chats/:chat/turns/:turn/ledger",
+      access: "page",
+      group: "turns",
+      does: "One turn's structured ledger alone, with no trace embedded: message, outline from `turn.outlineWindow`, pieces tagged with the turn, deduplicated usage, inter-session speech, reply parts, beat hours and spots, owed items resolved against the chat's path, and promises read from the store.",
+      reply: turnLedgerReply,
+      joined: true,
+      handle: ({ user, params }) => ops.ledger(user, params.chat, params.turn),
+    }),
+    route({
+      method: "GET",
+      path: "/api/v1/chats/:chat/turns/:turn/pieces/:piece/trace",
+      access: "page",
+      group: "turns",
+      does: "One piece's trace records alone, read on demand by the piece id shown on the turn's ledger.",
+      reply: pieceTraceReply,
+      joined: true,
+      handle: ({ user, params }) => ops.pieceTrace(user, params.chat, params.turn, params.piece),
     }),
     route({
       method: "GET",

@@ -10,6 +10,7 @@ import type { GoOnAnswer } from "./turns";
 import type { NodeView, ValuesShown } from "../store";
 import type { AskedLine } from "./requests";
 import type { NotGiven, RunKind, RunState, StoppedBy } from "./runs";
+import type { TurnLedger } from "./ledger";
 import { realitiesHeldShape } from "../play/realities";
 
 const T = shape.text();
@@ -441,6 +442,142 @@ export const requestReply = shape.named(
 
 export const settleReply = shape.named("SettleReply", "The newest turn, and the Settle now run begun on it.", shape.object({ turn: shape.turnId(), run: T }));
 
+// ---------------------------------------------------------------- the turn ledger (patch 4.01 §4.1, task 4.56)
+
+const ledgerTurnState = shape.named("LedgerTurnState", "A turn's lifecycle state on its ledger: open until its reply is released, replied while anything is owed, settled when nothing is owed.", shape.oneOf("open", "replied", "settled"));
+const ledgerPieceState = shape.named("LedgerPieceState", "Where a piece of work tagged with a turn stands.", shape.oneOf("working", "waiting", "done", "failed", "stopped"));
+const beatMode = shape.named("BeatMode", "A beat's fill mark from its first line in the outline window.", shape.oneOf("told", "asked", "campfire", "tabletop", "ruled"));
+const agentOperation = shape.named("AgentOperation", "What kind of work a piece ran as.", shape.oneOf("lead", "sub", "task", "writer", "job", "compaction", "save", "judge", "tag-check", "reader", "warm", "stretch"));
+
+const ledgerMessage = shape.named(
+  "LedgerMessage",
+  "The message that opened a turn and how the host sent it.",
+  shape.object({
+    text: field(nullable(T), "The player's message text; null where none was present."),
+    id: field(nullable(T), "The host's message id once tied; null before."),
+    kind: runKind,
+    whole: field(shape.yesNo(), "Whether the host asked for the reply whole rather than streamed."),
+    speaker: field(nullable(T), "Who sent the message (name or id), as the host tagged it."),
+    target: field(nullable(T), "The host message id targeted by a swipe, regenerate, or continue."),
+    swipe: field(nullable(N), "The swipe index targeted, where the host named one."),
+    workflow: field(nullable(T), "The workflow or depth choice asked alongside the message, if any."),
+    feedback: field(nullable(T), "Feedback typed in the host's regenerate dialog, where separated."),
+    received: field(N, "When the request reached RPE, in milliseconds since 1970."),
+  }),
+);
+
+const ledgerBeat = shape.named(
+  "LedgerBeat",
+  "One beat (or `end`) of a turn's outline, read from the window `turn.outlineWindow` names: its part name, first line as written, beat mark, weighty flag, people keys only, lock/version, hour and spot.",
+  shape.object({
+    part: T,
+    order: N,
+    firstLine: T,
+    mode: nullable(beatMode),
+    weighty: shape.yesNo(),
+    people: shape.list(T),
+    locked: shape.yesNo(),
+    version: N,
+    hour: nullable(T),
+    spot: nullable(T),
+  }),
+);
+
+const ledgerOutline = shape.named(
+  "LedgerOutline",
+  "The turn's outline read from the shared window `turn.outlineWindow` names.",
+  shape.object({ window: T, present: shape.yesNo(), locked: shape.yesNo(), beats: shape.list(ledgerBeat) }),
+);
+
+const ledgerPiece = shape.named(
+  "LedgerPiece",
+  "One piece of work tagged with a turn: whose, woken by whom, state, who waits on it, deduplicated calls/tokens/spend/estimates, and time. Never carries trace records.",
+  shape.object({
+    id: T,
+    run: T,
+    agent: T,
+    definition: T,
+    key: nullable(T),
+    plays: nullable(T),
+    operation: nullable(agentOperation),
+    purpose: nullable(T),
+    job: nullable(T),
+    owed: shape.yesNo(),
+    wokenBy: nullable(T),
+    window: nullable(T),
+    state: ledgerPieceState,
+    waitingOn: shape.list(T),
+    waitedOnBy: shape.list(T),
+    usage,
+    cutShort: N,
+    started: N,
+    ended: nullable(N),
+    ms: N,
+    error: nullable(T),
+  }),
+);
+
+const ledgerSpeech = shape.named(
+  "LedgerSpeech",
+  "Words said between sessions (or into a shared window) during a turn.",
+  shape.object({ from: T, to: T, window: shape.yesNo(), text: T, wait: shape.yesNo(), wake: shape.yesNo(), at: N, run: T }),
+);
+
+const ledgerReplyPart = shape.named(
+  "LedgerReplyPart",
+  "One part of a turn's reply: who wrote it, which beats it tells, when it went out, its length, the words its writer ended with, and what was played for the user's character.",
+  shape.object({ part: T, order: N, by: nullable(agentRef), beats: shape.list(T), releasedAt: nullable(N), length: N, writerWords: nullable(T), playedForUser: nullable(T) }),
+);
+
+const ledgerHour = shape.named("LedgerHour", "A beat's hour read from `turn.hoursWindow` or recorded on the ledger.", shape.object({ beat: T, hour: T, window: nullable(T) }));
+const ledgerSpot = shape.named("LedgerSpot", "A beat's or table's spot recorded on the ledger.", shape.object({ kind: shape.oneOf("beat", "table"), key: T, spot: T, beat: nullable(T) }));
+
+const ledgerOwedClosure = shape.named(
+  "LedgerOwedClosure",
+  "The piece that closed an owed item, with the turn that piece belongs to.",
+  shape.object({ piece: T, run: T, agent: T, turn: T, at: N }),
+);
+
+const ledgerOwedItem = shape.named(
+  "LedgerOwedItem",
+  "One item owed after a reply goes out, resolved against the chat's current path: an item closed by a turn that later leaves the path becomes open again.",
+  shape.object({ item: T, lane: T, person: nullable(T), status: shape.oneOf("open", "begun", "closed"), closedBy: nullable(ledgerOwedClosure) }),
+);
+
+const ledgerPromise = shape.named(
+  "LedgerPromise",
+  "A Promise made by a turn, read directly from the store record and held nowhere in the ledger.",
+  shape.object({ ref: T, name: T, kind: T, settled: nullable(T), owed: shape.list(T), delivered: shape.yesNo() }),
+);
+
+export const turnLedgerReply = shape.named(
+  "TurnLedgerReply",
+  "One turn's structured ledger alone, with no trace embedded (each piece's trace is read on demand by the piece): message, outline, pieces, deduplicated usage, inter-session speech, reply parts, hours, spots, owed items, and promises read from the record.",
+  shape.object({
+    turn: shape.turnId(),
+    chat: T,
+    state: ledgerTurnState,
+    releasedAt: nullable(N),
+    message: ledgerMessage,
+    outline: ledgerOutline,
+    pieces: shape.list(ledgerPiece),
+    usage,
+    said: shape.list(ledgerSpeech),
+    parts: shape.list(ledgerReplyPart),
+    hours: shape.list(ledgerHour),
+    spots: shape.list(ledgerSpot),
+    owed: shape.list(ledgerOwedItem),
+    promises: shape.list(ledgerPromise),
+  }),
+);
+type TurnLedgerMirrored = Holds<Mutually<Infer<typeof turnLedgerReply>, TurnLedger>>;
+
+export const pieceTraceReply = shape.named(
+  "PieceTraceReply",
+  "One piece's trace records alone, read on demand by piece id.",
+  shape.object({ piece: T, run: T, agent: T, trace: shape.list(traceRecord) }),
+);
+
 // ---------------------------------------------------------------- going on with a stopped turn (`resume.ts`, `TurnLane.goOn`)
 
 const haltCause = shape.named("HaltCause", "Why a turn's run ended without finishing its work: a failure after its tries (a provider's refusal among them), a stop, one of the turn's limits, a restart that cut it off.", shape.oneOf("failed", "stopped", "limit", "restart"));
@@ -560,4 +697,4 @@ export const valuesShown = shape.oneOf("none", "own", "all");
 type ValuesMirrored = Holds<Exactly<Infer<typeof valuesShown>, ValuesShown>>;
 
 /** The checks above hold, and are read by no one. */
-export type Mirrors = [RunKindMirrored, RunStateMirrored, RequestMirrored, NodeMirrored, ValuesMirrored, LocatedMirrored, GapMirrored, ConsentMirrored];
+export type Mirrors = [RunKindMirrored, RunStateMirrored, RequestMirrored, NodeMirrored, ValuesMirrored, LocatedMirrored, GapMirrored, ConsentMirrored, TurnLedgerMirrored];

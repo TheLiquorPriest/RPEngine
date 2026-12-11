@@ -97,6 +97,8 @@ export interface EventsDeps {
   views?: (scope: RunScope, agent: AgentRef, ref: string, moment?: AttachMoment) => Promise<string | null>;
   /** The first history message the prompt an agent's work reads kept (`TurnPrompts.keptAt`): where the part of the scene an agent is handed begins (`chat:history[scene-window]`), and so what the scene digest stands for. */
   kept(user: string, chat: string, turn: string | null): string | null;
+  /** Notes beats associated with a reply part when `write_reply` attaches a writer's context (`moment.reply`, 4.56). */
+  notePartBeats?(user: string, turn: string, part: string, beats: readonly string[] | undefined): void;
   log: Log;
 }
 
@@ -635,6 +637,9 @@ export function turnEvents(deps: EventsDeps): TurnEvents {
     async attachments(at, agent, refs, moment) {
       // A preview started nobody: what it would hand over is measured and nothing of it is kept as given. A start's purpose is kept with it, in the moment.
       if (moment.preview !== true) await tell(at, "attachments", { agent, refs, moment });
+      if (moment.preview !== true && at.turn !== undefined && moment.reply !== undefined) {
+        deps.notePartBeats?.(at.user, at.turn, moment.reply.part, moment.reply.beats);
+      }
       // RPE's own views are a chat's: a job of no chat is given only what a host's view gives by name (Build's, for its model jobs).
       if (at.chat === undefined) {
         const given: ContextBlock[] = [];

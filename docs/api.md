@@ -509,6 +509,21 @@ One turn of the chat that stopped before it finished, as the chat's list gives i
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
 | Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
 
+### `GET /api/v1/chats/:chat/turns/:turn/ledger`
+
+One turn's structured ledger alone, with no trace embedded: message, outline from `turn.outlineWindow`, pieces tagged with the turn, deduplicated usage, inter-session speech, reply parts, beat hours and spots, owed items resolved against the chat's path, and promises read from the store.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `chat`, `turn` |
+| Query | none |
+| Body | none |
+| Reply | [`TurnLedgerReply`](#turnledgerreply) |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+| Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
+
 ### `POST /api/v1/chats/:chat/turns/:turn/let-go`
 
 Lets a turn that stopped before it finished go (Discard this attempt): an attempt that saved nothing is dropped with its changes that were not yet applied, and its empty reply taken away where lumiverse.reply.removeEmpty is on; one whose reply went out in part keeps that reply and its changes. Says whether the turn was kept to go on with.
@@ -551,6 +566,21 @@ Holds a turn's run before its next model call (the call in flight finishes; Stop
 | Query | none |
 | Body | none |
 | Reply | [`TurnControlled`](#turncontrolled) |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+| Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
+
+### `GET /api/v1/chats/:chat/turns/:turn/pieces/:piece/trace`
+
+One piece's trace records alone, read on demand by the piece id shown on the turn's ledger.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `chat`, `turn`, `piece` |
+| Query | none |
+| Body | none |
+| Reply | [`PieceTraceReply`](#piecetracereply) |
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
 | Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
 
@@ -5133,6 +5163,14 @@ export interface BaseVersionRow {
 }
 ```
 
+### `BeatMode`
+
+A beat's fill mark from its first line in the outline window.
+
+```ts
+export type BeatMode = "told" | "asked" | "campfire" | "tabletop" | "ruled";
+```
+
 ### `BetweenChange`
 
 One change along the path between two turns: its id, the turn it is of, or that it stands just before (empty for one placed after the newest turn, at the head), and that turn's number; whether it was placed before that turn (a job's, or his own edit) rather than the turn's own; whether it is his own edit; its lane, operation and words, who made it, its value, whether it applies at the later of the two, and the parts of its level it wrote (what the value's history is asked by).
@@ -7651,6 +7689,214 @@ A level of the agents' tree: what ships, the user's own, a character's, a chat's
 export type LayerLevel = "shipped" | "global" | "character" | "chat";
 ```
 
+### `LedgerBeat`
+
+One beat (or `end`) of a turn's outline, read from the window `turn.outlineWindow` names: its part name, first line as written, beat mark, weighty flag, people keys only, lock/version, hour and spot.
+
+```ts
+export interface LedgerBeat {
+  part: string;
+  order: number;
+  firstLine: string;
+  mode: BeatMode | null;
+  weighty: boolean;
+  people: string[];
+  locked: boolean;
+  version: number;
+  hour: string | null;
+  spot: string | null;
+}
+```
+
+### `LedgerHour`
+
+A beat's hour read from `turn.hoursWindow` or recorded on the ledger.
+
+```ts
+export interface LedgerHour {
+  beat: string;
+  hour: string;
+  window: string | null;
+}
+```
+
+### `LedgerMessage`
+
+The message that opened a turn and how the host sent it.
+
+```ts
+export interface LedgerMessage {
+  /** The player's message text; null where none was present. */
+  text: string | null;
+  /** The host's message id once tied; null before. */
+  id: string | null;
+  kind: TurnRunKind;
+  /** Whether the host asked for the reply whole rather than streamed. */
+  whole: boolean;
+  /** Who sent the message (name or id), as the host tagged it. */
+  speaker: string | null;
+  /** The host message id targeted by a swipe, regenerate, or continue. */
+  target: string | null;
+  /** The swipe index targeted, where the host named one. */
+  swipe: number | null;
+  /** The workflow or depth choice asked alongside the message, if any. */
+  workflow: string | null;
+  /** Feedback typed in the host's regenerate dialog, where separated. */
+  feedback: string | null;
+  /** When the request reached RPE, in milliseconds since 1970. */
+  received: number;
+}
+```
+
+### `LedgerOutline`
+
+The turn's outline read from the shared window `turn.outlineWindow` names.
+
+```ts
+export interface LedgerOutline {
+  window: string;
+  present: boolean;
+  locked: boolean;
+  beats: LedgerBeat[];
+}
+```
+
+### `LedgerOwedClosure`
+
+The piece that closed an owed item, with the turn that piece belongs to.
+
+```ts
+export interface LedgerOwedClosure {
+  piece: string;
+  run: string;
+  agent: string;
+  turn: string;
+  at: number;
+}
+```
+
+### `LedgerOwedItem`
+
+One item owed after a reply goes out, resolved against the chat's current path: an item closed by a turn that later leaves the path becomes open again.
+
+```ts
+export interface LedgerOwedItem {
+  item: string;
+  lane: string;
+  person: string | null;
+  status: "open" | "begun" | "closed";
+  closedBy: LedgerOwedClosure | null;
+}
+```
+
+### `LedgerPiece`
+
+One piece of work tagged with a turn: whose, woken by whom, state, who waits on it, deduplicated calls/tokens/spend/estimates, and time. Never carries trace records.
+
+```ts
+export interface LedgerPiece {
+  id: string;
+  run: string;
+  agent: string;
+  definition: string;
+  key: string | null;
+  plays: string | null;
+  operation: AgentOperation | null;
+  purpose: string | null;
+  job: string | null;
+  owed: boolean;
+  wokenBy: string | null;
+  window: string | null;
+  state: LedgerPieceState;
+  waitingOn: string[];
+  waitedOnBy: string[];
+  usage: Usage;
+  cutShort: number;
+  started: number;
+  ended: number | null;
+  ms: number;
+  error: string | null;
+}
+```
+
+### `LedgerPieceState`
+
+Where a piece of work tagged with a turn stands.
+
+```ts
+export type LedgerPieceState = "working" | "waiting" | "done" | "failed" | "stopped";
+```
+
+### `LedgerPromise`
+
+A Promise made by a turn, read directly from the store record and held nowhere in the ledger.
+
+```ts
+export interface LedgerPromise {
+  ref: string;
+  name: string;
+  kind: string;
+  settled: string | null;
+  owed: string[];
+  delivered: boolean;
+}
+```
+
+### `LedgerReplyPart`
+
+One part of a turn's reply: who wrote it, which beats it tells, when it went out, its length, the words its writer ended with, and what was played for the user's character.
+
+```ts
+export interface LedgerReplyPart {
+  part: string;
+  order: number;
+  by: AgentRef | null;
+  beats: string[];
+  releasedAt: number | null;
+  length: number;
+  writerWords: string | null;
+  playedForUser: string | null;
+}
+```
+
+### `LedgerSpeech`
+
+Words said between sessions (or into a shared window) during a turn.
+
+```ts
+export interface LedgerSpeech {
+  from: string;
+  to: string;
+  window: boolean;
+  text: string;
+  wait: boolean;
+  wake: boolean;
+  at: number;
+  run: string;
+}
+```
+
+### `LedgerSpot`
+
+A beat's or table's spot recorded on the ledger.
+
+```ts
+export interface LedgerSpot {
+  kind: "beat" | "table";
+  key: string;
+  spot: string;
+  beat: string | null;
+}
+```
+
+### `LedgerTurnState`
+
+A turn's lifecycle state on its ledger: open until its reply is released, replied while anything is owed, settled when nothing is owed.
+
+```ts
+export type LedgerTurnState = "open" | "replied" | "settled";
+```
+
 ### `LetGoReply`
 
 Whether the turn was kept to go on with and is let go now: an attempt that saved nothing is dropped with its changes, and one whose reply went out in part keeps that reply.
@@ -9234,6 +9480,19 @@ The owner says which of the world's people a character is, by the person's id or
 ```ts
 export interface PersonAsk {
   person: string | null;
+}
+```
+
+### `PieceTraceReply`
+
+One piece's trace records alone, read on demand by piece id.
+
+```ts
+export interface PieceTraceReply {
+  piece: string;
+  run: string;
+  agent: string;
+  trace: TraceRecord[];
 }
 ```
 
@@ -12224,6 +12483,29 @@ What a generation asks for.
 
 ```ts
 export type TurnKind = "new" | "swipe" | "regenerate" | "continue" | "impersonate";
+```
+
+### `TurnLedgerReply`
+
+One turn's structured ledger alone, with no trace embedded (each piece's trace is read on demand by the piece): message, outline, pieces, deduplicated usage, inter-session speech, reply parts, hours, spots, owed items, and promises read from the record.
+
+```ts
+export interface TurnLedgerReply {
+  turn: TurnId;
+  chat: string;
+  state: LedgerTurnState;
+  releasedAt: number | null;
+  message: LedgerMessage;
+  outline: LedgerOutline;
+  pieces: LedgerPiece[];
+  usage: Usage;
+  said: LedgerSpeech[];
+  parts: LedgerReplyPart[];
+  hours: LedgerHour[];
+  spots: LedgerSpot[];
+  owed: LedgerOwedItem[];
+  promises: LedgerPromise[];
+}
 ```
 
 ### `TurnLiveState`

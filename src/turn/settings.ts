@@ -11,6 +11,9 @@
 //     passConnection: <name>     the connection a request with no tag is passed on to (global level only;
 //                                absent: the default connection)
 //     maxRequestChars: 2000      the most characters a request beside his words may hold
+//     outlineWindow: outline     the shared window that holds a turn's outline
+//     hoursWindow: sandbox       the shared window that holds each beat's hour
+//     toldWindow: told           the shared window that holds what was settled for those who are told
 //   sessions:
 //     carry: continuing          what a session carries between turns: continuing, records or nothing
 //   limits:
@@ -192,6 +195,12 @@ export interface TurnSettings {
   permissions: Readonly<Record<"story" | "engine" | "external", LanePermission>>;
   /** Where a revision's reply goes once its run released it (`turn.revise.reply`, plan 3.2.2 build 4 §2.1.10): a new swipe of the revised reply, or text kept for him to paste. */
   reviseReply: ReviseReply;
+  /** The name of the shared window that holds a turn's outline (`turn.outlineWindow`, patch 4.01 §4.2). */
+  outlineWindow: string;
+  /** The name of the shared window that holds each beat's hour (`turn.hoursWindow`, patch 4.01 §4.2). */
+  hoursWindow: string;
+  /** The name of the shared window that holds what was settled for those who are told (`turn.toldWindow`, patch 4.01 §4.2). */
+  toldWindow: string;
 }
 
 /** Whose messages are the story: as Lumiverse has it, everyone's, or the replies alone (R-176). */
@@ -272,6 +281,10 @@ export const TURN_DEFAULTS: Readonly<TurnSettings> = Object.freeze({
   permissions: { story: "auto", engine: "auto", external: "auto" } satisfies TurnSettings["permissions"],
   // Ruled by the lead (plan 3.2.2 build 4 §2.1.10): the revised reply goes as a new swipe over RPE's own connection; paste is his choice.
   reviseReply: "swipe",
+  // Patch 4.01 §1.4 & §4.2: the three shared windows RPE reads for a turn's outline, hours and told beats.
+  outlineWindow: "outline",
+  hoursWindow: "sandbox",
+  toldWindow: "told",
 });
 
 const CARRIES: readonly Carry[] = ["continuing", "records", "nothing"];
@@ -643,6 +656,33 @@ const DEFS = {
     about: "When you have a past turn revised, where its new reply goes once the Author has written it: swipe adds it as a new swipe of that reply in Lumiverse and shows it; paste keeps it for you to paste in as the message's text yourself. A swipe Lumiverse refuses is kept to paste too, with Lumiverse's answer, and can be tried again. Flipping the message back to its earlier swipe undoes a revision.",
     effect: "turn",
   },
+  outlineWindow: {
+    key: "turn.outlineWindow",
+    default: TURN_DEFAULTS.outlineWindow,
+    takes: { type: "text" },
+    perConnection: false,
+    name: "The window that holds a turn's outline",
+    about: "The name of the shared window in which the Author writes a turn's outline, a part for each beat. RPE reads it for the turn's page, for what each lane is laid of a beat, and for the beats a part of the reply tells. Change it only together with the texts that name the window.",
+    effect: "turn",
+  },
+  hoursWindow: {
+    key: "turn.hoursWindow",
+    default: TURN_DEFAULTS.hoursWindow,
+    takes: { type: "text" },
+    perConnection: false,
+    name: "The window that holds each beat's hour",
+    about: "The name of the shared window in which the GM writes down each beat's hour as the clock reaches it: the hour, the weather, the light and what fell due, in a part named for the beat. The narrator is laid a beat's hour from there. Change it only together with the texts that name the window.",
+    effect: "turn",
+  },
+  toldWindow: {
+    key: "turn.toldWindow",
+    default: TURN_DEFAULTS.toldWindow,
+    takes: { type: "text" },
+    perConnection: false,
+    name: "The window that holds what was settled for those who are told",
+    about: "The name of the shared window in which the Co-writer's helpers write what each person of a told beat does, in a part named for the beat. The narrator and the keeper are laid it from there. Change it only together with the texts that name the window.",
+    effect: "turn",
+  },
   permissionStory: {
     key: "permissions.story",
     default: TURN_DEFAULTS.permissions.story,
@@ -810,6 +850,9 @@ export async function turnSettings(files: FilesPort, scope: Scope, log: Log): Pr
     receiptTokens: read.value(DEFS.receiptTokens) as number | null,
     choiceStands: read.value(DEFS.choiceStands) === true,
     reviseReply: read.value(DEFS.reviseReply) as ReviseReply,
+    outlineWindow: ((read.value(DEFS.outlineWindow) as string).trim() || TURN_DEFAULTS.outlineWindow),
+    hoursWindow: ((read.value(DEFS.hoursWindow) as string).trim() || TURN_DEFAULTS.hoursWindow),
+    toldWindow: ((read.value(DEFS.toldWindow) as string).trim() || TURN_DEFAULTS.toldWindow),
     permissions: {
       story: read.value(DEFS.permissionStory) as LanePermission,
       engine: read.value(DEFS.permissionEngine) as LanePermission,
