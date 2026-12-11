@@ -1767,6 +1767,51 @@ export class TurnLedgerStore {
       .get(user, JSON.stringify(under), pieceId);
     return row ?? null;
   }
+
+  /**
+   * Every still-owed item on earlier turns of `chat`'s current path (excluding `excludeTurn`), oldest first,
+   * together with how many distinct turns on the path still owe work for that lane (`behind`).
+   */
+  owedOnPath(user: string, chat: string, excludeTurn?: string): { turn: string; lane: string; item: string; person: string | null; behind: number }[] {
+    const u = this.d.store.user(user);
+    if (u.chat(chat) === null) return [];
+    const pathTurns = u.path(chat).flatMap((e) => (e.turn === null ? [] : [e.turn]));
+    const onPath = new Set(pathTurns);
+    const earlier = excludeTurn === undefined ? pathTurns : pathTurns.filter((t) => t !== excludeTurn);
+    if (earlier.length === 0) return [];
+    const turnsJson = JSON.stringify(earlier);
+    const owedRows = this.d.db
+      .query<OwedDbRow, [string, string]>("SELECT turn, chat, item, lane, person, created FROM turn_ledger_owed WHERE user = ? AND turn IN (SELECT value FROM json_each(?)) ORDER BY rowid")
+      .all(user, turnsJson);
+    if (owedRows.length === 0) return [];
+    const closeRows = this.d.db
+      .query<OwedCloseDbRow, [string, string]>("SELECT turn, item, closing_turn, closing_piece, closing_run, closing_agent, at FROM turn_ledger_owed_close WHERE user = ? AND turn IN (SELECT value FROM json_each(?)) ORDER BY at DESC")
+      .all(user, turnsJson);
+    const closesByKey = new Map<string, OwedCloseDbRow[]>();
+    for (const c of closeRows) {
+      const k = `${c.turn}\0${c.item}`;
+      const list = closesByKey.get(k);
+      if (list === undefined) closesByKey.set(k, [c]);
+      else list.push(c);
+    }
+    const open: { turn: string; lane: string; item: string; person: string | null }[] = [];
+    const turnsByLane = new Map<string, Set<string>>();
+    const order = new Map(earlier.map((t, i) => [t, i] as const));
+    for (const o of owedRows) {
+      const closures = closesByKey.get(`${o.turn}\0${o.item}`) ?? [];
+      const valid = closures.find((c) => this.#closingTurnStands(user, chat, o.turn, c.closing_turn, onPath));
+      if (valid !== undefined) continue;
+      open.push({ turn: o.turn, lane: o.lane, item: o.item, person: o.person });
+      let set = turnsByLane.get(o.lane);
+      if (set === undefined) {
+        set = new Set();
+        turnsByLane.set(o.lane, set);
+      }
+      set.add(o.turn);
+    }
+    open.sort((a, b) => (order.get(a.turn) ?? 0) - (order.get(b.turn) ?? 0));
+    return open.map((o) => ({ ...o, behind: turnsByLane.get(o.lane)?.size ?? 0 }));
+  }
 }
 
 function fallbackMessage(r: RunRecord | null, now: number): LedgerMessage {

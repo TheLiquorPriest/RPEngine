@@ -44,4 +44,15 @@ export { namedStretches, type Stage, stageAt, stagesAt } from "./stage";
 export { type GenerationAt, type GenerationStart, generationStart } from "./start";
 export { HARNESS_MIGRATIONS, PROMPT_MIGRATIONS } from "./tables";
 export { type TurnTrace, turnTrace } from "./trace";
+export {
+  type EndedWork,
+  isWholeFileDefinition,
+  renderTurnStart,
+  TURN_START_PART,
+  TURN_START_VIEW,
+  type TurnStartDeps,
+  type TurnStartSnapshot,
+  TurnStartStore,
+  type UnderstudyMode,
+} from "./turn-start";
 export { BLOCKS, type MigratedSource, NO_SESSION, PARTS, tokenCount, TurnLane, type TurnLaneDeps } from "./turns";

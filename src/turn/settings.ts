@@ -122,6 +122,12 @@ const CHARS_PER_TOKEN =
     throw new Error("rp-harness declares no tokens.charsPerToken setting.");
   })();
 
+/** RPH's reply settings read by the Author's start (`turn:start`, patch 4.01 §1): how many parts may be written at once, whether parts release in order, and the reply form. */
+const REPLY_PARTS_AT_ONCE = RPH_SETTINGS.find((s) => s.key === "reply.partsAtOnce");
+const REPLY_RELEASE_PARTS = RPH_SETTINGS.find((s) => s.key === "reply.releaseParts");
+const REPLY_FORM = RPH_SETTINGS.find((s) => s.key === "reply.form");
+const REPLY_FORMS = RPH_SETTINGS.find((s) => s.key === "connections.<connection>.reply.form");
+
 export interface TurnSettings {
   /** The agent definition that leads a turn, as the config names it; null where no level does, and no turn is played. */
   lead: string | null;
@@ -202,6 +208,13 @@ export interface TurnSettings {
   hoursWindow: string;
   /** The name of the shared window that holds what was settled for those who are told (`turn.toldWindow`, patch 4.01 §4.2). */
   toldWindow: string;
+  /** How many parts of one reply may be written at once (`reply.partsAtOnce`, RPH setting). */
+  replyPartsAtOnce: number;
+  /** Whether a reply may be released part by part, in order (`reply.releaseParts`, RPH setting). */
+  replyReleaseParts: boolean;
+  /** How replies are marked on the default connection (`reply.form`, RPH setting), and any per-connection overrides. */
+  replyForm: "tags" | "two-step";
+  replyForms: Readonly<Record<string, "tags" | "two-step">>;
 }
 
 /** Whose messages are the story: as Lumiverse has it, everyone's, or the replies alone (R-176). */
@@ -286,6 +299,10 @@ export const TURN_DEFAULTS: Readonly<TurnSettings> = Object.freeze({
   outlineWindow: "outline",
   hoursWindow: "sandbox",
   toldWindow: "told",
+  replyPartsAtOnce: 1,
+  replyReleaseParts: false,
+  replyForm: "tags",
+  replyForms: {},
 });
 
 const CARRIES: readonly Carry[] = ["continuing", "records", "nothing"];
@@ -298,7 +315,7 @@ const DEFS = {
     takes: { type: "oneOf", values: CARRIES },
     perConnection: false,
     name: "Context carried in a session",
-    about: "What a session carries between turns: continuing, records or nothing.",
+    about: "What an agent's session carries between turns: continuing, records or nothing. It is read only for an agent whose definition you keep whole from an earlier build. Every other agent that stands goes on from its own earlier work.",
     effect: "turn",
     row: "How context is carried in a session",
   },
@@ -657,7 +674,7 @@ const DEFS = {
     takes: { type: "yesNo" },
     perConnection: false,
     name: "The Author's choice of lore stands",
-    about: "Each turn the Author keeps the activated lore entries its reply needs and may let the others go, each to one line it can open again. On: an entry it let go last turn, whose text has not changed since, starts the next turn let go, so it is not sent whole again; the Author brings it back whole when it wants it. Off: every turn starts with every activated entry whole. An entry that is new or whose text changed always starts whole.",
+    about: "Read only where the Author's definition is kept whole from an earlier build. On: an entry it let go last turn, whose text has not changed since, starts the next turn let go, so it is not sent whole again. Off: every turn starts with every activated entry whole. An Author of this build is always laid the lore in play so: an entry new or changed this turn whole, and every other entry as a line with its own note.",
     effect: "turn",
   },
   reviseReply: {
@@ -810,9 +827,17 @@ export function usageWeights(read: ConfigRead, connections: readonly { id: strin
 
 /** The turn's settings for a scope, as its levels' config files set them over the defaults. */
 export async function turnSettings(files: FilesPort, scope: Scope, log: Log): Promise<TurnSettings> {
-  const read = readConfig(await portTexts(files, scope), log, [...TURN_SETTINGS, LEAD, RESUME_TURNS, SILENCE]);
+  const extraRph = [LEAD, RESUME_TURNS, SILENCE, REPLY_PARTS_AT_ONCE, REPLY_RELEASE_PARTS, REPLY_FORM, REPLY_FORMS].filter((s): s is NonNullable<typeof s> => s !== undefined);
+  const read = readConfig(await portTexts(files, scope), log, [...TURN_SETTINGS, ...extraRph]);
   read.retired(STORY_SETTINGS_RETIRED);
   const previousRun = read.value(DEFS.previousRun) as number | null;
+  const replyForms: Record<string, "tags" | "two-step"> = {};
+  if (REPLY_FORMS !== undefined) {
+    for (const key of read.named(REPLY_FORMS)) {
+      const val = read.value(REPLY_FORMS, key);
+      if (val === "tags" || val === "two-step") replyForms[key] = val;
+    }
+  }
   // Each value is one its setting takes, so it is of the type the setting's `takes` says.
   return {
     lead: read.value(LEAD) as string | null,
@@ -867,6 +892,10 @@ export async function turnSettings(files: FilesPort, scope: Scope, log: Log): Pr
     outlineWindow: ((read.value(DEFS.outlineWindow) as string).trim() || TURN_DEFAULTS.outlineWindow),
     hoursWindow: ((read.value(DEFS.hoursWindow) as string).trim() || TURN_DEFAULTS.hoursWindow),
     toldWindow: ((read.value(DEFS.toldWindow) as string).trim() || TURN_DEFAULTS.toldWindow),
+    replyPartsAtOnce: REPLY_PARTS_AT_ONCE === undefined ? TURN_DEFAULTS.replyPartsAtOnce : (read.value(REPLY_PARTS_AT_ONCE) as number),
+    replyReleaseParts: REPLY_RELEASE_PARTS === undefined ? TURN_DEFAULTS.replyReleaseParts : read.value(REPLY_RELEASE_PARTS) === true,
+    replyForm: REPLY_FORM === undefined ? TURN_DEFAULTS.replyForm : (read.value(REPLY_FORM) as "tags" | "two-step"),
+    replyForms,
     permissions: {
       story: read.value(DEFS.permissionStory) as LanePermission,
       engine: read.value(DEFS.permissionEngine) as LanePermission,

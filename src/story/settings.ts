@@ -30,7 +30,7 @@ export const STORY_FACT_SETTING_DEFS = {
 
 /** The story so far's (`storySoFar`): read at every level, since it is worked out for each turn's briefing. */
 export const STORY_SO_FAR_SETTING_DEFS = {
-  tokens: { key: "story.soFar.tokens", default: STORY_SO_FAR_DEFAULTS.tokens, takes: { type: "whole", least: 0 }, perConnection: false, name: "The story so far: tokens", about: "The most tokens the briefing's story so far may fill, on every model. What does not fit is counted in the block, and the Author opens it with story_query.", effect: "turn", row: "The story so far, in the briefing" },
+  tokens: { key: "story.soFar.tokens", default: STORY_SO_FAR_DEFAULTS.tokens, takes: { type: "whole", least: 0 }, perConnection: false, name: "The story so far: tokens", about: "The most tokens the briefing's story so far may fill, on every model. What does not fit is counted in the block, and the Author opens it with story_query. The briefing is laid only before an agent whose definition you keep whole from an earlier build.", effect: "turn", row: "The story so far, in the briefing" },
 } as const satisfies NumberSettings<keyof StorySoFarSettings>;
 
 /** Keys the story lane read once, each with what took its place: a config file that still sets one is read as before, and the log says so (`ConfigRead.retired`). */
