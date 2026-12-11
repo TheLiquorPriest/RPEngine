@@ -85,9 +85,17 @@ outside_list: Operation {{n}} ({{op}}): {{field}} {{value}} is not one of what a
 never: Operation {{n}} ({{op}}) was not applied: it writes to the {{lane}} lane, where the player allows no writes.
 declined: Operation {{n}} ({{op}}) was not applied: the player said no.{{#reason}} Their reason: {{reason}}{{/reason}}
 needs_held: Nothing was recorded: operation {{n}} ({{op}}) needs what the player held back, so the call cannot go ahead as it is.
-unsourced: Operation {{n}} ({{op}}) names no source, so it is marked unsourced.
-invented_unchecked: Operation {{n}} ({{op}}) is recorded as invented and names no gap check, so it is marked so.
-invented_unconsented: Operation {{n}} ({{op}}) is recorded as invented and names no consent, so it is marked so.
+improvised: Operation {{n}} ({{op}}) is recorded as improvised{{#by}}, by {{by}}{{/by}}.{{#raised}} The player has what is improvised of this kind raised: say it to the Co-writer in a line.{{/raised}}{{#asked}} The player is asked whether it stands; it stands meanwhile.{{/asked}}
+near_only: {{#n}}Operation {{n}} ({{op}}) {{/n}}{{^n}}{{op}} {{/n}}made nothing: it was asked what stands near {{name}}.
+near_stands: Near {{name}} there already {{#one}}stands{{/one}}{{^one}}stand{{/one}}: {{found}}.{{#same}} If one of these is what you mean, use it; do not make a second.{{/same}}
+near_found: {{name}} [{{id}}] ({{what}}{{#where}}, {{where}}{{/where}})
+near_bears: What bears on {{name}} without naming it:
+near_lore: - The lore, [{{id}}] {{title}}{{#why}} ({{why}}){{/why}}: {{line}}
+near_story: - The story's record, {{part}}{{#id}} [{{id}}]{{/id}}: {{line}}
+near_chat: - Message {{message}}: "{{words}}"
+near_world: - The world, {{name}} [{{id}}]{{#where}} ({{where}}){{/where}}: {{line}}
+near_none: Nothing stands near {{name}}, and nothing in the lore, the story's record, the chat or the world bears on it.
+near_more: {{more}} more bear on it and are not listed; {{read}} reads them.
 not_applied: Operation {{n}} ({{op}}) was recorded and did not apply ({{code}}).
 already_so: Operation {{n}} ({{op}}): {{what}} was already so; nothing changed.
 rule_bent: Operation {{n}} ({{op}}): {{what}} was put with {{where}} although the world's rules for things say otherwise ({{code}}).
@@ -98,8 +106,8 @@ taken_from: Operation {{n}} ({{op}}): {{what}} was taken from {{holder}}, who is
 in_two_places: Operation {{n}} ({{op}}): {{what}} was lying at {{where}} and in {{holder}} at once; it is moved as asked.
 not_taken_in_hand: Operation {{n}} ({{op}}): {{what}} is a vehicle and was not taken in hand: it changed hands where it stands.
 no_condition: Operation {{n}} ({{op}}): {{what}} has no condition recorded and its field gives none to start from, so nothing was changed.
-same_name: Operation {{n}} ({{op}}): {{name}} was made as asked; {{same}} stood under that name already, and is not the same one.
-place_past_cap: Operation {{n}} ({{op}}): {{name}} was made; this chat had made {{made}} places in play already, and the world's number is {{cap}}.
+same_name: Operation {{n}} ({{op}}): {{name}} was made as asked; {{same}} stood under that name already{{#where}} {{where}}{{/where}}. If they are one thing, world_apply with {{merge}} makes the two one; if the new one was made in error, world_apply with {{remove}} takes it away.
+place_past_cap: Operation {{n}} ({{op}}): {{name}} was made; this chat had made {{made}} places in play already, and the world's number is {{cap}}. A place built by stage or deliver is not counted.
 made_as_thing: Operation {{n}} ({{op}}): {{name}} was made as a thing, since this world plays no vehicles; its class, {{class}}, is kept on it.
 holder_nowhere: Operation {{n}} ({{op}}): {{holder}} is at no place, so {{name}} was made at none.
 level_offers: Operation {{n}} ({{op}}): {{who}} reached {{field}} {{level}}, from {{from}}; nothing was rolled or applied for it. The world's effects for {{levels}} are yours to apply or roll: {{effects}}.

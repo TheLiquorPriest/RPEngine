@@ -22,6 +22,7 @@ export const RPE_MOVED_SOURCES: Readonly<Record<string, string>> = {
 export const RPE_MOVED_ARGUMENTS: Readonly<Record<string, string>> = {
   "world_apply.move.near": "beside",
   "world_apply.place.near": "beside",
+  "world_apply.spawn.near": "beside",
   "map_place.pieces.near": "beside",
 };
 

@@ -1,22 +1,18 @@
-// Where a recorded value comes from, how exact it is and how it stands (plan §6.6, §10.5). Every
-// operation that makes a named thing or sets a value can carry them. One that names no source is
-// applied and marked `unsourced`; an invention names its gap check and its consent where it has
-// them, and is applied and marked so where it does not. Code checks none of it against the story.
+// Where a recorded value comes from, how exact it is and how it stands (plan §6.6, `4.01.md` §7,
+// task 4.66): every operation that makes a named thing or sets a value can carry them. `improvised`
+// marks what the call improvised, with who made it; legacy `invented` is read as `improvised` via
+// `normalizeSourceKind`. Missing-source, missing-gap-check, and missing-consent marks are gone.
 
 import type { AgentRef, JsonObject, JsonValue } from "rp-harness/contract";
+import { normalizeSourceKind } from "../shared/moves";
 import { type ChangeInput, PRECISIONS, SOURCES, STANDINGS, type Precision, type Source, type Standing } from "../store/types";
-import { oneOf, TEXT } from "./kit";
+import { oneOf, type Reply, TEXT } from "./kit";
 
 /** What an agent may name as a source: every kind the store keeps but an import, which only a migration writes. */
 export const SOURCE_KINDS = SOURCES.filter((s) => s !== "import");
 
-/** The marks a write's answer can carry, which a rule's condition can name (`marked unsourced`). */
-export const MARKS = Object.freeze({
-  unsourced: "unsourced",
-  invented: "invented",
-  noGapCheck: "no-gap-check",
-  noConsent: "no-consent",
-});
+/** Source kinds accepted in tool schemas, including legacy `invented` normalized to `improvised` (4.01-crossing.md §3.2). */
+const SOURCE_INPUT_KINDS = [...SOURCE_KINDS, "invented"] as const;
 
 /**
  * The schema of the three arguments every writing operation takes: a source is its kind alone
@@ -26,8 +22,8 @@ export const MARKS = Object.freeze({
 export const PROVENANCE_PROPERTIES: Record<string, JsonObject> = {
   source: {
     anyOf: [
-      oneOf(SOURCE_KINDS),
-      { type: "object", properties: { from: oneOf(SOURCE_KINDS), lore: TEXT, message: TEXT, roll: TEXT, gap_check: TEXT, consent: TEXT }, required: ["from"] },
+      oneOf(SOURCE_INPUT_KINDS),
+      { type: "object", properties: { from: oneOf(SOURCE_INPUT_KINDS), lore: TEXT, message: TEXT, roll: TEXT }, required: ["from"] },
     ],
   },
   precision: oneOf(PRECISIONS),
@@ -40,18 +36,14 @@ export interface Cited {
   lore?: string;
   message?: string;
   roll?: string;
-  gapCheck?: string;
-  consent?: string;
 }
 
-/** An operation's provenance as read: what the store keeps on each of its changes, and the marks its answer carries. */
+/** An operation's provenance as read: what the store keeps on each of its changes. */
 export interface Provenance {
   source: Cited | null;
   precision: Precision | null;
   standing: Standing | null;
   marks: string[];
-  /** How an invention's consent stands: cited, given by the run's lead's own write with its gap check, or none. */
-  consent?: "cited" | "own-write" | "none";
 }
 
 /**
@@ -71,41 +63,49 @@ export interface Unreadable {
 
 const text = (v: JsonValue | undefined): string | undefined => (typeof v === "string" && v.trim() !== "" ? v.trim() : undefined);
 
-/** Reads `source`, `precision` and `standing` off an operation. Absent is fine; present and not one of the choices cannot be read. */
-export function provenanceOf(op: JsonObject, agent: AgentRef): Provenance | Unreadable {
+/** Reads `source`, `precision` and `standing` off an operation. Absent is fine; legacy `invented` reads as `improvised`; present and not one of the choices cannot be read. */
+export function provenanceOf(op: JsonObject, _agent: AgentRef): Provenance | Unreadable {
   const precision = op.precision;
   if (precision !== undefined && !(PRECISIONS as readonly JsonValue[]).includes(precision)) return { field: "precision", value: precision, choices: PRECISIONS };
   const standing = op.standing;
   if (standing !== undefined && !(STANDINGS as readonly JsonValue[]).includes(standing)) return { field: "standing", value: standing, choices: STANDINGS };
   const given = op.source;
-  const marks: string[] = [];
   let source: Cited | null = null;
-  let consent: Provenance["consent"];
-  if (given === undefined || given === null) marks.push(MARKS.unsourced);
-  else {
-    const from = typeof given === "object" && !Array.isArray(given) ? given.from : given;
-    if (!(SOURCE_KINDS as readonly JsonValue[]).includes(from ?? null)) return { field: "source.from", value: from ?? null, choices: SOURCE_KINDS };
+  if (given !== undefined && given !== null) {
+    const rawFrom = typeof given === "object" && !Array.isArray(given) ? given.from : given;
+    const from = typeof rawFrom === "string" ? normalizeSourceKind(rawFrom) : rawFrom;
+    if (!(SOURCE_KINDS as readonly JsonValue[]).includes(from ?? null)) return { field: "source.from", value: rawFrom ?? null, choices: SOURCE_KINDS };
     const cites = typeof given === "object" && !Array.isArray(given) ? given : {};
     source = { from: from as Source };
     const lore = text(cites.lore);
     const message = text(cites.message);
     const roll = text(cites.roll);
-    const gapCheck = text(cites.gap_check);
-    const cited = text(cites.consent);
     if (lore !== undefined) source.lore = lore;
     if (message !== undefined) source.message = message;
     if (roll !== undefined) source.roll = roll;
-    if (gapCheck !== undefined) source.gapCheck = gapCheck;
-    if (cited !== undefined) source.consent = cited;
-    if (source.from === "invented") {
-      marks.push(MARKS.invented);
-      if (gapCheck === undefined) marks.push(MARKS.noGapCheck);
-      // The run's lead consents by its own write that names its gap check (decision 8); anyone else cites the lead's consent.
-      consent = cited !== undefined ? "cited" : agent.parent === undefined && gapCheck !== undefined ? "own-write" : "none";
-      if (consent === "none") marks.push(MARKS.noConsent);
-    }
   }
-  return { source, precision: (precision as Precision | undefined) ?? null, standing: (standing as Standing | undefined) ?? null, marks, ...(consent !== undefined ? { consent } : {}) };
+  return { source, precision: (precision as Precision | undefined) ?? null, standing: (standing as Standing | undefined) ?? null, marks: [] };
+}
+
+/** Emits the `improvised` answer line when `prov` records an improvised write (`4.01.md` §7, task 4.66 (c)). Optional `box` flags (`raised` / `asked`) are hooks for 4.67. */
+export function emitImprovisedLine(
+  reply: Reply,
+  n: number,
+  op: string,
+  prov: Provenance | undefined,
+  by?: string,
+  box?: { raised?: boolean; asked?: boolean },
+): void {
+  if (prov === undefined) return;
+  for (const mark of prov.marks) reply.mark(mark);
+  if (prov.source?.from !== "improvised") return;
+  reply.line("improvised", {
+    n,
+    op,
+    ...(by !== undefined && by !== "" ? { by } : {}),
+    ...(box?.raised === true ? { raised: true } : {}),
+    ...(box?.asked === true ? { asked: true } : {}),
+  });
 }
 
 /** The provenance as an answer's data shows it. */
@@ -116,13 +116,10 @@ export function provenanceData(p: Provenance): JsonObject {
     if (p.source.lore !== undefined) s.lore = p.source.lore;
     if (p.source.message !== undefined) s.message = p.source.message;
     if (p.source.roll !== undefined) s.roll = p.source.roll;
-    if (p.source.gapCheck !== undefined) s.gap_check = p.source.gapCheck;
-    if (p.source.consent !== undefined) s.consent = p.source.consent;
     out.source = s;
   }
   if (p.precision !== null) out.precision = p.precision;
   if (p.standing !== null) out.standing = p.standing;
-  if (p.consent !== undefined) out.consent = p.consent;
   return out;
 }
 
@@ -131,15 +128,13 @@ export function citeOf(p: Provenance): JsonObject | null {
   const s = provenanceData(p).source;
   if (typeof s !== "object" || s === null || Array.isArray(s)) return null;
   const { from: _from, ...cites } = s;
-  const out: JsonObject = { ...cites };
-  if (p.consent !== undefined) out.consent_by = p.consent;
-  return Object.keys(out).length > 0 ? out : null;
+  return Object.keys(cites).length > 0 ? cites : null;
 }
 
 /** What a change keeps of a write's provenance (`stampOf`): the story's and the cast's writes carry it per write. */
 export type Stamp = Pick<ChangeInput, "source" | "precision" | "standing" | "cite">;
 
-/** The provenance as the store keeps it on a change: its source's kind (null: unsourced), how exact, how sure, and what it cites. */
+/** The provenance as the store keeps it on a change: its source's kind, how exact, how sure, and what it cites. */
 export function stampOf(p: Provenance): Stamp {
   return { source: p.source?.from ?? null, precision: p.precision, standing: p.standing, cite: citeOf(p) };
 }
@@ -147,7 +142,7 @@ export function stampOf(p: Provenance): Stamp {
 /**
  * The provenance an item of a tool that records what it can read carries (`story_record`, `cast_update`, a character's own tools): an
  * argument of it that cannot be read is left out and returned with the choices it was one of, so the item is recorded without it and
- * the answer says so (a source left out is an unsourced write), never refused for it.
+ * the answer says so, never refused for it.
  */
 export function provenanceLeniently(given: JsonObject, agent: AgentRef): { prov: Provenance; left: Unreadable[] } {
   const rest: JsonObject = { ...given };

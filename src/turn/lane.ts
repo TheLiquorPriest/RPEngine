@@ -75,6 +75,7 @@ import { FOLDER_KIND } from "./live-routes";
 import { Requests, REQUESTS_KIND } from "./requests";
 import { Runs } from "./runs";
 import { stateSearcher, storySearcher } from "./searchers";
+import { createNearLook } from "./near";
 import { webSearcher } from "./web";
 import { STORE_AREAS } from "./store-areas";
 import { unasked } from "../store/away";
@@ -771,6 +772,17 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     services: app.hooks.assistant,
     chatName: async (chat) => (await options.lumiverse()?.reads.chat(chat))?.name ?? null,
   };
+  // Four-source look before making (`4.01-means.md` §4.2, task 4.66 (a)): world, caller-visible lore, story record, and chat history.
+  const nearLook = createNearLook({
+    store,
+    loreIndex,
+    lorePorts: {
+      read: (s, ids, who) => lorePorts.read(s, ids, who),
+      search: (s, q, who) => lorePorts.search(s, q, who),
+    },
+    chatSearch: async (s, q) => (await chatNow(s)).search(s, q),
+    personPlayed: (at, plays) => lore.personPlayed(at, plays),
+  });
   // The chat's own tool areas, each with the specs it registers: `hostTools` makes their tools for a chat, `known` names them all.
   type ChatToolsAt = { scope: Scope; texts: ReturnType<typeof guidanceTexts>; wording: Awaited<ReturnType<typeof mapWording>>; settings: Awaited<ReturnType<typeof turnSettings>>; tokens: ReturnType<typeof tokenCount>; receipts: { receipts?: ReturnType<typeof receiptKeeper> }; asked: { approvals?: NonNullable<Environment["approvals"]> } };
   const chatAreas: readonly { specs: readonly { name: string }[]; make: (at: ChatToolsAt) => Promise<HostTool[]> }[] = [
@@ -810,6 +822,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
             return false;
           },
           presses: (user, turn) => requests.pressesTold(user, turn).flatMap((r) => ("what" in r.asked ? [{ action: r.asked.action, values: r.asked.values }] : [])),
+          nearLook,
           ...receipts,
           ...(options.carried !== undefined ? { carried: options.carried } : {}),
           ...(options.worlds !== undefined ? { worlds: options.worlds } : {}),
@@ -820,9 +833,9 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       specs: CAST_TOOLS,
       // The cast counts sizes as the chat does, and reads by scene what the story record says of each turn (plan 3.2 §6.4): both are the turn's to hand it. Its near matches are offered as the engine's are, by the chat's settings.
       make: ({ texts, settings, tokens, receipts, asked }) =>
-        castTools({ store, writes: app.writes, files: texts, sources, books: bookTexts(options.books), secretFact: (user, shown) => secretFacts.secretFactOf(user, shown), secretShown: (user, fact, world) => secretFacts.shownSecretId(user, fact, world), search: memorySearch, now: () => clock.now(), settings: settings.cast, start: settings.castStart, jobs: castJobs, near: settings.engine, tokens, scenes: ({ user, chat }, at, turns) => scenesAcross(store, user, chat, at, turns), lastUse, ...receipts, ...asked }),
+        castTools({ store, writes: app.writes, files: texts, sources, books: bookTexts(options.books), secretFact: (user, shown) => secretFacts.secretFactOf(user, shown), secretShown: (user, fact, world) => secretFacts.shownSecretId(user, fact, world), search: memorySearch, now: () => clock.now(), settings: settings.cast, start: settings.castStart, jobs: castJobs, near: settings.engine, tokens, scenes: ({ user, chat }, at, turns) => scenesAcross(store, user, chat, at, turns), lastUse, nearLook, ...receipts, ...asked }),
     },
-    { specs: STORY_TOOLS, make: ({ texts, settings, tokens, receipts }) => storyTools({ store, writes: app.writes, files: texts, overlay, settings: settings.story, lastUse, tokens, ...receipts }) },
+    { specs: STORY_TOOLS, make: ({ texts, settings, tokens, receipts }) => storyTools({ store, writes: app.writes, files: texts, overlay, settings: settings.story, lastUse, tokens, nearLook, ...receipts }) },
     { specs: LORE_TOOLS, make: ({ scope }) => loreTools({ index: loreIndex, guidance: loadGuidance(files, scope), log: app.log }) },
     { specs: REVISE_TOOLS, make: ({ scope, settings }) => reviseTools({ store, writes: app.writes, guidance: loadGuidance(files, scope), lead: settings.lead }) },
   ];

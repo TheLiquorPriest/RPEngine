@@ -44,4 +44,4 @@ export function ChangeLine(props: { change: TurnChange; lane?: string; why?: rea
 }
 
 /** Why the Unsettled list holds a change, in the words of its line, by the route's code for each. */
-export const UNSETTLED_WORDS = { reported: "carries a report", not_applied: "was not applied", unsourced: "has no source", unchecked: "is an invention with no gap check or consent" } as const;
+export const UNSETTLED_WORDS = { reported: "carries a report", not_applied: "was not applied" } as const;

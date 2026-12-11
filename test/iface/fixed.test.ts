@@ -162,21 +162,23 @@ describe("world_apply", () => {
     wordsFromFiles(r);
   });
 
-  test("an operation that names no source is applied and marked unsourced", async () => {
+  test("an operation that names no source is applied without an unsourced mark", async () => {
     const t = await rig();
     const r = await t.call("world_apply", { operations: [{ op: "set", at: "bram", key: "mood", value: "cross" }] });
     expect(r.error).toBeUndefined();
-    expect(r.marks).toContain("unsourced");
-    expect(texts(r).some((x) => x.includes("names no source"))).toBe(true);
+    expect(r.marks).toBeUndefined();
+    expect(texts(r).some((x) => x.includes("names no source"))).toBe(false);
     expect(t.s.changes(t.turn.id)[0]?.source).toBeNull();
     wordsFromFiles(r);
   });
 
-  test("an invention with no gap check or consent is applied and marked so", async () => {
+  test("an improvised operation (or legacy invented source) is recorded as improvised without gap-check or consent marks", async () => {
     const t = await rig();
     const r = await t.call("world_apply", { operations: [{ op: "spawn", name: "Old Hessa", kind: "character", at: "market_square", source: { from: "invented" } }] });
     expect(r.error).toBeUndefined();
-    expect(r.marks).toEqual(expect.arrayContaining(["invented", "no-gap-check", "no-consent"]));
+    expect(r.marks).toBeUndefined();
+    expect(texts(r).some((x) => x.includes("is recorded as improvised"))).toBe(true);
+    expect(t.s.changes(t.turn.id)[0]?.source).toBe("improvised");
     wordsFromFiles(r);
   });
 

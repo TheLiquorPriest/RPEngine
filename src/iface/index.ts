@@ -26,7 +26,8 @@ export {
   type ToolSpec,
   type Writes,
 } from "./kit";
-export { MARKS } from "./source";
+export { emitImprovisedLine, provenanceOf, SOURCE_KINDS, type Cited, type Provenance } from "./source";
+export { isCastMakingOp, isCastNearLook, isStoryMakingOp, isStoryNearLook, isWorldMakingOp, isWorldNearLook, localNearSearch, NEAR_CAST_OPS, NEAR_STORY_OPS, NEAR_WORLD_OPS, nearData, renderNear, type NearAsk, type NearBearing, type NearLookPort, type NearResult, type NearStanding } from "./near";
 export { timelapseOperation } from "./time-press";
 export { MAP_TOOLS } from "./maptools";
 export type { GridMoves, MapLayer, MapPrinted, MapView } from "./map/ports";

@@ -9,7 +9,7 @@ arguments:
   minutes: "How long the link takes, in minutes. Needed for a new link."
   one_way: "true: the link only leads from from to to. false: both ways. Left out, a new link goes both ways and an existing one stays as it is."
   remove: "true to remove the link instead: the one of that mode when mode is given, else every link between the two."
-  source: "Where it comes from: from is prose, lore, author, gm, character, player, default or invented; lore, message and roll cite an entry, a message or a roll by id; an invention cites its gap_check and consent."
+  source: "Where it comes from: from is prose, lore, author, gm, character, player, default or improvised; lore, message and roll cite an entry, a message or a roll by id."
   precision: "How exact: exact, approximate, vague or unknown."
   standing: "How it stands: established, proposed or assumed."
   trial: "true tries the call: the answer says what it would do, and nothing is kept. A name makes the call in your trial of that name, where it stands on the calls made in it before, and nothing of it is staged until the trial is kept."

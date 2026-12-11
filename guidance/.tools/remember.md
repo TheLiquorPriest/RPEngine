@@ -15,7 +15,7 @@ arguments:
   memories.taken: "The ids of perceptions you take in with nothing to remember of them: send only this, with no text, and they do not come back to you."
   memories.when: "For a memory that names no perception, of something that happened before now: when it happened, as the story tells time (a date, a day and an hour, or how long ago). Left out, the memory is of this moment. A memory that names perceptions is of their moment, whatever this says."
   memories.top: "true to carry it at the top of your mind; false to set it down."
-  memories.source: "Where it comes from: its kind alone (prose, lore, author, gm, character, player, default or invented), or an object with the kind in from. lore, message and roll cite an entry, message or roll by id. A memory of what you lived is character."
+  memories.source: "Where it comes from: its kind alone (prose, lore, author, gm, character, player, default or improvised), or an object with the kind in from. lore, message and roll cite an entry, message or roll by id. A memory of what you lived is character."
   memories.precision: "How exact it is: exact, approximate, vague or unknown."
   memories.standing: "How sure it is: established, proposed or assumed."
   filed: "The names of the files you carried from an older telling that you have now filed (core.md; minds for the notes kept of you). It stands at the top of the call beside memories, with the memories a file gave you, or alone where a file gave you nothing to keep. A file named here is not put before you again, and stays on your record as it was written. Use it only when you are putting your record in order."

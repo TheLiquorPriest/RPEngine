@@ -12,7 +12,7 @@ const BRAM: AgentRef = { id: "bram-1", definition: "character", plays: "Bram" };
 const said = (r: ToolResult): string => JSON.stringify(r.content);
 
 describe("a cast write's source", () => {
-  test("cast_update, perceive, remember: unsourced where none is named, kept where it is", async () => {
+  test("cast_update, perceive, remember: no unsourced mark where none is named, kept where it is, improvised emitted when improvised", async () => {
     const b = await openBench();
     const turn = await b.t.begin();
     const cast = await b.play("cast_update", { operations: [{ op: "cast", who: "Bram", as: "principal", source: "author" }] }, turn.id);
@@ -20,14 +20,20 @@ describe("a cast write's source", () => {
     expect(cast.marks).toBeUndefined();
 
     const bare = await b.play("cast_update", { operations: [{ op: "knowledge", who: "Bram", text: "The cellar floods in spring." }] }, turn.id);
-    expect(bare.marks).toContain("unsourced");
-    expect(said(bare)).toContain("names no source");
+    expect(bare.marks).toBeUndefined();
+    expect(said(bare)).not.toContain("names no source");
 
     const cited = await b.play("cast_update", { operations: [{ op: "knowledge", who: "Bram", text: "The reeve has a chipped seal.", source: { from: "lore", lore: "e-12" } }] }, turn.id);
     expect(cited.marks).toBeUndefined();
 
     const seen = await b.play("perceive", { perceptions: [{ who: "Bram", moment: "Wren leaves", reach: "whole", content: "She goes out into the gale.", told_by: "Odile" }] }, turn.id);
-    expect(seen.marks).toContain("unsourced");
+    expect(seen.marks).toBeUndefined();
+    expect(said(seen)).not.toContain("names no source");
+
+    const improv = await b.play("cast_update", { operations: [{ op: "history", who: "Bram", text: "Worked a summer on the ferry.", source: "invented" }] }, turn.id);
+    expect(improv.error).toBeUndefined();
+    expect(improv.marks).toBeUndefined();
+    expect(said(improv)).toContain("is recorded as improvised");
 
     const lived = await b.play("remember", { memories: [{ text: "She went pale.", gist: "Wren went pale.", source: "character" }] }, turn.id, BRAM);
     expect(lived.error).toBeUndefined();
@@ -43,6 +49,7 @@ describe("a cast write's source", () => {
     expect(kept).toContainEqual(["knowledge", null, null]);
     expect(kept).toContainEqual(["knowledge", "lore", { lore: "e-12" }]);
     expect(kept).toContainEqual(["perception", null, null]);
+    expect(kept).toContainEqual(["history", "improvised", null]);
     expect(kept).toContainEqual(["memory", "character", null]);
   });
 

@@ -23,9 +23,7 @@ not_applicable: {{op}}: the engine cannot apply this ({{code}}){{#reason}}: {{re
 nothing_recorded: Nothing was recorded. Send the call again with that put right.
 never: {{op}} was not applied: it writes to the {{lane}} lane, where the player allows no writes.
 declined: {{op}} was not applied: the player said no.{{#reason}} Their reason: {{reason}}{{/reason}}
-unsourced: {{op}} names no source, so it is marked unsourced.
-invented_unchecked: {{op}} is recorded as invented and names no gap check, so it is marked so.
-invented_unconsented: {{op}} is recorded as invented and names no consent, so it is marked so.
+improvised: {{op}} is recorded as improvised{{#by}}, by {{by}}{{/by}}.
 not_applied: {{op}} was recorded and did not apply ({{code}}).
 store_failed: {{#op}}{{op}}: {{/op}}its handler failed ({{error}}), so it did not apply.
 store_unknown_revision: {{#op}}{{op}}: {{/op}}the world revision {{revision}} is not to hand, so it did not apply.

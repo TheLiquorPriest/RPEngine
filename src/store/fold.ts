@@ -18,6 +18,7 @@
 
 import type { JsonValue } from "../shared/json";
 import { isRecord } from "../shared/json";
+import { normalizeSourceKind } from "../shared/moves";
 import type { LedgerEvent } from "../shared/ledger";
 import type { RevisionId } from "../shared/ids";
 import type { WorldDoc } from "../shared/world";
@@ -242,14 +243,9 @@ function lessExact(a: Precision | null, b: Precision | null): Precision | null {
   return PRECISIONS.indexOf(a) >= PRECISIONS.indexOf(b) ? a : b;
 }
 
-/**
- * Whether a change is an invention with no gap check or no consent (plan §10.5): its source `invented`, its cite naming no gap check,
- * or saying no one consented (`consent_by: none`).
- */
-export function inventedUnchecked(source: Source | null | undefined, cite: JsonValue | null | undefined): boolean {
-  if (source !== "invented") return false;
-  const c = isRecord(cite) ? cite : {};
-  return typeof c.gap_check !== "string" || c.gap_check === "" || c.consent_by === "none";
+/** Normalizes a stored source kind (e.g. legacy `"invented"` -> `"improvised"`). */
+function normSource(source: Source | string | null | undefined): Source | null {
+  return typeof source === "string" ? (normalizeSourceKind(source) as Source) : null;
 }
 
 /**
@@ -287,7 +283,7 @@ export function notAppliedOf(env: Pick<FoldEnv, "registry" | "areas">, c: Pick<S
  */
 function markTouched(state: StoreState, touches: readonly Touch[], item: Item, clockMoved: boolean): void {
   const mark = { turn: item.turn, n: item.n };
-  const provenance = { standing: item.standing ?? null, source: item.source ?? null, ...(inventedUnchecked(item.source, item.cite) ? { unchecked: true as const } : {}) };
+  const provenance = { standing: item.standing ?? null, source: normSource(item.source) };
   // A change that sets the clock is its mark even where it states the moment the clock already shows (A156); the Undo of one where
   // nothing had set it before takes the setting off (A155).
   if (clockMoved || setsClock(item.value) || unsetsClock(item.value)) {
@@ -496,10 +492,10 @@ function applyStoreOp(env: FoldEnv, state: StoreState, item: Item): Outcome {
 /** Keeps, for each part a change wrote, the turn that wrote it last and how (as `markTouched` keeps an event's). */
 function markParts(state: StoreState, parts: readonly AreaPart[], item: Item): void {
   const mark = { turn: item.turn, n: item.n };
-  const unchecked = inventedUnchecked(item.source, item.cite) ? { unchecked: true as const } : {};
+  const source = normSource(item.source);
   for (const { ref, part } of parts) {
     state.touched[ref] = mark;
-    state.marks[ref] = { ...state.marks[ref], [part]: { ...mark, precision: item.precision ?? null, standing: item.standing ?? null, source: item.source ?? null, ...unchecked } };
+    state.marks[ref] = { ...state.marks[ref], [part]: { ...mark, precision: item.precision ?? null, standing: item.standing ?? null, source } };
   }
 }
 

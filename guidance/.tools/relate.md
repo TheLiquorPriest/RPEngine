@@ -13,7 +13,7 @@ arguments:
   relationships.from: "The ids of the perceptions or memories it comes from, something you came to see among them."
   relationships.drop: "true when there is nothing left to say about them; false to take that back."
   relationships.why: "Why it changed."
-  relationships.source: "Where it comes from: its kind alone (prose, lore, author, gm, character, player, default or invented), or an object with the kind in from. lore, message and roll cite an entry, message or roll by id."
+  relationships.source: "Where it comes from: its kind alone (prose, lore, author, gm, character, player, default or improvised), or an object with the kind in from. lore, message and roll cite an entry, message or roll by id."
   relationships.precision: "How exact it is: exact, approximate, vague or unknown."
   relationships.standing: "How sure it is: established, proposed or assumed."
 ---

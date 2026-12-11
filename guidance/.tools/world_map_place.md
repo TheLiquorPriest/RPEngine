@@ -10,7 +10,7 @@ arguments:
   y: "Where it is on the map, from the top, a whole number from 0. It goes with x."
   opens: "The map that draws the inside of this place: its id or title. That map's scope must be this place, so lay it first (map_lay)."
   remove: "true to take the place off the map, and its links with it."
-  source: "Where it comes from: from is prose, lore, author, gm, character, player, default or invented; lore, message and roll cite an entry, a message or a roll by id; an invention cites its gap_check and consent."
+  source: "Where it comes from: from is prose, lore, author, gm, character, player, default or improvised; lore, message and roll cite an entry, a message or a roll by id."
   precision: "How exact: exact, approximate, vague or unknown."
   standing: "How it stands: established, proposed or assumed."
   trial: "true tries the call: the answer says what it would do, and nothing is kept. A name makes the call in your trial of that name, where it stands on the calls made in it before, and nothing of it is staged until the trial is kept."

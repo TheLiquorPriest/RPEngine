@@ -81,8 +81,6 @@ function markBits(fields: Fields): string[] {
   if (precision !== null) bits.push(precision);
   if (standing !== null) bits.push(standing);
   if (source !== null) bits.push(Object.hasOwn(SOURCE_WORDS, source) ? SOURCE_WORDS[source as FactSource] : source);
-  else if (on(fields, "unsourced")) bits.push("unsourced");
-  if (on(fields, "unchecked")) bits.push("invented without a gap check or consent");
   const turn = text(fields, "turn");
   if (turn !== null) bits.push(`turn ${turn}`);
   return bits;
@@ -391,8 +389,6 @@ function Leaf(props: { line: WorldStateLine; actions: OverviewActions }) {
         text(f, "by") === null ? null : `by ${text(f, "by")}`,
         about.length === 0 ? null : `about ${about.join(", ")}`,
         !stopped && f.applied === false ? "not applied" : null,
-        on(f, "unsourced") ? "no source" : null,
-        on(f, "unchecked") ? "invented without a gap check or consent" : null,
       ].filter((w): w is string => w !== null);
       const reports = Array.isArray(f.codes) ? f.codes.map(plain) : [];
       return (

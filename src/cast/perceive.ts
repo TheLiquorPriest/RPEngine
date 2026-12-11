@@ -334,7 +334,7 @@ async function perceiveAs(args: JsonObject, call: CastCall, player: boolean): Pr
   const after = readingOr(call, reply);
   if (after === null) return reply;
   for (const x of reads) leftOut(reply, x, READS.reads);
-  if (!player) sourceLines(reply, reads);
+  if (!player) sourceLines(reply, reads, call.agent.definition);
   const perceptions: JsonObject[] = [];
   const receipt: JsonObject[] = [];
   for (const [i, p] of planned.entries()) {

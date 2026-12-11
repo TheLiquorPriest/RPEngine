@@ -11,7 +11,7 @@ arguments:
   entries.from: "The ids of the memories it comes from, something you came to see among them. A perception is taken in with remember, not by naming it here."
   entries.drop: "true, with its id, when it is no longer on your mind: settled, done, answered, or gone. false to bring it back."
   entries.why: "Why it changed or went, in a few words."
-  entries.source: "Where it comes from: its kind alone (prose, lore, author, gm, character, player, default or invented), or an object with the kind in from. lore, message and roll cite an entry, message or roll by id."
+  entries.source: "Where it comes from: its kind alone (prose, lore, author, gm, character, player, default or improvised), or an object with the kind in from. lore, message and roll cite an entry, message or roll by id."
   entries.precision: "How exact it is: exact, approximate, vague or unknown."
   entries.standing: "How sure it is: established, proposed or assumed."
 ---

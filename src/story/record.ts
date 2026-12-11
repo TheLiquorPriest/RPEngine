@@ -239,3 +239,30 @@ export function writeStory(store: Store, writer: StoryWriter, writes: readonly S
 export function storyHead(store: Store, user: string, chat: string): StoryRecord {
   return StoryRecord.read(store, user, storyAt(store.user(user), chat, null));
 }
+
+/** A settled commitment thread (`by` + `end`) whose person has not yet been told (`told !== true`), for the keeper after the reply (`4.01-means.md` §3.8a, task 4.66 (d)). */
+export interface UntoldCommitment {
+  id: string;
+  by: string;
+  end: "stands" | "put_back" | "let_go";
+  text: string;
+  stakes?: string;
+  turn: string;
+}
+
+const SETTLED_ENDS = new Set<string>(["stands", "put_back", "let_go"]);
+
+/** Threads with `by` and a settled `end` (`stands`, `put_back`, `let_go`) where `told !== true`; when `turn` is given, only those touched or opened in that turn. */
+export function untoldCommitments(record: StoryRecord, turn?: string): UntoldCommitment[] {
+  const out: UntoldCommitment[] = [];
+  for (const item of record.of("thread")) {
+    const by = typeof item.fields.by === "string" ? item.fields.by.trim() : "";
+    const end = typeof item.fields.end === "string" ? item.fields.end : "";
+    if (by === "" || !SETTLED_ENDS.has(end) || item.fields.told === true) continue;
+    if (turn !== undefined && item.opened !== turn && item.touched !== turn) continue;
+    const text = typeof item.fields.text === "string" ? item.fields.text : "";
+    const stakes = typeof item.fields.stakes === "string" && item.fields.stakes !== "" ? item.fields.stakes : undefined;
+    out.push({ id: item.id, by, end: end as UntoldCommitment["end"], text, ...(stakes !== undefined ? { stakes } : {}), turn: item.touched });
+  }
+  return out;
+}

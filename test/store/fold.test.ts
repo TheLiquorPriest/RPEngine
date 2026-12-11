@@ -62,14 +62,15 @@ describe("the new fold", () => {
     const { s, store, revision } = testStore();
     s.createChat({ id: "c", revision });
     const t = s.beginTurn({ chat: "c", kind: "normal" });
-    const invented = { gapCheck: "gap-7", consent: "msg-12", searched: ["lamp", "lantern"] };
+    const improvised = { searched: ["lamp", "lantern"] };
     const { changes } = s.addChanges(t.id, [
-      { ...(engine(make("lamp", "Lamp", POV))[0] as ChangeInput), source: "invented", cite: invented },
+      { ...(engine(make("lamp", "Lamp", POV))[0] as ChangeInput), source: "improvised", cite: improvised },
       { ...(engine(goTo(POV, "cellar"))[0] as ChangeInput), source: "player", cite: "msg-3" },
       ...engine(tick(5)),
     ]);
-    expect(changes.map((c) => c.cite)).toEqual([invented, "msg-3", null]);
-    expect(s.changes(t.id).map((c) => c.cite)).toEqual([invented, "msg-3", null]);
+    expect(changes.map((c) => c.cite)).toEqual([improvised, "msg-3", null]);
+    expect(s.changes(t.id).map((c) => c.cite)).toEqual([improvised, "msg-3", null]);
+    expect(s.changes(t.id).map((c) => c.source)).toEqual(["improvised", "player", "gm"]);
     // What it cites is kept beside the change and never folded: the state is the same without it.
     const plain = testStore();
     plain.s.createChat({ id: "c", revision: plain.revision });

@@ -77,8 +77,8 @@ export function isPlanStatusLive(status: PlanStatus): boolean {
 /** Each status in words. */
 export const PLAN_STATUS_WORDS: Readonly<Record<PlanStatus, string>> = { open: "Open", under_way: "Under way", done: "Done", dropped: "Dropped", blocked: "Blocked", refused: "Refused" };
 
-/** Who put an item on the plan or moved it: the player's message, the reply, the GM, or Play's own controls. */
-export const PLAN_SOURCES = ["player", "reply", "gm", "play"] as const;
+/** Who put an item on the plan or moved it: the player's message, the reply, the GM, Play's own controls, a table, the Clerk, or improvised. */
+export const PLAN_SOURCES = ["player", "reply", "gm", "play", "table", "clerk", "improvised"] as const;
 export type PlanSource = (typeof PLAN_SOURCES)[number];
 
 /** The latest word on an item: what was said or noted, when, and from where. */

@@ -433,7 +433,7 @@ function makeVehicle(w: Working, op: Extract<ItemOp, { do: "make" }>, vehicleCla
   const same = name === "" || place === null ? [] : findThings(ctx, name, { actor: viewer, viewer, scope: "all" }).filter((c) => c.full && sizeOf(ctx, c.id).size === "vehicle" && placeOfEntity(ctx.state, c.id) === place);
   const seen = same.find((c) => !c.secret);
   if (seen && !advising) return { ...reject("exists", say("why_id_is_already_there", { id: labelOf(ctx, seen.id) })), exists: seen.id };
-  if (advising && same.length > 0) advice.push({ code: "same_name", values: { name, same: same.map((c) => ref(ctx, c.id)).join(", ") } });
+  if (advising && same.length > 0) advice.push({ code: "same_name", values: { name, same: same.map((c) => ref(ctx, c.id)).join(", "), existing: same[0]!.id } });
   const fields: JsonObject = { made: { by: opts.by, ...(at !== undefined ? { at } : {}) } as unknown as JsonValue };
   const description = op.description?.trim() ?? "";
   if (description !== "") fields.description = description;
@@ -472,7 +472,7 @@ function make(w: Working, op: Extract<ItemOp, { do: "make" }>, opts: ItemOpOptio
   const seen = found.find((c) => !c.secret);
   if (seen && !advising) return { ...reject("exists", say("why_id_is_already_there", { id: labelOf(ctx, seen.id) })), exists: seen.id };
   const advice: Advice[] = [];
-  if (advising && found.length > 0) advice.push({ code: "same_name", values: { name, same: found.map((c) => ref(ctx, c.id)).join(", ") } });
+  if (advising && found.length > 0) advice.push({ code: "same_name", values: { name, same: found.map((c) => ref(ctx, c.id)).join(", "), existing: found[0]!.id } });
   // A type is the caller's to give: none is read from the words of a name.
   const row = op.type !== undefined ? typeRowOf(ctx, { catalog: op.type }) : null;
   if (op.type !== undefined && !row) return reject("missing_type", say("why_no_type_type_in_the_catalogs", { type: op.type }));
