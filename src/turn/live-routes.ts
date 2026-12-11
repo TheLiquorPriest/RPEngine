@@ -186,12 +186,13 @@ export function liveOps(turns: Turns) {
       if (row === null || row.chat !== chat) throw new RouteError(404, `Chat ${chat} has no turn ${turn}.`);
       if (row.joined !== null) throw new JoinedTurnError(turn, row.joined);
       const run = turns.runs.running(user, turn)?.traceRun ?? null;
+      const turnRuns = turns.runs.ofTurn(user, turn).filter((r) => r.chat === chat);
+      const underTurns = new Set<string>([turn, ...turnRuns.map((r) => r.turn)]);
       const allLive = turns.harness.live.running(user);
       const own = run === null ? undefined : allLive.find((r) => r.run === run);
-      const taggedByTurn = allLive.filter((r) => r.scope.chat === chat && r.scope.turn === turn && (r.what === "turn" || r.what === "stretch" || r.what === "job"));
+      const taggedByTurn = allLive.filter((r) => r.scope.chat === chat && r.scope.turn !== undefined && underTurns.has(r.scope.turn) && (r.what === "turn" || r.what === "stretch" || r.what === "job"));
       const tagged = own !== undefined && !taggedByTurn.some((r) => r.run === own.run) ? [own, ...taggedByTurn] : taggedByTurn;
       const waiting = tagged.find((r) => r.waiting !== undefined)?.waiting ?? null;
-      const turnRuns = turns.runs.ofTurn(user, turn).filter((r) => r.chat === chat);
       const latestRecord = run ?? turnRuns.at(-1)?.traceRun ?? null;
       const latestSession = turnRuns.at(-1)?.session;
       const [allWaits, graph, liveDoc, halted, resumableView] = await Promise.all([

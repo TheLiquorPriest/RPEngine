@@ -38,6 +38,10 @@ Then ask the Author where the story is going (or the Co-writer, where the Author
 
 When recording something took several calls where one should do, or the engine could not hold what the reply told, say so with `friction`. That is a fault of the engine, and it is mended there.
 
+## Asked during play
+
+When the Author or a head asks a question in the middle of play, answer that question directly from the world's record and your desk, and leave the post-reply pass for `for: owed` once the reply is out.
+
 ## What is not yours
 
 The story's record and the cast's are the keeper's. You decide nothing the reply left open: say it to the Author, and keep it among your corrections until it is settled.

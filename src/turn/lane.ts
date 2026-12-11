@@ -21,7 +21,7 @@
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHarness, type CreateHarnessOptions } from "rp-harness";
-import { marksOff, SETTINGS as RPH_SETTINGS } from "rp-harness/helpers";
+import { marksOff, movesOf, SETTINGS as RPH_SETTINGS } from "rp-harness/helpers";
 import { type LinesPart, loadGuidance } from "../app/guidance";
 import { type AssistantDeps, assistantToolNames, assistantTools, isTalk, turnReadTools } from "../assistant";
 import type { AgentRef, AttachMoment, Clock, Environment, GapQuery, Harness, HostTool, JobRefusal, JobStart, JobState, JobView, JsonValue, RunScope, Scope, StoresPort, UserScope, UserSessionScope } from "rp-harness/contract";
@@ -890,6 +890,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       make: ({ scope, texts, wording, settings, tokens, receipts, asked }) =>
         engineTools({
           store: store.user(scope.user),
+          offThread: <T>(read: () => T) => store.offThread(read),
           env: store.envOf(scope.user),
           writes: app.writes,
           files: texts,
@@ -1530,6 +1531,12 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     writes: app.writes,
     now: () => clock.now(),
     definitionsOf: (user, chat) => harness.definitions.list({ user, chat, session: NO_SESSION }),
+    turnRunnableOf: async (user, chat) => {
+      const scope: Scope = { user, chat, session: NO_SESSION };
+      const [settings, moved] = await Promise.all([turnSettings(files, scope, app.log), files.moved?.(scope) ?? Promise.resolve({})]);
+      const moves = movesOf(moved);
+      return { lead: settings.lead, reader: settings.reader, resolve: (name) => moves.definition(name) };
+    },
     splitClean: async (user, chat) => {
       const own = new OwnFiles({
         files: app.paths.files,

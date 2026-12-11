@@ -69,35 +69,9 @@ export function chipsOf(db: Database, s: UserStore, user: string, chat: string, 
   if (s.chat(chat) === null) return [];
   const path = s.path(chat);
   const onPath = new Set(path.flatMap((e) => (e.turn === null ? [] : [e.turn])));
-  const out: Chip[] = [];
-  const carried = db.query<{ id: string; turn: string; data: string }, [string, string]>("SELECT id, turn, data FROM chip WHERE user = ?1 AND chat = ?2 AND source = 'import' AND turn IS NOT NULL ORDER BY at, id").all(user, chat);
-  for (const row of carried) {
-    if (!onPath.has(row.turn)) continue;
-    const chip = carriedChip(JSON.parse(row.data));
-    // A carried review card and Keep report are shown where RPE keeps them (the turn's card, the Migration page), not under the reply.
-    if (chip === null || chip.kind === "keep_report" || chip.kind === "review") continue;
-    out.push({ ...chip, id: row.id, actions: [], expires: "never" });
-  }
-  const waiting = db
-    .query<{ id: string; turn: string | null; tool: string; lane: string }, [string, string]>("SELECT id, turn, tool, lane FROM approval WHERE user = ?1 AND chat = ?2 AND state = 'waiting' ORDER BY asked, id")
-    .all(user, chat);
   const last = path.at(-1)?.message ?? "";
-  for (const q of waiting) {
-    const message = (q.turn === null ? null : s.turn(q.turn)?.message) ?? last;
-    out.push({
-      id: `approval:${q.id}`,
-      kind: "confirm",
-      messageId: message,
-      label: q.tool,
-      detail: q.lane,
-      actions: [
-        { id: "go", label: "Go ahead", style: "primary" },
-        { id: "no", label: "No", style: "danger" },
-      ],
-      expires: "next_send",
-      ...(q.turn === null ? {} : { turns: [q.turn] }),
-    });
-  }
+  const out: Chip[] = [];
+  // Active turn blockers render first so they are never buried behind passive notices or carried chips.
   // First-message whole-file definition question (`4.01-tasks.md` §5.1 line 597, `4.01-crossing.md` §2.6):
   // names people's definitions (`character`, `ensemble`) first.
   const hasKv = db.query<{ n: number }, []>("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'kv'").get()?.n === 1;
@@ -125,6 +99,33 @@ export function chipsOf(db: Database, s: UserStore, user: string, chat: string, 
         // Malformed waiting entry ignored.
       }
     }
+  }
+  const carried = db.query<{ id: string; turn: string; data: string }, [string, string]>("SELECT id, turn, data FROM chip WHERE user = ?1 AND chat = ?2 AND source = 'import' AND turn IS NOT NULL ORDER BY at, id").all(user, chat);
+  for (const row of carried) {
+    if (!onPath.has(row.turn)) continue;
+    const chip = carriedChip(JSON.parse(row.data));
+    // A carried review card and Keep report are shown where RPE keeps them (the turn's card, the Migration page), not under the reply.
+    if (chip === null || chip.kind === "keep_report" || chip.kind === "review") continue;
+    out.push({ ...chip, id: row.id, actions: [], expires: "never" });
+  }
+  const waiting = db
+    .query<{ id: string; turn: string | null; tool: string; lane: string }, [string, string]>("SELECT id, turn, tool, lane FROM approval WHERE user = ?1 AND chat = ?2 AND state = 'waiting' ORDER BY asked, id")
+    .all(user, chat);
+  for (const q of waiting) {
+    const message = (q.turn === null ? null : s.turn(q.turn)?.message) ?? last;
+    out.push({
+      id: `approval:${q.id}`,
+      kind: "confirm",
+      messageId: message,
+      label: q.tool,
+      detail: q.lane,
+      actions: [
+        { id: "go", label: "Go ahead", style: "primary" },
+        { id: "no", label: "No", style: "danger" },
+      ],
+      expires: "next_send",
+      ...(q.turn === null ? {} : { turns: [q.turn] }),
+    });
   }
   // Carry report chip (`4.01-tasks.md` §5.1 line 598) when install carry left unseen diffs for this chat or globally.
   const hasCarry = db.query<{ n: number }, []>("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'tree_carry_report'").get()?.n === 1;

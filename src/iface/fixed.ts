@@ -28,16 +28,29 @@ import type { ViewLine } from "../store/words";
 import { rulesetData } from "./bestiary";
 import { type Call, type EngineDeps, oneOf, QUESTION, Reply, SEARCH_KINDS, type SearchKind, type StateHit, TEXT, type ToolSpec, WHOLE, YES_NO } from "./kit";
 import { baseOf, deliverCallFor, isPlaceFactPart, livePromiseOf, PLACE_FACT_PARTS, PLACES_DEFAULTS, placeAtState, placeSliceOf, sourcesNow, sourcesOf, withPlaceLines } from "../places";
-import { queryQuests, searchedQuests } from "../quests/query";
+import { queryQuestsResult, searchedQuests } from "../quests/query";
 import { clockText, listDue, timeFrom } from "./ops-time";
 import { missed, missedData, severalText, unknownFields } from "./ops";
 import { type Found, isFound, nearestOf, Reading, type ReadingCall, saysUnreadable, type Unreadable } from "./reading";
 import { textOf } from "./texts";
 import { commit, Draft } from "./writing";
 
+/** Runs a pure store read through `deps.offThread` when available so long historical folds never run on RPE's main thread. */
+function runOffThread<T>(deps: Pick<EngineDeps, "offThread">, read: () => T): Promise<T> {
+  return deps.offThread !== undefined ? deps.offThread(read) : Promise.resolve(read());
+}
+
 /** A reading for the call, or the reply that says why there is none. */
 export function readingOr(call: Call, reply: Reply): Reading | null {
   const r = Reading.of(call);
+  if (r instanceof Reading) return r;
+  saysUnreadable(reply, r);
+  return null;
+}
+
+/** Like `readingOr`, running any cold fold off RPE's main thread when `call.deps.offThread` is provided. */
+async function readingOrOffThread(call: Call, reply: Reply): Promise<Reading | null> {
+  const r = await runOffThread(call.deps, () => Reading.of(call));
   if (r instanceof Reading) return r;
   saysUnreadable(reply, r);
   return null;
@@ -184,7 +197,7 @@ export const WORLD_QUERY: ToolSpec = {
   async run(args, call) {
     const reply = call.reply();
     const trial = typeof args.trial === "string" && args.trial.trim() !== "" ? args.trial.trim() : undefined;
-    const reading = readingOr(trial !== undefined ? { ...call, trial } : call, reply);
+    const reading = await readingOrOffThread(trial !== undefined ? { ...call, trial } : call, reply);
     if (reading === null) return reply;
     // (4.68 (a)) `spot`: render the spot view for one or more beats, tables, places, or vehicles.
     if (args.spot !== undefined && args.spot !== null && args.spot !== "") {
@@ -225,16 +238,18 @@ export const WORLD_QUERY: ToolSpec = {
           settings: { ...PLACES_DEFAULTS, ...(call.deps.places ?? {}) },
           ...(call.deps.mapSettings !== undefined ? { config: call.deps.mapSettings } : {}),
         });
-      const block = worldSpot(reading.view(), {
-        targets,
-        layout: call.tree,
-        map: call.deps.map,
-        due: call.deps.due,
-        ...(dueMinutes !== undefined ? { dueMinutes } : {}),
-        settings: { ...WORLD_STATE_DEFAULTS, ...(call.deps.worldState ?? {}), ...(call.deps.dueAhead !== undefined ? { dueAhead: call.deps.dueAhead } : {}) },
-        charsPerToken: 4,
-        placeLines,
-      });
+      const block = await runOffThread(call.deps, () =>
+        worldSpot(reading.view(), {
+          targets,
+          layout: call.tree,
+          map: call.deps.map,
+          due: call.deps.due,
+          ...(dueMinutes !== undefined ? { dueMinutes } : {}),
+          settings: { ...WORLD_STATE_DEFAULTS, ...(call.deps.worldState ?? {}), ...(call.deps.dueAhead !== undefined ? { dueAhead: call.deps.dueAhead } : {}) },
+          charsPerToken: 4,
+          placeLines,
+        }),
+      );
       reply.tree(block.text);
       return reply.data({ spots: block.spots, ...(block.unstaged.length > 0 ? { unstaged: block.unstaged } : {}) });
     }
@@ -270,8 +285,9 @@ export const WORLD_QUERY: ToolSpec = {
       return reply.data({ party: party.id, name: party.name, count: accounts.length, accounts });
     }
     // (S17Story, quests) The quests' level, or a quest by name, id or ref: its record whole.
-    const quest = queryQuests(call, reading, reply, args.at);
-    if (quest !== null) return quest;
+    const quest = await runOffThread(call.deps, () => queryQuestsResult(call, reading, args.at));
+    if (quest.kind === "unknown") return reply.line("unknown", { name: quest.name, sought: "a quest", near: textOf(quest.near) }).fail();
+    if (quest.kind === "data") return reply.data(quest.data);
     const at = foundOr(reading, reply, "at", args.at, "point");
     if (at === null) return reply;
     const saidDepth = args.depth === "full" ? "full" : typeof args.depth === "number" ? args.depth : undefined;
@@ -300,10 +316,10 @@ export const WORLD_QUERY: ToolSpec = {
     const isVehicle = entity !== undefined && kindIs(reading.registry, reading.ctx.world, entity.kind, "vehicle");
     if (isVehicle) {
       const tier: "summary" | "details" | "full" = args.tier === "details" ? "details" : args.tier === "full" ? "full" : "summary";
-      const fullPrinted = tier === "full" ? view.print(at.ref, "full", call.tree, horizon, placeRecord) : null;
+      const fullPrinted = tier === "full" ? await runOffThread(call.deps, () => view.print(at.ref, "full", call.tree, horizon, placeRecord)) : null;
       queryVehicle(reading, reply, at, tier, fullPrinted);
     } else {
-      const printed = view.print(at.ref, depth, call.tree, horizon, placeRecord);
+      const printed = await runOffThread(call.deps, () => view.print(at.ref, depth, call.tree, horizon, placeRecord));
       if (printed !== null) reply.tree(printed);
       // (4.74) On a person read, name how many accounts they hold and the ref that opens them.
       if (entity !== undefined && reading.isPerson(at.id)) {
@@ -313,7 +329,7 @@ export const WORLD_QUERY: ToolSpec = {
       // An answer that is not the whole says how much it shows of how much, and the call that reads the rest (plan 3.2 §7.1).
       const { tokens } = call.deps;
       if (printed !== null && depth !== "full" && tokens !== undefined) {
-        const whole = view.print(at.ref, "full", call.tree, horizon, placeRecord);
+        const whole = await runOffThread(call.deps, () => view.print(at.ref, "full", call.tree, horizon, placeRecord));
         if (whole !== null && whole.length > printed.length) reply.line("shown_of", { at: `${at.name} [${at.id}]`, id: at.id, shown: tokens(printed), whole: tokens(whole) });
       }
     }
@@ -349,7 +365,7 @@ export const WORLD_QUERY: ToolSpec = {
       if (to === null) return reply.line("unreadable", { field: "due", value: JSON.stringify(args.due), wants: reading.lines.line("wants_time") ?? "" }).fail();
       const from = reading.state.world.clock;
       const span = { from: clockText({ reading }, Math.min(from, to)), to: clockText({ reading }, Math.max(from, to)) };
-      reply.data({ span, due: listDue({ reading, reply, call }, call.deps.due.due(reading.state, { from: Math.min(from, to), to: Math.max(from, to) }, at.ref, call.settings.dueItems)) });
+      reply.data({ span, due: listDue({ reading, reply, call }, call.deps.due.due(reading.state, { from: Math.min(from, to), to: Math.max(from, to) }, at.ref, call.settings.dueItems)) }, { pretty: true });
     }
     if (args.map === true) {
       const place = at.ref.startsWith("place:") || isVehicle ? at.id : null;
@@ -383,7 +399,7 @@ export const WORLD_SEARCH: ToolSpec = {
   example: { words: "cider cask", kind: "thing" },
   async run(args, call) {
     const reply = call.reply();
-    const reading = readingOr(call, reply);
+    const reading = await readingOrOffThread(call, reply);
     if (reading === null) return reply;
     const words = typeof args.words === "string" ? args.words.trim() : "";
     if (words === "") return reply.line("needs_field", { field: "words" }).fail();
@@ -415,7 +431,7 @@ export const WORLD_SEARCH: ToolSpec = {
         deliver: deliverCall,
       } as JsonObject;
     });
-    return reply.data({ hits });
+    return reply.data({ hits }, { pretty: true });
   },
 };
 
@@ -424,10 +440,11 @@ export const WORLD_SEARCH: ToolSpec = {
  * search the call is given (its state index), then (S17Story, quests) the quests whose name, objective and stages hold the words; with
  * `kind`, of that sort alone, a quest's asked of the quests alone. The World page's search runs it as the tool does.
  */
-export async function worldSearchFound(call: ReadingCall & { deps: Pick<EngineDeps, "search"> }, reading: Reading, words: string, kind: SearchKind | undefined): Promise<StateHit[]> {
+export async function worldSearchFound(call: ReadingCall & { deps: Pick<EngineDeps, "search" | "offThread"> }, reading: Reading, words: string, kind: SearchKind | undefined): Promise<StateHit[]> {
   const stateKind = kind === undefined || kind === "quest" ? undefined : kind;
   const fromState = kind === "quest" ? [] : await call.deps.search.search(reading.state, call.deps.env, words, { ...(stateKind !== undefined ? { kind: stateKind } : {}), limit: Number.MAX_SAFE_INTEGER });
-  return [...fromState, ...(kind === undefined || kind === "quest" ? searchedQuests(call, reading, words) : [])];
+  const fromQuests = kind === undefined || kind === "quest" ? await runOffThread(call.deps, () => searchedQuests(call, reading, words)) : [];
+  return [...fromState, ...fromQuests];
 }
 
 /** How many rolls the turn has recorded for someone: the next of theirs is drawn after these. Read inside the write that records the next, so two rolls made at once are counted apart. */

@@ -14,9 +14,8 @@ import type { ChatId, MessageId } from "../shared/ids";
 import type { JsonObject } from "../shared/json";
 import type { KeepLine } from "../shared/ledger";
 import { formatMoneyInput, parseMoneyInput } from "../shared/money";
-import type { GenerateAs } from "../shared/state-view";
+import { type Chip, type ChipAction, type ChipInput, type ChipKind, type GenerateAs, WHOLE_FILES_CHIP } from "../shared/state-view";
 import type { ReviewCardView } from "../ui/kept/protocol";
-import type { Chip, ChipAction, ChipInput, ChipKind } from "../shared/state-view";
 import { DEFAULT_CURRENCY, type WorldCurrency } from "../shared/world";
 import { type App, openAt, orgRoute, useApp, useView } from "./app";
 import { chipRole, chipTone } from "./chip-roles";
@@ -117,6 +116,12 @@ export function MessageChips(props: { messageId: MessageId; clock: boolean }) {
   };
   const done = chips.filter((chip) => chipRole(chip) === "done");
   const offers = chips.filter((chip) => chipRole(chip) === "offer");
+  const isTurnBlocker = (chip: Chip): boolean => chip.id.startsWith(WHOLE_FILES_CHIP) || chip.kind === "next_message" || chip.id.startsWith("approval:");
+  const decisions = chips.filter((chip) => chipRole(chip) === "decision");
+  const blockers = decisions.filter(isTurnBlocker);
+  const otherDecisions = decisions.filter((chip) => !isTurnBlocker(chip));
+  const renderDecision = (chip: Chip) =>
+    show(chip, chip.kind === "keep_report" ? KeepReportChip : chip.kind === "review" ? ReviewChip : chip.kind === "next_message" ? NextMessageChip : chip.kind === "improvised_ask" ? ImprovisedAskChip : DecisionCard);
   return (
     <div class="lre-chips" data-lre-chips={props.messageId}>
       {when !== undefined ? (
@@ -125,8 +130,9 @@ export function MessageChips(props: { messageId: MessageId; clock: boolean }) {
           {when}
         </span>
       ) : null}
+      {blockers.map(renderDecision)}
       {done.length > 0 ? <Receipt chips={done} show={(chip) => show(chip, DefaultChip)} /> : null}
-      {chips.filter((chip) => chipRole(chip) === "decision").map((chip) => show(chip, chip.kind === "keep_report" ? KeepReportChip : chip.kind === "review" ? ReviewChip : chip.kind === "next_message" ? NextMessageChip : chip.kind === "improvised_ask" ? ImprovisedAskChip : DecisionCard))}
+      {otherDecisions.map(renderDecision)}
       {offers.length > 0 ? <div class="lre-chat-offers">{offers.map((chip) => show(chip, OfferChip))}</div> : null}
     </div>
   );

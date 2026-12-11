@@ -1,0 +1,221 @@
+// Regression tests for main-thread `guardLong` fold warnings and throws on long (>600-change) chats:
+// `compiledSpot` (in HTTP route `awayAgain` mode, e.g. Agents page `world:spot` previews) and
+// `WORLD_QUERY` (`spot`, `at: "place:..."`, and `at: "quests"`) offload long historical folds to the
+// worker thread with 0 errors and 0 `guardLong` warnings.
+
+import { afterAll, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { FilesPort, JsonObject, Scope, ToolCtx } from "rp-harness/contract";
+import { openDatabase, WriteQueue } from "../../src/app/database";
+import { loadGuidance } from "../../src/app/guidance";
+import { engineTools, shippedTexts, stateScan } from "../../src/iface/index";
+import { PLACE_STORE_AREA } from "../../src/places/fold";
+import { QUEST_STORE_AREA } from "../../src/quests";
+import { hashJson } from "../../src/shared/hash";
+import { awayAgain, type FoldDone, type FoldJob, type StoreBrief } from "../../src/store/away";
+import { foldAway } from "../../src/store/away-thread";
+import { migrateStore } from "../../src/store/schema";
+import { openStore } from "../../src/store/store";
+import { STORY_STORE_AREA } from "../../src/story/fold";
+import { RPE_GUIDANCE } from "../../src/tree/shipped";
+import { compiledSpot } from "../../src/turn/world-overview";
+import { CHAT, DUE, PORTS, registry, USER, world } from "./rig";
+
+const folder = mkdtempSync(join(tmpdir(), "rpe-wq-offthread-"));
+afterAll(() => rmSync(folder, { recursive: true, force: true }));
+
+function threadOn(file: string): { path: string; jobs: FoldJob[]; run(brief: StoreBrief, job: FoldJob): Promise<FoldDone> } {
+  const jobs: FoldJob[] = [];
+  return {
+    path: file,
+    jobs,
+    run: async (brief, job) => {
+      jobs.push(job);
+      return foldAway({ brief, job }, [STORY_STORE_AREA, QUEST_STORE_AREA, PLACE_STORE_AREA]);
+    },
+  };
+}
+
+/** Minimal read-only FilesPort backed by shipped RPE guidance for `compiledSpot`. */
+function shippedFilesPort(): FilesPort {
+  const readShipped = async (path: string) => {
+    const rel = path.replace(/^@shipped\//, "");
+    const file = Bun.file(join(RPE_GUIDANCE, rel));
+    if (!(await file.exists())) return { status: "missing" as const };
+    return { status: "read" as const, text: await file.text() };
+  };
+  return {
+    layers: () => [{ level: "shipped", mount: "@shipped/", folders: { prompts: ".prompts", agents: ".agents", rules: ".rules", skills: ".skills", tools: ".tools" }, config: "RPE-global.yml" }],
+    places: () => ({ notes: "notes/", session: "sessions/s-1/", writable: [] }),
+    read: async (_scope: unknown, path: string) => await readShipped(path),
+    list: async () => [],
+    write: async () => ({ ok: false, reason: "mounted" }),
+    remove: async () => ({ ok: false, reason: "mounted" }),
+  } as unknown as FilesPort;
+}
+
+test("compiledSpot (in route awayAgain mode) and WORLD_QUERY (spot, place, quests) fold >600-change history off-thread with 0 errors and 0 guardLong warnings", async () => {
+  const file = join(folder, "long-chat.db");
+  const away = threadOn(file);
+  const said: string[] = [];
+  const doc = world();
+  const revision = hashJson(doc);
+  const db = openDatabase(file, 2_000);
+  migrateStore(db);
+
+  // Default workerFoldAt is 500; we record >600 changes before setting a place fact and a quest stage
+  // so folding historical turns for `placeLines` -> `factReader` -> `timeOf` and `queryQuests` -> `trailsOf`
+  // exceeds `guardLong`'s bar!
+  const store = openStore({
+    db,
+    registry: registry(),
+    worlds: (r: string) => (r === revision ? doc : undefined),
+    areas: [STORY_STORE_AREA, QUEST_STORE_AREA, PLACE_STORE_AREA],
+    away,
+    workerFoldAt: 500,
+    snapshotEvery: 10_000,
+    turnStatesKept: 0,
+    log: (message) => said.push(message),
+  });
+  const writes = new WriteQueue(db, 10);
+  const s = store.user(USER);
+
+  try {
+    await writes.run(() => {
+      s.putWorld(revision, doc);
+      s.createChat({ id: CHAT, world: doc.id, revision });
+    });
+
+    // Build >600 changes along the chat path before recording a place fact and a quest update.
+    let prevNode: string | null | undefined;
+    for (let t = 0; t < 13; t++) {
+      const turn = await writes.run(() => s.beginTurn({ chat: CHAT, kind: "new", ...(prevNode !== undefined ? { on: prevNode } : {}) }));
+      await writes.run(() =>
+        s.addChanges(
+          turn.id,
+          Array.from({ length: 50 }, () => ({ lane: "engine" as const, op: "clock", value: { type: "clock", minutes: 1, cause: "tick" } })),
+        ),
+      );
+      const tied = await writes.run(() => s.tieTurn(turn.id, { message: `m-${t}`, hash: `h-${t}` }));
+      prevNode = tied.node;
+    }
+
+    const tools = new Map(
+      (
+        await engineTools({
+          store: s,
+          offThread: <T>(read: () => T) => store.offThread(read),
+          env: store.env,
+          writes,
+          files: shippedTexts(),
+          search: stateScan,
+          ...PORTS,
+        })
+      ).map((t) => [t.name, t]),
+    );
+    const callTool = async (name: string, args: JsonObject, turnId: string) => {
+      const tool = tools.get(name)!;
+      const ctx: ToolCtx = {
+        scope: { user: USER, chat: CHAT, session: "s-1", turn: turnId },
+        agent: { id: "gm-1", definition: "gm" },
+        run: "run-1",
+        callId: `call-${Math.random()}`,
+        signal: new AbortController().signal,
+        onUpdate: () => undefined,
+      };
+      return await tool.run(args, ctx);
+    };
+
+    // Turn 14 (>650 changes deep): record a place fact on `common_room` and advance track `errand`.
+    const factTurn = await writes.run(() => s.beginTurn({ chat: CHAT, kind: "new", ...(prevNode !== undefined ? { on: prevNode } : {}) }));
+    const applied = await callTool(
+      "world_apply",
+      {
+        operations: [
+          { op: "fact", about: "common_room", key: "roof", value: "Patched after the storm.", part: "feature", source: { from: "default" } },
+          { op: "quest", quest: "errand", stage: "done", outcome: "met", why: "Delivered to the harbor.", source: { from: "default" } },
+        ],
+      },
+      factTurn.id,
+    );
+    expect(applied.error).toBeFalsy();
+    const tiedFact = await writes.run(() => s.tieTurn(factTurn.id, { message: "m-fact", hash: "h-fact" }));
+
+    // Turn 15: current turn (head).
+    const headTurn = await writes.run(() => s.beginTurn({ chat: CHAT, kind: "new", on: tiedFact.node }));
+    await writes.run(() => s.addChanges(headTurn.id, [{ lane: "engine", op: "clock", value: { type: "clock", minutes: 5, cause: "tick" } }]));
+    await writes.run(() => s.tieTurn(headTurn.id, { message: "m-head", hash: "h-head" }));
+
+    const scope: Scope = { user: USER, chat: CHAT, session: "s-1", turn: headTurn.id };
+    const filesPort = shippedFilesPort();
+    const guidance = loadGuidance(filesPort, scope);
+    const noopLog = { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined };
+
+    // 1. `compiledSpot` inside `awayAgain` (non-turn route mode, e.g. Agents page preview):
+    // Even if a caller catches errors (as Agents page previews do), `compiledSpot` must NOT throw FoldAway!
+    store.dropCaches();
+    away.jobs.length = 0;
+    said.length = 0;
+    const spotBlock = await awayAgain(async () => {
+      try {
+        return await compiledSpot(
+          { store, files: filesPort, due: DUE, log: noopLog },
+          { user: USER, chat: CHAT, session: "no-session" },
+          guidance,
+          ["common_room"],
+        );
+      } catch (error) {
+        throw new Error(`compiledSpot threw inside route preview: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    });
+    expect(spotBlock).not.toBeNull();
+    expect(spotBlock?.text).toContain("Patched after the storm.");
+    expect(away.jobs.length).toBeGreaterThan(0);
+    expect(said.filter((m) => m.startsWith("A fold over the bar ran on RPE's thread"))).toEqual([]);
+
+    // 2. `WORLD_QUERY` in turn mode (outside `awayAgain`) for `spot`, `at: "place:common_room"`, and `at: "quests"`:
+    const callWq = (args: JsonObject) => callTool("world_query", args, headTurn.id);
+
+    // 2a. `world_query({ spot: "common_room" })`
+    store.dropCaches();
+    away.jobs.length = 0;
+    said.length = 0;
+    const resSpot = await callWq({ spot: "common_room" });
+    expect(resSpot.error).toBeFalsy();
+    expect(resSpot.content.map((c) => (c.type === "text" ? c.text : "")).join("\n")).toContain("Patched after the storm.");
+    expect(away.jobs.length).toBeGreaterThan(0);
+    expect(said.filter((m) => m.startsWith("A fold over the bar ran on RPE's thread"))).toEqual([]);
+
+    // 2b. `world_query({ at: "place:common_room" })`
+    store.dropCaches();
+    away.jobs.length = 0;
+    said.length = 0;
+    const resPlace = await callWq({ at: "place:common_room" });
+    expect(resPlace.error).toBeFalsy();
+    expect(resPlace.content.map((c) => (c.type === "text" ? c.text : "")).join("\n")).toContain("Patched after the storm.");
+    expect(away.jobs.length).toBeGreaterThan(0);
+    expect(said.filter((m) => m.startsWith("A fold over the bar ran on RPE's thread"))).toEqual([]);
+
+    // 2c. `world_query({ at: "quests" })`
+    store.dropCaches();
+    away.jobs.length = 0;
+    said.length = 0;
+    const resQuests = await callWq({ at: "quests" });
+    expect(resQuests.error).toBeFalsy();
+    expect(resQuests.content.map((c) => (c.type === "text" ? c.text : "")).join("\n")).toContain("The sealed letter");
+    expect(away.jobs.length).toBeGreaterThan(0);
+    expect(said.filter((m) => m.startsWith("A fold over the bar ran on RPE's thread"))).toEqual([]);
+
+    // 2d. `world_query({ at: "common_room", due: "six hours" })` formats multi-line pretty JSON when serialized > 200 chars.
+    const resDue = await callWq({ at: "common_room", due: "six hours" });
+    expect(resDue.error).toBeFalsy();
+    const dueJsonPart = resDue.content.find((c) => c.type === "text" && c.text.includes('"due"'));
+    expect(dueJsonPart?.type === "text" && dueJsonPart.text.includes("\n")).toBe(true);
+    expect(() => JSON.parse(dueJsonPart?.type === "text" ? dueJsonPart.text : "")).not.toThrow();
+  } finally {
+    await writes.close();
+    store.close();
+  }
+});

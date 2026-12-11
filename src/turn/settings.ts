@@ -118,6 +118,9 @@ const LEAD =
     throw new Error("rp-harness declares no turn.lead setting.");
   })();
 
+/** The agent definition that answers a reading tool's question (`tools.reader`), declared by RPH alone. */
+const READER = RPH_SETTINGS.find((s) => s.key === "tools.reader");
+
 /** RPH's switch for going on with a turn that stopped (`resume.turns`), read so that the line of a stopped turn says its work is kept only where it is. */
 const RESUME_TURNS =
   RPH_SETTINGS.find((s) => s.key === "resume.turns") ??
@@ -148,6 +151,8 @@ const REPLY_FORMS = RPH_SETTINGS.find((s) => s.key === "connections.<connection>
 export interface TurnSettings {
   /** The agent definition that leads a turn, as the config names it; null where no level does, and no turn is played. */
   lead: string | null;
+  /** The agent definition that answers a reading tool's question (`tools.reader`), or null when set to none. */
+  reader: string | null;
   /** Whether a turn that stopped before it finished is kept to go on with (RPH's `resume.turns`). */
   resumeTurns: boolean;
   carry: Carry;
@@ -267,6 +272,8 @@ export const ON_NEXT_MESSAGE: readonly OnNextMessage[] = ["ask", "wait", "go on"
 export const TURN_DEFAULTS: Readonly<TurnSettings> = Object.freeze({
   // Plan §13.1, §17.2: who leads is the shipped config's line (`RPE-global.yml` `turn.lead: author`), never code's choice.
   lead: null,
+  // RPH's own default (`tools.reader`), read from its file where a level sets it.
+  reader: "reader",
   // RPH's own default (`resume.turns`), read from its file where a level sets it.
   resumeTurns: true,
   // Appendix D.1: continuing, until the session measurement says otherwise.
@@ -951,7 +958,7 @@ export function usageWeights(read: ConfigRead, connections: readonly { id: strin
 
 /** The turn's settings for a scope, as its levels' config files set them over the defaults. */
 export async function turnSettings(files: FilesPort, scope: Scope, log: Log): Promise<TurnSettings> {
-  const extraRph = [LEAD, RESUME_TURNS, SILENCE, REPLY_PARTS_AT_ONCE, REPLY_RELEASE_PARTS, REPLY_FORM, REPLY_FORMS].filter((s): s is NonNullable<typeof s> => s !== undefined);
+  const extraRph = [LEAD, READER, RESUME_TURNS, SILENCE, REPLY_PARTS_AT_ONCE, REPLY_RELEASE_PARTS, REPLY_FORM, REPLY_FORMS].filter((s): s is NonNullable<typeof s> => s !== undefined);
   const read = readConfig(await portTexts(files, scope), log, [...TURN_SETTINGS, CAST_UNDERSTUDY, CAST_OBJECTIONS, CAST_PLAYER_MIND, ...extraRph]);
   read.retired(STORY_SETTINGS_RETIRED);
   read.retired(CAST_SETTINGS_RETIRED);
@@ -966,6 +973,7 @@ export async function turnSettings(files: FilesPort, scope: Scope, log: Log): Pr
   // Each value is one its setting takes, so it is of the type the setting's `takes` says.
   return {
     lead: read.value(LEAD) as string | null,
+    reader: READER === undefined ? "reader" : (read.value(READER) as string | null),
     resumeTurns: read.value(RESUME_TURNS) === true,
     carry: read.value(DEFS.carry) as Carry,
     previousRunMs: previousRun === null ? null : previousRun * 1000,

@@ -14470,6 +14470,8 @@ export interface TurnLedgerReply {
   turn: TurnId;
   chat: string;
   state: LedgerTurnState;
+  /** Whether any piece or standing stretch belonging to this turn is still active (working or waiting). */
+  active?: boolean;
   releasedAt: number | null;
   wholeFiles: string[];
   engineOff: boolean;

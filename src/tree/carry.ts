@@ -16,7 +16,7 @@
 import type { Database } from "bun:sqlite";
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
-import type { CarriedKey, FileProblem, JsonValue, LayerLevel, RunAs, RunsOnCompared, Scope, UnreadKey, UserScope } from "rp-harness/contract";
+import type { CarriedKey, FileProblem, JsonValue, LayerLevel, RunAs, RunsOnCompared, RunsOnResolved, RunSource, Scope, UnreadKey, UserScope } from "rp-harness/contract";
 import { movesOf as readMoved } from "rp-harness/helpers";
 import { isMissing, readText } from "../app/disk";
 import { valuesAt, withKeyAt } from "../app/yaml";
@@ -27,7 +27,7 @@ import type { TreeChats, TreeWrites } from "./chats";
 import { FILE_KEYS, GLOBAL_FOLDERS, NO_CHAT, slug } from "./layout";
 import { readMovedNames } from "./moves";
 import type { OwnFiles } from "./own-files";
-import { type ChatLocation, treeLayers, viewPath } from "./view";
+import { type ChatLocation, levelBase, treeLayers, viewPath } from "./view";
 
 /** What the carry asks of the harness: `unread` and `compareAll` on definitions, and `problems` for the harness's own sentences. */
 export interface CarryHarness {
@@ -132,8 +132,200 @@ export function scenarioLabel(run: RunAs): string {
   return parts.length === 0 ? "general" : parts.join(", ");
 }
 
-/** Persists the carry comparison report differences for `chat` (null: global scope). */
-export async function saveCarryReport(writes: TreeWrites, user: string, chat: string | null, at: number, compared: number, differing: readonly RunsOnCompared[]): Promise<number> {
+/** Which agents (or all agents) have user-configured `enabled`, `reads`, or `pins` sources in a scope's config files or user agent folders. */
+export interface UserLaidSources {
+  enabledAll: boolean;
+  enabled: ReadonlySet<string>;
+  readsAll: boolean;
+  reads: ReadonlySet<string>;
+  pinsAll: boolean;
+  pins: ReadonlySet<string>;
+}
+
+function hasYamlKey(value: unknown, key: string): boolean {
+  if (!isRecord(value)) return false;
+  if (Object.hasOwn(value, key)) return true;
+  for (const child of Object.values(value)) {
+    if (hasYamlKey(child, key)) return true;
+  }
+  return false;
+}
+
+/** Inspects config files (`stack.off`, `stack.instructions`, `stack.pins`) and user-level agent folders (`agent.yml`, `context.yml`) in `scope` to tell which `laid` keys were user-configured. */
+async function collectUserLaid(files: string, loc: ChatLocation, scope: Scope | UserScope): Promise<UserLaidSources> {
+  const layers = treeLayers();
+  const moves = readMoved(await readMovedNames(files));
+  const scopeLevels: LayerLevel[] = "chat" in scope ? ["global", "character", "chat"] : ["global"];
+  let enabledAll = false;
+  let readsAll = false;
+  let pinsAll = false;
+  const enabled = new Set<string>();
+  const reads = new Set<string>();
+  const pins = new Set<string>();
+
+  for (const level of scopeLevels) {
+    const layer = layers.find((l) => l.level === level);
+    if (layer === undefined) continue;
+    if (layer.config !== undefined) {
+      const text = await configText(loc, layer);
+      if (text !== null) {
+        const where = viewPath(level, [layer.config]);
+        try {
+          for (const raw of valuesAt(text, OFF_KEY.split("."), where)) {
+            for (const entry of nameList(raw) ?? []) {
+              const item = writtenItem(entry, layers);
+              if (!item.startsWith("agents/")) continue;
+              const rawName = item.slice("agents/".length);
+              if (rawName === "" || rawName.includes("/")) continue;
+              enabled.add(moves.definition(rawName));
+              enabled.add(rawName);
+            }
+          }
+        } catch {
+          // Malformed config reported by RPH.
+        }
+        try {
+          for (const raw of valuesAt(text, FILE_KEYS.instructions.split("."), where)) {
+            const asList = nameList(raw);
+            if (asList !== undefined) {
+              if (asList.length > 0) readsAll = true;
+            } else if (isRecord(raw)) {
+              for (const [rawAgent, docsVal] of Object.entries(raw)) {
+                const docs = nameList(docsVal);
+                if (docs === undefined || docs.length === 0) continue;
+                reads.add(moves.definition(rawAgent));
+                reads.add(rawAgent);
+              }
+            }
+          }
+        } catch {
+          // Malformed config reported by RPH.
+        }
+        try {
+          for (const raw of valuesAt(text, PINS_KEY.split("."), where)) {
+            for (const pin of pinRecords(raw) ?? []) {
+              const file = pinPath(pin.file);
+              const rawAgent = pin.agent.trim();
+              if (file === "" || rawAgent === "") continue;
+              pins.add(moves.definition(rawAgent));
+              pins.add(rawAgent);
+            }
+          }
+        } catch {
+          // Malformed config reported by RPH.
+        }
+      }
+    }
+
+    const base = levelBase(loc, level);
+    const agentsFolder = layer.folders.agents;
+    if (base === null || agentsFolder === undefined) continue;
+    const agentsDir = join(loc.files, ...base, agentsFolder);
+    let entries: { name: string; isDirectory(): boolean }[] = [];
+    try {
+      entries = await readdir(agentsDir, { withFileTypes: true });
+    } catch (error) {
+      if (!isMissing(error)) throw error;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const isGroup = entry.name === "_all" || entry.name.startsWith("_tier.") || entry.name.startsWith("_lane.");
+      const agentName = isGroup ? null : moves.definition(entry.name);
+      const agentYml = await readText(join(agentsDir, entry.name, "agent.yml"));
+      if (agentYml !== null) {
+        let setsEnabled = true;
+        try {
+          setsEnabled = hasYamlKey(Bun.YAML.parse(agentYml), "enabled");
+        } catch {
+          // Unparseable user file: treat conservatively as user-configured.
+        }
+        if (setsEnabled) {
+          if (isGroup) enabledAll = true;
+          else if (agentName !== null) {
+            enabled.add(agentName);
+            enabled.add(entry.name);
+          }
+        }
+      }
+      const contextYml = await readText(join(agentsDir, entry.name, "context.yml"));
+      if (contextYml !== null) {
+        let setsReads = true;
+        let setsPins = true;
+        try {
+          const parsed = Bun.YAML.parse(contextYml);
+          setsReads = hasYamlKey(parsed, "reads");
+          setsPins = hasYamlKey(parsed, "pins");
+        } catch {
+          // Unparseable user file: treat conservatively as user-configured.
+        }
+        if (setsReads) {
+          if (isGroup) readsAll = true;
+          else if (agentName !== null) {
+            reads.add(agentName);
+            reads.add(entry.name);
+          }
+        }
+        if (setsPins) {
+          if (isGroup) pinsAll = true;
+          else if (agentName !== null) {
+            pins.add(agentName);
+            pins.add(entry.name);
+          }
+        }
+      }
+    }
+  }
+
+  return { enabledAll, enabled, readsAll, reads, pinsAll, pins };
+}
+
+function sourceForKey(resolved: RunsOnResolved, key: string): RunSource | undefined {
+  if (key === "connection") return resolved.connection.from;
+  if (key === "model") return resolved.model.from;
+  if (key === "effort") return resolved.effort.from;
+  if (key === "cacheRetention") return resolved.cacheRetention?.from;
+  if (key === "deferred") return resolved.deferred?.from;
+  if (key === "jobs.atOnce") return resolved.jobsAtOnce?.from;
+  if (key.startsWith("sampling.")) return resolved.sampling[key.slice("sampling.".length)]?.from;
+  if (key.startsWith("limits.")) {
+    const written = key.slice("limits.".length);
+    const held = (written === "seconds" ? "time" : written === "callSeconds" ? "callTime" : written) as keyof RunsOnResolved["limits"];
+    return resolved.limits[held]?.from;
+  }
+  if (key.startsWith("skills.")) return resolved.skills[key.slice("skills.".length)]?.from;
+  return undefined;
+}
+
+function isUserConnection(resolved: RunsOnResolved, side: "today" | "now"): boolean {
+  const from = resolved.connection.from;
+  if (from.by === "profile") return true;
+  if (side === "today") return from.by === "setting";
+  return from.by === "key" && from.source.level !== "shipped";
+}
+
+function isUserRunSource(from: RunSource | undefined, side: "today" | "now", resolved: RunsOnResolved): boolean {
+  if (from === undefined) return false;
+  if (from.by === "profile" || from.by === "connection-setting") return true;
+  if (from.by === "connection") return isUserConnection(resolved, side);
+  if (side === "today") return from.by === "setting";
+  return from.by === "key" && from.source.level !== "shipped";
+}
+
+/** Whether a single comparison difference reflects a user-configured setting or file rather than pure shipped-header vs shipped-scenario variance (`4.01-definitions.md`, §8.1 & §10). */
+function shouldReportDiff(one: RunsOnCompared, d: RunsOnCompared["differ"][number], userLaid?: UserLaidSources): boolean {
+  if (d.key === "given" || d.key === "opening") return false;
+  if (one.today === undefined || one.now === undefined) return true;
+  if (d.key === "enabled") return userLaid === undefined ? true : userLaid.enabledAll || userLaid.enabled.has(one.agent);
+  if (d.key === "reads") return userLaid === undefined ? true : userLaid.readsAll || userLaid.reads.has(one.agent);
+  if (d.key === "pins") return userLaid === undefined ? true : userLaid.pinsAll || userLaid.pins.has(one.agent);
+  if (d.key === "profile") return true;
+  const todayFrom = sourceForKey(one.today, d.key);
+  const nowFrom = sourceForKey(one.now, d.key);
+  return isUserRunSource(todayFrom, "today", one.today) || isUserRunSource(nowFrom, "now", one.now);
+}
+
+/** Persists the carry comparison report differences for `chat` (null: global scope), filtering out pure shipped-vs-shipped scenario differences. */
+export async function saveCarryReport(writes: TreeWrites, user: string, chat: string | null, at: number, compared: number, differing: readonly RunsOnCompared[], userLaid?: UserLaidSources): Promise<number> {
   let count = 0;
   await writes.run((db) => {
     if (chat === null) db.run("DELETE FROM tree_carry_report WHERE user = ? AND chat IS NULL", [user]);
@@ -141,6 +333,7 @@ export async function saveCarryReport(writes: TreeWrites, user: string, chat: st
     for (const one of differing) {
       const scenario = scenarioLabel(one.run);
       for (const d of one.differ) {
+        if (!shouldReportDiff(one, d, userLaid)) continue;
         db.run(
           "INSERT INTO tree_carry_report (user, chat, at, compared, agent, scenario, key, before_json, now_json, seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
           [user, chat, at, compared, one.agent, scenario, d.key, JSON.stringify(d.today), JSON.stringify(d.now)],
@@ -476,8 +669,8 @@ export async function runInstallCarry(deps: CarryScopeDeps & { chats: TreeChats;
     carried += res.carried;
     scopes++;
     if (res.carried > 0 || res.files.length > 0) {
-      const compared = await deps.harness.definitions.compareAll(scope);
-      diffs += await saveCarryReport(deps.writes, user, null, deps.now(), compared.compared, compared.differing);
+      const [compared, userLaid] = await Promise.all([deps.harness.definitions.compareAll(scope), collectUserLaid(deps.files, loc, scope)]);
+      diffs += await saveCarryReport(deps.writes, user, null, deps.now(), compared.compared, compared.differing, userLaid);
     }
     await markRun("");
   }
@@ -492,8 +685,8 @@ export async function runInstallCarry(deps: CarryScopeDeps & { chats: TreeChats;
     carried += res.carried;
     scopes++;
     if (res.carried > 0 || res.files.length > 0) {
-      const compared = await deps.harness.definitions.compareAll(scope);
-      diffs += await saveCarryReport(deps.writes, user, c.chat, deps.now(), compared.compared, compared.differing);
+      const [compared, userLaid] = await Promise.all([deps.harness.definitions.compareAll(scope), collectUserLaid(deps.files, loc, scope)]);
+      diffs += await saveCarryReport(deps.writes, user, c.chat, deps.now(), compared.compared, compared.differing, userLaid);
     }
     await markRun(scopeKey);
   }
