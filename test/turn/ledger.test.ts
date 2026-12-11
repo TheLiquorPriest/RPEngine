@@ -28,6 +28,7 @@ import { groupOf } from "../../src/app/setting-list";
 import type { ApiRoutes } from "../../src/shared/api";
 import { extractPeopleKeys, HARNESS_MIGRATIONS, mergeCallsUsage, parseBeatFirstLine, pieceIdOf, TURN_DEFAULTS, TURN_SETTINGS, type TurnLedger } from "../../src/turn";
 import { replyProblems } from "../app/call";
+import { engine, tick } from "../store/fixtures";
 import { world } from "../iface/rig";
 import { AUTHOR_WINDOW, CHAT, CONNECTION, openTurnBed, playsWorld, PRESET, replying, settledTurn, type TurnBed, USER } from "./bed";
 
@@ -761,5 +762,101 @@ describe("ledger route size bound for a 50-piece turn (4.56 (e))", () => {
       status: "closed",
       closedBy: { turn: turn3.id, agent: "char-c20-3" },
     });
+  });
+
+  test("pure ruling turn (composer workflow: 'ruling' or workflow tool call with 0 world/story/cast writes) opens zero owed items and settles immediately", async () => {
+    const b = await openTurnBed({
+      contextWindow: AUTHOR_WINDOW,
+      answers: [replying("Out of character: the ferry leaves at dawn.")],
+    });
+    beds.push(b);
+
+    // Seed world on chat so store/cast/story reads work normally.
+    await playsWorld(b, world());
+    const u = b.turns.store.user(USER);
+    const authorRef: AgentRef = { id: "author-1", definition: "author", key: "author" };
+    const release = { by: authorRef, form: "tags" as const, length: 11 };
+
+    // Case 1: Composer set `workflow: "ruling"` on intake (`turn_ledger.message.workflow === "ruling"`).
+    const t1 = await b.app.writes.run((db) => {
+      const begun = u.beginTurn({ chat: CHAT, kind: "new" });
+      b.turns.ledger.beginTurn(db, {
+        user: USER,
+        turn: begun.id,
+        chat: CHAT,
+        session: "s-ruling-1",
+        message: { text: "((When does the ferry leave?))", id: "m-r1", kind: "new", whole: false, speaker: null, target: null, swipe: null, workflow: "ruling", feedback: null, received: 10_000 },
+      });
+      return begun;
+    });
+    await b.turns.ledger.onReleased({ user: USER, chat: CHAT, session: "s-ruling-1", turn: t1.id }, release, 10_500);
+    await b.turns.ledger.settled();
+    const l1 = await b.turns.ledger.read(USER, CHAT, t1.id);
+    expect(l1.owed).toEqual([]);
+    expect(l1.state).toBe("settled");
+    expect(b.turns.ledger.untoldOwedLanes(USER, CHAT, t1.id)).toEqual([]);
+
+    // Case 2: Intake had `workflow: null`, lead selected `ruling` via `workflow` tool call (`{ workflow: "ruling" }`).
+    const t2 = await b.app.writes.run((db) => {
+      const begun = u.beginTurn({ chat: CHAT, kind: "new" });
+      b.turns.ledger.beginTurn(db, {
+        user: USER,
+        turn: begun.id,
+        chat: CHAT,
+        session: "s-ruling-2",
+        message: { text: "((How many silver marks is a lantern?))", id: "m-r2", kind: "new", whole: false, speaker: null, target: null, swipe: null, workflow: null, feedback: null, received: 20_000 },
+      });
+      return begun;
+    });
+    const scope2 = { user: USER, chat: CHAT, session: "s-ruling-2", turn: t2.id };
+    b.turns.ledger.record({ seq: 1, run: "run-r2", scope: scope2, at: 20_100, agent: authorRef, event: { kind: "tool_started", callId: "wf-1", tool: "workflow", args: { workflow: "ruling" } } });
+    b.turns.ledger.record({ seq: 2, run: "run-r2", scope: scope2, at: 20_120, agent: authorRef, event: { kind: "tool_ended", callId: "wf-1", tool: "workflow", result: { content: [] }, clean: true, endedRun: false, ms: 20 } });
+    await b.turns.ledger.onReleased(scope2, release, 20_500);
+    await b.turns.ledger.settled();
+    const l2 = await b.turns.ledger.read(USER, CHAT, t2.id);
+    expect(l2.owed).toEqual([]);
+    expect(l2.state).toBe("settled");
+    expect(b.turns.ledger.untoldOwedLanes(USER, CHAT, t2.id)).toEqual([]);
+
+    // Case 3: Intake had `workflow: null`, lead emitted RPH `workflow` trace event (`{ kind: "workflow", workflow: "ruling", by: "chosen" }`).
+    const t3 = await b.app.writes.run((db) => {
+      const begun = u.beginTurn({ chat: CHAT, kind: "new" });
+      b.turns.ledger.beginTurn(db, {
+        user: USER,
+        turn: begun.id,
+        chat: CHAT,
+        session: "s-ruling-3",
+        message: { text: "((Does my character know the harbor master?))", id: "m-r3", kind: "new", whole: false, speaker: null, target: null, swipe: null, workflow: null, feedback: null, received: 30_000 },
+      });
+      return begun;
+    });
+    const scope3 = { user: USER, chat: CHAT, session: "s-ruling-3", turn: t3.id };
+    b.turns.ledger.record({ seq: 1, run: "run-r3", scope: scope3, at: 30_100, agent: authorRef, event: { kind: "workflow", workflow: "ruling", by: "chosen" } });
+    await b.turns.ledger.onReleased(scope3, release, 30_500);
+    await b.turns.ledger.settled();
+    const l3 = await b.turns.ledger.read(USER, CHAT, t3.id);
+    expect(l3.owed).toEqual([]);
+    expect(l3.state).toBe("settled");
+    expect(b.turns.ledger.untoldOwedLanes(USER, CHAT, t3.id)).toEqual([]);
+
+    // Case 4: A `ruling` turn that DOES record an engine/world change keeps normal owed items.
+    const t4 = await b.app.writes.run((db) => {
+      const begun = u.beginTurn({ chat: CHAT, kind: "new" });
+      u.addChanges(begun.id, engine(tick(10)));
+      b.turns.ledger.beginTurn(db, {
+        user: USER,
+        turn: begun.id,
+        chat: CHAT,
+        session: "s-ruling-4",
+        message: { text: "((Advance ten minutes and answer))", id: "m-r4", kind: "new", whole: false, speaker: null, target: null, swipe: null, workflow: "ruling", feedback: null, received: 40_000 },
+      });
+      return begun;
+    });
+    await b.turns.ledger.onReleased({ user: USER, chat: CHAT, session: "s-ruling-4", turn: t4.id }, release, 40_500);
+    await b.turns.ledger.settled();
+    const l4 = await b.turns.ledger.read(USER, CHAT, t4.id);
+    expect(l4.owed.map((o) => o.item)).toEqual(expect.arrayContaining(["story", "cast", "engine", "close"]));
+    expect(l4.state).toBe("replied");
+    expect(b.turns.ledger.untoldOwedLanes(USER, CHAT, t4.id)).toEqual(expect.arrayContaining(["keeper", "clerk"]));
   });
 });

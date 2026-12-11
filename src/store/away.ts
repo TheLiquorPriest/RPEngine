@@ -111,7 +111,7 @@ export function askersOf(stack: string | undefined): string {
 const AWAY_REPEATS = 2;
 
 /** How many folds one asker may have run on a thread before it gives up, whatever they were (`AwayAsked`). */
-const AWAY_MOST = 64;
+const AWAY_MOST = 512;
 
 /**
  * One asker's refused folds (`Store.afar`, `Store.offThread`, a walk): it asks again while each refusal names another fold (a walk goes

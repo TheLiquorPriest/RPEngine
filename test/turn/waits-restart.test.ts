@@ -29,8 +29,11 @@ import { hashJson } from "../../src/shared/hash";
 import { STARTER_WORLDS } from "../../src/packs";
 import { startExtension } from "../../src/ext/start";
 import type { StateView } from "../../src/shared/state-view";
+import type { TurnReply } from "../../src/shared/api";
+import { recordDurableInterrupted } from "../../src/turn/waits";
 import { CALLS } from "../../src/ui/kept/calls/list";
 import type { CallContext } from "../../src/ui/kept/client";
+import { runOfTurn } from "../../src/ui/kept/play/activity";
 import { REAL_CLOCK } from "../ext/rig";
 import { StandInDb } from "../standin/db";
 import { LumiverseServer } from "../standin/http";
@@ -44,13 +47,23 @@ afterEach(async () => {
   for (const fn of cleanups.splice(0).reverse()) await fn().catch(() => undefined);
 });
 
-async function openWaitsBed(options: { answers: Answer[]; global?: string }) {
+async function openWaitsBed(options: { answers: Answer[]; global?: string; standingLead?: boolean }) {
   const root = await mkdtemp(join(tmpdir(), "rpe-waits-restart-"));
   const paths = dataPaths(join(root, "rpe"));
   await prepareDataFolder(paths);
   await writeFile(paths.globalConfig, `stack: { off: [rules/owed] }\npermissions:\n  engine: confirm\n  story: confirm\n  world: confirm\n${options.global ?? ""}`, "utf8");
   await mkdir(join(paths.files, ".agents"), { recursive: true });
-  await writeFile(join(paths.files, ".agents", "author.md"), LEGACY_WHOLE_AUTHOR, "utf8");
+  if (options.standingLead === true) {
+    const dir = join(paths.files, ".agents", "author");
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, "agent.yml"), 'description: "Standing Author for restart test."\ntier: "top"\nlane: "none"\nstanding: true\nhearsAtWork: true\nenabled: true\n', "utf8");
+    await writeFile(join(dir, "context.yml"), 'reads:\n  "*": "off"\ngiven:\n  "*": "off"\n  "turn:start": "on"\nas:\n  session:\n    prompt:\n      system-prompt: "on"\n', "utf8");
+    await writeFile(join(dir, "tools.yml"), 'tools:\n  world_apply: "held"\n', "utf8");
+    await writeFile(join(dir, "permissions.yml"), 'windows:\n  "*": "write"\nrecords:\n  story: "yes"\n  world: "yes"\n  cast: "yes"\n', "utf8");
+    await writeFile(join(dir, "system-prompt.md"), "You are the standing Author. Reply inside <reply>...</reply> tags.\n", "utf8");
+  } else {
+    await writeFile(join(paths.files, ".agents", "author.md"), LEGACY_WHOLE_AUTHOR, "utf8");
+  }
 
   const db = new StandInDb();
   db.write({ user: [{ id: USER, name: "Marlow", email: "marlow@example.invalid", username: "marlow" }], characters: [], chats: [], messages: [], world_books: [], world_book_entries: [], personas: [], presets: [], settings: [], message_breakdowns: [] });
@@ -325,5 +338,170 @@ describe("Waits and approvals across real restarts (4.99 (b)-(c))", () => {
     expect(t3Reply.error).toBeNull();
     expect(bed.host.chats.get(CHAT)?.messages.at(-1)?.content).toBe("Second reply.");
     expect(bed.current.turns.harness.live.running(USER).some((r) => r.scope.turn === t2Run.scope.turn)).toBe(false);
+  }, 15_000);
+
+  test("standing-lead open turn interrupted mid-run populates turn_halted and interrupted mark via recordDurableInterrupted even when waiting reports st-author or is empty, and runOfTurn preserves Resume chip", async () => {
+    const bed = await openWaitsBed({
+      standingLead: true,
+      answers: [
+        { pieces: [{ text: "<intent>Pass thirty minutes.</intent>" }, { call: "world_apply", args: { operations: [{ op: "pass_time", minutes: 30, source: { from: "prose" } }] } }] },
+        { pieces: [{ text: "<reply>Thirty minutes pass.</reply>" }] },
+      ],
+    });
+
+    bed.host.send(CHAT, "Wait half an hour.");
+    const firstGen = bed.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+
+    const approvalBefore = await bed.until("standing author waiting on approval before restart", () => bed.current.turns.approvals.waitingIn(USER, CHAT)[0]);
+    const turnId = approvalBefore.turn!;
+
+    // Graceful restart while the standing-lead turn is open (`released === null`).
+    await bed.restart();
+    await firstGen.catch(() => undefined);
+
+    const latest = bed.current.turns.runs.ofTurn(USER, turnId).at(-1)!;
+    expect(bed.current.turns.store.user(USER).turn(turnId)?.status).toBe("open");
+    expect(latest.released).toBeNull();
+    expect(latest.session).not.toBe("st-author");
+
+    const clearHaltedAndMarks = async () => {
+      await bed.current.app.writes.run((db) => {
+        db.run("DELETE FROM turn_halted WHERE user = ? AND turn = ?", [USER, turnId]);
+        db.run("DELETE FROM turn_mark WHERE user = ? AND turn = ?", [USER, turnId]);
+      });
+    };
+
+    const haltedAt = Date.now();
+    const fakeResumable = (seen: string[]) => ({
+      resumable: async (scope: { user: string; chat?: string; session: string }) => {
+        seen.push(scope.session);
+        if (scope.session !== latest.session) return undefined;
+        return {
+          scope: { user: USER, chat: CHAT, session: latest.session, turn: turnId },
+          cause: "restart" as const,
+          at: haltedAt,
+          calls: 1,
+          usage: { calls: 1, input: 100, cacheRead: 0, cacheWrite: 0, output: 20 },
+          ms: 500,
+          shown: "",
+          lead: { definition: "author", connection: "c", model: "m" },
+          points: [],
+          whole: true,
+          parked: false,
+        };
+      },
+      answer: bed.current.turns.resumes.answer,
+      jobResume: bed.current.turns.resumes.jobResume,
+      jobResumable: bed.current.turns.resumes.jobResumable,
+    });
+
+    // 1. Standing-stretch wait (`session: "st-author"`) resolves to `latest.session` and persists `turn_halted` + `interrupted` mark.
+    await clearHaltedAndMarks();
+    const seenA: string[] = [];
+    await recordDurableInterrupted({
+      db: bed.current.turns.store.db,
+      writes: bed.current.app.writes,
+      store: bed.current.turns.store,
+      runs: bed.current.turns.runs,
+      marks: bed.current.turns.marks,
+      halted: bed.current.turns.halted,
+      resumes: fakeResumable(seenA),
+      harness: {
+        ...bed.current.turns.harness,
+        live: {
+          ...bed.current.turns.harness.live,
+          waiting: async () => [
+            {
+              what: "stretch" as const,
+              run: "r-st",
+              scope: { user: USER, chat: CHAT, session: "st-author", turn: turnId },
+              agent: { id: "author-1", definition: "author", key: "author" },
+              wait: { on: "taken-up" as const },
+              since: haltedAt,
+            },
+          ],
+        },
+      },
+      owner: USER,
+      skipTurns: new Set(),
+      haltable: { new: true, swipe: true, regenerate: true, resume: true },
+      now: haltedAt,
+    });
+    expect(seenA).toEqual([latest.session]);
+    expect(bed.current.turns.halted.of(USER, turnId)).toMatchObject({
+      turn: turnId,
+      chat: CHAT,
+      session: latest.session,
+      cause: "restart",
+    });
+    expect(bed.current.turns.marks.ofTurn(USER, turnId).map((m) => m.kind)).toContain("interrupted");
+
+    // 2. Empty `waiting` (e.g. restart landed between requests) still discovers the open turn from `rpe.db` on `latest.session`.
+    await clearHaltedAndMarks();
+    const seenB: string[] = [];
+    await recordDurableInterrupted({
+      db: bed.current.turns.store.db,
+      writes: bed.current.app.writes,
+      store: bed.current.turns.store,
+      runs: bed.current.turns.runs,
+      marks: bed.current.turns.marks,
+      halted: bed.current.turns.halted,
+      resumes: fakeResumable(seenB),
+      harness: {
+        ...bed.current.turns.harness,
+        live: {
+          ...bed.current.turns.harness.live,
+          waiting: async () => [],
+        },
+      },
+      owner: USER,
+      skipTurns: new Set(),
+      haltable: { new: true, swipe: true, regenerate: true, resume: true },
+      now: haltedAt,
+    });
+    expect(seenB).toEqual([latest.session]);
+    expect(bed.current.turns.halted.of(USER, turnId)).toMatchObject({
+      turn: turnId,
+      chat: CHAT,
+      session: latest.session,
+      cause: "restart",
+    });
+    expect(bed.current.turns.marks.ofTurn(USER, turnId).map((m) => m.kind)).toContain("interrupted");
+
+    // 3. Chat chip `runOfTurn` preserves Resume (`activity.halted`) even when `turn.trace` has `run_started` with no `run_ended` and `status === "stopped"`.
+    const turnRead = await bed.current.page<TurnReply>("GET", `/api/v1/chats/${CHAT}/turns/${turnId}`);
+    const syntheticTurn: TurnReply = {
+      ...turnRead.body,
+      status: "stopped",
+      trace: [
+        {
+          seq: 1,
+          run: "r-interrupted",
+          scope: { user: USER, chat: CHAT, session: latest.session, turn: turnId },
+          at: haltedAt - 100,
+          agent: { id: "author-1", definition: "author", key: "author" },
+          event: { kind: "run_started", run: "turn", lead: "author" },
+        },
+      ],
+    };
+    const runLine = runOfTurn(CHAT, syntheticTurn, [
+      {
+        turn: turnId,
+        message: latest.target,
+        cause: "restart",
+        at: haltedAt,
+        calls: 1,
+        usage: { calls: 1, input: 100, cacheRead: 0, cacheWrite: 0, output: 20 },
+        ms: 500,
+        shown: "",
+        lead: { definition: "author", connection: "c", model: "m" },
+        points: [],
+        whole: true,
+        parked: false,
+        tried: null,
+      },
+    ]);
+    expect(runLine.activity?.halted?.turn).toBe(turnId);
+    expect(runLine.activity?.state).toBe("failed");
   }, 15_000);
 });

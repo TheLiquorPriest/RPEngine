@@ -48,9 +48,21 @@ export async function recordDurableInterrupted(deps: DurableInterruptedDeps): Pr
       if (w.what === "job" || w.scope.chat === undefined || w.scope.turn === undefined) continue;
       const key = `${user}\0${w.scope.turn}`;
       if (!deps.skipTurns.has(key) && !candidates.has(key)) {
-        candidates.set(key, { user, chat: w.scope.chat, turn: w.scope.turn, session: w.scope.session });
+        // Standing-lead stretches park on the standing session (`st-author`, `st-gm`, …), while `rph.turn`
+        // and `rph.spent` live on the turn run's root session (`latest.session`).
+        const latest = deps.runs.ofTurn(user, w.scope.turn).at(-1);
+        candidates.set(key, { user, chat: w.scope.chat, turn: w.scope.turn, session: latest?.session ?? w.scope.session });
       }
     }
+  }
+  const openTurns = deps.db.query<{ user: string; id: string }, []>("SELECT user, id FROM turn WHERE status = 'open'").all();
+  for (const row of openTurns) {
+    const key = `${row.user}\0${row.id}`;
+    if (deps.skipTurns.has(key) || candidates.has(key)) continue;
+    const latest = deps.runs.ofTurn(row.user, row.id).at(-1);
+    if (latest === undefined || latest.released !== null || latest.status === "released") continue;
+    if (deps.haltable[latest.kind] !== true || latest.held !== null) continue;
+    candidates.set(key, { user: row.user, chat: latest.chat, turn: latest.turn, session: latest.session });
   }
   const storedHalts = deps.db.query<{ user: string; turn: string; chat: string; session: string }, []>("SELECT DISTINCT user, turn, chat, session FROM turn_halted").all();
   for (const h of storedHalts) {
@@ -64,9 +76,10 @@ export async function recordDurableInterrupted(deps: DurableInterruptedDeps): Pr
   const toHalt: Omit<HaltedRow, "tried">[] = [];
   for (const candidate of candidates.values()) {
     const userStore = deps.store.user(candidate.user);
-    if (userStore.turn(candidate.turn) === null) continue;
+    const turnRow = userStore.turn(candidate.turn);
+    if (turnRow === null) continue;
     const halt = await deps.resumes.resumable({ user: candidate.user, chat: candidate.chat, session: candidate.session }).catch(() => undefined);
-    if (halt === undefined || halt.parked !== true || halt.scope.turn !== candidate.turn) continue;
+    if (halt === undefined || halt.scope.turn !== candidate.turn || !(halt.parked === true || (halt.cause === "restart" && turnRow.status === "open"))) continue;
     const latest = deps.runs.ofTurn(candidate.user, candidate.turn).at(-1);
     // An already-replied turn whose only remaining work is post-release owed work must NOT be marked
     // interrupted or halted (`4.59 (c)`): its owed work goes on automatically across restart.
