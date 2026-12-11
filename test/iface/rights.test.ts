@@ -12,7 +12,7 @@ import { join } from "node:path";
 import type { JsonObject } from "rp-harness/contract";
 import type { Answer, RecordedRequest, Reply } from "rp-harness/testing/rig";
 import { TALK_SESSION } from "../../src/assistant";
-import { CastRecord, chatLine, findCharacter } from "../../src/cast";
+import { addCharacter, CastRecord, chatLine, findCharacter, pinCasting } from "../../src/cast";
 import { castAt } from "../../src/cast/path";
 import { CAST_TOOLS } from "../../src/cast/tools";
 import { hostTool } from "../../src/iface/kit";
@@ -24,7 +24,7 @@ import { storyAt } from "../../src/story/path";
 import { StoryRecord } from "../../src/story/record";
 import { REVISE_TOOLS } from "../../src/turn/revise";
 import { inventedWorld } from "../store/fixtures";
-import { CHAT, CONNECTION, openTurnBed, playsWorld, PRESET, replying, settledTurn, type TurnBed, USER } from "../turn/bed";
+import { acceptWholeFiles, CHAT, CONNECTION, openTurnBed, playsWorld, PRESET, replying, settledTurn, type TurnBed, USER } from "../turn/bed";
 
 const beds: TurnBed[] = [];
 afterEach(async () => {
@@ -220,7 +220,6 @@ describe("tool rights declarations and enforcement (4.63)", () => {
       if (request.tools.some((t) => t.name === "mind_set")) return castCalls(request);
       if (authorStep++ === 0) {
         return calls(
-          ["cast_update", { operations: [{ op: "cast", who: "Wren Hale", as: "principal", line: "Lightkeeper." }, { op: "cast", who: "Bram Coyle", as: "principal", line: "Harbourmaster." }] }],
           ["delegate", { agent: "cast-player", plays: "Wren Hale", brief: "Check your mind and perceptions." }],
         );
       }
@@ -233,6 +232,12 @@ describe("tool rights declarations and enforcement (4.63)", () => {
       answers: Array.from({ length: 12 }, () => route),
     });
     beds.push(b);
+    await b.app.writes.run((db) => {
+      const wren = addCharacter(db, USER, CHAT, "Wren Hale", 1);
+      pinCasting(db, USER, wren.id, "principal", { chat: CHAT, now: 1 });
+      const bram = addCharacter(db, USER, CHAT, "Bram Coyle", 2);
+      pinCasting(db, USER, bram.id, "principal", { chat: CHAT, now: 2 });
+    });
 
     await writeFolderDef(b.app.paths.files, "cast-player", {
       "agent.yml": 'description: "Played person."\ntier: "cast"\nlane: "roleplay"\nstanding: true\nenabled: true\n',
@@ -397,6 +402,7 @@ You run the world as before.
 
     await mkdir(join(b.app.paths.files, ".agents"), { recursive: true });
     await writeFile(join(b.app.paths.files, ".agents", "legacy-gm.md"), LEGACY_GM, "utf8");
+    await acceptWholeFiles(b);
 
     b.host.send(CHAT, "The boat nears the pier.");
     const out = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });

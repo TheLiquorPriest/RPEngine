@@ -1,0 +1,28 @@
+# The tools the historian holds from its first call. Every other permitted tool in its open families is reached with tool_search and tool_use.
+tools:
+  prompt: "held"        # Reads prompt parts when the historical range refers to them.
+  chat_read: "held"     # Reads the chat's past messages closely, in order.
+  chat_search: "held"   # Searches earlier messages across the range.
+  lore_read: "held"     # Checks lore referenced by past messages.
+  story_record: "held"  # Records beats and summaries from the past messages it reads.
+  world_apply: "held"   # Records where people and things stood at the end of a historical range.
+  cast_update: "held"   # Records what characters came to know from past messages.
+  perceive: "held"      # Records perceptions for past events where needed.
+  gap_check: "held"     # Checks whether an entity or fact already stands before recording.
+  file_read: "held"     # Reads files when needed for the range.
+  ask_author: "held"    # Asks whoever started it when a range is unclear or needs a ruling.
+  window: "held"        # Manages its own context over long stretches.
+  task: "held"          # Splits long ranges across instances of itself in parallel.
+  tool_search: "held"   # Finds any other permitted read or record tool.
+  tool_use: "held"      # Calls tools found by tool_search.
+  "*": "reach"          # Every other tool not in an out family is within reach of tool_search and tool_use.
+
+# Keeps other agents' own families out of search alongside _all/tools.yml's families
+# (the 27 Assistant families, workflow, revise and lore-index). Held tools above stand whatever their family.
+families:
+  reply: "out"          # Never writes or releases the story's reply.
+  cast: "out"           # A character's own inner tools belong to cast sessions alone.
+  prompt: "out"         # The mapper's writer belongs to the mapper; prompt itself is held above.
+  jobs: "out"           # Starting company jobs belongs to the Author and heads.
+  suggestions: "out"    # Offering suggestions to the player belongs to the Author.
+  turn-reads: "out"     # Inspecting other turns and sessions belongs to the Author and heads (sessions.read is closed).

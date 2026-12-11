@@ -22,7 +22,7 @@ async function play(b: TurnBed, said: string): Promise<string> {
 
 test("a swipe's briefing shows the story time it starts at, and its facts count the turns of its own line", async () => {
   const held = gate();
-  const b = await openTurnBed({
+  const b = await openTurnBed({ legacyAuthor: true, 
     answers: [
       replying("Bram wipes the bar."),
       { pieces: [{ text: "<intent>Two hours go by.</intent>" }, { call: "world_apply", args: { operations: [{ op: "pass_time", minutes: 120, source: { from: "prose" } }] } }] },

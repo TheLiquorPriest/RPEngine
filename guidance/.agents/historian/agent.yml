@@ -1,0 +1,7 @@
+# What kind of agent the historian is: company staff of the record lane, reading a chat's past and recording what it finds.
+description: "Reads a stretch of the chat's past for a stated purpose and records what it finds where it belongs. For taking on a story that already has a past, and for stretches that have beats and no summary. Started as a job or as a helper."
+tier: "staff"         # Company staff, which a profile's tier row selects it by.
+lane: "record"        # Record lane, which a profile's lane row selects it by.
+standing: false       # Started as a job or as a turn helper for a stated historical range.
+hearsAtWork: false    # Job or helper agent; nobody wakes it mid-work.
+enabled: true

@@ -9,8 +9,8 @@ arguments:
   order: "The order they act in, each by name, when the story has one."
   roll_initiative: "true to roll each fighter's initiative once."
   source: "Where it comes from: from is prose, lore, author, gm, character, player, default or improvised; lore, message and roll cite an entry, a message or a roll by id."
+  trial: "true tries the call: the answer says what it would do, and nothing is kept. A name makes the call in your trial of that name, where it stands on the calls made in it before, and nothing of it is staged until the trial is kept."
   precision: "How exact: exact, approximate, vague or unknown."
   standing: "How it stands: established, proposed or assumed."
-  trial: "true tries the call: the answer says what it would do, and nothing is kept. A name makes the call in your trial of that name, where it stands on the calls made in it before, and nothing of it is staged until the trial is kept."
 ---
 Starts a fight between the two sides named, or adds people to one under way. A fight is exactly the people named, at the place named or where they all stand; no one is added, and no initiative is rolled unless asked, or, where the world's tabletop rules are on and no order is given, from each fighter's sheet. The answer gives the fights as they now stand: the sides, the order, whose turn it is and the round, and lists the world's rules that hear the start without running them.

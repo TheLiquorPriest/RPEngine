@@ -452,11 +452,10 @@ describe("3. Fact improvise.set (with .boxes) and p4-texts template rendering", 
     expect(oneSet["improvise.set"]?.count).toBe(1);
     expect(oneSet["improvise.set"]?.fields?.boxes).toEqual([{ things: true, kind: "things", box: "raised" }]);
 
-    // Verify rendering against the actual `p4-texts` `guidance/.rules/improvising-bounds.md` template if present on disk.
+    // Verify rendering against the shipped `guidance/.rules/improvising-bounds.md` template on disk.
     const boundsPath = join(import.meta.dir, "../../guidance/.rules/improvising-bounds.md");
-    const templateBody = existsSync(boundsPath)
-      ? readFileSync(boundsPath, "utf8").replace(/^---[\s\S]*?---\n/, "")
-      : "{{#improvise.set.boxes}}\n- {{#detail}}Passing detail{{/detail}}{{#things}}People, places and ways, things and prices{{/things}}{{#past}}Past{{/past}}{{#lore}}Lore{{/lore}}{{#commitments}}Commitments{{/commitments}}{{#facts}}Facts{{/facts}}: {{box}}.\n{{/improvise.set.boxes}}";
+    expect(existsSync(boundsPath)).toBe(true);
+    const templateBody = readFileSync(boundsPath, "utf8").replace(/^---[\s\S]*?---\n/, "");
     const tpl = Template.parse(templateBody, "improvising-bounds.md");
     const rendered = tpl.render({
       improvise: { set: { count: 1, boxes: improviseSetRows(currentBoxes) } },

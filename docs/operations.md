@@ -2591,7 +2591,7 @@ Worked example:
 
 #### checks_odds
 
-Reads the odds of an action as things stand now, by anyone: whether it can be tried now and, if not, the engine's reason; the chance of each outcome in percent; the dice, the modifier, the DC, advantage and whom it is rolled against; and what the world's way of judging checks makes of it. Nothing is rolled and nothing changes. Under the world's tabletop rules, a check, a save and an attack are counted from the numbers the action itself rolls with, the target's defence included; an action of several rolls (each attack of a full attack, each one who saves) gives each its own line, with an attack's chance of a threat; where the one who acts could spend a point on the roll (an action point), the chances with one spent are given beside them; and a call that lacks what the chance needs, such as a difficulty or a target, is answered with what is missing.
+Reads the odds of an action as things stand now, by anyone: whether it can be tried now and, if not, the engine's reason; the chance of each outcome in percent; the dice, the modifier, the DC, advantage and whom it is rolled against; and what the world's way of judging checks makes of it. Nothing is rolled and nothing changes. Under the world's tabletop rules, a check, a save and an attack are counted from the numbers the action itself rolls with, the target's defense included; an action of several rolls (each attack of a full attack, each one who saves) gives each its own line, with an attack's chance of a threat; where the one who acts could spend a point on the roll (an action point), the chances with one spent are given beside them; and a call that lacks what the chance needs, such as a difficulty or a target, is answered with what is missing.
 
 Reads; changes nothing.
 
@@ -2636,7 +2636,7 @@ Worked example:
 
 #### sheet
 
-Reads someone's sheet under the world's tabletop rules, with every total's parts and where each part comes from: abilities and their modifiers, defence and its touch and flat-footed variants, initiative, each weapon held or carried and each attack of their own (the attack as the attack itself makes it, every part said, the damage, the threat and what a critical multiplies, the range, the rounds loaded), saves, skills, hit points (temporary hit points, nonlethal harm and the state they put someone in with them), experience and what the next level needs, the conditions and effects on them with what is left of each, daily gauges, classes, and traits with what each is and does. A thing in hand that is no weapon of the rules is listed with the one call that makes it one. It is the sheet the player sees on the Play page. It changes nothing. A world without such rules has no sheet to read here, nor a chat that has them off, and the answer says so and where the chat's own sheet is read.
+Reads someone's sheet under the world's tabletop rules, with every total's parts and where each part comes from: abilities and their modifiers, defense and its touch and flat-footed variants, initiative, each weapon held or carried and each attack of their own (the attack as the attack itself makes it, every part said, the damage, the threat and what a critical multiplies, the range, the rounds loaded), saves, skills, hit points (temporary hit points, nonlethal harm and the state they put someone in with them), experience and what the next level needs, the conditions and effects on them with what is left of each, daily gauges, classes, and traits with what each is and does. A thing in hand that is no weapon of the rules is listed with the one call that makes it one. It is the sheet the player sees on the Play page. It changes nothing. A world without such rules has no sheet to read here, nor a chat that has them off, and the answer says so and where the chat's own sheet is read.
 
 Reads; changes nothing.
 
@@ -3178,7 +3178,7 @@ Worked example:
 
 Lists the chat's realities, the one the scene is in first: each one's id and name, its world and the revision of it in force, its clock as its calendar shows it, the people of note present there and how many people in all, and how it was opened. Nothing is changed.
 
-What a reality is, and how one is opened, travelled to and left: the guide (tool_search with guide "realities").
+What a reality is, and how one is opened, traveled to and left: the guide (tool_search with guide "realities").
 
 Reads; changes nothing.
 
@@ -3192,7 +3192,7 @@ Worked example:
 
 Opens a new reality in this chat, with the engine's whole state and its own clock: from a stored world (world), or as a copy of a reality as it stood at a turn (from); one of the two. The store gives it its id, which the answer names. Nobody is in it yet but who its world or its copy holds: travel brings people there. Whoever it has in common with another reality of the same world when it opens is the same in both, so travel between the two moves each into their own self there and never makes a second; someone made in play in one of them since is someone else, even under the same id.
 
-What a reality is, and how one is travelled to and left: the guide (tool_search with guide "realities").
+What a reality is, and how one is traveled to and left: the guide (tool_search with guide "realities").
 
 Writes the engine lane.
 
@@ -3310,7 +3310,7 @@ Writes the engine lane. Takes no provenance.
 
 | Argument | Shape | Needed | What it is |
 |---|---|---|---|
-| `table` | text | yes | What the row is: a skill, a class, a trait (a feat, a race, a class feature), a condition, a size, a weapon, an armour, a creature or a difficulty. |
+| `table` | text | yes | What the row is: a skill, a class, a trait (a feat, a race, a class feature), a condition, a size, a weapon, an armor, a creature or a difficulty. |
 | `id` | text | yes | The row's key in its table: letters, digits, underscores, dots and hyphens. |
 | `row` | object | yes | The row's columns, by name. Each table's own columns are named in the answer when a row lacks one. |
 
@@ -3615,7 +3615,7 @@ Worked example:
 
 #### world_map_link
 
-Links two places on a map so people can travel between them, changes a link, or removes one. A map's links become the world's paths. Once a map has any link, its places join only where they are linked: link every place of the map, or none. Two places may have one link for each way of travelling. A link may also lead to a place that is not on the map, by its id. It writes this chat's own world, played at once and kept by world_keep. A call that leaves the map as it stands says so.
+Links two places on a map so people can travel between them, changes a link, or removes one. A map's links become the world's paths. Once a map has any link, its places join only where they are linked: link every place of the map, or none. Two places may have one link for each way of traveling. A link may also lead to a place that is not on the map, by its id. It writes this chat's own world, played at once and kept by world_keep. A call that leaves the map as it stands says so.
 
 Writes the engine lane.
 
@@ -3624,7 +3624,7 @@ Writes the engine lane.
 | `map` | text | yes | The map: its id or its title, as this chat plays it. |
 | `from` | text | yes | One end of the link: a place, by its name or id. |
 | `to` | text | yes | The other end: a place, by its name or id. |
-| `mode` | one of walk, road, offroad, water |  | The way of travelling: walk, road (driving), offroad or water (by boat). Walk when left out for a new link; needed to pick one when the two places have several links. |
+| `mode` | one of walk, road, offroad, water |  | The way of traveling: walk, road (driving), offroad or water (by boat). Walk when left out for a new link; needed to pick one when the two places have several links. |
 | `minutes` | number |  | How long the link takes, in minutes. Needed for a new link. |
 | `one_way` | true or false |  | true: the link only leads from from to to. false: both ways. Left out, a new link goes both ways and an existing one stays as it is. |
 | `remove` | true or false |  | true to remove the link instead: the one of that mode when mode is given, else every link between the two. |
@@ -3749,7 +3749,7 @@ Worked example:
 
 #### cast_strike
 
-Strikes an entry of a character's record, or takes its strike back, as the user's own change the Cast page makes: a struck entry is no longer read by the character's agent, and the Author is told of it in the next briefing. A struck perception strikes the knowledge it gave, and struck knowledge lets go each secret that no other knowledge of the character still gives; taking the strike back stands them again, and the answer says what stayed struck and why. Nothing is erased: the entry stays on the record, struck, and this call with `struck` false stands it again. A casting is set with cast_pin, not struck. It takes out of what a character remembers or knows, so ask the user first, naming the entry and the character, and call this once they have said yes.
+Strikes an entry of a character's record, or takes its strike back, as the user's own change the Cast page makes: a struck entry is no longer read by the character's agent, and the Author is told of it at its next start. A struck perception strikes the knowledge it gave, and struck knowledge lets go each secret that no other knowledge of the character still gives; taking the strike back stands them again, and the answer says what stayed struck and why. Nothing is erased: the entry stays on the record, struck, and this call with `struck` false stands it again. A casting is set with cast_pin, not struck. It takes out of what a character remembers or knows, so ask the user first, naming the entry and the character, and call this once they have said yes.
 
 Changes what its receipt names.
 
@@ -3809,7 +3809,7 @@ Worked example:
 
 #### cast_pin
 
-Sets how large a part a character plays, as the user's own change the Cast page makes: pinned, it stands over the Author's castings until the pin is taken away; not pinned, it is the user's casting and the Author may change it. `unpin` takes the pin away. The next briefing tells the Author. Make it on the user's word, with the casting they gave.
+Sets how large a part a character plays, as the user's own change the Cast page makes: pinned, it stands over the Author's castings until the pin is taken away; not pinned, it is the user's casting and the Author may change it. `unpin` takes the pin away. The Author is told at its next start. Make it on the user's word, with the casting they gave.
 
 Changes what its receipt names.
 
@@ -3834,7 +3834,7 @@ Worked example:
 
 #### cast_redraw
 
-Redraws documents of a character's base as the user's own change the Cast page makes: each document given that differs from the one in force is written whole as the next version of its part, outside any turn, drawn against the sources as they stand in Lumiverse now; the others stand as they are, and the older versions are kept (cast_read shows them with who wrote each). The next briefing tells the Author. A base is the character itself, and every later turn reads it: write only the text the user gave you or agreed to, show them the text first where you made it, and call this once they have said yes.
+Redraws documents of a character's base as the user's own change the Cast page makes: each document given that differs from the one in force is written whole as the next version of its part, outside any turn, drawn against the sources as they stand in Lumiverse now; the others stand as they are, and the older versions are kept (cast_read shows them with who wrote each). The Author is told at its next start. A base is the character itself, and every later turn reads it: write only the text the user gave you or agreed to, show them the text first where you made it, and call this once they have said yes.
 
 Changes what its receipt names.
 
@@ -3860,7 +3860,7 @@ Worked example:
 
 #### cast_bind
 
-Binds a source Lumiverse holds now to a character, says again which side of it a bound source defines, or takes the binding away, as the user's own change the Cast page makes. A source Lumiverse does not hold is refused, in words. The next briefing tells the Author, and the base is read against the source as it stands. Nothing of the source itself is written, in Lumiverse or here.
+Binds a source Lumiverse holds now to a character, says again which side of it a bound source defines, or takes the binding away, as the user's own change the Cast page makes. A source Lumiverse does not hold is refused, in words. The Author is told at its next start, and the base is read against the source as it stands. Nothing of the source itself is written, in Lumiverse or here.
 
 Changes what its receipt names.
 
@@ -3885,7 +3885,7 @@ Worked example:
 
 #### cast_name
 
-Says which of the world's people a character is, as the user's own change the Cast page makes: its game side and what it holds are found by that person. A name that matches no one, or more than one, is refused with the nearest names, and nothing is changed. `clear` takes the reference away. The next briefing tells the Author. Make it on the user's word, with the person they named.
+Says which of the world's people a character is, as the user's own change the Cast page makes: its game side and what it holds are found by that person. A name that matches no one, or more than one, is refused with the nearest names, and nothing is changed. `clear` takes the reference away. The Author is told at its next start. Make it on the user's word, with the person they named.
 
 Changes what its receipt names.
 
@@ -5067,7 +5067,7 @@ Reads; changes nothing.
 | Argument | Shape | Needed | What it is |
 |---|---|---|---|
 | `chat` | text |  | Only the jobs of this chat, by its id (chats_list gives them). Left out, the jobs of every chat and of none. |
-| `state` | text |  | Only the jobs in these states, a comma between two (`running,asking`). Each is one of queued, held, running, asking, done, failed, cancelled, off-path or interrupted. |
+| `state` | text |  | Only the jobs in these states, a comma between two (`running,asking`). Each is one of queued, held, running, asking, done, failed, canceled, off-path or interrupted. |
 | `limit` | whole number |  | How many jobs to give: the setting `jobs.page` when left out, and at most `jobs.maxPage`. |
 | `after` | text |  | The id of the last job read: the answer's `next`, to read the older ones that follow it. |
 
@@ -5082,7 +5082,7 @@ Worked example:
 
 #### owner_job_read
 
-Reads one of the user's jobs whole, as the Jobs page opens it: its record (its agent, its brief, its state, what it was given, the limits it was started with, what it spent, its report, and the limit it stopped at or the question it asks), what it was told as it went (the gap checks, consents and rules fired), and what it changed: each change it recorded, with its id, its lane and operation, its value, who decided it, where it came from, how sure it is, whether it applied, and the changes of the user's that undid it. A job's changes are undone with owner_job_change_undo. Nothing is changed.
+Reads one of the user's jobs whole, as the Jobs page opens it: its record (its agent, its brief, its state, what it was given, the limits it was started with, what it spent, its report, and the limit it stopped at or the question it asks), what it was told as it went (the looks made, what was improvised and the rules that fired), and what it changed: each change it recorded, with its id, its lane and operation, its value, who decided it, where it came from, how sure it is, whether it applied, and the changes of the user's that undid it. A job's changes are undone with owner_job_change_undo. Nothing is changed.
 
 Reads; changes nothing.
 
@@ -5128,7 +5128,7 @@ Worked example:
 
 #### owner_job_cancel
 
-Cancels one of the user's jobs, as the Jobs page does; one that has ended already is given as it ended. The user is asked first: say which job, what its agent was doing and where it stands, and that what it already recorded stays (its changes are undone with owner_job_change_undo); call this only on their yes. A cancelled job is started again with owner_job_again.
+Cancels one of the user's jobs, as the Jobs page does; one that has ended already is given as it ended. The user is asked first: say which job, what its agent was doing and where it stands, and that what it already recorded stays (its changes are undone with owner_job_change_undo); call this only on their yes. A canceled job is started again with owner_job_again.
 
 Changes what its receipt names.
 
@@ -5168,13 +5168,13 @@ Worked example:
 
 #### owner_job_again
 
-Starts again a job that was interrupted by a restart, failed or was cancelled, as the Jobs page does: a new job of the user's with the same agent, brief, attachments and limits, tied to no turn. The answer gives the new job. A job in any other state is refused in words. It spends tokens on the user's account: do it on their word.
+Starts again a job that was interrupted by a restart, failed or was canceled, as the Jobs page does: a new job of the user's with the same agent, brief, attachments and limits, tied to no turn. The answer gives the new job. A job in any other state is refused in words. It spends tokens on the user's account: do it on their word.
 
 Changes what its receipt names.
 
 | Argument | Shape | Needed | What it is |
 |---|---|---|---|
-| `job` | text | yes | The id of the job to start again, as owner_jobs_list gives it: one that was interrupted by a restart, failed or was cancelled. |
+| `job` | text | yes | The id of the job to start again, as owner_jobs_list gives it: one that was interrupted by a restart, failed or was canceled. |
 
 Worked example:
 
@@ -5291,7 +5291,7 @@ Worked example:
 
 #### owner_job_resume
 
-Resumes a job a restart interrupted, or one that failed or was cancelled, as the Jobs page's Resume does, from its own session, with what it had done and spent; on another connection, model or effort, or from an earlier point, where the arguments say. It spends tokens on the user's account, so ask the user first.
+Resumes a job a restart interrupted, or one that failed or was canceled, as the Jobs page's Resume does, from its own session, with what it had done and spent; on another connection, model or effort, or from an earlier point, where the arguments say. It spends tokens on the user's account, so ask the user first.
 
 Changes what its receipt names.
 
@@ -5650,7 +5650,7 @@ Worked example:
 
 #### play_fix
 
-Makes one of the Play page's ✎ corrections as the user's own edit: one field, or the clock, or a hint opened, recorded at once in the chat's state as theirs (a locked field is refused, and the world's rules advise against what they would turn down). It writes no message and starts no reply; the next turn's briefing tells the Author of it unless the tap's group is set not to. The answer gives the id of its Undo, which play_chip_answer takes back. Give one fix at a time: a fix name or an entity and a field with a value, or the time, or the hint. Make it on the user's word, with the value they gave.
+Makes one of the Play page's ✎ corrections as the user's own edit: one field, or the clock, or a hint opened, recorded at once in the chat's state as theirs (a locked field is refused, and the world's rules advise against what they would turn down). It writes no message and starts no reply; the Author is told of it at the next turn's start unless the tap's group is set not to. The answer gives the id of its Undo, which play_chip_answer takes back. Give one fix at a time: a fix name or an entity and a field with a value, or the time, or the hint. Make it on the user's word, with the value they gave.
 
 Changes what its receipt names.
 
@@ -5662,7 +5662,7 @@ Changes what its receipt names.
 | `value` | any value |  | What the field should hold, in the field's type; money in minor units (2500 is 25.00). |
 | `time` | text |  | Instead, the clock: "YYYY-MM-DD HH:MM" in the world's calendar, where the point of view is; later runs the time between, earlier sets it back. |
 | `hint` | text |  | Instead, the id of a quest log row whose next hint the player has earned. |
-| `tell` | true or false |  | Whether the next turn's briefing tells the Author of it; left out, the tap's own group decides. |
+| `tell` | true or false |  | Whether the Author is told of it at the next turn's start; left out, the tap's own group decides. |
 | `chat` | text | yes | The chat it works on, by its id (chats_list gives them). Leave it out to work on this thread's chat. |
 
 Worked example:
@@ -5685,7 +5685,7 @@ Changes what its receipt names.
 | `action` | text | yes | The action's id, from /palette/entries in play_state. |
 | `params` | object |  | The picked option's params, as /palette/entries/<i>/options/<j>/params shows them, merged in order; an amount or a count goes under the entry's amount or number param. |
 | `words` | text |  | Only words the user gave you for how they do it, exactly as they gave them; left out, the line is the action's own label. Never your own words. |
-| `tell` | true or false |  | Whether the next turn's briefing tells the Author of it; left out, the tap's group decides. |
+| `tell` | true or false |  | Whether the Author is told of it at the next turn's start; left out, the tap's group decides. |
 | `chat` | text | yes | The chat it works on, by its id (chats_list gives them). Leave it out to work on this thread's chat. |
 
 Worked example:
@@ -6057,7 +6057,7 @@ Worked example:
 
 #### rule_facts
 
-Lists every fact a rule's trigger can name, RPH's and RPE's, as the Rules page lists them. Each comes with its name, what it counts, its groups and fields, whether RPH or RPE counts it, its value in this chat where RPE counts it (with `level` global there is no chat, and no value is given), and the rules whose text names it. A fact is a plain count from the records, never a judgement. Write a rule's test against what this shows. Nothing is changed.
+Lists every fact a rule's trigger can name, RPH's and RPE's, as the Rules page lists them. Each comes with its name, what it counts, its groups and fields, whether RPH or RPE counts it, its value in this chat where RPE counts it (with `level` global there is no chat, and no value is given), and the rules whose text names it. A fact is a plain count from the records, never a judgment. Write a rule's test against what this shows. Nothing is changed.
 
 Reads; changes nothing.
 
@@ -6381,7 +6381,7 @@ Worked example:
 
 #### sessions_list
 
-Lists a chat's sessions in the order they were opened, a page at a time, as the Sessions page does: the scenes, and the sessions of its sub-agents, jobs and talks. Each comes with its id, its kind, whether it is open or closed and, for a closed one, what closed it and when, how many turns it has played, and, for a scene's session, the scene it was opened for. It is listed from the chat's index: no session file is read. Where there are more, the answer gives `next`, the id to give as `after`. Nothing is changed.
+Lists a chat's sessions, a page at a time, as the Sessions page does: each session of the company that stands, named by whom it plays or the lane it leads, and the sessions of helpers, jobs and talks. Each comes with its id and its key, its kind, what it is doing now, its size beside the size it is told at, when it last put itself in order, whether it is open or closed and, for a closed one, what closed it and when, and how many turns it has worked in. It is listed from the chat's index: no session file is read. Where there are more, the answer gives `next`, the id to give as `after`. Nothing is changed.
 
 Reads; changes nothing.
 
@@ -6401,14 +6401,14 @@ Worked example:
 
 #### session_read
 
-Reads one session as the Sessions page does: the session as sessions_list gives it, what its next turn would carry in the carry mode asked for, and each of its compactions, whether it still stands or was undone. Where the user asks what a session costs or what it carries, this is the text it carries. Nothing is changed.
+Reads one session as the Sessions page does: the session as sessions_list gives it; what it holds, each thing by its name with its size, its largest things first; the size it is told at; each piece of its work, by turn, with who woke it and whether it ended; and each of its compactions, whether it still stands or was undone. With piece, one piece of its work is read. Where the question is what a session holds or what a lane did in a turn, this is where it shows. Nothing is changed.
 
 Reads; changes nothing.
 
 | Argument | Shape | Needed | What it is |
 |---|---|---|---|
-| `session` | text | yes | The session's id, as sessions_list gives it. |
-| `carry` | one of continuing, records, nothing |  | Which carry mode to show: continuing (what the Author did in the scene's earlier turns), records (its record of each turn) or nothing (only the summary the scene opened with); continuing when left out. |
+| `session` | text | yes | The session, by its key (@gm, @character: and an id), or its id, as sessions_list gives it. |
+| `carry` | one of continuing, records, nothing |  | For a session of a definition kept whole from an earlier build: which carry mode to show, continuing, records or nothing; continuing when left out. |
 | `chat` | text | yes | The chat it works on, by its id (chats_list gives them). Leave it out to work on this thread's chat. |
 
 Worked example:
@@ -6677,7 +6677,7 @@ Worked example:
 
 #### settings_read
 
-Reads settings as the Settings page shows them, for the level asked: with `level` global the values every chat shares, with chat or character the values as that chat's levels stand. With a key, the start of keys or words, each setting that matches is given whole: the value in force, its default, the level whose file decides it, what each level sets, what it takes, the levels it may be set at, when a change to it takes effect, what it does, and the lines the page shows beside a value past what is usual. With neither, every setting is given by key, name and value, with the sections of the page. A setting set for each connection or each agent is given once for each. A level's file that cannot be read is named, and its settings are passed over. Nothing is changed.
+Reads settings as the Settings page shows them, for the level asked: with `level` global the values every chat shares, with chat or character the values as that chat's levels stand. With a key, the start of keys or words, each setting that matches is given whole: the value in force, its default, the level whose file decides it, what each level sets, what it takes, the levels it may be set at, when a change to it takes effect, what it does, and the lines the page shows beside a value past what is usual. With neither, every setting is given by key, name and value, with the sections of the page. A setting set for each connection or each agent is given once for each. A setting of an agent (`agents.<name>.effort` and the like) is a key of that agent's own files: the answer names the file and the level it comes from. A level's file that cannot be read is named, and its settings are passed over. Nothing is changed.
 
 Reads; changes nothing.
 
@@ -6698,7 +6698,7 @@ Worked example:
 
 #### settings_set
 
-Writes one setting at a level, as the user does on the Settings page: only that key's own lines change in that level's config file, and the user's comments and the rest of the file stay. `level` global is for every chat, character for every chat of this chat's character, chat for this chat alone; the shipped level is never written. A value the setting does not take, a level it is not read from, and a key no setting has are refused in RPE's words, and nothing is written. The answer gives the value before and after, the level whose file now decides the value in force (a nearer level may still hold another), and when the change takes effect. A setting is put back by writing its old value again, or by taking the key away at that level with `null`. Change a setting only on the user's word, and read its value first.
+Writes one setting at a level, as the user does on the Settings page: only that key's own lines change in that level's config file, and the user's comments and the rest of the file stay. A setting of an agent (`agents.<name>.effort`, `.connection`, `.model`, `.skills` and the like) is a key of that agent's own files, and is written there, at the level, as agent_save writes it. `level` global is for every chat, character for every chat of this chat's character, chat for this chat alone; the shipped level is never written. A value the setting does not take, a level it is not read from, and a key no setting has are refused in RPE's words, and nothing is written. The answer gives the value before and after, the level whose file now decides the value in force (a nearer level may still hold another), and when the change takes effect. A setting is put back by writing its old value again, or by taking the key away at that level with `null`. Change a setting only on the user's word, and read its value first.
 
 Changes what its receipt names.
 
@@ -6888,7 +6888,7 @@ Worked example:
 
 #### story_coverage
 
-Reads the Story page's coverage: every stretch of the chat's messages with the same marks (covered by the record, by a beat, by a summary), in and out of the prompt's window, each message hidden, the window's edge, and how many messages above that edge the record does not cover. It says where the Author's briefing reads the story, and where it reads the chat.
+Reads the Story page's coverage: every stretch of the chat's messages with the same marks (covered by the record, by a beat, by a summary), in and out of the prompt's window, each message hidden, the window's edge, and how many messages above that edge the record does not cover. It says where the company reads the story from the record, and where from the chat.
 
 Reads; changes nothing.
 
@@ -6906,7 +6906,7 @@ Worked example:
 
 #### story_so_far
 
-Reads the story so far as the next briefing gives it to the Author, worked out at the chat's head: its text, its size against its budget, and each stretch it had no room for. It writes nothing.
+Reads the story so far as the record tells it, worked out at the chat's head: its text, its size against its budget, and each stretch it had no room for. It writes nothing.
 
 Reads; changes nothing.
 
@@ -6947,7 +6947,7 @@ Worked example:
 
 #### story_strike
 
-Strikes an item of the story record, or takes its strike back, as the user's own change the Story page makes: a struck item is no longer read by the Author, and the next briefing tells it. Nothing is erased: the item stays on the record, struck, and this call with `struck` false stands it again. It takes out of what the Author remembers of the story, so ask the user first, naming the item, and call this once they have said yes.
+Strikes an item of the story record, or takes its strike back, as the user's own change the Story page makes: a struck item is no longer read by the company, and the Author is told at its next start. Nothing is erased: the item stays on the record, struck, and this call with `struck` false stands it again. It takes out of what the Author remembers of the story, so ask the user first, naming the item, and call this once they have said yes.
 
 Changes what its receipt names.
 
@@ -7039,7 +7039,7 @@ Worked example:
 
 #### turn_read
 
-Reads one turn whole, as the Turns page opens it: its intent record, what went to the chat, the lore of its prompt, its runs and each run's records (every agent that worked, each model call, each tool call and its result, with the time of each), the prompt as RPE found it, what it asked of the player, the tools its agents found, the todos still open, what it changed by lane (each change with its id, which turn_change_undo takes), what it was told (the gap checks, consents and rules fired), the quests and threads it touched, and its folder: every file it wrote, with its size. Records are given from the number named, for a long turn. Where the user asks how a turn went, why an agent did something or what a turn cost in time, this is where it shows. Nothing is changed.
+Reads one turn whole, as the Turns page opens it: its ledger (the message and how it came, its outline, each piece of work with whose it was, who woke it and who waits on it, the reply's parts with who wrote each and what was played for the player's character, and what the turn owes, item by item, with what closed each), its intent record, what went to the chat, the lore of its prompt, its runs and each run's records (every agent that worked, each model call, each tool call and its result, with the time of each), the prompt as RPE found it, what it asked of the player, the tools its agents found, the todos still open, what it changed by lane (each change with its id, which turn_change_undo takes), what it was told (the looks made, what was improvised and the rules that fired), the quests and threads it touched, and its folder: every file it wrote, with its size. Records are given from the number named, for a long turn. Where the user asks how a turn went, why an agent did something or what a turn cost in time, this is where it shows. Nothing is changed.
 
 Reads; changes nothing.
 
@@ -7835,7 +7835,7 @@ Worked example:
 
 #### build_jobs_list
 
-Lists the user's Build jobs for a world, oldest first, as the Jobs panel does: each with its id, its kind, where it stands (running, done, failed, cancelled, or interrupted: it was running when RPE stopped, and holds what it proposed by then), how far it is, what it says, when it last changed, and how many proposals it holds. A job is read whole with build_job_read. Nothing is changed.
+Lists the user's Build jobs for a world, oldest first, as the Jobs panel does: each with its id, its kind, where it stands (running, done, failed, canceled, or interrupted: it was running when RPE stopped, and holds what it proposed by then), how far it is, what it says, when it last changed, and how many proposals it holds. A job is read whole with build_job_read. Nothing is changed.
 
 Reads; changes nothing.
 
@@ -7921,7 +7921,7 @@ Worked example:
 
 #### build_job_dismiss
 
-Forgets one of the user's own Build jobs that has ended, with its result, as the Jobs panel does: its proposals cannot be applied after, and a job still running must be cancelled first. The user is asked first: say which job and what proposals it still holds; call this only on their yes.
+Forgets one of the user's own Build jobs that has ended, with its result, as the Jobs panel does: its proposals cannot be applied after, and a job still running must be canceled first. The user is asked first: say which job and what proposals it still holds; call this only on their yes.
 
 Changes what its receipt names.
 
@@ -8509,10 +8509,10 @@ For each domain skill: the everyday operations and engine tools its text names i
 
 ### economy
 
-- Names: `world_apply`, `pay`, `spawn`, `fill_in_detail`, `fact`, `act`, `world_query`, `apply_credit`, `donate`.
+- Names: `world_apply`, `pay`, `spawn`, `trial`, `money_move`, `money_journal`, `order`, `calc`, `fill_in_detail`, `fact`, `act`, `world_query`, `apply_credit`, `donate`.
 - Actions it names, carried out by `act`: `eat`, `pay_card`, `move_money`, `withdraw_cash`, `deposit_cash`, `card_freeze`, `card_unfreeze`, `card_report_lost`, `card_replace`, `set_autopay`, `set_pay_prefs`, `flow_create`, `flow_update`, `flow_pause`, `flow_resume`, `flow_delete`, `lend_money`, `job_hire`, `job_end`, `job_raise`, `job_hours`, `job_leave`, `job_return`, `job_position`, `job_title`, `org_pay_schedule`, `invoice_issue`, `invoice_pay`, `invoice_void`, `owner_draw`, `distribute_profit`, `shares_issue`, `shares_buy_back`, `shares_classes`, `shares_list`, `shares_delist`, `stake_sell`, `project_start`, `project_pause`, `project_resume`, `project_drop`, `tax_consolidate`, `consent_dividend`, `property_buy`, `property_sell`, `property_list`, `lease_start`, `lease_end`, `trade`, `exercise_option`, `route_distributions`.
 - Names with no engine tool, operation or action of that name: `tool_search`, `tool_use`.
-- Its families' tools it does not name: `gm_adjust_money`, `open_account`, `close_account`, `tax_status`, `money_prices`, `money_journal`, `money_move`, `order`, `calc`, `gm_revenue`, `set_price`, `gm_project`, `gm_effects`, `gm_effect`, `money_balances`.
+- Its families' tools it does not name: `gm_adjust_money`, `open_account`, `close_account`, `tax_status`, `money_prices`, `gm_revenue`, `set_price`, `gm_project`, `gm_effects`, `gm_effect`, `money_balances`.
 
 ### items-and-wardrobe
 
@@ -8523,7 +8523,7 @@ For each domain skill: the everyday operations and engine tools its text names i
 
 ### vehicles
 
-- Names: `world_apply`, `store`, `place`, `act`, `vehicles_drive`, `move`, `give`, `pay`, `spawn`, `vehicles_classes`, `pass_time`, `world_query`.
+- Names: `world_apply`, `store`, `place`, `act`, `vehicles_drive`, `move`, `stage`, `give`, `pay`, `spawn`, `vehicles_classes`, `pass_time`, `world_query`.
 - Actions it names, carried out by `act`: `drive`, `refuel`, `repair_vehicle`, `service_vehicle`.
 - Names with no engine tool, operation or action of that name: `tool_search`.
 - Its families' tools it does not name: `vehicle_refuel`, `vehicle_service`.
@@ -8544,10 +8544,10 @@ For each domain skill: the everyday operations and engine tools its text names i
 
 ### places-and-maps
 
-- Names: `map_place`, `map_measure`, `map_lay`, `world_map_place`, `world_map_link`, `places_route`, `world_keep`, `world_apply`, `place`, `spawn`, `place_label`, `place_remove`, `world_path`, `fact`, `world_query`, `move`, `act`, `map_door`, `map_edit`.
+- Names: `stage`, `map_measure`, `world_apply`, `promise`, `deliver`, `promises`, `map_lay`, `world_map_place`, `world_map_link`, `places_route`, `place`, `spawn`, `place_label`, `place_remove`, `world_path`, `world_keep`, `fact`, `world_query`, `move`, `act`, `map_door`, `map_edit`.
 - Actions it names, carried out by `act`: `remove`, `go`, `step`.
 - Names with no engine tool, operation or action of that name: `tool_search`.
-- Its families' tools it does not name: `map_view`, `world_map_settings`.
+- Its families' tools it does not name: `map_view`, `map_place`, `world_map_settings`.
 
 ### quests
 
@@ -8558,7 +8558,7 @@ For each domain skill: the everyday operations and engine tools its text names i
 
 ### time
 
-- Names: `world_apply`, `pass_time`, `pay`, `move`, `set`, `fact`, `act`, `world_query`, `time_totals`.
+- Names: `world_apply`, `pass_time`, `pay`, `move`, `set`, `fact`, `act`, `world_query`, `trial`, `time_totals`.
 - Actions it names, carried out by `act`: `eat`, `sleep`, `chat_with`, `rest`, `get_up`, `accept_invitation`.
 - Names with no engine tool, operation or action of that name: `tool_search`.
 - Its families' tools it does not name: `gm_routine_edit`, `weather_set`, `weather_read`, `weather_clear`, `time_day`, `calendar_read`, `holiday_set`, `holiday_remove`.

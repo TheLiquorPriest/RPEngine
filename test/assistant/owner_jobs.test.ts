@@ -108,7 +108,7 @@ test("owner_job_start starts the user's own job, owner_jobs_list and owner_job_r
   // Cancelled as the page cancels it; one that has ended is given as it ended; none by that id is refused in the page's words.
   const cancelled = await offer.call("owner_job_cancel", { job: job.id });
   expect(cancelled?.error).toBeUndefined();
-  expect(linesOf(cancelled)).toEqual([`The job ${job.id} is cancelled; it is cancelled. What it recorded stays.`]);
+  expect(linesOf(cancelled)).toEqual([`The job ${job.id} is canceled; it is cancelled. What it recorded stays.`]);
   expect(receiptOf(cancelled)).toEqual({ changed: [`job:${job.id}`], changes: [] });
   expect(await stateOf(b, job.id)).toBe("cancelled");
   expect(jobOf(await offer.call("owner_job_cancel", { job: job.id })).state).toBe("cancelled");

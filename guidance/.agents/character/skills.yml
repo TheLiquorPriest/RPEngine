@@ -1,0 +1,2 @@
+# Skill standing for a principal character.
+# Inherits `voice: "always"` and `verse: "listed"` from `_tier.cast/skills.yml`, and `"*": "off"` from `_all/skills.yml`.

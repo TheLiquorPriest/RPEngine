@@ -60,8 +60,8 @@ function hollowPaths(schema: JsonSchema | undefined, path: string, out: string[]
 /** The three intentionally arbitrary JSON value fields across the entire tool catalogue. */
 const ARBITRARY_VALUE_FIELDS = ["world_apply.operations[].value", "world_set.value", "play_fix.value"];
 
-/** The four `tier: "read"` tools that mutate state or call out and must never carry `replay: "safe"`. */
-const NON_PURE_READS = new Set(["recall", "world_propose", "connection_test", "rule_test"]);
+/** The five `tier: "read"` tools that mutate state or call out and must never carry `replay: "safe"`. */
+const NON_PURE_READS = new Set(["recall", "world_propose", "connection_test", "rule_test", "friction"]);
 
 /** The 28 Assistant families matching `guidance/.agents/assistant/tools.yml`. */
 const ASSISTANT_FAMILIES = [

@@ -1,0 +1,16 @@
+# Shared tools for Build's five model jobs (lane: "build").
+# build-import-lore and build-refine add world_status and world_history in their own tools.yml.
+# tool_search is held for tool guides (task's among them); none holds tool_use, so none calls anything beyond its held list.
+tools:
+  world_propose: "held"  # Proposes additions and changes into Build's review draft; nothing is written until the player applies it.
+  world_read: "held"     # Reads what the stored world's draft already holds.
+  world_shape: "held"    # Reads the stored world's structure and existing ids.
+  window: "held"         # Lets go of answered stretches during long Build jobs so context stays clear.
+  task: "held"           # Starts forks of itself to check a map or work through batches in parallel.
+  tool_search: "held"    # Reads tool guides such as task's guide; holds no tool_use.
+  "*": "off"             # Calls nothing beyond its held list.
+
+# Build jobs run outside any chat and never reach the reply family.
+# The 27 Assistant families, workflow, revise and lore-index stay out from _all/tools.yml.
+families:
+  reply: "out"           # Never writes or releases a story reply.

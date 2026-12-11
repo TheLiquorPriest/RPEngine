@@ -1,0 +1,19 @@
+# What is laid before the historian. Sizes are inherited from _all/context.yml.
+reads:
+  ALL-AGENTS: "on"
+  rules: "on"
+  AGENTS: "on"
+
+as:
+  # Started in a turn by the Author when it wants the chat's past read: works from its brief and attached range alone.
+  helper:
+    given:
+      "*": "off"
+  # Started as a job to take on a chat's past or summarize unrecorded stretches: works from its brief and attached range alone.
+  job:
+    given:
+      "*": "off"
+  # A stretch instance started with task inside a job: works from its brief and attached message range alone.
+  job-helper:
+    given:
+      "*": "off"

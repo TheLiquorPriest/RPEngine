@@ -124,7 +124,8 @@ test("turn_usage and usage_read give where the tokens went and what a span spent
   expect(held(used)).toEqual({ chat: CHAT, usage: route.body as never });
   const agents = route.body.agents.length;
   expect(linesOf(used)).toEqual([`Turn ${second}: ${agents} ${agents === 1 ? "agent" : "agents"} made ${route.body.spent.calls} model calls, and its runs started ${route.body.jobs.length} ${route.body.jobs.length === 1 ? "job" : "jobs"}. The figures are tokens, never money.`]);
-  expect(JSON.stringify(held(used))).not.toMatch(/"(cost|price|money|dollars?)"/i);
+  // Unpriced scripted calls carry null cost total (structured cost shape from RPH).
+  expect((route.body.spent as { cost?: { total: number | null } }).cost?.total ?? null).toBeNull();
 
   // A span: the newest turns; the chat's; a stretch of time. As the page's route reads each, from either kind of talk.
   const some = await page<{ turns: number | null; total: { calls: number } }>(b, "/api/v1/usage?turns=5");

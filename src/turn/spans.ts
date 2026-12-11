@@ -8,7 +8,7 @@
 import type { TraceDelta, TraceRecord } from "rp-harness/contract";
 import { TIMELAPSE_ACTION } from "../engine/turn";
 import { isRecord } from "../shared/json";
-import type { Run, Runs, Span } from "./runs";
+import { bestUsage, type Run, type Runs, type Span } from "./runs";
 
 /** One of the lead's model calls as its pieces arrive: its thinking before its first output, the last thinking token so far, and whether its output began. */
 interface Call {
@@ -27,9 +27,11 @@ interface Followed {
 
 /** The action ids a `world_apply` call's `act` operations name, as written; none for another call. */
 function actionsOf(tool: string, args: unknown): string[] {
-  if (tool !== "world_apply" || !isRecord(args) || !Array.isArray(args.operations)) return [];
+  const effectiveTool = tool === "tool_use" && isRecord(args) && typeof args.tool === "string" ? args.tool : tool;
+  const effectiveArgs = tool === "tool_use" && isRecord(args) && isRecord(args.arguments) ? args.arguments : args;
+  if (effectiveTool !== "world_apply" || !isRecord(effectiveArgs) || !Array.isArray(effectiveArgs.operations)) return [];
   // A skip of time the player pressed is carried out by `pass_time` (the notice names it), as an `act` of the timelapse action is too.
-  return args.operations.flatMap((op) => (isRecord(op) && op.op === "pass_time" ? [TIMELAPSE_ACTION] : isRecord(op) && op.op === "act" && typeof op.action === "string" && op.action.trim() !== "" ? [op.action.trim()] : []));
+  return effectiveArgs.operations.flatMap((op) => (isRecord(op) && op.op === "pass_time" ? [TIMELAPSE_ACTION] : isRecord(op) && op.op === "act" && typeof op.action === "string" && op.action.trim() !== "" ? [op.action.trim()] : []));
 }
 
 export class RunTimes {
@@ -41,7 +43,7 @@ export class RunTimes {
    * call ended, carried out or refused: the presses the turn was told of those actions are answered.
    */
   constructor(
-    private readonly runs: Pick<Runs, "started" | "running">,
+    private readonly runs: Pick<Runs, "started" | "running"> & { recordUsage?: (run: Run) => void },
     private readonly acted: (user: string, turn: string, actions: readonly string[]) => void = () => undefined,
   ) {}
 
@@ -58,6 +60,14 @@ export class RunTimes {
     if (followed === undefined) return;
     if (event.kind === "run_ended") {
       this.#followed.delete(record.run);
+      const endedUsage = event.outcome?.usage;
+      if (endedUsage !== undefined) {
+        const merged = bestUsage(followed.run.usage, endedUsage);
+        if (merged !== followed.run.usage && merged.calls > 0) {
+          followed.run.usage = merged;
+          this.runs.recordUsage?.(followed.run);
+        }
+      }
       return;
     }
     if (event.kind === "tool_started" && (event.tool === "lore_search" || event.tool === "lore_read")) {

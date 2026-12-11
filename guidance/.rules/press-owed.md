@@ -11,4 +11,4 @@ The player pressed these from a panel for this turn, and no `act` of theirs has 
 {{#asked.unanswered.asked}}
 - {{what}}{{#on}}, on {{on}}{{/on}}: {{#skip}}a skip of time, carried out with the `pass_time` operation{{/skip}}{{^skip}}the action `{{action}}`{{/skip}}.
 {{/asked.unanswered.asked}}
-Carry each out now with the `world_apply` operation the briefing named for it: `act` for an action, with its action and the values the briefing gave; `pass_time` for a skip of time, with the values the briefing gave for it. If the world will not have it, its answer says why, and that answers the press. See the workflow `request`, "A request from a panel".
+Have each carried out now: say to the GM, waiting for its answer, the `world_apply` operation your start named for it: `act` for an action, with its action and the values your start gave; `pass_time` for a skip of time, with the values your start gave for it. If the world will not have it, the GM's answer says why, and that answers the press. See the workflow `request`, "A request from a panel".

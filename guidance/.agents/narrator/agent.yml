@@ -1,0 +1,8 @@
+# The Narrator: head of the Reply lane (`4.01.md`, section 3).
+description: "The head of the Reply lane: writes the prose of the chat's replies, a part at a time, in one voice across turns."
+tier: "head"
+lane: "reply"
+# One standing session of the chat, keyed `narrator`, keeping one voice across replies.
+standing: true
+hearsAtWork: true
+enabled: true

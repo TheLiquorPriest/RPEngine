@@ -1,0 +1,40 @@
+# Baseline rights over shared chat state (`4.01-definitions.md`, section 5; `4.01.md`, section 2.5;
+# `4.01-tasks.md`, 4.54 and 4.107 (b)). Every right is explicitly set here so every shipped agent
+# resolves every right cleanly.
+
+# Any session may speak to any session or window it belongs to (D93, D105).
+speak:
+  "*": "yes"
+
+# Any session may start helpers of any definition; played-person bounds stay in code (D93, D105).
+start:
+  "*": "yes"
+
+# Shared windows: the outline is the Author's to write (`lent` lets the Author grant write access
+# while letting heads read); the reply is read-only unless the agent writes or is lent a part;
+# other shared windows (tables, sandbox, told, standing windows) are open to write by members.
+windows:
+  outline: "lent"
+  reply: "read"
+  "*": "write"
+
+# Mending and releasing the reply belong to the Author (and mending where lent to Co-writer/editor).
+reply:
+  mend: "no"
+  release: "no"
+
+# Reading, pausing, stopping and tidying other sessions' work are closed unless opened by role.
+sessions:
+  read: "no"
+  pause: "no"
+  stop: "no"
+  tidy: "no"
+
+# Each record belongs to its lane; all three are closed by default and opened per lane/agent.
+records:
+  world: "no"
+  story: "no"
+  cast: "no"
+
+# Drawing pictures (`picture_draw`) is closed as shipped (4.106, 4.107 (b)); the user opens it at will.
+draw: "no"

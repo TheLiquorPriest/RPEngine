@@ -49,7 +49,7 @@ test("a play of the floor finds its fixture by the rig's own record, and the env
     expect(await findFixture(new Lumiverse(acts.lumiverse.base, acts.lumiverse.token), record)).toMatchObject({ preset: { id: "preset-floor" }, persona: { id: "pers-floor" } });
 
     // Plain generation is set to the effort the shipped Author definition names, on its own binding, and still holds its key.
-    const effort = authorEffort(await new RpeReader(acts.rpe.base, acts.rpe.token).viewFile("", "@shipped/.agents/author.md"));
+    const effort = authorEffort(await new RpeReader(acts.rpe.base, acts.rpe.token).viewFile("", "@shipped/.agents/author/config.yml"));
     expect(effort).not.toBeNull();
     const connection = await new Lumiverse(acts.lumiverse.base, acts.lumiverse.token).call<{ has_api_key: boolean; metadata: { reasoningBindings: { settings: { apiReasoning: boolean; reasoningEffort?: string } } } }>("GET", `/api/v1/connections/${acts.connections.plain}`);
     expect(connection.metadata.reasoningBindings.settings).toMatchObject({ apiReasoning: effort !== "off" });

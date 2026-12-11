@@ -36,9 +36,11 @@ test("the shipped definitions that work in a turn hold task; the GM starts its a
   beds.push(b);
   const listed = await b.turns.harness.definitions.list({ user: USER, chat: CHAT, session: "s-task" });
   const of = (name: string) => listed.find((d) => d.name === name);
-  for (const name of ["author", "assistant", "gm", "character", "ensemble", "keeper", "historian", "indexer"]) expect({ name, holds: of(name)?.tools.includes("task") }).toEqual({ name, holds: true });
-  expect(["gm", "character", "ensemble", "keeper", "historian", "indexer"].map((name) => of(name)?.starts)).toEqual([["gm-assistant"], ["character"], ["ensemble"], ["keeper", "character", "ensemble"], ["historian"], ["indexer"]]);
-  expect([of("author")?.starts, of("assistant")?.starts]).toEqual([undefined, undefined]);
+  for (const name of ["author", "assistant", "gm", "character", "ensemble", "keeper", "historian", "indexer"]) {
+    expect({ name, holds: of(name)?.tools.includes("task") }).toEqual({ name, holds: true });
+    // D93: folder definitions keep `start` open as shipped (`permissions.yml` `start.*: "yes"`), with no whole-file `starts:` restriction.
+    expect(of(name)?.starts).toBeUndefined();
+  }
 });
 
 test("a character's own agent hands a piece of its work to an instance of itself: the instance plays the same character, is given what she perceived, and what it writes is hers", async () => {
@@ -50,8 +52,8 @@ test("a character's own agent hands a piece of its work to an instance of itself
     calling("delegate", { agent: "character", plays: WREN, brief: WHOLE }),
     { pieces: [{ text: "Done." }] },
   ];
-  // Her agent splits the work: one piece, an instance of its own definition. It names no one to play: the instance plays whom it plays.
-  const hers: Answer[] = [calling("task", { pieces: [{ brief: PIECE, name: "stairs" }] }), { pieces: [{ text: "Taken in." }] }];
+  // Her agent splits the work: one piece, an instance of its own definition, attaching what she perceived. It names no one to play: the instance plays whom it plays.
+  const hers: Answer[] = [calling("task", { pieces: [{ brief: PIECE, name: "stairs", attach: ["cast:self(perceived-since)"] }] }), { pieces: [{ text: "Taken in." }] }];
   // The instance reads the id of what she perceived from what it was given, and writes a memory from it.
   const instance: Answer[] = [
     (request) => {
@@ -69,7 +71,7 @@ test("a character's own agent hands a piece of its work to an instance of itself
     if (next === undefined) throw new Error("the script has no answer left for this call");
     return typeof next === "function" ? next(request) : next;
   };
-  const b = await openTurnBed({ off: ["rules/unsourced"], answers: Array.from({ length: author.length + hers.length + instance.length }, () => route) });
+  const b = await openTurnBed({ legacyAuthor: true, off: ["rules/unsourced"], answers: Array.from({ length: author.length + hers.length + instance.length }, () => route) });
   beds.push(b);
   const turn = await play(b, "I ask whether the boat came.");
   expect([author.length, hers.length, instance.length]).toEqual([0, 0, 0]);
@@ -98,17 +100,18 @@ test("a character's own agent cannot start another definition: the piece is answ
     calling("delegate", { agent: "character", plays: WREN, brief: WHOLE }),
     { pieces: [{ text: "<reply>Wren shrugs.</reply>" }] },
   ];
-  const hers: Answer[] = [calling("task", { agent: "gm", pieces: [{ brief: PIECE }] }), { pieces: [{ text: "I asked nobody." }] }];
+  const hers: Answer[] = [calling("task", { agent: "gm", pieces: [{ brief: PIECE }] }), { pieces: [{ text: "I am still Wren." }] }, { pieces: [{ text: "I asked nobody." }] }];
   const route: Answer = (request) => {
     const next = (request.tools.some((t) => t.name === "remember") ? hers : author).shift();
     if (next === undefined) throw new Error("the script has no answer left for this call");
     return typeof next === "function" ? next(request) : next;
   };
-  const b = await openTurnBed({ off: ["rules/unsourced", "rules/perceptions-owed"], answers: Array.from({ length: author.length + hers.length }, () => route) });
+  const b = await openTurnBed({ legacyAuthor: true, off: ["rules/unsourced", "rules/perceptions-owed"], answers: Array.from({ length: author.length + hers.length }, () => route) });
   beds.push(b);
   await play(b, "I ask whether the boat came.");
   const sent = b.model.requests.map((r) => JSON.stringify(r.messages));
-  expect(sent.some((s) => s.includes("gm was not started: you may start character."))).toBe(true);
+  // D105: a character's own agent starting another definition is held in code to an instance of its own definition playing the same character, never `gm`.
+  expect(sent.some((s) => s.includes("was started as an instance of your own definition, playing Wren Hale, and not as gm"))).toBe(true);
   // No GM ran: no request holds the GM's own opening.
   expect(sent.some((s) => s.includes("You are the GM, at this table"))).toBe(false);
 });

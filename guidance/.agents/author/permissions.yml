@@ -1,0 +1,67 @@
+# Rights for the Author (`4.01.md`, section 2.5; `4.01-definitions.md`, section 5).
+# Inherits `speak`, `start`, `windows.*` and `draw: "no"` from `_all/permissions.yml`.
+
+windows:
+  # The Author owns and writes the turn's outline and the reply.
+  outline: "write"
+  reply: "write"
+
+reply:
+  # Mending and releasing the reply belong to the Author (`release` is never lent).
+  mend: "yes"
+  release: "yes"
+
+sessions:
+  # Executive direction: inspect, pause, stop and tidy any session's context (D101.11).
+  read: "yes"
+  pause: "yes"
+  stop: "yes"
+  tidy: "yes"
+
+records:
+  # Story record is the Author's to write; world writes stay open for fallback when Simulation fails;
+  # cast record writes stay closed in normal turns (opened only in `for.bootstrap`).
+  world: "yes"
+  story: "yes"
+  cast: "no"
+
+as:
+  # An Author helper never writes the outline or reply, nor directs other sessions, nor writes the world.
+  helper:
+    windows:
+      outline: "read"
+      reply: "read"
+    reply:
+      mend: "no"
+      release: "no"
+    sessions:
+      read: "yes"
+      pause: "no"
+      stop: "no"
+      tidy: "no"
+    records:
+      world: "no"
+      story: "yes"
+      cast: "no"
+  job-helper:
+    windows:
+      outline: "read"
+      reply: "read"
+    reply:
+      mend: "no"
+      release: "no"
+    sessions:
+      read: "yes"
+      pause: "no"
+      stop: "no"
+      tidy: "no"
+    records:
+      world: "no"
+      story: "yes"
+      cast: "no"
+
+for:
+  # Bootstrap job opens cast writes so the Author can build principals' records from chat history.
+  bootstrap:
+    records:
+      cast: "yes"

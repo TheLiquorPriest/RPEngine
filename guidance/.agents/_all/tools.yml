@@ -1,0 +1,38 @@
+# Baseline tool reach shared by every shipped agent (`4.01-definitions.md`, sections 3.1 and 5).
+# The 27 families of the user's own desk and word (`src/assistant/tools/list.ts`) stay out of every
+# company agent's reach as shipped: nothing gives the user's word but the user (`4.01.md`, section 2.5).
+# The Assistant's own `tools.yml` re-opens the user's desk families for talks with the user.
+
+families:
+  # User's desk and Assistant-only families (all 27 from `src/assistant/tools/list.ts`).
+  cast_desk: "out"
+  chat_requests: "out"
+  chats: "out"
+  connections: "out"
+  definitions: "out"
+  docs: "out"
+  gm_desk: "out"
+  lore_owner: "out"
+  lore_pages: "out"
+  migration_acts: "out"
+  owner_jobs: "out"
+  places_desk: "out"
+  player: "out"
+  prompt_map: "out"
+  quests_desk: "out"
+  revisions: "out"
+  rulefiles: "out"
+  runs: "out"
+  service: "out"
+  sessions: "out"
+  settings: "out"
+  storage: "out"
+  story_desk: "out"
+  turns: "out"
+  world_pages: "out"
+  worlds: "out"
+  yourfiles: "out"
+  # Specialist families held only by the agent whose work they are (`author` and `indexer` override).
+  workflow: "out"
+  revise: "out"
+  lore-index: "out"

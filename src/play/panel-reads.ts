@@ -266,11 +266,14 @@ export function chipsOf(db: Database, s: UserStore, user: string, chat: string, 
       }
     }
     // Quiet reply mark for what the understudy played for the user's character (`4.01-tasks.md` §4.73 (c)).
-    const playedForRows = db
-      .query<{ turn: string; key: string; value: string }, [string, string]>(
-        "SELECT m.turn, m.key, m.value FROM turn_ledger_meta m JOIN turn_ledger l ON l.user = m.user AND l.turn = m.turn WHERE m.user = ?1 AND l.chat = ?2 AND m.kind = 'played_for_user' ORDER BY m.rowid",
-      )
-      .all(user, chat);
+    const hasLedger = db.query<{ n: number }, []>("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'turn_ledger'").get()?.n === 1;
+    const playedForRows = hasLedger
+      ? db
+          .query<{ turn: string; key: string; value: string }, [string, string]>(
+            "SELECT m.turn, m.key, m.value FROM turn_ledger_meta m JOIN turn_ledger l ON l.user = m.user AND l.turn = m.turn WHERE m.user = ?1 AND l.chat = ?2 AND m.kind = 'played_for_user' ORDER BY m.rowid",
+          )
+          .all(user, chat)
+      : [];
     for (const row of playedForRows) {
       if (!onPath.has(row.turn) || row.value.trim() === "") continue;
       const message = s.turn(row.turn)?.message ?? last;

@@ -231,14 +231,14 @@ describe("the views a definition's given list names", () => {
       "- Group: The Hart's Staff.",
       "- Played by the session ensemble:the-hart-s-staff, with the others of its group.",
       "- Parked: its session rests and is not woken.",
-      "- Off-screen, as its sheet says: told.",
+      "- Off stage, as its sheet says: told.",
     ];
     expect(await role()).toBe([...grouped, "- May answer as the reply: the player trusts it, so its own words may go out as the reply."].join("\n"));
     // With cast.line off, no character is marked, whatever its sheet says.
     expect(await role({ line: false })).toBe(grouped.join("\n"));
-    // An extra has no session: the gm lane voices it, and it answers as nobody.
+    // An extra has no session: whoever leads the table voices it, and it answers as nobody.
     await t.play([{ character: id, part: "casting", item: castingItemId(id), value: { as: "extra", line: "The innkeeper.", group: null, parked: false } }]);
-    expect(await role()).toBe(["### Bram's role", "", "- Cast as extra. The innkeeper.", "- No session of its own: the gm lane voices it.", "- Off-screen, as its sheet says: told."].join("\n"));
+    expect(await role()).toBe(["### Bram's role", "", "- Cast as extra. The innkeeper.", "- No session of its own: whoever leads the table voices it.", "- Off stage, as its sheet says: told."].join("\n"));
     // A principal is played by its own session, as a supporting character in no group is.
     await t.play([{ character: id, part: "casting", item: castingItemId(id), value: { as: "principal", line: "The innkeeper.", group: null, parked: false } }]);
     expect(await role()).toContain(`- Cast as principal. The innkeeper.\n- Played by the session character:${id}.`);

@@ -36,7 +36,7 @@ import { StandInDb } from "../standin/db";
 import { LumiverseServer } from "../standin/http";
 import { ADMIN, installRpe } from "../standin/install";
 import { StandIn } from "../standin/lumiverse";
-import { CHARACTER, CHAT, CONNECTION, GREETING, PRESET, USER } from "./bed";
+import { acceptWholeFiles, CHARACTER, CHAT, CONNECTION, GREETING, LEGACY_WHOLE_AUTHOR, PRESET, USER } from "./bed";
 
 const PASSWORD = "brass and lamp oil";
 const cleanups: (() => Promise<void>)[] = [];
@@ -48,7 +48,9 @@ async function openWaitsBed(options: { answers: Answer[]; global?: string }) {
   const root = await mkdtemp(join(tmpdir(), "rpe-waits-restart-"));
   const paths = dataPaths(join(root, "rpe"));
   await prepareDataFolder(paths);
-  await writeFile(paths.globalConfig, `stack: { off: [] }\npermissions:\n  engine: confirm\n  story: confirm\n  world: confirm\n${options.global ?? ""}`, "utf8");
+  await writeFile(paths.globalConfig, `stack: { off: [rules/owed] }\npermissions:\n  engine: confirm\n  story: confirm\n  world: confirm\n${options.global ?? ""}`, "utf8");
+  await mkdir(join(paths.files, ".agents"), { recursive: true });
+  await writeFile(join(paths.files, ".agents", "author.md"), LEGACY_WHOLE_AUTHOR, "utf8");
 
   const db = new StandInDb();
   db.write({ user: [{ id: USER, name: "Marlow", email: "marlow@example.invalid", username: "marlow" }], characters: [], chats: [], messages: [], world_books: [], world_book_entries: [], personas: [], presets: [], settings: [], message_breakdowns: [] });
@@ -147,6 +149,7 @@ async function openWaitsBed(options: { answers: Answer[]; global?: string }) {
 
   let current = await startApp();
   cleanups.push(() => current.close());
+  await acceptWholeFiles(current as never, CHAT);
 
   // Seed world and attach chat on first open if not already created.
   const world = structuredClone(STARTER_WORLDS.fantasy_town("w-waits", "Fernwick"));

@@ -67,7 +67,7 @@ import { leftOutOf, maxTokensOf, prefillOf, promptOf, samplingOf, summarizedOf, 
 import type { TurnLedgerStore } from "./ledger";
 import { livedText, placeAttempt, type Refused, REVISE_ASKED, REVISE_LINES, REVISE_SITUATION, revisedText, type RevisionViewDeps } from "./revise";
 import { endRevision, keepRevision, type RevisionReport, type RevisionRow, revisionFor, revisionOf, revisionsToFinish, runningRevisions } from "./revisions";
-import { CARRIED_SESSION, endedError, type IntakeStep, type NotGiven, type Run, type RunRecord, type Runs, type Stretch } from "./runs";
+import { bestUsage, CARRIED_SESSION, endedError, type IntakeStep, type NotGiven, type Run, type RunRecord, type Runs, type Stretch } from "./runs";
 import type { HaltedRow, HaltedTurns, ResumeSeam } from "./resume";
 import { recordTurnWholeFiles, type WholeFileGate, type WholeFileInForce } from "./whole-files";
 import { maskWorldInfoScanExclusions, SCAN_SETTING, scannedSteps, scanSettingsOf } from "./scan";
@@ -938,6 +938,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       const run: Run = {
         id: crypto.randomUUID(),
         traceRun: null,
+        lead: settings.lead,
         user,
         turn: begun.id,
         chat,
@@ -1583,6 +1584,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       const run: Run = {
         id: crypto.randomUUID(),
         traceRun: null,
+        lead: settings.lead,
         user,
         turn: turn.id,
         chat,
@@ -1787,6 +1789,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       const run: Run = {
         id: crypto.randomUUID(),
         traceRun: null,
+        lead: settings.lead,
         user,
         turn: attempt.id,
         chat,
@@ -3423,7 +3426,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       .then(
         (outcome) => {
           run.status = outcome.status;
-          run.usage = outcome.usage;
+          run.usage = bestUsage(run.usage, outcome.usage);
           run.error = endedError(outcome, run.error);
           if (outcome.limit !== undefined) run.stoppedBy ??= { limit: outcome.limit };
         },
@@ -3443,7 +3446,10 @@ export class TurnLane implements TurnPlayer, ChatChanges {
         this.#runEnded(run, ending.errors);
         replied.resolve();
         // RPE's own stop stopped it: the record says so, in the guidance's words, for the Turn page.
-        if (this.#stopping && run.status === "stopped" && (run.error === null || run.error.code === "stopped")) run.error = { code: "stopped", detail: await turnErrorWords(this.#d.files, run, "stopped_mid_run") };
+        if (this.#stopping && ((run.status === "stopped" && (run.error === null || run.error.code === "stopped")) || run.error?.code === "closed")) {
+          run.status = "stopped";
+          run.error = { code: "stopped", detail: await turnErrorWords(this.#d.files, run, "stopped_mid_run") };
+        }
         try {
           await this.#d.runs.save(run, "keeping a turn's run");
           // The turn's tokens are what all its runs spent: a continue adds to the runs before it (plan §10.10 "Continue"). Its timings

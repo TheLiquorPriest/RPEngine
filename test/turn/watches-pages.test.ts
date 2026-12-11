@@ -125,6 +125,7 @@ describe("harness.watches feeding LiveHub and pages (4.98)", () => {
 
   test("post-restart mid-turn approval/interrupt shows parked truth via live/turn routes and WaitStatusList UI", async () => {
     const b = await openTurnBed({
+      legacyAuthor: true,
       global: "permissions:\n  engine: confirm\n",
       answers: [
         { pieces: [{ text: "<intent>Two hours pass.</intent>" }, { call: "world_apply", args: { operations: [{ op: "pass_time", minutes: 60, source: { from: "prose" } }] } }] },

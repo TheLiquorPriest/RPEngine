@@ -1,0 +1,95 @@
+# Context layout for a principal character (`4.01-context.md`, sections 2.3 and 2.10; `4.01-tasks.md`, section 1.5).
+# Inherits `reads`, `sizes`, `as.helper`, `as.job-helper`, `as.fork` and `for.tidy` from `_tier.cast/context.yml`.
+
+opening:
+  # Who the person is, laid once at the head of the session so prompt caching holds across pieces.
+  "cast:self(base, growth)": "on"
+
+given:
+  # Laid each piece only when changed since the session last held it; `carried` opens with a scene.
+  "cast:self(perceived-since)": "on"
+  "cast:self(present)": "on"
+  "cast:self(mind)": "on"
+  "cast:self(what-comes-to-mind)": "on"
+  "cast:self(relationships:present)": "on"
+  "cast:self(game-side)": "on"
+  "cast:self(carried)": "on"
+  "index:known-to-self": "on"
+  "prompt:kind(style)": "at-hand"
+  "cast:self(imported, outline)": "first"
+
+as:
+  # Standing session woken by words with no narrower purpose gets `play` beside `system-prompt`.
+  session:
+    prompt:
+      play: { state: "on", before: "own" }
+
+for:
+  # Speaking and acting at a table (`character/play.md`).
+  table:
+    prompt:
+      play: { state: "on", before: "own" }
+  # Asked alone in a moment (`character/play.md`).
+  asked:
+    prompt:
+      play: { state: "on", before: "own" }
+  # Taking in what they lived after a reply or as a job (`character/take-in.md`).
+  take-in:
+    prompt:
+      system-prompt: "on"
+      helper: "off"
+      play: "off"
+      take-in: { state: "on", before: "own" }
+    given:
+      "*": "off"
+      "cast:self(take-in)": "on"
+      "cast:self(mind)": "on"
+      "cast:self(relationships:present)": "on"
+      "cast:self(imported, outline)": "first"
+  # Helper started for one batch of perceptions (`character/take-in.md`): only opening and attached batch.
+  batch:
+    prompt:
+      system-prompt: "on"
+      helper: "off"
+      play: "off"
+      take-in: { state: "on", before: "own" }
+    given:
+      "*": "off"
+  # Putting their record in order (`character/in-order.md`): unprocessed perceptions, full mind, outline.
+  in-order:
+    prompt:
+      system-prompt: "on"
+      helper: "off"
+      play: "off"
+      in-order: { state: "on", before: "own" }
+    given:
+      "*": "off"
+      "cast:self(take-in)": "on"
+      "cast:self(mind:all)": "on"
+      "cast:self(outline)": "on"
+  # Cast-page press "Weigh what is carried" (`character/weigh.md`): plans and wants with their `because`.
+  weigh:
+    prompt:
+      system-prompt: "on"
+      helper: "off"
+      play: "off"
+      weigh: { state: "on", before: "own" }
+    given:
+      "*": "off"
+      "cast:self(mind:all)": "on"
+  # Cast-page press "Prepare the understudy" (`character/prepare.md`): opening + attached player messages.
+  prepare:
+    prompt:
+      system-prompt: "on"
+      helper: "off"
+      play: "off"
+      prepare: { state: "on", before: "own" }
+    given:
+      "*": "off"
+
+playing:
+  # Session playing the user's own character (`4.01-context.md`, section 2.10; `character/understudy.md`):
+  # lays `understudy` after the other parts and before the user's own `character.md`.
+  user:
+    prompt:
+      understudy: { state: "on", before: "own" }

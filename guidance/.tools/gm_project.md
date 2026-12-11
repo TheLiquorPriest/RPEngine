@@ -13,8 +13,8 @@ arguments:
   amount: "note: how much more a step costs, in the world's main coin."
   why: "Why, in words; kept with the change."
   source: "Where it comes from: from is prose, lore, author, gm, character, player, default or improvised; lore, message and roll cite an entry, a message or a roll by id."
+  trial: "true tries the call: the answer says what it would do, and nothing is kept. A name makes the call in your trial of that name, where it stands on the calls made in it before, and nothing of it is staged until the trial is kept."
   precision: "How exact: exact, approximate, vague or unknown."
   standing: "How it stands: established, proposed or assumed."
-  trial: "true tries the call: the answer says what it would do, and nothing is kept. A name makes the call in your trial of that name, where it stands on the calls made in it before, and nothing of it is staged until the trial is kept."
 ---
 Starts, pauses, resumes or drops a production project of an organization, or notes a step of one set back or made dearer. A project is started from a template by the organization and named after that; each change carries its why.

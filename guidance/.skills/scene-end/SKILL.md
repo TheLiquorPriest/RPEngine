@@ -1,10 +1,10 @@
 ---
 name: scene-end
-description: How to close a scene. Its summary and the history of each principal who was in it, written by the keeper in the turn that closes it, and the rest of the pass (the arcs of those in it, which threads stay hot, and what is scheduled to come), which is the director's. Load it when the Author says a scene has ended.
+description: How to close a scene. Its summary, written by the keeper in the work that closes it; the history of each principal who was in it and what each person knows that the scene overtook, which are the keeper's helpers' work; and the rest of the pass (the arcs of those in it, which threads stay hot, and what is scheduled to come), which is the Co-writer's. Load it when the Author says a scene has ended.
 ---
 # Closing a scene
 
-A closed scene is what the story remembers once its messages have left the prompt. Whoever reads its summary a hundred turns from now will have nothing else. Write for them. The summary and each principal's history are the first two parts below, and the keeper's: it writes them in the stretch the Author tells it the scene has closed, while the scene is in front of it. The others are the rest of the pass, and the director's, whose area the story's shape is; it does them in its own stretch, or starts them as a job where they are long.
+A closed scene is what the story remembers once its messages have left the prompt. Whoever reads its summary a hundred turns from now will have nothing else. Write for them. The summary is the first part below, and the keeper's: it writes it in the work that closes the scene, while the scene is in front of it. The second part is the keeper's helpers' work, one helper for each table of the scene or for each person. The others are the rest of the pass, and the Co-writer's, whose area the story's shape is; it does them in its own work, or starts them as a job where they are long.
 
 ## 1. The summary
 
@@ -19,15 +19,17 @@ Leave out atmosphere, and anything no later scene will need.
 
 Then check it against the scene's beats. Every beat that changed something is in it.
 
-## 2. Each principal's history
+## 2. Each principal's history, and what each person knows
 
 A character's history is what the record keeps for them of what they lived, in order. It does not fade as their memories do, and their own session reads it when it wants the long view of its own life. For each principal who was in the scene, add one entry with `cast_update` (op `history`), naming in `beats` the beats of the scene they were part of.
 
 - Say what they did and what was done to them, and what it changed for them: a promise made, something won or lost, something learned, a standing changed. Two or three sentences, as fact. Keep names, and the exact words of a promise.
-- Write only what reached them. The entry is read by the character it is of, so nothing goes into it that they did not perceive and were not told: write it from the perceptions you gave them of the scene, not from the scene as you know it.
+- Write only what reached them. The entry is read by the character it is of, so nothing goes into it that they did not perceive and were not told: write it from what reached them in the scene, not from the scene as you know it.
 - A principal for whom the scene changed nothing gets no entry.
 
 A supporting character who mattered to the scene gets an entry the same way.
+
+Then, for each person who was in the scene, go over what they are recorded as knowing that the scene bears on (`cast_update`, op `knowledge`, naming the entry by its `id`): end what the scene overtook, and rewrite what it put right. Add nothing they did not live. Someone may still be wrong about a thing, and stays wrong until the story tells them otherwise.
 
 ## 3. The arcs
 
@@ -37,7 +39,7 @@ For the plot, and for each principal who was in the scene, read the arc with `st
 
 Read the open threads. For each one the scene touched, update where it stands. A thread that was paid off is closed, with how.
 
-Then decide which threads you hold hot: the few that should be in front of you on every turn.
+Then decide which threads are hot, and keep them in your window `plot`: the few the Author should have before it at every turn.
 
 ## 5. What comes next
 

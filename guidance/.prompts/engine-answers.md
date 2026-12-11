@@ -194,11 +194,11 @@ reality_not_linked: {{reality}} was not linked: nothing was recorded.
 reality_link_own: {{reality}} is the chat's own reality: it follows the chat's world, which the player moves in Build. To play another world or revision, open a reality from it with reality_open. Nothing was changed.
 travelled: Operation {{n}} ({{op}}): {{who}} went from {{from}} to {{to}}, arriving at {{at}}{{#carried}} with {{carried}}{{/carried}}. In {{from}} they stay known, marked away, and own what they owned there.{{#back}} In {{to}} they came back as themselves, no longer away and no second person: {{back}}.{{/back}}{{#scene}} The scene is in {{to}} now.{{/scene}}
 travel_same: Operation {{n}} ({{op}}): {{reality}} is the reality this call is in, which they travel from; to names where they go.
-store_missing_kinds: {{#n}}Operation {{n}} ({{op}}): {{/n}}the world of {{reality}} defines no kind {{kinds}}, of which a traveller or a thing carried is, so nothing travelled. carry can leave such a thing behind.
-store_missing_traveller: {{#n}}Operation {{n}} ({{op}}): {{/n}}{{who}} is not present in {{reality}} to travel from it, so nothing travelled.
-store_not_carried: {{#n}}Operation {{n}} ({{op}}): {{/n}}no traveller wears or holds {{thing}}, so nothing travelled: carry names only what they wear or hold.
-store_id_taken: {{#n}}Operation {{n}} ({{op}}): {{/n}}in {{reality}} another already goes by {{id}}, so nothing travelled: as gives the traveller another id there.
-store_self_unclear: {{#n}}Operation {{n}} ({{op}}): {{/n}}the marks travel leaves cannot be followed back from {{who}} to one self of theirs left in {{reality}}, so nothing travelled and nobody was made there a second time: as names the id they take there, their own self's or a new one.
+store_missing_kinds: {{#n}}Operation {{n}} ({{op}}): {{/n}}the world of {{reality}} defines no kind {{kinds}}, of which a traveler or a thing carried is, so nothing traveled. carry can leave such a thing behind.
+store_missing_traveller: {{#n}}Operation {{n}} ({{op}}): {{/n}}{{who}} is not present in {{reality}} to travel from it, so nothing traveled.
+store_not_carried: {{#n}}Operation {{n}} ({{op}}): {{/n}}no traveler wears or holds {{thing}}, so nothing traveled: carry names only what they wear or hold.
+store_id_taken: {{#n}}Operation {{n}} ({{op}}): {{/n}}in {{reality}} another already goes by {{id}}, so nothing traveled: as gives the traveler another id there.
+store_self_unclear: {{#n}}Operation {{n}} ({{op}}): {{/n}}the marks travel leaves cannot be followed back from {{who}} to one self of theirs left in {{reality}}, so nothing traveled and nobody was made there a second time: as names the id they take there, their own self's or a new one.
 store_same_reality: {{#n}}Operation {{n}} ({{op}}): {{/n}}it goes from {{reality}} to {{reality}}, so it did not apply.
 store_unknown_reality: {{#n}}Operation {{n}} ({{op}}): {{/n}}the reality {{reality}} is not open on this line, so it did not apply.
 store_reality_open: {{#n}}Operation {{n}} ({{op}}): {{/n}}the reality {{reality}} is open already, so it did not apply.
@@ -354,6 +354,26 @@ fact_part_place: Operation {{n}} ({{op}}): a part names where in a place's recor
 part_needs_place: world_query reads a part of a place's record, and {{at}} is not a place. Leave the part out, or ask at a place for one of: {{choices}}.
 wants_stage_list: a list of stage ids, or all, none, or default
 wants_stage: an object with the stage's id in `stage`, and its `label`, `condition` and where it stands in `after`
+staged: Operation {{n}} (stage): {{name}} [{{id}}] {{#made}}was made{{/made}}{{^made}}stood already and was used{{/made}}{{#in}}, in {{in}}{{/in}}{{#on}}, on {{on}}{{#at}} at {{at}}{{/at}}{{/on}}{{#vehicle}}, as the inside of {{vehicle}}{{/vehicle}}{{#for}}, for {{for}}{{/for}}.{{#grid}} Its grid is {{width}} by {{height}} squares{{#scale}}, {{scale}} to a square{{/scale}}.{{/grid}}{{#ways}} Its ways: {{ways}}.{{/ways}}{{#joined}} It was joined to {{joined}} by a way of its own.{{/joined}}{{#mapped}} It is on the map of {{mapped}}.{{/mapped}}{{#features}} Its fixtures: {{features}}.{{/features}}{{#present}} On its grid: {{present}}.{{/present}}
+staged_owes: Operation {{n}} (stage): of a whole place, {{name}} still lacks {{owed}}. That is promised, not built: deliver builds it, and the Clerk delivers every Promise after the reply.
+staged_not_placed: Operation {{n}} (stage): {{who}} was not put on the grid: {{#elsewhere}}they are at {{where}}, and a person is in one place{{/elsewhere}}{{#later}}this is for a later hour than the clock stands at, and its people are put on the grid at that hour, by whoever leads its table{{/later}}{{#unknown}}nothing in the world goes by that name{{#near}}; the nearest are {{near}}{{/near}}{{/unknown}}.
+staged_no_room: Operation {{n}} (stage): {{who}} was given {{where}}, which is {{#outside}}outside the grid{{/outside}}{{#blocked}}inside {{what}}{{/blocked}}; they stand at {{at}}, the nearest free square.
+promised: Operation {{n}} (promise): {{name}} [{{id}}] ({{what}}) is promised{{#for}}, for {{for}}{{/for}}.{{#made}} Its bare record was made{{#where}} at {{where}}{{/where}}, so that every read finds it by name.{{/made}} Settled: {{#settled}}{{settled}}{{/settled}}{{^settled}}nothing yet{{/settled}}. Owed: {{owed}}.
+promise_added: Operation {{n}} (promise): what is settled of {{name}} [{{id}}] now also holds: {{added}}.
+promise_whole: Operation {{n}} (promise): {{name}} [{{id}}] stands whole already: nothing of it is owed, so nothing was promised.
+delivered: Operation {{n}} (deliver): {{name}} [{{id}}] is built: {{built}}. It is no longer promised.
+delivered_partly: Operation {{n}} (deliver): {{name}} [{{id}}] is built as far as this: {{built}}. Still owed: {{owed}}. It stays promised for that.
+deliver_unkept: Operation {{n}} (deliver): of what was settled for {{name}}, this could not be kept: {{unkept}}. The Promise holds it still.
+deliver_not_promised: Operation {{n}} (deliver): {{name}} is not promised{{#whole}}: it stands whole{{/whole}}{{#unknown}}: nothing in the world goes by that name{{#near}}; the nearest are {{near}}{{/near}}{{/unknown}}. Nothing was built.
+deliver_stood_then: Operation {{n}} (deliver): {{who}} {{#one}}has{{/one}}{{^one}}have{{/one}} moved on from {{name}} since, and nobody was moved. Where each stood in that moment is recorded on the place, at {{hour}}.
+deliver_finished: Operation {{n}} (deliver): a delivery of {{name}} was begun before and not finished. This call finished it; nothing was built twice.
+promised_line: {{name}} [{{id}}] ({{what}}) is promised, not yet built{{#for}}; it was made for {{for}}{{/for}}. Settled: {{#settled}}{{settled}}{{/settled}}{{^settled}}nothing yet{{/settled}}. Owed: {{owed}}. world_apply with {{call}} delivers it.
+needs_delivered: {{tool}} needs {{name}} itself, and {{name}} is promised, not yet built: {{owed}} is owed. Nothing was made up in its place. world_apply with {{call}} delivers it; then call again.
+promises_head: {{count}} {{#one}}Promise is{{/one}}{{^one}}Promises are{{/one}} outstanding{{#where}} at {{where}}{{/where}}, the oldest first:
+promises_item: - {{name}} [{{id}}] ({{what}}){{#for}}, for {{for}}{{/for}}, made on turn {{turn}}{{#turns}}, {{turns}} {{#one}}turn{{/one}}{{^one}}turns{{/one}} ago{{/turns}}. Settled: {{#settled}}{{settled}}{{/settled}}{{^settled}}nothing yet{{/settled}}. Owed: {{owed}}.{{#stands}} In or on it now: {{stands}}.{{/stands}}{{#begun}} A delivery was begun and not finished.{{/begun}} world_apply with {{call}} delivers it.
+promises_none: No Promise is outstanding{{#where}} at {{where}}{{/where}}.
+friction_kept: Kept on this turn's ledger as a fault of the engine: {{surface}}. It is listed on the turn's page under "The engine's faults". Nothing else changed.
+friction_needs: friction takes the surface (a tool, a view or a record), what the story needed of it, and what had to be done in its place.
 trial_dry: Operation {{n}} ({{op}}) was tried and nothing was kept. This is what it would do:
 trial_opened: The trial {{name}} is open, on the turn's staged state as it stands now{{#hour}}, at {{hour}}{{/hour}}. A call made with trial "{{name}}" is made in it and stands on the calls before it; a read made with it reads it.
 trial_in: Operation {{n}} ({{op}}) was made in the trial {{name}}. Nothing of it is staged until the trial is kept.
@@ -385,26 +405,6 @@ calc_cannot: {{what}} could not be worked out: {{why}}.
 person_accounts: Their accounts: {{count}}; world_query at {{ref}} opens them.
 goods_words_make: Operation {{n}} ({{op}}): the goods stand only as words on the payment's line: {{goods}} is no recorded thing. world_apply with {{make}} makes it.
 vehicle_tier_more: {{#details}}Its details: world_query at {{ref}} with tier details.{{/details}}{{#full}} Its full specifications and its service history: world_query at {{ref}} with tier full.{{/full}}
-staged: Operation {{n}} (stage): {{name}} [{{id}}] {{#made}}was made{{/made}}{{^made}}stood already and was used{{/made}}{{#in}}, in {{in}}{{/in}}{{#on}}, on {{on}}{{#at}} at {{at}}{{/at}}{{/on}}{{#vehicle}}, as the inside of {{vehicle}}{{/vehicle}}{{#for}}, for {{for}}{{/for}}.{{#grid}} Its grid is {{width}} by {{height}} squares{{#scale}}, {{scale}} to a square{{/scale}}.{{/grid}}{{#ways}} Its ways: {{ways}}.{{/ways}}{{#joined}} It was joined to {{joined}} by a way of its own.{{/joined}}{{#mapped}} It is on the map of {{mapped}}.{{/mapped}}{{#features}} Its fixtures: {{features}}.{{/features}}{{#present}} On its grid: {{present}}.{{/present}}
-staged_owes: Operation {{n}} (stage): of a whole place, {{name}} still lacks {{owed}}. That is promised, not built: deliver builds it, and the Clerk delivers every Promise after the reply.
-staged_not_placed: Operation {{n}} (stage): {{who}} was not put on the grid: {{#elsewhere}}they are at {{where}}, and a person is in one place{{/elsewhere}}{{#later}}this is for a later hour than the clock stands at, and its people are put on the grid at that hour, by whoever leads its table{{/later}}{{#unknown}}nothing in the world goes by that name{{#near}}; the nearest are {{near}}{{/near}}{{/unknown}}.
-staged_no_room: Operation {{n}} (stage): {{who}} was given {{where}}, which is {{#outside}}outside the grid{{/outside}}{{#blocked}}inside {{what}}{{/blocked}}; they stand at {{at}}, the nearest free square.
-promised: Operation {{n}} (promise): {{name}} [{{id}}] ({{what}}) is promised{{#for}}, for {{for}}{{/for}}.{{#made}} Its bare record was made{{#where}} at {{where}}{{/where}}, so that every read finds it by name.{{/made}} Settled: {{#settled}}{{settled}}{{/settled}}{{^settled}}nothing yet{{/settled}}. Owed: {{owed}}.
-promise_added: Operation {{n}} (promise): what is settled of {{name}} [{{id}}] now also holds: {{added}}.
-promise_whole: Operation {{n}} (promise): {{name}} [{{id}}] stands whole already: nothing of it is owed, so nothing was promised.
-delivered: Operation {{n}} (deliver): {{name}} [{{id}}] is built: {{built}}. It is no longer promised.
-delivered_partly: Operation {{n}} (deliver): {{name}} [{{id}}] is built as far as this: {{built}}. Still owed: {{owed}}. It stays promised for that.
-deliver_unkept: Operation {{n}} (deliver): of what was settled for {{name}}, this could not be kept: {{unkept}}. The Promise holds it still.
-deliver_not_promised: Operation {{n}} (deliver): {{name}} is not promised{{#whole}}: it stands whole{{/whole}}{{#unknown}}: nothing in the world goes by that name{{#near}}; the nearest are {{near}}{{/near}}{{/unknown}}. Nothing was built.
-deliver_stood_then: Operation {{n}} (deliver): {{who}} {{#one}}has{{/one}}{{^one}}have{{/one}} moved on from {{name}} since, and nobody was moved. Where each stood in that moment is recorded on the place, at {{hour}}.
-deliver_finished: Operation {{n}} (deliver): a delivery of {{name}} was begun before and not finished. This call finished it; nothing was built twice.
-promised_line: {{name}} [{{id}}] ({{what}}) is promised, not yet built{{#for}}; it was made for {{for}}{{/for}}. Settled: {{#settled}}{{settled}}{{/settled}}{{^settled}}nothing yet{{/settled}}. Owed: {{owed}}. world_apply with {{call}} delivers it.
-needs_delivered: {{tool}} needs {{name}} itself, and {{name}} is promised, not yet built: {{owed}} is owed. Nothing was made up in its place. world_apply with {{call}} delivers it; then call again.
-promises_head: {{count}} {{#one}}Promise is{{/one}}{{^one}}Promises are{{/one}} outstanding{{#where}} at {{where}}{{/where}}, the oldest first:
-promises_item: - {{name}} [{{id}}] ({{what}}){{#for}}, for {{for}}{{/for}}, made on turn {{turn}}{{#turns}}, {{turns}} {{#one}}turn{{/one}}{{^one}}turns{{/one}} ago{{/turns}}. Settled: {{#settled}}{{settled}}{{/settled}}{{^settled}}nothing yet{{/settled}}. Owed: {{owed}}.{{#stands}} In or on it now: {{stands}}.{{/stands}}{{#begun}} A delivery was begun and not finished.{{/begun}} world_apply with {{call}} delivers it.
-promises_none: No Promise is outstanding{{#where}} at {{where}}{{/where}}.
-friction_kept: Kept on this turn's ledger as a fault of the engine: {{surface}}. It is listed on the turn's page under "The engine's faults". Nothing else changed.
-friction_needs: friction takes the surface (a tool, a view or a record), what the story needed of it, and what had to be done in its place.
 spot_grouped: {{n}} {{#people}}people{{/people}}{{^people}}things{{/people}} {{where}}{{#opens}} [opened by world_query at {{ref}}]{{/opens}}
 spot_none: Nothing is staged for {{for}} yet: no spot is kept for it.
 replaced_later: {{#n}}Operation {{n}} ({{op}}): {{/n}}this wrote over what turn {{turn}} had set ({{what}}: {{was}}). If the later turn should stand, put it back.

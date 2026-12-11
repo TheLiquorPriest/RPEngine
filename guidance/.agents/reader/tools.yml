@@ -1,0 +1,10 @@
+# The reader holds file_read and file_find alone so it can read parts of a source past the door and search within it (4.50, 4.54).
+# A reader started by an agent that plays a character plays that character too, so every tool here must be one any character may hold.
+tools:
+  file_read: "held"   # Reads parts of a large source that reached the reader as an outline past the door.
+  file_find: "held"   # Searches within a large source past the door when the reader does not know which part holds the answer.
+  "*": "off"          # No other tools: holds no tool_search or tool_use, and must never reach company or world tools when started by a character.
+
+# Keeps reply out alongside _all/tools.yml's families so a copy cannot accidentally reach reply tools.
+families:
+  reply: "out"        # Never writes or releases the story's reply.

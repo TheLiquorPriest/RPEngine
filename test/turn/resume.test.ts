@@ -63,7 +63,7 @@ async function resumingBed(options: Omit<TurnBedOptions, "resumes">): Promise<{ 
     jobResume: async (user, id) => await harness().jobs.resume(user, id),
     jobResumable: async () => ({ points: [], whole: true }),
   });
-  const b = await openTurnBed({ ...options, resumes: made });
+  const b = await openTurnBed({ legacyAuthor: true,  ...options, resumes: made });
   // The preset he chose, which a generation RPE asks for plays with, as the chat's own do.
   b.host.db?.run("INSERT INTO settings (key, value, user_id) VALUES (?, ?, ?)", "activeLoomPresetId", JSON.stringify(PRESET), USER);
   bed = b;
@@ -201,7 +201,7 @@ test("with trying first off, as shipped, a failed turn starts no job", async () 
 
 /** A bed on the seam RPE ships, over RPH: the preset he chose, which a generation RPE asks for plays with. */
 async function shippedBed(options: Omit<TurnBedOptions, "resumes">): Promise<TurnBed> {
-  const b = await openTurnBed(options);
+  const b = await openTurnBed({ legacyAuthor: true, ...options });
   b.host.db?.run("INSERT INTO settings (key, value, user_id) VALUES (?, ?, ?)", "activeLoomPresetId", JSON.stringify(PRESET), USER);
   beds.push(b);
   return b;

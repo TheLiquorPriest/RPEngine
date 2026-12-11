@@ -6,4 +6,4 @@ arguments:
 ---
 Lists the chat's realities, the one the scene is in first: each one's id and name, its world and the revision of it in force, its clock as its calendar shows it, the people of note present there and how many people in all, and how it was opened. Nothing is changed.
 
-What a reality is, and how one is opened, travelled to and left: the guide (tool_search with guide "realities").
+What a reality is, and how one is opened, traveled to and left: the guide (tool_search with guide "realities").

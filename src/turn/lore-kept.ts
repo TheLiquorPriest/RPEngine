@@ -113,18 +113,20 @@ const LORE_THING = "lore:";
  */
 export function leadChoices(records: readonly TraceRecord[], held: readonly string[], settles: ReadonlySet<string> = new Set()): Map<string, LeadChoice> | null {
   let known = false;
+  let leadRun: string | null = null;
   let out = new Map<string, LeadChoice>();
   const whole = (): Map<string, LeadChoice> => new Map(held.map((id) => [id, "kept"] as const));
   for (const record of records) {
     if (settles.has(record.run)) continue;
     const { event } = record;
-    if (event.kind === "run_started" && event.run === "turn") {
+    if (event.kind === "run_started" && (event.run === "turn" || (!known && event.run === "stretch" && record.parent === undefined))) {
       // A run of the turn begins with a window of its own.
       known = true;
+      leadRun = record.run;
       out = whole();
       continue;
     }
-    if (!known || event.kind !== "window" || event.action === "replaced" || record.agent === undefined || record.parent !== undefined) continue;
+    if (!known || record.run !== leadRun || event.kind !== "window" || event.action === "replaced" || record.agent === undefined || record.parent !== undefined) continue;
     const named = event.items.flatMap((item) => (item.id.startsWith(LORE_THING) ? [item.id.slice(LORE_THING.length)] : []));
     if (event.action === "handoff") {
       const keeps = new Set(named);

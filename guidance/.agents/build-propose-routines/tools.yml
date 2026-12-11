@@ -1,0 +1,2 @@
+# Inherits its held tools (world_propose, world_read, world_shape, window, task, tool_search), "*": "off",
+# and families (reply: "out") from _lane.build/tools.yml and _all/tools.yml.

@@ -9,7 +9,7 @@
 import type { Guidance } from "../app/guidance";
 import type { FilesPort, Log, Scope } from "rp-harness/contract";
 import { foldInputsOnto, mapView, mapWording } from "../iface";
-import { type DueSource, type HeadRead, type Part, readPart, type SpotTarget, type Store, worldSpot, type WorldSpotBlock, worldState, type WorldStateBlock, worldStateFolds } from "../store";
+import { type DueSource, type HeadRead, type Part, readPart, scenePlaceOf, type SpotTarget, type Store, worldSpot, type WorldSpotBlock, worldState, type WorldStateBlock, worldStateFolds } from "../store";
 import { own } from "../engine/pack-kit";
 import { kindIs } from "../engine/scope";
 import { deliverCallFor, livePromises, standsInOrOn } from "../places";
@@ -125,7 +125,8 @@ export async function compiledSpot(
   const store = deps.store.user(scope.user);
   const turn = scope.turn ?? (store.path(scope.chat).findLast((e) => e.turn !== null)?.turn ?? null);
   const statePart = await guidance.part(PARTS.worldState);
-  if (turn === null || statePart === undefined) return null;
+  if (statePart === undefined) return null;
+  if (turn === null && store.chat(scope.chat) === null) return null;
   const layout = await deps.files.read(scope, statePart.source.path);
   if (layout.status !== "read") return null;
   const part = readPart(layout.text, "world-state");
@@ -134,38 +135,47 @@ export async function compiledSpot(
 
   // If a target or explicit `options.trial` names an open trial on this turn, read that trial's state and clock.
   const trialCandidate =
-    options.trial !== undefined
-      ? store.trials.openByName(turn, options.trial)
-      : rawTargets.length === 1
-        ? store.trials.openByName(turn, rawTargets[0] ?? "")
-        : null;
+    turn === null
+      ? null
+      : options.trial !== undefined
+        ? store.trials.openByName(turn, options.trial)
+        : rawTargets.length === 1
+          ? store.trials.openByName(turn, rawTargets[0] ?? "")
+          : null;
 
-  await deps.store.afar(() => {
-    worldStateFolds(store, turn);
-  });
+  if (turn !== null) {
+    await deps.store.afar(() => {
+      worldStateFolds(store, turn);
+    });
+  }
 
   const env = deps.store.envOf(scope.user);
   const state =
-    trialCandidate !== null
-      ? foldInputsOnto(env, trialCandidate.baseState, trialCandidate.changes, turn)
-      : store.stateFor(turn, null).state;
-  const view = trialCandidate !== null ? store.viewIn(state) : store.viewFor(turn, null);
+    turn === null
+      ? store.headState(scope.chat).state
+      : trialCandidate !== null
+        ? foldInputsOnto(env, trialCandidate.baseState, trialCandidate.changes, turn)
+        : store.stateFor(turn, null).state;
+  const view = turn === null || trialCandidate !== null ? store.viewIn(state) : store.viewFor(turn, null);
 
-  const targets: SpotTarget[] = await Promise.all(
-    rawTargets.map(async (raw) => {
-      const key = raw.trim();
-      // 1. Ledger spot recorded by `stage` for this table or beat (or via trial's beat).
-      let ref = options.spotOf !== undefined ? await options.spotOf(scope.user, turn, key) : null;
-      if (ref === null && trialCandidate !== null && trialCandidate.beat !== null && options.spotOf !== undefined) {
-        ref = await options.spotOf(scope.user, turn, trialCandidate.beat);
-      }
-      // 2. Direct place or vehicle id/name fallback.
-      if (ref === null) ref = resolveDirectSpot(view, key);
-      return { ref, for: key };
-    }),
-  );
+  const targets: SpotTarget[] =
+    rawTargets.length === 0
+      ? [{ ref: scenePlaceOf(view), for: "scene" }]
+      : await Promise.all(
+          rawTargets.map(async (raw) => {
+            const key = raw.trim();
+            // 1. Ledger spot recorded by `stage` for this table or beat (or via trial's beat).
+            let ref = turn !== null && options.spotOf !== undefined ? await options.spotOf(scope.user, turn, key) : null;
+            if (ref === null && turn !== null && trialCandidate !== null && trialCandidate.beat !== null && options.spotOf !== undefined) {
+              ref = await options.spotOf(scope.user, turn, trialCandidate.beat);
+            }
+            // 2. Direct place or vehicle id/name fallback.
+            if (ref === null) ref = resolveDirectSpot(view, key);
+            return { ref, for: key };
+          }),
+        );
 
-  const briefing = worldStateBeside(deps.store, scope.user, scope.chat, turn, settings, state);
+  const briefing = turn !== null ? worldStateBeside(deps.store, scope.user, scope.chat, turn, settings, state) : undefined;
   return worldSpot(view, {
     targets,
     layout: part,
@@ -173,7 +183,7 @@ export async function compiledSpot(
     due: deps.due,
     settings: settings.worldState,
     charsPerToken: settings.charsPerToken,
-    ...(briefing.placeLines !== undefined ? { placeLines: briefing.placeLines } : {}),
+    ...(briefing?.placeLines !== undefined ? { placeLines: briefing.placeLines } : {}),
   });
 }
 

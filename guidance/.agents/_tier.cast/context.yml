@@ -1,0 +1,45 @@
+# Shared context instructions, sizes and non-play scenarios for `character` and `ensemble`
+# (`4.01-context.md`, sections 2.3, 2.10, 5.6 and 5.9).
+
+reads:
+  # Cast sessions read their rules and AGENTS; ALL-AGENTS speaks to turn agents, so cast keeps its own prose.
+  rules: "on"
+  AGENTS: "on"
+
+sizes:
+  # A person's own thoughts belong to the scene they are living and cross between pieces.
+  thinkingCrosses: true
+  # Never nudge a person about size inside a scene; show what they hold once when a scene closes.
+  tellTokens: ~
+  tellAtSceneEnd: true
+  # No automatic compaction net; only overflow rescue acts if a request would not fit.
+  compactAtCloseTokens: ~
+  compactAtWorkTokens: ~
+
+as:
+  # A helper of the person's own: replaces `system-prompt` with `helper` and lays only the opening and brief.
+  helper:
+    prompt:
+      system-prompt: "off"
+      helper: { state: "on", before: "own" }
+    given:
+      "*": "off"
+  # A helper started inside a cast job with no narrower purpose behaves as a person's own helper.
+  job-helper:
+    prompt:
+      system-prompt: "off"
+      helper: { state: "on", before: "own" }
+    given:
+      "*": "off"
+  # A fork carries the caller's request as it stands, adding nothing before the brief.
+  fork:
+    given:
+      "*": "off"
+
+for:
+  # Housekeeping now: no play instructions and no fresh scene views, only what the session holds with sizes.
+  tidy:
+    prompt:
+      play: "off"
+    given:
+      "*": "off"

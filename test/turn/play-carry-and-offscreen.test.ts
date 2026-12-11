@@ -861,7 +861,7 @@ describe("4.75 (e): fact raised.waiting and guidance/.rules/raised.md", () => {
       yours: [{ what: "Should Bram's midnight meeting stand for the story's course?" }],
     });
 
-    // Verify `p4-texts`'s `guidance/.rules/raised.md` template renders cleanly against these exact fields!
+    // Verify the shipped `guidance/.rules/raised.md` template renders cleanly against these exact fields!
     const raisedRuleRaw = await readFile(join(import.meta.dir, "../../guidance/.rules/raised.md"), "utf8");
     expect(raisedRuleRaw).toContain("fact: raised.waiting > 0");
     expect(raisedRuleRaw).toContain("{{#raised.waiting.unweighed}}");

@@ -1,0 +1,6 @@
+# Rights for the Narrator (`4.01.md`, section 2.5; inherits baseline from `_all/permissions.yml`).
+# Release, record writes, session inspection and drawing all remain closed.
+
+windows:
+  # Writes a part of the reply where the Author lends it.
+  reply: "lent"

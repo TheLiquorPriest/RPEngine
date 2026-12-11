@@ -1,0 +1,50 @@
+# Context layout for the GM (`4.01-context.md`, sections 2.2 and 2.10).
+# Inherits head compaction nets and `for.tidy` from `_tier.head/context.yml`.
+
+reads:
+  ALL-AGENTS: "on"
+  rules: "on"
+  AGENTS: "on"
+  WORLD: "on"
+  SIMULATION: "on"
+
+opening:
+  # Ruleset index laid once as the standing session opens.
+  "ruleset:index": "on"
+
+given:
+  # Story brief on first piece; world changes, due items, chat since, who is on stage, beat spots, Promises and own table window.
+  "story:brief": "first"
+  "world:since": "on"
+  "world:due": "on"
+  "chat:since": "on"
+  "cast:stage(role)": "on"
+  "world:spot": "on"
+  "world:promises": "on"
+  "window:gm/table": "on"
+
+as:
+  # Standing session woken for a turn's question, lock, or words during play.
+  session:
+    prompt:
+      system-prompt: "on"
+
+for:
+  # Explicit simulation purposes (`4.01-tasks.md`, section 1.5), inheriting the GM's standing context.
+  ruling:
+    prompt:
+      system-prompt: "on"
+  spot:
+    prompt:
+      system-prompt: "on"
+  deliver:
+    prompt:
+      system-prompt: "on"
+  # Laying or revising a map (`4.01-context.md`, section 2.10): spot and its grid in place of scene in full.
+  map:
+    given:
+      "*": "off"
+      "chat:history[scene-window]": "on"
+      "prompt:kind(lore)": "on"
+      "world:spot": "on"
+      "cast:stage(role)": "on"

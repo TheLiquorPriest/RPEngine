@@ -32,7 +32,7 @@ async function play(b: TurnBed, said: string): Promise<string> {
 const told = (b: TurnBed, line: string): number => b.model.requests.filter((r) => JSON.stringify(r.messages).includes(line)).length;
 
 test("base-lacking: the keeper's stretch starts with who on stage is cast with a base that lacks a part, by name and by the parts; an extra on stage is not named", async () => {
-  const b = await openTurnBed({
+  const b = await openTurnBed({ legacyAuthor: true, 
     // Only this reminder is this test's: the others the keeper would be given are off.
     off: ["rules/unsourced", "rules/turn-unrecorded", "rules/perceptions-owed", "rules/perceptions-missing", "rules/memory-owed", "rules/memory-late", "rules/memory-scene-end"],
     answers: [

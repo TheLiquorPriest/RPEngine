@@ -1,0 +1,4 @@
+# Rights for the Co-GM (`4.01.md`, section 2.5).
+# Inherits `records.world: "yes"` from `_lane.gm/permissions.yml`, and `speak`, `start`,
+# `windows`, `reply`, `sessions` (all `"no"`), `records.story: "no"`, `records.cast: "no"` and `draw: "no"`
+# from `_all/permissions.yml`.

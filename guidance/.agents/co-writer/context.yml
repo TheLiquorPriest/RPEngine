@@ -1,0 +1,43 @@
+# Context layout for the Co-writer (`4.01-context.md`, sections 2.2 and 2.10).
+# Inherits head compaction nets and `for.tidy` from `_tier.head/context.yml`.
+
+reads:
+  ALL-AGENTS: "on"
+  rules: "on"
+  AGENTS: "on"
+  WORLD: "on"
+  SIMULATION: "on"
+  WRITING: "on"
+
+given:
+  # Story brief on first piece; story changes since last piece; outline and Author's course at hand; own window `plot`.
+  "story:brief": "first"
+  "story:since": "on"
+  "window:outline": "at-hand"
+  "window:author/notebook/course": "at-hand"
+  "window:plot": "on"
+
+as:
+  # Standing session woken for a turn's question or by words during play.
+  session:
+    prompt:
+      system-prompt: "on"
+
+for:
+  # Helper looking into the lore (`co-writer/lore.md`): receives only the lore map and the question.
+  lore:
+    prompt:
+      system-prompt: "off"
+      lore: { state: "on", before: "own" }
+    given:
+      "*": "off"
+      "briefing:lore-map": "on"
+  # Helper settling a told beat (`co-writer/told.md`): receives the outline at hand and `cast:beat` for that beat alone.
+  told:
+    prompt:
+      system-prompt: "off"
+      told: { state: "on", before: "own" }
+    given:
+      "*": "off"
+      "window:outline": "at-hand"
+      "cast:beat": "on"

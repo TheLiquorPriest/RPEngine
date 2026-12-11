@@ -13,7 +13,7 @@ import { CAST_SETTINGS } from "../../src/cast";
 
 const REFUSAL = ["calls.refusalRetries", "calls.refusalFallback"];
 const RETRY = ["calls.silentAfterSeconds", "calls.unansweredAfterSeconds", "calls.retries", "calls.retryWaitSeconds", "calls.retryWaitGrowth", "calls.maxRetryWaitSeconds", "calls.retryWaitAsAsked", "calls.retryOn.connection", "calls.retryOn.timeout", "calls.retryOn.overloaded", "calls.retryOn.server", "calls.retryOn.other", ...REFUSAL];
-const CACHE = ["calls.cacheRetention", "calls.cacheFront", "calls.cacheWarm", "calls.cacheWarmMarginSeconds"];
+const CACHE = ["calls.cacheRetention", "calls.cacheFront", "calls.cacheWarm", "calls.cacheWarmMarginSeconds", "calls.cacheWarmMinSavingUsd", "calls.cacheWarmWhen"];
 
 test("what is done with a refused call is shown with how a failed call is made again", () => {
   for (const key of REFUSAL) expect(groupOf({ key, perConnection: false })).toMatchObject({ section: "Connections and model calls", group: "When a call to the model fails" });

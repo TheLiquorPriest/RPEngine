@@ -15,7 +15,7 @@ afterEach(async () => {
 });
 
 async function bed(options: TurnBedOptions): Promise<TurnBed> {
-  const b = await openTurnBed(options);
+  const b = await openTurnBed({ legacyAuthor: true, ...options });
   beds.push(b);
   return b;
 }

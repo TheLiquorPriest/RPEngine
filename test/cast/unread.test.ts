@@ -105,7 +105,7 @@ describe("the cast's tools, never refused for what they do not read", () => {
     expect(dataOf(related).relationships as JsonObject[]).toHaveLength(1);
     const read = await b.play("self_read", { part: "memories", mood: "uneasy" }, turn.id, BRAM);
     expect(read.error).toBeUndefined();
-    expect(read.reports).toEqual(said("self_read", "mood", "part, id, to, day, scene, name, subject, tier, skip, how, question"));
+    expect(read.reports).toEqual(said("self_read", "mood", "part, id, to, day, scene, turn, name, subject, tier, skip, how, question"));
     expect(dataOf(read).memories as JsonObject[]).toHaveLength(1);
     // Bram naming himself in who is read, and never said.
     expect((await b.play("mind_set", { who: "Bram", entries: [{ kind: "want", text: "A dry night.", source: "character" }] }, turn.id, BRAM)).reports ?? []).toEqual([]);

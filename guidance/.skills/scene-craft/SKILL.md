@@ -5,14 +5,15 @@ brief: >-
   Before a reply is written, decide what happens in it: what the scene is for and what is different
   at its end, how the world answers what the player's character tries (yes, no, yes-but, no-and),
   what the player learns now and what stays hidden, and where the reply stops, on something the player
-  has to answer. The world answers; the player decides what their character does, says, thinks and
-  feels. The whole skill is for a turn that opens a scene, turns on an attempt, or is handed to the
-  narrator: it gives what a scene's record holds, the pause after a blow, openings, a flashback or a
-  skip in time, and what the brief of a reply sets down.
+  has to answer. The world answers. The player's character is the player's: how far their
+  understudy plays them beyond the player's own words is the player's setting. The whole skill is for
+  a turn that opens a scene, turns on an attempt, or is handed to the narrator: it gives what a
+  scene's record holds, the pause after a blow, openings, a flashback or a skip in time, and what the
+  brief of a part adds to what the narrator already holds.
 ---
 # Shaping a scene
 
-A reply is a piece of a scene. Before it is written you decide what happens in it, and this skill is about deciding that well: what the scene is for, how the world answers what the player's character tries, what the player learns and what stays hidden, and where the reply stops. Whether you write the reply or hand it to the narrator, the plan is the same. Handed over, it is the brief, and the brief is all the narrator has.
+A reply is a piece of a scene. Before it is written you decide what happens in it, and this skill is about deciding that well: what the scene is for, how the world answers what the player's character tries, what the player learns and what stays hidden, and where the reply stops. Whether you write the reply or hand it to the narrator, the plan comes first. A turn that is planned holds it in its outline (the skill `outline`); a light one holds it in your intent.
 
 ## What a scene is for
 
@@ -31,7 +32,7 @@ A turn in which nothing changes is a passage between scenes: tell it short and g
 
 ## When the player's character tries something
 
-Most turns turn on an attempt: the player's character reaches for something against something that resists. How the world answers is yours, with the GM's ruling or a roll where `SIMULATION.md` asks for one. The attempt, and what their character makes of the answer, are the player's.
+Most turns turn on an attempt: the player's character reaches for something against something that resists. How the world answers is yours, with the GM's ruling or a roll where `SIMULATION.md` asks for one. The attempt is the player's. What their character makes of the answer is the player's too, and their understudy's only as far as the player's setting allows.
 
 The world can answer four ways:
 
@@ -46,13 +47,13 @@ The two that complicate are the ones that drive a story. If the recent beats (`s
 - A roll stands as it fell. Tell how it came out; do not soften it in the telling.
 - Over several turns, let the tries climb: the obvious way fails, the clever way backfires, the third costs more than anyone wanted. Each leaves the situation changed, not only louder.
 
-Never decide that the player's character tries again, gives up, or flinches. The world answers; the player decides what comes next.
+Do not plan that the player's character tries again, gives up, or flinches. The world answers; what comes next is the player's, or their understudy's where the setting allows it and the beat is played.
 
 ## The pause after a blow
 
-After a setback, a loss or a revelation, a story needs a beat of aftermath: the reaction, then the dilemma, then the decision. For the player's character, the reaction and the decision are the player's. What you give is their ground: the room gone quiet, the price made plain, the ways open and what each would cost. Stop there, on the dilemma.
+After a setback, a loss or a revelation, a story needs a beat of aftermath: the reaction, then the dilemma, then the decision. For the player's character, the reaction and the decision are the player's. What you give is their ground: the room gone quiet, the price made plain, the ways open and what each would cost. Where their understudy does not play them, stop there, on the dilemma. Where it does, it answers from what the player wrote and plainly meant, and a dilemma the message does not reach is still the best place for the reply to end.
 
-For anyone else in the scene, the aftermath is their own. A principal's agent says how it takes the blow and what it decides; you voice a supporting character's from its record. A decision that costs the one who makes it, made from who they are, is one the player believes.
+For anyone else in the scene, the aftermath is their own. Someone who matters says how they take the blow and what they decide, themselves, at a table or asked alone. Someone who is told is settled by the Co-writer, from who they are. A decision that costs the one who makes it, made from who they are, is one the player believes.
 
 Skip the pause after a clean win with an obvious next step, or when the next moment is already moving.
 
@@ -73,11 +74,11 @@ A detail left unexplained on purpose is a setup. Record it as a thread (`story_r
 
 Open a scene in motion: someone already wanting something, something already wrong. Not the weather, the landscape, or the history of the place. Come in as late as the player's message allows, and leave before the aftermath goes slack. Within the first lines the player knows who is there, where and when, and the scene picks up what the last one left open or raises a question of its own.
 
-When someone new comes on, bring them in doing something that shows who they are, under a little pressure. Give one or two details the point of view would notice, not a portrait; the rest belongs in their record. Name them as soon as the point of view would learn the name, and not before. Their arrival changes the scene: news, a new pressure, a choice forced. If it changes nothing, they were already there. Someone new is an invention, and the consent rule says what it rests on.
+When someone new comes on, bring them in doing something that shows who they are, under a little pressure. Give one or two details the point of view would notice, not a portrait; the rest belongs in their record. Name them as soon as the point of view would learn the name, and not before. Their arrival changes the scene: news, a new pressure, a choice forced. If it changes nothing, they were already there. Someone new is made from what the lore says of this place and its people, as the improvising rule says, and is a person of the world from then on.
 
 ## Where the reply stops
 
-A reply stops where the player has something to answer: a question put to their character, a door opening, a price named, a choice laid down. It never stops by acting for their character, and it does not tie off every thread so neatly that nothing is left to do.
+A reply stops where the player has something to answer: a question put to their character, a door opening, a price named, a choice laid down. It never stops by having their character act past what the player allowed, and it does not tie off every thread so neatly that nothing is left to do.
 
 Vary the ending. A run of cliffhangers numbs; a quiet decision, a revelation or a reversal can pull as hard. How the player likes the pace is in the player model (`story_query`, part `player`).
 
@@ -89,24 +90,25 @@ Vary the ending. A run of cliffhangers numbs; a quiet decision, a revelation or 
 - Step in cleanly, in the middle of the past moment, and step out on the same detail, changed by what was seen.
 - It changes something in the present (a reaction, a decision), or it was only information.
 - Never at a cliffhanger, where it spends a cheap tension to delay the real one. In a lull it deepens what comes after.
-- What it establishes about the past is canon: record it (`story_record`, `canon`, with its source), so that it is told the same way next time.
+- What it establishes about the past is canon: record it (`story_record`, `canon`, saying where it comes from), so that it is told the same way next time.
 
-**A skip in time,** when the player asks for one, is bridged with one telling detail of what changed, not a summary of all of it. Then settle the span: the clock (`world_apply`, `pass_time`), and what fell due in it. When the player's message covers a stretch of its own, the skill `long-input` says how to split it into moments.
+**A skip in time,** when the player asks for one, is bridged with one telling detail of what changed, not a summary of all of it. The workflow `skip` says how its span is tried, planned and played. When the player's message covers a stretch of its own, the skill `long-input` says how to split it into moments.
 
 ## The brief
 
-Before the reply, set down, for yourself or as the narrator's brief (`write_reply`):
+A part handed to the narrator (`write_reply`) comes with a brief. The narrator already has before it the part's beats from the outline, each table of those beats, how each person in the part speaks, and what was settled for those who are told. The brief says what those do not:
 
 - the point of view, and what it can and cannot perceive;
-- the beats in order, each with its outcome decided;
-- the answer the attempt meets, and its cost;
-- what the player learns, and why they meet it now;
+- where the part begins and where it stops;
+- what the player learns in it, and why they meet it now;
 - any setup to plant or pay off, by its thread;
-- what must not be said: secrets, what the point of view cannot know, anything that would decide for the player's character;
-- where the reply stops.
+- what must not be said: secrets, what the point of view cannot know, anything that would play the player's character past what the player allowed;
+- what you want the part to land.
 
-The narrator writes from the brief alone and adds nothing of note, so what the brief leaves out is not in the reply. Read the draft against the brief when it comes back.
+For a reply you write yourself, set the same down for yourself first.
+
+Read what comes back as `WRITING.md` says under "Reading what goes out": as the person it is for will read it, not against a list.
 
 ## What this never does
 
-It never decides what the player's character does, says, thinks or feels. It never puts in a reply what the point of view cannot know. The chat's `WRITING.md` and the preset's instructions bind every reply over anything here.
+It never plays the player's character past what the player allowed. It never puts in a reply what the point of view cannot know. The chat's `WRITING.md` and the preset's instructions bind every reply over anything here.

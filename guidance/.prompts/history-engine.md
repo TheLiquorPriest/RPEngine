@@ -102,8 +102,8 @@ eng_a_paths_id_is_its_key_id: a path's id is its key, {{id}}
 eng_a_path_joins_two_places_from_and: a path joins two places, from and to
 eng_a_path_joins_two_different_places: a path joins two different places
 eng_a_path_goes_both_ways_or_one: a path goes both ways or one way (bidirectional is true or false)
-eng_a_path_has_at_least_one_way: a path has at least one way of travelling it
-eng_mode_is_no_way_of_travelling_travel: {{mode}} is no way of travelling: {{travelModes}}
+eng_a_path_has_at_least_one_way: a path has at least one way of traveling it
+eng_mode_is_no_way_of_travelling_travel: {{mode}} is no way of traveling: {{travelModes}}
 eng_the_mode_way_takes_some_minutes_above: the {{mode}} way takes some minutes, above 0
 eng_the_mode_ways_distance_is_kilometres_above: the {{mode}} way's distance is kilometres, above 0
 eng_the_mode_ways_terrain_is_text: the {{mode}} way's terrain is text

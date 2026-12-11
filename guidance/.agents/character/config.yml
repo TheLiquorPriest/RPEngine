@@ -1,0 +1,7 @@
+# Runtime settings for a principal character (inherits `effort: "medium"` from `_tier.cast/config.yml`,
+# and `connection` / `toolsAs` from `_all/config.yml`).
+
+for:
+  # Optional stronger profile for a table the Author marks `weighty` (`4.01-definitions.md`, section 3.2; D101.21).
+  table:
+    weightyProfile: ~

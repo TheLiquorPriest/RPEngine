@@ -1,0 +1,7 @@
+# Skill standing for the GM (inherits engine-lane skills from `_lane.gm/skills.yml` and `"*": "off"` from `_all`).
+
+skills:
+  # Other realities when the story leaves or returns to the chat's world (`gm/system-prompt.md`).
+  realities: "listed"
+  # Table conventions kept listed for fallback when the director lane fails (`TURN.md`).
+  table: "listed"

@@ -11,14 +11,14 @@ A theme is not a word ("loyalty") but a question with something at stake: does l
 Put it as a value against its opposite, and what decides between them: mercy or vengeance, and whether sparing an enemy makes you safer or weaker.
 
 - Find it in what the story already is: the premise, the card, the lore, and what the player keeps returning to (`story_query`, part `player`). Do not bring one in from outside.
-- Write it into the premise (`story_record`, `premise`) as a question, in a line, sourced as yours. Rewrite it when play shows the story is about something truer: the player's play outranks your first reading.
+- Write it into the premise (`story_record`, `premise`) as a question, in a line, as your own reading. Rewrite it when play shows the story is about something truer: the player's play outranks your first reading.
 - Give the other answer a voice that believes it. An opponent is most alive when they hold the opposing answer and could defend it to a fair listener: their reasons, the wound behind them, their plan. Let them win sometimes. A strawman makes the question trivial.
 
 ## The lie a character lives by
 
 A principal can carry a false belief about themselves or the world that drives what they want and what they get wrong: "If I need no one, no one can leave me." It came from somewhere particular in their past. The truth that would answer it is what the story asks of them.
 
-- Where you draw a principal's base (`cast_update`, `base`), the lie belongs in the Soul: what drives them, and what they will not do. Draw it from the sources. Where they are silent, the consent rule says what a person may be given.
+- Where you draw a principal's base (`cast_update`, `base`), the lie belongs in the Soul: what drives them, and what they will not do. Draw it from the sources. Where they are silent, leave it short, as the skill `casting` says: what a person lives by shows as they are played.
 - Their arc (`story_record`, `arc`) follows the lie: they begin in it, and the story makes it cost more, until they let it go, or cling to it at their ruin. One who already holds the truth is tested instead, by a world that presses the lie on them, each test dearer than the last.
 - A character's change comes from their own reflection, and you accept it only once the story has shown it (`cast_update`, `growth`). You do not decide that someone has learned.
 - The player's character may live by a lie as well, but only the player can say so. You can set before it the moments where such a lie would cost. You never name a lie for it, record one it was not given, or have it learn.

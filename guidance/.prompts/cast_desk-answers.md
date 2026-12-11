@@ -14,7 +14,7 @@ struck: The entry {{id}} on {{who}}'s record is struck; cast_strike with struck 
 strike_taken_back: The strike of the entry {{id}} on {{who}}'s record is taken back. The data says what stood again with it and what stayed struck.
 strike_unchanged: The entry {{id}} on {{who}}'s record was in that state already, so nothing was changed.
 character_needed: Nothing was changed: give who, the character, by name or id.
-perception_written: The perception {{id}} of {{who}} is written as the user's own change; the next briefing tells the Author. The data gives what it gave and what it struck.
+perception_written: The perception {{id}} of {{who}} is written as the user's own change; the Author is told at its next start. The data gives what it gave and what it struck.
 perception_none: No perception of {{who}} was written or changed. The data gives the cast's own notes.
 pin_one_or_other: Nothing was changed: give how large a part the character plays (`as`), or unpin, not both.
 pin_needs_casting: Nothing was changed: give `as`, how large a part the character plays (principal, supporting or extra), or unpin to take its pin away.

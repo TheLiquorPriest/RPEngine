@@ -9,7 +9,7 @@ import { join } from "node:path";
 import type { JsonObject } from "rp-harness/contract";
 import type { Answer } from "rp-harness/testing/rig";
 import type { GivenReply, TurnReply } from "../../src/shared/api";
-import { CHAT, CONNECTION, openTurnBed, PRESET, replying, settledTurn, type TurnBed, USER } from "./bed";
+import { acceptWholeFiles, CHAT, CONNECTION, openTurnBed, PRESET, replying, settledTurn, type TurnBed, USER } from "./bed";
 
 const beds: TurnBed[] = [];
 afterEach(async () => {
@@ -40,6 +40,7 @@ async function bedWithScribe(answers: Answer[]): Promise<TurnBed> {
   beds.push(b);
   mkdirSync(join(b.app.paths.files, ".agents"), { recursive: true });
   writeFileSync(join(b.app.paths.files, ".agents", "scribe.md"), SCRIBE);
+  await acceptWholeFiles(b);
   return b;
 }
 
@@ -76,7 +77,7 @@ test("the given route lists each purpose's names beside what every start is give
   expect(sizeIn(scribe?.purposes[0]?.given, "story:brief")).toBe(sizeIn(scribe?.given, "story:brief") ?? -1);
   expect(scribe?.missing).toEqual(["ledger:none"]);
   // A definition that names no purposes lists none.
-  expect(reply.body.definitions.find((d) => d.name === "keeper")?.purposes).toEqual([]);
+  expect(reply.body.definitions.find((d) => d.name === "editor")?.purposes).toEqual([]);
 });
 
 test("a start that names a purpose is kept with it, a preview is kept as no start, and the turn's record says what each agent was given for", async () => {

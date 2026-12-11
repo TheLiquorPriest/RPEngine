@@ -1,8 +1,8 @@
 ---
-description: Reminds an agent that works for the Author, with the first call of each of its runs (a head's stretch is a run), to read its task against the skills listed for it and to load each whose moment the work holds before it begins. Each definition says how the skills stand before its agent; this only reminds, at the moment the work starts.
+description: Reminds a head or its second, with the first call of its work in a turn, of the skills listed for it, so that it loads the one the work in front of it is a moment for. Each definition says how the skills stand before its agent; this only reminds, at the moment the work starts.
 title: The skills this work calls for
-agents: [gm, gm-assistant, director, author-assistant, keeper]
+agents: [co-writer, gm, co-gm, director, keeper, clerk]
 at: run-start
-repeat: always
+repeat: once per turn
 ---
-Before you begin, read your task against the skills listed for you, each with the moment it is for, and load with `skill_load` every one whose moment this work holds. A skill is how this table does that kind of work: load it even where you think you know it. Where your task names a skill, load that one first.
+The skills listed for you say how this company does each kind of work, each with the moment it is for. Where the work you were woken for is one of those moments, load that skill before you begin (`skill_load`). Where the words that woke you name a skill, load that one.

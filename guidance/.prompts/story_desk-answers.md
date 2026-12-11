@@ -12,7 +12,7 @@ read_nothing_at: The answer holds nothing at {{at}}.
 timeline_read: {{n}} {{#one}}row of the timeline is{{/one}}{{^one}}rows of the timeline are{{/one}} in the data{{#more}}; name {{next}} as `after` to read on{{/more}}{{^more}}, and it ends there{{/more}}.
 correct_needs_item: Nothing was changed: give id, the item to correct, as story_read shows it.
 correct_needs_fields: Nothing was changed: give fields, an object of the fields to set.
-corrected: The item {{id}} is corrected as the user's own change; the next briefing tells the Author. The data gives the item as it stands{{#anyUnread}}, and what of the fields could not be read{{/anyUnread}}.
+corrected: The item {{id}} is corrected as the user's own change; the Author is told at its next start. The data gives the item as it stands{{#anyUnread}}, and what of the fields could not be read{{/anyUnread}}.
 strike_needs_item: Nothing was changed: give id, the item to strike, as story_read shows it.
 struck: The item {{id}} is struck; story_strike with struck false takes it back. The data gives the item as it stands.
 strike_taken_back: The strike of the item {{id}} is taken back. The data gives the item as it stands.

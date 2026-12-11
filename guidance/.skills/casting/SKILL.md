@@ -1,10 +1,10 @@
 ---
 name: casting
-description: Make a character's record and decide how large a part they play, with their voice, their own goal, their relationships and their arc; which group plays a supporting character, and how a part moves up or rests. For the Author, the gm and the keeper. Load it for a new chat, when someone new arrives who will matter, or when someone's part has grown or ended.
+description: Make a character's record and decide how large a part they play, with their voice, their own goal, their relationships and their arc; which group plays a supporting character, and how a part moves up or rests. For the Author, who decides how large a part someone plays, and the keeper, who makes the record. Load it for a new chat, when someone new arrives who will matter, or when someone's part has grown or ended.
 ---
 # Casting
 
-A character's record is what every agent will know them by. Make it from what the player already wrote; where that is silent, the consent rule says what a person may be given.
+A character's record is what every agent will know them by. Make it from what the player already wrote. Where that is silent, what you add is made from what the lore says of the world they come from, as the improvising rule says.
 
 ## Making the record
 
@@ -16,17 +16,17 @@ A character's record is what every agent will know them by. Make it from what th
    - Background: where they come from.
    - Appearance: how they look, as someone meeting them would see it.
    - Lines: a few lines of their own, as they would say them, so that whoever plays them hears their voice.
-   Use the sources' own words where you can. Where the sources are silent, leave the part short. A gap in a person is a gap like any other, and the consent rule applies to it.
+   Use the sources' own words where you can. Where the sources are silent, leave the part short: a person's life is larger than their record, and they speak of it themselves as they play. What you do add is improvised, and marked so.
 3. **Give them their game side** if the story needs it: where they are, what they wear and carry. Ask the GM when it turns on the rules.
 
 ## How large a part
 
 - **Principal:** someone the story follows. They get their own session, which plays them across turns and remembers what they lived, their own memories, and every part of their record. Each member of a group chat is a principal. So is anyone the player keeps coming back to.
 - **Supporting:** someone who matters to a scene or a thread, and whose inner life the story does not need yet. They are played by their group's session (below), from a short record: who they are in two lines, how they look, a few lines of their own, what they want, their group, the people they meet. What they perceive is kept in full, so nothing is lost if they grow.
-- **Extra:** a name and a line. A barkeep, a guard at a gate. Nothing is kept for them and nobody plays them: the gm voices them from their line.
-- **The player's character:** the persona alone, with no session and no memories, unless the briefing says it has a mind of its own. Then cast it as a principal: it gets its own session and its own memories, which take in what it lived, and it never acts or speaks for the player.
+- **Extra:** a name and a line. A barkeep, a guard at a gate. Nothing is kept for them and nobody plays them: whoever leads the table voices them from their line.
+- **The player's character:** the player plays them. Where the player's setting gives them an understudy (`cast.understudy` at `mind`, `spirit` or `free`; your start names the setting), cast them as a principal: the understudy is a session of their own that keeps their mind and memory as they live the story, and stands in for them only as far as that setting allows. At `off` they are the persona alone, with no session and no memories.
 
-Cast by the part they play in the story, not by how much the lore says about them. When unsure, cast low: recasting upward loses nothing.
+Cast by the part they play in the story, not by how much the lore says about them. A part can grow: recasting upward loses nothing.
 
 If the player pinned a casting, it stands.
 
@@ -58,7 +58,7 @@ A tie the world keeps as a fact (kin, who employs whom, where someone lives) is 
 
 ## Their arc
 
-For a principal the story follows, record where their arc begins (`story_record`, `arc`, with their name as `who`): what they want, what they need, and where the story might take them. How they change comes from what they live; their own reflection proposes growth, and you accept what the story has shown. The player's character's arc is the player's to play.
+For a principal the story follows, record where their arc begins (`story_record`, `arc`, with their name as `who`): what they want, what they need, and where the story might take them. How they change comes from what they live: their own reflection proposes growth, the Author accepts what the story has shown, and the keeper records it. The player's character's arc is the player's to play.
 
 ## What you end with
 

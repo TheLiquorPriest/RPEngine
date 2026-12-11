@@ -80,14 +80,17 @@ export function sample(shape: AnyShape, turn: string, named: Readonly<Record<str
   }
 }
 
-/** The request for `route`: a route that answers in its own way has no declaration to ask by, and is refused here. */
+/** The request for `route`: a raw GET route has no body/query schema, so its path params alone are filled; any other raw route is refused here. */
 export function askOf(route: RouteInfo, names: Names): Asked {
   const d = route.declared;
-  if (!("reply" in d)) throw new Error(`${keyOf(route)} answers in its own way, and declares nothing to ask it by.`);
   const known: Record<string, string> = { chat: names.chat, turn: names.turn, character: "someone", "*": "notes.md", ...names.params };
   const params: Record<string, string> = {};
   for (const name of route.params) params[name] = known[name] ?? "x";
   if (route.path.endsWith("*")) params["*"] = known["*"] ?? "notes.md";
+  if (!("reply" in d)) {
+    if (route.method === "GET") return { params, query: {} };
+    throw new Error(`${keyOf(route)} answers in its own way, and declares nothing to ask it by.`);
+  }
   const query: Record<string, string> = {};
   for (const [name, f] of Object.entries(d.query)) if (!isOptional(f) || holdsTurn(fieldShape(f))) query[name] = String(sample(fieldShape(f), names.turn, params));
   return d.body === null ? { params, query } : { params, query, body: sample(d.body, names.turn, params) };

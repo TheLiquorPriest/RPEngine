@@ -1,43 +1,55 @@
-// The shipped guidance is the product's behaviour, and a user edits it. RPH's own loader is run over the
-// set as RPE lays it (RPH's `guidance/` first, RPE's over it, `chat-defaults/` at the root; `set.ts`),
-// so what is found here is what an agent is given. Each check names a way the set can depart from
-// Appendix E and D.2, and is shown to fail on a scratch copy of the set that breaks it. Words are the
-// next test file's (`texts.test.ts`); this one is the form, the files present, the rules in force, and
-// who reads what.
+// The shipped guidance is the product's behaviour, and a user edits it (`4.01-tasks.md` §4.76 (d)).
+// RPH's own loader is run over the set as RPE lays it (RPH's `guidance/` first, RPE's over it,
+// `chat-defaults/` at the root; `set.ts`), and over the real composed application (`openTurnBed`) so
+// every tool and family name validates against RPE's real tool registry with zero problems. Each check
+// names a way the set can depart from the shipped specification and is shown to fail on a scratch copy
+// of the set that breaks it. Words are the next test file's (`texts.test.ts`); this one is the form,
+// the files present, the rules in force, who reads what, and each definition's tools and rights.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { basename } from "node:path";
 import { changed, type LoaderGuidance, openSet, type OpenSet, shippedTexts, split } from "./set";
 import { DREAM, REFLECT, RECALL, REMEMBER } from "../../src/cast/memories";
 import { MIND_SET, RELATE } from "../../src/cast/own";
 import { SELF_READ } from "../../src/cast/self-read";
 import { LORE_INDEX_WRITE } from "../../src/lore/tools";
+import { NO_SESSION } from "../../src/turn";
+import { CHAT, openTurnBed, USER } from "../turn/bed";
 import { HOME_FILES, REMINDERS } from "./homes";
 
-/** Appendix E, file by file, as the shipped level holds them (E.1 to E.6). */
-const APPENDIX_E: readonly string[] = [
-  // E.1 and E.2
+/** The twenty-one shipped agent definition folders (`4.01-tasks.md` §1.4 & §4.76). */
+const COMPANY_HEADS = ["author", "co-writer", "gm", "director", "narrator", "keeper", "clerk"] as const;
+const COMPANY_STAFF = ["co-gm", "editor", "historian", "indexer", "mapper", "reader"] as const;
+const CAST = ["character", "ensemble"] as const;
+const BUILD_JOBS = ["build-import-lore", "build-index-text", "build-refine", "build-describe-map", "build-propose-routines"] as const;
+const ALL = [...COMPANY_HEADS, ...COMPANY_STAFF, ...CAST, "assistant", ...BUILD_JOBS] as const;
+
+/** The five shared base folders under `.agents/` (`4.01-definitions.md`). */
+const BASE_FOLDERS = ["_all", "_tier.head", "_tier.cast", "_lane.gm", "_lane.build"] as const;
+
+/** Required files of the shipped set as RPE lays it (`chat-defaults/` at the root). */
+const SHIPPED_REQUIRED: readonly string[] = [
   "ALL-AGENTS.md",
-  ".rules/consent.md",
-  ".agents/author.md",
+  "RPE-global.yml",
   "TURN.md",
   "WRITING.md",
   "SIMULATION.md",
   "WORLD.md",
-  "workflows/swipe.md",
-  "workflows/delete.md",
   "PRESET.md",
-  // Plan 3.2.2.4 §2.1.3: the turn's workflows, the five the Author chooses and those its briefing is handed for a situation.
-  ...["line", "scene", "production", "skip", "ruling", "edited", "earlier", "unplayed", "continue", "impersonate", "group", "request", "prefill", "migrated", "no-premise", "base-older", "growth"].map((name) => `workflows/${name}.md`),
+  // Workflows: the five the Author chooses plus the situational workflows.
+  ...["line", "scene", "production", "skip", "ruling", "swipe", "delete", "edited", "earlier", "unplayed", "continue", "impersonate", "group", "request", "prefill", "migrated", "no-premise", "base-older", "growth", "revise"].map((name) => `workflows/${name}.md`),
+  // Rules in force.
+  ".rules/improvising.md",
+  ".rules/improvising-bounds.md",
+  ".rules/assistant/improvising.md",
+  ".rules/character/improvising.md",
+  ".rules/ensemble/improvising.md",
   ".rules/perceptions.md",
-  // E.3: in force, then the examples
   ".rules/perceptions-owed.md",
   ".rules/perceptions-missing.md",
   ".rules/memory-owed.md",
   ".rules/memory-late.md",
   ".rules/memory-scene-end.md",
   ".rules/dream-due.md",
-  ".rules/unsourced.md",
   ".rules/engine-silent.md",
   ".rules/intent-owed.md",
   ".rules/intent-owed-end.md",
@@ -46,63 +58,77 @@ const APPENDIX_E: readonly string[] = [
   ".rules/reply-missing.md",
   ".rules/history-leaving.md",
   ".rules/save-before-compaction.md",
+  ".rules/carried.md",
+  ".rules/owed.md",
+  ".rules/raised.md",
+  ".rules/window-size.md",
+  // Example rules (kept out of force).
   ".rules/examples/no-player-voice.md",
   ".rules/examples/banned-phrases.md",
   ".rules/examples/memory-nudge.md",
   ".rules/examples/scene-too-long.md",
-  // E.4
-  ".agents/gm.md",
-  ".agents/character.md",
-  ".agents/narrator.md",
-  ".agents/keeper.md",
-  ".agents/historian.md",
-  ".agents/indexer.md",
-  ".agents/mapper.md",
-  ".agents/assistant.md",
-  // Plan 3.2.2.4 §2.1.1: the company's four
-  ...["gm-assistant", "director", "editor", "ensemble"].map((name) => `.agents/${name}.md`),
-  // E.5
-  ...["outline", "campfire", "long-input", "scene-end", "chapter-pass", "bootstrap", "casting", "lore-proposals", "places-and-maps", "economy", "items-and-wardrobe", "vehicles", "ruleset-and-sheets", "combat", "quests", "time", "groups"].map((name) => `.skills/${name}/SKILL.md`),
-  // The craft skills adapted from story-skills.
+  // All 21 folder definitions (`agent.yml`, `identity.md`, `system-prompt.md`, `config.yml`, `context.yml`, `tools.yml`, `permissions.yml`, `skills.yml`).
+  ...ALL.flatMap((name) => [`.agents/${name}/agent.yml`, `.agents/${name}/identity.md`, `.agents/${name}/system-prompt.md`, `.agents/${name}/config.yml`, `.agents/${name}/context.yml`, `.agents/${name}/tools.yml`, `.agents/${name}/permissions.yml`, `.agents/${name}/skills.yml`]),
+  // Base folders.
+  ".agents/_all/config.yml",
+  ".agents/_all/context.yml",
+  ".agents/_all/permissions.yml",
+  ".agents/_all/skills.yml",
+  ".agents/_all/tools.yml",
+  // Skills (including `table` replacing `campfire`, and `weather`).
+  ...["outline", "table", "weather", "offscreen", "realities", "long-input", "scene-end", "chapter-pass", "bootstrap", "casting", "lore-proposals", "places-and-maps", "economy", "items-and-wardrobe", "vehicles", "ruleset-and-sheets", "combat", "quests", "time", "groups"].map((name) => `.skills/${name}/SKILL.md`),
   ...["scene-craft", "player-agency", "continuity", "story-arcs", "theme", "genre", "prose-craft", "voice", "verse", "research", "worldbuilding", "premise"].map((name) => `.skills/${name}/SKILL.md`),
-  // The Assistant's own skills.
-  ...["rpe-bootstrap", "rpe-files", "rpe-rules-hooks", "rpe-characters", "rpe-build", "rpe-tuning", "rpe-lore-import"].map((name) => `.skills/${name}/SKILL.md`),
-  // E.6
-  ...["reply-contract", "prompt-frame", "briefing", "world-state", "lore-map", "delegate-brief", "question", "compaction", "continue-after-rule", "carried", "progress", "notices", "judge", "engine-answers"].map((name) => `.prompts/${name}.md`),
+  ...["rpe-bootstrap", "rpe-files", "rpe-rules-hooks", "rpe-characters", "rpe-build", "rpe-tuning", "rpe-lore-import", "rpe-revise"].map((name) => `.skills/${name}/SKILL.md`),
+  // Prompt layouts.
+  ...["reply-contract", "prompt-frame", "briefing", "start", "world-state", "lore-map", "delegate-brief", "question", "compaction", "continue-after-rule", "carried", "progress", "notices", "judge", "engine-answers", "turn-owed", "turn-staged", "company-jobs"].map((name) => `.prompts/${name}.md`),
 ];
 
-/** The rules in force at the shipped level (E.1, E.2, E.3): the two for the agents, the reminders, the three of build 3.2.1.3 that put a skill before an agent (combat before the GM in a fight, vehicles before it while someone is aboard, verse before the Author whose brief asks for it), the consent rule as the Assistant and a character have it, and the four of the window and the skills: the Author's window trimmed as its turn begins (`window-open`) and kept clear of answers (`window-heavy`), the window of the agents that work for it (`window-working`), and the skills read against a turn (`skills-due`) or against a task (`skills-at-start`); and the one that puts the teller's writing guidance before a character's or an ensemble's session, at hand (`style-at-hand`). */
-const IN_FORCE = ["consent", "perceptions", "perceptions-owed", "perceptions-missing", "memory-owed", "memory-late", "memory-scene-end", "dream-due", "unsourced", "engine-silent", "intent-owed", "intent-owed-end", "press-owed", "growth-waiting", "reply-missing", "history-leaving", "window-heavy", "save-before-compaction", "fight-open", "aboard", "verse-in-brief", "assistant/consent", "character/consent", "window-open", "window-working", "skills-due", "skills-at-start", "style-at-hand", "base-lacking", "history-owed"];
+/** The 32 rules in force at the shipped level. */
+const IN_FORCE = [
+  "aboard",
+  "assistant/improvising",
+  "base-lacking",
+  "carried",
+  "character/improvising",
+  "dream-due",
+  "engine-silent",
+  "ensemble/improvising",
+  "fight-open",
+  "growth-waiting",
+  "history-leaving",
+  "history-owed",
+  "improvising",
+  "improvising-bounds",
+  "intent-owed",
+  "intent-owed-end",
+  "memory-late",
+  "memory-owed",
+  "memory-scene-end",
+  "owed",
+  "perceptions",
+  "perceptions-missing",
+  "perceptions-owed",
+  "press-owed",
+  "raised",
+  "reply-missing",
+  "save-before-compaction",
+  "skills-at-start",
+  "skills-due",
+  "style-at-hand",
+  "verse-in-brief",
+  "window-size",
+];
 
-/** The examples the build added beyond E.3's four, for the owner's approval: two on the Author's record of a turn, one on what is left of its limits. */
+/** The examples kept out of force. */
 const BUILD_EXAMPLES = [".rules/examples/intent-missing.md", ".rules/examples/turn-unrecorded.md", ".rules/examples/limits-left.md"];
 
 const EFFORTS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
-/** The definitions told what of `ALL-AGENTS.md` they need in their own body, in their own terms, and so not reading it: the Assistant (item 3), who serves the user outside the story, and a character (item 6), who is a person in it, as is each person of an ensemble's group. */
-const OWN_TERMS = ["assistant", "character", "ensemble"];
+/** Definitions that read `ALL-AGENTS`, `rules`, and `AGENTS` (company heads and staff except the reader). */
+const COMPANY_WITH_ALL_AGENTS = ["author", "co-writer", "gm", "director", "narrator", "keeper", "clerk", "co-gm", "editor", "historian", "indexer", "mapper"];
 
-/** What a definition holds of its own tools besides `skill_load`, which only brings a skill to mind, `window`, which acts on nothing but what its own agent carries, and `ask_author`, which only asks: the narrator holds those three alone, and reads the files of the agents that act no more than before it held them. */
-const acting = (tools: readonly string[]): boolean => tools.some((tool) => tool !== "skill_load" && tool !== "window" && tool !== "ask_author");
-
-/**
- * The header fields of a prompt part or a tool file that something reads besides a template of the file's
- * own: its description and format; a tool's `arguments`, `doing` (what a person is told it is doing, in RPH's progress line) and `leaves_out` (the arguments its readers are not handed); a lines part's `lines` and `keys` (RPE's words for a state line); and the fields code reads
- * of one part by name (RPH's judge reads `yes`, its briefing `record`, its prompt map `views`, its turn the
- * reply contract's `tags` and `intent_file`; RPE's briefing `on_stage_views`).
- */
+/** Header fields of a prompt part or tool file read by code besides template substitutions. */
 const READ_BY_CODE: Record<string, true> = { description: true, format: true, arguments: true, doing: true, leaves_out: true, lines: true, keys: true, yes: true, record: true, views: true, tags: true, intent_file: true, on_stage_views: true };
-
-/** The definitions' names, in the order E.4 lists them. */
-const AGENTS = ["author", "gm", "character", "narrator", "keeper", "historian", "indexer", "mapper", "assistant"];
-/** Series 3.2's two profiles (its plan's section 7.4): the Author's own kind for a part of its work, and the reader a question is answered by. */
-const PROFILES = ["author-assistant", "reader"];
-/** Build's five model jobs' definitions (R-171), beyond App. C's nine. */
-const BUILD_JOBS = ["build-import-lore", "build-index-text", "build-refine", "build-describe-map", "build-propose-routines"];
-/** The company's four of plan 3.2.2.4 §2.1.1: the GM's staff, the story's head and its staff, and a group's session. */
-const COMPANY = ["gm-assistant", "director", "editor", "ensemble"];
-/** Every shipped definition. */
-const ALL = [...AGENTS, ...PROFILES, ...COMPANY, ...BUILD_JOBS];
 
 /** Whether a template in a file's text puts in or tests a field by this name. */
 function names(text: string, field: string): boolean {
@@ -112,13 +138,13 @@ function names(text: string, field: string): boolean {
 /** Every way the set departs from what these checks hold it to, each as `kind: where: what`. */
 async function departures(texts: ReadonlyMap<string, string>): Promise<string[]> {
   const out: string[] = [];
-  for (const path of APPENDIX_E) if (!texts.has(path)) out.push(`missing: ${path}`);
+  for (const path of SHIPPED_REQUIRED) if (!texts.has(path)) out.push(`missing: ${path}`);
   const set = await openSet(texts);
   try {
     const guidance = set.guidance();
     for (const problem of await guidance.problems()) out.push(`problem: ${problem.path}: ${problem.message}`);
     out.push(...(await inForce(guidance)));
-    out.push(...(await reads(guidance, texts)));
+    out.push(...(await reads(guidance)));
   } finally {
     await set.close();
   }
@@ -127,7 +153,7 @@ async function departures(texts: ReadonlyMap<string, string>): Promise<string[]>
   return out;
 }
 
-/** The rules in force are those of E.1 to E.3; a rule that needs a file names one in force. */
+/** The rules in force are the shipped 32; a rule that needs a file names one in force. */
 async function inForce(guidance: LoaderGuidance): Promise<string[]> {
   const out: string[] = [];
   const rules = await guidance.rules();
@@ -137,11 +163,11 @@ async function inForce(guidance: LoaderGuidance): Promise<string[]> {
   return out;
 }
 
-/** Every definition names its model and effort; who holds a tool reads the file for every agent and the rules, and who holds none reads neither. */
-async function reads(guidance: LoaderGuidance, texts: ReadonlyMap<string, string>): Promise<string[]> {
+/** Every definition names its model and effort; company agents read `ALL-AGENTS`, `rules`, and `AGENTS`; reply family stays out of reach except for the Author. */
+async function reads(guidance: LoaderGuidance): Promise<string[]> {
   const out: string[] = [];
-  for (const name of [...AGENTS, ...PROFILES, ...COMPANY]) {
-    const path = `.agents/${name}.md`;
+  for (const name of ALL) {
+    const path = `.agents/${name}/`;
     const definition = await guidance.definition(name);
     if (definition === undefined) {
       out.push(`definition: ${path} is not in force`);
@@ -149,13 +175,16 @@ async function reads(guidance: LoaderGuidance, texts: ReadonlyMap<string, string
     }
     if (typeof definition.model !== "string" || definition.model === "") out.push(`model: ${path} names no model`);
     if (definition.effort === undefined || !EFFORTS.includes(definition.effort)) out.push(`effort: ${path} names no effort`);
-    const holds = acting(definition.tools);
-    for (const file of ["ALL-AGENTS", "rules"]) if (!(file === "ALL-AGENTS" && OWN_TERMS.includes(name)) && definition.reads.includes(file) !== holds) out.push(`reads: ${path} ${holds ? "holds a tool and does not read" : "holds none and reads"} ${file}`);
-    // Only a definition that names a reply tool reaches the reply family; the GM's and the keeper's searches find no sub-agent either.
-    const replies = definition.tools.some((tool) => tool === "write_reply" || tool === "reply_release");
-    if (holds && !replies && !definition.outOfReach.includes("reply")) out.push(`reach: ${path} does not keep the reply family out of its reach`);
-    if (replies && definition.outOfReach.includes("reply")) out.push(`reach: ${path} names a reply tool and keeps the family out`);
-    if (["gm", "gm-assistant", "director", "keeper", "author-assistant", "editor"].includes(name) && !definition.outOfReach.includes("agents")) out.push(`reach: ${path} does not keep the agents family out of its reach`);
+    if (COMPANY_WITH_ALL_AGENTS.includes(name)) {
+      for (const file of ["ALL-AGENTS", "rules", "AGENTS"]) {
+        if (!definition.reads.includes(file)) out.push(`reads: ${path} does not read ${file}`);
+      }
+    }
+    const releases = definition.tools.includes("reply_release");
+    if (!releases && name !== "assistant" && name !== "reader" && name !== "character" && name !== "ensemble" && !definition.outOfReach.includes("reply")) {
+      out.push(`reach: ${path} does not keep the reply family out of its reach`);
+    }
+    if (releases && definition.outOfReach.includes("reply")) out.push(`reach: ${path} releases replies and keeps the family out`);
   }
   return out;
 }
@@ -165,7 +194,6 @@ function fields(texts: ReadonlyMap<string, string>): string[] {
   const out: string[] = [];
   for (const [path, text] of texts) {
     if (!path.endsWith(".md")) continue;
-    // A header that does not parse is the loader's problem, reported by `problems()`.
     const header = (() => {
       try {
         return split(text).header;
@@ -174,7 +202,6 @@ function fields(texts: ReadonlyMap<string, string>): string[] {
       }
     })();
     if (header === null) continue;
-    // The loader reports a field of a definition, a skill or a rule it does not read; a part's or a tool's it takes without a word.
     if (!path.startsWith(".prompts/") && !path.startsWith(".tools/")) continue;
     for (const field of Object.keys(header)) {
       const described = typeof header.description === "string" && header.description.includes(field);
@@ -184,7 +211,7 @@ function fields(texts: ReadonlyMap<string, string>): string[] {
   return out;
 }
 
-/** The reply's tags are named in the reply contract and nowhere else (E.6). */
+/** The reply's tags are named in the reply contract and nowhere else. */
 function tags(texts: ReadonlyMap<string, string>): string[] {
   const out: string[] = [];
   const named = /<\/?(reply|intent)>/;
@@ -203,51 +230,51 @@ beforeAll(async () => {
 afterAll(() => set.close());
 
 describe("the shipped set, as RPH's loader reads it, as RPE lays it", () => {
-  test("holds every file of Appendix E and nothing departs from what the checks below hold it to", async () => {
+  test("holds every shipped file and nothing departs from what the checks hold it to", async () => {
     expect(await departures(SHIPPED)).toEqual([]);
   });
 
-  test("every file loads with no problem reported", async () => {
-    expect(await guidance.problems()).toEqual([]);
+  test("the real composed application's loader reports zero problems across the entire shipped set (including every tool and family name)", async () => {
+    const b = await openTurnBed({ answers: [] });
+    try {
+      expect(await b.turns.harness.problems({ user: USER, chat: CHAT, session: NO_SESSION })).toEqual([]);
+      expect(await b.turns.harness.problems({ user: USER, chat: "", session: NO_SESSION })).toEqual([]);
+    } finally {
+      await b.close();
+    }
   });
 
-  test("the rules in force at the shipped level are `consent`, `perceptions` and the seven of E.3, and no others; the three the build added are examples", async () => {
+  test("the rules in force at the shipped level are the 32 shipped rules, and the example rules stay out of force", async () => {
     const rules = await guidance.rules();
     expect(rules.filter((rule) => rule.inForce).map((rule) => rule.name).sort()).toEqual([...IN_FORCE].sort());
     for (const path of BUILD_EXAMPLES) expect(rules.find((rule) => rule.path.endsWith(path.slice(1)))).toMatchObject({ inForce: false, why: "example" });
   });
 
-  test("every home D.2 names is a file of the shipped set, and every reminder's `needs:` names the home D.2 gives it", () => {
+  test("every home D.2 names is a file of the shipped set, every reminder's `needs:` matches, and all 5 patch 4.01 reminder facts are bound to their rules", () => {
     for (const home of HOME_FILES) expect({ home, ships: SHIPPED.has(home) }).toEqual({ home, ships: true });
     for (const reminder of REMINDERS) {
       const header = split(SHIPPED.get(reminder.file) ?? "").header;
       expect({ file: reminder.file, needs: header?.needs ?? null }).toEqual({ file: reminder.file, needs: reminder.needs });
     }
-    // The reminders are the rules in force but those that are no reminder: the two every agent reads, the one before a compaction, the three that put a skill before an agent, and the consent rule's own variants.
-    const reminding = IN_FORCE.filter((name) => !["consent", "perceptions", "save-before-compaction", "fight-open", "aboard", "verse-in-brief", "assistant/consent", "character/consent"].includes(name)).map((name) => `.rules/${name}.md`);
+    const reminding = IN_FORCE.filter((name) => !["improvising", "assistant/improvising", "character/improvising", "ensemble/improvising", "perceptions", "save-before-compaction", "fight-open", "aboard", "verse-in-brief"].includes(name)).map((name) => `.rules/${name}.md`);
     expect(reminding.sort()).toEqual(REMINDERS.map((reminder) => reminder.file).sort());
+    // Patch 4.01's 5 reminder facts (`4.76 (b)`):
+    expect(SHIPPED.get(".rules/window-size.md")).toContain("fact: window.over > 0");
+    expect(SHIPPED.get(".rules/improvising-bounds.md")).toContain("fact: improvise.set > 0");
+    expect(SHIPPED.get(".rules/carried.md")).toContain("fact: scene.opened.carried > 0");
+    expect(SHIPPED.get(".rules/raised.md")).toContain("fact: raised.waiting > 0");
+    expect(SHIPPED.get(".rules/owed.md")).toContain("fact: turn.owed.untold > 0");
   });
 
-  test("every definition names its model and effort, and nothing else sets them", async () => {
-    for (const name of [...AGENTS, ...COMPANY]) {
+  test("every shipped definition is a folder (zero legacy whole-file `.agents/*.md` shipped) and names its model and effort", async () => {
+    const legacyWhole = [...SHIPPED.keys()].filter((path) => /^\.agents\/[^/]+\.md$/.test(path));
+    expect(legacyWhole).toEqual([]);
+    const folderNames = [...new Set([...SHIPPED.keys()].filter((path) => path.startsWith(".agents/")).map((path) => path.split("/")[1]!))].sort();
+    expect(folderNames).toEqual([...ALL, ...BASE_FOLDERS].sort());
+    for (const name of ALL) {
       const definition = await guidance.definition(name);
       expect({ name, model: typeof definition?.model, effort: EFFORTS.includes(definition?.effort ?? "") }).toEqual({ name, model: "string", effort: true });
     }
-  });
-
-  test("every definition with a tool lists `ALL-AGENTS`, `rules` and `AGENTS` in `reads` (those told it in their own terms all but `ALL-AGENTS`); one with none lists none of them", async () => {
-    for (const name of [...AGENTS, ...COMPANY]) {
-      const definition = await guidance.definition(name);
-      const holds = acting(definition?.tools ?? []);
-      expect({ name, holds, all: definition?.reads.includes("ALL-AGENTS"), rules: definition?.reads.includes("rules"), agents: definition?.reads.includes("AGENTS") }).toEqual({ name, holds, all: holds && !OWN_TERMS.includes(name), rules: holds, agents: holds });
-    }
-    expect((await guidance.definition("narrator"))?.tools).toEqual(["skill_load", "window", "ask_author"]);
-  });
-
-  test("only the Author's definition reaches the reply family; the heads and the staff of the GM and the record find no `agent_message`, and only the GM holds `delegate`, since the family is out of its reach", async () => {
-    expect((await departures(SHIPPED)).filter((d) => d.startsWith("reach:"))).toEqual([]);
-    expect((await guidance.definition("author"))?.tools).toEqual(expect.arrayContaining(["write_reply", "reply_release"]));
-    for (const name of ["gm", "gm-assistant", "director", "keeper", "editor"]) expect({ name, held: (await guidance.definition(name))?.tools.filter((tool) => tool === "delegate" || tool === "agent_message") }).toEqual({ name, held: name === "gm" ? ["delegate"] : [] });
   });
 
   test("the Author names its writer, and the writer is a definition in force", async () => {
@@ -256,7 +283,7 @@ describe("the shipped set, as RPH's loader reads it, as RPE lays it", () => {
     expect(await guidance.definition(writer ?? "")).toBeDefined();
   });
 
-  test("a header field that RPH's loader does not read and the file does not describe is found (the `family:` line of a tool file)", () => {
+  test("a header field that RPH's loader does not read and the file does not describe is found", () => {
     expect(fields(SHIPPED)).toEqual([]);
     const withFamily = (SHIPPED.get(".tools/map_measure.md") ?? "").replace("---\n", "---\nfamily: map\n");
     expect(fields(changed(SHIPPED, { ".tools/map_measure.md": withFamily }))).toEqual([".tools/map_measure.md: family is read by nothing"].map((m) => `field: ${m}`));
@@ -271,37 +298,38 @@ describe("the shipped set, as RPH's loader reads it, as RPE lays it", () => {
 describe("each check fails on a scratch copy of the set that breaks it", () => {
   const one = async (texts: ReadonlyMap<string, string>, kind: string): Promise<string[]> => (await departures(texts)).filter((d) => d.startsWith(`${kind}:`));
 
-  test("a file of Appendix E taken away: `TURN.md`", async () => {
+  test("a required file taken away: `TURN.md`", async () => {
     expect(await one(changed(SHIPPED, { "TURN.md": null }), "missing")).toEqual(["missing: TURN.md"]);
   });
 
-  test("a rule put back in force that the plan does not list", async () => {
+  test("a rule put back in force that the shipped set keeps as an example", async () => {
     const back = changed(SHIPPED, { ".rules/turn-unrecorded.md": SHIPPED.get(".rules/examples/turn-unrecorded.md") ?? "" });
     expect((await one(back, "rules"))[0]).toContain("turn-unrecorded");
     const intent = changed(SHIPPED, { ".rules/intent-missing.md": SHIPPED.get(".rules/examples/intent-missing.md") ?? "" });
     expect((await one(intent, "rules"))[0]).toContain("intent-missing");
   });
 
-  test("a rule that needs a file that is gone: `engine-silent` with `TURN.md` taken away", async () => {
+  test("a rule that needs a file that is gone: `owed` with `TURN.md` taken away", async () => {
     expect(await one(changed(SHIPPED, { "TURN.md": null }), "needs")).not.toEqual([]);
   });
 
-  test("a definition with no effort, and a definition with a tool that does not read the rules", async () => {
-    const author = SHIPPED.get(".agents/author.md") ?? "";
-    expect(await one(changed(SHIPPED, { ".agents/author.md": author.replace("effort: max\n", "") }), "effort")).toEqual(["effort: .agents/author.md names no effort"]);
-    const indexer = SHIPPED.get(".agents/indexer.md") ?? "";
-    expect(await one(changed(SHIPPED, { ".agents/indexer.md": indexer.replace("reads: [ALL-AGENTS, rules, AGENTS]", "reads: []") }), "reads")).toEqual([
-      "reads: .agents/indexer.md holds a tool and does not read ALL-AGENTS",
-      "reads: .agents/indexer.md holds a tool and does not read rules",
-    ]);
+  test("a definition with no effort, and a company definition that stops reading ALL-AGENTS and rules", async () => {
+    const authorCfg = SHIPPED.get(".agents/author/config.yml") ?? "";
+    expect(await one(changed(SHIPPED, { ".agents/author/config.yml": authorCfg.replace('effort: "max"', "") }), "effort")).toEqual(["effort: .agents/author/ names no effort"]);
+    const indexerCtx = SHIPPED.get(".agents/indexer/context.yml") ?? "";
+    expect(
+      await one(
+        changed(SHIPPED, { ".agents/indexer/context.yml": indexerCtx.replace('ALL-AGENTS: "on"', 'ALL-AGENTS: "off"').replace('rules: "on"', 'rules: "off"') }),
+        "reads",
+      ),
+    ).toEqual(["reads: .agents/indexer/ does not read ALL-AGENTS", "reads: .agents/indexer/ does not read rules"]);
   });
 
-  test("a definition that releases no reply and does not keep the reply family out, and a GM that reaches the agents family", async () => {
-    const gm = SHIPPED.get(".agents/gm.md") ?? "";
-    expect(await one(changed(SHIPPED, { ".agents/gm.md": gm.replace("out_of_reach: [reply, agents,", "out_of_reach: [agents,") }), "reach")).toEqual(["reach: .agents/gm.md does not keep the reply family out of its reach"]);
-    expect(await one(changed(SHIPPED, { ".agents/gm.md": gm.replace("out_of_reach: [reply, agents,", "out_of_reach: [reply,") }), "reach")).toEqual(["reach: .agents/gm.md does not keep the agents family out of its reach"]);
-    const author = SHIPPED.get(".agents/author.md") ?? "";
-    expect(await one(changed(SHIPPED, { ".agents/author.md": author.replace("reads: [", "out_of_reach: [reply]\nreads: [") }), "reach")).toEqual(["reach: .agents/author.md names a reply tool and keeps the family out"]);
+  test("a lane that releases no reply and stops keeping the reply family out of reach", async () => {
+    const gmLane = SHIPPED.get(".agents/_lane.gm/tools.yml") ?? "";
+    expect(await one(changed(SHIPPED, { ".agents/_lane.gm/tools.yml": gmLane.replace('reply: "out"', 'reply: "reach"') }), "reach")).toEqual(
+      expect.arrayContaining(["reach: .agents/gm/ does not keep the reply family out of its reach", "reach: .agents/co-gm/ does not keep the reply family out of its reach", "reach: .agents/clerk/ does not keep the reply family out of its reach"]),
+    );
   });
 
   test("a header that does not parse is a problem reported", async () => {
@@ -310,21 +338,18 @@ describe("each check fails on a scratch copy of the set that breaks it", () => {
   });
 });
 
-test("the shipped definitions are App. C's nine, series 3.2's two profiles, the company's four and Build's five, and no other: RPH ships none", () => {
-  expect([...SHIPPED.keys()].filter((path) => path.startsWith(".agents/")).map((path) => basename(path, ".md")).sort()).toEqual([...ALL].sort());
-});
-
-/** Each shipped definition's tier and lane (plan 3.2.2.2 §2.0): the company's tiers, `none` outside it; `none` for no lane, `build` for Build's five. */
+/** Each shipped definition's tier and lane (`4.01.md` §3). */
 const PLACES: Record<string, { tier: string; lane: string }> = {
   author: { tier: "top", lane: "none" },
+  "co-writer": { tier: "head", lane: "story" },
   gm: { tier: "head", lane: "gm" },
-  keeper: { tier: "head", lane: "record" },
+  "co-gm": { tier: "staff", lane: "gm" },
+  director: { tier: "head", lane: "roleplay" },
   narrator: { tier: "head", lane: "reply" },
+  editor: { tier: "staff", lane: "reply" },
+  keeper: { tier: "head", lane: "record" },
+  clerk: { tier: "head", lane: "gm" },
   character: { tier: "cast", lane: "cast" },
-  "author-assistant": { tier: "staff", lane: "none" },
-  "gm-assistant": { tier: "staff", lane: "gm" },
-  director: { tier: "head", lane: "story" },
-  editor: { tier: "staff", lane: "story" },
   ensemble: { tier: "cast", lane: "cast" },
   historian: { tier: "staff", lane: "record" },
   indexer: { tier: "staff", lane: "none" },
@@ -341,134 +366,102 @@ test("every shipped definition names its tier and its lane", async () => {
   }
 });
 
-test("the heads, the narrator among them, and the cast stand, each a session of the chat; the Author, the staff and the Assistant do not", () => {
-  const standing = ALL.filter((name) => split(SHIPPED.get(`.agents/${name}.md`) ?? "").header?.standing === true);
-  expect(standing.sort()).toEqual(["character", "director", "ensemble", "gm", "keeper", "narrator"]);
+test("the Author, all six lane heads, and the cast stand as chat sessions; staff, Assistant, and Build jobs do not", async () => {
+  const standing: string[] = [];
+  for (const name of ALL) {
+    const definition = await guidance.definition(name);
+    if (definition?.standing === true) standing.push(name);
+  }
+  expect(standing.sort()).toEqual(["author", "character", "clerk", "co-writer", "director", "ensemble", "gm", "keeper", "narrator"]);
 });
 
-test("the mapper and Build's five hold `task`, and start only themselves", async () => {
-  for (const name of ["mapper", ...BUILD_JOBS]) {
-    const definition = await guidance.definition(name);
-    expect({ name, task: definition?.tools.includes("task"), starts: definition?.starts }).toEqual({ name, task: true, starts: [name] });
+/** Shared session machinery every company agent and cast session holds (`4.01.md` §2.5). */
+const MACHINERY = ["window", "window_write", "say", "listen", "task", "delegate", "tool_search", "tool_use", "skill_load", "todo", "file_read", "file_write", "file_find"];
+
+/** Each company and cast definition's held tools (`4.01.md` §2.5). */
+const DECLARED: Record<string, string[]> = {
+  author: [...MACHINERY, "workflow", "write_reply", "reply_edit", "reply_release", "session", "gap_check", "story_query", "story_record", "cast_query"],
+  "co-writer": [...MACHINERY, "lore_search", "lore_read", "gap_check", "story_query", "story_record", "cast_query", "chat_read", "chat_search", "weather_read", "ask_author"],
+  gm: [...MACHINERY, "world_query", "world_search", "world_apply", "trial", "promises", "cast_query", "gap_check", "roll", "ruleset_read", "weather_read", "ask_author"],
+  "co-gm": [...MACHINERY, "world_query", "world_search", "world_apply", "trial", "promises", "cast_query", "gap_check", "roll", "ruleset_read", "weather_read", "ask_author"],
+  director: [...MACHINERY, "world_query", "world_search", "world_apply", "roll", "trial", "promises", "weather_read", "perceive", "cast_query", "gap_check", "session", "job_start", "ask_author"],
+  narrator: [...MACHINERY, "gap_check", "ask_author"],
+  editor: [...MACHINERY, "ask_author", "gap_check", "cast_query", "lore_read", "reply_edit"],
+  keeper: [...MACHINERY, "story_record", "story_query", "cast_update", "cast_query", "perceive", "chat_read", "world_query", "job_start", "ask_author"],
+  clerk: [...MACHINERY, "world_query", "world_search", "world_apply", "trial", "promises", "cast_query", "gap_check", "job_start", "ask_author"],
+  character: [...MACHINERY, "recall", "remember", "reflect", "dream", "mind_set", "relate", "self_read", "look", "ask_author"],
+  ensemble: [...MACHINERY, "recall", "remember", "reflect", "dream", "mind_set", "relate", "self_read", "look", "ask_author"],
+};
+
+test("every company and cast definition holds its exact fixed tools name for name", async () => {
+  for (const [name, tools] of Object.entries(DECLARED)) {
+    const def = await guidance.definition(name);
+    expect({ name, tools: [...(def?.tools ?? [])].sort() }).toEqual({ name, tools: [...tools].sort() });
   }
 });
 
-/** The tools the Author reaches with `tool_search` and `tool_use` and does not hold (plan 3.2.2.4 §2.1.1, with `chat_read`, `lore_read` and `world_query` gone to search first so that the list stays within the mark): none of their families is out of its reach. */
-const AUTHOR_SEARCHED = ["agent_message", "agent_drop", "job_start", "suggest", "chat_read", "lore_read", "world_query", "file_find", "chat_search", "lore_search", "archive_search", "web_search", "world_search", "roll", "revision_drop"];
-
-test("the reader holds no tool and starts nobody, and the Author's assistant holds no tool that writes to the player or starts another kind of agent", async () => {
-  const reader = await guidance.definition("reader");
-  expect({ tools: reader?.tools, starts: reader?.starts }).toEqual({ tools: [], starts: [] });
-  const assistant = await guidance.definition("author-assistant");
-  expect(assistant?.starts).toEqual(["author-assistant"]);
-  for (const tool of ["write_reply", "reply_release", "delegate", "agent_message", "job_start", "suggest"]) expect({ tool, held: assistant?.tools.includes(tool) }).toEqual({ tool, held: false });
-  // What it reads and records with is the Author's own, held or reached by search.
-  const author = await guidance.definition("author");
-  for (const tool of assistant?.tools ?? []) if (tool !== "ask_author") expect({ tool, authors: author?.tools.includes(tool) === true || AUTHOR_SEARCHED.includes(tool) }).toEqual({ tool, authors: true });
-});
-
-test("the Author's fixed tools, as RPH's loader reads them, are the twenty-four its turns use most, the reply's three and the company's speaking among them, name for name", async () => {
-  const fixed = [
-    "window", "window_write", "workflow", "say", "listen", "skill_load", "todo", "tool_search", "tool_use", "delegate", "task",
-    // The reply's three stay declared (the lead's ruling): a reply that cannot be released costs more than the tokens.
-    "write_reply", "reply_edit", "reply_release",
-    // The player's character's action carried out, and the Author's record of each turn written, in most turns (`TURN.md`, parts 6 and 9).
-    "world_apply", "story_record",
-    // Its own working files read and kept in every turn.
-    "gap_check", "prompt", "file_read", "file_write", "story_query", "cast_query", "perceive",
-    // The cast's family is out of its search, so the tool that writes a character's record is held, not reached by search.
-    "cast_update",
-  ];
-  expect(fixed).toHaveLength(24);
-  const author = await guidance.definition("author");
-  expect([...(author?.tools ?? [])].sort()).toEqual([...fixed].sort());
-  for (const tool of AUTHOR_SEARCHED) expect({ tool, held: author?.tools.includes(tool) }).toEqual({ tool, held: false });
-});
-
-test("every shipped definition but the Author's keeps the family `workflow` out of its reach", async () => {
+test("only the Author holds `workflow` (while `_all/tools.yml` keeps the `workflow` family out of search), and `editor` holds `reply_edit` while keeping `reply` out of reach", async () => {
   for (const name of ALL) {
     const definition = await guidance.definition(name);
     const holds = definition?.tools.includes("workflow") === true;
-    expect({ name, holds, kept: definition?.outOfReach.includes("workflow") }).toEqual({ name, holds: name === "author", kept: name !== "author" });
+    expect({ name, holds, kept: definition?.outOfReach.includes("workflow") }).toEqual({ name, holds: name === "author", kept: true });
   }
-});
-
-test("the editor holds `reply_edit` by name, though its family `reply` is kept out of what its search finds, and the author-assistant, whose draft reading is the editor's now, holds it no more", async () => {
   const editor = await guidance.definition("editor");
   expect({ held: editor?.tools.includes("reply_edit"), kept: editor?.outOfReach.includes("reply") }).toEqual({ held: true, kept: true });
-  expect((await guidance.definition("author-assistant"))?.tools).not.toContain("reply_edit");
-  expect(await guidance.problems()).toEqual([]);
+  const coWriter = await guidance.definition("co-writer");
+  expect(coWriter?.tools).not.toContain("reply_release");
+  expect(coWriter?.tools).not.toContain("write_reply");
 });
 
-test("the Author's search finds no character's own tool, nor the mapper's or the indexer's writer", async () => {
+test("the Author's search finds no character's own tool, nor the indexer's writer", async () => {
   const author = await guidance.definition("author");
   const kept = [RECALL, REMEMBER, REFLECT, DREAM, MIND_SET, RELATE, SELF_READ, LORE_INDEX_WRITE].map((tool) => ({ name: tool.name, family: tool.family }));
-  // The mapper's writer is RPH's, of its family `prompt`.
-  kept.push({ name: "prompt_map_write", family: "prompt" });
   for (const tool of kept) expect({ tool: tool.name, held: author?.tools.includes(tool.name), kept: author?.outOfReach.includes(tool.family) }).toEqual({ tool: tool.name, held: false, kept: true });
 });
 
-/** A character's own tools, and those it speaks and writes in a window with: all a character's session or a group's holds (plan 3.2.2.4 §2.1.1). */
-const CAST_OWN = ["recall", "remember", "reflect", "dream", "mind_set", "relate", "self_read", "ask_author", "say", "listen", "skill_load", "window", "window_write", "task", "file_read", "file_write", "file_find"];
-
-/** The fixed tools of the company's definitions, name for name (plan 3.2.2.4 §2.1.1, with what off-screen life asks of the GM and its assistant). */
-const DECLARED: Record<string, string[]> = {
-  gm: ["say", "listen", "window", "window_write", "delegate", "task", "job_start", "world_query", "world_search", "world_apply", "roll", "ruleset_read", "cast_query", "perceive", "gap_check", "skill_load", "todo", "tool_search", "tool_use"],
-  "gm-assistant": ["say", "listen", "window", "window_write", "ask_author", "world_query", "world_apply", "roll", "ruleset_read", "perceive", "cast_query", "cast_update", "skill_load", "tool_search", "tool_use"],
-  director: ["say", "listen", "window", "window_write", "story_query", "story_record", "cast_query", "chat_read", "skill_load", "tool_search", "tool_use"],
-  editor: ["window", "reply_edit", "skill_load"],
-  keeper: ["say", "listen", "window", "window_write", "task", "story_record", "story_query", "cast_update", "cast_query", "perceive", "chat_read", "world_query", "skill_load", "tool_search", "tool_use"],
-  narrator: ["skill_load", "window", "ask_author"],
-  character: CAST_OWN,
-  ensemble: CAST_OWN,
-};
-
-test("the company's definitions hold their fixed tools name for name", async () => {
-  for (const [name, tools] of Object.entries(DECLARED)) expect({ name, tools: [...((await guidance.definition(name))?.tools ?? [])].sort() }).toEqual({ name, tools: [...tools].sort() });
-});
-
-test("every definition but the Assistant's keeps the Assistant's revisions out of reach; the cast keeps a revision's own tool out too, and the Author reaches it", async () => {
-  for (const name of ALL) {
+test("every company definition keeps all 27 Assistant desk families out of reach, while the Assistant opens them", async () => {
+  for (const name of [...COMPANY_HEADS, ...COMPANY_STAFF, ...CAST, ...BUILD_JOBS]) {
     const out = (await guidance.definition(name))?.outOfReach ?? [];
-    expect({ name, revisions: out.includes("revisions"), revise: out.includes("revise") }).toEqual({ name, revisions: name !== "assistant", revise: name === "character" || name === "ensemble" || name === "assistant" });
+    expect({ name, settings: out.includes("settings"), revisions: out.includes("revisions"), yourfiles: out.includes("yourfiles") }).toEqual({ name, settings: true, revisions: true, yourfiles: true });
   }
+  const assistant = await guidance.definition("assistant");
+  expect(assistant?.outOfReach).not.toContain("settings");
+  expect(assistant?.outOfReach).not.toContain("revisions");
+  expect(assistant?.outOfReach).not.toContain("yourfiles");
+  expect(assistant?.tools).toEqual(expect.arrayContaining(["docs_search", "docs_read"]));
 });
 
 /** What a head is handed of its own area, and the windows of the heads and of a turn's planning: none of them is a character's to know. */
-const HEADS_ONLY = ["cast:stage", "offscreen:due", "world:since", "story:since", "turn:since", "chat:since", "turn:revised", "turn:lived", "world:due", "briefing", "window:"];
+const HEADS_ONLY = ["cast:stage", "offscreen:due", "world:since", "story:since", "turn:since", "chat:since", "turn:revised", "turn:lived", "world:due", "briefing", "turn:start", "turn:owed", "turn:staged", "window:"];
 
-test("what a character may know holds in its definition and a group's: no head's view or window is handed to either, each holds a character's own tools and no search, and each speaks only to the Author, the GM, the keeper, the windows of a played scene and, for a group, the session of a member made a principal", () => {
-  for (const name of ["character", "ensemble"]) {
-    const header = split(SHIPPED.get(`.agents/${name}.md`) ?? "").header ?? {};
-    const purposes = Object.values((header.purposes ?? {}) as Record<string, string[]>).flat();
-    const handed = [...((header.given ?? []) as string[]), ...((header.opening ?? []) as string[]), ...purposes];
-    expect({ name, heads: handed.filter((item) => HEADS_ONLY.some((view) => item.includes(view))) }).toEqual({ name, heads: [] });
-    expect({ name, others: ((header.tools ?? []) as string[]).filter((tool) => !CAST_OWN.includes(tool)) }).toEqual({ name, others: [] });
-    expect({ name, speaks: ((header.speaks ?? []) as string[]).filter((to) => !["@author", "@gm", "@keeper", "@character:*", "campfire", "campfire/*", "offscreen/*"].includes(to)) }).toEqual({ name, speaks: [] });
+test("what a character may know holds in `character` and `ensemble`: no head's view or window is handed to either in any scenario", async () => {
+  for (const name of ["character", "ensemble"] as const) {
+    const contextText = (SHIPPED.get(`.agents/_tier.cast/context.yml`) ?? "") + "\n" + (SHIPPED.get(`.agents/${name}/context.yml`) ?? "");
+    for (const forbidden of HEADS_ONLY) {
+      expect({ name, forbidden, found: contextText.includes(forbidden) }).toEqual({ name, forbidden, found: false });
+    }
+    // Cast sessions hold only their own cast tools plus session machinery (no search of world/story/lore/chat).
+    const def = await guidance.definition(name);
+    expect(def?.tools).not.toContain("gap_check");
+    expect(def?.tools).not.toContain("world_query");
+    expect(def?.tools).not.toContain("story_query");
+    expect(def?.tools).not.toContain("lore_search");
   }
 });
 
-test("every shipped definition says whom its agents speak to, and none speaks to the player", () => {
-  for (const name of ALL) {
-    const speaks = split(SHIPPED.get(`.agents/${name}.md`) ?? "").header?.speaks;
-    expect({ name, listed: Array.isArray(speaks), player: Array.isArray(speaks) && (speaks as string[]).some((to) => to.startsWith("@player")) }).toEqual({ name, listed: true, player: false });
-  }
+test("life off stage belongs to the Director (`offscreen:due`, `table` skill whole for `referee` and `offscreen`, and `offscreen.atOnce: 1` in `RPE-global.yml`)", async () => {
+  const director = await guidance.definition("director");
+  expect(director?.given).toEqual(expect.arrayContaining(["offscreen:due", "chat:since", "cast:stage(role)", "window:director/tables"]));
+  const offscreen = await guidance.definition("director", { ways: ["job"], purpose: "offscreen" });
+  expect(offscreen?.given).toEqual(expect.arrayContaining(["offscreen:due", "world:spot"]));
+  expect(SHIPPED.get(".agents/director/skills.yml")).toContain('table: "always"');
+  expect(SHIPPED.get("RPE-global.yml")).toContain("offscreen:\n  atOnce: 1");
 });
 
-test("the GM is handed who is due off stage and lists the skills of off-screen life and realities; its assistant started for an off-screen scene is handed the same, and one job of it runs at once as shipped", () => {
-  const gm = split(SHIPPED.get(".agents/gm.md") ?? "").header ?? {};
-  expect(gm.given).toEqual(expect.arrayContaining(["offscreen:due", "world:since", "chat:since", "cast:stage(role)"]));
-  const skills = (gm.skills ?? {}) as Record<string, string>;
-  expect({ offscreen: skills.offscreen ?? skills["*"], realities: skills.realities ?? skills["*"], campfire: skills.campfire ?? skills["*"] }).toEqual({ offscreen: "listed", realities: "listed", campfire: "listed" });
-  const helper = split(SHIPPED.get(".agents/gm-assistant.md") ?? "").header ?? {};
-  expect((helper.purposes as Record<string, string[]>).offscreen).toContain("offscreen:due");
-  expect(SHIPPED.get("RPE-global.yml")).toContain("agents: { gm-assistant: { jobs: { atOnce: 1 } } }");
-});
-
-test("every rule that reminds of a D.2 behaviour, examples included, names that behaviour's home in `needs:`; one that reminds of none names none", () => {
+test("every example rule names its home in `needs:`, or none where it reminds of none", () => {
   const needs: Record<string, string | null> = {
     ".rules/examples/memory-nudge.md": "perceptions",
-    ".rules/examples/no-player-voice.md": "ALL-AGENTS",
+    ".rules/examples/no-player-voice.md": "skills/player-agency",
     ".rules/examples/scene-too-long.md": "TURN",
     ".rules/examples/intent-missing.md": "TURN",
     ".rules/examples/turn-unrecorded.md": "TURN",

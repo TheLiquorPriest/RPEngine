@@ -1,0 +1,49 @@
+# Context layout for the Narrator (`4.01-context.md`, sections 2.8 and 2.10).
+# Inherits head compaction nets and `for.tidy` from `_tier.head/context.yml`.
+# Preset instructions and style, newest messages and `reply:part` stand whole; the rest of the prompt stands as lines.
+
+reads:
+  ALL-AGENTS: "on"
+  rules: "on"
+  AGENTS: "on"
+  WRITING: "on"
+
+given:
+  "prompt:kind(instructions)": "on"
+  "prompt:kind(style)": "on"
+  "chat:since": "on"
+  "reply:part": "on"
+  "prompt:kind(lore)": "at-hand"
+  "prompt:kind(character)": "at-hand"
+  "prompt:kind(persona)": "at-hand"
+  "prompt:kind(world)": "at-hand"
+  "prompt:kind(note)": "at-hand"
+  "prompt:kind(history)": "at-hand"
+  brief: "on"
+
+as:
+  # Standing session woken by words with no purpose named receives only the words (`4.01-context.md`, section 2.10).
+  session:
+    given:
+      "*": "off"
+  # Parallel narrator session (`reply.partsAtOnce > 1`) or helper call inherits general part context.
+  helper:
+    prompt:
+      system-prompt: "on"
+
+for:
+  # Writing a part of the reply (`write_reply`): lays preset contract, recent voice, `reply:part`, rest at hand, and brief.
+  part:
+    given:
+      "*": "off"
+      "prompt:kind(instructions)": "on"
+      "prompt:kind(style)": "on"
+      "chat:since": "on"
+      "reply:part": "on"
+      "prompt:kind(lore)": "at-hand"
+      "prompt:kind(character)": "at-hand"
+      "prompt:kind(persona)": "at-hand"
+      "prompt:kind(world)": "at-hand"
+      "prompt:kind(note)": "at-hand"
+      "prompt:kind(history)": "at-hand"
+      brief: "on"

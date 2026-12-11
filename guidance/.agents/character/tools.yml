@@ -1,0 +1,4 @@
+# Tool reach for a principal character (`4.01.md`, section 2.5).
+# Inherits full session machinery, the nine person-bound tools (`recall`, `remember`, `reflect`,
+# `dream`, `mind_set`, `relate`, `self_read`, `look`, `ask_author`), and `"*": "off"` from
+# `_tier.cast/tools.yml`, keeping all world, story, lore-index, chat, `gap_check` and non-self reads out of reach.

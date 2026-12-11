@@ -1,0 +1,8 @@
+# The Co-GM (`gm-assistant` renamed): staff of Simulation (`4.01.md`, section 3; D109).
+description: "The GM's second: handles one ruling, builds one table's room, or delivers one Promise a beat stands on, by the GM's rules and dice."
+tier: "staff"
+lane: "gm"
+# One-off helper started by the GM; tables and life off stage belong to the director's referees now.
+standing: false
+hearsAtWork: false
+enabled: true

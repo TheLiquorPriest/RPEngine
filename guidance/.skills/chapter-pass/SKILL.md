@@ -1,10 +1,10 @@
 ---
 name: chapter-pass
-description: How to close a chapter. Its summary and the corrections of the record, which are the keeper's; a reread of the timeline against the premise, the arcs and what the player enjoys, which is the director's. It is long work, so it runs as jobs.
+description: How to close a chapter. Its summary and the corrections of the record, which are the keeper's; a reread of the timeline against the premise, the arcs and what the player enjoys, which is the Co-writer's. It is long work, so it runs as jobs.
 ---
 # Closing a chapter
 
-A chapter's summary stands for its scenes once even their summaries are too many to show. This pass is also the one time the story is read whole. When the Author says a chapter has turned, the keeper starts a job for the summary and the corrections (parts 1 and 3), and the director does the reread (part 2), as a job of its own where it is long: the record is the keeper's, and the story's shape the director's.
+A chapter's summary stands for its scenes once even their summaries are too many to show. This pass is also the one time the story is read whole. When the Author says a chapter has turned, the keeper starts a job for the summary and the corrections (parts 1 and 3), and the Co-writer does the reread (part 2), as a job of its own where it is long: the record is the keeper's, and the story's shape the Co-writer's.
 
 ## 1. The summary
 

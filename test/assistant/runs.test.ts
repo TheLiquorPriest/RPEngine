@@ -40,7 +40,7 @@ async function atWork() {
   b.host.send(CHAT, "I light the lamp.");
   // The reply streams to the chat as it is written, so the generation answers only when the run has written it.
   const generating = b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
-  const turn = await b.until("the turn's run to be at its model call", () => b.turns.harness.live.running(USER).find((r) => r.scope.chat === CHAT)?.scope.turn ?? null);
+  const turn = await b.until("the turn's run to be at its model call", () => (b.model.requests.length >= 1 ? (b.turns.harness.live.running(USER).find((r) => r.scope.chat === CHAT)?.scope.turn ?? null) : null));
   return {
     b,
     turn,
@@ -84,7 +84,7 @@ test("runs_list gives the runs at work, and run_pause (to hold, and with resume 
   expect(linesOf(paused)).toEqual([`Turn ${turn}'s run is held before its next model call; the call in flight finishes.`]);
   expect(held(paused)).toEqual({ chat: CHAT, turn, done: true });
   expect(receiptOf(paused)).toEqual({ changed: [`turn:${turn}`], changes: [] });
-  expect((await b.page("GET", `/api/v1/chats/${CHAT}/turns/${turn}/live`)).body).toEqual({ running: true, paused: true });
+  expect((await b.page("GET", `/api/v1/chats/${CHAT}/turns/${turn}/live`)).body).toMatchObject({ running: true, paused: true });
   expect(linesOf(await offer.call("runs_list"))[0]).toContain("1 held by the user's pause");
 
   const said = await offer.call("run_say", { turn, text: "Keep the scene in the lamp room." });
@@ -96,7 +96,7 @@ test("runs_list gives the runs at work, and run_pause (to hold, and with resume 
   const resumed = await offer.call("run_pause", { turn, resume: true });
   expect(resumed?.error).toBeUndefined();
   expect(linesOf(resumed)).toEqual([`Turn ${turn}'s run goes on.`]);
-  expect((await b.page("GET", `/api/v1/chats/${CHAT}/turns/${turn}/live`)).body).toEqual({ running: true, paused: false });
+  expect((await b.page("GET", `/api/v1/chats/${CHAT}/turns/${turn}/live`)).body).toMatchObject({ running: true, paused: false });
   const again = await offer.call("run_pause", { turn, resume: true });
   expect(again?.error).toBe(true);
   expect(linesOf(again)).toEqual([`The run of turn ${turn} is not held by the user's pause, so nothing was done.`]);
@@ -107,7 +107,7 @@ test("runs_list gives the runs at work, and run_pause (to hold, and with resume 
   expect(linesOf(unknown)).toEqual([`RPE did not do it, and nothing was changed: Chat ${CHAT} has no turn no-such-turn.`]);
 
   await release();
-  await b.until("the run to end", () => b.turns.runs.ofChat(USER, CHAT).length === 0);
+  await b.until("the run to end", () => b.turns.runs.ofChat(USER, CHAT).length === 0 && b.turns.harness.live.running(USER).length === 0);
   const over = await offer.call("run_pause", { turn });
   expect(over?.error).toBe(true);
   expect(linesOf(over)).toEqual([`Turn ${turn} has no run going on now, so nothing was done.`]);

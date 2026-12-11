@@ -4177,3 +4177,130 @@ index a5dd5a1db98b8917be3005327971577b09b3554b..dc6b99d5b9d898a3dc38338b190a926e
                  if (context.abortSignal?.aborted)
                      throw new Error("Operation aborted");
                  const finalContent = bom + restoreLineEndings(newContent, originalEnding);
+diff --git a/dist/env/node-watch.js b/dist/env/node-watch.js
+index 28592e9..1336d74 100644
+--- a/dist/env/node-watch.js
++++ b/dist/env/node-watch.js
+@@ -1,15 +1,15 @@
+ import { createHash } from "node:crypto";
+-import { watch as fsWatch } from "node:fs";
++import { lstatSync, watch as fsWatch } from "node:fs";
+ import { lstat, readdir, readFile, stat, statfs } from "node:fs/promises";
+ import { dirname, relative, sep } from "node:path";
+ import { FileError } from "./index.js";
+ const DEBOUNCE_MS = 50;
+ /**
+  * On macOS, `fs.watch` returns before libuv's FSEvents stream is live, and changes in between are never reported
+- * (about 2% of changes made right after the call, none after 100 ms). A rescan this long after installing watchers
+- * catches them.
++ * (about 2% of changes made right after the call, none after 100 ms; longer under heavy parallel load). Multi-step
++ * rescans after installing watchers catch them.
+  */
+-const FSEVENTS_SETTLE_MS = 500;
++const FSEVENTS_SETTLE_DELAYS_MS = [150, 500, 1500];
+ const DEFAULT_POLL_MS = 2000;
+ const DEFAULT_MAX_DIRECTORIES = 10_000;
+ /** The one `overflow` change; it carries nothing else. */
+@@ -98,7 +98,7 @@ export class NodeFileWatcher {
+     #mode;
+     #snapshot = new Map();
+     #timer;
+-    #settleTimer;
++    #settleTimers = new Set();
+     #running;
+     #dirty = false;
+     #stopped = false;
+@@ -149,8 +149,7 @@ export class NodeFileWatcher {
+         this.#stopped = true;
+         clearTimeout(this.#timer);
+         this.#timer = undefined;
+-        clearTimeout(this.#settleTimer);
+-        this.#settleTimer = undefined;
++        this.#clearSettleTimers();
+         for (const { watcher } of this.#watchers.values())
+             watcher.close();
+         this.#watchers.clear();
+@@ -181,14 +180,23 @@ export class NodeFileWatcher {
+             void this.#flush();
+         }, DEBOUNCE_MS);
+     }
++    #clearSettleTimers() {
++        for (const timer of this.#settleTimers)
++            clearTimeout(timer);
++        this.#settleTimers.clear();
++    }
+     #scheduleSettle() {
+         if (this.#stopped)
+             return;
+-        clearTimeout(this.#settleTimer);
+-        this.#settleTimer = setTimeout(() => {
+-            this.#settleTimer = undefined;
+-            void this.#flush();
+-        }, FSEVENTS_SETTLE_MS);
++        this.#clearSettleTimers();
++        for (const delay of FSEVENTS_SETTLE_DELAYS_MS) {
++            const timer = setTimeout(() => {
++                this.#settleTimers.delete(timer);
++                void this.#flush();
++            }, delay);
++            timer.unref?.();
++            this.#settleTimers.add(timer);
++        }
+     }
+     #flush() {
+         if (this.#running !== undefined) {
+@@ -432,6 +440,7 @@ export class NodeFileWatcher {
+         this.#deliver(OVERFLOW);
+         clearTimeout(this.#timer);
+         this.#timer = undefined;
++        this.#clearSettleTimers();
+         this.#schedulePoll();
+     }
+     #onEvent(directory, filename) {
+@@ -442,9 +451,45 @@ export class NodeFileWatcher {
+         const relevant = this.#inScope(path);
+         if (relevant)
+             this.#events.add(this.#reported(path));
+-        if (relevant || filename === undefined)
++        if (relevant || filename === undefined || this.#ancestorMoved(directory))
+             this.#scheduleFlush();
+     }
++    /** Whether `directory` or the immediate child step toward a target below it appeared, vanished, or changed identity. */
++    #ancestorMoved(directory) {
++        if (!this.#targets.some((target) => isWithin(target.path, directory)))
++            return false;
++        const prevDir = this.#snapshot.get(directory);
++        let curDir;
++        try {
++            curDir = lstatSync(directory);
++        }
++        catch {
++            curDir = undefined;
++        }
++        if ((curDir !== undefined) !== (prevDir !== undefined) ||
++            (curDir !== undefined && prevDir !== undefined && (curDir.dev !== prevDir.dev || curDir.ino !== prevDir.ino))) {
++            return true;
++        }
++        for (const target of this.#targets) {
++            if (directory === target.path || !isWithin(target.path, directory))
++                continue;
++            const step = relative(directory, target.path).split(sep)[0];
++            const child = `${directory.endsWith(sep) ? directory : directory + sep}${step}`;
++            const prevChild = this.#snapshot.get(child);
++            let curChild;
++            try {
++                curChild = lstatSync(child);
++            }
++            catch {
++                curChild = undefined;
++            }
++            if ((curChild !== undefined) !== (prevChild !== undefined) ||
++                (curChild !== undefined && prevChild !== undefined && (curChild.dev !== prevChild.dev || curChild.ino !== prevChild.ino))) {
++                return true;
++            }
++        }
++        return false;
++    }
+     /** The file a target links to changed: report the target. */
+     #onLinkedFileEvent(target) {
+         if (this.#stopped)

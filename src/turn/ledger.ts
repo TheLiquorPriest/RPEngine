@@ -600,11 +600,10 @@ export function promisesOfTurn(store: Store, user: string, chat: string, turn: s
       });
     }
 
-    // Reconcile change-detected promises against head state (delivered if cleared at head or struck).
+    // Reconcile fold-backed promises against head state (delivered if cleared at head or struck).
     for (const [ref, p] of byRef) {
-      if (!isLiveAtHead(ref)) {
-        p.delivered = true;
-      } else if (!Object.hasOwn(headPromises, ref)) {
+      if (!Object.hasOwn(turnPromises, ref)) continue;
+      if (!isLiveAtHead(ref) || !Object.hasOwn(headPromises, ref)) {
         p.delivered = true;
       } else {
         const hm = headPromises[ref];
@@ -1846,7 +1845,10 @@ export class TurnLedgerStore {
 
     if (event.kind === "stretch_began") {
       const cause = event.stretch.cause;
-      const wokenBy = "owner" in cause ? "owner" : (this.#runRoot.get(cause.run) ?? cause.run);
+      if (!("owner" in cause) && agent?.tier === "top" && !this.#runRoot.has(cause.run)) {
+        this.#runRoot.set(cause.run, agent.key ?? agent.definition ?? agent.id);
+      }
+      const wokenBy = "owner" in cause ? "owner" : (agent?.tier === "top" ? "user" : (this.#runRoot.get(cause.run) ?? cause.run));
       this.#pendingStretch.set(record.run, { wokenBy, key: event.stretch.key, turn: event.stretch.turn });
       if (agent !== undefined) {
         void this.#queue((db) => {

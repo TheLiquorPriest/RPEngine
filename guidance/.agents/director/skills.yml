@@ -1,0 +1,28 @@
+# Skill standing for the Director and its referees (`4.01-context.md`, section 2.10; `_all` sets `"*": "off"`).
+
+skills:
+  # Table and off-stage play skills, plus ruleset/map briefs and world/scene skills for ruling tables.
+  table: "listed"
+  offscreen: "listed"
+  ruleset-and-sheets: "brief"
+  places-and-maps: "brief"
+  casting: "listed"
+  combat: "listed"
+  economy: "listed"
+  groups: "listed"
+  items-and-wardrobe: "listed"
+  quests: "listed"
+  time: "listed"
+  vehicles: "listed"
+  weather: "listed"
+  scene-craft: "listed"
+  player-agency: "listed"
+
+for:
+  # Referees on stage and off stage receive the `table` skill whole (`4.01-context.md`, section 2.10; `director/referee.md`).
+  referee:
+    skills:
+      table: "always"
+  offscreen:
+    skills:
+      table: "always"

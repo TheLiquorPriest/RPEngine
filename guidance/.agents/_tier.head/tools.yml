@@ -1,0 +1,22 @@
+# Full session machinery shared by every lane head (`4.01.md`, section 2.5).
+# Each head holds its session tools from its first call alongside its lane's own tools.
+
+tools:
+  # Windows, speech, helpers, tool search, skills, todos and own working files.
+  window: "held"
+  window_write: "held"
+  say: "held"
+  listen: "held"
+  task: "held"
+  delegate: "held"
+  tool_search: "held"
+  tool_use: "held"
+  skill_load: "held"
+  todo: "held"
+  file_read: "held"
+  file_write: "held"
+  file_find: "held"
+
+families:
+  # Reply-window tools belong to the Author; lent editing is named explicitly where permitted.
+  reply: "out"

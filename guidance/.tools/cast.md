@@ -1,5 +1,5 @@
 ---
-description: How the tools of the cast are called - cast_query, cast_update and perceive, and a character's own recall, remember, reflect, dream, mind_set, relate and self_read. It says how to call them, not when. Delete this file and an agent that holds one of them is given no such guide.
+description: How the tools of the cast are called - cast_query, cast_update and perceive, and a character's own recall, remember, reflect, dream, mind_set, relate, self_read and look. It says how to call them, not when. Delete this file and an agent that holds one of them is given no such guide.
 ---
 cast_query reads a character's record as it stands on this turn's path: `who` by name or id (leave it out for who is in the cast), `part` one of sources, base, casting, growth, mind, relationships, knowledge, history, perceptions or away, and `with`, `words`, `history` and `skip` to narrow it.
 
@@ -24,3 +24,14 @@ self_read reads a character's own record, for the agent that plays it: `part` on
     self_read {"part": "perceptions", "day": "Sat 1 Mar 2031", "how": "gist"}
     self_read {"part": "perceptions", "id": "p-4", "to": "p-9"}
     self_read {"part": "imported", "name": "core.md"}
+
+With `known_about`, cast_query answers what the people named have already said and learned of one matter. With `table`, perceive records a whole table in one call, as it closes; with `landed`, after a reply, it tells the people of a window what landed otherwise than they played it.
+
+    cast_query {"who": ["Bram", "Wren"], "known_about": "the letter with the reeve's seal"}
+    perceive {"table": "play/kitchen"}
+    perceive {"landed": [{"line": "I never said I would stay.", "text": "What you said came out quieter than you meant it, and she heard it."}]}
+
+look is a person's own: it shows where they are, who is there and what is at hand, as they can see it; `at` looks closer at one of them. self_read with `part` lived gives back what reached them in a `scene`, a `day` or a `turn`, as it reached them.
+
+    look {"at": "the letter on the bar"}
+    self_read {"part": "lived", "scene": "s-12"}

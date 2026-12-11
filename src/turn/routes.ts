@@ -95,7 +95,7 @@ function spent(runs: readonly RunRecord[], pieceCalls: readonly PieceCallUsage[]
   const sum: Usage = { ...NO_USAGE };
   const ownRuns = new Set<string>();
   for (const { traceRun, usage } of runs) {
-    if (traceRun !== null) ownRuns.add(traceRun);
+    if (traceRun !== null && usage !== null && usage.calls > 0) ownRuns.add(traceRun);
     if (usage === null) continue;
     addUsage(sum, usage);
   }
@@ -285,7 +285,7 @@ export function turnOps(deps: TurnRoutesDeps) {
     const under = playedUnder(r.turn, all);
     const kept = under.flatMap((each) => weighed.get(each) ?? []);
     const pieces = under.flatMap((each) => pieceCalls.get(each) ?? []);
-    const ownRuns = new Set(all.flatMap((run) => (run.traceRun === null ? [] : [run.traceRun])));
+    const ownRuns = new Set(all.flatMap((run) => (run.traceRun !== null && run.usage !== null && run.usage.calls > 0 ? [run.traceRun] : [])));
     const preBuildUsage = all.some((run) => run.usage !== null && run.usageCostKnown === false) || pieces.some((c) => !ownRuns.has(c.run) && !c.costKnown);
     const byJob = new Map<string, number>();
     for (const each of kept) for (const [job, weighs] of each.jobs) byJob.set(job, (byJob.get(job) ?? 0) + weighs);
@@ -713,11 +713,11 @@ export function turnRoutes(deps: TurnRoutesDeps) {
       reply: improvisedActionReply,
       joined: true,
       handle: async ({ user, params, body }) => {
-        const id = Number(params.id);
-        if (!Number.isInteger(id) || id < 0) throw new RouteError(400, `Invalid improvised item id ${params.id}.`);
         const store = turns.store.user(user);
         const turnId = params.turn === "-" ? "" : params.turn;
         if (turnId !== "" && store.turn(turnId)?.chat === params.chat) notJoined(user, params.chat, turnId);
+        const id = Number(params.id);
+        if (!Number.isInteger(id) || id < 0) throw new RouteError(400, `Invalid improvised item id ${params.id}.`);
         const result = await turns.improvised.act(user, params.chat, turnId, id, {
           action: body.action,
           ...(body.name !== undefined ? { name: body.name } : {}),
@@ -738,8 +738,10 @@ export function turnRoutes(deps: TurnRoutesDeps) {
       does: "Answers a person's objection when `cast.objections` is `ask`: keeps it as theirs (`keep`) or asks the Co-writer to have that part written again (`revise`).",
       body: objectionActionAsk,
       reply: objectionActionReply,
+      joined: true,
       handle: async ({ user, params, body }) => {
         const turnId = params.turn === "-" ? "" : params.turn;
+        if (turnId !== "" && turns.store.user(user).turn(turnId)?.chat === params.chat) notJoined(user, params.chat, turnId);
         const resolved = await turns.ledger.resolveObjection(user, params.chat, turnId, params.id, body.action);
         if (resolved === null) throw new RouteError(404, `No objection ${params.id} was found on chat ${params.chat}.`);
         return { id: resolved.id, who: resolved.who, words: resolved.words, status: resolved.status };

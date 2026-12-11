@@ -1,0 +1,4 @@
+# Runtime settings for the Editor (inheriting `connection` and `toolsAs` from `_all/config.yml`).
+
+# High effort for reading drafts carefully against voice, people, lore and form.
+effort: "high"

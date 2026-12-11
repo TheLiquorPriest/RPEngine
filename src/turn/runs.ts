@@ -10,6 +10,15 @@ import type { Database } from "bun:sqlite";
 import type { CallFailureKind, LimitHit, ReplyError, RunOutcome, RunStatus, TraceRecord, TurnKind, Usage, UsageCost } from "rp-harness/contract";
 import type { Writes } from "./kv";
 
+/** Picks the richer of two usage summaries for the same run, preserving `cost` when a standing-lead `outcome.usage` omits it while `run_ended` carried it. */
+export function bestUsage(current: Usage | null | undefined, incoming: Usage): Usage {
+  if (current === null || current === undefined) return incoming;
+  if (current.cost !== undefined && incoming.cost === undefined) {
+    return current.calls >= incoming.calls ? current : { ...incoming, cost: current.cost };
+  }
+  return incoming.calls >= current.calls ? incoming : current;
+}
+
 /** Where a run stands: going on, or how it ended. */
 export type RunState = RunStatus | "running";
 
@@ -80,6 +89,8 @@ export interface RunRecord {
   id: string;
   /** RPH's own id for the run, which its trace records and streaming text carry as their `run`; null until its first record. */
   traceRun: string | null;
+  /** The lead definition name this run started on, kept in memory so `started()` matches a standing lead's `run_started { run: "stretch" }` without confusing it with another standing session. */
+  lead?: string | null;
   user: string;
   /** The turn the run is one of: for a continue, its held turn until Lumiverse's end decides its turn, then that turn (`held`). */
   turn: string;
@@ -502,6 +513,43 @@ export class Runs {
     await this.writes.run((into) => this.put(into, copy), label);
   }
 
+  /** Updates a standing lead run's usage row once its post-release stretch finishes (`run_ended`), where `answer()` resolved earlier with empty usage. */
+  recordUsage(r: RunRecord): void {
+    const { usage } = r;
+    if (usage === null || usage.calls <= 0) return;
+    const copy: Usage = { ...usage, ...(usage.cost !== undefined ? { cost: { ...usage.cost } } : {}), ...(usage.estimated !== undefined ? { estimated: { ...usage.estimated } } : {}) };
+    const lookups = { ...r.lookups };
+    void this.writes
+      .run(
+        (into) => {
+          into.run(
+            `INSERT OR REPLACE INTO usage (user, run, turn, chat, at, calls, input, cache_read, cache_write, output, reasoning, lore_searches, lore_reads, image_output, cost, estimated, cost_known) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+              r.user,
+              r.id,
+              r.turn,
+              r.chat,
+              r.ended ?? r.received,
+              copy.calls,
+              copy.input,
+              copy.cacheRead,
+              copy.cacheWrite,
+              copy.output,
+              copy.reasoning ?? null,
+              lookups.searches,
+              lookups.reads,
+              copy.imageOutput ?? 0,
+              copy.cost === undefined ? null : JSON.stringify(copy.cost),
+              copy.estimated === undefined ? null : JSON.stringify(copy.estimated),
+              1,
+            ],
+          );
+        },
+        "recording run usage",
+      )
+      .catch(() => undefined);
+  }
+
   /** A run going on now joins the ones held in memory. */
   hold(run: Run): void {
     this.#running.set(key(run.user, run.turn), run);
@@ -530,12 +578,15 @@ export class Runs {
     await Promise.allSettled([...this.#running.values()].map((r) => r.over));
   }
 
-  /** A turn's run began in RPH: the run of the turn going on now takes RPH's own id for it, from the run's `run_started` (a job's is none of RPE's runs). */
+  /** A turn's run began in RPH: the run of the turn going on now takes RPH's own id for it, from the lead's `run_started` (either `run: "turn"` or a standing lead's `run: "stretch"`; another session's or a job's is none of RPE's runs). */
   started(record: TraceRecord): void {
     const turn = record.scope.turn;
-    if (record.event.kind !== "run_started" || record.event.run !== "turn" || turn === undefined) return;
+    if (record.event.kind !== "run_started" || turn === undefined) return;
     const run = this.running(record.scope.user, turn);
-    if (run !== undefined) run.traceRun = record.run;
+    if (run === undefined) return;
+    if (record.event.run === "turn" || (record.event.run === "stretch" && run.traceRun === null && (run.lead == null || record.event.lead === run.lead))) {
+      run.traceRun = record.run;
+    }
   }
 
   /** A turn's run as it stands: the one going on now, else its latest as kept. */

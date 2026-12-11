@@ -1,0 +1,20 @@
+# Context layout for the Editor (`4.01-context.md`, sections 2.8 and 2.10; `editor/system-prompt.md`).
+
+reads:
+  ALL-AGENTS: "on"
+  rules: "on"
+  AGENTS: "on"
+  WRITING: "on"
+
+given:
+  # Outline, draft as it stands, preset style, and the draft's tables/people via `reply:part`.
+  "window:outline": "on"
+  "reply:*": "on"
+  "prompt:kind(style)": "on"
+  "reply:part": "on"
+
+as:
+  # Started as a helper for one draft review.
+  helper:
+    prompt:
+      system-prompt: "on"

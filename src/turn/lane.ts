@@ -1286,6 +1286,25 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       };
       return {
         all: async (scope: RunScope) => {
+          // Inspection scopes (`NO_SESSION`, used by `problems()` and the Agents/Files pages, never an agent run)
+          // expose the union of all tools RPE can offer across chat runs, Assistant talks, and Build jobs so every
+          // shipped definition's `tools.yml` (company, Assistant, and Build) validates cleanly with zero false warnings.
+          if (scope.session === NO_SESSION) {
+            const seen = new Set<string>();
+            const push = (into: HostTool[], list: readonly HostTool[]): void => {
+              for (const tool of list) {
+                if (seen.has(tool.name)) continue;
+                seen.add(tool.name);
+                into.push(tool);
+              }
+            };
+            const inspected: HostTool[] = [];
+            if (scope.chat !== undefined) push(inspected, await hostTools(joined(scope)));
+            push(inspected, await turnReadTools(assistant, scope, files));
+            push(inspected, await assistantTools(assistant, scope, files));
+            push(inspected, (await options.jobTools?.give({ user: scope.user, session: scope.session })) ?? []);
+            return inspected;
+          }
           const reach = await reaches(scope);
           const families = reach ? await assistantTools(assistant, scope, files) : scope.chat !== undefined ? await turnReadTools(assistant, scope, files) : [];
           const tools: HostTool[] =

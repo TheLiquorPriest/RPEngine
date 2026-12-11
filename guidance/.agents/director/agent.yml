@@ -1,0 +1,8 @@
+# The Director: head of the Roleplay lane (`4.01.md`, section 3).
+description: "The head of the Roleplay lane: seats the tables, starts and oversees their referees, asks people who are asked alone, and keeps the lives of those off stage."
+tier: "head"
+lane: "roleplay"
+# One standing session of the chat, keyed `director`, tracking tables and off-stage life across turns.
+standing: true
+hearsAtWork: true
+enabled: true

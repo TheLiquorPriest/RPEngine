@@ -6,4 +6,4 @@ arguments:
   struck: "true (the default) strikes the item; false takes its strike back."
   why: "With a strike, why, in the user's words where they said."
 ---
-Strikes an item of the story record, or takes its strike back, as the user's own change the Story page makes: a struck item is no longer read by the Author, and the next briefing tells it. Nothing is erased: the item stays on the record, struck, and this call with `struck` false stands it again. It takes out of what the Author remembers of the story, so ask the user first, naming the item, and call this once they have said yes.
+Strikes an item of the story record, or takes its strike back, as the user's own change the Story page makes: a struck item is no longer read by the company, and the Author is told at its next start. Nothing is erased: the item stays on the record, struck, and this call with `struck` false stands it again. It takes out of what the Author remembers of the story, so ask the user first, naming the item, and call this once they have said yes.

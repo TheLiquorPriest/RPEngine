@@ -89,7 +89,7 @@ describe("world_query asked a question", () => {
 test("the tools that take a question say so in their schemas, each with its file's words, and no other tool of the engine's does", async () => {
   const t = await rig({});
   const takes = [...t.tools.values()].filter((tool) => Object.hasOwn((tool.parameters.properties ?? {}) as JsonObject, "question")).map((tool) => tool.name);
-  expect(takes).toEqual(["world_query"]);
+  expect(takes).toEqual(["world_query", "promises"]);
   const described = ((t.tools.get("world_query")?.parameters.properties as JsonObject | undefined)?.question as JsonObject | undefined)?.description;
   expect(typeof described === "string" && described.startsWith("A question about what this call reads.")).toBe(true);
 });

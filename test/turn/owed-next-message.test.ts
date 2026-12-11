@@ -29,6 +29,7 @@ import type { JsonObject } from "rp-harness/contract";
 import { type Answer, gate } from "rp-harness/testing/rig";
 import { groupOf } from "../../src/app/setting-list";
 import type { ApiRoutes } from "../../src/shared/api";
+import { storySliceOf } from "../../src/story/fold";
 import { StoryRecord } from "../../src/story/record";
 import { storyAt } from "../../src/story/path";
 import { NO_SESSION, ON_NEXT_MESSAGE, TURN_DEFAULTS, TURN_SETTINGS } from "../../src/turn";
@@ -197,7 +198,7 @@ describe("turn.owed.untold fact and turn:owed / turn:staged views (4.58 (b), (c)
         contextWindow: AUTHOR_WINDOW,
         global: "offscreen:\n  on: true\n",
         answers: [
-          // Turn 1: Author writes outline (`told`, `asked`, `campfire`), told window, play/lantern table, stages a clock move, records a commitment thread with `by`, and releases reply.
+          // Turn 1: Author writes outline (`told`, `asked`, `campfire`), told window, play/lantern table, stages a clock move (via `tool_use`), records a commitment thread with `by`, and releases reply.
           call(
             "window",
             {
@@ -219,7 +220,7 @@ describe("turn.owed.untold fact and turn:owed / turn:staged views (4.58 (b), (c)
             { make: { name: "play/lantern", life: "turn", members: [{ who: "@character:c-odile", as: "writer" }], parts: [{ name: "scene", text: "Lantern table." }] } },
             "w-table",
           ),
-          call("world_apply", { operations: [{ op: "pass_time", minutes: 30, source: "prose" }] }, "wa-clock"),
+          call("tool_use", { name: "world_apply", args: { operations: [{ op: "pass_time", minutes: 30, source: "prose" }] } }, "wa-clock"),
           replying("Bram locks the chart chest while Wren checks the lantern oil and Odile argues on the pier.", "First reply."),
           // Keeper owed piece ends cleanly when invoked later.
           words("Keeper recorded Turn 1."),
@@ -645,6 +646,65 @@ describe("next-message gate walk (4.01-workflows §11, 4.58 Done when)", () => {
       const turn2Req = b.model.requests.find((r) => reqText(r).includes("I check the lighthouse door."));
       expect(reqText(turn2Req)).toContain("keeper's work on turn");
       expect(reqText(turn2Req)).toContain("What it had recorded stands, and the rest stays owed.");
+    },
+    { timeout: 20_000 },
+  );
+
+  test(
+    "shipped standing author calling say({ to: '@keeper', for: 'owed', wait: false }) while @keeper is idle runs @keeper's owed piece cleanly",
+    async () => {
+      let authorStep = 0;
+      let keeperStep = 0;
+      const b = await bed({
+        contextWindow: AUTHOR_WINDOW,
+        allRules: true,
+        global: "offscreen:\n  on: false\n",
+        answers: routeAnswers((req) => {
+          const text = reqText(req);
+          if (text.includes("You are the keeper:")) {
+            keeperStep += 1;
+            if (keeperStep === 1) {
+              return call("story_record", { operations: [{ op: "beat", text: "Wren lit the harbor lamp." }] }, "sr-shipped-owed-1");
+            }
+            return words("Recorded Turn 1 story and cast.");
+          }
+          authorStep += 1;
+          if (authorStep === 1) {
+            return {
+              pieces: [
+                { text: "<intent>Play the harbor beat and close with owed work.</intent>" },
+                { text: "<reply>Wren lifts the match to the harbor lamp and watches the glass catch.</reply>" },
+                { call: "say", args: { to: "@keeper", text: "Record the harbor lamp beat.", for: "owed", wait: false }, id: "say-owed-keeper" },
+              ],
+            };
+          }
+          return words("Closed.");
+        }),
+      });
+      await playsWorld(b, world());
+
+      b.host.send(CHAT, "I wait while Wren lights the lamp.");
+      const gen = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+      expect(gen.error).toBeNull();
+      expect(gen.reply?.content).toContain("Wren lifts the match to the harbor lamp");
+      const turn1 = await settledTurn(b, gen.generationId!);
+
+      await b.until("shipped keeper owed job to finish and land in store", async () => {
+        const list = await b.turns.harness.jobs.list({ user: USER, chat: CHAT });
+        const job = list.jobs.find((j) => j.agent === "keeper" && j.owed === true && j.state === "done");
+        if (job === undefined) return false;
+        const row = b.app.db.query<{ ended: number | null }, [string, string]>("SELECT ended FROM job WHERE user = ? AND id = ?").get(USER, job.id);
+        return row !== null && row.ended !== null;
+      });
+      await b.turns.ledger.settled();
+
+      expect(keeperStep).toBeGreaterThanOrEqual(2);
+      const u = b.turns.store.user(USER);
+      const nextStory = new StoryRecord(storyAt(u, CHAT, null), storySliceOf(u.afterHead(CHAT).state.state));
+      expect(nextStory.of("beat").some((bt) => bt.fields.text === "Wren lit the harbor lamp.")).toBe(true);
+      const led = await b.turns.ledger.read(USER, CHAT, turn1.id);
+      expect(led.owed.find((o) => o.item === "story")?.status).toBe("closed");
+      expect(led.owed.find((o) => o.item === "cast")?.status).toBe("closed");
     },
     { timeout: 20_000 },
   );

@@ -93,8 +93,8 @@ describe("a receipt", () => {
     const [set, fact, spawn, pay] = data.operations as JsonObject[];
     expect(set).toEqual({ n: 1, op: "set", applied: true, changes: [1] });
     expect(fact).toEqual({ n: 2, op: "fact", applied: true, fact: expect.stringMatching(/^f-[0-9a-f]{12}$/), changes: [2] });
-    expect(spawn).toEqual({ n: 3, op: "spawn", applied: true, made: expect.stringMatching(/^thing_brass_key_/), changes: [3] });
-    expect(pay).toEqual({ n: 4, op: "pay", applied: true, changes: [4, 5, 6, 7] });
+    expect(spawn).toEqual({ n: 3, op: "spawn", applied: true, made: expect.stringMatching(/^thing_brass_key_/), changes: [3, 4] });
+    expect(pay).toEqual({ n: 4, op: "pay", applied: true, changes: [5, 6, 7, 8] });
     // Every thing that changed, with what the engine made of the call: the balance it worked out, the thing it made, by its id. A value that is the call's own words is named by its key, and not said again.
     const changed = data.changed as JsonObject[];
     expect(changed).toContainEqual({ at: "entity:acct_wren", name: "Wren's coin", was: { balance: null }, now: { balance: "$9.00" } });
@@ -115,7 +115,7 @@ describe("a receipt", () => {
     expect(said.length).toBeLessThan((file?.length ?? 0) / 3);
 
     // What the Turn page shows of the call keeps its shape, and gains where the whole is (with `paid_from` on line 1 from `pay`).
-    expect(receipt.details).toEqual({ changes: [1, 2, 3, 4, 5, 6, 7], parts: ["line", "data", "line"], receipt: { path: `${KEPT}call-1.md`, chars: file?.length ?? 0 } });
+    expect(receipt.details).toEqual({ changes: [1, 2, 3, 4, 5, 6, 7, 8], parts: ["line", "data", "line"], receipt: { path: `${KEPT}call-1.md`, chars: file?.length ?? 0 } });
     // The answer itself names the file that holds it whole, for the harness: it keeps no second copy, and a later turn that carries the answer names the file.
     expect(receipt.kept).toBe(`${KEPT}call-1.md`);
     expect(warned).toEqual([]);
@@ -158,7 +158,7 @@ describe("a receipt", () => {
     expect((data.now as JsonObject[]).length).toBeGreaterThan(0);
     expect(wholeText(whole)).toContain(MOOD);
     expect(texts(whole)).toHaveLength(2);
-    expect(whole.details).toEqual({ changes: [1, 2, 3, 4, 5, 6, 7], parts: ["line", "data"] });
+    expect(whole.details).toEqual({ changes: [1, 2, 3, 4, 5, 6, 7, 8], parts: ["line", "data"] });
     expect(await fileRead("call-5")).toBeNull();
   });
 

@@ -55,7 +55,7 @@ import { storyAt } from "../story/path";
 import { StoryRecord } from "../story/record";
 import type { TreeNotes, TreeSuggestions } from "../tree";
 import type { Writes } from "./kv";
-import { endedError, type Runs } from "./runs";
+import { bestUsage, endedError, type Runs } from "./runs";
 import { turnSettings } from "./settings";
 import { namedIn, namedStretches, SCENE_WINDOW, scenesAcross, stageAt, stageCues } from "./stage";
 import { guidanceTexts } from "./texts";
@@ -156,8 +156,8 @@ function nothing(layout: TemplatePart, fields: Fields = {}): string {
 /** The scene's state in full, with each place's map where `map` is named too: `world:scene(full)`, `world:scene(full, map)`. */
 const WORLD_SCENE = /^world:scene\(([^)]*)\)$/;
 
-/** The spot view (`world:spot(<table or beat>)` or comma-separated list of spots, task 4.68 (a)). */
-const WORLD_SPOT = /^world:spot\(([^)]+)\)$/;
+/** The spot view (`world:spot`, `world:spot(<table or beat>)`, or comma-separated list of spots, task 4.68 (a)). */
+const WORLD_SPOT = /^world:spot(?:\(([^)]*)\))?$/;
 
 /** The promises view (`world:promises` or `world:promises(<where>)`, task 4.69 (f)). */
 const WORLD_PROMISES = /^world:promises(?:\(([^)]*)\))?$/;
@@ -487,12 +487,15 @@ async function turnView(r: Reading, ref: string, agent: AgentRef, moment: Attach
   const halted = TURN_HALTED_ITEM.exec(ref)?.[1];
   if (halted !== undefined) return (await r.deps.haltedItem?.(r.scope, halted)) ?? null;
   const spotMatch = WORLD_SPOT.exec(ref);
-  if (spotMatch?.[1] !== undefined) {
-    const targets = spotMatch[1]
-      .split(",")
-      .map((s) => s.trim())
-      .filter((s) => s !== "");
-    if (targets.length === 0) return null;
+  if (spotMatch !== null) {
+    const targets =
+      spotMatch[1] === undefined
+        ? []
+        : spotMatch[1]
+            .split(",")
+            .map((s) => s.trim())
+            .filter((s) => s !== "");
+    if (spotMatch[1] !== undefined && targets.length === 0) return null;
     const block = await compiledSpot(r.deps, r.scope, r.guidance(), targets, {
       ...(r.deps.spotOf !== undefined ? { spotOf: r.deps.spotOf } : {}),
     });
@@ -969,7 +972,7 @@ export function turnEvents(deps: EventsDeps): TurnEvents {
       if (run !== undefined) {
         run.status = outcome.status;
         run.ended = deps.now();
-        run.usage = outcome.usage;
+        run.usage = bestUsage(run.usage, outcome.usage);
         run.error = endedError(outcome, run.error);
       }
       await tell(scope, "ended", outcome);

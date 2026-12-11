@@ -69,11 +69,12 @@ describe("the Turn page's routes", () => {
     expect(detail.body.weighted).toEqual(first.body.turns[0]?.weighted ?? null);
     expect(fields(detail.body.timings)).toEqual(["ended", "finished", "firstWord", "intake", "intent", "received", "released", "started", "thinking", "wait"]);
     expect(fields(detail.body.reply)).toEqual(["progress", "text"]);
-    const seqs = detail.body.trace.map((r) => r.seq);
+    const ownRun = detail.body.runs[0]!.run;
+    const seqs = detail.body.trace.filter((r) => r.run === ownRun).map((r) => r.seq);
     expect(seqs.length).toBeGreaterThan(2);
     const from = seqs[2]!;
     const later = await b.page<TurnDetail>("GET", `/api/v1/chats/${CHAT}/turns/${played[0]}?from=${from}`);
-    expect(later.body.trace.map((r) => r.seq)).toEqual(seqs.filter((s) => s >= from));
+    expect(later.body.trace.filter((r) => r.run === ownRun).map((r) => r.seq)).toEqual(seqs.filter((s) => s >= from));
 
     const stopped = await b.page<StopAnswer>("POST", `/api/v1/chats/${CHAT}/turns/${played[0]}/stop`);
     expect(replyProblems(b.app, "POST /api/v1/chats/:chat/turns/:turn/stop", stopped.body)).toEqual([]);
@@ -176,8 +177,8 @@ describe("a turn's runs, its folder, and the world", () => {
       expect(run.trace.map((t) => t.seq)).toEqual(run.trace.map((_, i) => i + 1));
       expect(run.trace.at(-1)?.event.kind).toBe("run_ended");
     }
-    // The turn's trace holds besides the records of the host's own word (a session opened), which are no run's.
-    expect(detail.runs[0]!.trace.length + detail.runs[1]!.trace.length).toBe(detail.trace.filter((t) => t.event.kind !== "session").length);
+    // The turn's trace holds besides the records of the host's own word (a session opened, a turn settled), which are no run's.
+    expect(detail.runs[0]!.trace.length + detail.runs[1]!.trace.length).toBe(detail.trace.filter((t) => t.event.kind !== "session" && t.event.kind !== "turn_settled").length);
     // The turn's usage is both runs' together: one model call each.
     expect(detail.usage.calls).toBe(2);
     expect(detail.usage.output).toBe(detail.runs[0]!.usage.output + detail.runs[1]!.usage.output);
@@ -201,7 +202,6 @@ describe("a turn's runs, its folder, and the world", () => {
     expect(listing.status).toBe(200);
     expect(replyProblems(b.app, "GET /api/v1/chats/:chat/turns/:turn/files", listing.body)).toEqual([]);
     const byName = new Map(listing.body.files.map((f) => [f.name, f]));
-    expect(byName.get("briefing.md")).toMatchObject({ folder: false });
     expect(byName.get("turn.json")).toMatchObject({ folder: false });
     const inTranscripts = listing.body.files.filter((f) => !f.folder && f.name.startsWith("transcripts/"));
     expect(inTranscripts.some((f) => f.name.endsWith(".jsonl"))).toBe(true);
@@ -210,7 +210,7 @@ describe("a turn's runs, its folder, and the world", () => {
     // A file's text is what the turn's folder holds on disk, whole.
     const run = b.turns.runs.record(USER, turn)!;
     const disk = (await b.turns.files.turnDisk({ user: USER, chat: CHAT, session: run.session, turn }))!;
-    for (const name of ["briefing.md", inTranscripts[0]!.name]) {
+    for (const name of ["turn.json", inTranscripts[0]!.name]) {
       const file = await b.page<{ name: string; text: string }>("GET", filePath(turn, name));
       expect(replyProblems(b.app, "GET /api/v1/chats/:chat/turns/:turn/files/*", file.body)).toEqual([]);
       expect(file.body).toEqual({ name, text: await Bun.file(join(disk, name)).text() });
@@ -262,7 +262,7 @@ describe("a turn's runs, its folder, and the world", () => {
     expect(byName.has("queries/lore_read.md.c8d84d3793a0.tmp")).toBe(false);
     expect(byName.get("queries/kept.md")).toEqual({ name: "queries/kept.md", folder: false, bytes: 4 });
     expect(byName.get("queries")).toEqual({ name: "queries", folder: true, bytes: 4 });
-    expect(byName.get("briefing.md")).toMatchObject({ folder: false });
+    expect(byName.get("turn.json")).toMatchObject({ folder: false });
   });
 
   test("a trace line torn by a crash costs that line, not the turn's page: the page still shows every whole record", async () => {
@@ -291,7 +291,9 @@ describe("a turn's runs, its folder, and the world", () => {
     const b = await openTurnBed({
       answers: [
         replying("The lamp turns."),
-        { pieces: [{ text: "<intent>The clock strikes half past eight.</intent>" }, { call: "world_apply", args: { operations: [{ op: "pass_time", until: "2026-01-01 08:30", source: { from: "prose" } }] } }] },
+        { pieces: [{ text: "<intent>The clock strikes half past eight.</intent>" }, { call: "say", args: { to: "@gm", text: "Advance the clock to 2026-01-01 08:30.", wait: true } }] },
+        { pieces: [{ call: "world_apply", args: { operations: [{ op: "pass_time", until: "2026-01-01 08:30", source: { from: "prose" } }] } }] },
+        { pieces: [{ text: "Clock set to 08:30." }] },
         { pieces: [{ text: "<reply>The tide turns.</reply>" }] },
       ],
     });

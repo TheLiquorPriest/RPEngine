@@ -21,13 +21,13 @@ All through `world_apply`:
 - **`wear`:** put on or taken off; a weapon readied, holstered, sheathed or slung.
 - **`store`:** put into a bag, a drawer, a car, a room; or put back where it is kept.
 - **`place`:** set down on a surface or a square, picked up from one.
-- **`spawn`:** a thing that was not in the world before. A thing nothing recorded goes by is `spawn`ed first, with its source, earlier in the same call, and then named. `ALL-AGENTS.md` says what a source is; for a thing that is invented, the consent rule applies.
+- **`spawn`:** a thing that was not in the world before. A thing nothing recorded goes by is `spawn`ed first, earlier in the same call, and then named. Say where it comes from; a thing you make up is made as the improvising rule says, and `spawn` asked with `near` answers what already stands near it.
 
 A thing used up (a potion drunk, arrows shot, a candle burned) is one operation that says how much is left.
 
-## A weapon or armour, where the world has the tabletop rules
+## A weapon or armor, where the world has the tabletop rules
 
-When a weapon or armour comes into someone's hands (bought, given, found), make it the catalog's own item, found by its name. It has its numbers already (a weapon's damage, threat range and magazine, an armour's bonus), so the sheet reads it and `attack` works with it at once; a thing you name yourself as a plain item has none of them. `spawn` it with `type` the catalog's own: a type the catalog does not have is answered with the nearest by name. If the catalog lacks the weapon or armour the story needs, add it first as a row of the rules' weapons or armour table with `rules_add`, in one call (the skill `ruleset-and-sheets` says how), and the thing's `catalog` is that row's id.
+When a weapon or armor comes into someone's hands (bought, given, found), make it the catalog's own item, found by its name. It has its numbers already (a weapon's damage, threat range and magazine, an armor's bonus), so the sheet reads it and `attack` works with it at once; a thing you name yourself as a plain item has none of them. `spawn` it with `type` the catalog's own: a type the catalog does not have is answered with the nearest by name. If the catalog lacks the weapon or armor the story needs, add it first as a row of the rules' weapons or armor table with `rules_add`, in one call (the skill `ruleset-and-sheets` says how), and the thing's `catalog` is that row's id.
 
 Rounds for a firearm are things carried too: the catalog's own rounds, a quantity of them, given or bought like any other thing. `reload` fills the magazine from them. The skill `ruleset-and-sheets` says how to tell that the rules are on.
 

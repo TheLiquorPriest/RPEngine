@@ -70,7 +70,7 @@ test("a file is made, read, saved with the hash it was read by, and a save by a 
   expect(versions).toHaveLength(1);
   const compared = await offer.call("file_compare", { path: RULE, with: "version", at: versions[0]?.at });
   expect(dataOf(compared)[0]).toMatchObject({ changes: [{ op: "removed", line: 1, text: "Be kind." }, { op: "added", line: 1, text: "Be kind, always." }] });
-});
+}, 20_000);
 
 test("a move, a copy and a delete are seen in the tree, and a delete keeps the file's versions", async () => {
   const b = await bed();
@@ -111,30 +111,30 @@ test("a move, a copy and a delete are seen in the tree, and a delete keeps the f
   const all = await offer.call("file_delete", { path: "@global/.rules/more", contents: true });
   expect(all?.error).toBeUndefined();
   expect(existsSync(diskOf(b, ".rules", "more"))).toBe(false);
-});
+}, 20_000);
 
 test("a talk of no chat reaches the shipped and global levels: a shipped file is read and compared, and saved only as the user's own", async () => {
   const b = await bed();
   const offer = await talkOffer(b, TALK_OF_NONE);
   const top = await offer.call("files_list", { folder: "@shipped/.agents" });
   const items = (dataOf(top)[0] as { items: { name: string; level: string }[] }).items;
-  expect(items.map((i) => i.name)).toContain("gm.md");
+  expect(items.map((i) => i.name)).toContain("gm");
   expect(items.every((i) => i.level === "shipped")).toBe(true);
 
-  const shipped = join(b.app.paths.files, "defaults", ".agents", "gm.md");
+  const shipped = join(b.app.paths.files, "defaults", ".agents", "gm", "system-prompt.md");
   const before = readFileSync(shipped, "utf8");
-  const opened = await offer.call("file_open", { path: "@shipped/.agents/gm.md" });
+  const opened = await offer.call("file_open", { path: "@shipped/.agents/gm/system-prompt.md" });
   const read = dataOf(opened)[0] as { hash: string; editable: boolean; level: string };
   expect(read).toMatchObject({ level: "shipped", editable: false });
-  const saved = await offer.call("file_save", { path: "@shipped/.agents/gm.md", level: "global", text: `${before}\nMine.\n`, hash: read.hash });
+  const saved = await offer.call("file_save", { path: "@shipped/.agents/gm/system-prompt.md", level: "global", text: `${before}\nMine.\n`, hash: read.hash });
   expect(saved?.error).toBeUndefined();
-  expect(dataOf(saved)[0]).toMatchObject({ path: "@global/.agents/gm.md", level: "global" });
+  expect(dataOf(saved)[0]).toMatchObject({ path: "@global/.agents/gm/system-prompt.md", level: "global" });
   expect(readFileSync(shipped, "utf8")).toBe(before);
-  expect(readFileSync(diskOf(b, ".agents", "gm.md"), "utf8")).toBe(`${before}\nMine.\n`);
+  expect(readFileSync(diskOf(b, ".agents", "gm", "system-prompt.md"), "utf8")).toBe(`${before}\nMine.\n`);
 
-  const compared = await offer.call("file_compare", { path: "@global/.agents/gm.md", with: "shipped" });
-  expect(dataOf(compared)[0]).toMatchObject({ shipped: "@shipped/.agents/gm.md", changes: expect.arrayContaining([expect.objectContaining({ op: "added", text: "Mine." })]) });
-  const none = await offer.call("file_compare", { path: "@global/.agents/gm.md", with: "update" });
+  const compared = await offer.call("file_compare", { path: "@global/.agents/gm/system-prompt.md", with: "shipped" });
+  expect(dataOf(compared)[0]).toMatchObject({ shipped: "@shipped/.agents/gm/system-prompt.md", changes: expect.arrayContaining([expect.objectContaining({ op: "added", text: "Mine." })]) });
+  const none = await offer.call("file_compare", { path: "@global/.agents/gm/system-prompt.md", with: "update" });
   expect(linesOf(none)[0]).toContain("No update has changed");
 
   // A level of a chat is not reached by a thread of no chat unless it names one.

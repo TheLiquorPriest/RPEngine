@@ -96,7 +96,7 @@ function routed(author: Answer[], hers: Answer[]): Answer[] {
 }
 
 test("right after the reply, the Author delegates to the character definition for the principal it voiced: its agent is given what it perceived, writes from it, and that is taken in", async () => {
-  const b = await openTurnBed({
+  const b = await openTurnBed({ legacyAuthor: true, 
     off: ["rules/unsourced"],
     answers: [...VOICED, calling("delegate", { agent: "character", plays: WREN, brief: BRIEF }), TAKING_IN, { pieces: [{ text: "Taken in." }] }, { pieces: [{ text: "Done." }] }],
   });
@@ -149,7 +149,7 @@ test("a backlog: her session's first stretch is given the newest of what she per
     const ids = [...new Set([...JSON.stringify(request.messages).matchAll(/\[(p-\d+)\] At |\\"id\\":\\"(p-\d+)\\"/g)].map((m) => m[1] ?? m[2] ?? ""))];
     return { pieces: [{ call: "remember", args: { memories: [{ text: "The wind had the glass ringing, and someone had been at the stairs, the lamp and the door.", gist: "Someone went through the light.", from: ids, source: "character" }] } }] };
   };
-  const b = await openTurnBed({
+  const b = await openTurnBed({ legacyAuthor: true, 
     off: ["rules/unsourced"],
     // A size that holds one of her three perceptions whole beside the line for the others, and not two.
     global: "cast:\n  newlyPerceivedTokens: 250\n",
@@ -189,7 +189,7 @@ test("as a job, the Author starts the character definition for the principal it 
   // The run ends with her perception still waiting for the job (its writes count from the next turn), which has it in hand: nothing reminds the Author of it.
   const author: Answer[] = [...VOICED, calling("tool_use", { name: "job_start", args: { agent: "character", plays: WREN, brief: BRIEF } }), { pieces: [{ text: "Started." }] }, replying("The lamp turns.")];
   // Who has no perception of the second turn is not this test's: its reminder is off.
-  const b = await openTurnBed({ off: ["rules/unsourced", "rules/perceptions-owed"], answers: routed(author, [TAKING_IN, { pieces: [{ text: "Taken in." }] }]) });
+  const b = await openTurnBed({ legacyAuthor: true,  off: ["rules/unsourced", "rules/perceptions-owed"], answers: routed(author, [TAKING_IN, { pieces: [{ text: "Taken in." }] }]) });
   beds.push(b);
   const first = await play(b, "I ask whether the boat came.");
 
@@ -217,7 +217,7 @@ const SETTLE = (intent?: string): Answer => calling("say", { to: "@keeper", text
 const WAKE = (who: string, text: string, purpose?: string): Answer => calling("say", { to: `@character:${who}`, text, wait: true, ...(purpose !== undefined ? { for: purpose } : {}) });
 
 test("memory-owed: a keeper's stretch that ends with a principal on stage holding what she perceived is reminded once, by name; it wakes her session to take it in, and its stretch ends", async () => {
-  const b = await openTurnBed({
+  const b = await openTurnBed({ legacyAuthor: true, 
     off: ["rules/unsourced"],
     answers: [
       ...VOICED,
@@ -245,7 +245,7 @@ test("memory-owed: a keeper's stretch that ends with a principal on stage holdin
 
 test("memory-late: what a principal still holds from an earlier turn is told the keeper as its next stretch starts; once her session takes it in, the turn after has nothing", async () => {
   const LATE = "hold perceptions of earlier turns the session that plays them has not taken in, the oldest from 1 turn(s) ago: Wren Hale.";
-  const b = await openTurnBed({
+  const b = await openTurnBed({ legacyAuthor: true, 
     // Who has no perception of the second turn is not this test's: its reminders are off.
     off: ["rules/unsourced", "rules/perceptions-owed", "rules/perceptions-missing"],
     answers: [
@@ -293,7 +293,7 @@ test("memory-scene-end: a scene closed with a principal's perceptions waiting is
     { pieces: [{ text: "<reply>The lamp turns.</reply>" }] },
     replying("The sea is loud."),
   ];
-  const b = await openTurnBed({ off: ["rules/unsourced"], answers: routed(others, [TAKING_IN, { pieces: [{ text: "Taken in." }] }]) });
+  const b = await openTurnBed({ legacyAuthor: true,  off: ["rules/unsourced"], answers: routed(others, [TAKING_IN, { pieces: [{ text: "Taken in." }] }]) });
   beds.push(b);
   const first = await play(b, "I ask whether the boat came.");
   // The scene closed in this turn and the keeper was not spoken to: nothing is reminded.
@@ -311,9 +311,9 @@ test("memory-scene-end: a scene closed with a principal's perceptions waiting is
 });
 
 test("dream-due: a principal who goes to sleep is reminded of once, as the keeper's stretch ends; it wakes his session, which dreams, and sleeping on brings nothing back", async () => {
-  const DUE = "Since they last dreamt, these characters have slept or lived a long stretch: Bram.";
+  const DUE = "Since they last dreamed, these characters have slept or lived a long stretch: Bram.";
   const asleep = { operations: [{ op: "set", at: "bram", key: "activity", value: "sleep", source: "author" }] };
-  const b = await openTurnBed({
+  const b = await openTurnBed({ legacyAuthor: true, 
     // Only the dream's reminder: Bram is on stage with nobody writing his perceptions of the later turns or taking in the first.
     off: ["rules/unsourced", "rules/memory-owed", "rules/memory-late", "rules/perceptions-owed", "rules/perceptions-missing"],
     answers: [
@@ -339,14 +339,14 @@ test("dream-due: a principal who goes to sleep is reminded of once, as the keepe
   const night = await play(b, "I watch him go up.");
   expect(fired(b, night).filter((rule) => rule === "dream-due")).toHaveLength(1);
   expect(told(b, DUE)).toBeGreaterThan(0);
-  expect(told(b, "- Bram (principal): a sleep has begun since it first perceived anything; it has never dreamt.")).toBeGreaterThan(0);
+  expect(told(b, "- Bram (principal): a sleep has begun since it first perceived anything; it has never dreamed.")).toBeGreaterThan(0);
   const third = await play(b, "I wait.");
   expect(fired(b, third)).toEqual([]);
 });
 
 test("the Cast page's press: the cast list and the Turn page's record say what waits, the press starts the job as his own with her agent playing her, briefed by the shipped part, and once the first turn begun after it ended is played both read it taken in", async () => {
   const author: Answer[] = [...VOICED, { pieces: [{ text: "Nothing more." }] }, replying("The lamp turns.")];
-  const b = await openTurnBed({ off: ["rules/unsourced", "rules/perceptions-owed"], answers: routed(author, [TAKING_IN, { pieces: [{ text: "Taken in." }] }]) });
+  const b = await openTurnBed({ legacyAuthor: true,  off: ["rules/unsourced", "rules/perceptions-owed"], answers: routed(author, [TAKING_IN, { pieces: [{ text: "Taken in." }] }]) });
   beds.push(b);
   const first = await play(b, "I ask whether the boat came.");
   // The Turn page's record of the first turn: her perception, and that her own agent has not taken it in.
@@ -378,7 +378,7 @@ test("the Cast page's press: the cast list and the Turn page's record say what w
 });
 
 test("switch off the perceptions rule and its memory reminders go with it: nothing is said at a run's end or in the next turn's briefing, though her perception still waits", async () => {
-  const b = await openTurnBed({ off: ["rules/unsourced", "rules/perceptions"], answers: [...VOICED, { pieces: [{ text: "Nothing more." }] }, replying("The lamp turns.")] });
+  const b = await openTurnBed({ legacyAuthor: true,  off: ["rules/unsourced", "rules/perceptions"], answers: [...VOICED, { pieces: [{ text: "Nothing more." }] }, replying("The lamp turns.")] });
   beds.push(b);
   const first = await play(b, "I ask whether the boat came.");
   const second = await play(b, "I wait.");

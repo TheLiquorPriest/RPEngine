@@ -1,0 +1,3 @@
+# Loads no skill: its task brief says what stretch of the chat's past to read and record.
+skills:
+  "*": "off"

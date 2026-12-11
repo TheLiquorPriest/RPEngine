@@ -5,6 +5,6 @@ description: How a character gives several things its attention at once and asks
 
     task {"pieces": [{"brief": "Take in the first batch.", "for": "batch", "attach": ["<the first batch's name, as the list gives it>"], "name": "batch 1"}, {"brief": "Take in the second batch.", "for": "batch", "attach": ["<the second batch's name, as the list gives it>"], "name": "batch 2"}]}
 
-`ask_author` asks what your senses and memory cannot tell you: `question` in full, and in `searched` what you recalled and went back over first. The answer comes back to the same call, and you go on.
+`ask_author` asks what your senses and memory cannot tell you: `question` in full. In `searched` you may say what you already know of it, so that you are not told it twice. It goes to whoever runs your table, or to whoever asked you; the answer comes back to the same call, and you go on.
 
-    ask_author {"question": "Have I met the harbourmaster before tonight?", "searched": "recall on harbourmaster and on the harbour: nothing."}
+    ask_author {"question": "Have I met the harbormaster before tonight?", "searched": "I know his name and that he keeps the east quay; I recall no meeting."}

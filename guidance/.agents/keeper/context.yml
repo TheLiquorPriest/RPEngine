@@ -1,0 +1,61 @@
+# Context layout for the Keeper (`4.01-context.md`, section 2.10; `4.01-tasks.md`, section 1.5).
+# Inherits head compaction nets and `for.tidy` from `_tier.head/context.yml`.
+
+reads:
+  ALL-AGENTS: "on"
+  rules: "on"
+  AGENTS: "on"
+  SIMULATION: "on"
+
+given:
+  # Story brief on first piece; unrecorded replies owed to story lane; who was on stage; own standing windows.
+  "story:brief": "first"
+  "turn:owed(story)": "on"
+  "cast:stage(role)": "on"
+  "window:record/continuity": "on"
+  "window:record/cast": "on"
+
+as:
+  # Standing session woken by words in the middle of play receives only the words (`4.01-context.md`, section 2.10).
+  session:
+    given:
+      "*": "off"
+
+for:
+  # Post-reply work owed to the Keeper lane (`company-jobs.md` `owed_story`).
+  owed:
+    given:
+      "*": "off"
+      "story:brief": "first"
+      "turn:owed(story)": "on"
+      "cast:stage(role)": "on"
+      "window:record/continuity": "on"
+      "window:record/cast": "on"
+  # Helper comparing one table as played against the reply (`keeper/table.md`); caller attaches table and reply.
+  table:
+    prompt:
+      system-prompt: "off"
+      table: { state: "on", before: "own" }
+    given:
+      "*": "off"
+  # Helper for scene-end history and knowledge upkeep (`keeper/scene-end.md`); caller attaches table or person.
+  scene-end:
+    prompt:
+      system-prompt: "off"
+      scene-end: { state: "on", before: "own" }
+    given:
+      "*": "off"
+  # Chapter-pass job (`keeper/chapter.md`); caller attaches the chapter's replies and story record.
+  chapter:
+    prompt:
+      system-prompt: "off"
+      chapter: { state: "on", before: "own" }
+    given:
+      "*": "off"
+  # Cast-page press "Go over what is known" (`keeper/known.md`); caller attaches one person at a time.
+  known:
+    prompt:
+      system-prompt: "off"
+      known: { state: "on", before: "own" }
+    given:
+      "*": "off"

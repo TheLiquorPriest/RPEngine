@@ -394,15 +394,21 @@ const FENCE = /^---[ \t]*$/;
  * definition at all), no `effort:`, or a word RPH does not take. Never a default.
  */
 export function authorEffort(definitionText: string): string | null {
-  const lines = (definitionText.startsWith("\uFEFF") ? definitionText.slice(1) : definitionText).replace(/\r\n?/g, "\n").split("\n");
-  if (!FENCE.test(lines[0] ?? "")) return null;
-  const end = lines.findIndex((line, i) => i > 0 && FENCE.test(line));
-  if (end === -1) return null;
+  const normalized = (definitionText.startsWith("\uFEFF") ? definitionText.slice(1) : definitionText).replace(/\r\n?/g, "\n");
+  const lines = normalized.split("\n");
+  let yamlText: string;
+  if (FENCE.test(lines[0] ?? "")) {
+    const end = lines.findIndex((line, i) => i > 0 && FENCE.test(line));
+    if (end === -1) return null;
+    yamlText = lines.slice(1, end).join("\n");
+  } else {
+    yamlText = normalized;
+  }
   let header: unknown;
   try {
-    header = Bun.YAML.parse(lines.slice(1, end).join("\n"));
+    header = Bun.YAML.parse(yamlText);
   } catch {
-    // A header that does not parse names no effort RPH would use.
+    // A header or config that does not parse names no effort RPH would use.
     return null;
   }
   const effort = isRecord(header) ? header.effort : undefined;

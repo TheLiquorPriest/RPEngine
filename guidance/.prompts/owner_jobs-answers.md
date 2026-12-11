@@ -6,7 +6,7 @@ jobs_listed: {{n}} {{#one}}job{{/one}}{{^one}}jobs{{/one}}, the newest started f
 jobs_none: No job matches: the user has none in those states and chats.
 job_read: Job {{job}} of the agent {{agent}} is {{state}}; it recorded {{n}} {{#one}}change{{/one}}{{^one}}changes{{/one}}. Its record, what it was told and what it changed are in the data.
 job_started: The job {{job}} of the agent {{agent}} is started{{#ofChat}} for the chat {{chat}}{{/ofChat}}{{^ofChat}}, of no chat{{/ofChat}}, as the user's own and tied to no turn.
-job_cancelled: The job {{job}} is cancelled; it is {{state}}. What it recorded stays.
+job_cancelled: The job {{job}} is canceled; it is {{state}}. What it recorded stays.
 job_goes_on: The job {{job}} goes on in its own session; it is {{state}}.
 job_ended: The job {{job}} ends with what it has; it is {{state}}.
 job_again: The job {{was}} is started again as the job {{job}} of the agent {{agent}}.

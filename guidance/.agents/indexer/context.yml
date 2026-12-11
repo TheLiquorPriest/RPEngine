@@ -1,0 +1,22 @@
+# What is laid before the indexer. Sizes are inherited from _all/context.yml.
+reads:
+  ALL-AGENTS: "on"
+  rules: "on"
+  AGENTS: "on"
+
+as:
+  # The job's plan: the entries not indexed when the job started, in numbered batches.
+  # Name index:batch here instead and the job's one agent is handed the next batch and indexes batch after batch itself.
+  job:
+    given:
+      "index:plan": "on"
+  # A helper inside the indexing job: handed only what its start attaches.
+  job-helper:
+    given:
+      "*": "off"
+
+for:
+  # An instance started for one batch (for: batch): handed only the batch its start attaches by number (e.g. index:batch(2)).
+  batch:
+    given:
+      "*": "off"

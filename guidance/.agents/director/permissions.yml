@@ -1,0 +1,29 @@
+# Rights for the Director and its referees (`4.01.md`, sections 2.5 and 2.6; inherits baseline from `_all/permissions.yml`).
+
+sessions:
+  # Director itself reaches `turn-reads` and may pause/stop the people at any table it referees.
+  read: "yes"
+  pause: "own-table"
+  stop: "own-table"
+  tidy: "no"
+
+records:
+  # Director and referees stage/deliver rooms and rule tables (`world: "yes"`) and record perceptions (`cast: "perceive"`).
+  world: "yes"
+  story: "no"
+  cast: "perceive"
+
+for:
+  # A table referee holds pause/stop for its own table alone, and no `turn-reads`.
+  referee:
+    sessions:
+      read: "no"
+      pause: "own-table"
+      stop: "own-table"
+      tidy: "no"
+  offscreen:
+    sessions:
+      read: "no"
+      pause: "own-table"
+      stop: "own-table"
+      tidy: "no"

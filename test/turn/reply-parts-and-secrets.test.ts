@@ -89,7 +89,7 @@ async function installPartWriterCompany(b: TurnBed): Promise<void> {
     ['description: "Standing Author for 4.59 tests."', 'tier: "top"', 'lane: "none"', "standing: true", "hearsAtWork: true", "enabled: true", 'writer: "prose"'],
     ["reads:", '  "*": "off"', "given:", '  "*": "off"', '  "turn:start": "on"', "as:", "  session:", "    prompt:", '      system-prompt: "on"'],
     ["tools:", '  window: "held"', '  window_write: "held"', '  write_reply: "held"', '  reply_release: "held"', '  cast_update: "held"', '  say: "held"'],
-    ["speak:", '  "*": "yes"', "start:", '  "*": "yes"', "windows:", '  "*": "write"', "reply:", '  mend: "yes"', '  release: "yes"', "records:", '  story: "yes"', '  world: "yes"', '  cast: "yes"'],
+    ["speak:", '  "*": "yes"', "start:", '  "*": "yes"', "windows:", '  outline: "write"', '  reply: "write"', '  "*": "write"', "reply:", '  mend: "yes"', '  release: "yes"', "records:", '  story: "yes"', '  world: "yes"', '  cast: "yes"'],
     "You are the standing Storyteller.",
   );
 

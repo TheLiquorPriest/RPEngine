@@ -49,7 +49,7 @@ async function playedOut(): Promise<TurnBed> {
     if (request.tools.some((t) => t.name === "remember")) return { pieces: [{ text: "SESSION-ANSWER The lamp was out." }] };
     return author.shift() ?? { pieces: [{ text: "Done." }] };
   };
-  const b = await openTurnBed({
+  const b = await openTurnBed({ legacyAuthor: true, 
     contextWindow: 200_000,
     off: ["rules/unsourced", "rules/turn-unrecorded", "rules/perceptions-owed", "rules/perceptions-missing", "rules/memory-owed", "rules/memory-late", "rules/memory-scene-end"],
     answers: Array.from({ length: 40 }, () => route),

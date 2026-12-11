@@ -220,14 +220,16 @@ export function liveOps(turns: Turns) {
     },
     /** Holds every piece tagged with a turn before its next model call (the call in flight finishes; Stop still stops it). */
     async pause(user: string, chat: string, turn: string) {
-      if (await turns.harness.live.pauseTurn(user, chat, turn)) return { done: true };
       const run = runOf(user, chat, turn);
+      const tagged = turns.harness.live.running(user).some((r) => r.scope.chat === chat && r.scope.turn === turn);
+      if (run === null && !tagged) return { done: false };
+      if (await turns.harness.live.pauseTurn(user, chat, turn)) return { done: true };
       return { done: run !== null && (await turns.harness.live.pause(user, run)) };
     },
     /** Lets every piece tagged with a turn go on where his pause held it. */
     async resume(user: string, chat: string, turn: string) {
-      if (await turns.harness.live.letGoTurn(user, chat, turn)) return { done: true };
       const run = runOf(user, chat, turn);
+      if (await turns.harness.live.letGoTurn(user, chat, turn)) return { done: true };
       return { done: run !== null && (await turns.harness.live.letGo(user, run)) };
     },
     /** Says something to the Author while the turn runs: the lead hears it at its next model call as his words. */

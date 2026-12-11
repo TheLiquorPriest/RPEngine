@@ -20,7 +20,7 @@ import type { TurnRow } from "../../src/store";
 import { STORY_SETTINGS } from "../../src/story";
 import { TURN_SETTINGS } from "../../src/turn";
 import { world } from "../iface/rig";
-import { AUTHOR_WINDOW, CHAT, CONNECTION, openTurnBed, playsWorld, PRESET, replying, settledTurn, type TurnBed, type TurnBedOptions, USER } from "./bed";
+import { acceptWholeFiles, AUTHOR_WINDOW, CHAT, CONNECTION, openTurnBed, playsWorld, PRESET, replying, settledTurn, type TurnBed, type TurnBedOptions, USER } from "./bed";
 
 const beds: TurnBed[] = [];
 afterEach(async () => {
@@ -310,9 +310,9 @@ describe("standing Author and turn:start (4.57)", () => {
     const EARLY_INTENT = "EARLY_BUILD_CARRY_MARKER_991: Wren counted six storm barrels.";
     const b = await bed({
       contextWindow: AUTHOR_WINDOW,
-      global: "sessions: { carry: continuing }\n",
+      global: "turn: { lead: legacy-lead }\nsessions: { carry: continuing }\n",
       answers: [
-        // Turn 1 runs on the shipped whole-file `author.md` (earlier build behavior).
+        // Turn 1 runs on a legacy whole-file `.agents/legacy-lead.md` (earlier build behavior).
         replying("Wren checks the storm barrels below.", EARLY_INTENT),
         // Turn 2 runs on the newly installed standing folder `storyteller/` (first standing piece) and opens `storyteller/carried` via `window`.
         {
@@ -327,8 +327,11 @@ describe("standing Author and turn:start (4.57)", () => {
       ],
     });
     await playsWorld(b, world());
+    await mkdir(join(b.app.paths.files, ".agents"), { recursive: true });
+    await writeFile(join(b.app.paths.files, ".agents", "legacy-lead.md"), "---\nname: legacy-lead\ndescription: Earlier build whole-file lead.\ntools: [window, story_query, world_query]\n---\nYou lead the story as on an earlier build.\n", "utf8");
+    await acceptWholeFiles(b);
 
-    // Turn 1: played on whole-file `author.md` (legacy build).
+    // Turn 1: played on whole-file `legacy-lead.md` (legacy build).
     const t1 = await play(b, "normal", "I count the storm barrels in the cellar.");
     expect(b.requests[0]!.carry).toBe("continuing");
     expect(b.requests[0]!.briefing.length).toBeGreaterThan(0);

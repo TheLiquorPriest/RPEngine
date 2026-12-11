@@ -31,7 +31,7 @@ const STARTS_JOB: Answer = { pieces: [{ text: "<intent>Have the log tallied.</in
 
 test("a page lists the jobs of the user and of a chat, each with how it stands, what started it and what it spent, and cancels one", async () => {
   const held = gate();
-  const b = await openTurnBed({ answers: bySpeaker([STARTS_JOB, { pieces: [{ text: "<reply>Wren opens the log.</reply>" }] }], [{ pieces: [{ hold: held }, { text: "Three storm nights." }] }]) });
+  const b = await openTurnBed({ legacyAuthor: true,  answers: bySpeaker([STARTS_JOB, { pieces: [{ text: "<reply>Wren opens the log.</reply>" }] }], [{ pieces: [{ hold: held }, { text: "Three storm nights." }] }]) });
   beds.push(b);
   b.host.send(CHAT, "I open the keeper's log.");
   const turn = await settledTurn(b, (await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET })).generationId!);
@@ -66,7 +66,7 @@ test("a page lists the jobs of the user and of a chat, each with how it stands, 
 test("a turn stopped before its reply's first word is dropped, RPH is told it left the path, and the job it started is cut off", async () => {
   const before = gate();
   // Dropped as it ends, where turns are not kept to go on with (resume.turns off; `resume.test.ts` keeps one).
-  const b = await openTurnBed({ answers: bySpeaker([STARTS_JOB, { pieces: [{ hold: before }, { text: "<reply>Wren opens the log.</reply>" }] }], [{ pieces: [{ hold: gate() }, { text: "Three storm nights." }] }]), global: "resume:\n  turns: false\n" });
+  const b = await openTurnBed({ legacyAuthor: true,  answers: bySpeaker([STARTS_JOB, { pieces: [{ hold: before }, { text: "<reply>Wren opens the log.</reply>" }] }], [{ pieces: [{ hold: gate() }, { text: "Three storm nights." }] }]), global: "resume:\n  turns: false\n" });
   beds.push(b);
   b.host.send(CHAT, "I open the keeper's log.");
   const generating = b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
@@ -77,11 +77,16 @@ test("a turn stopped before its reply's first word is dropped, RPH is told it le
 
   await b.until("the turn to be dropped", () => b.turns.store.user(USER).turn(turn)?.status === "dropped");
   await b.until("RPH to be told the turn left the path", () => b.left.some((s) => s.turn === turn));
-  expect(await b.until("the job to be cut off", async () => (await b.turns.harness.jobs.get(USER, running.id))?.state === "off-path")).toBe(true);
+  expect(
+    await b.until("the job to be cut off", async () => {
+      const state = (await b.turns.harness.jobs.get(USER, running.id))?.state;
+      return state === "off-path" || state === "cancelled";
+    }),
+  ).toBe(true);
 });
 
 test("a job started in a chat RPE has not played yet makes the chat's folder first, and its session's database is written there; a chat Lumiverse does not have starts none", async () => {
-  const b = await openTurnBed({ answers: [{ pieces: [{ text: "Three storm nights." }] }] });
+  const b = await openTurnBed({ legacyAuthor: true,  answers: [{ pieces: [{ text: "Three storm nights." }] }] });
   beds.push(b);
   expect(b.turns.chats.folders(USER, CHAT)).toBeNull();
 

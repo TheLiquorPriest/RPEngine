@@ -2,7 +2,7 @@
 // and paid-and-lost Turn reporting (`4.107`). Every name is invented.
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ModelsApi, TraceRecord } from "rp-harness/contract";
 import { connectionRoutes } from "../../src/app/connections";
@@ -166,7 +166,7 @@ describe("turn pictures, authenticated serving, Lumiverse chat surface, and paid
     await b.turns.files.write(scope2, sidePicPath, { op: "bytes", data: PNG_BYTES }, "harness");
 
     const now = Date.now();
-    const run2 = runRecord2.traceRun!;
+    const run2 = `${runRecord2.traceRun!}-synthetic-miss`;
     const agentRef = { id: "agent-author", definition: "author" };
     b.turns.trace.event({ seq: 901, run: run2, at: now, agent: agentRef, scope: scope2, event: { kind: "picture_drawn", callId: "call-pic-1", connection: "Art", model: "painter-hd", pictures: 2, usage: { calls: 1, input: 10, cacheRead: 0, cacheWrite: 0, output: 100, imageOutput: 100 }, ms: 500, said: "Beacon at dusk", tries: 1 } } as TraceRecord);
     b.turns.trace.event({ seq: 902, run: run2, at: now + 10, agent: agentRef, scope: scope2, event: { kind: "picture_kept", callId: "call-pic-1", kept: [{ path: replyPicPath, mimeType: "image/png", bytes: PNG_BYTES.byteLength, width: 1, height: 1, reply: true }, { path: sidePicPath, mimeType: "image/png", bytes: PNG_BYTES.byteLength, width: 1, height: 1, reply: false }] } } as TraceRecord);
@@ -293,10 +293,12 @@ describe("turn pictures, authenticated serving, Lumiverse chat surface, and paid
     const turn1 = await settledTurn(b, gen1.generationId!);
     const runRecord1 = b.turns.runs.record(USER, turn1.id)!;
     const scope1 = { user: USER, chat: CHAT, session: runRecord1.session, turn: turn1.id };
-    const run1 = runRecord1.traceRun!;
+    const run1 = `${runRecord1.traceRun!}-synthetic-lost`;
     const now = Date.now();
     const agentRef = { id: "agent-author", definition: "author" };
-    b.turns.trace.event({ seq: 901, run: run1, at: now, agent: agentRef, scope: scope1, event: { kind: "picture_drawn", callId: "call-lost-1", connection: "Art", model: "painter-hd", pictures: 1, usage: { calls: 1, input: 5, cacheRead: 0, cacheWrite: 0, output: 50, imageOutput: 50 }, ms: 400, tries: 1 } } as TraceRecord);
+    const disk1 = (await b.turns.files.turnDisk(scope1))!;
+    const lostRec = { seq: 901, run: run1, at: now, agent: agentRef, scope: scope1, event: { kind: "picture_drawn", callId: "call-lost-1", connection: "Art", model: "painter-hd", pictures: 1, usage: { calls: 1, input: 5, cacheRead: 0, cacheWrite: 0, output: 50, imageOutput: 50 }, ms: 400, tries: 1 } } as TraceRecord;
+    await appendFile(join(disk1, "trace.jsonl"), `${JSON.stringify(lostRec)}\n`, "utf8");
     await b.turns.trace.flush();
 
     const detail1 = await b.page<TurnReply>("GET", `/api/v1/chats/${encodeURIComponent(CHAT)}/turns/${encodeURIComponent(turn1.id)}`);
@@ -312,9 +314,11 @@ describe("turn pictures, authenticated serving, Lumiverse chat surface, and paid
     const places2 = await b.turns.files.places(scope2);
     const picPath = `${places2.turn!}output/pictures/gone.png`;
     await b.turns.files.write(scope2, picPath, { op: "bytes", data: PNG_BYTES }, "harness");
-    const run2 = runRecord2.traceRun!;
-    b.turns.trace.event({ seq: 901, run: run2, at: now, agent: agentRef, scope: scope2, event: { kind: "picture_drawn", callId: "call-miss-1", connection: "Art", model: "painter-hd", pictures: 1, usage: { calls: 1, input: 5, cacheRead: 0, cacheWrite: 0, output: 50, imageOutput: 50 }, ms: 400, tries: 1 } } as TraceRecord);
-    b.turns.trace.event({ seq: 902, run: run2, at: now + 10, agent: agentRef, scope: scope2, event: { kind: "picture_kept", callId: "call-miss-1", kept: [{ path: picPath, mimeType: "image/png", bytes: PNG_BYTES.byteLength, reply: false }] } } as TraceRecord);
+    const run2 = `${runRecord2.traceRun!}-synthetic-miss`;
+    const disk2 = (await b.turns.files.turnDisk(scope2))!;
+    const drawnRec2 = { seq: 901, run: run2, at: now, agent: agentRef, scope: scope2, event: { kind: "picture_drawn", callId: "call-miss-1", connection: "Art", model: "painter-hd", pictures: 1, usage: { calls: 1, input: 5, cacheRead: 0, cacheWrite: 0, output: 50, imageOutput: 50 }, ms: 400, tries: 1 } } as TraceRecord;
+    const keptRec2 = { seq: 902, run: run2, at: now + 10, agent: agentRef, scope: scope2, event: { kind: "picture_kept", callId: "call-miss-1", kept: [{ path: picPath, mimeType: "image/png", bytes: PNG_BYTES.byteLength, reply: false }] } } as TraceRecord;
+    await appendFile(join(disk2, "trace.jsonl"), `${JSON.stringify(drawnRec2)}\n${JSON.stringify(keptRec2)}\n`, "utf8");
     await b.turns.trace.flush();
 
     await rm(join((await b.turns.files.turnDisk(scope2))!, "output", "pictures", "gone.png"), { force: true });

@@ -8665,7 +8665,7 @@ export interface ApiRoutes {
     reply: ObjectionActionReply;
     paged: false;
     long: false;
-    joined: false;
+    joined: true;
   };
   /** Holds a turn's run before its next model call (the call in flight finishes; Stop still stops it). */
   "POST /api/v1/chats/:chat/turns/:turn/pause": {

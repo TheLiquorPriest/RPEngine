@@ -8,4 +8,4 @@ arguments:
   how: How much of it - whole (all of it, which start and end narrow when you leave this out), part (lines from start, with a line under them that says which lines they are of how many), or gist (its first line and its size).
   question: A question about it. Someone reads it for you (the lines from start to end, where you name any) and tells you the answer, which is what you are given in place of the text; how is then left aside.
 ---
-Reads back a thing you kept in your own place, or some of its lines, word for word as you wrote it. Asked for a part or the gist, a line under the text says how much it is of how much. Asked with a question, you are given the answer and not the text.
+Reads back a thing you kept in your own place, or some of its lines, word for word as you wrote it, without a byte-order mark at its start. Asked for a part or the gist, a line under the text says how much it is of how much. Asked with a question, you are given the answer and not the text. A picture kept there (png, animated png included, jpeg, gif, webp or bmp) comes back as the picture itself, whole: lines, a part, the gist, a question and into are not for it.

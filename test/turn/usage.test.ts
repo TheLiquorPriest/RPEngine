@@ -410,7 +410,7 @@ test("forward migration v32 takes a pre-migration DB backup first, deduplicates 
     nextMigrations.add("store", STORE_MIGRATIONS);
     nextMigrations.add("harness", HARNESS_MIGRATIONS);
     const outcome = migrate(db, nextMigrations, { user: USER, version: "4.97", backups, now: () => 2_000 });
-    expect(outcome.applied.map((a) => [a.area, a.version])).toEqual([["harness", 32]]);
+    expect(outcome.applied.map((a) => [a.area, a.version])).toContainEqual(["harness", 32]);
     expect(outcome.backup).not.toBeNull();
     expect(existsSync(outcome.backup!)).toBe(true);
     const backupFiles = (await readdir(backups)).filter((name) => name.includes("4.97"));

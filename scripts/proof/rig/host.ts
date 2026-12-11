@@ -328,7 +328,8 @@ export async function openRig(options: HostOptions & RigOptions): Promise<Host<R
         const floorChats = new Set<string>();
         // The floor's fixture, made as `floor.ts setup` makes it, for the forms that play it; its record is the rig's own, which `findFixture` reads by the environment for the play's length.
         if (FLOOR_FIXTURE_FORMS.includes(start.form.id)) {
-          floor = await makeFloorFixture({ fixtures, lumiverse: new Lumiverse(doorBase, lumiverseToken), definition: await reader.viewFile("", "@shipped/.agents/author.md"), plainConnection: plain.id });
+          const authorDef = await reader.viewFile("", "@shipped/.agents/author/config.yml").catch(() => reader.viewFile("", "@shipped/.agents/author.md"));
+          floor = await makeFloorFixture({ fixtures, lumiverse: new Lumiverse(doorBase, lumiverseToken), definition: authorDef, plainConnection: plain.id });
           await start.keep("floor-fixture", { lines: floor.lines, record: floor.store.read() }).catch(() => undefined);
         }
 

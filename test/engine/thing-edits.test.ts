@@ -124,7 +124,7 @@ describe("item and place edits (ITEMS-SPEC §3.5)", () => {
     const { world, state } = portAlder();
     const loaner = applied(world, state, [{ op: "item", change: { do: "make", name: "Shop loaner", class: "compact_car", details: { make: "Honda", model: "Civic", year: 2015, colour: "Blue" }, at: { place: "alder_automotive" }, owner: "marcus_delgado", why: "Marcus keeps a loaner" } }]);
     const id = Object.keys(loaner.entities).find((e) => loaner.entities[e]?.name === "Shop loaner") ?? "";
-    expect(loaner.entities[id]).toMatchObject({ kind: "vehicle", fields: { class: "compact_car", owner: "marcus_delgado", make: "Honda", model: "Civic", year: 2015, colour: "Blue", place: "alder_automotive", made: { by: "gm", at: { place: "alder_automotive" } } } });
+    expect(loaner.entities[id]).toMatchObject({ kind: "vehicle", fields: { class: "compact_car", owner: "marcus_delgado", make: "Honda", model: "Civic", year: 2015, color: "Blue", place: "alder_automotive", made: { by: "gm", at: { place: "alder_automotive" } } } });
     expect(edit(world, loaner, [{ op: "item", change: { do: "make", name: "Shop loaner", class: "compact_car", at: { place: "alder_automotive" }, why: "" } }])).toBe("exists");
     const sedan = applied(world, state, [{ op: "item", change: { do: "make", name: "Old sedan", class: "midsize_sedan", at: { in: JORDAN }, owner: JORDAN, why: "" } }]);
     const sedanId = Object.keys(sedan.entities).find((e) => sedan.entities[e]?.name === "Old sedan") ?? "";
@@ -191,7 +191,7 @@ describe("item and place edits (ITEMS-SPEC §3.5)", () => {
     expect(parseEditOps([{ op: "item", change: { do: "teleport", item: "pov_keys" } }])).toBeNull();
     expect(parseEditOps([{ op: "place", change: { do: "make", name: "Shed", parent: "harbor_street_114", as: "castle", why: "" } }])).toBeNull();
     // A vehicle's details keep what a vehicle has, each as its kind is: words trimmed, a year a number.
-    expect(parseEditOps([{ op: "item", change: { do: "make", name: "Beater", class: "compact_car", details: { make: " Ford ", year: "old", color: "red" }, at: { place: "harbor_street_114" }, why: "" } }])).toEqual([{ op: "item", change: { do: "make", name: "Beater", class: "compact_car", details: { make: "Ford" }, at: { place: "harbor_street_114" }, why: "" } }]);
+    expect(parseEditOps([{ op: "item", change: { do: "make", name: "Beater", class: "compact_car", details: { make: " Ford ", year: "old", color: "red", bogus: "drop" }, at: { place: "harbor_street_114" }, why: "" } }])).toEqual([{ op: "item", change: { do: "make", name: "Beater", class: "compact_car", details: { make: "Ford", color: "red" }, at: { place: "harbor_street_114" }, why: "" } }]);
     expect(parseEditOps([{ op: "item", change: { do: "make", name: "Crate", holds: "huge", at: { place: "harbor_street_114" }, why: "" } }])).toBeNull();
     expect(parseEditOps([{ op: "item", change: { do: "set_save", who: JORDAN, name: "Gala", kind: "costume" } }])).toBeNull();
     expect(parseEditOps([{ op: "item", change: { do: "set_save", who: JORDAN, name: "Gala", kind: "outfit", pieces: [{ slot: "neck" }] } }])).toBeNull();

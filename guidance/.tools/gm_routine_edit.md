@@ -12,8 +12,8 @@ arguments:
   schedule: "schedule_override: the schedule's id."
   value: "routine_block: the block as their routine shapes it. schedule_override: off with until (a time, or null for good), or their own slots. null drops this chat's change."
   source: "Where it comes from: from is prose, lore, author, gm, character, player, default or improvised; lore, message and roll cite an entry, a message or a roll by id."
+  trial: "true tries the call: the answer says what it would do, and nothing is kept. A name makes the call in your trial of that name, where it stands on the calls made in it before, and nothing of it is staged until the trial is kept."
   precision: "How exact: exact, approximate, vague or unknown."
   standing: "How it stands: established, proposed or assumed."
-  trial: "true tries the call: the answer says what it would do, and nothing is kept. A name makes the call in your trial of that name, where it stands on the calls made in it before, and nothing of it is staged until the trial is kept."
 ---
 Changes someone's daily routine and schedules in this chat: how they follow their routine, one block of it, or one of their schedules taken off or given their own times. The answer says what changed and how their routine now stands.

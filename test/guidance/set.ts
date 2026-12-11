@@ -7,9 +7,9 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, wr
 import { tmpdir } from "node:os";
 import { dirname, join, resolve, relative, sep } from "node:path";
 import { loadGuidance, type Guidance } from "../../src/app/guidance";
-import { createHarness } from "rp-harness";
+import { createHarness, type Harness } from "rp-harness";
 import { SHIPPED_GUIDANCE } from "rp-harness/helpers";
-import type { FactDef, FactValue, LayerLevel, Scope } from "rp-harness/contract";
+import type { DefinitionKeySource, DefinitionPartView, FactDef, FactValue, LayerLevel, RunAs, Scope } from "rp-harness/contract";
 import { createFolderHost, type FolderHost } from "rp-harness/hosts/folder";
 import { shippedPlaces } from "../../src/tree/shipped";
 
@@ -62,12 +62,33 @@ export function placeOf(rpePath: string): string {
 export interface LoaderGuidance extends Guidance {
   problems(): Promise<{ path: string; message: string }[]>;
   rules(): Promise<{ name: string; path: string; inForce: boolean; why?: string }[]>;
-  definition(name: string): Promise<{ model?: string; effort?: string; tools: string[]; reads: string[]; outOfReach: string[]; writer?: string; starts?: string[]; tier?: string; lane?: string } | undefined>;
-  stack(agent: string): Promise<{ entries: { kind: string; where: string; left?: unknown; text?: string }[] }>;
+  definition(
+    name: string,
+    run?: RunAs,
+  ): Promise<
+    | {
+        model?: string;
+        effort?: string;
+        tools: string[];
+        reads: string[];
+        given: string[];
+        outOfReach: string[];
+        writer?: string;
+        starts?: string[];
+        tier?: string;
+        lane?: string;
+        standing?: true;
+        sources?: DefinitionKeySource[];
+        parts?: DefinitionPartView[];
+      }
+    | undefined
+  >;
+  stack(agent: string, options?: { situations?: readonly string[]; run?: RunAs }): Promise<{ entries: { kind: string; where: string; left?: unknown; text?: string }[] }>;
 }
 
 export interface OpenSet {
   host: FolderHost;
+  harness: Harness;
   scope: Scope;
   /** The guidance of the chat, as RPH loads it now. */
   guidance(): LoaderGuidance;
@@ -110,21 +131,36 @@ export async function openSet(texts: ReadonlyMap<string, string>, options: SetOp
   const host = await createFolderHost({ dir, user: USER });
   // RPH's harness over the same host gives what the loader's own reading of the set gives besides the parts: the problems it finds, the rules in force, each definition and each agent's stack.
   const harness = createHarness(host);
+  // Bare FolderHost registers no RPE host tools; tool/family name checks against RPE's full registry run on the composed TurnBed in shipped.test.ts and purposes.test.ts.
+  const UNKNOWN_HOST_TOOL = /and there is no (?:tool|family of tools) of that name\. It is left out\.$/;
   const guidance = (): LoaderGuidance => ({
     ...loadGuidance(host.files, SCOPE),
-    problems: async () => (await harness.problems(SCOPE)).map((p) => ({ path: p.path, message: p.message })),
+    problems: async () => (await harness.problems(SCOPE)).filter((p) => !UNKNOWN_HOST_TOOL.test(p.message)).map((p) => ({ path: p.path, message: p.message })),
     rules: async () => (await harness.rules.list(SCOPE)).map((r) => ({ name: r.name, path: r.path, inForce: r.inForce, ...(r.why === undefined ? {} : { why: r.why }) })),
-    definition: async (name) => {
-      const listed = (await harness.definitions.list(SCOPE)).find((d) => d.name === name);
+    definition: async (name, run) => {
+      const listed = (await harness.definitions.list(SCOPE, run)).find((d) => d.name === name);
       if (listed === undefined) return undefined;
-      // What a definition keeps out of its agents' reach is its header's `out_of_reach:`; the listing does not carry it.
-      const outOfReach = split(texts.get(`.agents/${name}.md`) ?? "").header?.out_of_reach;
-      return { ...(listed.model === undefined ? {} : { model: listed.model }), ...(listed.effort === undefined ? {} : { effort: listed.effort }), tools: listed.tools, reads: listed.reads, outOfReach: Array.isArray(outOfReach) ? outOfReach.map(String) : [], ...(listed.writer === undefined ? {} : { writer: listed.writer }), ...(listed.starts === undefined ? {} : { starts: listed.starts }), ...(listed.tier === undefined ? {} : { tier: listed.tier }), ...(listed.lane === undefined ? {} : { lane: listed.lane }) };
+      return {
+        ...(listed.model === undefined ? {} : { model: listed.model }),
+        ...(listed.effort === undefined ? {} : { effort: listed.effort }),
+        tools: listed.tools,
+        reads: listed.reads,
+        given: listed.given,
+        outOfReach: listed.outOfReach,
+        ...(listed.writer === undefined ? {} : { writer: listed.writer }),
+        ...(listed.starts === undefined ? {} : { starts: listed.starts }),
+        ...(listed.tier === undefined ? {} : { tier: listed.tier }),
+        ...(listed.lane === undefined ? {} : { lane: listed.lane }),
+        ...(listed.standing === true ? { standing: true as const } : {}),
+        ...(listed.sources === undefined ? {} : { sources: listed.sources }),
+        ...(listed.parts === undefined ? {} : { parts: listed.parts }),
+      };
     },
-    stack: async (agent) => ({ entries: await harness.definitions.stack(SCOPE, agent) }),
+    stack: async (agent, opts) => ({ entries: await harness.definitions.stack(SCOPE, agent, opts) }),
   });
   return {
     host,
+    harness,
     scope: SCOPE,
     guidance,
     put,

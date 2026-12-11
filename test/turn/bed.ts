@@ -5,7 +5,7 @@
 // Lumiverse's requests to RPE (the extension's road, the connection's calls) go over the real network to
 // that port, and RPE reads Lumiverse's rows from the database file. Every name is invented.
 
-import { cp, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CreateHarnessOptions } from "rp-harness";
@@ -18,9 +18,11 @@ import { EXTENSION_IDENTIFIER, readRegistration, REGISTRATION_FILE } from "../..
 import { LumiverseSession } from "../../src/adapter/lumiverse/session";
 import { startExtension } from "../../src/ext/start";
 import { hashJson } from "../../src/shared/hash";
+import { wholeFilesKvKey } from "../../src/shared/state-view";
 import type { WorldDoc } from "../../src/shared/world";
 import type { TurnRow } from "../../src/store";
-import type { Turns, TurnsOptions } from "../../src/turn";
+import { NO_SESSION, type Turns, type TurnsOptions } from "../../src/turn";
+import { detectWholeFiles, wholeFileSignature } from "../../src/turn/whole-files";
 import { REAL_CLOCK } from "../ext/rig";
 import { StandInDb } from "../standin/db";
 import { LumiverseServer } from "../standin/http";
@@ -76,8 +78,10 @@ export interface TurnBedOptions {
   answers: Answer[];
   /** The user's own `RPE-global.yml`, over the shipped one. */
   global?: string;
-  /** What the user switched off in their own `RPE-global.yml` (`stack.off`): nothing, unless a test names it. */
+  /** What the user switched off in their own `RPE-global.yml` (`stack.off`): `rules/owed` by default unless `allRules` is set, so tests that script a single-reply turn without waking keeper/clerk do not get an extra post-reply reminder call. */
   off?: readonly string[];
+  /** Keep every shipped rule active (including `rules/owed`, which reminds the Author at `run-end` to wake keeper and clerk). */
+  allRules?: boolean;
   /** The chat's messages before the test plays: the character's greeting when not given. */
   messages?: ChatMessage[];
   /** Areas a test adds after the composition's own, made from the composition (its door, its turn lane). */
@@ -92,7 +96,50 @@ export interface TurnBedOptions {
   earlierBuild?: true;
   /** RPH's resume as the lane reaches it, in place of the seam over the pinned harness, which knows no turn to go on with. */
   resumes?: TurnsOptions["resumes"];
+  /** Opt-in: install a user-level pre-4.01 whole-file `.agents/author.md` (non-standing, briefing-driven, holding `world_apply`/`cast_update`/`perceive`) and accept the 4.62 whole-file gate. Used only by legacy whole-file compatibility tests; default is the shipped standing folder Author. */
+  legacyAuthor?: boolean;
 }
+
+export const LEGACY_WHOLE_AUTHOR = `---
+name: author
+description: The lead. The story's author, whom the GM and the characters work for.
+model: default
+effort: max
+tier: top
+lane: none
+tools: [window, window_write, workflow, say, listen, skill_load, todo, tool_search, tool_use, delegate, task, write_reply, reply_edit, reply_release, gap_check, prompt, file_read, file_write, world_apply, story_query, story_record, cast_query, cast_update, perceive]
+out_of_reach: [cast, prompt, lore-index, chats, settings, connections, definitions, rulefiles, sessions, yourfiles, owner_jobs, turns, runs, prompt_map, worlds, player, gm_desk, lore_owner, service, storage, docs, revisions]
+reads: [ALL-AGENTS, rules, AGENTS, WORLD, SIMULATION, WRITING, TURN, PRESET]
+speaks: ["@gm", "@co-writer", "@director", "@keeper", "@clerk", "@narrator", "@character:*", "@ensemble:*"]
+given:
+  - prompt:*
+  - session:carry
+  - briefing
+  - window:author/notebook
+opening:
+  - map:drawn
+writer: narrator
+skills:
+  "*": listed
+  scene-craft: always
+  player-agency: always
+  prose-craft: always
+  premise: off
+  voice: off
+  bootstrap: off
+  rpe-bootstrap: off
+  rpe-files: off
+  rpe-rules-hooks: off
+  rpe-characters: off
+  rpe-build: off
+  rpe-tuning: off
+  rpe-lore-import: off
+  rpe-revise: off
+  offscreen: off
+  realities: off
+---
+You are the Author of this story: the mind behind its narration, the one the GM answers to, and the only one who sees all of it.
+`;
 
 /**
  * A model window that holds the Author's requests whole: RPH starts no agent whose start (its opening block, its brief and its tools'
@@ -114,6 +161,20 @@ export async function settledTurn(b: TurnBed, generation: string): Promise<TurnR
     const run = b.turns.runs.byGeneration(USER, generation);
     const turn = run === null ? null : store.turn(run.turn);
     return turn !== null && turn.status !== "open" && b.turns.runs.ofChat(USER, CHAT).length === 0 ? turn : null;
+  });
+}
+
+/** Acknowledges 4.62's first-message whole-file gate as "play_as_is" for tests that intentionally write whole-file `.agents/*.md` fixtures without testing the gate UI. */
+export async function acceptWholeFiles(b: TurnBed, chat = CHAT): Promise<void> {
+  const listed = await b.turns.harness.definitions.list({ user: USER, chat, session: NO_SESSION });
+  const items = detectWholeFiles(listed);
+  if (items.length === 0) return;
+  await b.app.writes.run((db) => {
+    db.run("INSERT OR REPLACE INTO kv (user, key, value) VALUES (?, ?, ?)", [
+      USER,
+      wholeFilesKvKey("accepted", chat),
+      JSON.stringify({ signature: wholeFileSignature(items), choice: "play_as_is", at: Date.now() }),
+    ]);
   });
 }
 
@@ -157,10 +218,15 @@ export async function openTurnBed(options: TurnBedOptions): Promise<TurnBed> {
     await prepareDataFolder(paths);
     const signIn = await new LumiverseSession({ base: server.base, fetch: server.fetch, signIn: null, save: async () => undefined, owner: () => USER, clock: REAL_CLOCK, log: () => undefined }).signIn("marlow", PASSWORD);
     await new SecretsFile(paths.secrets).write("lumiverse", { ...signIn });
-    const off = options.off ?? [];
+    const off = options.allRules ? (options.off ?? []) : [...new Set(["rules/owed", ...(options.off ?? [])])];
     await writeFile(paths.globalConfig, `stack: { off: [${off.join(", ")}] }\n${options.global ?? ""}`, "utf8");
+    if (options.legacyAuthor) {
+      const agentsDir = join(paths.files, ".agents");
+      await mkdir(agentsDir, { recursive: true });
+      await writeFile(join(agentsDir, "author.md"), LEGACY_WHOLE_AUTHOR, "utf8");
+    }
 
-    const model = scriptedModel(options.answers, { contextWindow: options.contextWindow ?? 64_000, maxTokens: 4_000, ...(options.cost !== undefined ? { cost: options.cost } : {}) });
+    const model = scriptedModel(options.answers, { contextWindow: options.contextWindow ?? AUTHOR_WINDOW, maxTokens: 4_000, ...(options.cost !== undefined ? { cost: options.cost } : {}) });
     const logged: Logged[] = [];
     const config = configOf({ port: 0, lumiverse: { url: server.base, user: USER, database: db.path, connection: CONNECTION } }, {}, "the test's config");
     // What the harness is told of turns that left the path, and what it is asked to answer, recorded on the way to it.
@@ -242,7 +308,7 @@ export async function openTurnBed(options: TurnBedOptions): Promise<TurnBed> {
       paths = dataPaths(after);
       rpe = await startRpe(true);
     };
-    return {
+    const bedHandle: TurnBed = {
       get app() {
         return rpe.app;
       },
@@ -267,6 +333,8 @@ export async function openTurnBed(options: TurnBedOptions): Promise<TurnBed> {
       restart,
       close,
     };
+    if (options.legacyAuthor) await acceptWholeFiles(bedHandle, CHAT);
+    return bedHandle;
   } catch (error) {
     await close();
     throw error;

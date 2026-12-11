@@ -1,0 +1,9 @@
+# Rights for the Editor (`4.01.md`, section 2.5; inherits baseline from `_all/permissions.yml`).
+# Release, record writes, session inspection and drawing remain closed.
+
+windows:
+  # May mend the reply window only where the Author lends it.
+  reply: "lent"
+
+reply:
+  mend: "lent"

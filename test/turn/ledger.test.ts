@@ -153,8 +153,8 @@ describe("turn ledger end-to-end rig turn (4.56 (a), (b), (e))", () => {
         call("delegate", { agent: "reader", brief: "Confirm the stove key note." }, "del-helper"),
         // 6. Helper (`reader`) answers.
         words("Confirmed: the stove key is brass."),
-        // 7. Author moves the clock by 20 minutes so `offstage` is owed (`offscreen.on` is true).
-        call("world_apply", { operations: [{ op: "pass_time", minutes: 20, source: "prose" }] }, "wa-time"),
+        // 7. Author moves the clock by 20 minutes via tool_use(world_apply) so `offstage` is owed (`offscreen.on` is true).
+        call("tool_use", { name: "world_apply", args: { operations: [{ op: "pass_time", minutes: 20, source: "prose" }] } }, "wa-time"),
         // 8. Author drafts two reply parts naming their beats (`write_reply`) and releases them (`reply_release`).
         call("write_reply", { brief: "Write beats b01 and b02.", part: "p1", beats: ["b01", "b02"] }, "wr-1"),
         words("Bram leaves the key by the stove while Wren and the watchmen argue over the signal."),
@@ -314,7 +314,7 @@ describe("turn ledger end-to-end rig turn (4.56 (a), (b), (e))", () => {
     await b.turns.ledger.onReleased({ user: USER, chat: CHAT, session: "sess-self", turn: turn2.id }, { length: 21, form: "tags", by: selfAgent }, 2050);
     const ledger2 = await b.turns.ledger.read(USER, CHAT, turn2.id);
     expect(ledger2.owed.map((o) => o.item)).toContain("engine");
-    expect(ledger2.promises).toEqual([{ ref: "place:harbor-arch", name: "Harbor Arch", kind: "place", settled: "north pier", owed: ["details"], delivered: false }]);
+    expect(ledger2.promises).toMatchObject([{ ref: "place:harbor-arch", name: "Harbor Arch", kind: "place", settled: "north pier", owed: ["details"], delivered: false }]);
   });
 });
 

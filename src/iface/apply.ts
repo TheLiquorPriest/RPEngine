@@ -201,7 +201,7 @@ function needed(): JsonObject[] {
     if (ops.length === 1 && ops[0] === "fact") {
       return {
         if: { properties: { op: { const: "fact" } } },
-        then: { anyOf: [{ required: req }, { required: ["about", "key", "near"], properties: { near: { const: true } } }] },
+        then: { anyOf: [{ required: req }, { required: ["about", "key", "near"], properties: { about: OPERATION_PROPERTIES.about!, key: OPERATION_PROPERTIES.key!, near: { const: true } } }] },
       };
     }
     return { if: { properties: { op: ops.length === 1 ? { const: ops[0] ?? "" } : { enum: ops } } }, then: { required: req } };

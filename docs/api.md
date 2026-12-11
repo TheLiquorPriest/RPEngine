@@ -625,6 +625,7 @@ Answers a person's objection when `cast.objections` is `ask`: keeps it as theirs
 | Body | [`ObjectionActionAsk`](#objectionactionask) |
 | Reply | [`ObjectionActionReply`](#objectionactionreply) |
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+| Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
 
 ### `POST /api/v1/chats/:chat/turns/:turn/pause`
 

@@ -24,7 +24,7 @@ Ask the user what should happen, and when: "remind the Author to close the scene
 - `agents:` whom it is for: `all`, or a list of agent definitions by name. It must be there.
 - `needs:` files that must be in force for the rule to be: an instruction file by name (`TURN`), or a rule or other file by folder and name (`rules/perceptions`).
 - `repeat:` how often it may fire: `once per turn` when left out, `once per session`, `after 6 turns`, or `always`.
-- `turns:` for a rule with no trigger: the kinds of turn whose briefing it is given in (`[swipe]`).
+- `turns:` for a rule with no trigger: the kinds of turn at whose start it is given (`[swipe]`).
 
 **At most one trigger:**
 
@@ -43,11 +43,11 @@ A fact is a plain count from the records, such as how many todos are open (`todo
 
 ## A rule that puts a skill before an agent
 
-A rule's `skills:` names skills (`skills: [combat]`). Whenever the rule gives its text, each skill's whole text follows it, whatever the skill's own standing for that agent. This is how a skill that an agent's definition gives `when` comes before it: `at: run-start` with a `fact:` puts it there while the fact holds (`fact: fight.open > 0`, `skills: [combat]`), and a `condition:` puts it there when the agent writes something. The shipped rule `fight-open` does the first for the GM.
+A rule's `skills:` names skills (`skills: [combat]`). Whenever the rule gives its text, each skill's whole text follows it, whatever the skill's own standing for that agent. This is how a skill that an agent's `skills.yml` gives `when` comes before it: `at: run-start` with a `fact:` puts it there while the fact holds (`fact: fight.open > 0`, `skills: [combat]`), and a `condition:` puts it there when the agent writes something. The shipped rule `fight-open` does the first for the GM, the Co-GM and a table's referee.
 
-How each skill stands before an agent otherwise (`off`, `listed`, `always` or `when`) is its definition's `skills:` header, or the setting `agents.<definition>.skills` over it.
+How each skill stands before an agent otherwise (`off`, `listed`, `brief`, `always` or `when`) is a key of its `skills.yml`, at the level the user chooses (`agents.<name>.skills` names the same keys).
 
-- A skill that should stand before an agent on every call is `always` in its `skills:`, never a `run-start` rule: in a continuing session, and above all in the Assistant's threads, the rule's text is given again with each run and piles up in the work.
+- A skill that should stand before an agent on every call is `always` in its `skills.yml`, never a `run-start` rule: in a continuing session, and above all in the Assistant's threads, the rule's text is given again with each run and piles up in the work.
 - A `run-start` rule's `repeat:` counts as any rule's: `once per session` gives it with a session's first run alone.
 - A rule can be one definition's alone: `rules/<definition>/<name>.md` (`.rules/<definition>/` for every chat) stands in place of the rule of that name for that definition, whatever its `agents:` says.
 

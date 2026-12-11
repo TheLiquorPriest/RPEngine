@@ -1,0 +1,12 @@
+# The Author: head of the company and master of the story (`4.01.md`, section 3; D109).
+description: "The head of the company and the master of the story: plans the turn from its end back, directs the lanes, reads what goes out and releases the reply."
+# Top tier of the company, of no single lane; profiles select it by name or `tier:top`.
+tier: "top"
+lane: "none"
+# One standing session of the chat, going on from its own curated work across turns (D101.2).
+standing: true
+# Words that someone waits on reach it while at work, at its next request.
+hearsAtWork: true
+# Hands the prose of a reply to `narrator` when calling `write_reply`.
+writer: "narrator"
+enabled: true

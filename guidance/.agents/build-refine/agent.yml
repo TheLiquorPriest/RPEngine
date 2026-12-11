@@ -1,0 +1,7 @@
+# What kind of agent build-refine is: outside the company, in Build's model-jobs lane.
+description: "Proposes additions and changes to one of the player's worlds that do what the player asked, for the player's review. Started from Build as Refine with AI."
+tier: "none"          # Outside the company, which a profile's tier row selects it by.
+lane: "build"         # In the line of Build's model jobs, which one profile row reaches all five by.
+standing: false       # Started as a Build job of no chat.
+hearsAtWork: false    # Job agent; nobody wakes it mid-work.
+enabled: true

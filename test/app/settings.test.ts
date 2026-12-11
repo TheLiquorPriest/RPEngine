@@ -242,7 +242,7 @@ test("a list of records a test area declares is shown as a table and written bac
   const text = await readFile(b.app.paths.globalConfig, "utf8");
   for (const line of ["# The keeper's marks.", "# The end."]) expect(text.split("\n")).toContain(line);
   // The bed's own `stack.off` line stays as it was.
-  expect(Bun.YAML.parse(text)).toEqual({ stack: { off: [] }, keeper: { marks: written } });
+  expect(Bun.YAML.parse(text)).toEqual({ stack: { off: ["rules/owed"] }, keeper: { marks: written } });
 
   // A record short of a field is refused, and nothing is written.
   const refused = await settings<{ error: string }>(b, "PUT", "", { level: "global", key: "keeper.marks", value: [{ file: "persistent-workspace/tides.md" }] });
@@ -311,7 +311,7 @@ test("a setting written while the Files page switches a file off: both changes a
   const b = await openTurnBed({ answers: [] });
   beds.push(b);
   await writeFile(b.app.paths.globalConfig, "# Mine.\nhistory:\n  window: 30\n");
-  for (const [round, file] of ["consent", "perceptions-owed", "unsourced"].entries()) {
+  for (const [round, file] of ["owed", "perceptions-owed", "raised"].entries()) {
     const [setting, switched] = await Promise.all([settings(b, "PUT", "", { level: "global", key: "history.window", value: 20 + round }), switchOff(b, `@shipped/.rules/${file}.md`, { level: "global", off: true })]);
     expect({ round, setting: setting.status, switched }).toEqual({ round, setting: 200, switched: 200 });
     const text = await readFile(b.app.paths.globalConfig, "utf8");
@@ -331,7 +331,7 @@ test("a file whose layout the splice cannot follow is left as it was, and the an
   expect(refused.body.error).toContain("without losing your comments");
   expect(await readFile(b.app.paths.globalConfig, "utf8")).toBe(mine);
   // The Files page's switch writes the same file under the same rule.
-  expect(await switchOff(b, "@shipped/.rules/consent.md", { level: "global", off: true })).toBe(200);
+  expect(await switchOff(b, "@shipped/.rules/owed.md", { level: "global", off: true })).toBe(200);
   expect((await readFile(b.app.paths.globalConfig, "utf8")).startsWith(mine.trimEnd())).toBe(true);
 });
 

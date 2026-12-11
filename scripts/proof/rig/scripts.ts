@@ -10,7 +10,7 @@
 // in the request's system messages. A request that holds none of them, or more than one, is answered with an error in
 // those words: no agent runs unscripted, and none runs on another's list.
 
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 import { FakeClock, gate, rigModels, scriptedModel, type AgentModel, type Answer, type Gate, type ModelSource, type Piece, type RecordedRequest, type Reply, type RigRoute, type ScriptedModel } from "rp-harness/testing/rig";
@@ -84,19 +84,31 @@ export function withDelays(answer: Answer, delays: Delays): Answer {
   };
 }
 
-/** The agents of the shipped set by name, with the opening words of each one's definition body. */
+/** The agents of the shipped set by name, with the opening words of each one's definition body (`<name>/identity.md` or `<name>/system-prompt.md` for folders, `<name>.md` for whole files). */
 export function definitionsOf(guidance: string): Map<string, string> {
   const folder = join(guidance, ".agents");
   const found = new Map<string, string>();
-  for (const file of readdirSync(folder).filter((f) => f.endsWith(".md"))) {
-    const text = readFileSync(join(folder, file), "utf8").replace(/\r\n?/g, "\n");
-    const lines = text.split("\n");
-    const end = lines[0] === "---" ? lines.findIndex((line, i) => i > 0 && line === "---") : -1;
-    const body = lines.slice(end + 1).map((line) => line.trim()).filter((line) => line !== "");
-    // The first lines of the body that make a sentence of their own are what no other agent's definition holds.
-    const opening = body.find((line) => !line.startsWith("#"));
-    if (opening === undefined) throw new Error(`the shipped definition ${file} has no body to tell its agent by`);
-    found.set(file.replace(/\.md$/, ""), opening);
+  for (const entry of readdirSync(folder)) {
+    const full = join(folder, entry);
+    if (statSync(full).isDirectory()) {
+      if (entry.startsWith("_")) continue;
+      if (!existsSync(join(full, "agent.yml"))) continue;
+      const bodyFile = existsSync(join(full, "identity.md")) ? join(full, "identity.md") : join(full, "system-prompt.md");
+      if (!existsSync(bodyFile)) throw new Error(`the shipped definition folder ${entry} has no identity.md or system-prompt.md to tell its agent by`);
+      const text = readFileSync(bodyFile, "utf8").replace(/\r\n?/g, "\n");
+      const opening = text.split("\n").map((line) => line.trim()).find((line) => line !== "" && !line.startsWith("#"));
+      if (opening === undefined) throw new Error(`the shipped definition ${entry} has no body to tell its agent by`);
+      found.set(entry, opening);
+    } else if (entry.endsWith(".md")) {
+      const text = readFileSync(full, "utf8").replace(/\r\n?/g, "\n");
+      const lines = text.split("\n");
+      const end = lines[0] === "---" ? lines.findIndex((line, i) => i > 0 && line === "---") : -1;
+      const body = lines.slice(end + 1).map((line) => line.trim()).filter((line) => line !== "");
+      // The first lines of the body that make a sentence of their own are what no other agent's definition holds.
+      const opening = body.find((line) => !line.startsWith("#"));
+      if (opening === undefined) throw new Error(`the shipped definition ${entry} has no body to tell its agent by`);
+      found.set(entry.replace(/\.md$/, ""), opening);
+    }
   }
   return found;
 }

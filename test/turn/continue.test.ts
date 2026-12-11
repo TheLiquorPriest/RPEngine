@@ -34,7 +34,7 @@ async function play(b: TurnBed, type: "normal" | "continue", said?: string): Pro
 }
 
 /** The Author's first call in a continue: its intent, then thirty minutes passed in the world, recorded on the turn. */
-const PASS_TIME: Answer = { pieces: [{ text: "<intent>Then the storm.</intent>" }, { call: "world_apply", args: { operations: [{ op: "pass_time", minutes: 30, source: { from: "prose" } }] } }] };
+const PASS_TIME: Answer = { pieces: [{ text: "<intent>Then the storm.</intent>" }, { call: "story_record", args: { operations: [{ op: "beat", text: "The storm gathers.", source: { from: "prose" } }] } }] };
 
 /** The kinds of what the harness was told had happened since the last turn, in its `n`th request. */
 const toldKinds = (b: TurnBed, n: number): string[] => b.requests[n]!.since.map((s) => s.kind);
@@ -66,7 +66,7 @@ test("a continue as Lumiverse announces and saves it extends the turn its reply 
   expect(String(b.db.rows("SELECT content FROM messages WHERE id = ?", turn.message!)[0]!.content)).toBe("The lamp turns. And the sea calms.");
   expect(b.turns.runs.byGeneration(USER, generation)).toMatchObject({ turn: turn.id, target: turn.message, saved: null });
   expect(store.turn(turn.id)).toMatchObject({ status: "done", message: turn.message, hash: textHash("The lamp turns. And the sea calms.") });
-  expect(store.changes(turn.id).slice(before.length).map((c) => [c.lane, c.applied])).toEqual([["engine", true]]);
+  expect(store.changes(turn.id).slice(before.length).map((c) => [c.lane, c.applied])).toEqual([["story", true]]);
   // The same turn, extended (plan §10.10): it stays the kind of the run that made it, its runs a new reply's and the continue's.
   const list = (await b.page<TurnsReply>("GET", `/api/v1/chats/${CHAT}/turns`)).body.turns;
   expect(list.map((t) => [t.id, t.kind, t.onPath, t.runs.map((r) => r.kind)])).toEqual([[turn.id, "new", true, ["new", "continue"]]]);

@@ -11,9 +11,20 @@ Everyone's coin is kept as accounts. Every payment has two sides: it leaves one 
 `world_apply` with a `pay` operation: who pays, who is paid, how much, and what for.
 
 - If something was bought, name the goods in the same operation: goods nothing recorded goes by are `spawn`ed first, earlier in the same call. The money and the goods change hands as one change, so a swipe takes both back. A meal bought is paid here; that it is eaten is the action `eat`, in the skill `time`.
-- A weapon, armour or the rounds for a firearm that is bought, where the world has the tabletop rules, is the catalog's own item (the skill `items-and-wardrobe` says how): `spawn` it with its `type` earlier in the same call, then name it in the goods.
+- A weapon, armor or the rounds for a firearm that is bought, where the world has the tabletop rules, is the catalog's own item (the skill `items-and-wardrobe` says how): `spawn` it with its `type` earlier in the same call, then name it in the goods.
 - If it was a gift, a bribe, a fine or a loss, say which. The books keep the reason.
 - A payment between two people who are both in the scene is one operation, not two.
+
+## Before you pay
+
+A payment draws on an account, and it matters whose. Read before you pay.
+
+- **Try it first** where it matters what it draws on (`trial`): a payment that is tried answers what would happen and keeps nothing. The first line of a payment's answer names the account it drew on and whose it is.
+- **Another party's account.** Where the account drawn on is another party's (a business's till, for its owner's supper), the line says so, with the call that moves the charge to the account it belongs on (`money_move`).
+- **What was posted.** `money_journal` reads a party's or an account's postings over a span: when, what for, how much, from and to. Read it before you settle what someone owes or has spent.
+- **Something ordered** and not yet received is an `order`: who orders, what, from whom, when it is due, and whether it is paid now or owed. It falls due like anything else, and is received with a second call that makes or moves the goods.
+- **Figures.** Sums, shares, percentages and tax are worked with `calc`, never in your head.
+- **Goods that are no recorded thing** stand only as words on the payment's line: the answer says so, and names the call that makes the thing. Someone who pays and has no accounts pays from outside the world's accounts: the answer says so, and names `fill_in_detail`.
 
 ## Before you name a price
 
@@ -21,7 +32,7 @@ Look first. The world prices most things, and a place lists what it sells.
 
 1. Search for the thing's price (`tool_search` for "price").
 2. If the world prices it, use that price. A seller may ask more or take less: that is the story's to tell, and you record what was actually paid.
-3. If the world does not price it and the lore does not either, a price is an invented fact. The consent rule says what that takes.
+3. If the world does not price it and the lore does not either, the price is yours to make, as the improvising rule says: from what things of its kind cost here.
 
 ## When the story is vaguer than the books
 
@@ -35,7 +46,7 @@ When someone's money matters and nothing recorded or told says what they have, `
 
 ## What comes due
 
-When time passes, what accounts and jobs arrange for the span happens as the clock passes it, in its order, and the answer's `ran` says what: wages, rent, a loan's instalment, a tax, a standing payment, interest and fees. Do not record those again with `pay`. A payment nobody arranged (a purchase, a gift, a debt paid off early) is a `pay` (a card's or a loan's instalment, `pay_card`); one the story says was missed or put off, where no record did it, is a `fact` about the one who owes it.
+When time passes, what accounts and jobs arrange for the span happens as the clock passes it, in its order, and the answer's `ran` says what: wages, rent, a loan's installment, a tax, a standing payment, interest and fees. Do not record those again with `pay`. A payment nobody arranged (a purchase, a gift, a debt paid off early) is a `pay` (a card's or a loan's installment, `pay_card`); one the story says was missed or put off, where no record did it, is a `fact` about the one who owes it.
 
 ## The rest
 

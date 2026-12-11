@@ -1,0 +1,4 @@
+# worldbuilding stands before it on every call: what the player asks for is invented here, and the job holds no skill_load.
+# Every other skill stays off from _all/skills.yml.
+skills:
+  worldbuilding: "always"

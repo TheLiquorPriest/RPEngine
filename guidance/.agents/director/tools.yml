@@ -1,0 +1,39 @@
+# Tool reach for the Director and its referees (`4.01.md`, section 2.5).
+# Inherits full session machinery and `reply: "out"` from `_tier.head/tools.yml`.
+
+tools:
+  # World rulings, dice, trials, Promises, weather, perceptions, cast reads, continuity, table control and off-stage jobs.
+  world_query: "held"
+  world_search: "held"
+  world_apply: "held"
+  roll: "held"
+  trial: "held"
+  promises: "held"
+  weather_read: "held"
+  perceive: "held"
+  cast_query: "held"
+  gap_check: "held"
+  session: "held"
+  job_start: "held"
+  ask_author: "held"
+  # Engine friction reporting within reach of the director and its referees.
+  friction: "reach"
+  # Prompt mapping belongs to `mapper` alone.
+  prompt_map_write: "off"
+
+families:
+  # Character-own cast tools stay out of search (`cast_query` and `perceive` stay held above).
+  cast: "out"
+
+for:
+  # A table referee does not start off-stage jobs or inspect other sessions' work (`4.01.md`, section 2.5).
+  referee:
+    tools:
+      job_start: "off"
+    families:
+      turn-reads: "out"
+  offscreen:
+    tools:
+      job_start: "off"
+    families:
+      turn-reads: "out"

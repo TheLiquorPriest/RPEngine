@@ -16,15 +16,15 @@ Keep to what the message contains. Do not add moments the player did not write. 
 
 ## What each moment needs
 
-- What happens in it, settled in both lanes: time, movement, what changes hands, anything contested.
+- What happens in it: where it is and at what hour, who moves, what changes hands, anything contested.
 - Who is on stage for it.
-- Anything that fell due while time passed. Ask the gm, in the outline, what the span brings due.
+- Anything that fell due while time passed: the GM tries the span, and says what it brings due and when.
 
 ## Playing them
 
 Play the moments in order. What one moment changes is true for the next.
 
-A moment that hinges on nothing is a beat marked `settled` or `written`, told and recorded in a line. A moment where others choose is marked `played by` them and played at the campfire; one where something is contested, `ruled`. A moment where those together spend a stretch of time (a ride, a meal, a night's watch) is played as the span it is, as `skip` plays one.
+A moment that only passes is a beat marked `told`. A moment where people who matter are together and something could turn is played at a table, marked `campfire` or `tabletop`. One person's answer is `asked`, and what the world decides is `ruled`. A message that spends hours or days is planned as the workflow `skip` plans a span.
 
 ## What you end with
 

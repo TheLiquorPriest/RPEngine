@@ -1,0 +1,22 @@
+# What the historian may do. Every right is set explicitly (4.54, 4.107).
+speak:
+  "*": "yes"          # Open as shipped (D93); holds no say tool and answers its caller or asks via ask_author.
+start:
+  "*": "yes"          # Open as shipped (D93); splits long ranges across instances of itself with task.
+windows:
+  outline: "read"     # Never writes a turn's outline.
+  reply: "read"       # Never writes a turn's reply.
+  "*": "write"        # Writes its own working windows and shared running notes (together).
+reply:
+  mend: "no"          # Never mends the story's reply.
+  release: "no"       # Never releases the story's reply.
+sessions:
+  read: "no"          # Never inspects other sessions.
+  pause: "no"         # Never pauses other sessions.
+  stop: "no"          # Never stops other sessions.
+  tidy: "no"          # Never tidies other sessions.
+records:
+  world: "yes"        # Holds world_apply to record where people and things stood at the end of a historical range.
+  story: "yes"        # Holds story_record to record beats and summaries from past messages.
+  cast: "yes"         # Holds cast_update and perceive to record what characters came to know in the past.
+draw: "no"            # Drawing pictures is closed as shipped (4.107).
