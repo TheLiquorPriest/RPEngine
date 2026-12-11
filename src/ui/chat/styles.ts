@@ -47,6 +47,8 @@ export const CHAT_SURFACES_CSS = `
 .rpe-chat-line-unfinished{display:inline-flex;flex-wrap:wrap;align-items:center;gap:var(--lre-s1) var(--lre-s2);color:var(--lre-warn)}
 .rpe-chat-lane{position:relative;display:inline-flex;flex-direction:column;align-items:flex-start}
 .rpe-chat-lane-list{margin:var(--lre-s1) 0 0;padding-left:1.2em;color:var(--lre-fg);font-size:var(--lre-fs-sm);overflow-wrap:anywhere}
+.rpe-chat-pictures{display:flex;flex-wrap:wrap;gap:var(--lre-s2);margin-top:var(--lre-s2);align-items:flex-start}
+.rpe-chat-picture{display:block;max-width:100%;max-height:28rem;width:auto;height:auto;border-radius:var(--lre-r);border:1px solid var(--lre-hairline);object-fit:contain}
 `;
 
 /** What the extension puts in the page for the chat's surfaces: today's areas they draw with, then their own. */

@@ -29,16 +29,18 @@ export type LiveUpdate =
   | { type: "refused"; message: string }
   | { type: "ended" };
 
-/** One answer, its body as text. */
+/** One answer, its body as text (or raw bytes for binary reads). */
 export interface RoadAnswer {
   status: number;
   text: string;
+  bytes?: Uint8Array;
+  contentType?: string;
 }
 
 export interface Road {
   readonly kind: "direct" | "relay";
   /** A request under RPE's API, with the page's credential. Rejects when RPE was not reached at all. */
-  request(method: string, path: string, body: string | undefined, token: string): Promise<RoadAnswer>;
+  request(method: string, path: string, body: string | undefined, token: string, options?: { binary?: boolean }): Promise<RoadAnswer>;
   /** Follows a chat's live events; resolves once RPE follows it for this page, rejects with RPE's words. */
   follow(chat: string): Promise<void>;
   unfollow(chat: string): Promise<void>;
@@ -55,7 +57,7 @@ export interface FetchInit {
   body?: string;
   signal?: AbortSignal;
 }
-export type Fetcher = (url: string, init: FetchInit) => Promise<{ status: number; text(): Promise<string> }>;
+export type Fetcher = (url: string, init: FetchInit) => Promise<{ status: number; text(): Promise<string>; arrayBuffer?: () => Promise<ArrayBuffer>; headers?: { get(name: string): string | null } }>;
 
 export interface SocketHandlers {
   open(): void;
@@ -437,9 +439,20 @@ export function directRoad(base: string, credential: Credential, deps: RoadDeps,
 
   return {
     kind: "direct",
-    async request(method, path, body, token) {
-      const answer = await deps.fetch(new URL(path, base).toString(), { method, headers: headersFor(token, body), ...(body === undefined ? {} : { body }) });
-      return { status: answer.status, text: await answer.text() };
+    async request(method, path, body, token, options) {
+      const headers = options?.binary === true ? { authorization: `Bearer ${token}` } : headersFor(token, body);
+      const answer = await deps.fetch(new URL(path, base).toString(), { method, headers, ...(body === undefined ? {} : { body }) });
+      if (options?.binary === true && typeof answer.arrayBuffer === "function") {
+        const bytes = new Uint8Array(await answer.arrayBuffer());
+        const contentType = answer.headers?.get?.("content-type") ?? undefined;
+        const text = answer.status >= 400 ? new TextDecoder().decode(bytes) : "";
+        return { status: answer.status, text, bytes, ...(contentType === undefined ? {} : { contentType }) };
+      }
+      const text = await answer.text();
+      if (options?.binary === true) {
+        return { status: answer.status, text, bytes: new TextEncoder().encode(text) };
+      }
+      return { status: answer.status, text };
     },
     follow(chat) {
       if (closed) return Promise.reject(new Error("The page closed."));
@@ -525,7 +538,7 @@ export interface StartAnswer {
  */
 export interface RelayChannel {
   start(): Promise<StartAnswer>;
-  request(request: { method: string; path: string; headers?: Record<string, string>; body?: string }): Promise<{ status: number; headers: Record<string, string>; body: string }>;
+  request(request: { method: string; path: string; headers?: Record<string, string>; body?: string; binary?: boolean }): Promise<{ status: number; headers: Record<string, string>; body: string; encoding?: "base64" }>;
   follow(chat: string): Promise<void>;
   unfollow(chat: string): Promise<void>;
   onUpdates(handler: (updates: unknown[], reset: boolean) => void): () => void;
@@ -550,8 +563,22 @@ export function relayRoad(channel: RelayChannel): Road {
   });
   return {
     kind: "relay",
-    async request(method, path, body, token) {
-      const answer = await channel.request({ method, path, headers: headersFor(token, body), ...(body === undefined ? {} : { body }) });
+    async request(method, path, body, token, options) {
+      const headers = options?.binary === true ? { authorization: `Bearer ${token}` } : headersFor(token, body);
+      const answer = await channel.request({ method, path, headers, ...(body === undefined ? {} : { body }), ...(options?.binary === true ? { binary: true } : {}) });
+      if (options?.binary === true) {
+        let bytes: Uint8Array;
+        if (answer.encoding === "base64") {
+          const bin = atob(answer.body);
+          bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        } else {
+          bytes = new TextEncoder().encode(answer.body);
+        }
+        const contentType = answer.headers["content-type"] ?? answer.headers["Content-Type"];
+        const text = answer.status >= 400 ? new TextDecoder().decode(bytes) : "";
+        return { status: answer.status, text, bytes, ...(contentType === undefined ? {} : { contentType }) };
+      }
       return { status: answer.status, text: answer.body };
     },
     async follow(chat) {

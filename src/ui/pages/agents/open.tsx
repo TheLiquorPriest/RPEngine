@@ -11,6 +11,7 @@ import { useApp } from "../../app";
 import { Badge, Button, Section } from "../../../frontend/components";
 import { useRead } from "../../reading";
 import { counted, LEVEL_WORDS, num } from "../../words";
+import { DRAW_RIGHT_WORDS, drawRightOf } from "../../../shared/picture-failures";
 import type { SettingsShown } from "../settings";
 import type { RowActions } from "../settings/row";
 import { windowOfModel } from "../run-usage";
@@ -167,17 +168,33 @@ function GivenSection(props: { chat: string | null; agent: ListedDefinition }) {
   );
 }
 
+function DrawRightSection(props: { agent: ListedDefinition }) {
+  const draw = drawRightOf(props.agent);
+  const words = DRAW_RIGHT_WORDS[draw.value];
+  const where = draw.source === undefined ? "closed as shipped" : `${draw.source.path}${draw.source.line === undefined ? "" : ` line ${draw.source.line}`} (${LEVEL_WORDS[draw.source.level].toLowerCase()})`;
+  return (
+    <Section id="draw-right" title="Drawing pictures">
+      <p class="rpe-line" data-draw-right={draw.value}>
+        <Badge tone={draw.value === "no" ? undefined : "pos"}>{`draw: ${draw.value}`}</Badge> <strong>{words.label}.</strong> {words.about} <span class="rpe-meta">({where}.)</span>
+      </p>
+    </Section>
+  );
+}
+
 export function AgentOpen(props: AgentOpenProps) {
   const { agent } = props;
+  const draw = drawRightOf(agent);
   return (
     <div class="lre-stack" data-agent={agent.name}>
       <p class="rpe-line">
         <Badge>{LEVEL_WORDS[agent.level]}</Badge> {agent.off ? <Badge tone="warn">switched off</Badge> : <Badge tone="pos">in force</Badge>}
         {agent.tier === undefined ? null : <Badge>{`tier ${agent.tier}`}</Badge>} {agent.lane === undefined ? null : <Badge>{`the agent's lane: ${agent.lane}`}</Badge>}
+        <Badge tone={draw.value === "no" ? undefined : "pos"} data-draw-right={draw.value}>{`draw: ${draw.value}`}</Badge>
         {agent.replaces.length === 0 ? "" : ` replaces ${agent.replaces.map((r) => LEVEL_WORDS[r.level].toLowerCase()).join(", ")}`}
       </p>
       <p class="rpe-line">{agent.description}</p>
       <ModelSection agent={agent} settings={props.settings.reply?.settings ?? []} connections={props.connections} onConnection={props.onConnection} />
+      <DrawRightSection agent={agent} />
       <AgentSettings chat={props.chat} agent={agent} shown={props.settings} connections={props.connections.map((c) => c.name)} onWrite={props.onWrite} onTakeAway={props.onTakeAway} />
       <HandedSection chat={props.chat} agent={agent} changed={props.changed} onChanged={props.onChanged} />
       <GivenSection chat={props.chat} agent={agent} />

@@ -996,6 +996,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       ruleFired: (scope, firing) => events.ruleFired(joined(scope), firing),
       suggestion: (scope, agent, suggestion) => events.suggestion(joined(scope), agent, suggestion),
       released: (scope, release) => events.released(joined(scope), release),
+      picture: (scope, picture) => events.picture?.(joined(scope), picture) ?? Promise.resolve(),
       ended: async (scope, outcome) => {
         const at = joined(scope);
         await events.ended(at, outcome);

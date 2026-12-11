@@ -16,6 +16,7 @@ import type { AgentsHandedReply, ConnectionShown, SettingView } from "../../../s
 import { overMark } from "../../../shared/tool-mark";
 import { EFFORTS } from "../../halted";
 import { counted, errorWords, LEVEL_WORDS, num } from "../../words";
+import { DRAW_RIGHT_WORDS, drawRightOf } from "../../../shared/picture-failures";
 import { LevelBar } from "../settings/levelbar";
 import { type ChangeLevel, SET_AT_WORDS } from "../settings/model";
 import { agentMatches, backWrites, changedWords, chosenWrites, FIELDS, type Field, type FieldChoice, fieldWords, LEAVE, type LevelWrites, ownLevel, sourceWords } from "./profiles";
@@ -233,8 +234,9 @@ export function AgentsTable(props: AgentsTableProps) {
                   {tier.lanes.length === 1 && lane.name === null ? null : <GroupHead group={lane} depth="lane" chosen={chosen} onChoose={choose} />}
                   {lane.agents.map((a) => {
                     const waits = props.waits(a.path);
+                    const draw = drawRightOf(a);
                     return (
-                      <tr key={`${a.level}:${a.path}`} data-agent-row={a.name} aria-current={props.open === a.name ? "true" : undefined}>
+                      <tr key={`${a.level}:${a.path}`} data-agent-row={a.name} data-draw-right={draw.value} aria-current={props.open === a.name ? "true" : undefined}>
                         <th scope="row">
                           <span class="lre-inline">
                             <input type="checkbox" aria-label={`Choose ${a.name}`} checked={chosen.has(a.name)} onChange={() => choose([a.name], !chosen.has(a.name))} />
@@ -245,6 +247,9 @@ export function AgentsTable(props: AgentsTableProps) {
                           <span class="lre-inline">
                             <Badge>{LEVEL_WORDS[a.level]}</Badge>
                             {a.off ? <Badge tone="warn">off</Badge> : null}
+                            {draw.value === "no" ? null : (
+                              <Badge tone="pos" title={DRAW_RIGHT_WORDS[draw.value].about}>{`draw: ${draw.value}`}</Badge>
+                            )}
                             {waits === null ? null : <Badge tone="warn">{waits}</Badge>}
                           </span>
                         </th>
