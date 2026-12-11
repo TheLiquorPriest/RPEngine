@@ -232,14 +232,35 @@ export function previewControl(url: URL): Response {
 }
 
 const PROVIDERS: ProviderOffer[] = [
-  { id: "deepseek", name: "DeepSeek", auth: ["key"], apis: [], needsBaseUrl: false },
-  { id: "openai-compatible", name: "A compatible server", auth: ["key", "none"], apis: ["openai-completions"], needsBaseUrl: true },
+  { id: "anthropic", name: "Anthropic", auth: ["key", "signin"], apis: ["anthropic-messages"], needsBaseUrl: false, embeds: false, draws: false, classifies: false, writes: true, settings: [] },
+  {
+    id: "cloudflare-ai-gateway",
+    name: "Cloudflare AI Gateway",
+    auth: ["key"],
+    apis: ["openai-responses", "anthropic-messages", "openai-completions"],
+    needsBaseUrl: false,
+    embeds: false,
+    draws: false,
+    classifies: false,
+    writes: true,
+    settings: [
+      { name: "CLOUDFLARE_ACCOUNT_ID", label: "Cloudflare account ID", about: "The ID of your Cloudflare account, as its dashboard shows it. It becomes part of the address your requests go to." },
+      { name: "CLOUDFLARE_GATEWAY_ID", label: "AI Gateway ID", about: "The name of your gateway, as Cloudflare's AI Gateway page lists it. It becomes part of the address your requests go to." },
+    ],
+  },
+  { id: "deepseek", name: "DeepSeek", auth: ["key"], apis: ["openai-completions"], needsBaseUrl: false, embeds: false, draws: false, classifies: false, writes: true, settings: [] },
+  { id: "openai-codex", name: "OpenAI Codex", auth: ["signin"], apis: ["openai-codex-responses"], needsBaseUrl: false, embeds: false, draws: false, classifies: false, writes: true, settings: [] },
+  { id: "openai-compatible", name: "OpenAI-compatible", auth: ["key", "none"], apis: ["openai-completions", "openai-responses"], needsBaseUrl: true, embeds: true, draws: false, classifies: false, writes: true, settings: [] },
 ];
 let connections: ConnectionView[] = [
   { id: "c-flash", name: "Flash", provider: "deepseek", auth: "key", model: "deepseek-v4-flash", effort: "high", default: true, key: { set: true, waiting: false } },
   { id: "c-pro", name: "Pro", provider: "deepseek", auth: "key", model: "deepseek-v4-pro", default: false, key: { set: true, waiting: false } },
+  { id: "c-gateway", name: "Gateway", provider: "cloudflare-ai-gateway", auth: "key", api: "openai-responses", settings: { CLOUDFLARE_ACCOUNT_ID: "acct-preview", CLOUDFLARE_GATEWAY_ID: "gw-preview" }, default: false, key: { set: true, waiting: false } },
+  { id: "c-codex", name: "Codex", provider: "openai-codex", auth: "signin", default: false, key: null, signedIn: false },
 ];
-let madeConnections = 2;
+let madeConnections = 4;
+let madeFlows = 0;
+const previewSignIns = new Map<string, { signedIn: boolean; until: number | null; flow: string | null; ended: string | null; polls: number }>();
 
 /** What pi's catalog says of the preview's known models: invented figures. */
 const PI_LIMITS: Readonly<Record<string, { contextWindow: number; maxTokens: number }>> = { "deepseek-v4-flash": { contextWindow: 128_000, maxTokens: 8_192 }, "deepseek-flash": { contextWindow: 1_000_000, maxTokens: 384_000 } };
@@ -252,16 +273,59 @@ function shown(c: ConnectionView): ConnectionShown {
   const own = c.model === undefined ? undefined : c.limits?.[c.model];
   const pi = c.model === undefined ? undefined : PI_LIMITS[c.model];
   const limit = (mine: number | undefined, theirs: number | undefined): ModelLimit | null => (mine !== undefined ? { tokens: mine, from: "user" } : theirs !== undefined ? { tokens: theirs, from: "pi" } : null);
-  return { ...rest, key: key === null ? null : { set: key.set }, limitsInForce: c.model === undefined ? null : { contextWindow: limit(own?.contextWindow, pi?.contextWindow), maxTokens: limit(own?.maxTokens, pi?.maxTokens), pictures: null, asked: [] } };
+  return { ...rest, key: key === null ? null : { set: key.set }, limitsInForce: c.model === undefined ? null : { contextWindow: limit(own?.contextWindow, pi?.contextWindow), maxTokens: limit(own?.maxTokens, pi?.maxTokens), pictures: null, audio: null, video: null, cost: null, asked: [] } };
 }
 
 /** The connection routes, over the list in memory: what the pages send, answered in the shapes the routes answer in. A test answers at once: as the model the provider answers to (with that model's limits, as the route gives them) when a key is set, else as a provider that refuses. */
 async function connectionsAnswer(request: Request, path: string): Promise<Response> {
   if (path === "/api/v1/connections" && request.method === "GET") return answer(200, { connections: connections.map(shown), default: connections.find((c) => c.default)?.id ?? null, providers: PROVIDERS });
-  const at = /^\/api\/v1\/connections(?:\/([^/]+))?(\/default|\/test)?$/.exec(path);
+  const at = /^\/api\/v1\/connections(?:\/([^/]+))?(\/default|\/test|\/signin(?:\/finish|\/cancel)?)?$/.exec(path);
   const id = at?.[1] === undefined ? null : decodeURIComponent(at[1]);
   const was = connections.find((c) => c.id === id);
   if (at === null || (id !== null && was === undefined)) return answer(404, { error: `RPE has no ${request.method} ${path}.` });
+  if (at[2]?.startsWith("/signin") && was !== undefined) {
+    const offer = PROVIDERS.find((p) => p.id === was.provider);
+    if (was.auth !== "signin" || offer === undefined || !offer.auth.includes("signin")) return answer(400, { error: `${was.name}'s provider, ${was.provider}, has no sign-in.` });
+    const held = previewSignIns.get(was.provider) ?? { signedIn: was.signedIn === true, until: null, flow: null, ended: null, polls: 0 };
+    if (at[2] === "/signin" && request.method === "GET") {
+      // A device-code flow completes after a couple of polls in the preview.
+      if (held.flow !== null && was.provider === "openai-codex") {
+        held.polls += 1;
+        if (held.polls >= 2) {
+          held.signedIn = true;
+          held.until = Date.now() + 3_600_000;
+          held.flow = null;
+          held.ended = null;
+          connections = connections.map((c) => (c.provider === was.provider && c.auth === "signin" ? { ...c, signedIn: true } : c));
+        }
+        previewSignIns.set(was.provider, held);
+      }
+      return answer(200, { provider: was.provider, signedIn: held.signedIn, until: held.until, flow: held.flow, ended: held.ended });
+    }
+    if (at[2] === "/signin" && request.method === "POST") {
+      const flow = `preview-flow-${++madeFlows}`;
+      previewSignIns.set(was.provider, { ...held, flow, ended: null, polls: 0 });
+      if (was.provider === "openai-codex") {
+        return answer(200, { flow, url: "https://provider.example/device", paste: null, code: "WREN-4242", note: "Open the address, sign in, and enter this code there: WREN-4242. Nothing is pasted here: the sign-in finishes by itself." });
+      }
+      return answer(200, { flow, url: "https://provider.example/sign-in", paste: "code", note: "Open the address, sign in, then paste here the code it shows you." });
+    }
+    if (at[2] === "/signin/finish" && request.method === "POST") {
+      const next = { signedIn: true, until: Date.now() + 3_600_000, flow: null, ended: null, polls: 0 };
+      previewSignIns.set(was.provider, next);
+      connections = connections.map((c) => (c.provider === was.provider && c.auth === "signin" ? { ...c, signedIn: true } : c));
+      return answer(200, { provider: was.provider, signedIn: true, until: next.until, flow: null, ended: null });
+    }
+    if (at[2] === "/signin/cancel" && request.method === "POST") {
+      previewSignIns.set(was.provider, { ...held, flow: null, ended: "The sign-in was cancelled." });
+      return new Response(null, { status: 204 });
+    }
+    if (at[2] === "/signin" && request.method === "DELETE") {
+      previewSignIns.set(was.provider, { signedIn: false, until: null, flow: null, ended: null, polls: 0 });
+      connections = connections.map((c) => (c.provider === was.provider && c.auth === "signin" ? { ...c, signedIn: false } : c));
+      return new Response(null, { status: 204 });
+    }
+  }
   if (at[2] === "/test" && was !== undefined && request.method === "POST") {
     if (was.auth === "key" && was.key?.set !== true) return answer(200, { ok: false, ms: 96, error: "401: no key was given for this connection.", limits: null });
     const model = was.model === undefined ? "the provider's own" : (ANSWERS_AS[was.model] ?? was.model);
@@ -279,6 +343,12 @@ async function connectionsAnswer(request: Request, path: string): Promise<Respon
     const body = (await request.json().catch(() => null)) as SaveConnection | null;
     const input = body?.connection;
     if (body === null || input === undefined || typeof input.name !== "string" || input.name.trim() === "") return answer(400, { error: "A connection needs a name." });
+    const offer = PROVIDERS.find((p) => p.id === input.provider);
+    if (offer !== undefined && input.auth === "key") {
+      for (const setting of offer.settings) {
+        if (!input.settings?.[setting.name]?.trim()) return answer(400, { error: `Give the ${setting.label}: ${offer.name} connections need it.` });
+      }
+    }
     const keySet = body.key === undefined ? (was?.key?.set ?? false) : body.key !== null;
     const view: ConnectionView = {
       id: id ?? `c-${++madeConnections}`,
@@ -289,6 +359,7 @@ async function connectionsAnswer(request: Request, path: string): Promise<Respon
       ...(input.effort ? { effort: input.effort } : {}),
       ...(input.baseUrl ? { baseUrl: input.baseUrl } : {}),
       ...(input.api ? { api: input.api } : {}),
+      ...(input.settings && Object.keys(input.settings).length > 0 ? { settings: input.settings } : {}),
       ...(input.limits ? { limits: input.limits } : {}),
       default: was?.default ?? connections.length === 0,
       key: input.auth === "key" ? { set: keySet, waiting: false } : null,
