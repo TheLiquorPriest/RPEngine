@@ -24,6 +24,7 @@ import { attempt, type Asked, readCall, readOperation, refusal } from "./apply";
 import { readingOr, unreadable } from "./fixed";
 import { type Call, Reply, TEXT, type ToolSpec, YES_NO } from "./kit";
 import { type Unread, WRITE_OPS_BY_NAME } from "./ops";
+import { prepareStage } from "./ops-stage";
 import { clockText, timeFrom } from "./ops-time";
 import { foldInputsOnto, Reading, saysUnreadable } from "./reading";
 import { realityState } from "./reality";
@@ -189,7 +190,9 @@ export async function runInTrial(
     const base = readingOr({ ...call, trial: undefined, wakingWindow: undefined }, first);
     if (base === null) return first;
     await prepareBases(call, asked);
-    const run = attempt(call, base, asked, new Set());
+    const beatHours = await prepareStage(call, asked);
+    const runCall = beatHours !== undefined ? { ...call, beatHours } : call;
+    const run = attempt(runCall, base, asked, new Set());
     if (run.unread) return refusal(call, run, explain);
     const turnId = base.turn?.id ?? "";
     const { state: wholeAfter, outcomes } = foldTrialInputs(call.deps.env, base.whole, run.draft.inputs, turnId);
@@ -220,19 +223,21 @@ export async function runInTrial(
     return call.reply().line("trial_none", { name: trialName, trials: textOf(mine) }).fail();
   }
   await prepareBases(call, asked);
+  const beatHours = await prepareStage(call, asked);
+  const trialCall = beatHours !== undefined ? { ...call, beatHours } : call;
 
-  const worked = await call.deps.writes.run((): { kind: "none"; mine: string[] } | { kind: "unreadable"; why: import("./reading").Unreadable } | { kind: "refused"; reply: Reply } | { kind: "ok"; reply: Reply } => {
+  const worked = await call.deps.writes.run((): { kind: "none"; mine: string[] } | { kind: "unreadable"; why: import("./reading").Unreadable } | { kind: "refused"; reply: Reply } | { kind: "ok"; reply: Reply; spots: { kind: "beat" | "table"; key: string; spot: string; beat?: string }[] } => {
     const cur = call.deps.store.trials.openByName(turn.id, trialName);
     if (cur === null || cur.owner !== owner) {
       return { kind: "none", mine: call.deps.store.trials.openOfOwner(turn.id, owner).map((t) => t.name) };
     }
     const trialWhole = foldInputsOnto(call.deps.env, cur.baseState, cur.changes, turn.id);
-    const trialReading = Reading.overState({ ...call, trial: undefined }, trialWhole, turn, true);
+    const trialReading = Reading.overState({ ...trialCall, trial: undefined }, trialWhole, turn, true);
     if (!(trialReading instanceof Reading)) return { kind: "unreadable", why: trialReading };
     const callIndex = cur.calls.length;
     const clockBefore = trialReading.state.world.clock;
-    const run = attempt(call, trialReading, asked, new Set(), { seed: cur.seed, callIndex });
-    if (run.unread) return { kind: "refused", reply: refusal(call, run, explain) };
+    const run = attempt(trialCall, trialReading, asked, new Set(), { seed: cur.seed, callIndex });
+    if (run.unread) return { kind: "refused", reply: refusal(trialCall, run, explain) };
     const { state: wholeAfter, outcomes } = foldTrialInputs(call.deps.env, trialWhole, run.draft.inputs, turn.id);
     const stateAfter = realityState(wholeAfter, trialReading.reality) ?? wholeAfter;
     const clockAfter = stateAfter.world.clock;
@@ -257,11 +262,14 @@ export async function runInTrial(
       added.set(n, after.add(done.state));
       if (after.receipt !== undefined) short.set(n, after.receipt(done.state));
     }
-    return { kind: "ok", reply: answerDraft(run.draft, done, reply, { added, short, sent: asked.map((a) => a.args), useViewIn: true }) };
+    return { kind: "ok", reply: answerDraft(run.draft, done, reply, { added, short, sent: asked.map((a) => a.args), useViewIn: true }), spots: run.draft.stagedSpots };
   }, `trial:${trialName}`);
 
   if (worked.kind === "none") return call.reply().line("trial_none", { name: trialName, trials: textOf(worked.mine) }).fail();
   if (worked.kind === "unreadable") return unreadable(call, worked.why);
+  if (worked.kind === "ok" && worked.spots.length > 0 && call.deps.recordSpot !== undefined) {
+    for (const s of worked.spots) await call.deps.recordSpot(call.scope.user, turn.id, s.kind, s.key, s.spot, s.beat ?? null);
+  }
   return worked.reply;
 }
 

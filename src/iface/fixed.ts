@@ -22,6 +22,7 @@ import { driverOf } from "../packs/vehicles/core";
 import { isOn, rulesOf } from "../packs/d20/core/model";
 import { rollOfName } from "../packs/d20/core/procedures";
 import { WORLD_STATE_DEFAULTS } from "../store/world-state";
+import { worldSpot, type SpotTarget } from "../store/spot";
 import type { ViewLine } from "../store/words";
 import { rulesetData } from "./bestiary";
 import { type Call, type EngineDeps, oneOf, QUESTION, Reply, SEARCH_KINDS, type SearchKind, type StateHit, TEXT, type ToolSpec, WHOLE, YES_NO } from "./kit";
@@ -176,14 +177,68 @@ export const WORLD_QUERY: ToolSpec = {
   family: "state",
   tier: "read",
   replay: "safe",
-  properties: { at: TEXT, depth: { anyOf: [{ type: "integer", minimum: 0 }, oneOf(["full"])] }, due: TEXT, map: YES_NO, part: oneOf(PLACE_FACT_PARTS), how: oneOf(WORLD_HOWS), tier: oneOf(VEHICLE_TIERS), trial: TEXT, ...QUESTION },
-  required: ["at"],
+  properties: { at: TEXT, spot: { anyOf: [TEXT, { type: "array", items: TEXT }] }, depth: { anyOf: [{ type: "integer", minimum: 0 }, oneOf(["full"])] }, due: TEXT, map: YES_NO, part: oneOf(PLACE_FACT_PARTS), how: oneOf(WORLD_HOWS), tier: oneOf(VEHICLE_TIERS), trial: TEXT, ...QUESTION },
+  required: [],
   example: { at: "thornbury", depth: 2, due: "six hours" },
   async run(args, call) {
     const reply = call.reply();
     const trial = typeof args.trial === "string" && args.trial.trim() !== "" ? args.trial.trim() : undefined;
     const reading = readingOr(trial !== undefined ? { ...call, trial } : call, reply);
     if (reading === null) return reply;
+    // (4.68 (a)) `spot`: render the spot view for one or more beats, tables, places, or vehicles.
+    if (args.spot !== undefined && args.spot !== null && args.spot !== "") {
+      const rawSpots: string[] = Array.isArray(args.spot)
+        ? args.spot.filter((s): s is string => typeof s === "string").map((s) => s.trim()).filter((s) => s !== "")
+        : typeof args.spot === "string"
+          ? args.spot.split(",").map((s) => s.trim()).filter((s) => s !== "")
+          : [];
+      if (rawSpots.length === 0) return reply.line("needs_field", { field: "spot" }).fail();
+      let dueMinutes: number | undefined;
+      if (typeof args.due === "string" && args.due.trim() !== "") {
+        const to = timeFrom(reading, reading.state.world, args.due);
+        if (to === null) return reply.line("unreadable", { field: "due", value: JSON.stringify(args.due), wants: reading.lines.line("wants_time") ?? "" }).fail();
+        dueMinutes = Math.max(0, to - reading.state.world.clock);
+      }
+      const turnId = reading.turn?.id ?? null;
+      const targets: SpotTarget[] = await Promise.all(
+        rawSpots.map(async (key) => {
+          let ref = turnId !== null && call.deps.spotOf !== undefined ? await call.deps.spotOf(call.scope.user, turnId, key) : null;
+          if (ref === null) {
+            const found = reading.find(key, "point");
+            if (isFound(found)) {
+              if (found.ref.startsWith("place:")) ref = found.ref;
+              else if (found.ref.startsWith("entity:")) {
+                const e = own(reading.state.world.entities, found.id);
+                if (e !== undefined && kindIs(reading.registry, reading.ctx.world, e.kind, "vehicle")) ref = found.ref;
+              }
+            }
+          }
+          return { ref, for: key };
+        }),
+      );
+      const placeLines = (ref: string, lines: readonly ViewLine[]): ViewLine[] =>
+        withPlaceLines(lines, {
+          at: placeAtState(call.deps.store, call.deps.env, call.scope.chat, reading.turn?.id ?? null, reading.state, reading.ctx),
+          place: ref.slice("place:".length),
+          settings: { ...PLACES_DEFAULTS, ...(call.deps.places ?? {}) },
+          ...(call.deps.mapSettings !== undefined ? { config: call.deps.mapSettings } : {}),
+        });
+      const block = worldSpot(reading.view(), {
+        targets,
+        layout: call.tree,
+        map: call.deps.map,
+        due: call.deps.due,
+        ...(dueMinutes !== undefined ? { dueMinutes } : {}),
+        settings: { ...WORLD_STATE_DEFAULTS, ...(call.deps.worldState ?? {}), ...(call.deps.dueAhead !== undefined ? { dueAhead: call.deps.dueAhead } : {}) },
+        charsPerToken: 4,
+        placeLines,
+      });
+      reply.tree(block.text);
+      return reply.data({ spots: block.spots, ...(block.unstaged.length > 0 ? { unstaged: block.unstaged } : {}) });
+    }
+    if (args.at === undefined || args.at === null || args.at === "") {
+      return reply.line("needs_one_field", { fields: ["at", "spot"] }).fail();
+    }
     // Every action the world plays, the packs' (the tabletop rules' only while they are on in this chat) and its own, by id: what `act` carries out and `checks_odds` reads.
     if (args.at === RULESET_POINT) return reply.data({ ruleset: rulesetData(reading.doc, [...offeredActions(reading.registry, reading.ctx).keys()].sort()) });
     // (4.74) `accounts:<party>` opens a party's accounts when requested via `person_accounts`.
@@ -268,7 +323,7 @@ export const WORLD_QUERY: ToolSpec = {
       reply.data({ span, due: listDue({ reading, reply, call }, call.deps.due.due(reading.state, { from: Math.min(from, to), to: Math.max(from, to) }, at.ref, call.settings.dueItems)) });
     }
     if (args.map === true) {
-      const place = at.ref.startsWith("place:") ? at.id : null;
+      const place = at.ref.startsWith("place:") || isVehicle ? at.id : null;
       const printed = place === null ? null : call.deps.map.text({ state: reading.state, env: call.deps.env, place });
       if (printed === null) reply.line("no_map", { at: `${at.name} [${at.id}]` });
       else reply.tree(printed.text);

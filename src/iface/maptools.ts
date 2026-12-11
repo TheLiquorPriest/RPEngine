@@ -22,11 +22,12 @@ import type { EntityId, PlaceId } from "../shared/ids";
 import { hasOwn, isRecord } from "../shared/json";
 import { normalizePositionalArg } from "../shared/moves";
 import type { LedgerEvent } from "../shared/ledger";
-import { standingGrid } from "../shared/grid";
+import { gridOf, standingGrid } from "../shared/grid";
 import { readMap } from "../shared/maps";
 import type { MapCellDef } from "../shared/world";
 import { own } from "../engine/pack-kit";
-import { placeOfEntity } from "../engine/scope";
+import { playedWorld } from "../engine/places-in-play";
+import { kindIs, placeOfEntity } from "../engine/scope";
 import type { WorldState } from "../engine/state";
 import { isThing } from "../engine/things";
 import { DOOR_STATES, MAP_SIDE_MAX, type DoorState } from "../packs/space/core/grid-play";
@@ -46,7 +47,7 @@ import { doorEvent, draftChange, positionEvent, shapeEvent } from "./map/record"
 import { distanceData, farText, layersAt, mapsNear, mapWording, mapWords, reportFields, type MapWording, type Say, spotText, squareGiven, stepFields, timeText, whereWords, whoIs, type Layers } from "./map/words";
 import { NO_LAYOUT } from "./map/layout";
 import { find, isUnread, notOneOf, numberArg, textArg, type OpContext, type Unread } from "./ops";
-import { keepWhere, makeThing, moveTo, noSoft, putOnSupport, putThing } from "./ops-things";
+import { keepWhere, makeThing, moveTo, noSoft, putOnSupport, putPerson, putThing } from "./ops-things";
 import { type Found, isFound, type Reading } from "./reading";
 import { PROVENANCE_PROPERTIES, type Provenance, provenanceData, provenanceOf } from "./source";
 import { textOf } from "./texts";
@@ -76,7 +77,7 @@ function mapTool(spec: ToolSpec): ToolSpec {
     ...spec,
     async run(args, call) {
       const wording = await mapWording(call.deps.files);
-      const lines = wording.lines.withFallback(call.lines);
+      const lines = wording.lines.names.length === 0 ? wording.lines : wording.lines.withFallback(call.lines, (name) => name.startsWith("trial_"));
       const mapped: Call = { ...call, lines, reply: () => new Reply(lines) };
       WORDING.set(mapped, wording);
       return spec.run(args, mapped);
@@ -104,24 +105,45 @@ function configOf(call: Call): MapConfig {
   return call.deps.mapSettings ?? MAP_DEFAULTS;
 }
 
-/** The place a call is about: the place `at` names, or the one the someone or something it names is at; null when it is at none. */
-function placeOfAt(state: Readonly<WorldState>, at: Found): PlaceId | null {
-  return at.ref.startsWith("place:") ? at.id : placeOfEntity(state, at.id);
+/** The place or vehicle a call is about: the place `at` names, a vehicle whose inside has a grid (or the gridded vehicle someone stands inside), or the place someone/something is at; null when at none. */
+function placeOfAt(r: Reading, state: Readonly<WorldState>, at: Found): PlaceId | null {
+  if (at.ref.startsWith("place:")) return at.id;
+  const world = playedWorld(r.doc, state);
+  const entity = own(state.entities, at.id);
+  if (entity !== undefined && kindIs(r.registry, world, entity.kind, "vehicle") && gridOf(world, at.id) !== undefined) return at.id;
+  const directIn = entity?.relations.find((rel) => rel.type === "in")?.to;
+  if (directIn !== undefined && gridOf(world, directIn) !== undefined) return directIn;
+  return placeOfEntity(state, at.id);
+}
+
+/** Finds a place or a vehicle entity (for `map_lay`, which lays grids for both places and vehicles). */
+function findPlaceOrVehicle(o: OpContext, field: string): Found | Unread {
+  const said = textArg(o.args, field);
+  if (said !== undefined) {
+    const asPlace = o.reading.find(said, "place");
+    if (isFound(asPlace)) return asPlace;
+    const asEntity = o.reading.find(said, "entity");
+    if (isFound(asEntity)) {
+      const entity = own(o.draft.w.state.entities, asEntity.id);
+      if (entity !== undefined && kindIs(o.reading.registry, o.reading.world, entity.kind, "vehicle")) return asEntity;
+    }
+  }
+  return find(o, field, "place");
 }
 
 /** What there is where there is no map: what is kept there by zone or words, and the places near that have a map, so the answer says how a grid is laid (`map_lay`) and what to go by meanwhile. */
 function noGrid(r: Reading, state: Readonly<WorldState>, at: Found, call: Call): Unread {
-  const here = placeOfAt(state, at);
+  const here = placeOfAt(r, state, at);
   const say: Say = { lines: call.lines, world: r.world, state };
   const soft = here === null ? [] : softPositions(r.world, state, here);
   const maps = mapsNear(r.world, state, here, call.settings.nearMatches);
-  const inPlace = !at.ref.startsWith("place:") && here !== null ? { place: whoIs(say, here) } : {};
+  const inPlace = !at.ref.startsWith("place:") && here !== null && here !== at.id ? { place: whoIs(say, here) } : {};
   return { line: "no_grid", fields: { at: whoIs(say, at.id), ...inPlace, soft: soft.join("; "), maps: textOf(maps) }, data: { soft, maps } };
 }
 
-/** The grid of the place `at` names, or the one the someone or something it names stands on, as `state` has it; or the line that says there is none. */
+/** The grid of the place or vehicle `at` names, or the one the someone or something it names stands on, as `state` has it; or the line that says there is none. */
 function layersOn(r: Reading, state: Readonly<WorldState>, at: Found, call: Call): Layers | Unread {
-  const placeId = placeOfAt(state, at);
+  const placeId = placeOfAt(r, state, at);
   const layers = placeId === null ? null : layersAt(r.registry, r.doc, state, placeId, configOf(call));
   return layers ?? noGrid(r, state, at, call);
 }
@@ -457,7 +479,7 @@ function roomAt(layers: Layers, s: Square): PlaceId {
 function noSquare(o: OpContext, r: Reading, state: Readonly<WorldState>, at: Found, who: EntityId, square: Square): Unread {
   const none = noGrid(r, state, at, o.call);
   const say: Say = { lines: o.call.lines, world: r.world, state };
-  const here = placeOfAt(state, at);
+  const here = placeOfAt(r, state, at);
   return { line: "no_square_no_map", fields: { n: o.n, op: o.op, what: whoIs(say, who), square: spotText(say, square), place: whoIs(say, here ?? at.id), soft: none.fields.soft ?? "", maps: none.fields.maps ?? "" }, ...(none.data ? { data: none.data } : {}) };
 }
 
@@ -471,7 +493,7 @@ function placePiece(o: OpContext, at: Found, p: PieceAsk, why: string, out: Json
     return isUnread(l) ? null : l;
   };
   let layers = refresh();
-  const room = placeOfAt(w.state, at);
+  const room = placeOfAt(o.reading, w.state, at);
   const say = (): Say => ({ lines: o.call.lines, world: layers?.world ?? o.reading.world, state: w.state });
   const entry: JsonObject = { who: whoIs(say(), id), ...(p.prov ? provenanceData(p.prov) : {}) };
   // What the piece names of its own source and standing marks the events it makes, apart from the call's.
@@ -484,8 +506,24 @@ function placePiece(o: OpContext, at: Found, p: PieceAsk, why: string, out: Json
     const fields = own(w.state.entities, id)?.fields;
     return typeof fields?.x === "number" || typeof fields?.y === "number" ? applied(o, [positionEvent({ scope: layers?.drawn.scope ?? room ?? "" }, id, null, null)]) : undefined;
   };
-  /** Someone or something at another place is brought to `to` first, and a thing lying on another comes off it. */
+  /** Someone or something at another place is brought to `to` first, and a thing lying on another comes off it; for a vehicle's interior grid, brings them inside the vehicle. */
   const bring = (to: PlaceId | null): Unread | undefined => {
+    const isVehicleGrid = layers !== null && !hasOwn(layers.world.places, layers.drawn.scope) && hasOwn(w.state.entities, layers.drawn.scope);
+    if (isVehicleGrid && layers !== null) {
+      const vehicleId = layers.drawn.scope;
+      const alreadyIn = own(w.state.entities, id)?.relations.some((rel) => rel.type === "in" && rel.to === vehicleId) === true;
+      if (alreadyIn) return undefined;
+      const here = placeOfEntity(w.state, id);
+      const failed = isThing(w.ctx, id) ? putThing(o, id, { in: vehicleId }, why) : putPerson(o, id, vehicleId, false);
+      if (failed) return failed;
+      flush();
+      reportAll(o, say(), [{ code: "brought", values: { what: id, to: vehicleId, ...(here !== null ? { from: here } : {}) } }]);
+      const bad = stale();
+      if (bad) return bad;
+      flush();
+      layers = refresh();
+      return undefined;
+    }
     const here = placeOfEntity(w.state, id);
     const onGrid = layers !== null && here !== null && standingGrid(layers.world, here)?.scope === layers.drawn.scope;
     const held = own(w.state.entities, id)?.relations.some((rel) => rel.type === "in") === true && isThing(w.ctx, id);
@@ -713,7 +751,7 @@ function rowsOf(o: OpContext): string[] | Unread {
 function takeOut(o: OpContext): Unread | undefined {
   const w = o.draft.w;
   const r = o.reading;
-  const at = find(o, "place", "place");
+  const at = findPlaceOrVehicle(o, "place");
   if (isUnread(at)) return at;
   const held = Object.entries(r.world.maps).find(([, m]) => m.scope === at.id);
   const say: Say = { lines: o.call.lines, world: r.world, state: w.state };
@@ -764,7 +802,7 @@ const layDef: WriteDef = {
       const named: Named = isFound(known) ? { id: known.id, name: known.name, made: false } : { id: idFrom(said), name: said, made: true };
       laid = layOverSquare(r.doc, w.state, over.id, square, laying, config, named);
     } else {
-      const placeFound = find(o, "place", "place");
+      const placeFound = findPlaceOrVehicle(o, "place");
       if (isUnread(placeFound)) return placeFound;
       laid = layForPlace(r.doc, w.state, placeFound.id, laying, config);
     }

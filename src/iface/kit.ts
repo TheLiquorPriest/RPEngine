@@ -16,6 +16,7 @@ import type { UserStore } from "../store/store";
 import type { FoldEnv } from "../store/fold";
 import type { ChangeInput, Lane, RealityId, StoreState } from "../store/types";
 import type { Part } from "../store/words";
+import type { WorldStateSettings } from "../store/world-state";
 import type { WorldService } from "../worlds/service";
 import { type ReceiptKeeper, receiptOf } from "./receipt";
 import type { NearLookPort } from "./near";
@@ -239,6 +240,12 @@ export interface EngineDeps {
   recordTableBeat?: (user: string, turn: string, table: string, beat: string) => Promise<void> | void;
   /** Whether the calling run/job is off stage (`for: "offscreen"` / `"offstage"`), which opens no trial and never passes the clock. */
   isOffstage?: (info: { user: string; chat: string; turn?: string; job?: string; agent: AgentRef }) => Promise<boolean> | boolean;
+  /** World state settings (`worldState.*`) for spot rendering and `stage` grid size presets. */
+  worldState?: Partial<WorldStateSettings>;
+  /** Resolves a beat id or table window name to its staged spot ref on the turn ledger (`TurnLedgerStore.spotOf`). */
+  spotOf?: (user: string, turn: string, key: string) => Promise<string | null> | string | null;
+  /** Records a beat's or table's staged spot on the turn ledger (`TurnLedgerStore.setSpot`). */
+  recordSpot?: (user: string, turn: string, kind: "beat" | "table", key: string, spot: string, beat?: string | null) => Promise<void> | void;
   /** Four-source look before making (`near: true` and post-make near list across world, caller-visible lore, story, and chat; task 4.66 (a)). */
   nearLook?: NearLookPort;
 }
@@ -423,6 +430,8 @@ export interface Call extends AreaCall {
   trial?: boolean | string;
   /** The raw tool arguments (without `trial`), preserved when recording a call into a named trial so `keep` with `until` can re-run it. */
   rawArgs?: JsonObject;
+  /** Pre-resolved beat hour strings for `stage` operations in this call (populated by `prepareStage`). */
+  beatHours?: ReadonlyMap<string, string | null>;
 }
 
 /** The words every answer is given in, read once for the list of tools: the answers' lines and the tree's part. */

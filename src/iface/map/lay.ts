@@ -157,13 +157,14 @@ function layOn(world: WorldDoc, state: Readonly<WorldState>, played: WorldDoc, s
   changes.push(laying.metres === undefined || unnamed.length > 0 ? { ...mapChange, standing: "assumed" as const, source: "default" as const } : mapChange);
   const width = Math.max(0, ...laying.rows.map((r) => [...r].length));
   const height = laying.rows.length;
+  const isEntityScope = !hasOwn(played.places, scope) && hasOwn(state.entities, scope);
   for (const entity of Object.keys(state.entities).sort()) {
     const spot = spotOf(played, state, entity);
     if (!spot) continue;
-    // On a grid the place has already: whoever still stands on a square of the new one stays on it.
+    // On a grid the place or vehicle has already: whoever still stands on a square of the new one stays on it.
     if (has !== undefined) {
       if (spot.scope !== scope || (spot.x < width && spot.y < height)) continue;
-    } else if (state.entities[entity]?.fields.place !== scope) continue;
+    } else if (isEntityScope ? !state.entities[entity]?.relations.some((r) => r.type === "in" && r.to === scope) : state.entities[entity]?.fields.place !== scope) continue;
     changes.push(positionChange({ scope: spot.scope }, entity, null, squareOf(spot)));
   }
   return { changes, scope, reports, map: id, ...(laying.metres === undefined ? { sizeDefaulted: true as const } : {}) };
@@ -220,9 +221,9 @@ export function layOverSquare(world: WorldDoc, state: Readonly<WorldState>, coar
   return { ...laid, reports: [...notes, ...laid.reports] };
 }
 
-/** A grid laid for `place`. `world` is the revision the chat plays, `state` the chat's state now. */
+/** A grid laid for `place` (a place or a vehicle entity, for its inside). `world` is the revision the chat plays, `state` the chat's state now. */
 export function layForPlace(world: WorldDoc, state: Readonly<WorldState>, place: PlaceId, laying: Laying, config: Readonly<MapConfig> = MAP_DEFAULTS): Laid {
   const played = playedWorld(world, state);
-  if (!hasOwn(played.places, place)) return refused(null, { code: "no_place", values: { place } });
+  if (!hasOwn(played.places, place) && !hasOwn(state.entities, place)) return refused(null, { code: "no_place", values: { place } });
   return layOn(world, state, played, place, laying, config, []);
 }

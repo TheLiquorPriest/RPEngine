@@ -91,6 +91,8 @@ export class Draft {
   fault: { op: string; error: unknown } | null = null;
   /** Beats named by `pass_time` operations in this draft, paired with the exact clock reached by each. */
   readonly beats: { beat: string; clock: number }[] = [];
+  /** Spots staged by `stage` operations in this draft, to record on the turn ledger after commit. */
+  readonly stagedSpots: { kind: "beat" | "table"; key: string; spot: string; beat?: string }[] = [];
   /** Chance draws/checks rolled during this draft (e.g., `act` checks not emitted as separate `engine.check` events). */
   readonly draws: { op: string; what: string; result: string; at?: string }[] = [];
 

@@ -19,6 +19,7 @@ import { type Call, NUMBER, OBJECT, oneOf, Reply, TEXT, TEXTS, type ToolSpec, TR
 import { isWorldMakingOp, isWorldNearLook, localNearSearch, type NearAsk, type NearResult, renderNear } from "./near";
 import { type OpContext, type OpDef, tellUnread, type Unread, WRITE_OPS_BY_NAME } from "./ops";
 import { ACT_OPS } from "./ops-act";
+import { prepareStage, STAGE_OP } from "./ops-stage";
 import { THING_OPS } from "./ops-things";
 import { TIME_OPS } from "./ops-time";
 import { VALUE_OPS } from "./ops-values";
@@ -29,10 +30,10 @@ import { type Fields, textOf } from "./texts";
 import { isOffstageCall, recordedHourText, runInTrial } from "./trials";
 import { answerDraft, commit, Draft } from "./writing";
 
-/** The everyday operations, in the order the plan names them, and `act`, which carries out one of the world's own actions (plan §6.5). */
-export const OPERATION_NAMES = ["move", "place", "give", "wear", "store", "pay", "pass_time", "set", "fact", "quest", "relate", "spawn", "horizon", "act"] as const;
+/** The everyday operations, in the order the plan names them, plus `stage` (4.68) and `act`, which carries out one of the world's own actions (plan §6.5). */
+export const OPERATION_NAMES = ["move", "place", "give", "wear", "store", "pay", "pass_time", "set", "fact", "quest", "relate", "spawn", "stage", "horizon", "act"] as const;
 
-const BY_NAME: ReadonlyMap<string, OpDef> = new Map([...THING_OPS, ...TIME_OPS, ...VALUE_OPS, ...ACT_OPS].map((d) => [d.name, d]));
+const BY_NAME: ReadonlyMap<string, OpDef> = new Map([...THING_OPS, ...TIME_OPS, ...VALUE_OPS, ...ACT_OPS, STAGE_OP].map((d) => [d.name, d]));
 
 /** Every operation, in the plan's order. */
 export const OPERATIONS: readonly OpDef[] = OPERATION_NAMES.map((name) => {
@@ -82,6 +83,50 @@ export const OPERATION_PROPERTIES: Record<string, JsonObject> = {
   replaces: TEXT,
   part: TEXT,
   beat: TEXT,
+  table: TEXT,
+  way: TEXT,
+  along: { anyOf: [NUMBER, TEXT] },
+  vehicle: TEXT,
+  size: { anyOf: [TEXT, { type: "array", items: { type: "integer", minimum: 1 }, minItems: 2, maxItems: 2 }] },
+  ways: { type: "array", items: { type: "object", properties: { to: TEXT, minutes: NUMBER, km: NUMBER, mode: TEXT, one_way: YES_NO } } },
+  features: {
+    type: "array",
+    items: {
+      anyOf: [
+        TEXT,
+        {
+          type: "object",
+          properties: {
+            name: TEXT,
+            square: { type: "array", items: { type: "integer", minimum: 1 } },
+            zone: TEXT,
+            size: { anyOf: [WHOLE, { type: "array", items: { type: "integer", minimum: 1 } }] },
+            blocks: YES_NO,
+          },
+        },
+      ],
+    },
+  },
+  present: {
+    type: "array",
+    items: {
+      anyOf: [
+        TEXT,
+        {
+          type: "object",
+          properties: {
+            who: TEXT,
+            what: TEXT,
+            square: { type: "array", items: { type: "integer", minimum: 1 } },
+            beside: TEXT,
+            near: TEXT,
+            zone: TEXT,
+            on: TEXT,
+          },
+        },
+      ],
+    },
+  },
   base: TEXT,
   sources: { type: "array", items: { anyOf: [TEXT, { type: "object", properties: { entry: TEXT, aspect: TEXT } }] } },
   add: NUMBER,
@@ -368,9 +413,9 @@ function worldNearAsk(call: Call, reading: Reading, a: Asked): NearAsk {
     if (typeof v === "string" && v.trim() !== "") return [v.trim()];
     return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.trim() !== "").map((x) => x.trim()) : [];
   };
-  const name = str("name") ?? str("quest") ?? str("key") ?? str("about") ?? a.def.name;
-  const kind = str("kind") ?? str("open") ?? (a.def.name === "spawn" ? "item" : a.def.name);
-  const placeCandidate = str("at") ?? str("in") ?? str("where") ?? (a.def.name === "fact" ? str("about") : undefined);
+  const name = str("name") ?? str("quest") ?? str("key") ?? str("vehicle") ?? str("way") ?? str("about") ?? a.def.name;
+  const kind = str("kind") ?? str("open") ?? (a.def.name === "spawn" ? "item" : a.def.name === "stage" ? "place" : a.def.name);
+  const placeCandidate = str("at") ?? str("in") ?? str("where") ?? str("way") ?? str("vehicle") ?? (a.def.name === "fact" ? str("about") : undefined);
   let placeId: string | undefined;
   let placeName: string | undefined;
   if (placeCandidate !== undefined) {
@@ -390,10 +435,14 @@ function worldNearAsk(call: Call, reading: Reading, a: Asked): NearAsk {
       placeName = placeCandidate;
     }
   }
+  const presentPeople = Array.isArray(a.args.present)
+    ? a.args.present.flatMap((p) => (typeof p === "string" && p.trim() !== "" ? [p.trim()] : isRecord(p) ? [typeof p.who === "string" ? p.who.trim() : typeof p.what === "string" ? p.what.trim() : ""].filter(Boolean) : []))
+    : [];
   const people = [
     ...strList("who"),
     ...strList("owner"),
     ...strList("beside"),
+    ...presentPeople,
     ...(a.def.name === "fact" && str("about") !== undefined ? [str("about")!] : []),
   ];
   const words = [str("description"), str("base"), str("value"), str("objective"), str("stakes")].filter((s): s is string => s !== undefined).join(" ");
@@ -445,12 +494,14 @@ export async function runOperations(call: Call, asked: readonly Asked[], explain
     return runInTrial(call, writeOps, call.tool, call.rawArgs ?? {}, explain);
   }
   // Non-trial writes always target the turn's staged state (never implicitly a table's trial via `wakingWindow`).
-  const stagedCall = call.wakingWindow !== undefined ? { ...call, wakingWindow: undefined } : call;
+  let stagedCall = call.wakingWindow !== undefined ? { ...call, wakingWindow: undefined } : call;
   const first = stagedCall.reply();
   const base = readingOr(stagedCall, first);
   if (base === null) return first;
   // (S17Story, places) The entries bound to a place a call writes a base of, as Lumiverse holds them now: what the base is drawn against.
   await prepareBases(stagedCall, writeOps);
+  const beatHours = await prepareStage(stagedCall, writeOps);
+  if (beatHours !== undefined) stagedCall = { ...stagedCall, beatHours };
   // Read first on the state as it stands, so the player is asked nothing about a call that cannot be read.
   const tried = attempt(stagedCall, base, writeOps, new Set());
   if (tried.unread) return refusal(stagedCall, tried, explain);
@@ -476,6 +527,12 @@ export async function runOperations(call: Call, asked: readonly Asked[], explain
   if (run.draft.beats.length > 0 && run.draft.base.turn !== null && stagedCall.deps.recordBeatHour !== undefined) {
     for (const b of run.draft.beats) {
       await stagedCall.deps.recordBeatHour(stagedCall.scope.user, run.draft.base.turn.id, b.beat, recordedHourText(run.draft.base, b.clock, done.state));
+    }
+  }
+  // Record each staged beat/table spot on the turn ledger (`4.01-means.md` §4.9, task 4.68 (b)).
+  if (run.draft.stagedSpots.length > 0 && run.draft.base.turn !== null && stagedCall.deps.recordSpot !== undefined) {
+    for (const s of run.draft.stagedSpots) {
+      await stagedCall.deps.recordSpot(stagedCall.scope.user, run.draft.base.turn.id, s.kind, s.key, s.spot, s.beat ?? null);
     }
   }
   const reply = run.reply;
@@ -512,7 +569,7 @@ export async function runOperations(call: Call, asked: readonly Asked[], explain
 
 async function applyLanes(args: JsonObject, call: Call): Promise<readonly CallLane[]> {
   if (args.trial === true || (typeof args.trial === "string" && args.trial.trim() !== "")) return [];
-  const stagedCall = call.wakingWindow !== undefined ? { ...call, wakingWindow: undefined } : call;
+  let stagedCall = call.wakingWindow !== undefined ? { ...call, wakingWindow: undefined } : call;
   const first = stagedCall.reply();
   const asked = readCall(args, stagedCall, first);
   if (asked === null) return [];
@@ -521,6 +578,8 @@ async function applyLanes(args: JsonObject, call: Call): Promise<readonly CallLa
   const base = readingOr(stagedCall, first);
   if (base === null) return [];
   await prepareBases(stagedCall, writing);
+  const beatHours = await prepareStage(stagedCall, writing);
+  if (beatHours !== undefined) stagedCall = { ...stagedCall, beatHours };
   const tried = attempt(stagedCall, base, writing, new Set());
   if (tried.unread) return [];
   const lanes = [...new Set(writing.map((a) => a.lane))];

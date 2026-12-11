@@ -154,7 +154,7 @@ export function nearestMiddle(cells: readonly number[], width: number): Cell | n
 
 // ---------------------------------------------------------------- standing on a grid
 
-type GridWorld = Pick<WorldDoc, "places" | "grids">;
+type GridWorld = Pick<WorldDoc, "places" | "grids"> & { readonly maps?: WorldDoc["maps"] };
 
 /** The terrain words a world's grids take for a door when the world names none (`mapSettings.doorTerrains`): shipped as data. */
 export const DEFAULT_DOOR_TERRAINS: readonly string[] = Object.freeze(["door", "doorway", "gate"]);
@@ -192,10 +192,16 @@ function placeOf(world: Pick<WorldDoc, "places">, id: PlaceId): PlaceDef | undef
   return hasOwn(world.places, id) ? world.places[id] : undefined;
 }
 
-/** A place's own grid, if it has one. */
+/** A place's or vehicle's own grid, if it has one. */
 export function gridOf(world: GridWorld, place: PlaceId): GridDef | undefined {
   const id = placeOf(world, place)?.grid;
-  return id !== undefined && hasOwn(world.grids, id) ? world.grids[id] : undefined;
+  if (id !== undefined && hasOwn(world.grids, id)) return world.grids[id];
+  if (world.maps !== undefined) {
+    for (const [mapId, map] of Object.entries(world.maps)) {
+      if (map.scope === place && hasOwn(world.grids, mapId)) return world.grids[mapId];
+    }
+  }
+  return undefined;
 }
 
 /** A place's area on its parent's grid: the zone named after it (each room of a grid map). */
@@ -209,10 +215,10 @@ export function areaOf(grid: GridDef, place: PlaceId): readonly number[] {
  */
 export function standingGrid(world: GridWorld, place: PlaceId | null): Standing | null {
   if (place === null) return null;
-  const def = placeOf(world, place);
-  if (!def) return null;
   const own = gridOf(world, place);
   if (own) return { scope: place, grid: own };
+  const def = placeOf(world, place);
+  if (!def) return null;
   const up = def.parent !== undefined ? gridOf(world, def.parent) : undefined;
   if (def.parent === undefined || !up) return null;
   const drawn = (def.cell !== undefined && cellIndex(up, def.cell) !== null) || areaOf(up, place).length > 0;

@@ -11,9 +11,10 @@
 // the owner sees is the whole grid; nothing is filtered to what the player's character may see.
 
 import { type LiveHub, route, RouteError, shape, type WriteQueue } from "../../app";
+import { own } from "../../engine/pack-kit";
 import { playedWorld } from "../../engine/places-in-play";
 import { relocate } from "../../engine/relocate";
-import { placeOfEntity } from "../../engine/scope";
+import { kindIs, placeOfEntity } from "../../engine/scope";
 import { chatDraftOf } from "../../engine/world-draft";
 import { MAP_SIDE_MAX, squareEditsOf, whereOf } from "../../packs/space/core/grid-play";
 import { doorState, drawnOf, indexOf, movingOf, roomAt, squareAt, squareOf as squareOfCell, standsAt, type Drawn, type Square } from "../../packs/space/core/grid-model";
@@ -193,12 +194,20 @@ export function mapRoutes(deps: MapRoutesDeps) {
         const s = held(user, params.chat);
         const { state, world } = played(s, params.chat, undefined, query.reality);
         const config = await deps.config(params.chat);
-        const maps = Object.keys(world.places)
+        const placeMaps = Object.keys(world.places)
           .sort()
           .flatMap((place) => {
             const drawn = drawnOf(world, place, config, state);
             return drawn === null ? [] : [{ place, name: world.places[place]?.name ?? place, grid: drawn.id, map: drawn.map ?? null, from: originOf(state, drawn), width: drawn.width, height: drawn.height, feet: drawn.scale.feet, unit: drawn.scale.unit }];
           });
+        const vehicleMaps = Object.keys(state.entities)
+          .sort()
+          .filter((id) => world.places[id] === undefined && kindIs(deps.store.env.registry, world, state.entities[id]?.kind ?? "", "vehicle"))
+          .flatMap((id) => {
+            const drawn = drawnOf(world, id, config, state);
+            return drawn === null ? [] : [{ place: id, name: state.entities[id]?.name ?? id, grid: drawn.id, map: drawn.map ?? null, from: originOf(state, drawn), width: drawn.width, height: drawn.height, feet: drawn.scale.feet, unit: drawn.scale.unit }];
+          });
+        const maps = [...placeMaps, ...vehicleMaps];
         return { maps };
       },
     }),
@@ -223,7 +232,7 @@ export function mapRoutes(deps: MapRoutesDeps) {
         const edits = squareEditsOf(state, drawn.id);
         return {
           place: params.place,
-          name: world.places[params.place]?.name ?? params.place,
+          name: world.places[params.place]?.name ?? state.entities[params.place]?.name ?? params.place,
           grid: drawn.id,
           map: drawn.map ?? null,
           from: originOf(state, drawn),
@@ -266,6 +275,8 @@ export function mapRoutes(deps: MapRoutesDeps) {
           const who = hits.length === 1 ? hits[0] : undefined;
           if (who === undefined) throw new RouteError(404, hits.length > 1 ? `More than one on the grid of ${params.place} is called ${body.who}: name one by its id (${hits.join(", ")}).` : `Nobody and nothing on the grid of ${params.place} is ${body.who}. On it: ${here.join(", ") || "nobody"}.`);
           const piece = ground.moving.pieces[who];
+          const isVehicleGrid = world.places[params.place] === undefined && own(head.state.entities, params.place) !== undefined;
+          if (isVehicleGrid) return { events: [positionEvent(drawn, who, to, piece?.at ?? null) as unknown as LedgerEvent] };
           const room = roomAt(world, drawn, to);
           // Where he drops it is where it is: in the room whose area holds the square, taken off whatever it lies on or in.
           if (piece?.on === undefined && placeOfEntity(head.state, who) === room) return { events: [positionEvent(drawn, who, to, piece?.at ?? null) as unknown as LedgerEvent] };
@@ -331,7 +342,11 @@ export function mapRoutes(deps: MapRoutesDeps) {
         const laying: Laying = { rows, ...(body.legend !== undefined ? { legend: body.legend as Record<string, MapCellDef> } : {}), ...(body.title !== undefined ? { title: body.title } : {}), ...(body.feet !== undefined ? { metres: body.feet * METRES_PER_FOOT } : {}) };
         return edited(user, params.chat, { lay: body.place, rows: body.rows ?? null, width: body.width ?? null, height: body.height ?? null, ...(body.over !== undefined ? { over: body.over } : {}) }, body.tell, (head, doc) => {
           const world = playedWorld(doc, head.state);
-          const known = (said: string): string | undefined => Object.keys(world.places).find((id) => id === said) ?? Object.keys(world.places).find((id) => (world.places[id]?.name ?? "").trim().toLowerCase() === said.trim().toLowerCase());
+          const known = (said: string): string | undefined =>
+            Object.keys(world.places).find((id) => id === said) ??
+            Object.keys(world.places).find((id) => (world.places[id]?.name ?? "").trim().toLowerCase() === said.trim().toLowerCase()) ??
+            Object.keys(head.state.entities).find((id) => id === said && kindIs(head.registry, world, head.state.entities[id]?.kind ?? "", "vehicle")) ??
+            Object.keys(head.state.entities).find((id) => kindIs(head.registry, world, head.state.entities[id]?.kind ?? "", "vehicle") && (head.state.entities[id]?.name ?? "").trim().toLowerCase() === said.trim().toLowerCase());
           if (body.over !== undefined) {
             const over = known(body.over);
             if (over === undefined) throw new RouteError(404, `There is no place ${body.over}.`);

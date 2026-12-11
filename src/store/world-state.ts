@@ -91,7 +91,7 @@ export function timeOf(view: TreeView, place: string | null = scenePlaceOf(view)
   return { clock, time, from: from ?? (time === null ? null : { ref: "world", name: doc.name }), paused: clockPaused(doc, view.state.world) };
 }
 
-/** Every fixed value of the world state, each a setting with this default (Appendix D.1). */
+/** Every fixed value of the world state, each a setting with this default (Appendix D.1; 4.01 §4.2). */
 export const WORLD_STATE_DEFAULTS = Object.freeze({
   /** Tokens everything but the horizon shares. */
   budget: 4000,
@@ -99,9 +99,37 @@ export const WORLD_STATE_DEFAULTS = Object.freeze({
   dueAhead: 360,
   /** Tokens the things inside one thing may take in the horizon; a thing that holds more is given closed. */
   foldTokens: 600,
+  /** People and things of one spot shown a line each before grouping by where they stand. */
+  spotLines: 40,
+  /** Places inside or beside a spot shown a line each, nearest first, before counting the rest. */
+  besideLines: 20,
+  /** Squares wide by deep for a spot asked for as small. */
+  spotSmall: "8x6",
+  /** Squares wide by deep for a spot asked for as medium. */
+  spotMedium: "12x8",
+  /** Squares wide by deep for a spot asked for as large. */
+  spotLarge: "20x14",
 });
 
-export type WorldStateSettings = { -readonly [K in keyof typeof WORLD_STATE_DEFAULTS]: number };
+export interface WorldStateSettings {
+  budget: number;
+  dueAhead: number;
+  foldTokens: number;
+  spotLines: number;
+  besideLines: number;
+  spotSmall: string;
+  spotMedium: string;
+  spotLarge: string;
+}
+
+/** Parses a spot grid size string such as `"12x8"` into `[width, height]`, falling back when unreadable. */
+export function parseSpotGridSize(text: string, fallback: readonly [number, number]): [number, number] {
+  const m = /^\s*(\d+)\s*[x×]\s*(\d+)\s*$/i.exec(text);
+  if (!m) return [fallback[0], fallback[1]];
+  const w = Number(m[1]);
+  const h = Number(m[2]);
+  return Number.isInteger(w) && w >= 1 && w <= 64 && Number.isInteger(h) && h >= 1 && h <= 64 ? [w, h] : [fallback[0], fallback[1]];
+}
 
 /** The sections the layout may hold, by the name of the field that places each. */
 export const WORLD_STATE_SECTIONS = ["horizon", "above", "around", "outline", "passed", "due", "open", "changed", "unsettled"] as const;

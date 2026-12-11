@@ -30,20 +30,25 @@
 
 import type { Database } from "bun:sqlite";
 import { type Fields, type Guidance, loadGuidance, type TemplatePart } from "../app/guidance";
+import { portTexts, readConfig } from "../app/config-read";
+import type { Setting } from "../app/setting-list";
 import type { AgentRef, AttachMoment, ConsentGrant, ContextBlock, FilesPort, GapCheck, JobView, JsonObject, Log, RuleFiring, RunScope, Scope, TurnEvents } from "rp-harness/contract";
 import { castViews, chatLine, findCharacter, isSinceView, type MemorySearch, type SourceReader, TAKE_IN_PART, TAKE_IN_VIEW, takeInViews, viewNames } from "../cast";
+import { castAt } from "../cast/path";
 import { castHere, type Group, groupAt, groupsOn, memberNamed, membersInPlay, playsGroup } from "../cast/ensemble";
-import type { Member } from "../cast/record";
+import { castingInForce, CastRecord, charactersOf, type Member } from "../cast/record";
 import { groupJobMembers } from "./group-jobs";
 import { untakenPerceptions } from "../cast/memory";
 import { groupKey } from "../shared/cast-group";
 import { SELF_READ } from "../cast/self-read";
 import { formatMoney } from "../shared/world";
+import { calendarOf, formatClock } from "../engine/calendar";
 import { own } from "../engine/pack-kit";
+import { awayTo, isGone } from "../engine/scope";
 import { bookFindingsOf } from "../packs/economy/core/journal";
 import { mapView, mapWording, noMapWords, rulesetData, rulesetParts, rulesetPlayed } from "../iface";
 import { LORE_BATCH, LORE_KNOWN, LORE_PLAN, type LoreIndex, type LoreProposals, loreBatchBlock, loreBatchNumber, loreKnownBlock, loreLines, loreNumberedBlock, lorePlanBlock } from "../lore";
-import { type DueSource, type Lane, type Store, type ViewLine, wordLine } from "../store";
+import { clockRecorded, type DueSource, inReality, type Lane, realitiesOf, type RealityListed, type Store, type StoreState, type ViewLine, wordLine } from "../store";
 import { sceneDigest, storyBrief } from "../story";
 import { storyAt } from "../story/path";
 import { StoryRecord } from "../story/record";
@@ -58,7 +63,7 @@ import { TURN_START_VIEW } from "./turn-start";
 import { parseTurnOwedView, parseTurnStagedView } from "./owed-views";
 import { parseReplyPartView } from "./part-view";
 import { TURN_HALTED_ITEM } from "./try-first";
-import { type Compiled, compiledWorld } from "./world-overview";
+import { type Compiled, compiledSpot, compiledWorld } from "./world-overview";
 
 export interface EventsDeps {
   db: Database;
@@ -115,6 +120,8 @@ export interface EventsDeps {
   turnStaged?(scope: Scope, turn: string | undefined, guidance: Guidance): Promise<string | null>;
   /** What the narrator/writer is laid with one part of a reply (`reply:part(<part>)`, patch 4.01 task 4.59 (a)), laid out by `guidance/.prompts/part-given.md`. */
   replyPart?(scope: Scope, agent: AgentRef, part: string | undefined, moment: AttachMoment, guidance: Guidance): Promise<string | null>;
+  /** Resolves a beat or table name to its staged spot tree ref (`world:spot(<table or beat>)`, task 4.68 (a)). */
+  spotOf?(user: string, turn: string, key: string): Promise<string | null> | string | null;
   log: Log;
 }
 
@@ -134,6 +141,98 @@ function nothing(layout: TemplatePart, fields: Fields = {}): string {
 
 /** The scene's state in full, with each place's map where `map` is named too: `world:scene(full)`, `world:scene(full, map)`. */
 const WORLD_SCENE = /^world:scene\(([^)]*)\)$/;
+
+/** The spot view (`world:spot(<table or beat>)` or comma-separated list of spots, task 4.68 (a)). */
+const WORLD_SPOT = /^world:spot\(([^)]+)\)$/;
+
+/** Minimal setting readers for the two off-screen dials shown on the GM's `world:due` view (task 4.68 (g)), avoiding a cross-zone import of `src/company/`. */
+const STEP_WORLD_SETTING: Setting = {
+  key: "offscreen.world",
+  default: "engine",
+  takes: { type: "oneOf", values: ["engine", "off"] as const },
+  perConnection: false,
+  name: "The world's own step",
+  about: "",
+  effect: "turn",
+};
+const STEP_REALITIES_SETTING: Setting = {
+  key: "offscreen.realities",
+  default: "rest",
+  takes: { type: "oneOf", values: ["engine", "rest"] as const },
+  perConnection: false,
+  name: "A reality where no principal stands",
+  about: "",
+  effect: "turn",
+};
+
+/** The reality a person stands in, present and not gone; else the one marked away to; null when none. */
+function personRealityId(state: StoreState, realities: readonly RealityListed[], person: string): string | null {
+  for (const listed of realities) {
+    const there = inReality(state, listed.id);
+    if (there === undefined) continue;
+    const e = there.world.entities[person];
+    if (e !== undefined && awayTo(e) === null && !isGone(there.world, person)) return listed.id;
+  }
+  const to = awayTo(state.world.entities[person]);
+  return to !== null && realities.some((r) => r.id === to) ? to : null;
+}
+
+/** The GM's `world:due` view: what falls due plus `world_step` / `world_step_off` and `reality_rests` / `reality_runs` (task 4.68 (g)). */
+async function dueView(r: Reading, agent: AgentRef): Promise<string | null> {
+  const world = await r.world(r.maps);
+  const lines = world?.state.sections.due;
+  if (world === null || lines === undefined) return null;
+  const { part } = world;
+  const said: ViewLine[] = lines.length > 0 ? lines : [{ kind: SECTION_NONE.due, depth: 0, fields: { minutes: world.ahead } }];
+  const dueText = said.flatMap((line) => wordLine(part, line) ?? []).join("\n");
+
+  const stepLines: ViewLine[] = [];
+  const read = readConfig(await portTexts(r.deps.files, r.scope), r.deps.log, [STEP_WORLD_SETTING, STEP_REALITIES_SETTING]);
+  const worldDial = read.value(STEP_WORLD_SETTING) as "engine" | "off";
+  const realitiesDial = read.value(STEP_REALITIES_SETTING) as "engine" | "rest";
+
+  const { store } = r.deps;
+  const { user, chat } = r.scope;
+  const u = store.user(user);
+  if (u.chat(chat) !== null) {
+    const turn = r.scope.turn ?? world.turn;
+    const state = (turn === null ? u.headFor(chat, agent.job ?? null) : agent.job === undefined ? u.stateAt(turn) : u.stateFor(turn, agent.job)).state;
+    const realities = realitiesOf(state, store.env.worlds);
+    if (realities.length > 1) {
+      const chats = chatLine(u, chat);
+      const record = CastRecord.read(store, user, castAt(u, chat, turn), agent.job ?? null);
+      const withPrincipal = new Set<string>();
+      for (const character of charactersOf(store.db, user, chats)) {
+        const casting = castingInForce(record, character);
+        if (casting?.as !== "principal") continue;
+        const rid = character.person === null ? null : personRealityId(state, realities, character.person);
+        withPrincipal.add(rid ?? realities[0]?.id ?? "");
+      }
+      for (const rel of realities) {
+        if (rel.scene || withPrincipal.has(rel.id)) continue;
+        const there = inReality(state, rel.id);
+        const doc = there === undefined ? undefined : store.env.worlds(there.world.revision);
+        const clock =
+          there !== undefined && doc !== undefined && clockRecorded(there)
+            ? formatClock(calendarOf(store.env.registry.context(doc, there.world).world), there.world.clock)
+            : null;
+        stepLines.push({
+          kind: realitiesDial === "engine" ? "reality_runs" : "reality_rests",
+          depth: 0,
+          fields: { name: rel.name, reality: rel.id, ...(clock !== null ? { clock } : {}) },
+        });
+      }
+    }
+  }
+  stepLines.push({ kind: worldDial === "engine" ? "world_step" : "world_step_off", depth: 0, fields: {} });
+  const stepText = stepLines.flatMap((line) => wordLine(part, line) ?? []).join("\n");
+
+  const fields: Record<string, string> = {};
+  if (dueText !== "") fields.due = dueText;
+  if (stepText !== "") fields.step = stepText;
+  if (Object.keys(fields).length === 0) return "";
+  return part.body.render(part.header, fields).trim();
+}
 
 /** Whether `ref` names the scene's state, and with its maps; null for any other name. */
 function sceneOf(ref: string): { maps: boolean } | null {
@@ -255,7 +354,7 @@ async function turnView(r: Reading, ref: string, agent: AgentRef, moment: Attach
     case VIEWS.sceneDigest:
       return await sceneDigestView(r);
     case VIEWS.due:
-      return sectionOf(await r.world(r.maps), "due");
+      return await dueView(r, agent);
     case VIEWS.books: {
       const at = worldAt(r.deps, r.scope);
       if (at === null) return null;
@@ -298,6 +397,18 @@ async function turnView(r: Reading, ref: string, agent: AgentRef, moment: Attach
   if (replyPart !== null) return (await r.deps.replyPart?.(r.scope, agent, replyPart.part, moment, r.guidance())) ?? null;
   const halted = TURN_HALTED_ITEM.exec(ref)?.[1];
   if (halted !== undefined) return (await r.deps.haltedItem?.(r.scope, halted)) ?? null;
+  const spotMatch = WORLD_SPOT.exec(ref);
+  if (spotMatch?.[1] !== undefined) {
+    const targets = spotMatch[1]
+      .split(",")
+      .map((s) => s.trim())
+      .filter((s) => s !== "");
+    if (targets.length === 0) return null;
+    const block = await compiledSpot(r.deps, r.scope, r.guidance(), targets, {
+      ...(r.deps.spotOf !== undefined ? { spotOf: r.deps.spotOf } : {}),
+    });
+    return block === null ? null : block.text;
+  }
   const scene = sceneOf(ref);
   return scene === null ? undefined : sectionOf(await r.world(scene.maps), "horizon");
 }

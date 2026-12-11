@@ -19,11 +19,9 @@ import { castClock } from "../cast/kit";
 import { castAt } from "../cast/path";
 import { awayItemId, type CastItem, type CastingInForce, castingInForce, CastRecord, type Character, charactersOf, chatLine, findCharacter, type OffscreenMode, sheetSettings } from "../cast/record";
 import { sessionKeyOf } from "../cast/views";
-import { calendarOf, formatClock } from "../engine/calendar";
 import { awayTo, isGone, placeOfEntity } from "../engine/scope";
 import type { WorldDoc } from "../shared/world";
 import { inReality, type RealityListed, realitiesOf, type Store, type StoreState } from "../store";
-import { clockRecorded } from "../store/blank";
 import { storyAt } from "../story/path";
 import { countedOn, stageAt } from "../turn/stage";
 import type { OffscreenSettings } from "./settings";
@@ -53,13 +51,6 @@ export interface OffscreenDeps {
   /** The chat's jobs still under way, as the harness keeps them; none where no harness is at hand. */
   jobs(user: string, chat: string): Promise<readonly JobView[]>;
   log: Log;
-}
-
-/** A state's clock as the world's calendar writes it, where play has set it; null where it has not, or its world is not found. */
-function clockText(store: Store, state: StoreState): string | null {
-  const doc = store.env.worlds(state.world.revision);
-  if (doc === undefined || !clockRecorded(state)) return null;
-  return formatClock(calendarOf(store.env.registry.context(doc, state.world).world), state.world.clock);
 }
 
 /** The reality a person stands in, present and not gone: the first that holds them so; else the one the scene's reality marks them away to; null where none does. */
@@ -142,13 +133,10 @@ async function dueFields(deps: OffscreenDeps, scope: Scope, job: string | null):
   const onStage = new Set((stage === null ? [] : countedOn(stage).who).flatMap((said) => findCharacter(store.db, user, chats, said)?.id ?? []));
 
   const out: Out[] = [];
-  /** The realities a principal stands in, parked or not, on stage or not. */
-  const withPrincipal = new Set<string>();
   for (const character of charactersOf(store.db, user, chats)) {
     const casting = castingInForce(record, character);
     if (casting === null) continue;
     const there = character.person === null ? null : realityOfPerson(state, realities, character.person);
-    if (casting.as === "principal") withPrincipal.add(there?.listed.id ?? realities[0]?.id ?? "");
     // The owner's character is never played off-screen: the player plays it.
     if (casting.parked || onStage.has(character.id) || (doc !== undefined && character.person === doc.pov)) continue;
     const away = awayOf(record.items.get(awayItemId(character.id)));
@@ -203,13 +191,6 @@ async function dueFields(deps: OffscreenDeps, scope: Scope, job: string | null):
     const brief = j.brief.split("\n").find((line) => line.trim() !== "")?.trim() ?? "";
     return { job: j.id, state: j.state, agent: j.agent, ...(j.scope.turn !== undefined ? { turn: j.scope.turn } : {}), ...(message !== null ? { message } : {}), ...(brief !== "" ? { brief } : {}) };
   });
-  const resting = realities
-    .filter((r) => !r.scene && !withPrincipal.has(r.id))
-    .map((r) => {
-      const there = inReality(state, r.id);
-      const text = there === undefined ? null : clockText(store, there);
-      return { reality: r.id, name: r.name, ...(text !== null ? { reality_clock: text } : {}), [s.realities]: true };
-    });
 
   return {
     ...head,
@@ -227,7 +208,5 @@ async function dueFields(deps: OffscreenDeps, scope: Scope, job: string | null):
         }
       : {}),
     ...(scenes.length > 0 ? { scenes: { items: scenes } } : {}),
-    ...(resting.length > 0 ? { realities: { items: resting } } : {}),
-    [`world_${s.world}`]: true,
   };
 }
