@@ -4,7 +4,7 @@ What each published build of RPE added, changed and mended, newest first, in the
 
 ## 3.2.2.4.01 (patch of "Drogo", alpha), 11 Dec 2026
 
-Carries RPH 1.2.2.4.07, a patch of "Michel Delving".
+Carries RPH 1.2.2.4.08, a patch of "Michel Delving".
 
 **Added**
 
@@ -37,6 +37,7 @@ Carries RPH 1.2.2.4.07, a patch of "Michel Delving".
 - **Live and Turn pages read directly from durable harness watches**, so opening a page after a restart shows active runs, parked waits and traces without writing duplicate `trace.jsonl` files.
 - **Displaced off-stage jobs on a swipe or delete** are stopped as off-path rather than marked cancelled by you.
 - **Standing window reads and `Housekeeping now` by hand** work immediately after an update or restart on carried earlier-build standing sessions before any new turn runs, and starting the next turn preserves the handoff instead of re-expanding pre-update views.
+- **Standing failure notices, whole-range `file_read` slices, and off-thread spot folds:** a standing stretch that fails while handling a failure notice never wakes the notifying session back in a loop (and account-wide `402`/`401` errors record the notice passively without waking resting sessions), `file_read` with `how: "whole"` honors `start` and `end` line ranges, **Turn** keeps **Stop** visible whenever post-reply stretches are still active, and `world:spot` and `world_query` fold long historical turns off RPE's main thread.
 
 **To know before you update**
 
