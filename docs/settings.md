@@ -309,6 +309,14 @@ What a turn reads and tells the Author, how the reply is written and shown, and 
 | `turn.passConnection` | none (the default connection) | RPE-global.yml | at its next use | beyond Appendix D.1, for the owner's approval | Connection for requests with no tag: The connection a request with no tag is passed on to. |
 | `turn.maxRequestChars` | `2000` characters | RPE-global.yml, or the RPE.yml of a character or a chat | at its next use | beyond Appendix D.1, for the owner's approval | Longest request: The most characters a request may hold beside your words (what was pressed and on what, or a composer control's choice and words); one past it is not kept, and the answer says so. |
 
+### Names RPE reads
+
+| Setting | Default | Where | In force | Appendix D.1 | What it does |
+|---|---|---|---|---|---|
+| `turn.outlineWindow` | `outline` | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | The window that holds a turn's outline: The name of the shared window in which the Author writes a turn's outline, a part for each beat. RPE reads it for the turn's page, for what each lane is laid of a beat, and for the beats a part of the reply tells. Change it only together with the texts that name the window. |
+| `turn.hoursWindow` | `sandbox` | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | The window that holds each beat's hour: The name of the shared window in which the GM writes down each beat's hour as the clock reaches it: the hour, the weather, the light and what fell due, in a part named for the beat. The narrator is laid a beat's hour from there. Change it only together with the texts that name the window. |
+| `turn.toldWindow` | `told` | RPE-global.yml, or the RPE.yml of a character or a chat | from the next turn | beyond Appendix D.1, for the owner's approval | The window that holds what was settled for those who are told: The name of the shared window in which the Co-writer's helpers write what each person of a told beat does, in a part named for the beat. The narrator and the keeper are laid it from there. Change it only together with the texts that name the window. |
+
 ### Revising a past turn
 
 | Setting | Default | Where | In force | Appendix D.1 | What it does |

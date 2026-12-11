@@ -3,6 +3,34 @@
 export { type EventsDeps, type Told, toldOf, turnEvents } from "./events";
 export { FactsRegistry, type FactSource, turnFacts } from "./facts";
 export { kvStore, type Writes } from "./kv";
+export {
+  type BeatMode,
+  extractPeopleKeys,
+  isPersonSpeakingAsSelf,
+  type LedgerBeat,
+  type LedgerHour,
+  type LedgerMessage,
+  type LedgerOutline,
+  type LedgerOwedClosure,
+  type LedgerOwedItem,
+  type LedgerPiece,
+  type LedgerPieceState,
+  type LedgerPromise,
+  type LedgerReplyPart,
+  type LedgerSpeech,
+  type LedgerSpot,
+  type LedgerTurnState,
+  mergeCallsUsage,
+  normalizePersonKey,
+  parseBeatFirstLine,
+  parseHoursWindow,
+  parseOutline,
+  pieceIdOf,
+  promisesOfTurn,
+  type TurnLedger,
+  type TurnLedgerDeps,
+  TurnLedgerStore,
+} from "./ledger";
 export { buildTurns, MACHINE_CLOCK, openAppStore, type Turns, type TurnsOptions } from "./lane";
 export { type Received, type TurnPrompts, turnPrompts } from "./prompt";
 export { type CarriedJob, carryJob } from "./jobs";

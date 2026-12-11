@@ -63,7 +63,8 @@ import type { TurnPrompts } from "./prompt";
 import type { TurnMarks } from "./marks";
 import type { ComposerAsk, PanelAsk, Requests } from "./requests";
 import { writeTurnRecord } from "./record";
-import { leftOutOf, maxTokensOf, prefillOf, promptOf, samplingOf, summarizedOf } from "./request";
+import { leftOutOf, maxTokensOf, prefillOf, promptOf, samplingOf, summarizedOf, textOf } from "./request";
+import type { TurnLedgerStore } from "./ledger";
 import { livedText, placeAttempt, type Refused, REVISE_ASKED, REVISE_LINES, REVISE_SITUATION, revisedText, type RevisionViewDeps } from "./revise";
 import { endRevision, keepRevision, type RevisionReport, type RevisionRow, revisionFor, revisionOf, revisionsToFinish, runningRevisions } from "./revisions";
 import { CARRIED_SESSION, endedError, type IntakeStep, type NotGiven, type Run, type RunRecord, type Runs, type Stretch } from "./runs";
@@ -350,6 +351,8 @@ export interface TurnLaneDeps {
   requests: Requests;
   /** The marks each turn carries apart from its run's status (`marks.ts`). */
   marks: TurnMarks;
+  /** The turn ledger (`ledger.ts`): message header at intake, message updates, and path-departure notifications. */
+  ledger?: Pick<TurnLedgerStore, "beginTurn" | "updateMessage" | "turnLeft">;
   /** What the store keeps of a chat's secrecy (`secretSettings`): the knowledge switch and threshold recorded at each turn's start. */
   secretSettings: SecretSettingsFor;
   /** What comparisons of a chat's path found, kept with the chat. */
@@ -908,7 +911,28 @@ export class TurnLane implements TurnPlayer, ChatChanges {
           const late = this.#lateLore.get(chatKey);
           if (late?.generation === tag.generation) this.#lateLore.delete(chatKey);
           // A turn gone on with keeps the request its turn began with.
-          if (resuming === null) this.#d.prompts.keep(db, { user, turn: begun.id, chat, layout: tagged.layout, prompt: tagged.prompt.map(({ role, content }) => ({ role, content })), lore: [...tagged.lore, ...(late?.generation === tag.generation ? late.lore : [])], cut: tagged.cut, summarized: summarizedOf(tag, steps), speaker: tag.speaker.id, persona: tag.persona, at: received });
+          if (resuming === null) {
+            this.#d.prompts.keep(db, { user, turn: begun.id, chat, layout: tagged.layout, prompt: tagged.prompt.map(({ role, content }) => ({ role, content })), lore: [...tagged.lore, ...(late?.generation === tag.generation ? late.lore : [])], cut: tagged.cut, summarized: summarizedOf(tag, steps), speaker: tag.speaker.id, persona: tag.persona, at: received });
+            const lastUser = messages.findLast((m) => m.role === "user");
+            this.#d.ledger?.beginTurn(db, {
+              user,
+              turn: begun.id,
+              chat,
+              session: session.id,
+              message: {
+                text: lastUser === undefined ? null : textOf(lastUser),
+                id: null,
+                kind: run.kind,
+                whole: tagged.whole === true,
+                speaker: tag.speaker.name ?? tag.speaker.id,
+                target,
+                swipe: run.swipe,
+                workflow: null,
+                feedback: tagged.feedback?.found === "separated" ? tagged.feedback.text : null,
+                received,
+              },
+            });
+          }
           this.#d.runs.put(db, run);
           this.#d.runs.hold(run);
         }, "keeping the turn's request")
@@ -1003,10 +1027,13 @@ export class TurnLane implements TurnPlayer, ChatChanges {
         const timed = storyTime !== null;
         // The feedback is kept with this attempt, so the attempts after it carry it with the one it replaced.
         const kept = typed !== undefined && typed.found !== "none";
+        const depthAsked = asking.find((r) => r.kind === "depth");
+        const workflowAsked = depthAsked === undefined ? null : (depthAsked.asked as ComposerAsk).choice;
         if (told.length > 0 || asking.length > 0 || timed || kept || scene !== null) {
           await this.#d.writes.run((db) => {
             if (told.length > 0) this.#d.since.told(db, user, (named ?? begun).id, told);
             this.#d.requests.tell(db, user, asking.map((r) => r.id), begun.id);
+            if (workflowAsked !== null) this.#d.ledger?.updateMessage(db, user, begun.id, { workflow: workflowAsked });
             if (timed) store.updateTurn(begun.id, { storyTime });
             if (kept) db.run("INSERT INTO turn_told (user, turn, kind, body, at) VALUES (?, ?, ?, ?, ?)", [user, begun.id, FEEDBACK_TOLD, JSON.stringify(typed), this.#d.clock.now()]);
             // The lore the scene's prompts have held, as this turn found it: the turn after it is compared with it.
@@ -1613,6 +1640,24 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       await this.#d.writes
         .run((db) => {
           Object.assign(run, marksOf(store, attempt.id));
+          this.#d.ledger?.beginTurn(db, {
+            user,
+            turn: attempt.id,
+            chat,
+            session: opened.id,
+            message: {
+              text: ask.asked,
+              id: revised.message,
+              kind: run.kind,
+              whole: false,
+              speaker: null,
+              target: revised.message,
+              swipe: null,
+              workflow: null,
+              feedback: ask.asked,
+              received: run.received,
+            },
+          });
           this.#d.runs.put(db, run);
           this.#d.runs.hold(run);
         }, "keeping a revision's run")
@@ -1955,6 +2000,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
     await this.#d.writes.run(() => store.dropTurn(turn), "dropping a revision's attempt");
     const session = this.#d.runs.record(user, turn)?.session;
     if (session !== undefined) await this.#d.harness().turnLeft({ user, chat, session, turn });
+    this.#d.ledger?.turnLeft(user, chat, turn);
   }
 
   /**
@@ -2201,6 +2247,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
     // RPH is told in the session the turn played in; a turn a migration carried played in none, and RPH has nothing of it.
     const session = run?.session ?? this.#d.runs.record(user, turn)?.session;
     if (session !== undefined && session !== CARRIED_SESSION) await this.#d.harness().turnLeft({ user, chat, session, turn });
+    this.#d.ledger?.turnLeft(user, chat, turn);
     await run?.over;
     await this.#unhalt(user, chat, turn);
   }
@@ -2695,7 +2742,13 @@ export class TurnLane implements TurnPlayer, ChatChanges {
     // A message of his inserted before a played turn is a change to his earlier messages, told with its text.
     for (const i of inserted) add("edit", notices?.line("player_inserted", { message: place.get(i.message) ?? i.message, ...textNow(i.message) }));
     const answered = newest === undefined ? undefined : now.get(newest.id);
-    if (answered !== undefined) await this.#d.writes.run((db) => this.#d.prompts.answered(db, user, turn.id, { message: answered.id, hash: answered.shown.hash, text: shownText(answered) }), "keeping the message the turn answered");
+    if (answered !== undefined) {
+      const answeredText = shownText(answered);
+      await this.#d.writes.run((db) => {
+        this.#d.prompts.answered(db, user, turn.id, { message: answered.id, hash: answered.shown.hash, text: answeredText });
+        this.#d.ledger?.updateMessage(db, user, turn.id, { id: answered.id, text: answeredText });
+      }, "keeping the message the turn answered");
+    }
 
     // Messages are numbered as `chat_read` numbers them, the chat's first message 0. A carried reply that stands with a reason kept for
     // it (stopped, failed, restarted) is named with that reason, in the notices part's words (its `keys`, `unplayed_<why>`).
@@ -3068,7 +3121,10 @@ export class TurnLane implements TurnPlayer, ChatChanges {
         return true;
       }, "dropping an attempt that saved nothing");
       this.#stateChanged(run.chat);
-      if (dropped) await this.#d.harness().turnLeft({ user, chat: run.chat, session: run.session, turn: run.turn });
+      if (dropped) {
+        await this.#d.harness().turnLeft({ user, chat: run.chat, session: run.session, turn: run.turn });
+        this.#d.ledger?.turnLeft(user, run.chat, run.turn);
+      }
       if (dropped && saved !== undefined && written !== undefined && written.text === "") await this.#dropEmpty(user, run, saved, written);
       return;
     }
@@ -3178,6 +3234,7 @@ export class TurnLane implements TurnPlayer, ChatChanges {
     TURN_HALTED_KIND.publish(this.#d.live, chat, { turn, gone: true });
     if (!dropped) return true;
     await this.#d.harness().turnLeft({ user, chat, session: row.session, turn });
+    this.#d.ledger?.turnLeft(user, chat, turn);
     const run = this.#d.runs.reply(user, turn);
     const reads = this.#d.reads();
     if (run === null || row.message === null || reads === null) return true;
@@ -3310,7 +3367,10 @@ export class TurnLane implements TurnPlayer, ChatChanges {
       }, "taking back a continue that saved nothing");
       this.#stateChanged(run.chat);
       if (tiedAgain && written !== null) await this.#recordMessage(record, record.turn, { id: written.message.id, hash: textHash(written.text), date: written.date });
-      if (dropped) await this.#d.harness().turnLeft({ user, chat: run.chat, session: run.session, turn: heldTurn });
+      if (dropped) {
+        await this.#d.harness().turnLeft({ user, chat: run.chat, session: run.session, turn: heldTurn });
+        this.#d.ledger?.turnLeft(user, run.chat, heldTurn);
+      }
       return;
     }
     const joined = joinOf(written.text, before, run.reply);

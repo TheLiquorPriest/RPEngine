@@ -66,6 +66,7 @@ import { type EventsDeps, givenViews, ownTo, toldRows, turnEvents } from "./even
 import { FactsRegistry, turnFacts } from "./facts";
 import { JOB_KIND, jobRowOf } from "./jobs";
 import { kvStore, servedUser, storeUsers, type Writes } from "./kv";
+import { TurnLedgerStore } from "./ledger";
 import { PROMPT_MAP_FILE, PROMPT_MAP_FILENAME, type TurnPrompts, turnPrompts } from "./prompt";
 import { type LeadChoice, leadChoices, sceneRead } from "./lore-kept";
 import type { LoreTurns } from "../lore/sources";
@@ -386,6 +387,8 @@ export interface Turns {
   trace: TurnTrace;
   /** Each model call as a row of its own, and what each agent was handed (`usage.ts`): what a turn's use and the Usage page read. */
   calls: CallRows;
+  /** Each turn's structured ledger, without any embedded trace (`ledger.ts`, 4.56). */
+  ledger: TurnLedgerStore;
   lore: Lore;
   /** A chat's secrecy settings, as the turn's start records them and the lore's secrecy lane reads them. */
   secretSettings: SecretSettingsFor;
@@ -484,6 +487,8 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
   const runs = new Runs(app.db, app.writes);
   // Each model call's row, written from the trace's records as they pass (`usage.ts`).
   const calls = new CallRows(app.db, app.writes, app.log);
+  // Each turn's structured ledger (4.56): message, outline, pieces, speech, reply parts, hours/spots, owed items, promises.
+  const ledger = new TurnLedgerStore({ db: app.db, writes: app.writes, store, runs, files, windows: () => harness.windows, live: () => harness.live, now: () => clock.now(), log: app.log });
   const requests = new Requests(app.db, app.writes, (chat, waiting) => REQUESTS_KIND.publish(app.live, chat, { waiting }));
   const marks = new TurnMarks(app.db, app.writes);
   const since = new SinceKept(app.db);
@@ -642,7 +647,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
   // The story's counts work out the history window as the prompt's is cut, on the chat's own settings, hidden messages read as they let agents read them.
   facts.add(storyFacts({ store, history: async (scope) => ({ ...(await turnSettings(files, scope, app.log)), rpeHidden: hide.rpeHidden(scope.user, scope.chat) }), settings: global.numbers(STORY_FACT_SETTING_DEFS) }));
   // A press of an action the turn was told is answered the moment an `act` of that action ends in it.
-  const trace = turnTrace({ live: app.live, files, characters: characterCalls, runs: new RunTimes(runs, (user, turn, actions) => void app.writes.run((db) => requests.answer(db, user, turn, actions), "keeping the presses a turn acted on").catch((error: unknown) => app.log.error("The presses a turn acted on could not be kept.", { turn, error: error instanceof Error ? error.message : String(error) }))), calls, log: app.log });
+  const trace = turnTrace({ live: app.live, files, characters: characterCalls, runs: new RunTimes(runs, (user, turn, actions) => void app.writes.run((db) => requests.answer(db, user, turn, actions), "keeping the presses a turn acted on").catch((error: unknown) => app.log.error("The presses a turn acted on could not be kept.", { turn, error: error instanceof Error ? error.message : String(error) }))), calls, ledger, log: app.log });
   app.kept.add("Turn runs going on", () => ({ count: runs.going }));
   app.kept.add("Turn folders the trace is writing to", () => ({ count: trace.held().folders }));
   app.kept.add("Trace records not yet written", () => ({ count: trace.held().writes }));
@@ -840,6 +845,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       return job === undefined ? null : { brief: job.brief, ...(job.for !== undefined ? { for: job.for } : {}) };
     },
     kept: (user, chat, turn) => prompts.keptAt(user, chat, turn),
+    notePartBeats: (user, turn, part, beats) => ledger.notePartBeats(user, turn, part, beats),
     log: app.log,
   };
   const events = turnEvents(eventsDeps);
@@ -995,7 +1001,15 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       dropStaged: (scope, agent) => events.dropStaged(joined(scope), agent),
       ruleFired: (scope, firing) => events.ruleFired(joined(scope), firing),
       suggestion: (scope, agent, suggestion) => events.suggestion(joined(scope), agent, suggestion),
-      released: (scope, release) => events.released(joined(scope), release),
+      released: async (scope, release) => {
+        const at = joined(scope);
+        await events.released(at, release);
+        if (at.turn !== undefined) await ledger.onReleased({ user: at.user, chat: at.chat, session: at.session, turn: at.turn }, release, clock.now());
+      },
+      partReleased: (scope, part) => {
+        const at = joined(scope);
+        if (at.turn !== undefined) ledger.onPartReleased({ user: at.user, chat: at.chat, session: at.session, turn: at.turn }, part, clock.now());
+      },
       ended: async (scope, outcome) => {
         const at = joined(scope);
         await events.ended(at, outcome);
@@ -1017,6 +1031,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       job: async (scope, job) => {
         ownJobs.told(job);
         const at = joined(scope);
+        ledger.onJob(at, job);
         await events.job?.(at, job);
         if (job.ended !== undefined && at.chat !== undefined && at.turn !== undefined) {
           for (const closed of scenesClosedIn(store, at.user, at.chat, at.turn)) {
@@ -1069,6 +1084,7 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
     runs,
     requests,
     marks,
+    ledger,
     since,
     approvals,
     notes,
@@ -1167,6 +1183,6 @@ export function buildTurns(app: App, options: TurnsOptions): Turns {
       return new Map(here.map((e) => [e.id, { tokens: e.hash === null ? null : Math.ceil(e.chars / settings.charsPerToken), status: e.status === "gone" ? null : e.status, lead: did?.get(e.id) ?? null }] as const));
     },
   };
-  built = { lane, store, harness, env, facts, files, chats, take, place, prompts, loreTurns, runs, requests, approvals, writes: app.writes, marks, trace, calls, lore, secretSettings, secretMarks, loreIndex, notes, suggestions, projection, meaning, stateIndex, given, sources, placeSources, castKnowledge, castJobs, hide, talks, ownJobs, reaches, halted, resumes };
+  built = { lane, store, harness, env, facts, files, chats, take, place, prompts, loreTurns, runs, requests, approvals, writes: app.writes, marks, trace, calls, ledger, lore, secretSettings, secretMarks, loreIndex, notes, suggestions, projection, meaning, stateIndex, given, sources, placeSources, castKnowledge, castJobs, hide, talks, ownJobs, reaches, halted, resumes };
   return built;
 }

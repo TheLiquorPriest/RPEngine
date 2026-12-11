@@ -1,0 +1,1785 @@
+// Each turn's ledger (patch 4.01 §4.1, 4.01-means.md §5.1, task 4.56): a turn is a tag on every
+// piece of work, every write and every word said for it, and a small structured ledger that RPE keeps
+// without embedding any trace. The ledger holds:
+//   - the message and how the host sent it;
+//   - the outline read from the shared window `turn.outlineWindow` names (`outline` as shipped): each
+//     beat by its part's name, its first line as written, and the keys of the people it names
+//     (`@character:<id>`, `@ensemble:<group>` — code reads keys and nothing else of a beat's prose);
+//   - every piece of work tagged with the turn (whose, woken by whom, state, who waits on it, calls,
+//     tokens, spend/cost, estimates and time), holding to 4.87's kill make-up rulings: a call's end is
+//     counted once by `(run, agent, call)` even if told twice across a kill, a run ended by a kill
+//     arrives under its own id with its spend belonging to its turn, and a call cut short with spend
+//     unknown keeps its estimate as an estimate, never as money;
+//   - what was said between sessions (who to whom, and the words);
+//   - the reply's parts (who wrote each, the beats it tells, when each went out, the words its writer
+//     ended with, and what was played for the user's character);
+//   - each beat's hour (from `turn.hoursWindow` and 4.65's seam) and each beat's and table's spot
+//     (4.65 / 4.68's seams);
+//   - what is owed after the reply goes out, item by item, with the piece that closed each, where an
+//     item closed by a piece of a turn that later leaves the chat's path opens again;
+//   - Promises made by the turn, read directly from the store record and held nowhere in the ledger.
+//
+// A turn's lifecycle state is `open` until its reply is released, `replied` while anything is owed,
+// and `settled` when nothing is owed.
+
+import type { Database } from "bun:sqlite";
+import type { AgentOperation, AgentRef, FilesPort, JobView, LiveApi, Log, Release, ReleasedPart, Scope, SharedWindowView, TraceRecord, Usage, UsageCost, WaitView, WindowsApi } from "rp-harness/contract";
+import { portTexts, readConfig } from "../app/config-read";
+import type { Setting } from "../app/setting-list";
+import { CastRecord } from "../cast/record";
+import { castAt } from "../cast/path";
+import { perceivedTurn } from "../cast/perceive";
+import { isRecord } from "../shared/json";
+import type { Store } from "../store";
+import type { Writes } from "./kv";
+import { playedUnder, type RunKind, type RunRecord, type Runs } from "./runs";
+import { turnSettings } from "./settings";
+
+/** A turn's lifecycle state on its ledger (4.01 §4.1, task 4.56 (d)). */
+export type LedgerTurnState = "open" | "replied" | "settled";
+
+/** Where a piece of work tagged with a turn stands. */
+export type LedgerPieceState = "working" | "waiting" | "done" | "failed" | "stopped";
+
+/** The five beat fill marks settled by 4.01-tasks §1.4. */
+export type BeatMode = "told" | "asked" | "campfire" | "tabletop" | "ruled";
+
+const BEAT_MODES: ReadonlySet<string> = new Set<BeatMode>(["told", "asked", "campfire", "tabletop", "ruled"]);
+
+/** The message that opened a turn and how the host sent it. */
+export interface LedgerMessage {
+  text: string | null;
+  id: string | null;
+  kind: RunKind;
+  whole: boolean;
+  speaker: string | null;
+  target: string | null;
+  swipe: number | null;
+  workflow: string | null;
+  feedback: string | null;
+  received: number;
+}
+
+/** One beat (or `end`) of a turn's outline, read from `turn.outlineWindow`. */
+export interface LedgerBeat {
+  part: string;
+  order: number;
+  firstLine: string;
+  mode: BeatMode | null;
+  weighty: boolean;
+  people: string[];
+  locked: boolean;
+  version: number;
+  hour: string | null;
+  spot: string | null;
+}
+
+/** The turn's outline read from the shared window `turn.outlineWindow` names. */
+export interface LedgerOutline {
+  window: string;
+  present: boolean;
+  locked: boolean;
+  beats: LedgerBeat[];
+}
+
+/** One piece of work tagged with a turn. */
+export interface LedgerPiece {
+  id: string;
+  run: string;
+  agent: string;
+  definition: string;
+  key: string | null;
+  plays: string | null;
+  operation: AgentOperation | null;
+  purpose: string | null;
+  job: string | null;
+  owed: boolean;
+  wokenBy: string | null;
+  window: string | null;
+  state: LedgerPieceState;
+  waitingOn: string[];
+  waitedOnBy: string[];
+  usage: Usage;
+  cutShort: number;
+  started: number;
+  ended: number | null;
+  ms: number;
+  error: string | null;
+}
+
+/** Words said between sessions (or into a shared window) during a turn. */
+export interface LedgerSpeech {
+  from: string;
+  to: string;
+  window: boolean;
+  text: string;
+  wait: boolean;
+  wake: boolean;
+  at: number;
+  run: string;
+}
+
+/** One part of a turn's reply. */
+export interface LedgerReplyPart {
+  part: string;
+  order: number;
+  by: AgentRef | null;
+  beats: string[];
+  releasedAt: number | null;
+  length: number;
+  writerWords: string | null;
+  playedForUser: string | null;
+}
+
+/** A beat's hour, read from `turn.hoursWindow` or recorded by 4.65. */
+export interface LedgerHour {
+  beat: string;
+  hour: string;
+  window: string | null;
+}
+
+/** A beat's or table's spot, recorded by 4.65 / 4.68. */
+export interface LedgerSpot {
+  kind: "beat" | "table";
+  key: string;
+  spot: string;
+  beat: string | null;
+}
+
+/** The piece that closed an owed item, with the turn that piece belongs to. */
+export interface LedgerOwedClosure {
+  piece: string;
+  run: string;
+  agent: string;
+  turn: string;
+  at: number;
+}
+
+/** One item owed after a reply goes out, resolved against the chat's current path. */
+export interface LedgerOwedItem {
+  item: string;
+  lane: string;
+  person: string | null;
+  status: "open" | "begun" | "closed";
+  closedBy: LedgerOwedClosure | null;
+}
+
+/** A Promise made by a turn, read from the store record and held nowhere in the ledger. */
+export interface LedgerPromise {
+  ref: string;
+  name: string;
+  kind: string;
+  settled: string | null;
+  owed: string[];
+  delivered: boolean;
+}
+
+/** The complete ledger for a single turn: small, structured, with no trace embedded. */
+export interface TurnLedger {
+  turn: string;
+  chat: string;
+  state: LedgerTurnState;
+  releasedAt: number | null;
+  message: LedgerMessage;
+  outline: LedgerOutline;
+  pieces: LedgerPiece[];
+  usage: Usage;
+  said: LedgerSpeech[];
+  parts: LedgerReplyPart[];
+  hours: LedgerHour[];
+  spots: LedgerSpot[];
+  owed: LedgerOwedItem[];
+  promises: LedgerPromise[];
+}
+
+// ---------------------------------------------------------------- pure parsing & aggregation
+
+/** Stable piece id within a turn: URL-safe without slashes, unique per `(run, agent)`. */
+export function pieceIdOf(run: string, agent: string): string {
+  return `${run}::${agent}`;
+}
+
+/** Matches `@character:<id>` and `@ensemble:<group>` keys without consuming trailing sentence punctuation. */
+const PEOPLE_KEY_RE = /@(?:character|ensemble):[A-Za-z0-9_-]+(?:[:.][A-Za-z0-9_-]+)*/g;
+
+/** Extracts `@character:<id>` and `@ensemble:<group>` keys from a beat's text, deduplicated in order. Code reads keys and nothing else of prose (§1.4). */
+export function extractPeopleKeys(text: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const match of text.matchAll(PEOPLE_KEY_RE)) {
+    const key = match[0];
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(key);
+    }
+  }
+  return out;
+}
+
+/** Parses the first non-empty line of an outline part: keeps the line verbatim and extracts its beat mark and optional `weighty` flag. */
+export function parseBeatFirstLine(text: string): { firstLine: string; mode: BeatMode | null; weighty: boolean } {
+  const firstLine = text.split(/\r?\n/).map((line) => line.trim()).find((line) => line !== "") ?? "";
+  if (firstLine === "") return { firstLine: "", mode: null, weighty: false };
+  const tokens = firstLine.toLowerCase().split(/[\s,;:|/()[\]]+/).filter((t) => t !== "");
+  const mode = (tokens.find((t) => BEAT_MODES.has(t)) as BeatMode | undefined) ?? null;
+  const weighty = tokens.includes("weighty");
+  return { firstLine, mode, weighty };
+}
+
+/** Reads a turn's outline from its shared window (`turn.outlineWindow`): part name, first line as written, and people keys only. */
+export function parseOutline(windowName: string, view: SharedWindowView | undefined): LedgerOutline {
+  if (view === undefined) return { window: windowName, present: false, locked: false, beats: [] };
+  const parts = [...view.parts].sort((a, b) => a.order - b.order || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  const beats: LedgerBeat[] = parts.map((part) => {
+    const latest = part.versions.at(-1);
+    const text = latest?.text ?? "";
+    const { firstLine, mode, weighty } = parseBeatFirstLine(text);
+    return {
+      part: part.name,
+      order: part.order,
+      firstLine,
+      mode,
+      weighty,
+      people: extractPeopleKeys(text),
+      locked: part.lock !== undefined || view.lock !== null,
+      version: latest?.version ?? 0,
+      hour: null,
+      spot: null,
+    };
+  });
+  return { window: windowName, present: true, locked: view.lock !== null, beats };
+}
+
+/** Reads beat hours from the shared window `turn.hoursWindow` (`sandbox` holds GM rulings `r01`… and beat hour parts named for each beat). */
+export function parseHoursWindow(windowName: string, view: SharedWindowView | undefined, beatNames?: ReadonlySet<string>): LedgerHour[] {
+  if (view === undefined) return [];
+  const parts = [...view.parts].sort((a, b) => a.order - b.order || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  const out: LedgerHour[] = [];
+  for (const part of parts) {
+    const isRuling = /^r\d+$/i.test(part.name);
+    if (isRuling && (beatNames === undefined || !beatNames.has(part.name))) continue;
+    const text = part.versions.at(-1)?.text ?? "";
+    const first = text.split(/\r?\n/).map((line) => line.trim()).find((line) => line !== "") ?? "";
+    if (first !== "") out.push({ beat: part.name, hour: first, window: windowName });
+  }
+  return out;
+}
+
+/** Normalizes a person reference into its standing key (`character:<id>` or `ensemble:<group>`); null for non-person keys. */
+export function normalizePersonKey(raw: string, definition?: string): string | null {
+  const clean = raw.trim().replace(/^@/, "");
+  if (clean === "") return null;
+  if (clean.startsWith("character:") || clean.startsWith("ensemble:")) return clean;
+  if (definition === "ensemble") return `ensemble:${clean}`;
+  if (definition === "character") return `character:${clean}`;
+  return null;
+}
+
+/** Whether a reply part was written by a person speaking as themselves (character or ensemble playing their own persona). */
+export function isPersonSpeakingAsSelf(by: AgentRef | null): boolean {
+  if (by === null) return false;
+  if (by.definition !== "character" && by.definition !== "ensemble") return false;
+  if (by.plays !== undefined && by.plays.trim() !== "") return true;
+  return by.key !== undefined && (by.key.startsWith("character:") || by.key.startsWith("ensemble:"));
+}
+
+interface CallLedgerRow {
+  run: string;
+  agent: string;
+  call: number;
+  calls: number;
+  input: number;
+  cacheRead: number;
+  cacheWrite: number;
+  output: number;
+  reasoning: number | null;
+  imageOutput: number | null;
+  cost: UsageCost | null;
+  estimated: { calls: number; input: number; output: number } | null;
+  cutShort: boolean;
+  ms: number;
+  at: number;
+}
+
+const NO_USAGE: Usage = { calls: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
+
+/**
+ * Sums call rows (already unique by `(run, agent, call)`) into `Usage`:
+ * - reported tokens stay strictly separate from estimates;
+ * - a call cut short with spend unknown shows its estimate as an estimate, never as money (`cost`);
+ * - `cost` is present only when at least one call had known price or provider bill.
+ */
+export function mergeCallsUsage(rows: readonly CallLedgerRow[]): { usage: Usage; cutShort: number } {
+  if (rows.length === 0) return { usage: { ...NO_USAGE }, cutShort: 0 };
+  const usage: Usage = { ...NO_USAGE };
+  let reasoning: number | undefined;
+  let imageOutput: number | undefined;
+  let cost: UsageCost | undefined;
+  let hasCost = false;
+  let allFromProvider = true;
+  let unpricedCalls = 0;
+  let estimated: { calls: number; input: number; output: number } | undefined;
+  let cutShort = 0;
+
+  for (const row of rows) {
+    usage.calls += row.calls;
+    usage.input += row.input;
+    usage.cacheRead += row.cacheRead;
+    usage.cacheWrite += row.cacheWrite;
+    usage.output += row.output;
+    if (row.reasoning !== null) reasoning = (reasoning ?? 0) + row.reasoning;
+    if (row.imageOutput !== null) imageOutput = (imageOutput ?? 0) + row.imageOutput;
+    if (row.cutShort) cutShort += 1;
+
+    if (row.estimated !== null) {
+      estimated ??= { calls: 0, input: 0, output: 0 };
+      estimated.calls += row.estimated.calls;
+      estimated.input += row.estimated.input;
+      estimated.output += row.estimated.output;
+    }
+
+    // 4.87 ruling: a call cut short with spend unknown shows its estimate as an estimate, never as money.
+    const unknownCutShort = row.cutShort && row.estimated !== null && row.input === 0 && row.output === 0 && row.cacheRead === 0 && row.cacheWrite === 0;
+    if (row.cost !== null && !unknownCutShort) {
+      hasCost = true;
+      cost ??= { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
+      cost.input += row.cost.input;
+      cost.output += row.cost.output;
+      cost.cacheRead += row.cost.cacheRead;
+      cost.cacheWrite += row.cost.cacheWrite;
+      cost.total += row.cost.total;
+      if (row.cost.billed !== undefined) cost.billed = (cost.billed ?? 0) + row.cost.billed;
+      if (row.cost.unpriced !== undefined) unpricedCalls += row.cost.unpriced;
+      if (row.cost.totalFromProvider !== true) allFromProvider = false;
+    } else if (row.calls > 0 && !unknownCutShort) {
+      allFromProvider = false;
+      unpricedCalls += row.calls;
+    }
+  }
+
+  if (reasoning !== undefined) usage.reasoning = reasoning;
+  if (imageOutput !== undefined) usage.imageOutput = imageOutput;
+  if (hasCost && cost !== undefined) {
+    if (unpricedCalls > 0) cost.unpriced = unpricedCalls;
+    if (allFromProvider && unpricedCalls === 0) cost.totalFromProvider = true;
+    usage.cost = cost;
+  }
+  if (estimated !== undefined) usage.estimated = estimated;
+  return { usage, cutShort };
+}
+
+/**
+ * Reads Promises made by `turn` directly from the store record (never stored in the ledger, task 4.56 (b)).
+ * Inspects `promise` changes staged on `turn` and any `promised` mark on world records (ready for 4.69).
+ */
+export function promisesOfTurn(store: Store, user: string, chat: string, turn: string): LedgerPromise[] {
+  const u = store.user(user);
+  if (u.turn(turn) === null) return [];
+  const changes = u.changes(turn);
+  const byRef = new Map<string, LedgerPromise>();
+
+  // 1. Inspect changes recorded under `turn` that mark a Promise (4.69 ops: `promise`, `world.promise`, or a `promised` fact/field).
+  for (const c of changes) {
+    if (!c.applied) continue;
+    const isPromiseOp = c.op === "promise" || c.op.endsWith(".promise");
+    const val = isRecord(c.value) ? c.value : null;
+    const isPromisedFact = c.op === "store.fact" && val?.key === "promised";
+    if (!isPromiseOp && !isPromisedFact && !(val !== null && isRecord(val.promised))) continue;
+    const parsedFact = isPromisedFact && typeof val?.value === "string" ? parseJson<Record<string, unknown> | null>(val.value, null) : null;
+    const src = parsedFact ?? (isRecord(val?.promised) ? val.promised : val);
+    const ref = typeof src?.ref === "string" ? src.ref : typeof val?.about === "string" ? val.about : typeof src?.id === "string" ? src.id : `change:${c.id}`;
+    const name = typeof src?.name === "string" ? src.name : ref;
+    const kind = typeof src?.kind === "string" ? src.kind : "thing";
+    const settled = typeof src?.settled === "string" ? src.settled : typeof val?.value === "string" && parsedFact === null ? val.value : null;
+    const owed = Array.isArray(src?.owed) ? src.owed.filter((x): x is string => typeof x === "string") : [];
+    byRef.set(ref, { ref, name, kind, settled, owed, delivered: false });
+  }
+
+  // 2. Inspect marks on folded world state at `turn` and at head (for 4.69's mark on world records).
+  try {
+    const atTurn = u.stateAt(turn).state;
+    const atHead = u.chat(chat) === null ? atTurn : u.headState(chat).state;
+    const scanPromised = (state: typeof atTurn, onFound: (ref: string, mark: Record<string, unknown>, name: string, kind: string) => void): void => {
+      const scanBucket = (bucket: Record<string, unknown> | undefined, prefix: string): void => {
+        if (!isRecord(bucket)) return;
+        for (const [id, entry] of Object.entries(bucket)) {
+          if (!isRecord(entry)) continue;
+          const promised = isRecord(entry.promised) ? entry.promised : null;
+          if (promised === null) continue;
+          const name = typeof entry.name === "string" ? entry.name : id;
+          const kind = typeof entry.kind === "string" ? entry.kind : prefix;
+          onFound(`${prefix}:${id}`, promised, name, kind);
+        }
+      };
+      const world = atTurn.world as unknown as Record<string, unknown>;
+      const headWorld = state.world as unknown as Record<string, unknown>;
+      for (const bucket of ["places", "entities", "items", "things"]) {
+        if (bucket in world || bucket in headWorld) scanBucket(headWorld[bucket] as Record<string, unknown> | undefined, bucket.replace(/s$/, ""));
+      }
+      const marks = state.marks as unknown as Record<string, unknown>;
+      if (isRecord(marks?.promises)) {
+        for (const [ref, mark] of Object.entries(marks.promises)) {
+          if (isRecord(mark)) {
+            const name = typeof mark.name === "string" ? mark.name : ref;
+            const kind = typeof mark.kind === "string" ? mark.kind : "thing";
+            onFound(ref, mark, name, kind);
+          }
+        }
+      }
+    };
+    const stillPromisedAtHead = new Set<string>();
+    scanPromised(atHead, (ref) => {
+      stillPromisedAtHead.add(ref);
+    });
+    scanPromised(atTurn, (ref, mark, name, kind) => {
+      const madeTurn = typeof mark.turn === "string" ? mark.turn : null;
+      if (madeTurn !== null && madeTurn !== turn) return;
+      const settled = typeof mark.settled === "string" ? mark.settled : null;
+      const owed = Array.isArray(mark.owed) ? mark.owed.filter((x): x is string => typeof x === "string") : [];
+      byRef.set(ref, { ref, name, kind, settled, owed, delivered: !stillPromisedAtHead.has(ref) });
+    });
+    // Mark any change-detected promise as delivered if head state holds a `deliver` mark/change or cleared its mark.
+    if (byRef.size > 0 && stillPromisedAtHead.size > 0) {
+      for (const [ref, p] of byRef) {
+        if (!stillPromisedAtHead.has(ref) && p.ref.includes(":")) p.delivered = true;
+      }
+    }
+  } catch {
+    // A turn whose state cannot be folded (e.g. dropped or missing revision) contributes no folded promises.
+  }
+
+  return [...byRef.values()];
+}
+
+// ---------------------------------------------------------------- SQLite row shapes
+
+interface LedgerRow {
+  turn: string;
+  chat: string;
+  session: string;
+  message: string;
+  released_at: number | null;
+  created: number;
+}
+
+interface PieceRow {
+  turn: string;
+  id: string;
+  run: string;
+  agent: string;
+  definition: string;
+  key: string | null;
+  plays: string | null;
+  operation: string | null;
+  purpose: string | null;
+  job: string | null;
+  owed: number;
+  woken_by: string | null;
+  window: string | null;
+  state: string;
+  waiting_on: string;
+  started: number;
+  ended: number | null;
+  error: string | null;
+  listed_turns: string | null;
+}
+
+interface CallDbRow {
+  turn: string;
+  run: string;
+  agent: string;
+  call: number;
+  calls: number;
+  input: number;
+  cache_read: number;
+  cache_write: number;
+  output: number;
+  reasoning: number | null;
+  image_output: number | null;
+  cost: string | null;
+  estimated: string | null;
+  cut_short: number;
+  ms: number;
+  at: number;
+}
+
+interface SpeechDbRow {
+  from: string;
+  to: string;
+  is_window: number;
+  text: string;
+  wait: number;
+  wake: number;
+  at: number;
+  run: string;
+}
+
+interface PartDbRow {
+  part: string;
+  ord: number;
+  by_ref: string | null;
+  beats: string;
+  released_at: number | null;
+  length: number;
+  writer_words: string | null;
+  played_for_user: string | null;
+}
+
+interface MetaDbRow {
+  kind: string;
+  key: string;
+  value: string;
+  extra: string | null;
+}
+
+interface OwedDbRow {
+  turn: string;
+  chat: string;
+  item: string;
+  lane: string;
+  person: string | null;
+  created: number;
+}
+
+interface OwedCloseDbRow {
+  turn: string;
+  item: string;
+  closing_turn: string;
+  closing_piece: string;
+  closing_run: string;
+  closing_agent: string;
+  at: number;
+}
+
+function parseJson<T>(raw: string | null, fallback: T): T {
+  if (raw === null) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function readStringList(value: unknown): string[] {
+  if (Array.isArray(value)) return value.filter((v): v is string => typeof v === "string" && v.trim() !== "").map((v) => v.trim());
+  if (typeof value === "string" && value.trim() !== "") return value.split(/[\s,]+/).filter((v) => v !== "");
+  return [];
+}
+
+function callRowOf(r: CallDbRow): CallLedgerRow {
+  return {
+    run: r.run,
+    agent: r.agent,
+    call: r.call,
+    calls: r.calls,
+    input: r.input,
+    cacheRead: r.cache_read,
+    cacheWrite: r.cache_write,
+    output: r.output,
+    reasoning: r.reasoning,
+    imageOutput: r.image_output,
+    cost: parseJson<UsageCost | null>(r.cost, null),
+    estimated: parseJson<{ calls: number; input: number; output: number } | null>(r.estimated, null),
+    cutShort: r.cut_short === 1,
+    ms: r.ms,
+    at: r.at,
+  };
+}
+
+/** Setting definition for `offscreen.on`, read via config-read without importing the `company` zone. */
+const OFFSCREEN_ON_DEF: Setting = {
+  key: "offscreen.on",
+  default: true,
+  takes: { type: "yesNo" },
+  perConnection: false,
+  name: "Off-screen life",
+  about: "",
+  effect: "turn",
+};
+
+/** Maps a piece's definition/key to the owed lane it closes when begun for `owed`. */
+function laneOfPiece(piece: Pick<PieceRow, "definition" | "key" | "operation">): "keeper" | "clerk" | "director" | "author" | null {
+  const name = piece.key ?? piece.definition;
+  if (name === "keeper" || piece.definition === "keeper") return "keeper";
+  if (name === "clerk" || piece.definition === "clerk") return "clerk";
+  if (name === "director" || piece.definition === "director") return "director";
+  if (name === "author" || piece.definition === "author" || piece.operation === "lead") return "author";
+  return null;
+}
+
+/** Max characters kept for a writer's ending words in the ledger so a whole chapter never bloats the ledger route. */
+const MAX_WRITER_WORDS_CHARS = 500;
+/** Max characters kept per speech text in the ledger so a 50-piece turn ledger stays compact. */
+const MAX_SPEECH_CHARS = 400;
+
+function trimCompact(text: string, max: number): string {
+  const clean = text.trim();
+  if (clean.length <= max) return clean;
+  return `${clean.slice(0, max - 1).trimEnd()}…`;
+}
+
+/** Active state tracked in memory for runs currently in flight; released as each run ends. */
+interface LiveAgentState {
+  user: string;
+  chat: string | undefined;
+  turn: string;
+  run: string;
+  agent: string;
+  definition: string;
+  key: string | null;
+  plays: string | null;
+  operation: AgentOperation | null;
+  purpose: string | null;
+  owed: boolean;
+  lastText: string | null;
+  waits: Map<string, string[]>;
+  writeReplyCalls: Map<string, { part: string; beats: string[] }>;
+  perceiveCalls: Map<string, { people: string[]; targetTurn: string | null }>;
+  error: string | null;
+}
+
+export interface TurnLedgerDeps {
+  db: Database;
+  writes: Writes;
+  store: Store;
+  runs: Runs;
+  files: FilesPort;
+  windows: () => Pick<WindowsApi, "read">;
+  live: () => Pick<LiveApi, "waiting" | "running">;
+  now: () => number;
+  log: Log;
+  /** Optional hook to read Promises from the record (defaults to `promisesOfTurn`, extensible by 4.69). */
+  readPromises?: (user: string, chat: string, turn: string) => LedgerPromise[];
+}
+
+export class TurnLedgerStore {
+  readonly #pending = new Set<Promise<unknown>>();
+  readonly #runRoot = new Map<string, string>();
+  readonly #agents = new Map<string, LiveAgentState>();
+  readonly #agentLastText = new Map<string, string>();
+  readonly #pendingStretch = new Map<string, { wokenBy: string | null; key: string; turn: string }>();
+  readonly #jobMeta = new Map<string, { owed: boolean; purpose: string | null; wokenBy: string | null; brief: string; turn: string | undefined; chat: string | undefined }>();
+  readonly #partBeats = new Map<string, string[]>();
+  /** Per-turn serial queue so `onReleased` always creates owed rows before a trailing `agent_ended` closes `close`. */
+  readonly #turnChain = new Map<string, Promise<unknown>>();
+  /** Turns explicitly marked left in this process (supplements `store.path(chat)`). */
+  readonly #leftTurns = new Set<string>();
+
+  constructor(private readonly d: TurnLedgerDeps) {}
+
+  #track(p: Promise<unknown>): Promise<unknown> {
+    this.#pending.add(p);
+    void p.finally(() => this.#pending.delete(p));
+    return p;
+  }
+
+  #queue(work: (db: Database) => void, label: string): Promise<void> {
+    const p = this.d.writes
+      .run(work, label)
+      .catch((error: unknown) => this.d.log.warn(`Turn ledger write failed (${label}).`, { error: error instanceof Error ? error.message : String(error) }));
+    this.#track(p);
+    return p;
+  }
+
+  #onTurn(user: string, turn: string, work: () => Promise<void>): Promise<void> {
+    const key = `${user}\0${turn}`;
+    const prev = this.#turnChain.get(key) ?? Promise.resolve();
+    const next = prev
+      .catch(() => undefined)
+      .then(work)
+      .catch((error: unknown) => this.d.log.warn("Turn ledger transition failed.", { turn, error: error instanceof Error ? error.message : String(error) }));
+    this.#turnChain.set(key, next);
+    this.#track(next);
+    void next.finally(() => {
+      if (this.#turnChain.get(key) === next) this.#turnChain.delete(key);
+    });
+    return next;
+  }
+
+  /** Resolves once all queued ledger writes and transitions have settled. */
+  async settled(): Promise<void> {
+    while (this.#pending.size > 0) await Promise.allSettled([...this.#pending]);
+  }
+
+  // ---------------------------------------------------------------- turn lifecycle & message
+
+  /** Records the turn's header and message at intake; called inside a queued write. */
+  beginTurn(db: Database, info: { user: string; turn: string; chat: string; session: string; message: LedgerMessage }): void {
+    db.run(
+      `INSERT INTO turn_ledger (user, turn, chat, session, message, released_at, created)
+       VALUES (?, ?, ?, ?, ?, NULL, ?)
+       ON CONFLICT (user, turn) DO UPDATE SET session = excluded.session, message = excluded.message`,
+      [info.user, info.turn, info.chat, info.session, JSON.stringify(info.message), info.message.received],
+    );
+  }
+
+  /** Updates fields on the turn's message record (e.g., once answered user message id/text or workflow is known); inside a queued write. */
+  updateMessage(db: Database, user: string, turn: string, patch: Partial<LedgerMessage>): void {
+    const row = db.query<{ message: string }, [string, string]>("SELECT message FROM turn_ledger WHERE user = ? AND turn = ?").get(user, turn);
+    if (row === null) return;
+    const current = parseJson<LedgerMessage>(row.message, { text: null, id: null, kind: "new", whole: false, speaker: null, target: null, swipe: null, workflow: null, feedback: null, received: this.d.now() });
+    const next: LedgerMessage = { ...current, ...patch };
+    db.run("UPDATE turn_ledger SET message = ? WHERE user = ? AND turn = ?", [JSON.stringify(next), user, turn]);
+  }
+
+  /** Notes beats associated with a reply part (from `write_reply` or `TurnEvents.attachments`). */
+  notePartBeats(user: string, turn: string, part: string, beats: readonly string[] | undefined): void {
+    if (beats === undefined || beats.length === 0) return;
+    const clean = [...new Set(beats.map((b) => b.trim()).filter((b) => b !== ""))];
+    if (clean.length === 0) return;
+    this.#partBeats.set(`${user}\0${turn}\0${part}`, clean);
+    void this.#queue((db) => {
+      db.run("UPDATE turn_ledger_part SET beats = ? WHERE user = ? AND turn = ? AND part = ?", [JSON.stringify(clean), user, turn, part]);
+    }, "updating reply part beats");
+  }
+
+  /** Records a turn leaving the chat's path (swipe, delete, drop). */
+  turnLeft(user: string, _chat: string, turn: string): void {
+    this.#leftTurns.add(`${user}\0${turn}`);
+  }
+
+  // ---------------------------------------------------------------- seams for 4.58 / 4.65 / 4.68 / 4.72 / 4.73
+
+  /** Seam for 4.65: records a beat's hour on the ledger (beside `turn.hoursWindow`). */
+  async setBeatHour(user: string, turn: string, beat: string, hour: string): Promise<void> {
+    await this.#queue((db) => {
+      db.run("INSERT OR REPLACE INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, 'hour', ?, ?, NULL)", [user, turn, beat, hour]);
+    }, "recording beat hour on ledger");
+  }
+
+  /** Seam for 4.65 / 4.68: records a beat's or table's spot (and optional beat id for a table). */
+  async setSpot(user: string, turn: string, kind: "beat" | "table", key: string, spot: string, beat: string | null = null): Promise<void> {
+    await this.#queue((db) => {
+      db.run("INSERT OR REPLACE INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, ?, ?, ?, ?)", [user, turn, `spot:${kind}`, key, spot, beat]);
+    }, "recording spot on ledger");
+  }
+
+  /** Seam for 4.73: records what the understudy played for the user's character in a reply part. */
+  async setUserCharacterPlay(user: string, turn: string, part: string, what: string): Promise<void> {
+    await this.#queue((db) => {
+      db.run("UPDATE turn_ledger_part SET played_for_user = ? WHERE user = ? AND turn = ? AND part = ?", [what, user, turn, part]);
+    }, "recording user-character play on ledger");
+  }
+
+  /** Seam for 4.58: registers the list of turns an owed piece's start listed so its clean end closes them all. */
+  async recordOwedStart(user: string, info: { run: string; agent: string; turns: readonly string[] }): Promise<void> {
+    const clean = [...new Set(info.turns.filter((t) => t !== ""))];
+    await this.#queue((db) => {
+      db.run("UPDATE turn_ledger_piece SET owed = 1, listed_turns = ? WHERE user = ? AND run = ? AND agent = ?", [JSON.stringify(clean), user, info.run, info.agent]);
+    }, "recording owed piece listed turns");
+  }
+
+  /** Seam for 4.72 / 4.58 / tests: explicitly closes one owed item on `turn` by a piece of `closingTurn`. */
+  async closeOwed(user: string, turn: string, item: string, closer: LedgerOwedClosure): Promise<void> {
+    await this.#queue((db) => {
+      db.run(
+        `INSERT OR REPLACE INTO turn_ledger_owed_close (user, turn, item, closing_turn, closing_piece, closing_run, closing_agent, at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [user, turn, item, closer.turn, closer.piece, closer.run, closer.agent, closer.at],
+      );
+    }, "closing an owed item on ledger");
+  }
+
+  /**
+   * Seam for 4.87 kill make-up: records a run ended by a kill as a finished run under its own id with
+   * its spend belonging to `turn`, counting each `(run, agent, call)` once and keeping estimates separate from money.
+   */
+  async recordKilledRun(info: {
+    user: string;
+    turn: string;
+    run: string;
+    agent: AgentRef;
+    wokenBy?: string | null;
+    started: number;
+    ended: number;
+    status?: "stopped" | "failed";
+    error?: string | null;
+    calls: readonly { call: number; usage: Usage; cutShort?: boolean; ms?: number; at: number }[];
+  }): Promise<void> {
+    const id = pieceIdOf(info.run, info.agent.id);
+    const state = info.status ?? "stopped";
+    await this.#queue((db) => {
+      db.run(
+        `INSERT INTO turn_ledger_piece (user, turn, id, run, agent, definition, key, plays, operation, purpose, job, owed, woken_by, window, state, waiting_on, started, ended, error, listed_turns)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, 0, ?, NULL, ?, '[]', ?, ?, ?, NULL)
+         ON CONFLICT (user, run, agent) DO UPDATE SET
+           state = excluded.state,
+           ended = COALESCE(turn_ledger_piece.ended, excluded.ended),
+           error = COALESCE(excluded.error, turn_ledger_piece.error)`,
+        [info.user, info.turn, id, info.run, info.agent.id, info.agent.definition, info.agent.key ?? null, info.agent.plays ?? null, info.agent.job ?? null, info.wokenBy ?? null, state, info.started, info.ended, info.error ?? null],
+      );
+      for (const c of info.calls) {
+        this.#upsertCall(db, info.user, info.turn, info.run, info.agent.id, c.call, c.usage, c.cutShort === true, c.ms ?? 0, c.at);
+      }
+    }, "recording killed run spend on ledger");
+  }
+
+  // ---------------------------------------------------------------- trace & events ingestion
+
+  /** Consumes every `TraceRecord` as it arrives; never blocks or throws into the trace. */
+  record(record: TraceRecord): void {
+    try {
+      this.#handleTrace(record);
+    } catch (error) {
+      this.d.log.warn("Turn ledger could not process a trace record.", { run: record.run, kind: record.event.kind, error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
+  #upsertCall(db: Database, user: string, turn: string, run: string, agent: string, call: number, usage: Usage, cutShort: boolean, ms: number, at: number): void {
+    if (usage.calls === 0 && usage.estimated === undefined && !cutShort) return;
+    const unknownCutShort = cutShort && usage.estimated !== undefined && usage.input === 0 && usage.output === 0 && usage.cacheRead === 0 && usage.cacheWrite === 0;
+    const costJson = usage.cost === undefined || unknownCutShort ? null : JSON.stringify(usage.cost);
+    const estJson = usage.estimated === undefined ? null : JSON.stringify(usage.estimated);
+    const existing = db
+      .query<{ input: number; output: number; cache_read: number; cache_write: number; cost: string | null }, [string, string, string, number]>(
+        "SELECT input, output, cache_read, cache_write, cost FROM turn_ledger_call WHERE user = ? AND run = ? AND agent = ? AND call = ?",
+      )
+      .get(user, run, agent, call);
+    const incomingReported = usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
+    const existingReported = existing === null ? -1 : existing.input + existing.output + existing.cache_read + existing.cache_write;
+    // Deduplicate by `(user, run, agent, call)`: keep existing if it already holds reported tokens/cost and the duplicate is empty/cut-short.
+    if (existing !== null && existingReported > 0 && incomingReported === 0) return;
+    db.run(
+      `INSERT INTO turn_ledger_call (user, turn, run, agent, call, calls, input, cache_read, cache_write, output, reasoning, image_output, cost, estimated, cut_short, ms, at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (user, run, agent, call) DO UPDATE SET
+         calls = excluded.calls,
+         input = excluded.input,
+         cache_read = excluded.cache_read,
+         cache_write = excluded.cache_write,
+         output = excluded.output,
+         reasoning = COALESCE(excluded.reasoning, turn_ledger_call.reasoning),
+         image_output = COALESCE(excluded.image_output, turn_ledger_call.image_output),
+         cost = COALESCE(excluded.cost, turn_ledger_call.cost),
+         estimated = COALESCE(excluded.estimated, turn_ledger_call.estimated),
+         cut_short = CASE WHEN excluded.cut_short = 1 OR turn_ledger_call.cut_short = 1 THEN 1 ELSE 0 END,
+         ms = CASE WHEN excluded.ms > turn_ledger_call.ms THEN excluded.ms ELSE turn_ledger_call.ms END`,
+      [user, turn, run, agent, call, Math.max(1, usage.calls), usage.input, usage.cacheRead, usage.cacheWrite, usage.output, usage.reasoning ?? null, usage.imageOutput ?? null, costJson, estJson, cutShort ? 1 : 0, ms, at],
+    );
+  }
+
+  #rememberLastText(user: string, turn: string, agent: AgentRef, text: string): void {
+    const trimmed = trimCompact(text, MAX_WRITER_WORDS_CHARS);
+    const idKey = `${user}\0${turn}\0id:${agent.id}`;
+    this.#agentLastText.set(idKey, trimmed);
+    if (agent.key !== undefined) this.#agentLastText.set(`${user}\0${turn}\0key:${agent.key}`, trimmed);
+    this.#agentLastText.set(`${user}\0${turn}\0def:${agent.definition}`, trimmed);
+    if (this.#agentLastText.size > 512) {
+      const oldest = this.#agentLastText.keys().next().value;
+      if (oldest !== undefined) this.#agentLastText.delete(oldest);
+    }
+  }
+
+  #lastTextOf(user: string, turn: string, agent: AgentRef | undefined): string | null {
+    if (agent === undefined) return null;
+    return (
+      this.#agentLastText.get(`${user}\0${turn}\0id:${agent.id}`) ??
+      (agent.key !== undefined ? this.#agentLastText.get(`${user}\0${turn}\0key:${agent.key}`) : undefined) ??
+      this.#agentLastText.get(`${user}\0${turn}\0def:${agent.definition}`) ??
+      null
+    );
+  }
+
+  #agentKey(run: string, agent: string): string {
+    return `${run}\0${agent}`;
+  }
+
+  #syncWaits(user: string, live: LiveAgentState): void {
+    const waitingOn = [...new Set([...live.waits.values()].flat())];
+    const state: LedgerPieceState = waitingOn.length > 0 ? "waiting" : "working";
+    void this.#queue((db) => {
+      db.run("UPDATE turn_ledger_piece SET state = ?, waiting_on = ? WHERE user = ? AND run = ? AND agent = ? AND ended IS NULL", [state, JSON.stringify(waitingOn), user, live.run, live.agent]);
+    }, "updating piece waiting state");
+  }
+
+  #handleTrace(record: TraceRecord): void {
+    const { event, scope, agent } = record;
+    const user = scope.user;
+    const turn = scope.turn;
+
+    if (event.kind === "job") {
+      this.onJob(scope, event.job);
+      return;
+    }
+
+    if (event.kind === "run_started") {
+      if (agent !== undefined) this.#runRoot.set(record.run, agent.key ?? agent.definition ?? agent.id);
+      return;
+    }
+
+    if (event.kind === "stretch_began") {
+      const cause = event.stretch.cause;
+      const wokenBy = "owner" in cause ? "owner" : (this.#runRoot.get(cause.run) ?? cause.run);
+      this.#pendingStretch.set(record.run, { wokenBy, key: event.stretch.key, turn: event.stretch.turn });
+      if (agent !== undefined) {
+        void this.#queue((db) => {
+          db.run("UPDATE turn_ledger_piece SET woken_by = COALESCE(woken_by, ?), key = COALESCE(key, ?) WHERE user = ? AND run = ? AND agent = ?", [wokenBy, event.stretch.key, user, record.run, agent.id]);
+        }, "recording stretch waker");
+      }
+      return;
+    }
+
+    if (event.kind === "run_ended") {
+      const finalState: LedgerPieceState = event.outcome.status === "failed" ? "failed" : event.outcome.status === "stopped" || event.outcome.status === "limit" ? "stopped" : "done";
+      const errDetail = event.outcome.error?.detail ?? (event.outcome.error !== undefined ? event.outcome.error.code : null);
+      const endedAgents: LiveAgentState[] = [];
+      for (const [k, st] of this.#agents) {
+        if (st.run === record.run) {
+          endedAgents.push(st);
+          this.#agents.delete(k);
+        }
+      }
+      this.#runRoot.delete(record.run);
+      this.#pendingStretch.delete(record.run);
+      void this.#queue((db) => {
+        db.run(
+          "UPDATE turn_ledger_piece SET state = ?, waiting_on = '[]', ended = COALESCE(ended, ?), error = COALESCE(error, ?) WHERE user = ? AND run = ? AND ended IS NULL",
+          [finalState, record.at, finalState === "failed" ? errDetail : null, user, record.run],
+        );
+      }, "ending run pieces on ledger");
+      if (finalState === "done" && turn !== undefined) {
+        for (const st of endedAgents) {
+          if (st.definition === "author" || st.key === "author" || st.operation === "lead" || st.owed) {
+            void this.#onTurn(user, turn, () => this.#closeOnCleanEnd(user, st.chat ?? scope.chat ?? "", turn, st.run, st.agent, record.at));
+          }
+        }
+      }
+      return;
+    }
+
+    if (turn === undefined) return;
+
+    switch (event.kind) {
+      case "agent_started": {
+        if (agent === undefined) return;
+        const jobMeta = agent.job !== undefined ? this.#jobMeta.get(agent.job) : undefined;
+        const pending = this.#pendingStretch.get(record.run);
+        const parentKey = record.parent !== undefined ? this.#agentKey(record.parent.run, record.parent.agent) : null;
+        const parentLive = parentKey !== null ? this.#agents.get(parentKey) : undefined;
+        let wokenBy: string | null = null;
+        if (record.parent !== undefined) {
+          wokenBy = parentLive?.key ?? parentLive?.definition ?? this.#runRoot.get(record.parent.run) ?? record.parent.agent;
+        } else if (pending !== undefined) {
+          wokenBy = pending.wokenBy;
+        } else if (jobMeta?.wokenBy !== undefined && jobMeta.wokenBy !== null) {
+          wokenBy = jobMeta.wokenBy;
+        } else if (event.operation === "lead") {
+          wokenBy = "user";
+        } else {
+          wokenBy = this.#runRoot.get(record.run) ?? null;
+        }
+        const key = agent.key ?? pending?.key ?? null;
+        const purpose = event.for ?? jobMeta?.purpose ?? null;
+        const owed = purpose === "owed" || jobMeta?.owed === true;
+        const id = pieceIdOf(record.run, agent.id);
+        const state: LiveAgentState = {
+          user,
+          chat: scope.chat,
+          turn,
+          run: record.run,
+          agent: agent.id,
+          definition: event.definition,
+          key,
+          plays: agent.plays ?? null,
+          operation: event.operation ?? null,
+          purpose,
+          owed,
+          lastText: null,
+          waits: new Map(),
+          writeReplyCalls: new Map(),
+          perceiveCalls: new Map(),
+          error: null,
+        };
+        this.#agents.set(this.#agentKey(record.run, agent.id), state);
+        if (!this.#runRoot.has(record.run)) this.#runRoot.set(record.run, key ?? event.definition);
+        const listedFromBrief = owed && jobMeta?.brief !== undefined ? this.#turnsMentioned(user, scope.chat, jobMeta.brief, turn) : owed ? [turn] : null;
+        void this.#queue((db) => {
+          db.run(
+            `INSERT INTO turn_ledger_piece (user, turn, id, run, agent, definition, key, plays, operation, purpose, job, owed, woken_by, window, state, waiting_on, started, ended, error, listed_turns)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'working', '[]', ?, NULL, NULL, ?)
+             ON CONFLICT (user, run, agent) DO UPDATE SET
+               key = COALESCE(turn_ledger_piece.key, excluded.key),
+               plays = COALESCE(turn_ledger_piece.plays, excluded.plays),
+               operation = COALESCE(turn_ledger_piece.operation, excluded.operation),
+               purpose = COALESCE(excluded.purpose, turn_ledger_piece.purpose),
+               job = COALESCE(turn_ledger_piece.job, excluded.job),
+               owed = CASE WHEN excluded.owed = 1 THEN 1 ELSE turn_ledger_piece.owed END,
+               woken_by = COALESCE(turn_ledger_piece.woken_by, excluded.woken_by),
+               state = 'working',
+               ended = NULL,
+               listed_turns = COALESCE(turn_ledger_piece.listed_turns, excluded.listed_turns)`,
+            [user, turn, id, record.run, agent.id, event.definition, key, agent.plays ?? null, event.operation ?? null, purpose, agent.job ?? null, owed ? 1 : 0, wokenBy, record.at, listedFromBrief === null ? null : JSON.stringify(listedFromBrief)],
+          );
+        }, "recording started piece on ledger");
+        return;
+      }
+
+      case "heard": {
+        if (agent === undefined || event.taken !== "start") return;
+        const live = this.#agents.get(this.#agentKey(record.run, agent.id));
+        const extraTurns = live?.owed ? this.#turnsMentioned(user, scope.chat, event.text, turn) : null;
+        void this.#queue((db) => {
+          const existing = db.query<{ woken_by: string | null; listed_turns: string | null }, [string, string, string]>("SELECT woken_by, listed_turns FROM turn_ledger_piece WHERE user = ? AND run = ? AND agent = ?").get(user, record.run, agent.id);
+          const mergedTurns = extraTurns === null ? null : [...new Set([...parseJson<string[]>(existing?.listed_turns ?? null, []), ...extraTurns])];
+          // Prefer an explicit speaker from waking `heard` over a raw run id fallback.
+          const updateWaker = event.wake || existing?.woken_by === null;
+          db.run(
+            `UPDATE turn_ledger_piece
+             SET woken_by = CASE WHEN ? = 1 THEN ? ELSE woken_by END,
+                 window = COALESCE(window, ?),
+                 listed_turns = COALESCE(?, listed_turns)
+             WHERE user = ? AND run = ? AND agent = ?`,
+            [updateWaker ? 1 : 0, event.from, event.window ?? null, mergedTurns === null ? null : JSON.stringify(mergedTurns), user, record.run, agent.id],
+          );
+        }, "recording heard waker on ledger");
+        return;
+      }
+
+      case "spoke": {
+        const from = event.from === "owner" ? "owner" : (agent?.key ?? agent?.definition ?? agent?.id ?? "unknown");
+        void this.#queue((db) => {
+          db.run(
+            `INSERT INTO turn_ledger_speech (user, turn, run, "from", "to", is_window, text, wait, wake, at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [user, turn, record.run, from, event.to, event.window === true ? 1 : 0, trimCompact(event.text, MAX_SPEECH_CHARS), event.wait ? 1 : 0, event.wake ? 1 : 0, record.at],
+          );
+        }, "recording inter-session speech on ledger");
+        if (event.wait && event.callId !== undefined && agent !== undefined) {
+          const live = this.#agents.get(this.#agentKey(record.run, agent.id));
+          if (live !== undefined) {
+            live.waits.set(`call:${event.callId}`, [event.to]);
+            this.#syncWaits(user, live);
+          }
+        }
+        return;
+      }
+
+      case "waiting": {
+        if (agent === undefined) return;
+        const live = this.#agents.get(this.#agentKey(record.run, agent.id));
+        if (live === undefined) return;
+        const key = `wait:${event.callId}`;
+        if (event.ms === undefined) live.waits.set(key, [event.tool]);
+        else live.waits.delete(key);
+        this.#syncWaits(user, live);
+        return;
+      }
+
+      case "approval_asked": {
+        if (agent === undefined) return;
+        const live = this.#agents.get(this.#agentKey(record.run, agent.id));
+        if (live === undefined) return;
+        live.waits.set(`approval:${event.callId}`, ["user"]);
+        this.#syncWaits(user, live);
+        return;
+      }
+
+      case "approval_answered": {
+        if (agent === undefined) return;
+        const live = this.#agents.get(this.#agentKey(record.run, agent.id));
+        if (live === undefined) return;
+        live.waits.delete(`approval:${event.callId}`);
+        this.#syncWaits(user, live);
+        return;
+      }
+
+      case "paused": {
+        if (agent === undefined) return;
+        const live = this.#agents.get(this.#agentKey(record.run, agent.id));
+        if (live === undefined) return;
+        live.waits.set("pause", ["paused"]);
+        this.#syncWaits(user, live);
+        return;
+      }
+
+      case "resumed": {
+        if (agent === undefined || "run" in event) return;
+        const live = this.#agents.get(this.#agentKey(record.run, agent.id));
+        if (live === undefined) return;
+        live.waits.delete("pause");
+        this.#syncWaits(user, live);
+        return;
+      }
+
+      case "tool_started": {
+        if (agent === undefined) return;
+        const live = this.#agents.get(this.#agentKey(record.run, agent.id));
+        if (live === undefined) return;
+        if (event.tool === "write_reply" && isRecord(event.args)) {
+          const part = typeof event.args.part === "string" && event.args.part.trim() !== "" ? event.args.part.trim() : "whole";
+          const beats = readStringList(event.args.beats);
+          live.writeReplyCalls.set(event.callId, { part, beats });
+          if (beats.length > 0) this.notePartBeats(user, turn, part, beats);
+        } else if (event.tool === "perceive" && isRecord(event.args)) {
+          const people = this.#perceivePeople(event.args);
+          const targetTurn = typeof event.args.turn === "string" ? event.args.turn : null;
+          if (people.length > 0) live.perceiveCalls.set(event.callId, { people, targetTurn });
+        } else if ((event.tool === "delegate" || event.tool === "task" || event.tool === "ask_author") && !(isRecord(event.args) && event.args.wait === false)) {
+          const target = event.tool === "ask_author" ? ["author"] : isRecord(event.args) && typeof event.args.agent === "string" ? [event.args.agent] : [event.tool];
+          live.waits.set(`call:${event.callId}`, target);
+          this.#syncWaits(user, live);
+        }
+        return;
+      }
+
+      case "tool_ended": {
+        if (agent === undefined) return;
+        const live = this.#agents.get(this.#agentKey(record.run, agent.id));
+        if (live !== undefined) {
+          if (live.waits.delete(`call:${event.callId}`)) this.#syncWaits(user, live);
+          const perc = live.perceiveCalls.get(event.callId);
+          live.perceiveCalls.delete(event.callId);
+          live.writeReplyCalls.delete(event.callId);
+          if (event.clean && scope.chat !== undefined) {
+            if (event.tool === "perceive" && perc !== undefined) {
+              const closer: LedgerOwedClosure = { piece: pieceIdOf(record.run, agent.id), run: record.run, agent: agent.id, turn, at: record.at };
+              void this.#closePersonItemsByCall(user, scope.chat, "landed", perc.people, perc.targetTurn, closer);
+            } else if (event.tool === "remember" || event.tool === "reflect" || event.tool === "dream") {
+              const person = normalizePersonKey(agent.key ?? agent.plays ?? "", agent.definition);
+              if (person !== null) {
+                const closer: LedgerOwedClosure = { piece: pieceIdOf(record.run, agent.id), run: record.run, agent: agent.id, turn, at: record.at };
+                void this.#closePersonItemsByCall(user, scope.chat, "take-in", [person], null, closer);
+              }
+            }
+          }
+        }
+        return;
+      }
+
+      case "call_ended": {
+        if (agent === undefined) return;
+        const live = this.#agents.get(this.#agentKey(record.run, agent.id));
+        if (event.text.trim() !== "") {
+          const trimmed = trimCompact(event.text, MAX_WRITER_WORDS_CHARS);
+          if (live !== undefined) live.lastText = trimmed;
+          this.#rememberLastText(user, turn, agent, event.text);
+        }
+        const id = pieceIdOf(record.run, agent.id);
+        void this.#queue((db) => {
+          // Ensure a piece row exists even if a killed run's call arrives without a prior `agent_started`.
+          db.run(
+            `INSERT OR IGNORE INTO turn_ledger_piece (user, turn, id, run, agent, definition, key, plays, operation, purpose, job, owed, woken_by, window, state, waiting_on, started, ended, error, listed_turns)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, 0, NULL, NULL, 'working', '[]', ?, NULL, NULL, NULL)`,
+            [user, turn, id, record.run, agent.id, agent.definition, agent.key ?? null, agent.plays ?? null, agent.job ?? null, Math.max(0, record.at - event.ms)],
+          );
+          this.#upsertCall(db, user, turn, record.run, agent.id, event.call, event.usage, event.cutShort === true, event.ms, record.at);
+        }, "recording model call on ledger");
+        return;
+      }
+
+      case "call_failed": {
+        if (agent === undefined || event.retried) return;
+        const live = this.#agents.get(this.#agentKey(record.run, agent.id));
+        if (live !== undefined) live.error = event.words;
+        return;
+      }
+
+      case "reply_part": {
+        const callerKey = record.parent !== undefined ? this.#agentKey(record.parent.run, record.parent.agent) : null;
+        const callerBeats = callerKey !== null ? this.#agents.get(callerKey)?.writeReplyCalls.get(event.callId)?.beats : undefined;
+        const notedBeats = this.#partBeats.get(`${user}\0${turn}\0${event.part}`);
+        const beats = callerBeats && callerBeats.length > 0 ? callerBeats : (notedBeats ?? []);
+        const writerWords = this.#lastTextOf(user, turn, event.by);
+        void this.#queue((db) => {
+          db.run(
+            `INSERT INTO turn_ledger_part (user, turn, part, ord, by_ref, beats, released_at, length, writer_words, played_for_user)
+             VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL)
+             ON CONFLICT (user, turn, part) DO UPDATE SET
+               ord = excluded.ord,
+               by_ref = excluded.by_ref,
+               beats = CASE WHEN excluded.beats <> '[]' THEN excluded.beats ELSE turn_ledger_part.beats END,
+               length = excluded.length,
+               writer_words = COALESCE(excluded.writer_words, turn_ledger_part.writer_words)`,
+            [user, turn, event.part, event.order, JSON.stringify(event.by), JSON.stringify(beats), event.length, writerWords],
+          );
+        }, "recording reply part on ledger");
+        return;
+      }
+
+      case "part_released": {
+        const writerWords = this.#lastTextOf(user, turn, event.by);
+        this.onPartReleased({ user, chat: scope.chat ?? "", session: scope.session, turn }, event, record.at, writerWords);
+        return;
+      }
+
+      case "released": {
+        if (scope.chat !== undefined) {
+          const writerWords = this.#lastTextOf(user, turn, event.release.by);
+          void this.onReleased({ user, chat: scope.chat, session: scope.session, turn }, event.release, record.at, writerWords);
+        }
+        return;
+      }
+
+      case "agent_ended": {
+        if (agent === undefined) return;
+        const live = this.#agents.get(this.#agentKey(record.run, agent.id));
+        const state: LedgerPieceState = event.status === "failed" ? "failed" : event.status === "stopped" || event.status === "limit" ? "stopped" : "done";
+        const err = state === "failed" ? (live?.error ?? "failed") : null;
+        const endAt = record.at;
+        this.#agents.delete(this.#agentKey(record.run, agent.id));
+        void this.#queue((db) => {
+          db.run(
+            "UPDATE turn_ledger_piece SET state = ?, waiting_on = '[]', ended = ?, error = COALESCE(?, error) WHERE user = ? AND run = ? AND agent = ?",
+            [state, endAt, err, user, record.run, agent.id],
+          );
+        }, "ending agent piece on ledger");
+        // Task 4.56 (c): a piece that was stopped or failed closes nothing; only a clean end (`done`) closes owed items.
+        if (event.status === "done" && scope.chat !== undefined) {
+          void this.#onTurn(user, turn, () => this.#closeOnCleanEnd(user, scope.chat!, turn, record.run, agent.id, endAt));
+        }
+        return;
+      }
+    }
+  }
+
+  /** Records a released reply part (called from trace `part_released` and `TurnEvents.partReleased`). */
+  onPartReleased(scope: Scope & { turn: string }, part: ReleasedPart, at: number = this.d.now(), writerWords: string | null = null): void {
+    const noted = this.#partBeats.get(`${scope.user}\0${scope.turn}\0${part.part}`);
+    const beats = part.beats !== undefined && part.beats.length > 0 ? part.beats : (noted ?? []);
+    void this.#queue((db) => {
+      db.run(
+        `INSERT INTO turn_ledger_part (user, turn, part, ord, by_ref, beats, released_at, length, writer_words, played_for_user)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+         ON CONFLICT (user, turn, part) DO UPDATE SET
+           ord = excluded.ord,
+           by_ref = COALESCE(excluded.by_ref, turn_ledger_part.by_ref),
+           beats = CASE WHEN excluded.beats <> '[]' THEN excluded.beats ELSE turn_ledger_part.beats END,
+           released_at = COALESCE(turn_ledger_part.released_at, excluded.released_at),
+           length = excluded.length,
+           writer_words = COALESCE(turn_ledger_part.writer_words, excluded.writer_words)`,
+        [scope.user, scope.turn, part.part, part.order, part.by === undefined ? null : JSON.stringify(part.by), JSON.stringify(beats), at, part.text.length, writerWords],
+      );
+    }, "recording released reply part on ledger");
+  }
+
+  /** Records job metadata (owed status, starter, brief) and handles job end. */
+  onJob(scope: { user: string; chat?: string; turn?: string }, job: JobView): void {
+    const wokenBy = job.startedBy === "user" ? "user" : (job.startedBy.key ?? job.startedBy.definition ?? job.startedBy.id);
+    const owed = job.owed === true || job.for === "owed";
+    this.#jobMeta.set(job.id, { owed, purpose: job.for ?? null, wokenBy, brief: job.brief, turn: job.scope.turn, chat: job.scope.chat });
+    if (job.ended === undefined) return;
+    const endedAt = job.ended;
+    const turn = job.scope.turn ?? scope.turn;
+    const chat = job.scope.chat ?? scope.chat;
+    if (job.state !== "done") {
+      const state: LedgerPieceState = job.state === "failed" ? "failed" : "stopped";
+      void this.#queue((db) => {
+        db.run("UPDATE turn_ledger_piece SET state = ?, waiting_on = '[]', ended = COALESCE(ended, ?) WHERE user = ? AND job = ? AND ended IS NULL", [state, endedAt, scope.user, job.id]);
+      }, "ending unfinished job piece on ledger");
+      this.#jobMeta.delete(job.id);
+      return;
+    }
+    if (owed && turn !== undefined && chat !== undefined) {
+      void this.#onTurn(scope.user, turn, async () => {
+        const rows = this.d.db.query<{ run: string; agent: string }, [string, string]>("SELECT run, agent FROM turn_ledger_piece WHERE user = ? AND job = ?").all(scope.user, job.id);
+        for (const r of rows) await this.#closeOnCleanEnd(scope.user, chat, turn, r.run, r.agent, endedAt);
+        this.#jobMeta.delete(job.id);
+      });
+    } else {
+      this.#jobMeta.delete(job.id);
+    }
+  }
+
+  /**
+   * Called when a turn's reply goes out (`released`): sets `released_at`, ensures at least one reply
+   * part exists, and computes + stores what is owed by rule 4.56 (b).
+   */
+  onReleased(scope: Scope & { turn: string }, release: Release, at: number = this.d.now(), writerWords: string | null = null): Promise<void> {
+    return this.#onTurn(scope.user, scope.turn, async () => {
+      // Barrier on the write queue so pieces, speech, and parts emitted right before release are committed first.
+      await this.#queue(() => undefined, "flushing ledger before release");
+      const { user, chat, turn } = scope;
+      const already = this.d.db.query<{ released_at: number | null }, [string, string]>("SELECT released_at FROM turn_ledger WHERE user = ? AND turn = ?").get(user, turn);
+      if (already !== null && already.released_at !== null) return;
+      const settings = await turnSettings(this.d.files, scope, this.d.log).catch(() => null);
+      const outlineName = settings?.outlineWindow ?? "outline";
+      const toldName = settings?.toldWindow ?? "told";
+      const offscreenOn = await this.#offscreenOn(scope);
+
+      const windows = this.d.windows();
+      const [outlineView, toldView] = await Promise.all([
+        windows.read(scope, outlineName).catch(() => undefined),
+        windows.read(scope, toldName).catch(() => undefined),
+      ]);
+      const outline = parseOutline(outlineName, outlineView);
+
+      // Gather existing parts, pieces, speech from DB.
+      const existingParts = this.d.db.query<PartDbRow, [string, string]>("SELECT part, ord, by_ref, beats, released_at, length, writer_words, played_for_user FROM turn_ledger_part WHERE user = ? AND turn = ? ORDER BY ord").all(user, turn);
+      const pieces = this.d.db.query<PieceRow, [string, string]>("SELECT * FROM turn_ledger_piece WHERE user = ? AND turn = ? ORDER BY started").all(user, turn);
+      const speeches = this.d.db.query<SpeechDbRow, [string, string]>('SELECT "from", "to", is_window, text, wait, wake, at, run FROM turn_ledger_speech WHERE user = ? AND turn = ? ORDER BY seq').all(user, turn);
+
+      // Determine people who played, were asked, or were settled in a told beat -> `landed:<person>`, and everyone who lived something -> `take-in:<person>`.
+      const landedPeople = new Set<string>();
+      const livedPeople = new Set<string>();
+
+      const addPerson = (raw: string, def?: string): void => {
+        const key = normalizePersonKey(raw, def);
+        if (key !== null) {
+          landedPeople.add(key);
+          livedPeople.add(key);
+        }
+      };
+
+      // 1. From outline beats: played (`campfire`, `tabletop`), asked (`asked`), settled in a told beat (`told`).
+      for (const beat of outline.beats) {
+        if (beat.mode === "told" || beat.mode === "asked" || beat.mode === "campfire" || beat.mode === "tabletop") {
+          for (const key of beat.people) addPerson(key);
+        }
+      }
+      // 2. From `turn.toldWindow`: anyone named in a told beat part.
+      if (toldView !== undefined) {
+        for (const part of toldView.parts) {
+          const text = part.versions.at(-1)?.text ?? "";
+          for (const key of extractPeopleKeys(text)) addPerson(key);
+        }
+      }
+      // 3. From pieces tagged with this turn: any character or ensemble session that played or was asked.
+      for (const p of pieces) {
+        if (p.key !== null) addPerson(p.key, p.definition);
+        else if (p.plays !== null) addPerson(p.plays, p.definition);
+      }
+      // 4. From speech during this turn: any person spoken to directly (asked) or speaking into a table window (played).
+      for (const s of speeches) {
+        if (!s.is_window) addPerson(s.to);
+        addPerson(s.from);
+      }
+      // 5. From cast perceptions recorded for this turn: anyone who lived something (`take-in:<person>`).
+      try {
+        const u = this.d.store.user(user);
+        if (u.turn(turn) !== null) {
+          const cast = CastRecord.read(this.d.store, user, castAt(u, chat, turn));
+          for (const item of cast.items.values()) {
+            if (item.part === "perception" && !item.dropped && perceivedTurn(item) === turn) {
+              livedPeople.add(`character:${item.character}`);
+            }
+          }
+        }
+      } catch {
+        // Cast record unreadable for a turn with no store row: keep what outline/pieces gave.
+      }
+
+      // Check `engine` owed condition: staged or promised anything, OR a part of the reply was written by anyone other than a person speaking as themselves.
+      const u = this.d.store.user(user);
+      const changes = u.turn(turn) === null ? [] : u.changes(turn);
+      const stagedAnything = changes.some((c) => c.lane === "engine" && c.applied);
+      const promises = (this.d.readPromises ?? ((uu, cc, tt) => promisesOfTurn(this.d.store, uu, cc, tt)))(user, chat, turn);
+      const promisedAnything = promises.length > 0;
+      const writers: (AgentRef | null)[] = existingParts.length > 0 ? existingParts.map((p) => parseJson<AgentRef | null>(p.by_ref, null)) : [release.by];
+      const writtenByOtherThanPerson = writers.some((by) => !isPersonSpeakingAsSelf(by));
+      const owesEngine = stagedAnything || promisedAnything || writtenByOtherThanPerson;
+
+      // Check `offstage` owed condition: the turn's clock moved AND life off stage (`offscreen.on`) is on.
+      let clockMoved = false;
+      if (u.turn(turn) !== null) {
+        try {
+          clockMoved = u.stateAt(turn).state.world.clock !== u.startOf(turn).state.world.clock;
+        } catch {
+          clockMoved = false;
+        }
+      }
+      const owesOffstage = clockMoved && offscreenOn;
+
+      // Build the owed list per 4.56 (b).
+      const owed: { item: string; lane: string; person: string | null }[] = [
+        { item: "story", lane: "keeper", person: null },
+        { item: "cast", lane: "keeper", person: null },
+      ];
+      for (const person of [...landedPeople].sort()) owed.push({ item: `landed:${person}`, lane: "keeper", person });
+      for (const person of [...livedPeople].sort()) owed.push({ item: `take-in:${person}`, lane: person, person });
+      if (owesEngine) owed.push({ item: "engine", lane: "clerk", person: null });
+      if (owesOffstage) owed.push({ item: "offstage", lane: "director", person: null });
+      owed.push({ item: "close", lane: "author", person: null });
+
+      const allBeatNames = outline.beats.filter((b) => b.part !== "end").map((b) => b.part);
+
+      await this.#queue((db) => {
+        // Ensure a header exists (in case a test triggered release without `beginTurn`).
+        db.run(
+          `INSERT INTO turn_ledger (user, turn, chat, session, message, released_at, created)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (user, turn) DO UPDATE SET released_at = COALESCE(turn_ledger.released_at, excluded.released_at)`,
+          [user, turn, chat, scope.session, JSON.stringify({ text: null, id: null, kind: "new", whole: false, speaker: null, target: null, swipe: null, workflow: null, feedback: null, received: at }), at, at],
+        );
+        // If no part was released individually, record the single released reply as one part.
+        if (existingParts.length === 0) {
+          db.run(
+            `INSERT OR IGNORE INTO turn_ledger_part (user, turn, part, ord, by_ref, beats, released_at, length, writer_words, played_for_user)
+             VALUES (?, ?, 'whole', 1, ?, ?, ?, ?, ?, NULL)`,
+            [user, turn, JSON.stringify(release.by), JSON.stringify(allBeatNames), at, release.length, writerWords],
+          );
+        } else {
+          db.run("UPDATE turn_ledger_part SET released_at = COALESCE(released_at, ?) WHERE user = ? AND turn = ?", [at, user, turn]);
+        }
+        for (const item of owed) {
+          db.run(
+            "INSERT OR IGNORE INTO turn_ledger_owed (user, turn, chat, item, lane, person, created) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [user, turn, chat, item.item, item.lane, item.person, at],
+          );
+        }
+      }, "recording released reply and owed items on ledger");
+    });
+  }
+
+  async #offscreenOn(scope: Scope): Promise<boolean> {
+    try {
+      const read = readConfig(await portTexts(this.d.files, scope), this.d.log, [OFFSCREEN_ON_DEF]);
+      return read.value(OFFSCREEN_ON_DEF) === true;
+    } catch {
+      return true;
+    }
+  }
+
+  /** Extracts any turn ids of `chat` mentioned in `text` that currently owe work, always including `ownTurn`. */
+  #turnsMentioned(user: string, chat: string | undefined, text: string, ownTurn: string): string[] {
+    const out = new Set<string>([ownTurn]);
+    if (chat !== undefined && text !== "") {
+      const owedTurns = this.d.db.query<{ turn: string }, [string, string]>("SELECT DISTINCT turn FROM turn_ledger_owed WHERE user = ? AND chat = ?").all(user, chat);
+      for (const row of owedTurns) {
+        if (text.includes(row.turn)) out.add(row.turn);
+      }
+    }
+    return [...out];
+  }
+
+  /** Extracts person keys from `perceive` tool arguments (handles `who`, `perceptions`, `landed`, `table`). */
+  #perceivePeople(args: Record<string, unknown>): string[] {
+    const people = new Set<string>();
+    const add = (raw: unknown): void => {
+      if (typeof raw !== "string") return;
+      const clean = raw.trim().replace(/^@/, "");
+      if (clean === "") return;
+      if (clean.startsWith("character:") || clean.startsWith("ensemble:")) people.add(clean);
+      else people.add(`character:${clean}`);
+    };
+    add(args.who);
+    for (const key of ["perceptions", "landed", "items"]) {
+      const list = args[key];
+      if (Array.isArray(list)) {
+        for (const entry of list) {
+          if (isRecord(entry)) add(entry.who ?? entry.person);
+        }
+      }
+    }
+    return [...people];
+  }
+
+  /** Closes `landed:<person>` or `take-in:<person>` items on released turns of `chat` by the call that did it (task 4.56 (c)). */
+  async #closePersonItemsByCall(user: string, chat: string, prefix: "landed" | "take-in", people: readonly string[], targetTurn: string | null, closer: LedgerOwedClosure): Promise<void> {
+    if (people.length === 0) return;
+    await this.#queue((db) => {
+      const items = people.map((p) => `${prefix}:${p}`);
+      const rows = targetTurn !== null
+        ? db.query<{ turn: string; item: string }, [string, string, string]>("SELECT o.turn, o.item FROM turn_ledger_owed o JOIN turn_ledger l ON l.user = o.user AND l.turn = o.turn WHERE o.user = ? AND o.turn = ? AND l.released_at IS NOT NULL AND o.item IN (SELECT value FROM json_each(?))").all(user, targetTurn, JSON.stringify(items))
+        : db.query<{ turn: string; item: string }, [string, string, string]>("SELECT o.turn, o.item FROM turn_ledger_owed o JOIN turn_ledger l ON l.user = o.user AND l.turn = o.turn WHERE o.user = ? AND o.chat = ? AND l.released_at IS NOT NULL AND o.item IN (SELECT value FROM json_each(?))").all(user, chat, JSON.stringify(items));
+      for (const row of rows) {
+        db.run(
+          `INSERT OR REPLACE INTO turn_ledger_owed_close (user, turn, item, closing_turn, closing_piece, closing_run, closing_agent, at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          [user, row.turn, row.item, closer.turn, closer.piece, closer.run, closer.agent, closer.at],
+        );
+      }
+    }, `closing ${prefix} items by call`);
+  }
+
+  /** Closes a lane's owed items when a piece of that lane ends cleanly (`status === "done"`, task 4.56 (c)). */
+  async #closeOnCleanEnd(user: string, _chat: string, pieceTurn: string, run: string, agent: string, at: number): Promise<void> {
+    const piece = this.d.db.query<PieceRow, [string, string, string]>("SELECT * FROM turn_ledger_piece WHERE user = ? AND run = ? AND agent = ?").get(user, run, agent);
+    if (piece === null || piece.state !== "done") return;
+    const lane = laneOfPiece(piece);
+    if (lane === null) return;
+    const isOwedPiece = piece.owed === 1 || piece.purpose === "owed";
+    // For keeper, clerk, and director: only a piece begun for `owed` closes the lane's items.
+    // For author: its own piece continuing past release (or begun for `owed`) closes `close`.
+    if (lane !== "author" && !isOwedPiece) return;
+
+    const listed = parseJson<string[]>(piece.listed_turns, []);
+    const targetTurns = listed.length > 0 ? listed : [pieceTurn];
+    const closer: LedgerOwedClosure = { piece: piece.id, run, agent, turn: pieceTurn, at };
+
+    await this.#queue((db) => {
+      for (const targetTurn of targetTurns) {
+        const header = db.query<{ released_at: number | null }, [string, string]>("SELECT released_at FROM turn_ledger WHERE user = ? AND turn = ?").get(user, targetTurn);
+        if (header === null || header.released_at === null) continue;
+        const owedRows = db.query<{ item: string }, [string, string, string]>("SELECT item FROM turn_ledger_owed WHERE user = ? AND turn = ? AND lane = ?").all(user, targetTurn, lane);
+        for (const row of owedRows) {
+          // If an item already has a valid closure on this closing_turn (e.g. a person item closed by a call), leave that closer; else record this piece.
+          db.run(
+            `INSERT OR IGNORE INTO turn_ledger_owed_close (user, turn, item, closing_turn, closing_piece, closing_run, closing_agent, at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            [user, targetTurn, row.item, closer.turn, closer.piece, closer.run, closer.agent, closer.at],
+          );
+        }
+      }
+    }, `closing ${lane} owed items on clean piece end`);
+  }
+
+  // ---------------------------------------------------------------- reading the ledger
+
+  /** Whether `closingTurn` still stands on `chat`'s path when reading `ownerTurn`'s ledger (task 4.56 (c)). */
+  #closingTurnStands(user: string, chat: string, ownerTurn: string, closingTurn: string, onPath: ReadonlySet<string>): boolean {
+    if (this.#leftTurns.has(`${user}\0${closingTurn}`)) return false;
+    const u = this.d.store.user(user);
+    const row = u.turn(closingTurn);
+    if (row !== null && row.status === "dropped") return false;
+    // A closure by a piece of the turn itself stands while this turn itself hasn't been dropped.
+    if (closingTurn === ownerTurn) return true;
+    // A closure by a later turn stands iff that later turn is on the chat's current path (or still open/running before being tied).
+    if (onPath.has(closingTurn)) return true;
+    if (row !== null && row.status === "open" && this.d.runs.running(user, closingTurn) !== undefined) return true;
+    return false;
+  }
+
+  /** Assembles the complete ledger for `turn` without embedding any trace records. */
+  async read(user: string, chat: string, turn: string): Promise<TurnLedger> {
+    await this.settled();
+
+    const runs = this.d.runs.ofTurn(user, turn);
+    const latest = runs.at(-1) ?? null;
+    const under = playedUnder(turn, runs);
+    const underJson = JSON.stringify(under);
+
+    const header = this.d.db.query<LedgerRow, [string, string]>("SELECT turn, chat, session, message, released_at, created FROM turn_ledger WHERE user = ? AND turn = ?").get(user, turn);
+    const session = header?.session ?? latest?.session ?? "";
+    const scope: Scope & { turn: string } = { user, chat, session, turn };
+
+    // Read settings for window names (`turn.outlineWindow`, `turn.hoursWindow`).
+    const settings = await turnSettings(this.d.files, scope, this.d.log).catch(() => null);
+    const outlineName = settings?.outlineWindow ?? "outline";
+    const hoursName = settings?.hoursWindow ?? "sandbox";
+
+    // Read outline & hours windows from RPH's shared windows API.
+    const windows = this.d.windows();
+    const [outlineView, hoursView] = await Promise.all([
+      session !== "" ? windows.read(scope, outlineName).catch(() => undefined) : Promise.resolve(undefined),
+      session !== "" ? windows.read(scope, hoursName).catch(() => undefined) : Promise.resolve(undefined),
+    ]);
+    const outline = parseOutline(outlineName, outlineView);
+    const beatNameSet = new Set(outline.beats.map((b) => b.part));
+
+    // Read hours & spots metadata (seams for 4.65 & 4.68) and merge with `turn.hoursWindow`.
+    const metaRows = this.d.db.query<MetaDbRow, [string, string]>("SELECT kind, key, value, extra FROM turn_ledger_meta WHERE user = ? AND turn IN (SELECT value FROM json_each(?))").all(user, underJson);
+    const hoursByBeat = new Map<string, LedgerHour>();
+    for (const h of parseHoursWindow(hoursName, hoursView, beatNameSet)) hoursByBeat.set(h.beat, h);
+    const spots: LedgerSpot[] = [];
+    const beatSpot = new Map<string, string>();
+    for (const m of metaRows) {
+      if (m.kind === "hour") {
+        hoursByBeat.set(m.key, { beat: m.key, hour: m.value, window: null });
+      } else if (m.kind === "spot:beat") {
+        spots.push({ kind: "beat", key: m.key, spot: m.value, beat: m.key });
+        beatSpot.set(m.key, m.value);
+      } else if (m.kind === "spot:table") {
+        spots.push({ kind: "table", key: m.key, spot: m.value, beat: m.extra });
+      }
+    }
+    const hours = [...hoursByBeat.values()];
+    for (const beat of outline.beats) {
+      beat.hour = hoursByBeat.get(beat.part)?.hour ?? null;
+      beat.spot = beatSpot.get(beat.part) ?? null;
+    }
+
+    // Read pieces and calls across `under` (deduplicated by `(user, run, agent, call)` in SQLite).
+    const pieceRows = this.d.db.query<PieceRow, [string, string]>("SELECT * FROM turn_ledger_piece WHERE user = ? AND turn IN (SELECT value FROM json_each(?)) ORDER BY started, rowid").all(user, underJson);
+    const callRows = this.d.db.query<CallDbRow, [string, string]>("SELECT * FROM turn_ledger_call WHERE user = ? AND turn IN (SELECT value FROM json_each(?)) ORDER BY at, call").all(user, underJson).map(callRowOf);
+    const callsByPiece = new Map<string, CallLedgerRow[]>();
+    for (const c of callRows) {
+      const k = this.#agentKey(c.run, c.agent);
+      const list = callsByPiece.get(k);
+      if (list === undefined) callsByPiece.set(k, [c]);
+      else list.push(c);
+    }
+
+    // Live waits overlay from `harness.live.waiting`.
+    let liveWaits: WaitView[] = [];
+    try {
+      liveWaits = await this.d.live().waiting(user, chat);
+    } catch {
+      liveWaits = [];
+    }
+    const liveWaitsByPiece = new Map<string, string[]>();
+    for (const w of liveWaits) {
+      if (w.scope.turn !== undefined && !under.includes(w.scope.turn)) continue;
+      const k = this.#agentKey(w.run, w.agent.id);
+      const targets =
+        w.wait.on === "answer"
+          ? w.wait.from
+          : w.wait.on === "approval"
+            ? ["user"]
+            : w.wait.on === "hold"
+              ? [w.wait.reason]
+              : [w.wait.on];
+      const existing = liveWaitsByPiece.get(k);
+      if (existing === undefined) liveWaitsByPiece.set(k, [...targets]);
+      else existing.push(...targets);
+    }
+
+    const now = this.d.now();
+    const pieces: LedgerPiece[] = pieceRows.map((p) => {
+      const k = this.#agentKey(p.run, p.agent);
+      const { usage, cutShort } = mergeCallsUsage(callsByPiece.get(k) ?? []);
+      const storedWaits = parseJson<string[]>(p.waiting_on, []);
+      const overlaidWaits = liveWaitsByPiece.get(k);
+      const active = p.ended === null;
+      const waitingOn = active ? [...new Set([...storedWaits, ...(overlaidWaits ?? [])])] : [];
+      const state: LedgerPieceState = active ? (waitingOn.length > 0 ? "waiting" : (p.state as LedgerPieceState)) : (p.state as LedgerPieceState);
+      return {
+        id: p.id,
+        run: p.run,
+        agent: p.agent,
+        definition: p.definition,
+        key: p.key,
+        plays: p.plays,
+        operation: (p.operation as AgentOperation | null) ?? null,
+        purpose: p.purpose,
+        job: p.job,
+        owed: p.owed === 1,
+        wokenBy: p.woken_by,
+        window: p.window,
+        state,
+        waitingOn,
+        waitedOnBy: [],
+        usage,
+        cutShort,
+        started: p.started,
+        ended: p.ended,
+        ms: Math.max(0, (p.ended ?? now) - p.started),
+        error: p.error,
+      };
+    });
+
+    // Populate `waitedOnBy` on each piece from all active pieces' `waitingOn`.
+    const normTarget = (t: string): string => t.trim().replace(/^@/, "");
+    for (const waiter of pieces) {
+      if (waiter.ended !== null || waiter.waitingOn.length === 0) continue;
+      const waiterName = waiter.key ?? waiter.definition;
+      for (const target of waiter.waitingOn) {
+        const clean = normTarget(target);
+        for (const p of pieces) {
+          if (p.id === waiter.id) continue;
+          if (p.key === clean || p.agent === clean || p.definition === clean || p.window === target) {
+            if (!p.waitedOnBy.includes(waiterName)) p.waitedOnBy.push(waiterName);
+          }
+        }
+      }
+    }
+
+    // Aggregate usage across all deduplicated calls of the turn (falling back to RunRecord usage for legacy turns with no call rows).
+    const turnUsage = callRows.length > 0 ? mergeCallsUsage(callRows).usage : (latest?.usage ?? { ...NO_USAGE });
+
+    // Read speech and reply parts.
+    const said: LedgerSpeech[] = this.d.db
+      .query<SpeechDbRow, [string, string]>('SELECT "from", "to", is_window, text, wait, wake, at, run FROM turn_ledger_speech WHERE user = ? AND turn IN (SELECT value FROM json_each(?)) ORDER BY seq')
+      .all(user, underJson)
+      .map((s) => ({ from: s.from, to: s.to, window: s.is_window === 1, text: s.text, wait: s.wait === 1, wake: s.wake === 1, at: s.at, run: s.run }));
+
+    const parts: LedgerReplyPart[] = this.d.db
+      .query<PartDbRow, [string, string]>("SELECT part, ord, by_ref, beats, released_at, length, writer_words, played_for_user FROM turn_ledger_part WHERE user = ? AND turn IN (SELECT value FROM json_each(?)) ORDER BY ord, part")
+      .all(user, underJson)
+      .map((p) => ({
+        part: p.part,
+        order: p.ord,
+        by: parseJson<AgentRef | null>(p.by_ref, null),
+        beats: parseJson<string[]>(p.beats, []),
+        releasedAt: p.released_at,
+        length: p.length,
+        writerWords: p.writer_words,
+        playedForUser: p.played_for_user,
+      }));
+
+    // Read owed items and resolve closures against the chat's current path (task 4.56 (c)).
+    const u = this.d.store.user(user);
+    const onPath = new Set<string>(u.chat(chat) === null ? [] : u.path(chat).flatMap((e) => (e.turn === null ? [] : [e.turn])));
+    const owedRows = this.d.db.query<OwedDbRow, [string, string]>("SELECT turn, chat, item, lane, person, created FROM turn_ledger_owed WHERE user = ? AND turn = ? ORDER BY rowid").all(user, turn);
+    const closeRows = this.d.db.query<OwedCloseDbRow, [string, string]>("SELECT turn, item, closing_turn, closing_piece, closing_run, closing_agent, at FROM turn_ledger_owed_close WHERE user = ? AND turn = ? ORDER BY at DESC").all(user, turn);
+    const closesByItem = new Map<string, OwedCloseDbRow[]>();
+    for (const c of closeRows) {
+      const list = closesByItem.get(c.item);
+      if (list === undefined) closesByItem.set(c.item, [c]);
+      else list.push(c);
+    }
+
+    // Active owed pieces working right now (for `status: "begun"`).
+    const begunLanes = new Set<string>();
+    const activeOwedRows = this.d.db.query<PieceRow, [string, string, string]>("SELECT * FROM turn_ledger_piece WHERE user = ? AND ended IS NULL AND (owed = 1 OR purpose = 'owed' OR definition = 'author' OR operation = 'lead') AND turn IN (SELECT turn FROM turn_ledger WHERE user = ? AND chat = ?)").all(user, user, chat);
+    for (const p of activeOwedRows) {
+      const lane = laneOfPiece(p);
+      if (lane === null) continue;
+      if (lane === "author" && p.turn === turn) {
+        begunLanes.add("author");
+      } else if (p.owed === 1 || p.purpose === "owed") {
+        const listed = parseJson<string[]>(p.listed_turns, []);
+        if (listed.length === 0 ? p.turn === turn : listed.includes(turn)) begunLanes.add(lane);
+      }
+    }
+
+    const owed: LedgerOwedItem[] = owedRows.map((o) => {
+      const closures = closesByItem.get(o.item) ?? [];
+      const valid = closures.find((c) => this.#closingTurnStands(user, chat, turn, c.closing_turn, onPath));
+      if (valid !== undefined) {
+        return {
+          item: o.item,
+          lane: o.lane,
+          person: o.person,
+          status: "closed",
+          closedBy: { piece: valid.closing_piece, run: valid.closing_run, agent: valid.closing_agent, turn: valid.closing_turn, at: valid.at },
+        };
+      }
+      const begun = begunLanes.has(o.lane);
+      return { item: o.item, lane: o.lane, person: o.person, status: begun ? "begun" : "open", closedBy: null };
+    });
+
+    // Promises read dynamically from the record (never held in ledger).
+    const promises = (this.d.readPromises ?? ((uu, cc, tt) => promisesOfTurn(this.d.store, uu, cc, tt)))(user, chat, turn);
+
+    const releasedAt = header?.released_at ?? latest?.released ?? null;
+    const anyOpen = owed.some((o) => o.status !== "closed");
+    // Task 4.56 (d): `open` until reply released, `replied` while anything is owed, `settled` when nothing is owed.
+    const state: LedgerTurnState = releasedAt === null ? "open" : anyOpen ? "replied" : "settled";
+
+    const message: LedgerMessage = header !== null
+      ? parseJson<LedgerMessage>(header.message, fallbackMessage(latest, now))
+      : fallbackMessage(latest, now);
+
+    return {
+      turn,
+      chat,
+      state,
+      releasedAt,
+      message,
+      outline,
+      pieces,
+      usage: turnUsage,
+      said,
+      parts,
+      hours,
+      spots,
+      owed,
+      promises,
+    };
+  }
+
+  /** Looks up one piece of `turn` by its `id` (for reading that piece's trace alone). */
+  pieceOf(user: string, turn: string, pieceId: string): { id: string; run: string; agent: string } | null {
+    const runs = this.d.runs.ofTurn(user, turn);
+    const under = playedUnder(turn, runs);
+    const row = this.d.db
+      .query<{ id: string; run: string; agent: string }, [string, string, string]>("SELECT id, run, agent FROM turn_ledger_piece WHERE user = ? AND turn IN (SELECT value FROM json_each(?)) AND id = ?")
+      .get(user, JSON.stringify(under), pieceId);
+    return row ?? null;
+  }
+}
+
+function fallbackMessage(r: RunRecord | null, now: number): LedgerMessage {
+  return {
+    text: null,
+    id: null,
+    kind: r?.kind ?? "new",
+    whole: false,
+    speaker: null,
+    target: r?.target ?? null,
+    swipe: r?.swipe ?? null,
+    workflow: null,
+    feedback: null,
+    received: r?.received ?? now,
+  };
+}

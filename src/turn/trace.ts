@@ -19,6 +19,7 @@ import { LIVE_JOBS, type LiveHub } from "../app";
 import { isRecord } from "../shared/json";
 import { type CharacterCalls, type TreeFiles, TURN_TRACE, TURN_TRANSCRIPTS } from "../tree";
 import type { RunTimes } from "./spans";
+import type { TurnLedgerStore } from "./ledger";
 import type { CallRows } from "./usage";
 
 /** A transcript's line as RPH writes it (`{"at":…,"type":"message"|"call"|"result",…}`), found by its time, its type and its call: a message by the call's number, a tool call and its result by the model's id for the call. */
@@ -139,6 +140,8 @@ export interface TraceDeps {
   runs: Pick<RunTimes, "record" | "delta">;
   /** The rows of the model calls, given every record as it comes: each call's row is queued as its end passes, and the trace never waits for it (`usage.ts`). */
   calls: Pick<CallRows, "record">;
+  /** The turn ledger, given every record as it comes (`ledger.ts`). Absent in unit tests of the trace alone. */
+  ledger?: Pick<TurnLedgerStore, "record">;
   log: Log;
 }
 
@@ -269,6 +272,7 @@ export function turnTrace(deps: TraceDeps): TurnTrace {
     event(record) {
       deps.runs.record(record);
       deps.calls.record(record);
+      deps.ledger?.record(record);
       deps.characters?.heard(record);
       const { scope, event } = record;
       // A run that went on, by a Resume pressed by hand or taken up by RPH after a restart: told once in RPE's log, as which, with whose it is.
