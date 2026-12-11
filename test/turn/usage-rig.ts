@@ -7,10 +7,11 @@ import type { Database } from "bun:sqlite";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AgentRef, JobView, JsonValue, Log, RunScope, Scope, TraceEvent, TraceRecord, Usage } from "rp-harness/contract";
+import type { AgentRef, JobView, JsonValue, Log, RunScope, Scope, TraceEvent, TraceRecord, Usage, UsageCost } from "rp-harness/contract";
 import { readConfig } from "../../src/app/config-read";
 import { openDatabase, WriteQueue } from "../../src/app/database";
 import { migrate, Migrations } from "../../src/app/migrations";
+import { addUsage } from "../../src/shared/usage-sum";
 import type { ApiRoutes } from "../../src/shared/api";
 import { STORE_MIGRATIONS } from "../../src/store";
 import { HARNESS_MIGRATIONS } from "../../src/turn";
@@ -39,8 +40,20 @@ export const GM: AgentRef = { id: "agent-gm", definition: "gm", parent: AUTHOR.i
 export const T0 = Date.UTC(2031, 2, 9, 20, 0, 0);
 
 /** One call's tokens as RPH counts them: sent (what was read from and written to the cache among it), read from the cache, written to it, written by the model, and its reasoning. */
-export const spent = (input: number, cacheRead: number, cacheWrite: number, output: number, reasoning?: number): Usage => ({ calls: 1, input, cacheRead, cacheWrite, output, ...(reasoning !== undefined ? { reasoning } : {}) });
-export const sum = (...of: Usage[]): Usage => of.reduce((a, b) => ({ calls: a.calls + b.calls, input: a.input + b.input, cacheRead: a.cacheRead + b.cacheRead, cacheWrite: a.cacheWrite + b.cacheWrite, output: a.output + b.output }), { calls: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 });
+export const spent = (
+  input: number,
+  cacheRead: number,
+  cacheWrite: number,
+  output: number,
+  reasoning?: number,
+  more: { cost?: UsageCost; imageOutput?: number; estimated?: Usage["estimated"] } = {},
+): Usage => ({ calls: 1, input, cacheRead, cacheWrite, output, ...(reasoning !== undefined ? { reasoning } : {}), ...more });
+
+export const sum = (...of: Usage[]): Usage => {
+  const acc: Usage = { calls: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
+  for (const item of of) addUsage(acc, item);
+  return acc;
+};
 
 /** Records as RPH numbers them within a run, each a given time after `from`. */
 export function recorder(run: string, scope: RunScope = SCOPE, from = T0) {
@@ -175,6 +188,8 @@ export interface UsagePages {
   config: { text: string };
   /** His connections as the model layer lists them: a connection's own weights set under its id are found by its name through them. */
   connections: { id: string; name: string }[];
+  /** Day embeddings usage returned by `GET /api/v1/usage`. */
+  embeddings: Usage | null;
   /** Keeps records as RPE's trace does: each in the folder of its scope's session and turn. */
   keeps(records: readonly TraceRecord[]): void;
   /** Keeps a run of RPE's as it stands. */
@@ -195,6 +210,7 @@ export async function usagePages(): Promise<UsagePages> {
   const joined = new Map<string, string>();
   const config = { text: "" };
   const connections: UsagePages["connections"] = [];
+  let embeddings: Usage | null = null;
   const [use, span, readIn] = usageRoutes({
     calls: b.calls,
     runs: {
@@ -213,6 +229,7 @@ export async function usagePages(): Promise<UsagePages> {
     },
     shared: () => globalRead(config.text),
     weights: async () => weightsOf(config.text, connections),
+    embeddings: async () => embeddings ?? { calls: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 },
     log: b.log,
   });
   return {
@@ -224,6 +241,12 @@ export async function usagePages(): Promise<UsagePages> {
     joined,
     config,
     connections,
+    get embeddings() {
+      return embeddings;
+    },
+    set embeddings(value: Usage | null) {
+      embeddings = value;
+    },
     keeps: (records) => {
       for (const record of records) kept.set(folderOf(record.scope), [...(kept.get(folderOf(record.scope)) ?? []), record]);
     },

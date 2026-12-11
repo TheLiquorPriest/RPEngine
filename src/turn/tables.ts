@@ -893,4 +893,33 @@ CREATE TABLE turn_ledger_owed_close (
 CREATE INDEX turn_ledger_owed_close_by ON turn_ledger_owed_close (user, closing_turn);
 `,
   },
+  {
+    version: 32,
+    name: "call-and-usage-money",
+    // Adds call and usage money/breakdown fields and deduplicates calls by (user, run, agent, n, is_save).
+    sql: `
+ALTER TABLE call ADD COLUMN image_output INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE call ADD COLUMN cost TEXT;
+ALTER TABLE call ADD COLUMN cost_known INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE call ADD COLUMN parts_spent TEXT;
+ALTER TABLE call ADD COLUMN answer_cost REAL;
+ALTER TABLE call ADD COLUMN cut_short INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE call ADD COLUMN estimated TEXT;
+ALTER TABLE call ADD COLUMN is_save INTEGER NOT NULL DEFAULT 0;
+
+DELETE FROM call
+WHERE rowid NOT IN (
+  SELECT MIN(rowid)
+  FROM call
+  GROUP BY user, run, agent, n, is_save
+);
+
+CREATE UNIQUE INDEX call_dedup ON call (user, run, agent, n, is_save);
+
+ALTER TABLE usage ADD COLUMN image_output INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE usage ADD COLUMN cost TEXT;
+ALTER TABLE usage ADD COLUMN estimated TEXT;
+ALTER TABLE usage ADD COLUMN cost_known INTEGER NOT NULL DEFAULT 0;
+`,
+  },
 ];

@@ -28,9 +28,9 @@ type StopAnswer = ApiRoutes["POST /api/v1/chats/:chat/turns/:turn/stop"]["reply"
 
 /** Every field of a page's type, once: a field added to the type or left out of here does not compile. */
 const CHAT_FIELDS: Record<keyof ChatList["chats"][number], true> = { id: true, name: true, lastTurnAt: true, running: true, played: true, world: true };
-const SUMMARY_FIELDS: Record<keyof TurnList["turns"][number], true> = { id: true, kind: true, onPath: true, message: true, status: true, marks: true, timings: true, usage: true, jobs: true, weighted: true, runs: true };
+const SUMMARY_FIELDS: Record<keyof TurnList["turns"][number], true> = { id: true, kind: true, onPath: true, message: true, status: true, marks: true, timings: true, usage: true, preBuildUsage: true, jobs: true, weighted: true, runs: true };
 const DETAIL_FIELDS: Record<keyof TurnDetail, true> = { ...SUMMARY_FIELDS, chat: true, intent: true, reply: true, emptyReply: true, error: true, trace: true, lore: true, runs: true, prompt: true, asked: true, record: true, found: true, todos: true, changes: true, unsettled: true, told: true, carried: true, card: true, quests: true, threads: true };
-const RUN_FIELDS: Record<keyof TurnDetail["runs"][number], true> = { id: true, run: true, nth: true, kind: true, status: true, target: true, held: true, intentRecord: true, timings: true, usage: true, reply: true, saved: true, error: true, stoppedBy: true, lastText: true, notGiven: true, trace: true, requests: true };
+const RUN_FIELDS: Record<keyof TurnDetail["runs"][number], true> = { id: true, run: true, nth: true, kind: true, status: true, target: true, held: true, intentRecord: true, timings: true, usage: true, preBuildUsage: true, reply: true, saved: true, error: true, stoppedBy: true, lastText: true, notGiven: true, trace: true, requests: true };
 const fields = (shape: object): string[] => Object.keys(shape).sort();
 
 describe("the Turn page's routes", () => {
@@ -53,7 +53,7 @@ describe("the Turn page's routes", () => {
     const first = await b.page<TurnList>("GET", `/api/v1/chats/${CHAT}/turns?limit=2`);
     expect(replyProblems(b.app, "GET /api/v1/chats/:chat/turns", first.body)).toEqual([]);
     expect(fields(first.body)).toEqual(["more", "turns"]);
-    expect(first.body.turns.map(fields)).toEqual([fields(SUMMARY_FIELDS), fields(SUMMARY_FIELDS)]);
+    expect(first.body.turns.map(fields)).toEqual([fields(SUMMARY_FIELDS).filter((k) => k !== "preBuildUsage"), fields(SUMMARY_FIELDS).filter((k) => k !== "preBuildUsage")]);
     expect(first.body).toMatchObject({ more: true, turns: [{ id: played[0] }, { id: played[1] }] });
     // Each turn's kept calls weighed for its line, by the shipped weights: the scripted model caches nothing, so a token sent counts 1 and one written 5. It started no job.
     for (const row of first.body.turns) expect(row.weighted).toEqual({ runs: row.usage.input + 5 * row.usage.output, jobs: {} });
@@ -65,7 +65,7 @@ describe("the Turn page's routes", () => {
     // One turn, its trace whole and from a record on.
     const detail = await b.page<TurnDetail>("GET", `/api/v1/chats/${CHAT}/turns/${played[0]}`);
     expect(replyProblems(b.app, "GET /api/v1/chats/:chat/turns/:turn", detail.body)).toEqual([]);
-    expect(fields(detail.body)).toEqual(fields(DETAIL_FIELDS));
+    expect(fields(detail.body)).toEqual(fields(DETAIL_FIELDS).filter((k) => k !== "preBuildUsage"));
     expect(detail.body.weighted).toEqual(first.body.turns[0]?.weighted ?? null);
     expect(fields(detail.body.timings)).toEqual(["ended", "finished", "firstWord", "intake", "intent", "received", "released", "started", "thinking", "wait"]);
     expect(fields(detail.body.reply)).toEqual(["progress", "text"]);
@@ -162,7 +162,7 @@ describe("a turn's runs, its folder, and the world", () => {
     await b.until("no run of the chat to go on", () => b.turns.runs.ofChat(USER, CHAT).length === 0);
 
     const detail = (await b.page<Detail>("GET", `/api/v1/chats/${CHAT}/turns/${turn}`)).body;
-    expect(detail.runs.map(fields)).toEqual([fields(RUN_FIELDS), fields(RUN_FIELDS)]);
+    expect(detail.runs.map(fields)).toEqual([fields(RUN_FIELDS).filter((k) => k !== "preBuildUsage"), fields(RUN_FIELDS).filter((k) => k !== "preBuildUsage")]);
     expect(detail.runs.map((r) => [r.nth, r.kind, r.status, r.reply.text])).toEqual([
       [1, "new", "released", "The lamp turns."],
       [2, "continue", "released", " Then it stops."],
@@ -336,5 +336,43 @@ describe("a turn's runs, its folder, and the world", () => {
       const body: unknown = await res.json();
       for (const field of ["runs", "trace", "files", "text", "nodes"]) expect(body).not.toHaveProperty(field);
     }
+  });
+
+  test("a played turn's cost on its page matches the harness's own total for that turn, and swiping keeps weighed tokens and cost", async () => {
+    const b = await openTurnBed({
+      cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
+      answers: [
+        { pieces: [{ text: "<intent>One exchange.</intent>" }, { text: "<reply>The gull wheels above the jetty.</reply>" }], usage: { input: 2_000, cacheRead: 1_000, cacheWrite: 500, output: 200 } },
+        { pieces: [{ text: "<intent>Another exchange.</intent>" }, { text: "<reply>Another wave breaks on the rocks.</reply>" }], usage: { input: 2_500, cacheRead: 1_500, cacheWrite: 0, output: 150 } },
+      ],
+    });
+    beds.push(b);
+
+    b.host.send(CHAT, "Look out over the jetty.");
+    const gen1 = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET });
+    const turn1 = await settledTurn(b, gen1.generationId!);
+
+    // Compare against the harness's own total from `run_ended`.
+    const detail1 = await b.page<TurnDetail>("GET", `/api/v1/chats/${CHAT}/turns/${turn1.id}`);
+    const use1 = await b.page<ApiRoutes["GET /api/v1/chats/:chat/turns/:turn/use"]["reply"]>("GET", `/api/v1/chats/${CHAT}/turns/${turn1.id}/use`);
+    const harnessEnd = detail1.body.trace.find((r) => r.event.kind === "run_ended");
+    if (harnessEnd === undefined || harnessEnd.event.kind !== "run_ended") throw new Error("expected run_ended record");
+    const harnessTotal = harnessEnd.event.outcome.usage.cost?.total;
+    expect(harnessTotal).toBeDefined();
+    expect(harnessTotal!).toBeGreaterThan(0);
+    expect(detail1.body.usage.cost?.total).toBeCloseTo(harnessTotal!, 10);
+    expect(use1.body.spent.cost.total).toBeCloseTo(harnessTotal!, 10);
+    expect(use1.body.spent.weighted).toBeGreaterThan(0);
+
+    // Swipe into a second turn on the same message; first turn moves off path yet keeps its cost and weighted tokens.
+    const gen2 = await b.host.generate({ chat: CHAT, connection: CONNECTION, preset: PRESET, type: "swipe" });
+    await settledTurn(b, gen2.generationId!);
+
+    const swipedDetail = await b.page<TurnDetail>("GET", `/api/v1/chats/${CHAT}/turns/${turn1.id}`);
+    const swipedUse = await b.page<ApiRoutes["GET /api/v1/chats/:chat/turns/:turn/use"]["reply"]>("GET", `/api/v1/chats/${CHAT}/turns/${turn1.id}/use`);
+    expect(swipedDetail.body.onPath).toBe(false);
+    expect(swipedDetail.body.usage.cost?.total).toBeCloseTo(harnessTotal!, 10);
+    expect(swipedUse.body.spent.cost.total).toBeCloseTo(harnessTotal!, 10);
+    expect(swipedUse.body.spent.weighted).toBe(use1.body.spent.weighted);
   });
 });

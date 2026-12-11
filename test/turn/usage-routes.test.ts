@@ -10,7 +10,7 @@ import { afterEach, expect, test } from "bun:test";
 import { RouteError } from "../../src/app";
 import { JoinedTurnError } from "../../src/store";
 import { kvStore } from "../../src/turn";
-import { AUTHOR, before, CHAT, CLERK_1, GM, GM_1, JOB, jobRecord, jobScope, LEAD_1, LEAD_2, recorder, RUN, SCOPE, SESSION, sum, T0, TURN, turnRecords, USER, type UsagePages, usagePages } from "./usage-rig";
+import { answered, AUTHOR, before, calling, CHAT, CLERK_1, ended, GM, GM_1, JOB, jobRecord, jobScope, LEAD_1, LEAD_2, recorder, RUN, SCOPE, SESSION, spent, started, sum, T0, TURN, turnRecords, USER, type UsagePages, usagePages } from "./usage-rig";
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -33,6 +33,22 @@ async function page(): Promise<UsagePages> {
   return p;
 }
 
+const NO_COST = ({ unpricedCalls = 0, preBuildCalls = 0 }: { unpricedCalls?: number; preBuildCalls?: number } = {}) => ({
+  total: null,
+  uncached: null,
+  cached: null,
+  input: 0,
+  output: 0,
+  cacheRead: 0,
+  cacheWrite: 0,
+  billed: { calls: 0, total: 0 },
+  reckoned: { calls: 0, total: 0 },
+  pricedCalls: 0,
+  unpricedCalls,
+  preBuildCalls,
+  cutShortCalls: 0,
+});
+
 test("a turn's use is its agents, each with what it was handed and its calls by part, and the job its run started beside it with its own use", async () => {
   const p = await page();
   await p.played({ id: "r-ferry", turn: TURN, received: T0 - 500, traceRun: RUN });
@@ -44,7 +60,7 @@ test("a turn's use is its agents, each with what it was handed and its calls by 
   expect(use.turn).toBe(TURN);
   // The turn's own runs: the Author's two calls and the GM's one. The job's call is its own. Weighed as shipped: the Author's
   // 18,700 and 5,570 (its cache written for the long lifetime, at 2), and the GM's 7,000.
-  expect(use.spent).toEqual({ calls: 3, input: 22_800, cacheRead: 8_200, cacheWrite: 9_100, cacheWriteLong: 9_100, output: 1_350, reasoning: 120, weighted: 31_270 });
+  expect(use.spent).toEqual({ calls: 3, input: 22_800, cacheRead: 8_200, cacheWrite: 9_100, cacheWriteLong: 9_100, output: 1_350, reasoning: 120, imageOutput: 0, weighted: 31_270, cost: NO_COST({ unpricedCalls: 3 }) });
   expect(use.weights).toEqual({ cacheRead: 0.1, cacheWrite: 1.25, cacheWriteLong: 2, output: 5, connections: [] });
   expect(use.agents.map((a) => [a.definition, a.run, a.spent.calls, a.spent.input, a.calls.map((c) => c.n)])).toEqual([
     ["author", RUN, 2, 18_800, [1, 2]],
@@ -76,6 +92,13 @@ test("a turn's use is its agents, each with what it was handed and its calls by 
     cacheWrite: 8_200,
     output: 300,
     reasoning: 120,
+    imageOutput: 0,
+    cost: null,
+    costKnown: true,
+    partsSpent: null,
+    answerCost: null,
+    cutShort: false,
+    estimated: null,
     weighted: 18_700,
     parts: [
       { part: "opening", chars: 6_000, tokens: 1_500 },
@@ -96,7 +119,7 @@ test("a turn's use is its agents, each with what it was handed and its calls by 
     {
       id: JOB,
       job: { id: JOB, agent: "historian", brief: "Tally the tide tables.", state: "done", scope: jobScope(JOB), startedBy: AUTHOR, started: T0 + 6_100, ended: T0 + 9_612, usage: CLERK_1 },
-      spent: { calls: 1, input: 2_500, cacheRead: 0, cacheWrite: 0, cacheWriteLong: 0, output: 800, reasoning: 0, weighted: 6_500 },
+      spent: { calls: 1, input: 2_500, cacheRead: 0, cacheWrite: 0, cacheWriteLong: 0, output: 800, reasoning: 0, imageOutput: 0, weighted: 6_500, cost: NO_COST({ unpricedCalls: 1 }) },
       agents: [expect.objectContaining({ run: JOB, definition: "historian", sent: [], calls: [expect.objectContaining({ n: 1, operation: "job", input: 2_500, output: 800 })] })],
     },
   ]);
@@ -139,7 +162,7 @@ test("a span is summed in all and by operation, by part, by definition, by chat 
   // The newest turn: its runs' calls and its job's.
   const newest = await p.span({ turns: 1 });
   expect(newest).toMatchObject({ turns: 1, from: T0 + 5 * HOUR - 500, to: null, withParts: 4 });
-  expect(newest.total).toEqual({ calls: 4, input: 25_300, cacheRead: 8_200, cacheWrite: 9_100, cacheWriteLong: 9_100, output: 2_150, reasoning: 120, weighted: 37_770 });
+  expect(newest.total).toEqual({ calls: 4, input: 25_300, cacheRead: 8_200, cacheWrite: 9_100, cacheWriteLong: 9_100, output: 2_150, reasoning: 120, imageOutput: 0, weighted: 37_770, cost: NO_COST({ unpricedCalls: 4 }) });
   expect(newest.byOperation.map((o) => [o.operation, o.spent.calls, o.spent.input, o.spent.output, o.spent.weighted])).toEqual([
     ["lead", 2, 18_800, 750, 24_270],
     ["sub", 1, 4_000, 600, 7_000],
@@ -221,7 +244,7 @@ test("what was played before the rows were kept is read in from the kept traces 
   // The old turn's use: its calls with their totals, no parts, and no word of what they were for; its job beside it.
   const old = await p.use("turn-old");
   // Its trace told nothing of the cache, so what was written to it is weighed as written for the short lifetime.
-  expect(old.spent).toEqual({ calls: 3, input: 22_800, cacheRead: 8_200, cacheWrite: 9_100, cacheWriteLong: 0, output: 1_350, reasoning: 120, weighted: 24_445 });
+  expect(old.spent).toEqual({ calls: 3, input: 22_800, cacheRead: 8_200, cacheWrite: 9_100, cacheWriteLong: 0, output: 1_350, reasoning: 120, imageOutput: 0, weighted: 24_445, cost: NO_COST({ preBuildCalls: 3 }) });
   expect(old.agents.flatMap((a) => a.calls.map((c) => [a.definition, c.n, c.input, c.output, c.operation, c.parts, c.cache]))).toEqual([
     ["author", 1, 9_000, 300, null, null, null],
     ["author", 2, 9_800, 450, null, null, null],
@@ -287,4 +310,55 @@ test("what an agent did to its own window is read from the trace its turn's fold
   expect(without.spent).toEqual(use.spent);
   expect(without.agents.map((a) => a.window)).toEqual([[], []]);
   expect(p.b.logged.map((l) => [l.message, l.fields?.turn])).toEqual([["A kept trace could not be read for what its agents did to their windows.", TURN]]);
+});
+
+test("usage and turn routes return cached vs uncached cost, provider-billed vs reckoned sums, part costs, embeddings, and pre-build usage markers", async () => {
+  const p = await page();
+  await p.played({ id: "r-ferry", turn: TURN, received: T0 - 500, traceRun: RUN });
+  // Swiped turn (not on path in store) whose calls/costs still stay available.
+  await p.played({ id: "r-swiped", turn: "turn-swiped", received: T0 + 1_000, traceRun: "run-swiped" });
+
+  const turn = recorder(RUN, SCOPE, T0);
+  const swiped = recorder("run-swiped", { ...SCOPE, turn: "turn-swiped" }, T0 + 1_000);
+  const c1 = spent(5_000, 2_000, 1_000, 300, undefined, { cost: { input: 0.004, cacheRead: 0.0006, cacheWrite: 0.00375, output: 0.0045, total: 0.01285 } });
+  const c2 = spent(2_000, 0, 0, 100, undefined, { cost: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, total: 0.015, totalFromProvider: true, billed: 1 } });
+  const c3 = spent(1_500, 500, 0, 120, undefined, { cost: { input: 0.001, cacheRead: 0.00015, cacheWrite: 0, output: 0.0018, total: 0.00295 } });
+
+  for (const r of [
+    turn(AUTHOR, 0, { kind: "run_started", run: "turn", turn: "new", lead: "author" }),
+    turn(AUTHOR, 1, started("author", { operation: "lead" })),
+    turn(AUTHOR, 10, calling(1, { parts: [{ part: "opening", chars: 2_000, tokens: 500 }] })),
+    turn(AUTHOR, 1_010, answered(1, c1, 1_000, { parts: [{ part: "opening", tokens: 5_000, cacheRead: 2_000, cacheWrite: 1_000, cost: 0.00835 }], answerCost: 0.0045 })),
+    turn(AUTHOR, 1_020, calling(2)),
+    turn(AUTHOR, 2_020, answered(2, c2, 1_000)),
+    turn(AUTHOR, 2_021, ended(sum(c1, c2))),
+    turn(AUTHOR, 2_022, { kind: "run_ended", outcome: { status: "released", released: true, usage: sum(c1, c2) } }),
+    swiped(AUTHOR, 0, { kind: "run_started", run: "turn", turn: "swipe", lead: "author" }),
+    swiped(AUTHOR, 1, started("author", { operation: "lead" })),
+    swiped(AUTHOR, 10, calling(1)),
+    swiped(AUTHOR, 510, answered(1, c3, 500)),
+    swiped(AUTHOR, 511, ended(c3)),
+    swiped(AUTHOR, 512, { kind: "run_ended", outcome: { status: "released", released: true, usage: c3 } }),
+  ]) p.b.calls.record(r);
+
+  p.embeddings = { calls: 4, input: 10_000, cacheRead: 0, cacheWrite: 0, output: 0, cost: { input: 0.0002, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.0002 } };
+
+  const turnUse = await p.use(TURN);
+  expect(turnUse.spent.cost.total).toBeCloseTo(0.02785, 10);
+  expect(turnUse.spent.cost.cached).toBeCloseTo(0.00435, 10);
+  expect(turnUse.spent.cost.uncached).toBeCloseTo(0.0235, 10);
+  expect(turnUse.spent.cost.billed).toEqual({ calls: 1, total: 0.015 });
+  expect(turnUse.spent.cost.reckoned.calls).toBe(1);
+  expect(turnUse.spent.cost.reckoned.total).toBeCloseTo(0.01285, 10);
+
+  const swipedUse = await p.use("turn-swiped");
+  expect(swipedUse.spent.cost.total).toBeCloseTo(0.00295, 10);
+  expect(swipedUse.spent.weighted).toBe(1_500 - 500 + 50 + 600);
+
+  const span = await p.span({ turns: 5 });
+  expect(span.total.cost.total).toBeCloseTo(0.0308, 10);
+  expect(span.total.cost.billed).toEqual({ calls: 1, total: 0.015 });
+  expect(span.answerCost).toEqual({ calls: 1, total: 0.0045 });
+  expect(span.byPart.find((part) => part.part === "opening")?.cost).toBeCloseTo(0.00835, 10);
+  expect(span.embeddings).toEqual(p.embeddings);
 });

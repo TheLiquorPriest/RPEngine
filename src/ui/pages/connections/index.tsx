@@ -13,6 +13,7 @@ import type { RpeClient } from "../../client";
 import type { PageEntry } from "../../page-entry";
 import { duration, errorWords, num } from "../../words";
 import { SettingName } from "../settings/names";
+import { PriceFields, priceFieldsFor, priceOverrideOf, PriceShown } from "./pricing";
 import { NO_SIGNIN, SignInPanel, type SignInShown, signInCalls, signInSteps } from "./signin";
 import { FORM_WORDS, formKey, NO_TAG_STATE, type ReplyForm, startedState, TagCheckShown, type TagCheckState } from "./tags";
 import { WebSearchSection } from "./web";
@@ -128,7 +129,13 @@ function limitsOf(field: ReadonlyMap<string, string>, model: string | null, was:
     const maxTokens = typed("maxTokens");
     // Whether it takes pictures is no field of the form: an entry's own stays as it was.
     const pictures = own[model]?.pictures;
-    const entry: ModelLimitsEntry = { ...(pictures === undefined ? {} : { pictures }), ...(contextWindow === undefined ? {} : { contextWindow }), ...(maxTokens === undefined ? {} : { maxTokens }) };
+    const cost = priceOverrideOf(field);
+    const entry: ModelLimitsEntry = {
+      ...(pictures === undefined ? {} : { pictures }),
+      ...(contextWindow === undefined ? {} : { contextWindow }),
+      ...(maxTokens === undefined ? {} : { maxTokens }),
+      ...(cost === undefined ? {} : { cost }),
+    };
     for (const part of MEDIA) {
       const said = field.get(part);
       if (said === "yes" || said === "no") entry[part] = said === "yes";
@@ -140,10 +147,10 @@ function limitsOf(field: ReadonlyMap<string, string>, model: string | null, was:
 }
 
 /** The model fields' values for `model`: the user's own entry for it on the connection, else empty (for audio and video, not said). */
-export function limitFieldsFor(was: ConnectionShown | null, model: string): { contextWindow: string; maxTokens: string; audio: string; video: string } {
+export function limitFieldsFor(was: ConnectionShown | null, model: string): { contextWindow: string; maxTokens: string; audio: string; video: string; costInput: string; costOutput: string; costCacheRead: string; costCacheWrite: string } {
   const entry = model === "" ? undefined : was?.limits?.[model];
   const said = (takes: boolean | undefined): string => (takes === undefined ? "" : takes ? "yes" : "no");
-  return { contextWindow: String(entry?.contextWindow ?? ""), maxTokens: String(entry?.maxTokens ?? ""), audio: said(entry?.audio), video: said(entry?.video) };
+  return { contextWindow: String(entry?.contextWindow ?? ""), maxTokens: String(entry?.maxTokens ?? ""), audio: said(entry?.audio), video: said(entry?.video), ...priceFieldsFor(was, model) };
 }
 
 /** The form that adds a connection (`was` null) or changes one. Its key field starts empty: RPE never sends a key back. `fill` starts the limit fields with figures a test found, for the player to save or not. */
@@ -275,10 +282,10 @@ function ConnectionForm(props: { was: ConnectionShown | null; action: Extract<Co
             autoComplete="off"
             spellcheck={false}
             onInput={(event) => {
-              // The limit fields are for the model named here: another model's figures are not carried over to it.
+              // The limit and pricing fields are for the model named here: another model's figures are not carried over to it.
               const input = event.currentTarget;
               const fields = limitFieldsFor(was, input.value.trim());
-              for (const name of ["contextWindow", "maxTokens", ...MEDIA] as const) {
+              for (const name of ["contextWindow", "maxTokens", ...MEDIA, "costInput", "costOutput", "costCacheRead", "costCacheWrite"] as const) {
                 const field = input.form?.elements.namedItem(name) as HTMLInputElement | HTMLSelectElement | null | undefined;
                 if (field != null) field.value = fields[name];
               }
@@ -375,6 +382,7 @@ function ConnectionForm(props: { was: ConnectionShown | null; action: Extract<Co
           </label>
         ))}
         {fill === undefined ? null : <p class="rpe-meta" data-filled="true">The two limits are filled in from the test. Save to take them as this connection's own; nothing is written until you do.</p>}
+        <PriceFields start={start} activeCost={was?.limitsInForce?.cost ?? null} />
         {chosenAuth === "key" ? (
           <>
             <label class="lre-field">
@@ -479,6 +487,7 @@ function TestShown(props: { test: ConnectionTestShown; view: ConnectionShown; on
   return (
     <div class="lre-stack">
       <p class="rpe-line" data-tested="ok">{`It answered in ${duration(tested.ms)}, as ${tested.model}. ${limitsWords(tested.limits, tested.limitsProblem ?? null)}.`}</p>
+      <PriceShown cost={tested.limits?.cost} problem={tested.limitsProblem ?? null} />
       {other ? (
         <div class="lre-inline rpe-wrap" data-offer="limits">
           <span class="rpe-meta">{`The provider answered as ${tested.model}, not ${view.model}, so RPH does not use these figures for this connection unless you take them as its own.`}</span>
@@ -536,6 +545,7 @@ function ConnectionRow(props: { view: ConnectionShown; offer: ProviderOffer | nu
         {view.key?.waiting === true ? <KeyHeld view={view} /> : null}
         {view.auth === "signin" ? <SignInPanel name={view.name} shown={signIn.shown ?? NO_SIGNIN} onStart={() => signIn.start(view.id)} onCode={(code) => signIn.code(view.id, code)} onFinish={(code) => signIn.finish(view.id, code)} onCancel={() => signIn.cancel(view.id)} onOut={() => signIn.out(view.id)} /> : null}
         <p class="rpe-meta" data-limits={view.id}>{`${limitsWords(view.limitsInForce, view.limitsProblem ?? null)}.`}</p>
+        <PriceShown id={view.id} cost={view.limitsInForce?.cost} problem={view.limitsProblem ?? null} />
         {action.kind === "remove" && action.id === view.id ? (
           <div class="lre-inline rpe-wrap">
             <span>Remove {view.name}?</span>

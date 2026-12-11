@@ -21,7 +21,8 @@ import { answeringRun, statusWords, TURN_KIND_WORDS, whyEnded } from "../../trac
 import { GONE_ON_WORDS } from "./parts";
 import { latestOf, liveTurn } from "../../turn-model";
 import { useUiSetting } from "../../ui-settings";
-import { counted, duration, errorWords, num, tokenWords, when } from "../../words";
+import { addUsage } from "../../live-model";
+import { counted, duration, errorWords, num, tokenWords, usageCostWords, when } from "../../words";
 import type { PageEntry } from "../../page-entry";
 import { type JobsReader, type JobsShown, JobsView, NO_JOBS, readJobs } from "../jobs";
 import { callsOf } from "../run-usage";
@@ -75,18 +76,13 @@ export function weighsWords(turn: Pick<TurnRow, "weighted">, ofAll = true): stri
 export function jobsWords(turn: Pick<TurnRow, "jobs" | "weighted">): string | null {
   const { jobs, weighted } = turn;
   if (jobs.length === 0) return null;
-  const all: Usage = { calls: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
-  for (const job of jobs) {
-    all.calls += job.usage.calls;
-    all.input += job.usage.input;
-    all.cacheRead += job.usage.cacheRead;
-    all.cacheWrite += job.usage.cacheWrite;
-    all.output += job.usage.output;
-  }
+  let all: Usage = { calls: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
+  for (const job of jobs) all = addUsage(all, job.usage);
   const going = jobs.filter((job) => job.ended === undefined).length;
   const weighed = weighted === null ? [] : jobs.flatMap((job) => weighted.jobs[job.id] ?? []);
   const weighs = weighed.length === 0 ? "" : ` · ${jobs.length === 1 ? "weighs" : "weigh"} ${num(weighed.reduce((sum, each) => sum + each, 0))}`;
-  return `${jobs.length === 1 ? "The job" : `The ${num(jobs.length)} jobs`} it started${going === 0 ? "" : `, ${going === jobs.length ? "not ended yet" : `${num(going)} not ended yet`}`}: ${counted(all.calls, "call")} · ${tokenWords(all)}${weighs}`;
+  const money = all.calls > 0 || all.cost !== undefined ? ` · ${usageCostWords(all)}` : "";
+  return `${jobs.length === 1 ? "The job" : `The ${num(jobs.length)} jobs`} it started${going === 0 ? "" : `, ${going === jobs.length ? "not ended yet" : `${num(going)} not ended yet`}`}: ${counted(all.calls, "call")} · ${tokenWords(all)}${weighs}${money}`;
 }
 
 function TurnLine(props: { turn: TurnRow; carried?: CarriedRow | undefined; revision?: RevisionShown | undefined; onOpen: () => void }) {
@@ -112,6 +108,7 @@ function TurnLine(props: { turn: TurnRow; carried?: CarriedRow | undefined; revi
               {end === null ? "" : `${duration(end - turn.timings.received)} · `}
               {counted(own.calls, "call")} · {tokenWords(own)}
               {later.length === 0 ? weighsWords(turn, turn.runs.length <= 1) : ""}
+              {own.calls > 0 || own.cost !== undefined ? ` · ${usageCostWords(own, { preBuild: head?.preBuildUsage ?? turn.preBuildUsage })}` : ""}
             </span>
             {later.map((run) => (
               <span key={run.nth} class="lre-listrow-sub lre-num" data-later-run={run.nth}>
@@ -120,7 +117,7 @@ function TurnLine(props: { turn: TurnRow; carried?: CarriedRow | undefined; revi
             ))}
             {later.length === 0 ? null : (
               <span class="lre-listrow-sub lre-num" data-turn-total>
-                {`In all, every run: ${counted(turn.usage.calls, "call")} · ${tokenWords(turn.usage)}${weighsWords(turn)}`}
+                {`In all, every run: ${counted(turn.usage.calls, "call")} · ${tokenWords(turn.usage)}${weighsWords(turn)}${turn.usage.calls > 0 || turn.usage.cost !== undefined ? ` · ${usageCostWords(turn.usage, { preBuild: turn.preBuildUsage })}` : ""}`}
               </span>
             )}
             {jobs === null ? null : (

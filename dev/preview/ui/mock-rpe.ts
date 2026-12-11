@@ -23,6 +23,7 @@
 import type { Server, ServerWebSocket, WebSocketHandler } from "bun";
 import type { ConnectionView, ModelLimit, ProviderOffer, TraceDelta, TraceRecord } from "rp-harness/contract";
 import type { ConnectionShown, ExtensionStatusReply, LiveEvent, ReplyPiece, RunShown, SaveConnection, TurnReply } from "../../../src/shared/api";
+import { addUsage, emptyUsage } from "../../../src/shared/usage-sum";
 import { buildAnswer, buildControl } from "./mock-build";
 import { CHATS, CONTINUED, earlierTurn, EARLIER, RECORDED, RUN, summaryOf, T0, turnOf, worldAt } from "../../../test/ui/recorded";
 import { READ_IN, turnUse, usageSpan, withUse } from "../../../test/ui/usage-recorded";
@@ -153,7 +154,8 @@ function playedTurn(p: Playing, from = 1): TurnReply {
   });
   const latest = turnOf(p.events.slice(p.starts.at(-1) ?? 0), { run: p.run, chat: p.chat, received: p.received });
   const records = p.events.filter((e) => e.kind === "trace").map((e) => e.data as unknown as TraceRecord);
-  const usage = runs.map((r) => r.usage).reduce((a, b) => ({ calls: a.calls + b.calls, input: a.input + b.input, cacheRead: a.cacheRead + b.cacheRead, cacheWrite: a.cacheWrite + b.cacheWrite, output: a.output + b.output }));
+  const usage = emptyUsage();
+  for (const r of runs) addUsage(usage, r.usage);
   return { ...latest, kind: p.starts.length > 1 ? "continue" : latest.kind, usage, trace: records.filter((r) => r.seq >= from), runs };
 }
 

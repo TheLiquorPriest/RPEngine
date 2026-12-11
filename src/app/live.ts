@@ -69,7 +69,7 @@ export const agentRef = shape.named(
     tier: opt(T, "Its definition's tier, as its header names it."),
   }),
 );
-const usageCost = shape.named(
+export const usageCost = shape.named(
   "UsageCost",
   "What model calls cost, in US dollars: tokens sent fresh, written, read from and written to the cache, their total, whether every call was billed by its provider, how many were billed, and how many had no price.",
   shape.object({
@@ -353,7 +353,7 @@ export const requestPart = shape.named(
   "One part of a model call's request, in characters and in tokens by RPH's own estimate. Its name says which: for the prompt, the kind of the slice its text is in; for the briefing, its block; for an item given, the item; for tool calls and results, the tool.",
   shape.object({ part: requestPartKind, name: opt(T), chars: N, tokens: N }),
 );
-const partSpend = shape.named(
+export const partSpend = shape.named(
   "PartSpend",
   "One part of a model call's request as its provider counted it: total sent, read from cache, written to cache, and its share of the call's cost.",
   shape.object({ part: requestPartKind, name: opt(T), tokens: N, cacheRead: N, cacheWrite: N, cost: opt(N) }),
