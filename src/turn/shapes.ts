@@ -655,25 +655,76 @@ const ledgerTrial = shape.named(
   }),
 );
 
+const ledgerImprovised = shape.named(
+  "LedgerImprovised",
+  "One improvised change recorded during a turn, with who made it, what stood near, and its box (ready for 4.67).",
+  shape.object({ id: N, op: T, lane: T, what: T, who: T, near: nullable(T), box: nullable(T) }),
+);
+
+const ledgerSaidToPerson = shape.named(
+  "LedgerSaidToPerson",
+  "One line said by a lane to a person during a turn.",
+  shape.object({ personKey: T, personName: T, characterId: opt(T), fromKey: T, fromName: T, text: T, at: N }),
+);
+
+const ledgerObjection = shape.named(
+  "LedgerObjection",
+  "A person's objection to what was settled for them (seam for 4.73).",
+  shape.object({ who: T, characterId: opt(T), words: T }),
+);
+
+const ledgerLandedOtherwise = shape.named(
+  "LedgerLandedOtherwise",
+  "What a person was told had landed otherwise than they played it (seam for 4.72).",
+  shape.object({ who: T, characterId: opt(T), what: T }),
+);
+
+const ledgerOverwrittenLater = shape.named(
+  "LedgerOverwrittenLater",
+  "A write that replaced a value a later turn had set (seam for 4.72).",
+  shape.object({ who: T, turn: T, what: T }),
+);
+
+const ledgerFault = shape.named(
+  "LedgerFault",
+  "One engine fault line recorded via `friction` (seam for 4.70).",
+  shape.object({ surface: T, needed: T, doneInPlace: T, by: T }),
+);
+
+const ledgerNameEntry = shape.named(
+  "LedgerNameEntry",
+  "Pre-resolved display name and optional Cast sheet link for a session or agent key appearing on the ledger.",
+  shape.object({ displayName: T, characterId: opt(T), isUnderstudy: opt(shape.yesNo()) }),
+);
+
 export const turnLedgerReply = shape.named(
   "TurnLedgerReply",
-  "One turn's structured ledger alone, with no trace embedded (each piece's trace is read on demand by the piece): message, outline, pieces, deduplicated usage, inter-session speech, reply parts, hours, spots, owed items, promises read from the record, and named trials.",
+  "One turn's structured ledger alone, with no trace embedded (each piece's trace is read on demand by the piece): message, outline, pieces, deduplicated usage, inter-session speech, lane-to-person speech, reply parts, hours, spots, owed items, promises read from the record, named trials, improvised items, and seams for 4.70/4.72/4.73.",
   shape.object({
     turn: shape.turnId(),
     chat: T,
     state: ledgerTurnState,
     releasedAt: nullable(N),
+    wholeFiles: shape.list(T),
+    engineOff: shape.yesNo(),
     message: ledgerMessage,
     outline: ledgerOutline,
     pieces: shape.list(ledgerPiece),
     usage,
     said: shape.list(ledgerSpeech),
+    saidToPeople: shape.list(ledgerSaidToPerson),
     parts: shape.list(ledgerReplyPart),
     hours: shape.list(ledgerHour),
     spots: shape.list(ledgerSpot),
     owed: shape.list(ledgerOwedItem),
+    objections: shape.list(ledgerObjection),
     promises: shape.list(ledgerPromise),
     trials: shape.list(ledgerTrial),
+    improvised: shape.list(ledgerImprovised),
+    landedOtherwise: shape.list(ledgerLandedOtherwise),
+    overwrittenLater: shape.list(ledgerOverwrittenLater),
+    faults: shape.list(ledgerFault),
+    names: shape.record(ledgerNameEntry),
   }),
 );
 type TurnLedgerMirrored = Holds<Mutually<Infer<typeof turnLedgerReply>, TurnLedger>>;

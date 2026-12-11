@@ -89,11 +89,13 @@ describe("tool rights declarations and enforcement (4.63)", () => {
         });
       } else if (loreNames.has(tool.name) || reviseNames.has(tool.name)) {
         expect({ name: tool.name, right: tool.right }).toEqual({ name: tool.name, right: undefined });
+      } else if (TURN_READS.has(tool.name)) {
+        expect({ name: tool.name, right: tool.right }).toEqual({ name: tool.name, right: "sessions.read" });
       }
     }
 
-    // All expected area tools were produced for the chat.
-    for (const name of [...engineNames, ...storyNames, ...castNames, ...loreNames, ...reviseNames]) {
+    // All expected area tools + the six `turn-reads` tools were produced for the chat.
+    for (const name of [...engineNames, ...storyNames, ...castNames, ...loreNames, ...reviseNames, ...TURN_READS]) {
       expect(chatByName.has(name)).toBe(true);
     }
 
@@ -103,15 +105,16 @@ describe("tool rights declarations and enforcement (4.63)", () => {
     for (const tool of assistantOnly) {
       expect({ name: tool.name, right: tool.right }).toEqual({
         name: tool.name,
-        right: TURN_READS.has(tool.name) ? "sessions.read" : undefined,
+        right: undefined,
       });
     }
     for (const name of TURN_READS) {
-      expect(assistantOnly.find((t) => t.name === name)?.right).toBe("sessions.read");
+      expect(talkTools.find((t) => t.name === name)?.right).toBe("sessions.read");
+      expect(chatByName.get(name)?.right).toBe("sessions.read");
     }
 
     // Build no-chat job tools (world reads + world_propose) declare no right.
-    const buildTools = noChatTools.filter((t) => !assistantOnly.some((a) => a.name === t.name));
+    const buildTools = noChatTools.filter((t) => !assistantOnly.some((a) => a.name === t.name) && !TURN_READS.has(t.name));
     for (const tool of buildTools) {
       expect({ name: tool.name, right: tool.right }).toEqual({ name: tool.name, right: undefined });
     }

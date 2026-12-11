@@ -16,7 +16,9 @@ import { harnessSettings } from "../app/setting-list";
 import { SETTINGS as RPH_SETTINGS } from "rp-harness/helpers";
 import { closeOpenScene } from "../story";
 import type { UserStore } from "../store";
+import { listStandingSessions, previewHousekeeping, resolveStandingSession, runHousekeeping, tidyOneSession } from "./housekeeping";
 import type { Turns } from "./lane";
+import { ChatSessionNamer } from "./session-names";
 import { globalConfig } from "./settings";
 
 const T = shape.text();
@@ -54,7 +56,211 @@ type SessionMirrored = Holds<Exactly<Infer<typeof sessionBase>, SessionView>>;
 const sessionShown = shape.named(
   "SessionShown",
   "A session as the Sessions page shows it: a scene's, a sub-agent's run, a job's run, a talk thread, or a standing session of the chat (its root, keyed by what it plays); open or closed, the turn that closed it (for his own close, the chat's newest turn when he closed it), when it was closed and what closed it (you, a turn's scene change, RPE's own close, the end of its run or of its job), a compaction asked for that waits for its next turn, and, for a scene's, the id of the story record's scene it was opened for.",
-  shape.object({ ...sessionFields, scene: opt(T) }),
+  shape.object({
+    ...sessionFields,
+    scene: opt(T),
+    displayName: opt(T, "Human-readable name for a standing session: the played person's name, Your character's understudy, or the lane's canonical name."),
+    characterId: opt(T, "Cast character id for linking to the person's sheet."),
+    isUnderstudy: opt(shape.yesNo(), "True when this session plays the user's own character."),
+  }),
+);
+
+const heldWindowItemShown = shape.named(
+  "HeldWindowItemShown",
+  "One item held in a standing session's window, with its name, kind, description, token size, and state.",
+  shape.object({
+    name: T,
+    kind: T,
+    what: T,
+    tokens: N,
+    state: shape.oneOf("carried", "let_go", "at_hand"),
+    line: opt(N),
+    note: opt(T),
+  }),
+);
+
+const standingRoleShape = shape.oneOf("person", "head", "author");
+
+const standingSessionSummary = shape.named(
+  "StandingSessionSummary",
+  "One standing session of a chat for the Sessions page: human display name, sheet link, current activity, token size, tell threshold, largest items, and last tidy time.",
+  shape.object({
+    key: T,
+    session: T,
+    definition: T,
+    plays: opt(T),
+    displayName: T,
+    characterId: opt(T),
+    isUnderstudy: opt(shape.yesNo()),
+    role: standingRoleShape,
+    state: shape.oneOf("idle", "working", "waiting", "listening", "paused"),
+    atWork: shape.yesNo(),
+    doing: nullable(T),
+    tokens: N,
+    tellTokens: nullable(N),
+    largest: shape.list(shape.object({ name: T, kind: T, what: T, tokens: N, state: shape.oneOf("carried", "let_go", "at_hand") })),
+    lastTidyAt: nullable(N),
+    stretches: N,
+    waiting: shape.object({ words: N, payloads: N }),
+  }),
+);
+
+const standingSessionsReply = shape.named(
+  "StandingSessionsReply",
+  "The chat's standing sessions ordered people first, then heads, the Author last.",
+  shape.object({ sessions: shape.list(standingSessionSummary) }),
+);
+
+const standingHoldingReply = shape.named(
+  "StandingHoldingReply",
+  "What one standing session currently holds in its window, largest first.",
+  shape.object({
+    key: T,
+    displayName: T,
+    characterId: opt(T),
+    isUnderstudy: opt(shape.yesNo()),
+    tokens: N,
+    count: N,
+    tellTokens: opt(N),
+    atWork: shape.yesNo(),
+    on: opt(T),
+    lastTidyAt: opt(N),
+    items: shape.list(heldWindowItemShown),
+  }),
+);
+
+const sessionSayAsk = shape.named("SessionSayAsk", "The user's word to one standing session.", shape.object({ text: shape.text({ blank: false }), wake: opt(shape.yesNo()), urgent: opt(shape.yesNo()) }));
+const sessionSayReply = shape.named(
+  "SessionSayReply",
+  "What became of the user's word to a standing session.",
+  shape.object({ key: T, displayName: T, became: nullable(shape.oneOf("at-work", "inbox", "woken", "window")) }),
+);
+
+const sessionTidyAsk = shape.named(
+  "SessionTidyAsk",
+  "Ask a standing session to put itself in order (ask or hand), or preview what it would do.",
+  shape.object({ how: opt(shape.oneOf("ask", "hand")), preview: opt(shape.yesNo()) }),
+);
+const sessionTidyReply = shape.named(
+  "SessionTidyReply",
+  "Preview or result of putting one standing session in order.",
+  shape.object({
+    preview: shape.yesNo(),
+    how: shape.oneOf("ask", "hand"),
+    key: T,
+    displayName: T,
+    role: standingRoleShape,
+    tokens: opt(N),
+    tellTokens: opt(nullable(N)),
+    largest: opt(shape.list(shape.object({ name: T, what: T, tokens: N }))),
+    handItems: opt(shape.list(T)),
+    handPieces: opt(shape.list(T)),
+    handTokens: opt(N),
+    handMode: opt(shape.oneOf("let_go", "handoff", "none")),
+    calls: opt(N),
+    estimatedTokens: opt(N),
+    action: opt(shape.oneOf("let_go", "handoff", "tidy", "none")),
+    names: opt(shape.list(T)),
+    became: opt(nullable(shape.oneOf("at-work", "inbox", "woken", "window"))),
+    purpose: opt(shape.literal("tidy")),
+  }),
+);
+
+const sessionLetGoAsk = shape.named(
+  "SessionLetGoAsk",
+  "Let named items of a standing session's window go, or hand off to a fresh window with a note (zero model calls).",
+  shape.object({ names: opt(shape.list(T)), handoff: opt(shape.yesNo()), note: opt(T), why: opt(T) }),
+);
+const sessionLetGoReply = shape.named(
+  "SessionLetGoReply",
+  "Outcome of letting items go or handing off a standing session's window.",
+  shape.object({
+    ok: shape.yesNo(),
+    key: T,
+    displayName: T,
+    action: shape.oneOf("let_go", "handoff"),
+    names: opt(shape.list(T)),
+    kept: opt(shape.list(T)),
+    tokens: opt(N),
+    why: opt(T),
+    name: opt(T),
+  }),
+);
+
+const sessionPauseAsk = shape.named("SessionPauseAsk", "Pause a standing session, or let it go on (`go: true`).", shape.object({ go: opt(shape.yesNo()) }));
+const sessionControlReply = shape.named(
+  "SessionControlReply",
+  "Outcome of pausing, resuming, or stopping a standing session.",
+  shape.object({ key: T, displayName: T, done: shape.yesNo() }),
+);
+
+const housekeepingPlanRow = shape.named(
+  "HousekeepingPlanRow",
+  "What Housekeeping now sees and would do for one standing session.",
+  shape.object({
+    key: T,
+    displayName: T,
+    characterId: opt(T),
+    isUnderstudy: opt(shape.yesNo()),
+    role: standingRoleShape,
+    tokens: N,
+    tellTokens: nullable(N),
+    largest: shape.list(shape.object({ name: T, what: T, tokens: N })),
+    handItems: shape.list(T),
+    handPieces: shape.list(T),
+    handTokens: N,
+    handMode: shape.oneOf("let_go", "handoff", "none"),
+    askCalls: N,
+    askTokens: N,
+  }),
+);
+
+const housekeepingPreviewReply = shape.named(
+  "HousekeepingPreviewReply",
+  "Preview of Housekeeping now across every standing session of a chat, ordered people first, then heads, the Author last.",
+  shape.object({
+    totalSessions: N,
+    totalTokens: N,
+    afterUpdate: shape.yesNo(),
+    askEstimate: shape.object({ calls: N, tokens: N }),
+    sessions: shape.list(housekeepingPlanRow),
+  }),
+);
+
+const housekeepingAsk = shape.named(
+  "HousekeepingAsk",
+  "Run or preview Housekeeping now for the chat: by hand (default, zero model calls) or by each session (for: tidy).",
+  shape.object({ how: opt(shape.oneOf("hand", "ask")), preview: opt(shape.yesNo()) }),
+);
+
+const housekeepingResultRow = shape.named(
+  "HousekeepingResultRow",
+  "Outcome of Housekeeping now for one standing session.",
+  shape.object({
+    key: T,
+    displayName: T,
+    role: standingRoleShape,
+    action: shape.oneOf("let_go", "handoff", "tidy", "none"),
+    names: opt(shape.list(T)),
+    tokens: opt(N),
+    became: opt(nullable(shape.oneOf("at-work", "inbox", "woken", "window"))),
+    purpose: opt(shape.literal("tidy")),
+  }),
+);
+
+const housekeepingReply = shape.named(
+  "HousekeepingReply",
+  "Preview or execution result of Housekeeping now for a chat.",
+  shape.object({
+    how: shape.oneOf("hand", "ask"),
+    preview: shape.yesNo(),
+    afterUpdate: shape.yesNo(),
+    totalSessions: N,
+    totalTokens: N,
+    askEstimate: opt(shape.object({ calls: N, tokens: N })),
+    sessions: opt(shape.list(housekeepingPlanRow)),
+    results: opt(shape.list(housekeepingResultRow)),
+  }),
 );
 
 const compactionShown = shape.named(
@@ -207,10 +413,21 @@ export function sessionOps(deps: SessionRoutesDeps) {
       throw new RouteError(409, error instanceof Error ? error.message : String(error));
     }
   };
-  /** A session as the page shows it: RPH's view (for a closed one, what closed it and when, as RPH says), and for a scene's session the id of the scene it was opened for. */
-  const shown = (user: string, view: SessionView): Infer<typeof sessionShown> => {
+  /** A session as the page shows it: RPH's view (for a closed one, what closed it and when, as RPH says), for a scene's session the id of the scene it was opened for, and for a standing session its human display name and sheet link. */
+  const shown = (user: string, view: SessionView, namer?: ChatSessionNamer): Infer<typeof sessionShown> => {
     const scene = view.kind === "scene" ? turns.store.user(user).session(view.id)?.scene : undefined;
-    return { ...view, ...(scene === undefined || scene === "" ? {} : { scene }) };
+    const standingName = view.kind === "standing" ? (namer ?? new ChatSessionNamer(turns.store, user, view.chat)).resolve({ key: view.key ?? null, definition: view.agent ?? null }) : undefined;
+    return {
+      ...view,
+      ...(scene === undefined || scene === "" ? {} : { scene }),
+      ...(standingName === undefined
+        ? {}
+        : {
+            displayName: standingName.displayName,
+            ...(standingName.characterId !== undefined ? { characterId: standingName.characterId } : {}),
+            ...(standingName.isUnderstudy === true ? { isUnderstudy: true } : {}),
+          }),
+    };
   };
   /** The page size the turns of a session are listed in: RPH's `sessions.page`, at the global level. */
   const pageDef = harnessSettings().find((s) => s.key === "sessions.page");
@@ -222,7 +439,90 @@ export function sessionOps(deps: SessionRoutesDeps) {
     /** A chat's sessions in the order they were opened, a page at a time. */
     async list(user: string, chat: string, ask: { after?: string | undefined; limit?: number | undefined }) {
       const page = await sessions.list(user, chat, { ...(ask.after === undefined ? {} : { after: ask.after }), ...(ask.limit === undefined ? {} : { limit: ask.limit }) });
-      return { items: page.sessions.map((s) => shown(user, s)), next: page.next ?? null };
+      const namer = page.sessions.some((s) => s.kind === "standing") ? new ChatSessionNamer(turns.store, user, chat) : undefined;
+      return { items: page.sessions.map((s) => shown(user, s, namer)), next: page.next ?? null };
+    },
+    /** Standing sessions of a chat with display names, sheet links, window sizes, largest items, and last tidy times (ordered people -> heads -> Author). */
+    async standing(user: string, chat: string) {
+      return { sessions: await listStandingSessions(turns, user, chat) };
+    },
+    /** What one standing session holds in its window, largest first. */
+    async holding(user: string, chat: string, sessionRef: string) {
+      const { view, resolved } = await resolveStandingSession(turns, user, chat, sessionRef);
+      const held = await sessions.holding(user, chat, view.key);
+      return {
+        key: view.key,
+        displayName: resolved.displayName,
+        ...(resolved.characterId !== undefined ? { characterId: resolved.characterId } : {}),
+        ...(resolved.isUnderstudy === true ? { isUnderstudy: true } : {}),
+        tokens: held?.tokens ?? 0,
+        count: held?.count ?? 0,
+        ...(held?.tellTokens !== undefined ? { tellTokens: held.tellTokens } : {}),
+        atWork: held?.atWork ?? false,
+        ...(held?.on !== undefined ? { on: held.on } : {}),
+        ...(held?.lastTidyAt !== undefined ? { lastTidyAt: held.lastTidyAt } : {}),
+        items: held?.items ?? [],
+      };
+    },
+    /** Says the user's word to one standing session of the chat. */
+    async say(user: string, chat: string, sessionRef: string, text: string, options: { wake?: boolean; urgent?: boolean } = {}) {
+      const words = text.trim();
+      if (words === "") throw new RouteError(400, "Say something to the session: text cannot be empty.");
+      const { view, resolved } = await resolveStandingSession(turns, user, chat, sessionRef);
+      const became = await turns.harness.live.tell(user, chat, `@${view.key}`, words, { wake: options.wake === true, ...(options.urgent === true ? { urgent: true } : {}) });
+      return { key: view.key, displayName: resolved.displayName, became: became === false ? null : became };
+    },
+    /** Puts one standing session in order (by ask or by hand), or previews what it would do. */
+    async tidy(user: string, chat: string, sessionRef: string, options: { how?: "ask" | "hand"; preview?: boolean } = {}) {
+      return await tidyOneSession(turns, user, chat, sessionRef, { how: options.how ?? "ask", preview: options.preview === true });
+    },
+    /** Lets named items of a standing session's window go, or hands it off to a fresh window with a note (zero model calls). */
+    async letGo(user: string, chat: string, sessionRef: string, options: { names?: readonly string[]; handoff?: boolean; note?: string; why?: string }) {
+      const { view, resolved } = await resolveStandingSession(turns, user, chat, sessionRef);
+      if (options.handoff === true) {
+        const res = await sessions.handoff(user, chat, view.key, {
+          note: options.note ?? "",
+          ...(options.why !== undefined && options.why.trim() !== "" ? { why: options.why.trim() } : {}),
+        });
+        if (!res.ok) return { ok: false, key: view.key, displayName: resolved.displayName, action: "handoff" as const, why: res.why, ...(res.name !== undefined ? { name: res.name } : {}) };
+        return { ok: true, key: view.key, displayName: resolved.displayName, action: "handoff" as const, kept: res.kept };
+      }
+      const names = (options.names ?? []).map((n) => n.trim()).filter((n) => n !== "");
+      if (names.length === 0) throw new RouteError(400, "Name at least one held item to let go, or set handoff: true.");
+      const res = await sessions.letGo(
+        user,
+        chat,
+        view.key,
+        names.map((name) => ({ name, ...(options.note !== undefined && options.note.trim() !== "" ? { note: options.note.trim() } : {}) })),
+        options.why !== undefined && options.why.trim() !== "" ? { why: options.why.trim() } : undefined,
+      );
+      if (!res.ok) return { ok: false, key: view.key, displayName: resolved.displayName, action: "let_go" as const, why: res.why, ...(res.name !== undefined ? { name: res.name } : {}) };
+      return { ok: true, key: view.key, displayName: resolved.displayName, action: "let_go" as const, names: res.names, tokens: res.tokens };
+    },
+    /** Pauses one standing session, or lets it go on (`go: true`). */
+    async pauseStanding(user: string, chat: string, sessionRef: string, options: { go?: boolean } = {}) {
+      const { view, resolved } = await resolveStandingSession(turns, user, chat, sessionRef);
+      const done = options.go === true ? await turns.harness.live.letGoSession(user, chat, view.key) : await turns.harness.live.pauseSession(user, chat, view.key);
+      return { key: view.key, displayName: resolved.displayName, done };
+    },
+    /** Stops one standing session's current piece of work. */
+    async stopStanding(user: string, chat: string, sessionRef: string) {
+      const { view, resolved } = await resolveStandingSession(turns, user, chat, sessionRef);
+      const done = await turns.harness.live.stopSession(user, chat, view.key);
+      return { key: view.key, displayName: resolved.displayName, done };
+    },
+    /** Preview of Housekeeping now for the chat. */
+    async housekeepingPreview(user: string, chat: string) {
+      return await previewHousekeeping(turns, user, chat);
+    },
+    /** Runs or previews Housekeeping now for the chat (by hand = zero model calls; by each session = `for: "tidy"`, people -> heads -> Author). */
+    async housekeeping(user: string, chat: string, options: { how?: "hand" | "ask"; preview?: boolean } = {}) {
+      const how = options.how ?? "hand";
+      if (options.preview === true) {
+        const p = await previewHousekeeping(turns, user, chat);
+        return { how, preview: true as const, ...p };
+      }
+      return await runHousekeeping(turns, user, chat, how);
     },
     /** One session with what its next turn would carry in the mode asked for (continuing when none is) and each of its compactions. */
     async read(user: string, chat: string, id: string, mode?: Carry) {
@@ -321,6 +621,102 @@ export function sessionRoutes(deps: SessionRoutesDeps) {
       handle: async ({ user, params, query }) => {
         return await ops.list(user, params.chat, query);
       },
+    }),
+    route({
+      method: "GET",
+      path: `${SESSIONS_PATH}/standing`,
+      access: "page",
+      group: "sessions",
+      does: "The chat's standing sessions for the Sessions page: each named by whom it plays (with Cast sheet link) or its lane, what it is doing, its window size against tellTokens, its largest held items, and when it last put itself in order. Ordered people first, then heads, the Author last.",
+      reply: standingSessionsReply,
+      handle: async ({ user, params }) => await ops.standing(user, params.chat),
+    }),
+    route({
+      method: "GET",
+      path: `${SESSIONS_PATH}/standing/:key/holding`,
+      access: "page",
+      group: "sessions",
+      does: "What one standing session currently holds in its window, largest first, for the Sessions page's Let go… press.",
+      reply: standingHoldingReply,
+      handle: async ({ user, params }) => await ops.holding(user, params.chat, params.key),
+    }),
+    route({
+      method: "POST",
+      path: `${SESSIONS_PATH}/standing/:key/say`,
+      access: "page",
+      group: "sessions",
+      does: "Says the user's own word to one standing session of the chat.",
+      body: sessionSayAsk,
+      reply: sessionSayReply,
+      handle: async ({ user, params, body }) => await ops.say(user, params.chat, params.key, body.text, { ...(body.wake === undefined ? {} : { wake: body.wake }), ...(body.urgent === undefined ? {} : { urgent: body.urgent }) }),
+    }),
+    route({
+      method: "POST",
+      path: `${SESSIONS_PATH}/standing/:key/tidy`,
+      access: "page",
+      group: "sessions",
+      does: "Asks one standing session to put itself in order (for: tidy), lets its earlier pieces go by hand with zero model calls, or previews what it would do.",
+      body: sessionTidyAsk,
+      reply: sessionTidyReply,
+      handle: async ({ user, params, body }) => await ops.tidy(user, params.chat, params.key, { ...(body.how === undefined ? {} : { how: body.how }), ...(body.preview === undefined ? {} : { preview: body.preview }) }),
+    }),
+    route({
+      method: "POST",
+      path: `${SESSIONS_PATH}/standing/:key/let-go`,
+      access: "page",
+      group: "sessions",
+      does: "Lets named items of one standing session's window go, or hands it off to a fresh window with a note, calling no model.",
+      body: sessionLetGoAsk,
+      reply: sessionLetGoReply,
+      handle: async ({ user, params, body }) =>
+        await ops.letGo(user, params.chat, params.key, {
+          ...(body.names === undefined ? {} : { names: body.names }),
+          ...(body.handoff === undefined ? {} : { handoff: body.handoff }),
+          ...(body.note === undefined ? {} : { note: body.note }),
+          ...(body.why === undefined ? {} : { why: body.why }),
+        }),
+    }),
+    route({
+      method: "POST",
+      path: `${SESSIONS_PATH}/standing/:key/pause`,
+      access: "page",
+      group: "sessions",
+      does: "Pauses one standing session before its next call, or resumes it when go is true.",
+      body: sessionPauseAsk,
+      reply: sessionControlReply,
+      handle: async ({ user, params, body }) => await ops.pauseStanding(user, params.chat, params.key, { ...(body.go === undefined ? {} : { go: body.go }) }),
+    }),
+    route({
+      method: "POST",
+      path: `${SESSIONS_PATH}/standing/:key/stop`,
+      access: "page",
+      group: "sessions",
+      does: "Stops one standing session's current piece of work.",
+      reply: sessionControlReply,
+      handle: async ({ user, params }) => await ops.stopStanding(user, params.chat, params.key),
+    }),
+    route({
+      method: "GET",
+      path: `${SESSIONS_PATH}/housekeeping`,
+      access: "page",
+      group: "sessions",
+      does: "Preview of Housekeeping now for the chat: each session's size, what by-hand would let go, and what by-each-session would call.",
+      reply: housekeepingPreviewReply,
+      handle: async ({ user, params }) => await ops.housekeepingPreview(user, params.chat),
+    }),
+    route({
+      method: "POST",
+      path: `${SESSIONS_PATH}/housekeeping`,
+      access: "page",
+      group: "sessions",
+      does: "Runs or previews Housekeeping now for the chat: by hand (zero model calls) or by each session (for: tidy, ordered people -> heads -> Author).",
+      body: housekeepingAsk,
+      reply: housekeepingReply,
+      handle: async ({ user, params, body }) =>
+        await ops.housekeeping(user, params.chat, {
+          ...(body.how === undefined ? {} : { how: body.how }),
+          ...(body.preview === undefined ? {} : { preview: body.preview }),
+        }),
     }),
     route({
       method: "GET",

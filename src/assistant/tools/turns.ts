@@ -9,6 +9,7 @@ import { TEXT, WHOLE } from "../../iface/kit";
 import { JoinedTurnError } from "../../store";
 import { reviewOps } from "../../turn/review";
 import type { Reply } from "../../iface/kit";
+import { shouldHideFigures, stripFigures } from "../figures";
 import { type AssistantCall, type AssistantFamily, receipt } from "../kit";
 import { pointedAnswer } from "../outline";
 import { plain } from "../plain";
@@ -72,7 +73,9 @@ export const family: AssistantFamily = {
           const page = await reads.turns.list(call.scope.user, chat, { limit: whole(args.limit), ...(before === "" ? {} : { before }) });
           const reply = call.reply();
           if (page.turns.length === 0) return reply.line("turns_none");
-          return reply.line("turns_listed", { n: page.turns.length, one: page.turns.length === 1, more: page.more }).data({ chat, turns: plain(page.turns), more: page.more });
+          const hide = await shouldHideFigures(call);
+          const turnsData = hide ? stripFigures(plain(page.turns)) : plain(page.turns);
+          return reply.line("turns_listed", { n: page.turns.length, one: page.turns.length === 1, more: page.more }).data({ chat, turns: turnsData, more: page.more });
         });
       },
     },
@@ -94,6 +97,17 @@ export const family: AssistantFamily = {
           const run = text(args.run);
           const turn = await reads.turns.read(user, chat, id, run === "" ? undefined : run, whole(args.from) ?? 1);
           const files = await reads.turns.files(user, chat, id);
+          const hide = await shouldHideFigures(call);
+          if (call.company) {
+            const ledger = await reads.turns.ledger(user, chat, id).catch(() => null);
+            const turnData = hide ? stripFigures(plain(turn)) : plain(turn);
+            const filesData = hide ? stripFigures(plain(files)) : plain(files);
+            const ledgerData = ledger === null ? null : hide ? stripFigures(plain(ledger)) : plain(ledger);
+            return call
+              .reply()
+              .line("turn_read", { turn: id, status: turn.status, runs: turn.runs.length, one: turn.runs.length === 1, files: files.files.length, oneFile: files.files.length === 1 })
+              .data({ chat, turn: turnData, ...(ledgerData === null ? {} : { ledger: ledgerData }), files: filesData });
+          }
           return call.reply().line("turn_read", { turn: id, status: turn.status, runs: turn.runs.length, one: turn.runs.length === 1, files: files.files.length, oneFile: files.files.length === 1 }).data({ chat, turn: plain(turn), files: plain(files) });
         });
       },
@@ -167,15 +181,25 @@ export const family: AssistantFamily = {
           const path = text(args.path);
           if (id === "" || path === "") return call.reply().line("turn_file_needs_path").fail();
           const file = await reads.turns.file(call.scope.user, chat, id, path);
+          const hide = await shouldHideFigures(call);
+          let fileText = file.text;
+          if (hide && file.name.endsWith(".json")) {
+            try {
+              const parsed = JSON.parse(file.text) as JsonValue;
+              fileText = JSON.stringify(stripFigures(parsed), null, 2);
+            } catch {
+              // Non-JSON text stays as written.
+            }
+          }
           // A file longer than one answer holds is read in pieces from `offset`, as the page's own text would be paged.
           const chars = call.settings.worldChars;
           const from = Math.max(0, whole(args.offset) ?? 0);
-          const piece = file.text.slice(from, from + chars);
+          const piece = fileText.slice(from, from + chars);
           const to = from + piece.length;
-          const more = to < file.text.length;
-          const base = { chat, turn: id, name: file.name, size: file.text.length };
-          if (from === 0 && !more) return call.reply().line("turn_file_read", { turn: id, name: file.name }).data({ ...base, text: file.text });
-          return call.reply().line("turn_file_piece", { turn: id, name: file.name, from, to, size: file.text.length, more }).data({ ...base, offset: from, next: more ? to : null, text: piece });
+          const more = to < fileText.length;
+          const base = { chat, turn: id, name: file.name, size: fileText.length };
+          if (from === 0 && !more) return call.reply().line("turn_file_read", { turn: id, name: file.name }).data({ ...base, text: fileText });
+          return call.reply().line("turn_file_piece", { turn: id, name: file.name, from, to, size: fileText.length, more }).data({ ...base, offset: from, next: more ? to : null, text: piece });
         });
       },
     },

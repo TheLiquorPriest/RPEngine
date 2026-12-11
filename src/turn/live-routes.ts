@@ -12,6 +12,7 @@ import type { RunView, SessionAtWork, StandingView, WaitView } from "rp-harness/
 import { type Exactly, type Holds, type Infer, liveKind, liveWatchSummaryShape, route, RouteError, runViewShape, runWaitShape, seatUnkept, shape, taskGraphNodeShape, usage, waitViewShape } from "../app";
 import { JoinedTurnError } from "../store";
 import type { Turns } from "./lane";
+import { ChatSessionNamer } from "./session-names";
 import { readLiveDoc, readTaskGraph, summarizeLiveDoc, summarizeTaskGraph } from "./watches";
 
 const T = shape.text();
@@ -81,8 +82,14 @@ const standingBase = shape.object(standingFields);
 type StandingMirrored = Holds<Exactly<Infer<typeof standingBase>, StandingView>>;
 const standingShown = shape.named(
   "StandingShown",
-  "A standing session of the chat as Live shows it: as its records say it stands (its definition, what it plays, how many stretches, its last that ended, the words that wait for its next), and, while a stretch of it works in a run going on, that run and where the stretch stands.",
-  shape.object({ ...standingFields, atWork: opt(shape.object({ run: T, ...atWorkFields, waiting: opt(runWaitShape) }), "Where it works now: the run its stretch counts to, its agent there, whether it works, waits, listens or is held, and whether that run waits on carry or another reader.") }),
+  "A standing session of the chat as Live shows it: as its records say it stands (its definition, what it plays, its human display name and Cast sheet link, how many stretches, its last that ended, the words that wait for its next), and, while a stretch of it works in a run going on, that run and where the stretch stands.",
+  shape.object({
+    ...standingFields,
+    displayName: opt(T, "Human-readable name: the played person's name, Your character's understudy, or the lane's canonical name."),
+    characterId: opt(T, "Cast character id for linking to the person's sheet."),
+    isUnderstudy: opt(shape.yesNo(), "True when this session plays the user's own character."),
+    atWork: opt(shape.object({ run: T, ...atWorkFields, waiting: opt(runWaitShape) }), "Where it works now: the run its stretch counts to, its agent there, whether it works, waits, listens or is held, and whether that run waits on carry or another reader."),
+  }),
 );
 const liveSessions = shape.named("LiveSessions", "The chat's standing sessions, in the order the harness lists them.", shape.object({ sessions: shape.list(standingShown) }));
 const tellBody = shape.named(
@@ -99,13 +106,24 @@ const sessionControlled = shape.named("SessionControlled", "Whether his press to
 
 type StandingShown = Infer<typeof standingShown>;
 
-/** The chat's standing sessions as Live shows them: each as `standing` gives it, with the run its stretch works in now where one does (`RunView.sessions`). */
-export function sessionsShown(standing: readonly StandingView[], running: readonly RunView[]): StandingShown[] {
+/** The chat's standing sessions as Live shows them: each as `standing` gives it, enriched with its display name and sheet link, and with the run its stretch works in now where one does (`RunView.sessions`). */
+export function sessionsShown(standing: readonly StandingView[], running: readonly RunView[], namer?: ChatSessionNamer): StandingShown[] {
   const working = new Map<string, NonNullable<StandingShown["atWork"]>>();
   for (const run of running) for (const at of run.sessions) working.set(at.key, { run: run.run, ...at, ...(run.waiting === undefined ? {} : { waiting: run.waiting }) });
   return standing.map((view) => {
     const at = working.get(view.key);
-    return at === undefined ? view : { ...view, atWork: at };
+    const named = namer?.resolve(view);
+    return {
+      ...view,
+      ...(named === undefined
+        ? {}
+        : {
+            displayName: named.displayName,
+            ...(named.characterId !== undefined ? { characterId: named.characterId } : {}),
+            ...(named.isUnderstudy === true ? { isUnderstudy: true } : {}),
+          }),
+      ...(at === undefined ? {} : { atWork: at }),
+    };
   });
 }
 
@@ -217,10 +235,11 @@ export function liveOps(turns: Turns) {
       const run = runOf(user, chat, turn);
       return { done: run !== null && turns.harness.live.say(user, run, text) };
     },
-    /** The chat's standing sessions, each with the run its stretch works in now. */
+    /** The chat's standing sessions, each with its display name, sheet link, and the run its stretch works in now. */
     async standing(user: string, chat: string) {
       const standing = await turns.harness.sessions.standing(user, chat);
-      return { sessions: sessionsShown(standing, turns.harness.live.running(user).filter((r) => r.scope.chat === chat)) };
+      const namer = new ChatSessionNamer(turns.store, user, chat);
+      return { sessions: sessionsShown(standing, turns.harness.live.running(user).filter((r) => r.scope.chat === chat), namer) };
     },
     /** His words to a standing session (`@<key>`) or into a shared window (its name), answered with what became of them. */
     async tell(user: string, chat: string, to: string, words: string, options: { wake?: boolean; urgent?: boolean }) {

@@ -1830,6 +1830,17 @@ export interface Handed {
   kept?: { opening: number; tools: number };
 }
 
+/** One item held in a standing session's window, with its name, kind, description, token size, and state. */
+export interface HeldWindowItemShown {
+  name: string;
+  kind: string;
+  what: string;
+  tokens: number;
+  state: "carried" | "let_go" | "at_hand";
+  line?: number;
+  note?: string;
+}
+
 /** A message RPE hid in Lumiverse: its id, and its number on the chat's path now (null where the path does not hold it, or RPE is not set up to read it). */
 export interface HiddenAt {
   id: string;
@@ -1889,6 +1900,63 @@ export interface HorizonPartShown {
   assumed: number;
   proposed: number;
   none: number;
+}
+
+/** Run or preview Housekeeping now for the chat: by hand (default, zero model calls) or by each session (for: tidy). */
+export interface HousekeepingAsk {
+  how?: "hand" | "ask";
+  preview?: boolean;
+}
+
+/** What Housekeeping now sees and would do for one standing session. */
+export interface HousekeepingPlanRow {
+  key: string;
+  displayName: string;
+  characterId?: string;
+  isUnderstudy?: boolean;
+  role: "person" | "head" | "author";
+  tokens: number;
+  tellTokens: number | null;
+  largest: { name: string; what: string; tokens: number }[];
+  handItems: string[];
+  handPieces: string[];
+  handTokens: number;
+  handMode: "let_go" | "handoff" | "none";
+  askCalls: number;
+  askTokens: number;
+}
+
+/** Preview of Housekeeping now across every standing session of a chat, ordered people first, then heads, the Author last. */
+export interface HousekeepingPreviewReply {
+  totalSessions: number;
+  totalTokens: number;
+  afterUpdate: boolean;
+  askEstimate: { calls: number; tokens: number };
+  sessions: HousekeepingPlanRow[];
+}
+
+/** Preview or execution result of Housekeeping now for a chat. */
+export interface HousekeepingReply {
+  how: "hand" | "ask";
+  preview: boolean;
+  afterUpdate: boolean;
+  totalSessions: number;
+  totalTokens: number;
+  askEstimate?: { calls: number; tokens: number };
+  sessions?: HousekeepingPlanRow[];
+  results?: HousekeepingResultRow[];
+}
+
+/** Outcome of Housekeeping now for one standing session. */
+export interface HousekeepingResultRow {
+  key: string;
+  displayName: string;
+  role: "person" | "head" | "author";
+  action: "let_go" | "handoff" | "tidy" | "none";
+  names?: string[];
+  tokens?: number;
+  became?: "at-work" | "inbox" | "woken" | "window" | null;
+  purpose?: "tidy";
 }
 
 /** One of the install's facts, which the command line sets and no page writes: its key in config.json, what it is, its value, and where it was given (config.json, the environment, or where the install put the data folder). */
@@ -2207,11 +2275,37 @@ export interface LedgerBeat {
   spot: string | null;
 }
 
+/** One engine fault line recorded via `friction` (seam for 4.70). */
+export interface LedgerFault {
+  surface: string;
+  needed: string;
+  doneInPlace: string;
+  by: string;
+}
+
 /** A beat's hour read from `turn.hoursWindow` or recorded on the ledger. */
 export interface LedgerHour {
   beat: string;
   hour: string;
   window: string | null;
+}
+
+/** One improvised change recorded during a turn, with who made it, what stood near, and its box (ready for 4.67). */
+export interface LedgerImprovised {
+  id: number;
+  op: string;
+  lane: string;
+  what: string;
+  who: string;
+  near: string | null;
+  box: string | null;
+}
+
+/** What a person was told had landed otherwise than they played it (seam for 4.72). */
+export interface LedgerLandedOtherwise {
+  who: string;
+  characterId?: string;
+  what: string;
 }
 
 /** The message that opened a turn and how the host sent it. */
@@ -2237,12 +2331,33 @@ export interface LedgerMessage {
   received: number;
 }
 
+/** Pre-resolved display name and optional Cast sheet link for a session or agent key appearing on the ledger. */
+export interface LedgerNameEntry {
+  displayName: string;
+  characterId?: string;
+  isUnderstudy?: boolean;
+}
+
+/** A person's objection to what was settled for them (seam for 4.73). */
+export interface LedgerObjection {
+  who: string;
+  characterId?: string;
+  words: string;
+}
+
 /** The turn's outline read from the shared window `turn.outlineWindow` names. */
 export interface LedgerOutline {
   window: string;
   present: boolean;
   locked: boolean;
   beats: LedgerBeat[];
+}
+
+/** A write that replaced a value a later turn had set (seam for 4.72). */
+export interface LedgerOverwrittenLater {
+  who: string;
+  turn: string;
+  what: string;
 }
 
 /** The piece that closed an owed item, with the turn that piece belongs to. */
@@ -2311,6 +2426,17 @@ export interface LedgerReplyPart {
   length: number;
   writerWords: string | null;
   playedForUser: string | null;
+}
+
+/** One line said by a lane to a person during a turn. */
+export interface LedgerSaidToPerson {
+  personKey: string;
+  personName: string;
+  characterId?: string;
+  fromKey: string;
+  fromName: string;
+  text: string;
+  at: number;
 }
 
 /** Words said between sessions (or into a shared window) during a turn. */
@@ -4362,9 +4488,42 @@ export interface SessionControlled {
   done: boolean;
 }
 
+/** Outcome of pausing, resuming, or stopping a standing session. */
+export interface SessionControlReply {
+  key: string;
+  displayName: string;
+  done: boolean;
+}
+
+/** Let named items of a standing session's window go, or hand off to a fresh window with a note (zero model calls). */
+export interface SessionLetGoAsk {
+  names?: string[];
+  handoff?: boolean;
+  note?: string;
+  why?: string;
+}
+
+/** Outcome of letting items go or handing off a standing session's window. */
+export interface SessionLetGoReply {
+  ok: boolean;
+  key: string;
+  displayName: string;
+  action: "let_go" | "handoff";
+  names?: string[];
+  kept?: string[];
+  tokens?: number;
+  why?: string;
+  name?: string;
+}
+
 /** A session as it now stands. */
 export interface SessionOne {
   session: SessionShown;
+}
+
+/** Pause a standing session, or let it go on (`go: true`). */
+export interface SessionPauseAsk {
+  go?: boolean;
 }
 
 /** One session with what its next turn would carry in the mode asked for (block 3 as it would go; empty where it would carry nothing) and each of its compactions in the order written. */
@@ -4386,6 +4545,20 @@ export interface SessionReply {
   holds: "session" | "web key";
   ends: number | null;
   webKey: { made: number; ends: number | null } | null;
+}
+
+/** The user's word to one standing session. */
+export interface SessionSayAsk {
+  text: string;
+  wake?: boolean;
+  urgent?: boolean;
+}
+
+/** What became of the user's word to a standing session. */
+export interface SessionSayReply {
+  key: string;
+  displayName: string;
+  became: "at-work" | "inbox" | "woken" | "window" | null;
 }
 
 /** A session as the Sessions page shows it: a scene's, a sub-agent's run, a job's run, a talk thread, or a standing session of the chat (its root, keyed by what it plays); open or closed, the turn that closed it (for his own close, the chat's newest turn when he closed it), when it was closed and what closed it (you, a turn's scene change, RPE's own close, the end of its run or of its job), a compaction asked for that waits for its next turn, and, for a scene's, the id of the story record's scene it was opened for. */
@@ -4413,6 +4586,40 @@ export interface SessionShown {
   held?: { hook: string; reason: string };
   hooked?: string;
   scene?: string;
+  /** Human-readable name for a standing session: the played person's name, Your character's understudy, or the lane's canonical name. */
+  displayName?: string;
+  /** Cast character id for linking to the person's sheet. */
+  characterId?: string;
+  /** True when this session plays the user's own character. */
+  isUnderstudy?: boolean;
+}
+
+/** Ask a standing session to put itself in order (ask or hand), or preview what it would do. */
+export interface SessionTidyAsk {
+  how?: "ask" | "hand";
+  preview?: boolean;
+}
+
+/** Preview or result of putting one standing session in order. */
+export interface SessionTidyReply {
+  preview: boolean;
+  how: "ask" | "hand";
+  key: string;
+  displayName: string;
+  role: "person" | "head" | "author";
+  tokens?: number;
+  tellTokens?: number | null;
+  largest?: { name: string; what: string; tokens: number }[];
+  handItems?: string[];
+  handPieces?: string[];
+  handTokens?: number;
+  handMode?: "let_go" | "handoff" | "none";
+  calls?: number;
+  estimatedTokens?: number;
+  action?: "let_go" | "handoff" | "tidy" | "none";
+  names?: string[];
+  became?: "at-work" | "inbox" | "woken" | "window" | null;
+  purpose?: "tidy";
 }
 
 /** A turn played in a session: its number on the chat's path (none where it left the path), when RPE received it, and the runs of RPE's that ran in this session on it, oldest first. */
@@ -4734,6 +4941,21 @@ export interface StageTurn {
   people: StagePerson[];
 }
 
+/** What one standing session currently holds in its window, largest first. */
+export interface StandingHoldingReply {
+  key: string;
+  displayName: string;
+  characterId?: string;
+  isUnderstudy?: boolean;
+  tokens: number;
+  count: number;
+  tellTokens?: number;
+  atWork: boolean;
+  on?: string;
+  lastTidyAt?: number;
+  items: HeldWindowItemShown[];
+}
+
 /** A standing session of a chat, as the Storage page lists it: its folder and what it holds (its database apart), and what RPH says of it, each null where RPH lists no session of that folder. It lives as long as its chat. */
 export interface StandingKept {
   /** Its session's id, its folder's name. */
@@ -4760,7 +4982,33 @@ export interface StandingKept {
   waiting: { words: number; payloads: number } | null;
 }
 
-/** A standing session of the chat as Live shows it: as its records say it stands (its definition, what it plays, how many stretches, its last that ended, the words that wait for its next), and, while a stretch of it works in a run going on, that run and where the stretch stands. */
+/** The chat's standing sessions ordered people first, then heads, the Author last. */
+export interface StandingSessionsReply {
+  sessions: StandingSessionSummary[];
+}
+
+/** One standing session of a chat for the Sessions page: human display name, sheet link, current activity, token size, tell threshold, largest items, and last tidy time. */
+export interface StandingSessionSummary {
+  key: string;
+  session: string;
+  definition: string;
+  plays?: string;
+  displayName: string;
+  characterId?: string;
+  isUnderstudy?: boolean;
+  role: "person" | "head" | "author";
+  state: "idle" | "working" | "waiting" | "listening" | "paused";
+  atWork: boolean;
+  doing: string | null;
+  tokens: number;
+  tellTokens: number | null;
+  largest: ({ name: string; kind: string; what: string; tokens: number; state: "carried" | "let_go" | "at_hand" })[];
+  lastTidyAt: number | null;
+  stretches: number;
+  waiting: { words: number; payloads: number };
+}
+
+/** A standing session of the chat as Live shows it: as its records say it stands (its definition, what it plays, its human display name and Cast sheet link, how many stretches, its last that ended, the words that wait for its next), and, while a stretch of it works in a run going on, that run and where the stretch stands. */
 export interface StandingShown {
   key: string;
   /** Its root session's id. */
@@ -4780,6 +5028,12 @@ export interface StandingShown {
   live?: true;
   /** The last open of its database that failed, as the code and its data. */
   unkept?: SeatUnkept;
+  /** Human-readable name: the played person's name, Your character's understudy, or the lane's canonical name. */
+  displayName?: string;
+  /** Cast character id for linking to the person's sheet. */
+  characterId?: string;
+  /** True when this session plays the user's own character. */
+  isUnderstudy?: boolean;
   /** Where it works now: the run its stretch counts to, its agent there, whether it works, waits, listens or is held, and whether that run waits on carry or another reader. */
   atWork?: { run: string; key: string; agent: string; agentLane?: string; tier?: string; state: "working" | "waiting" | "listening" | "paused"; stretch: string; since: number; waiting?: RunWait };
 }
@@ -5521,23 +5775,32 @@ export type TurnId = string;
 /** What a generation asks for. */
 export type TurnKind = "new" | "swipe" | "regenerate" | "continue" | "impersonate";
 
-/** One turn's structured ledger alone, with no trace embedded (each piece's trace is read on demand by the piece): message, outline, pieces, deduplicated usage, inter-session speech, reply parts, hours, spots, owed items, promises read from the record, and named trials. */
+/** One turn's structured ledger alone, with no trace embedded (each piece's trace is read on demand by the piece): message, outline, pieces, deduplicated usage, inter-session speech, lane-to-person speech, reply parts, hours, spots, owed items, promises read from the record, named trials, improvised items, and seams for 4.70/4.72/4.73. */
 export interface TurnLedgerReply {
   turn: TurnId;
   chat: string;
   state: LedgerTurnState;
   releasedAt: number | null;
+  wholeFiles: string[];
+  engineOff: boolean;
   message: LedgerMessage;
   outline: LedgerOutline;
   pieces: LedgerPiece[];
   usage: Usage;
   said: LedgerSpeech[];
+  saidToPeople: LedgerSaidToPerson[];
   parts: LedgerReplyPart[];
   hours: LedgerHour[];
   spots: LedgerSpot[];
   owed: LedgerOwedItem[];
+  objections: LedgerObjection[];
   promises: LedgerPromise[];
   trials: LedgerTrial[];
+  improvised: LedgerImprovised[];
+  landedOtherwise: LedgerLandedOtherwise[];
+  overwrittenLater: LedgerOverwrittenLater[];
+  faults: LedgerFault[];
+  names: { [key: string]: LedgerNameEntry };
 }
 
 /** Whether a turn runs now, whether his pause holds its run, any carry/held wait on the run, recorded wait reasons (including post-restart `taken-up`, approval, and tool waits), active `watchLive` state (retry/tool slots), task graph nodes, and whether a post-restart run is parked or has resumable work. */
@@ -7654,6 +7917,96 @@ export interface ApiRoutes {
     query: Record<string, never>;
     body: SessionUncompactAsk;
     reply: SessionCompactions;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Preview of Housekeeping now for the chat: each session's size, what by-hand would let go, and what by-each-session would call. */
+  "GET /api/v1/chats/:chat/sessions/housekeeping": {
+    params: { chat: string };
+    query: Record<string, never>;
+    body: undefined;
+    reply: HousekeepingPreviewReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Runs or previews Housekeeping now for the chat: by hand (zero model calls) or by each session (for: tidy, ordered people -> heads -> Author). */
+  "POST /api/v1/chats/:chat/sessions/housekeeping": {
+    params: { chat: string };
+    query: Record<string, never>;
+    body: HousekeepingAsk;
+    reply: HousekeepingReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** The chat's standing sessions for the Sessions page: each named by whom it plays (with Cast sheet link) or its lane, what it is doing, its window size against tellTokens, its largest held items, and when it last put itself in order. Ordered people first, then heads, the Author last. */
+  "GET /api/v1/chats/:chat/sessions/standing": {
+    params: { chat: string };
+    query: Record<string, never>;
+    body: undefined;
+    reply: StandingSessionsReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** What one standing session currently holds in its window, largest first, for the Sessions page's Let go… press. */
+  "GET /api/v1/chats/:chat/sessions/standing/:key/holding": {
+    params: { chat: string; key: string };
+    query: Record<string, never>;
+    body: undefined;
+    reply: StandingHoldingReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Lets named items of one standing session's window go, or hands it off to a fresh window with a note, calling no model. */
+  "POST /api/v1/chats/:chat/sessions/standing/:key/let-go": {
+    params: { chat: string; key: string };
+    query: Record<string, never>;
+    body: SessionLetGoAsk;
+    reply: SessionLetGoReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Pauses one standing session before its next call, or resumes it when go is true. */
+  "POST /api/v1/chats/:chat/sessions/standing/:key/pause": {
+    params: { chat: string; key: string };
+    query: Record<string, never>;
+    body: SessionPauseAsk;
+    reply: SessionControlReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Says the user's own word to one standing session of the chat. */
+  "POST /api/v1/chats/:chat/sessions/standing/:key/say": {
+    params: { chat: string; key: string };
+    query: Record<string, never>;
+    body: SessionSayAsk;
+    reply: SessionSayReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Stops one standing session's current piece of work. */
+  "POST /api/v1/chats/:chat/sessions/standing/:key/stop": {
+    params: { chat: string; key: string };
+    query: Record<string, never>;
+    body: undefined;
+    reply: SessionControlReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Asks one standing session to put itself in order (for: tidy), lets its earlier pieces go by hand with zero model calls, or previews what it would do. */
+  "POST /api/v1/chats/:chat/sessions/standing/:key/tidy": {
+    params: { chat: string; key: string };
+    query: Record<string, never>;
+    body: SessionTidyAsk;
+    reply: SessionTidyReply;
     paged: false;
     long: false;
     joined: false;

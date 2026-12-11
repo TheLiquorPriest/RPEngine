@@ -79,6 +79,8 @@ export interface AssistantCall {
   tool: string;
   /** For a tool that declares `right`: the caller's resolved state of that right in `permissions.yml` (`ToolCtx.right`). */
   right?: string;
+  /** True when called by a company agent (a turn or company job) rather than the user's Assistant desk. */
+  company: boolean;
   /** The family's answers' lines. */
   lines: Lines;
   /** An answer in the family's lines. */
@@ -151,6 +153,7 @@ interface Making {
   lines: Lines;
   deps: AssistantDeps;
   settings: AssistantSettings;
+  company: boolean;
 }
 
 function isObject(value: JsonValue): value is JsonObject {
@@ -179,7 +182,7 @@ function assistantTool(spec: AssistantSpec, text: ToolText, made: Making): HostT
       const level: LayerLevel | null = spec.at !== "level" ? null : (LEVELS as readonly JsonValue[]).includes(asked ?? null) ? (asked as LayerLevel) : chat !== null ? "chat" : "global";
       // A tool that needs a chat, in a thread of no chat that named none: said in the kit's words, nothing read or written.
       if (chat === null && (spec.at === "chat" || level === "character" || level === "chat")) return new Reply(made.kit).line("needs_chat", { tool: spec.name }).fail().result();
-      const call: AssistantCall = { scope: ctx.scope, chat, level, agent: ctx.agent, callId: ctx.callId, signal: ctx.signal, tool: spec.name, ...(ctx.right !== undefined ? { right: ctx.right } : {}), lines: made.lines, reply: () => new Reply(made.lines), deps: made.deps, settings: made.settings };
+      const call: AssistantCall = { scope: ctx.scope, chat, level, agent: ctx.agent, callId: ctx.callId, signal: ctx.signal, tool: spec.name, ...(ctx.right !== undefined ? { right: ctx.right } : {}), company: made.company, lines: made.lines, reply: () => new Reply(made.lines), deps: made.deps, settings: made.settings };
       try {
         return (await spec.run(spec.at === undefined ? given : own, call)).result();
       } catch (error) {
@@ -194,14 +197,24 @@ function assistantTool(spec: AssistantSpec, text: ToolText, made: Making): HostT
 }
 
 /** Every family's tools, each with its words from its file in force at the thread's levels; one whose file is switched off is not offered. */
-export async function familyTools(families: readonly AssistantFamily[], deps: AssistantDeps, files: GuidanceFiles, settings: AssistantSettings): Promise<HostTool[]> {
+export async function familyTools(
+  families: readonly AssistantFamily[],
+  deps: AssistantDeps,
+  files: GuidanceFiles,
+  settings: AssistantSettings,
+  options?: { company?: boolean; onlyFamily?: string },
+): Promise<HostTool[]> {
   const kit = linesOf(await files.read("prompts", KIT_PART), KIT_PART);
+  const company = options?.company === true;
+  const onlyFamily = options?.onlyFamily;
   const out: HostTool[] = [];
   for (const family of families) {
     const lines = linesOf(await files.read("prompts", answersPart(family.name)), answersPart(family.name));
     for (const spec of family.tools) {
+      const effectiveFamily = spec.family ?? family.name;
+      if (onlyFamily !== undefined && effectiveFamily !== onlyFamily) continue;
       const file = await files.read("tools", spec.name);
-      if (file !== undefined) out.push(assistantTool(spec, toolText(file, `.tools/${spec.name}.md`), { family: family.name, kit, lines, deps, settings }));
+      if (file !== undefined) out.push(assistantTool(spec, toolText(file, `.tools/${spec.name}.md`), { family: family.name, kit, lines, deps, settings, company }));
     }
   }
   return out;

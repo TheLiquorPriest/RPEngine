@@ -23,7 +23,15 @@ export async function assistantTools(deps: AssistantDeps, scope: RunScope, files
   const at = scope.chat === undefined ? { user: scope.user } : scope;
   const read = readConfig(await portTexts(files, at), deps.app.log, [...ASSISTANT_SETTINGS, ...Object.values(WORLD_DEFS)]);
   const settings: AssistantSettings = { agent: String(read.value(ASSISTANT_AGENT)), lumiverseFolder: String(read.value(DOCS_LUMIVERSE_FOLDER)), ...read.numbers(SERVICE_SETTING_DEFS), ...read.numbers(DOCS_SETTING_DEFS), ...read.numbers(WORLD_DEFS) };
-  return await familyTools(FAMILIES, deps, guidanceTexts(files, at, deps.app.log), settings);
+  return await familyTools(FAMILIES, deps, guidanceTexts(files, at, deps.app.log), settings, { company: false });
+}
+
+/** The six `turn-reads` tools offered to company agents in a chat (`4.01-means.md` §1.7, `4.01-tasks.md` §4.60 (e)), gated by `right: "sessions.read"` and with figure filtering per `turn.figuresToAgents`. */
+export async function turnReadTools(deps: AssistantDeps, scope: RunScope, files: FilesPort): Promise<HostTool[]> {
+  const at = scope.chat === undefined ? { user: scope.user } : scope;
+  const read = readConfig(await portTexts(files, at), deps.app.log, [...ASSISTANT_SETTINGS, ...Object.values(WORLD_DEFS)]);
+  const settings: AssistantSettings = { agent: String(read.value(ASSISTANT_AGENT)), lumiverseFolder: String(read.value(DOCS_LUMIVERSE_FOLDER)), ...read.numbers(SERVICE_SETTING_DEFS), ...read.numbers(DOCS_SETTING_DEFS), ...read.numbers(WORLD_DEFS) };
+  return await familyTools(FAMILIES, deps, guidanceTexts(files, at, deps.app.log), settings, { company: true, onlyFamily: "turn-reads" });
 }
 
 /** The name of every tool of the Assistant's families, from the families `assistantTools` makes them from, whether in force or not. */
